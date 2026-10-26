@@ -127,7 +127,7 @@ function createWindow(isSettings = false) {
   } else win.on('closed', () => { settingsWindow = null; });
   return win;
 }
-function showMain() { main?.show(); main?.focus(); }
+function showMain() { if (!quitting) { main?.show(); main?.focus(); } }
 function showSettings() {
   if (!settingsWindow) { settingsWindow = createWindow(true); void settingsWindow.loadFile(localPage); }
   settingsWindow.show(); settingsWindow.focus();
@@ -157,13 +157,18 @@ function createTray() {
 async function loadMain() {
   if (!settings.serverUrl) return;
   navigation = new Navigation(settings.serverUrl);
-  try { await main?.loadURL(settings.serverUrl); }
+  const window = main;
+  const timeout = setTimeout(() => window?.webContents.stop(), 15000);
+  try { await window?.loadURL(settings.serverUrl); }
   catch { error = '暂时无法打开服务，请检查地址和网络后重试'; }
+  finally { clearTimeout(timeout); }
 }
 async function quit(uninstall = false, installUpdate = false) {
   if (quitting) return;
   browserLogin.cancel();
   quitting = true; clearInterval(timer); clearInterval(updateTimer); shutdownAbort.abort();
+  // A queued retry may be awaiting loadURL on a server that never responds.
+  main?.webContents.stop();
   if (!installUpdate) updates?.stop();
   // Remove autostart even if this is a running instance receiving an uninstall request.
   if (uninstall && process.platform === 'win32') app.setLoginItemSettings({ ...loginOptions, openAtLogin: false });
@@ -321,6 +326,7 @@ else {
     ] }, { label: '编辑', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] }]));
     main = createWindow();
     await loadMain();
+    if (quitting) return;
     report(() => connection.refresh());
     timer = setInterval(() => { if (!quitting && settings.serverUrl) report(() => connection.refresh()); }, 60000);
     void updates.check();

@@ -8,9 +8,9 @@ vi.mock("electron", () => ({ clipboard: {}, shell: {} }))
 vi.mock("./settings", () => ({ extensionFolder: () => fixture.folder }))
 vi.mock("node:child_process", () => ({
   spawn: vi.fn(),
-  execFile: (_command: string, args: string[], _options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+  execFile: (_command: string, args: string[], options: { signal: AbortSignal }, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
     const extracted = /-DestinationPath '([^']+)'/.exec(args.join(" "))![1]
-    void fixture.unpack(extracted).then(() => callback(null, "", ""), (error: Error) => callback(error, "", ""))
+    void fixture.unpack(extracted, options.signal).then(() => callback(null, "", ""), (error: Error) => callback(error, "", ""))
   },
 }))
 import { ExtensionManager } from "./extension-manager"
@@ -91,4 +91,25 @@ it("discards extraction invalidated by switching servers and releases staging be
   await manager.prepareFromZip(new Uint8Array(), "https://b.test")
   expect(manager.getStatus()).toEqual({ state: "prepared", buildId: "new" })
   expect(await readFile(join(fixture.folder, "config.js"), "utf8")).toContain('"https://b.test"')
+})
+
+it("cancels a stuck extraction on server change, preserves the installed extension and permits retry", async () => {
+  await packageFiles(fixture.folder, "old")
+  const entered = gate()
+  let staging = ""
+  fixture.unpack.mockImplementationOnce((folder: string, signal: AbortSignal) => new Promise((_resolve, reject) => {
+    staging = folder
+    signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true })
+    entered.release()
+  }))
+  const manager = new ExtensionManager()
+  const preparation = manager.prepareFromZip(new Uint8Array(), "https://a.test")
+  await entered.promise
+  await manager.invalidatePreparation()
+  await preparation
+  expect(manager.getStatus().state).toBe("idle")
+  expect(await readFile(join(fixture.folder, "config.js"), "utf8")).toContain('"old"')
+  await expect(readFile(join(staging, "config.js"))).rejects.toThrow()
+  await manager.prepareFromZip(new Uint8Array(), "https://b.test")
+  expect(manager.getStatus().state).toBe("prepared")
 })

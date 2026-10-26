@@ -262,7 +262,7 @@ function quit(): void {
   quitting = true
   clearInterval(updateTimer)
   updates?.stop()
-  void daemonManager.shutdown().finally(() => {
+  void Promise.allSettled([daemonManager.shutdown(), extensionManager.invalidatePreparation()]).finally(() => {
     daemonShutdownComplete = true
     app.quit()
   })

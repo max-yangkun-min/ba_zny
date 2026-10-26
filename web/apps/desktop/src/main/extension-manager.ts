@@ -25,6 +25,7 @@ export interface ExtensionStatus {
 export class ExtensionManager {
   private status: ExtensionStatus = { state: "idle" }
   private preparation: Promise<void> | null = null
+  private preparationAbort?: AbortController
   private serverRevision = 0
 
   getStatus(): ExtensionStatus {
@@ -41,6 +42,7 @@ export class ExtensionManager {
 
   async invalidatePreparation(): Promise<void> {
     this.serverRevision++
+    this.preparationAbort?.abort()
     await this.preparation
     this.status = { state: "idle" }
   }
@@ -48,14 +50,17 @@ export class ExtensionManager {
   prepareFromZip(zipBytes: Uint8Array, serverUrl: string): Promise<void> {
     if (this.preparation) return this.preparation
     const revision = this.serverRevision
+    const abort = new AbortController()
+    this.preparationAbort = abort
     this.status = { state: "updating" }
-    this.preparation = this.prepare(zipBytes, serverUrl, revision).finally(() => {
+    this.preparation = this.prepare(zipBytes, serverUrl, revision, abort.signal).finally(() => {
       this.preparation = null
+      this.preparationAbort = undefined
     })
     return this.preparation
   }
 
-  private async prepare(zipBytes: Uint8Array, serverUrl: string, revision: number): Promise<void> {
+  private async prepare(zipBytes: Uint8Array, serverUrl: string, revision: number, signal: AbortSignal): Promise<void> {
     let staging: string | undefined
     try {
       staging = await createStagingDir()
@@ -71,7 +76,7 @@ export class ExtensionManager {
           "-Command",
           `Expand-Archive -LiteralPath '${quotePowerShellLiteral(zipPath)}' -DestinationPath '${quotePowerShellLiteral(extracted)}' -Force`,
         ],
-        { windowsHide: true },
+        { windowsHide: true, timeout: 120000, signal },
       )
 
       await assertExtractedTreeSafe(extracted)
@@ -84,7 +89,9 @@ export class ExtensionManager {
     } catch (error) {
       this.status = {
         state: "failed",
-        detail: error instanceof Error ? error.message : String(error),
+        detail: error instanceof Error && 'killed' in error && error.killed
+          ? "扩展准备超时，请重试"
+          : error instanceof Error ? error.message : String(error),
       }
     } finally {
       if (staging) await cleanupStagingDir(staging)
@@ -130,7 +137,7 @@ async function findBrowserExecutable(browser: "chrome" | "edge"): Promise<string
     ? "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\msedge.exe"
     : "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe"
   try {
-    const result = await execFileAsync("where.exe", [executableName], { windowsHide: true })
+    const result = await execFileAsync("where.exe", [executableName], { windowsHide: true, timeout: 5000 })
     candidates.push(
       ...result.stdout
         .split(/\r?\n/)
@@ -140,14 +147,14 @@ async function findBrowserExecutable(browser: "chrome" | "edge"): Promise<string
   } catch {
   }
   try {
-    const result = await execFileAsync("reg.exe", ["query", appPathKey, "/ve"], { windowsHide: true })
+    const result = await execFileAsync("reg.exe", ["query", appPathKey, "/ve"], { windowsHide: true, timeout: 5000 })
     const match = result.stdout.match(/REG_SZ\s+(.+)\s*$/im)
     if (match?.[1]) candidates.unshift(match[1].trim())
   } catch {
   }
   try {
     const machineKey = appPathKey.replace(/^HKCU\\/, "HKLM\\")
-    const result = await execFileAsync("reg.exe", ["query", machineKey, "/ve"], { windowsHide: true })
+    const result = await execFileAsync("reg.exe", ["query", machineKey, "/ve"], { windowsHide: true, timeout: 5000 })
     const match = result.stdout.match(/REG_SZ\s+(.+)\s*$/im)
     if (match?.[1]) candidates.unshift(match[1].trim())
   } catch {

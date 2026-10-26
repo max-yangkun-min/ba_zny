@@ -14,6 +14,8 @@ func processAlive(pid int) bool {
 	if err != nil {
 		return false
 	}
-	syscall.CloseHandle(h)
-	return true
+	defer syscall.CloseHandle(h)
+	// An exited process remains openable while another handle still owns it.
+	var exitCode uint32
+	return syscall.GetExitCodeProcess(h, &exitCode) == nil && exitCode == 259 // STILL_ACTIVE
 }

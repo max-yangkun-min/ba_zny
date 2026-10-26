@@ -1,6 +1,6 @@
 {
   "name": "@agent/personal-agent-desktop",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "Personal Agent Windows \u5ba2\u6237\u7aef",
   "main": "dist/main.cjs",

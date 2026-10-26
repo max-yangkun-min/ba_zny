@@ -13,6 +13,9 @@ ipcMain.handle = (name, listener) => { handlers.set(name, listener); return hand
 let fetchStarted;
 const started = new Promise(resolve => { fetchStarted = resolve; });
 let aborted = false;
+let stallPage = false;
+let navigationStarted;
+const stalledNavigation = new Promise(resolve => { navigationStarted = resolve; });
 global.fetch = (_url, options) => new Promise((_resolve, reject) => {
   fetchStarted();
   options.signal.addEventListener('abort', () => {
@@ -25,6 +28,7 @@ const server = http.createServer((req, res) => {
   res.setHeader('content-type', 'application/json');
   if (req.url === '/api/desktop/config') res.end(JSON.stringify({ baUrl: `http://127.0.0.1:${server.address().port}` }));
   else if (req.url === '/api/auth/me') res.end('{"user":null}');
+  else if (stallPage) navigationStarted();
   else { res.setHeader('content-type', 'text/html'); res.end('<h1>PA control fixture</h1>'); }
 });
 const bounded = promise => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('update blocked local control queue')), 1500))]);
@@ -45,8 +49,13 @@ server.listen(0, '127.0.0.1', () => {
     await bounded(handlers.get('pa:pause')(event));
     await bounded(check);
     console.log('control-responsive');
-    app.on('will-quit', () => { assert.ok(aborted, 'quit must cancel pending update'); server.close(); console.log('quit-cancel-verified'); });
+    stallPage = true;
+    const retry = handlers.get('pa:retry')(event);
+    void retry.catch(() => undefined);
+    await bounded(stalledNavigation);
+    app.on('will-quit', () => { assert.ok(aborted, 'quit must cancel pending update'); server.closeAllConnections(); server.close(); console.log('quit-cancel-verified'); });
     app.quit();
+    await bounded(retry);
   }).catch(error => { console.error(error.message); app.exit(2); });
 });
 setTimeout(() => { console.error('smoke deadline exceeded'); app.exit(3); }, 15000).unref();

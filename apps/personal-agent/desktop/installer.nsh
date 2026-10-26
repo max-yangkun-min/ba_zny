@@ -1,3 +1,5 @@
+!include "${__FILEDIR__}\..\..\..\scripts\client-distribution\installer-finish.nsh"
+
 !macro customUnInstall
   ; NSIS also runs this hook while replacing an older installation.
   ${IfNot} ${isUpdated}

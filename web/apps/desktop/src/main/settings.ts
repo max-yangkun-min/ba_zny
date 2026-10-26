@@ -2,7 +2,7 @@ import { app, shell } from "electron"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
-export const DEFAULT_SERVER_URL = "https://agent.bladeai.com.cn"
+export const DEFAULT_SERVER_URL = "https://agent.preview.bladeai.com.cn"
 
 const SETTINGS_FILE = "settings.json"
 
