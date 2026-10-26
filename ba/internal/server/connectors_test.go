@@ -23,6 +23,7 @@ import (
 func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()
+	fixture := "../../../tests/fixtures/connectors/erpnext"
 	db, err := sql.Open("sqlite", filepath.Join(base, "state.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +47,7 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := filepath.Join(base, "users/alice")
-	if err := os.CopyFS(filepath.Join(home, ".blade/connectors/erpnext"), os.DirFS("../../../builtin/connectors/erpnext")); err != nil {
+	if err := os.CopyFS(filepath.Join(home, ".blade/connectors/erpnext"), os.DirFS(fixture)); err != nil {
 		t.Fatal(err)
 	}
 	personalManifest := filepath.Join(home, ".blade/connectors/erpnext/plugin.json")
@@ -62,8 +63,12 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	if err := os.WriteFile(personalManifest, personalRaw, 0600); err != nil {
 		t.Fatal(err)
 	}
+	builtin := filepath.Join(base, "builtin")
+	if err := os.CopyFS(filepath.Join(builtin, "erpnext"), os.DirFS(fixture)); err != nil {
+		t.Fatal(err)
+	}
 	store := &sessionmcp.Store{DB: db, Workspace: base, Config: pluginConfigurationProvider{config}, Connections: config,
-		Local: &sessionmcp.LocalConnectors{BuiltinRoot: "../../../builtin/connectors", CacheRoot: filepath.Join(base, "cache"), UserHome: func(_ context.Context, user string) (string, error) { return filepath.Join(base, "users", user), nil }},
+		Local: &sessionmcp.LocalConnectors{BuiltinRoot: builtin, CacheRoot: filepath.Join(base, "cache"), UserHome: func(_ context.Context, user string) (string, error) { return filepath.Join(base, "users", user), nil }},
 	}
 	connections := 0
 	logouts := 0
@@ -129,7 +134,7 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 		return response
 	}
 	stage := filepath.Join(home, ".blade/connectors/.save-test1234")
-	if err := os.CopyFS(stage, os.DirFS("../../../builtin/connectors/erpnext")); err != nil {
+	if err := os.CopyFS(stage, os.DirFS(fixture)); err != nil {
 		t.Fatal(err)
 	}
 	call("POST", connectorPackageValidationPath, "", "", `{"directory":".save-test1234","name":"erpnext"}`, 200)
@@ -346,7 +351,7 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	}
 	// Public packages may omit config entirely or explicitly declare no fields.
 	publicRoot := filepath.Join(home, ".blade/connectors/public")
-	if err := os.CopyFS(publicRoot, os.DirFS("../../../builtin/connectors/erpnext")); err != nil {
+	if err := os.CopyFS(publicRoot, os.DirFS(fixture)); err != nil {
 		t.Fatal(err)
 	}
 	manifestPath := filepath.Join(publicRoot, "plugin.json")

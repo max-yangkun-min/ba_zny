@@ -37,7 +37,7 @@ func TestConnectorAuthorizationSurvivesCodeUpdatesAndUpgrade(t *testing.T) {
 		t.Run(change.name, func(t *testing.T) {
 			base := t.TempDir()
 			root := filepath.Join(base, "builtin", "erpnext")
-			if err := os.CopyFS(root, os.DirFS("../../../../builtin/connectors/erpnext")); err != nil {
+			if err := os.CopyFS(root, os.DirFS("../../../../tests/fixtures/connectors/erpnext")); err != nil {
 				t.Fatal(err)
 			}
 			if change.name == "remote-adapter-endpoint" {

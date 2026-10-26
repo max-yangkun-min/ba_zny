@@ -33,7 +33,7 @@ def test_save_and_update_confirm_discovery_without_connecting(tmp_path):
     thread.start()
     try:
         source = tmp_path / "package"
-        shutil.copytree(ROOT / "builtin/connectors/erpnext", source)
+        shutil.copytree(ROOT / "tests/fixtures/connectors/erpnext", source)
         env = {**os.environ, "HOME": str(tmp_path / "home"), "BLADE_API_URL": f"http://127.0.0.1:{server.server_port}", "BLADE_API_TOKEN": "test-only-identity"}
         for _ in range(2):
             result = subprocess.run([sys.executable, str(SCRIPT), str(source)], env=env, text=True, capture_output=True, timeout=15)
@@ -52,7 +52,7 @@ def test_save_and_update_confirm_discovery_without_connecting(tmp_path):
 
 def test_save_rejects_links_before_replacing_existing_package(tmp_path):
     source = tmp_path / "package"
-    shutil.copytree(ROOT / "builtin/connectors/erpnext", source)
+    shutil.copytree(ROOT / "tests/fixtures/connectors/erpnext", source)
     (source / "linked-secret").symlink_to("plugin.json")
     home = tmp_path / "home"
     target = home / ".blade/connectors/erpnext"
@@ -66,7 +66,7 @@ def test_save_rejects_links_before_replacing_existing_package(tmp_path):
 @pytest.mark.parametrize("invalid", ["missing_operations", "null_operations", "global_scope", "http_server", "duplicate_reference"])
 def test_invalid_runtime_contract_never_replaces_working_package(tmp_path, invalid):
     source = tmp_path / "package"
-    shutil.copytree(ROOT / "builtin/connectors/erpnext", source)
+    shutil.copytree(ROOT / "tests/fixtures/connectors/erpnext", source)
     manifest = json.loads((source / "plugin.json").read_text())
     extension = manifest["extensions"]["cn.com.bladeai.agent"]
     if invalid == "missing_operations":
@@ -106,7 +106,7 @@ def test_runtime_validation_rejection_preserves_existing_package(tmp_path):
     thread.start()
     try:
         source = tmp_path / "package"
-        shutil.copytree(ROOT / "builtin/connectors/erpnext", source)
+        shutil.copytree(ROOT / "tests/fixtures/connectors/erpnext", source)
         home = tmp_path / "home"
         target = home / ".blade/connectors/erpnext"
         target.mkdir(parents=True)
@@ -127,7 +127,7 @@ def test_runtime_validation_rejection_preserves_existing_package(tmp_path):
 @pytest.mark.parametrize("field", ["session_cookie", "authCookie", "cookie_header", "sessioncookie", "authcookie", "cookiejar"])
 def test_generated_cookie_inputs_are_rejected(tmp_path, field):
     source = tmp_path / "package"
-    shutil.copytree(ROOT / "builtin/connectors/erpnext", source)
+    shutil.copytree(ROOT / "tests/fixtures/connectors/erpnext", source)
     manifest = json.loads((source / "plugin.json").read_text())
     config = manifest["extensions"]["cn.com.bladeai.agent"]["config"]
     config["fields"][field] = {"scope": "personal", "secret": True}

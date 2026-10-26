@@ -15,7 +15,7 @@ func TestLocalConnectorSnapshotIsolationAndUpdates(t *testing.T) {
 	base := t.TempDir()
 	homes := filepath.Join(base, "homes")
 	builtin := filepath.Join(base, "builtin")
-	fixture := "../../../../builtin/connectors/erpnext"
+	fixture := "../../../../tests/fixtures/connectors/erpnext"
 	for _, destination := range []string{filepath.Join(homes, "alice", ".blade/connectors/erpnext"), filepath.Join(builtin, "erpnext")} {
 		if err := os.CopyFS(destination, os.DirFS(fixture)); err != nil {
 			t.Fatal(err)
@@ -95,7 +95,7 @@ func TestConnectorNamespacesAndLongSlugs(t *testing.T) {
 func TestConnectorListSurfacesCacheFailureAndReusesSnapshot(t *testing.T) {
 	base := t.TempDir()
 	builtin := filepath.Join(base, "builtin")
-	if err := os.CopyFS(filepath.Join(builtin, "erpnext"), os.DirFS("../../../../builtin/connectors/erpnext")); err != nil {
+	if err := os.CopyFS(filepath.Join(builtin, "erpnext"), os.DirFS("../../../../tests/fixtures/connectors/erpnext")); err != nil {
 		t.Fatal(err)
 	}
 	// Invalid declarations stay local to one entry.
@@ -136,7 +136,7 @@ func TestConnectorListSurfacesCacheFailureAndReusesSnapshot(t *testing.T) {
 
 func TestStorePluginsKeepIgnoringConnectorExtension(t *testing.T) {
 	root := t.TempDir()
-	if err := os.CopyFS(root, os.DirFS("../../../../builtin/connectors/erpnext")); err != nil {
+	if err := os.CopyFS(root, os.DirFS("../../../../tests/fixtures/connectors/erpnext")); err != nil {
 		t.Fatal(err)
 	}
 	ordinary, err := LoadPackage(root, "erpnext")
@@ -156,7 +156,7 @@ func TestConnectorEntryBudgetRejectsBeforeCacheMaterialization(t *testing.T) {
 	base := t.TempDir()
 	builtin := filepath.Join(base, "builtin")
 	source := filepath.Join(builtin, "erpnext")
-	if err := os.CopyFS(source, os.DirFS("../../../../builtin/connectors/erpnext")); err != nil {
+	if err := os.CopyFS(source, os.DirFS("../../../../tests/fixtures/connectors/erpnext")); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < maxConnectorEntries; i++ {

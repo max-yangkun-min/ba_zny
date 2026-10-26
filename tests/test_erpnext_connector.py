@@ -6,7 +6,7 @@ import pytest
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location(
-    "erpnext_connector", Path(__file__).resolve().parents[1] / "builtin/connectors/erpnext/server.py"
+    "erpnext_connector", Path(__file__).resolve().parents[1] / "tests/fixtures/connectors/erpnext/server.py"
 )
 assert spec and spec.loader
 connector = importlib.util.module_from_spec(spec)
