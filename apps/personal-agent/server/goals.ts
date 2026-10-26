@@ -13,7 +13,7 @@ export const goalInput = goalFields.extend({
   description: goalFields.shape.description.default(''), deadline: goalFields.shape.deadline.default(null),
   status: goalFields.shape.status.default('active'),
 });
-export const goalOrigin = z.enum(['user', 'ai']).default('ai').describe('user 表示按用户明确要求，ai 表示 AI 主动决定；主动助理始终记为 ai。');
+export const goalOrigin = z.enum(['user', 'ai']).default('ai').describe('user 表示按用户明确要求，ai 表示 AI 主动决定。');
 export const goalActivityInput = z.object({
   summary: z.string().trim().min(1).max(4000),
   taskIds: z.array(z.uuid()).max(20).default([]),

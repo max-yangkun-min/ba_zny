@@ -63,6 +63,7 @@ test('目标工具按用户和角色隔离，写入/内部投递幂等，重置�
     s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'proactive-ba', proactive.id);
     const proactiveTools = conversationTools(s.engine, proactive);
     assert.deepEqual(proactiveTools.map(t => t.name), [...PROACTIVE_TOOLS]);
+    for (const name of ['goal_create', 'goal_update', 'goal_delete']) assert.ok(!proactiveTools.some(t => t.name === name));
     const worker = s.store.createConversation('alice', '执行', 'worker-task');
     assert.ok(!conversationTools(s.engine, worker).some(t => t.name.startsWith('goal_') || t.name === 'send_to_main'));
     const send = proactiveTools.find(t => t.name === 'send_to_main')!;
@@ -122,6 +123,29 @@ test('无目标且无新增交互或不活跃时跳过；七天边界、两小�
   } finally { s.close(); }
 });
 
+test('有进行中目标且无新增交互仍继续唤醒，只注入目标与交互，不携带工作目录', async () => {
+  const s = setup();
+  try {
+    const at = Date.now(); input(s, 'alice', at);
+    s.engine.delegation.delegate('alice', { title: '无关的软件工厂改造', instruction: '等待用户确认方案' });
+    const conversation = start(s, at), saved = state(s);
+    const payload = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', saved.command_id).payload);
+    payload.prepared = { requestId: 'completed-research' };
+    s.store.run("UPDATE commands SET status='sent',payload=? WHERE id=?", JSON.stringify(payload), saved.command_id);
+    const session = { getState: () => ({ status: 'completed', isStreaming: false, queue: { items: [] }, lastRun: { runId: 'research-run', status: 'completed' } }), getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: 'research-run' }) } as unknown as AgentSession;
+    assert.equal(await s.engine.proactive.settle(conversation, session), true);
+    s.engine.proactive.tick('alice', at + PROACTIVE_INTERVAL * 2);
+    const next = state(s);
+    assert.ok(next.command_id);
+    assert.equal(next.conversation_id, conversation.id);
+    assert.equal(next.through, saved.through);
+    const wake = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', next.command_id).payload);
+    snapshotContextAttachments(wake.contextAttachments);
+    assert.deepEqual(wake.contextAttachments.map((item: { id: string }) => item.id), ['proactive-goals', 'proactive-interactions']);
+    assert.ok(!JSON.stringify(wake).includes('无关的软件工厂改造'));
+  } finally { s.close(); }
+});
+
 test('冻结增量边界，重启沿用同一会话/请求；成功才推进游标，失败重读', async () => {
   const s = setup();
   try {
@@ -130,7 +154,9 @@ test('冻结增量边界，重启沿用同一会话/请求；成功才推进游�
     const command = s.store.get<any>('SELECT * FROM commands WHERE id=?', saved.command_id);
     const payload = JSON.parse(command.payload);
     snapshotContextAttachments(payload.contextAttachments);
-    assert.match(payload.contextAttachments[0].content, /准备行业分享/);
+    assert.match(payload.contextAttachments[0].content, /## 准备行业分享/);
+    assert.match(payload.contextAttachments[0].content, /### 目标说明\n关注有依据的新资料/);
+    assert.match(payload.contextAttachments[0].content, /### 近期记录\n- .*目标变更：用户希望准备分享/);
     assert.match(payload.contextAttachments[1].content, /我想准备分享/);
     s.store.insertMessage('alice', 'user', '后来追加的信息', []);
     payload.prepared = { requestId: 'accepted-check' };
@@ -216,24 +242,22 @@ test('Engine 沿用 SDK 配置与可靠请求发送，确认本轮完成后释�
   } finally { s.close(); }
 });
 
-test('主动助理维护目标固定标 AI；main 代用户来源独立；归档恢复、快照和分页保留历史', async () => {
+test('main 管理目标保留用户与 AI 来源；归档恢复、快照和分页保留历史', async () => {
   const s = setup();
   try {
     s.store.insertMessage('alice', 'user', '我最近要准备海外客户接待', []);
-    const conversation = start(s);
-    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'proactive-ba', conversation.id);
-    const tools = conversationTools(s.engine, conversation);
-    const context = { sessionId: 'proactive-ba', signal: new AbortController().signal };
+    const tools = conversationTools(s.engine, s.main);
+    const context = { sessionId: 'main-ba', signal: new AbortController().signal };
     const call = async (name: string, input: Record<string, unknown>) => {
       const result = await tools.find(tool => tool.name === name)!.handler(input, context);
       assert.equal(result.isError, undefined, JSON.stringify(result));
       return result.structuredContent as any;
     };
-    const created = await call('goal_create', { requestId: 'ai-create-goal', title: '准备海外客户接待', origin: 'user', reason: '近期多次讨论客户接待，提炼为持续目标' });
+    const created = await call('goal_create', { requestId: 'ai-create-goal', title: '准备海外客户接待', origin: 'ai', reason: '近期多次讨论客户接待，提炼为持续目标' });
     const goalId = created.goal.id;
     assert.equal(created.goal.last_modified_origin, 'ai');
     const first = s.engine.goals.timeline('alice', goalId).items[0];
-    assert.equal(first.origin, 'ai'); assert.equal(first.actor, 'proactive');
+    assert.equal(first.origin, 'ai'); assert.equal(first.actor, 'main');
     assert.equal(first.before, null); assert.equal(first.after?.title, created.goal.title);
     const update = { requestId: 'ai-update-goal', id: goalId, description: '准备英语接待练习', origin: 'user', reason: '新增对话明确接待使用英语' };
     const changed = await call('goal_update', update);
@@ -330,7 +354,7 @@ test('业务时间线由 display 与工作动态同批提交，引用失败不�
   } finally { s.close(); }
 });
 
-test('无目标但新增用户交互仍可发现目标；读完后跳过空检查，助手消息不续醒', async () => {
+test('无目标但新增用户交互仍可检查；读完后跳过空检查，助手消息不续醒', async () => {
   const s = setup();
   try {
     const at = Date.now();

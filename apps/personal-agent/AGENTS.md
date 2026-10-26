@@ -12,4 +12,4 @@ PA 与 BA 独立发布。PA 镜像使用同一源码提交的 workspace SDK。
 具体版本、tag、镜像与发布步骤只维护在根 [release Skill](../../.claude/skills/release/SKILL.md)，构建定义见
 [personal-agent-image-release.yml](../../.github/workflows/personal-agent-image-release.yml)。
 
-四个角色的职责与展示所有权见 [README 的智能体分工](README.md#智能体分工)。目标现状与进展由 display 根据 main/worker 的实质结果整理，不消费 proactive 的内部探索和建议，proactive 只探索、维护目标和触发 main；不要在各执行角色中重复维护展示。
+四个角色的职责与展示所有权见 [README 的智能体分工](README.md#智能体分工)。目标现状与进展由 display 根据 main/worker 的实质结果整理，不消费 proactive 的内部探索和建议，目标由 main 管理，proactive 只围绕已有目标调研并触发 main；不要在各执行角色中重复维护展示。

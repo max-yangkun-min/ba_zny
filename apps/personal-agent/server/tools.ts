@@ -159,24 +159,26 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     return tools;
   }
   if (conversation.role === 'main' || conversation.role === 'proactive') {
-    const source = (origin: 'user' | 'ai') => ({ origin, actor: conversation.role === 'proactive' ? 'proactive' as const : 'main' as const, conversationId: conversation.id });
-    const change = { requestId, origin: goalOrigin, reason: z.string().trim().min(1).max(2000).describe('本次变更原因，保留用户原意或说明 AI 判断的依据') };
     registerTool('goal_list', { description: '查看用户目标，默认不含已归档目标；includeArchived=true 可查找并恢复。设定或调整前先查已有目标，避免重复创建。', inputSchema: { includeArchived: z.boolean().default(false) } },
       input => result(async () => ({ goals: engine.goals.list(conversation.owner, input.includeArchived) })));
     registerTool('goal_get', { description: '读取目标完整说明与最近一次变更来源，也可读取已归档目标。业务进展用 goal_timeline。', inputSchema: { id: z.uuid() } },
       input => result(async () => ({ goal: engine.goals.get(conversation.owner, input.id) })));
-    registerTool('goal_create', { description: '用户要求或根据交互发现值得长期关注的结果时创建；记录用户想达到的结果、必要背景、真实约束和明确期限，不自动拆任务。参考方向不是穷尽范围，不把 AI 提出的技术方案或细碎步骤变成目标限制。main 按用户明确要求时 origin=user，主动调整用 ai；proactive 始终标 AI。提供 reason，变更会自动留审计。目标不授予外部业务操作的新授权。', inputSchema: { ...change, ...goalInput.shape } },
-      (input, signal) => result(() => execute('goal_create', input, signal, () => () => ({ goal: engine.goals.create(conversation.owner, input, source(input.origin), input.reason) }))));
-    registerTool('goal_update', { description: '按用户要求或新交互调整目标。暂停 paused、完成 completed、恢复 active；deadline=null 清除期限。main 代用户执行用 origin=user，AI 主动调整用 ai；proactive 固定标 AI。提供原因，自动保存前后内容；没变化不写流水。', inputSchema: { ...change, id: z.uuid(), ...goalUpdateInput.shape } },
-      (input, signal) => result(() => execute('goal_update', input, signal, () => () => ({ goal: engine.goals.update(conversation.owner, input.id, input, source(input.origin), input.reason) }))));
-    registerTool('goal_delete', { description: '不再需要的目标做归档，保留全部时间线；goal_update(status=active) 可恢复。main 标明用户要求或 AI 主动的 origin，proactive 固定标 AI；必须说明原因。', inputSchema: { ...change, id: z.uuid() } },
-      (input, signal) => result(() => execute('goal_delete', input, signal, () => () => ({ goal: engine.goals.update(conversation.owner, input.id, { status: 'archived' }, source(input.origin), input.reason) }))));
+    if (conversation.role === 'main') {
+      const source = (origin: 'user' | 'ai') => ({ origin, actor: 'main' as const, conversationId: conversation.id });
+      const change = { requestId, origin: goalOrigin, reason: z.string().trim().min(1).max(2000).describe('本次变更原因，保留用户原意或说明 AI 判断的依据') };
+      registerTool('goal_create', { description: '用户要求或根据交互发现值得长期关注的结果时创建；记录用户想达到的结果、必要背景、真实约束和明确期限，不自动拆任务。参考方向不是穷尽范围，不把 AI 提出的技术方案或细碎步骤变成目标限制。main 按用户明确要求时 origin=user，主动调整用 ai。提供 reason，变更会自动留审计。目标不授予外部业务操作的新授权。', inputSchema: { ...change, ...goalInput.shape } },
+        (input, signal) => result(() => execute('goal_create', input, signal, () => () => ({ goal: engine.goals.create(conversation.owner, input, source(input.origin), input.reason) }))));
+      registerTool('goal_update', { description: '按用户要求或新交互调整目标。暂停 paused、完成 completed、恢复 active；deadline=null 清除期限。main 代用户执行用 origin=user，AI 主动调整用 ai。提供原因，自动保存前后内容；没变化不写流水。', inputSchema: { ...change, id: z.uuid(), ...goalUpdateInput.shape } },
+        (input, signal) => result(() => execute('goal_update', input, signal, () => () => ({ goal: engine.goals.update(conversation.owner, input.id, input, source(input.origin), input.reason) }))));
+      registerTool('goal_delete', { description: '不再需要的目标做归档，保留全部时间线；goal_update(status=active) 可恢复。main 标明用户要求或 AI 主动的 origin；必须说明原因。', inputSchema: { ...change, id: z.uuid() } },
+        (input, signal) => result(() => execute('goal_delete', input, signal, () => () => ({ goal: engine.goals.update(conversation.owner, input.id, { status: 'archived' }, source(input.origin), input.reason) }))));
+    }
     registerTool('goal_timeline', { description: '分页查看目标变更与展示智能体整理的实际进展。按新到旧返回，nextCursor 作为下一页 before。引用消息提供预览，完整原文用 query_work_records 查询；不重复记录同一进展。', inputSchema: { id: z.uuid(), before: z.number().int().positive().optional(), limit: z.number().int().min(1).max(50).default(20) } },
       input => result(async () => engine.goals.timeline(conversation.owner, input.id, input.before, input.limit)));
   }
   if (conversation.role === 'proactive') {
     registerTool('send_to_main', {
-      description: '向主助手提供有实际价值的目标推进机会。写明事实、依据和建议目标；不是用户新授权，不汇报例行检查。相同动作重试复用 requestId。',
+      description: '向主助手提供有实际价值的目标推进机会。只投递与所选目标直接相关的新事实，写明来源、对目标的影响和建议；无关发现不强行关联。不是用户新授权，不汇报例行检查。相同动作重试复用 requestId。',
       inputSchema: { requestId, goalId: z.uuid(), content: z.string().trim().min(1).max(16000) },
     }, (input, signal) => result(() => execute('send_to_main', input, signal, () => () => {
       const goal = engine.goals.get(conversation.owner, input.goalId);
@@ -322,4 +324,4 @@ export const WORKER_TOOLS = ['send_user_message', ...EMAIL_TOOLS, 'schedule_stop
 
 export const DISPLAY_TOOLS = ['query_work_records', 'update_work_activities'] as const;
 
-export const PROACTIVE_TOOLS = ['query_work_records', 'goal_list', 'goal_get', 'goal_create', 'goal_update', 'goal_delete', 'goal_timeline', 'send_to_main'] as const;
+export const PROACTIVE_TOOLS = ['query_work_records', 'goal_list', 'goal_get', 'goal_timeline', 'send_to_main'] as const;
