@@ -4,9 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       native:
-        description: '同时验证全量原生交付（源码全量门禁默认执行）'
+        description: '执行完整回归，并可选验证全量原生交付'
         type: boolean
         default: false
+  schedule:
+    # 每天北京时间 03:00，在 main 上集中回归。
+    - cron: '0 19 * * *'
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened]
@@ -20,291 +23,74 @@ env:
   NODE_VERSION: "24"
 
 jobs:
-  changes:
+  quick-checks:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
-      pull-requests: read
-    outputs:
-      python: ${{ github.event_name == 'workflow_dispatch' && 'true' || (steps.filter.outputs.python_backend == 'true' || steps.filter.outputs.python_sdk == 'true') && 'true' || 'false' }}
-      python_backend: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.python_backend }}
-      python_shards: ${{ (github.event_name == 'workflow_dispatch' || steps.filter.outputs.python_backend == 'true') && '[1,2,3,4,5,6]' || '[1]' }}
-      native: ${{ github.event_name == 'workflow_dispatch' && (inputs.native && 'true' || 'false') || steps.filter.outputs.native }}
-      web: ${{ github.event_name == 'workflow_dispatch' && 'true' || (steps.filter.outputs.web == 'true' || steps.filter.outputs.lint_config == 'true') && 'true' || 'false' }}
-      lint_only: ${{ steps.filter.outputs.lint_config == 'true' && steps.filter.outputs.web != 'true' && 'true' || 'false' }}
-      mobile: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.mobile }}
-      client: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.client }}
-      react: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.react }}
-      vue: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.vue }}
-      preview: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.preview }}
-      web_host: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.web_host }}
-      extension: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.extension }}
-      protocol: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.protocol }}
-      cli: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.cli }}
-      browserd: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.browserd }}
-      ba: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.ba }}
-      history_windows: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.history_windows }}
-      sdk_embed: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.sdk_embed }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
       - uses: ./.github/actions/documentation-only
         id: docs
-      - uses: dorny/paths-filter@v3
-        if: github.event_name == 'pull_request' && steps.docs.outputs.only != 'true'
-        id: filter
+      - name: Check patch whitespace
+        run: git diff --check HEAD^1 HEAD
+      - uses: astral-sh/setup-uv@v5
+        if: steps.docs.outputs.only != 'true'
         with:
-          filters: |
-            # Python SDK 的生产消费者只有 SDK 自身及四个 Python 集成套件。
-            # 后端/共享 fixture 改动仍走六片完整集合。
-            python_sdk:
-              - 'agent-kit-python/**'
-              - 'scripts/sdk_headless_scenarios.py'
-            python_backend:
-              - 'conftest.py'
-              - 'configs/**'
-              - 'core/**'
-              - 'cicd/Dockerfile'
-              - 'cicd/Dockerfile.release'
-              - 'cicd/Dockerfile.release.dockerignore'
-              - 'host/**'
-              - 'local_check.sh'
-              - 'scripts/build_native_extensions.py'
-              - 'scripts/build_serif_subset.py'
-              - 'scripts/check_test_shards.py'
-              - 'scripts/check_native_extensions.sh'
-              - 'scripts/compact_test_durations.py'
-              - 'server/**'
-              - 'tests/**'
-              - 'pyproject.toml'
-              - 'uv.lock'
-              - 'pyrightconfig.json'
-              - '.githooks/pre-commit'
-              - '.github/workflows/ci.yml'
-              - '.test_durations'
-            # 普通 Python 改动由源码模式测试覆盖。全量原生化只验证构建、源码保护、
-            # ABI/依赖和 native runtime 兼容性相关变更；release 仍会全量编译交付产物。
-            native:
-              - 'cicd/Dockerfile'
-              - 'cicd/Dockerfile.release'
-              - 'cicd/Dockerfile.release.dockerignore'
-              - 'core/src/**/__init__.py'
-              - 'core/src/blade_agent/core/_native_compat.py'
-              - 'host/src/**/__init__.py'
-              - 'host/src/blade_agent/host/execution/langchain_runner.py'
-              - 'host/src/blade_agent/host/skills/legacy_mcp_adapter.py'
-              - 'host/src/blade_agent/host/tokenize/data/**'
-              - 'server/src/**/__init__.py'
-              - 'server/src/blade_agent/server/scripts/**'
-              - 'scripts/build_native_extensions.py'
-              - 'scripts/check_native_extensions.sh'
-              - 'pyproject.toml'
-              - 'uv.lock'
-            # 根 lint 策略只验证 lint；不启动不消费该配置的单测/构建。
-            lint_config:
-              - 'web/biome.json'
-              - 'web/eslint.config.mjs'
-            # 宿主与共享包按真实消费者选择；后端协议单独检查，不构建所有应用。
-            web:
-              - '.github/workflows/app-image-release.yml'
-              - '.github/workflows/dev-image-release.yml'
-              - 'web/apps/web/**'
-              - 'web/apps/mobile/**'
-              - 'web/packages/**'
-              - 'browser-extension/**'
-              - 'scripts/prepare-sdk-publish*.mjs'
-              - 'scripts/check-sdk-pack.mjs'
-              - 'scripts/examples-pack.mjs'
-              - 'scripts/stamp-browser-extension-version.mjs'
-              - 'scripts/build_serif_subset.py'
-              - 'web/package.json'
-              - 'web/pnpm-lock.yaml'
-              - 'web/pnpm-workspace.yaml'
-              - 'web/tsconfig.base.json'
-              - 'web/scripts/**'
-              - '.github/workflows/ci.yml'
-            mobile:
-              - '.github/workflows/app-image-release.yml'
-              - '.github/workflows/dev-image-release.yml'
-              - 'web/apps/mobile/**'
-              - 'web/package.json'
-              - 'web/pnpm-lock.yaml'
-              - 'web/pnpm-workspace.yaml'
-              - 'web/tsconfig.base.json'
-              - 'web/scripts/**'
-              - '.github/workflows/ci.yml'
-            client:
-              - '.github/workflows/app-image-release.yml'
-              - '.github/workflows/dev-image-release.yml'
-              - 'web/packages/agent-client/**'
-              - 'scripts/prepare-sdk-publish*.mjs'
-              - 'scripts/check-sdk-pack.mjs'
-              - 'scripts/examples-pack.mjs'
-              - 'web/package.json'
-              - 'web/pnpm-lock.yaml'
-              - 'web/pnpm-workspace.yaml'
-              - 'web/tsconfig.base.json'
-              - 'web/scripts/**'
-              - '.github/workflows/ci.yml'
-            react:
-              - '.github/workflows/app-image-release.yml'
-              - '.github/workflows/dev-image-release.yml'
-              - 'web/packages/agent-client/**'
-              - 'web/packages/agent-react/**'
-              - 'web/packages/ui/**'
-              - 'scripts/prepare-sdk-publish*.mjs'
-              - 'scripts/examples-pack.mjs'
-              - 'web/package.json'
-              - 'web/pnpm-lock.yaml'
-              - 'web/pnpm-workspace.yaml'
-              - 'web/tsconfig.base.json'
-              - 'web/scripts/**'
-              - '.github/workflows/ci.yml'
-            vue:
-              - '.github/workflows/app-image-release.yml'
-              - '.github/workflows/dev-image-release.yml'
-              - 'web/packages/agent-client/**'
-              - 'web/packages/agent-vue/**'
-              - 'scripts/prepare-sdk-publish*.mjs'
-              - 'scripts/examples-pack.mjs'
-              - 'web/package.json'
-              - 'web/pnpm-lock.yaml'
-              - 'web/pnpm-workspace.yaml'
-              - 'web/tsconfig.base.json'
-              - 'web/scripts/**'
-              - '.github/workflows/ci.yml'
-            preview:
-              - '.github/workflows/app-image-release.yml'
-              - '.github/workflows/dev-image-release.yml'
-              - 'web/packages/app-preview/**'
-              - 'web/package.json'
-              - 'web/pnpm-lock.yaml'
-              - 'web/pnpm-workspace.yaml'
-              - 'web/tsconfig.base.json'
-              - 'web/scripts/**'
-              - '.github/workflows/ci.yml'
-            web_host:
-              - '.github/workflows/app-image-release.yml'
-              - '.github/workflows/dev-image-release.yml'
-              - 'web/apps/web/**'
-              - 'web/packages/agent-client/**'
-              - 'web/packages/agent-react/**'
-              - 'web/packages/ui/**'
-              - 'web/packages/app-preview/**'
-              - 'web/packages/collab-editor/**'
-              - 'scripts/build_serif_subset.py'
-              - 'web/package.json'
-              - 'web/pnpm-lock.yaml'
-              - 'web/pnpm-workspace.yaml'
-              - 'web/tsconfig.base.json'
-              - 'web/scripts/**'
-              - '.github/workflows/ci.yml'
-            extension:
-              - '.github/workflows/app-image-release.yml'
-              - '.github/workflows/dev-image-release.yml'
-              - 'browser-extension/**'
-              - 'web/packages/agent-client/**'
-              - 'web/packages/agent-react/**'
-              - 'web/packages/ui/**'
-              - 'scripts/stamp-browser-extension-version.mjs'
-              - 'web/package.json'
-              - 'web/pnpm-lock.yaml'
-              - 'web/pnpm-workspace.yaml'
-              - 'web/tsconfig.base.json'
-              - 'web/scripts/**'
-              - '.github/workflows/ci.yml'
-            protocol:
-              - 'server/src/**'
-              - 'server/pyproject.toml'
-              - 'core/**'
-              - 'host/src/blade_agent/host/projections/**'
-              - 'host/src/blade_agent/host/skills/**'
-              - 'host/src/blade_agent/host/tool_host/**'
-              - 'host/pyproject.toml'
-              - 'configs/**'
-              - 'ba/internal/**'
-              - 'ba/go.mod'
-              - 'ba/go.sum'
-              - 'daemonrpc/**'
-              - 'go.work'
-              - 'web/packages/agent-client/**'
-              - 'tests/test_runner_history_parity.py'
-              - 'tests/test_runtime_env_crypto.py'
-              - 'tests/test_partner_skill_install.py'
-              - 'tests/_helpers/**'
-              - 'tests/conftest.py'
-              - 'conftest.py'
-              - 'pyproject.toml'
-              - 'uv.lock'
-              - '.github/actions/private-go/**'
-              - 'cicd/github-known-hosts'
-              - 'web/package.json'
-              - 'web/pnpm-lock.yaml'
-              - 'web/pnpm-workspace.yaml'
-              - 'web/tsconfig.base.json'
-              - 'web/scripts/**'
-              - '.github/workflows/ci.yml'
-            cli:
-              - '.github/actions/private-go/**'
-              - 'cicd/github-known-hosts'
-              - 'builtin/clis/blade-cli/**'
-              - 'daemonrpc/**'
-              - 'go.work'
-              - 'cicd/Dockerfile'
-              - 'cicd/Dockerfile.release'
-              - '.github/workflows/ci.yml'
-            browserd:
-              - '.github/actions/private-go/**'
-              - 'cicd/github-known-hosts'
-              - 'browserd/**'
-              - 'go.work'
-              - 'cicd/Dockerfile'
-              - 'cicd/Dockerfile.release'
-              - '.github/workflows/ci.yml'
-            ba:
-              - '.github/actions/private-go/**'
-              - 'cicd/github-known-hosts'
-              - 'ba/**'
-              - 'daemonrpc/**'
-              # RequiredRevision 把 Go 绑在 Alembic head 上，改迁移必须跑 ba 的测试
-              - 'server/alembic/versions/**'
-              - 'docker/runtime/blade-agent-go-routes.conf'
-              - 'docker/runtime/blade-agent-go-route-maps.conf'
-              - 'docker/runtime/entrypoint.sh'
-              - 'docker/runtime/nginx.conf.template'
-              - 'dev.sh'
-              - 'cicd/Dockerfile'
-              - 'cicd/Dockerfile.release'
-              - 'cicd/Dockerfile.release.dockerignore'
-              - 'go.work'
-              - '.github/workflows/ci.yml'
-            # Windows 实测 Python/Go 共用的历史侧车锁，不启动完整 server。
-            history_windows:
-              - '.github/actions/private-go/**'
-              - 'cicd/github-known-hosts'
-              - '.github/workflows/ci.yml'
-              - 'host/src/blade_agent/host/sessions/history_guard_windows.py'
-              - 'host/src/blade_agent/host/sessions/image_migration.py'
-              - 'host/pyproject.toml'
-              - 'scripts/check_windows_history_guard.py'
-              - 'ba/internal/host/sessions/**'
-              - 'ba/go.mod'
-              - 'ba/go.sum'
-            # IIFE 与 React 18 的实际输入：SDK、共享 UI、构建配置及锁文件。
-            # 新增 SDK workspace 依赖时须同步此列表；宿主页面不参与 IIFE 构建。
-            sdk_embed:
-              - 'builtin/clis/chrome-cli/**'
-              - 'web/packages/agent-client/**'
-              - 'web/packages/agent-react/**'
-              - 'web/packages/ui/**'
-              - 'web/e2e-sdk/**'
-              - 'web/package.json'
-              - 'web/pnpm-lock.yaml'
-              - 'web/pnpm-workspace.yaml'
-              - 'web/tsconfig.base.json'
-              - 'web/scripts/install-git-hooks.cjs'
-              - '.github/workflows/ci.yml'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Python lint without application dependencies
+        if: steps.docs.outputs.only != 'true'
+        run: |
+          uv sync --frozen --only-group dev
+          uv run --no-sync ruff check conftest.py core/src/ host/src/ server/src/ tests/ \
+            scripts/build_serif_subset.py scripts/check_test_shards.py scripts/compact_test_durations.py
+      - uses: pnpm/action-setup@v4
+        if: steps.docs.outputs.only != 'true'
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        if: steps.docs.outputs.only != 'true'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Web lint without application dependencies
+        if: steps.docs.outputs.only != 'true'
+        working-directory: web
+        run: |
+          pnpm --filter . install --frozen-lockfile --ignore-scripts
+          pnpm lint
+
+  changes:
+    # 本地按影响范围验证；云端完整回归只在每日或手动运行。
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      python: 'true'
+      python_backend: 'true'
+      web: 'true'
+      mobile: 'true'
+      client: 'true'
+      react: 'true'
+      vue: 'true'
+      preview: 'true'
+      web_host: 'true'
+      extension: 'true'
+      protocol: 'true'
+      cli: 'true'
+      browserd: 'true'
+      ba: 'true'
+      history_windows: 'true'
+      sdk_embed: 'true'
+      python_shards: '[1,2,3,4,5,6]'
+      native: ${{ github.event_name == 'schedule' || inputs.native }}
+      lint_only: 'false'
+    steps:
+      - run: echo 'Run the complete regression suite.'
 
   validate-cli:
     needs: changes
@@ -872,6 +658,7 @@ jobs:
   ci:
     name: ${{ github.event_name == 'pull_request' && 'ci' || 'manual-ci' }}
     needs:
+      - quick-checks
       - changes
       - validate-cli
       - validate-ba
@@ -889,6 +676,8 @@ jobs:
       - name: Enforce required CI gate
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          QUICK_RESULT: ${{ needs.quick-checks.result }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           CLI_SELECTED: ${{ needs.changes.outputs.cli }}
           BA_SELECTED: ${{ needs.changes.outputs.ba }}
@@ -912,6 +701,13 @@ jobs:
         run: |
           set -euo pipefail
 
+          if [ "$EVENT_NAME" = pull_request ]; then
+            if [ "$QUICK_RESULT" != success ]; then
+              echo "Quick checks must succeed, got $QUICK_RESULT"
+              exit 1
+            fi
+            exit 0
+          fi
           if [ "$CHANGES_RESULT" != success ]; then
             echo "Change selection did not succeed: $CHANGES_RESULT"
             exit 1

@@ -1,12 +1,8 @@
 name: Runtime model
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'ba/internal/runner/**'
-      - 'scripts/check_runtime_model.py'
-      - '.github/workflows/runtime-model.yml'
+  schedule:
+    - cron: '0 19 * * *'
   workflow_dispatch:
 
 permissions:

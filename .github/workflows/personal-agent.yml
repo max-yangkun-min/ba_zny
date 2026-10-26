@@ -2,23 +2,8 @@ name: Personal Agent
 
 on:
   workflow_dispatch:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'apps/personal-agent/**'
-      - '!apps/personal-agent/android/**'
-      - 'ba/**'
-      - 'go.work'
-      - 'go.work.sum'
-      - 'web/packages/agent-client/**'
-      - 'web/package.json'
-      - 'web/pnpm-lock.yaml'
-      - 'web/pnpm-workspace.yaml'
-      - 'web/tsconfig.base.json'
-      - 'web/scripts/install-git-hooks.cjs'
-      - '.github/actions/documentation-only/**'
-      - '.github/workflows/personal-agent.yml'
-      - '.github/workflows/personal-agent-image-release.yml'
+  schedule:
+    - cron: '0 19 * * *'
 
 concurrency:
   group: personal-agent-${{ github.event.pull_request.number || github.ref }}

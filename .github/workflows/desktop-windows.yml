@@ -1,27 +1,12 @@
 name: desktop-windows
 
-# Windows 桌面客户端构建：与 Web/镜像发布解耦，手动触发（或 PR 触达相关路径时
-# 只做构建验证）。正式发版走 release Skill 另行接，本 workflow 不挂 GitHub Release。
+# Windows 桌面客户端完整打包与安装验证：每日或手动触发。
+# 正式发版走 release Skill，本 workflow 不挂 GitHub Release。
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - 'scripts/client-distribution/**'
-      - 'web/apps/desktop/**'
-      - 'apps/personal-agent/desktop/**'
-      - 'web/package.json'
-      - 'web/tsconfig.base.json'
-      - 'web/scripts/install-git-hooks.cjs'
-      - 'web/pnpm-workspace.yaml'
-      - 'web/pnpm-lock.yaml'
-      - 'builtin/clis/blade-cli/**'
-      - 'daemonrpc/**'
-      - 'go.work'
-      - '.github/actions/private-go/**'
-      - 'cicd/github-known-hosts'
-      - '.github/actions/documentation-only/**'
-      - '.github/workflows/desktop-windows.yml'
+  schedule:
+    - cron: '0 19 * * *'
 
 concurrency:
   group: desktop-windows-${{ github.event.pull_request.number || github.ref }}

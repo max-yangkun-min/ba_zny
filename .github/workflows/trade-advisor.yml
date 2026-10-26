@@ -1,20 +1,9 @@
 name: Trade Advisor
 on:
   workflow_dispatch:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'apps/trade-advisor/**'
-      - 'web/packages/agent-client/**'
-      - 'web/packages/agent-react/**'
-      - 'web/packages/ui/**'
-      - 'web/package.json'
-      - 'web/tsconfig.base.json'
-      - 'web/scripts/install-git-hooks.cjs'
-      - 'web/pnpm-lock.yaml'
-      - 'web/pnpm-workspace.yaml'
-      - '.github/actions/documentation-only/**'
-      - '.github/workflows/trade-advisor.yml'
+  schedule:
+    - cron: '0 19 * * *'
+
 concurrency:
   group: trade-advisor-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
