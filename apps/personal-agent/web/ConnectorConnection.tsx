@@ -5,11 +5,10 @@ import { Modal } from './Modal';
 import './connectors.css';
 import { api } from './api';
 import { BrowserPanel } from './Browser';
+import { connectorForm, fieldType, type Property } from './connector-form';
 
 type View = Awaited<ReturnType<typeof api.connector.query>>;
-type Property = { type?: string | string[]; title?: string; description?: string; writeOnly?: boolean; enum?: unknown[]; default?: unknown; const?: unknown; properties?: unknown; items?: unknown; [key: string]: unknown };
 const pointer = (key: string) => '/' + key.replace(/~/g, '~0').replace(/\//g, '~1');
-const fieldType = (field: Property) => Array.isArray(field.type) ? field.type.find(t => t !== 'null') : field.type;
 
 export function ConnectorConnection({ name, label, onChanged, request = false, onRequestClose }: { name: string; label: string; request?: boolean; onRequestClose?: () => void; onChanged: () => Promise<unknown> }) {
   const view = useQuery({ queryKey: ['connector', name], queryFn: () => api.connector.query({ name }), retry: false, staleTime: 0 });
@@ -60,11 +59,7 @@ function ConnectionForm({ name, label, view, authorization, onClose, onReload, o
     catch { setError('登录窗口尚未关闭，请重试。'); }
   };
   const schema = view.config.schema ?? { type: 'object', properties: {} };
-  const properties = schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties) ? schema.properties as Record<string, Property> : {};
-  const fields = Object.entries(properties);
-  const required = Array.isArray(schema.required) ? schema.required as string[] : [];
-  // Do not silently drop composite schemas or interpret ambiguous secret structures.
-  const unsupported = ['oneOf', 'anyOf', 'allOf', '$ref', 'if', 'dependentSchemas', 'patternProperties'].some(k => k in schema) || fields.some(([, f]) => !f || typeof f !== 'object' || ['oneOf', 'anyOf', 'allOf', '$ref', 'if'].some(k => k in f) || (f.const === undefined && !['string', 'number', 'integer', 'boolean', 'object', 'array'].includes(fieldType(f) ?? '')) || (f.writeOnly && fieldType(f) !== 'string'));
+  const { fields, required, alternatives, unsupported } = connectorForm(schema);
   const fieldValue = (key: string, field: Property) => {
     if (Object.hasOwn(draft, key)) return draft[key];
     if (field.writeOnly) return '';
@@ -75,7 +70,7 @@ function ConnectionForm({ name, label, view, authorization, onClose, onReload, o
   const change = (key: string, value: string) => setDraft(old => ({ ...old, [key]: value }));
   return <Modal title={`连接 ${label}`} className={`connector-form-dialog ${authorization ? 'connector-browser-dialog' : ''}`} dismissible={!connect.isPending} onClose={close}>
     {authorization && <><p className="connector-action-note">在浏览器中完成登录或扫码，完成后点击“我已完成登录”。</p><BrowserPanel browser={authorization.browser} controlRef={control} onClose={() => { if (!connect.isPending) void close(); }} /></>}
-    {unsupported || view.config.state === 'error' ? <><p role="alert">此连接器的配置暂时无法在这里编辑，请联系管理员检查连接器配置。</p></> : <form onSubmit={async e => {
+    {unsupported || view.config.state === 'error' ? <><p role="alert">{view.config.state === 'error' ? '无法读取此连接器的配置，请让助手检查连接器后重试。' : '此连接方式暂不支持在这里填写，请让助手调整连接器配置后重试。'}</p></> : <form onSubmit={async e => {
       e.preventDefault(); setError('');
       const set: { path: string; value: any }[] = []; const remove: string[] = [];
       try {
@@ -94,6 +89,7 @@ function ConnectionForm({ name, label, view, authorization, onClose, onReload, o
       } catch (failure) { setError(failure instanceof SyntaxError ? '请检查 JSON 字段格式。' : failure instanceof Error ? failure.message : '连接未完成，请重试'); await onReload(); }
     }}>
       <p className="connector-form-intro">{fields.length ? '填写账号信息，验证通过后连接。已保存的密码或密钥留空即可保持不变。' : '无需填写账号，点击下方按钮验证连接。'}</p>
+      {alternatives && <p className="connector-action-note">以下任意一组填写完整即可：{alternatives.map(group => group.map(key => fields.find(([name]) => name === key)?.[1].title || key).join(' + ')).join('；或 ')}。</p>}
       {fields.map(([key, field]) => {
         if (field.const !== undefined) return null;
         const id = `connector-field-${key}`; const kind = fieldType(field); const value = fieldValue(key, field);
