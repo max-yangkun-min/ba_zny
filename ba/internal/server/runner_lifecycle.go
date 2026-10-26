@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"time"
 
@@ -66,7 +67,7 @@ func (m *RunnerMaintenance) DrainIdle(ctx context.Context) error {
 	var failures []error
 	for _, sid := range ids {
 		if err = m.Writes.DrainIdle(ctx, sid); err != nil {
-			failures = append(failures, err)
+			failures = append(failures, fmt.Errorf("drain idle session %s: %w", sid, err))
 		}
 	}
 	return errors.Join(failures...)
@@ -108,7 +109,7 @@ func (m *RunnerMaintenance) DetectOrphans(ctx context.Context, now time.Time) (i
 		}
 		if err != nil {
 			delete(m.absent, sid)
-			failures = append(failures, err)
+			failures = append(failures, fmt.Errorf("detect orphan session %s: %w", sid, err))
 			continue
 		}
 		err = func() error {
@@ -179,7 +180,7 @@ func (m *RunnerMaintenance) DetectOrphans(ctx context.Context, now time.Time) (i
 			return nil
 		}()
 		if err != nil {
-			failures = append(failures, err)
+			failures = append(failures, fmt.Errorf("detect orphan session %s: %w", sid, err))
 		}
 	}
 	for sid := range m.absent {

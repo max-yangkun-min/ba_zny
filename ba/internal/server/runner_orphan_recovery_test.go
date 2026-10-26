@@ -6,6 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -256,5 +259,52 @@ func TestRunnerOrphanRecoveryInternalTick(t *testing.T) {
 	}
 	if queued := pendingQueueRuns(t, writes.Queue); len(queued) != 1 || queued[0].Kind != "recover" {
 		t.Fatalf("tick did not queue one recovery: %+v", queued)
+	}
+}
+
+func TestRunnerMaintenanceRetainedControlsDoNotBlockOtherSessions(t *testing.T) {
+	c, writes := recoverableOrphanFixture(t, "stop")
+	ctx := context.Background()
+	legacy := filepath.Join(c.Workspace, "a-deleted", ".blade")
+	if err := os.MkdirAll(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Match preview-app: no DB row or workspace, but a retained StopRun stream.
+	if _, err := writes.Queue.SendCommand(ctx, "a-deleted", runner.Command{ID: "stop", Kind: "StopRun"}); err != nil {
+		t.Fatal(err)
+	}
+	// The history command is on the next XREAD page, behind retained controls.
+	for i := 0; i < 105; i++ {
+		if _, err := writes.Queue.SendCommand(ctx, "s1", runner.Command{ID: "stop", Kind: "StopRun"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := writes.Queue.SendCommand(ctx, "s1", runner.Command{ID: "followup", Kind: "AppendRecord", Payload: json.RawMessage(`{"record":{"kind":"console_selection","id":"followup"}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	m := RunnerMaintenance{Consumer: c, Writes: writes}
+	if err := m.DrainIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	history, err := sessions.ReadRootHistoryAt(c.Workspace, "s1")
+	if err != nil || len(history.Entries) == 0 || history.Entries[len(history.Entries)-1].ID != "followup" {
+		t.Fatalf("unrelated history write did not drain: %+v %v", history, err)
+	}
+	if n, err := m.DetectOrphans(ctx, time.Now()); err != nil || n != 1 {
+		t.Fatalf("unrelated recovery: n=%d err=%v", n, err)
+	}
+	finishOrphanStopOnce(t, c, writes)
+	if count, err := writes.Queue.Client.XLen(ctx, "sess:{a-deleted}:cmd").Result(); err != nil || count != 1 {
+		t.Fatalf("retained control was removed: count=%d err=%v", count, err)
+	}
+	if entries, err := os.ReadDir(legacy); err != nil || len(entries) != 0 {
+		t.Fatalf("retired history was touched: %v %v", entries, err)
+	}
+	// Real history writes to an unavailable history must still fail visibly.
+	if _, err := writes.Queue.SendCommand(ctx, "a-deleted", runner.Command{ID: "write", Kind: "AppendRecord"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DrainIdle(ctx); !errors.Is(err, sessions.ErrLegacySessionLayout) || !strings.Contains(err.Error(), "drain idle session a-deleted") {
+		t.Fatalf("lost history failure or session identity: %v", err)
 	}
 }

@@ -67,6 +67,26 @@ func (s HistoryWrites) Submit(ctx context.Context, sid, commandID, kind string, 
 // start a scanner; a busy session is left to its owner. Non-history commands
 // remain queued for the run that knows how to handle them.
 func (s HistoryWrites) DrainIdle(ctx context.Context, sid string) error {
+	if s.Queue.Client == nil {
+		return errors.New("history command queue is required")
+	}
+	// Retained control commands do not require a history, even after session deletion.
+commands:
+	for after := "0"; ; {
+		pending, err := s.Queue.ReadCommandsAfter(ctx, sid, after)
+		if err != nil {
+			return err
+		}
+		if len(pending) == 0 {
+			return nil
+		}
+		for _, msg := range pending {
+			if historyCommand(msg.Command.Kind) {
+				break commands
+			}
+			after = msg.ID
+		}
+	}
 	w, err := s.Open(ctx, sid)
 	if errors.Is(err, sessions.ErrHistoryBusy) {
 		return nil
