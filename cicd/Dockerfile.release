@@ -127,7 +127,10 @@ COPY browserd/go.mod browserd/go.sum ./
 RUN go mod download
 COPY browserd ./
 RUN GOOS=linux GOARCH="${TARGETARCH}" \
-    go build -trimpath -ldflags "-s -w" -o "/out/blade-browserd" .
+    go build -trimpath -ldflags "-s -w" -o "/out/blade-browserd" . && \
+    mkdir -p /out/linux-amd64 /out/linux-arm64 && \
+    GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /out/linux-amd64/blade-browserd . && \
+    GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /out/linux-arm64/blade-browserd .
 
 
 FROM ${GOLANG_IMAGE} AS mobiled-build

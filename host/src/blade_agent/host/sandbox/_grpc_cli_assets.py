@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING
 from ._docker_assets import SandboxAsset
 from ._docker_provider_utils import resolve_blade_cli_binary
 from ._grpc_assets import put_assets_if_changed
+from ._runtime_assets import binary_for_architecture
+from ._docker_threads import sandbox_support_to_thread
 from ..skills import legacy_mcp_adapter
 
 if TYPE_CHECKING:
@@ -55,6 +57,8 @@ async def ensure_sandbox_cli_assets(provider: SandboxServiceProvider, container_
             "blade CLI 二进制不存在：请先执行 "
             "make -C builtin/clis/blade-cli build-all 构建 dist/blade"
         )
+    if blade_source is not None:
+        blade_source = await sandbox_support_to_thread(binary_for_architecture, blade_source, getattr(provider, "_runtime_architecture", "") or "")
     langchain2cli = _resolve_langchain2cli()
     if langchain2cli is None:
         raise RuntimeError("内置 CLI 资产不存在: builtin/clis/langchain2cli/langchain2cli.py")

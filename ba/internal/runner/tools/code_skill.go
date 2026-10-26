@@ -47,7 +47,7 @@ func (d *Dispatcher) attachSkill(ctx context.Context, directory string) loop.Too
 	if err != nil {
 		return toolError(err.Error())
 	}
-	address, token, err := execution.CodeModeBinding(ctx, d.spec, d.key)
+	address, token, err := execution.CodeModeBinding(ctx, d.spec, d.key, d.execution)
 	if err != nil {
 		return environmentError(err)
 	}
@@ -234,7 +234,7 @@ func (d *Dispatcher) callSkill(ctx context.Context, source, name string, args ma
 		return toolError("Skill 参数无效: " + err.Error())
 	}
 	if entry.session == nil {
-		address, token, err := execution.CodeModeBinding(ctx, d.spec, d.key)
+		address, token, err := execution.CodeModeBinding(ctx, d.spec, d.key, d.execution)
 		if err != nil {
 			return toolError(err.Error())
 		}

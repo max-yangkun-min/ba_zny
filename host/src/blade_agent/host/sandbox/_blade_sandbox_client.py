@@ -10,6 +10,7 @@ grpc 客户端）。
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from collections.abc import AsyncIterator, Mapping, Sequence
 from pathlib import Path
@@ -61,19 +62,34 @@ class BladeSandboxGrpcClient:
         self._target = target
         self._token = token
         self._channel: grpc.aio.Channel | None = None
+        self._channel_loop: asyncio.AbstractEventLoop | None = None
+
+    @property
+    def runner_route(self) -> dict[str, str]:
+        """Memory-only transport handoff; never persist this credential in run history."""
+        return {"grpcEndpoint": self._target, "serviceToken": self._token}
 
     def _get_channel(self) -> grpc.aio.Channel:
         if self._channel is None:
-            self._channel = grpc.aio.insecure_channel(self._target)
+            self._channel = grpc.aio.insecure_channel(self._target, options=(("grpc.enable_http_proxy", 0),))
+            self._channel_loop = asyncio.get_running_loop()
         return self._channel
 
     def _metadata(self) -> list[tuple[str, str]]:
         return [("authorization", f"Bearer {self._token}")] if self._token else []
 
     async def close(self) -> None:
-        if self._channel is not None:
-            await self._channel.close()
-            self._channel = None
+        # Cached runtimes can be invalidated by a placement query in a worker thread.
+        # grpc.aio channels belong to the loop that first used them.
+        owner = self._channel_loop
+        if owner is not None and owner.is_running() and owner is not asyncio.get_running_loop():
+            await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(self.close(), owner))
+            return
+        channel = self._channel
+        self._channel = None
+        self._channel_loop = None
+        if channel is not None:
+            await channel.close()
 
 
     async def lookup(self, *, user_id: str, sandbox_type: str = "") -> lifecycle_pb2.EnsureRunningResponse:

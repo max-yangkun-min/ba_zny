@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	bsspb "github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"google.golang.org/grpc"
@@ -136,5 +137,30 @@ func TestBSSListingHonorsHiddenFlagAndKeepsMetadataPrivate(t *testing.T) {
 		if !names["result.md"] || names[".env"] != show || names[".git"] != show || names[".blade"] {
 			t.Fatalf("show=%v names=%v", show, names)
 		}
+	}
+}
+
+type blockedAssetFileClient struct {
+	coldFileClient
+	calls int
+}
+
+func (c *blockedAssetFileClient) Stat(context.Context, *bsspb.StatRequest, ...grpc.CallOption) (*bsspb.StatResponse, error) {
+	c.calls++
+	return nil, errors.New("must not access files before assets are prepared")
+}
+func (c *blockedAssetFileClient) List(context.Context, *bsspb.ListRequest, ...grpc.CallOption) (*bsspb.ListResponse, error) {
+	c.calls++
+	return nil, errors.New("must not access files before assets are prepared")
+}
+func TestColdFilePreparationFailureDoesNotRetryOrAccessFiles(t *testing.T) {
+	lifecycle := &coldFileLifecycle{missingAssets: true}
+	client := &blockedAssetFileClient{}
+	changed := errors.New("placement changed; retry entire file operation")
+	publications := 0
+	files := &bssWorkspaceFiles{lifecycle: lifecycle, client: client, root: "/root/project", ownerID: "alice", viewerID: "alice", userID: "oauth-subject", prepareAssets: func(context.Context) error { publications++; return changed }}
+	_, err := files.ListDir(context.Background(), ".")
+	if !errors.Is(err, changed) || lifecycle.creates != 1 || lifecycle.starts != 0 || publications != 1 || client.calls != 0 {
+		t.Fatalf("preparation failure escaped its boundary: creates=%d starts=%d publishes=%d files=%d err=%v", lifecycle.creates, lifecycle.starts, publications, client.calls, err)
 	}
 }

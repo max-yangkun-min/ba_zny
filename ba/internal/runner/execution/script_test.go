@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
+	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -39,15 +40,8 @@ func TestSandboxScriptRecognizesRPCDeadline(t *testing.T) {
 	t.Cleanup(server.Stop)
 	t.Setenv("BLADE_SERVICE_SANDBOX_URL", listener.Addr().String())
 	t.Setenv("BLADE_SANDBOX_SERVICE_TOKEN", "synthetic-test-token")
-	t.Cleanup(func() {
-		bssConnection.Lock()
-		defer bssConnection.Unlock()
-		if bssConnection.conn != nil {
-			bssConnection.conn.Close()
-			bssConnection.conn = nil
-		}
-	})
-	result, err := ExecuteSandboxScript(context.Background(), "alice", "yes", "/root/work", time.Second)
+	t.Cleanup(sandboxcluster.CloseConnections)
+	result, err := ExecuteSandboxScript(context.Background(), "alice", "yes", "/root/work", time.Second, nil)
 	if err == nil || !result.TimedOut || result.ExitCode != nil {
 		t.Fatalf("result=%+v error=%v", result, err)
 	}

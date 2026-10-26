@@ -37,6 +37,10 @@ class MemoryReviewNotReady(RuntimeError):
     """Keep the durable memory task until the existing idle policy permits it."""
 
 
+# Match the Go finalization client's existing ten-minute request budget.
+FINALIZATION_TIMEOUT_SECONDS = 600
+
+
 class _Snapshot:
     def __init__(self, entries: list[dict[str, Any]]) -> None:
         self._entries = entries
@@ -341,20 +345,30 @@ def create_finalization_router() -> Any:
 async def _until_disconnect(request: Any, generation: Any) -> dict[str, Any]:
     """ASGI handlers are not automatically cancelled when their HTTP peer exits."""
     async def disconnected() -> None:
-        # The receive middleware can swallow cancellation during is_disconnected().
-        while not work.done() and not await request.is_disconnected():
-            await asyncio.sleep(0.1)
+        # FastAPI has consumed the body. Waiting for the actual ASGI message
+        # detects disconnects through BaseHTTPMiddleware without polling its
+        # cancellation-swallowing is_disconnected(). Stop when work completes.
+        while not work.done():
+            if (await request.receive())["type"] == "http.disconnect":
+                return
 
     work = asyncio.create_task(generation)
     watch = asyncio.create_task(disconnected())
     try:
-        done, _ = await asyncio.wait((work, watch), return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait(
+            (work, watch), return_when=asyncio.FIRST_COMPLETED,
+            timeout=FINALIZATION_TIMEOUT_SECONDS,
+        )
         if work in done:
             return await work
+        if watch in done:
+            await watch
         work.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await work
         from fastapi import HTTPException
+        if not done:
+            raise HTTPException(504, "Finalization generation timed out")
         raise HTTPException(499, "Finalization caller disconnected")
     finally:
         work.cancel()

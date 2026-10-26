@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -20,8 +21,9 @@ type ScriptResult struct {
 }
 
 // ExecuteSandboxScript runs without a model and bounds output before BSS buffers it.
-func ExecuteSandboxScript(ctx context.Context, userID, script, cwd string, timeout time.Duration) (ScriptResult, error) {
+func ExecuteSandboxScript(ctx context.Context, userID, script, cwd string, timeout time.Duration, prepareAssets func(context.Context, sandboxcluster.Route) error) (ScriptResult, error) {
 	environment := newSandboxServiceEnvironment(serverapi.SandboxServiceSpec{UserID: userID})
+	environment.prepareAssets = prepareAssets
 	defer environment.Close()
 	containerID, conn, token, err := environment.id(ctx)
 	if err != nil {

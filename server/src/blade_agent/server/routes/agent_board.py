@@ -198,6 +198,10 @@ async def resolve_member_ids(
     这是有意的可用性取舍：bo 掉线时本地 org 是同一个权威的陈旧副本，用它不比
     今天的行为更差；直接拒绝会让 bo 一抖动就谁也加不了人。
     """
+    # No invitations means no membership decision. Avoid coupling private
+    # project creation/conversion to the roster's availability or DB budget.
+    if not candidate_ids:
+        return []
     auth = get_auth()
     actor_id = auth_user.user_id
     if auth.config.oauth.mock:

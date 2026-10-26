@@ -27,6 +27,8 @@ async def test_bss_mounted_blade_cli_is_not_overwritten(
     monkeypatch.setattr(cli_assets, "put_assets_if_changed", capture)
 
     class Provider:
+        _runtime_architecture = "amd64"
+
         async def _exec_on(self, *_args: object, **_kwargs: object) -> SimpleNamespace:
             return SimpleNamespace(exit_code=0)
 
@@ -41,7 +43,7 @@ async def test_unmounted_blade_cli_is_installed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     blade = tmp_path / "blade"
-    blade.write_bytes(b"blade")
+    blade.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + (62).to_bytes(2, "little"))
     langchain = tmp_path / "langchain2cli.py"
     langchain.write_text("print('ok')")
     monkeypatch.setattr(cli_assets, "resolve_blade_cli_binary", lambda: blade)
@@ -55,6 +57,8 @@ async def test_unmounted_blade_cli_is_installed(
     monkeypatch.setattr(cli_assets, "put_assets_if_changed", capture)
 
     class Provider:
+        _runtime_architecture = "amd64"
+
         async def _exec_on(self, *_args: object, **_kwargs: object) -> SimpleNamespace:
             return SimpleNamespace(exit_code=1)
 

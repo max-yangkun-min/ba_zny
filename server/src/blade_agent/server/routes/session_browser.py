@@ -32,7 +32,7 @@ from blade_agent.host.sandbox._docker_browserd import (
     BrowserdDormant,
     forget_browserd_token,
 )
-from blade_agent.host.sandbox._bss_mirror import mirror_auth_headers, mirror_base
+from blade_agent.host.sandbox._bss_mirror import mirror_target
 from blade_agent.server.internal_http import (
     internal_async_client,
     internal_websocket,
@@ -101,7 +101,9 @@ async def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, di
         raise ProbeError(503, f"无法查询沙盒容器：{exc}") from None
     if endpoint is None:
         raise ProbeError(503, "浏览器镜像尚未就绪（沙盒未创建或 browserd 未启动）")
-    headers = {"X-Browserd-Token": endpoint.token} if endpoint.token else {}
+    base, headers = mirror_target("browser", provider._sandbox_user_id, binding=provider.runner_route)
+    if endpoint.token:
+        headers["X-Browserd-Token"] = endpoint.token
     from blade_agent.server.deps import get_customization_source
     values = await asyncio.to_thread(get_customization_source().values)
     headers["X-Blade-Browser-Home"] = "reset"
@@ -110,8 +112,7 @@ async def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, di
         encoded = base64.b64encode(json.dumps(home, ensure_ascii=False).encode()).decode()
         if len(encoded) <= 16384:
             headers["X-Blade-Browser-Home"] = encoded
-    headers.update(mirror_auth_headers())
-    return mirror_base("browser", engine._sandbox_subject_for_user(user_id)), headers
+    return base, headers
 
 
 async def _passthrough(

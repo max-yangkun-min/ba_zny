@@ -33,6 +33,9 @@ _DEFAULT_LIMITS = {
     "control": Limits(8, 2),
     "auth": Limits(20, None),
     "transport": Limits(64, None),
+    # Model-backed finalization can outlive its caller. Keep its bounded
+    # backlog from consuming the pool used by sessions, files and browsers.
+    "finalization": Limits(4, None),
 }
 
 _ADMISSION_LIMITS_ENV = "BLADE_AGENT_HTTP_ADMISSION_LIMITS"
@@ -163,6 +166,8 @@ def request_class(scope: Scope) -> str | None:
     method = scope.get("method", "")
     if method == "OPTIONS":
         return "control"
+    if method == "POST" and path == "/internal/runner/finalization/generate":
+        return "finalization"
     if path.startswith("/api/internal/socket/"):
         return None
     if path == "/api/internal/whoami":

@@ -243,3 +243,43 @@ def test_malformed_bare_domain_is_rejected(
     monkeypatch.delenv("BLADE_APP_DOMAIN")
     monkeypatch.setenv("BLADE_PUBLISHED_APP_DOMAIN", value)
     assert app_domain.published_app_domain() is None
+
+
+def test_cross_node_preview_uses_agent_gateway(monkeypatch):
+    monkeypatch.delenv('BLADE_APP_DOMAIN', raising=False)
+    monkeypatch.setenv('BLADE_SANDBOX_CLUSTER_URL', 'http://os.internal')
+    monkeypatch.setenv('BLADE_PUBLIC_API_URL', 'https://agent.example.com:8443')
+    base = app_domain.sandbox_port_url(21020, 's1')
+    assert base == 'https://agent.example.com:8443/proxy/s1/21020/'
+    assert app_domain.sandbox_port_from_url(base) == 21020
+    assert app_domain.sandbox_port_preview_url(21020, 's1', '/docs/index.html?q=1') == base + 'docs/index.html?q=1'
+    assert app_domain.is_sandbox_port_gateway_url(base)
+    assert app_domain.sandbox_port_from_url('https://untrusted.example.com/proxy/s1/21020/') is None
+    assert app_domain.sandbox_port_from_url('https://agent.example.com:8443/proxy/s1/8020/') is None
+    monkeypatch.delenv('BLADE_PUBLIC_API_URL')
+    assert app_domain.sandbox_port_url(21020, 's1') == '/proxy/s1/21020/'
+
+
+def test_gateway_preview_path_preserves_application_path(monkeypatch):
+    monkeypatch.delenv('BLADE_APP_DOMAIN', raising=False)
+    monkeypatch.setenv('BLADE_PUBLIC_API_URL', 'https://agent.example.com')
+    url = 'https://agent.example.com/proxy/s1/21020/docs/index.html?q=1'
+    assert app_domain.sandbox_port_local_path(url, 's1', 21020) == '/docs/index.html'
+    import pytest
+    with pytest.raises(ValueError):
+        app_domain.sandbox_port_local_path(url, 'other-session', 21020)
+    assert app_domain.sandbox_port_from_url('http://[invalid') is None
+
+
+def test_cross_node_preview_uses_configured_public_endpoint(monkeypatch):
+    from blade_agent.host import service_endpoints
+
+    monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
+    monkeypatch.delenv("BLADE_PUBLIC_API_URL", raising=False)
+    monkeypatch.setenv("BLADE_SANDBOX_CLUSTER_URL", "http://os.internal")
+    monkeypatch.setattr(service_endpoints, "public_service_url", lambda name: "https://agent.example.com")
+    url = app_domain.sandbox_port_url(21020, "s1")
+    assert url == "https://agent.example.com/proxy/s1/21020/"
+    assert app_domain.sandbox_port_from_url(url) == 21020
+    assert app_domain.sandbox_port_local_path(url + "index.html", "s1", 21020) == "/index.html"
+    assert app_domain.sandbox_port_from_url("https://other.example.com/proxy/s1/21020/") is None

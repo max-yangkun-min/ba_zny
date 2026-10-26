@@ -10,14 +10,17 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/diag"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxports"
+	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
 )
 
 const (
@@ -32,13 +35,22 @@ var sandboxPortProxyMethods = []string{
 
 const platformKeyPrefix = "sk-blade-"
 
+var previewSubject = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+
 type SandboxPortProxy struct {
-	auth  *auth.Client
-	db    *sql.DB
-	ports *sandboxports.Store
-	cookieNames map[string]struct{}
-	proxyHost   string
-	transport   http.RoundTripper
+	auth         *auth.Client
+	db           *sql.DB
+	ports        *sandboxports.Store
+	cookieNames  map[string]struct{}
+	proxyHost    string
+	transport    http.RoundTripper
+	bssTransport *http.Transport
+	// Resolve URL and credential together from the user's durable placement.
+	bss              func(context.Context, string) (panel, subject, token string, err error)
+	baseMu           sync.Mutex
+	baseModes        map[string]previewBaseMode
+	platformClientID string
+	platformIssuers  map[string]bool
 }
 
 func NewSandboxPortProxy(
@@ -59,21 +71,25 @@ func NewSandboxPortProxy(
 	return &SandboxPortProxy{
 		auth: client, db: database, ports: ports,
 		cookieNames: names, proxyHost: host,
+		platformClientID: oauth.OAuth.ClientID,
+		platformIssuers:  map[string]bool{strings.TrimRight(oauth.OAuth.PublicEndpoint, "/"): true, strings.TrimRight(oauth.OAuth.InternalEndpoint, "/"): true},
 		// The target is a loopback port on this machine. An application that
 		// terminates TLS itself presents a certificate for its public name, so
 		// verifying it against 127.0.0.1 always fails the handshake; the risk
 		// model here is "another port on the same host", not the open internet.
 		// Redirects are never followed: the platform must not issue a second
 		// request on the user's behalf.
-		transport: insecureLoopbackTransport(),
+		transport:    insecureLoopbackTransport(),
+		bssTransport: sandboxcluster.NewHTTPTransport(),
 	}
 }
 
 const sdkAuthorizationCookieName = "blade_sdk_pat"
 
 type appVisitor struct {
-	userID string
+	userID         string
 	platformBearer bool
+	platformToken  string
 }
 
 type proxyError struct {
@@ -107,7 +123,7 @@ func (p *SandboxPortProxy) authenticate(r *http.Request) (appVisitor, error) {
 	bearer := bearerCredential(r.Header.Get("Authorization"))
 	userID, credential, err := p.auth.UserIDWithCredential(r.Context(), r)
 	if err == nil {
-		return appVisitor{userID: userID, platformBearer: credential.Source == auth.BearerSource}, nil
+		return appVisitor{userID: userID, platformBearer: credential.Source == auth.BearerSource, platformToken: credential.Token}, nil
 	}
 	var upstream *auth.UpstreamError
 	if bearer == "" || strings.HasPrefix(bearer, platformKeyPrefix) ||
@@ -116,11 +132,11 @@ func (p *SandboxPortProxy) authenticate(r *http.Request) (appVisitor, error) {
 	}
 	withoutBearer := r.Clone(r.Context())
 	withoutBearer.Header.Del("Authorization")
-	userID, _, err = p.auth.UserIDWithCredential(r.Context(), withoutBearer)
+	userID, credential, err = p.auth.UserIDWithCredential(r.Context(), withoutBearer)
 	if err != nil {
 		return appVisitor{}, err
 	}
-	return appVisitor{userID: userID}, nil
+	return appVisitor{userID: userID, platformToken: credential.Token}, nil
 }
 
 func bearerCredential(header string) string {
@@ -167,15 +183,45 @@ func (p *SandboxPortProxy) forward(w http.ResponseWriter, r *http.Request, port 
 		Scheme:   "http",
 		Host:     net.JoinHostPort(p.proxyHost, strconv.Itoa(port)),
 		Path:     "/" + strings.TrimPrefix(path, "/"),
-		RawQuery: withoutAuthQuery(r.URL.RawQuery),
+		RawQuery: p.applicationQuery(r, visitor),
+	}
+	var serviceToken string
+	if p.bss != nil {
+		panel, subject, token, err := p.bss(r.Context(), visitor.userID)
+		base, parseErr := url.Parse(panel)
+		if err != nil || parseErr != nil || base == nil || base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") || !previewSubject.MatchString(subject) || subject == "." || subject == ".." || token == "" {
+			writeFriendlyProxyError(w, r, http.StatusServiceUnavailable, "沙盒节点暂不可用", "无法解析当前用户的沙盒节点，请稍后重试。")
+			return
+		}
+		target.Scheme, target.Host = base.Scheme, base.Host
+		target.Path = strings.TrimRight(base.Path, "/") + "/api/preview/" + subject + "/" + strconv.Itoa(port) + target.Path
+		serviceToken = token
 	}
 	injectTip := r.Method == http.MethodGet
+	transport := p.transport
+	if serviceToken != "" {
+		transport = p.bssTransport
+	}
+	if serviceToken != "" {
+		prefix := "/proxy/" + url.PathEscape(r.PathValue("session_id")) + "/" + strconv.Itoa(port)
+		if strings.HasPrefix(r.URL.Path, prefix+"/") || r.URL.Path == prefix {
+			nodePrefix := strings.TrimSuffix(target.Path, "/"+strings.TrimPrefix(path, "/"))
+			transport = &previewBaseTransport{base: transport, owner: p, key: target.Host + nodePrefix + prefix, prefix: prefix, nodePrefix: nodePrefix, appPath: "/" + strings.TrimPrefix(path, "/")}
+		}
+	}
 	proxy := &httputil.ReverseProxy{
-		Transport: p.transport,
+		Transport: transport,
 		Rewrite: func(request *httputil.ProxyRequest) {
 			request.Out.URL = target
 			request.Out.Host = target.Host
 			p.rewriteRequestHeaders(request, r, visitor, injectTip)
+			request.Out.Header.Del("X-Blade-Preview-Authorization")
+			if serviceToken != "" {
+				if applicationAuth := request.Out.Header.Get("Authorization"); applicationAuth != "" {
+					request.Out.Header.Set("X-Blade-Preview-Authorization", applicationAuth)
+				}
+				request.Out.Header.Set("Authorization", "Bearer "+serviceToken)
+			}
 		},
 		ModifyResponse: p.modifyResponse(r, injectTip),
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

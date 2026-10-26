@@ -23,11 +23,11 @@ class EngineBackgroundMixin:
         Falls back to a read-only disk scan when no runtime is assembled, so a
         restarted server still shows tasks instead of an empty list.
         """
-        manager = self._get_bg_manager(session_id)
+        manager = await run_sync_cancellation_safe(self._get_bg_manager, session_id)
         if manager is None:
             return [
                 self._public_background_task(session_id, dict(task), debug=debug)
-                for task in self._scan_background_tasks(session_id)
+                for task in await run_sync_cancellation_safe(self._scan_background_tasks, session_id)
             ]
         return [
             self._public_background_task(session_id, dict(task), debug=debug)
@@ -51,7 +51,7 @@ class EngineBackgroundMixin:
         tail: int = 100,
         debug: bool = False,
     ) -> dict[str, Any] | None:
-        manager = self._get_bg_manager(session_id)
+        manager = await run_sync_cancellation_safe(self._get_bg_manager, session_id)
         if manager is None:
             return None
         internal_id = task_id.strip()
@@ -120,7 +120,7 @@ class EngineBackgroundMixin:
         implementation forced a terminal state on timeout and told everyone the
         task had stopped while the process was still running.
         """
-        manager = self._get_bg_manager(session_id)
+        manager = await run_sync_cancellation_safe(self._get_bg_manager, session_id)
         if manager is None:
             return None
         internal_id = task_id.strip()

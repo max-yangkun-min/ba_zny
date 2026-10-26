@@ -127,7 +127,9 @@ func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolR
 		wrapperPath = "/var/blade/_bg_wrapper.sh"
 	}
 	quotedWrapper := shellQuote(wrapperPath)
-	launch := "command -v setsid >/dev/null 2>&1 && command -v bash >/dev/null 2>&1 && test -x " + quotedWrapper + " && test -r " + monitorPath + " || exit 1; " +
+	launch := "command -v setsid >/dev/null 2>&1 && command -v bash >/dev/null 2>&1 || exit 127; " +
+		"test -x " + quotedWrapper + " || exit 126; " +
+		"test -r " + monitorPath + " || exit 125; " +
 		"setsid " + quotedWrapper + " " + shellQuote(taskID) + " " + shellQuote(nonce) + " " + shellQuote(cwd) + " </dev/null >/dev/null 2>&1 & " +
 		"setsid bash " + monitorPath + " </dev/null >/dev/null 2>&1 &"
 	env["BLADE_BG_ROOT"] = d.spec.BgContainerRoot
@@ -137,6 +139,14 @@ func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolR
 		return loop.ToolResult{Interrupted: true}
 	}
 	if *result.ExitCode != 0 {
+		switch *result.ExitCode {
+		case 125:
+			return toolError("后台任务控制文件不可见：请检查 runner 与 BSS 的用户目录挂载是否一致")
+		case 126:
+			return toolError("后台任务包装脚本缺失或不可执行：请重新准备沙盒执行环境")
+		case 127:
+			return toolError("后台任务需要沙盒内的 setsid 和 bash，请检查沙盒镜像")
+		}
 		return toolError("启动后台命令失败")
 	}
 	created = true

@@ -74,7 +74,8 @@ def _blade_os_http_client(base_url: str, service_token: str) -> Any:
                 {"Authorization": f"Bearer {service_token}"} if service_token else {}
             )
             _blade_os_client = httpx.Client(
-                base_url=base_url, timeout=5, headers=headers
+                base_url=base_url, timeout=5, headers=headers, trust_env=False,
+                verify=httpx.create_ssl_context(trust_env=True)
             )
         return _blade_os_client
 
@@ -355,12 +356,12 @@ class EngineRuntimeMixin:
         from .sandbox.sandbox_service_provider import SandboxServiceProvider
 
         target = optional_service_url("sandbox")
-        if not target:
+        if not target and not os.environ.get("BLADE_SANDBOX_CLUSTER_URL", "").strip():
             raise SandboxCreateError(
                 "用户云电脑必须使用 BSS，但 BLADE_SERVICE_SANDBOX_URL 未配置"
             )
         token = os.environ.get("BLADE_SANDBOX_SERVICE_TOKEN", "").strip()
-        if not token:
+        if not token and not os.environ.get("BLADE_SANDBOX_CLUSTER_URL", "").strip():
             raise SandboxCreateError(
                 "用户云电脑必须使用 BSS，但 BLADE_SANDBOX_SERVICE_TOKEN 未配置"
             )
@@ -371,9 +372,17 @@ class EngineRuntimeMixin:
                 "用户云电脑需要 Blade OS 用户目录，但 BLADE_SERVICE_OS_URL 未配置"
             )
         sandbox_user_id = self._sandbox_subject_for_user(user_id)
+        from .sandbox.cluster_route import resolve_sandbox_route
+
+        route = resolve_sandbox_route(sandbox_user_id)
+        if route is not None:
+            target = route.grpc_endpoint
+            token = route.service_token
+        if not target:
+            raise SandboxCreateError("BSS 归属节点地址不可用")
         client = BladeSandboxGrpcClient(target, token)
         return SandboxServiceProvider(
-            client, user_id=user_id,
+            client, user_id=user_id, route=route,
             sandbox_user_id=sandbox_user_id,
             port_bindings_resolver=self._sandbox_port_bindings_resolver(user_id),
             adb_keypair_resolver=self._adb_keypair_resolver(user_id),
@@ -421,8 +430,8 @@ class EngineRuntimeMixin:
         好几条命令，所以按批次共用一个 provider，用完断开。
         """
         user_home = await self.ensure_user_home_async(user_id)
-        provider = self._build_user_sandbox_provider(
-            user_id, root=user_home, user_home=user_home
+        provider = await asyncio.to_thread(
+            self._build_user_sandbox_provider, user_id, root=user_home, user_home=user_home
         )
 
         async def execute(command: str, cwd: str, timeout: float) -> ExecuteResult:
@@ -510,9 +519,9 @@ class EngineRuntimeMixin:
                 queue_ms = (started - queued_at) * 1000
                 user_home = await self.ensure_user_home_async(user_id)
                 workspace = user_home / "智能助手工作空间" / ".warmup"
-                workspace.mkdir(parents=True, exist_ok=True)
-                provider = self._build_user_sandbox_provider(
-                    user_id,
+                await asyncio.to_thread(workspace.mkdir, parents=True, exist_ok=True)
+                provider = await asyncio.to_thread(
+                    self._build_user_sandbox_provider, user_id,
                     root=workspace,
                     user_home=user_home,
                     port_bindings=port_bindings,
@@ -754,13 +763,22 @@ class EngineRuntimeMixin:
             raise SandboxCreateError("BSS 临时沙盒工作目录无效")
         target = optional_service_url("sandbox")
         token = os.environ.get("BLADE_SANDBOX_SERVICE_TOKEN", "").strip()
-        if not target or not token:
+        if (not target and not os.environ.get("BLADE_SANDBOX_CLUSTER_URL", "").strip()) or (not token and not os.environ.get("BLADE_SANDBOX_CLUSTER_URL", "").strip()):
             raise SandboxCreateError("运营分析需要配置 BSS 地址和服务凭据")
         sandbox_user_id = self._sandbox_subject_for_user(user_id)
+        from .sandbox.cluster_route import resolve_sandbox_route
+
+        route = resolve_sandbox_route(sandbox_user_id)
+        if route is not None:
+            target = route.grpc_endpoint
+            token = route.service_token
+        if not target:
+            raise SandboxCreateError("BSS 归属节点地址不可用")
         task_type = "temporary-" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:24]
         client = BladeSandboxGrpcClient(target, token)
         return SandboxServiceProvider(
             client,
+            route=route,
             user_id=user_id,
             sandbox_user_id=sandbox_user_id,
             image_tag="",

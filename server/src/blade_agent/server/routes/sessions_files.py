@@ -157,7 +157,7 @@ async def preview_as_pdf(
     session_runtime = getattr(runtime, "runtime_for_session", None)
     if session_runtime is None:
         raise HTTPException(501, "当前部署不支持沙盒文件转换")
-    local_runtime = session_runtime(session_id)
+    local_runtime = await asyncio.to_thread(session_runtime, session_id)
     pdf_path = await convert_to_pdf_in_sandbox(resolved, workspace, local_runtime.sandbox)
     return FileResponse(pdf_path, media_type="application/pdf", headers={"Cache-Control": "no-cache"})
 

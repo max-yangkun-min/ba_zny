@@ -106,7 +106,7 @@ async def _ensure_command_available(
             path_entries.append(entry)
         lookup_path = ":".join(path_entries) or _SANDBOX_SYSTEM_PATH
         runtime_manager = engine._execution_runtime
-        runtime = runtime_manager.runtime_for_session(session_id)
+        runtime = await asyncio.to_thread(runtime_manager.runtime_for_session, session_id)
         result = await runtime.run_command(
             f"command -v {shlex.quote(command)} >/dev/null 2>&1",
             cwd=".",

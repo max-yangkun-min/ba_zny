@@ -79,7 +79,7 @@ func (d *Dispatcher) codeMode(ctx context.Context, args map[string]any) (output 
 	if err = d.execution.EnsureRunning(ctx); err != nil {
 		return environmentError(err)
 	}
-	address, token, err := execution.CodeModeBinding(ctx, d.spec, d.key)
+	address, token, err := execution.CodeModeBinding(ctx, d.spec, d.key, d.execution)
 	if err != nil {
 		return environmentError(err)
 	}

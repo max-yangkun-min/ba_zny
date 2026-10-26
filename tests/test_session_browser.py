@@ -29,6 +29,9 @@ def _stub_resolver(monkeypatch, outcome):
     import blade_agent.server.routes.session_browser as mod
 
     class Provider:
+        _sandbox_user_id = "oauth-user-1"
+        runner_route = {"grpcEndpoint": "127.0.0.1:9090", "serviceToken": "service-secret"}
+
         async def resolve_browserd_endpoint(self):
             if isinstance(outcome, type) and issubclass(outcome, Exception):
                 raise outcome()
@@ -50,6 +53,38 @@ def _stub_resolver(monkeypatch, outcome):
     monkeypatch.setenv("BLADE_SANDBOX_SERVICE_TOKEN", "service-secret")
     monkeypatch.setenv("BLADE_SERVICE_SANDBOX_PANEL_URL", "http://bss.test:9092")
     return mod, Engine()
+
+
+@pytest.mark.asyncio
+async def test_slow_mirror_placement_does_not_block_the_event_loop(monkeypatch):
+    import threading
+
+    started = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    endpoint = BrowserdEndpoint(container_id="owned", host_port=9223, token="browser-token")
+    mod, engine = _stub_resolver(monkeypatch, endpoint)
+
+    original = engine._build_sandbox_service_provider
+
+    def build(*args, **kwargs):
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(1), "placement lookup blocked other coroutines"
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "_build_sandbox_service_provider", build)
+    request = asyncio.create_task(mod._browserd_base(engine, "sid-1", "user-1"))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        # This callback must run while the synchronous placement lookup waits.
+        await asyncio.sleep(0)
+        release.set()
+        base, headers = await request
+        assert base.startswith("http://bss.test:")
+        assert headers["X-Browserd-Token"] == "browser-token"
+    finally:
+        release.set()
+        await asyncio.gather(request, return_exceptions=True)
 
 
 def test_browserd_base_not_ready_returns_503(monkeypatch) -> None:
@@ -426,6 +461,9 @@ async def test_browserd_base_uses_bss_provider_when_enabled(monkeypatch) -> None
     calls = []
 
     class Provider:
+        _sandbox_user_id = "oauth-user-1"
+        runner_route = {"grpcEndpoint": "127.0.0.1:9090", "serviceToken": "service-secret"}
+
         async def resolve_browserd_endpoint(self):
             calls.append("resolve")
             return BrowserdEndpoint("bss-cid", 49200, "token")
@@ -1322,3 +1360,47 @@ def test_browser_proxy_attaches_configured_home_payload(monkeypatch):
     _, headers = asyncio.run(_browserd_base(engine, "sid-1", "user-1"))
     assert headers["X-Browserd-Token"] == "sekret"
     assert json.loads(base64.b64decode(headers["X-Blade-Browser-Home"])) == home
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closing", [False, True])
+async def test_browser_mirror_keeps_provider_node_after_placement_moves(monkeypatch, closing):
+    from blade_agent.host.sandbox import cluster_route
+    from blade_agent.server.routes import sessions
+
+    endpoint = BrowserdEndpoint(container_id="container-a", host_port=9223, token="browser-a")
+    mod, engine = _stub_resolver(monkeypatch, endpoint)
+    original = engine._build_sandbox_service_provider
+
+    def build(*args, **kwargs):
+        provider = original(*args, **kwargs)
+        provider.runner_route = {"nodeId": "a", "grpcEndpoint": "a:19090",
+                                 "panelEndpoint": "http://a:9092", "serviceToken": "token-a"}
+        return provider
+
+    def forbidden(*args):
+        raise AssertionError("mirror must not query a newer placement")
+
+    monkeypatch.setattr(engine, "_build_sandbox_service_provider", build)
+    monkeypatch.setattr(cluster_route, "resolve_sandbox_route", forbidden)
+    if not closing:
+        base, headers = await mod._browserd_base(engine, "sid-1", "user-1")
+        assert base == "http://a:9092/api/mirror/browser/oauth-user-1"
+        assert headers["Authorization"] == "Bearer token-a"
+        assert headers["X-Browserd-Token"] == "browser-a"
+    else:
+        import httpx
+
+        requests = []
+
+        def handle(request):
+            requests.append(request)
+            return httpx.Response(200, json={"data": [{"id": "tab-a"}]})
+
+        monkeypatch.setattr(sessions, "get_engine", lambda: engine)
+        monkeypatch.setattr(sessions, "internal_async_client",
+                            lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(handle)))
+        await sessions._close_session_browser_tabs("sid-1", "user-1")
+        assert [r.method for r in requests] == ["GET", "DELETE"]
+        assert all(r.url.host == "a" and r.headers["Authorization"] == "Bearer token-a"
+                   and r.headers["X-Browserd-Token"] == "browser-a" for r in requests)

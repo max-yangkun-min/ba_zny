@@ -28,7 +28,7 @@ func newID() string {
 func Open(ctx context.Context, spec serverapi.RunSpec, api *serverapi.Client, key []byte) (Environment, error) {
 	if spec.SandboxServiceSpec != nil {
 		environment := newSandboxServiceEnvironment(*spec.SandboxServiceSpec)
-		environment.prepare = func(ctx context.Context) (string, error) {
+		environment.prepare = func(ctx context.Context) (serverapi.PreparedSandbox, error) {
 			return api.PrepareSandbox(ctx, serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID})
 		}
 		return environment, nil

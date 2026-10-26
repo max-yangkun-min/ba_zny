@@ -23,6 +23,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/tools"
+	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -52,6 +53,7 @@ func run() error {
 	if *redisURL == "" || *pluginURL == "" || *userLimit < 1 {
 		return fmt.Errorf("--redis-url, --plugin-gateway-url, and positive --user-limit are required")
 	}
+	defer sandboxcluster.CloseConnections()
 	if err := os.MkdirAll(*workspace, 0o755); err != nil {
 		return err
 	}

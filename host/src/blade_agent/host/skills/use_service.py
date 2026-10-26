@@ -277,7 +277,7 @@ class SkillUseService:
         meta: SkillMeta,
     ) -> None:
         has_mcp_runtime = self._has_mcp_runtime(meta)
-        if has_mcp_runtime and not self._plugin_mcp_supported(session_id):
+        if has_mcp_runtime and not await self._plugin_mcp_supported(session_id):
             return
         if has_mcp_runtime:
             try:
@@ -291,19 +291,19 @@ class SkillUseService:
     async def sync_session_skills(self, session_id: str) -> None:
         """Publish a materialized tree for Hub, uploads and resource changes."""
         try:
-            runtime = self._kernel._resolve_runtime(session_id)
+            runtime = await self._kernel._resolve_runtime_async(session_id)
             provider = getattr(getattr(runtime, "sandbox", None), "provider", None)
             if isinstance(provider, SandboxServiceProvider):
                 await provider.sync_session_skills()
         except Exception as exc:
             raise SkillExecutionError(f"同步 Skill 到运行环境失败：{exc}") from exc
 
-    def _plugin_mcp_supported(self, session_id: str) -> bool:
+    async def _plugin_mcp_supported(self, session_id: str) -> bool:
         """Whether the sandbox runtime is available for MCP."""
         if self._kernel._runtime_resolver is None:
             return True
         try:
-            runtime = self._kernel._resolve_runtime(session_id)
+            runtime = await self._kernel._resolve_runtime_async(session_id)
         except Exception:
             return False
         if runtime is None:
@@ -720,7 +720,8 @@ class SkillUseService:
         include_mcp: bool,
     ) -> dict[str, Any]:
         skill_dir = Path(meta.md_path).parent
-        runtime = self._kernel._resolve_runtime(session_id)
+        runtime = await self._kernel._resolve_runtime_async(session_id)
+        mcp_supported = runtime is not None or self._kernel._runtime_resolver is None
         source_kind = getattr(meta, "source_kind", "host")
         display_path = meta.md_path if source_kind == "container" else ""
         if source_kind == "host":
@@ -748,7 +749,7 @@ class SkillUseService:
                     workspace_path = session_workspace_display_path(session_id, workspace)
                     display_path = f"{workspace_path}/{relative_md.as_posix()}"
         runtime_skill_dir = None
-        if runtime is not None and self._plugin_mcp_supported(session_id) and source_kind == "host":
+        if runtime is not None and source_kind == "host":
             _, runtime_skill_dir = runtime.container_skill_location(skill_dir)
             if not display_path:
                 display_path = f"{runtime_skill_dir}/{Path(meta.md_path).name}"
@@ -766,7 +767,7 @@ class SkillUseService:
             )
             if not has_mcp:
                 return payload
-            if not self._plugin_mcp_supported(session_id):
+            if not mcp_supported:
                 payload["mcp"] = {
                     "type": "unsupported",
                     "error": "plugin_mcp_unsupported_runtime",
@@ -800,7 +801,7 @@ class SkillUseService:
         display_dir = str(Path(display_path or meta.md_path).parent)
         try:
             if source_kind == "container":
-                exec_fn = self._kernel._container_exec_fn(session_id)
+                exec_fn = await self._kernel._container_exec_fn(session_id)
                 if exec_fn is not None:
                     _, tree_output = await exec_fn(
                         f"{shlex.join(['tree', '-L', str(_SKILL_TREE_MAX_DEPTH), '--filelimit', str(_SKILL_TREE_MAX_ENTRIES), str(skill_dir)])} "
@@ -853,7 +854,7 @@ class SkillUseService:
             raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
         if meta is None:
             raise SkillNotFoundError(requested, [])
-        if self._has_mcp_runtime(meta) and not self._plugin_mcp_supported(session_id):
+        if self._has_mcp_runtime(meta) and not await self._plugin_mcp_supported(session_id):
             raise SkillMcpUnsupportedRuntimeError
         tools = await self._tool_summaries(
             session_id, meta, Path(meta.md_path).parent
@@ -906,7 +907,7 @@ class SkillUseService:
             available = self._kernel._available_local_skill_ids(session_skill_root)
             raise SkillNotFoundError(skill, available)
         skill_dir = Path(meta.md_path).parent
-        if self._has_mcp_runtime(meta) and not self._plugin_mcp_supported(session_id):
+        if self._has_mcp_runtime(meta) and not await self._plugin_mcp_supported(session_id):
             raise SkillMcpUnsupportedRuntimeError
         result = await self._kernel._invoke_skill_tool(
             meta=meta,
@@ -974,7 +975,7 @@ class SkillUseService:
     async def _static_tool_summaries(self, session_id: str, meta: Any, skill_dir: Path):
         if getattr(meta, "source_kind", "host") != "container":
             return summarize_skill_tools(skill_dir)
-        exec_fn = self._kernel._container_exec_fn(session_id)
+        exec_fn = await self._kernel._container_exec_fn(session_id)
         if exec_fn is None:
             return []
         files = await _read_container_py_files(exec_fn, skill_dir)
@@ -1054,7 +1055,7 @@ class SkillUseService:
         )
         result_path = result_dir / filename
         await asyncio.to_thread(_spill_skill_result, result_path, encoded)
-        rt = self._kernel._resolve_runtime(session_id)
+        rt = await self._kernel._resolve_runtime_async(session_id)
         return {
             "skill_id": skill_id,
             "tool_name": tool_name,

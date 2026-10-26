@@ -27,6 +27,7 @@ from ._grpc_background import GrpcBackgroundController
 from ._grpc_cli_assets import ensure_sandbox_cli_assets
 from ._grpc_deps import GrpcDepsController
 from .protocol import SandboxExecChunk
+from .cluster_route import SandboxRoute
 from ..skills.builtin_source import builtin_skills_root
 
 logger = logging.getLogger(__name__)
@@ -76,8 +77,10 @@ class SandboxServiceProvider:
         workspace_path: str = "",
         user_home_host_path: Path | None = None,
         service_publish_lock_path: Path | None = None,
+        route: SandboxRoute | None = None,
     ) -> None:
         self._client = client
+        self._route = route
         self._user_id = user_id
         self._sandbox_user_id = sandbox_user_id or user_id
         self._port_bindings_resolver = port_bindings_resolver
@@ -98,12 +101,30 @@ class SandboxServiceProvider:
         self._workspace_ready_path: str | None = None
         self._ensure_lock = asyncio.Lock()
         self._browserd_host_port: int = 0
+        self._runtime_architecture: str | None = None
         self._mobiled_host_port: int = 0
         self._adb_keypair_resolver = adb_keypair_resolver
         self._browserd = GrpcBrowserdController(self)
         self._mobiled = GrpcMobiledController(self)
         self._deps = GrpcDepsController(self)
         self._background = GrpcBackgroundController(self)
+
+    def binding_is_current(self) -> bool:
+        if self._route is None:
+            return True
+        from .cluster_route import resolve_sandbox_route
+
+        return resolve_sandbox_route(self._sandbox_user_id) == self._route
+
+    @property
+    def runner_route(self) -> dict[str, str | int]:
+        """Return the exact node that prepared this container, without resolving again."""
+        binding: dict[str, str | int] = dict(self._client.runner_route)
+        if self._route is not None:
+            binding.update(nodeId=self._route.node_id, generation=self._route.generation,
+                           panelEndpoint=self._route.panel_endpoint,
+                           publishHost=self._route.publish_host)
+        return binding
 
     @property
     def id(self) -> str:
@@ -246,9 +267,12 @@ class SandboxServiceProvider:
             )
         binary = await sandbox_support_to_thread(resolve_blade_cli_binary)
         if binary is not None:
-            await push_blade_cli_if_needed(
-                self._client, binary, self._service_publish_lock_path
+            self._runtime_architecture = await push_blade_cli_if_needed(
+                self._client, binary, self._service_publish_lock_path,
+                known_architecture=self._runtime_architecture,
             )
+            if not self._runtime_architecture:
+                raise RuntimeError("BSS destination runtime architecture is unavailable; retry preparation")
 
     async def sync_session_skills(self) -> None:
         """Publish changed session files before returning their sandbox paths."""

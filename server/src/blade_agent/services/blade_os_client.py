@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 import httpx
 
 from blade_agent.host.service_endpoints import optional_service_url
-from blade_agent.server.internal_http import shared_verify_context
+from blade_agent.server.internal_http import internal_async_client, shared_verify_context
 
 logger = logging.getLogger(__name__)
 
@@ -396,7 +396,7 @@ class BladeOsClient:
     ) -> BladeOsResult:
         headers = {"Authorization": f"Bearer {self._service_token}"} if self._service_token else {}
         try:
-            async with httpx.AsyncClient(
+            async with internal_async_client(
                 base_url=self._base_url,
                 timeout=timeout if timeout is not None else self._timeout,
                 transport=self._transport,

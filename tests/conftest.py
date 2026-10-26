@@ -316,6 +316,9 @@ def isolated_session_message_queue(tmp_path, monkeypatch: pytest.MonkeyPatch) ->
 def user_db(tmp_path) -> UserDB:
     db_path = tmp_path / "test-oauth.db"
     db = UserDB(db_path)
+    # Functional setup must not inherit the production 500 ms request budget.
+    # Budget/cancellation tests pass an explicit deadline or reset the budget.
+    db.set_provision_budget_seconds(_TestProvisioner._fixture_budget_seconds)
     yield db
 
 

@@ -190,7 +190,7 @@ class SessionExecutionRuntime(ExecutionRuntime):
         """Remove provider-owned Session state before its runtime binding is lost."""
         runtime = self._runtimes.get(session_id)
         if runtime is None and ensure_runtime:
-            runtime = self.runtime_for_session(session_id)
+            runtime = await asyncio.to_thread(self.runtime_for_session, session_id)
         if runtime is None:
             return
         cleanup = getattr(runtime.sandbox.provider, "remove_runtime_state", None)
@@ -535,7 +535,8 @@ class SessionExecutionRuntime(ExecutionRuntime):
         timeout: float = 120,
         env: Mapping[str, str] | None = None,
     ) -> ExecuteResult:
-        return await self._runtime_for_path(cwd).run_command(
+        runtime = await asyncio.to_thread(self._runtime_for_path, cwd)
+        return await runtime.run_command(
             command,
             cwd=cwd,
             timeout=timeout,
@@ -550,7 +551,8 @@ class SessionExecutionRuntime(ExecutionRuntime):
         timeout: float = 120,
         env: Mapping[str, str] | None = None,
     ):
-        async for chunk in self._runtime_for_path(cwd).run_command_stream(
+        runtime = await asyncio.to_thread(self._runtime_for_path, cwd)
+        async for chunk in runtime.run_command_stream(
             command,
             cwd=cwd,
             timeout=timeout,
@@ -568,7 +570,8 @@ class SessionExecutionRuntime(ExecutionRuntime):
         env: Mapping[str, str] | None = None,
         on_complete: Callable[[dict[str, object]], None] | None = None,
     ) -> str:
-        return await self._runtime_for_path(cwd).run_background(
+        runtime = await asyncio.to_thread(self._runtime_for_path, cwd)
+        return await runtime.run_background(
             command,
             cwd=cwd,
             task_id=task_id,
@@ -580,7 +583,8 @@ class SessionExecutionRuntime(ExecutionRuntime):
     async def get_background_status(self, task_id: str) -> dict[str, Any] | None:
         active = self._active_session.get()
         if active is not None:
-            return await self.runtime_for_session(active).get_background_status(task_id)
+            runtime = await asyncio.to_thread(self.runtime_for_session, active)
+            return await runtime.get_background_status(task_id)
         for runtime in self._runtimes.values():
             status = await runtime.get_background_status(task_id)
             if status is not None:
@@ -590,7 +594,8 @@ class SessionExecutionRuntime(ExecutionRuntime):
     async def stop_background(self, task_id: str) -> str:
         active = self._active_session.get()
         if active is not None:
-            return await self.runtime_for_session(active).stop_background(task_id)
+            runtime = await asyncio.to_thread(self.runtime_for_session, active)
+            return await runtime.stop_background(task_id)
         for runtime in self._runtimes.values():
             status = await runtime.get_background_status(task_id)
             if status is None:
@@ -605,15 +610,18 @@ class SessionExecutionRuntime(ExecutionRuntime):
         offset: int = 0,
         limit: int | None = None,
     ) -> ReadResult:
-        return await self._runtime_for_path(path).read_file(
+        runtime = await asyncio.to_thread(self._runtime_for_path, path)
+        return await runtime.read_file(
             path, offset=offset, limit=limit
         )
 
     async def read_file_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
-        return await self._runtime_for_path(path).read_file_bytes(path, max_bytes=max_bytes)
+        runtime = await asyncio.to_thread(self._runtime_for_path, path)
+        return await runtime.read_file_bytes(path, max_bytes=max_bytes)
 
     async def write_file(self, path: str, content: str) -> WriteResult:
-        return await self._runtime_for_path(path).write_file(path, content)
+        runtime = await asyncio.to_thread(self._runtime_for_path, path)
+        return await runtime.write_file(path, content)
 
     async def write_file_confined(
         self,
@@ -622,17 +630,20 @@ class SessionExecutionRuntime(ExecutionRuntime):
         *,
         root: str,
     ) -> WriteResult:
-        return await self._runtime_for_path(path).write_file_confined(
+        runtime = await asyncio.to_thread(self._runtime_for_path, path)
+        return await runtime.write_file_confined(
             path,
             content,
             root=root,
         )
 
     async def edit_file(self, path: str, old: str, new: str) -> EditResult:
-        return await self._runtime_for_path(path).edit_file(path, old, new)
+        runtime = await asyncio.to_thread(self._runtime_for_path, path)
+        return await runtime.edit_file(path, old, new)
 
     async def list_directory(self, path: str = ".") -> list[LsEntry]:
-        return await self._runtime_for_path(path).list_directory(path)
+        runtime = await asyncio.to_thread(self._runtime_for_path, path)
+        return await runtime.list_directory(path)
 
     async def grep(
         self,
@@ -641,7 +652,8 @@ class SessionExecutionRuntime(ExecutionRuntime):
         path: str = ".",
         include: str | None = None,
     ) -> list[GrepMatch]:
-        return await self._runtime_for_path(path).grep(
+        runtime = await asyncio.to_thread(self._runtime_for_path, path)
+        return await runtime.grep(
             pattern, path=path, include=include
         )
 
@@ -656,7 +668,8 @@ class SessionExecutionRuntime(ExecutionRuntime):
     ) -> ToolResult:
         active = self._active_session.get()
         if active is not None:
-            return await self.runtime_for_session(active).run_skill_tool(
+            runtime = await asyncio.to_thread(self.runtime_for_session, active)
+            return await runtime.run_skill_tool(
                 skill_dir,
                 tool_name,
                 arguments,
@@ -670,7 +683,8 @@ class SessionExecutionRuntime(ExecutionRuntime):
             raise ValueError(
                 "run_skill_tool requires injections.session_dir or active session"
             )
-        return await self._runtime_for_path(session_dir).run_skill_tool(
+        runtime = await asyncio.to_thread(self._runtime_for_path, session_dir)
+        return await runtime.run_skill_tool(
             skill_dir,
             tool_name,
             arguments,

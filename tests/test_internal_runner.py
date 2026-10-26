@@ -1058,7 +1058,7 @@ async def test_run_spec_stays_cold_until_explicit_sandbox_preparation(tmp_path, 
     from blade_agent.host.sandbox.sandbox_service_provider import SandboxServiceProvider
 
     provider = SandboxServiceProvider(
-        SimpleNamespace(), user_id="alice", session_id="s1",
+        SimpleNamespace(runner_route={"grpcEndpoint": "node-a:19090", "serviceToken": "node-token"}), user_id="alice", session_id="s1",
         session_skill_root=tmp_path / "skills", workspace_root=tmp_path,
     )
     calls = []
@@ -1082,7 +1082,7 @@ async def test_run_spec_stays_cold_until_explicit_sandbox_preparation(tmp_path, 
     assert value["spec"]["sandbox_service_spec"]["user_id"] == "alice"
     assert calls == []
     result = await internal_runner.prepare_sandbox(lookup, None, engine)
-    assert result == {"container_id": "sandbox-1"}
+    assert result == {"container_id": "sandbox-1", "route": {"grpcEndpoint": "node-a:19090", "serviceToken": "node-token"}, "sandbox_service_spec": {"user_id": "alice", "image_tag": "", "sandbox_type": ""}}
     assert calls == ["ensure", "wrapper"]
 
 
@@ -1126,3 +1126,32 @@ def test_model_selection_validates_ownership_and_does_not_request_old_provider(m
         asyncio.run(internal_runner.select_model(lookup.model_copy(update={"user_id": "other"}), engine=engine))
     assert error.value.status_code == 404
     assert len(saved) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("node", "generation"), [("a", 1), ("b", 1), ("a", 2)])
+async def test_asset_publication_matches_pinned_file_delegate_before_writing(monkeypatch, node, generation):
+    from unittest.mock import AsyncMock
+
+    provider = SimpleNamespace(
+        runner_route={"nodeId": node, "generation": generation, "grpcEndpoint": f"{node}:19090"},
+        publish_assets=AsyncMock(), disconnect=AsyncMock(),
+    )
+
+    async def resolve(*args):
+        return provider, True
+
+    monkeypatch.setattr(internal_runner, "_sandbox_execution_provider", resolve)
+    lookup = internal_runner.SandboxAssetsLookup(
+        session_id="session", user_id="user", expected_grpc_endpoint="a:19090",
+        expected_node_id="a", expected_generation=1,
+    )
+    if node == "a" and generation == 1:
+        assert await internal_runner.publish_sandbox_assets(lookup, None, object()) == {"ok": True}
+        provider.publish_assets.assert_awaited_once()
+    else:
+        with pytest.raises(HTTPException) as failure:
+            await internal_runner.publish_sandbox_assets(lookup, None, object())
+        assert failure.value.status_code == 409
+        provider.publish_assets.assert_not_awaited()
+    provider.disconnect.assert_awaited_once()

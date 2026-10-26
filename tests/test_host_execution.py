@@ -1139,3 +1139,57 @@ async def test_drop_session_async_concurrent_delete_no_error(tmp_path: Path) -> 
         runtime.drop_session_async("session-a"),
         runtime.drop_session_async("session-a"),
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["command", "read", "skill", "background", "stream"])
+async def test_session_runtime_placement_query_does_not_block_event_loop(tmp_path, monkeypatch, operation):
+    import threading
+    from types import SimpleNamespace
+
+    loop_thread = threading.get_ident()
+    started = threading.Event()
+    release = threading.Event()
+    visits = []
+    runtime = SessionExecutionRuntime(tmp_path, session_dir_resolver=lambda sid: tmp_path / sid)
+
+    async def result(*args, **kwargs):
+        assert threading.get_ident() == loop_thread, "gRPC operations must stay on the event loop"
+        return "done"
+
+    async def stream(*args, **kwargs):
+        yield await result()
+
+    fake = SimpleNamespace(run_command=result, read_file=result, run_skill_tool=result,
+                           get_background_status=result, run_command_stream=stream)
+
+    def lookup(session_id):
+        visits.append((session_id, runtime._active_session.get(), threading.get_ident()))
+        started.set()
+        assert release.wait(2), "slow placement blocked the event loop"
+        return fake
+
+    monkeypatch.setattr(runtime, "runtime_for_session", lookup)
+
+    async def invoke():
+        with runtime.activate_session("owner-session"):
+            if operation == "command":
+                return await runtime.run_command("true")
+            if operation == "read":
+                return await runtime.read_file("/root/file")
+            if operation == "skill":
+                return await runtime.run_skill_tool(tmp_path, "tool", {})
+            if operation == "background":
+                return await runtime.get_background_status("task")
+            return [chunk async for chunk in runtime.run_command_stream("true")]
+
+    task = asyncio.create_task(invoke())
+    try:
+        assert await asyncio.to_thread(started.wait, 1)
+        release.set()
+        assert await asyncio.wait_for(task, 2) == (["done"] if operation == "stream" else "done")
+        assert visits and all(sid == active == "owner-session" and thread != loop_thread
+                              for sid, active, thread in visits)
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)

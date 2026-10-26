@@ -57,8 +57,8 @@ class EngineComputerMixin:
     async def _delete_anonymous_computer_owned(self, user_id: str) -> None:
         """Delete the anonymous user's sandbox through BSS, the Docker owner."""
         user_home = await self.ensure_user_home_async(user_id)
-        provider = self._build_user_sandbox_provider(
-            user_id, root=user_home, user_home=user_home
+        provider = await asyncio.to_thread(
+            self._build_user_sandbox_provider, user_id, root=user_home, user_home=user_home
         )
         try:
             async with (

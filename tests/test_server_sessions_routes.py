@@ -1242,3 +1242,31 @@ async def test_resume_returns_runner_admission_failure_without_changing_history(
     assert background == {}
     assert session.status == SessionStatus.INTERRUPTED
     assert engine._chat.call_args.kwargs.get("run_owner") is None
+
+
+def test_probe_cross_node_preview_uses_owning_bss(monkeypatch):
+    from blade_agent.host.sandbox import _bss_mirror
+    monkeypatch.setenv('BLADE_SANDBOX_CLUSTER_URL', 'http://os.internal')
+    monkeypatch.setenv('BLADE_PUBLIC_API_URL', 'https://agent.example.com')
+    monkeypatch.delenv('BLADE_APP_DOMAIN', raising=False)
+    session = SimpleNamespace(id='session-1', user_id='user-1', shared=False, solution_id='app-dev')
+    engine = _FakeEngine(session)
+    engine._sandbox_subject_for_user = lambda _: 'oauth-subject'
+    monkeypatch.setattr(sessions_routes, 'get_engine', lambda: engine)
+    monkeypatch.setattr(sessions_routes, '_allowed_preview_ports', lambda *_: {21020})
+    monkeypatch.setattr(_bss_mirror, 'preview_target', lambda user, port: ('http://bss-node/api/preview/'+user+'/'+str(port), {'Authorization':'Bearer node-secret'}))
+    seen=[]
+    class Response:
+        status=200
+        headers={}
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+    def open_url(req, **kwargs):
+        seen.append((req.full_url, req.get_header('Authorization')))
+        return Response()
+    monkeypatch.setattr(sessions_routes, 'internal_urlopen', open_url)
+    from starlette.requests import Request
+    request=Request({'type':'http','headers':[]})
+    result=sessions_routes.probe_session_url('session-1','https://agent.example.com/proxy/session-1/21020/docs/index.html?q=1',request,'user-1')
+    assert result['reachable']
+    assert seen == [('http://bss-node/api/preview/oauth-subject/21020/docs/index.html?q=1','Bearer node-secret')]

@@ -326,9 +326,15 @@ class SkillKernel:
             return None
         return self._runtime_resolver(session_id)
 
-    def _container_exec_fn(self, session_id: str):
+    async def _resolve_runtime_async(self, session_id: str) -> "LocalExecutionRuntime | None":
+        """Runtime binding validation can refresh the remote placement cache."""
+        if self._runtime_resolver is None:
+            return None
+        return await asyncio.to_thread(self._resolve_runtime, session_id)
+
+    async def _container_exec_fn(self, session_id: str):
         """返回在该会话沙盒里执行命令的回调，无 runtime 时返回 None。"""
-        rt = self._resolve_runtime(session_id)
+        rt = await self._resolve_runtime_async(session_id)
         if rt is None:
             return None
 
@@ -348,7 +354,7 @@ class SkillKernel:
         当成运行时路径解析，沙盒里直接读不到。
         """
         if getattr(meta, "source_kind", "host") == "container":
-            exec_fn = self._container_exec_fn(session_id)
+            exec_fn = await self._container_exec_fn(session_id)
             if exec_fn is not None:
                 _, out = await exec_fn(f"cat {shlex.quote(meta.md_path)}")
                 return out
@@ -365,9 +371,15 @@ class SkillKernel:
         tool_args: dict[str, Any],
         context: ToolCallContext,
     ) -> ToolResult:
-        session_workspace = self._session_workspace(context)
-        session_skill_root = self._session_skill_root(context, session_workspace)
-        rt = self._resolve_runtime(context.session_id)
+        def resolve_bindings():
+            workspace = self._session_workspace(context)
+            return (
+                workspace,
+                self._session_skill_root(context, workspace),
+                self._resolve_runtime(context.session_id),
+            )
+
+        session_workspace, session_skill_root, rt = await asyncio.to_thread(resolve_bindings)
 
         hook_runner = (
             await asyncio.to_thread(

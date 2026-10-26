@@ -39,6 +39,7 @@ def test_limits_are_unchanged_for_a_single_worker(monkeypatch: pytest.MonkeyPatc
         "control": Limits(8, 2),
         "auth": Limits(20, None),
         "transport": Limits(64, None),
+        "finalization": Limits(4, None),
     }
     assert HTTPBudgets().limits["ordinary"] == Limits(512, 32)
 

@@ -14,38 +14,50 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
 	"google.golang.org/grpc/metadata"
 )
 
-// RunningSandboxMCPBinding asks BSS to ensure and locate the user's default
-// sandbox. BSS owns container discovery and Docker port binding; BA supplies
-// its container-scoped daemon credential through BSS's authenticated exec API.
-func RunningSandboxMCPBinding(ctx context.Context, user string, key []byte) (address, token string, err error) {
-	return sandboxStdioBinding(ctx, serverapi.RunSpec{UserID: user}, key)
+// PreparedSandboxMCPBinding uses the exact container and node already prepared by Python.
+func PreparedSandboxMCPBinding(ctx context.Context, prepared serverapi.PreparedSandbox, key []byte) (string, string, error) {
+	if prepared.ContainerID == "" || prepared.Spec.UserID == "" || prepared.Route.GRPCEndpoint == "" || prepared.Route.ServiceToken == "" {
+		return "", "", ErrDisconnected
+	}
+	return sandboxStdioBindingAtRoute(ctx, serverapi.RunSpec{SandboxServiceSpec: &prepared.Spec}, key, prepared.Route, prepared.ContainerID)
 }
 
 // CodeModeBinding resolves the same persistent or temporary sandbox as the runner.
-func CodeModeBinding(ctx context.Context, spec serverapi.RunSpec, key []byte) (string, string, error) {
+func CodeModeBinding(ctx context.Context, spec serverapi.RunSpec, key []byte, environment Environment) (string, string, error) {
+	if bound, ok := environment.(*sandboxServiceEnvironment); ok {
+		containerID, _, _, err := bound.id(ctx)
+		if err != nil {
+			return "", "", err
+		}
+		bound.routeMu.Lock()
+		route := bound.route
+		bound.routeMu.Unlock()
+		spec.SandboxServiceSpec = &bound.spec
+		return sandboxStdioBindingAtRoute(ctx, spec, key, route, containerID)
+	}
 	if spec.SandboxServiceSpec == nil && spec.SandboxAddress != "" && spec.ContainerID != "" {
 		token, err := serviceauth.DaemonToken(key, spec.ContainerID)
 		return spec.SandboxAddress, token, err
 	}
-	return sandboxStdioBinding(ctx, spec, key)
+	return "", "", ErrDisconnected
 }
 
-func sandboxStdioBinding(ctx context.Context, spec serverapi.RunSpec, key []byte) (address, token string, err error) {
-	target := strings.TrimSpace(os.Getenv("BLADE_SERVICE_SANDBOX_URL"))
+func sandboxStdioBindingAtRoute(ctx context.Context, spec serverapi.RunSpec, key []byte, route sandboxcluster.Route, expectedContainer string) (address, token string, err error) {
 	serviceToken := strings.TrimSpace(os.Getenv("BLADE_SANDBOX_SERVICE_TOKEN"))
-	if target == "" || serviceToken == "" {
+	if route.ServiceToken != "" {
+		serviceToken = route.ServiceToken
+	}
+	if serviceToken == "" {
 		return "", "", errors.New("sandbox service connection is not configured")
 	}
-	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := sandboxcluster.Connection(route.GRPCEndpoint)
 	if err != nil {
 		return "", "", err
 	}
-	defer conn.Close()
 	callCtx, cancel := context.WithTimeout(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+serviceToken), 15*time.Second)
 	defer cancel()
 	lifecycle := bsspb.NewLifecycleServiceClient(conn)
@@ -67,12 +79,18 @@ func sandboxStdioBinding(ctx context.Context, spec serverapi.RunSpec, key []byte
 	if resp.GetContainerId() == "" {
 		return "", "", errors.New("sandbox service returned an empty container id")
 	}
+	if expectedContainer != "" && resp.GetContainerId() != expectedContainer {
+		return "", "", ErrDisconnected
+	}
 	if resp.GetDaemonHostPort() <= 0 {
 		return "", "", errors.New("sandbox runner daemon port is unavailable; reset the sandbox to recreate it")
 	}
-	host := strings.TrimSpace(os.Getenv("BLADE_BROWSERD_PROXY_HOST"))
+	host := route.PublishHost
 	if host == "" {
-		host, err = sandboxServiceHostname(target)
+		host = strings.TrimSpace(os.Getenv("BLADE_BROWSERD_PROXY_HOST"))
+	}
+	if host == "" {
+		host, err = sandboxServiceHostname(route.GRPCEndpoint)
 		if err != nil {
 			return "", "", err
 		}

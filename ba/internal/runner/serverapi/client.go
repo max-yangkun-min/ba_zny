@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
 	"io"
 	"net/http"
 	"strings"
@@ -337,21 +338,32 @@ type PreparedRun struct {
 
 // PrepareSandbox keeps skill and CLI publication with the Python resource owner.
 // It runs only on the first actual sandbox operation, never during run admission.
-func (c *Client) PublishSandboxAssets(ctx context.Context, lookup Lookup) error {
+func (c *Client) PublishSandboxAssets(ctx context.Context, lookup Lookup, route sandboxcluster.Route) error {
 	var result struct {
 		OK bool `json:"ok"`
 	}
-	return c.post(ctx, "/internal/runner/publish-sandbox-assets", lookup, &result)
+	request := struct {
+		Lookup
+		ExpectedGRPCEndpoint string `json:"expected_grpc_endpoint"`
+		ExpectedNodeID       string `json:"expected_node_id"`
+		ExpectedGeneration   int64  `json:"expected_generation"`
+	}{lookup, route.GRPCEndpoint, route.NodeID, route.Generation}
+	return c.post(ctx, "/internal/runner/publish-sandbox-assets", request, &result)
 }
 
-func (c *Client) PrepareSandbox(ctx context.Context, lookup Lookup) (string, error) {
-	var value struct {
-		ContainerID string `json:"container_id"`
-	}
+// PreparedSandbox is an in-memory transport binding, never part of persisted RunSpec.
+type PreparedSandbox struct {
+	ContainerID string               `json:"container_id"`
+	Spec        SandboxServiceSpec   `json:"sandbox_service_spec"`
+	Route       sandboxcluster.Route `json:"route"`
+}
+
+func (c *Client) PrepareSandbox(ctx context.Context, lookup Lookup) (PreparedSandbox, error) {
+	var value PreparedSandbox
 	prepareCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	err := c.post(prepareCtx, "/internal/runner/prepare-sandbox", lookup, &value)
-	return value.ContainerID, err
+	return value, err
 }
 
 func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, error) {

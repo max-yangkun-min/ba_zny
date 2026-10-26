@@ -1124,14 +1124,16 @@ async def prepare_sandbox(
     lookup: RunLookup,
     _service: None = Depends(service_auth.require_service_auth),
     engine: Any = Depends(deps.get_engine),
-) -> dict[str, str]:
+) -> dict[str, object]:
     """Prepare execution assets only when the runner first uses its sandbox."""
     provider, account = await _sandbox_execution_provider(lookup, engine)
     try:
         container_id = await provider._ensure_container()
         if not account:
             await provider._background.stage_wrapper_for_sandbox()
-        return {"container_id": container_id}
+        from blade_agent.host.sandbox.runner_spec import runner_sandbox_service_spec
+        return {"container_id": container_id, "route": provider.runner_route,
+                "sandbox_service_spec": runner_sandbox_service_spec(provider)}
     finally:
         if account:
             await provider.disconnect()
@@ -1157,14 +1159,25 @@ async def _sandbox_execution_provider(lookup: RunLookup, engine: Any):
     return provider, account
 
 
+class SandboxAssetsLookup(RunLookup):
+    expected_grpc_endpoint: str
+    expected_node_id: str = ""
+    expected_generation: int = 0
+
+
 @router.post("/publish-sandbox-assets")
 async def publish_sandbox_assets(
-    lookup: RunLookup,
+    lookup: SandboxAssetsLookup,
     _service: None = Depends(service_auth.require_service_auth),
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, bool]:
     provider, account = await _sandbox_execution_provider(lookup, engine)
     try:
+        actual = provider.runner_route
+        if (actual.get("grpcEndpoint") != lookup.expected_grpc_endpoint
+                or (lookup.expected_node_id and (actual.get("nodeId") != lookup.expected_node_id
+                    or actual.get("generation") != lookup.expected_generation))):
+            raise HTTPException(409, "沙盒归属已变化，请重试文件操作")
         await provider.publish_assets()
         return {"ok": True}
     finally:

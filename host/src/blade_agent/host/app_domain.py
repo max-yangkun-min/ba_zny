@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import os
 import re
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 _ENV_KEY = "BLADE_APP_DOMAIN"
 _PUBLISHED_ENV_KEY = "BLADE_PUBLISHED_APP_DOMAIN"
@@ -161,10 +161,27 @@ def _slug(name: str) -> str:
     return slug
 
 
+def _sandbox_preview_origin() -> str:
+    from .service_endpoints import public_service_url
+
+    origin = os.environ.get("BLADE_PUBLIC_API_URL", "").strip().rstrip("/")
+    if not origin:
+        origin = (public_service_url("agent") or "").rstrip("/")
+    parsed = urlsplit(origin)
+    if origin and (parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.query or parsed.fragment):
+        return ""
+    return origin
+
+
 def sandbox_port_url(port: int, session_id: str) -> str | None:
     """沙盒开发端口的对外访问地址;未配置域名时返回 None(调用方回退旧行为)。"""
     domain = app_domain()
     if domain is None:
+        if os.environ.get("BLADE_SANDBOX_CLUSTER_URL") or os.environ.get("BLADE_SERVICE_SANDBOX_URL"):
+            # A remote sandbox's published port is not a port on the BA host.
+            # Keep preview traffic on the authenticated, placement-aware BA route.
+            origin = _sandbox_preview_origin()
+            return f"{origin}/proxy/{quote(session_id, safe='')}/{port}/"
         return None
     scheme = app_scheme() or "http"
     return f"{scheme}://{port}-{session_id}-test.{domain}"
@@ -177,7 +194,7 @@ def sandbox_port_preview_url(
     path = preview_path or "/"
     base = sandbox_port_url(port, session_id)
     if base is not None:
-        return f"{base}{path}"
+        return f"{base.rstrip('/')}/{path.lstrip('/')}"
     return f"http://{{HOST}}:{port}{path}"
 
 
@@ -204,7 +221,41 @@ def sandbox_port_from_host(hostname: str) -> int | None:
 
 def is_sandbox_port_gateway_url(value: str | None) -> bool:
     """实际访问 URL 是否经过沙盒端口的域名网关。"""
-    return bool(value) and sandbox_port_from_host(host_from_header(value)) is not None
+    return sandbox_port_from_url(value) is not None
+
+
+def sandbox_port_from_url(value: str | None) -> int | None:
+    """Recognize the domain gateway or BA's authenticated preview path."""
+    if not value:
+        return None
+    domain_port = sandbox_port_from_host(host_from_header(value))
+    if domain_port is not None:
+        return domain_port
+    try:
+        parsed = urlsplit(value)
+        public = urlsplit(_sandbox_preview_origin())
+    except ValueError:
+        return None
+    if parsed.netloc and (parsed.scheme, parsed.netloc) != (public.scheme, public.netloc):
+        return None
+    prefix = public.path.rstrip("/")
+    match = re.fullmatch(re.escape(prefix) + r"/proxy/[^/]+/([0-9]{1,5})(?:/.*)?", parsed.path)
+    if match:
+        port = int(match[1])
+        return port if 21000 <= port <= 25000 else None
+    return None
+
+
+def sandbox_port_local_path(value: str, session_id: str, port: int) -> str:
+    """Remove the BA gateway prefix before storing or probing the app path."""
+    parsed = urlsplit(value)
+    if sandbox_port_from_host(parsed.hostname or "") is None and sandbox_port_from_url(value) is not None:
+        public = urlsplit(_sandbox_preview_origin())
+        prefix = f"{public.path.rstrip('/')}/proxy/{quote(session_id, safe='')}/{port}"
+        if parsed.path == prefix or parsed.path.startswith(prefix + "/"):
+            return parsed.path[len(prefix):] or "/"
+        raise ValueError("preview URL belongs to another session")
+    return parsed.path or "/"
 
 
 def published_app_url(product_name: str, short_id: str) -> str | None:

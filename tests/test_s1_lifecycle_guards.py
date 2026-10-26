@@ -41,9 +41,10 @@ async def test_finalization_disconnect_cancels_inflight_generation():
             await asyncio.Future()
         finally:
             cancelled.set()
-    async def gone():
-        return disconnected.is_set()
-    request = SimpleNamespace(is_disconnected=gone)
+    async def receive():
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+    request = SimpleNamespace(receive=receive)
     task = asyncio.create_task(_until_disconnect(request, generate()))
     await started.wait()
     disconnected.set()
@@ -208,3 +209,38 @@ async def test_board_background_cleanup_cold_lookup_is_off_loop_and_drained(canc
     else:
         await pending
         stopped.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["list", "output", "stop"])
+async def test_background_api_lookup_stays_off_loop(operation):
+    from blade_agent.host._engine_background import EngineBackgroundMixin
+
+    entered, release = threading.Event(), threading.Event()
+    event_thread = threading.get_ident()
+    manager = SimpleNamespace(list_tasks=AsyncMock(return_value=[]),
+                              get_status=AsyncMock(return_value=None),
+                              stop=AsyncMock(return_value={"reason": "not_found"}))
+
+    class Engine(EngineBackgroundMixin):
+        def _get_bg_manager(self, session_id):
+            assert session_id == "owned"
+            assert threading.get_ident() != event_thread
+            entered.set()
+            assert release.wait(2)
+            return manager
+
+    engine = Engine()
+    if operation == "list":
+        pending = asyncio.create_task(engine.list_background_tasks("owned"))
+    elif operation == "output":
+        pending = asyncio.create_task(engine.get_background_task_output("owned", "task"))
+    else:
+        pending = asyncio.create_task(engine.stop_background_task("owned", "task"))
+    try:
+        assert await asyncio.to_thread(entered.wait, 1)
+        release.set()
+        assert await pending == ([] if operation == "list" else None)
+    finally:
+        release.set()
+        await asyncio.gather(pending, return_exceptions=True)

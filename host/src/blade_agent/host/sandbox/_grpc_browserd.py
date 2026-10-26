@@ -34,6 +34,8 @@ from ._docker_browserd import (
     forget_browserd_token,
 )
 from ._docker_provider_utils import resolve_browserd_binary, resolve_chrome_cli_script
+from ._runtime_assets import binary_for_architecture
+from ._docker_threads import sandbox_support_to_thread
 
 if TYPE_CHECKING:
     from .sandbox_service_provider import SandboxServiceProvider
@@ -74,6 +76,7 @@ class GrpcBrowserdController:
             if binary is None:
                 logger.warning("未找到 browserd 二进制，跳过注入（浏览器镜像不可用）")
                 return
+            binary = await sandbox_support_to_thread(binary_for_architecture, binary, getattr(self._provider, "_runtime_architecture", "") or "")
             assets = [SandboxAsset("blade-browserd", binary, 0o755)]
             chrome = resolve_chrome_cli_script()
             if chrome is not None and Path(chrome).is_file():

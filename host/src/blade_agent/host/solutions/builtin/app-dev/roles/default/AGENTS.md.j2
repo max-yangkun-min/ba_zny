@@ -51,13 +51,13 @@
 {% if sandbox.ports and sandbox.hostname %}
 当前浏览器 hostname：`{{ sandbox.hostname }}`
 {% elif sandbox.ports %}
-平台尚未取得当前浏览器 hostname。不要猜测或使用 `localhost`、主机名或 IP 地址；先启动服务，等待下一轮提示词提供 hostname 后再调用 `lazy_tool_run` 的 `platform:ui/show`。
+平台尚未取得当前浏览器 hostname。使用 `platform:ports/acquire` 返回的 `access_url` 展示应用；如果平台没有返回访问地址，再等待访问环境补齐。不要自行猜测 `localhost`、主机名或 IP。
 {% endif %}
 
 {% if sandbox.ports %}
 当前端口快照：
 {% for p in sandbox.ports %}
-- `{{ p.port }}`：{% if p.state == "assigned" %}属于当前应用{% if p.command %}，最近运行的是 `{{ p.command }}`{% endif %}{% if p.access_url %}，访问地址是 `{{ p.access_url }}`{% endif %}{% if p.via_gateway %}；这是平台网关的域名入口，开发服务器收到网关目标 Host（默认 `127.0.0.1:<端口>`），不是外部域名；如框架校验 WebSocket Origin，需允许浏览器的域名来源（Vite 的 `server.allowedHosts` 只校验 Host）；HMR/WebSocket 客户端连同源入口，不要直连开发端口{% endif %}{% elif p.state == "occupied" %}已被其他应用占用{% else %}可申请{% endif %}
+- `{{ p.port }}`：{% if p.state == "assigned" %}属于当前应用{% if p.command %}，最近运行的是 `{{ p.command }}`{% endif %}{% if p.access_url %}，访问地址是 `{{ p.access_url }}`{% endif %}{% if p.via_gateway %}；{% if "/proxy/" in p.access_url %}这是平台的同源路径入口。Vite 开发模式的 `base` 应使用该访问 URL 的 pathname（保留末尾 `/`）；资源路径和 API 请求以此 base 为准，不要把 `/src` 或 `/api` 写成站点根路径。HMR/WebSocket 使用同源预览地址{% else %}这是平台的域名入口，开发服务器收到沙盒目标地址的 Host。框架如校验 WebSocket Origin，需允许当前浏览器的来源；Vite 的 `server.allowedHosts` 只校验 Host。HMR/WebSocket 使用同源入口{% endif %}，不要直连沙盒开发端口{% endif %}{% elif p.state == "occupied" %}已被其他应用占用{% else %}可申请{% endif %}
 {% endfor %}
 
 **重启已有服务时直接使用它原来的端口**，不需要再申请——快照里“属于当前应用”的每个

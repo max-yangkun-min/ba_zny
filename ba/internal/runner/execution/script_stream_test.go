@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
+	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
 	"google.golang.org/grpc"
 )
 
@@ -51,14 +52,7 @@ func TestSandboxScriptKeepsStdoutSeparateAndBoundsBothStreams(t *testing.T) {
 	t.Cleanup(server.Stop)
 	t.Setenv("BLADE_SERVICE_SANDBOX_URL", listener.Addr().String())
 	t.Setenv("BLADE_SANDBOX_SERVICE_TOKEN", "synthetic-test-token")
-	t.Cleanup(func() {
-		bssConnection.Lock()
-		defer bssConnection.Unlock()
-		if bssConnection.conn != nil {
-			bssConnection.conn.Close()
-			bssConnection.conn = nil
-		}
-	})
+	t.Cleanup(sandboxcluster.CloseConnections)
 	for _, tc := range []struct {
 		name, script, stdout string
 		code                 int
@@ -70,7 +64,7 @@ func TestSandboxScriptKeepsStdoutSeparateAndBoundsBothStreams(t *testing.T) {
 		{"large streams", "head -c 110000 /dev/zero; head -c 110000 /dev/zero >&2", strings.Repeat("\x00", ScriptOutputBytes), 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result, err := ExecuteSandboxScript(context.Background(), "alice", tc.script, t.TempDir(), 5*time.Second)
+			result, err := ExecuteSandboxScript(context.Background(), "alice", tc.script, t.TempDir(), 5*time.Second, nil)
 			if err != nil || result.ExitCode == nil || *result.ExitCode != tc.code || result.Stdout != tc.stdout || result.StdoutTruncated != tc.truncated {
 				t.Fatalf("stdout bytes=%d truncated=%v exit=%v error=%v", len(result.Stdout), result.StdoutTruncated, result.ExitCode, err)
 			}

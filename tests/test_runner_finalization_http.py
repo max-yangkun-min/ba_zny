@@ -35,7 +35,7 @@ async def test_finished_finalization_releases_http_capacity(failed):
 
         return await _until_disconnect(request, work())
 
-    budgets = HTTPBudgets({"ordinary": Limits(2, 1)})
+    budgets = HTTPBudgets({"finalization": Limits(2, 1)})
 
     async def reject(scope, receive, send):
         await overload_response()(scope, receive, send)
@@ -51,4 +51,5 @@ async def test_finished_finalization_releases_http_capacity(failed):
                 client.post("/internal/runner/finalization/generate", json={}), 1
             )
             assert response.status_code == (500 if failed else 200)
-            assert budgets.active["ordinary"] == 0
+            assert budgets.active["finalization"] == 0
+            assert budgets.active.get("ordinary", 0) == 0

@@ -38,6 +38,14 @@ def build_port_access_url(
     inventory_entry: dict[str, str],
 ) -> str:
     registered_url = str(inventory_entry.get("preview_url") or "")
+    gateway = app_domain.sandbox_port_url(host_port, session_id)
+    if gateway and "/proxy/" in gateway:
+        path = urlsplit(registered_url) if registered_url else None
+        if path and not app_domain.is_sandbox_port_gateway_url(registered_url):
+            return f"{gateway.rstrip('/')}/{path.path.lstrip('/')}" + (
+                f"?{path.query}" if path.query else ""
+            ) + (f"#{path.fragment}" if path.fragment else "")
+        return registered_url or gateway
     if registered_url:
         host = str(getattr(access_host, "host", "") or "")
         if "{HOST}" not in registered_url:

@@ -320,3 +320,53 @@ async def test_warmup_limits_concurrent_bss_sandbox_initialization(
     assert max_active == 2
     release.set()
     await asyncio.gather(*tasks)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["warmup", "commands"])
+async def test_slow_provider_factory_runs_outside_event_loop(tmp_path, monkeypatch, operation):
+    import threading
+
+    loop_thread = threading.get_ident()
+    started = threading.Event()
+    release = threading.Event()
+    visits = []
+
+    class Provider:
+        async def _ensure_container(self, *args, **kwargs):
+            return "sandbox-a"
+
+        async def disconnect(self):
+            pass
+
+    def build(self, *args, **kwargs):
+        visits.append(threading.get_ident())
+        started.set()
+        assert release.wait(2), "event loop could not release the slow placement query"
+        return Provider()
+
+    engine = _WarmupEngine(tmp_path)
+
+    async def home(_user):
+        return tmp_path
+
+    monkeypatch.setattr(engine, "ensure_user_home_async", home)
+    monkeypatch.setattr(_WarmupEngine, "_build_user_sandbox_provider", build)
+
+    async def invoke():
+        if operation == "warmup":
+            await engine.warmup_user_sandbox("u1")
+        else:
+            async with engine.user_sandbox_commands("u1"):
+                pass
+
+    task = asyncio.create_task(invoke())
+    try:
+        assert await asyncio.to_thread(started.wait, 1)
+        # This runs on the event loop while the synchronous placement query is blocked.
+        release.set()
+        await asyncio.wait_for(task, 2)
+        assert visits and all(thread != loop_thread for thread in visits)
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)

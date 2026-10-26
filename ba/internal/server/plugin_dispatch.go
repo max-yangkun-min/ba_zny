@@ -191,7 +191,7 @@ func (h *pluginDispatchHandler) publish(w http.ResponseWriter, r *http.Request) 
 	writeUserJSON(w, 200, map[string]bool{"ok": true})
 }
 
-func pluginConnector(key []byte, database *sql.DB, postgres bool, api *serverapi.Client) sessionmcp.Connector {
+func pluginConnector(key []byte, api *serverapi.Client) sessionmcp.Connector {
 	return func(ctx context.Context, id sessionmcp.Identity, admitted sessionmcp.Admission) (*mcp.ClientSession, error) {
 		if admitted.Transport != "stdio" {
 			return sessionmcp.HTTPConnector(ctx, id, admitted)
@@ -199,14 +199,11 @@ func pluginConnector(key []byte, database *sql.DB, postgres bool, api *serverapi
 		if admitted.Definition == nil {
 			return nil, errors.New("插件启动声明不可用")
 		}
-		sandboxUserID, err := resolveBSSSandboxUserID(ctx, database, postgres, id.UserID)
+		prepared, err := api.PrepareSandbox(ctx, serverapi.Lookup{SessionID: id.SessionID, UserID: id.UserID})
 		if err != nil {
 			return nil, err
 		}
-		if _, err := api.PrepareSandbox(ctx, serverapi.Lookup{SessionID: id.SessionID, UserID: id.UserID}); err != nil {
-			return nil, err
-		}
-		address, token, err := execution.RunningSandboxMCPBinding(ctx, sandboxUserID, key)
+		address, token, err := execution.PreparedSandboxMCPBinding(ctx, prepared, key)
 		if err != nil {
 			return nil, err
 		}

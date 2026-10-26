@@ -347,6 +347,8 @@ async def test_default_test_provisioner_keeps_real_mapping_without_request_budge
 async def test_default_test_provisioner_avoids_only_the_fixture_budget(
     user_db, monkeypatch
 ):
+    # This branch intentionally tests the production budget, not fixture setup.
+    user_db.set_provision_budget_seconds(0.5)
     def jump_after_budget() -> float:
         calls = 0
 
@@ -584,3 +586,19 @@ async def test_roster_routes_bound_pool_checkout_and_keep_worker_slot(
         if submitted:
             await asyncio.gather(*submitted, return_exceptions=True)
         engine.dispose()
+
+
+
+def test_direct_functional_user_fixture_does_not_use_request_budget(user_db, monkeypatch):
+    ticks = 0
+
+    def scheduled_after_one_second():
+        nonlocal ticks
+        ticks += 1
+        return 0.0 if ticks == 1 else 1.0
+
+    monkeypatch.setattr(auth_module, "time", SimpleNamespace(
+        monotonic=scheduled_after_one_second, sleep=time.sleep,
+    ))
+    # No build_auth call: direct DB setup has the same functional budget as HTTP fixtures.
+    assert user_db.ensure_casdoor_user("fixture-direct", "Fixture Direct").id == "fixture-direct"

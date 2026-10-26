@@ -19,3 +19,13 @@ async def test_sandbox_image_check_fails_when_bss_is_not_configured(monkeypatch:
     result = await run(SimpleNamespace(sandbox_image="sandbox:v1"))
     assert result[0] == "fail"
     assert "BSS 地址未配置" in result[1]
+
+
+@pytest.mark.asyncio
+async def test_cluster_only_configuration_is_valid(monkeypatch):
+    monkeypatch.delenv("BLADE_SERVICE_SANDBOX_URL", raising=False)
+    monkeypatch.delenv("BLADE_SANDBOX_SERVICE_TOKEN", raising=False)
+    monkeypatch.setenv("BLADE_SANDBOX_CLUSTER_URL", "http://os.internal")
+    result = await run(SimpleNamespace(sandbox_image="sandbox:v1"))
+    assert result[0] == "pass"
+    assert result[2]["BLADE_SANDBOX_CLUSTER_URL"] == "http://os.internal"

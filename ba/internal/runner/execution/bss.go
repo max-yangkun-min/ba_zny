@@ -17,53 +17,57 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
 	"github.com/blade-hq/blade-agent/daemonrpc"
 	"golang.org/x/text/encoding/unicode"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 type sandboxServiceEnvironment struct {
-	spec        serverapi.SandboxServiceSpec
-	containerID string
-	temporary   bool
-	mu          sync.Mutex
-	prepare     func(context.Context) (string, error)
-	closed      bool
-}
-
-var bssConnection struct {
-	sync.Mutex
-	target string
-	token  string
-	conn   *grpc.ClientConn
+	spec          serverapi.SandboxServiceSpec
+	containerID   string
+	temporary     bool
+	mu            sync.Mutex
+	prepare       func(context.Context) (serverapi.PreparedSandbox, error)
+	closed        bool
+	prepareAssets func(context.Context, sandboxcluster.Route) error
+	target        string
+	routeToken    string
+	route         sandboxcluster.Route
+	routeMu       sync.Mutex
 }
 
 func newSandboxServiceEnvironment(spec serverapi.SandboxServiceSpec) *sandboxServiceEnvironment {
 	return &sandboxServiceEnvironment{spec: spec}
 }
 
-func (s *sandboxServiceEnvironment) connection() (*grpc.ClientConn, string, error) {
-	target := strings.TrimSpace(os.Getenv("BLADE_SERVICE_SANDBOX_URL"))
+func (s *sandboxServiceEnvironment) connection(ctx context.Context) (grpc.ClientConnInterface, string, error) {
 	token := strings.TrimSpace(os.Getenv("BLADE_SANDBOX_SERVICE_TOKEN"))
-	if target == "" || token == "" {
+	if token == "" && !sandboxcluster.Enabled() {
 		return nil, "", errors.New("sandbox service runner connection is not configured")
 	}
-	bssConnection.Lock()
-	defer bssConnection.Unlock()
-	if bssConnection.conn != nil && (bssConnection.target != target || bssConnection.token != token) {
-		_ = bssConnection.conn.Close()
-		bssConnection.conn = nil
-	}
-	if bssConnection.conn == nil {
-		conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	s.routeMu.Lock()
+	defer s.routeMu.Unlock()
+	if s.target == "" {
+		route, err := sandboxcluster.Resolve(ctx, s.spec.UserID)
 		if err != nil {
-			return nil, "", fmt.Errorf("connect sandbox service: %w", err)
+			return nil, "", err
 		}
-		bssConnection.target, bssConnection.token, bssConnection.conn = target, token, conn
+		s.target = route.GRPCEndpoint
+		s.routeToken = route.ServiceToken
+		s.route = route
 	}
-	return bssConnection.conn, token, nil
+	if s.routeToken != "" {
+		token = s.routeToken
+	}
+	conn, err := sandboxcluster.Connection(s.target)
+	if err != nil {
+		return nil, "", fmt.Errorf("connect sandbox service: %w", err)
+	}
+	return conn, token, nil
 }
 
 func (s *sandboxServiceEnvironment) rpcContext(ctx context.Context, token string) context.Context {
@@ -80,34 +84,54 @@ func (s *sandboxServiceEnvironment) EnsureRunning(ctx context.Context) error {
 		return nil
 	}
 	if s.prepare != nil {
-		id, err := s.prepare(ctx)
+		prepared, err := s.prepare(ctx)
 		if err != nil {
 			return err
 		}
-		if id == "" {
+		if prepared.ContainerID == "" {
 			return errors.New("sandbox preparation returned an empty container id")
 		}
-		s.containerID = id
+		if prepared.Route.GRPCEndpoint == "" || prepared.Route.ServiceToken == "" || prepared.Spec.UserID == "" {
+			return errors.New("sandbox preparation returned an incomplete node binding")
+		}
+		s.routeMu.Lock()
+		s.route = prepared.Route
+		s.target = prepared.Route.GRPCEndpoint
+		s.routeToken = prepared.Route.ServiceToken
+		s.routeMu.Unlock()
+		s.spec = prepared.Spec
+		s.containerID = prepared.ContainerID
 		s.temporary = s.spec.TemporaryTaskID != ""
 		return nil
 	}
-	conn, token, err := s.connection()
+	conn, token, err := s.connection(ctx)
 	if err != nil {
 		return err
 	}
 	callCtx, cancel := context.WithTimeout(s.rpcContext(ctx, token), 60*time.Second)
 	defer cancel()
 	lifecycle := bsspb.NewLifecycleServiceClient(conn)
-	var resp *bsspb.EnsureRunningResponse
-	if s.spec.TemporaryTaskID != "" {
-		resp, err = lifecycle.EnsureTemporary(callCtx, &bsspb.EnsureTemporaryRequest{
-			UserId: s.spec.UserID, TaskId: s.spec.TemporaryTaskID, ImageTag: s.spec.ImageTag,
-		})
-		s.temporary = err == nil
-	} else {
-		resp, err = lifecycle.EnsureRunning(callCtx, &bsspb.EnsureRunningRequest{
+	ensure := func() (*bsspb.EnsureRunningResponse, error) {
+		if s.spec.TemporaryTaskID != "" {
+			return lifecycle.EnsureTemporary(callCtx, &bsspb.EnsureTemporaryRequest{
+				UserId: s.spec.UserID, TaskId: s.spec.TemporaryTaskID, ImageTag: s.spec.ImageTag,
+			})
+		}
+		return lifecycle.EnsureRunning(callCtx, &bsspb.EnsureRunningRequest{
 			UserId: s.spec.UserID, ImageTag: s.spec.ImageTag, SandboxType: s.spec.SandboxType,
 		})
+	}
+	resp, err := ensure()
+	if status.Code(err) == codes.FailedPrecondition && status.Convert(err).Message() == "sandbox_assets_not_ready" && s.prepareAssets != nil {
+		s.routeMu.Lock()
+		route := s.route
+		s.routeMu.Unlock()
+		if err := s.prepareAssets(callCtx, route); err != nil {
+			return err
+		}
+		// BSS guarantees this sentinel precedes creation. Retry the same lifecycle
+		// client once; never re-resolve placement or replay a user command.
+		resp, err = ensure()
 	}
 	if err != nil {
 		return fmt.Errorf("prepare BSS sandbox: %w", err)
@@ -116,14 +140,15 @@ func (s *sandboxServiceEnvironment) EnsureRunning(ctx context.Context) error {
 		return errors.New("sandbox service returned an empty container id")
 	}
 	s.containerID = resp.GetContainerId()
+	s.temporary = s.spec.TemporaryTaskID != ""
 	return nil
 }
 
-func (s *sandboxServiceEnvironment) id(ctx context.Context) (string, *grpc.ClientConn, string, error) {
+func (s *sandboxServiceEnvironment) id(ctx context.Context) (string, grpc.ClientConnInterface, string, error) {
 	if err := s.EnsureRunning(ctx); err != nil {
 		return "", nil, "", err
 	}
-	conn, token, err := s.connection()
+	conn, token, err := s.connection(ctx)
 	if err != nil {
 		return "", nil, "", err
 	}
@@ -139,7 +164,7 @@ func (s *sandboxServiceEnvironment) Close() error {
 	temporary := s.temporary
 	s.mu.Unlock()
 	if temporary && s.spec.TemporaryTaskID != "" {
-		conn, token, err := s.connection()
+		conn, token, err := s.connection(context.Background())
 		if err != nil {
 			return err
 		}
@@ -203,7 +228,7 @@ func bssCallEnvironment(env map[string]string) (string, map[string]string) {
 	return `export PATH="$` + key + `"; unset ` + key + `; `, copy
 }
 
-func (s *sandboxServiceEnvironment) executeStreaming(ctx context.Context, conn *grpc.ClientConn, token, containerID, cwd string, cmd Command, output func([]byte), stdout func([]byte)) (CommandResult, error) {
+func (s *sandboxServiceEnvironment) executeStreaming(ctx context.Context, conn grpc.ClientConnInterface, token, containerID, cwd string, cmd Command, output func([]byte), stdout func([]byte)) (CommandResult, error) {
 	script, err := shellCommand(cwd, cmd.Text, cmd.Env)
 	if err != nil {
 		return CommandResult{}, err

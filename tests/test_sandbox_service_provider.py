@@ -729,8 +729,9 @@ async def test_global_asset_publication_does_not_ensure_container(tmp_path, monk
     async def publish_builtin(*args):
         calls.append("skills")
 
-    async def publish_cli(*args):
+    async def publish_cli(*args, **kwargs):
         calls.append("cli")
+        return "amd64"
 
     async def ensure(*args):
         pytest.fail("Publishing global assets started a container")

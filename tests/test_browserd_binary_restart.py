@@ -97,8 +97,8 @@ async def test_ensure_browserd_feeds_the_restart_decision_from_one_probe(
     接线没断：容器里那份旧二进制的摘要要原样进 _start_browserd_process。
     """
     source = tmp_path / "blade-browserd"
-    source.write_bytes(b"new browserd build")
-    new_digest = hashlib.sha256(b"new browserd build").hexdigest()
+    source.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + (62).to_bytes(2, "little") + b"new browserd build")
+    new_digest = hashlib.sha256(source.read_bytes()).hexdigest()
     old_digest = hashlib.sha256(b"old browserd build").hexdigest()
 
     import blade_agent.host.sandbox._grpc_browserd as browserd
@@ -119,7 +119,7 @@ async def test_ensure_browserd_feeds_the_restart_decision_from_one_probe(
         writes.append((container_id, path, data))
 
     m = GrpcBrowserdController(
-        SimpleNamespace(_exec_on=execute, _client=SimpleNamespace(file_write=write))
+        SimpleNamespace(_exec_on=execute, _client=SimpleNamespace(file_write=write), _runtime_architecture="amd64")
     )
     monkeypatch.setattr(browserd, "resolve_browserd_binary", lambda: source)
     monkeypatch.setattr(browserd, "resolve_chrome_cli_script", lambda: None)
@@ -130,7 +130,7 @@ async def test_ensure_browserd_feeds_the_restart_decision_from_one_probe(
     monkeypatch.setattr(m, "_start_process", start)
     await m.ensure("cid-1")
 
-    assert writes == [("cid-1", BROWSERD_CONTAINER_PATH, b"new browserd build")]
+    assert writes == [("cid-1", BROWSERD_CONTAINER_PATH, source.read_bytes())]
     assert started == {
         "container_id": "cid-1",
         "digest": new_digest,

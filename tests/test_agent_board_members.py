@@ -41,6 +41,36 @@ def _auth(user_id: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+@pytest.mark.parametrize("invite_members", [False, True])
+def test_project_without_invites_does_not_depend_on_org_directory(
+    tmp_path: Path, monkeypatch, invite_members: bool,
+) -> None:
+    from blade_agent.server.routes import agent_board
+
+    client = _make_client(tmp_path)
+    directory_calls = []
+
+    async def busy_directory(*args, **kwargs):
+        directory_calls.append(True)
+        raise HTTPException(503, "user database is busy")
+
+    monkeypatch.setattr(agent_board, "run_org_work", busy_directory)
+    response = client.post(
+        "/api/agent-board/projects",
+        headers=_auth("alice"),
+        json={
+            "create_mode": "blank",
+            "member_user_ids": ["bob"] if invite_members else [],
+        },
+    )
+
+    assert response.status_code == (503 if invite_members else 200), response.text
+    assert len(directory_calls) == int(invite_members)
+    if not invite_members:
+        members = get_agent_board_store().list_members(response.json()["id"])
+        assert [member.user_id for member in members] == ["alice"]
+
+
 def test_assignable_users_lists_same_org_members(tmp_path: Path) -> None:
     """看得见的只有同组织的人，字段齐全。"""
     client = _make_client(tmp_path)

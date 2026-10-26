@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import os
 import shutil
 import urllib.request
 from dataclasses import dataclass
@@ -432,7 +433,7 @@ def _allowed_preview_ports(session_id: str, session) -> set[int]:  # noqa: ANN00
 
 
 def _preview_probe_port(parsed) -> int | None:  # noqa: ANN001
-    domain_port = app_domain.sandbox_port_from_host(parsed.hostname or "")
+    domain_port = app_domain.sandbox_port_from_url(parsed.geturl())
     if domain_port is not None:
         return domain_port
     if parsed.port is not None:
@@ -1626,7 +1627,7 @@ async def register_session_preview(
     session = await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
     preview_url = body.url.strip()
     parsed = urlparse(preview_url)
-    domain_port = app_domain.sandbox_port_from_host(parsed.hostname or "")
+    domain_port = app_domain.sandbox_port_from_url(preview_url)
     if domain_port is not None:
         if parsed.scheme not in {"http", "https"}:
             raise HTTPException(400, "预览地址必须包含 http(s) 协议")
@@ -1646,10 +1647,14 @@ async def register_session_preview(
         raise HTTPException(400, "预览地址不能包含账号信息")
     if port not in _session_host_ports(session_id):
         raise HTTPException(403, "只能登记当前用户可用的预览端口")
+    try:
+        app_path = app_domain.sandbox_port_local_path(preview_url, session_id, port)
+    except ValueError as exc:
+        raise HTTPException(400, "无效的会话预览地址") from exc
     normalized_url = parsed._replace(
         scheme="http",
         netloc=f"{{HOST}}:{port}",
-        path=parsed.path or "/",
+        path=app_path,
     ).geturl()
     if session.solution_id == "app-dev":
         scope_kind, scope_id = await asyncio.to_thread(_app_dev_port_scope, session_id)
@@ -1663,7 +1668,7 @@ async def register_session_preview(
         listening_ports = {listener.port for listener in listeners}
         if port not in listening_ports:
             raise HTTPException(409, "该端口当前没有应用在监听")
-        preview_path = parsed.path or "/"
+        preview_path = app_path
         if parsed.query:
             preview_path += f"?{parsed.query}"
         if parsed.fragment:
@@ -1943,7 +1948,7 @@ async def _close_session_browser_tabs(session_id: str, user_id: str) -> None:
     """删除会话时关闭其沙盒浏览器标签组（尽力而为，失败静默不阻塞删除）。"""
     try:
         from blade_agent.host.sandbox._docker_browserd import BrowserdDormant
-        from blade_agent.host.sandbox._bss_mirror import mirror_auth_headers, mirror_base
+        from blade_agent.host.sandbox._bss_mirror import mirror_target
 
         engine = get_engine()
         provider = await asyncio.to_thread(
@@ -1957,9 +1962,8 @@ async def _close_session_browser_tabs(session_id: str, user_id: str) -> None:
             await provider.disconnect()
         if endpoint is None:
             return
-        base = mirror_base("browser", engine._sandbox_subject_for_user(user_id))
+        base, headers = mirror_target("browser", provider._sandbox_user_id, binding=provider.runner_route)
         q = f"session={quote(session_id, safe='')}"
-        headers = mirror_auth_headers()
         if endpoint.token:
             headers["X-Browserd-Token"] = endpoint.token
         async with internal_async_client(timeout=5.0) as client:
@@ -2386,13 +2390,23 @@ def probe_session_url(
     if port not in _allowed_preview_ports(session_id, session):
         raise HTTPException(400, "无效的访问地址")
 
-    path = parsed.path or "/"
+    try:
+        path = app_domain.sandbox_port_local_path(url, session_id, port)
+    except ValueError as exc:
+        raise HTTPException(400, "无效的会话预览地址") from exc
     if parsed.query:
         path = f"{path}?{parsed.query}"
     target = f"http://127.0.0.1:{port}{path}"
     requires_proxy = False
     try:
-        req = urllib.request.Request(target, method="HEAD")
+        headers = {}
+        if os.environ.get("BLADE_SANDBOX_CLUSTER_URL") or os.environ.get("BLADE_SERVICE_SANDBOX_URL"):
+            # Domain mode also supports remote BSS: probe the owning node,
+            # never the BA host's development port.
+            from blade_agent.host.sandbox._bss_mirror import preview_target
+            base, headers = preview_target(engine._sandbox_subject_for_user(session.user_id), port)
+            target = base + path
+        req = urllib.request.Request(target, method="HEAD", headers=headers)
         with internal_urlopen(req, timeout=3) as resp:
             reachable = resp.status < 500
             parent_origin = request.headers.get("origin")

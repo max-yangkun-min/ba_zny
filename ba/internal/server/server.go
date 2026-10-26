@@ -51,12 +51,10 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
+	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
 	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
 	"github.com/blade-hq/blade-agent/ba/internal/visits"
-
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 type notFound struct {
@@ -650,6 +648,7 @@ func Run(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
 	defer stop()
+	defer sandboxcluster.CloseConnections()
 	configuration, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("load configuration: %w", err)
@@ -795,7 +794,7 @@ func Run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("runner finalization query: %w", err)
 	}
-	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, appToolConnector(appTools, hostGateway.connector(pluginConnector(serviceKey, database, driver == sessions.PostgreSQL, runnerQuery))))
+	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, appToolConnector(appTools, hostGateway.connector(pluginConnector(serviceKey, runnerQuery))))
 	connectorHTTP := &connectorHandler{config: pluginConfigHTTP, store: pluginStore, dispatcher: pluginDispatcher}
 	defer pluginDispatcher.Close()
 	pluginHTTP := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Identity: consoleAuth, Notify: hostGateway.notify}
@@ -816,6 +815,7 @@ func Run(args []string) error {
 	portProxy := NewSandboxPortProxy(
 		authClient, database,
 		sandboxports.NewStore(database, driver == sessions.PostgreSQL), oauthConfig)
+	configureBSSPortProxy(portProxy, database, driver == sessions.PostgreSQL)
 	versionResolver, err := newSessionVersionPathResolver(sessionReader, configuration.Workspace)
 	if err != nil {
 		return fmt.Errorf("configure history version resolver: %w", err)
@@ -908,26 +908,45 @@ func Run(args []string) error {
 	var bssToken string
 	target := strings.TrimSpace(os.Getenv("BLADE_SERVICE_SANDBOX_URL"))
 	bssToken = strings.TrimSpace(os.Getenv("BLADE_SANDBOX_SERVICE_TOKEN"))
-	if target == "" || bssToken == "" {
+	if (target == "" || bssToken == "") && !sandboxcluster.Enabled() {
 		return fmt.Errorf("BSS file routes require BLADE_SERVICE_SANDBOX_URL and BLADE_SANDBOX_SERVICE_TOKEN")
 	}
-	connection, dialErr := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if dialErr != nil {
-		return fmt.Errorf("configure BSS file client: %w", dialErr)
+	var bssLifecycle bsspb.LifecycleServiceClient
+	if !sandboxcluster.Enabled() {
+		connection, dialErr := sandboxcluster.Connection(target)
+		if dialErr != nil {
+			return fmt.Errorf("configure BSS file client: %w", dialErr)
+		}
+		bssClient = bsspb.NewFileServiceClient(connection)
+		bssLifecycle = bsspb.NewLifecycleServiceClient(connection)
 	}
-	bssClient = bsspb.NewFileServiceClient(connection)
-	bssLifecycle := bsspb.NewLifecycleServiceClient(connection)
 	workspaceOptions.DaemonSession = func(ctx context.Context, id, ownerID string) (DaemonFileDelegate, bool, error) {
-		if bssClient != nil {
+		if bssClient != nil || sandboxcluster.Enabled() {
 			sandboxUserID, identityErr := resolveBSSSandboxUserID(ctx, database, driver == sessions.PostgreSQL, ownerID)
 			if identityErr != nil {
 				return nil, true, identityErr
 			}
+			fileClient, lifecycleClient := bssClient, bssLifecycle
+			fileToken := bssToken
+			fileRoute := sandboxcluster.Route{GRPCEndpoint: target}
+			if sandboxcluster.Enabled() {
+				route, routeErr := sandboxcluster.Resolve(ctx, sandboxUserID)
+				if routeErr != nil {
+					return nil, true, routeErr
+				}
+				conn, connErr := sandboxcluster.Connection(route.GRPCEndpoint)
+				if connErr != nil {
+					return nil, true, connErr
+				}
+				fileClient, lifecycleClient = bsspb.NewFileServiceClient(conn), bsspb.NewLifecycleServiceClient(conn)
+				fileToken = route.ServiceToken
+				fileRoute = route
+			}
 			viewerID, _ := auth.UserIDFromContext(ctx)
-			delegate, delegateErr := newBSSWorkspaceFiles(ctx, sessionReader, bssClient, bssLifecycle, bssToken, id, ownerID, sandboxUserID, viewerID)
+			delegate, delegateErr := newBSSWorkspaceFiles(ctx, sessionReader, fileClient, lifecycleClient, fileToken, id, ownerID, sandboxUserID, viewerID)
 			if delegateErr == nil {
 				delegate.prepareAssets = func(ctx context.Context) error {
-					return runnerQuery.PublishSandboxAssets(ctx, serverapi.Lookup{SessionID: id, UserID: ownerID})
+					return runnerQuery.PublishSandboxAssets(ctx, serverapi.Lookup{SessionID: id, UserID: ownerID}, fileRoute)
 				}
 			}
 			return delegate, true, delegateErr
@@ -1052,7 +1071,15 @@ func Run(args []string) error {
 		case "/api/sandbox/execute":
 			activeRoutes[i].handler = auth.RequireAuthenticated(authClient, SandboxExecuteHandler(func(ctx context.Context, user string) (string, error) {
 				return resolveBSSSandboxUserID(ctx, database, driver == sessions.PostgreSQL, user)
-			}, execution.ExecuteSandboxScript))
+			}, func(ctx context.Context, subject, script, cwd string, timeout time.Duration) (execution.ScriptResult, error) {
+				owner, ok := auth.UserIDFromContext(ctx)
+				if !ok || owner == "" {
+					return execution.ScriptResult{}, errors.New("authenticated sandbox owner is required")
+				}
+				return execution.ExecuteSandboxScript(ctx, subject, script, cwd, timeout, func(ctx context.Context, route sandboxcluster.Route) error {
+					return runnerQuery.PublishSandboxAssets(ctx, serverapi.Lookup{SessionID: "user:" + owner, UserID: owner}, route)
+				})
+			}))
 		case "/api/app-tools/connect":
 			activeRoutes[i].handler = appTools
 		case "/api/plugins/catalog":

@@ -133,3 +133,14 @@ def test_access_origin_preserves_request_port() -> None:
         )
         == "https://agent.example.com:8443"
     )
+
+
+def test_old_registered_preview_rewrites_to_cross_node_gateway(monkeypatch):
+    monkeypatch.delenv('BLADE_APP_DOMAIN', raising=False)
+    monkeypatch.setenv('BLADE_SANDBOX_CLUSTER_URL', 'http://os.internal')
+    monkeypatch.setenv('BLADE_PUBLIC_API_URL', 'https://agent.example.com')
+    manager = _SessionManager()
+    manager.port_inventory_for_session = lambda _: {21000: {'state': 'assigned', 'preview_url': 'http://{HOST}:21000/docs/index.html?q=1'}}
+    ports = build_sandbox_port_mappings(manager, 'session-1', None)
+    assert ports[0].access_url == 'https://agent.example.com/proxy/session-1/21000/docs/index.html?q=1'
+    assert ports[0].via_gateway

@@ -17,6 +17,39 @@ import (
 
 type backgroundExecution struct{ command execution.Command }
 
+type rejectedBackground struct {
+	backgroundExecution
+	code int
+}
+
+func (e *rejectedBackground) Execute(_ context.Context, command execution.Command, _ func([]byte)) (execution.CommandResult, error) {
+	e.command = command
+	return execution.CommandResult{ExitCode: &e.code}, nil
+}
+
+func TestBgBashReportsMissingSharedStorageAndRemovesFailedTask(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "bg_logs")
+	exec := &rejectedBackground{code: 125}
+	d := &Dispatcher{workspace: t.TempDir(), spec: serverapi.RunSpec{
+		SessionID: "s1", UserID: "alice", CWD: "/root/workspace",
+		BgHostRoot: root, BgContainerRoot: "/root/.blade/runtime/s1/bg_logs",
+		BgWrapperPath: "/root/.blade/runtime/s1/supervisor/bg_wrapper.sh",
+	}, execution: exec}
+	result := d.bgBash(context.Background(), map[string]any{"command": "sleep 1", "description": "check shared background storage"})
+	if !result.IsError || !strings.Contains(result.Output, "runner 与 BSS") {
+		t.Fatalf("missing shared storage was hidden: %+v", result)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "bg-") {
+			t.Fatal("failed task left a directory")
+		}
+	}
+}
+
 func (*backgroundExecution) EnsureRunning(context.Context) error { return nil }
 func (*backgroundExecution) Close() error                        { return nil }
 func (e *backgroundExecution) Execute(_ context.Context, command execution.Command, _ func([]byte)) (execution.CommandResult, error) {
