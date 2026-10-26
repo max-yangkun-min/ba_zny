@@ -1,3 +1,4 @@
+import { BrowserLogin } from '@agent/desktop/browser-login';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, shell, Tray } from 'electron';
 import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
@@ -28,10 +29,11 @@ let timer: ReturnType<typeof setInterval>;
 let updateTimer: ReturnType<typeof setInterval>;
 let settings: Settings = { ...defaults };
 let connection: Connection;
-let navigation = new Navigation('', '');
+let navigation = new Navigation('');
 let error = '';
 let queue: Promise<unknown> = Promise.resolve();
 const daemon = new DaemonManager();
+const browserLogin = new BrowserLogin();
 const shutdownAbort = new AbortController();
 let updates: Updates;
 
@@ -93,10 +95,7 @@ function attachGuards(contents: Electron.WebContents) {
   contents.on('will-redirect', guard);
   contents.on('will-attach-webview', event => event.preventDefault());
   contents.setWindowOpenHandler(({ url }) => {
-    const isMainPA = contents === main?.webContents && (() => {
-      try { return new URL(contents.getURL()).origin === settings.serverUrl; } catch { return false; }
-    })();
-    if ((url === 'about:blank' && isMainPA) || navigation.allows(url)) {
+    if (navigation.allows(url)) {
       return { action: 'allow', overrideBrowserWindowOptions: { webPreferences: {
         preload: undefined, nodeIntegration: false, contextIsolation: true, sandbox: true,
         partition: 'persist:personal-agent',
@@ -113,9 +112,13 @@ function createWindow(isSettings = false) {
     show: isSettings || !process.argv.includes('--background'),
     webPreferences: { preload, partition: 'persist:personal-agent', nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false },
   });
+  if (!isSettings) win.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) browserLogin.cancel()
+  })
+
   win.on('page-title-updated', event => event.preventDefault());
   if (!isSettings) {
-    win.on('close', event => { if (!quitting) { event.preventDefault(); win.hide(); } });
+    win.on('close', event => { if (!quitting) { event.preventDefault(); browserLogin.cancel(); win.hide(); } });
     win.webContents.on('did-fail-load', (_event, code, _description, _url, top) => {
       if (top && code !== -3) {
         error = '暂时无法打开服务，请检查地址和网络后重新连接';
@@ -153,20 +156,13 @@ function createTray() {
 }
 async function loadMain() {
   if (!settings.serverUrl) return;
-  try {
-    const config = await request<{ baUrl: string }>('/api/desktop/config');
-    navigation = new Navigation(settings.serverUrl, serverOrigin(config.baUrl));
-  } catch {
-    error = '服务连接失败。请检查地址、网络，并确认服务已更新到支持桌面配对的版本。';
-    // Keep the first window on the PA page. The local connection settings are
-    // opened only when the user explicitly chooses “连接与设置”.
-    navigation = new Navigation(settings.serverUrl, '');
-  }
+  navigation = new Navigation(settings.serverUrl);
   try { await main?.loadURL(settings.serverUrl); }
   catch { error = '暂时无法打开服务，请检查地址和网络后重试'; }
 }
 async function quit(uninstall = false, installUpdate = false) {
   if (quitting) return;
+  browserLogin.cancel();
   quitting = true; clearInterval(timer); clearInterval(updateTimer); shutdownAbort.abort();
   if (!installUpdate) updates?.stop();
   // Remove autostart even if this is a running instance receiving an uninstall request.
@@ -243,6 +239,30 @@ else {
     };
     // Status is read-only and must not clear an action's failure message.
     ipcMain.handle('pa:status', event => { if (!trusted(event)) throw new Error('无权执行此操作'); return status(); });
+    ipcMain.handle('pa:start-login', async event => {
+      if (!trusted(event) || event.sender !== main?.webContents || quitting) throw new Error('无权执行此操作');
+      const serverUrl = settings.serverUrl;
+      await browserLogin.start({ product: 'pa', serverUrl, open: url => shell.openExternal(url),
+        request: async (path, body, signal) => {
+          const response = await session.fromPartition('persist:personal-agent').fetch(serverUrl + path, {
+            method: 'POST', credentials: 'include', redirect: 'error', signal,
+            headers: { Origin: serverUrl, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || '登录未完成，请重试');
+          return result;
+        },
+      });
+      if (settings.serverUrl === serverUrl && !quitting) {
+        await run(() => connection.refresh());
+        if (settings.serverUrl !== serverUrl || quitting) return;
+        await main?.loadURL(serverUrl); showMain();
+      }
+    });
+    ipcMain.handle('pa:cancel-login', event => {
+      if (!trusted(event) || event.sender !== main?.webContents) throw new Error('无权执行此操作');
+      browserLogin.cancel();
+    });
     handle('pair', () => connection.pair());
     handle('pause', () => connection.pause());
     handle('set-auto-connect', (enabled: unknown) => {
@@ -253,6 +273,7 @@ else {
     handle('auth-changed', () => connection.refresh());
     handle('open-settings', () => showSettings());
     handle('set-server', async (value: unknown) => {
+      browserLogin.cancel();
       const next = serverOrigin(value);
       if (next !== settings.serverUrl) {
         await connection.changeServer(next);
@@ -260,7 +281,8 @@ else {
         void updates.check();
         // Close previous server's auth popups before admitting the new server.
         for (const win of BrowserWindow.getAllWindows()) if (win !== main && win !== settingsWindow) win.destroy();
-        navigation = new Navigation('', '');
+        browserLogin.cancel();
+        navigation = new Navigation('');
       }
       await loadMain(); showMain();
     }, true);

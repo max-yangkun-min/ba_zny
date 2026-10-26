@@ -2,6 +2,8 @@
 import { apiFetch, apiFetchResponse } from "../api/client"
 
 interface DesktopBridgeLike {
+  startLogin(): Promise<void>
+  cancelLogin(): Promise<void>
   nativeFrame: boolean
   getServer(): Promise<{ url: string; source: "user" | "default" }>
   connectMachine(identity: { userId: string; daemonKey: string }): Promise<void>
@@ -172,4 +174,12 @@ export function extensionReadyState(params: {
     return "updated"
   }
   return "connected"
+}
+
+export async function startDesktopLogin(): Promise<void> {
+  await bridge()?.startLogin()
+}
+
+export async function cancelDesktopLogin(): Promise<void> {
+  await bridge()?.cancelLogin()
 }

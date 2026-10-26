@@ -30,6 +30,8 @@ from blade_agent.server.sdk_authorization import (
     ANDROID_CONFIRMATION_KIND,
     ANDROID_CODE_KIND,
     CONFIRMATION_KIND,
+    DESKTOP_CONFIRMATION_KIND,
+    DESKTOP_CODE_KIND,
 )
 
 router = APIRouter(prefix="/api/auth/sdk", tags=["sdk-auth"])
@@ -44,6 +46,8 @@ _MAX_STATE_LENGTH = 512
 
 class SdkTokenRequest(BaseModel):
     android_app: str | None = Field(default=None, max_length=8)
+    desktop_app: str | None = Field(default=None, max_length=8)
+    callback_uri: str | None = Field(default=None, max_length=128)
     code_verifier: str | None = Field(default=None, max_length=128)
     code: str = Field(min_length=16, max_length=512)
     state: str = Field(min_length=_MIN_STATE_LENGTH, max_length=_MAX_STATE_LENGTH)
@@ -127,6 +131,51 @@ def _bound_state(state: str, app: str | None, challenge: str | None) -> str:
     return json.dumps(
         [state, app, _android_challenge(app, challenge)], separators=(",", ":")
     )
+
+
+def _desktop_callback(value: str | None) -> str:
+    try:
+        parsed = urlsplit(value or "")
+        port = parsed.port
+    except ValueError as exc:
+        raise HTTPException(400, "invalid_desktop_callback") from exc
+    if value is None or not port or value != f"http://127.0.0.1:{port}/auth/callback":
+        raise HTTPException(400, "invalid_desktop_callback")
+    return value
+
+
+def _authorization_binding(
+    state: str,
+    android_app: str | None,
+    challenge: str | None,
+    desktop_app: str | None,
+    callback_uri: str | None,
+) -> str:
+    if desktop_app is not None:
+        if android_app is not None or desktop_app not in {"ba", "pa"}:
+            raise HTTPException(400, "invalid_desktop_authorization")
+        return json.dumps(
+            [
+                state,
+                desktop_app,
+                _android_challenge(desktop_app, challenge),
+                _desktop_callback(callback_uri),
+            ],
+            separators=(",", ":"),
+        )
+    if callback_uri is not None:
+        raise HTTPException(400, "unexpected_callback_uri")
+    return _bound_state(state, android_app, challenge)
+
+
+def _grant_kind(
+    android_app: str | None, desktop_app: str | None, *, confirmation: bool = False
+) -> str:
+    if desktop_app:
+        return DESKTOP_CONFIRMATION_KIND if confirmation else DESKTOP_CODE_KIND
+    if android_app:
+        return ANDROID_CONFIRMATION_KIND if confirmation else ANDROID_CODE_KIND
+    return CONFIRMATION_KIND if confirmation else AUTHORIZATION_CODE_KIND
 
 
 def _verifier_challenge(verifier: str | None) -> str:
@@ -221,13 +270,19 @@ def _authorization_page(
     confirmation_token: str,
     user_label: str,
     android_app: str | None = None,
+    desktop_app: str | None = None,
+    callback_uri: str | None = None,
     code_challenge: str | None = None,
 ) -> HTMLResponse:
     nonce = secrets.token_urlsafe(18)
     request_label = (
-        ("Blade Agent 安卓版" if android_app == "ba" else "个人助手安卓版")
-        if android_app
-        else "此页面"
+        ("Blade Agent 桌面版" if desktop_app == "ba" else "个人助手桌面版")
+        if desktop_app
+        else (
+            ("Blade Agent 安卓版" if android_app == "ba" else "个人助手安卓版")
+            if android_app
+            else "此页面"
+        )
     )
     native_fields = (
         (
@@ -237,6 +292,12 @@ def _authorization_page(
         if android_app
         else ""
     )
+    if desktop_app:
+        native_fields = (
+            f'<input type="hidden" name="desktop_app" value="{escape(desktop_app)}" />'
+            f'<input type="hidden" name="callback_uri" value="{escape(callback_uri or "")}" />'
+            f'<input type="hidden" name="code_challenge" value="{escape(code_challenge or "")}" />'
+        )
     return _html_response(
         f"""<!doctype html>
 <html lang="zh-CN">
@@ -311,6 +372,8 @@ def _completion_page(
     code: str | None = None,
     error: str | None = None,
     android_app: str | None = None,
+    desktop_app: str | None = None,
+    callback_uri: str | None = None,
 ) -> HTMLResponse:
     nonce = secrets.token_urlsafe(18)
     payload = _authorization_payload(
@@ -327,6 +390,16 @@ def _completion_page(
         "success": "此窗口将自动关闭。",
         "denied": "你可以关闭此窗口并返回原页面。",
     }.get(status_value, _ERROR_HINTS.get(error or "", "请返回原页面查看原因并重试。"))
+    if desktop_app:
+        callback = _desktop_callback(callback_uri) + "?" + urlencode(payload)
+        callback_json = json.dumps(callback).replace("<", "\\u003c")
+        return _html_response(
+            f'<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+            f"<title>{title}</title><h1>{title}</h1><p>请返回客户端。</p>"
+            f'<a href="{escape(callback, quote=True)}">返回客户端</a>'
+            f'<script nonce="{nonce}">window.location.replace({callback_json});</script></html>',
+            nonce=nonce,
+        )
     if android_app:
         callback = f"https://dl.bladeai.com.cn/auth/{android_app}/android#" + urlencode(
             payload
@@ -381,18 +454,22 @@ async def authorize_sdk(
     client_origin: str,
     state: str,
     android_app: str | None = None,
+    desktop_app: str | None = None,
+    callback_uri: str | None = None,
     code_challenge: str | None = None,
 ) -> Response:
     normalized_origin = _normalize_client_origin(client_origin)
     checked_state = _validate_state(state)
-    binding = _bound_state(checked_state, android_app, code_challenge)
+    binding = _authorization_binding(
+        checked_state, android_app, code_challenge, desktop_app, callback_uri
+    )
     auth_or_redirect = await _current_auth_or_login_redirect(request)
     if isinstance(auth_or_redirect, HTMLResponse):
         return auth_or_redirect
 
     confirmation_token = await asyncio.to_thread(
         lambda: get_sdk_authorization_store().create(
-            kind=ANDROID_CONFIRMATION_KIND if android_app else CONFIRMATION_KIND,
+            kind=_grant_kind(android_app, desktop_app, confirmation=True),
             user_id=auth_or_redirect.user_id,
             client_origin=normalized_origin,
             state=binding,
@@ -403,6 +480,8 @@ async def authorize_sdk(
         state=checked_state,
         confirmation_token=confirmation_token,
         android_app=android_app,
+        desktop_app=desktop_app,
+        callback_uri=callback_uri,
         code_challenge=code_challenge,
         user_label=resolve_display_name(auth_or_redirect, auth_or_redirect.claims),
     )
@@ -417,7 +496,11 @@ async def confirm_sdk_authorization(request: Request) -> Response:
     state_value = _validate_state(str(form.get("state") or ""))
     android_app = str(form.get("android_app") or "") or None
     challenge = str(form.get("code_challenge") or "") or None
-    binding = _bound_state(state_value, android_app, challenge)
+    desktop_app = str(form.get("desktop_app") or "") or None
+    callback_uri = str(form.get("callback_uri") or "") or None
+    binding = _authorization_binding(
+        state_value, android_app, challenge, desktop_app, callback_uri
+    )
     try:
         auth = await authenticate_request(request, allow_query_token=False)
     except HTTPException as exc:
@@ -428,6 +511,8 @@ async def confirm_sdk_authorization(request: Request) -> Response:
         )
         return _completion_page(
             android_app=android_app,
+            desktop_app=desktop_app,
+            callback_uri=callback_uri,
             client_origin=client_origin,
             state=state_value,
             status_value="error",
@@ -436,7 +521,7 @@ async def confirm_sdk_authorization(request: Request) -> Response:
     confirmation = await asyncio.to_thread(
         lambda: get_sdk_authorization_store().consume(
             confirmation_token,
-            kind=ANDROID_CONFIRMATION_KIND if android_app else CONFIRMATION_KIND,
+            kind=_grant_kind(android_app, desktop_app, confirmation=True),
             client_origin=client_origin,
             state=binding,
             user_id=auth.user_id,
@@ -453,6 +538,8 @@ async def confirm_sdk_authorization(request: Request) -> Response:
         )
         return _completion_page(
             android_app=android_app,
+            desktop_app=desktop_app,
+            callback_uri=callback_uri,
             client_origin=client_origin,
             state=state_value,
             status_value="denied",
@@ -469,6 +556,8 @@ async def confirm_sdk_authorization(request: Request) -> Response:
         )
         return _completion_page(
             android_app=android_app,
+            desktop_app=desktop_app,
+            callback_uri=callback_uri,
             client_origin=client_origin,
             state=state_value,
             status_value="error",
@@ -476,7 +565,7 @@ async def confirm_sdk_authorization(request: Request) -> Response:
         )
     code = await asyncio.to_thread(
         lambda: get_sdk_authorization_store().create(
-            kind=ANDROID_CODE_KIND if android_app else AUTHORIZATION_CODE_KIND,
+            kind=_grant_kind(android_app, desktop_app),
             user_id=auth.user_id,
             client_origin=client_origin,
             state=binding,
@@ -487,6 +576,8 @@ async def confirm_sdk_authorization(request: Request) -> Response:
     )
     return _completion_page(
         android_app=android_app,
+        desktop_app=desktop_app,
+        callback_uri=callback_uri,
         client_origin=client_origin,
         state=state_value,
         status_value="success",
@@ -503,13 +594,19 @@ def exchange_sdk_token(request: Request, body: SdkTokenRequest) -> SdkTokenRespo
     if _normalize_client_origin(request_origin) != client_origin:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "request_origin_mismatch")
     state_value = _validate_state(body.state)
-    if body.code_verifier and body.android_app is None:
+    if body.code_verifier and body.android_app is None and body.desktop_app is None:
         raise HTTPException(400, "unexpected_code_verifier")
-    challenge = _verifier_challenge(body.code_verifier) if body.android_app else None
-    binding = _bound_state(state_value, body.android_app, challenge)
+    challenge = (
+        _verifier_challenge(body.code_verifier)
+        if body.android_app or body.desktop_app
+        else None
+    )
+    binding = _authorization_binding(
+        state_value, body.android_app, challenge, body.desktop_app, body.callback_uri
+    )
     consumed = get_sdk_authorization_store().consume(
         body.code,
-        kind=ANDROID_CODE_KIND if body.android_app else AUTHORIZATION_CODE_KIND,
+        kind=_grant_kind(body.android_app, body.desktop_app),
         client_origin=client_origin,
         state=binding,
     )
@@ -540,14 +637,33 @@ def exchange_sdk_token(request: Request, body: SdkTokenRequest) -> SdkTokenRespo
 
 @router.post("/android-session", response_model=None)
 def establish_android_session(request: Request, body: SdkTokenRequest) -> Response:
-    if body.android_app != "ba" or not body.code_verifier:
+    if (
+        body.android_app != "ba"
+        or body.desktop_app is not None
+        or not body.code_verifier
+    ):
         raise HTTPException(400, "invalid_android_authorization")
+    return _establish_native_session(request, body)
+
+
+@router.post("/desktop-session", response_model=None)
+def establish_desktop_session(request: Request, body: SdkTokenRequest) -> Response:
+    if (
+        body.desktop_app != "ba"
+        or body.android_app is not None
+        or not body.code_verifier
+    ):
+        raise HTTPException(400, "invalid_desktop_authorization")
+    return _establish_native_session(request, body)
+
+
+def _establish_native_session(request: Request, body: SdkTokenRequest) -> Response:
     server_origin = _normalize_client_origin(str(request.base_url).rstrip("/"))
     if (
         body.client_origin != server_origin
         or request.headers.get("origin") != server_origin
     ):
-        raise HTTPException(403, "android_session_origin_mismatch")
+        raise HTTPException(403, "native_session_origin_mismatch")
     grant = exchange_sdk_token(request, body)
     response = JSONResponse({"ok": True})
     response.headers["Cache-Control"] = "no-store"

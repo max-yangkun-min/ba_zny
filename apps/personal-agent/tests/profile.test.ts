@@ -128,3 +128,35 @@ test('安卓浏览器回传保留 PA 的 state/cookie 校验并把 PKCE 交给�
     assert.equal((await s.app.inject({ method: 'POST', url: '/api/auth/complete', cookies: { pa_auth: start.cookies[0].value }, payload })).statusCode, 400);
   } finally { await s.close(); }
 });
+
+test('桌面事务绑定回调和平台，保留客户端 cookie/state 并通过 SDK 换码', async context => {
+  const s = await setup();
+  try {
+    let exchange: Record<string, unknown> | undefined;
+    context.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+      exchange = JSON.parse(String(init.body));
+      return Response.json({ access_token: 'desktop-login-token', user: { id: 'alice', username: 'alice', display_name: 'Alice', avatar_url: null } });
+    });
+    const binding = { desktop_app: 'pa', callback_uri: 'http://127.0.0.1:23456/auth/callback', code_challenge: 'a'.repeat(43) };
+    for (const changed of [{ desktop_app: 'ba' }, { callback_uri: 'http://0.0.0.0:23456/auth/callback' }, { code_challenge: '' }]) {
+      assert.equal((await s.app.inject({ method: 'POST', url: '/api/auth/start', payload: { ...binding, ...changed } })).statusCode, 400);
+    }
+    const start = await s.app.inject({ method: 'POST', url: '/api/auth/start', payload: binding });
+    assert.equal(start.statusCode, 200);
+    const url = new URL(start.json().url);
+    assert.equal(url.searchParams.get('desktop_app'), 'pa');
+    assert.equal(url.searchParams.get('callback_uri'), binding.callback_uri);
+    const payload = { state: start.json().state, code: 'desktop-code', desktop_app: 'pa', callback_uri: binding.callback_uri, code_verifier: 'a'.repeat(43) };
+    const cookies = { pa_auth: start.cookies[0].value };
+    assert.equal((await s.app.inject({ method: 'POST', url: '/api/auth/complete', payload })).statusCode, 400);
+    for (const changed of [{ state: 'wrong' }, { desktop_app: 'ba' }, { desktop_app: undefined, callback_uri: undefined }, { callback_uri: 'http://127.0.0.1:23457/auth/callback' }, { code_verifier: undefined }]) {
+      assert.equal((await s.app.inject({ method: 'POST', url: '/api/auth/complete', cookies, payload: { ...payload, ...changed } })).statusCode, 400);
+    }
+    assert.equal(exchange, undefined);
+    const completed = await s.app.inject({ method: 'POST', url: '/api/auth/complete', cookies, payload });
+    assert.equal(completed.statusCode, 200);
+    assert.deepEqual(exchange, { code: payload.code, state: payload.state, client_origin: 'http://localhost:3100', code_verifier: payload.code_verifier, desktop_app: 'pa', callback_uri: binding.callback_uri });
+    assert.ok(completed.cookies.some(cookie => cookie.name === 'pa_session' && cookie.httpOnly));
+    assert.equal((await s.app.inject({ method: 'POST', url: '/api/auth/complete', cookies, payload })).statusCode, 400);
+  } finally { await s.close(); }
+});

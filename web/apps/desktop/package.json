@@ -10,6 +10,7 @@
     "dev": "pnpm run build && electron .",
     "pack": "node scripts/build-installer.mjs",
     "test": "vitest run",
+    "test:browser-login": "pnpm build && electron scripts/check-browser-login.cjs",
     "test:window": "pnpm build && electron scripts/check-native-window.cjs",
     "typecheck": "tsc -p tsconfig.test.json --noEmit"
   },
@@ -22,7 +23,7 @@
   },
   "exports": {
     "./daemon-manager": "./src/main/daemon-manager.ts",
-    "./oauth-navigation": "./src/main/oauth-navigation.ts",
+    "./browser-login": "./src/main/browser-login.ts",
     "./updates": "./src/main/updates.ts"
   }
 }

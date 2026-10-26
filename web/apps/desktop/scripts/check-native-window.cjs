@@ -8,6 +8,9 @@ const { app, Menu } = electron
 const NativeWindow = electron.BrowserWindow
 const options = []
 const wrappedElectron = Object.create(electron)
+let externalOpened
+const external = new Promise(resolve => { externalOpened = resolve })
+Object.defineProperty(wrappedElectron, "shell", { value: { ...electron.shell, openExternal: async url => { externalOpened(url) } } })
 Object.defineProperty(wrappedElectron, "BrowserWindow", { value: new Proxy(NativeWindow, {
   construct(target, args) { options.push(args[0]); return Reflect.construct(target, args) },
 }) })
@@ -35,18 +38,17 @@ async function main() {
   const authorize = new URL(`http://127.0.0.1:${auth.address().port}/oauth/authorize`)
   authorize.searchParams.set("client_id", "fixture")
   authorize.searchParams.set("redirect_uri", `${origin}/api/auth/oauth/casdoor/callback`)
-  let ready = loaded(win)
   await win.webContents.executeJavaScript(`location.href = ${JSON.stringify(authorize.href)}`)
-  await ready
-  assert.equal(win.webContents.getURL(), authorize.href)
+  assert.equal(await external, authorize.href)
+  assert.equal(win.webContents.getURL(), `${origin}/`)
   assert.ok(win.isClosable() && win.isMinimizable() && win.isMaximizable())
-  assert.equal(await win.webContents.executeJavaScript("window.desktop.getServer().then(() => false, () => true)"), true)
+  assert.equal(await win.webContents.executeJavaScript("window.desktop.getServer().then(() => true, () => false)"), true)
   const back = Menu.getApplicationMenu().items.find(item => item.label === "Blade").submenu.items.find(item => item.label === "返回登录页")
-  ready = loaded(win)
+  const ready = loaded(win)
   back.click()
   await ready
   assert.equal(win.webContents.getURL(), `${origin}/login?logged_out=1`)
-  console.log("native-frame, OAuth IPC denial and login return verified")
+  console.log("native-frame, system-browser navigation and login return verified")
   page.close(); auth.close(); app.quit()
 }
 main().catch(error => { console.error(error); app.exit(2) })

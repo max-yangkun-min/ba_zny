@@ -26,3 +26,16 @@ describe("服务端换取 PAT", () => {
     })
   })
 })
+
+it.each(['ba', 'pa'] as const)('桌面 %s 原样提交 PKCE 和回调绑定，不冒充 Android', async desktopApp => {
+  const jsonFromInit = vi.fn(async () => ({}))
+  await new AuthResource({ jsonFromInit } as unknown as BladeClient).exchangeCode({
+    code: 'one-time', state: 'state', clientOrigin: 'https://pa.example',
+    codeVerifier: 'a'.repeat(43), desktopApp, callbackUri: 'http://127.0.0.1:12345/auth/callback',
+  })
+  const [, init] = jsonFromInit.mock.calls[0] as unknown as [string, RequestInit]
+  expect(JSON.parse(String(init.body))).toEqual({
+    code: 'one-time', state: 'state', client_origin: 'https://pa.example',
+    code_verifier: 'a'.repeat(43), desktop_app: desktopApp, callback_uri: 'http://127.0.0.1:12345/auth/callback',
+  })
+})

@@ -968,3 +968,13 @@ await client.auth.exchangeCode({ code, state, clientOrigin, codeVerifier, androi
 ```
 
 `state` 必须与发起请求时一致；PA 还须校验自身登录请求 cookie。访问令牌保存在自己的服务端，不能通过回调 URL 或网页消息转发。手机端回传及部署约定见仓库 `docs/specs/261026-android-browser-login/`。
+
+### 桌面系统浏览器回传
+
+Electron 主进程负责临时监听 `http://127.0.0.1:<port>/auth/callback`，并用
+`desktop_app=ba|pa`、`callback_uri`、`code_challenge`（S256）、`state` 和
+`client_origin` 请求 `/api/auth/sdk/authorize`。平台和回调绑定不可省略或改写。
+服务端通过 `auth.exchangeCode({ code, state, clientOrigin, codeVerifier,
+desktopApp: "pa", callbackUri })` 换码；PA 的 PAT 留在服务端。
+BA 桌面使用同源 `/api/auth/sdk/desktop-session` 建立自身 cookie 会话。
+`auth.login()` 仍是普通浏览器的弹窗登录，不负责本机监听。

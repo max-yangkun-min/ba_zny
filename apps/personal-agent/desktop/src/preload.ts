@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 // No raw IPC, credentials, filesystem, arbitrary URLs or command execution.
 contextBridge.exposeInMainWorld('personalAgentDesktop', {
+  startLogin: () => ipcRenderer.invoke('pa:start-login'),
+  cancelLogin: () => ipcRenderer.invoke('pa:cancel-login'),
   status: () => ipcRenderer.invoke('pa:status'),
   pair: () => ipcRenderer.invoke('pa:pair'),
   pause: () => ipcRenderer.invoke('pa:pause'),

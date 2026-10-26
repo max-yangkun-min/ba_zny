@@ -1,3 +1,4 @@
+import { isDesktopClient, startDesktopLogin, cancelDesktopLogin } from "@/agent/lib/desktop-bridge"
 import { authApi, useAuthStore } from "@/agent"
 import { Button } from "@blade-hq/ui/composites/button"
 import { Zap } from "lucide-react"
@@ -59,6 +60,18 @@ export function LoginPage() {
   const [providersError, setProvidersError] = useState<string | null>(null)
   const loading = useAuthStore((s) => s.loading)
   const mountedRef = useRef(false)
+  const desktopPending = useRef(false)
+  const [desktopWaiting, setDesktopWaiting] = useState(false)
+  const [loginError, setLoginError] = useState("")
+  const beginDesktopLogin = useCallback(async () => {
+    if (desktopPending.current) return
+    desktopPending.current = true
+    setDesktopWaiting(true)
+    setLoginError("")
+    try { await startDesktopLogin() }
+    catch (error) { if (mountedRef.current) setLoginError(error instanceof Error ? error.message : "登录未完成，请重试") }
+    finally { desktopPending.current = false; if (mountedRef.current) setDesktopWaiting(false) }
+  }, [])
 
   const loadProviders = useCallback(async () => {
     setProvidersLoading(true)
@@ -70,6 +83,7 @@ export function LoginPage() {
 
       if (result.providers.length === 1
         && new URLSearchParams(window.location.search).get("logged_out") !== "1") {
+        if (isDesktopClient()) { void beginDesktopLogin(); return }
         const provider = result.providers[0]
         const authorizeUrl = resolveAuthorizeUrl(provider)
         const next = getRequestedNextTarget()
@@ -87,24 +101,26 @@ export function LoginPage() {
     } finally {
       if (mountedRef.current) setProvidersLoading(false)
     }
-  }, [])
+  }, [beginDesktopLogin])
 
   useEffect(() => {
     mountedRef.current = true
     void loadProviders()
     return () => {
       mountedRef.current = false
+      queueMicrotask(() => { if (!mountedRef.current && isDesktopClient()) void cancelDesktopLogin() })
     }
   }, [loadProviders])
 
   const handleOAuthLogin = useCallback((provider: { name: string; authorize_url: string }) => {
+    if (isDesktopClient()) { void beginDesktopLogin(); return }
     const authorizeUrl = resolveAuthorizeUrl(provider)
     const next = getRequestedNextTarget()
     if (next) {
       authorizeUrl.searchParams.set("next", next)
     }
     window.location.href = authorizeUrl.toString()
-  }, [])
+  }, [beginDesktopLogin])
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background">
@@ -123,15 +139,17 @@ export function LoginPage() {
                   key={provider.name}
                   type="button"
                   onClick={() => handleOAuthLogin(provider)}
-                  disabled={loading || providersLoading}
+                  disabled={loading || providersLoading || desktopWaiting}
                   className="rounded-lg border border-border bg-card px-3 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {getProviderLabel(provider.name)}
+                  {desktopWaiting ? "请在浏览器中完成登录…" : getProviderLabel(provider.name)}
                 </Button>
               ))}
             </div>
           )}
 
+          {desktopWaiting && <Button type="button" onClick={() => void cancelDesktopLogin()}>取消登录</Button>}
+          {loginError && <p role="alert" className="text-sm text-destructive">{loginError}</p>}
           {providersError && (
             <div className="space-y-3 rounded-lg bg-destructive/10 px-3 py-3 text-sm text-destructive">
               <p>{providersError}</p>

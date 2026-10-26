@@ -20,9 +20,12 @@ export interface ProvidersResponse {
 }
 
 export interface ExchangeCodeParams {
-  /** Android 浏览器回传使用的 S256 PKCE 校验。 */
+  /** 原生客户端浏览器回传使用的 S256 PKCE 校验。 */
   codeVerifier?: string
   androidApp?: "ba" | "pa"
+  desktopApp?: "ba" | "pa"
+  /** 桌面主进程监听的完整回环 URI，必须与授权时一致。 */
+  callbackUri?: string
   /** 授权回调页 postMessage 回来的一次性 code。 */
   code: string
   /** 发起授权时用的 state，必须原样传回。 */
@@ -66,7 +69,7 @@ export class AuthResource {
       headers: { Origin: params.clientOrigin },
       body: JSON.stringify({
         code: params.code,
-        ...(params.codeVerifier ? { code_verifier: params.codeVerifier, android_app: params.androidApp } : {}),
+        ...(params.codeVerifier ? { code_verifier: params.codeVerifier, android_app: params.androidApp, desktop_app: params.desktopApp, callback_uri: params.callbackUri } : {}),
         state: params.state,
         client_origin: params.clientOrigin,
       }),

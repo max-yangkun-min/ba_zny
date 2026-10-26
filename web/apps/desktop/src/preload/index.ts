@@ -35,6 +35,8 @@ export interface ExtensionStatus {
 }
 
 export interface DesktopBridge {
+  startLogin(): Promise<void>
+  cancelLogin(): Promise<void>
   setAutoUpdate(enabled: boolean): Promise<void>
   getUpdate(): Promise<{ enabled: boolean; state: string; version: string; nextVersion?: string; percent?: number; detail?: string }>
   checkUpdate(): Promise<void>
@@ -61,6 +63,8 @@ export interface DesktopBridge {
 }
 
 const bridge: DesktopBridge = {
+  startLogin: () => ipcRenderer.invoke("desktop:start-login"),
+  cancelLogin: () => ipcRenderer.invoke("desktop:cancel-login"),
   nativeFrame: true,
   setAutoUpdate: enabled => ipcRenderer.invoke('desktop:set-auto-update', enabled),
   getUpdate: () => ipcRenderer.invoke('desktop:get-update'),

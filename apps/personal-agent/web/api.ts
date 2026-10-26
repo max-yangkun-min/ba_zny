@@ -1,3 +1,4 @@
+import { desktop } from './Desktop';
 import { createTRPCClient, httpBatchLink, httpSubscriptionLink, splitLink } from '@trpc/client';
 import type { AppRouter } from '../server/router';
 
@@ -24,6 +25,7 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
   return body as T;
 }
 export async function login() {
+  if (desktop) { await desktop.startLogin(); identityGeneration++; return; }
   const popup = window.open('about:blank', 'personal-agent-login', 'popup=yes,width=500,height=700');
   if (!popup) throw new Error('请允许打开登录窗口后重试');
   try {

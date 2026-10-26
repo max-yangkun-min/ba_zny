@@ -609,9 +609,15 @@ def _android_code(client, app="ba", verifier="a" * 43, origin=CLIENT_ORIGIN):
     )
     assert result.status_code == 200
     app_id = "cn.com.bladeai.agent" if app == "ba" else "cn.com.bladeai.personalagent"
-    private_link = html.unescape(re.search(r'href="(cn\.com\.bladeai\.[^\"]+)"', result.text).group(1))
+    private_link = html.unescape(
+        re.search(r'href="(cn\.com\.bladeai\.[^\"]+)"', result.text).group(1)
+    )
     private_url = urlsplit(private_link)
-    assert (private_url.scheme, private_url.netloc, private_url.path) == (app_id, "oauth", "/callback")
+    assert (private_url.scheme, private_url.netloc, private_url.path) == (
+        app_id,
+        "oauth",
+        "/callback",
+    )
     assert parse_qs(private_url.query)["state"] == [STATE]
     assert "intent://" not in result.text
     link = html.unescape(re.search(r'href="(https://dl[^\"]+)"', result.text).group(1))
@@ -720,4 +726,152 @@ def test_android_session_rejects_other_origin_without_consuming_code(sdk_client)
             "/api/auth/sdk/token", json=body, headers=_exchange_headers()
         ).status_code
         == 200
+    )
+
+
+def _desktop_code(client, app="ba", origin=CLIENT_ORIGIN):
+    import json
+    from urllib.parse import parse_qs, urlsplit
+    from blade_agent.server.routes.sdk_auth import _verifier_challenge
+
+    values = {
+        "client_origin": origin,
+        "state": STATE,
+        "desktop_app": app,
+        "callback_uri": "http://127.0.0.1:23456/auth/callback",
+        "code_challenge": _verifier_challenge("a" * 43),
+    }
+    page = client.get("/api/auth/sdk/authorize", params=values)
+    assert page.status_code == 200, page.text
+    approved = client.post(
+        "/api/auth/sdk/authorize",
+        data={
+            **values,
+            "confirmation_token": _confirmation_token(page.text),
+            "decision": "allow",
+        },
+    )
+    assert approved.status_code == 200, approved.text
+    assert "postMessage" not in approved.text
+    callback = json.loads(
+        re.search(r'window.location.replace\((".*?")\)', approved.text).group(1)
+    )
+    return parse_qs(urlsplit(callback).query)["code"][0]
+
+
+@pytest.mark.parametrize("app", ["ba", "pa"])
+def test_desktop_grant_binds_all_proof_and_rejects_downgrade(sdk_client, app):
+    code = _desktop_code(sdk_client, app)
+    body = {
+        "code": code,
+        "state": STATE,
+        "client_origin": CLIENT_ORIGIN,
+        "desktop_app": app,
+        "code_verifier": "a" * 43,
+        "callback_uri": "http://127.0.0.1:23456/auth/callback",
+    }
+    for changed in [
+        {"code_verifier": "b" * 43},
+        {"state": "wrong-state-123456789"},
+        {"desktop_app": "pa" if app == "ba" else "ba"},
+        {"callback_uri": "http://127.0.0.1:23457/auth/callback"},
+        {"android_app": app},
+        {"code_verifier": None},
+        {"desktop_app": None, "callback_uri": None, "code_verifier": None},
+        {"desktop_app": None, "callback_uri": None, "android_app": app},
+    ]:
+        result = sdk_client.post(
+            "/api/auth/sdk/token", json={**body, **changed}, headers=_exchange_headers()
+        )
+        assert result.status_code == 400, result.text
+    # Desktop grants cannot install an Android cookie, nor a cross-origin BA cookie.
+    assert (
+        sdk_client.post(
+            "/api/auth/sdk/android-session", json=body, headers=_exchange_headers()
+        ).status_code
+        == 400
+    )
+    assert sdk_client.post(
+        "/api/auth/sdk/desktop-session", json=body, headers=_exchange_headers()
+    ).status_code in {400, 403}
+    accepted = sdk_client.post(
+        "/api/auth/sdk/token", json=body, headers=_exchange_headers()
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert (
+        sdk_client.post(
+            "/api/auth/sdk/token", json=body, headers=_exchange_headers()
+        ).status_code
+        == 400
+    )
+
+
+@pytest.mark.parametrize(
+    "callback",
+    [
+        "http://0.0.0.0:23456/auth/callback",
+        "http://localhost:23456/auth/callback",
+        "http://127.0.0.1/auth/callback",
+        "https://127.0.0.1:23456/auth/callback",
+        "http://127.0.0.1:23456/auth/callback?next=evil",
+        "http://127.0.0.1:23456/other",
+        "http://user@127.0.0.1:23456/auth/callback",
+        "http://127.0.0.1:0/auth/callback",
+        "http://127.0.0.1:23456/auth/callback#fragment",
+    ],
+)
+def test_desktop_rejects_noncanonical_callbacks_before_login(sdk_client, callback):
+    sdk_client.cookies.clear()
+    response = sdk_client.get(
+        "/api/auth/sdk/authorize",
+        params={
+            "client_origin": CLIENT_ORIGIN,
+            "state": STATE,
+            "desktop_app": "ba",
+            "callback_uri": callback,
+            "code_challenge": "a" * 43,
+        },
+    )
+    assert response.status_code == 400
+
+
+def test_desktop_session_installs_own_cookie_and_expired_grant_fails(sdk_client):
+    from blade_agent.server.routes.sdk_auth import (
+        _authorization_binding,
+        _verifier_challenge,
+    )
+    from blade_agent.server.sdk_authorization import DESKTOP_CODE_KIND
+
+    origin = str(sdk_client.base_url).rstrip("/")
+    body = {
+        "code": _desktop_code(sdk_client, origin=origin),
+        "state": STATE,
+        "client_origin": origin,
+        "desktop_app": "ba",
+        "code_verifier": "a" * 43,
+        "callback_uri": "http://127.0.0.1:23456/auth/callback",
+    }
+    sdk_client.cookies.clear()
+    response = sdk_client.post(
+        "/api/auth/sdk/desktop-session", json=body, headers=_exchange_headers(origin)
+    )
+    assert response.status_code == 200, response.text
+    assert "HttpOnly" in response.headers["set-cookie"]
+    assert sdk_client.get("/api/auth/me").json()["id"] == "sdk-user"
+    expired = deps.get_sdk_authorization_store().create(
+        kind=DESKTOP_CODE_KIND,
+        user_id="sdk-user",
+        client_origin=origin,
+        state=_authorization_binding(
+            STATE, None, _verifier_challenge("a" * 43), "ba", body["callback_uri"]
+        ),
+        ttl_seconds=-1,
+    )
+    assert (
+        sdk_client.post(
+            "/api/auth/sdk/desktop-session",
+            json={**body, "code": expired},
+            headers=_exchange_headers(origin),
+        ).status_code
+        == 400
     )

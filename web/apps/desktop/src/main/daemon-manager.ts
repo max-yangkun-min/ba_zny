@@ -16,10 +16,11 @@ export interface MachineStatus {
 }
 
 function daemonBinary(): string | null {
+  const name = process.platform === "win32" ? "blade.exe" : "blade"
   const candidates = [
     process.env.BLADE_DAEMON_BIN,
-    join(process.resourcesPath ?? "", "daemon", "blade.exe"),
-    join(app.getAppPath(), "..", "..", "..", "builtin", "clis", "blade-cli", "dist", "blade.exe"),
+    join(process.resourcesPath ?? "", "daemon", name),
+    join(app.getAppPath(), "..", "..", "..", "builtin", "clis", "blade-cli", "dist", name),
   ].filter((p): p is string => typeof p === "string" && p.length > 0)
   for (const candidate of candidates) {
     if (candidate && existsSync(candidate)) {

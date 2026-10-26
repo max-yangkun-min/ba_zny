@@ -8,6 +8,8 @@ vi.mock("@/agent", () => ({
   useAuthStore: (select: (state: { loading: boolean }) => unknown) => select({ loading: false }),
 }))
 
+vi.mock("@/agent/api/client", () => ({ apiFetch: vi.fn(), apiFetchResponse: vi.fn() }))
+
 import { LoginPage } from "./LoginPage"
 
 afterEach(() => vi.unstubAllGlobals())
@@ -36,4 +38,26 @@ it.each([true, false])("主动退出=%s，刷新后只在普通访问时自动�
   } finally {
     act(() => root.unmount())
   }
+})
+
+it.each([true, false])('桌面主动退出=%s，自动和手动入口都交给主进程并可取消', async loggedOut => {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  const desktop = { startLogin: vi.fn(() => promise), cancelLogin: vi.fn(async () => resolve()) }
+  const location = { origin: 'http://localhost', pathname: '/login', search: loggedOut ? '?logged_out=1' : '', href: 'http://localhost/login' }
+  vi.stubGlobal('window', { location, desktop })
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  try {
+    await act(async () => root.render(<LoginPage />))
+    if (loggedOut) await act(async () => container.querySelector('button')!.click())
+    expect(desktop.startLogin).toHaveBeenCalledTimes(1)
+    expect(location.href).toBe('http://localhost/login')
+    expect(container.querySelector('button')!.disabled).toBe(true)
+    const cancel = [...container.querySelectorAll('button')].find(button => button.textContent === '取消登录')!
+    await act(async () => cancel.click())
+    expect(desktop.cancelLogin).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('button')!.disabled).toBe(false)
+  } finally { act(() => root.unmount()); await Promise.resolve() }
 })

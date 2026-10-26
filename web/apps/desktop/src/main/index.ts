@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { DaemonManager, type MachineIdentity } from "./daemon-manager"
 import { ExtensionManager } from "./extension-manager"
-import { OAuthNavigation } from "./oauth-navigation"
+import { BrowserLogin } from "./browser-login"
 import {
   DEFAULT_SERVER_URL,
   loadSettings,
@@ -28,11 +28,7 @@ let daemonShutdownComplete = false
 let updates: Updates | undefined
 let updateTimer: ReturnType<typeof setInterval> | undefined
 let trayNoticeShown = false
-// OAuth must stay in the Electron window so the callback returns to the
-// authenticated Web session.  Keep this allow-list narrow: an origin is
-// admitted only after a valid authorize URL points back to the selected Blade
-// server.  Ordinary external links still open in the system browser.
-const oauthNavigation = new OAuthNavigation()
+const browserLogin = new BrowserLogin()
 const daemonManager = new DaemonManager()
 const extensionManager = new ExtensionManager()
 const prepareForUninstall = process.argv.includes("--prepare-uninstall")
@@ -61,12 +57,8 @@ function isLocalPage(url: string): boolean {
   return ["settings.html", "offline.html"].some((name) => url === pathToFileURL(rendererPage(name)).href)
 }
 
-function isAllowedOAuthUrl(url: string): boolean {
-  return oauthNavigation.allows(url, serverState.url)
-}
-
 function handleWindowOpen(url: string): Electron.WindowOpenHandlerResponse {
-  if (isBladeOrigin(url) || isAllowedOAuthUrl(url)) {
+  if (isBladeOrigin(url)) {
     return { action: "allow" }
   }
   openExternal(url)
@@ -74,13 +66,11 @@ function handleWindowOpen(url: string): Electron.WindowOpenHandlerResponse {
 }
 
 /**
- * 给每个 webContents 挂导航守卫：Blade 同源 / 本地页面放行，其余交系统浏览器。
- * 用 web-contents-created 而非只挂在主窗口，是让 window.open 出来的同源子窗口
- * 也吃到同一套规则——子窗口继承 preload 但不会自动继承这些事件监听。
+ * 所有窗口只接纳产品同源与本地页面，登录与外链交系统浏览器。
  */
 function attachNavigationGuards(contents: Electron.WebContents): void {
   const guard = (event: Electron.Event, url: string): void => {
-    if (isBladeOrigin(url) || isLocalPage(url) || isAllowedOAuthUrl(url)) {
+    if (isBladeOrigin(url) || isLocalPage(url)) {
       return
     }
     event.preventDefault()
@@ -99,7 +89,7 @@ function createMainWindow(): BrowserWindow {
     width: 1280,
     height: 800,
     icon: iconPath(),
-    // System controls remain available on OAuth and offline pages.
+    // System controls remain available on login and offline pages.
     frame: true,
     webPreferences: {
       preload: preloadPath(),
@@ -108,6 +98,10 @@ function createMainWindow(): BrowserWindow {
       sandbox: true,
       webviewTag: false,
     },
+  })
+
+  win.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) browserLogin.cancel()
   })
 
   win.on("maximize", () => {
@@ -120,6 +114,7 @@ function createMainWindow(): BrowserWindow {
   win.on("close", (event) => {
     if (!quitting) {
       event.preventDefault()
+      browserLogin.cancel()
       win.hide()
       if (!trayNoticeShown) {
         trayNoticeShown = true
@@ -188,8 +183,10 @@ async function applyServer(next: string): Promise<{ ok: boolean; url: string | n
   if (!normalized) {
     return { ok: false, url: null, reason: "请输入有效的 http 或 https 服务地址" }
   }
+  browserLogin.cancel()
   await extensionManager.invalidatePreparation()
   await daemonManager.shutdown()
+  browserLogin.cancel()
   serverState = { url: normalized, source: "user" }
   saveSettings({ ...loadSettings(), serverUrl: normalized })
   loadMainWindow()
@@ -261,6 +258,7 @@ function quit(): void {
   if (quitting) {
     return
   }
+  browserLogin.cancel()
   quitting = true
   clearInterval(updateTimer)
   updates?.stop()
@@ -355,6 +353,31 @@ if (!gotLock) {
       const error = await shell.openPath(installer)
       if (error) throw new Error(error)
       quit()
+    })
+    ipcMain.handle("desktop:start-login", async event => {
+      if (!assertBladePage(event) || event.sender !== mainWindow?.webContents || quitting) throw new Error("无权执行此操作")
+      const serverUrl = serverState.url
+      const contents = event.sender
+      await browserLogin.start({
+        product: 'ba', serverUrl, open: url => shell.openExternal(url),
+        request: async (path, body, signal) => {
+          const origin = new URL(serverUrl).origin
+          const response = await contents.session.fetch(new URL(path, origin).href, {
+            method: 'POST', credentials: 'include', redirect: 'error', signal,
+            headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+          })
+          if (!response.ok) throw new Error('登录未完成，请重试')
+          return response.json()
+        },
+      })
+      if (serverState.url === serverUrl && !contents.isDestroyed()) {
+        await contents.loadURL(serverUrl)
+        showMainWindow()
+      }
+    })
+    ipcMain.handle("desktop:cancel-login", event => {
+      if (!assertBladePage(event) || event.sender !== mainWindow?.webContents) throw new Error("无权执行此操作")
+      browserLogin.cancel()
     })
     ipcMain.handle("desktop:get-server", (event) => {
       if (!assertLocalPage(event) && !assertBladePage(event)) {

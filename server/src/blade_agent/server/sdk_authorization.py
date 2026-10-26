@@ -18,6 +18,8 @@ CONFIRMATION_KIND = "confirmation"
 AUTHORIZATION_CODE_KIND = "authorization_code"
 ANDROID_CONFIRMATION_KIND = "android_confirmation"
 ANDROID_CODE_KIND = "android_authorization_code"
+DESKTOP_CONFIRMATION_KIND = "desktop_confirmation"
+DESKTOP_CODE_KIND = "desktop_authorization_code"
 DEFAULT_TTL_SECONDS = 5 * 60
 _CLEANUP_BATCH_SIZE = 100
 
@@ -59,6 +61,8 @@ class SdkAuthorizationStore:
             AUTHORIZATION_CODE_KIND,
             ANDROID_CONFIRMATION_KIND,
             ANDROID_CODE_KIND,
+            DESKTOP_CONFIRMATION_KIND,
+            DESKTOP_CODE_KIND,
         }:
             raise ValueError("unsupported sdk authorization token kind")
         now = _now()

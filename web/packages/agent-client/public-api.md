@@ -513,9 +513,11 @@ status: "unknown" | "accepted" | "not_found" | "rejected"
 
 ```ts
 androidApp: "ba" | "pa" | undefined
+callbackUri: string | undefined
 clientOrigin: string
 code: string
 codeVerifier: string | undefined
+desktopApp: "ba" | "pa" | undefined
 state: string
 ```
 
