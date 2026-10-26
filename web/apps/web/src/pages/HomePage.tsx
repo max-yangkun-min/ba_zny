@@ -24,7 +24,7 @@ export function HomePage() {
 
   return (
     <>
-      <main className="relative flex h-full min-w-0 flex-1 items-start justify-center overflow-y-auto bg-background px-6 pt-[clamp(3rem,13vh,10rem)] pb-8">
+      <main className="relative flex h-full min-w-0 flex-1 items-start justify-center overflow-y-auto bg-background px-6 py-8">
         <SiteVisitsBadge className="absolute top-3 right-4" />
         <HomeContent
           lite={lite}

@@ -138,15 +138,15 @@
 | 次要 | `text-xs`(14px) | 400 | secondary-foreground | 描述、副标题 |
 | 辅助 | 13px | 400 | muted-foreground | 时间、路径、计数 |
 | 标签文字 | 12px | 500 | muted-foreground | chip / badge |
-| 主标题（衬线） | 36px（移动端 28px） | 400 | foreground | **仅软件工厂首页的 hero 标题** |
+| 主标题（衬线） | 36px（移动端 28px） | 400 | foreground | **仅智能助手和软件工厂首页的 hero 标题** |
 
 - 字重只用 400 / 500 / 600。**禁止 700 及以上**，粗体不是层级手段。
 - 分区标题不用大写字母间距（`tracking-[0.04em]` + `uppercase` 那套去掉），中文场景没有意义。
 - 等宽字体（`font-mono`）只用于：文件路径、分支名、commit hash、端口号、代码。**不用于装饰性文案**。
 
-### 衬线只给软件工厂首页的 hero 标题
+### 衬线只给两个首页的 hero 标题
 
-软件工厂首页的「你想搭建什么？」，用 `.swf-serif`。智能助手首页在 [首页布局调整](docs/specs/261022-home-workspaces/design.md) 后使用无衬线标题，与输入区保持紧凑一致。
+智能助手首页和软件工厂首页的主标题使用 `.swf-serif`。用户在 2026-10-23 要求恢复布局调整前的字体与配色，取代 [首页布局调整](docs/specs/261022-home-workspaces/design.md) 中的无衬线标题选择；已确认的布局继续保留。
 
 衬线在这里是**焦点标记，不是风格铺陈**。中文衬线一旦铺到列表和正文上，小字号的可读性会立刻垮掉。所以：
 
@@ -162,7 +162,7 @@
 
 | 位置 | 形式 |
 | --- | --- |
-| 软件工厂 hero | 元素上带 `data-serif-title` 标记 |
+| 智能助手和软件工厂 hero | 元素上带 `data-serif-title` 标记 |
 
 `local_check.sh` 里有一道校验兜底。改文案后跑：
 

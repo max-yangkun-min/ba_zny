@@ -379,7 +379,7 @@ export function UnifiedSidebar({
     return <HomeSessionItem
       compact
       showInitiator
-      topicLabel={chatGroupsData?.find((group) => group.id === displaySession.chat_group_id)?.name ?? "未归属工作空间"}
+      topicLabel={chatGroupsData?.find((group) => group.id === displaySession.chat_group_id)?.name}
       key={session.id}
       session={displaySession}
       isActive={location === `/chat/${session.id}`}
@@ -404,7 +404,7 @@ export function UnifiedSidebar({
     return <HomeSessionItem
       compact
       showInitiator
-      topicLabel={chatGroupsData?.find((group) => group.id === session.chat_group_id)?.name ?? "未归属工作空间"}
+      topicLabel={chatGroupsData?.find((group) => group.id === session.chat_group_id)?.name}
       key={session.id}
       session={session}
       personalAgentRole={getPersonalAgentRole(session)}

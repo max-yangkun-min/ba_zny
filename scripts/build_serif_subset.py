@@ -1,6 +1,6 @@
 """Build (or verify) the serif subset used by serif hero titles.
 
-Serif is a focus marker, not a style — the software factory hero title uses it
+Serif is a focus marker, not a style — only the two home hero titles use it
 (见仓库根 DESIGN.md §3). Shipping a full Chinese serif face (~24MB) for a few
 dozen glyphs makes no sense, so this script subsets Noto Serif SC down to
 exactly the characters those titles use, and can verify the shipped subset
@@ -39,6 +39,11 @@ FONT_URL = "https://github.com/google/fonts/raw/main/ofl/notoserifsc/NotoSerifSC
 TITLE_MARKER = "data-serif-title"
 
 SOURCES: tuple[tuple[str, Path, re.Pattern[str]], ...] = (
+    (
+        "智能助手首页",
+        WEB_SRC / "components/home/GreetingHeader.tsx",
+        re.compile(rf"{TITLE_MARKER}[^>]*>\s*(?P<text>[^<]+?)\s*<", re.MULTILINE),
+    ),
     (
         "软件工厂首页",
         WEB_SRC / "components/studio/app-dev/SoftwareFactoryTemplateCenter.tsx",

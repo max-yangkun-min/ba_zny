@@ -29,7 +29,7 @@ export function HomeContent({ lite = false, onSendMessage }: HomeContentProps) {
   }, [lite])
 
   return (
-    <div className="flex w-full max-w-[810px] flex-col gap-7">
+    <div className="my-auto flex w-full max-w-[810px] flex-col gap-7">
       <GreetingHeader />
       <HomeInput
         lite={lite}

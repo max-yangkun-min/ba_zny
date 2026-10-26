@@ -39,6 +39,7 @@ import {
   serializeEditorContent,
   type EditorJSON,
 } from "@/agent"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@blade-hq/ui/composites/select"
 import Placeholder from "@tiptap/extension-placeholder"
 import { EditorContent, type Editor as TiptapEditor, useEditor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"
@@ -488,7 +489,7 @@ export function HomeInput({
       attributes: {
         "aria-label": "输入任务",
         class:
-          "min-h-[100px] max-h-[240px] w-full overflow-y-auto text-[15px] leading-[1.55] text-foreground outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-muted-foreground/60 [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-accent [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-primary [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-muted [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-muted-foreground [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
+          "min-h-[48px] max-h-[240px] w-full overflow-y-auto text-[15px] leading-[1.55] text-foreground outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-muted-foreground/60 [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-accent [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-primary [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-muted [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-muted-foreground [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
@@ -762,7 +763,7 @@ export function HomeInput({
               ? "border-[hsl(var(--swf-success))]!"
               : isEditorFocused
                 ? "border-[hsl(213_94%_60%/0.55)] shadow-[0_0_0_3px_hsl(213_94%_60%/0.16),0_8px_24px_-6px_hsl(213_94%_60%/0.3)]"
-                : "border-border shadow-[0_4px_24px_-8px_hsl(var(--foreground)/0.08)]"
+                : "border-[hsl(213_94%_60%/0.28)] shadow-[0_0_0_2px_hsl(213_94%_60%/0.08),0_4px_14px_-6px_hsl(213_94%_60%/0.16)]"
           }`}
         >
         {!isModelLoading && !hasAvailableModel ? (
@@ -1034,12 +1035,17 @@ export function HomeInput({
             )}
           </div>
         </div>
-        {!isAppDevMode && fixedTopicId === undefined ? <div className="-mx-5 flex flex-wrap items-center gap-2 rounded-b-[22px] border-t border-border/60 bg-muted/15 px-5 py-2.5 text-xs text-muted-foreground">
+        {!isAppDevMode && fixedTopicId === undefined ? <div className="-mx-5 flex flex-wrap items-center gap-2 rounded-b-[22px] border-t border-border/60 bg-background px-5 py-2.5 text-xs text-muted-foreground">
           <Folder size={14} aria-hidden="true" /><label htmlFor="home-topic-select">工作空间</label>
-          <select id="home-topic-select" aria-label="选择工作空间" value={selectedTopicId} disabled={isSubmitting || topics.isLoading} onChange={(event) => setSelectedTopicId(event.target.value)} className="min-w-0 max-w-60 rounded-md bg-transparent py-1 text-foreground">
-            <option value="">不选择工作空间</option>
-            {topics.data?.map((topic) => <option key={topic.id} value={topic.id}>{topic.name}</option>)}
-          </select>
+          <Select value={selectedTopicId || "none"} disabled={isSubmitting || topics.isLoading} onValueChange={(value) => setSelectedTopicId(value === "none" ? "" : value)}>
+            <SelectTrigger id="home-topic-select" aria-label="选择工作空间" size="sm" className="max-w-60 border-0 px-1 text-xs shadow-none">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent position="popper" align="start">
+              <SelectItem value="none">不选择工作空间</SelectItem>
+              {topics.data?.map((topic) => <SelectItem key={topic.id} value={topic.id}>{topic.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
           {topics.isError ? <button type="button" className="underline" onClick={() => void topics.refetch()}>工作空间加载失败，重试</button> : null}
         </div> : null}
         </div>

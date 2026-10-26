@@ -343,9 +343,10 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                 <h2 className="px-1 pb-1 text-xs text-muted-foreground">
                   {group.label}
                 </h2>
-                {group.sessions.map((session) => (
-                  <div key={session.id} className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-accent">
-                    <button type="button" onClick={() => go(getSessionRoute(session))} className="min-w-0 flex-1 truncate text-left text-[13px] text-foreground"><span className="block truncate">{getSessionTitleWithoutInternalId(session, "新会话")}</span><span className="block truncate text-[11px] text-muted-foreground">{chatGroups.find((topic) => topic.id === session.chat_group_id)?.name ?? "未归属工作空间"}</span></button>
+                {group.sessions.map((session) => {
+                  const topicName = chatGroups.find((topic) => topic.id === session.chat_group_id)?.name
+                  return <div key={session.id} className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-accent">
+                    <button type="button" onClick={() => go(getSessionRoute(session))} className="min-w-0 flex-1 truncate text-left text-[13px] text-foreground"><span className="block truncate">{getSessionTitleWithoutInternalId(session, "新会话")}</span>{topicName ? <span className="block truncate text-[11px] text-muted-foreground">{topicName}</span> : null}</button>
                     <DropdownMenu>
                       <DropdownMenuTrigger
                         aria-label="移动对话"
@@ -368,7 +369,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </div>
-                ))}
+                })}
               </section>
             ))}
             {hasNextPage && (

@@ -75,6 +75,7 @@ let container: HTMLDivElement
 let root: Root
 
 beforeEach(() => {
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() })
   // jsdom does not implement text range measurements used by Tiptap's focus scroll.
   const createRange = document.createRange.bind(document)
   vi.spyOn(document, "createRange").mockImplementation(() => {
@@ -126,6 +127,18 @@ async function pressEnter(editor: HTMLElement) {
   })
 }
 
+async function selectTopic() {
+  await vi.waitFor(() => expect(container.querySelector<HTMLButtonElement>('[aria-label="选择工作空间"]')?.disabled).toBe(false))
+  await act(async () => {
+    container.querySelector('[aria-label="选择工作空间"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }))
+  })
+  await vi.waitFor(() => expect(document.querySelector('[role="option"][data-state="unchecked"]')).not.toBeNull())
+  await act(async () => {
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent === "季度计划")!
+    option.click()
+  })
+}
+
 describe("HomeInput 回车发送", () => {
   it("模型配置加载中按回车：不发送、提示稍后再发，草稿保留", async () => {
     modelState.loading = true
@@ -157,9 +170,7 @@ describe("HomeInput 回车发送", () => {
 it("the home composer sends selected topic pills once and allows removing them", async () => {
   const onSend = vi.fn<OnSend>(async () => undefined)
   const element = await renderInput(onSend)
-  await vi.waitFor(() => expect(container.querySelector('option[value="g1"]')).not.toBeNull())
-  const select = container.querySelector<HTMLSelectElement>('[aria-label="选择工作空间"]')!
-  act(() => { select.value = "g1"; select.dispatchEvent(new Event("change", { bubbles: true })) })
+  await selectTopic()
   const editor = (element as HTMLElement & { editor: Editor }).editor
   const ref = { topic_id: "g1", path: "报告.md" }
   act(() => editor.commands.setContent({ type: "doc", content: [{ type: "paragraph", content: [{ type: "topicAssetMention", attrs: ref }, { type: "text", text: " 总结" }] }] }))
@@ -201,9 +212,7 @@ it("home @ queries the shared fixed sources and retains mixed candidate identiti
   vi.mocked(getUserHomeSuggestionItems).mockResolvedValueOnce([{ name: "同名", path: "/root/report.md", is_dir: false, created_at: 0 }])
   vi.spyOn(testClient.chatGroups, "listAssets").mockResolvedValue({ items: [{ path: "report.md", is_dir: false }] } as Awaited<ReturnType<typeof testClient.chatGroups.listAssets>>)
   const element = await renderInput(vi.fn<OnSend>(async () => undefined))
-  await vi.waitFor(() => expect(container.querySelector('option[value="g1"]')).not.toBeNull())
-  const select = container.querySelector<HTMLSelectElement>('[aria-label="选择工作空间"]')!
-  act(() => { select.value = "g1"; select.dispatchEvent(new Event("change", { bubbles: true })) })
+  await selectTopic()
   const editor = (element as HTMLElement & { editor: Editor }).editor
   const suggestion = editor.extensionManager.extensions.find((extension) => extension.name === "fileMention")!.options.suggestion
   const items = await suggestion.items({ query: "report" })
