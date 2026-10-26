@@ -21,6 +21,7 @@ import {
 import { AuthResource } from "./resources/auth"
 import { HeadlessResource } from "./resources/headless"
 import { ComputersResource } from "./resources/computers"
+import { PhonesResource } from "./resources/phones"
 import { ModelsResource } from "./resources/models"
 import { SessionsResource } from "./resources/sessions"
 import { PluginsResource } from "./resources/plugins"
@@ -70,6 +71,8 @@ export class BladeClient {
   readonly auth: AuthResource
   readonly headless: HeadlessResource
   readonly computers: ComputersResource
+  /** 用户接进来的手机：账号级清单、会话启用、画面信令。 */
+  readonly phones: PhonesResource
   readonly models: ModelsResource
   readonly sessions: SessionsResource
   /** 按用户读取的插件目录与图标；没有会话时也能用。 */
@@ -96,6 +99,7 @@ export class BladeClient {
     this.auth = new AuthResource(this)
     this.headless = new HeadlessResource(this)
     this.computers = new ComputersResource(this)
+    this.phones = new PhonesResource(this)
     this.models = new ModelsResource(this)
     this.sessions = new SessionsResource(this)
     this.plugins = new PluginsResource(this)

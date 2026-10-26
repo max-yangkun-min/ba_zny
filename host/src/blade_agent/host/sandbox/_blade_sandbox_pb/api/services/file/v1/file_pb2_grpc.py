@@ -43,8 +43,18 @@ class FileServiceStub:
                 request_serializer=api_dot_services_dot_file_dot_v1_dot_file__pb2.ReadFileRequest.SerializeToString,
                 response_deserializer=api_dot_services_dot_file_dot_v1_dot_file__pb2.ReadFileChunk.FromString,
                 _registered_method=True)
+        self.ReadWorkspaceFile = channel.unary_stream(
+                '/blade.sandbox.v1.FileService/ReadWorkspaceFile',
+                request_serializer=api_dot_services_dot_file_dot_v1_dot_file__pb2.ReadFileRequest.SerializeToString,
+                response_deserializer=api_dot_services_dot_file_dot_v1_dot_file__pb2.ReadFileChunk.FromString,
+                _registered_method=True)
         self.WriteFile = channel.stream_unary(
                 '/blade.sandbox.v1.FileService/WriteFile',
+                request_serializer=api_dot_services_dot_file_dot_v1_dot_file__pb2.WriteFileChunk.SerializeToString,
+                response_deserializer=api_dot_services_dot_file_dot_v1_dot_file__pb2.WriteFileResponse.FromString,
+                _registered_method=True)
+        self.WriteWorkspaceFile = channel.stream_unary(
+                '/blade.sandbox.v1.FileService/WriteWorkspaceFile',
                 request_serializer=api_dot_services_dot_file_dot_v1_dot_file__pb2.WriteFileChunk.SerializeToString,
                 response_deserializer=api_dot_services_dot_file_dot_v1_dot_file__pb2.WriteFileResponse.FromString,
                 _registered_method=True)
@@ -97,7 +107,19 @@ class FileServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ReadWorkspaceFile(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def WriteFile(self, request_iterator, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def WriteWorkspaceFile(self, request_iterator, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -152,8 +174,18 @@ def add_FileServiceServicer_to_server(servicer, server):
                     request_deserializer=api_dot_services_dot_file_dot_v1_dot_file__pb2.ReadFileRequest.FromString,
                     response_serializer=api_dot_services_dot_file_dot_v1_dot_file__pb2.ReadFileChunk.SerializeToString,
             ),
+            'ReadWorkspaceFile': grpc.unary_stream_rpc_method_handler(
+                    servicer.ReadWorkspaceFile,
+                    request_deserializer=api_dot_services_dot_file_dot_v1_dot_file__pb2.ReadFileRequest.FromString,
+                    response_serializer=api_dot_services_dot_file_dot_v1_dot_file__pb2.ReadFileChunk.SerializeToString,
+            ),
             'WriteFile': grpc.stream_unary_rpc_method_handler(
                     servicer.WriteFile,
+                    request_deserializer=api_dot_services_dot_file_dot_v1_dot_file__pb2.WriteFileChunk.FromString,
+                    response_serializer=api_dot_services_dot_file_dot_v1_dot_file__pb2.WriteFileResponse.SerializeToString,
+            ),
+            'WriteWorkspaceFile': grpc.stream_unary_rpc_method_handler(
+                    servicer.WriteWorkspaceFile,
                     request_deserializer=api_dot_services_dot_file_dot_v1_dot_file__pb2.WriteFileChunk.FromString,
                     response_serializer=api_dot_services_dot_file_dot_v1_dot_file__pb2.WriteFileResponse.SerializeToString,
             ),
@@ -253,6 +285,33 @@ class FileService:
             _registered_method=True)
 
     @staticmethod
+    def ReadWorkspaceFile(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/blade.sandbox.v1.FileService/ReadWorkspaceFile',
+            api_dot_services_dot_file_dot_v1_dot_file__pb2.ReadFileRequest.SerializeToString,
+            api_dot_services_dot_file_dot_v1_dot_file__pb2.ReadFileChunk.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
     def WriteFile(request_iterator,
             target,
             options=(),
@@ -267,6 +326,33 @@ class FileService:
             request_iterator,
             target,
             '/blade.sandbox.v1.FileService/WriteFile',
+            api_dot_services_dot_file_dot_v1_dot_file__pb2.WriteFileChunk.SerializeToString,
+            api_dot_services_dot_file_dot_v1_dot_file__pb2.WriteFileResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def WriteWorkspaceFile(request_iterator,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.stream_unary(
+            request_iterator,
+            target,
+            '/blade.sandbox.v1.FileService/WriteWorkspaceFile',
             api_dot_services_dot_file_dot_v1_dot_file__pb2.WriteFileChunk.SerializeToString,
             api_dot_services_dot_file_dot_v1_dot_file__pb2.WriteFileResponse.FromString,
             options,

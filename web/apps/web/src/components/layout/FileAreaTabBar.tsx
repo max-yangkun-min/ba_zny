@@ -10,6 +10,7 @@ import {
   Package,
   PieChart,
   Settings,
+  Smartphone,
 } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 
@@ -18,6 +19,7 @@ export type FileAreaTab =
   | "preview"
   | "code"
   | "browser"
+  | "phone"
   | "board"
   | "dashboard"
   | "database"
@@ -29,6 +31,7 @@ const TAB_META: Record<FileAreaTab, { label: string; icon: LucideIcon }> = {
   preview: { label: "预览", icon: MonitorPlay },
   code: { label: "原文", icon: Code2 },
   browser: { label: "浏览器", icon: Globe },
+  phone: { label: "手机", icon: Smartphone },
   board: { label: "任务进度", icon: Kanban },
   dashboard: { label: "仪表盘", icon: PieChart },
   database: { label: "数据库", icon: Database },

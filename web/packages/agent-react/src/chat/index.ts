@@ -93,6 +93,7 @@ export { shouldFollowWritePreview, scrollWritePreviewToLatest } from "./tool-ren
 export { skillDisplayName } from "./lib/skill-name"
 export {
   type ConnectorComputerSectionProps,
+  type ConnectorPhoneSectionProps,
   type InputConnection,
   type InputDataState,
   type InputModelCatalog,

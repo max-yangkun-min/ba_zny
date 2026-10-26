@@ -82,6 +82,7 @@ from .routes import (
     admin_web_access,
     admin_sentry,
     admin_site_visits,
+    admin_phone_connector,
     admin_ops,
     app_analytics,
     authoring_validation,
@@ -114,6 +115,7 @@ from .routes import (
     registry,
     computer_transfers,
     remote_computers,
+    mobile_phone_repo,
     self_test,
     agent_board,
     agent_board_favorites,
@@ -1085,6 +1087,7 @@ def create_app(
     app.include_router(admin_web_access.router)
     app.include_router(admin_sentry.router)
     app.include_router(admin_site_visits.router)
+    app.include_router(admin_phone_connector.router)
     app.include_router(admin_ops.router)
     app.include_router(admin_dashboard.router)
     app.include_router(admin_model_probe.router)
@@ -1092,6 +1095,7 @@ def create_app(
     app.include_router(api_keys.router)
     app.include_router(daemon.router)
     app.include_router(remote_computers.router)
+    app.include_router(mobile_phone_repo.router)
     app.include_router(computer_transfers.session_router)
     app.include_router(computer_transfers.daemon_router)
     app.include_router(solutions.router)

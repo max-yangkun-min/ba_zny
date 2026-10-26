@@ -1,0 +1,43 @@
+#!/bin/sh
+# 列出用户在本次对话里启用的手机，以及它们的 adb 序列号。
+#
+# 这是一段平台自述，不是 adb 的包装：它只回答"哪台手机是用户的、序列号是多少"
+# 这个模型猜不到的问题，真正的操作仍然由智能体直接 `adb -s <序列号>` 完成。
+#
+# 数据来自平台注入的环境变量（会话与凭据由平台下发，脚本自己不持有任何密钥）。
+set -eu
+
+api_url="${BLADE_API_URL:-}"
+token="${BLADE_API_TOKEN:-}"
+session_id="${BLADE_SESSION_ID:-}"
+
+if [ -z "$api_url" ] || [ -z "$token" ] || [ -z "$session_id" ]; then
+  echo "phone-devices: not running inside a Blade session" >&2
+  exit 1
+fi
+
+curl -fsS \
+  -H "Authorization: Bearer $token" \
+  "$api_url/api/sessions/$session_id/phones" \
+| sed -n 's/.*/&/p' \
+| awk 'BEGIN { found = 0 }
+{
+  line = $0
+  while (match(line, /"label":"[^"]*"/) > 0) {
+    label = substr(line, RSTART + 9, RLENGTH - 10)
+    line = substr(line, RSTART + RLENGTH)
+    match(line, /"serial":"[^"]*"/)
+    serial = substr(line, RSTART + 10, RLENGTH - 11)
+    match(line, /"enabled":(true|false)/)
+    enabled = substr(line, RSTART + 10, RLENGTH - 10)
+    if (enabled == "true") {
+      printf "%-24s %s\n", label, serial
+      found = 1
+    }
+  }
+}
+END {
+  if (!found) {
+    print "本次对话还没有启用任何手机。" > "/dev/stderr"
+  }
+}'

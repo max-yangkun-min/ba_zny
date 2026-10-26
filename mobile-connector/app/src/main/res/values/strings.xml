@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Blade Mobile Connector</string>
+
+
+    <string name="brand_title">Blade Mobile Connector</string>
+    <string name="brand_sub">WebSocket 隧道</string>
+
+    <string name="status_idle">未连接</string>
+    <string name="status_linking">握手中</string>
+    <string name="status_on">已连接</string>
+
+    <string name="params_title">连接参数</string>
+    <string name="reset_defaults">恢复默认</string>
+    <string name="scan_title">扫一扫</string>
+    <string name="scan_hint">对准设置页里的二维码</string>
+    <string name="scan_pick_title">扫到了这两项，点一项填入</string>
+    <string name="scan_row_server">服务器地址　%1$s</string>
+    <string name="scan_row_key">接入密钥　%1$s</string>
+    <string name="scan_fill_all">全部填入</string>
+    <string name="scan_cancel">取消</string>
+    <string name="scan_filled_server">已填入服务器地址：%1$s</string>
+    <string name="scan_filled_key">已填入接入密钥</string>
+    <string name="scan_bad">二维码内容无法识别，请改用复制密钥</string>
+    <string name="key_hint">pk_xxx</string>
+
+    <string name="label_server">服务器地址</string>
+    <string name="label_key">接入密钥</string>
+    <string name="label_port">本机端口</string>
+
+    <string name="hint_server_empty">需要填写服务器地址，含协议（http:// 或 https://）</string>
+    <string name="err_scheme_missing">服务器地址要以 http:// 或 https:// 开头</string>
+    <string name="hint_server">将连接 %1$s</string>
+    <string name="hint_key">密钥保存在本机，不会上传。</string>
+    <string name="hint_port_ok">端口可用 · 局域网监听已开启</string>
+    <string name="hint_port_bad">端口需在 1024–65535 之间</string>
+
+    <string name="btn_connect">连接</string>
+    <string name="btn_cancel">取消</string>
+    <string name="btn_disconnect">断开连接</string>
+
+    <string name="show_key">显示密钥</string>
+    <string name="hide_key">隐藏密钥</string>
+    <string name="expand_params">展开连接参数</string>
+    <string name="collapse_params">收起连接参数</string>
+
+    <string name="session_label_link">链路</string>
+    <string name="session_label_rtt">RTT</string>
+    <string name="session_label_id">会话</string>
+    <string name="session_tls">WSS</string>
+    <string name="session_none">未建立</string>
+    <string name="session_handshaking">握手中</string>
+
+    <string name="log_title">运行日志</string>
+    <string name="log_auto_scroll">自动滚动</string>
+    <string name="log_clear">清空</string>
+    <string name="log_cleared">日志已清空</string>
+
+    <!-- Mirror tab -->
+
+
+</resources>

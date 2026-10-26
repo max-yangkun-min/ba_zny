@@ -23,6 +23,10 @@ builtin/clis/blade-cli/dist/**
 !browserd/**
 browserd/dist/
 browserd/dist/**
+!mobiled/
+!mobiled/**
+mobiled/dist/
+mobiled/dist/**
 
 
 !builtin/clis/chrome-cli/

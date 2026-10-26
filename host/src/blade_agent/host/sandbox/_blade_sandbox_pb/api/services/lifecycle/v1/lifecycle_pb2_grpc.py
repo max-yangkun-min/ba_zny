@@ -127,7 +127,7 @@ class LifecycleServiceServicer:
 
     def Reset(self, request, context):
         """下面四个是"我的云电脑"自助操作对应的接口（design.html §05，从 blade-agent 整体挪过来）。
-        Reset 是唯一删数据路径，必须显式二次确认（design.html §12 数据安全不变式）。
+        Reset 重建当前沙盒的运行环境并要求显式二次确认；Blade OS 共用个人目录会保留。
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

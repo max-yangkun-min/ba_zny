@@ -23,6 +23,7 @@ from ._docker_persistent import (
 )
 from .container_spec import RUNNER_DAEMON_PORT, runner_daemon_publish_host
 from ._docker_browserd import BROWSERD_PORT
+from ._docker_mobiled import MOBILED_CONTROL_PORT
 from ._docker_helpers import detect_dri_render_node
 from .container_spec import build_sandbox_container_spec
 from .docker_bg import (
@@ -218,6 +219,17 @@ class DockerContainerCreateMixin:
                 )
             publish_host = os.environ.get("BLADE_BROWSERD_PUBLISH_HOST", "127.0.0.1")
             run_kwargs.setdefault("ports", {})[f"{BROWSERD_PORT}/tcp"] = (
+                publish_host,
+                None,
+            )
+            if f"{MOBILED_CONTROL_PORT}/tcp" in run_kwargs.get("ports", {}):
+                raise SandboxCreateError(
+                    f"port_bindings 里声明的容器内端口 {MOBILED_CONTROL_PORT} 跟手机隧道服务固定占用的"
+                    f"端口冲突，请换一个容器内端口"
+                )
+            # 手机隧道服务的控制面/信令端口，与 browserd 同形：宿主回环 + 随机端口，
+            # 由后端按容器推导，不映射到公网。
+            run_kwargs.setdefault("ports", {})[f"{MOBILED_CONTROL_PORT}/tcp"] = (
                 publish_host,
                 None,
             )

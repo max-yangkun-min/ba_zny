@@ -1,0 +1,9 @@
+# Gradle / Android build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+# gomobile builds this from ./mobile on every build.sh run
+app/libs/*.aar
+app/libs/*

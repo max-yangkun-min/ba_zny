@@ -61,6 +61,15 @@ export type { ModelsResource, ModelCatalog, ModelOption } from "./resources/mode
 export type { ComputersResource } from "./resources/computers"
 export type { AccountComputer, SessionComputer } from "./resources/computers"
 export type {
+  PhoneDevice,
+  PhoneHealth,
+  PhoneList,
+  PhoneAccessKey,
+  PhonePipeline,
+  PhoneState,
+  PhonesResource,
+} from "./resources/phones"
+export type {
   AppCliAttachment,
   AppCliDefinition,
   CreateSessionRequest,

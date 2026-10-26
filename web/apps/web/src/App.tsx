@@ -131,6 +131,8 @@ export function App() {
   const connectorActions = useMemo<ConnectorActions>(
     () => ({
       onConnectComputer: () => openSettings("runtime"),
+      // 手机与电脑同在「设备与连接」里；手机区块就在添加电脑下面。
+      onAddPhone: () => openSettings("runtime"),
     }),
     [openSettings],
   )

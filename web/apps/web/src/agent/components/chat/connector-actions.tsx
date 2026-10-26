@@ -11,6 +11,8 @@ import { createContext, useContext, type ReactNode } from "react"
  */
 export interface ConnectorActions {
   onConnectComputer?: () => void
+  /** 打开设置里的「添加手机」位置。 */
+  onAddPhone?: () => void
 }
 
 const ConnectorActionsContext = createContext<ConnectorActions>({})

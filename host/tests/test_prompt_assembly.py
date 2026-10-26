@@ -536,6 +536,7 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
         "chat-group-assets",
             "agent-instructions-solution",
             "runtime-connected-computers",
+            "runtime-connected-phones",
                 "chat-room",
             "external-channel",
             "topic-asset-references",

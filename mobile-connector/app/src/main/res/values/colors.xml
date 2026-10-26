@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Palette lifted from the design: near-black surface, one lime signal colour. -->
+    <color name="ink">#0B0E10</color>
+    <color name="surface">#151A1D</color>
+    <color name="surface2">#1B2125</color>
+    <color name="line">#262E33</color>
+    <color name="line_soft">#1E2529</color>
+    <color name="text">#E9EDEF</color>
+    <color name="muted">#8A959B</color>
+    <color name="faint">#5C666C</color>
+    <color name="signal">#C6F24A</color>
+    <color name="signal_dim">#8FB332</color>
+    <color name="warn">#F2B24A</color>
+    <color name="err">#F2706A</color>
+    <color name="input_bg">#0F1416</color>
+    <color name="input_line">#232B30</color>
+    <color name="log_bg">#0C1113</color>
+    <color name="log_text">#B9C3C8</color>
+    <color name="log_info">#9AA6AC</color>
+    <color name="log_ts">#4E5A61</color>
+</resources>

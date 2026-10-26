@@ -10,6 +10,7 @@ import { toast } from "sonner"
 import { getDesktopMachineStatus, isDesktopClient } from "@/agent/lib/desktop-bridge"
 import { PlatformInstructions } from "./PlatformInstructions"
 import { DaemonCard, SandboxCard } from "./RuntimeComputerCards"
+import { PhonePanel } from "./PhonePanel"
 import {
   CODE_BLOCK_STYLE,
   type DaemonListResponse,
@@ -220,6 +221,9 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
 
         {!listQuery.isLoading && daemonKey ? <PlatformInstructions serverOrigin={serverOrigin} daemonKey={daemonKey} /> : null}
       </div>
+
+      {/* 手机接在同一套「设备与连接」里：对用户来说都是"我有哪些设备可用"。 */}
+      <PhonePanel />
 
       {children}
     </div>

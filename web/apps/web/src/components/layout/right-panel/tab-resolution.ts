@@ -22,10 +22,12 @@ export function resolveEffectiveTab(
 export function buildPlainFileAreaTabs({
   hasPlan,
   hasBrowserMirror,
+  hasPhonePreview = false,
   hasTaskBoard = false,
 }: {
   hasPlan: boolean
   hasBrowserMirror: boolean
+  hasPhonePreview?: boolean
   hasTaskBoard?: boolean
 }): FileAreaTab[] {
   return [
@@ -33,6 +35,8 @@ export function buildPlainFileAreaTabs({
     "preview",
     "code",
     ...(hasBrowserMirror ? (["browser"] as FileAreaTab[]) : []),
+    // 手机画面紧跟浏览器：两者都是"用户在围观智能体在别的设备上操作"。
+    ...(hasPhonePreview ? (["phone"] as FileAreaTab[]) : []),
     ...(hasTaskBoard ? (["board"] as FileAreaTab[]) : []),
   ]
 }
@@ -41,6 +45,8 @@ export function resolveActivePlainFileAreaTab({
   storeTab,
   hasBrowserMirror,
   browserSelectedInSession = false,
+  hasPhonePreview = false,
+  phoneSelectedInSession = false,
   hasPlan,
   planTabActive,
   filePreviewMode,
@@ -49,6 +55,8 @@ export function resolveActivePlainFileAreaTab({
   storeTab: string
   hasBrowserMirror: boolean
   browserSelectedInSession?: boolean
+  hasPhonePreview?: boolean
+  phoneSelectedInSession?: boolean
   hasPlan: boolean
   planTabActive: boolean
   filePreviewMode: "preview" | "source"
@@ -56,6 +64,7 @@ export function resolveActivePlainFileAreaTab({
 }): FileAreaTab {
   if ((storeTab === "board" || storeTab === "vibe-board") && hasTaskBoard) return "board"
   if (storeTab === "browser" && hasBrowserMirror && browserSelectedInSession) return "browser"
+  if (storeTab === "phone" && hasPhonePreview && phoneSelectedInSession) return "phone"
   if (hasPlan && planTabActive) return "plan"
   return filePreviewMode === "source" ? "code" : "preview"
 }

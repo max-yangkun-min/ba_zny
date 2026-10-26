@@ -452,6 +452,47 @@ await client.computers.setEnabled(sessionId, computer.id, false)  // 停用
 
 `ComputersResource` 是 `client.computers` 的类型。
 
+### 手机：client.phones
+
+用户接进来的 Android 手机。手机在这台工作环境里就是一台 adb 设备，智能体可以直接
+用 `adb` 命令操作它。和一键可用的电脑不同，手机要先在设置页拿到一把**接入密钥**
+填进手机 App，App 连上来之后设备自动登记。
+
+```ts
+const { phones } = await client.phones.listAccount()
+// PhoneList → { phones: PhoneDevice[] }
+// PhoneDevice: { id, label, serial, model, android_version, created_at,
+//                last_seen_at, online, adb_online, enabled, session_id }
+
+await client.phones.setEnabled(sessionId, phone.id, true)   // 本次会话可以用它
+await client.phones.setEnabled(sessionId, phone.id, false)  // 停用
+```
+
+`online` 和 `adb_online` 是**两件独立的事**，会单独坏：
+
+- `online`：手机此刻连着后端。连上就算，不等沙盒。
+- `adb_online`：沙盒里的 adb 此刻能对它执行命令。需要 adb 认证通过。
+
+手机连着但沙盒里没装 adb、或者认证没过，`online` 仍然是 true 而 `adb_online` 是
+false。合成一个「离线」会让人去排查网络，而问题在沙盒。
+
+`PhoneState` 是把这两个字段折成 UI 状态的唯一出处（`phoneState(phone)`），不要
+在调用方重新拼一遍判断。
+
+```ts
+const key = await client.phones.getKey()
+// PhoneAccessKey → { key, hub_url, connector_url }
+
+await client.phones.resetKey()   // 换一把新密钥并作废旧密钥
+await client.phones.revokeKey()  // 作废，之后手机重连一律被拒
+```
+
+`key` 是以 `pk_` 开头的长期凭据，没作废就一直有效。`hub_url` 是服务器地址（协议+
+主机+端口），`connector_url` 是手机 App 的下载地址，管理员可以配成自己的静态文件。
+
+`PhonesResource` 是 `client.phones` 的类型，`PhoneDevice` / `PhoneAccessKey` /
+`PhoneList` / `PhoneHealth` / `PhonePipeline` / `PhoneState` 是配套的公开类型。
+
 ## AgentSession
 
 一个会话的实时状态机。**状态归属实例**：同一页面建多个会话互不干扰。

@@ -88,6 +88,7 @@ class ContextServices:
     environment_keys: ContextFetcher | None = None
     workspace_tree: ContextFetcher | None = None
     connected_computers: ContextFetcher | None = None
+    connected_phones: ContextFetcher | None = None
     sandbox_agents_md: ContextFetcher | None = None
     group_instruction: ContextFetcher | None = None
     group_workspace: ContextFetcher | None = None

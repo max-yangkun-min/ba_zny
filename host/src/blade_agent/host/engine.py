@@ -471,6 +471,7 @@ class Engine(
             instruction_runtime_resolver=self._instruction_runtime_for_session,
             group_instruction_resolver=self._group_instruction_for_session,
             connected_computers_resolver=getattr(self, "_connected_computers_resolver", None),
+            connected_phones_resolver=getattr(self, "_connected_phones_resolver", None),
             mcp_app_context_resolver=self.render_session_mcp_app_context,
             environment_context_resolver=getattr(self, "_environment_context_resolver", None),
             env_resolver=self._env_resolver,
@@ -557,6 +558,11 @@ class Engine(
     ) -> None:
         """Resolve a user's saved Hub token for session creation without a request."""
         self._solution_import_token_resolver = resolver
+
+    def set_connected_phones_resolver(
+        self, resolver: Callable[[str], str | None] | None
+    ) -> None:
+        self._connected_phones_resolver = resolver
 
     def set_connected_computers_resolver(
         self, resolver: Callable[[str], str | None] | None

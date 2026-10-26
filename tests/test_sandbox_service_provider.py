@@ -77,9 +77,10 @@ def test_runtime_provider_factory_allows_anonymous_without_os(monkeypatch: pytes
 def _isolate_from_real_host_state(monkeypatch: pytest.MonkeyPatch) -> None:
     """这个文件测的是 SandboxServiceProvider 的纯逻辑（cwd/env 包装、超时、文件
     操作透传），用假 client 不连真实 blade-sandbox——但 `_ensure_container` 现在
-    真机联调之后还会做三件"仅增值/仅基础设施补全"的副作用：推内置 skill、装
-    blade CLI 资产、注入启动 browserd，这三步都会去读本机真实的
-    builtin/skills、builtin/clis/blade-cli/dist/blade、browserd/dist 这些路径。
+    真机联调之后还会做几件"仅增值/仅基础设施补全"的副作用：推内置 skill、装
+    blade CLI 资产、注入启动 browserd 与手机隧道服务，这些步骤都会去读本机真实的
+    builtin/skills、builtin/clis/blade-cli/dist/blade、browserd/dist、
+    mobiled/dist 这些路径。
     不隔离的话，这批本该只测"包装逻辑对不对"的用例会意外依赖"这台开发机上有没有
     构建过这些产物"，CI 或者一台干净检出的机器上会因为这些产物不存在而用完全
     不同的原因挂掉（RuntimeError: blade CLI 二进制不存在），噪音会盖过真正想测
@@ -104,6 +105,10 @@ def _isolate_from_real_host_state(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(ssp_module.GrpcBrowserdController, "ensure", _noop_browserd)
     monkeypatch.setattr(ssp_module.GrpcBrowserdController, "ensure_alive", _noop_browserd_alive)
+
+    # 手机隧道服务同理：resolve_mobiled_binary 会去读本机 mobiled/dist，
+    # 这条链路与上面三步一样只是增值能力，测纯逻辑时必须短路。
+    monkeypatch.setattr(ssp_module, "resolve_mobiled_binary", lambda: None)
 
 
 @dataclass

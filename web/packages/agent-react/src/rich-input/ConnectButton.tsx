@@ -30,6 +30,8 @@ export function ConnectButton({
   pendingPluginsDisabledReason,
   pendingComputers,
   onPendingComputersChange,
+  pendingPhones,
+  onPendingPhonesChange,
   onPluginsChanged,
   variant = "icon",
 }: {
@@ -43,10 +45,12 @@ export function ConnectButton({
   pendingPluginsDisabledReason?: string | null
   pendingComputers?: string[]
   onPendingComputersChange?: (ids: string[]) => void
+  pendingPhones?: string[]
+  onPendingPhonesChange?: (ids: string[]) => void
   onPluginsChanged?: () => void
 }) {
   const client = useBladeClient()
-  const { ConnectorComputerSection, ConnectorAccountsSection } = useRichInputServices()
+  const { ConnectorComputerSection, ConnectorPhoneSection, ConnectorAccountsSection } = useRichInputServices()
   const invalidation = useSessionDataInvalidation()
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const isOpen = open ?? uncontrolledOpen
@@ -89,6 +93,15 @@ export function ConnectButton({
           query={query}
           pendingSelection={pendingComputers}
           onPendingSelectionChange={onPendingComputersChange}
+          closePanel={() => setOpen(false)}
+        />
+      ) : undefined}
+      renderPhoneSection={ConnectorPhoneSection ? (query) => (
+        <ConnectorPhoneSection
+          sessionId={sessionId}
+          query={query}
+          pendingSelection={pendingPhones}
+          onPendingSelectionChange={onPendingPhonesChange}
           closePanel={() => setOpen(false)}
         />
       ) : undefined}

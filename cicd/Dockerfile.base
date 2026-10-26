@@ -15,6 +15,7 @@ RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.lis
         postgresql-client \
         redis-tools \
         sshpass \
+        android-tools-adb \
         fonts-wqy-microhei \
         fonts-wqy-zenhei \
         fonts-dejavu \

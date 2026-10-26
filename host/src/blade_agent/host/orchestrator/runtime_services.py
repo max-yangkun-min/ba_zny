@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import asyncio
+import inspect
 from dataclasses import dataclass
 import logging
 from collections.abc import Callable, Awaitable, Sequence
@@ -145,6 +146,7 @@ class RuntimeQueryServices:
         instruction_runtime_resolver: Callable[[str], ExecutionRuntime | None] | None = None,
         group_instruction_resolver: Callable[[str], tuple[str, str] | None] | None = None,
         connected_computers_resolver: Callable[[str], str | None] | None = None,
+        connected_phones_resolver: Callable[[str], str | None] | None = None,
         mcp_app_context_resolver: Callable[[str], str | None] | None = None,
         environment_context_resolver: Callable[[str], Sequence[str]] | None = None,
         env_resolver: EnvResolver | None = None,
@@ -168,6 +170,7 @@ class RuntimeQueryServices:
         self._instruction_runtime_resolver = instruction_runtime_resolver
         self._group_instruction_resolver = group_instruction_resolver
         self._connected_computers_resolver = connected_computers_resolver
+        self._connected_phones_resolver = connected_phones_resolver
         self._mcp_app_context_resolver = mcp_app_context_resolver
         self._environment_context_resolver = environment_context_resolver
         self._env_resolver = env_resolver
@@ -288,6 +291,25 @@ class RuntimeQueryServices:
                 return await asyncio.to_thread(connected, session_id)
 
             services = replace(services, connected_computers=load_connected)
+
+        # getattr 而不是直接取属性：RuntimeQueryServices 也接受鸭子类型的 runtime
+        # （测试和嵌入方用自己的对象），缺这个属性不该让整条上下文组装失败。
+        phones = getattr(self, "_connected_phones_resolver", None)
+        if phones is not None:
+
+            async def load_connected_phones(_ctx: ContextLoadContext) -> str | None:
+                # 注入的 resolver 可能是同步的（server 侧查库），也可能是 async
+                # （要顺带问一次沙盒拿 adb 地址）。直接 to_thread 包 async 函数
+                # 只会拿到一个没被 await 的 coroutine，最后在序列化时炸成
+                # "Object of type coroutine is not JSON serializable"。
+                if inspect.iscoroutinefunction(phones):
+                    return await phones(session_id)
+                result = await asyncio.to_thread(phones, session_id)
+                if inspect.isawaitable(result):
+                    return await result
+                return result
+
+            services = replace(services, connected_phones=load_connected_phones)
 
         mcp_app_context = self._mcp_app_context_resolver
         if mcp_app_context is not None:

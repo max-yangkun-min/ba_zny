@@ -31,6 +31,8 @@ export interface ConnectorPanelProps {
   onSelectedChange?: (items: PluginConnectorItem[]) => void
   /** 宿主注入：电脑分区。参数是搜索词，宿主自己决定怎么过滤。 */
   renderComputerSection?: (query: string) => ReactNode
+  /** 宿主注入：手机分区，渲染在电脑下面。参数是搜索词。 */
+  renderPhoneSection?: (query: string) => ReactNode
   /** 宿主注入：外部账号分区（飞书 / GitHub 等固定连接入口）。 */
   renderExternalAccounts?: (query: string) => ReactNode
   /** 宿主注入：底部操作区；不注入就不渲染这一块。 */
@@ -66,6 +68,7 @@ export function ConnectorPanel({
   onPluginsChanged,
   onSelectedChange,
   renderComputerSection,
+  renderPhoneSection,
   renderExternalAccounts,
   renderFooterActions,
   className,
@@ -177,6 +180,8 @@ export function ConnectorPanel({
           {renderComputerSection(query)}
         </>
       ) : null}
+
+      {renderPhoneSection ? renderPhoneSection(query) : null}
 
       <PanelDivider />
       <AccountConnectors

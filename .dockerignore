@@ -13,6 +13,9 @@
 dist/
 build/
 cli/dist/
+# Built locally for dev; the image builds its own copy in a dedicated stage.
+mobiled/dist/
+browserd/dist/
 
 # Frontend
 web/**/node_modules

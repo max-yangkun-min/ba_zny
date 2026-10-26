@@ -13,7 +13,8 @@ WORKDIR /app
 RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
-        curl git pandoc g++ && \
+        curl git pandoc g++ \
+        android-tools-adb && \
     rm -rf /var/lib/apt/lists/*
 
 ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
@@ -127,6 +128,18 @@ RUN go mod download
 COPY browserd ./
 RUN GOOS=linux GOARCH="${TARGETARCH}" \
     go build -trimpath -ldflags "-s -w" -o "/out/blade-browserd" .
+
+
+FROM ${GOLANG_IMAGE} AS mobiled-build
+
+ARG TARGETARCH
+ENV CGO_ENABLED=0
+WORKDIR /app/mobiled
+COPY mobiled/go.mod mobiled/go.sum ./
+RUN go mod download
+COPY mobiled ./
+RUN GOOS=linux GOARCH="${TARGETARCH}" \
+    go build -trimpath -ldflags "-s -w" -o "/out/blade-mobiled" .
 
 
 FROM python-base AS python-build
@@ -243,6 +256,7 @@ COPY --from=blade-cli-build /out/ /app/builtin/clis/blade-cli/dist/
 COPY --from=ba-build /out/ba /usr/local/bin/ba
 COPY --from=ba-build /out/plugin-hostd /usr/local/bin/plugin-hostd
 COPY --from=browserd-build /out/ /app/browserd/dist/
+COPY --from=mobiled-build /out/ /app/mobiled/dist/
 COPY builtin/clis/chrome-cli/chrome /app/builtin/clis/chrome-cli/chrome
 COPY web/apps/web/dist /app/web/apps/web/dist
 COPY web/apps/web/dist-legacy /app/web/apps/web/dist-legacy

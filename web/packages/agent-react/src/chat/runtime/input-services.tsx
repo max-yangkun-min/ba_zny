@@ -94,6 +94,15 @@ export interface ConnectorComputerSectionProps {
   closePanel: () => void
 }
 
+export interface ConnectorPhoneSectionProps {
+  sessionId: string | null
+  query: string
+  pendingSelection?: string[]
+  onPendingSelectionChange?: (ids: string[]) => void
+  /** 收起连接器面板（打开设置之类的动作前调用）。 */
+  closePanel: () => void
+}
+
 export interface RichInputServices {
   useModelCatalog?: () => InputModelCatalog
   useModelPreferences?: () => InputModelPreferences
@@ -115,6 +124,8 @@ export interface RichInputServices {
   }
   /** 连接器面板里的「电脑」分区；不提供时不显示。 */
   ConnectorComputerSection?: ComponentType<ConnectorComputerSectionProps>
+  /** 连接器面板里的「手机」分区，渲染在「电脑」下面；不提供时不显示。 */
+  ConnectorPhoneSection?: ComponentType<ConnectorPhoneSectionProps>
   /** 连接器面板里的「外部账号」分区；不提供时不显示。 */
   ConnectorAccountsSection?: ComponentType<{ query: string; closePanel: () => void }>
 }

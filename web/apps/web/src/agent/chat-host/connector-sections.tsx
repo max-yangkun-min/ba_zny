@@ -1,8 +1,9 @@
-import type { ConnectorComputerSectionProps } from "@blade-hq/agent-react/internal"
+import type { ConnectorComputerSectionProps, ConnectorPhoneSectionProps } from "@blade-hq/agent-react/internal"
 import { FolderGit2, MessageSquare } from "lucide-react"
 import { useState } from "react"
 import * as sessionsApi from "../api/sessions"
 import { ComputerPickerPanel } from "../components/chat/ComputerPickerPanel"
+import { PhonePickerPanel } from "../components/chat/PhonePickerPanel"
 import { useConnectorActions } from "../components/chat/connector-actions"
 import type { ConnectionProvider } from "../lib/connection-prompts"
 
@@ -65,6 +66,29 @@ export function ConnectorComputerSection({ closePanel, ...props }: ConnectorComp
         onConnectComputer()
       }}
     />
+  )
+}
+
+/**
+ * 输入框「连接」里的手机分区，渲染在「连接电脑」下面。
+ *
+ * 手机和电脑是两类东西（电脑是用户自己的机器，手机是接进沙盒的一台 adb 设备），
+ * 但对用户来说是同一个决定："这段对话能用哪些设备"。所以放在一起，用标题区分。
+ */
+export function ConnectorPhoneSection({ closePanel, ...props }: ConnectorPhoneSectionProps) {
+  const { onAddPhone } = useConnectorActions()
+  if (!onAddPhone) return null
+  return (
+    <div className="border-t border-[hsl(var(--border))] pt-0.5">
+      <div className="px-3 pt-1.5 text-[10px] font-medium text-[hsl(var(--muted-foreground))]">手机</div>
+      <PhonePickerPanel
+        {...props}
+        onAddPhone={() => {
+          closePanel()
+          onAddPhone()
+        }}
+      />
+    </div>
   )
 }
 

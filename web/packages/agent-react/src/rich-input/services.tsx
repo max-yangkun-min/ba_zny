@@ -26,6 +26,7 @@ import { useClientModelCatalog, useClientModelPreferences } from "./model/model-
 
 export {
   type ConnectorComputerSectionProps,
+  type ConnectorPhoneSectionProps,
   type InputConnection,
   type InputDataState,
   type InputModelCatalog,

@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 126 个公开声明。
+共 133 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -241,6 +241,7 @@ logoutToken: () => void
 models: ModelsResource
 onSocketReplaced: (listener: () => void) => () => void
 options: BladeClientOptions
+phones: PhonesResource
 plugins: PluginsResource
 requestCommand: (event: string, payload: Record<string, unknown>, timeoutMs: number) => Promise<Record<string, unknown>>
 responseFromInit: (path: string, init?: RequestInit) => Promise<Response>
@@ -714,6 +715,78 @@ items: SessionInfo[]
 limit: number
 offset: number
 total: number
+```
+
+## `PhoneAccessKey` (interface)
+
+```ts
+connector_url: string
+hub_url: string
+key: string
+```
+
+## `PhoneDevice` (interface)
+
+```ts
+adb_online: boolean
+android_version: string | null | undefined
+created_at: string
+enabled: boolean
+id: string
+label: string
+last_seen_at: string | null | undefined
+model: string | null | undefined
+online: boolean
+serial: string
+session_id: string | null | undefined
+```
+
+## `PhoneHealth` (interface)
+
+```ts
+dormant: boolean
+online: boolean
+pipeline: PhonePipeline | null
+reason: string
+```
+
+## `PhoneList` (interface)
+
+```ts
+phones: PhoneDevice[]
+```
+
+## `PhonePipeline` (interface)
+
+```ts
+codec: string
+height: number
+last_frame_ago_ms: number
+running: boolean
+start_error: string
+viewers: number
+width: number
+```
+
+## `PhonesResource` (class)
+
+```ts
+getKey: () => Promise<PhoneAccessKey>
+health: (sessionId: string, phoneId: string) => Promise<PhoneHealth>
+listAccount: () => Promise<PhoneList>
+listForSession: (sessionId: string) => Promise<PhoneList>
+remove: (phoneId: string) => Promise<void>
+resetKey: () => Promise<{ key: string; }>
+revokeKey: () => Promise<void>
+setEnabled: (sessionId: string, phoneId: string, enabled: boolean) => Promise<PhoneDevice>
+wake: (sessionId: string, phoneId: string) => Promise<void>
+whep: (sessionId: string, phoneId: string, offerSdp: string) => Promise<string>
+```
+
+## `PhoneState` (type)
+
+```ts
+export type PhoneState = "enabled" | "offline" | "idle"
 ```
 
 ## `PluginRef` (interface)

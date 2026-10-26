@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1f\x61pi/services/file/v1/file.proto\x12\x10\x62lade.sandbox.v1\"1\n\x0bStatRequest\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\"V\n\x0cStatResponse\x12\x0e\n\x06\x65xists\x18\x01 \x01(\x08\x12\x12\n\nsize_bytes\x18\x02 \x01(\x03\x12\x12\n\nmtime_unix\x18\x03 \x01(\x03\x12\x0e\n\x06is_dir\x18\x04 \x01(\x08\"5\n\x0fReadFileRequest\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\"\x1d\n\rReadFileChunk\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\x0c\"B\n\x0eWriteFileChunk\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\x12\x0c\n\x04\x64\x61ta\x18\x03 \x01(\x0c\"*\n\x11WriteFileResponse\x12\x15\n\rbytes_written\x18\x01 \x01(\x03\"1\n\x0bListRequest\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\"=\n\tFileEntry\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0e\n\x06is_dir\x18\x02 \x01(\x08\x12\x12\n\nsize_bytes\x18\x03 \x01(\x03\"<\n\x0cListResponse\x12,\n\x07\x65ntries\x18\x01 \x03(\x0b\x32\x1b.blade.sandbox.v1.FileEntry\"2\n\x0cMkdirRequest\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\"\x0f\n\rMkdirResponse\"3\n\rRemoveRequest\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\"\x10\n\x0eRemoveResponse\"M\n\x0bMoveRequest\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x13\n\x0bsource_path\x18\x02 \x01(\t\x12\x13\n\x0btarget_path\x18\x03 \x01(\t\"\x0e\n\x0cMoveResponse\"M\n\x0b\x43opyRequest\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x13\n\x0bsource_path\x18\x02 \x01(\t\x12\x13\n\x0btarget_path\x18\x03 \x01(\t\"\x0e\n\x0c\x43opyResponse\"4\n\x0e\x41rchiveRequest\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\"\x1c\n\x0c\x41rchiveChunk\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\x0c\x32\xb7\x05\n\x0b\x46ileService\x12\x45\n\x04Stat\x12\x1d.blade.sandbox.v1.StatRequest\x1a\x1e.blade.sandbox.v1.StatResponse\x12P\n\x08ReadFile\x12!.blade.sandbox.v1.ReadFileRequest\x1a\x1f.blade.sandbox.v1.ReadFileChunk0\x01\x12T\n\tWriteFile\x12 .blade.sandbox.v1.WriteFileChunk\x1a#.blade.sandbox.v1.WriteFileResponse(\x01\x12\x45\n\x04List\x12\x1d.blade.sandbox.v1.ListRequest\x1a\x1e.blade.sandbox.v1.ListResponse\x12H\n\x05Mkdir\x12\x1e.blade.sandbox.v1.MkdirRequest\x1a\x1f.blade.sandbox.v1.MkdirResponse\x12K\n\x06Remove\x12\x1f.blade.sandbox.v1.RemoveRequest\x1a .blade.sandbox.v1.RemoveResponse\x12\x45\n\x04Move\x12\x1d.blade.sandbox.v1.MoveRequest\x1a\x1e.blade.sandbox.v1.MoveResponse\x12\x45\n\x04\x43opy\x12\x1d.blade.sandbox.v1.CopyRequest\x1a\x1e.blade.sandbox.v1.CopyResponse\x12M\n\x07\x41rchive\x12 .blade.sandbox.v1.ArchiveRequest\x1a\x1e.blade.sandbox.v1.ArchiveChunk0\x01\x42GZEgithub.com/blade-hq/blade-sandbox-service/api/services/file/v1;filev1b\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1f\x61pi/services/file/v1/file.proto\x12\x10\x62lade.sandbox.v1\"I\n\x0bStatRequest\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\x12\x16\n\x0eworkspace_root\x18\x03 \x01(\t\"V\n\x0cStatResponse\x12\x0e\n\x06\x65xists\x18\x01 \x01(\x08\x12\x12\n\nsize_bytes\x18\x02 \x01(\x03\x12\x12\n\nmtime_unix\x18\x03 \x01(\x03\x12\x0e\n\x06is_dir\x18\x04 \x01(\x08\"M\n\x0fReadFileRequest\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\x12\x16\n\x0eworkspace_root\x18\x03 \x01(\t\"\x1d\n\rReadFileChunk\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\x0c\"Z\n\x0eWriteFileChunk\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\x12\x0c\n\x04\x64\x61ta\x18\x03 \x01(\x0c\x12\x16\n\x0eworkspace_root\x18\x04 \x01(\t\"*\n\x11WriteFileResponse\x12\x15\n\rbytes_written\x18\x01 \x01(\x03\"I\n\x0bListRequest\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\x12\x16\n\x0eworkspace_root\x18\x03 \x01(\t\"=\n\tFileEntry\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0e\n\x06is_dir\x18\x02 \x01(\x08\x12\x12\n\nsize_bytes\x18\x03 \x01(\x03\"<\n\x0cListResponse\x12,\n\x07\x65ntries\x18\x01 \x03(\x0b\x32\x1b.blade.sandbox.v1.FileEntry\"J\n\x0cMkdirRequest\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\x12\x16\n\x0eworkspace_root\x18\x03 \x01(\t\"\x0f\n\rMkdirResponse\"K\n\rRemoveRequest\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\x12\x16\n\x0eworkspace_root\x18\x03 \x01(\t\"\x10\n\x0eRemoveResponse\"e\n\x0bMoveRequest\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x13\n\x0bsource_path\x18\x02 \x01(\t\x12\x13\n\x0btarget_path\x18\x03 \x01(\t\x12\x16\n\x0eworkspace_root\x18\x04 \x01(\t\"\x0e\n\x0cMoveResponse\"e\n\x0b\x43opyRequest\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x13\n\x0bsource_path\x18\x02 \x01(\t\x12\x13\n\x0btarget_path\x18\x03 \x01(\t\x12\x16\n\x0eworkspace_root\x18\x04 \x01(\t\"\x0e\n\x0c\x43opyResponse\"L\n\x0e\x41rchiveRequest\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\x12\x16\n\x0eworkspace_root\x18\x03 \x01(\t\"\x1c\n\x0c\x41rchiveChunk\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\x0c\x32\xf1\x06\n\x0b\x46ileService\x12\x45\n\x04Stat\x12\x1d.blade.sandbox.v1.StatRequest\x1a\x1e.blade.sandbox.v1.StatResponse\x12P\n\x08ReadFile\x12!.blade.sandbox.v1.ReadFileRequest\x1a\x1f.blade.sandbox.v1.ReadFileChunk0\x01\x12Y\n\x11ReadWorkspaceFile\x12!.blade.sandbox.v1.ReadFileRequest\x1a\x1f.blade.sandbox.v1.ReadFileChunk0\x01\x12T\n\tWriteFile\x12 .blade.sandbox.v1.WriteFileChunk\x1a#.blade.sandbox.v1.WriteFileResponse(\x01\x12]\n\x12WriteWorkspaceFile\x12 .blade.sandbox.v1.WriteFileChunk\x1a#.blade.sandbox.v1.WriteFileResponse(\x01\x12\x45\n\x04List\x12\x1d.blade.sandbox.v1.ListRequest\x1a\x1e.blade.sandbox.v1.ListResponse\x12H\n\x05Mkdir\x12\x1e.blade.sandbox.v1.MkdirRequest\x1a\x1f.blade.sandbox.v1.MkdirResponse\x12K\n\x06Remove\x12\x1f.blade.sandbox.v1.RemoveRequest\x1a .blade.sandbox.v1.RemoveResponse\x12\x45\n\x04Move\x12\x1d.blade.sandbox.v1.MoveRequest\x1a\x1e.blade.sandbox.v1.MoveResponse\x12\x45\n\x04\x43opy\x12\x1d.blade.sandbox.v1.CopyRequest\x1a\x1e.blade.sandbox.v1.CopyResponse\x12M\n\x07\x41rchive\x12 .blade.sandbox.v1.ArchiveRequest\x1a\x1e.blade.sandbox.v1.ArchiveChunk0\x01\x42GZEgithub.com/blade-hq/blade-sandbox-service/api/services/file/v1;filev1b\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -33,43 +33,43 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
   _globals['DESCRIPTOR']._serialized_options = b'ZEgithub.com/blade-hq/blade-sandbox-service/api/services/file/v1;filev1'
   _globals['_STATREQUEST']._serialized_start=53
-  _globals['_STATREQUEST']._serialized_end=102
-  _globals['_STATRESPONSE']._serialized_start=104
-  _globals['_STATRESPONSE']._serialized_end=190
-  _globals['_READFILEREQUEST']._serialized_start=192
-  _globals['_READFILEREQUEST']._serialized_end=245
-  _globals['_READFILECHUNK']._serialized_start=247
-  _globals['_READFILECHUNK']._serialized_end=276
-  _globals['_WRITEFILECHUNK']._serialized_start=278
-  _globals['_WRITEFILECHUNK']._serialized_end=344
-  _globals['_WRITEFILERESPONSE']._serialized_start=346
-  _globals['_WRITEFILERESPONSE']._serialized_end=388
-  _globals['_LISTREQUEST']._serialized_start=390
-  _globals['_LISTREQUEST']._serialized_end=439
-  _globals['_FILEENTRY']._serialized_start=441
-  _globals['_FILEENTRY']._serialized_end=502
-  _globals['_LISTRESPONSE']._serialized_start=504
-  _globals['_LISTRESPONSE']._serialized_end=564
-  _globals['_MKDIRREQUEST']._serialized_start=566
-  _globals['_MKDIRREQUEST']._serialized_end=616
-  _globals['_MKDIRRESPONSE']._serialized_start=618
-  _globals['_MKDIRRESPONSE']._serialized_end=633
-  _globals['_REMOVEREQUEST']._serialized_start=635
-  _globals['_REMOVEREQUEST']._serialized_end=686
-  _globals['_REMOVERESPONSE']._serialized_start=688
-  _globals['_REMOVERESPONSE']._serialized_end=704
-  _globals['_MOVEREQUEST']._serialized_start=706
-  _globals['_MOVEREQUEST']._serialized_end=783
-  _globals['_MOVERESPONSE']._serialized_start=785
-  _globals['_MOVERESPONSE']._serialized_end=799
-  _globals['_COPYREQUEST']._serialized_start=801
-  _globals['_COPYREQUEST']._serialized_end=878
-  _globals['_COPYRESPONSE']._serialized_start=880
-  _globals['_COPYRESPONSE']._serialized_end=894
-  _globals['_ARCHIVEREQUEST']._serialized_start=896
-  _globals['_ARCHIVEREQUEST']._serialized_end=948
-  _globals['_ARCHIVECHUNK']._serialized_start=950
-  _globals['_ARCHIVECHUNK']._serialized_end=978
-  _globals['_FILESERVICE']._serialized_start=981
-  _globals['_FILESERVICE']._serialized_end=1676
+  _globals['_STATREQUEST']._serialized_end=126
+  _globals['_STATRESPONSE']._serialized_start=128
+  _globals['_STATRESPONSE']._serialized_end=214
+  _globals['_READFILEREQUEST']._serialized_start=216
+  _globals['_READFILEREQUEST']._serialized_end=293
+  _globals['_READFILECHUNK']._serialized_start=295
+  _globals['_READFILECHUNK']._serialized_end=324
+  _globals['_WRITEFILECHUNK']._serialized_start=326
+  _globals['_WRITEFILECHUNK']._serialized_end=416
+  _globals['_WRITEFILERESPONSE']._serialized_start=418
+  _globals['_WRITEFILERESPONSE']._serialized_end=460
+  _globals['_LISTREQUEST']._serialized_start=462
+  _globals['_LISTREQUEST']._serialized_end=535
+  _globals['_FILEENTRY']._serialized_start=537
+  _globals['_FILEENTRY']._serialized_end=598
+  _globals['_LISTRESPONSE']._serialized_start=600
+  _globals['_LISTRESPONSE']._serialized_end=660
+  _globals['_MKDIRREQUEST']._serialized_start=662
+  _globals['_MKDIRREQUEST']._serialized_end=736
+  _globals['_MKDIRRESPONSE']._serialized_start=738
+  _globals['_MKDIRRESPONSE']._serialized_end=753
+  _globals['_REMOVEREQUEST']._serialized_start=755
+  _globals['_REMOVEREQUEST']._serialized_end=830
+  _globals['_REMOVERESPONSE']._serialized_start=832
+  _globals['_REMOVERESPONSE']._serialized_end=848
+  _globals['_MOVEREQUEST']._serialized_start=850
+  _globals['_MOVEREQUEST']._serialized_end=951
+  _globals['_MOVERESPONSE']._serialized_start=953
+  _globals['_MOVERESPONSE']._serialized_end=967
+  _globals['_COPYREQUEST']._serialized_start=969
+  _globals['_COPYREQUEST']._serialized_end=1070
+  _globals['_COPYRESPONSE']._serialized_start=1072
+  _globals['_COPYRESPONSE']._serialized_end=1086
+  _globals['_ARCHIVEREQUEST']._serialized_start=1088
+  _globals['_ARCHIVEREQUEST']._serialized_end=1164
+  _globals['_ARCHIVECHUNK']._serialized_start=1166
+  _globals['_ARCHIVECHUNK']._serialized_end=1194
+  _globals['_FILESERVICE']._serialized_start=1197
+  _globals['_FILESERVICE']._serialized_end=2078
 # @@protoc_insertion_point(module_scope)

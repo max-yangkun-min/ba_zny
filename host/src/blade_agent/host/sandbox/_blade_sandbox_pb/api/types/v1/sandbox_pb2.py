@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1a\x61pi/types/v1/sandbox.proto\x12\x10\x62lade.sandbox.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"-\n\x08SkillRef\x12\x10\n\x08skill_id\x18\x01 \x01(\t\x12\x0f\n\x07version\x18\x02 \x01(\t\"\x9f\x02\n\x0bHostSummary\x12\x0f\n\x07host_id\x18\x01 \x01(\t\x12\x17\n\x0f\x63pu_cores_total\x18\x02 \x01(\x01\x12\x17\n\x0f\x61llocated_cores\x18\x03 \x01(\x01\x12\x13\n\x0b\x63pu_percent\x18\x04 \x01(\x01\x12\x1c\n\x14\x61\x63tive_sandbox_count\x18\x05 \x01(\x05\x12,\n\x06status\x18\x06 \x01(\x0e\x32\x1c.blade.sandbox.v1.LoadStatus\x12\x1a\n\x12\x63pu_percent_recent\x18\x07 \x03(\x02\x12\x17\n\x0fload_one_minute\x18\x08 \x01(\x01\x12\x19\n\x11load_five_minutes\x18\t \x01(\x01\x12\x1c\n\x14load_fifteen_minutes\x18\n \x01(\x01\"\xcb\x01\n\x0eSandboxSummary\x12\x12\n\nsandbox_id\x18\x01 \x01(\t\x12\x0f\n\x07user_id\x18\x02 \x01(\t\x12\x0f\n\x07host_id\x18\x03 \x01(\t\x12\x16\n\x0e\x63pu_cores_used\x18\x04 \x01(\x01\x12\x17\n\x0f\x63pu_cores_limit\x18\x05 \x01(\x01\x12\x14\n\x0cmemory_bytes\x18\x06 \x01(\x03\x12\x15\n\rworkload_hint\x18\x07 \x01(\t\x12\x16\n\x0euptime_seconds\x18\x08 \x01(\x03\x12\r\n\x05state\x18\t \x01(\t\"\xfd\x01\n\rSandboxDetail\x12\x31\n\x07summary\x18\x01 \x01(\x0b\x32 .blade.sandbox.v1.SandboxSummary\x12\x11\n\timage_tag\x18\x02 \x01(\t\x12\x1d\n\x15\x62uiltin_skill_version\x18\x03 \x01(\t\x12\x18\n\x10installed_skills\x18\x04 \x03(\t\x12.\n\ncreated_at\x18\x05 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12=\n\x0erecent_samples\x18\x06 \x03(\x0b\x32%.blade.sandbox.v1.SandboxMetricSample\"k\n\x13SandboxMetricSample\x12&\n\x02ts\x18\x01 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12\x16\n\x0e\x63pu_cores_used\x18\x02 \x01(\x01\x12\x14\n\x0cmemory_bytes\x18\x03 \x01(\x03\"a\n\x0bProcessInfo\x12\x0b\n\x03pid\x18\x01 \x01(\t\x12\x0c\n\x04user\x18\x02 \x01(\t\x12\x13\n\x0b\x63pu_percent\x18\x03 \x01(\x01\x12\x11\n\trss_bytes\x18\x04 \x01(\x03\x12\x0f\n\x07\x63ommand\x18\x05 \x01(\t*o\n\nLoadStatus\x12\x1b\n\x17LOAD_STATUS_UNSPECIFIED\x10\x00\x12\x14\n\x10LOAD_STATUS_GOOD\x10\x01\x12\x14\n\x10LOAD_STATUS_WARN\x10\x02\x12\x18\n\x14LOAD_STATUS_CRITICAL\x10\x03\x42@Z>github.com/blade-hq/blade-sandbox-service/api/types/v1;typesv1b\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1a\x61pi/types/v1/sandbox.proto\x12\x10\x62lade.sandbox.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"-\n\x08SkillRef\x12\x10\n\x08skill_id\x18\x01 \x01(\t\x12\x0f\n\x07version\x18\x02 \x01(\t\"\x9f\x02\n\x0bHostSummary\x12\x0f\n\x07host_id\x18\x01 \x01(\t\x12\x17\n\x0f\x63pu_cores_total\x18\x02 \x01(\x01\x12\x17\n\x0f\x61llocated_cores\x18\x03 \x01(\x01\x12\x13\n\x0b\x63pu_percent\x18\x04 \x01(\x01\x12\x1c\n\x14\x61\x63tive_sandbox_count\x18\x05 \x01(\x05\x12,\n\x06status\x18\x06 \x01(\x0e\x32\x1c.blade.sandbox.v1.LoadStatus\x12\x1a\n\x12\x63pu_percent_recent\x18\x07 \x03(\x02\x12\x17\n\x0fload_one_minute\x18\x08 \x01(\x01\x12\x19\n\x11load_five_minutes\x18\t \x01(\x01\x12\x1c\n\x14load_fifteen_minutes\x18\n \x01(\x01\"\x8f\x02\n\x0eSandboxSummary\x12\x12\n\nsandbox_id\x18\x01 \x01(\t\x12\x0f\n\x07user_id\x18\x02 \x01(\t\x12\x0f\n\x07host_id\x18\x03 \x01(\t\x12\x16\n\x0e\x63pu_cores_used\x18\x04 \x01(\x01\x12\x17\n\x0f\x63pu_cores_limit\x18\x05 \x01(\x01\x12\x14\n\x0cmemory_bytes\x18\x06 \x01(\x03\x12\x15\n\rworkload_hint\x18\x07 \x01(\t\x12\x16\n\x0euptime_seconds\x18\x08 \x01(\x03\x12\r\n\x05state\x18\t \x01(\t\x12\x12\n\npersistent\x18\n \x01(\x08\x12.\n\nsampled_at\x18\x0b \x01(\x0b\x32\x1a.google.protobuf.Timestamp\"\xfd\x01\n\rSandboxDetail\x12\x31\n\x07summary\x18\x01 \x01(\x0b\x32 .blade.sandbox.v1.SandboxSummary\x12\x11\n\timage_tag\x18\x02 \x01(\t\x12\x1d\n\x15\x62uiltin_skill_version\x18\x03 \x01(\t\x12\x18\n\x10installed_skills\x18\x04 \x03(\t\x12.\n\ncreated_at\x18\x05 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12=\n\x0erecent_samples\x18\x06 \x03(\x0b\x32%.blade.sandbox.v1.SandboxMetricSample\"k\n\x13SandboxMetricSample\x12&\n\x02ts\x18\x01 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12\x16\n\x0e\x63pu_cores_used\x18\x02 \x01(\x01\x12\x14\n\x0cmemory_bytes\x18\x03 \x01(\x03\"a\n\x0bProcessInfo\x12\x0b\n\x03pid\x18\x01 \x01(\t\x12\x0c\n\x04user\x18\x02 \x01(\t\x12\x13\n\x0b\x63pu_percent\x18\x03 \x01(\x01\x12\x11\n\trss_bytes\x18\x04 \x01(\x03\x12\x0f\n\x07\x63ommand\x18\x05 \x01(\t*o\n\nLoadStatus\x12\x1b\n\x17LOAD_STATUS_UNSPECIFIED\x10\x00\x12\x14\n\x10LOAD_STATUS_GOOD\x10\x01\x12\x14\n\x10LOAD_STATUS_WARN\x10\x02\x12\x18\n\x14LOAD_STATUS_CRITICAL\x10\x03\x42@Z>github.com/blade-hq/blade-sandbox-service/api/types/v1;typesv1b\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -32,18 +32,18 @@ _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'api.types.v1.sandbox_pb2', 
 if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
   _globals['DESCRIPTOR']._serialized_options = b'Z>github.com/blade-hq/blade-sandbox-service/api/types/v1;typesv1'
-  _globals['_LOADSTATUS']._serialized_start=1088
-  _globals['_LOADSTATUS']._serialized_end=1199
+  _globals['_LOADSTATUS']._serialized_start=1156
+  _globals['_LOADSTATUS']._serialized_end=1267
   _globals['_SKILLREF']._serialized_start=81
   _globals['_SKILLREF']._serialized_end=126
   _globals['_HOSTSUMMARY']._serialized_start=129
   _globals['_HOSTSUMMARY']._serialized_end=416
   _globals['_SANDBOXSUMMARY']._serialized_start=419
-  _globals['_SANDBOXSUMMARY']._serialized_end=622
-  _globals['_SANDBOXDETAIL']._serialized_start=625
-  _globals['_SANDBOXDETAIL']._serialized_end=878
-  _globals['_SANDBOXMETRICSAMPLE']._serialized_start=880
-  _globals['_SANDBOXMETRICSAMPLE']._serialized_end=987
-  _globals['_PROCESSINFO']._serialized_start=989
-  _globals['_PROCESSINFO']._serialized_end=1086
+  _globals['_SANDBOXSUMMARY']._serialized_end=690
+  _globals['_SANDBOXDETAIL']._serialized_start=693
+  _globals['_SANDBOXDETAIL']._serialized_end=946
+  _globals['_SANDBOXMETRICSAMPLE']._serialized_start=948
+  _globals['_SANDBOXMETRICSAMPLE']._serialized_end=1055
+  _globals['_PROCESSINFO']._serialized_start=1057
+  _globals['_PROCESSINFO']._serialized_end=1154
 # @@protoc_insertion_point(module_scope)

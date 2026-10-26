@@ -73,6 +73,12 @@ export type {
   ComputerState,
   SessionComputerList,
 } from "./resources/computers"
+export {
+  phoneSerialLabel,
+  phoneState,
+  sortPhones,
+} from "./resources/phones"
+export type { PhoneDevice, PhoneHealth, PhoneList, PhonePipeline, PhoneState } from "./resources/phones"
 export { ModelsResource } from "./resources/models"
 export { ComputersResource } from "./resources/computers"
 export type { SessionPlugin, SessionPluginActivation } from "./resources/sessions"

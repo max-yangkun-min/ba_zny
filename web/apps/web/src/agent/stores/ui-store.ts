@@ -107,6 +107,7 @@ export type ActiveRightTab =
   | "situation"
   | "preview"
   | "browser"
+  | "phone"
   | "skill-test"
   | "vibe-service"
   | "vibe-preview"
@@ -145,6 +146,13 @@ interface UiState extends ClientAwareState {
   activeRightTab: ActiveRightTab
   rightTabActivationId: number
   browserSelectedSessionId: string | null
+  /**
+   * 上次在哪次会话里看过手机画面。
+   *
+   * 与 `browserSelectedSessionId` 同一个存在的理由：切换会话后不该因为"上次
+   * 停在手机页签"就把新会话也拉过去——那个会话可能根本没有手机。
+   */
+  phoneSelectedSessionId: string | null
   rightPanelAutoJump: boolean
   filePreviewVisible: boolean
   rightPanelUnreadTabs: string[]
@@ -317,6 +325,7 @@ export const useUiStore = create<UiState>()((set) => ({
   activeRightTab: "situation",
   rightTabActivationId: 0,
   browserSelectedSessionId: null,
+  phoneSelectedSessionId: null,
   rightPanelAutoJump: true,
   filePreviewVisible: false,
   desktopSidebarMode: storedSidebarPref?.sidebarMode ?? "expanded",
@@ -343,6 +352,7 @@ export const useUiStore = create<UiState>()((set) => ({
       activeRightTab: tab,
       rightTabActivationId: state.rightTabActivationId + 1,
       ...(tab === "browser" && sessionId ? { browserSelectedSessionId: sessionId } : {}),
+      ...(tab === "phone" && sessionId ? { phoneSelectedSessionId: sessionId } : {}),
     })),
   clearBrowserSelection: () => set({ browserSelectedSessionId: null }),
   setRightPanelAutoJump: (enabled) => set({ rightPanelAutoJump: enabled, autoJumpForcedOff: false }),

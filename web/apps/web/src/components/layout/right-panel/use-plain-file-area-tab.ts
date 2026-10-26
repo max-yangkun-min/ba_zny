@@ -8,8 +8,10 @@ export function usePlainFileAreaTab({
   storeTab,
   rightTabActivationId,
   browserSelectedInSession,
+  phoneSelectedInSession = false,
   hasPlan,
   hasBrowserMirror,
+  hasPhonePreview = false,
   hasTaskBoard,
   onManualTabChange,
   setStoreTab,
@@ -19,8 +21,10 @@ export function usePlainFileAreaTab({
   storeTab: string
   rightTabActivationId: number
   browserSelectedInSession: boolean
+  phoneSelectedInSession?: boolean
   hasPlan: boolean
   hasBrowserMirror: boolean
+  hasPhonePreview?: boolean
   hasTaskBoard: boolean
   onManualTabChange?: (tabId: string) => void
   setStoreTab: (tab: ActiveRightTab, sessionId?: string | null) => void
@@ -34,9 +38,10 @@ export function usePlainFileAreaTab({
       buildPlainFileAreaTabs({
         hasPlan,
         hasBrowserMirror,
+        hasPhonePreview,
         hasTaskBoard,
       }),
-    [hasPlan, hasBrowserMirror, hasTaskBoard],
+    [hasPlan, hasBrowserMirror, hasPhonePreview, hasTaskBoard],
   )
   // 「浏览器」页签选中态直接由 store 的 activeRightTab 驱动：
   // event-bridge 检测到 agent 操作浏览器会 setActiveRightTab 触发自动跳转，
@@ -46,6 +51,8 @@ export function usePlainFileAreaTab({
     storeTab,
     hasBrowserMirror,
     browserSelectedInSession,
+    hasPhonePreview,
+    phoneSelectedInSession,
     hasPlan,
     hasTaskBoard,
     planTabActive,
@@ -64,11 +71,12 @@ export function usePlainFileAreaTab({
         setStoreTab("vibe-board")
         return
       }
-      if (next === "browser") {
+      if (next === "browser" || next === "phone") {
         clearRightPanelTabUnread(next)
         setStoreTab(next, activeSessionId)
       } else if (
         useUiStore.getState().activeRightTab === "browser" ||
+        useUiStore.getState().activeRightTab === "phone" ||
         useUiStore.getState().activeRightTab === "vibe-board"
       ) {
         // 离开浏览器页签：把 store tab 切走，否则 activePlainTab 仍由

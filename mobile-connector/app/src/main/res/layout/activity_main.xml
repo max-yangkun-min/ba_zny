@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One page. The connect fragment owns the whole content area; there is no tab
+     bar because the app now has exactly one job. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/tabRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/ink">
+
+    <androidx.fragment.app.FragmentContainerView
+        android:id="@+id/content"
+        android:name="dev.adbtunnel.app.ConnectFragment"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+</FrameLayout>

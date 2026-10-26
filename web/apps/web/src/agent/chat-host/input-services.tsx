@@ -13,7 +13,11 @@ import { useInputModelPreferences, useModelConfig } from "../hooks/use-model-pre
 import { useSkillStats } from "../hooks/use-skill-stats"
 import { useConnectionStore } from "../stores/connection-store"
 import { useRuntimeFeaturesStore } from "../stores/runtime-features-store"
-import { ConnectorAccountsSection, ConnectorComputerSection } from "./connector-sections"
+import {
+  ConnectorAccountsSection,
+  ConnectorComputerSection,
+  ConnectorPhoneSection,
+} from "./connector-sections"
 
 function useGlobalConnection(): InputConnection {
   const status = useConnectionStore((state) => state.status)
@@ -60,6 +64,7 @@ const staticServices: Omit<RichInputServices, "voiceEnabled"> = {
   useBackgroundTasks,
   useSessionDataInvalidation,
   ConnectorComputerSection,
+  ConnectorPhoneSection,
   ConnectorAccountsSection,
 }
 

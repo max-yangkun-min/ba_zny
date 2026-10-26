@@ -69,6 +69,23 @@ def default_browserd_binary_path(*, build_if_missing: bool = False) -> Path | No
     return None
 
 
+def default_mobiled_binary_path(*, build_if_missing: bool = False) -> Path | None:
+    """定位手机隧道服务二进制（mobiled/dist/blade-mobiled），过期或缺失时按需构建。
+
+    与 browserd 同机制：源码在仓库 mobiled/，产物随后端注入沙盒。
+    """
+    for parent in Path(__file__).resolve().parents:
+        mobiled_dir = parent / "mobiled"
+        candidate = mobiled_dir / "dist" / "blade-mobiled"
+        if candidate.is_file() and is_linux_elf_for_current_arch(candidate):
+            if build_if_missing and blade_cli_binary_is_stale(candidate, mobiled_dir):
+                return build_default_go_binary(mobiled_dir, candidate) or candidate
+            return candidate
+        if build_if_missing and (mobiled_dir / "go.mod").is_file():
+            return build_default_go_binary(mobiled_dir, candidate)
+    return None
+
+
 _PCI_VENDOR_INTEL = "0x8086"
 _PCI_VENDOR_NVIDIA = "0x10de"
 
@@ -150,6 +167,19 @@ def default_chrome_cli_script_path() -> Path | None:
     return None
 
 
+def default_phone_cli_script_path() -> Path | None:
+    """定位手机设备清单脚本（builtin/clis/phone-cli/phone-devices，纯 shell）。
+
+    它是给智能体的平台自述：哪台手机属于用户、序列号是多少。真正的操作仍由
+    智能体直接 `adb -s <序列号>` 完成，这个脚本不包装 adb。
+    """
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "builtin" / "clis" / "phone-cli" / "phone-devices"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def daemon_run_root_for_user(user_id: str) -> Path:
     user_hash = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:12]
     uid = getattr(os, "getuid", lambda: 0)()
@@ -179,7 +209,7 @@ def blade_cli_binary_is_stale(binary_path: Path, cli_dir: Path) -> bool:
 
 
 def build_default_go_binary(module_dir: Path, output_path: Path) -> Path | None:
-    """交叉编译 module_dir 下的 Go 模块为 Linux 沙盒二进制（CLI / browserd 共用）。"""
+    """交叉编译 module_dir 下的 Go 模块为 Linux 沙盒二进制（CLI / browserd / mobiled 共用）。"""
     arch = platform.machine().lower()
     goarch = "arm64" if arch in {"aarch64", "arm64"} else "amd64"
     go_binary = resolve_go_binary()

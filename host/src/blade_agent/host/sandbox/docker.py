@@ -55,6 +55,7 @@ from ._docker_provider_utils import (
 from ._docker_agent_home import install_agent_home
 from ._daemon_client import SandboxDaemonClient
 from ._docker_browserd import BROWSERD_PORT, DockerBrowserdMixin
+from ._docker_mobiled import DockerMobiledMixin
 from ._docker_client import get_process_docker_client
 from .io_limits import DockerIOLimitsMixin, SandboxIOLimits
 from ._docker_deps import DockerDepsMixin
@@ -257,6 +258,7 @@ class DockerSandboxProvider(
     DockerBackgroundMixin,
     DockerContainerCreateMixin,
     DockerBrowserdMixin,
+    DockerMobiledMixin,
     DockerDepsMixin,
     DockerExecMixin,
 ):
@@ -633,6 +635,7 @@ class DockerSandboxProvider(
             if container is not None and await self._is_healthy(container):
                 await self._ensure_persistent_resource_limits(container)
                 await self._ensure_browserd_alive(container, sandbox_type, force=force)
+                await self._ensure_mobiled_alive(container, sandbox_type, force=force)
                 self._record_session_container_version(container)
                 return container
 
@@ -754,6 +757,7 @@ class DockerSandboxProvider(
                 )
                 await self._ensure_daemon_started(container)
                 await self._ensure_browserd(container, sandbox_type)
+                await self._ensure_mobiled(container, sandbox_type)
             container_id: str = container.id or container.short_id or ""
             self._containers[sandbox_type] = container
             self._container_ids[sandbox_type] = container_id

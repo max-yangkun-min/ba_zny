@@ -18,7 +18,7 @@ import { FilePreviewTab } from "./FilePreviewTab"
 import { SkillTestPanel } from "./SkillTestPanel"
 import { Code, File, PanelRightOpen } from "lucide-react"
 import type { ReactNode } from "react"
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import {
   appDevBoardProjectQueryKey,
@@ -27,12 +27,18 @@ import {
 import type { ProjectMessageContext } from "@/lib/project-message-context"
 import { EmptyState, PanelLoading } from "./right-panel/panel-states"
 import { PlanPanel } from "./right-panel/PlanPanel"
+
+// 手机画面把 WebRTC 和会话手机列表一起拉进来，体积不小；首屏不该为它付钱。
+const PhoneMirror = lazy(() =>
+  import("../phone/PhoneMirror").then((mod) => ({ default: mod.PhoneMirror })),
+)
 import { RightPanelActions } from "./right-panel/RightPanelActions"
 import { TabBar } from "./right-panel/TabBar"
 import { resolveEffectiveTab } from "./right-panel/tab-resolution"
 import { useAgentBoardFileReveal } from "./right-panel/use-agent-board-file-reveal"
 import { useAgentMirrorUsage } from "./right-panel/use-agent-mirror-usage"
 import { useBrowserMirrorAvailable } from "./right-panel/use-browser-mirror-available"
+import { usePhoneAvailable } from "./right-panel/use-phone-available"
 import { usePlainFileAreaTab } from "./right-panel/use-plain-file-area-tab"
 import { WorkspaceTabBar } from "./right-panel/WorkspaceTabBar"
 
@@ -91,6 +97,8 @@ export function RightPanel({
   activeSessionIdRef.current = activeSessionId
   const routedStoreTab = storeTab === "preview" && activeSessionId ? "files" : storeTab
   const browserSelectedInSession = Boolean(activeSessionId && browserSelectedSessionId === activeSessionId)
+  const phoneSelectedSessionId = useUiStore((state) => state.phoneSelectedSessionId)
+  const phoneSelectedInSession = Boolean(activeSessionId && phoneSelectedSessionId === activeSessionId)
   const requestedTab = localTab ?? routedStoreTab
   const tab = requestedTab === "browser" && !browserSelectedInSession ? "files" : requestedTab
   const setTabState = useCallback(
@@ -145,6 +153,8 @@ export function RightPanel({
   })
 
   const hasBrowserMirror = useBrowserMirrorAvailable(activeSessionId)
+  // 本会话启用了手机时右侧才有「手机」页签；手机掉线时页签留着，点进去能看到原因。
+  const hasPhonePreview = usePhoneAvailable(activeSessionId)
 
   const messages = useSessionState(activeSessionId, (state) => state.messages)
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
@@ -198,6 +208,7 @@ export function RightPanel({
     }
     if (hasSkillTest) result.push(["skill-test", "测试 SKILL"])
     if (activeSessionId && hasBrowserMirror && !isAppDev) result.push(["browser", "浏览器"])
+    if (activeSessionId && hasPhonePreview && !isAppDev) result.push(["phone", "手机"])
     if (isAppDev) {
       result.push(["vibe-preview", "预览"])
       // 智能体自己在用的那台浏览器：只有它真的开过浏览器才给入口，否则是一个
@@ -227,6 +238,7 @@ export function RightPanel({
     activeSessionId,
     hasExtraTabs,
     hasBrowserMirror,
+    hasPhonePreview,
     agentUsedBrowser,
     agentBrowserActive,
     workspaceMode,
@@ -258,8 +270,10 @@ export function RightPanel({
     storeTab,
     rightTabActivationId,
     browserSelectedInSession,
+    phoneSelectedInSession,
     hasPlan,
     hasBrowserMirror,
+    hasPhonePreview,
     hasTaskBoard: Boolean(appDevBoardProject),
     onManualTabChange,
     setStoreTab,
@@ -296,6 +310,10 @@ export function RightPanel({
             <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
           ) : activePlainTab === "browser" ? (
             <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
+          ) : activePlainTab === "phone" && activeSessionId ? (
+            <Suspense fallback={<PanelLoading label="加载手机画面..." />}>
+              <PhoneMirror key={activeSessionId} sessionId={activeSessionId} />
+            </Suspense>
           ) : (
             <FilePreviewTab
               sessionId={activeSessionId}
@@ -353,6 +371,10 @@ export function RightPanel({
           />
         ) : effectiveTab === "browser" && activeSessionId ? (
           <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
+        ) : effectiveTab === "phone" && activeSessionId ? (
+          <Suspense fallback={<PanelLoading label="加载手机画面..." />}>
+            <PhoneMirror key={activeSessionId} sessionId={activeSessionId} />
+          </Suspense>
         ) : extraTabs?.find((t) => t.id === effectiveTab) ? (
           <Suspense fallback={<PanelLoading label="加载中..." />}>
             {extraTabs.find((t) => t.id === effectiveTab)!.render()}
