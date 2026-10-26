@@ -9,7 +9,7 @@ const schema = z.object({
   baUrl: z.url().default(DEFAULT_BA_URL),
   dataDir: z.string().default('./data'),
 });
-export const DISABLED_TOOLS = ['fork:Agent', 'workflow:run', 'builtin:AskUserQuestion'];
+export const DISABLED_TOOLS = ['fork:Agent', 'workflow:run'];
 /**
  * Data belongs to one BA: accounts, tokens, sessions and model settings are only
  * meaningful on the server that issued them, and BA account systems are fully

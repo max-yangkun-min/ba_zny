@@ -22,6 +22,8 @@ export type {
   ReplaySnapshot,
   SessionState,
 } from "./session/state"
+export { parseAskUserQuestion, formatAskUserAnswer } from "./schemas/ask-user-question"
+export type { AskUserQuestionOption, AskUserQuestionItem, AskUserQuestionData } from "./schemas/ask-user-question"
 export { SessionSetupError } from "./session/definition"
 export type {
   SessionConfig,

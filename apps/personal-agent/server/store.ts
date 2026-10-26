@@ -7,7 +7,8 @@ import { readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import type { Artifact, ArtifactCursor, Attachment, Conversation, DebugEntry, ModelSettings, Profile, Snapshot, Task, TaskStatus, UserMessage } from '../shared/types.js';
+import { messageText } from './message-content.js';
+import type { Artifact, ArtifactCursor, Attachment, AskUserQuestionCard, ConfirmationCard, ConfirmationDefinition, Conversation, DebugEntry, ModelSettings, Profile, Snapshot, Task, TaskStatus, UserMessage } from '../shared/types.js';
 import type { InboundEvent } from './event-payload.js';
 
 export const id = () => randomUUID();
@@ -53,7 +54,7 @@ export interface ChannelEventView {
 }
 
 export interface CommandRow {
-  id: string; owner: string; conversation_id: string; kind: 'user' | 'instruction' | 'result';
+  id: string; owner: string; conversation_id: string; kind: 'user' | 'instruction' | 'result' | 'answer';
   payload: string; status: string; error: string | null; created_at: string;
 }
 export class Store {
@@ -133,6 +134,15 @@ export class Store {
         sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, owner TEXT NOT NULL,
         role TEXT NOT NULL, content TEXT NOT NULL, attachments TEXT NOT NULL, created_at TEXT NOT NULL,
         reply_to TEXT, source TEXT, dedupe TEXT, delivery TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS confirmation_cards(
+        message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        definition TEXT NOT NULL, response TEXT);
+      CREATE TABLE IF NOT EXISTS ask_user_questions(
+        message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        tool_call_id TEXT NOT NULL, definition TEXT NOT NULL,
+        status TEXT NOT NULL, answer TEXT, reply_message_id TEXT,
+        UNIQUE(conversation_id,tool_call_id));
       CREATE UNIQUE INDEX IF NOT EXISTS message_dedupe ON messages(owner, source, dedupe) WHERE dedupe IS NOT NULL;
       CREATE INDEX IF NOT EXISTS messages_owner_role_sequence ON messages(owner, role, sequence DESC);
       CREATE TABLE IF NOT EXISTS commands(
@@ -302,8 +312,8 @@ export class Store {
   }
   cursor(owner: string) { return this.get<{ n: number }>('SELECT coalesce(max(sequence),0) n FROM events WHERE owner=?', owner)!.n; }
   messages(owner: string, before?: number, limit = 100): UserMessage[] {
-    const rows = this.all<any>('SELECT m.*,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status,b.preview_revision FROM messages m LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id WHERE m.owner=? AND m.sequence<? ORDER BY m.sequence DESC LIMIT ?', owner, before ?? Number.MAX_SAFE_INTEGER, limit);
-    return rows.reverse().map(r => ({ id: r.id, sequence: r.sequence, role: r.role, content: r.content, attachments: JSON.parse(r.attachments), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status, previewRevision: r.preview_revision } } : {}) }));
+    const rows = this.all<any>('SELECT m.*,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status,b.preview_revision,q.definition confirmation_definition,q.response confirmation_response,a.definition question_definition,a.tool_call_id,a.status question_status,a.answer question_answer FROM messages m LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id LEFT JOIN confirmation_cards q ON q.message_id=m.id LEFT JOIN ask_user_questions a ON a.message_id=m.id WHERE m.owner=? AND m.sequence<? ORDER BY m.sequence DESC LIMIT ?', owner, before ?? Number.MAX_SAFE_INTEGER, limit);
+    return rows.reverse().map(r => ({ id: r.id, sequence: r.sequence, role: r.role, content: r.content, attachments: JSON.parse(r.attachments), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status, previewRevision: r.preview_revision } } : {}), ...(r.confirmation_definition ? { confirmation: { ...JSON.parse(r.confirmation_definition), response: r.confirmation_response ? JSON.parse(r.confirmation_response) : null } } : {}), ...(r.question_definition ? { askUserQuestion: { ...JSON.parse(r.question_definition), toolCallId: r.tool_call_id, status: r.question_status, answer: r.question_answer ? JSON.parse(r.question_answer) : null } } : {}) }));
   }
   browserCandidates(owner: string): ConversationRow[] {
     // Backfill old persisted tool records once, never scrape all history on each poll.
@@ -317,11 +327,29 @@ export class Store {
     return this.all<ConversationRow>("SELECT c.* FROM conversations c JOIN browser_eligibility e ON e.conversation_id=c.id AND e.used=1 WHERE c.owner=? AND c.role IN ('main','worker') AND c.ba_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM browser_cards b WHERE b.conversation_id=c.id) ORDER BY c.created_at DESC", owner);
   }
   message(owner: string, messageId: string) { return this.get<any>('SELECT * FROM messages WHERE owner=? AND id=?', owner, messageId); }
-  insertMessage(owner: string, role: 'user' | 'assistant', content: string, attachments: Attachment[], options: { messageId?: string; source?: string; dedupe?: string; replyTo?: string } = {}) {
+  messageText(owner: string, messageId: string): string | undefined {
+    const row = this.get<{ content: string; definition: string | null; response: string | null }>('SELECT m.content,c.definition,c.response FROM messages m LEFT JOIN confirmation_cards c ON c.message_id=m.id WHERE m.owner=? AND m.id=?', owner, messageId);
+    return row ? messageText({ content: row.content, askUserQuestion: this.question(owner, messageId) ?? undefined, ...(row.definition ? { confirmation: { ...JSON.parse(row.definition), response: row.response ? JSON.parse(row.response) : null } } : {}) }) : undefined;
+  }
+  question(owner: string, messageId: string): AskUserQuestionCard | null {
+    const row = this.get<{ definition: string; tool_call_id: string; status: AskUserQuestionCard['status']; answer: string | null }>('SELECT q.definition,q.tool_call_id,q.status,q.answer FROM ask_user_questions q JOIN messages m ON m.id=q.message_id WHERE m.owner=? AND m.id=?', owner, messageId);
+    return row ? { ...JSON.parse(row.definition), toolCallId: row.tool_call_id, status: row.status, answer: row.answer ? JSON.parse(row.answer) : null } : null;
+  }
+  confirmation(owner: string, messageId: string): ConfirmationCard | undefined {
+    const row = this.get<{ definition: string; response: string | null }>('SELECT c.definition,c.response FROM confirmation_cards c JOIN messages m ON m.id=c.message_id WHERE m.owner=? AND m.id=?', owner, messageId);
+    return row ? { ...JSON.parse(row.definition), response: row.response ? JSON.parse(row.response) : null } : undefined;
+  }
+  insertMessage(owner: string, role: 'user' | 'assistant', content: string, attachments: Attachment[], options: { messageId?: string; source?: string; dedupe?: string; replyTo?: string; confirmation?: ConfirmationDefinition; askUserQuestion?: AskUserQuestionCard } = {}) {
     const messageId = options.messageId ?? id();
     this.run('INSERT INTO messages(id,owner,role,content,attachments,created_at,reply_to,source,dedupe,delivery) VALUES(?,?,?,?,?,?,?,?,?,?)', messageId, owner, role, content, JSON.stringify(attachments), now(), options.replyTo ?? null, options.source ?? null, options.dedupe ?? null, role === 'user' ? 'pending' : 'sent');
+    if (options.confirmation) this.run('INSERT INTO confirmation_cards(message_id,definition) VALUES(?,?)', messageId, JSON.stringify(options.confirmation));
+    if (options.askUserQuestion) {
+      if (!options.source) throw new Error('提问缺少来源会话');
+      const { toolCallId, status, answer, ...definition } = options.askUserQuestion;
+      this.run('INSERT INTO ask_user_questions(message_id,conversation_id,tool_call_id,definition,status,answer) VALUES(?,?,?,?,?,?)', messageId, options.source, toolCallId, JSON.stringify(definition), status, answer ? JSON.stringify(answer) : null);
+    }
     const published = this.message(owner, messageId);
-    this.work.record(owner, `message:${messageId}`, 'message', { sequence: published.sequence, role, content, attachments, ...(options.replyTo ? { replyTo: this.message(owner, options.replyTo)?.sequence } : {}) }, published.created_at);
+    this.work.record(owner, `message:${messageId}`, 'message', { sequence: published.sequence, role, content: messageText({ content, confirmation: options.confirmation, askUserQuestion: options.askUserQuestion }), attachments, ...(options.replyTo ? { replyTo: this.message(owner, options.replyTo)?.sequence } : {}) }, published.created_at);
     return messageId;
   }
   command(owner: string, conversationId: string, kind: CommandRow['kind'], payload: unknown) {

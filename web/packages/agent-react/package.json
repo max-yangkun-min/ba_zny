@@ -23,6 +23,11 @@
       "types": "./src/rich-input/index.ts",
       "import": "./src/rich-input/index.ts"
     },
+    "./questions": {
+      "source": "./src/questions.ts",
+      "types": "./src/questions.ts",
+      "import": "./src/questions.ts"
+    },
     "./style.css": "./src/style.css",
     "./style.full.css": "./src/style.full.css",
     "./chat.css": "./src/chat.css"
@@ -40,6 +45,10 @@
       "./rich-input": {
         "types": "./dist/rich-input/index.d.ts",
         "import": "./dist/rich-input.js"
+      },
+      "./questions": {
+        "types": "./dist/questions.d.ts",
+        "import": "./dist/questions.js"
       },
       "./style.css": "./dist/style.css",
       "./style.full.css": "./dist/style.full.css",

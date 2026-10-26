@@ -9,6 +9,10 @@
 !web/packages/
 !web/packages/agent-client/
 !web/packages/agent-client/**
+!web/packages/agent-react/
+!web/packages/agent-react/**
+!web/packages/ui/
+!web/packages/ui/**
 !apps/
 !apps/personal-agent/
 !apps/personal-agent/**

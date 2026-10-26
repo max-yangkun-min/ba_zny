@@ -8,6 +8,7 @@ import { connectorCatalog, connectorName, connectorUpdate, connectionPath, proje
 import { proactivePreferences, proactiveInterval } from './proactive-settings.js';
 import { ScheduleError } from './schedules.js';
 import { availableModels, REASONING_LEVELS } from './model-settings.js';
+import { QuestionError } from './questions.js';
 
 export interface Context { owner?: string; engine: Engine }
 const t = initTRPC.context<Context>().create({ sse: { ping: { enabled: true, intervalMs: 10000 }, client: { reconnectAfterInactivityMs: 25000 } } });
@@ -23,6 +24,13 @@ function scheduleResult<T>(action: () => T): T {
   try { return action(); }
   catch (error) {
     if (error instanceof ScheduleError) throw new TRPCError({ code: error.code, message: error.message });
+    throw error;
+  }
+}
+function questionResult<T>(action: () => T): T {
+  try { return action(); }
+  catch (error) {
+    if (error instanceof QuestionError) throw new TRPCError({ code: error.code, message: error.message });
     throw error;
   }
 }
@@ -177,17 +185,29 @@ export function createRouter(engine: Engine) {
       await engine.reset(ctx.owner);
       return { ok: true };
     }),
+    question: authenticated.input(z.object({ messageId: z.uuid() })).query(({ ctx, input }) => engine.store.question(ctx.owner, input.messageId)),
+    answerQuestion: authenticated.input(z.object({ messageId: z.uuid(), answer: z.object({
+      selections: z.record(z.string(), z.array(z.number().int().min(0)).max(4)).default({}),
+      custom: z.record(z.string(), z.string().max(64000)).default({}),
+      note: z.string().max(64000).optional(),
+    }) })).mutation(({ ctx, input }) => {
+      if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
+      return questionResult(() => engine.questions.queueAnswer(ctx.owner, input.messageId, input.answer));
+    }),
     send: authenticated.input(z.object({ requestId: z.uuid(), content: z.string().max(64000), attachments: z.array(z.uuid()).max(10).default([]), replyTo: z.uuid().optional() })).mutation(({ ctx, input }) => {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
       const store = engine.store;
       const existing = store.message(ctx.owner, input.requestId);
       if (existing) {
-        if (existing.role !== 'user' || existing.content !== input.content || existing.reply_to !== (input.replyTo ?? null) || JSON.stringify(JSON.parse(existing.attachments).map((f: { id: string }) => f.id)) !== JSON.stringify(input.attachments)) throw new TRPCError({ code: 'CONFLICT', message: '同一发送请求不能变更内容' });
+        const autoQuestionReply = !input.replyTo && store.get('SELECT message_id FROM ask_user_questions WHERE reply_message_id=?', input.requestId);
+        if (existing.role !== 'user' || existing.content !== input.content || !autoQuestionReply && existing.reply_to !== (input.replyTo ?? null) || JSON.stringify(JSON.parse(existing.attachments).map((f: { id: string }) => f.id)) !== JSON.stringify(input.attachments)) throw new TRPCError({ code: 'CONFLICT', message: '同一发送请求不能变更内容' });
         return { messageId: existing.id };
       }
       if (!input.content.trim() && !input.attachments.length) throw new TRPCError({ code: 'BAD_REQUEST', message: '请输入消息或选择附件' });
       if (input.replyTo && !store.message(ctx.owner, input.replyTo)) throw new TRPCError({ code: 'NOT_FOUND', message: '引用的消息不存在' });
       const attachments = input.attachments.map(fileId => { const file = store.file(ctx.owner, fileId); if (!file) throw new TRPCError({ code: 'NOT_FOUND', message: '附件不存在' }); return file; });
+      const questionId = engine.questions.textTarget(ctx.owner, input.replyTo);
+      if (questionId) return questionResult(() => engine.questions.queueAnswer(ctx.owner, questionId, { selections: {}, custom: { 0: input.content.trim() || '请参考我附上的文件。' } }, { requestId: input.requestId, content: input.content, attachments }));
       const main = store.main(ctx.owner);
       store.transaction(() => {
         store.insertMessage(ctx.owner, 'user', input.content, attachments, { messageId: input.requestId, replyTo: input.replyTo });

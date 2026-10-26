@@ -95,9 +95,9 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
         if (!activity) throw new Error('工作不存在');
         text = `# ${activity.title}\n状态：${activity.status}\n${activity.markdown}\n任务：${activity.taskIds.join(', ')}\n消息：${activity.messageSequences.map(s => `M${s}`).join(', ')}\n步骤：${activity.stepIds.map(s => `S${s}`).join(', ')}\n文件：${activity.fileIds.join(', ')}`;
       } else if (input.kind === 'message') {
-        const row = store.get<{ role: string; content: string; attachments: string }>('SELECT role,content,attachments FROM messages WHERE owner=? AND sequence=?', conversation.owner, Number(input.id?.replace(/^M/, '')));
+        const row = store.get<{ id: string; role: string; attachments: string }>('SELECT id,role,attachments FROM messages WHERE owner=? AND sequence=?', conversation.owner, Number(input.id?.replace(/^M/, '')));
         if (!row) throw new Error('消息不存在');
-        text = `${row.role}\n${row.content}\n附件：\n${JSON.parse(row.attachments).map((f: Attachment) => `- ${f.id} | ${f.name}`).join('\n')}`;
+        text = `${row.role}\n${store.messageText(conversation.owner, row.id)}\n附件：\n${JSON.parse(row.attachments).map((f: Attachment) => `- ${f.id} | ${f.name}`).join('\n')}`;
       } else if (input.kind === 'step') {
         const steps = store.work.progress(conversation.owner, [Number(input.id?.replace(/^S/, ''))]);
         text = steps.map(s => `${s.createdAt} [${s.completed ? '调用结束' : '执行中'}] ${s.description}`).join('\n');
@@ -199,7 +199,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   }, (input, signal, current) => result(() => execute('send_user_message', input, signal, async () => {
     if (input.messages && (input.content.trim() || input.attachments.length)) throw new Error('messages 与顶层 content/attachments 不能同时使用');
     const messages = input.messages?.map(item => typeof item === 'string' ? { content: item, attachments: [] } : 'name' in item ? { content: '', attachments: [item] } : item) ?? [{ content: input.content, attachments: input.attachments }];
-    if (messages.some(m => !m.content.trim() && !m.attachments.length)) throw new Error('消息和附件不能同时为空');
+    if (messages.some(m => !m.content.trim() && !m.attachments.length)) throw new Error('消息与附件不能同时为空');
     if (messages.reduce((n, m) => n + m.attachments.length, 0) > 10) throw new Error('一次发布最多 10 个附件');
     const bubbles: { content: string; files: Attachment[] }[] = [];
     const fileReferences: { name: string; session_id: string; path: string }[] = [];

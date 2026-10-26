@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 133 个公开声明。
+共 138 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -170,6 +170,28 @@ source: string | Blob | URL
 custom: Record<number, string>
 note: string | undefined
 selections: Record<number, number[]>
+```
+
+## `AskUserQuestionData` (interface)
+
+```ts
+questions: AskUserQuestionItem[]
+source_loop: { loop_name: string; description: string; } | null | undefined
+```
+
+## `AskUserQuestionItem` (interface)
+
+```ts
+multiSelect: boolean | undefined
+options: AskUserQuestionOption[]
+question: string
+```
+
+## `AskUserQuestionOption` (interface)
+
+```ts
+description: string
+label: string
 ```
 
 ## `AttachAppOptions` (interface)
@@ -547,6 +569,12 @@ path: string
 tags: string[] | undefined
 ```
 
+## `formatAskUserAnswer` (function)
+
+```ts
+formatAskUserAnswer: (data: AskUserQuestionData, answer: AskUserAnswerData) => string
+```
+
 ## `getFileParts` (function)
 
 ```ts
@@ -719,6 +747,12 @@ items: SessionInfo[]
 limit: number
 offset: number
 total: number
+```
+
+## `parseAskUserQuestion` (function)
+
+```ts
+parseAskUserQuestion: (toolResult: string | null | undefined) => AskUserQuestionData | null
 ```
 
 ## `PhoneAccessKey` (interface)

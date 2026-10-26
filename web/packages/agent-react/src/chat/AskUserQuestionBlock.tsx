@@ -1,26 +1,12 @@
-import type { AskUserAnswerData } from "@blade-hq/agent-client"
+import { formatAskUserAnswer } from "@blade-hq/agent-client"
+import type { AskUserAnswerData, AskUserQuestionData, AskUserQuestionItem } from "@blade-hq/agent-client"
 import { Check, Loader2, MessageSquareMore } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { cn } from "../lib/utils"
 import { MarkdownContent } from "./markdown/MarkdownContent"
 
-export type { AskUserAnswerData }
-
-interface OptionItem {
-  label: string
-  description: string
-}
-
-interface QuestionItem {
-  question: string
-  options: OptionItem[]
-  multiSelect?: boolean
-}
-
-interface SourceLoopInfo {
-  loop_name: string
-  description: string
-}
+export { parseAskUserQuestion } from "@blade-hq/agent-client"
+export type { AskUserAnswerData, AskUserQuestionData }
 
 const CUSTOM_TEXTAREA_MAX_HEIGHT = 160
 
@@ -54,15 +40,6 @@ function useAutoResizeTextarea(value: string) {
   }, [])
 
   return textareaRef
-}
-
-function indentAnswerContinuationLines(answer: string) {
-  return answer.replaceAll("\n", "\n  ")
-}
-
-export interface AskUserQuestionData {
-  questions: QuestionItem[]
-  source_loop?: SourceLoopInfo | null
 }
 
 interface Props {
@@ -203,15 +180,7 @@ export function AskUserQuestionBlock({
       ...(trimmedNote ? { note: trimmedNote } : {}),
     }
 
-    const parts = data.questions.map(
-      (q, i) => `- ${q.question} -> ${indentAnswerContinuationLines(getAnswer(i) ?? "")}`,
-    )
-    const text = [
-      `关于需要确认的问题，用户的回答如下：\n${parts.join("\n")}`,
-      trimmedNote ? `补充说明：${indentAnswerContinuationLines(trimmedNote)}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n")
+    const text = formatAskUserAnswer(data, nextAnswerData)
     setSubmitted(true)
     onAnswer(text, toolCallId, nextAnswerData)
   }
@@ -289,7 +258,7 @@ function QuestionCard({
   onCustomFocus,
   onCustomChange,
 }: {
-  question: QuestionItem
+  question: AskUserQuestionItem
   qIdx: number
   answered: boolean
   selected: Set<number>
@@ -477,31 +446,6 @@ function NoteField({
   )
 }
 
-export function parseAskUserQuestion(
-  toolResult: string | null | undefined,
-): AskUserQuestionData | null {
-  if (!toolResult) return null
-  try {
-    const parsed = JSON.parse(toolResult)
-    let questions = parsed?.questions
-    if (typeof questions === "string") {
-      try {
-        questions = JSON.parse(questions)
-      } catch {
-        return null
-      }
-    }
-    if (Array.isArray(questions) && questions.length > 0) {
-      const normalized = questions.map(normalizeQuestionItem)
-      if (normalized.every((question): question is QuestionItem => question !== null)) {
-        return { ...parsed, questions: normalized } as AskUserQuestionData
-      }
-    }
-  } catch {
-  }
-  return null
-}
-
 export interface AskUserQuestionError {
   message: string
   detail: string | null
@@ -538,34 +482,5 @@ export function parseAskUserQuestionError(
     }
   } catch {
     return null
-  }
-}
-
-function normalizeQuestionItem(value: unknown): QuestionItem | null {
-  if (!value || typeof value !== "object") return null
-  const item = value as {
-    question?: unknown
-    options?: unknown
-    multiSelect?: unknown
-    multi_select?: unknown
-  }
-  if (typeof item.question !== "string" || !Array.isArray(item.options)) return null
-  const options = item.options.map(normalizeOptionItem)
-  if (!options.every((option): option is OptionItem => option !== null)) return null
-  return {
-    question: item.question,
-    options,
-    multiSelect: item.multiSelect === true || item.multi_select === true,
-  }
-}
-
-function normalizeOptionItem(value: unknown): OptionItem | null {
-  if (typeof value === "string") return { label: value, description: "" }
-  if (!value || typeof value !== "object") return null
-  const option = value as { label?: unknown; description?: unknown }
-  if (typeof option.label !== "string") return null
-  return {
-    label: option.label,
-    description: typeof option.description === "string" ? option.description : "",
   }
 }

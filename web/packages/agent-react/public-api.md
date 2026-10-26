@@ -8,8 +8,8 @@
 ## `AskUserQuestionData` (interface)
 
 ```ts
-questions: QuestionItem[]
-source_loop: SourceLoopInfo | null | undefined
+questions: AskUserQuestionItem[]
+source_loop: { loop_name: string; description: string; } | null | undefined
 ```
 
 ## `AskUserQuestionRendererProps` (interface)

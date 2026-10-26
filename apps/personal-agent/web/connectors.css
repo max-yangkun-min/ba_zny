@@ -88,4 +88,4 @@
 .connector-form-dialog > header { border-bottom:1px solid var(--settings-line); }
 .connector-form-dialog > header button { color:var(--color-copy); border-radius:50%; }
 .connector-form-dialog > header button:hover { background:var(--settings-surface); }
-:is(.connector-settings,.connector-form-dialog) .browser-panel { color:#dedee2; }
+:is(.connector-settings,.connector-form-dialog) .browser-panel { color:var(--color-copy); }

@@ -63,7 +63,7 @@ test('旧会话完整升级且并发、同版本与重启不重复提交，绑�
     assert.equal(request.mcp_sources[0].exposure, 'lazy');
     assert.deepEqual(request.mcp_sources[0].eager_tools, MAIN_TOOLS.filter(name => !name.startsWith('goal_')));
     assert.equal(request.memory_enabled, false); assert.equal(request.skip_confirmations, true);
-    assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run', 'builtin:AskUserQuestion']);
+    assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run']);
     assert.ok(s.assets[0].files.some((f: any) => f.path === 'roles/worker/AGENTS.md.j2'));
     assert.equal(await s.runtime.ensureConfiguration(s.conversation), true);
     const restarted = new BladeRuntime(s.store, s.config, () => {}); restarted.client = () => s.client;
@@ -292,4 +292,25 @@ test('主动会话使用独立角色与业务工具，通用工具和连接器�
     assert.deepEqual(request.mcp_sources[0].eager_tools, ['query_work_records', 'send_to_main']);
     assert.ok(s.assets.at(-1).files.some((file: any) => file.path === 'roles/proactive/AGENTS.md.j2'));
   } finally { s.close(); }
+});
+
+test('仅主助手启用原生提问，执行任务和内部会话保持无人值守配置', async () => {
+  const s = setup();
+  const engine = new Engine(s.store, s.config);
+  engine.wake = () => {};
+  try {
+    const task = engine.delegation.delegate('alice', { title: '后台执行', instruction: '完成汇报材料' });
+    const worker = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', task.id)!;
+    const display = s.store.createConversation('alice', '工作整理', null, 'display');
+    const proactive = s.store.createConversation('alice', '主动助理', null, 'proactive');
+    for (const conversation of [s.conversation, worker, display, proactive]) {
+      s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', `ba-${conversation.role}`, conversation.id);
+      assert.equal(await s.runtime.ensureConfiguration(s.store.conversation(conversation.id)!), true);
+      const request = s.requests.at(-1);
+      assert.equal(request.disable_tools.includes('builtin:AskUserQuestion'), conversation.role !== 'main', conversation.role);
+    }
+    const workerPrompt = s.assets.at(-1).files.find((file: { path: string }) => file.path === 'roles/worker/AGENTS.md.j2').content;
+    assert.ok(workerPrompt.includes('不直接向用户提问'));
+    assert.ok(workerPrompt.includes('submit_result'));
+  } finally { engine.close(); s.close(); }
 });

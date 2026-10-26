@@ -1,7 +1,7 @@
 import { defineConfig } from "tsup"
 
 export default defineConfig({
-  entry: { index: "src/index.ts", internal: "src/internal.ts", "rich-input": "src/rich-input/index.ts" },
+  entry: { index: "src/index.ts", internal: "src/internal.ts", "rich-input": "src/rich-input/index.ts", questions: "src/questions.ts" },
   clean: true,
   dts: false,
   format: ["esm"],

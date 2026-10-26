@@ -26,7 +26,7 @@ export function ArtifactIcon({ file, size = 22, round = false }: { file: Attachm
   const hue = Array.from(title).reduce((hash, char) => (hash * 31 + char.codePointAt(0)!) % 360, 0);
   const icon = imageUrl || preview.data?.icon;
   const Symbol = artifactSymbol(title);
-  return <span ref={element} className="artifact-icon" aria-hidden="true" style={{ width: round ? '100%' : size, height: round ? '100%' : size, borderRadius: round ? '50%' : undefined, fontSize: size * .5, background: `hsl(${hue} 24% 25%)`, color: `hsl(${hue} 55% 84%)` }}>
+  return <span ref={element} className="artifact-icon" aria-hidden="true" style={{ width: round ? '100%' : size, height: round ? '100%' : size, borderRadius: round ? '50%' : undefined, fontSize: size * .5, background: `hsl(${hue} 40% 94%)`, color: `hsl(${hue} 42% 34%)` }}>
     {icon && !imageFailed ? <img src={icon} alt="" onError={() => setImageFailed(true)} /> : preview.data?.emoji || <Symbol size={Math.round(size * .5)} strokeWidth={1.7} />}
   </span>;
 }

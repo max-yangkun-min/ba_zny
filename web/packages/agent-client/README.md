@@ -968,6 +968,23 @@ await client.auth.exchangeCode({ code, state, clientOrigin, codeVerifier, androi
 
 `state` 必须与发起请求时一致；PA 还须校验自身登录请求 cookie。访问令牌保存在自己的服务端，不能通过回调 URL 或网页消息转发。手机端回传及部署约定见仓库 `docs/specs/261026-android-browser-login/`。
 
+### 原生提问和回答
+
+`parseAskUserQuestion` 解析 `AskUserQuestion` 的工具参数或结果，返回 `AskUserQuestionData`。每个 `AskUserQuestionItem` 包含问题、`AskUserQuestionOption` 选项和可选多选标记。组件和后端共享这些定义，支持历史中的字符串选项与 `multi_select` 字段。
+
+`formatAskUserAnswer` 根据问题及 `AskUserAnswerData` 生成用户可读文本；回答应送回原始会话和工具调用。`getState().askAnswers` 同时从实时事件和历史恢复已回答内容。`sendPrepared` 是普通输入队列，不能代替原生回答。
+
+```ts
+const question = parseAskUserQuestion(toolCall.arguments)
+if (question) {
+  const answer = { selections: { 0: [1] }, custom: {} }
+  const accepted = await session.send(formatAskUserAnswer(question, answer), {
+    askUserAnswer: { tool_call_id: toolCall.id, ...answer },
+  })
+  // 只有 accepted 为 true，才能把此次投递视为服务端已接收。
+}
+```
+
 ### 桌面系统浏览器回传
 
 Electron 主进程负责临时监听 `http://127.0.0.1:<port>/auth/callback`，并用

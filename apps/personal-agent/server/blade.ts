@@ -122,11 +122,12 @@ export class BladeRuntime {
   private settings(conversation: ConversationRow) {
     const tools = conversation.role === 'display' ? [...DISPLAY_TOOLS] : conversation.role === 'proactive' ? [...PROACTIVE_TOOLS] : conversation.task_id ? [...WORKER_TOOLS] : [...MAIN_TOOLS];
     const hasGoals = conversation.role === 'main' || conversation.role === 'proactive';
+    const disabledTools = conversation.role === 'main' ? DISABLED_TOOLS : [...DISABLED_TOOLS, 'builtin:AskUserQuestion'];
     return {
       biz_role_id: conversation.role,
       memory_enabled: false,
       skip_confirmations: true,
-      disable_tools: conversation.role === 'display' ? [...DISABLED_TOOLS, 'bash:Bash', 'bash:BgBash', 'file_ops:Write', 'file_ops:Edit', 'builtin:RenderHtml', 'search:WebSearch', 'webfetch:WebFetch', 'workspace:CD', 'builtin:ExitPlanMode', 'builtin:update_plan', 'lazy:search', 'lazy:run'] : DISABLED_TOOLS,
+      disable_tools: conversation.role === 'display' ? [...disabledTools, 'bash:Bash', 'bash:BgBash', 'file_ops:Write', 'file_ops:Edit', 'builtin:RenderHtml', 'search:WebSearch', 'webfetch:WebFetch', 'workspace:CD', 'builtin:ExitPlanMode', 'builtin:update_plan', 'lazy:search', 'lazy:run'] : disabledTools,
       mcp_sources: [{ id: 'personal-assistant', url: `blade-rpc://${conversation.id}`, bearer_token: this.store.decrypt(conversation.capability),
         description: '个人助手的消息、任务、定时安排与长期目标管理',
         exposure: hasGoals ? 'lazy' as const : 'eager' as const, include_tools: tools,

@@ -37,6 +37,9 @@ importers:
       '@blade-hq/agent-client':
         specifier: workspace:*
         version: link:../../web/packages/agent-client
+      '@blade-hq/agent-react':
+        specifier: workspace:*
+        version: link:../../web/packages/agent-react
       '@blade-hq/ui':
         specifier: workspace:*
         version: link:../../web/packages/ui
@@ -827,6 +830,9 @@ importers:
 
   packages/ui:
     dependencies:
+      '@shadcn/react':
+        specifier: 0.3.1
+        version: 0.3.1(@types/react@19.2.14)(react@19.2.4)
       class-variance-authority:
         specifier: ^0.7.1
         version: 0.7.1
@@ -3401,6 +3407,17 @@ packages:
     engines: {node: '>=18'}
     peerDependencies:
       react: ^16.14.0 || 17.x || 18.x || 19.x
+
+  '@shadcn/react@0.3.1':
+    resolution: {integrity: sha512-2gOR0HDMtWeRsCZfNDaU0YDFdgH3zsDQ6lz67Fv/y/qjY9y+R8kJqAn6q56phqv7/zHi0wqURjntrNO9zL7vnQ==}
+    peerDependencies:
+      '@types/react': '>=19'
+      react: '>=19'
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+      react:
+        optional: true
 
   '@shikijs/core@4.0.1':
     resolution: {integrity: sha512-vWvqi9JNgz1dRL9Nvog5wtx7RuNkf7MEPl2mU/cyUUxJeH1CAr3t+81h8zO8zs7DK6cKLMoU9TvukWIDjP4Lzg==}
@@ -12429,6 +12446,11 @@ snapshots:
       '@sentry/browser': 9.47.1
       '@sentry/core': 9.47.1
       hoist-non-react-statics: 3.3.2
+      react: 19.2.4
+
+  '@shadcn/react@0.3.1(@types/react@19.2.14)(react@19.2.4)':
+    optionalDependencies:
+      '@types/react': 19.2.14
       react: 19.2.4
 
   '@shikijs/core@4.0.1':

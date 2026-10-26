@@ -14,8 +14,10 @@ import { NaiveDelegation, type DelegationPort } from './delegation.js';
 import { ModelSettingsService } from './model-settings.js';
 import { ProfileService } from './profile.js';
 import { EmailService } from './email.js';
+import { QuestionBridge } from './questions.js';
 
 export class Engine {
+  readonly questions: QuestionBridge;
   readonly schedules: Schedules;
   readonly goals: Goals;
   readonly proactive: Proactive;
@@ -74,6 +76,7 @@ export class Engine {
   constructor(readonly store: Store, readonly config: Config) {
     this.goals = new Goals(store);
     this.proactive = new Proactive(store, this.goals);
+    this.questions = new QuestionBridge(this);
     this.display = new DisplayCoordinator(this);
     this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), c => conversationTools(this, c));
     this.modelSettings = new ModelSettingsService(store, this.blade);
@@ -152,21 +155,27 @@ export class Engine {
       if (!this.store.conversation(conversation.id)) return;
       this.store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND status IN ('pending','uncertain')", conversation.id);
       this.store.setTask(conversation.owner, task.id, 'stopped');
+      this.questions.closeConversation(conversation.id);
       this.blade.releaseProvider(conversation.id);
       this.store.run("UPDATE conversations SET status='interrupted' WHERE id=?", conversation.id);
       this.store.debug(conversation.owner, conversation.id, 'stopped', { taskId: task.id }); return;
     }
-    if (task?.status === 'stopped') { this.blade.releaseProvider(conversation.id); return; }
+    if (task?.status === 'stopped') { this.questions.closeConversation(conversation.id); this.blade.releaseProvider(conversation.id); return; }
     const session = await this.blade.connect(conversation.id);
     const current = this.store.conversation(conversation.id); if (!current) return;
     conversation = current;
     if (!this.store.conversation(conversation.id)) return;
     const configurationReady = await this.blade.ensureConfiguration(conversation);
+    this.questions.sync(conversation, session);
     const commands = this.store.all<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain') ORDER BY created_at,rowid", conversation.id);
     for (const command of commands) {
       if (!this.store.conversation(conversation.id)) return;
       task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
       if (task?.status === 'stopping' || task?.status === 'stopped') break;
+      if (command.kind === 'answer') {
+        await this.questions.deliver(command, session);
+        continue;
+      }
       const waitingForUser = () => command.kind !== 'user' && session.getState().status === 'waiting_for_input';
       if (waitingForUser()) continue;
       const payload = JSON.parse(command.payload) as { content: string; contextAttachments?: ContextAttachment[]; messageId?: string; attachments?: string[]; replyTo?: string; prepared?: PreparedSend };
@@ -178,8 +187,8 @@ export class Engine {
       const paths: { fileId: string; name: string; path: string }[] = [];
       for (const fileId of payload.attachments ?? []) paths.push({ fileId, name: this.store.file(conversation.owner, fileId)!.name, path: await this.blade.upload(conversation, fileId) });
       if (!this.store.conversation(conversation.id)) return;
-      const referenced = payload.replyTo ? this.store.message(command.owner, payload.replyTo) : null;
-      const content = `${payload.content}${referenced ? `\n引用的用户时间线消息：\n${referenced.content}` : ''}${paths.length ? `\n用户附件（委派或追加任务时可用 attachments 转交 fileId）：\n${JSON.stringify(paths)}` : ''}`;
+      const referenced = payload.replyTo ? this.store.messageText(command.owner, payload.replyTo) : undefined;
+      const content = `${payload.content}${referenced !== undefined ? `\n引用的用户时间线消息：\n${referenced}` : ''}${paths.length ? `\n用户附件（委派或追加任务时可用 attachments 转交 fileId）：\n${JSON.stringify(paths)}` : ''}`;
       const modelOptions = await this.modelSettings.sendOptions(command.owner);
       if (!this.store.conversation(conversation.id)) return;
       task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
@@ -271,6 +280,7 @@ export class Engine {
         status = nextStatus; error = state.errorMessage; changed = true;
       }
       if (conversation.role === 'display') return;
+      this.questions.sync(conversation, session);
       if (changed) this.store.event(conversation.owner);
       const messages = state.messages.filter(message => message.entry_id && !persisted.has(message));
       this.store.debugMessages(conversation.owner, conversation.id, messages.map(message => ({
@@ -306,6 +316,12 @@ export class Engine {
     this.startingInputs.delete(conversation.id);
     this.blade.releaseSession(conversation.id, session);
   }
+  private taskCommand(conversationId: string) {
+    // An answer resumes its dispatched instruction, not a follow-up queued while waiting for the user.
+    return this.store.get<CommandRow>(`SELECT c.* FROM commands c WHERE c.conversation_id=? AND (c.kind='instruction' OR
+      (c.kind='answer' AND json_extract(c.payload,'$.instructionId')=(SELECT i.id FROM commands i WHERE i.conversation_id=c.conversation_id AND i.kind='instruction' ORDER BY i.rowid DESC LIMIT 1)))
+      ORDER BY c.rowid DESC LIMIT 1`, conversationId);
+  }
   private async reconcile(conversation: ConversationRow, session: AgentSession) {
     if (conversation.role === 'proactive') {
       if (await this.proactive.settle(conversation, session)) this.releaseConversation(conversation, session);
@@ -316,24 +332,34 @@ export class Engine {
     if (!currentTask || currentTask.status === 'stopping' || currentTask.status === 'stopped') return;
     const initial = session.getState();
     if (initial.isStreaming || !['completed', 'failed', 'interrupted', 'waiting_for_input'].includes(initial.status ?? '')) return;
-    const instruction = this.store.get<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND kind='instruction' ORDER BY rowid DESC LIMIT 1", conversation.id);
+    if (!initial.lastRun) return;
+    const instruction = this.taskCommand(conversation.id);
     const payload = instruction ? JSON.parse(instruction.payload) as { prepared?: PreparedSend } : undefined;
-    if (!payload?.prepared || instruction?.status !== 'sent') return;
+    if (!instruction || instruction.status !== 'sent') return;
     if (initial.queue.items.some(i => i.status === 'pending' || i.status === 'delivering' || i.status === 'claimed') ||
         this.store.get<{ n: number }>("SELECT count(*) n FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain')", conversation.id)!.n) return;
-    const delivery = await session.getDelivery(payload.prepared.requestId);
-    // Delivery lookup can overlap a stop, reset or a new instruction.
+    let executionId: string | null | undefined;
+    if (instruction.kind === 'answer') {
+      executionId = await this.questions.executionId(instruction);
+    } else {
+      if (!payload?.prepared) return;
+      const delivery = await session.getDelivery(payload.prepared.requestId);
+      if (delivery.status !== 'accepted' || delivery.queueStatus !== 'consumed') return;
+      executionId = delivery.executionId;
+    }
+    if (!executionId) return;
+    // Receipt lookup can overlap a stop, reset, new instruction or another answer.
     if (this.closed || !this.store.conversation(conversation.id)) return;
-    const latest = this.store.get<{ id: string }>("SELECT id FROM commands WHERE conversation_id=? AND kind='instruction' ORDER BY rowid DESC LIMIT 1", conversation.id);
+    const latest = this.taskCommand(conversation.id);
     if (latest?.id !== instruction.id) return;
     const task = this.store.task(conversation.owner, conversation.task_id)!;
     if (task.status === 'stopping' || task.status === 'stopped') return;
     const pending = this.store.get<{ n: number }>("SELECT count(*) n FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain')", conversation.id)!.n;
     const state = session.getState();
-    if (pending || state.isStreaming || delivery.status !== 'accepted' || delivery.queueStatus !== 'consumed' ||
+    if (pending || state.isStreaming ||
         state.queue.items.some(i => i.status === 'pending' || i.status === 'delivering' || i.status === 'claimed')) return;
     const run = state.lastRun;
-    if (!run || run.runId !== delivery.executionId) return;
+    if (!run || run.runId !== executionId) return;
     if (state.status === 'waiting_for_input') { if (task.status !== 'waiting') this.store.setTask(conversation.owner, task.id, 'waiting'); return; }
     const submitted = run.result && typeof run.result === 'object' ? run.result as { result?: unknown; err_msg?: unknown } : undefined;
     const result = typeof submitted?.result === 'string' ? submitted.result : '';
@@ -352,7 +378,7 @@ export class Engine {
         this.store.run('UPDATE tasks SET reported_generation=generation WHERE id=?', task.id);
         const statusLabel = status === 'succeeded' ? '已完成' : status === 'failed' ? '未完成' : '已停止';
         const published = this.store.all<{ id: string; content: string; attachments: string }>('SELECT id,content,attachments FROM messages WHERE owner=? AND source=? ORDER BY sequence', conversation.owner, conversation.id);
-        const publications = published.map(message => ({ messageId: message.id, content: message.content, attachments: JSON.parse(message.attachments) }));
+        const publications = published.map(message => ({ messageId: message.id, content: this.store.messageText(conversation.owner, message.id)!, attachments: JSON.parse(message.attachments) }));
         const fileRefs = this.store.all<{ data: string }>("SELECT data FROM debug WHERE owner=? AND conversation_id=? AND kind='published_message' ORDER BY id", conversation.owner, conversation.id).flatMap(row => JSON.parse(row.data).fileReferences ?? []);
         const files = fileRefs.map((file: { name: string; path: string; session_id: string }) => /[\\:]/.test(file.path) || file.path.replace(/^\//, '').split('/').some(part => !part || part === '.' || part === '..') ? { name: file.name } : file);
         const artifactNames = publications.flatMap(message => message.attachments.map((file: { name: string }) => file.name));

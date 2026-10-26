@@ -34,14 +34,22 @@ pnpm --filter @agent/personal-agent dev
 
 每个主助手/任务按自身身份注册工具来源，断线后自动重连，不重发工具动作；工具的业务 requestId 幂等保持。重置会关闭旧来源，撤销旧会话发布能力。
 
+## 确认与选择
+
+当 BA 会话产生原生 `AskUserQuestion` 时，PA 从共享 SDK 的 React19+ `questions` 入口加载官方 shadcn Questionnaire，逐题显示，支持单选、多选、自行填写、返回修改和补充说明，提交后显示只读摘要。回答直接送回发起问题的会话和工具调用，不会误投到其他会话。刷新、历史分页和服务重启后保留问题和回答。页面使用浅色画布、文字导航和圆角输入框，手机导航自动收为图标。
+
+等待原生问题回答时也可以直接打字，或引用具体问题回答。发送结果未确认时显示“回答已保存，正在交给助手”，后台核对同一回答，不开放改选或重复执行。此接入不修改角色提示词或新增 Skill；主助手现有提示词仍约定使用消息工具澄清，因此不保证普通业务请求会自动触发问卷。
+
+公开数据定义见 [SDK](../../web/packages/agent-client/src/schemas/ask-user-question.ts)，设计与验证见 [接入说明](../../docs/specs/261023-pa-ask-user-question/design.md)。旧实验确认卡片只保留已有消息的只读展示；已有执行任务提问的历史与回答仍按原来源恢复，不启用新的 worker 交互提问。
+
 ## 已实现的约定
 
-- 每位用户仅一个主会话，所有输入和引用回复都送给主智能体。
+- 每位用户仅一个主会话，普通输入和引用回复送给主智能体，运行中作为 steer 补充当前执行，空闲时启动，不等待当前任务完成；原生提问的回答直接恢复提问来源。
 - 同一用户的主助手与任务共用持久化 BA 分组工作空间，不同用户独立。新建会话直接加入用户共享分组，不重绑历史会话或维护旧目录映射。
-- 常规模式只显示用户消息、send_user_message 发布的消息与附件，不显示署名、任务来源或 BA 普通输出。
+- 常规模式显示用户消息、send_user_message 发布的消息与附件，以及原生提问和回答投影，不显示署名、任务来源或 BA 普通输出。
 - Debug 只读展示已暴露的对话、工具调用、结果、任务状态与错误，并提供对应 BA 会话的直达链接。BA 主侧栏筛选 default 模板，自定义 Solution 会话不会出现在该列表。
 - 主智能体拥有委派、追加、停止、消息发布及 schedule_* 定时管理工具；执行对话拥有 send_user_message 和停止当前定时安排的 schedule_stop。 两种角色均提供邮件工具 get_email_identity、send_email、get_email_delivery。
-- 每个执行会话禁用 fork:Agent、workflow:run 和 AskUserQuestion。worker 使用 BA headless 执行，不直接提问；缺少信息时通过 submit_result 交回原因，由主助手澄清。
+- 各角色禁用 fork:Agent、workflow:run。配置层向 main 开放 AskUserQuestion，是否调用沿用现有助手策略；worker 使用 BA headless 执行，不直接提问，缺少信息时通过 submit_result 交回原因，由主助手澄清。proactive 和 display 不向用户提问，无人值守的定时任务继续遵守不提问约定。
 - 消息与附件发布独立于任务完成；消息不能编辑或撤回。用户没有停止任务接口。
 - 任务失败只进入内部记录，不自动发布失败通知。正常 BA 终态作为 naive 任务状态，结束摘要作为内部回执返回主智能体。
 - 本地工具效果与幂等回执在同一数据库事务提交，requestId 重试不重复发布或委派；外部邮件先保存不可变请求，再使用 Resend 幂等键发送。

@@ -1,4 +1,4 @@
-import type { PreparedSendOptions } from '@blade-hq/agent-client';
+import type { AskUserAnswerData, AskUserQuestionData, PreparedSendOptions } from '@blade-hq/agent-client';
 
 export type TaskStatus = 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'stopping' | 'stopped';
 export type DeliveryStatus = 'pending' | 'sent' | 'failed' | 'uncertain';
@@ -6,8 +6,19 @@ export interface Attachment { id: string; name: string; mime: string; size: numb
 export interface Artifact extends Attachment { sequence: number; createdAt: string }
 export type ArtifactCursor = Pick<Artifact, 'createdAt' | 'sequence' | 'id'>;
 export interface BrowserCard { conversationId: string; tabId: string; title: string; host: string; status: string; previewRevision?: number }
+export interface ConfirmationOption { value: string; label: string; description?: string }
+export interface ConfirmationDefinition { title: string; options: ConfirmationOption[] }
+export interface ConfirmationResponse { value: string; label: string; messageId: string; respondedAt: string }
+export interface ConfirmationCard extends ConfirmationDefinition { response: ConfirmationResponse | null }
+export interface AskUserQuestionCard extends AskUserQuestionData {
+  toolCallId: string;
+  status: 'waiting' | 'submitting' | 'answered' | 'closed';
+  answer: AskUserAnswerData | null;
+}
 export interface UserMessage {
   browser?: BrowserCard;
+  confirmation?: ConfirmationCard;
+  askUserQuestion?: AskUserQuestionCard;
   id: string;
   sequence: number;
   role: 'user' | 'assistant';

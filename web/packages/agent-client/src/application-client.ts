@@ -80,7 +80,9 @@ function encode(input: unknown): WireValue {
     if (value && typeof value === "object")
       return [
         "dict",
-        Object.entries(value).map(([key, item]) => [key, walk(item)]),
+        Object.entries(value)
+          .filter(([, item]) => item !== undefined)
+          .map(([key, item]) => [key, walk(item)]),
       ]
     return ["value", value ?? null]
   }

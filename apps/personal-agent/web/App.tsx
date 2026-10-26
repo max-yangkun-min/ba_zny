@@ -9,7 +9,7 @@ import { RecentArtifact } from './ArtifactIcon';
 import { Schedules } from "./Schedules";
 import { useEffect, useLayoutEffect, useRef, useState, useTransition, type ReactNode, lazy, Suspense } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { MessageCircle, Settings, ArrowUp, Plus, X, FileText, ArrowUpRight, Download, Check, Clock3, ChevronDown, LoaderCircle, Reply, Copy, PanelRight, CircleDot, Shapes } from 'lucide-react';
+import { MessageCircle, Settings, ArrowUp, Plus, X, FileText, ArrowUpRight, Download, Check, Clock3, ChevronDown, LoaderCircle, Reply, Copy, PanelRight, CircleDot, Shapes, MoreHorizontal } from 'lucide-react';
 import { Markdown } from './Markdown';
 import { artifactKind } from './artifact-preview';
 import { SettingsPanel } from './SettingsPanel'
@@ -17,10 +17,12 @@ import { api, login, request } from './api';
 import { BrowserCard, BrowserPanel, releaseReloadedBrowserControls } from './Browser';
 import { createRequestId } from './request-id';
 import { Avatar, type AvatarState } from './Avatar';
+import { ConfirmationCard } from './ConfirmationCard';
 import { CHANNEL_STATUS_LABELS, TASK_LABELS, type BrowserCard as BrowserCardData, type Attachment, type Conversation, type DebugEntry, type Profile, type Task, type WorkSummary, type UserMessage } from '../shared/types';
 
 const Goals = lazy(() => import('./Goals'));
 const Artifacts = lazy(() => import('./Artifacts'));
+const AskUserQuestionCard = lazy(() => import('./AskUserQuestionCard'));
 
 type SendDraft = { requestId: string; content: string; attachments: Attachment[]; quote: UserMessage | null };
 
@@ -33,7 +35,7 @@ function useMedia(query: string) {
 
 const date = (value: string) => new Date(value).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' });
 const time = (value: string) => new Date(value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-function IconButton({ title, children, onClick, active }: { title: string; children: ReactNode; onClick: () => void; active?: boolean }) { return <button className={`icon-button ${active ? 'active' : ''}`} title={title} aria-label={title} onClick={onClick}>{children}</button>; }
+function IconButton({ title, children, onClick, active }: { title: string; children: ReactNode; onClick: () => void; active?: boolean }) { return <button className={`icon-button ${active ? 'active' : ''}`} title={title} aria-label={title} aria-current={active ? 'page' : undefined} onClick={onClick}>{children}<span>{title}</span></button>; }
 
 function RefreshWarning({ pending, onRetry, children }: { pending: boolean; onRetry: () => void; children: ReactNode }) {
   return <div className="refresh-error" role="alert">{children}<button disabled={pending} onClick={onRetry}>{pending ? '正在重试…' : '重试'}</button></div>;
@@ -75,7 +77,7 @@ function Workspace({ user }: { user: Profile }) {
       const saved = localStorage.getItem('pa.activityPanelOpen');
       if (saved !== null) return saved === 'true';
     } catch { /* Layout preferences must not prevent the app from opening. */ }
-    return window.innerWidth > 960;
+    return false;
   });
   useEffect(() => {
     try { localStorage.setItem('pa.activityPanelOpen', String(showRight)); } catch { /* Storage may be unavailable. */ }
@@ -193,7 +195,7 @@ function Workspace({ user }: { user: Profile }) {
           setHasOlder(true); setHasDebugOlder(true); lastSequence.current = 0; sendRequest.current = null;
           invalidate('channelEvents');
           invalidate('artifacts');
-          client.removeQueries({ queryKey: ['debug'] }); client.removeQueries({ queryKey: ['taskProgress'] }); client.removeQueries({ queryKey: ['workDebugEntries'] });
+          client.removeQueries({ queryKey: ['question'] }); client.removeQueries({ queryKey: ['debug'] }); client.removeQueries({ queryKey: ['taskProgress'] }); client.removeQueries({ queryKey: ['workDebugEntries'] });
           client.removeQueries({ queryKey: ['schedules'] }); setShowSchedules(false);
           client.removeQueries({ queryKey: ['goals'] }); setPage('chat');
           invalidate('snapshot'); return;
@@ -201,7 +203,7 @@ function Workspace({ user }: { user: Profile }) {
         if (event.data.kind === 'goals') invalidate('goals');
         if (event.data.kind === 'rules') invalidate('rules');
         if (event.data.kind === 'channel') invalidate('channelEvents');
-        if (event.data.kind === 'state') { invalidate('snapshot'); invalidate('artifacts'); invalidate('workDetail'); invalidate('workDebugEntries'); }
+        if (event.data.kind === 'state') { invalidate('snapshot'); invalidate('question'); invalidate('artifacts'); invalidate('workDetail'); invalidate('workDebugEntries'); }
         if (event.data.kind === 'debug') { invalidate('debug'); invalidate('taskProgress'); invalidate('workDetail'); invalidate('workDebugEntries'); }
       },
       onConnectionStateChange: state => setConnection(state.state),
@@ -373,11 +375,10 @@ function Workspace({ user }: { user: Profile }) {
   const activeNav = showSettings ? 'settings' : showSchedules ? 'schedules' : fullArtifact ? 'preview' : page;
   return <Suspense fallback={<div className="loading-screen" role="status">正在加载…</div>}><div className={`workspace ${browserOpen ? 'browser-open' : panelOpen ? 'panel-open' : 'panel-closed'} ${page === 'chat' && data && !messages.length ? 'empty-chat' : ''}`}>
     {page === 'chat' && !fullArtifact && <button ref={activityToggle} aria-expanded={showRight} className={`assistant-profile ${showRight ? 'docked' : 'floating'}`} aria-label={showRight ? '收起活动面板' : '展开活动面板'} onClick={() => setShowRight(v => !v)}>
-      <Avatar state={avatarState} /><h2>我的助手</h2><div className="connection-label" role="status">{working ? <WorkingDots /> : <span className={reconnecting ? 'offline-dot' : 'online-dot'} />}<span className="assistant-action" title={statusText}>{showRight ? statusText : reconnecting ? '正在重新连接' : focused?.activity?.description || statusText}</span></div>
-      {otherCount > 0 && <small>另有 {otherCount} 项任务进行中</small>}
+      <Avatar state={avatarState} /><div className="assistant-identity"><h2>我的助手</h2><div className="connection-label" role="status">{working ? <WorkingDots /> : <span className={reconnecting ? 'offline-dot' : 'online-dot'} />}<span className="assistant-action" title={statusText}>{reconnecting ? '正在重新连接' : focused?.activity?.description || statusText}</span>{otherCount > 0 && <small>另有 {otherCount} 项任务</small>}</div></div>
     </button>}
     <nav className="rail" aria-label="应用导航">
-      {page !== 'chat' && <button className="brand-mark rail-brand" aria-label="返回聊天" onClick={openChat}><Avatar state={avatarState} /></button>}
+      <button className="rail-brand" aria-label="返回聊天" onClick={openChat}><span className="brand-mark"><MessageCircle size={21} strokeWidth={2.2} /></span><span className="brand-name">个人助手<span>陪你把事情做好</span></span></button>
       <div className="rail-main">
         <IconButton title="聊天" active={activeNav === 'chat'} onClick={openChat}><MessageCircle size={22} /></IconButton>
         <IconButton title="生成内容" active={activeNav === 'artifacts'} onClick={() => { setPage('artifacts'); setFullArtifact(null); }}><Shapes size={22} /></IconButton>
@@ -386,27 +387,34 @@ function Workspace({ user }: { user: Profile }) {
         {!!recentArtifacts.data?.items.length && <div className="rail-recent" role="group" aria-label="最近生成内容">{recentArtifacts.data.items.map(file => <RecentArtifact key={file.id} file={file} active={activeNav === 'preview' && fullArtifact?.id === file.id} onOpen={() => setFullArtifact(file)} />)}</div>}
         {recentArtifacts.isError && <button className="icon-button" title="重新加载最近生成内容" aria-label="重新加载最近生成内容" onClick={() => { void recentArtifacts.refetch(); }}><FileText size={20} /></button>}
       </div>
-      <div className="rail-bottom"><IconButton title="设置" active={activeNav === 'settings'} onClick={() => setShowSettings(true)}><Settings size={22} /></IconButton><button className="user-avatar" title={user.name} aria-label="打开账号设置" onClick={() => setShowSettings(true)}>{user.name.slice(0, 1)}</button></div>
+      <div className="rail-bottom"><IconButton title="设置" active={activeNav === 'settings'} onClick={() => setShowSettings(true)}><Settings size={22} /></IconButton><button className="account-button" title={user.name} aria-label="打开账号设置" onClick={() => setShowSettings(true)}><span className="user-avatar">{user.name.slice(0, 1)}</span><span className="account-name">{user.name}</span><MoreHorizontal size={17} /></button></div>
     </nav>
     <main hidden={page !== 'chat' || !!fullArtifact} className="chat"><header className="chat-header"><div className="header-actions"><ChatMenu mode={mode} onModeChange={setMode} pendingEvents={pendingEvents} baUrl={main?.baUrl} /><button className="mobile-activity" aria-expanded={showRight} aria-controls="activity-panel" aria-label="查看活动" onClick={() => setShowRight(v => !v)}><PanelRight size={19} /></button></div></header>
       <div className="conversation" ref={scroll} onScroll={() => { const el = scroll.current!; nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 110; positions.current.set(currentView.current, el.scrollTop); }}>
         {data?.conversations.filter(c => c.configurationError).map(c => <div className="error" role="alert" key={c.id}><p>{c.taskId ? `${c.title}：` : ''}{mode === 'debug' ? c.configurationError : '助手无法处理新消息。消息已保留，请联系管理员处理。'}</p></div>)}
         {snapshot.isPending ? <div className="empty"><LoaderCircle className="spin" size={24} /><p>正在加载消息</p></div> : snapshot.error && !data && mode === 'normal' ? <div className="empty"><p>消息加载失败</p><button disabled={snapshot.isFetching} onClick={() => { void snapshot.refetch(); }}>{snapshot.isFetching ? '正在加载…' : '重新加载'}</button></div> : mode === 'normal' ? <div className="message-list">{snapshot.error && <RefreshWarning pending={snapshot.isFetching} onRetry={() => { void snapshot.refetch(); }}>消息暂未更新，已保留当前内容。</RefreshWarning>}
           {!!messages.length && hasOlder && (older.length || (data?.messages.length ?? 0) === 100) && <button className="load-older" disabled={loadingOlder} onClick={() => { void loadOlder(); }}>{loadingOlder ? '加载中' : '查看更早消息'}</button>}
-          {!messages.length && <div className="empty conversation-empty"><h2>我能帮你做什么？</h2><p>交代任务、补充想法，或发一份文件。</p></div>}
+          {!messages.length && <div className="empty conversation-empty"><span className="welcome-eyebrow">把琐事交给我，把时间留给你</span><h2>今天，有什么想一起完成的？</h2><p>写点东西、整理资料，或安排接下来的事。</p><div className="starter-prompts">{[
+            ['写一封邮件', '帮我给导师写封邮件，约一次讨论课题进展的时间，语气自然简洁。'],
+            ['整理资料', '我想把手头的资料整理成一份清晰的汇报，请帮我理清思路。'],
+            ['安排提醒', '我想安排一个工作日的提醒，帮我确定一下提醒内容和时间。'],
+          ].map(([label, prompt]) => <button key={label} onClick={() => { setText(prompt); textarea.current?.focus(); }}><span>{label}</span><ArrowUpRight size={15} /></button>)}</div></div>}
           {messages.map((message, i) => {
             if (message.browser) return <div key={message.id} id={`message-${message.id}`} tabIndex={-1} className="message-group assistant">
               {(i === 0 || date(messages[i - 1].createdAt) !== date(message.createdAt)) && <div className="time-divider">{date(message.createdAt)}</div>}
               <BrowserCard browser={message.browser} onOpen={() => { setShowRight(false); setBrowser(message.browser!); }} />
             </div>;
+            const quotedMessage = message.replyTo ? messages.find(m => m.id === message.replyTo) : undefined;
             const actions = <div className="message-actions">{message.role === 'assistant' && <>
               <button title="引用回复" aria-label="引用回复" disabled={send.isPending} onClick={() => { setQuote(message); textarea.current?.focus(); }}><Reply size={18} /></button>
               {message.content && <button title={copiedMessage === message.id ? '已复制' : '复制消息'} aria-label={copiedMessage === message.id ? '已复制' : '复制消息'} onClick={() => { void copyMessage(message); }}>{copiedMessage === message.id ? <Check size={18} /> : <Copy size={18} />}</button>}
             </>}</div>;
             return <div key={message.id} id={`message-${message.id}`} tabIndex={-1} className={`message-group ${message.role}`} data-delivery={message.delivery}>
               {(i === 0 || date(messages[i - 1].createdAt) !== date(message.createdAt)) && <div className="time-divider">{date(message.createdAt)}</div>}
-              {(message.content || message.replyTo) && <article className={`message ${message.role}`}><div className="message-bubble">
-                {message.replyTo && <button className="quoted-message" onClick={() => locateQuote(message.replyTo!)}>↩ {messages.find(m => m.id === message.replyTo)?.content.slice(0, 80) || '引用的消息'}</button>}
+              {message.askUserQuestion ? <article className={`message ask-user-question-message ${message.role}`}><Suspense fallback={<div className="question-loading" role="status"><LoaderCircle className="spin" size={17} /><span>正在加载问题…</span></div>}><AskUserQuestionCard messageId={message.id} question={message.askUserQuestion} /></Suspense>{actions}</article> : message.confirmation ? <article className={`message confirmation-message ${message.role}`}><ConfirmationCard messageId={message.id} confirmation={message.confirmation}>
+                {message.content && <div className="markdown"><Markdown>{message.content}</Markdown></div>}
+              </ConfirmationCard>{actions}</article> : (message.content || message.replyTo) && <article className={`message ${message.role}`}><div className="message-bubble">
+                {message.replyTo && <button className="quoted-message" onClick={() => locateQuote(message.replyTo!)}>↩ {(quotedMessage?.askUserQuestion?.questions[0]?.question || quotedMessage?.content || quotedMessage?.confirmation?.title)?.slice(0, 80) || '引用的消息'}</button>}
                 {message.content && <div className="markdown"><Markdown>{message.content}</Markdown></div>}
               </div>{actions}</article>}
               {message.attachments.map(file => <article className={`message message-file ${message.role}`} key={file.id}><button className="attachment" onClick={() => setPreview(file)}><div className="file-badge">{file.name.split('.').pop()?.slice(0, 5).toUpperCase() || 'FILE'}</div><div><strong title={file.name}>{file.name}</strong><small>{formatSize(file.size)} · 点击预览</small></div><ArrowUpRight size={17} /></button>{actions}</article>)}
@@ -418,7 +426,7 @@ function Workspace({ user }: { user: Profile }) {
       </div>
       <div className="message-jump-dock">{unread > 0 && mode === 'normal' && <button className="unread" aria-label={`下方还有 ${unread} 条消息，跳到最新消息`} onClick={() => { nearBottom.current = true; scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: motion() }); }}>{unread}条消息 <ChevronDown size={14} /></button>}</div>
       <div className="composer-wrap">{error && mode === 'normal' && <p className="composer-error error" role="alert">{error}</p>}{!!files.length && <div className="pending-files">{files.map(file => <div key={file.id}><FileText size={14} /><span title={file.name}>{file.name}</span><button aria-label={`移除 ${file.name}`} onClick={() => { setFiles(previous => previous.filter(f => f.id !== file.id)); textarea.current?.focus(); }} disabled={send.isPending}><X size={13} /></button></div>)}</div>}
-        <div className="composer">{quote && <div className="composer-quote"><div><span className="quote-author">正在回复我的助手</span><p>{quote.content || '附件消息'}</p></div><button aria-label="取消引用" title="取消引用" disabled={send.isPending} onClick={() => { setQuote(null); textarea.current?.focus(); }}><X size={16} /></button></div>}<input type="file" ref={inputFile} multiple hidden onChange={e => { void upload(e.target.files); }} /><button className="attach-button" aria-label="添加附件" disabled={!data || reset.isPending || uploading || send.isPending} onClick={() => inputFile.current?.click()}>{uploading ? <LoaderCircle className="spin" size={20} /> : <Plus size={22} />}</button><textarea ref={textarea} value={text} rows={1} maxLength={64000} enterKeyHint={touch ? 'enter' : 'send'} disabled={!data || reset.isPending} readOnly={send.isPending} aria-busy={send.isPending} placeholder="消息" aria-label="给助手发消息" onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Escape' && quote && !send.isPending) { e.preventDefault(); setQuote(null); } if (e.key === 'Enter' && !touch && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) { e.preventDefault(); submit(); } }} /><button className="send-button" aria-label="发送" disabled={!data || reset.isPending || send.isPending || uploading || (!text.trim() && !files.length)} onClick={submit}>{send.isPending ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={19} />}</button></div>
+        <div className="composer">{quote && <div className="composer-quote"><div><span className="quote-author">正在回复我的助手</span><p>{quote.askUserQuestion?.questions[0]?.question || quote.content || quote.confirmation?.title || '附件消息'}</p></div><button aria-label="取消引用" title="取消引用" disabled={send.isPending} onClick={() => { setQuote(null); textarea.current?.focus(); }}><X size={16} /></button></div>}<input type="file" ref={inputFile} multiple hidden onChange={e => { void upload(e.target.files); }} /><button className="attach-button" aria-label="添加附件" disabled={!data || reset.isPending || uploading || send.isPending} onClick={() => inputFile.current?.click()}>{uploading ? <LoaderCircle className="spin" size={20} /> : <Plus size={22} />}</button><textarea ref={textarea} value={text} rows={1} maxLength={64000} enterKeyHint={touch ? 'enter' : 'send'} disabled={!data || reset.isPending} readOnly={send.isPending} aria-busy={send.isPending} placeholder={quote?.askUserQuestion ? '回复这个问题，也可以选择上方选项' : '发消息，或交代一件事…'} aria-label="给助手发消息" onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Escape' && quote && !send.isPending) { e.preventDefault(); setQuote(null); } if (e.key === 'Enter' && !touch && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) { e.preventDefault(); submit(); } }} /><button className="send-button" aria-label="发送" disabled={!data || reset.isPending || send.isPending || uploading || (!text.trim() && !files.length)} onClick={submit}>{send.isPending ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={19} />}</button></div>
         <div className="composer-note" role="status" title={uploadLabel}>{uploading ? uploadLabel : connection === 'connecting' ? '正在连接…' : connection === 'error' ? '连接中断，正在重连…' : mode === 'debug' ? '输入仍发送给主助手' : ''}</div>
       </div>
     </main>

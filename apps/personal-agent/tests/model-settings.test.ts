@@ -143,7 +143,7 @@ for (const action of ['reset', 'stop'] as const) test(`首次目录读取期间 
     s.engine.blade.client = () => ({ models: { list: async () => { started(); return waiting; } } }) as unknown as BladeClient;
     s.engine.blade.ensureConfiguration = async () => true;
     let prepared = false;
-    s.engine.blade.connect = (async () => ({ getState: () => ({ status: 'running' }), prepareSend: () => { prepared = true; throw new Error('旧会话不应再发送'); } })) as any;
+    s.engine.blade.connect = (async () => ({ getState: () => ({ status: 'running', messages: [], askAnswers: {} }), prepareSend: () => { prepared = true; throw new Error('旧会话不应再发送'); } })) as any;
     const task = action === 'stop' ? s.engine.delegation.delegate('alice', { title: '待停止', instruction: '旧消息' }) : null;
     const main = task ? s.store.get<any>('SELECT * FROM conversations WHERE task_id=?', task.id)! : s.store.main('alice');
     if (!task) s.store.command('alice', main.id, 'user', { content: '旧消息' });

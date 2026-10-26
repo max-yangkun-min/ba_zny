@@ -261,7 +261,7 @@ test('暂停的 BA 队列在新输入入队后恢复；内部任务回执不会�
   const s = await setup();
   try {
     const main = s.store.main('alice'); let resumed = 0;
-    const state = { messages: [], queue: { paused: true, items: [] as { status: string; content: string }[] } };
+    const state = { messages: [], askAnswers: {}, queue: { paused: true, items: [] as { status: string; content: string }[] } };
     const session = { getState: () => state, prepareSend: (content: string, options: object) => ({ sessionId: "main", requestId: crypto.randomUUID(), content, options }), sendPrepared: async (request: any) => { state.queue.items.push({ status: 'pending', content: request.content }); return { status: "accepted", requestId: request.requestId, queueStatus: "pending" }; }, resumeQueue: async () => { resumed++; state.queue.paused = false; return { ok: true }; } };
     s.engine.blade.connect = (async () => session) as any;
     s.engine.blade.ensureConfiguration = async () => true;
@@ -671,7 +671,7 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
     const commandId = s.store.command('alice', main.id, 'result', { content: '任务已完成', contextAttachments: attachments });
     let prepareCount = 0; let sent = 0; const requests: any[] = [];
     const session = {
-      getState: () => ({ messages: [], queue: { paused: false, items: [] } }),
+      getState: () => ({ messages: [], askAnswers: {}, queue: { paused: false, items: [] } }),
       prepareSend: (content: string, options: object) => { prepareCount++; return { sessionId: 'ba-main', requestId: crypto.randomUUID(), content, options }; },
       sendPrepared: async (request: any) => {
         const saved = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', commandId)!.payload);
@@ -708,7 +708,7 @@ test('BA 已接收的消息在恢复队列失败与重连后保持 sent，不重
     const session = {
       prepareSend: (content: string, options: object) => ({ sessionId: 'main', requestId: 'same-request', content, options }),
       sendPrepared: async (request: any) => { sends++; return { status: 'accepted', requestId: request.requestId, queueStatus: 'pending' }; },
-      getState: () => ({ messages: [], queue: { paused: true, pauseReason: 'run_failed', items: [{ status: 'pending' }] } }),
+      getState: () => ({ messages: [], askAnswers: {}, queue: { paused: true, pauseReason: 'run_failed', items: [{ status: 'pending' }] } }),
       resumeQueue: async () => ({ ok: false, message: '队列恢复失败' }),
     };
     s.engine.blade.connect = (async () => session) as any;
@@ -741,7 +741,7 @@ test('超限内部回执明确失败并保留完整快照，不无限重试或�
     const snapshots = commands.map(id => s.store.get<any>('SELECT payload FROM commands WHERE id=?', id)!.payload);
     let prepares = 0; let sends = 0;
     const session = {
-      getState: () => ({ messages: [], queue: { paused: false, items: [] } }),
+      getState: () => ({ messages: [], askAnswers: {}, queue: { paused: false, items: [] } }),
       prepareSend: (content: string, options: any) => {
         prepares++;
         return AgentSession.prototype.prepareSend.call({ sessionId: 'ba-main' } as any, content, options);

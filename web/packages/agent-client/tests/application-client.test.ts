@@ -1,11 +1,27 @@
 import { afterEach, expect, it, vi } from "vitest"
 import { BladeApplicationClient } from "../src/application-client"
+import { makeToolCall, makeTurn } from "./factories"
 
 interface Frame {
   id?: string
   user?: string
   method?: string
   params?: Record<string, unknown>
+}
+
+function decodeWireValue(value: unknown): unknown {
+  const [kind, content] = value as [string, unknown]
+  if (kind === "value") return content
+  if (kind === "list") return (content as unknown[]).map(decodeWireValue)
+  if (kind === "dict") return Object.fromEntries(
+    (content as [string, unknown][]).map(([key, item]) => [key, decodeWireValue(item)]),
+  )
+  throw new Error(`Unexpected test wire value: ${kind}`)
+}
+
+function eventPayload(frame: Frame): Record<string, unknown> {
+  const args = frame.params!.args as { value: unknown }
+  return (decodeWireValue(args.value) as Record<string, unknown>[])[0]
 }
 
 class Socket extends EventTarget {
@@ -29,6 +45,20 @@ class Socket extends EventTarget {
     this.sent.push(frame)
     if (frame.method === "user/bind") return
     if (frame.method === "user/unbind") this.bound = false
+    if (frame.id && frame.method === "socket/event") {
+      const payload = eventPayload(frame)
+      // The server's ChatSend schema allows absent arrays, but rejects null.
+      const invalid = frame.params!.event === "chat:send" &&
+        ["context_attachments", "refs", "topic_asset_refs"].some(key => key in payload && !Array.isArray(payload[key]))
+      const response = frame.params!.event === "chat:send"
+        ? { status: invalid ? "error" : "accepted" }
+        : { ok: true, is_running: false }
+      this.receive({ id: frame.id, user: frame.user, result: {
+        value: ["list", [["dict", Object.entries(response).map(([key, value]) => [key, ["value", value]])]]],
+        attachments: [],
+      } })
+      return
+    }
     if (frame.id)
       this.receive({
         id: frame.id,
@@ -161,4 +191,49 @@ it("keeps a demanded provider without opening a disconnected logical socket", as
     provider.dispose()
     application.dispose()
   }
+})
+
+it("sends a native question answer through the application channel without turning optional arrays into null", async () => {
+  const { application, client } = setup()
+  const toolCallId = "confirm-mail"
+  client.hub.configure({ fetchSessionInfo: async () => ({ status: "waiting_for_input", viewer_role: "owner" }) })
+  vi.spyOn(client.sessions, "getSessionTurnsPage").mockResolvedValue({
+    turns: [makeTurn({ tool_calls: [makeToolCall({ id: toolCallId, tool_name: "AskUserQuestion", status: "awaiting_answer" })] })],
+    nextBefore: null,
+    currentMode: "executing",
+  })
+  try {
+    const connecting = client.hub.connect("question-session")
+    const socket = await pendingBind()
+    socket.releaseBind()
+    const session = await connecting
+    const answer = { tool_call_id: toolCallId, selections: { 0: [1] }, custom: {} }
+    await expect(session.send("取消发送", { askUserAnswer: answer })).resolves.toBe(true)
+    const frame = socket.sent.find(frame => frame.method === "socket/event" && frame.params!.event === "chat:send")!
+    const payload = eventPayload(frame)
+    expect(payload.askuser_answer).toEqual(answer)
+    expect(payload.message).toBe("取消发送")
+    expect(payload).not.toHaveProperty("context_attachments")
+    expect(payload).not.toHaveProperty("refs")
+    expect(payload).not.toHaveProperty("topic_asset_refs")
+    expect(session.getState().askAnswers[toolCallId]).toEqual({ selections: { 0: [1] }, custom: {} })
+  } finally { application.dispose() }
+})
+
+it("omits undefined object fields while preserving explicit null and array positions", async () => {
+  const { application, client } = setup()
+  client.socket().connect()
+  try {
+    const socket = await pendingBind()
+    socket.releaseBind()
+    await vi.waitFor(() => expect(client.socket().connected).toBe(true))
+    await client.requestCommand("fixture:request", {
+      absent: undefined,
+      explicit: null,
+      nested: { absent: undefined, retained: "value" },
+      values: [undefined, null, "last"],
+    }, 1000)
+    const frame = socket.sent.find(frame => frame.method === "socket/event" && frame.params!.event === "fixture:request")!
+    expect(eventPayload(frame)).toEqual({ explicit: null, nested: { retained: "value" }, values: [null, null, "last"] })
+  } finally { application.dispose() }
 })

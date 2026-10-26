@@ -17,7 +17,7 @@ async function makeStore() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-push-store-'));
   const store = new Store(directory, { baUrl: TEST_BA_URL });
   store.saveUser({ id: 'u1', name: '用户一', avatar: null }, 'ba-u1');
-  return { store, directory, cleanup: () => rmSync(directory, { recursive: true, force: true }) };
+  return { store, directory, cleanup: () => { store.close(); rmSync(directory, { recursive: true, force: true }); } };
 }
 
 async function makeApp(users: { id: string; name: string }[]) {

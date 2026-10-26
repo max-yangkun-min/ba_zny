@@ -12,7 +12,7 @@ const sourceLabel = (source: string) => ({ personal: '个人连接器', builtin:
 
 function ConnectorIcon({ connector, large = false }: { connector: Connector; large?: boolean }) {
   const hue = [...connector.name].reduce((n, c) => n + c.charCodeAt(0), 0) % 360;
-  return <span className={`connector-icon ${large ? 'large' : ''}`} style={{ background: `hsl(${hue} 25% 24%)`, color: `hsl(${hue} 65% 80%)` }} aria-hidden="true">{(connector.display_name || connector.name).slice(0, 1).toUpperCase()}</span>;
+  return <span className={`connector-icon ${large ? 'large' : ''}`} style={{ background: `hsl(${hue} 55% 94%)`, color: `hsl(${hue} 48% 32%)` }} aria-hidden="true">{(connector.display_name || connector.name).slice(0, 1).toUpperCase()}</span>;
 }
 
 export function Connectors() {
