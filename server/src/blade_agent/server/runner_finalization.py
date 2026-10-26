@@ -341,7 +341,8 @@ def create_finalization_router() -> Any:
 async def _until_disconnect(request: Any, generation: Any) -> dict[str, Any]:
     """ASGI handlers are not automatically cancelled when their HTTP peer exits."""
     async def disconnected() -> None:
-        while not await request.is_disconnected():
+        # The receive middleware can swallow cancellation during is_disconnected().
+        while not work.done() and not await request.is_disconnected():
             await asyncio.sleep(0.1)
 
     work = asyncio.create_task(generation)
