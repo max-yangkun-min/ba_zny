@@ -22,6 +22,7 @@ import { useSkillCreatorStore } from "@/stores/workbench-store"
 import { useSkillInfo } from "../skill-editor/skill-info-query"
 import { SkillFlowView, useSkillFlowNames } from "../skill-editor/SkillFlowView"
 import { SkillFlowRefsContext } from "../editor/SkillVisualization"
+import { countChanges } from "../skill-editor/flow-draft"
 
 
 function TabBar(
@@ -163,6 +164,20 @@ function VisualizationTab({
   const pendingName = useSkillCreatorStore((state) =>
     state.flowEdit?.sessionId === sessionId ? state.flowEdit.name : null,
   )
+  const setFlowEdit = useSkillCreatorStore((state) => state.setFlowEdit)
+  const streaming = useSessionState(sessionId, (state) => state.isStreaming)
+  // 空流程进人工编辑，点「完成」才写 flows/main.yaml，并把 SKILL.md 的执行流程改成调用 workflow:run
+  const startNewFlow = () => {
+    const pending = useSkillCreatorStore.getState().flowEdit
+    if (
+      pending &&
+      countChanges(pending.baseSteps, pending.flow.steps) > 0 &&
+      !window.confirm(`flows/${pending.name}.yaml 还有没保存的人工编辑改动，放弃它们？`)
+    ) {
+      return
+    }
+    setFlowEdit({ sessionId, name: "main", flow: { name: "main", steps: [] }, baseText: "", baseSteps: [], selectedId: null })
+  }
   useEffect(() => {
     if (pendingName && pendingName !== "main") setOpenInternal(pendingName)
   }, [pendingName])
@@ -205,7 +220,20 @@ function VisualizationTab({
   }
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {names.length > 0 ? (
+      {names.length === 0 ? (
+        <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 text-xs">
+          <span className="text-muted-foreground">想每次按固定步骤自动跑（工作流）：跟右边助手说，或</span>
+          <button
+            type="button"
+            onClick={startNewFlow}
+            disabled={streaming}
+            title={streaming ? "助手这一轮还在跑，结束后再人工编辑" : undefined}
+            className="rounded-full border border-violet-300 bg-violet-500/10 px-2 py-0.5 font-medium text-violet-700 disabled:opacity-50"
+          >
+            ⚡ 自己画固定流程
+          </button>
+        </div>
+      ) : (
         <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 text-xs">
           <span className="text-muted-foreground">虚线步骤可灵活处理，会按需问你；⚡ 步骤每次按固定步骤自动完成，点开查看：</span>
           {names.map((name) => (
@@ -219,7 +247,7 @@ function VisualizationTab({
             </button>
           ))}
         </div>
-      ) : null}
+      )}
       <div className="min-h-0 flex-1">
         <SkillFlowRefsContext.Provider value={{ names, open: setOpenInternal }}>
           <SkillVisualization sessionId={sessionId} onSelectResource={onSelectResource} />

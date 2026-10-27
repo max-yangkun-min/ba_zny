@@ -26,6 +26,7 @@ import {
   newStep,
   nextId,
   placementError,
+  removeById,
   type Slot,
   stepProblems,
   TOP,
@@ -154,6 +155,20 @@ export function SkillFlowView({
     }
   }, [edit, updateFlowSteps])
 
+  const editSelectedId = edit?.selectedId ?? null
+  useEffect(() => {
+    if (!editSelectedId) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Delete" && event.key !== "Backspace") return
+      const target = event.target as HTMLElement | null
+      if (target?.closest("input, textarea, select, [contenteditable='true']")) return
+      event.preventDefault()
+      updateFlowSteps((list) => removeById(list, editSelectedId), null)
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [editSelectedId, updateFlowSteps])
+
   const startEdit = () => {
     if (!flow || flow.error || text === undefined || streaming) return
     const pending = useSkillCreatorStore.getState().flowEdit
@@ -182,7 +197,7 @@ export function SkillFlowView({
         </span>
         <span className="text-muted-foreground">
           {edit ? (
-            "人工编辑中 · 从左边拖节点到连线上 · 拖节点换位置 · 点节点在右边改"
+            "人工编辑中 · 从左边拖节点到连线上 · 拖节点换位置 · 点节点在右边改 · 选中后按 Delete 删除"
           ) : (
             <>
               图来自 <code className="font-mono">flows/{name}.yaml</code> · 自动排布 · 点节点看参数

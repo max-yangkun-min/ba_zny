@@ -429,6 +429,15 @@ function ExpandedChildAssistantMessage({
       )
     : message.tool_calls ?? []
   const hasToolCalls = toolCalls.length > 0
+  // 子会话的上下文注入等条目也是 assistant 消息但没内容;渲染空壳会被外层 gap 撑出大片空白
+  if (
+    !text &&
+    !hasToolCalls &&
+    !(showReasoning && message.reasoning) &&
+    !message.blocks?.some((block) => block.type === "tool_ui")
+  ) {
+    return null
+  }
 
   return (
     <div className="flex flex-col gap-2">

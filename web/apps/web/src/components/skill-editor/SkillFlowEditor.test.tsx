@@ -153,3 +153,16 @@ it("keeps editing and writes nothing when the runtime rules reject the draft", a
   expect(state.writeFile).not.toHaveBeenCalled()
   expect(useSkillCreatorStore.getState().flowEdit).not.toBeNull()
 })
+
+it("deletes the selected node with the Delete key, but not while typing in a field", async () => {
+  await vi.waitFor(() => button("人工编辑"))
+  click(button("人工编辑"))
+  act(() => useSkillCreatorStore.getState().selectFlowStep("a"))
+  const key = (target: EventTarget) =>
+    act(() => target.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true })))
+  key(container.querySelector("textarea") as HTMLTextAreaElement)
+  expect(useSkillCreatorStore.getState().flowEdit?.flow.steps.map((step) => step.id)).toEqual(["a", "b"])
+  key(document.body)
+  expect(useSkillCreatorStore.getState().flowEdit?.flow.steps.map((step) => step.id)).toEqual(["b"])
+  expect(useSkillCreatorStore.getState().flowEdit?.selectedId).toBeNull()
+})

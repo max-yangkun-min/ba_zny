@@ -750,9 +750,11 @@ async def prepare_workflow(
     """Go runner 跑技能固定流程前的准备:``prepare_flow`` 定位技能、
     校验流程、让绑定的技能就位、校验输入、组环境变量;流程校验只有 Python 一份。"""
     await asyncio.to_thread(_owned_session, engine, request)
-    plan = await engine.resources.prepare_flow(
-        request.session_id, request.skill_id, request.flow, request.inputs
-    )
+    # 绑定技能不在会话里时要用用户身份从 Hub 拉;不带凭据 Hub 按匿名 404,报「未安装或无权访问」
+    with scoped_run_registry_token(request.session_id, await _registry_token(request)):
+        plan = await engine.resources.prepare_flow(
+            request.session_id, request.skill_id, request.flow, request.inputs
+        )
     if isinstance(plan, str):
         raise HTTPException(422, plan)
     return {

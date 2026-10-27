@@ -1016,8 +1016,11 @@ async def test_flow_prepare_hands_go_a_validated_expanded_plan(monkeypatch) -> N
     ], "inputs": [{"name": "topic", "default": "x"}], "result": "{{gate}}"}, name="main")
     calls: list = []
 
+    from blade_agent.host.run_credentials import run_registry_token
+
     async def prepare_flow(session_id, skill_id, flow_name, inputs):
         calls.append((session_id, skill_id, flow_name, inputs))
+        assert run_registry_token(session_id) == (True, "tok"), "绑定技能要用用户凭据从 Hub 拉"
         if skill_id == "org/none":
             return "技能「org/none」未安装或无权访问,无法运行它的固定流程"
         return FlowPlan(flow=flow, label="技能「org/x」", ctx={"topic": "x"}, note="", env={"BLADE_SKILL_DIR": "/s"})
@@ -1037,7 +1040,7 @@ async def test_flow_prepare_hands_go_a_validated_expanded_plan(monkeypatch) -> N
 
     monkeypatch.setattr(internal_runner, "_flow_step_wire", wire)
     plan = await internal_runner.prepare_workflow(
-        internal_runner.FlowPrepare(session_id="s1", user_id="alice", skill_id="org/x", inputs={"topic": "x"}),
+        internal_runner.FlowPrepare(session_id="s1", user_id="alice", skill_id="org/x", inputs={"topic": "x"}, registry_token="tok"),
         engine=engine,
     )
     assert calls == [("s1", "org/x", "main", {"topic": "x"})]
@@ -1049,7 +1052,7 @@ async def test_flow_prepare_hands_go_a_validated_expanded_plan(monkeypatch) -> N
     assert plan["result"] == "{{gate}}" and plan["env"] == {"BLADE_SKILL_DIR": "/s"}
     with pytest.raises(internal_runner.HTTPException) as refused:
         await internal_runner.prepare_workflow(
-            internal_runner.FlowPrepare(session_id="s1", user_id="alice", skill_id="org/none"), engine=engine,
+            internal_runner.FlowPrepare(session_id="s1", user_id="alice", skill_id="org/none", registry_token="tok"), engine=engine,
         )
     assert refused.value.status_code == 422 and "未安装" in refused.value.detail
 

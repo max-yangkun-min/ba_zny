@@ -412,6 +412,10 @@ export function withFlowSection(skillMd: string, steps: FlowStepView[]): string 
   }
   let end = start + 1
   while (end < lines.length && (fenced[end] || !/^## /.test(lines[end]))) end++
+  // 没写调用 workflow:run 的正文（如占位模板），模型不会去跑流程：补上那句再画图
+  if (!lines.slice(start + 1, end).some((line, i) => !fenced[start + 1 + i] && line.includes("workflow:run"))) {
+    return withFlowSection([...lines.slice(0, start + 1), "", FLOW_SENTENCE, ...lines.slice(start + 1)].join(eol), steps)
+  }
   for (let open = start + 1; open < end; open++) {
     if (fenced[open] !== "open" || !/^\s*(`{3,}|~{3,})\s*mermaid\b/.test(lines[open])) continue
     const opener = /^\s*(`{3,}|~{3,})/.exec(lines[open])?.[1] ?? "```"

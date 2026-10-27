@@ -125,7 +125,7 @@ export function SkillFlowEditPanel({ sessionId }: { sessionId: string }) {
           <StepForm key={step.id} step={step} steps={steps} inputs={inputs} />
         ) : (
           <p className="text-sm leading-6 text-muted-foreground">
-            点画布上的节点在这里改；从左边节点库拖到连线上加步骤，拖节点换位置。改完点下面「完成，回到对话」写回文件——对话框这段时间收起，免得助手同时改同一个文件。
+            点画布上的节点在这里改；从左边节点库拖到连线上加步骤，拖节点换位置，选中节点按 Delete 删除。改完点下面「完成，回到对话」写回文件——对话框这段时间收起，免得助手同时改同一个文件。
           </p>
         )}
       </div>
@@ -183,6 +183,14 @@ function StepForm({ step, steps, inputs }: { step: FlowStepView; steps: FlowStep
           {KIND_LABEL[step.type] ?? step.type}
         </span>
         <code className="font-mono text-xs text-muted-foreground">{step.id}</code>
+        <button
+          type="button"
+          onClick={() => updateFlowSteps((list) => removeById(list, step.id), null)}
+          title={step.type === "parallel" || step.type === "choice" ? "连同分支里的步骤一起删；也可在画布上按 Delete" : "也可在画布上按 Delete"}
+          className="ml-auto flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground hover:border-destructive hover:text-destructive"
+        >
+          <Trash2 size={12} /> 删除这一步
+        </button>
       </div>
       <Field label="名称（可省，省了用提示词或命令开头）">
         <input
@@ -313,13 +321,6 @@ function StepForm({ step, steps, inputs }: { step: FlowStepView; steps: FlowStep
         </button>
         <button type="button" disabled={!canMove(1)} onClick={() => move(1)} className="flex items-center gap-1 disabled:opacity-40">
           <ArrowDown size={12} /> 下移
-        </button>
-        <button
-          type="button"
-          onClick={() => updateFlowSteps((list) => removeById(list, step.id), null)}
-          className="flex items-center gap-1 hover:text-destructive"
-        >
-          <Trash2 size={12} /> 删除这一步{step.type === "parallel" || step.type === "choice" ? "（连同分支里的步骤）" : ""}
         </button>
       </div>
     </div>

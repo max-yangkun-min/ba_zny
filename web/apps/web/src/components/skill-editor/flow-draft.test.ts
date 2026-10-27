@@ -165,6 +165,17 @@ describe("flow draft", () => {
     expect(next).toContain("n_git --> n_dev")
   })
 
+  it("adds the workflow:run sentence when the section lacks it (placeholder template)", () => {
+    const { steps } = parseFlowYaml("main", SOURCE)
+    const md = ["---", "name: x", "---", "", "## 执行流程", "", "```mermaid", "flowchart TD", "    A[开始] --> B[待完善]", "```", ""].join("\n")
+    const next = withFlowSection(md, steps)
+    expect(next).toContain("## 执行流程\n\n本技能按固定流程执行：调用工具 `workflow:run`")
+    expect(next).not.toContain("待完善")
+    expect(withFlowSection(next, steps)).toBe(next)
+    const fencedOnly = ["## 执行流程", "", "```text", "workflow:run 示例", "```", ""].join("\n")
+    expect(withFlowSection(fencedOnly, steps)).toContain("## 执行流程\n\n本技能按固定流程执行")
+  })
+
   it("replaces the real chart, not a mermaid example nested in a longer fence", () => {
     const { steps } = parseFlowYaml("main", SOURCE)
     const md = ["## 执行流程", "", "````markdown", "```mermaid", "flowchart TD", "  ex --> ample", "```", "````", "", "```mermaid", "flowchart TD", "  a --> b", "```", ""].join("\n")

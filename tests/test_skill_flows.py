@@ -388,3 +388,32 @@ def test_hub_search_hit_for_a_local_flow_skill_keeps_the_badge(tmp_path: Path):
     hits = EngineSkillMixin.search_skills(engine, "新描述")
     hit = next(item for item in hits if item["skill_id"] == local.skill_id)
     assert hit["has_flow"] is True
+
+
+def test_parse_flow_rejects_guessed_env_var_for_step_value():
+    agent = {"id": "quote", "type": "agent", "prompt": "写一句名言"}
+    guessed = {"id": "check", "type": "command", "command": "printf '%s' \"$QUOTE\" | wc -m"}
+    with pytest.raises(FlowError, match=r"\{\{quote\}\}"):
+        parse_flow({"steps": [agent, guessed]}, name="main")
+    # 自己赋值的同名变量、未知变量照常放行
+    ok = {"id": "check", "type": "command", "command": "quote={{quote}}; printf '%s' \"$quote\" \"$HOME\" | wc -m"}
+    parse_flow({"steps": [agent, ok]}, name="main")
+    # 步骤叫 path/home 时，真环境变量 $PATH/$HOME 不算猜名
+    path = {"id": "path", "type": "agent", "prompt": "给个路径"}
+    env = {"id": "run", "type": "command", "command": "command -v python && printf '%s' \"$PATH\" \"$BLADE_SESSION_ID\""}
+    parse_flow({"steps": [path, env]}, name="main")
+    # for / read 绑定的同名变量是命令自己的
+    file = {"id": "file", "type": "agent", "prompt": "给个文件名"}
+    loop = {"id": "loop", "type": "command", "command": "for file in *.csv; do printf '%s\\n' \"$file\"; done; ls | while read -r file; do echo \"$file\"; done"}
+    parse_flow({"steps": [file, loop]}, name="main")
+    # 单引号里、\$ 转义的 $quote 只是字面文本
+    literal = {"id": "lit", "type": "command", "command": "sed 's/$quote/x/g' t.txt; echo \\$quote"}
+    parse_flow({"steps": [agent, literal]}, name="main")
+
+
+def test_default_desc_never_cuts_inside_ref():
+    from blade_agent.host.resources.flow import _snippet
+
+    assert _snippet("以「{{quote}}」（语言：{{language}}）写一首五言律诗，不要解释") == "以「{{quote}}」（语言：{{language}}…"
+    assert _snippet("短的 {{x}}") == "短的 {{x}}"
+    assert _snippet("一二三四五六七八九十一二三四五六七八九十一二三四五六") == "一二三四五六七八九十一二三四五六七八九十一二三…"

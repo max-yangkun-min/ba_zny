@@ -56,7 +56,15 @@ class Flow:
 
 def _snippet(text: str, limit: int = 24) -> str:
     flat = " ".join(str(text or "").split())
-    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+    if len(flat) <= limit:
+        return flat
+    cut = limit - 1
+    # 不切断 {{ref}}:前端把它渲染成引用胶囊,切一半就露出 "{{langu…"
+    for match in _ANY_REF_RE.finditer(flat):
+        if match.start() < cut < match.end():
+            cut = match.end()
+            break
+    return flat if cut >= len(flat) else flat[:cut] + "…"
 
 
 def _step_desc(step: dict, sid: str) -> str:
@@ -261,6 +269,29 @@ def _check_shell(command: str, where: str) -> None:
         raise FlowError(f"{where}不合法: {exc}") from None
 
 
+_SHELL_VAR = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
+# 沙盒里本来就有的环境变量,撞了步骤 id 也是真想用它,不拦
+_REAL_ENV = frozenset({
+    "PATH", "HOME", "USER", "PWD", "OLDPWD", "SHELL", "LANG", "LC_ALL", "TERM", "TMPDIR", "HOSTNAME", "IFS", "RANDOM",
+})
+
+
+def _check_env_guess(command: str, known: set[str], label: str) -> None:
+    """``$QUOTE`` 这类自己猜的变量名拿不到前序结果(只有 ``{{id}}`` 会注入);命令里自己赋过值的变量不算。
+    ponytail: 按名字撞 id 判断,常见环境变量放行(_REAL_ENV);别的真环境变量撞名再补进去。"""
+    # 单引号里和 \$ 转义的 $ 不展开，先去掉再扫
+    for m in _SHELL_VAR.finditer(re.sub(r"'[^']*'|\\\$", "", command)):
+        name = m.group(1)
+        if name in _REAL_ENV or name.startswith("BLADE_"):
+            continue
+        hit = next((k for k in (name, name.lower()) if k in known), None)
+        n = re.escape(name)
+        # 命令里自己绑定的变量：赋值、for 循环变量、read 读入
+        bound = rf"(?<![\w$]){n}=|\bfor\s+{n}\b|\bread\b[^;|&\n]*(?<![\w$-]){n}\b"
+        if hit and not re.search(bound, command):
+            raise FlowError(f"{label} 里的 ${name} 拿不到前序结果:引用步骤 {hit} 的值请直接写 {{{{{hit}}}}}")
+
+
 def _check_references(steps: list, available: set[str]) -> set[str]:
     """按执行顺序校验引用,返回执行完后保证存在的 id 集合。"""
     current = set(available)
@@ -272,6 +303,7 @@ def _check_references(steps: list, available: set[str]) -> set[str]:
         elif stype == "command":
             _check_template(step["command"], current, f"步骤 {sid} 的 command")
             _check_shell(step["command"], f"步骤 {sid} 的 command ")
+            _check_env_guess(step["command"], current, f"步骤 {sid} 的 command")
         elif stype == "end":
             if (step.get("output") or "").strip():
                 _check_template(step["output"], current, f"步骤 {sid} 的 output")
@@ -287,6 +319,7 @@ def _check_references(steps: list, available: set[str]) -> set[str]:
             _check_template(cond, current, f"步骤 {sid} 的条件")
             if has_command:
                 _check_shell(cond, f"步骤 {sid} 的条件")
+                _check_env_guess(cond, current, f"步骤 {sid} 的条件")
             _check_references(step["then"], current)
             if step.get("else"):
                 _check_references(step["else"], current)
