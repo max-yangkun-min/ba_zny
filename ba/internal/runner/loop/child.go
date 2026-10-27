@@ -297,7 +297,7 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			if json.Unmarshal([]byte(call.Function.Arguments), &arguments) != nil {
 				arguments = map[string]any{}
 			}
-			name := frozen.ToolNames[call.Function.Name]
+			name := resolveToolName(frozen.ToolNames, call.Function.Name)
 			var result ToolResult
 			if failure, invalid := argumentFailures[call.ID]; invalid {
 				result = failure

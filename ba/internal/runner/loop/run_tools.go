@@ -33,7 +33,7 @@ func (r *runState) startTool(call llm.ToolCall, failure *ToolResult, after []*sc
 	if json.Unmarshal([]byte(call.Function.Arguments), &args) != nil {
 		args = map[string]any{}
 	}
-	name := r.spec.ToolNames[call.Function.Name]
+	name := resolveToolName(r.spec.ToolNames, call.Function.Name)
 	display := name
 	if display == "" {
 		display = call.Function.Name
