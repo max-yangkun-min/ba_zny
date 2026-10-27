@@ -11,7 +11,7 @@ import { connectorForm, fieldType, type Property } from './connector-form';
 type View = Awaited<ReturnType<typeof api.connector.query>>;
 const pointer = (key: string) => '/' + key.replace(/~/g, '~0').replace(/\//g, '~1');
 
-export function ConnectorConnection({ name, label, onChanged, request = false, onRequestClose }: { name: string; label: string; request?: boolean; onRequestClose?: () => void; onChanged: () => Promise<unknown> }) {
+export function ConnectorConnection({ name, label, onChanged, request = false, onRequestClose, initialPage }: { name: string; label: string; request?: boolean; onRequestClose?: () => void; onChanged: () => Promise<unknown>; initialPage?: 'manage' }) {
   const view = useQuery({ queryKey: ['connector', name], queryFn: () => api.connector.query({ name }), retry: false, staleTime: 0 });
   const [showForm, setShowForm] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
@@ -36,7 +36,7 @@ export function ConnectorConnection({ name, label, onChanged, request = false, o
   const connected = view.data.connection.status === 'connected';
   return <div className="connector-manage">
     {notice && <p role="status">{notice}</p>}
-    {view.data.deviceAuthorization && <DeviceConnection read={() => api.connectorDeviceAuthorization.query()} act={(action, options) => api.authorizeDeviceConnector.mutate({ action, ...options })} plan={capabilities => api.connectorAuthorizationPlan.mutate({ capabilities })} diagnostics={() => api.connectorDiagnostics.query()} onChanged={async () => { await Promise.all([view.refetch(), onChanged()]); }} onDisable={() => api.disconnectConnector.mutate({ name })} bindDelivery />}
+    {view.data.deviceAuthorization && <DeviceConnection initialPage={initialPage} read={() => api.connectorDeviceAuthorization.query()} act={(action, options) => api.authorizeDeviceConnector.mutate({ action, ...options })} plan={capabilities => api.connectorAuthorizationPlan.mutate({ capabilities })} diagnostics={() => api.connectorDiagnostics.query()} onChanged={async () => { await Promise.all([view.refetch(), onChanged()]); }} onDisable={() => api.disconnectConnector.mutate({ name })} bindDelivery />}
     {!connected && !view.data.deviceAuthorization && <>
       <button className="settings-primary" disabled={startAuthorization.isPending || disconnect.isPending} onClick={() => {
         setNotice('');

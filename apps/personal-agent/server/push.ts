@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Engine } from './engine.js';
 import { PUSH_CONTEXT_DATA_BYTES, pushDataBytes, pushEventData } from './push-delivery.js';
 import { toInboundEvent } from './event-payload.js';
+import { currentManagedAuthorization, managedPushState } from './managed-push.js';
 
 export function registerPush(app: FastifyInstance, engine: Engine) {
   app.post<{ Params: { token: string } }>('/api/push/:token', async (request, reply) => {
@@ -15,6 +16,14 @@ export function registerPush(app: FastifyInstance, engine: Engine) {
     if (!token) return reply.code(401).send({ error: '推送地址无效' });
 
     const list = 'events' in parsed.data ? parsed.data.events : [parsed.data];
+    const managed = engine.store.managedPushToken(token.owner,token.id);
+    if (managed) {
+      const current = await currentManagedAuthorization(engine,token.owner);
+      const state = managedPushState(current,managed.connection_id,Boolean(managed.bound));
+      if(state==='disconnected') return reply.code(410).send({error:'此飞书连接已移除或更换'});
+      if(state!=='enabled') return reply.code(503).send({error:state==='paused'?'向助手推送已暂停，请稍后重试':'飞书连接状态待核验，请稍后重试'});
+      if(list.some(item=>item && (item.platform!=='feishu' || item.connection_id!==managed.connection_id || !current?.app_id || item.app_id!==current.app_id))) return reply.code(400).send({error:'事件不属于此飞书连接'});
+    }
     try {
       let stored = 0;
       let duplicates = 0;

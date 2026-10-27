@@ -27,10 +27,11 @@ export function SettingsPanel({ accountId, accountName, onError, onLogout, onRes
   const [error, setError] = useState('');
   const reportError = (message: string) => { setError(message); onError(message); };
   const [section, setSection] = useState<'assistant' | 'rules' | 'push' | 'email' | 'connectors'>('assistant');
+  const [connectorTarget, setConnectorTarget] = useState<string | null>(null);
   return <div className="settings-shell">
     <nav className="settings-rail" aria-label="设置分组">
       {sections.map(([key, label, Icon]) =>
-        <button key={key} aria-current={section === key ? 'page' : undefined} className={section === key ? 'active' : ''} onClick={() => setSection(key)}><Icon size={20} aria-hidden="true" />{label}</button>)}
+        <button key={key} aria-current={section === key ? 'page' : undefined} className={section === key ? 'active' : ''} onClick={() => { setConnectorTarget(null); setSection(key); }}><Icon size={20} aria-hidden="true" />{label}</button>)}
       <button className="settings-logout" disabled={logoutBusy} onClick={onLogout}><LogOut size={20} aria-hidden="true" />{logoutBusy ? '正在退出…' : '退出登录'}</button>
     </nav>
     <div className="settings-main">
@@ -39,11 +40,11 @@ export function SettingsPanel({ accountId, accountName, onError, onLogout, onRes
       {(error || logoutError) && <p className="error" role="alert">{error || logoutError}</p>}
       {section === 'assistant'
         ? <AssistantPane accountName={accountName} onReset={onReset} resetBusy={resetBusy} isAdmin={isAdmin} />
-        : section === 'connectors' ? <Connectors />
+        : section === 'connectors' ? <Connectors initialConnectorName={connectorTarget} />
         : section === 'email' ? <EmailSettings owner={accountId} isAdmin={isAdmin === true} />
         : section === 'rules'
           ? <RulesPane onError={reportError} />
-          : <PushPane onError={reportError} />}
+          : <PushPane onError={reportError} onManageConnector={name => { setConnectorTarget(name); setSection('connectors'); }} />}
       </div>
     </div>
   </div>;
@@ -133,7 +134,9 @@ function RulesPane({ onError }: { onError: (message: string) => void }) {
   </section>;
 }
 
-function PushPane({ onError }: { onError: (message: string) => void }) {
+const managedPushLabels: Record<string, string> = { enabled: '推送中', paused: '已暂停', not_bound: '尚未接入', disconnected: '已断开', unverified: '待核验' };
+
+function PushPane({ onError, onManageConnector }: { onError: (message: string) => void; onManageConnector: (name: string) => void }) {
   const client = useQueryClient();
   const [label, setLabel] = useState('');
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
@@ -200,14 +203,16 @@ function PushPane({ onError }: { onError: (message: string) => void }) {
       : tokens.error ? <p className="error">读取失败，请重试</p>
       : !items.length ? <p className="muted">还没有推送地址。</p>
       : <div className="push-list">{items.map(item => {
-        const shown = revealed.has(item.id);
+        const shown = !item.managed && revealed.has(item.id);
+        const connectorName = item.connector_name;
         return <div className="push-row-group" key={item.id}>
           <div className="push-row">
             <div className="push-row-text">
               <strong>{item.label || '未命名'}</strong>
-              <span>{item.enabled ? '已启用' : '已停用'} · {item.lastUsedAt ? `最近使用 ${time(item.lastUsedAt)}` : '尚未使用'}</span>
+              <span>{item.managed ? `${connectorName === 'connector.builtin.feishu' ? '飞书连接器' : '连接器'} · ${managedPushLabels[item.managed_state ?? 'unverified'] ?? '待核验'}` : `${item.enabled ? '已启用' : '已停用'} · ${item.lastUsedAt ? `最近使用 ${time(item.lastUsedAt)}` : '尚未使用'}`}</span>
             </div>
             <div className="push-row-actions">
+              {item.managed ? <button type="button" disabled={!connectorName} onClick={() => { if (connectorName) onManageConnector(connectorName); }}>前往连接器管理</button> : <>
               <button disabled={busy} onClick={() => toggleReveal(item.id)}>{shown ? '收起' : '查看'}</button>
               <button disabled={busy} onClick={() => toggle.mutate({ tokenId: item.id, enabled: !item.enabled })}>{item.enabled ? '停用' : '启用'}</button>
               <button disabled={busy} title="重新生成地址，旧的立即失效" onClick={() => rotate.mutate(item.id)}><RefreshCw size={13} />重置</button>
@@ -215,6 +220,7 @@ function PushPane({ onError }: { onError: (message: string) => void }) {
                 onClick={() => confirmDelete === item.id ? remove.mutate(item.id) : setConfirmDelete(item.id)}>
                 {confirmDelete === item.id ? '确认删除？' : <Trash2 size={13} />}
               </button>
+              </>}
             </div>
           </div>
           {shown && (item.url ? <div className="push-url"><code>{item.url}</code>

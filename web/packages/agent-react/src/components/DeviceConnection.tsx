@@ -37,7 +37,7 @@ function authorizationURL(value: string | undefined): string | null {
 }
 
 // All hosts use this surface; callbacks keep authentication and subscription URLs server-side.
-export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelivery = false, onDisable }: {
+export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelivery = false, onDisable, initialPage = "connection" }: {
   read: () => Promise<ConnectorAuthorization>
   act: (action: ConnectorAuthorizationAction, options?: ConnectorAuthorizationOptions) => Promise<ConnectorAuthorization>
   plan?: (capabilities: string[]) => Promise<ConnectorAuthorizationPlan>
@@ -45,10 +45,11 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
   onChanged: () => Promise<unknown>
   bindDelivery?: boolean
   onDisable?: () => Promise<unknown>
+  initialPage?: "connection" | "manage"
 }) {
   const [view, setView] = useState<ConnectorAuthorization | null>(null)
   const [selected, setSelected] = useState<string[]>([])
-  const [page, setPage] = useState<"connection" | "select" | "manage" | "help">("connection")
+  const [page, setPage] = useState<"connection" | "select" | "manage" | "help">(initialPage)
   const [diagnosticView, setDiagnosticView] = useState<ConnectorDiagnostics | null>(null)
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")

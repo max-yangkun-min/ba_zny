@@ -141,7 +141,7 @@ header: ReactNode
 ## `DeviceConnection` (function)
 
 ```ts
-DeviceConnection: ({ read, act, diagnostics, onChanged, bindDelivery, onDisable }: { read: () => Promise<ConnectorAuthorization>; act: (action: ConnectorAuthorizationAction, options?: ConnectorAuthorizationOptions) => Promise<ConnectorAuthorization>; plan?: (capabilities: string[]) => Promise<ConnectorAuthorizationPlan>; diagnostics?: () => Promise<ConnectorDiagnostics>; onChanged: () => Promise<unknown>; bindDelivery?: boolean; onDisable?: () => Promise<unknown>; }) => JSX.Element
+DeviceConnection: ({ read, act, diagnostics, onChanged, bindDelivery, onDisable, initialPage }: { read: () => Promise<ConnectorAuthorization>; act: (action: ConnectorAuthorizationAction, options?: ConnectorAuthorizationOptions) => Promise<ConnectorAuthorization>; plan?: (capabilities: string[]) => Promise<ConnectorAuthorizationPlan>; diagnostics?: () => Promise<ConnectorDiagnostics>; onChanged: () => Promise<unknown>; bindDelivery?: boolean; onDisable?: () => Promise<unknown>; initialPage?: "connection" | "manage"; }) => JSX.Element
 ```
 
 ## `FollowupInteractionEvent` (type)

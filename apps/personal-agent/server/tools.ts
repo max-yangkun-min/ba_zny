@@ -7,6 +7,7 @@ import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { Engine } from './engine.js';
 import { pushUrl } from './router.js';
+import { managedPushEndpoints } from './managed-push.js';
 import type { Attachment } from '../shared/types.js';
 import type { ConversationRow } from './store.js';
 
@@ -325,9 +326,9 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       inputSchema: {},
     }, (input, signal) => result(async () => {
       guard(signal);
-      const endpoints = engine.store.pushTokens(conversation.owner).map(item => ({
-        label: item.label, enabled: item.enabled, lastUsedAt: item.lastUsedAt,
-        url: item.token ? pushUrl(engine, item.token) : '',
+      const endpoints = (await managedPushEndpoints(engine,conversation.owner)).map(item => ({
+        label:item.label,enabled:item.enabled,lastUsedAt:item.lastUsedAt,url:item.url,
+        ...(item.managed ? {managed:true,source:item.source,connector_name:item.connector_name,connection_id:item.connection_id,managed_state:item.managed_state,management_hint:'此专用地址由飞书连接器管理，请前往连接器管理。'} : {}),
       }));
       return { endpoints };
     }));

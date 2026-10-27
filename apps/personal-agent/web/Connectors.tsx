@@ -7,12 +7,12 @@ import { ConnectorConnection } from './ConnectorConnection';
 import { ConnectorDetailLayout, ConnectorIcon, connectorSourceLabel as sourceLabel, connectorStatusLabel as statusLabel } from './ConnectorDetailLayout';
 import type { Connector } from '../server/connectors';
 
-export function Connectors() {
+export function Connectors({ initialConnectorName = null }: { initialConnectorName?: string | null } = {}) {
   const cache = useQueryClient();
   const catalog = useQuery({ queryKey: ['connectors'], queryFn: () => api.connectors.query(), retry: false, staleTime: 0 });
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'connected'>('all');
-  const [selectedName, setSelectedName] = useState<string | null>(null);
+  const [selectedName, setSelectedName] = useState<string | null>(initialConnectorName);
   const back = useRef<HTMLButtonElement>(null);
   const listFocus = useRef<HTMLButtonElement | null>(null);
   useEffect(() => { if (selectedName) back.current?.focus(); else listFocus.current?.focus(); }, [selectedName]);
@@ -24,7 +24,7 @@ export function Connectors() {
     {selected ? <>
       <button ref={back} className="settings-back" onClick={() => setSelectedName(null)}><ArrowLeft size={18} />连接器</button>
       <ConnectorDetailLayout connector={selected}>
-      {!selected.available ? <p role="status">{selected.source === 'personal' ? '此连接器暂不可用，可以删除后重新创建。' : '此连接器暂不可用，请联系管理员检查。'}</p> : <ConnectorConnection key={selected.name} name={selected.name} label={selected.display_name || selected.name} onChanged={() => catalog.refetch()} />}
+      {!selected.available ? <p role="status">{selected.source === 'personal' ? '此连接器暂不可用，可以删除后重新创建。' : '此连接器暂不可用，请联系管理员检查。'}</p> : <ConnectorConnection key={selected.name} name={selected.name} label={selected.display_name || selected.name} initialPage={selected.name === initialConnectorName ? 'manage' : undefined} onChanged={() => catalog.refetch()} />}
       {selected.source === 'personal' && <DeleteConnector key={selected.name} connector={selected} onDeleted={async () => { cache.removeQueries({ queryKey: ['connector', selected.name], exact: true }); setSelectedName(null); await catalog.refetch(); }} />}
       </ConnectorDetailLayout>
     </> : <>

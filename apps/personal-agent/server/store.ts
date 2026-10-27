@@ -227,6 +227,11 @@ export class Store {
         token_secret TEXT, label TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL, last_used_at TEXT);
       CREATE INDEX IF NOT EXISTS push_token_owner ON push_tokens(owner);
+      CREATE UNIQUE INDEX IF NOT EXISTS push_token_owned_id ON push_tokens(owner,id);
+      CREATE TABLE IF NOT EXISTS managed_push_tokens(
+        owner TEXT NOT NULL, connection_id TEXT NOT NULL, token_id TEXT NOT NULL UNIQUE, bound INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(owner,connection_id),
+        FOREIGN KEY(owner,token_id) REFERENCES push_tokens(owner,id) ON DELETE CASCADE);
       -- Whether this user already got their starting push address. A row means
       -- "done, never again"; the tokens themselves cannot say that, because a
       -- user who deleted their only address has none left and would otherwise
@@ -602,22 +607,51 @@ export class Store {
   }
   rotatePushToken(owner: string, tokenId: string): { token: string } | undefined {
     const token = randomBytes(32).toString('base64url');
-    const result = this.run('UPDATE push_tokens SET token_hash=?,token_secret=? WHERE id=? AND owner=?',
+    const result = this.run('UPDATE push_tokens SET token_hash=?,token_secret=? WHERE id=? AND owner=? AND NOT EXISTS(SELECT 1 FROM managed_push_tokens m WHERE m.owner=push_tokens.owner AND m.token_id=push_tokens.id)',
       hash(token), this.encrypt(token), tokenId, owner);
     return Number(result.changes) ? { token } : undefined;
   }
   enablePushToken(owner: string, tokenId: string, enabled: boolean): boolean {
-    return Number(this.run('UPDATE push_tokens SET enabled=? WHERE id=? AND owner=?', enabled ? 1 : 0, tokenId, owner).changes) > 0;
+    return Number(this.run('UPDATE push_tokens SET enabled=? WHERE id=? AND owner=? AND NOT EXISTS(SELECT 1 FROM managed_push_tokens m WHERE m.owner=push_tokens.owner AND m.token_id=push_tokens.id)', enabled ? 1 : 0, tokenId, owner).changes) > 0;
   }
   deletePushToken(owner: string, tokenId: string): boolean {
-    return Number(this.run('DELETE FROM push_tokens WHERE id=? AND owner=?', tokenId, owner).changes) > 0;
+    return Number(this.run('DELETE FROM push_tokens WHERE id=? AND owner=? AND NOT EXISTS(SELECT 1 FROM managed_push_tokens m WHERE m.owner=push_tokens.owner AND m.token_id=push_tokens.id)', tokenId, owner).changes) > 0;
   }
-  pushTokens(owner: string): { id: string; label: string; enabled: boolean; createdAt: string; lastUsedAt: string | null; token: string }[] {
-    return this.all<any>('SELECT id,label,enabled,created_at,last_used_at,token_secret FROM push_tokens WHERE owner=? ORDER BY created_at DESC', owner)
+  managedPushToken(owner: string, tokenId: string): { connection_id: string; bound: number } | undefined {
+    return this.get<{connection_id:string;bound:number}>('SELECT connection_id,bound FROM managed_push_tokens WHERE owner=? AND token_id=?',owner,tokenId);
+  }
+  ensureManagedPushToken(owner: string, connectionId: string) {
+    if (!connectionId) throw new Error('请先关联飞书连接');
+    return this.transaction(() => {
+      const row=this.get<{id:string;token_secret:string;label:string;created_at:string}>('SELECT p.id,p.token_secret,p.label,p.created_at FROM managed_push_tokens m JOIN push_tokens p ON p.owner=m.owner AND p.id=m.token_id WHERE m.owner=? AND m.connection_id=?',owner,connectionId);
+      const existing = row ? {id:row.id,token:row.token_secret ? this.decrypt(row.token_secret) : '',label:row.label,createdAt:row.created_at} : undefined;
+      if (existing) {
+        if (!existing.token) throw new Error('飞书专用地址暂不可用，请检查凭据存储');
+        this.run('UPDATE push_tokens SET enabled=1 WHERE id=? AND owner=?',existing.id,owner);
+        return existing;
+      }
+      const created = this.createPushToken(owner,'飞书机器人');
+      this.run('INSERT INTO managed_push_tokens(owner,connection_id,token_id) VALUES(?,?,?)',owner,connectionId,created.id);
+      return created;
+    });
+  }
+  markManagedPushBound(owner: string, connectionId: string, tokenId: string) {
+    this.run('UPDATE managed_push_tokens SET bound=1 WHERE owner=? AND connection_id=? AND token_id=?',owner,connectionId,tokenId);
+    this.event(owner,'push');
+  }
+  deleteManagedPushToken(owner: string, connectionId: string): boolean {
+    const changed = Number(this.run('DELETE FROM push_tokens WHERE owner=? AND id IN (SELECT token_id FROM managed_push_tokens WHERE owner=? AND connection_id=?)',owner,owner,connectionId).changes)>0;
+    if (changed) this.event(owner,'push');
+    return changed;
+  }
+  pushTokens(owner: string): { id: string; label: string; enabled: boolean; createdAt: string; lastUsedAt: string | null; token: string; managed: boolean; source: 'user'|'connector'; connector_name?: string; connection_id?: string; bound?: boolean }[] {
+    return this.all<any>('SELECT p.id,p.label,p.enabled,p.created_at,p.last_used_at,p.token_secret,m.connection_id,m.bound FROM push_tokens p LEFT JOIN managed_push_tokens m ON m.owner=p.owner AND m.token_id=p.id WHERE p.owner=? ORDER BY p.created_at DESC', owner)
       .map(r => ({
         id: r.id as string, label: r.label as string, enabled: Boolean(r.enabled),
         createdAt: r.created_at as string, lastUsedAt: (r.last_used_at as string | null) ?? null,
         token: r.token_secret ? this.decrypt(r.token_secret as string) : '',
+        managed: Boolean(r.connection_id), source: r.connection_id ? 'connector' as const : 'user' as const,
+        ...(r.connection_id ? {connector_name:'connector.builtin.feishu',connection_id:r.connection_id as string,bound:Boolean(r.bound)} : {}),
       }));
   }
   pushTokenOwner(token: string): { id: string; owner: string } | undefined {
