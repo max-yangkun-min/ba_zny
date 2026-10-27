@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { artifactKind } from '../web/artifact-preview';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import Artifacts from '../web/Artifacts';
 import { Markdown } from '../web/Markdown';
 
 test('Markdown previews recognize MIME and file extensions', () => {
@@ -18,4 +20,14 @@ test('document and thumbnail renderer keeps GFM and escapes embedded HTML', () =
   assert.match(html, /<table>/);
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /rel="noopener noreferrer"/);
+});
+
+test('生成内容每个文件只渲染一张卡片', () => {
+  const client = new QueryClient();
+  const files = ['first', 'second'].map(id => ({ id, name: `${id}.md`, mime: 'text/markdown', size: 1, createdAt: '2026-10-27T00:00:00.000Z', sequence: 1 }));
+  client.setQueryData(['artifacts', 'all'], { pages: [{ items: files, nextCursor: null }], pageParams: [undefined] });
+  try {
+    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(Artifacts, { onOpen: () => {} })));
+    assert.equal((html.match(/class="artifact-card"/g) ?? []).length, files.length);
+  } finally { client.clear(); }
 });

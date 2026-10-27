@@ -37,8 +37,8 @@ test('生成内容按最近交付排序，同一消息的多文件稳定分页�
       cursor = page.nextCursor ?? undefined;
     } while (cursor);
     assert.equal(found[0], files[1].id);
-    assert.deepEqual(new Set(found), new Set(files.map(file => file.id)));
-    assert.equal(found.length, 3);
+    assert.deepEqual(new Set(found), new Set([files[1].id, files[2].id]));
+    assert.equal(found.length, 2);
   } finally { s.close(); }
 });
 
@@ -85,5 +85,29 @@ test('仅工作成果交付的文件进入生成内容，两处引用去重且�
     assert.deepEqual(s.store.artifacts('bob').items, []);
     await s.store.reset('alice');
     assert.deepEqual(s.store.artifacts('alice').items, []);
+  } finally { s.close(); }
+});
+
+test('对话保留每次交付的历史版本，生成内容只展示同名最新版本且稳定分页', async () => {
+  const s = setup();
+  try {
+    const main = s.store.main('alice');
+    const files = [];
+    for (const [name, content] of [['报告.md', '旧稿'], ['报告.md', '定稿'], ['报告.md', '定稿'], ['副本.md', '定稿']]) {
+      const file = await s.store.saveFile('alice', name, 'text/markdown', Buffer.from(content), main.id);
+      files.push(file);
+      s.store.insertMessage('alice', 'assistant', '交付', [file]);
+    }
+    const found: string[] = [];
+    let cursor: ArtifactCursor | undefined;
+    do {
+      const page = await s.caller('alice').artifacts({ limit: 1, cursor });
+      found.push(...page.items.map(file => file.id));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    assert.deepEqual(found, [files[3].id, files[2].id]);
+    assert.deepEqual(s.store.messages('alice').flatMap(message => message.attachments.map(file => file.id)), files.map(file => file.id));
+    assert.equal((await s.store.fileBytes(files[0].id)).toString(), '旧稿');
+    assert.equal((await s.store.fileBytes(files[2].id)).toString(), '定稿');
   } finally { s.close(); }
 });

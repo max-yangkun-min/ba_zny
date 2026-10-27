@@ -401,8 +401,11 @@ export class Store {
     ), published AS (
       SELECT f.id,f.name,f.mime,f.size,MAX(d.created_at) AS createdAt,MAX(d.sequence) AS sequence
       FROM deliveries d JOIN files f ON f.id=d.file_id AND f.owner=? GROUP BY f.id
-    ) SELECT * FROM published
-      WHERE createdAt<? OR (createdAt=? AND (sequence<? OR (sequence=? AND id<?)))
+    ), ranked AS (
+      SELECT *,ROW_NUMBER() OVER (PARTITION BY name ORDER BY createdAt DESC,sequence DESC,id DESC) AS rank
+      FROM published
+    ) SELECT id,name,mime,size,createdAt,sequence FROM ranked
+      WHERE rank=1 AND (createdAt<? OR (createdAt=? AND (sequence<? OR (sequence=? AND id<?))))
       ORDER BY createdAt DESC,sequence DESC,id DESC LIMIT ?`, owner, owner, owner,
     cursor?.createdAt ?? '\uffff', cursor?.createdAt ?? '\uffff', cursor?.sequence ?? Number.MAX_SAFE_INTEGER, cursor?.sequence ?? Number.MAX_SAFE_INTEGER, cursor?.id ?? '', limit + 1);
     const items = rows.slice(0, limit);

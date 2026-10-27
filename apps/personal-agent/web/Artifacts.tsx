@@ -47,8 +47,7 @@ export default function Artifacts({ onOpen, hidden = false }: { onOpen: (file: A
     {query.isPending ? <div className="empty" role="status"><LoaderCircle className="spin" size={24} /><p>正在加载生成内容</p></div> : <>
       {query.isError && <div className="refresh-error" role="alert">生成内容暂未更新。<button onClick={() => { void query.refetch(); }} disabled={query.isFetching}>重试</button></div>}
       {!files.length && !query.isError && <div className="artifact-library-empty"><Shapes size={40} strokeWidth={1.3} /><h2>生成内容会留在这里</h2><p>助手交付的报告、网页、图片和其他文件，都可以在这里找到。</p></div>}
-      {!!files.length && <><section aria-labelledby="recent-artifacts"><h2 id="recent-artifacts">最近</h2><div className="artifact-grid">{files.slice(0, 2).map(file => <Card key={file.id} file={file} onOpen={onOpen} />)}</div></section>
-        <section aria-labelledby="all-artifacts"><h2 id="all-artifacts">所有生成内容</h2><div className="artifact-grid">{files.map(file => <Card key={file.id} file={file} onOpen={onOpen} />)}</div></section>
+      {!!files.length && <><section aria-label="所有生成内容"><div className="artifact-grid">{files.map(file => <Card key={file.id} file={file} onOpen={onOpen} />)}</div></section>
         {query.hasNextPage && <button className="load-older" onClick={() => { void query.fetchNextPage(); }} disabled={query.isFetchingNextPage}>{query.isFetchingNextPage ? '正在加载…' : '加载更多'}</button>}</>}
     </>}
   </div></main>;
