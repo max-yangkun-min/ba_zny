@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -13,6 +12,8 @@ from sqlalchemy.exc import IntegrityError
 from blade_agent.host import db
 from blade_agent.host.sessions import PayloadLogStore, PayloadRecord, PayloadResponseSummary
 from blade_agent.host.sessions.index import SessionIndex
+from tests._helpers.payloads import write_payload_sync, flush_payloads
+
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.core.tracing import build_trace_headers
 from blade_agent.host.llm.payload_log import (
@@ -21,6 +22,10 @@ from blade_agent.host.llm.payload_log import (
     capture_provider_response,
 )
 from blade_agent.host.llm import LLMProfile, OpenAICompatLLMClient
+
+from tests._helpers.payloads import go_payload_store, go_payload_url  # noqa: F401
+
+pytestmark = [pytest.mark.process, pytest.mark.usefixtures("go_payload_store")]
 
 
 def _record(session_id: str, text: str, *, loop_name: str = "root") -> PayloadRecord:
@@ -186,7 +191,7 @@ async def test_payload_store_keeps_latest_request_per_agent(tmp_path: Path) -> N
             _record("s2", "y"),
         ):
             await store.enqueue_completed(record, summary, 12)
-        await store.aclose()
+        await flush_payloads(store)
 
         assert [
             item["request_body"]["messages"][0]["content"]
@@ -204,7 +209,7 @@ async def test_payload_store_keeps_latest_request_per_agent(tmp_path: Path) -> N
         )
         assert stats["summary"]["total_requests"] == 4
     finally:
-        await store.aclose()
+        await flush_payloads(store)
 
 
 @pytest.mark.asyncio
@@ -224,7 +229,7 @@ async def test_payload_logging_client_records_final_provider_body(
     )
     try:
         await client.complete([{"role": "user", "content": "hello"}], config=config)
-        await store.aclose()
+        await flush_payloads(store)
         [summary] = store.list_payloads("s1")
         assert summary["loop_name"] == "agent:12345678"
         with sqlite3.connect(tmp_path / ".sessions.db") as conn:
@@ -249,7 +254,7 @@ async def test_payload_logging_client_records_final_provider_body(
             "cache_hit_rate": 60.0,
         }
     finally:
-        await store.aclose()
+        await flush_payloads(store)
 
 
 @pytest.mark.asyncio
@@ -309,7 +314,7 @@ async def test_payload_log_links_assembly_canonical_entries_and_wire_repair(
     )
     try:
         await client.complete(messages, config=config)
-        await store.aclose()
+        await flush_payloads(store)
 
         [summary] = store.list_payloads("s1")
         detail = store.get_payload("s1", summary["id"])
@@ -339,7 +344,7 @@ async def test_payload_log_links_assembly_canonical_entries_and_wire_repair(
             for message in detail["request_body"]["messages"]
         )
     finally:
-        await store.aclose()
+        await flush_payloads(store)
 
 
 @pytest.mark.asyncio
@@ -354,7 +359,7 @@ async def test_payload_logging_client_does_not_prepare_captured_request_twice(
     )
     try:
         await client.complete([{"role": "user", "content": "hello"}], config=config)
-        await store.aclose()
+        await flush_payloads(store)
 
         assert inner.prepare_calls == 0
         [snapshot] = store.list_payloads("s1")
@@ -362,7 +367,7 @@ async def test_payload_logging_client_does_not_prepare_captured_request_twice(
         assert detail is not None
         assert detail["request_body"]["model"] == "provider-model"
     finally:
-        await store.aclose()
+        await flush_payloads(store)
 
 
 @pytest.mark.asyncio
@@ -381,7 +386,7 @@ async def test_payload_logging_client_injects_current_session_header(tmp_path: P
         assert inner.config is not None
         assert inner.config.extra_headers == {"X-Session-ID": "s1"}
     finally:
-        await store.aclose()
+        await flush_payloads(store)
 
 
 @pytest.mark.asyncio
@@ -403,74 +408,11 @@ async def test_payload_logging_client_skips_capture_without_session(
             "2027-01-01T00:00:00+00:00",
         )["summary"]["total_requests"] == 0
     finally:
-        await store.aclose()
+        await flush_payloads(store)
 
 
-@pytest.mark.asyncio
-async def test_concurrent_blocks_share_session_drain(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    store = PayloadLogStore.for_workspace(tmp_path)
-    drain_started = asyncio.Event()
-    release_drain = asyncio.Event()
-    drain_calls = 0
-
-    async def controlled_drain(_session_id: str) -> None:
-        nonlocal drain_calls
-        drain_calls += 1
-        drain_started.set()
-        await release_drain.wait()
-
-    monkeypatch.setattr(store, "close_session", controlled_drain)
-    first = asyncio.create_task(store.block_session("s1"))
-    await drain_started.wait()
-    second = asyncio.create_task(store.block_session("s1"))
-    await asyncio.sleep(0)
-
-    assert drain_calls == 1
-    assert not first.done()
-    assert not second.done()
-
-    release_drain.set()
-    await asyncio.gather(first, second)
-    await asyncio.sleep(0)
-    assert "s1" not in store._drain_tasks
 
 
-@pytest.mark.asyncio
-async def test_cancelled_block_waits_for_shared_drain_and_keeps_other_block(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    store = PayloadLogStore.for_workspace(tmp_path)
-    drain_started = asyncio.Event()
-    release_drain = asyncio.Event()
-
-    async def controlled_drain(_session_id: str) -> None:
-        drain_started.set()
-        await release_drain.wait()
-
-    monkeypatch.setattr(store, "close_session", controlled_drain)
-    first = asyncio.create_task(store.block_session("s1"))
-    await drain_started.wait()
-    second = asyncio.create_task(store.block_session("s1"))
-    await asyncio.sleep(0)
-
-    first.cancel()
-    await asyncio.sleep(0)
-    assert not first.done()
-    assert not second.done()
-
-    release_drain.set()
-    with pytest.raises(asyncio.CancelledError):
-        await first
-    await second
-
-    await store.unblock_session("s1")
-    assert "s1" in store._blocked_sessions
-    await store.unblock_session("s1")
-    assert "s1" not in store._blocked_sessions
 
 
 @pytest.mark.asyncio
@@ -485,7 +427,7 @@ async def test_payload_logging_client_excludes_cancelled_calls_from_stats(
     try:
         with pytest.raises(asyncio.CancelledError):
             await client.complete([{"role": "user", "content": "stop"}], config=config)
-        await store.aclose()
+        await flush_payloads(store)
 
         [summary] = store.list_payloads("s1")
         detail = store.get_payload("s1", summary["id"])
@@ -497,7 +439,7 @@ async def test_payload_logging_client_excludes_cancelled_calls_from_stats(
         )
         assert stats["summary"]["total_requests"] == 0
     finally:
-        await store.aclose()
+        await flush_payloads(store)
 
 
 @pytest.mark.asyncio
@@ -509,7 +451,7 @@ async def test_payload_logging_client_records_each_provider_attempt(tmp_path: Pa
     )
     try:
         await client.complete([{"role": "user", "content": "retry"}], config=config)
-        await store.aclose()
+        await flush_payloads(store)
 
         [snapshot] = store.list_payloads("s1")
         detail = store.get_payload("s1", snapshot["id"])
@@ -523,7 +465,7 @@ async def test_payload_logging_client_records_each_provider_attempt(tmp_path: Pa
         assert stats["summary"]["total_prompt_tokens"] == 8
         assert stats["summary"]["total_completion_tokens"] == 2
     finally:
-        await store.aclose()
+        await flush_payloads(store)
 
 
 @pytest.mark.asyncio
@@ -535,7 +477,7 @@ async def test_payload_logging_client_records_sdk_transport_retry(tmp_path: Path
     )
     try:
         await client.complete([{"role": "user", "content": "retry"}], config=config)
-        await store.aclose()
+        await flush_payloads(store)
 
         raw = sqlite3.connect(str(tmp_path / ".sessions.db"))
         metrics = raw.execute(
@@ -544,14 +486,14 @@ async def test_payload_logging_client_records_sdk_transport_retry(tmp_path: Path
         raw.close()
         assert metrics == [("provider transport retried",), (None,)]
     finally:
-        await store.aclose()
+        await flush_payloads(store)
 
 
 def test_payload_summary_includes_chat_run_id(tmp_path: Path) -> None:
     store = PayloadLogStore.for_workspace(tmp_path)
     record = _record("s1", "hello")
 
-    store._upsert_completed(record, None, 12, None)  # noqa: SLF001
+    write_payload_sync(store, record, None, 12, None)  # noqa: SLF001
 
     summaries = store.list_payloads("s1")
     assert summaries[0]["chat_run_id"] == "run-1"
@@ -617,7 +559,7 @@ def test_store_backfills_recent_legacy_snapshots_into_metrics(tmp_path: Path) ->
 def test_replacement_snapshot_gets_new_identity(tmp_path: Path) -> None:
     store = PayloadLogStore.for_workspace(tmp_path)
     first = _record("s1", "first")
-    store._upsert_completed(first, None, 12, None)  # noqa: SLF001
+    write_payload_sync(store, first, None, 12, None)  # noqa: SLF001
     annotation = store.create_annotation(
         first.id,
         anchor_text="first",
@@ -633,7 +575,7 @@ def test_replacement_snapshot_gets_new_identity(tmp_path: Path) -> None:
         request_body={"messages": [{"role": "user", "content": "second"}]},
         started_at="2026-07-17T00:01:00+00:00",
     )
-    store._upsert_completed(replacement, None, 10, None)  # noqa: SLF001
+    write_payload_sync(store, replacement, None, 10, None)  # noqa: SLF001
 
     assert store.get_payload("s1", first.id) is None
     assert store.get_payload("s1", replacement.id) is not None
@@ -655,7 +597,7 @@ async def test_payload_store_updates_response_and_purges_annotations(tmp_path: P
             PayloadResponseSummary(finish_reason="stop", usage={"total_tokens": 3}, content_len=5),
             12,
         )
-        await store.aclose()
+        await flush_payloads(store)
 
         with sqlite3.connect(tmp_path / ".sessions.db") as conn:
             node_id = conn.execute(
@@ -680,54 +622,16 @@ async def test_payload_store_updates_response_and_purges_annotations(tmp_path: P
         assert store.list_payloads("s1") == []
         assert store.list_annotations(record.id) == []
     finally:
-        await store.aclose()
+        await flush_payloads(store)
 
 
-@pytest.mark.asyncio
-async def test_purge_waits_for_inflight_write_and_prevents_recreation(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    store = PayloadLogStore.for_workspace(tmp_path)
-    write_started = threading.Event()
-    allow_write = threading.Event()
-    original_apply = store._apply
-
-    def delayed_apply(op: str, payload: Any) -> None:
-        write_started.set()
-        allow_write.wait(timeout=1)
-        original_apply(op, payload)
-
-    monkeypatch.setattr(store, "_apply", delayed_apply)
-    try:
-        record = _record("s1", "hello")
-        await store.enqueue_completed(record, None, 12)
-        assert await asyncio.to_thread(write_started.wait, 1)
-
-        purge_task = asyncio.create_task(store.purge_session("s1"))
-        await asyncio.sleep(0)
-        assert not purge_task.done()
-
-        allow_write.set()
-        await purge_task
-        await store.enqueue_completed(record, None, 12)
-
-        assert "s1" not in store._queues
-        assert store.list_payloads("s1") == []
-        assert store.query_cache_stats(
-            "2026-01-01T00:00:00+00:00",
-            "2027-01-01T00:00:00+00:00",
-        )["summary"]["total_requests"] == 0
-    finally:
-        allow_write.set()
-        await store.aclose()
 
 
 def test_session_delete_rolls_back_payload_purge_on_failure(tmp_path: Path) -> None:
     index = SessionIndex(tmp_path)
     index.create("s1", "active", user_id="u1")
     store = PayloadLogStore.for_workspace(tmp_path)
-    store._upsert_completed(_record("s1", "hello"), None, 1, None)  # noqa: SLF001
+    write_payload_sync(store, _record("s1", "hello"), None, 1, None)  # noqa: SLF001
     raw = sqlite3.connect(str(tmp_path / ".sessions.db"))
     raw.execute(
         """
@@ -752,78 +656,10 @@ def test_session_delete_rolls_back_payload_purge_on_failure(tmp_path: Path) -> N
     )["summary"]["total_requests"] == 1
 
 
-@pytest.mark.asyncio
-async def test_close_session_cancels_worker(tmp_path: Path) -> None:
-    store = PayloadLogStore.for_workspace(tmp_path)
-    try:
-        await store.enqueue_completed(_record("s1", "hello"), None, 12)
-        task = store._workers["s1"]
-
-        await store.close_session("s1")
-
-        assert task.done()
-        assert "s1" not in store._queues
-        assert "s1" not in store._workers
-
-        await store.close_session("missing")
-    finally:
-        await store.aclose()
 
 
-@pytest.mark.asyncio
-async def test_close_session_allows_reenqueue(tmp_path: Path) -> None:
-    store = PayloadLogStore.for_workspace(tmp_path)
-    try:
-        await store.enqueue_completed(_record("s1", "first"), None, 12)
-        first_task = store._workers["s1"]
-        await store.close_session("s1")
-
-        await store.enqueue_completed(_record("s1", "second"), None, 12)
-        second_task = store._workers["s1"]
-        await store.close_session("s1")
-
-        assert first_task.done()
-        assert second_task.done()
-        assert first_task is not second_task
-        assert [
-            item["request_body"]["messages"][0]["content"]
-            for item in (
-                store.get_payload("s1", row["id"])
-                for row in store.list_payloads("s1")
-            )
-            if item is not None
-        ] == ["second"]
-    finally:
-        await store.aclose()
 
 
-@pytest.mark.asyncio
-async def test_idle_worker_exits_and_allows_reenqueue(tmp_path: Path) -> None:
-    store = PayloadLogStore(
-        tmp_path / ".sessions.db",
-        worker_idle_timeout_s=0.01,
-    )
-    try:
-        await store.enqueue_completed(_record("s1", "first"), None, 12)
-        first_task = store._workers["s1"]
-        await asyncio.wait_for(first_task, timeout=1)
-
-        assert "s1" not in store._queues
-        assert "s1" not in store._workers
-
-        await store.enqueue_completed(_record("s1", "second"), None, 12)
-        second_task = store._workers["s1"]
-        await asyncio.wait_for(second_task, timeout=1)
-
-        assert second_task is not first_task
-        assert "s1" not in store._queues
-        assert "s1" not in store._workers
-        [payload] = store.list_payloads("s1")
-        detail = store.get_payload("s1", payload["id"])
-        assert detail is not None
-        assert detail["request_body"]["messages"][0]["content"] == "second"
-    finally:
-        await store.aclose()
 
 
 @pytest.mark.asyncio
@@ -836,12 +672,12 @@ async def test_payload_store_keeps_separate_child_agent_snapshots(tmp_path: Path
             None,
             1,
         )
-        await store.aclose()
+        await flush_payloads(store)
 
         payloads = store.list_payloads("s1")
         assert [item["loop_name"] for item in payloads] == ["root", "agent:12345678"]
     finally:
-        await store.aclose()
+        await flush_payloads(store)
 
 
 def test_cache_stats_are_scoped_to_session_owner(tmp_path: Path) -> None:
@@ -854,8 +690,8 @@ def test_cache_stats_are_scoped_to_session_owner(tmp_path: Path) -> None:
         usage={"prompt_tokens": 10, "completion_tokens": 2},
         cached_tokens=4,
     )
-    store._upsert_completed(_record("s1", "alice"), summary, 1, None)  # noqa: SLF001
-    store._upsert_completed(_record("s2", "bob"), summary, 1, None)  # noqa: SLF001
+    write_payload_sync(store, _record("s1", "alice"), summary, 1, None)  # noqa: SLF001
+    write_payload_sync(store, _record("s2", "bob"), summary, 1, None)  # noqa: SLF001
 
     stats = store.query_cache_stats(
         "2026-01-01T00:00:00+00:00",
@@ -873,8 +709,8 @@ def test_cache_stats_include_empty_intervals_without_inventing_cache_rates(tmp_p
         usage={"prompt_tokens": 10, "completion_tokens": 2},
         cached_tokens=4,
     )
-    store._upsert_completed(_record("s1", "first"), summary, 1, None)  # noqa: SLF001
-    store._upsert_completed(_record("s2", "last"), summary, 1, None)  # noqa: SLF001
+    write_payload_sync(store, _record("s1", "first"), summary, 1, None)  # noqa: SLF001
+    write_payload_sync(store, _record("s2", "last"), summary, 1, None)  # noqa: SLF001
     with sqlite3.connect(tmp_path / ".sessions.db") as conn:
         conn.execute(
             "UPDATE llm_call_metrics SET finished_at=? WHERE id=?",
@@ -913,7 +749,7 @@ async def test_snapshot_cleanup_rechecks_stale_session(tmp_path: Path) -> None:
     assert index.find_stale_unpinned(cutoff) == ["s1"]
 
     store = PayloadLogStore.for_workspace(tmp_path)
-    store._upsert_completed(_record("s1", "hello"), None, 1, None)  # noqa: SLF001
+    write_payload_sync(store, _record("s1", "hello"), None, 1, None)  # noqa: SLF001
     index.update_intent("s1", "active again")
 
     purged = await store.purge_snapshots_if_stale("s1", cutoff.isoformat())

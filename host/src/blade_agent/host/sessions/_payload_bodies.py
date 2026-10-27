@@ -27,9 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import shutil
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +37,7 @@ BODY_DIR_NAME = ".payloads"
 
 
 class PayloadBodyStore:
-    """按 ``<root>/<session_id>/<payload_id>.json`` 存取请求体。
+    """读取 Go 写者保存的 ``<root>/<session_id>/<payload_id>.json`` 请求体。
 
     所有方法对缺失文件都返回空值而不抛：调试数据不是运行链路，读不到应当退化成
     "这条没有正文"，不能让调试页把会话页面一起带崩。
@@ -62,29 +60,6 @@ class PayloadBodyStore:
     def path_for(self, session_id: str, payload_id: str) -> Path:
         return self._session_dir(session_id) / f"{_safe_segment(payload_id)}.json"
 
-    def write(self, session_id: str, payload_id: str, body: dict[str, Any]) -> None:
-        """原子覆盖写。写失败只告警——丢一条调试正文，不该让 LLM 调用失败。"""
-        target = self.path_for(session_id, payload_id)
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            # 同目录建临时文件再 rename：跨目录 rename 可能跨设备而失败，
-            # 同目录内 rename 在 POSIX 上是原子的，读侧不会看到半截 JSON。
-            handle, tmp_name = tempfile.mkstemp(
-                dir=str(target.parent), prefix=".tmp-", suffix=".json"
-            )
-            try:
-                with os.fdopen(handle, "w", encoding="utf-8") as stream:
-                    json.dump(body, stream, ensure_ascii=False)
-                os.replace(tmp_name, target)
-            except BaseException:
-                Path(tmp_name).unlink(missing_ok=True)
-                raise
-        except OSError:
-            logger.warning(
-                "payload body write failed for %s/%s", session_id, payload_id,
-                exc_info=True,
-            )
-
     def read(self, session_id: str, payload_id: str) -> dict[str, Any] | None:
         path = self.path_for(session_id, payload_id)
         try:
@@ -99,15 +74,6 @@ class PayloadBodyStore:
             )
             return None
         return loaded if isinstance(loaded, dict) else None
-
-    def delete(self, session_id: str, payload_id: str) -> None:
-        try:
-            self.path_for(session_id, payload_id).unlink(missing_ok=True)
-        except OSError:
-            logger.warning(
-                "payload body delete failed for %s/%s", session_id, payload_id,
-                exc_info=True,
-            )
 
     def purge_session(self, session_id: str) -> None:
         """删掉整个会话的正文目录；会话删除和清理脚本都走这里。"""

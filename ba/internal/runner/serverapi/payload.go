@@ -10,5 +10,7 @@ func (c *Client) RecordLLMAttempt(ctx context.Context, attempt llm.Attempt) erro
 	var accepted struct {
 		Accepted bool `json:"accepted"`
 	}
-	return c.post(ctx, "/internal/runner/llm-attempt", attempt, &accepted)
+	gateway := *c
+	gateway.baseURL = c.pluginURL
+	return gateway.post(ctx, "/api/internal/runner/llm-attempt", attempt, &accepted)
 }

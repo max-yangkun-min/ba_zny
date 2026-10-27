@@ -294,7 +294,7 @@ async def test_owned_delete_preserves_registration_until_teardown(anonymous, fai
     engine._stop_native_provider_session = AsyncMock()
     engine._cleanup_session_state = lambda _: None
     engine._execution_runtime = SimpleNamespace(drop_session_async=AsyncMock())
-    engine._payload_log_store = SimpleNamespace(block_session=AsyncMock(), unblock_session=AsyncMock())
+    engine._payload_log_store = SimpleNamespace(close_session=AsyncMock())
     engine._delete_anonymous_computer_owned = teardown
     engine._purge_deleted_session_files = lambda *_: None
     engine._delete_session_runtime_binding = lambda _: None
@@ -307,7 +307,7 @@ async def test_owned_delete_preserves_registration_until_teardown(anonymous, fai
         await task
     assert (store.creator(sid) == "creator") is failure
     assert (index.get(sid) is not None) is failure
-    assert engine._payload_log_store.unblock_session.await_count == int(failure)
+    assert engine._payload_log_store.close_session.await_count == 1
 
 
 @pytest.mark.asyncio

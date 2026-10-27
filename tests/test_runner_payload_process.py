@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -21,8 +22,10 @@ from blade_agent.host.sessions import PayloadLogStore, SessionManager
 from blade_agent.server import deps, service_auth
 from blade_agent.server.routes import internal_runner, payload_logs
 from tests._helpers.history import bind_offline_history
+from tests._helpers.payloads import go_payload_store, go_payload_url  # noqa: F401
 
-pytestmark = [pytest.mark.process, pytest.mark.asyncio]
+
+pytestmark = [pytest.mark.process, pytest.mark.asyncio, pytest.mark.usefixtures("go_payload_store")]
 
 
 @pytest.fixture(scope="module")
@@ -34,7 +37,7 @@ def payload_binary(tmp_path_factory):
     return target
 
 
-async def test_runner_attempts_are_readable_in_debug_and_metrics(tmp_path, monkeypatch, payload_binary):
+async def test_runner_attempts_are_readable_in_debug_and_metrics(tmp_path, monkeypatch, payload_binary, go_payload_url):  # noqa: F811
     manager = SessionManager(tmp_path / "workspace")
     bind_offline_history(manager)
     manager.create_session("s1", "payload fixture", user_id="alice")
@@ -63,7 +66,7 @@ async def test_runner_attempts_are_readable_in_debug_and_metrics(tmp_path, monke
         ready = tmp_path / "ready.json"
         process = await asyncio.create_subprocess_exec(
             str(payload_binary), "-test.run=^TestPayloadObservationFixture$", "-test.timeout=90s", "-test.v",
-            env={**os.environ, "BLADE_PAYLOAD_WORKSPACE": str(manager.workspace), "BLADE_PAYLOAD_API": url,
+            env={**os.environ, "BLADE_PAYLOAD_WORKSPACE": str(manager.workspace), "BLADE_PAYLOAD_API": go_payload_url + "/db/" + base64.urlsafe_b64encode(str(manager.workspace / ".sessions.db").encode()).decode().rstrip("="),
                  "BLADE_PAYLOAD_READY": str(ready)},
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )

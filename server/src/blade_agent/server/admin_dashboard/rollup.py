@@ -4,7 +4,7 @@
 抽样，其余指标用不可索引的分桶表达式全表扫描，延迟随数据量线性上升。这里把聚合搬到后台，请求只读
 预聚合表。
 
-刷新是**按窗口重算**而不是按天增量累加：明细行会被会话删除（``PayloadLogStore._purge_session_sync``）
+刷新是**按窗口重算**而不是按天增量累加：明细行会被会话删除（``SessionIndex.delete``）
 和留存清理（``_purge_metrics_before_sync``）删掉，增量累加感知不到删除，重算天然幂等。
 
 多 worker 下只有 daemon worker 跑汇总（:func:`should_run_here`）：其余 worker 各算一遍没有意义，

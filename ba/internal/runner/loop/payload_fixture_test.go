@@ -124,6 +124,7 @@ func TestPayloadObservationFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	api.EnablePluginGateway(apiURL)
 	model := llm.New()
 	model.Observe = api.RecordLLMAttempt
 	engine, queue, _, _ := childRunFixture(t, false)

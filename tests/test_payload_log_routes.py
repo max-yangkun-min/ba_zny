@@ -11,8 +11,10 @@ from blade_agent.host.sessions import PayloadRecord
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_payload_log_store
 
+from tests._helpers.payloads import go_payload_store, go_payload_url  # noqa: F401
 
-pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+pytestmark = [pytest.mark.process, pytest.mark.usefixtures("offline_app_runtime", "go_payload_store")]
 
 
 def _auth(user_id: str = "u1") -> dict[str, str]:
@@ -53,7 +55,7 @@ def _insert_payload(
         loop_name=loop_name,
     )
     client.portal.call(store.enqueue_completed, record, None, 1, None)
-    client.portal.call(store.aclose)
+    client.portal.call(store.close_session, session_id)
     return record.id
 
 

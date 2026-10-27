@@ -14,7 +14,6 @@ from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from starlette.requests import ClientDisconnect
 
 from blade_agent.host.runner_reads import runner_read, runner_read_scope
 from blade_agent.host.run_credentials import scoped_run_registry_token
@@ -45,22 +44,8 @@ from blade_agent.host.orchestrator.multimodal_policy import build_multimodal_pol
 from blade_agent.server import deps, service_auth
 from blade_agent.server import runner_validators
 from blade_agent.server.runner_dispatch import ChatInput
-from blade_agent.server.runner_payloads import enqueue_attempt
 
 router = APIRouter(prefix="/internal/runner", include_in_schema=False)
-
-
-@router.post("/llm-attempt")
-async def record_llm_attempt(
-    request: Request,
-    _service: None = Depends(service_auth.require_service_auth),
-    engine: Any = Depends(deps.get_engine),
-) -> dict[str, bool]:
-    try:
-        raw = await request.body()
-    except ClientDisconnect:
-        return {"accepted": False}
-    return await enqueue_attempt(raw, engine)
 
 
 class RunLookup(BaseModel):

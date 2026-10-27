@@ -34,6 +34,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/diag"
 	"github.com/blade-hq/blade-agent/ba/internal/host/agentboard"
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
+	"github.com/blade-hq/blade-agent/ba/internal/host/payloads"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxmetrics"
@@ -1242,6 +1243,15 @@ func Run(args []string) error {
 	}, redisOptions)
 	runnerConsumer := WithRunnerQueueSettlement(NewRunnerConsumer(database, configuration.Workspace, driver == sessions.PostgreSQL), socketGateway.EmitRoom)
 	runnerMux := http.NewServeMux()
+	payloadStore := payloads.New(database, driver == sessions.PostgreSQL, configuration.Workspace, sandboxports.ResolveHostID())
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := payloadStore.Close(closeCtx); err != nil {
+			log.Printf("payload store close: %v", err)
+		}
+	}()
+	RegisterPayloadHandlers(runnerMux, payloadStore)
 	runnerMux.Handle("POST /api/internal/runner/plugins/{operation}", pluginInternal)
 	platformRouter, err := newRunnerPlatformRouter(activeRoutes, retainedWorker, !publicSharingEnabled)
 	if err != nil {

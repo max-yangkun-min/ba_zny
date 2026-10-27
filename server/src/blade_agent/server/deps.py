@@ -643,6 +643,7 @@ def init_deps(
     import redis.asyncio as redis
 
     _runner_internal_client = RunnerInternalClient()
+    engine._payload_log_store.set_transport(_runner_internal_client)
     redis_url = os.environ.get("BLADE_RUNNER_REDIS_URL")
     _runner_redis = (
         redis.Redis.from_pool(

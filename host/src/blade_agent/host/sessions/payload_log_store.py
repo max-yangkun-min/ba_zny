@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-from blade_agent.host.llm_usage import token_count
-
-import asyncio
 import json
 import logging
 import math
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -17,6 +14,7 @@ from typing import Any
 import sqlalchemy as sa
 
 from .. import db
+from .._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
 from ._payload_bodies import PayloadBodyStore
 from ..db_models import (
     LlmCallMetric,
@@ -28,18 +26,6 @@ from ..db_models import (
 logger = logging.getLogger(__name__)
 
 METRICS_RETENTION_DAYS = 30
-
-def _body_counts(body: dict[str, Any] | None) -> tuple[int | None, int | None]:
-    """列表视图要的两个整数。在写入时算一次，省得读的时候把正文全捞回来解析。"""
-    if not isinstance(body, dict):
-        return None, None
-    messages = body.get("messages")
-    tools = body.get("tools")
-    return (
-        len(messages) if isinstance(messages, (list, tuple)) else 0,
-        len(tools) if isinstance(tools, (list, tuple)) else 0,
-    )
-
 
 def _trace_field(raw: Any, key: str) -> Any:
     if not raw:
@@ -95,159 +81,59 @@ class PayloadAnnotation:
 
 
 class PayloadLogStore:
-    def __init__(
-        self,
-        db_path: Path,
-        *,
-        worker_idle_timeout_s: float = 60.0,
-    ) -> None:
+    def __init__(self, db_path: Path) -> None:
         self._db_path = Path(db_path)
-        self._worker_idle_timeout_s = worker_idle_timeout_s
-        self._queues: dict[str, asyncio.Queue[tuple[str, Any]]] = {}
-        self._workers: dict[str, asyncio.Task[None]] = {}
-        self._drain_tasks: dict[str, asyncio.Task[None]] = {}
-        self._blocked_sessions: set[str] = set()
-        self._block_counts: dict[str, int] = {}
-        self._lock = asyncio.Lock()
         self._sessionmaker = db.get_sessionmaker(self._db_path)
         self._bodies = PayloadBodyStore.for_workspace(self._db_path.parent)
+        self._transport: Any = None
+
+    def set_transport(self, transport: Any) -> None:
+        """Server composition supplies the shared Go observation owner."""
+        self._transport = transport
 
     @classmethod
     def for_workspace(cls, workspace: Path) -> "PayloadLogStore":
         return cls(Path(workspace) / ".sessions.db")
 
-
     async def enqueue_completed(
-        self,
-        record: PayloadRecord,
-        summary: PayloadResponseSummary | None,
-        duration_ms: int | None,
-        error: str | None = None,
+        self, record: PayloadRecord, summary: PayloadResponseSummary | None,
+        duration_ms: int | None, error: str | None = None,
     ) -> None:
-        async with self._lock:
-            if record.session_id in self._blocked_sessions:
-                return
-            queue = self._queues.get(record.session_id)
-            if queue is None:
-                queue = asyncio.Queue()
-                self._queues[record.session_id] = queue
-                self._workers[record.session_id] = asyncio.create_task(
-                    self._worker(record.session_id, queue)
-                )
-            queue.put_nowait(("completed", (record, summary, duration_ms, error)))
+        def submit() -> Any:
+            payload = asdict(record)
+            payload.update(response=asdict(summary) if summary is not None else None,
+                           duration_ms=duration_ms, error=error)
+            return self._transport.request_sync("payloads/completed", payload, timeout=0.5)
+        if self._transport is None:
+            raise RuntimeError("Go payload transport is not configured")
+        # Provider bodies can be large; serialization and HTTP both stay off-loop.
+        await run_sync_cancellation_safe(submit)
+
+    async def _control(self, operation: str, session_id: str, **values: Any) -> dict[str, Any]:
+        if self._transport is None:
+            raise RuntimeError("Go payload transport is not configured")
+        return await run_async_cancellation_safe(self._transport.request(
+            "payloads/" + operation, {"session_id": session_id, **values}, timeout=None,
+        ))
 
     async def purge_session(self, session_id: str) -> None:
-        await self.block_session(session_id)
-        await self.purge_blocked_session(session_id)
-
-    async def block_session(self, session_id: str) -> None:
-        async with self._lock:
-            self._blocked_sessions.add(session_id)
-            self._block_counts[session_id] = self._block_counts.get(session_id, 0) + 1
-            drain_task = self._drain_tasks.get(session_id)
-            if drain_task is None:
-                drain_task = asyncio.create_task(self.close_session(session_id))
-                self._drain_tasks[session_id] = drain_task
-                drain_task.add_done_callback(
-                    lambda done, sid=session_id: self._forget_drain_task(sid, done)
-                )
-        try:
-            await asyncio.shield(drain_task)
-        except asyncio.CancelledError:
-            await drain_task
-            raise
-
-    def _forget_drain_task(self, session_id: str, task: asyncio.Task[None]) -> None:
-        if self._drain_tasks.get(session_id) is task:
-            self._drain_tasks.pop(session_id, None)
-
-    async def unblock_session(self, session_id: str) -> None:
-        async with self._lock:
-            remaining = self._block_counts.get(session_id, 0) - 1
-            if remaining > 0:
-                self._block_counts[session_id] = remaining
-            else:
-                self._block_counts.pop(session_id, None)
-                self._blocked_sessions.discard(session_id)
-
-    async def purge_blocked_session(self, session_id: str) -> None:
-        await asyncio.to_thread(self._purge_session_sync, session_id)
+        await self._control("purge", session_id)
 
     async def purge_snapshots(self, session_id: str) -> None:
-        await asyncio.to_thread(self._purge_snapshots_sync, session_id)
+        await self._control("purge-snapshots", session_id)
 
     async def purge_snapshots_if_stale(self, session_id: str, cutoff: str) -> bool:
-        return await asyncio.to_thread(
-            self._purge_snapshots_if_stale_sync,
-            session_id,
-            cutoff,
-        )
+        return (await self._control("purge-stale", session_id, cutoff=cutoff))["purged"]
 
     async def purge_metrics_before(self, cutoff: str) -> None:
-        await asyncio.to_thread(self._purge_metrics_before_sync, cutoff)
+        await self._control("purge-metrics", "", cutoff=cutoff)
 
     async def close_session(self, session_id: str) -> None:
-        async with self._lock:
-            queue = self._queues.pop(session_id, None)
-            task = self._workers.pop(session_id, None)
-        if queue is None or task is None:
-            return
-        await queue.join()
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        await self._control("flush", session_id)
 
     async def aclose(self, timeout: float = 5.0) -> None:
-        async def _join_all() -> None:
-            for queue in list(self._queues.values()):
-                await queue.join()
-
-        try:
-            await asyncio.wait_for(_join_all(), timeout=timeout)
-        except TimeoutError:
-            logger.warning("payload log store close timed out")
-        for task in list(self._workers.values()):
-            task.cancel()
-        for task in list(self._workers.values()):
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-        self._queues.clear()
-        self._workers.clear()
-
-    async def _worker(
-        self,
-        session_id: str,
-        queue: asyncio.Queue[tuple[str, Any]],
-    ) -> None:
-        while True:
-            try:
-                op, payload = await asyncio.wait_for(
-                    queue.get(),
-                    timeout=self._worker_idle_timeout_s,
-                )
-            except TimeoutError:
-                async with self._lock:
-                    current_task = asyncio.current_task()
-                    if (
-                        queue.empty()
-                        and self._queues.get(session_id) is queue
-                        and self._workers.get(session_id) is current_task
-                    ):
-                        self._queues.pop(session_id, None)
-                        self._workers.pop(session_id, None)
-                        return
-                continue
-            try:
-                await asyncio.to_thread(self._apply, op, payload)
-            except Exception:
-                logger.warning("payload log write failed", exc_info=True)
-            finally:
-                queue.task_done()
-
+        """The injected transport and accepted writes belong to the Go service."""
+        return None
 
     def list_payloads(
         self,
@@ -467,191 +353,6 @@ class PayloadLogStore:
             )
             s.commit()
             return db.rowcount(result) > 0
-
-
-    def _apply(self, op: str, payload: Any) -> None:
-        if op != "completed":
-            raise ValueError(f"unknown payload write operation: {op}")
-        record, summary, duration_ms, error = payload
-        self._upsert_completed(record, summary, duration_ms, error)
-
-    def _upsert_completed(
-        self,
-        record: PayloadRecord,
-        summary: PayloadResponseSummary | None,
-        duration_ms: int | None,
-        error: str | None,
-    ) -> None:
-        finished_at = record.finished_at or _now_iso()
-        summary_json, prompt_tokens, completion_tokens, cached_tokens = (
-            self._response_values(summary)
-        )
-        next_seq = (
-            sa.select(sa.func.coalesce(sa.func.max(LlmPayload.seq), 0) + 1)
-            .where(LlmPayload.session_id == record.session_id)
-            .scalar_subquery()
-        )
-        with self._sessionmaker() as s:
-            db.lock_session_transaction(s, record.session_id)
-            if db.is_postgresql(s):
-                session_exists = s.execute(
-                    sa.select(SessionRow.id).where(SessionRow.id == record.session_id)
-                ).scalar_one_or_none()
-                if session_exists is None:
-                    return
-            existing_id = s.execute(
-                sa.select(LlmPayload.id).where(
-                    LlmPayload.session_id == record.session_id,
-                    LlmPayload.loop_name == record.loop_name,
-                )
-            ).scalar_one_or_none()
-            if existing_id is not None:
-                s.execute(
-                    sa.delete(PayloadAnnotationRow).where(
-                        PayloadAnnotationRow.payload_id == existing_id
-                    )
-                )
-            self._bodies.write(record.session_id, record.id, record.request_body)
-            if existing_id is not None and existing_id != record.id:
-                self._bodies.delete(record.session_id, str(existing_id))
-            message_count, tools_count = _body_counts(record.request_body)
-            insert_stmt = db.dialect_insert(s)(LlmPayload).values(
-                id=record.id,
-                session_id=record.session_id,
-                loop_name=record.loop_name,
-                chat_run_id=record.chat_run_id,
-                seq=next_seq,
-                model=record.model,
-                request_body_json=None,
-                message_count=message_count,
-                tools_count=tools_count,
-                response_summary_json=summary_json,
-                started_at=record.started_at,
-                finished_at=finished_at,
-                duration_ms=duration_ms,
-                error=error,
-                source=record.source,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                cached_tokens=cached_tokens,
-                request_url=record.request_url,
-                decision_trace_json=(
-                    json.dumps(record.decision_trace, ensure_ascii=False)
-                    if record.decision_trace
-                    else None
-                ),
-            )
-            excluded = insert_stmt.excluded
-            s.execute(
-                insert_stmt.on_conflict_do_update(
-                    index_elements=["session_id", "loop_name"],
-                    set_={
-                        "id": excluded.id,
-                        "chat_run_id": excluded.chat_run_id,
-                        "model": excluded.model,
-                        "request_body_json": excluded.request_body_json,
-                        "response_summary_json": excluded.response_summary_json,
-                        "started_at": excluded.started_at,
-                        "finished_at": excluded.finished_at,
-                        "duration_ms": excluded.duration_ms,
-                        "error": excluded.error,
-                        "source": excluded.source,
-                        "prompt_tokens": excluded.prompt_tokens,
-                        "completion_tokens": excluded.completion_tokens,
-                        "cached_tokens": excluded.cached_tokens,
-                        "request_url": excluded.request_url,
-                        "decision_trace_json": excluded.decision_trace_json,
-                    },
-                )
-            )
-            s.execute(
-                sa.insert(LlmCallMetric).values(
-                    node_id=db.get_host_id(),
-                    stream_duration_ms=record.stream_duration_ms,
-                    id=record.id,
-                    session_id=record.session_id,
-                    loop_name=record.loop_name,
-                    chat_run_id=record.chat_run_id,
-                    model=record.model,
-                    source=record.source,
-                    finished_at=finished_at,
-                    duration_ms=duration_ms,
-                    error=error,
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    cached_tokens=cached_tokens,
-                )
-            )
-            s.commit()
-
-    @staticmethod
-    def _response_values(
-        summary: PayloadResponseSummary | None,
-    ) -> tuple[str | None, int | None, int | None, int | None]:
-        summary_json = (
-            None
-            if summary is None
-            else json.dumps(
-                {
-                    "finish_reason": summary.finish_reason,
-                    "usage": summary.usage,
-                    "content_len": summary.content_len,
-                },
-                ensure_ascii=False,
-            )
-        )
-        usage = summary.usage if summary is not None and summary.usage else {}
-        prompt_tokens = token_count(usage.get("prompt_tokens"))
-        completion_tokens = token_count(usage.get("completion_tokens"))
-        return (
-            summary_json,
-            prompt_tokens,
-            completion_tokens,
-            summary.cached_tokens if summary is not None else None,
-        )
-
-    def _purge_session_sync(self, session_id: str) -> None:
-        with self._sessionmaker() as s:
-            s.execute(sa.delete(LlmPayload).where(LlmPayload.session_id == session_id))
-            s.execute(
-                sa.delete(LlmCallMetric).where(LlmCallMetric.session_id == session_id)
-            )
-            s.commit()
-        self._bodies.purge_session(session_id)
-
-    def _purge_snapshots_sync(self, session_id: str) -> None:
-        with self._sessionmaker() as s:
-            s.execute(sa.delete(LlmPayload).where(LlmPayload.session_id == session_id))
-            s.commit()
-        self._bodies.purge_session(session_id)
-
-    def _purge_snapshots_if_stale_sync(self, session_id: str, cutoff: str) -> bool:
-        session_is_stale = sa.exists(
-            sa.select(SessionRow.id).where(
-                SessionRow.id == session_id,
-                SessionRow.is_pinned.is_(False),
-                SessionRow.updated_at < cutoff,
-            )
-        )
-        with self._sessionmaker() as s:
-            result = s.execute(
-                sa.delete(LlmPayload).where(
-                    LlmPayload.session_id == session_id,
-                    session_is_stale,
-                )
-            )
-            s.commit()
-            purged = db.rowcount(result) > 0
-        if purged:
-            self._bodies.purge_session(session_id)
-        return purged
-
-    def _purge_metrics_before_sync(self, cutoff: str) -> None:
-        with self._sessionmaker() as s:
-            s.execute(
-                sa.delete(LlmCallMetric).where(LlmCallMetric.finished_at < cutoff)
-            )
-            s.commit()
 
 
     def query_cache_stats(

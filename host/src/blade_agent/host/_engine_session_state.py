@@ -783,7 +783,6 @@ class EngineSessionStateMixin:
             )
         resources = getattr(self, "_resources", None)
         deleted = group_runtime_state is not None
-        retain_payload_block = False
         try:
             if resources is not None:
                 await resources.cancel_session(session_id)
@@ -797,10 +796,10 @@ class EngineSessionStateMixin:
                 except Exception:
                     logger.warning("删除 Session runtime 状态失败，保留残留文件: %s", session_id, exc_info=True)
             await self._execution_runtime.drop_session_async(session_id)
-            await self._payload_log_store.block_session(session_id)
+            await self._payload_log_store.close_session(session_id)
 
             async def finish_delete() -> bool:
-                nonlocal deleted, retain_payload_block
+                nonlocal deleted
                 from .sessions.anonymous import anonymous_session_id
                 session = await asyncio.to_thread(self._session_manager.index.get, session_id)
                 if session is not None and anonymous_session_id(session.user_id) == session_id:
@@ -815,7 +814,6 @@ class EngineSessionStateMixin:
                     if resources is not None:
                         await resources.purge_session_meta(session_id)
                         resources.forget_session(session_id)
-                retain_payload_block = True
                 return deleted
 
             pending_delete = asyncio.create_task(finish_delete())
@@ -826,8 +824,6 @@ class EngineSessionStateMixin:
                 await _drain(pending_delete)
                 raise
         finally:
-            if not retain_payload_block:
-                await self._payload_log_store.unblock_session(session_id)
             if not deleted and resources is not None:
                 resources.uncancel_session(session_id)
 

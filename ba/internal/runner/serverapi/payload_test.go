@@ -58,6 +58,7 @@ func TestPayloadDeliveryHasBoundedFailureCost(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			api.EnablePluginGateway(reporting.URL)
 			ctx, cancel := context.WithCancel(llm.WithCallIdentity(context.Background(), llm.CallIdentity{SessionID: "s1", UserID: "u", RunID: "run", LoopName: "root"}))
 			defer cancel()
 			if test.cancelOnReport {
@@ -139,6 +140,7 @@ func TestPayloadObservationNeverSendsCredentialHeadersOrSecretURL(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	api.EnablePluginGateway(reporting.URL)
 	model := llm.New()
 	model.Observe = api.RecordLLMAttempt
 	ctx := llm.WithCallIdentity(context.Background(), llm.CallIdentity{SessionID: "s1", UserID: "u", RunID: "run", LoopName: "root", Source: "sdk"})

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -12,6 +13,7 @@ from blade_agent.host.engine import Engine
 from blade_agent.host.llm import EngineConfig
 from blade_agent.host.sandbox import SandboxCreateError
 from blade_agent.host.sessions import PayloadRecord
+from tests._helpers.payloads import go_payload_store, go_payload_url  # noqa: F401
 
 
 class _StubLLM:
@@ -27,6 +29,7 @@ def _make_engine(tmp_path: Path) -> Engine:
     )
     from tests._helpers.history import bind_offline_history
     bind_offline_history(engine.session_manager, maintenance_owner=engine)
+    engine._payload_log_store.set_transport(SimpleNamespace(request=AsyncMock(return_value={"ok": True})))
     return engine
 
 
@@ -69,6 +72,8 @@ async def test_delete_session_async_calls_drop_session_async(tmp_path: Path, mon
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("offline_model_metadata")
+@pytest.mark.process
+@pytest.mark.usefixtures("go_payload_store")
 async def test_delete_session_failure_restores_payload_logging(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -107,7 +112,6 @@ async def test_delete_session_failure_restores_payload_logging(
     )
     await engine._payload_log_store.enqueue_completed(after_failure, None, 1)
     await engine._payload_log_store.close_session(session_id)
-    assert session_id not in engine._payload_log_store._blocked_sessions
     [snapshot] = engine._payload_log_store.list_payloads(session_id)
     detail = engine._payload_log_store.get_payload(session_id, snapshot["id"])
     assert detail is not None
@@ -126,11 +130,10 @@ async def test_delete_session_cancellation_restores_payload_logging(
     block_started = asyncio.Event()
 
     async def block_until_cancelled(blocked_session_id: str) -> None:
-        engine._payload_log_store._blocked_sessions.add(blocked_session_id)
         block_started.set()
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(engine._payload_log_store, "block_session", block_until_cancelled)
+    monkeypatch.setattr(engine._payload_log_store, "close_session", block_until_cancelled)
 
     deletion = asyncio.create_task(engine.delete_session_async(session_id))
     try:
@@ -144,7 +147,6 @@ async def test_delete_session_cancellation_restores_payload_logging(
         await asyncio.gather(deletion, return_exceptions=True)
 
     assert engine.get_session(session_id) is not None
-    assert session_id not in engine._payload_log_store._blocked_sessions
 
 
 @pytest.mark.asyncio
@@ -167,12 +169,12 @@ async def test_delete_session_async_concurrent_same_session(tmp_path: Path, monk
             raise HTTPException(409, "会话正在执行其他操作，请稍后重试") from error
     monkeypatch.setattr(engine.runner, "maintain_session", service_conflict)
     entered, release = asyncio.Event(), asyncio.Event()
-    block = engine._payload_log_store.block_session
+    block = engine._payload_log_store.close_session
     async def hold_before_commit(sid):
         await block(sid)
         entered.set()
         await release.wait()
-    monkeypatch.setattr(engine._payload_log_store, "block_session", hold_before_commit)
+    monkeypatch.setattr(engine._payload_log_store, "close_session", hold_before_commit)
     history = engine.session_manager.history_dir(session_id) / "session.jsonl"
     first = asyncio.create_task(engine.delete_session_async(session_id))
     try:

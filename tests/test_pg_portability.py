@@ -26,6 +26,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from tests._helpers.payloads import go_payload_store, go_payload_url, write_payload_sync, purge_payload_sync  # noqa: F401
 
 import pytest
 
@@ -723,7 +724,8 @@ def test_agent_biz_role_roundtrip(tmp_path: Path) -> None:
     assert store.list_for_user("u1") == []
 
 
-def test_payload_annotation_crud_and_purge_cascade(tmp_path: Path) -> None:
+@pytest.mark.process
+def test_payload_annotation_crud_and_purge_cascade(tmp_path: Path, go_payload_store) -> None:  # noqa: F811
     from blade_agent.host.sessions.payload_log_store import (
         PayloadLogStore,
         PayloadRecord,
@@ -742,7 +744,7 @@ def test_payload_annotation_crud_and_purge_cascade(tmp_path: Path) -> None:
         request_body={"messages": []},
         started_at=datetime.now(timezone.utc).isoformat(),
     )
-    store._upsert_completed(  # noqa: SLF001
+    write_payload_sync(store,   # noqa: SLF001
         record,
         PayloadResponseSummary(
             finish_reason="stop",
@@ -776,7 +778,7 @@ def test_payload_annotation_crud_and_purge_cascade(tmp_path: Path) -> None:
 
     annotation2 = store.create_annotation("pl-1", anchor_text="hello2", comment="c2")
     assert annotation2 is not None
-    store._purge_session_sync("s1")
+    purge_payload_sync(store, "s1")
     assert store.list_payloads("s1") == []
     assert store.list_annotations("pl-1") == []
 
@@ -789,7 +791,10 @@ def test_payload_annotation_crud_and_purge_cascade(tmp_path: Path) -> None:
         request_body={"messages": []},
         started_at=datetime.now(timezone.utc).isoformat(),
     )
-    store._upsert_completed(late_record, None, 1, None)  # noqa: SLF001
+    import httpx
+    with pytest.raises(httpx.HTTPStatusError) as missing:
+        write_payload_sync(store, late_record, None, 1, None)
+    assert missing.value.response.status_code == 404
     assert store.list_payloads("s1") == []
     assert store.query_cache_stats(
         "2026-01-01T00:00:00+00:00",
