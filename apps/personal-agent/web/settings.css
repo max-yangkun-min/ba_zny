@@ -2,7 +2,7 @@
 .modal.settings-dialog {
   --settings-surface:var(--color-card); --settings-line:var(--color-line);
   --settings-input:var(--color-canvas); --settings-hover:color-mix(in srgb,var(--color-copy) 8%,var(--color-card));
-  --settings-success:#27764b; --settings-danger:#c43d4b;
+  --settings-success:#9cd3b3; --settings-danger:#f0a0a6;
   width:min(1120px,calc(100vw - 64px),calc((100dvh - 64px) * 4 / 3));
   height:min(840px,calc(100dvh - 64px)); max-height:none; padding:0;
   grid-template-columns:28% minmax(0,1fr); grid-template-rows:84px minmax(0,1fr);
