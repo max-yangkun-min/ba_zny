@@ -1,3 +1,4 @@
+import { activityConversation } from './activity';
 import { desktop } from './Desktop';
 import { ChatMenu, type ChatMode } from './ChatMenu';
 import { useConnectionRecovery } from './useConnectionRecovery';
@@ -206,7 +207,7 @@ function Workspace({ user }: { user: Profile }) {
         if (event.data.kind === 'push') invalidate('pushTokens');
         if (event.data.kind === 'channel') invalidate('channelEvents');
         if (event.data.kind === 'state') { invalidate('snapshot'); invalidate('question'); invalidate('artifacts'); invalidate('workDetail'); invalidate('workDebugEntries'); }
-        if (event.data.kind === 'debug') { invalidate('debug'); invalidate('taskProgress'); invalidate('workDetail'); invalidate('workDebugEntries'); }
+        if (event.data.kind === 'debug') { invalidate('debug'); invalidate('taskProgress'); invalidate('snapshot'); invalidate('workDetail'); invalidate('workDebugEntries'); }
       },
       onConnectionStateChange: state => setConnection(state.state),
       onError: err => { setConnection('error'); if (err.data?.code === 'UNAUTHORIZED') void client.invalidateQueries({ queryKey: ['profile'] }); },
@@ -432,9 +433,11 @@ function Workspace({ user }: { user: Profile }) {
     </main>
     {page === 'artifacts' && <Suspense fallback={<div className="empty"><LoaderCircle className="spin" size={24} /><p>正在加载生成内容</p></div>}><Artifacts hidden={!!fullArtifact} onOpen={setFullArtifact} /></Suspense>}
     {panelOpen && <aside id="activity-panel" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); closeActivity(); } }} aria-label="活动" className="right-panel open"><button ref={activityClose} className="panel-close" aria-label="关闭活动面板" onClick={closeActivity}><X size={18} /></button><div className="activity-list"><div className="activity-heading">活动<span>{activityItems.filter(t => ['queued','running','waiting'].includes(t.status)).length} 项进行中</span></div>{!activityItems.length && <div className="activity-empty">任务进展会留在这里。</div>}{[...groups].map(([day, tasks]) => <section key={day}><h3 className="activity-day">{day}</h3>{tasks.map(task => {
-      const activity = data?.conversations.find(c => c.taskId === task.id)?.activity;
+      const conversation = activityConversation(task, data?.conversations ?? []);
+      const activity = conversation?.activity;
+      const description = conversation?.lastToolDescription || TASK_LABELS[task.status];
       const running = task.status === 'running' && !reconnecting && activity?.phase !== 'reconnecting';
-      return <button className={`activity ${selectedTask?.id === task.id || selectedWork?.id === task.id ? 'selected' : ''}`} key={task.id} onClick={() => task.work ? setSelectedWork(task.work) : openTask(task)}><div className="activity-icon">{running ? <WorkingDots /> : task.status === 'succeeded' ? <Check size={17} /> : ['stopped', 'failed'].includes(task.status) ? <CircleDot size={16} /> : <Clock3 size={17} />}</div><div><strong title={task.title}>{task.title}</strong><p>{task.status === 'running' ? reconnecting || activity?.phase === 'reconnecting' ? '正在重新连接' : activity?.detail || activity?.description || '正在处理' : TASK_LABELS[task.status]}</p><time dateTime={task.updatedAt} title={new Date(task.updatedAt).toLocaleString('zh-CN')}>{time(task.updatedAt)}</time></div></button>;
+      return <button className={`activity ${selectedTask?.id === task.id || selectedWork?.id === task.id ? 'selected' : ''}`} key={task.id} onClick={() => task.work ? setSelectedWork(task.work) : openTask(task)}><div className="activity-icon" aria-label={TASK_LABELS[task.status]} title={TASK_LABELS[task.status]}>{running ? <WorkingDots /> : task.status === 'succeeded' ? <Check size={17} /> : ['stopped', 'failed'].includes(task.status) ? <CircleDot size={16} /> : <Clock3 size={17} />}</div><div><strong title={task.title}>{task.title}</strong><p title={description}>{description}</p><time dateTime={task.updatedAt} title={new Date(task.updatedAt).toLocaleString('zh-CN')}>{time(task.updatedAt)}</time></div></button>;
     })}</section>)}<div className="right-footer">一个会话，持续跟进。</div></div></aside>}
     {browserOpen && <BrowserPanel key={browser!.conversationId} browser={browser!} onClose={() => setBrowser(null)} />}
     {page === 'goals' && !fullArtifact && <Goals onTask={openTask} onPreview={setPreview} onArrange={text => { openChat(); setText(text); textarea.current?.focus(); }} />}

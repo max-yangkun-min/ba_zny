@@ -457,7 +457,22 @@ export class Store {
     return this.all<any>('SELECT * FROM debug WHERE owner=? AND conversation_id=? AND id<? ORDER BY id DESC LIMIT 100', owner, conversationId, before).reverse().map(r => ({ id: r.id, conversationId: r.conversation_id, kind: r.kind, data: JSON.parse(r.data), createdAt: r.created_at }));
   }
   snapshot(owner: string): Snapshot {
-    const conversations = this.all<ConversationRow>("SELECT * FROM conversations WHERE owner=? AND role IN ('main','worker') ORDER BY created_at", owner).map<Conversation>(r => ({ id: r.id, taskId: r.task_id, title: r.title, status: r.status, error: r.error, baUrl: r.ba_id ? `${this.config.baUrl}/chat/${encodeURIComponent(r.ba_id)}` : null }));
+    // Read only the last useful tool intent through the conversation index, including finished tasks.
+    const toolArgs = `CASE WHEN json_valid(json_extract(tool.value,'$.arguments'))
+      THEN json_extract(tool.value,'$.arguments') ELSE '{}' END`;
+    const conversations = this.all<ConversationRow & { last_tool_intent: string | null }>(`SELECT c.*,
+      (SELECT json_object('lastToolDescription',json_extract(${toolArgs},'$.description'),'lastToolSequence',d.id) FROM debug d, json_each(d.data,'$.tools') tool
+       WHERE c.task_id IS NOT NULL AND d.owner=c.owner AND d.conversation_id=c.id AND d.kind='assistant'
+         AND tool.type='object' AND json_type(${toolArgs},'$.description')='text'
+         AND length(trim(json_extract(${toolArgs},'$.description')))>0
+       ORDER BY d.id DESC,tool.key DESC LIMIT 1) AS last_tool_intent
+      FROM conversations c WHERE c.owner=? AND c.role IN ('main','worker') ORDER BY c.created_at`, owner)
+      .map<Conversation>(r => {
+        const intent = r.last_tool_intent ? JSON.parse(r.last_tool_intent) : {};
+        return { id: r.id, taskId: r.task_id, title: r.title, status: r.status, error: r.error,
+          ...intent, lastToolDescription: intent.lastToolDescription?.trim() || undefined,
+          baUrl: r.ba_id ? `${this.config.baUrl}/chat/${encodeURIComponent(r.ba_id)}` : null };
+      });
     return { messages: this.messages(owner), tasks: this.tasks(owner), works: this.work.summaries(owner), conversations, cursor: this.cursor(owner) };
   }
   close() { this.statements.clear(); this.db.close(); }
