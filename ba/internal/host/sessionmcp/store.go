@@ -33,6 +33,9 @@ type ConfigProvider interface {
 }
 type packageKey struct{ Root, Digest, Plugin string }
 type Store struct {
+	ManagedConnector   string
+	ManagedAdmission   func(context.Context, pluginconfig.Identity, Admission, Purpose) (Admission, error)
+	ManagedToolCheck   func(context.Context, pluginconfig.Identity, string, map[string]any) error
 	connectorLockOnce  sync.Once
 	connectorLockSlots chan struct{}
 	packageMu          sync.Mutex
@@ -125,7 +128,7 @@ func (s *Store) List(ctx context.Context, id Identity) ([]Entry, error) {
 			continue
 		}
 		for _, admitted := range sources {
-			entries = append(entries, Entry{ID: admitted.ID, Description: admitted.Description, Status: admitted.Status, Entities: admitted.Mentions != nil && admitted.Context != nil && admitted.Mentions.Server == admitted.Server && admitted.Context.Server == admitted.Server, DisplayName: admitted.DisplayName})
+			entries = append(entries, Entry{ID: admitted.ID, Description: admitted.Description, Status: admitted.Status, Entities: admitted.Mentions != nil && admitted.Context != nil && admitted.Mentions.Server == admitted.Server && admitted.Context.Server == admitted.Server, DisplayName: admitted.DisplayName, PublicBinding: admitted.PublicBinding, IsolateDiscoveryFailure: admitted.IsolateDiscoveryFailure})
 		}
 	}
 	if id.SessionID == "user:"+id.UserID {
@@ -381,8 +384,10 @@ func (s *Store) pluginSourcesFromPackage(ctx context.Context, id Identity, plugi
 		if connection != nil {
 			admitted.ConnectionDigest = connection.Digest
 			admitted.ConnectionRevision = connection.Revision
-			admitted.ConnectionState = connection.State
-			admitted.Sensitive = append(admitted.Sensitive, connectionSecrets(connection.State)...)
+			if plugin != s.ManagedConnector {
+				admitted.ConnectionState = connection.State
+				admitted.Sensitive = append(admitted.Sensitive, connectionSecrets(connection.State)...)
+			}
 		}
 		if catalog {
 			admitted.Revision = "catalog:" + digest
@@ -391,6 +396,12 @@ func (s *Store) pluginSourcesFromPackage(ctx context.Context, id Identity, plugi
 			admitted = s.Hosted(ctx, org, admitted)
 			if status != "可用" {
 				admitted.Status = status
+			}
+		}
+		if plugin == s.ManagedConnector && s.ManagedAdmission != nil {
+			admitted, err = s.ManagedAdmission(ctx, pluginconfig.Identity{OrgID: org, UserID: id.UserID}, admitted, purpose)
+			if err != nil {
+				return nil, err
 			}
 		}
 		sources = append(sources, admitted)

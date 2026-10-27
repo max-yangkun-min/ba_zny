@@ -37,6 +37,38 @@ function questionResult<T>(action: () => T): T {
 }
 export function createRouter(engine: Engine) {
   return t.router({
+    connectorDeviceAuthorization: authenticated.query(async ({ ctx }) => {
+      return engine.blade.client(ctx.owner).connectors.authorization('connector.builtin.feishu');
+    }),
+    connectorAuthorizationPlan: authenticated.input(z.object({ capabilities: z.array(z.string().max(100)).max(512) })).mutation(async ({ ctx, input }) => {
+      return engine.blade.client(ctx.owner).connectors.authorizationPlan('connector.builtin.feishu', input.capabilities);
+    }),
+    connectorDiagnostics: authenticated.query(async ({ ctx }) => {
+      return engine.blade.client(ctx.owner).connectors.diagnostics('connector.builtin.feishu');
+    }),
+    authorizeDeviceConnector: authenticated.input(z.object({
+      action: z.enum(['authorize', 'permissions', 'app', 'user', 'poll', 'finish', 'bind', 'cancel', 'check', 'pause', 'resume']),
+      capabilities: z.array(z.string().max(100)).max(512).optional(),
+      attempt_id: z.string().max(200).optional(),
+      enable: z.boolean().optional(),
+    })).mutation(async ({ ctx, input }) => {
+      const client = engine.blade.client(ctx.owner);
+      const name = 'connector.builtin.feishu';
+      if (input.action === 'bind') {
+        // Subscription setup is independent of user-reading authorization and
+        // BA enablement. SW checks the actual bot receiving capability.
+        if (!engine.config.publicUrl) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: '请先由管理员配置 PA 对外地址。' });
+        const label = '飞书机器人';
+        const existing = engine.store.pushTokens(ctx.owner).find(item => item.label === label && item.enabled && item.token);
+        const token = existing?.token ?? engine.store.createPushToken(ctx.owner, label).token;
+        return client.connectors.authorize(name, 'bind', `${engine.config.publicUrl.replace(/\/$/, '')}/api/push/${token}`);
+      }
+      return client.connectors.authorize(name, input.action, undefined, {
+        ...(input.capabilities ? { capabilities: input.capabilities } : {}),
+        ...(input.attempt_id ? { attempt_id: input.attempt_id } : {}),
+        ...(input.enable !== undefined ? { enable: input.enable } : {}),
+      });
+    }),
     connectorCard: authenticated.input(z.object({ messageId: z.uuid() })).query(({ ctx, input }) => readConnectorCard(engine, ctx.owner, input.messageId)),
     completeConnectorCard: authenticated.input(z.object({ messageId: z.uuid() })).mutation(({ ctx, input }) => completeConnectorCard(engine, ctx.owner, input.messageId)),
     cancelConnectorAuthorization: authenticated.input(z.object({ authorizationId: z.uuid() })).mutation(async ({ ctx, input }) => {

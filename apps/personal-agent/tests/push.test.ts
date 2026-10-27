@@ -33,7 +33,7 @@ async function makeApp(users: { id: string; name: string }[]) {
   bootstrap.close();
   const { app, engine, store } = await createApp(testConfig({ dataDir, publicUrl: 'http://pa.test' }));
   engine.blade.connect = async () => { throw new Error('offline test'); };
-  return { app, engine, store, cleanup: async () => { await app.close(); rmSync(dataDir, { recursive: true, force: true }); } };
+  return { app, engine, store, dataDir, cleanup: async () => { await app.close(); rmSync(dataDir, { recursive: true, force: true }); } };
 }
 
 function routePending(store: Store, engine: Engine) {
@@ -436,6 +436,112 @@ test('oversized event data and raw are rejected before persistence', async () =>
   } finally { await cleanup(); }
 });
 
+test('SW reply references survive persistence and reach Agent Context without raw payloads', async () => {
+  const { app, engine, store, cleanup } = await makeApp([{ id: 'u1', name: '用户一' }]);
+  try {
+    const url = `/api/push/${store.createPushToken('u1', '').token}`;
+    const payload = body({
+      source: 'superwork:connection', account_id: 'feishu-bot:app', platform: 'feishu',
+      connection_id: 'sw-connection', app_id: 'cli_current', subscription_id: 'subscription', thread_id: 'thread',
+      reply_to_message_id: 'original-message', root_message_id: 'root-message',
+      raw: { credentials: 'must-not-reach-context', _pa_event_references: {connectionId:'forged'} },
+    });
+    assert.equal((await app.inject({method:'POST',url,payload})).statusCode, 200);
+    const event = store.pendingPushes('u1')[0].event;
+    assert.equal(event.connectionId, 'sw-connection');
+    assert.equal(event.appId, 'cli_current');
+    assert.equal(event.subscriptionId, 'subscription');
+    assert.equal(event.threadId, 'thread');
+    assert.equal(event.replyToMessageId, 'original-message');
+    assert.equal(event.rootMessageId, 'root-message');
+    const { pushEventData } = await import('../server/push-delivery.js');
+    const context = pushEventData('superwork:connection', event);
+    assert.equal(context.connectionId, 'sw-connection');
+    assert.equal(context.appId, 'cli_current');
+    assert.equal(context.referenceScopeStatus, 'known');
+    assert.deepEqual(context.referenceScope, {connection_id:'sw-connection',app_id:'cli_current'});
+    assert.equal(context.replyToMessageId, 'original-message');
+    assert.equal('raw' in context, false);
+    assert.equal(JSON.stringify(context).includes('must-not-reach-context'), false);
+    const replay = await app.inject({method:'POST',url,payload});
+    assert.deepEqual(replay.json(), {stored:0,duplicates:1,skipped:0});
+  } finally { await cleanup(); }
+});
+
+test('SW reference identifiers are bounded and cannot be supplied through raw', async () => {
+  const { app, store, cleanup } = await makeApp([{ id: 'u1', name: '用户一' }]);
+  try {
+    const url = `/api/push/${store.createPushToken('u1', '').token}`;
+    assert.equal((await app.inject({method:'POST',url,payload:body({connection_id:'x'.repeat(201)})})).statusCode,400);
+    assert.equal((await app.inject({method:'POST',url,payload:body({raw:{appId:'cli_forged',app_id:'cli_forged',_pa_event_references:{connectionId:'forged',appId:'cli_forged'}}})})).statusCode,200);
+    assert.equal(store.pendingPushes('u1')[0].event.connectionId, undefined);
+    assert.equal(store.pendingPushes('u1')[0].event.appId, undefined);
+  } finally { await cleanup(); }
+});
+
+test('Feishu source scope survives reopening and is projected into the actual event batch', async () => {
+  const { app, store, dataDir, cleanup } = await makeApp([{id:'u1',name:'用户一'}]);
+  try {
+    const url = `/api/push/${store.createPushToken('u1', '').token}`;
+    const payload = body({source:'superwork:scope',platform:'feishu',message_id:'om_scoped',connection_id:'sw-connection',app_id:'cli_current',chat_id:'oc_shared',reply_to_message_id:'om_parent'});
+    assert.equal((await app.inject({method:'POST',url,payload})).statusCode,200);
+    const restored = new Store(dataDir, {baUrl:TEST_BA_URL});
+    try {
+      const pending = restored.pendingPushes('u1');
+      assert.equal(pending[0].event.appId, 'cli_current');
+      assert.equal(pending[0].event.connectionId, 'sw-connection');
+      const { planPushes } = await import('../server/push-delivery.js');
+      const turns = planPushes('u1', 'main', pending, Date.now()+10_000);
+      const events = (turns[0].contextAttachments[0].data as {events:Record<string,unknown>[]}).events;
+      assert.equal(events[0].referenceScopeStatus,'known');
+      assert.deepEqual(events[0].referenceScope,{connection_id:'sw-connection',app_id:'cli_current'});
+      assert.equal(events[0].chatId,'oc_shared');
+      assert.equal(events[0].replyToMessageId,'om_parent');
+      assert.equal('raw' in events[0],false);
+    } finally { restored.close(); }
+  } finally { await cleanup(); }
+});
+
+test('legacy Feishu events remain unknown without rewriting history or upgrading references on replay', async () => {
+  const { app, store, cleanup } = await makeApp([{id:'u1',name:'用户一'}]);
+  try {
+    const url = `/api/push/${store.createPushToken('u1','').token}`;
+    const payload = body({source:'superwork:old',platform:'feishu',message_id:'om_legacy',content:'历史原文',connection_id:'old-connection'});
+    assert.equal((await app.inject({method:'POST',url,payload})).statusCode,200);
+    // This is the persisted shape from before app_id was part of ingress.
+    const legacyRaw = JSON.stringify({_pa_event_references:{connectionId:'old-connection'},app_id:'cli_untrusted_raw',sender:{name:'旧员工'}});
+    store.run('UPDATE channel_events SET raw=? WHERE message_id=?',legacyRaw,'om_legacy');
+    const history = store.channelEvents('u1');
+    const before = store.get<{raw:string,status:string}>('SELECT raw,status FROM channel_events WHERE message_id=?','om_legacy')!;
+    const { pushEventData } = await import('../server/push-delivery.js');
+    const projected = pushEventData('superwork:old',store.pendingPushes('u1')[0].event);
+    assert.equal(projected.referenceScopeStatus,'unknown');
+    assert.equal('referenceScope' in projected,false);
+    assert.equal(projected.appId,undefined);
+    assert.equal(projected.connectionId,'old-connection');
+    const replay = await app.inject({method:'POST',url,payload:{...payload,connection_id:'new-connection',app_id:'cli_current'}});
+    assert.deepEqual(replay.json(),{stored:0,duplicates:1,skipped:0});
+    assert.deepEqual(store.get('SELECT raw,status FROM channel_events WHERE message_id=?','om_legacy'),before);
+    assert.deepEqual(store.channelEvents('u1'),history);
+    assert.equal(store.pendingPushes('u1').length,1);
+  } finally { await cleanup(); }
+});
+
+test('Feishu source identifiers are validated and incomplete scope is explicitly unknown', async () => {
+  const { app, store, cleanup } = await makeApp([{id:'u1',name:'用户一'}]);
+  try {
+    const url = `/api/push/${store.createPushToken('u1','').token}`;
+    for (const invalid of [{app_id:'x'.repeat(201)},{app_id:'cli_bad\nvalue'},{connection_id:'bad connection'}]) {
+      assert.equal((await app.inject({method:'POST',url,payload:body({platform:'feishu',...invalid})})).statusCode,400);
+    }
+    assert.equal((await app.inject({method:'POST',url,payload:body({platform:'feishu',app_id:'cli_known'})})).statusCode,200);
+    const { pushEventData } = await import('../server/push-delivery.js');
+    const projected = pushEventData('ci',store.pendingPushes('u1')[0].event);
+    assert.equal(projected.appId,'cli_known');
+    assert.equal(projected.referenceScopeStatus,'unknown');
+    assert.equal('referenceScope' in projected,false);
+  } finally { await cleanup(); }
+});
 
 test('a new user starts with one enabled default endpoint', async () => {
   const { store, cleanup } = await makeStore();

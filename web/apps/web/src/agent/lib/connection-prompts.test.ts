@@ -17,19 +17,13 @@ describe("connection prompts", () => {
     expect(prompt).not.toContain("/api/connections")
   })
 
-  it("guides first-time Feishu configuration and login", () => {
+  it("uses the managed Feishu connection page", () => {
     const prompt = getConnectionPrompt("feishu")
-    expect(prompt).toContain("lark-cli auth status")
-    expect(prompt).toContain("lazy_tool_search")
-    expect(prompt).toContain("lazy_tool_run 调用 platform:background/logs，传入 task_id 和 tail=80")
-    expect(prompt).not.toContain("blade bg")
-    expect(prompt).toContain("不会在聊天中索取 App Secret")
-    expect(prompt).toContain("lark-cli auth login --recommend --no-wait --json")
-    expect(prompt).toContain("部署管理员在该沙盒启动前完成 lark-cli config init 配置")
-    expect(prompt).toContain("二维码内容")
-    expect(prompt).toContain("必须立刻停止调用工具")
-    expect(prompt).toContain("不要继续轮询到超时")
-    expect(prompt).not.toContain("npm install")
+    expect(prompt).toContain("/connectors")
+    expect(prompt).toContain("SuperWork")
+    expect(prompt).toContain("机器人")
+    expect(prompt).not.toContain("lark-cli")
+    expect(prompt).not.toContain("device_code")
   })
 
   it("guides WeCom link-based login", () => {

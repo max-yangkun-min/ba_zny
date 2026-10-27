@@ -26,7 +26,16 @@ func (d *Dispatcher) SearchCatalog(ctx context.Context, identity Identity) ([]la
 		if entry.Status == "暂时不可用" {
 			continue
 		}
-		work.Go(func() error {
+		work.Go(func() (failure error) {
+			defer func() {
+				if failure != nil && ctx.Err() == nil && entry.IsolateDiscoveryFailure {
+					// Preserve the binding for the next search to retry. Do not expose
+					// remote errors, which may contain credentials or private URLs.
+					sources[index].Status = "暂时不可用"
+					sources[index].Tools = nil
+					failure = nil
+				}
+			}()
 			var tools []*mcp.Tool
 			if cold, ok := d.authority.(interface {
 				CachedTools(context.Context, Identity, string) ([]*mcp.Tool, bool, error)

@@ -41,6 +41,10 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
     const url = new URL(window.location.href)
     const provider = parseConnectionProvider(url.searchParams.get("connect"))
     if (!provider) return
+    if (provider === "feishu") {
+      navigate("/connectors", { replace: true })
+      return
+    }
     const requestKey = `${sessionId}:${provider}`
     if (connectionPromptsInFlight.has(requestKey)) return
     connectionPromptsInFlight.add(requestKey)
@@ -58,7 +62,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
         )
       })
       .finally(() => connectionPromptsInFlight.delete(requestKey))
-  }, [activeSessionId, connectionStatus, isReady, sessionId])
+  }, [activeSessionId, connectionStatus, isReady, sessionId, navigate])
 
   useEffect(() => {
     let cancelled = false

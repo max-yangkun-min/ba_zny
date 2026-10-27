@@ -64,14 +64,33 @@ type Admission struct {
 	ConnectionDigest    string
 	ConnectionRevision  int64
 	RemoteNetworkPolicy map[string]any
+	FixedArguments      map[string]any
+	PublicBinding       *PublicBinding
+	DeploymentEndpoint  bool
+	// Supplied only by the trusted managed SW binding, never package metadata.
+	ExpandedToolCatalog  bool
+	ManagedArtifactFiles bool
+	// The trusted Host may isolate an optional managed remote's discovery fault.
+	IsolateDiscoveryFailure bool
+}
+
+// PublicBinding contains only the identity that owns external references. It
+// must never contain transport credentials or become injected tool authority.
+type PublicBinding struct {
+	ConnectionID string `json:"connection_id"`
+	AppID        string `json:"app_id,omitempty"`
+	AccountLabel string `json:"account_label,omitempty"`
 }
 
 type Entry struct {
-	Entities    bool   `json:"entities,omitempty"`
-	DisplayName string `json:"display_name,omitempty"`
-	ID          string `json:"id"`
-	Description string `json:"description"`
-	Status      string `json:"status"`
+	// Internal admission policy, never supplied by a public source descriptor.
+	IsolateDiscoveryFailure bool           `json:"-"`
+	PublicBinding           *PublicBinding `json:"public_binding,omitempty"`
+	Entities                bool           `json:"entities,omitempty"`
+	DisplayName             string         `json:"display_name,omitempty"`
+	ID                      string         `json:"id"`
+	Description             string         `json:"description"`
+	Status                  string         `json:"status"`
 }
 
 type Authority interface {
@@ -135,7 +154,7 @@ func invocationMeta(identity Identity, admitted Admission) mcp.Meta {
 		Namespace + "files":               admitted.Files,
 	}
 	if admitted.Connector != nil {
-		if admitted.Connector.Authorization != nil {
+		if admitted.Connector.Authorization != nil && admitted.Connector.Authorization.Type == "browser" {
 			meta[Namespace+"browser_session"] = identity.SessionID
 		}
 		if admitted.RemoteNetworkPolicy != nil {
@@ -299,7 +318,7 @@ func (d *Dispatcher) inspect(ctx context.Context, identity Identity, id string, 
 	if err != nil {
 		return nil, err
 	}
-	tools, err := listToolsWithMeta(ctx, entry.session, invocationMeta(identity, admitted))
+	tools, err := listToolsForAdmission(ctx, entry.session, invocationMeta(identity, admitted), admitted)
 	d.release(identity, admitted, entry, err != nil)
 	if err != nil {
 		return nil, err
@@ -307,6 +326,10 @@ func (d *Dispatcher) inspect(ctx context.Context, identity Identity, id string, 
 	visible := make([]*mcp.Tool, 0, len(tools))
 	for _, tool := range tools {
 		if visibleTool(admitted, tool.Name) && toolVisibleTo(tool, purpose) {
+			hideFixedArguments(tool, admitted.FixedArguments)
+			if admitted.ManagedArtifactFiles {
+				describeArtifactFiles(tool)
+			}
 			redactToolDefinition(tool, admitted.Sensitive)
 			visible = append(visible, tool)
 		}
@@ -381,14 +404,61 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 	if err != nil || len(encoded) > 4<<20 {
 		return nil, errors.New("工具参数不可用或超过上限")
 	}
+	if preparer, ok := d.authority.(interface {
+		PrepareManagedInvocation(context.Context, Identity, Admission, string, map[string]any) (Admission, error)
+	}); ok {
+		var err error
+		admitted, err = preparer.PrepareManagedInvocation(ctx, identity, admitted, name, arguments)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(admitted.FixedArguments) > 0 {
+		arguments, err = withFixedArguments(arguments, admitted.FixedArguments)
+		if err != nil {
+			return nil, err
+		}
+		encoded, err = json.Marshal(arguments)
+		if err != nil {
+			return nil, err
+		}
+	}
+	request, hasFileRequest := ctx.Value(fileRequestKey{}).(FileRequest)
+	hasFileRequest = hasFileRequest && (len(request.Read) > 0 || request.Write != "")
+	if admitted.ManagedArtifactFiles && hasFileRequest {
+		preflight, ok := d.Files.(ArtifactFileAccess)
+		if !ok {
+			return nil, domainError("托管文件传输暂不可用")
+		}
+		if err := preflight.CheckArtifactRequest(ctx, identity, admitted, arguments, request); err != nil {
+			return nil, err
+		}
+	}
 	entry, err := d.acquireForPurpose(ctx, identity, admitted, purpose)
 	if err != nil {
 		return nil, err
 	}
-	tools, err := listToolsWithMeta(ctx, entry.session, invocationMeta(identity, admitted))
+	tools, err := listToolsForAdmission(ctx, entry.session, invocationMeta(identity, admitted), admitted)
 	if err != nil {
 		d.release(identity, admitted, entry, true)
 		return nil, err
+	}
+	var files FileCall
+	if admitted.ManagedArtifactFiles && hasFileRequest {
+		if d.Files == nil {
+			d.release(identity, admitted, entry, false)
+			return nil, domainError("文件服务暂时不可用")
+		}
+		files, err = d.Files.Begin(ctx, identity, admitted, request)
+		if err != nil {
+			d.release(identity, admitted, entry, false)
+			return nil, err
+		}
+		defer files.Close()
+		if _, ok := files.(ArtifactFileCall); !ok {
+			d.release(identity, admitted, entry, false)
+			return nil, domainError("托管文件传输暂不可用")
+		}
 	}
 	allowed := false
 	for _, tool := range tools {
@@ -405,6 +475,16 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 			}
 			if arguments == nil {
 				arguments = map[string]any{}
+			}
+			if adapter, ok := files.(ArtifactFileCall); ok {
+				arguments, err = adapter.Prepare(tool, arguments)
+				if err != nil {
+					break
+				}
+				encoded, err = json.Marshal(arguments)
+				if err != nil {
+					break
+				}
 			}
 			var decoded any
 			_ = json.Unmarshal(encoded, &decoded)
@@ -425,8 +505,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 		}
 		return nil, errors.New("工具未对当前用途开放")
 	}
-	var files FileCall
-	if request, ok := ctx.Value(fileRequestKey{}).(FileRequest); ok && (len(request.Read) > 0 || request.Write != "") {
+	if files == nil && hasFileRequest {
 		if d.Files == nil {
 			d.release(identity, admitted, entry, false)
 			return nil, domainError("文件服务暂时不可用")
@@ -437,6 +516,8 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 			return nil, err
 		}
 		defer files.Close()
+	}
+	if files != nil {
 		admitted.Files = files.Meta()
 		admitted.Sensitive = append(admitted.Sensitive, files.Secrets()...)
 	}
@@ -463,6 +544,11 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 		admitted.Sensitive = append(admitted.Sensitive, connectionSecrets(private)...)
 	}
 	if files != nil && !result.IsError {
+		if adapter, ok := files.(ArtifactFileCall); ok {
+			if err := adapter.Complete(result); err != nil {
+				return nil, err
+			}
+		}
 		metadata, fileErr := files.Finish()
 		if fileErr != nil {
 			return nil, fileErr

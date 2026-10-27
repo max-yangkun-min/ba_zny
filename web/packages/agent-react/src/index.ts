@@ -35,3 +35,5 @@ export type { MarkdownContentProps } from "./chat/markdown/MarkdownContent"
 
 export { TopicAssetSubmitDialog, useTopicAssetSubmissionAccess } from "./components/TopicAssetSubmitDialog"
 export type { TopicAssetSubmitDialogProps } from "./components/TopicAssetSubmitDialog"
+
+export { DeviceConnection } from "./components/DeviceConnection"

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/host/feishu"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 )
@@ -22,6 +23,9 @@ const connectorConnectionPath = "/api/connectors/{name}/connection"
 const connectorVerifyPath = "/api/connectors/{name}/connection:verify"
 
 type connectorHandler struct {
+	cookieName     string
+	resolvePAT     func(context.Context, string, string) (string, error)
+	feishu         *feishu.Broker
 	discoverRemote func(context.Context, string, string) ([]*mcp.Tool, error)
 	config         *pluginConfigHandler
 	dispatcher     *sessionmcp.Dispatcher
@@ -39,7 +43,7 @@ func (h *connectorHandler) packageFor(r *http.Request, id pluginconfig.Identity,
 func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	auth.ApplyCORS(w, r)
 	w.Header().Set("Cache-Control", "no-store")
-	user, _, err := h.config.identity(r.Context(), r)
+	user, claims, err := h.config.identity(r.Context(), r)
 	if err != nil {
 		auth.WriteAuthFailure(w, err)
 		return
@@ -68,6 +72,14 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
 	defer cancel()
 	r = r.WithContext(ctx)
+	if strings.HasSuffix(r.URL.Path, "/files") || r.PathValue("artifact_id") != "" {
+		subject := ""
+		if claims != nil {
+			subject = claims.Sub
+		}
+		h.feishuFiles(w, r, id, subject)
+		return
+	}
 	if r.URL.Path == connectorPackageValidationPath {
 		h.validatePackage(w, r, id)
 		return
@@ -87,6 +99,18 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
+	if strings.HasSuffix(r.URL.Path, "/diagnostics") && name != feishu.Name {
+		writeJSONError(w, http.StatusNotFound, "此连接器暂不提供排查记录")
+		return
+	}
+	if name == feishu.Name && (strings.HasSuffix(r.URL.Path, "/authorization") || strings.HasSuffix(r.URL.Path, "/diagnostics")) {
+		subject := ""
+		if claims != nil {
+			subject = claims.Sub
+		}
+		h.feishuAuthorization(w, r, id, subject)
+		return
+	}
 	if r.Method == http.MethodDelete {
 		if !sessionmcp.ValidConnectorName(name) {
 			writeJSONError(w, 422, "连接器名称无效")
@@ -103,6 +127,31 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	contract, err := pluginconfig.LoadConnectorContract(root)
 	if err != nil || contract.HasScope("global") {
 		configFailure(w, pluginconfig.ErrContract)
+		return
+	}
+	if name == feishu.Name && (r.Method == http.MethodPut || r.Method == http.MethodPost) {
+		if h.feishu == nil {
+			writeJSONError(w, 503, "飞书授权服务暂不可用")
+			return
+		}
+		subject := ""
+		if claims != nil {
+			subject = claims.Sub
+		}
+		token, err := h.feishuPAT(r, subject)
+		if err != nil {
+			feishuFailure(w, err)
+			return
+		}
+		action := "check"
+		if r.Method == http.MethodPut {
+			action = "finish"
+		}
+		if _, err := h.feishu.Authorize(ctx, id, pkg.AuthorizationDigest, token, feishu.Action{Action: action}); err != nil {
+			feishuFailure(w, err)
+			return
+		}
+		h.view(w, r, id, name, root, contract, pkg)
 		return
 	}
 	tool := pkg.Connector.Lifecycle.Verify
@@ -331,7 +380,11 @@ func (h *connectorHandler) revoke(r *http.Request, id pluginconfig.Identity, nam
 			}
 		}
 	}
-	if err := h.config.store.ClearConnection(ctx, id, name); err != nil {
+	clear := func() error { return h.config.store.ClearConnection(ctx, id, name) }
+	if name == feishu.Name && h.feishu != nil {
+		clear = func() error { return h.feishu.Disconnect(ctx, id) }
+	}
+	if err := clear(); err != nil {
 		return err
 	}
 	if logout != nil {

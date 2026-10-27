@@ -11,7 +11,7 @@ import (
 )
 
 func TestConnectorContextUsesGoForRootAndChild(t *testing.T) {
-	entries := `[{"id":"z","display_name":"ERP \"Z\"'","description":"采购 & <订单>","credentials":{"password":"secret"}},{"id":"a","description":"查询"}]`
+	entries := `[{"id":"z","display_name":"ERP \"Z\"'","description":"采购 & <订单>","credentials":{"password":"secret"},"public_binding":{"connection_id":"sw-one","app_id":"app-one","account_label":"Robot \"One\"' & <bot>","pat":"secret-pat","app_secret":"secret-app"}},{"id":"a","description":"查询"}]`
 	failed := false
 	calls := 0
 	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -67,6 +67,9 @@ func TestConnectorContextUsesGoForRootAndChild(t *testing.T) {
 			if atom.Order != 532 || atom.Status != "present" || strings.Contains(content, "secret") || !strings.Contains(content, `name="ERP &quot;Z&quot;&#x27;"`) || !strings.Contains(content, "采购 &amp; &lt;订单&gt;") || strings.Index(content, `source="a"`) > strings.Index(content, `source="z"`) {
 				t.Fatalf("invalid connector context: %+v %s", atom, content)
 			}
+			if !strings.Contains(content, `<binding connection_id="sw-one" app_id="app-one" account_label="Robot &quot;One&quot;&#x27; &amp; &lt;bot&gt;"/>`) {
+				t.Fatalf("missing escaped public identity: %s", content)
+			}
 			raw, _ := json.Marshal(atom.Value.Source)
 			if string(raw) != `{"data":{},"form":"catalog","key":"connected-connectors","kind":"connector-catalog","version":1}` {
 				t.Fatalf("source changed: %s", raw)
@@ -78,6 +81,28 @@ func TestConnectorContextUsesGoForRootAndChild(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("Go queries=%d", calls)
+	}
+	for _, binding := range []string{
+		`{"connection_id":"sw-one","app_id":"app-two"}`,
+		`{"connection_id":"sw-two","app_id":"app-two"}`,
+		`{"connection_id":"sw-two"}`,
+	} {
+		entries = `[{"id":"z","public_binding":` + binding + `}]`
+		atom := c.connectorAtom(context.Background(), lookup)
+		content := atom.Value.Content.(string)
+		if strings.Contains(content, `app_id="app-one"`) || !strings.Contains(content, "<binding ") {
+			t.Fatalf("stale identity: %s", content)
+		}
+		if strings.Contains(binding, "app-two") {
+			if !strings.Contains(content, `app_id="app-two"`) {
+				t.Fatalf("replacement app identity missing: %s", content)
+			}
+		} else if strings.Contains(content, "app_id=") || !strings.Contains(content, "应用身份尚未刷新") {
+			t.Fatalf("unknown application identity hidden: %s", content)
+		}
+		if strings.Contains(binding, "sw-two") && !strings.Contains(content, `connection_id="sw-two"`) {
+			t.Fatalf("replacement connection identity missing: %s", content)
+		}
 	}
 	entries = `[]`
 	if atom := c.connectorAtom(context.Background(), lookup); atom.Status != "absent" {

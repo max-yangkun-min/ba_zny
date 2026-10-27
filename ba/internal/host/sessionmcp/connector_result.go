@@ -60,6 +60,11 @@ func (s *Store) RecordConnectionResult(ctx context.Context, id Identity, admitte
 		return err
 	}
 	identity := pluginconfig.Identity{OrgID: org, UserID: id.UserID}
+	if admitted.Plugin == s.ManagedConnector {
+		// The server owns managed credentials. A sandbox cannot replace them.
+		delete(result.Meta, Namespace+"connection_state")
+		return nil
+	}
 	state, exists := result.Meta[Namespace+"connection_state"]
 	delete(result.Meta, Namespace+"connection_state")
 	if IsLocalConnector(admitted.Plugin) {

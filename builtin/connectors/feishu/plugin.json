@@ -1,0 +1,65 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "feishu",
+  "version": "1.0.0",
+  "description": "通过 SuperWork 管理飞书授权，以专属机器人协作；回复持续接入 PA。",
+  "extensions": {
+    "cn.com.bladeai.agent": {
+      "display_name": "飞书",
+      "connector": {
+        "authorization": {
+          "type": "device",
+          "url": ""
+        },
+        "lifecycle": {
+          "connect": {
+            "server": "feishu",
+            "tool": "connection_connect"
+          },
+          "verify": {
+            "server": "feishu",
+            "tool": "connection_verify"
+          }
+        },
+        "operations": [
+          {
+            "server": "feishu",
+            "tool": "messages_search"
+          },
+          {
+            "server": "feishu",
+            "tool": "messages_read_status"
+          },
+          {
+            "server": "feishu",
+            "tool": "contacts_search"
+          },
+          {
+            "server": "feishu",
+            "tool": "message_send"
+          },
+          {
+            "server": "feishu",
+            "tool": "message_reply"
+          },
+          {
+            "server": "feishu",
+            "tool": "connections_get_capabilities"
+          },
+          {
+            "server": "feishu",
+            "tool": "messages_get"
+          },
+          {
+            "server": "feishu",
+            "tool": "messages_list"
+          },
+          {
+            "server": "feishu",
+            "tool": "operations_get"
+          }
+        ]
+      }
+    }
+  }
+}

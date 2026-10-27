@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/feishu"
+	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 )
@@ -22,10 +24,12 @@ const pluginFilesPath = "/api/plugin-files/{operation}"
 const pluginFileLimit = int64(64 << 20)
 
 type pluginFileService struct {
-	mu      sync.Mutex
-	grants  map[string]*pluginFileGrant
-	Origin  string
-	Resolve func(context.Context, string) (*workspace.PinnedRoot, error)
+	mu              sync.Mutex
+	grants          map[string]*pluginFileGrant
+	Origin          string
+	ManagedBroker   *feishu.Broker
+	ManagedIdentity func(context.Context, string) (pluginconfig.Identity, error)
+	Resolve         func(context.Context, string) (*workspace.PinnedRoot, error)
 }
 type pluginFileGrant struct {
 	call            *pluginFileCall
@@ -98,6 +102,17 @@ func (s *pluginFileService) Begin(ctx context.Context, id sessionmcp.Identity, a
 			c.Close()
 			return nil, errors.New("文件过大")
 		}
+	}
+	if admitted.ManagedArtifactFiles {
+		if admitted.Plugin != feishu.Name || s.ManagedBroker == nil || s.ManagedIdentity == nil {
+			c.Close()
+			return nil, errors.New("托管文件传输暂不可用")
+		}
+		if request.Write != "" {
+			c.output = path.Join("plugin-output", c.callID, request.Write)
+		}
+		context.AfterFunc(callCtx, c.Close)
+		return &managedArtifactCall{pluginFileCall: c, request: request}, nil
 	}
 	expires, _ := callCtx.Deadline()
 	grant := func(operation, name string) map[string]any {

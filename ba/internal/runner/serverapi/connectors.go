@@ -31,7 +31,21 @@ func (c *Client) connectorAtom(ctx context.Context, lookup Lookup) Atom {
 		if name == "" {
 			name = entry.ID
 		}
-		lines = append(lines, fmt.Sprintf(`  <connector source="%s" name="%s">%s</connector>`, attribute.Replace(entry.ID), attribute.Replace(name), text.Replace(entry.Description)))
+		identity := ""
+		if binding := entry.PublicBinding; binding != nil {
+			// Only public identity fields enter Context; credentials stay in the gateway.
+			attrs := []string{}
+			for _, field := range [][2]string{{"connection_id", binding.ConnectionID}, {"app_id", binding.AppID}, {"account_label", binding.AccountLabel}} {
+				if field[1] != "" {
+					attrs = append(attrs, fmt.Sprintf(`%s="%s"`, field[0], attribute.Replace(field[1])))
+				}
+			}
+			identity = "<binding " + strings.Join(attrs, " ") + "/>"
+			if binding.AppID == "" {
+				identity += "应用身份尚未刷新；不可推测归属，可从当前查询结果的 reference_scope 确认。"
+			}
+		}
+		lines = append(lines, fmt.Sprintf(`  <connector source="%s" name="%s">%s%s</connector>`, attribute.Replace(entry.ID), attribute.Replace(name), text.Replace(entry.Description), identity))
 	}
 	lines = append(lines, "</available_connectors>")
 	atom.Status = "present"

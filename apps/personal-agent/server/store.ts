@@ -10,7 +10,7 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash }
 import { EventEmitter } from 'node:events';
 import { messageText } from './message-content.js';
 import type { Artifact, ArtifactCursor, Attachment, AskUserQuestionCard, ConfirmationCard, ConfirmationDefinition, Conversation, DebugEntry, ModelSettings, Profile, Snapshot, Task, TaskStatus, UserMessage } from '../shared/types.js';
-import type { InboundEvent } from './event-payload.js';
+import { storedEventRaw, storedEventReferences, type InboundEvent } from './event-payload.js';
 
 export const id = () => randomUUID();
 export const now = () => new Date().toISOString();
@@ -515,7 +515,7 @@ export class Store {
       `push:${JSON.stringify([owner, source, event.messageId])}`, event.deliveryId, event.accountId, event.platform, event.chatId,
       event.chatType, event.messageId, event.senderId, event.content, event.origin,
       event.occurredAtMs, event.observedAtMs, event.type, event.mentionsMe ? 1 : 0,
-      JSON.stringify(event.raw ?? {}), owner, source, 'push', now());
+      JSON.stringify(storedEventRaw(event)), owner, source, 'push', now());
     const inserted = Number(result.changes) > 0;
     if (inserted) this.event(owner, 'channel');
     return { inserted, id: Number(result.lastInsertRowid) };
@@ -555,13 +555,15 @@ export class Store {
       });
   }
   private rowToEvent(row: any): InboundEvent {
+    const raw = typeof row.raw === 'string' ? JSON.parse(row.raw || '{}') : row.raw;
     return {
+      ...storedEventReferences(raw),
       eventUid: row.event_uid, deliveryId: row.delivery_id, accountId: row.account_id,
       platform: row.platform, chatId: row.chat_id, chatType: row.chat_type, messageId: row.message_id,
       senderId: row.sender_id, content: row.content, origin: row.origin,
       occurredAtMs: row.occurred_at_ms, observedAtMs: row.observed_at_ms, type: row.event_type,
       mentionsMe: Boolean(row.mentions_me),
-      raw: typeof row.raw === 'string' ? JSON.parse(row.raw || '{}') : row.raw,
+      raw,
     };
   }
 

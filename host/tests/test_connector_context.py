@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from blade_agent.host.orchestrator.prompt import PromptBuilder
+from blade_agent.host.prompting.builtin.connectors import render_connector_guidance
 from blade_agent.host.prompting.types import ContextServices, Present
 from blade_agent.host.sessions import MODES, ModeId
 
@@ -35,3 +36,10 @@ async def test_default_catalog_hides_only_resource_entry():
         and '<skill id="beta"' in catalog.value.content
     )
     assert len(prompt.assemble_context.skills) == 3
+
+
+def test_managed_connector_guidance_preserves_reference_ownership():
+    guidance = render_connector_guidance(None)
+    assert "reference_scope" in guidance
+    assert "不可给旧 ID 补上当前身份" in guidance
+    assert "避免重复发送" in guidance

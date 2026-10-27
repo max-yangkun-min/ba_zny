@@ -43,3 +43,16 @@ func TestBrowserAuthorizationRejectsUnsafeURLs(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBuiltinFeishuUsesHostHTTPAndCannotBePersonalDeviceConnector(t *testing.T) {
+	pkg, err := loadConnectorPackage("../../../../builtin/connectors/feishu", "feishu", "builtin")
+	if err != nil {
+		t.Fatal("built-in Feishu disappeared from connector catalog", err)
+	}
+	if len(pkg.Servers) != 1 || pkg.Servers["feishu"].Type != "streamable-http" {
+		t.Fatal("Feishu still executes in sandbox", pkg.Servers)
+	}
+	if _, err := loadConnectorPackage("../../../../builtin/connectors/feishu", "feishu", "personal"); err == nil {
+		t.Fatal("personal connector claimed host-managed authorization")
+	}
+}

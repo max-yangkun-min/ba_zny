@@ -194,7 +194,7 @@ func (c *LocalConnectors) snapshotDirectoryWithBudget(ctx context.Context, paren
 	base := filepath.Join(c.CacheRoot, hex.EncodeToString(owner[:]), name)
 	cached := filepath.Join(base, value)
 	if info, statErr := os.Stat(cached); statErr == nil && info.IsDir() {
-		pkg, err := loadConnectorPackage(cached, slug)
+		pkg, err := loadConnectorPackage(cached, slug, source)
 		if err != nil {
 			return LocalConnector{}, err
 		}
@@ -216,7 +216,7 @@ func (c *LocalConnectors) snapshotDirectoryWithBudget(ctx context.Context, paren
 	if err != nil {
 		return LocalConnector{}, err
 	}
-	pkg, err := loadConnectorPackage(temporary, slug)
+	pkg, err := loadConnectorPackage(temporary, slug, source)
 	if err != nil {
 		return LocalConnector{}, err
 	}
@@ -396,7 +396,7 @@ func connectorFile(root *os.Root, name, target string, mode os.FileMode) (int64,
 	return count, hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func loadConnectorPackage(root, slug string) (*Package, error) {
+func loadConnectorPackage(root, slug, source string) (*Package, error) {
 	pkg, err := LoadConnectorPackage(root, slug)
 	if err != nil {
 		var pathErr *os.PathError
@@ -407,6 +407,9 @@ func loadConnectorPackage(root, slug string) (*Package, error) {
 	}
 	if pkg.Connector == nil {
 		return nil, domainError("连接器包缺少连接声明")
+	}
+	if pkg.Connector.Authorization != nil && pkg.Connector.Authorization.Type == "device" && (source != "builtin" || slug != "feishu") {
+		return nil, domainError("扫码授权仅适用于内置飞书连接器")
 	}
 	return pkg, nil
 }

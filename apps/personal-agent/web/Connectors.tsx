@@ -4,16 +4,8 @@ import { ArrowLeft, Check, ChevronRight, Database, Grid2X2, Link2, LoaderCircle,
 import { api } from './api';
 import './connectors.css';
 import { ConnectorConnection } from './ConnectorConnection';
+import { ConnectorDetailLayout, ConnectorIcon, connectorSourceLabel as sourceLabel, connectorStatusLabel as statusLabel } from './ConnectorDetailLayout';
 import type { Connector } from '../server/connectors';
-
-const statuses: Record<string, string> = { connected: '已连接', disconnected: '未连接', auth_required: '需要登录', error: '连接异常' };
-const statusLabel = (status: string) => statuses[status] ?? '状态待确认';
-const sourceLabel = (source: string) => ({ personal: '个人连接器', builtin: '内置连接器' })[source] ?? '应用连接器';
-
-function ConnectorIcon({ connector, large = false }: { connector: Connector; large?: boolean }) {
-  const hue = [...connector.name].reduce((n, c) => n + c.charCodeAt(0), 0) % 360;
-  return <span className={`connector-icon ${large ? 'large' : ''}`} style={{ background: `hsl(${hue} 25% 24%)`, color: `hsl(${hue} 65% 80%)` }} aria-hidden="true">{(connector.display_name || connector.name).slice(0, 1).toUpperCase()}</span>;
-}
 
 export function Connectors() {
   const cache = useQueryClient();
@@ -31,14 +23,10 @@ export function Connectors() {
   return <section className="connector-settings">
     {selected ? <>
       <button ref={back} className="settings-back" onClick={() => setSelectedName(null)}><ArrowLeft size={18} />连接器</button>
-      <div className="connector-detail-heading"><ConnectorIcon connector={selected} large /><h2>{selected.display_name || selected.name}</h2><p>{selected.description || '连接你的应用与服务。'}</p><span className={`connector-status ${selected.connection.status === 'connected' ? 'connected' : ''}`}>{selected.available ? statusLabel(selected.connection.status) : '暂不可用'}</span></div>
-      <h3 className="settings-group-title">连接信息</h3><div className="settings-surface">
-        <div className="settings-row"><strong>账号</strong><span>{selected.connection.account_label || '暂无账号信息'}</span></div>
-        <div className="settings-row"><strong>来源</strong><span>{sourceLabel(selected.source)}</span></div>
-        <div className="settings-row"><strong>提供的操作</strong><span>{selected.operations} 项</span></div>
-        {selected.connection.verified_at && <div className="settings-row"><strong>最近验证</strong><span>{Number.isNaN(Date.parse(selected.connection.verified_at)) ? '暂无验证时间' : new Date(selected.connection.verified_at).toLocaleString('zh-CN')}</span></div>}
-      </div>{!selected.available ? <p role="status">{selected.source === 'personal' ? '此连接器暂不可用，可以删除后重新创建。' : '此连接器暂不可用，请联系管理员检查。'}</p> : <ConnectorConnection key={selected.name} name={selected.name} label={selected.display_name || selected.name} onChanged={() => catalog.refetch()} />}
+      <ConnectorDetailLayout connector={selected}>
+      {!selected.available ? <p role="status">{selected.source === 'personal' ? '此连接器暂不可用，可以删除后重新创建。' : '此连接器暂不可用，请联系管理员检查。'}</p> : <ConnectorConnection key={selected.name} name={selected.name} label={selected.display_name || selected.name} onChanged={() => catalog.refetch()} />}
       {selected.source === 'personal' && <DeleteConnector key={selected.name} connector={selected} onDeleted={async () => { cache.removeQueries({ queryKey: ['connector', selected.name], exact: true }); setSelectedName(null); await catalog.refetch(); }} />}
+      </ConnectorDetailLayout>
     </> : <>
       <p className="settings-hint">连接你使用的应用与服务。</p>
       <div className="connector-toolbar"><label className="connector-search"><Search size={19} /><input aria-label="搜索连接器" placeholder="搜索连接器" value={query} onChange={e => setQuery(e.target.value)} />{query && <button aria-label="清除搜索" onClick={() => setQuery('')}><X size={16} /></button>}</label><button className="connector-refresh" aria-label="刷新连接器" disabled={catalog.isFetching} onClick={() => { void catalog.refetch(); }}><RefreshCw size={18} className={catalog.isFetching ? 'spin' : ''} /></button></div>

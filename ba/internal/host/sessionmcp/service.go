@@ -134,6 +134,17 @@ func listTools(ctx context.Context, session *mcp.ClientSession) ([]*mcp.Tool, er
 }
 
 func listToolsWithMeta(ctx context.Context, session *mcp.ClientSession, meta mcp.Meta) ([]*mcp.Tool, error) {
+	return listToolsWithBudget(ctx, session, meta, 256, 512<<10)
+}
+
+func listToolsForAdmission(ctx context.Context, session *mcp.ClientSession, meta mcp.Meta, admitted Admission) ([]*mcp.Tool, error) {
+	if admitted.ExpandedToolCatalog {
+		return listToolsWithBudget(ctx, session, meta, 512, 2<<20)
+	}
+	return listToolsWithMeta(ctx, session, meta)
+}
+
+func listToolsWithBudget(ctx context.Context, session *mcp.ClientSession, meta mcp.Meta, maxTools, maxDefinitionBytes int) ([]*mcp.Tool, error) {
 	var tools []*mcp.Tool
 	definitionBytes := 0
 	seen := map[string]bool{}
@@ -162,12 +173,12 @@ func listToolsWithMeta(ctx context.Context, session *mcp.ClientSession, meta mcp
 				return nil, errors.New("MCP returned an invalid tool definition")
 			}
 			definitionBytes += len(encoded)
-			if definitionBytes > 512<<10 {
+			if definitionBytes > maxDefinitionBytes {
 				return nil, errors.New("MCP tool definitions exceed size limit")
 			}
 			tools = append(tools, retained)
 		}
-		if len(tools) > 256 {
+		if len(tools) > maxTools {
 			return nil, errors.New("MCP tool count exceeds limit")
 		}
 		if result.NextCursor == "" {
@@ -183,12 +194,13 @@ func listToolsWithMeta(ctx context.Context, session *mcp.ClientSession, meta mcp
 }
 
 type pinnedTransport struct {
-	ssePaths bool
-	endpoint *url.URL
-	bearer   string
-	headers  map[string]string
-	limit    int64
-	base     *http.Transport
+	deploymentEndpoint bool
+	ssePaths           bool
+	endpoint           *url.URL
+	bearer             string
+	headers            map[string]string
+	limit              int64
+	base               *http.Transport
 }
 
 func newPinnedTransport(src source, limit int64) (*pinnedTransport, error) {
@@ -234,9 +246,12 @@ func (t *pinnedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if len(addresses) == 0 {
 		return nil, errors.New("MCP endpoint DNS lookup returned no addresses")
 	}
-	allowed, err := allowedAddresses(t.endpoint.String())
-	if err != nil {
-		return nil, err
+	var allowed map[netip.Addr]bool
+	if !t.deploymentEndpoint {
+		allowed, err = allowedAddresses(t.endpoint.String())
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, address := range addresses {
 		ip, ok := netip.AddrFromSlice(address.IP)
@@ -248,7 +263,7 @@ func (t *pinnedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			if !allowed[ip] {
 				return nil, errors.New("MCP endpoint resolved outside deployment allowlist")
 			}
-		} else if !publicIP(ip) {
+		} else if !t.deploymentEndpoint && !publicIP(ip) {
 			return nil, errors.New("MCP endpoint requires a deployment network allowlist")
 		}
 	}

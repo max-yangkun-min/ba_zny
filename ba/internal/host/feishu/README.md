@@ -1,0 +1,13 @@
+# 飞书连接身份与引用
+
+BA 保存 SW 连接 ID、用户 PAT、启用状态及能力选择；第三方凭据由 SW 管理。已取得的 SW View、授权和诊断响应还会更新公开的应用 ID 与账号名称缓存。连接器目录只投影 `public_binding` 的 `connection_id`、`app_id`、`account_label`，不展开加密 State，也不为每次 Context 加载请求 SW。
+
+公开身份进入既有 `connector-catalog` Context contribution。相同身份沿用 ContextProjector 去重，切换应用或连接时内容修订会发布新上下文。旧状态缺少 `app_id` 时保留现有连接与工具能力，并明确身份未知；下一次 View/check/finish 可补齐。
+
+目录身份只说明当前连接。工具返回的 `reference_scope` 记录外部引用出生时的连接与应用；模型必须将原查询引用与原 scope 一起传递，不能为历史 ID 补上当前身份。普通查询即可提供新 scope，不强制工具调用顺序。发送结果未知时查询原操作记录，避免重复发送；旧连接回执不能代表当前连接的新操作。
+
+执行身份仍由网关注入隐藏的固定 `connection_id`，调用者不能覆盖。BA 不注入或重写 `reference_scope`；SW 根据引用归属校验具体操作。公开缓存的身份不会成为授权依据。
+
+SW 新域操作通过 `operations` 的 `tool_name` 与 `capability_id` 更新本地目录映射，schema 仍由受控 HTTP MCP 逐次发现，不从授权元数据伪造。旧消息工具保留按身份和会话类型的检查，目录中的新操作按本地已提交能力集合检查；`authorize`、`permissions`、轮询和核验不会提交执行选择，只有 `finish` 会提交。显式 `enable=false` 可保留停用，订阅暂停/恢复独立于 BA 启用。平台权限错误不会清除整个托管连接。
+
+文件使用 SW 私有 artifact API，经固定当前连接的鉴权代理传输，默认单文件最多20MiB。上传复用原业务 request_id；SDK 只能提供明确的附件流，不能提供远程地址。智能体沿既有 FileAccess 的 files.read/write 授权读写当前会话，复用 PinnedRoot 和严格路径解析。仅在受控 SW 工具需要 artifact_id 时内部暂存并注入，显式 artifact_id 与 files.read 冲突时拒绝；下载忽略远程 download_path，按私有ID获取，经大小与SHA256验证后原子写入隔离输出目录。

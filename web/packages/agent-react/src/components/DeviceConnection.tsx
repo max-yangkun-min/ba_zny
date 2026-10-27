@@ -1,0 +1,228 @@
+import { useEffect, useRef, useState } from "react"
+import { QRCodeSVG } from "qrcode.react"
+import { defaultCapabilities, FeishuCapabilitySelection, type BusinessCapability } from "./FeishuCapabilitySelection"
+import { ConnectorRuntimeDiagnostics } from "./ConnectorRuntimeDiagnostics"
+import type {
+  ConnectorAuthorization, ConnectorAuthorizationAction, ConnectorAuthorizationOptions,
+  ConnectorAuthorizationPlan, ConnectorCapability, ConnectorDiagnostics,
+} from "@blade-hq/agent-client"
+
+const statusLabels: Record<ConnectorCapability["status"], string> = {
+  available: "可用", not_selected: "未选择", permission_required: "应用权限未生效",
+  user_auth_required: "需要本人授权", app_required: "需要连接应用", unsupported: "暂不支持",
+  unknown: "待核验", temporarily_unavailable: "暂时不可用",
+}
+const stateLabels: Record<string, string> = {
+  running: "进行中", waiting: "等待处理", succeeded: "已完成", failed: "未完成",
+  cancelled: "已取消", completed: "已完成", partial: "部分完成", expired: "已过期",
+}
+const auditLabels: Record<string, string> = {
+  "connection.created": "创建连接", "authorization.step": "执行授权步骤",
+  "authorization.failed": "当前授权步骤未完成", "authorization.granted": "本人授权已保存",
+  "permissions.check_unknown": "应用权限尚无法核实", "credential.refreshed": "本人授权已续期",
+  "subscription.bound": "助手消息订阅已接入", "subscription.updated": "助手消息订阅已更新",
+  "connection.disconnected": "SuperWork 连接已断开", "tool.started": "开始处理飞书操作",
+  "tool.failed": "飞书操作未完成", "tool.completed": "飞书操作已完成", "send.unknown": "发送结果待确认",
+}
+const button = "rounded-lg border border-[color-mix(in_srgb,currentColor_18%,transparent)] px-3 py-2 text-sm disabled:opacity-50"
+
+function authorizationURL(value: string | undefined): string | null {
+  if (!value) return null
+  try {
+    const url = new URL(value)
+    const official = ["feishu.cn", "larksuite.com", "larkoffice.com"].some(domain => url.hostname === domain || url.hostname.endsWith(`.${domain}`))
+    return official && url.protocol === "https:" && !url.username && !url.password && !url.port ? url.href : null
+  } catch { return null }
+}
+
+// All hosts use this surface; callbacks keep authentication and subscription URLs server-side.
+export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelivery = false, onDisable }: {
+  read: () => Promise<ConnectorAuthorization>
+  act: (action: ConnectorAuthorizationAction, options?: ConnectorAuthorizationOptions) => Promise<ConnectorAuthorization>
+  plan?: (capabilities: string[]) => Promise<ConnectorAuthorizationPlan>
+  diagnostics?: () => Promise<ConnectorDiagnostics>
+  onChanged: () => Promise<unknown>
+  bindDelivery?: boolean
+  onDisable?: () => Promise<unknown>
+}) {
+  const [view, setView] = useState<ConnectorAuthorization | null>(null)
+  const [selected, setSelected] = useState<string[]>([])
+  const [page, setPage] = useState<"connection" | "select" | "manage" | "help">("connection")
+  const [diagnosticView, setDiagnosticView] = useState<ConnectorDiagnostics | null>(null)
+  const [error, setError] = useState("")
+  const [notice, setNotice] = useState("")
+  const [busy, setBusy] = useState(false)
+  const callbacks = useRef({ read, act, diagnostics, onChanged, onDisable })
+  callbacks.current = { read, act, diagnostics, onChanged, onDisable }
+  const live = useRef(false)
+  const inFlight = useRef(false)
+  const initialized = useRef(false)
+  const flow = useRef<{ enable: boolean; capabilities: string[]; focus: string[] } | null>(null)
+  const linking = useRef(false)
+  const newConnection = useRef(false)
+
+  function accept(value: ConnectorAuthorization) {
+    setView(value)
+    if (!initialized.current) {
+      initialized.current = true
+      setSelected(value.app_id ? value.selected_capabilities ?? [] : defaultCapabilities(value.capabilities ?? []))
+      newConnection.current = !value.app_id
+      linking.current = value.phase === "app"
+      if (["user", "permissions"].includes(value.phase) && value.authorization_url || value.current_step?.state === "verifying" && value.current_step.action === "poll") flow.current = { enable: !(value.app_id && value.enabled === false), capabilities: value.selected_capabilities ?? [], focus: value.selected_capabilities ?? [] }
+      if (!value.app_id) setPage("select")
+    }
+  }
+  useEffect(() => {
+    live.current = true
+    void callbacks.current.read().then(value => { if (live.current) accept(value) }).catch(() => { if (live.current) setError("读取连接状态失败，请重试。") })
+    return () => { live.current = false }
+  }, [])
+
+  const canReceive = (value: ConnectorAuthorization) => (value.capabilities ?? []).some(item =>
+    (value.selected_capabilities ?? selected).includes(item.id) && item.id.startsWith("bot_receive_") &&
+    (item.status === "available" || item.status === "unknown" && item.evidence === "platform_scope_query"))
+  const isWaiting = (value: ConnectorAuthorization) => ["app", "user", "permissions"].includes(value.phase) && Boolean(value.authorization_url) || value.current_step?.state === "verifying" && value.current_step.action === "poll"
+  async function changed() {
+    try { await callbacks.current.onChanged() }
+    catch { if (live.current) setNotice("连接状态已保存，列表刷新失败，请稍后刷新。") }
+  }
+  async function run(action: ConnectorAuthorizationAction, options: ConnectorAuthorizationOptions = {}) {
+    if (inFlight.current) return
+    inFlight.current = true; setBusy(true); setError(""); setNotice("")
+    try {
+      if (action === "cancel") { flow.current = null; linking.current = false }
+      let value = await callbacks.current.act(action, options)
+      if (!live.current) return
+      if (action === "finish" && !value.error) newConnection.current = false
+      accept(value)
+      // The server advances authorization one public QR at a time. Finalizing the
+      // selected set and PA delivery never depend on every optional grant succeeding.
+      // A structured attempt error requires user action: finish could erase an
+      // identity mismatch or rejection, so it cannot be used as an automatic retry.
+      if (!value.error && action === "poll" && !isWaiting(value) && value.app_id && linking.current) {
+        linking.current = false
+        setSelected(defaultCapabilities(value.capabilities ?? []))
+        setPage("select")
+      }
+      if (!value.error && ((action === "authorize" || action === "poll") && !isWaiting(value) || action === "finish") && value.app_id && flow.current) {
+        const target = flow.current
+        if (action !== "finish") value = await callbacks.current.act("finish", { capabilities: target.capabilities, enable: target.enable })
+        if (!live.current) return
+        accept(value)
+        if (value.error) { await changed(); return }
+        newConnection.current = false
+        flow.current = null
+        if (bindDelivery && canReceive(value) && value.subscription_state !== "paused") {
+          try { value = await callbacks.current.act("bind"); if (!live.current) return; accept(value) }
+          catch { setNotice("飞书能力已保存，接入助手消息未完成。可在管理连接中重试，不需要重新扫码。") }
+        }
+        setPage("connection")
+      }
+      if (action === "cancel") { setNotice("已取消本次授权，已经开通的能力继续保留。"); setPage("connection") }
+      await changed()
+    } catch {
+      if (live.current) setError("本次操作未完成，已有授权继续保留。请重试当前项目，或查看连接帮助。")
+      try { const current = await callbacks.current.read(); if (live.current) accept(current) } catch { /* Keep the last known state. */ }
+    } finally { inFlight.current = false; if (live.current) setBusy(false) }
+  }
+  const start = (retryIDs?: string[]) => {
+    let focus = retryIDs ?? selected
+    if (!view?.app_id && !focus.length) focus = view?.selected_capabilities?.length ? view.selected_capabilities : capabilities.filter(item => item.default && item.status !== "unsupported").map(item => item.id)
+    // Complete selections replace the enabled set only at finish. A focused
+    // repair preserves every other selected capability, including pending ones.
+    const target = retryIDs ? [...new Set([...(view?.selected_capabilities ?? []), ...focus])] : [...focus]
+    if (!view?.app_id) { linking.current = true; flow.current = null; void run("app", { capabilities: target }); return }
+    flow.current = { enable: newConnection.current || view.enabled !== false, capabilities: target, focus: [...focus] }
+    void run("authorize", { capabilities: focus })
+  }
+  const retryCurrent = () => {
+    if (flow.current) { flow.current.enable = newConnection.current || view?.enabled !== false; void run("authorize", { capabilities: flow.current.focus }) }
+    else start(failedUser.length ? failedUser.map(item => item.id) : selected)
+  }
+  async function addCapabilities() {
+    if (inFlight.current) return
+    inFlight.current = true; setBusy(true); setError(""); setNotice("")
+    try {
+      const value = await callbacks.current.act("check")
+      if (!live.current) return
+      accept(value)
+      if (!value.error) {
+        setSelected([...new Set([...(value.selected_capabilities ?? []), ...defaultCapabilities(value.capabilities ?? [])])])
+        setPage("select")
+      }
+      await changed()
+    } catch { if (live.current) setError("暂时无法核验最新权限，已有连接保持不变。请稍后重试添加能力。") }
+    finally { inFlight.current = false; if (live.current) setBusy(false) }
+  }
+  async function refresh() {
+    if (inFlight.current) return
+    inFlight.current = true; setBusy(true); setError("")
+    try { const value = await callbacks.current.read(); if (live.current) accept(value) }
+    catch { if (live.current) setError("读取连接状态失败，请重试。") }
+    finally { inFlight.current = false; if (live.current) setBusy(false) }
+  }
+  async function inspect() {
+    if (inFlight.current || !callbacks.current.diagnostics) return
+    inFlight.current = true; setBusy(true); setError("")
+    try { const value = await callbacks.current.diagnostics(); if (live.current) { setDiagnosticView(value); accept(value.connection) } }
+    catch { if (live.current) setError("排查记录暂不可用，请稍后重试。") }
+    finally { inFlight.current = false; if (live.current) setBusy(false) }
+  }
+  const waiting = view ? isWaiting(view) : false
+  const verifying = view?.current_step?.state === "verifying" && view.current_step.action === "poll"
+  useEffect(() => {
+    if (!waiting || busy || error || view?.error) return
+    const timer = setTimeout(() => { void run("poll", view?.attempt_id ? { attempt_id: view.attempt_id } : {}) }, 5000)
+    return () => clearTimeout(timer)
+  }, [view, busy, error, waiting])
+
+  const capabilities: BusinessCapability[] = view?.capabilities ?? []
+  const active = capabilities.filter(item => item.status === "available")
+  const pending = capabilities.filter(item => (view?.selected_capabilities ?? []).includes(item.id) && item.status !== "available" && item.status !== "unsupported")
+  const pendingPermissions = pending.filter(item => item.status === "permission_required" || item.status === "unknown" && item.evidence !== "platform_scope_query")
+  const failedUser = pending.filter(item => item.identity === "user" && item.status === "user_auth_required")
+  const categories = [...new Set(active.map(item => item.category_name || item.category || "其他工作能力"))]
+  const subscription = view?.subscription_state ?? (view?.delivery_bound ? "enabled" : "not_bound")
+  const url = waiting && !(view?.expires_at && view.expires_at <= Date.now() / 1000) ? authorizationURL(view?.authorization_url) : null
+  const receptionNeedsTest = capabilities.some(item => item.id.startsWith("bot_receive_") && item.status === "unknown" && item.evidence === "platform_scope_query")
+  const finishExisting = () => { const target = flow.current ?? { enable: view?.enabled === true, capabilities: view?.selected_capabilities ?? selected, focus: view?.selected_capabilities ?? selected }; target.enable = newConnection.current || view?.enabled !== false; flow.current = target; void run("finish", { capabilities: target.capabilities, enable: target.enable }) }
+  const preserveDisabled = Boolean(view?.app_id && view.enabled === false && !newConnection.current)
+  const back = <button type="button" className="text-xs underline opacity-70" disabled={busy} onClick={() => setPage(view?.app_id ? "connection" : "select")}>返回飞书</button>
+  return <section aria-label="飞书授权" aria-busy={busy} className="space-y-5 py-3 text-left">
+    <div><h3 className="text-lg font-medium">{page === "manage" ? "管理飞书连接" : page === "help" ? "连接帮助" : page === "select" ? "选择飞书工作能力" : "飞书"}</h3><p className="mt-1 text-xs opacity-70">由 SuperWork 管理授权，消息默认由机器人发送。</p></div>
+    {notice && <output className="block rounded-lg border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-3 text-sm">{notice}</output>}
+    {error && <p role="alert" className="rounded-lg border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-3 text-sm">{error}</p>}
+    {view?.error && <div role="alert" className="space-y-1 rounded-lg border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-3 text-sm"><p>{view.error.message}</p>{view.error.next_action && <p>{view.error.next_action}</p>}{!waiting && view.app_id && <div className="flex flex-wrap gap-3"><button type="button" className="text-xs underline" disabled={busy} onClick={retryCurrent}>重试当前授权</button><button type="button" className="text-xs underline" disabled={busy} onClick={finishExisting}>先使用已开通能力，其他稍后处理</button></div>}</div>}
+    {!view && <button type="button" className={button} disabled={busy} onClick={() => void refresh()}>重新读取连接</button>}
+    {waiting ? <div className="space-y-4 rounded-xl border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-5 text-center">
+      <h4 className="font-medium">{view?.phase === "app" ? "在飞书选择或创建应用" : view?.phase === "permissions" ? "在飞书确认并开通权限" : "请在飞书确认本次授权"}</h4><p className="text-xs opacity-70">{view?.current_step?.message || "完成当前步骤后自动继续，已有能力始终保留。"}</p>
+      {url ? <>{new TextEncoder().encode(url).length <= 2200 ? <QRCodeSVG value={url} size={180} marginSize={4} title="飞书授权二维码" className="mx-auto rounded-lg bg-white" /> : <p className="text-xs opacity-70">授权项目较多，请打开飞书授权页面继续。</p>}<a href={url} target="_blank" rel="noopener noreferrer" className="block text-sm underline">打开飞书授权页面</a></> : verifying ? <output className="block text-sm">{view?.error ? "核验暂未完成，请点击“我已完成授权”重试。" : "正在核验授权结果，请稍候。"}</output> : <p role="alert" className="text-sm">当前二维码已过期或无法验证，请重试本次授权。</p>}
+      {view?.expires_at && <p className="text-xs opacity-70">有效至 {new Date(view.expires_at * 1000).toLocaleTimeString()}</p>}
+      <div className="flex flex-wrap justify-center gap-3"><button type="button" className={button} disabled={busy} onClick={() => void run("poll", view?.attempt_id ? { attempt_id: view.attempt_id } : {})}>{busy ? "正在确认…" : "我已完成授权"}</button><button type="button" className={button} disabled={busy} onClick={() => void run("cancel", view?.attempt_id ? { attempt_id: view.attempt_id } : {})}>暂时取消</button>{!url && !verifying && <button type="button" className={button} disabled={busy} onClick={retryCurrent}>重试本次授权</button>}</div>
+      {view?.phase === "permissions" && <button type="button" className="text-xs underline" disabled={busy} onClick={finishExisting}>先使用已开通能力，其他稍后处理</button>}
+    </div> : view && page === "select" ? <>
+      {view.app_id ? back : <p className="text-sm">先关联你的飞书应用，再确认可直接开通的工作能力。</p>}<FeishuCapabilitySelection capabilities={capabilities} permissions={view.permissions} operations={view.operations} domains={view.domains} selected={selected} onChange={setSelected} disabled={busy} />
+      <div className="flex items-center justify-between gap-3 border-t border-[color-mix(in_srgb,currentColor_18%,transparent)] pt-4"><p className="text-xs opacity-70">已选 {selected.length} 项操作。一个项目未完成，不影响其他已开通能力。</p><button type="button" className={`${button} border-blue-600 bg-blue-600 text-white`} disabled={busy || Boolean(view.app_id) && !selected.length} onClick={() => start()}>{busy ? "正在准备授权…" : view.app_id ? preserveDisabled ? "授权并保存" : "授权并启用" : "连接飞书"}</button></div>
+      {preserveDisabled && <p className="text-xs">此助手当前停用，新增授权不会自动启用。需要时可在管理连接中重新启用。</p>}
+    </> : view && page === "connection" ? <>
+      <div className="rounded-xl border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-4"><p className="font-medium">{view.enabled === false && view.app_id ? "已在此助手中停用" : active.length ? "飞书已可以使用" : "还有项目需要处理"}{view.label ? ` · ${view.label}` : ""}</p><p className="mt-1 text-xs opacity-70">{view.enabled === false ? "已有授权与 SuperWork 接收设置保留。" : "可以让助手处理已开通的飞书工作。"}</p></div>
+      {pending.length > 0 && <div className="space-y-2 rounded-xl border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-4 text-sm"><p>{pending.length} 项尚未完成，其他已开通能力继续保留。</p>{pending.map(item => <p key={item.id} className="text-xs">{item.name}：{item.reason || item.next_action || statusLabels[item.status]}</p>)}{receptionNeedsTest && <p className="text-xs">接收权限已经生效，仍需向机器人发送测试消息以确认实际接收。</p>}{pendingPermissions.length > 0 && <button type="button" className="text-xs underline" disabled={busy} onClick={() => start(pendingPermissions.map(item => item.id))}>继续开通未完成的权限</button>}{failedUser.length > 0 && <button type="button" className="text-xs underline" disabled={busy} onClick={() => start(failedUser.map(item => item.id))}>仅补充未完成的本人授权</button>}</div>}
+      <dl className="divide-y divide-[color-mix(in_srgb,currentColor_18%,transparent)] rounded-xl border border-[color-mix(in_srgb,currentColor_18%,transparent)] px-4 text-sm"><div className="flex justify-between gap-3 py-4"><dt>发送消息</dt><dd>机器人身份</dd></div><div className="flex justify-between gap-3 py-4"><dt>接收飞书消息</dt><dd>{subscription === "enabled" ? "已接入助手" : subscription === "paused" ? "向助手推送已暂停" : "尚未接入助手"}</dd></div><div className="flex justify-between gap-3 py-4"><dt>已开通的工作能力</dt><dd>{categories.length} 类 · {active.length} 项操作</dd></div></dl>
+      <div className="flex flex-wrap gap-2">{categories.map(name => <span key={name} className="rounded-md border border-[color-mix(in_srgb,currentColor_18%,transparent)] px-2 py-1 text-xs">{name}</span>)}</div>
+      <div className="flex flex-wrap gap-3 border-t border-[color-mix(in_srgb,currentColor_18%,transparent)] pt-4"><button type="button" className={`${button} bg-blue-600 text-white`} disabled={busy} onClick={() => void addCapabilities()}>{busy ? "正在检查…" : "添加能力"}</button><button type="button" className={button} disabled={busy} onClick={() => setPage("manage")}>管理连接</button></div>
+    </> : view && page === "manage" ? <>
+      {back}<div className="space-y-5 divide-y divide-[color-mix(in_srgb,currentColor_18%,transparent)] rounded-xl border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-4 text-sm">
+        <div className="flex items-center justify-between gap-4"><div><p>在此助手中使用飞书</p><p className="mt-1 text-xs opacity-70">停用只影响此助手，SuperWork 授权和消息接收保留。</p></div>{view.enabled === false ? <button type="button" className={button} disabled={busy} onClick={() => void run("finish", { capabilities: view.selected_capabilities ?? selected, enable: true })}>重新启用</button> : onDisable ? <button type="button" className={button} disabled={busy} onClick={async () => { if (inFlight.current) return; inFlight.current = true; setBusy(true); try { await callbacks.current.onDisable?.(); const value = await callbacks.current.read(); if (live.current) accept(value); await changed() } catch { if (live.current) setError("停用未完成，请重试。") } finally { inFlight.current = false; if (live.current) setBusy(false) } }}>停用此助手连接</button> : <span className="text-xs">已启用</span>}</div>
+        <div className="space-y-2 pt-4"><p>向助手推送飞书消息</p><p className="text-xs opacity-70">与此助手使用权限分别管理；暂停推送仍保留 SuperWork 中的授权和消息接收。</p>{["enabled", "paused"].includes(subscription) && <button type="button" className={button} disabled={busy} onClick={() => void run(subscription === "paused" ? "resume" : "pause")}>{subscription === "paused" ? "恢复向助手推送" : "暂停向助手推送"}</button>}{bindDelivery && canReceive(view) && subscription !== "paused" && <button type="button" className={button} disabled={busy} onClick={() => void run("bind")}>{subscription === "enabled" ? "更新助手接收地址" : "重新接入助手消息"}</button>}{receptionNeedsTest && <p className="text-xs">接收权限已核验，事件订阅尚待测试。请向机器人发送测试消息后在连接帮助中查看记录。</p>}</div>
+        <div className="pt-4"><p>{view.label || "飞书账号"}</p><p className="text-xs opacity-70">已开通能力与新增授权均受飞书应用可用范围和数据权限限制。</p><button type="button" className="mt-2 text-xs underline" disabled={busy} onClick={() => void addCapabilities()}>查看与添加工作能力</button></div>
+      </div>
+    </> : view && page === "help" ? <>
+      {back}<p className="text-sm">只处理未完成的项目，已经开通的能力不需要重新申请。</p>
+      {pending.map(item => <div key={item.id} className="rounded-lg border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-3 text-sm"><p>{item.name}</p><p className="text-xs">{item.reason || item.next_action || statusLabels[item.status]}{item.actor ? ` · 由${item.actor}处理` : ""}</p></div>)}
+      <button type="button" className={button} disabled={busy} onClick={() => void run("check")}>重新检查连接</button>
+      {view.app_id && <a className="block text-xs underline" href={`https://open.feishu.cn/app/${encodeURIComponent(view.app_id)}/auth`} target="_blank" rel="noopener noreferrer">在飞书查看权限、发布与可用范围</a>}
+      <details className="rounded-lg border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-3 text-xs"><summary className="cursor-pointer">高级排查信息</summary><div className="space-y-3 pt-3"><p>连接编号：{view.connection_id || "尚未创建"}</p><p>排查编号：{view.error?.trace_id || view.trace_id || "暂无记录"}</p><p>记录不包含凭据与消息正文。</p>{view.steps?.length ? <ol className="space-y-2">{view.steps.map((step, index) => <li key={`${step.id}:${index}`}>{stateLabels[step.state] ?? step.state}：{step.message}</li>)}</ol> : null}{diagnostics && <button type="button" className={button} disabled={busy} onClick={() => void inspect()}>读取排查记录</button>}{diagnosticView?.runtime && <ConnectorRuntimeDiagnostics runtime={diagnosticView.runtime} />}{diagnosticView && <ol className="space-y-3">{diagnosticView.audit_events.map((event, index) => <li key={event.id ?? index}>{event.message ?? auditLabels[event.type ?? ""] ?? "连接状态记录"}{event.code && <p>原因编号：{event.code}</p>}{event.platform_code && <p>飞书错误码：{event.platform_code}</p>}{event.platform_request_id && <p>飞书请求编号：{event.platform_request_id}</p>}{event.trace_id && <p>排查编号：{event.trace_id}</p>}</li>)}</ol>}</div></details>
+    </> : null}
+    {!waiting && page !== "help" && <button type="button" className="text-xs underline opacity-70" disabled={busy} onClick={() => setPage("help")}>遇到问题？</button>}
+  </section>
+}

@@ -771,7 +771,15 @@ chat.renderers = {
 
 ## 账号连接器
 
-`client.connectors.list()` 列出当前用户沙盒中创建的连接器及随项目发布的内置连接器，来源分别为 `personal`、`builtin`，无需商店安装；`listForSession(sessionId)` 同时返回当前对话的启用状态。`read(name)` 获取认证表单与连接状态；`connect(name, update)` 保存个人配置并执行真实认证；`verify(name)` 验证已有连接；`disconnect(name)` 清除该连接和个人配置。每用户每连接器只有一个连接，修改账号更新原连接；密码与私有状态不通过读取接口返回。认证通过后，用 `sessions.setSessionPluginActivation(sessionId, name, true)` 在沙盒对话中启用；包内容变化后需要重新连接。
+内置飞书返回 `authorization.type="device"` 时，使用 `connectors.authorization(name)` 读取 `ConnectorAuthorization`，以 `connectors.authorize(name, action, pushUrl?, options?)` 推进授权。`ConnectorAuthorizationAction` 的 `authorize` 由 SW 按当前状态推进应用注册、核验与本人授权，`poll` 继续当前步骤，客户端只展示 `current_step` 的当前操作；应用注册、本人读取、取消和核验入口仍保留。显式 `finish` 提交 BA 可执行能力，`ConnectorAuthorizationOptions.enable=false` 可在增加能力时保持 BA 已停用；`bind`、`pause`、`resume` 独立管理 PA 接收订阅，不改变 BA 启用状态。SW 保存并刷新全部飞书凭据，BA 服务端以当前用户 PAT 访问 SW HTTP MCP；浏览器只读取展示链接和脱敏状态。详情见 [飞书 SW 接入设计](../../../docs/specs/261026-feishu-sw-mcp/design.md)。
+
+`ConnectorDomain` 与 `ConnectorCapability.category/category_name` 提供业务分类；`operations` 对每个 `tool_name` 分别给出有效权限 `status`、实现状态 `executable` 和实际动作 `effect`，`capability_id` 对应授权选择。`ConnectorApprovalStatus` 区分 `exempt`、`review_required` 与 `unknown`，必须结合 `approval_evidence` 展示，未知不能当作免审核。`ConnectorPermission.approval_status` 提供同样的结构化判断，原 `approval` 保留平台说明。`catalog_revision` 是业务目录内容版本；新增工具采用 SW 的实际 MCP schema，BA 服务端固定连接身份，平台权限和资源范围仍逐次校验。`ConnectorAuthorizationStep` 和 `ConnectorAuthorizationFailure` 提供当前步骤、可重试性、下一步与排查编号；部分失败不会清除已有授权。`connectors.authorizationPlan(name, capabilities)` 返回 `ConnectorAuthorizationPlan`，仅预览本次权限差异，并分别返回已就绪、需要本人授权、管理员审核、审批未知和不支持的能力集合；`connectors.diagnostics(name)` 返回 `ConnectorDiagnostics`，其中 `ConnectorAuditEvent` 是脱敏审计记录，`ConnectorRuntimeDiagnostics` 描述消息通道和 PA 投递的实际记录。`subscription_state` 分别表示未绑定、启用、暂停或失效，不能只用扫码成功判断收消息链路。
+
+`ConnectorArtifact` 描述 SW 按用户、连接和应用隔离的临时文件，包含 SHA256、大小、来源与到期时间。`connectors.uploadFile(name, blob, fileName, requestId)` 把明确选择的附件经 BA 同源代理上传，重试复用原编号；`downloadFile(name, artifactId)` 返回经过 BA 鉴权的 Blob，不能把私有 `download_path` 当作公开分享链接。用户 PAT 只在 BA→SW 传输，不进入文件工具参数或浏览器响应。智能体可沿现有 `lazy_tool_run` 的 `files.read` 传一个当前会话相对文件，由平台安全暂存并注入 `artifact_id`；下载工具可用 `files.write` 把经过大小、SHA256 校验的产物保存到会话 `plugin-output`。不接受任意主机路径或远程下载地址，失败不发布输出文件。
+
+飞书的 `disconnect(name)` 仅停用 BA 绑定，保留 SW 账号与 PA 订阅。重新启用通过显式 `finish` 动作完成；停止接收需在 SW 暂停订阅，真正删除账号也在 SW 操作。
+
+`client.connectors.list()` 列出当前用户沙盒中创建的连接器及随项目发布的内置连接器，来源分别为 `personal`、`builtin`，无需商店安装；`listForSession(sessionId)` 同时返回当前对话的启用状态。`read(name)` 获取认证表单与连接状态；`connect(name, update)` 保存个人配置并执行真实认证；`verify(name)` 验证已有连接；`disconnect(name)` 清除普通连接器的连接和个人配置（飞书仅停用 BA）。每用户每连接器只有一个连接，修改账号更新原连接；密码与私有状态不通过读取接口返回。认证通过后，用 `sessions.setSessionPluginActivation(sessionId, name, true)` 在沙盒对话中启用；包内容变化后需要重新连接。
 
 相关类型：`ConnectorsResource`、`AccountConnector`、`ConnectorConnection`、`ConnectorConnectionView`。
 

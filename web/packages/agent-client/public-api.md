@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 138 个公开声明。
+共 152 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -25,7 +25,7 @@ workspace: string | null | undefined
 
 ```ts
 active: boolean
-authorization: { type: "browser"; url: string; } | null | undefined
+authorization: { type: "browser" | "device"; url: string; } | null | undefined
 available: boolean | undefined
 connection: ConnectorConnection
 description: string
@@ -417,6 +417,149 @@ setEnabled: (sessionId: string, computer: string, enabled: boolean) => Promise<S
 export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "disconnected"
 ```
 
+## `ConnectorApprovalStatus` (type)
+
+```ts
+export type ConnectorApprovalStatus = "exempt" | "review_required" | "unknown"
+```
+
+## `ConnectorArtifact` (interface)
+
+```ts
+artifact_id: string
+content_type: string
+download_path: string
+expires_at: number | undefined
+name: string
+reference_scope: { connection_id: string; app_id: string; }
+sha256: string
+size: number
+```
+
+## `ConnectorAuditEvent` (interface)
+
+```ts
+action: string | undefined
+at: number | undefined
+at_ms: number | undefined
+capability: string | undefined
+code: string | undefined
+id: string | number | undefined
+message: string | undefined
+outcome: string | undefined
+platform_code: string | undefined
+platform_request_id: string | undefined
+trace_id: string | undefined
+type: string | undefined
+```
+
+## `ConnectorAuthorization` (interface)
+
+```ts
+app_id: string | undefined
+attempt_id: string | undefined
+authorization_url: string | undefined
+capabilities: ConnectorCapability[] | undefined
+catalog_revision: string | undefined
+connected: boolean | undefined
+connection_id: string | undefined
+current_step: ConnectorAuthorizationStep | undefined
+delivery_bound: boolean
+domains: ConnectorDomain[] | undefined
+enabled: boolean | undefined
+error: ConnectorAuthorizationFailure | undefined
+expires_at: number | undefined
+label: string | undefined
+operations: ConnectorCapability[] | undefined
+permissions: ConnectorPermission[] | undefined
+phase: "user" | "disconnected" | "app" | "app_ready" | "permissions" | "expired" | "ready"
+revision: number | undefined
+selected_capabilities: string[] | undefined
+steps: ConnectorAuthorizationStep[] | undefined
+subscription_state: "paused" | "not_bound" | "enabled" | "missing" | undefined
+trace_id: string | undefined
+user_authorized: boolean
+```
+
+## `ConnectorAuthorizationAction` (type)
+
+```ts
+export type ConnectorAuthorizationAction = "authorize" | "permissions" | "pause" | "resume" | "app" | "user" | "poll" | "finish" | "bind" | "cancel" | "check"
+```
+
+## `ConnectorAuthorizationFailure` (interface)
+
+```ts
+code: string
+message: string
+next_action: string | undefined
+platform_code: string | undefined
+platform_request_id: string | undefined
+retryable: boolean
+trace_id: string
+```
+
+## `ConnectorAuthorizationOptions` (interface)
+
+```ts
+attempt_id: string | undefined
+capabilities: string[] | undefined
+enable: boolean | undefined
+```
+
+## `ConnectorAuthorizationPlan` (interface)
+
+```ts
+admin_review_capabilities: string[] | undefined
+blocked_capabilities: string[]
+capabilities: ConnectorCapability[]
+permissions_url: string | undefined
+ready_capabilities: string[] | undefined
+requested_scopes: string[]
+unknown_capabilities: string[] | undefined
+unsupported_capabilities: string[] | undefined
+user_authorization_capabilities: string[] | undefined
+```
+
+## `ConnectorAuthorizationStep` (interface)
+
+```ts
+action: string | undefined
+at: number
+capabilities: string[] | undefined
+id: string
+message: string
+state: string
+```
+
+## `ConnectorCapability` (interface)
+
+```ts
+actor: string | undefined
+approval: ConnectorApprovalStatus | undefined
+approval_evidence: string | undefined
+capability_id: string | undefined
+category: string | undefined
+category_name: string | undefined
+default: boolean | undefined
+description: string
+effect: string | undefined
+evidence: string | undefined
+executable: boolean | undefined
+id: string
+identity: "user" | "bot"
+limitations: string[]
+name: string
+next_action: string | undefined
+reason: string | undefined
+required_scopes: string[] | undefined
+scope_alternatives: string[] | undefined
+scopes: string[]
+status: "unknown" | "available" | "not_selected" | "permission_required" | "user_auth_required" | "app_required" | "unsupported" | "temporarily_unavailable"
+tool_name: string | undefined
+verified_at: number | undefined
+```
+
 ## `ConnectorConnection` (interface)
 
 ```ts
@@ -429,13 +572,29 @@ verified_at: string
 ## `ConnectorConnectionView` (interface)
 
 ```ts
-authorization: { type: "browser"; url: string; } | null | undefined
+authorization: { type: "browser" | "device"; url: string; } | null | undefined
 config: SessionPluginConfigState
 connection: ConnectorConnection
 description: string | undefined
 display_name: string | undefined
 name: string
 url: string | null | undefined
+```
+
+## `ConnectorDiagnostics` (interface)
+
+```ts
+audit_events: ConnectorAuditEvent[]
+connection: ConnectorAuthorization
+runtime: ConnectorRuntimeDiagnostics | undefined
+```
+
+## `ConnectorDomain` (interface)
+
+```ts
+description: string | undefined
+id: string
+name: string
 ```
 
 ## `ConnectorDraft` (interface)
@@ -447,21 +606,52 @@ display_name: string
 url: string | undefined
 ```
 
+## `ConnectorPermission` (interface)
+
+```ts
+approval: string | undefined
+approval_evidence: string | undefined
+approval_status: ConnectorApprovalStatus | undefined
+description: string | undefined
+evidence: string | undefined
+identity: "user" | "bot"
+name: string
+scope: string
+status: string | undefined
+```
+
+## `ConnectorRuntimeDiagnostics` (interface)
+
+```ts
+account_id: string
+channel_events: { trace_id: string; at_ms: number; type: string; }[]
+channel_state: string
+deliveries: { delivery_id: string; status: string; attempt: number; next_at_ms: number; created_at_ms: number; }[]
+delivery_attempts: { id: string | number; delivery_id: string; attempt: number; started_at_ms: number; finished_at_ms: number; status: string; }[]
+last_event_at_ms: number
+```
+
 ## `ConnectorsResource` (class)
 
 ```ts
+authorization: (name: string, init?: RequestInit) => Promise<ConnectorAuthorization>
+authorizationPlan: (name: string, capabilities: string[]) => Promise<ConnectorAuthorizationPlan>
+authorize: (name: string, action: ConnectorAuthorizationAction, pushUrl?: string, options?: ConnectorAuthorizationOptions) => Promise<ConnectorAuthorization>
 bindBrowserAuthorizationFrame: (frame: HTMLIFrameElement, name: string) => () => void
 browserAuthorizationUrl: (name: string) => string
 connect: (name: string, update: SessionPluginConfigUpdate & { session_id?: string; }, init?: RequestInit) => Promise<ConnectorConnectionView>
 create: (draft: ConnectorDraft & { url: string; }) => Promise<{ name: string; }>
 delete: (name: string) => Promise<{ name: string; }>
+diagnostics: (name: string, init?: RequestInit) => Promise<ConnectorDiagnostics>
 disconnect: (name: string) => Promise<ConnectorConnectionView>
+downloadFile: (name: string, artifactId: string) => Promise<Blob>
 list: (init?: RequestInit) => Promise<{ connectors: AccountConnector[]; }>
 listForSession: (sessionId: string, init?: RequestInit) => Promise<{ connectors: AccountConnector[]; }>
 read: (name: string, init?: RequestInit) => Promise<ConnectorConnectionView>
 startBrowserAuthorization: (name: string, sessionId?: string) => Promise<{ session_id: string; view: ConnectorConnectionView; }>
 startGeneration: ({ connector, onCreated, initiator }?: { connector?: Pick<AccountConnector, "name" | "display_name">; onCreated?: (created: { session_id: string; intent: string; }) => void | Promise<void>; initiator?: "ui" | "sdk"; }) => Promise<{ session_id: string; sent: boolean; }>
 update: (name: string, draft: ConnectorDraft) => Promise<{ name: string; }>
+uploadFile: (name: string, file: Blob, fileName: string, requestId: string) => Promise<ConnectorArtifact>
 verify: (name: string) => Promise<ConnectorConnectionView>
 ```
 

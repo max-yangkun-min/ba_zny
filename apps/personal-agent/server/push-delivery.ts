@@ -1,5 +1,5 @@
 import type { ContextAttachment } from '@blade-hq/agent-client';
-import type { InboundEvent } from './event-payload.js';
+import { eventReferences, type InboundEvent } from './event-payload.js';
 
 export const PUSH_BATCH_WINDOW_MS = 2000;
 export const PUSH_PRIORITY = 10;
@@ -17,9 +17,24 @@ export interface PushTurn {
   contextAttachments: ContextAttachment[];
 }
 
-export function pushEventData(source: string, event: InboundEvent) {
+export type PushEventData = Omit<InboundEvent, 'raw'> & {
+  source: string;
+  referenceScopeStatus?: 'known' | 'unknown';
+  referenceScope?: { connection_id: string; app_id: string };
+};
+
+export function pushEventData(source: string, event: InboundEvent): PushEventData {
   const { raw: _raw, ...data } = event;
-  return { source, ...data };
+  if (event.platform !== 'feishu') return { source, ...data };
+  const { connectionId, appId } = eventReferences(event);
+  const referenceScope = connectionId && appId ? { connection_id: connectionId, app_id: appId } : undefined;
+  // Scope belongs to the received event. Never fill legacy references from
+  // whatever Feishu application happens to be connected now.
+  return {
+    source, ...data,
+    referenceScopeStatus: referenceScope ? 'known' as const : 'unknown' as const,
+    ...(referenceScope ? { referenceScope } : {}),
+  };
 }
 export function pushDataBytes(events: ReturnType<typeof pushEventData>[]): number {
   return Buffer.byteLength(JSON.stringify({ events }), 'utf8');

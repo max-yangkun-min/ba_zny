@@ -98,6 +98,11 @@ export function ConnectorAccountsSection({ query, closePanel }: { query: string;
 
   const openConnectionSession = async (provider: ConnectionProvider) => {
     if (openingProvider) return
+    if (provider === "feishu") {
+      closePanel()
+      window.location.assign("/connectors")
+      return
+    }
     const nextTab = window.open("about:blank", "_blank")
     if (!nextTab) {
       setConnectionError("浏览器阻止了新页面，请允许弹出窗口后重试")

@@ -14,7 +14,7 @@ export interface ConnectorConnection {
 
 export interface AccountConnector {
   available?: boolean
-	 authorization?: { type: "browser"; url: string } | null
+	 authorization?: { type: "browser" | "device"; url: string } | null
   name: string
   display_name: string
   operations: number
@@ -36,14 +36,211 @@ export interface ConnectorConnectionView {
   description?: string
 
   display_name?: string
-	 authorization?: { type: "browser"; url: string } | null
+	 authorization?: { type: "browser" | "device"; url: string } | null
   name: string
   config: SessionPluginConfigState
   connection: ConnectorConnection
 }
 
+/** Platform approval classification with a verifiable source; unknown is not exemption. */
+export type ConnectorApprovalStatus = "exempt" | "review_required" | "unknown"
+
+export interface ConnectorDomain {
+  id: string
+  name: string
+  description?: string
+}
+
+/** SW reports each capability independently; BA controls only its local binding. */
+export interface ConnectorCapability {
+  category?: string
+  category_name?: string
+  tool_name?: string
+  /** The local selection key; operation id may instead be its MCP tool name. */
+  capability_id?: string
+  approval?: ConnectorApprovalStatus
+  approval_evidence?: string
+  effect?: string
+  /** SW implements this operation; current permission availability is reported by status. */
+  executable?: boolean
+  id: string
+  name: string
+  identity: "bot" | "user"
+  status: "available" | "not_selected" | "permission_required" | "user_auth_required" | "app_required" | "unsupported" | "unknown" | "temporarily_unavailable"
+  scopes: string[]
+  /** Alternative grants accepted by SW for this capability. */
+  scope_alternatives?: string[]
+  /** Grants that remain required alongside the resolved alternative. */
+  required_scopes?: string[]
+  description: string
+  limitations: string[]
+  default?: boolean
+  reason?: string
+  next_action?: string
+  actor?: string
+  evidence?: string
+  verified_at?: number
+}
+
+export interface ConnectorPermission {
+  scope: string
+  name: string
+  identity: "bot" | "user"
+  description?: string
+  approval?: string
+  approval_status?: ConnectorApprovalStatus
+  approval_evidence?: string
+  status?: string
+  evidence?: string
+}
+
+export interface ConnectorAuthorizationFailure {
+  code: string
+  message: string
+  retryable: boolean
+  next_action?: string
+  platform_code?: string
+  platform_request_id?: string
+  trace_id: string
+}
+
+export interface ConnectorAuthorizationStep {
+  action?: string
+  id: string
+  state: string
+  message: string
+  capabilities?: string[]
+  /** Unix milliseconds. */
+  at: number
+}
+
+export interface ConnectorAuthorization {
+  catalog_revision?: string
+  domains?: ConnectorDomain[]
+  operations?: ConnectorCapability[]
+  current_step?: ConnectorAuthorizationStep
+  connected?: boolean
+  /** Local BA binding. Disabling it leaves the SW account and PA subscription intact. */
+  enabled?: boolean
+  connection_id?: string
+  revision?: number
+  phase: "disconnected" | "app" | "app_ready" | "permissions" | "user" | "expired" | "ready"
+  authorization_url?: string
+  /** Unix seconds. */
+  expires_at?: number
+  app_id?: string
+  label?: string
+  user_authorized: boolean
+  delivery_bound: boolean
+  subscription_state?: "not_bound" | "enabled" | "paused" | "missing"
+  capabilities?: ConnectorCapability[]
+  permissions?: ConnectorPermission[]
+  selected_capabilities?: string[]
+  steps?: ConnectorAuthorizationStep[]
+  attempt_id?: string
+  trace_id?: string
+  error?: ConnectorAuthorizationFailure
+}
+
+export interface ConnectorAuthorizationOptions {
+  capabilities?: string[]
+  attempt_id?: string
+  /** Applied by BA only on explicit finish; false preserves a disabled binding. */
+  enable?: boolean
+}
+
+export interface ConnectorAuthorizationPlan {
+  capabilities: ConnectorCapability[]
+  requested_scopes: string[]
+  blocked_capabilities: string[]
+  permissions_url?: string
+  ready_capabilities?: string[]
+  user_authorization_capabilities?: string[]
+  admin_review_capabilities?: string[]
+  unknown_capabilities?: string[]
+  unsupported_capabilities?: string[]
+}
+
+export interface ConnectorAuditEvent {
+  type?: string
+  at_ms?: number
+  platform_code?: string
+  platform_request_id?: string
+  id?: string | number
+  trace_id?: string
+  action?: string
+  capability?: string
+  outcome?: string
+  code?: string
+  message?: string
+  at?: number
+  [key: string]: unknown
+}
+
+export interface ConnectorRuntimeDiagnostics {
+  account_id: string
+  /** Last recorded channel event; it is not an independent live health check. */
+  channel_state: string
+  last_event_at_ms: number
+  channel_events: Array<{ trace_id: string; at_ms: number; type: string }>
+  deliveries: Array<{ delivery_id: string; status: string; attempt: number; next_at_ms: number; created_at_ms: number }>
+  delivery_attempts: Array<{ id: string | number; delivery_id: string; attempt: number; started_at_ms: number; finished_at_ms: number; status: string }>
+}
+
+export interface ConnectorDiagnostics {
+  connection: ConnectorAuthorization
+  audit_events: ConnectorAuditEvent[]
+  runtime?: ConnectorRuntimeDiagnostics
+}
+
+export type ConnectorAuthorizationAction = "authorize" | "permissions" | "pause" | "resume" | "app" | "user" | "poll" | "finish" | "bind" | "cancel" | "check"
+
+export interface ConnectorArtifact {
+  artifact_id: string
+  name: string
+  size: number
+  sha256: string
+  content_type: string
+  expires_at?: number
+  reference_scope: { connection_id: string; app_id: string }
+  /** Authenticated same-origin path; use downloadFile rather than a public URL. */
+  download_path: string
+}
+
 export class ConnectorsResource {
   constructor(private client: BladeClient) {}
+
+  /** Stage an explicit attachment in the current user's SW connection. Reuse requestId on retry. */
+  async uploadFile(name: string, file: Blob, fileName: string, requestId: string): Promise<ConnectorArtifact> {
+    const form = new FormData()
+    form.append("file", file, fileName)
+    form.append("request_id", requestId)
+    const response = await this.client.formData("POST", `/api/connectors/${encodeURIComponent(name)}/files`, form)
+    return response.json()
+  }
+
+  /** Fetch a private artifact through BA authentication; no SW PAT or public URL is exposed. */
+  downloadFile(name: string, artifactId: string): Promise<Blob> {
+    return this.client.blob("GET", `/api/connectors/${encodeURIComponent(name)}/files/${encodeURIComponent(artifactId)}`)
+  }
+
+  authorization(name: string, init?: RequestInit): Promise<ConnectorAuthorization> {
+    return this.client.jsonFromInit(`/api/connectors/${encodeURIComponent(name)}/authorization`, init)
+  }
+
+  authorize(name: string, action: ConnectorAuthorizationAction, pushUrl?: string, options?: ConnectorAuthorizationOptions): Promise<ConnectorAuthorization> {
+    return this.client.json("POST", `/api/connectors/${encodeURIComponent(name)}/authorization`, {
+      action, ...options, ...(pushUrl ? { push_url: pushUrl } : {}),
+    })
+  }
+
+  authorizationPlan(name: string, capabilities: string[]): Promise<ConnectorAuthorizationPlan> {
+    return this.client.json("POST", `/api/connectors/${encodeURIComponent(name)}/authorization`, { action: "plan", capabilities })
+  }
+
+  diagnostics(name: string, init?: RequestInit): Promise<ConnectorDiagnostics> {
+    return this.client.jsonFromInit(`/api/connectors/${encodeURIComponent(name)}/diagnostics`, init)
+  }
 
   create(draft: ConnectorDraft & { url: string }): Promise<{ name: string }> {
     return this.client.json("POST", "/api/connectors", draft)

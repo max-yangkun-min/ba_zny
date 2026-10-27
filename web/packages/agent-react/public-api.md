@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 40 个公开声明。
+共 41 个公开声明。
 
 ## `AskUserQuestionData` (interface)
 
@@ -136,6 +136,12 @@ userMessage: ((props: UserMessageRendererProps) => ReactNode | null) | undefined
 emptyState: ReactNode
 footer: ReactNode
 header: ReactNode
+```
+
+## `DeviceConnection` (function)
+
+```ts
+DeviceConnection: ({ read, act, diagnostics, onChanged, bindDelivery, onDisable }: { read: () => Promise<ConnectorAuthorization>; act: (action: ConnectorAuthorizationAction, options?: ConnectorAuthorizationOptions) => Promise<ConnectorAuthorization>; plan?: (capabilities: string[]) => Promise<ConnectorAuthorizationPlan>; diagnostics?: () => Promise<ConnectorDiagnostics>; onChanged: () => Promise<unknown>; bindDelivery?: boolean; onDisable?: () => Promise<unknown>; }) => JSX.Element
 ```
 
 ## `FollowupInteractionEvent` (type)

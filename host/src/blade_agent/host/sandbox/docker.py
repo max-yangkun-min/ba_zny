@@ -999,6 +999,7 @@ class DockerSandboxProvider(
         self, container: docker.models.containers.Container
     ) -> None:
         from ..skills import legacy_mcp_adapter
+        from ._retired_cli_assets import retire_docker_cli_assets
 
         langchain2cli = self._resolve_builtin_cli_asset("langchain2cli.py")
         blade_source = self._resolve_blade_cli_binary()
@@ -1025,6 +1026,7 @@ class DockerSandboxProvider(
                 put_operation="install_sandbox_cli_assets",
                 label="沙盒内置 CLI",
             )
+            await retire_docker_cli_assets(container, _to_thread)
         except Exception as exc:
             raise SandboxCreateError(f"安装沙盒内置 CLI 失败: {exc}") from exc
 

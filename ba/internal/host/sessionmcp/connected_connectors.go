@@ -72,7 +72,7 @@ func (s *Store) connectedConnectors(ctx context.Context, id Identity, org string
 			if source.Connector != nil && source.Status == "可用" && len(source.IncludeTools) > 0 {
 				// Entity mentions keep their existing explicit-selection semantics.
 				entities := slices.Contains(selected, name) && source.Mentions != nil && source.Context != nil && source.Mentions.Server == source.Server && source.Context.Server == source.Server
-				entries = append(entries, Entry{ID: source.ID, Description: source.Description, DisplayName: source.DisplayName, Status: source.Status, Entities: entities})
+				entries = append(entries, Entry{ID: source.ID, Description: source.Description, DisplayName: source.DisplayName, Status: source.Status, Entities: entities, PublicBinding: source.PublicBinding, IsolateDiscoveryFailure: source.IsolateDiscoveryFailure})
 			}
 		}
 	}

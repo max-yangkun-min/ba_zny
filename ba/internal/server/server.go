@@ -34,6 +34,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/diag"
 	"github.com/blade-hq/blade-agent/ba/internal/host/agentboard"
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
+	"github.com/blade-hq/blade-agent/ba/internal/host/feishu"
 	"github.com/blade-hq/blade-agent/ba/internal/host/payloads"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
@@ -110,6 +111,10 @@ var routes = []route{
 	{path: connectorItemPath, methods: []string{http.MethodPatch, http.MethodDelete}},
 	{path: connectorConnectionPath, methods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
 	{path: connectorVerifyPath, methods: []string{http.MethodPost}},
+	{path: connectorAuthorizationPath, methods: []string{http.MethodGet, http.MethodPost}},
+	{path: connectorFilesPath, methods: []string{http.MethodPost}},
+	{path: connectorFilePath, methods: []string{http.MethodGet}},
+	{path: connectorDiagnosticsPath, methods: []string{http.MethodGet}},
 	{path: connectorActivationPath, methods: []string{http.MethodPost}},
 	{path: pluginConfigPath, methods: []string{http.MethodGet, http.MethodPut}},
 	{path: pluginConfigPreparePath, methods: []string{http.MethodPost}},
@@ -805,7 +810,11 @@ func Run(args []string) error {
 		return fmt.Errorf("runner finalization query: %w", err)
 	}
 	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, appToolConnector(appTools, hostGateway.connector(pluginConnector(serviceKey, runnerQuery))))
-	connectorHTTP := &connectorHandler{config: pluginConfigHTTP, store: pluginStore, dispatcher: pluginDispatcher}
+	feishuBroker := &feishu.Broker{Store: pluginConfigStore, SuperWork: feishu.NewSuperWorkClient(os.Getenv("BLADE_SERVICE_SUPERWORK_URL"))}
+	pluginStore.ManagedConnector = feishu.Name
+	pluginStore.ManagedToolCheck = feishuBroker.CheckTool
+	pluginStore.ManagedAdmission = managedFeishuAdmission(feishuBroker)
+	connectorHTTP := &connectorHandler{config: pluginConfigHTTP, store: pluginStore, dispatcher: pluginDispatcher, feishu: feishuBroker, cookieName: oauthConfig.Cookie.CookieName(), resolvePAT: userPATResolver(oauthEndpoint)}
 	defer pluginDispatcher.Close()
 	pluginHTTP := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Identity: consoleAuth, Notify: hostGateway.notify}
 	pluginInternal := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Notify: hostGateway.notify}
@@ -975,7 +984,7 @@ func Run(args []string) error {
 		}
 		fileOrigin = "http://host.docker.internal:" + publicPort
 	}
-	pluginFiles := &pluginFileService{Origin: fileOrigin, Resolve: func(ctx context.Context, id string) (*workspace.PinnedRoot, error) {
+	pluginFiles := &pluginFileService{Origin: fileOrigin, ManagedBroker: feishuBroker, ManagedIdentity: pluginConfigHTTP.identityForUser, Resolve: func(ctx context.Context, id string) (*workspace.PinnedRoot, error) {
 		mapped, err := workspaceOptions.SessionWorkspace(ctx, id)
 		if err != nil {
 			return nil, err
@@ -1087,7 +1096,7 @@ func Run(args []string) error {
 			activeRoutes[i].handler = auth.RequireOwnedSession(authClient, database, browserHandler)
 		case browserPath + "stream":
 			activeRoutes[i].handler = auth.RequireOwnedSessionWithQueryToken(authClient, database, browserHandler)
-		case connectorPackageValidationPath, connectorListPath, connectorItemPath, connectorConnectionPath, connectorVerifyPath, connectorActivationPath:
+		case connectorFilesPath, connectorFilePath, connectorAuthorizationPath, connectorDiagnosticsPath, connectorPackageValidationPath, connectorListPath, connectorItemPath, connectorConnectionPath, connectorVerifyPath, connectorActivationPath:
 			activeRoutes[i].handler = connectorHTTP
 		case "/api/sandbox/execute":
 			activeRoutes[i].handler = auth.RequireAuthenticated(authClient, SandboxExecuteHandler(func(ctx context.Context, user string) (string, error) {

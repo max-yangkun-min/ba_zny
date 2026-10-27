@@ -5,6 +5,7 @@ import { Modal } from './Modal';
 import './connectors.css';
 import { api } from './api';
 import { BrowserPanel } from './Browser';
+import { DeviceConnection } from '@blade-hq/agent-react/connectors';
 import { connectorForm, fieldType, type Property } from './connector-form';
 
 type View = Awaited<ReturnType<typeof api.connector.query>>;
@@ -29,13 +30,14 @@ export function ConnectorConnection({ name, label, onChanged, request = false, o
     if (view.data.browserAuthorization) startAuthorization.mutate();
     else setShowForm(true);
   }, [request, view.data?.name]);
-  const disconnect = useMutation({ mutationFn: () => api.disconnectConnector.mutate({ name }), onSuccess: () => { setConfirmDisconnect(false); setNotice('已断开连接'); }, onError: e => setNotice(e.message), onSettled: async () => { await Promise.all([view.refetch(), onChanged()]); } });
+  const disconnect = useMutation({ mutationFn: () => api.disconnectConnector.mutate({ name }), onSuccess: () => { setConfirmDisconnect(false); setNotice(view.data?.deviceAuthorization ? '已停用 BA 连接，SuperWork 账号和助手消息订阅继续保留。' : '已断开连接'); }, onError: e => setNotice(e.message), onSettled: async () => { await Promise.all([view.refetch(), onChanged()]); } });
   if (view.isPending) return <p className="settings-footnote" role="status">正在读取连接方式…</p>;
   if (!view.data) return <div className="connector-manage"><p className="error" role="alert">{view.error?.message}</p><button className="secondary-button" onClick={() => { void view.refetch(); }}>重新加载</button></div>;
   const connected = view.data.connection.status === 'connected';
   return <div className="connector-manage">
     {notice && <p role="status">{notice}</p>}
-    {!connected && <>
+    {view.data.deviceAuthorization && <DeviceConnection read={() => api.connectorDeviceAuthorization.query()} act={(action, options) => api.authorizeDeviceConnector.mutate({ action, ...options })} plan={capabilities => api.connectorAuthorizationPlan.mutate({ capabilities })} diagnostics={() => api.connectorDiagnostics.query()} onChanged={async () => { await Promise.all([view.refetch(), onChanged()]); }} onDisable={() => api.disconnectConnector.mutate({ name })} bindDelivery />}
+    {!connected && !view.data.deviceAuthorization && <>
       <button className="settings-primary" disabled={startAuthorization.isPending || disconnect.isPending} onClick={() => {
         setNotice('');
         if (view.data.browserAuthorization) startAuthorization.mutate();
@@ -43,7 +45,8 @@ export function ConnectorConnection({ name, label, onChanged, request = false, o
       }}>{startAuthorization.isPending ? <><LoaderCircle size={16} className="spin" />正在准备登录页面</> : view.data.browserAuthorization ? '连接账号' : '连接'}</button>
     </>}
     {request && connected && <button className="settings-primary" onClick={() => { void onChanged(); }}>继续任务</button>}
-    {!request && view.data.connection.status !== 'disconnected' && (confirmDisconnect ? <div className="connector-disconnect-confirm"><p>断开后，所有使用此连接的会话都将无法继续访问该账号。</p><div><button className="secondary-button" disabled={disconnect.isPending} onClick={() => setConfirmDisconnect(false)}>取消</button><button className="settings-danger" disabled={disconnect.isPending} onClick={() => { setNotice(''); disconnect.mutate(); }}>{disconnect.isPending ? '正在断开…' : '确认断开'}</button></div></div> : <><button className="settings-danger" disabled={startAuthorization.isPending} onClick={() => { setNotice(''); setConfirmDisconnect(true); }}>断开连接</button><p className="connector-action-note">断开后，助手将无法通过此连接访问你的账号。</p></>)}
+    {!request && !view.data.deviceAuthorization && view.data.connection.status !== 'disconnected' && (confirmDisconnect ? <div className="connector-disconnect-confirm"><p>{view.data.deviceAuthorization ? "停用后，BA 会话无法使用此连接；SuperWork 账号与助手消息订阅继续保留。" : "断开后，所有使用此连接的会话都将无法继续访问该账号。"}</p><div><button className="secondary-button" disabled={disconnect.isPending} onClick={() => setConfirmDisconnect(false)}>取消</button><button className="settings-danger" disabled={disconnect.isPending} onClick={() => { setNotice(''); disconnect.mutate(); }}>{disconnect.isPending ? '正在处理…' : view.data.deviceAuthorization ? '确认停用' : '确认断开'}</button></div></div> : <><button className="settings-danger" disabled={startAuthorization.isPending} onClick={() => { setNotice(''); setConfirmDisconnect(true); }}>{view.data.deviceAuthorization ? "停用 BA 连接" : "断开连接"}</button><p className="connector-action-note">{view.data.deviceAuthorization ? "此操作仅停用 BA；停止接收消息需在 SuperWork 暂停订阅。" : "断开后，助手将无法通过此连接访问你的账号。"}</p></>)}
+
     {authorization && <ConnectionForm key={authorization.authorizationId} name={name} label={label} view={authorization.view} authorization={authorization} onClose={async () => { await api.cancelConnectorAuthorization.mutate({ authorizationId: authorization.authorizationId }); setAuthorization(null); onRequestClose?.(); }} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => { setAuthorization(null); setNotice('已连接'); }} />}
     {showForm && <ConnectionForm name={name} label={label} view={view.data} onClose={() => { setShowForm(false); onRequestClose?.(); }} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => { setShowForm(false); setNotice('已连接'); }} />}
   </div>;

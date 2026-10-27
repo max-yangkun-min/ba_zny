@@ -1,5 +1,14 @@
 
-export interface InboundEvent {
+export interface EventReferences {
+  connectionId?: string;
+  appId?: string;
+  subscriptionId?: string;
+  threadId?: string;
+  replyToMessageId?: string;
+  rootMessageId?: string;
+}
+
+export interface InboundEvent extends EventReferences {
   eventUid: string;
   deliveryId: string | null;
   accountId: string;
@@ -33,6 +42,12 @@ export interface EventPayload {
   observed_at_ms: number;
   type: string;
   mentions_me: boolean;
+  connection_id?: string;
+  app_id?: string;
+  subscription_id?: string;
+  thread_id?: string;
+  reply_to_message_id?: string;
+  root_message_id?: string;
   raw?: unknown;
 }
 
@@ -55,6 +70,42 @@ export function toInboundEvent(input: EventPayload): InboundEvent | null {
     observedAtMs: input.observed_at_ms,
     type: input.type,
     mentionsMe: input.mentions_me,
+    ...eventReferences({
+      connectionId: input.connection_id, appId: input.app_id, subscriptionId: input.subscription_id,
+      threadId: input.thread_id, replyToMessageId: input.reply_to_message_id,
+      rootMessageId: input.root_message_id,
+    }),
     raw: input.raw ?? {},
   };
+}
+
+const referenceKeys = ['connectionId', 'appId', 'subscriptionId', 'threadId', 'replyToMessageId', 'rootMessageId'] as const;
+
+/** Keep only bounded public identifiers, including when reading persisted rows. */
+export function eventReferences(input: unknown): EventReferences {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  const value = input as Record<string, unknown>;
+  return Object.fromEntries(referenceKeys.flatMap(key => {
+    const item = value[key];
+    if (typeof item !== 'string' || !item.length || item.length > 200) return [];
+    if (key === 'appId' && !/^[A-Za-z0-9_-]+$/.test(item)) return [];
+    if (key === 'connectionId' && !/^[A-Za-z0-9_.:-]+$/.test(item)) return [];
+    return [[key, item]];
+  }));
+}
+
+// Reserved storage metadata is built from validated top-level fields. An
+// arbitrary upstream raw payload cannot inject identifiers into Agent Context.
+export function storedEventRaw(event: InboundEvent): unknown {
+  const references = eventReferences(event);
+  if (!event.raw || typeof event.raw !== 'object' || Array.isArray(event.raw)) {
+    return Object.keys(references).length ? { _pa_event_payload: event.raw ?? {}, _pa_event_references: references } : event.raw ?? {};
+  }
+  const { _pa_event_references: _ignored, ...payload } = event.raw as Record<string, unknown>;
+  return { ...payload, _pa_event_references: references };
+}
+
+export function storedEventReferences(raw: unknown): EventReferences {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  return eventReferences((raw as Record<string, unknown>)._pa_event_references);
 }

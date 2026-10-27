@@ -94,7 +94,7 @@ export { ChatGroupsResource } from "./resources/chat-groups"
 export type { ChatGroup, ChatGroupRole, ChatGroupMember, ChatGroupTask, CreateChatGroupTask, UpdateChatGroupTask, ChatGroupAsset, ChatGroupAssetList } from "./resources/chat-groups"
 export { PluginsResource } from "./resources/plugins"
 export { ConnectorsResource } from "./resources/connectors"
-export type { AccountConnector, ConnectorDraft, ConnectorConnection, ConnectorConnectionView } from "./resources/connectors"
+export type { ConnectorArtifact, ConnectorApprovalStatus, ConnectorDomain, ConnectorAuthorization, ConnectorAuthorizationAction, ConnectorAuthorizationOptions, ConnectorAuthorizationPlan, ConnectorCapability, ConnectorPermission, ConnectorAuthorizationFailure, ConnectorAuthorizationStep, ConnectorDiagnostics, ConnectorRuntimeDiagnostics, ConnectorAuditEvent, AccountConnector, ConnectorDraft, ConnectorConnection, ConnectorConnectionView } from "./resources/connectors"
 export type { PluginCatalogEntry } from "./resources/plugins"
 export type { SiteVisitsResource, SiteVisitsSummary } from "./resources/site-visits"
 export type {

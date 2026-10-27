@@ -184,6 +184,29 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 			t.Fatal("cross-conversation use", result, err)
 		}
 	}
+	// Managed identity is part of the connected catalog even when its source ID
+	// and tool schemas do not change. Private admission data remains excluded.
+	store.ManagedConnector = name
+	binding := &sessionmcp.PublicBinding{ConnectionID: "sw-one", AppID: "app-one", AccountLabel: "First robot"}
+	store.ManagedAdmission = func(_ context.Context, _ pluginconfig.Identity, admitted sessionmcp.Admission, _ sessionmcp.Purpose) (sessionmcp.Admission, error) {
+		admitted.PublicBinding = binding
+		admitted.BearerToken = "private-managed-pat"
+		return admitted, nil
+	}
+	var previous string
+	for _, next := range []*sessionmcp.PublicBinding{binding, {ConnectionID: "sw-one", AppID: "app-two", AccountLabel: "Second robot"}, {ConnectionID: "sw-two", AppID: "app-two", AccountLabel: "Second robot"}} {
+		binding = next
+		entries, err := store.ConnectedConnectors(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"})
+		if err != nil || len(entries) != 1 || entries[0].PublicBinding == nil || *entries[0].PublicBinding != *next {
+			t.Fatal("managed catalog lost current identity", entries, err)
+		}
+		raw, _ := json.Marshal(entries)
+		if string(raw) == previous || strings.Contains(string(raw), "private-managed-pat") || strings.Contains(string(raw), "private-test-value") {
+			t.Fatal("identity change missing or private state leaked", string(raw))
+		}
+		previous = string(raw)
+	}
+	store.ManagedConnector, store.ManagedAdmission = "", nil
 	// Two conversations must both return successful results and carry the
 	// latest state into the following call, rather than losing one to revision CAS.
 	var wg sync.WaitGroup

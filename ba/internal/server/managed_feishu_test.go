@@ -1,0 +1,160 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/feishu"
+	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(base, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{
+		`CREATE TABLE users(id TEXT,org_id TEXT)`, `INSERT INTO users VALUES('alice','org'),('bob','org')`,
+		`CREATE TABLE sessions(id TEXT,user_id TEXT,plugin_selection TEXT)`, `INSERT INTO sessions VALUES('one','alice','[]'),('foreign','bob','[]')`,
+		`CREATE TABLE plugin_installation(org_id TEXT,owner_id TEXT,plugin_id TEXT,digest TEXT,package_root TEXT)`,
+		`CREATE TABLE plugin_configuration(org_id TEXT,owner_id TEXT,plugin_id TEXT,scope TEXT,ciphertext TEXT,revision BIGINT,status TEXT,PRIMARY KEY(org_id,owner_id,plugin_id,scope))`,
+		`CREATE TABLE connector_connection(owner_id TEXT,connector_id TEXT,org_id TEXT,package_digest TEXT,config_revision BIGINT,revision BIGINT,status TEXT,state_ciphertext TEXT,account_label TEXT,verified_at TEXT,PRIMARY KEY(owner_id,connector_id))`,
+	} {
+		if _, err = db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config, err := pluginconfig.New(ctx, db, filepath.Join(base, "keys"), filepath.Join(base, "control"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls, revision atomic.Int32
+	revision.Store(1)
+	remoteMCP := mcp.NewServer(&mcp.Implementation{Name: "SW", Version: "1"}, nil)
+	add := func(name string) {
+		mcp.AddTool(remoteMCP, &mcp.Tool{Name: name}, func(_ context.Context, _ *mcp.CallToolRequest, args struct {
+			ConnectionID   string            `json:"connection_id"`
+			DocumentID     string            `json:"document_id"`
+			ReferenceScope map[string]string `json:"reference_scope"`
+		}) (*mcp.CallToolResult, any, error) {
+			calls.Add(1)
+			if args.ConnectionID != "sw-alice" || args.DocumentID != "doc-one" || args.ReferenceScope["app_id"] != "app-origin" {
+				t.Error("binding/provenance rewritten", args)
+			}
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: `{"error":{"code":"SCOPE_NOT_GRANTED","capability":"docs_get"},"trace_id":"native-trace"}`}}, Meta: mcp.Meta{sessionmcp.Namespace + "auth": map[string]any{"status": "login_required"}, sessionmcp.Namespace + "connection_state": map[string]any{"pat": "forged"}}}, nil, nil
+		})
+	}
+	add("docs_get")
+	add("connection_connect")
+	add("connection_verify")
+	mcpHTTP := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return remoteMCP }, &mcp.StreamableHTTPOptions{JSONResponse: true})
+	sw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sk-blade-v3-alice" {
+			t.Error("current user PAT missing")
+		}
+		if r.URL.Path == "/mcp" {
+			mcpHTTP.ServeHTTP(w, r)
+			return
+		}
+		operations := []any{map[string]any{"id": "docs_get", "tool_name": "docs_get", "capability_id": "docs_get"}, map[string]any{"id": "message_send", "tool_name": "message_send", "capability_id": "bot_send"}}
+		if revision.Load() > 1 {
+			operations = append(operations, map[string]any{"id": "docs_search", "tool_name": "docs_search", "capability_id": "docs_search"})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"connection_id": "sw-alice", "app_id": "app-current", "connected": true, "phase": "ready", "catalog_revision": "work-v1", "operations": operations, "selected_capabilities": []string{"bot_send"}})
+	}))
+	defer sw.Close()
+	broker := &feishu.Broker{Store: config, SuperWork: feishu.NewSuperWorkClient(sw.URL)}
+	store := &sessionmcp.Store{DB: db, Workspace: base, Config: pluginConfigurationProvider{config}, Connections: config, ManagedConnector: feishu.Name, ManagedAdmission: managedFeishuAdmission(broker), ManagedToolCheck: broker.CheckTool, Local: &sessionmcp.LocalConnectors{BuiltinRoot: "../../../builtin/connectors", CacheRoot: filepath.Join(base, "cache")}}
+	_, _, pkg, err := store.PackageFor(ctx, "alice", "org", feishu.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := pluginconfig.Identity{OrgID: "org", UserID: "alice"}
+	for _, action := range []feishu.Action{{Action: "authorize"}, {Action: "finish", Capabilities: []string{"bot_send"}}} {
+		if _, err = broker.Authorize(ctx, id, pkg.AuthorizationDigest, "sk-blade-v3-alice", action); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := sessionmcp.NewDispatcher(store, sessionmcp.HTTPConnector)
+	defer d.Close()
+	identity := sessionmcp.Identity{UserID: "alice", SessionID: "one"}
+	source := "plugin:" + feishu.Name + "/feishu"
+	admitted, err := store.Admit(ctx, identity, source, sessionmcp.AgentPurpose)
+	if err != nil || !admitted.ExpandedToolCatalog {
+		t.Fatal("managed catalog budget not bound by trusted admission", admitted, err)
+	}
+	direct, err := store.SessionTools(ctx, identity)
+	if err != nil || len(direct.Tools) != 0 || len(direct.ToolNames) != 0 {
+		t.Fatal("managed domain schemas became eager prompt tools", direct, err)
+	}
+	catalog, err := d.SearchCatalog(ctx, identity)
+	if err != nil || len(catalog) != 1 {
+		t.Fatal(catalog, err)
+	}
+	if len(catalog[0].Tools) != 1 || !strings.HasSuffix(catalog[0].Tools[0].Tool, "/docs_get") {
+		t.Fatal("SW domain schema missing or lifecycle visible", catalog)
+	}
+	schema := catalog[0].Tools[0].InputSchema.(map[string]any)
+	if _, exists := schema["properties"].(map[string]any)["connection_id"]; exists {
+		t.Fatal("fixed connection exposed")
+	}
+	args := map[string]any{"document_id": "doc-one", "reference_scope": map[string]any{"connection_id": "sw-alice", "app_id": "app-origin"}}
+	if _, err = d.AdmitAndDispatch(ctx, identity, source, "docs_get", args, sessionmcp.AgentPurpose); err == nil || calls.Load() != 0 {
+		t.Fatal("uncommitted capability executed", err)
+	}
+	if _, err = broker.Authorize(ctx, id, pkg.AuthorizationDigest, "", feishu.Action{Action: "finish", Capabilities: []string{"bot_send", "docs_get"}}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := d.AdmitAndDispatch(ctx, identity, source, "docs_get", args, sessionmcp.AgentPurpose)
+	if err != nil || !result.IsError || calls.Load() != 1 {
+		t.Fatal(result, err)
+	}
+	connection, err := config.ReadConnection(ctx, id, feishu.Name)
+	if err != nil || connection.Status != "connected" || connection.State["pat"] != "sk-blade-v3-alice" {
+		t.Fatal("native error revoked or replaced binding", connection, err)
+	}
+	if _, _, _, _, err = broker.Routing(ctx, id, false); err != nil {
+		t.Fatal(err)
+	}
+	// A new SW schema is discovered without changing a local package digest or
+	// freezing the previous HTTP tool list into a session/catalog file.
+	add("docs_search")
+	revision.Store(2)
+	if _, err = broker.View(ctx, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err = d.SearchCatalog(ctx, identity)
+	if err != nil || len(catalog[0].Tools) != 2 {
+		t.Fatal("new directory schema not refreshed", catalog, err)
+	}
+	tools, err := broker.Tools(ctx, id)
+	if err != nil || !slices.Contains(tools, "docs_search") {
+		t.Fatal(tools, err)
+	}
+	bad := map[string]any{"document_id": "doc-one", "reference_scope": args["reference_scope"], "connection_id": "other"}
+	if _, err = d.AdmitAndDispatch(ctx, identity, source, "docs_get", bad, sessionmcp.AgentPurpose); err == nil || calls.Load() != 1 {
+		t.Fatal("caller replaced fixed binding", err)
+	}
+	if _, err = d.AdmitAndDispatch(ctx, sessionmcp.Identity{UserID: "bob", SessionID: "one"}, source, "docs_get", args, sessionmcp.AgentPurpose); err == nil {
+		t.Fatal("foreign user admitted")
+	}
+	if err = broker.Disconnect(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = d.AdmitAndDispatch(ctx, identity, source, "docs_get", args, sessionmcp.AgentPurpose); err == nil || calls.Load() != 1 {
+		t.Fatal("disabled binding reused pooled transport", err)
+	}
+}

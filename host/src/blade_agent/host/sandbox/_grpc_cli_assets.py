@@ -20,6 +20,7 @@ from ._docker_provider_utils import resolve_blade_cli_binary
 from ._grpc_assets import put_assets_if_changed
 from ._runtime_assets import binary_for_architecture
 from ._docker_threads import sandbox_support_to_thread
+from ._retired_cli_assets import retire_grpc_cli_assets
 from ..skills import legacy_mcp_adapter
 
 if TYPE_CHECKING:
@@ -72,3 +73,4 @@ async def ensure_sandbox_cli_assets(provider: SandboxServiceProvider, container_
     await put_assets_if_changed(
         provider, container_id, assets=assets, dest=_CLI_DEST, label="沙盒内置 CLI（gRPC）"
     )
+    await retire_grpc_cli_assets(provider, container_id)

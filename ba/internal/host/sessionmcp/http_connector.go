@@ -21,6 +21,9 @@ func HTTPConnector(ctx context.Context, identity Identity, admitted Admission) (
 	if err != nil {
 		return nil, err
 	}
+	// This flag is set only by a server-owned deployment service binding.
+	// User packages still need the ordinary public-IP/deployment allowlist policy.
+	transport.deploymentEndpoint = admitted.DeploymentEndpoint
 	if admitted.Transport == "sse" {
 		transport.ssePaths = true
 		client := InvocationClient(identity, admitted)

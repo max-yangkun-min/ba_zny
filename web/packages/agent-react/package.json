@@ -30,7 +30,12 @@
     },
     "./style.css": "./src/style.css",
     "./style.full.css": "./src/style.full.css",
-    "./chat.css": "./src/chat.css"
+    "./chat.css": "./src/chat.css",
+    "./connectors": {
+      "source": "./src/connectors.ts",
+      "types": "./src/connectors.ts",
+      "import": "./src/connectors.ts"
+    }
   },
   "publishConfig": {
     "exports": {
@@ -52,7 +57,11 @@
       },
       "./style.css": "./dist/style.css",
       "./style.full.css": "./dist/style.full.css",
-      "./chat.css": "./dist/chat.css"
+      "./chat.css": "./dist/chat.css",
+      "./connectors": {
+        "types": "./dist/connectors.d.ts",
+        "import": "./dist/connectors.js"
+      }
     }
   },
   "files": [
@@ -91,6 +100,7 @@
     "micromark-extension-cjk-friendly": "^2.0.1",
     "micromark-extension-cjk-friendly-util": "^3.0.1",
     "micromark-extension-gfm": "^3.0.0",
+    "qrcode.react": "4.2.0",
     "radix-ui": "^1.4.3",
     "tailwind-merge": "^3.5.0",
     "use-stick-to-bottom": "^1.1.3"
