@@ -1,0 +1,172 @@
+package serverapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestConnectorContextUsesGoForRootAndChild(t *testing.T) {
+	entries := `[{"id":"z","display_name":"ERP \"Z\"'","description":"采购 & <订单>","credentials":{"password":"secret"}},{"id":"a","description":"查询"}]`
+	failed := false
+	calls := 0
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/internal/runner/prepare":
+			w.Write([]byte(`{"spec":{"session_id":"s1","user_id":"u","mode":"executing"},"atoms":[]}`))
+		case "/internal/runner/child-spec":
+			w.Write([]byte(`{"context_atoms":[]}`))
+		default:
+			t.Errorf("unexpected Python call %s", r.URL.Path)
+			http.Error(w, "unexpected", 500)
+		}
+	}))
+	defer python.Close()
+	goServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/internal/runner/plugins/connector-catalog":
+			calls++
+			if failed {
+				http.Error(w, "unavailable", 503)
+				return
+			}
+			w.Write([]byte(entries))
+		case "/api/internal/runner/plugins/session-tools":
+			w.Write([]byte(`{"tools":[],"tool_names":{}}`))
+		case "/api/internal/runner/plugins/list":
+			w.Write([]byte(`[]`))
+		default:
+			t.Errorf("unexpected Go call %s", r.URL.Path)
+			http.Error(w, "unexpected", 500)
+		}
+	}))
+	defer goServer.Close()
+	c, _ := New(python.URL, make([]byte, 32))
+	c.EnablePluginGateway(goServer.URL)
+	lookup := Lookup{SessionID: "s1", UserID: "u"}
+	root, err := c.PrepareRun(context.Background(), lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := c.GetChildSpec(context.Background(), lookup, "agent:one", "task", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, atoms := range [][]Atom{root.Atoms, child.ContextAtoms} {
+		count := 0
+		for _, atom := range atoms {
+			if atom.Name != "connector-catalog" {
+				continue
+			}
+			count++
+			content := atom.Value.Content.(string)
+			if atom.Order != 532 || atom.Status != "present" || strings.Contains(content, "secret") || !strings.Contains(content, `name="ERP &quot;Z&quot;&#x27;"`) || !strings.Contains(content, "采购 &amp; &lt;订单&gt;") || strings.Index(content, `source="a"`) > strings.Index(content, `source="z"`) {
+				t.Fatalf("invalid connector context: %+v %s", atom, content)
+			}
+			raw, _ := json.Marshal(atom.Value.Source)
+			if string(raw) != `{"data":{},"form":"catalog","key":"connected-connectors","kind":"connector-catalog","version":1}` {
+				t.Fatalf("source changed: %s", raw)
+			}
+		}
+		if count != 1 {
+			t.Fatalf("connector atoms=%d", count)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("Go queries=%d", calls)
+	}
+	entries = `[]`
+	if atom := c.connectorAtom(context.Background(), lookup); atom.Status != "absent" {
+		t.Fatalf("empty: %+v", atom)
+	}
+	entries = `[{"id":"new","description":"新连接"}]`
+	if atom := c.connectorAtom(context.Background(), lookup); atom.Status != "present" || !strings.Contains(atom.Value.Content.(string), "新连接") {
+		t.Fatalf("refresh: %+v", atom)
+	}
+	failed = true
+	if atom := c.connectorAtom(context.Background(), lookup); atom.Status != "unavailable" || atom.ErrorCode != "connector-catalog-read-failed" {
+		t.Fatalf("failure: %+v", atom)
+	}
+}
+
+func TestFrozenConnectorContextDoesNotReloadOrDuplicateEmptySet(t *testing.T) {
+	for _, present := range []bool{false, true} {
+		name := "empty"
+		if present {
+			name = "present"
+		}
+		t.Run(name, func(t *testing.T) {
+			frozen := []Atom{}
+			if present {
+				frozen = append(frozen, Atom{Name: "connector-catalog", Order: 532, Status: "present", Value: &ContextValue{Content: "frozen connector", Source: map[string]any{"kind": "connector-catalog", "form": "catalog", "key": "connected-connectors"}}})
+			}
+			python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/internal/runner/prepare" {
+					t.Errorf("unexpected Python call: %s", r.URL.Path)
+					http.Error(w, "unexpected", 500)
+					return
+				}
+				json.NewEncoder(w).Encode(map[string]any{"spec": map[string]any{"session_id": "s1", "user_id": "u", "mode": "executing"}, "atoms": frozen, "contexts_frozen": true})
+			}))
+			defer python.Close()
+			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/internal/runner/plugins/session-tools":
+					w.Write([]byte(`{"tools":[],"tool_names":{}}`))
+				case "/api/internal/runner/plugins/list":
+					w.Write([]byte(`[]`))
+				default:
+					t.Errorf("frozen set reloaded: %s", r.URL.Path)
+					http.Error(w, "unexpected", 500)
+				}
+			}))
+			defer gateway.Close()
+			c, _ := New(python.URL, make([]byte, 32))
+			c.EnablePluginGateway(gateway.URL)
+			prepared, err := c.PrepareRun(context.Background(), Lookup{SessionID: "s1", UserID: "u", Input: json.RawMessage(`{"start_reason":"ask-user-resume"}`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			for _, atom := range prepared.Atoms {
+				if atom.Name == "connector-catalog" {
+					count++
+					if atom.Value == nil || atom.Value.Content != "frozen connector" {
+						t.Fatalf("frozen source replaced: %+v", atom)
+					}
+				}
+			}
+			want := 0
+			if present {
+				want = 1
+			}
+			if count != want {
+				t.Fatalf("frozen sources=%d want=%d", count, want)
+			}
+		})
+	}
+}
+
+type connectorRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f connectorRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestConnectorContextKeepsFiveSecondSourceBudget(t *testing.T) {
+	c, _ := New("http://python.invalid", make([]byte, 32))
+	c.EnablePluginGateway("http://go.invalid")
+	c.http.Transport = connectorRoundTripper(func(r *http.Request) (*http.Response, error) {
+		deadline, ok := r.Context().Deadline()
+		remaining := time.Until(deadline)
+		if !ok || remaining <= 4*time.Second || remaining > 5*time.Second {
+			t.Fatalf("source budget changed: %s", remaining)
+		}
+		return nil, context.DeadlineExceeded
+	})
+	if atom := c.connectorAtom(context.Background(), Lookup{SessionID: "s1"}); atom.Status != "unavailable" {
+		t.Fatalf("timeout did not degrade: %+v", atom)
+	}
+}

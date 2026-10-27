@@ -54,8 +54,8 @@ func (s *flakyServer) GetRunSpec(ctx context.Context, lookup serverapi.Lookup) (
 func (s fakeServer) GetRunSpec(context.Context, serverapi.Lookup) (serverapi.RunSpec, error) {
 	return s.spec, nil
 }
-func (s fakeServer) GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error) {
-	return serverapi.ExecutionBinding{SandboxAddress: s.spec.SandboxAddress, ContainerID: s.spec.ContainerID}, nil
+func (s fakeServer) ValidateSession(context.Context, serverapi.Lookup) error {
+	return nil
 }
 func (s fakeServer) SnapshotSkillFiles(context.Context, serverapi.Lookup, *string) error { return nil }
 func (s fakeServer) GetCredential(context.Context, serverapi.Lookup) (serverapi.Credential, error) {

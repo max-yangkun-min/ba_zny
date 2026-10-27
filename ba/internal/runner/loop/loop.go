@@ -29,7 +29,7 @@ import (
 type Server interface {
 	SnapshotSkillFiles(context.Context, serverapi.Lookup, *string) error
 	PrepareRun(context.Context, serverapi.Lookup) (serverapi.PreparedRun, error)
-	GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error)
+	ValidateSession(context.Context, serverapi.Lookup) error
 	GetCredential(context.Context, serverapi.Lookup) (serverapi.Credential, error)
 	RenderSystemSections(context.Context, serverapi.Lookup, serverapi.RunSpec) (string, error)
 	CommitWorkspaceChange(context.Context, serverapi.Lookup, string) error

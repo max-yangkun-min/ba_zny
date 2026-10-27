@@ -39,6 +39,13 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 	current := map[string]visible{}
 	identities := map[string]bool{}
 	usable := map[string]string{}
+	retaining := map[string]bool{}
+	baselines := map[string]visible{}
+	for _, atom := range atoms {
+		if atom.Status == "unavailable" && atom.RetainedValue == nil && atom.UnavailableRetention == "baseline" {
+			retaining[atom.Name] = true
+		}
+	}
 	for _, entry := range history.ActiveBranchEntries() {
 		if entry.Kind != "context" {
 			continue
@@ -48,6 +55,15 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 			continue
 		}
 		identities[identity(source)] = true
+		if len(retaining) > 0 {
+			var data map[string]any
+			if json.Unmarshal(entry.Extra["data"], &data) == nil {
+				name, _ := data["contribution_name"].(string)
+				if retaining[name] {
+					baselines[name] = visible{entry, source, data}
+				}
+			}
+		}
 	}
 	for _, entry := range sessions.FoldCompactionEntries(history.ActiveBranchEntries()) {
 		if entry.Kind != "context" {
@@ -92,6 +108,13 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 				continue
 			}
 			value = atom.RetainedValue
+			if value == nil && atom.UnavailableRetention == "baseline" {
+				baseline := baselines[atom.Name]
+				if baseline.data["action"] != "removed" && baseline.data["full_content"] != nil {
+					display, _ := baseline.data["display"].(map[string]any)
+					value = &serverapi.ContextValue{Content: baseline.data["full_content"], Source: baseline.source, Display: display}
+				}
+			}
 		}
 		if atom.Status == "absent" {
 			if !hasPrior || prior.data["action"] == "removed" {

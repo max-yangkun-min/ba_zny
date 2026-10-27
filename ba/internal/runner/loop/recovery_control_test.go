@@ -34,9 +34,9 @@ func (s unavailableControlServer) ResolveModel(context.Context, serverapi.Lookup
 	*s.calls++
 	return serverapi.ModelConfig{}, errors.New("model unavailable")
 }
-func (s unavailableControlServer) GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error) {
+func (s unavailableControlServer) ValidateSession(context.Context, serverapi.Lookup) error {
 	*s.calls++
-	return serverapi.ExecutionBinding{}, errors.New("sandbox unavailable")
+	return errors.New("sandbox unavailable")
 }
 
 func TestRecoveryControlCrashPrefixesNeedNoExecutionDependencies(t *testing.T) {

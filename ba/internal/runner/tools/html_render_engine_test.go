@@ -249,6 +249,6 @@ func (*platformHTMLTestEnvironment) ReadWorkspaceFile(context.Context, string, s
 
 type platformUIEngineServer struct{ artifactEngineServer }
 
-func (s platformUIEngineServer) GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error) {
-	return serverapi.ExecutionBinding{}, nil
+func (s platformUIEngineServer) ValidateSession(context.Context, serverapi.Lookup) error {
+	return nil
 }

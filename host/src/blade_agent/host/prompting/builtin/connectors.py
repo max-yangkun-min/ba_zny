@@ -2,52 +2,8 @@
 
 from __future__ import annotations
 
-from html import escape
-
 from blade_agent.host.prompting.registry import PromptRegistry
-from blade_agent.host.prompting.types import (
-    Absent,
-    AssembleContext,
-    ContextLoadContext,
-    ContextResult,
-    ContextSource,
-    ContextValue,
-    Present,
-    Unavailable,
-)
-
-
-async def load_connectors(context: ContextLoadContext) -> ContextResult:
-    fetcher = context.services.connected_connectors
-    if fetcher is None:
-        return Absent()
-    try:
-        entries = await fetcher(context)
-    except Exception:
-        return Unavailable(error_code="connector-catalog-read-failed")
-    if not entries:
-        return Absent()
-    lines = [
-        "<available_connectors>",
-        "以下是当前用户已连接的服务；按任务需要搜索并调用其工具。",
-    ]
-    for item in sorted(entries, key=lambda item: item["id"]):
-        source = escape(item["id"], quote=True)
-        name = escape(item.get("display_name") or item["id"], quote=True)
-        description = escape(item.get("description") or "", quote=False)
-        lines.append(
-            f'  <connector source="{source}" name="{name}">{description}</connector>'
-        )
-    lines.append("</available_connectors>")
-    return Present(
-        ContextValue(
-            content="\n".join(lines),
-            source=ContextSource(
-                kind="connector-catalog", form="catalog", key="connected-connectors"
-            ),
-            display={"title": "已连接的服务"},
-        )
-    )
+from blade_agent.host.prompting.types import AssembleContext
 
 
 def render_connector_guidance(context: AssembleContext) -> str | None:
@@ -59,7 +15,6 @@ def render_connector_guidance(context: AssembleContext) -> str | None:
 
 
 def register_prompt_sections(registry: PromptRegistry) -> None:
-    registry.context(name="connector-catalog", order=532, load=load_connectors)
     registry.section(
         name="connectors:guidance",
         order=505,

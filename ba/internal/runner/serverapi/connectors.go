@@ -1,0 +1,42 @@
+package serverapi
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
+)
+
+func (c *Client) connectorAtom(ctx context.Context, lookup Lookup) Atom {
+	atom := Atom{Name: "connector-catalog", Order: 532, Status: "absent", UpdateFormat: "snapshot", InjectionPolicy: "refresh", UnavailableRetention: "baseline"}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var entries []sessionmcp.Entry
+	if err := c.plugin(ctx, lookup, "connector-catalog", "", "", nil, &entries); err != nil {
+		atom.Status, atom.ErrorCode = "unavailable", "connector-catalog-read-failed"
+		return atom
+	}
+	if len(entries) == 0 {
+		return atom
+	}
+	slices.SortFunc(entries, func(a, b sessionmcp.Entry) int { return strings.Compare(a.ID, b.ID) })
+	text := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	attribute := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;", "'", "&#x27;")
+	lines := []string{"<available_connectors>", "以下是当前用户已连接的服务；按任务需要搜索并调用其工具。"}
+	for _, entry := range entries {
+		name := entry.DisplayName
+		if name == "" {
+			name = entry.ID
+		}
+		lines = append(lines, fmt.Sprintf(`  <connector source="%s" name="%s">%s</connector>`, attribute.Replace(entry.ID), attribute.Replace(name), text.Replace(entry.Description)))
+	}
+	lines = append(lines, "</available_connectors>")
+	atom.Status = "present"
+	atom.Value = &ContextValue{Content: strings.Join(lines, "\n"), Source: map[string]any{
+		"kind": "connector-catalog", "form": "catalog", "key": "connected-connectors", "version": 1, "data": map[string]any{},
+	}, Display: map[string]any{"title": "已连接的服务"}}
+	return atom
+}

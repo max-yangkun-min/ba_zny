@@ -233,13 +233,6 @@ class RuntimeQueryServices:
         async def load_env_keys(_ctx: ContextLoadContext) -> list[str]:
             return await asyncio.to_thread(self._resolve_env_keys, session_id)
 
-        async def load_connectors(_ctx: ContextLoadContext) -> Any:
-            from ..resources.go_plugins import GoPluginPublisher
-
-            return await GoPluginPublisher(self._session_manager.workspace).request(
-                "connector-catalog", {"session_id": session_id}
-            )
-
         async def load_tree(_ctx: ContextLoadContext) -> WorkspaceTreeScan:
             return await asyncio.to_thread(_scan_workspace_tree, user_workspace)
 
@@ -274,7 +267,6 @@ class RuntimeQueryServices:
             user_profile=load_profile,
             agent_customization=load_customization,
             environment_keys=load_env_keys,
-            connected_connectors=load_connectors,
             workspace_tree=load_tree,
         )
 
@@ -454,6 +446,7 @@ class RuntimeQueryServices:
             return AssembledPrompt(
                 system_prompt=system.system_prompt,
                 contexts=tuple(frozen),
+                contexts_frozen=True,
                 trace=AssemblyTrace(
                     system_sections=system.trace.system_sections,
                     contexts=(),

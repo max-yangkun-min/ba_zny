@@ -157,3 +157,55 @@ func TestProjectRehydratesSnapshotAtCompactionBoundary(t *testing.T) {
 		})
 	}
 }
+
+func TestUnavailableBaselineAfterCompactionRespectsRemovalAndPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, retention string
+		removed         bool
+		want            int
+	}{
+		{name: "baseline", retention: "baseline", want: 1},
+		{name: "removed", retention: "baseline", removed: true},
+		{name: "visible-only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			atom := serverapi.Atom{Name: "owned-catalog", Order: 532, Status: "present", Value: &serverapi.ContextValue{
+				Content: "last complete catalog", Source: map[string]any{"kind": "catalog", "key": "owned", "form": "catalog", "version": 1}, Display: map[string]any{"title": "目录"},
+			}}
+			records, err := Project([]serverapi.Atom{atom}, sessions.History{})
+			if err != nil || len(records) != 1 {
+				t.Fatalf("initial: %v %v", records, err)
+			}
+			history := sessions.History{Entries: records, ActiveBranch: records[0].ID}
+			if tc.removed {
+				atom.Status = "absent"
+				removed, err := Project([]serverapi.Atom{atom}, history)
+				if err != nil || len(removed) != 1 {
+					t.Fatalf("remove: %v %v", removed, err)
+				}
+				removed[0].ParentID = history.ActiveBranch
+				history.Entries = append(history.Entries, removed...)
+				history.ActiveBranch = removed[0].ID
+			}
+			history.Entries = append(history.Entries, sessions.Entry{ID: "summary", Kind: "compaction", ParentID: history.ActiveBranch, Message: json.RawMessage(`{"role":"user","content":"summary"}`)})
+			history.ActiveBranch = "summary"
+			atom.Status, atom.Value, atom.UnavailableRetention = "unavailable", nil, tc.retention
+			next, err := Project([]serverapi.Atom{atom}, history)
+			if err != nil || len(next) != tc.want {
+				t.Fatalf("retained after compaction: %v %v", next, err)
+			}
+			if tc.want > 0 {
+				var data map[string]any
+				if err := json.Unmarshal(next[0].Extra["data"], &data); err != nil {
+					t.Fatal(err)
+				}
+				if data["reason"] != "rehydrated" || data["full_content"] != "last complete catalog" {
+					t.Fatalf("rehydrated data: %v", data)
+				}
+				if !strings.Contains(string(next[0].Message), "last complete catalog") {
+					t.Fatal("complete catalog was not restored")
+				}
+			}
+		})
+	}
+}

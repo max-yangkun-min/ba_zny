@@ -200,15 +200,9 @@ func (r *runState) admit() error {
 			}
 			return nil
 		}
-		fresh, bindingErr := e.Server.GetExecutionBinding(prepareCtx, r.lookup)
-		if bindingErr != nil {
-			return bindingErr
+		if err := e.Server.ValidateSession(prepareCtx, r.lookup); err != nil {
+			return err
 		}
-
-		if fresh.ContainerID != r.spec.ContainerID {
-			return &PreclaimError{Err: errors.New("prepared sandbox binding changed")}
-		}
-		r.spec.SandboxAddress, r.spec.ContainerID = fresh.SandboxAddress, fresh.ContainerID
 		if r.needsTools {
 			var openErr error
 			r.tool, openErr = e.NewTools(prepareCtx, r.spec, r.credentials, r.env)

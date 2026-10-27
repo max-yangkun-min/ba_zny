@@ -33,8 +33,8 @@ type steerIntegrationServer struct{ spec serverapi.RunSpec }
 func (s steerIntegrationServer) PrepareRun(context.Context, serverapi.Lookup) (serverapi.PreparedRun, error) {
 	return serverapi.PreparedRun{Spec: s.spec, Credential: serverapi.Credential{LLMAPIBase: "http://model"}}, nil
 }
-func (steerIntegrationServer) GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error) {
-	return serverapi.ExecutionBinding{}, nil
+func (steerIntegrationServer) ValidateSession(context.Context, serverapi.Lookup) error {
+	return nil
 }
 func (steerIntegrationServer) SnapshotSkillFiles(context.Context, serverapi.Lookup, *string) error {
 	return nil

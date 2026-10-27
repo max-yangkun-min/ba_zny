@@ -33,8 +33,8 @@ func (s artifactEngineServer) ResolveModel(context.Context, serverapi.Lookup) (s
 func (s artifactEngineServer) GetRunSpec(context.Context, serverapi.Lookup) (serverapi.RunSpec, error) {
 	return s.spec, nil
 }
-func (artifactEngineServer) GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error) {
-	return serverapi.ExecutionBinding{}, nil
+func (artifactEngineServer) ValidateSession(context.Context, serverapi.Lookup) error {
+	return nil
 }
 func (artifactEngineServer) SnapshotSkillFiles(context.Context, serverapi.Lookup, *string) error {
 	return nil

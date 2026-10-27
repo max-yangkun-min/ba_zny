@@ -28,9 +28,8 @@ type queryServer struct {
 func (s queryServer) GetRunSpec(context.Context, serverapi.Lookup) (serverapi.RunSpec, error) {
 	return s.spec, nil
 }
-func (s queryServer) GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error) {
-	return serverapi.ExecutionBinding{
-		SandboxAddress: s.spec.SandboxAddress, ContainerID: s.spec.ContainerID}, nil
+func (s queryServer) ValidateSession(context.Context, serverapi.Lookup) error {
+	return nil
 }
 func (s queryServer) GetCredential(context.Context, serverapi.Lookup) (serverapi.Credential, error) {
 	return serverapi.Credential{LLMAPIBase: "http://unused-model"}, nil

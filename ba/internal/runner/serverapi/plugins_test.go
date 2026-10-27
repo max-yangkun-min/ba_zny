@@ -40,6 +40,8 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 			t.Fatalf("client identity supplied: %v", input)
 		}
 		switch r.URL.Path {
+		case "/api/internal/runner/plugins/connector-catalog":
+			w.Write([]byte(`[]`))
 		case "/api/internal/runner/plugins/session-tools":
 			w.Write([]byte(`{"tools":[],"tool_names":{}}`))
 		case "/api/internal/runner/plugins/list":

@@ -447,7 +447,7 @@ async def load_context_atoms(
         for atom in atoms:
             if atom["name"] == "memory" and atom["status"] == "present":
                 atom["memory_hit_ids"] = hit_ids
-        return {"atoms": atoms}
+        return {"atoms": atoms, "contexts_frozen": getattr(assembly, "contexts_frozen", False)}
 
 
 def _serialize_atom(item: Any) -> dict[str, Any]:
@@ -559,7 +559,6 @@ async def _assemble_context(
             group_instruction=services.group_instruction,
             topic_assets=services.topic_assets,
             topic_asset_references=services.topic_asset_references,
-            connected_connectors=services.connected_connectors,
         )
     load = ContextLoadContext(
         snapshot=snapshot,
@@ -615,12 +614,6 @@ async def commit_start_transition_files(
         _owned_session(engine, lookup)
         return commit_start_files(engine, lookup.session_id, whatif=lookup.input.whatif if lookup.input else None)
     return await run_sync_cancellation_safe(write)
-
-
-async def get_execution_binding(lookup: RunLookup, _service: None = None, engine: Any = Depends(deps.get_engine)) -> dict[str, Any]:
-    request = PrepareLookup.model_validate(lookup.model_dump(exclude_unset=True))
-    value = await prepare_run(request.model_copy(update={"section": "binding"}), engine=engine)
-    return value["binding"]
 
 
 async def _registry_token(lookup: RunLookup) -> str | None:
@@ -1059,7 +1052,7 @@ async def convert_rich_file(
 
 
 class PrepareLookup(ToolEnvLookup, SystemSectionsRequest):
-    section: Literal["all", "spec", "credential", "env", "binding", "hooks", "context", "system"] = "all"
+    section: Literal["all", "spec", "credential", "env", "hooks", "context", "system"] = "all"
     message: Any = None
     tool_specs: list[dict[str, Any]] = Field(default_factory=list)
     headless: bool = False
@@ -1105,8 +1098,6 @@ async def prepare_run(
                 value["credential"] = _read_get_credential(lookup, engine)
             if lookup.section in {"all", "env"}:
                 value.update(_read_resolve_tool_env(lookup, engine))
-            if lookup.section in {"all", "binding"}:
-                value["binding"] = {}
             if lookup.section == "hooks" or (lookup.section == "all" and value["spec"].get("start_reason") != "manual-compaction"):
                 value["configs"] = discover_hook_files(engine._resources.store_for(lookup.session_id))
             if lookup.section == "system":

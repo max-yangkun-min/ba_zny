@@ -69,19 +69,15 @@ type Lookup struct {
 	RuntimeEnv      map[string]string `json:"runtime_env"`
 }
 
-type ExecutionBinding struct {
-	SandboxAddress string `json:"sandbox_address"`
-	ContainerID    string `json:"container_id"`
-}
-
-func (c *Client) GetExecutionBinding(ctx context.Context, lookup Lookup) (ExecutionBinding, error) {
-	var binding ExecutionBinding
-	var value struct {
-		Binding ExecutionBinding `json:"binding"`
+func (c *Client) ValidateSession(ctx context.Context, lookup Lookup) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	gateway := *c
+	gateway.baseURL = c.pluginURL
+	var result struct {
+		OK bool `json:"ok"`
 	}
-	err := c.prepareSection(ctx, "binding", lookup, &value)
-	binding = value.Binding
-	return binding, err
+	return gateway.post(ctx, "/api/internal/runner/session-access", map[string]string{"session_id": lookup.SessionID, "user_id": lookup.UserID}, &result)
 }
 
 type RunSpec struct {
@@ -215,15 +211,16 @@ type Credential struct {
 // Atom is a rendered Context contribution. The server owns its domain fetcher;
 // the runner owns the history-based publish/retain/remove decision.
 type Atom struct {
-	MemoryHitIDs    []int64       `json:"memory_hit_ids,omitempty"`
-	Name            string        `json:"name"`
-	Order           int           `json:"order"`
-	Status          string        `json:"status"`
-	Value           *ContextValue `json:"value"`
-	RetainedValue   *ContextValue `json:"retained_value"`
-	ErrorCode       string        `json:"error_code"`
-	UpdateFormat    string        `json:"update_format"`
-	InjectionPolicy string        `json:"injection_policy"`
+	MemoryHitIDs         []int64       `json:"memory_hit_ids,omitempty"`
+	Name                 string        `json:"name"`
+	Order                int           `json:"order"`
+	Status               string        `json:"status"`
+	Value                *ContextValue `json:"value"`
+	RetainedValue        *ContextValue `json:"retained_value"`
+	UnavailableRetention string        `json:"unavailable_retention,omitempty"`
+	ErrorCode            string        `json:"error_code"`
+	UpdateFormat         string        `json:"update_format"`
+	InjectionPolicy      string        `json:"injection_policy"`
 }
 
 type ContextValue struct {
@@ -331,7 +328,6 @@ type PreparedRun struct {
 	Spec       RunSpec           `json:"spec"`
 	Credential Credential        `json:"credential"`
 	Env        map[string]string `json:"env"`
-	Binding    ExecutionBinding  `json:"binding"`
 	Configs    []json.RawMessage `json:"configs"`
 	Atoms      []Atom            `json:"atoms"`
 }
@@ -369,12 +365,12 @@ func (c *Client) PrepareSandbox(ctx context.Context, lookup Lookup) (PreparedSan
 func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, error) {
 	var value PreparedRun
 	var response struct {
-		Spec       json.RawMessage   `json:"spec"`
-		Credential Credential        `json:"credential"`
-		Env        map[string]string `json:"env"`
-		Binding    ExecutionBinding  `json:"binding"`
-		Configs    []json.RawMessage `json:"configs"`
-		Atoms      []Atom            `json:"atoms"`
+		Spec           json.RawMessage   `json:"spec"`
+		Credential     Credential        `json:"credential"`
+		Env            map[string]string `json:"env"`
+		Configs        []json.RawMessage `json:"configs"`
+		Atoms          []Atom            `json:"atoms"`
+		ContextsFrozen bool              `json:"contexts_frozen"`
 	}
 	prepareCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
@@ -383,7 +379,7 @@ func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 		return value, err
 	}
 	value.Spec, err = c.decodeRunSpec(ctx, lookup, response.Spec)
-	value.Credential, value.Env, value.Binding = response.Credential, response.Env, response.Binding
+	value.Credential, value.Env = response.Credential, response.Env
 	value.Configs = response.Configs
 	if err == nil {
 		var input map[string]json.RawMessage
@@ -402,7 +398,7 @@ func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 			lookup.Input, err = json.Marshal(input)
 		}
 		if err == nil && value.Spec.StartReason != "manual-compaction" {
-			value.Atoms, err = c.completeAtoms(ctx, lookup, response.Atoms)
+			value.Atoms, err = c.completeAtoms(ctx, lookup, response.Atoms, response.ContextsFrozen)
 		}
 	}
 	return value, err
@@ -478,7 +474,7 @@ func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prom
 		}
 		installLazyDefinitions(lookup.EffectiveMode, &spec.Tools, &spec.ToolNames)
 		filterDisabledTools(spec.DisableTools, &spec.Tools, spec.ToolNames)
-		spec.ContextAtoms = append(spec.ContextAtoms, entityAtom(lookup.Input))
+		spec.ContextAtoms = append(spec.ContextAtoms, entityAtom(lookup.Input), c.connectorAtom(ctx, lookup))
 		atom, atomErr := c.lazyAtom(ctx, lookup)
 		if atomErr != nil {
 			return spec, atomErr
@@ -510,7 +506,7 @@ func (c *Client) RenderSystemSections(ctx context.Context, lookup Lookup, spec R
 	return value.SystemPrompt, err
 }
 
-func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom) ([]Atom, error) {
+func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, frozen bool) ([]Atom, error) {
 	if c.pluginURL != "" {
 
 		atom, err := c.lazyAtom(ctx, lookup)
@@ -518,6 +514,9 @@ func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom)
 			return nil, err
 		}
 		atoms = append(atoms, atom)
+		if !frozen {
+			atoms = append(atoms, c.connectorAtom(ctx, lookup))
+		}
 	}
 	atoms = append(atoms, textAttachmentAtoms(lookup.Input)...)
 	return append(atoms, entityAtom(lookup.Input), attachmentAtom(lookup.Input)), nil

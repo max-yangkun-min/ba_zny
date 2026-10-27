@@ -60,7 +60,7 @@ type deletedAdmissionServer struct {
 	t         *testing.T
 }
 
-func (s *deletedAdmissionServer) GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error) {
+func (s *deletedAdmissionServer) ValidateSession(context.Context, serverapi.Lookup) error {
 	guard, err := sessions.TryHistoryGuard(s.workspace, "s1")
 	if err == nil {
 		guard.Close()
@@ -70,7 +70,7 @@ func (s *deletedAdmissionServer) GetExecutionBinding(context.Context, serverapi.
 		s.t.Fatalf("unexpected guard error: %v", err)
 	}
 	s.checked = true
-	return serverapi.ExecutionBinding{}, &serverapi.StatusError{Code: 404}
+	return &serverapi.StatusError{Code: 404}
 }
 func TestNewRunRechecksDeletedSessionUnderClaimBeforeExecution(t *testing.T) {
 	engine, queue, workspace, model := childRunFixture(t, false)

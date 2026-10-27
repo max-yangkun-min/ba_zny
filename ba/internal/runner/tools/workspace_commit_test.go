@@ -32,8 +32,8 @@ type workspaceCommitServer struct {
 func (s workspaceCommitServer) GetRunSpec(context.Context, serverapi.Lookup) (serverapi.RunSpec, error) {
 	return s.spec, nil
 }
-func (workspaceCommitServer) GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error) {
-	return serverapi.ExecutionBinding{}, nil
+func (workspaceCommitServer) ValidateSession(context.Context, serverapi.Lookup) error {
+	return nil
 }
 func (workspaceCommitServer) SnapshotSkillFiles(context.Context, serverapi.Lookup, *string) error {
 	return nil

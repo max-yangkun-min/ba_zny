@@ -24,8 +24,8 @@ func (s manualStopServer) PrepareRun(context.Context, serverapi.Lookup) (servera
 	spec.SystemPrompt = "system"
 	return serverapi.PreparedRun{Spec: spec}, nil
 }
-func (s manualStopServer) GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error) {
-	return serverapi.ExecutionBinding{}, nil
+func (s manualStopServer) ValidateSession(context.Context, serverapi.Lookup) error {
+	return nil
 }
 func (s manualStopServer) SnapshotSkillFiles(context.Context, serverapi.Lookup, *string) error {
 	return nil

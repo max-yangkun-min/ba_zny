@@ -53,9 +53,7 @@ func fixturePreparedRun(ctx context.Context, s fixturePreparation, lookup server
 	v.Atoms, err = s.LoadContextAtoms(ctx, lookup)
 	return v, err
 }
-func (s *bindingRaceServer) PrepareRun(ctx context.Context, lookup serverapi.Lookup) (serverapi.PreparedRun, error) {
-	return fixturePreparedRun(ctx, s, lookup)
-}
+
 func (s *changingTopicAssetServer) PrepareRun(ctx context.Context, lookup serverapi.Lookup) (serverapi.PreparedRun, error) {
 	return fixturePreparedRun(ctx, s, lookup)
 }

@@ -420,3 +420,37 @@ async def test_failed_load_freezes_previous_value_for_compaction_recovery() -> N
     assert projection.errors[0].error_code == "offline"
     assert projection.history_entries[0]["data"]["full_content"] == previous.content
     assert projection.history_entries[0]["data"]["update_format"] == "snapshot"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("present", [False, True], ids=["empty", "present"])
+@pytest.mark.parametrize("group_changed", [False, True], ids=["frozen", "group-thaw"])
+async def test_continuation_reports_actual_frozen_connector_set(present, group_changed):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from blade_agent.host.orchestrator.runtime_services import RuntimeQueryServices
+    from blade_agent.host.prompting.types import ContextServices
+
+    value = ContextValue(
+        content="frozen connector",
+        source=ContextSource(kind="connector-catalog", form="catalog", key="connected-connectors"),
+        display={"title": "已连接的服务"},
+    )
+    prior = {"connector-catalog": PriorContext(value=value, order=532)} if present else {}
+    load = replace(
+        _load_context(), start_reason="ask-user-resume", prior=prior,
+        services=ContextServices(group_workspace=AsyncMock(return_value="new workspace") if group_changed else None),
+    )
+    assemble = AsyncMock(return_value=_system())
+    runtime = SimpleNamespace(_prompt_builder=SimpleNamespace(assemble_contexts=assemble))
+    prompt = SimpleNamespace(assemble_context=object(), assembly=_system())
+
+    result = await RuntimeQueryServices._complete_prompt_assembly(runtime, prompt, load)
+
+    assert result.contexts_frozen is not group_changed
+    assert assemble.await_count == int(group_changed)
+    connectors = [item for item in result.contexts if item.name == "connector-catalog"]
+    assert len(connectors) == int(present and not group_changed)
+    if connectors:
+        assert connectors[0].result.value.content == "frozen connector"
