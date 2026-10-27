@@ -3,9 +3,18 @@ package execution
 import (
 	"context"
 	"errors"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
-	"testing"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 func TestSandboxPreparationRetriesFailureAndCachesOnlySuccess(t *testing.T) {
@@ -48,4 +57,55 @@ func TestPreparationRejectsContainerWithoutActualNodeBinding(t *testing.T) {
 	if environment.containerID != "" || environment.target != "" {
 		t.Fatal("incomplete preparation was cached")
 	}
+}
+
+// The normal runner receives a prepared binding from BA, not cluster-wide secrets.
+func TestPreparedSandboxStatUsesNodeCredentialsWithoutRunnerSecrets(t *testing.T) {
+	for _, mode := range []string{"absent", "stale"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("BLADE_SANDBOX_SERVICE_TOKEN", "")
+			t.Setenv("BLADE_SANDBOX_CLUSTER_URL", "")
+			t.Setenv("BLADE_OS_SERVICE_TOKEN", "")
+			t.Setenv("BLADE_SERVICE_SANDBOX_URL", "")
+			if mode == "stale" {
+				t.Setenv("BLADE_SANDBOX_SERVICE_TOKEN", "unrelated-node-token")
+				t.Setenv("BLADE_SANDBOX_CLUSTER_URL", "http://127.0.0.1:1")
+			}
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := grpc.NewServer()
+			bsspb.RegisterFileServiceServer(server, preparedStatService{})
+			go server.Serve(listener)
+			t.Cleanup(server.Stop)
+			t.Cleanup(sandboxcluster.CloseConnections)
+			environment := newSandboxServiceEnvironment(serverapi.SandboxServiceSpec{})
+			environment.prepare = func(context.Context) (serverapi.PreparedSandbox, error) {
+				return serverapi.PreparedSandbox{
+					ContainerID: "prepared-container",
+					Spec:        serverapi.SandboxServiceSpec{UserID: "prepared-user"},
+					Route:       sandboxcluster.Route{GRPCEndpoint: listener.Addr().String(), ServiceToken: "prepared-node-token"},
+				}, nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			info, err := environment.Stat(ctx, "/root/probe")
+			if err != nil || !info.Exists || info.Size != 42 {
+				t.Fatalf("prepared BSS Stat = %+v, err=%v", info, err)
+			}
+		})
+	}
+}
+
+type preparedStatService struct {
+	bsspb.UnimplementedFileServiceServer
+}
+
+func (preparedStatService) Stat(ctx context.Context, request *bsspb.StatRequest) (*bsspb.StatResponse, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	if request.GetContainerId() != "prepared-container" || request.GetPath() != "/root/probe" || strings.Join(md.Get("authorization"), "") != "Bearer prepared-node-token" {
+		return nil, status.Error(codes.PermissionDenied, "wrong prepared binding")
+	}
+	return &bsspb.StatResponse{Exists: true, SizeBytes: 42}, nil
 }

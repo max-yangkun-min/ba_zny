@@ -46,12 +46,12 @@ func newSandboxServiceEnvironment(spec serverapi.SandboxServiceSpec) *sandboxSer
 
 func (s *sandboxServiceEnvironment) connection(ctx context.Context) (grpc.ClientConnInterface, string, error) {
 	token := strings.TrimSpace(os.Getenv("BLADE_SANDBOX_SERVICE_TOKEN"))
-	if token == "" && !sandboxcluster.Enabled() {
-		return nil, "", errors.New("sandbox service runner connection is not configured")
-	}
 	s.routeMu.Lock()
 	defer s.routeMu.Unlock()
 	if s.target == "" {
+		if token == "" && !sandboxcluster.Enabled() {
+			return nil, "", errors.New("sandbox service runner connection is not configured")
+		}
 		route, err := sandboxcluster.Resolve(ctx, s.spec.UserID)
 		if err != nil {
 			return nil, "", err
@@ -62,6 +62,9 @@ func (s *sandboxServiceEnvironment) connection(ctx context.Context) (grpc.Client
 	}
 	if s.routeToken != "" {
 		token = s.routeToken
+	}
+	if token == "" {
+		return nil, "", errors.New("sandbox service runner credential is unavailable")
 	}
 	conn, err := sandboxcluster.Connection(s.target)
 	if err != nil {

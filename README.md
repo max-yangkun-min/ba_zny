@@ -71,6 +71,8 @@ docker run --rm \
 
 ## 用户沙盒
 
+不使用部署器时，按[独立接入BSS配置指南](docs/BSS_CONFIGURATION.md)配置BA连接，并说明runner如何接收准备绑定。部署器不是启动依赖。
+
 用户云电脑由 `blade-sandbox-service`（BSS）独占创建、运行、监控、回收和升级。
 Blade Agent 通过 BSS gRPC provider 执行命令及文件操作；BSS 的 `default_image_tag`
 是新建用户沙盒的镜像版本。BA 不包含用户沙盒镜像的构建或发布输入，也不会在 BSS

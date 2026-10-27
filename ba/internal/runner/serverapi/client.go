@@ -125,7 +125,8 @@ type RunSpec struct {
 }
 
 // SandboxServiceSpec contains only the identity needed to resolve the user's
-// persistent sandbox. Service credentials stay in the runner process env.
+// persistent sandbox. Normal runs receive node credentials in PreparedSandbox
+// from BA instead of requiring cluster-wide secrets in the runner environment.
 type SandboxServiceSpec struct {
 	UserID          string `json:"user_id"`
 	ImageTag        string `json:"image_tag,omitempty"`
