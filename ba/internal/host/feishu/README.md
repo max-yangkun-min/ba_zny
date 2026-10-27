@@ -1,5 +1,7 @@
 # 飞书连接身份与引用
 
+管理页的 `remove` 与停用不同：携带用户所见的 `expected_connection_id`，调用 SW disconnect 确认成功/已不存在后才清空 BA 旧绑定和能力目录，仅保留已验证 PAT。SW 保存的旧凭据和接收转发由该接口移除，历史审计和飞书后台应用保留。失败或结果不明可以原 ID 重试，CAS 和目标 ID 检查保护新绑定；不会自动开始新关联。成功后的目录临时不可读仍返回 disconnected 与 `catalog_unavailable`，不恢复旧应用。
+
 BA 保存 SW 连接 ID、用户 PAT、启用状态及能力选择；第三方凭据由 SW 管理。已取得的 SW View、授权和诊断响应还会更新公开的应用 ID 与账号名称缓存。连接器目录只投影 `public_binding` 的 `connection_id`、`app_id`、`account_label`，不展开加密 State，也不为每次 Context 加载请求 SW。
 
 公开身份进入既有 `connector-catalog` Context contribution。相同身份沿用 ContextProjector 去重，切换应用或连接时内容修订会发布新上下文。旧状态缺少 `app_id` 时保留现有连接与工具能力，并明确身份未知；下一次 View/check/finish 可补齐。

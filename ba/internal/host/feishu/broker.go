@@ -35,11 +35,12 @@ type State struct {
 }
 type View map[string]any
 type Action struct {
-	Action       string   `json:"action"`
-	PushURL      string   `json:"push_url,omitempty"`
-	Capabilities []string `json:"capabilities,omitempty"`
-	AttemptID    string   `json:"attempt_id,omitempty"`
-	Enable       *bool    `json:"enable,omitempty"`
+	Action               string   `json:"action"`
+	PushURL              string   `json:"push_url,omitempty"`
+	Capabilities         []string `json:"capabilities,omitempty"`
+	AttemptID            string   `json:"attempt_id,omitempty"`
+	Enable               *bool    `json:"enable,omitempty"`
+	ExpectedConnectionID string   `json:"expected_connection_id,omitempty"`
 }
 
 func (b *Broker) read(ctx context.Context, id pluginconfig.Identity) (*pluginconfig.Connection, *State, error) {
@@ -83,29 +84,16 @@ func (b *Broker) View(ctx context.Context, id pluginconfig.Identity, presented s
 		return nil, e
 	}
 	if s.ConnectionID == "" {
-		_, result, e := b.SuperWork.request(ctx, "GET", "/v1/feishu/catalog", token, nil)
-		if e != nil {
-			return nil, e
-		}
-		result["phase"] = "disconnected"
-		result["connected"] = false
-		result["enabled"] = false
-		result["user_authorized"] = false
-		result["delivery_bound"] = false
-		return View(result), nil
+		return b.disconnectedView(ctx, token), nil
 	}
 	_, result, e := b.SuperWork.request(ctx, "GET", "/v1/connections/"+url.PathEscape(s.ConnectionID), token, nil)
 	if e != nil {
 		var remote *RemoteError
 		if errors.As(e, &remote) && remote.Status == http.StatusNotFound {
-			s.ConnectionID, s.AppID, s.AccountLabel, s.Enabled, s.PAT = "", "", "", false, token
-			if saveErr := b.save(ctx, id, c, s, ""); saveErr != nil {
+			if saveErr := b.clearBinding(ctx, id, c, token); saveErr != nil {
 				return nil, saveErr
 			}
-			view, readErr := b.View(ctx, id, token)
-			if readErr != nil {
-				return nil, readErr
-			}
+			view := b.disconnectedView(ctx, token)
 			view["error"] = map[string]any{"code": "CONNECTION_NOT_FOUND", "message": "SuperWork 中的飞书连接已断开，请重新连接应用。", "retryable": false, "trace_id": remote.TraceID}
 			return view, nil
 		}
@@ -133,6 +121,9 @@ func (b *Broker) Authorize(ctx context.Context, id pluginconfig.Identity, digest
 	token, e := credential(s.PAT, presented)
 	if e != nil {
 		return nil, e
+	}
+	if a.Action == "remove" {
+		return b.remove(ctx, id, c, s, token, a.ExpectedConnectionID)
 	}
 	if c.Digest == "" || (s.ConnectionID == "" && c.Digest != digest) {
 		c, e = b.Store.BeginConnection(ctx, id, Name, digest, 0)

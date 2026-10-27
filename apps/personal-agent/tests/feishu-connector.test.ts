@@ -106,3 +106,17 @@ test('统一授权与订阅暂停恢复透传，显式 finish 的 enable:false �
   assert.ok(s.calls.every(item=>item.owner==='alice'));
  }finally{await s.close()}
 });
+
+test('移除只透传当前用户确认的旧连接，不创建订阅或隐式开始新授权', async () => {
+ const s=setup();try{
+  await assert.rejects(s.caller().authorizeDeviceConnector({action:'remove',expected_connection_id:'sw-alice'}));
+  await s.caller('alice').authorizeDeviceConnector({action:'remove',expected_connection_id:'sw-alice'});
+  await s.caller('bob').authorizeDeviceConnector({action:'remove',expected_connection_id:'sw-bob'});
+  assert.deepEqual(s.calls,[
+   {owner:'alice',action:'remove',url:undefined,options:{expected_connection_id:'sw-alice'}},
+   {owner:'bob',action:'remove',url:undefined,options:{expected_connection_id:'sw-bob'}},
+  ]);
+  assert.equal(s.store.pushTokens('alice').length,0);
+  assert.equal(s.store.pushTokens('bob').length,0);
+ }finally{await s.close()}
+});

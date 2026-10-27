@@ -461,6 +461,7 @@ attempt_id: string | undefined
 authorization_url: string | undefined
 capabilities: ConnectorCapability[] | undefined
 catalog_revision: string | undefined
+catalog_unavailable: boolean | undefined
 connected: boolean | undefined
 connection_id: string | undefined
 current_step: ConnectorAuthorizationStep | undefined
@@ -484,7 +485,7 @@ user_authorized: boolean
 ## `ConnectorAuthorizationAction` (type)
 
 ```ts
-export type ConnectorAuthorizationAction = "authorize" | "permissions" | "pause" | "resume" | "app" | "user" | "poll" | "finish" | "bind" | "cancel" | "check"
+export type ConnectorAuthorizationAction = "authorize" | "permissions" | "pause" | "resume" | "app" | "user" | "poll" | "finish" | "bind" | "cancel" | "check" | "remove"
 ```
 
 ## `ConnectorAuthorizationFailure` (interface)
@@ -505,6 +506,7 @@ trace_id: string
 attempt_id: string | undefined
 capabilities: string[] | undefined
 enable: boolean | undefined
+expected_connection_id: string | undefined
 ```
 
 ## `ConnectorAuthorizationPlan` (interface)

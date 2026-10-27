@@ -1,6 +1,7 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import type { ConnectorAuthorization, ConnectorCapability } from "@blade-hq/agent-client"
+import { OverlayRootProvider } from "@blade-hq/ui/lib/overlay-container"
 import { DeviceConnection } from "../src/components/DeviceConnection"
 import { defaultCapabilities, FeishuCapabilitySelection } from "../src/components/FeishuCapabilitySelection"
 
@@ -18,6 +19,134 @@ const view = (patch: Partial<ConnectorAuthorization> = {}): ConnectorAuthorizati
 })
 const open = async (name: string) => { const element = await screen.findByRole("button", { name }); await act(async () => { fireEvent.click(element) }) }
 const tab = (name: RegExp) => fireEvent.mouseDown(screen.getByRole("tab", { name }), { button: 0, ctrlKey: false })
+const disconnected = (patch: Partial<ConnectorAuthorization> = {}): ConnectorAuthorization => ({
+  phase: "disconnected", connected: false, enabled: false, user_authorized: false, delivery_bound: false,
+  capabilities: [], selected_capabilities: [], ...patch,
+})
+
+describe("removing a managed Feishu connection", () => {
+  it("keeps the confirmation in the host overlay root when embedded in Shadow DOM", async () => {
+    const host = document.createElement("div")
+    document.body.append(host)
+    const shadow = host.attachShadow({ mode: "open" })
+    const surface = document.createElement("div")
+    const overlay = document.createElement("div")
+    shadow.append(surface, overlay)
+    const perform = vi.fn(async () => disconnected())
+    const rendered = render(<OverlayRootProvider value={overlay}><DeviceConnection read={async () => view()} act={perform} onChanged={async () => {}} /></OverlayRootProvider>, { container: surface })
+    try {
+      const manage = await within(surface).findByRole("button", { name: "管理连接" })
+      await act(async () => { fireEvent.click(manage) })
+      await act(async () => { fireEvent.click(within(surface).getByRole("button", { name: "移除连接并重新连接" })) })
+      expect(within(overlay).getByRole("alertdialog", { name: "确认移除当前飞书连接？" })).toBeTruthy()
+      expect(document.body.querySelector('[role="alertdialog"]')).toBeNull()
+      await act(async () => { fireEvent.click(within(overlay).getByRole("button", { name: "取消" })) })
+      expect(within(overlay).queryByRole("alertdialog")).toBeNull()
+      expect(perform).not.toHaveBeenCalled()
+    } finally { rendered.unmount(); host.remove() }
+  })
+  it("explains shared impact and cancels without making a removal request", async () => {
+    const perform = vi.fn(async () => disconnected())
+    render(<DeviceConnection read={async () => view()} act={perform} onChanged={async () => {}} />)
+    await open("管理连接"); await open("移除连接并重新连接")
+    const confirmation = screen.getByRole("alertdialog", { name: "确认移除当前飞书连接？" })
+    expect(confirmation.textContent).toContain("其他依赖此连接的助手也会受影响")
+    expect(confirmation.textContent).toContain("历史消息与排查日志会保留")
+    expect(confirmation.textContent).toContain("飞书后台应用不会删除")
+    await open("取消")
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+    expect(screen.getByRole("heading", { name: "管理飞书连接" })).toBeTruthy()
+    expect(perform).not.toHaveBeenCalled()
+  })
+  it("clears the old identity, diagnostics and selections, then waits for an explicit new app action", async () => {
+    const old = view({ label: "旧应用账号", trace_id: "old-trace", steps: [{ id: "old-step", state: "succeeded", message: "旧授权步骤", at: 1 }] })
+    const fresh = capability("new_work", "新的工作能力", { category: "docs", category_name: "文档" })
+    const catalog = disconnected({ capabilities: [fresh] })
+    const read = vi.fn(async () => old)
+    const perform = vi.fn(async (action: string) => action === "remove" ? catalog : disconnected({ phase: "app", connection_id: "new-connection", authorization_url: "https://open.feishu.cn/page/cli?user_code=new-public-code" }))
+    const onChanged = vi.fn(async () => {})
+    render(<DeviceConnection read={read} act={perform} diagnostics={async () => ({ connection: old, audit_events: [{ id: "old-event", message: "旧排查记录" }] })} onChanged={onChanged} bindDelivery />)
+    await open("遇到问题？"); await open("读取排查记录")
+    expect(screen.getByText("旧排查记录")).toBeTruthy()
+    await open("返回飞书"); await open("管理连接"); await open("移除连接并重新连接"); await open("确认移除连接")
+    expect(perform).toHaveBeenCalledExactlyOnceWith("remove", { expected_connection_id: "connection" })
+    expect(read).toHaveBeenCalledOnce()
+    expect(onChanged).toHaveBeenCalledOnce()
+    expect(screen.getByRole("heading", { name: "选择飞书工作能力" })).toBeTruthy()
+    expect(screen.getByText(/已选 1 项操作/)).toBeTruthy()
+    expect(screen.queryByText("旧应用账号")).toBeNull()
+    expect(screen.queryByRole("button", { name: "移除连接并重新连接" })).toBeNull()
+    expect(screen.queryByTitle("飞书授权二维码")).toBeNull()
+    await open("遇到问题？")
+    expect(screen.queryByText("旧排查记录")).toBeNull()
+    expect(screen.queryByText(/old-trace|旧授权步骤/)).toBeNull()
+    expect(screen.getByText("连接编号：尚未创建")).toBeTruthy()
+    await open("返回飞书"); await open("连接飞书")
+    expect(perform.mock.calls).toEqual([["remove", { expected_connection_id: "connection" }], ["app", { capabilities: [fresh.id] }]])
+    expect(screen.getByRole("link", { name: "打开飞书授权页面" }).getAttribute("href")).toContain("new-public-code")
+  })
+  it.each(["network", "structured"])("keeps the existing connection on a %s failure and permits retry", async failure => {
+    let failed = true
+    const old = view({ label: "原连接账号" })
+    const perform = vi.fn(async () => {
+      if (!failed) return disconnected()
+      if (failure === "network") throw new Error("network")
+      return { ...old, error: { code: "REMOVE_FAILED", message: "连接移除失败，请重试", retryable: true, trace_id: "remove-failure" } }
+    })
+    render(<DeviceConnection read={async () => old} act={perform} onChanged={async () => {}} />)
+    await open("管理连接"); await open("移除连接并重新连接"); await open("确认移除连接")
+    expect(screen.getByRole("alert").textContent).toMatch(/移除.*失败|移除连接未完成/)
+    expect(screen.getByRole("heading", { name: "管理飞书连接" })).toBeTruthy()
+    expect(screen.getByText("原连接账号")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "连接飞书" })).toBeNull()
+    failed = false
+    await open("移除连接并重新连接"); await open("确认移除连接")
+    expect(screen.getByRole("button", { name: "连接飞书" })).toBeTruthy()
+    expect(perform.mock.calls).toEqual([["remove", { expected_connection_id: "connection" }], ["remove", { expected_connection_id: "connection" }]])
+  })
+  it("never restores the removed connection when the fresh catalog is unavailable, and permits empty-catalog app association", async () => {
+    const read = vi.fn().mockResolvedValueOnce(view({ label: "已移除账号" })).mockRejectedValueOnce(new Error("catalog unavailable"))
+    const perform = vi.fn(async (action: string) => action === "remove" ? disconnected({ catalog_unavailable: true }) : disconnected({ phase: "app", authorization_url: "https://open.feishu.cn/page/cli?user_code=fresh" }))
+    render(<DeviceConnection read={read} act={perform} onChanged={async () => {}} />)
+    await open("管理连接"); await open("移除连接并重新连接"); await open("确认移除连接")
+    expect(screen.getByText(/旧连接已移除，能力目录暂时无法读取/)).toBeTruthy()
+    expect(read).toHaveBeenCalledOnce()
+    await open("重新读取工作能力")
+    expect(screen.getByRole("alert").textContent).toContain("读取连接状态失败")
+    expect(screen.queryByText("已移除账号")).toBeNull()
+    expect(screen.queryByRole("button", { name: "管理连接" })).toBeNull()
+    await open("连接飞书")
+    expect(perform.mock.calls).toEqual([["remove", { expected_connection_id: "connection" }], ["app", { capabilities: [] }]])
+    expect(screen.getByTitle("飞书授权二维码")).toBeTruthy()
+  })
+  it("uses a recovered fresh catalog instead of the removed selection", async () => {
+    const fresh = capability("docs_new", "新的文档权限")
+    const read = vi.fn().mockResolvedValueOnce(view()).mockResolvedValueOnce(disconnected({ capabilities: [fresh] }))
+    const perform = vi.fn(async () => disconnected({ catalog_unavailable: true }))
+    render(<DeviceConnection read={read} act={perform} onChanged={async () => {}} />)
+    await open("管理连接"); await open("移除连接并重新连接"); await open("确认移除连接"); await open("重新读取工作能力")
+    expect(screen.getByText(/已选 1 项操作/)).toBeTruthy()
+    expect(screen.getByRole("checkbox", { name: "新的文档权限" }).getAttribute("aria-checked")).toBe("true")
+    expect(screen.queryByRole("button", { name: "重新读取工作能力" })).toBeNull()
+  })
+  it("does not offer removal without a connection ID", async () => {
+    render(<DeviceConnection read={async () => view({ connection_id: undefined })} act={async () => view()} onChanged={async () => {}} />)
+    await open("管理连接")
+    expect(screen.queryByRole("button", { name: "移除连接并重新连接" })).toBeNull()
+  })
+  it("keeps disabling and pausing independent from removal", async () => {
+    let current = view({ subscription_state: "enabled" })
+    const disable = vi.fn(async () => { current = { ...current, enabled: false } })
+    const perform = vi.fn(async () => { current = { ...current, subscription_state: "paused" }; return current })
+    render(<DeviceConnection read={async () => current} act={perform} onChanged={async () => {}} onDisable={disable} />)
+    await open("管理连接"); await open("停用此助手连接"); await open("暂停向助手推送")
+    expect(disable).toHaveBeenCalledOnce()
+    expect(perform).toHaveBeenCalledExactlyOnceWith("pause", {})
+    expect(screen.getByRole("button", { name: "重新启用" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "恢复向助手推送" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "移除连接并重新连接" })).toBeTruthy()
+  })
+})
 
 describe("Feishu business capability selection", () => {
   it("defaults only real executable exempt capabilities, never inferred approval or unsupported operations", () => {

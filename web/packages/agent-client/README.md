@@ -777,7 +777,7 @@ chat.renderers = {
 
 `ConnectorArtifact` 描述 SW 按用户、连接和应用隔离的临时文件，包含 SHA256、大小、来源与到期时间。`connectors.uploadFile(name, blob, fileName, requestId)` 把明确选择的附件经 BA 同源代理上传，重试复用原编号；`downloadFile(name, artifactId)` 返回经过 BA 鉴权的 Blob，不能把私有 `download_path` 当作公开分享链接。用户 PAT 只在 BA→SW 传输，不进入文件工具参数或浏览器响应。智能体可沿现有 `lazy_tool_run` 的 `files.read` 传一个当前会话相对文件，由平台安全暂存并注入 `artifact_id`；下载工具可用 `files.write` 把经过大小、SHA256 校验的产物保存到会话 `plugin-output`。不接受任意主机路径或远程下载地址，失败不发布输出文件。
 
-飞书的 `disconnect(name)` 仅停用 BA 绑定，保留 SW 账号与 PA 订阅。重新启用通过显式 `finish` 动作完成；停止接收需在 SW 暂停订阅，真正删除账号也在 SW 操作。
+飞书的 `disconnect(name)` 仅停用 BA 绑定，保留 SW 账号与 PA 订阅。重新启用通过显式 `finish` 动作完成；停止推送可用 `pause`；移除连接并重新关联使用 `authorize(name, "remove", undefined, { expected_connection_id: view.connection_id })`。仅 SW 确认移除后清空旧绑定和目录，保留当前用户 PAT；不会删除飞书后台应用或自动发起新关联。成功后的目录暂不可读仍返回 disconnected 与 `catalog_unavailable=true`，不恢复旧应用。
 
 `client.connectors.list()` 列出当前用户沙盒中创建的连接器及随项目发布的内置连接器，来源分别为 `personal`、`builtin`，无需商店安装；`listForSession(sessionId)` 同时返回当前对话的启用状态。`read(name)` 获取认证表单与连接状态；`connect(name, update)` 保存个人配置并执行真实认证；`verify(name)` 验证已有连接；`disconnect(name)` 清除普通连接器的连接和个人配置（飞书仅停用 BA）。每用户每连接器只有一个连接，修改账号更新原连接；密码与私有状态不通过读取接口返回。认证通过后，用 `sessions.setSessionPluginActivation(sessionId, name, true)` 在沙盒对话中启用；包内容变化后需要重新连接。
 

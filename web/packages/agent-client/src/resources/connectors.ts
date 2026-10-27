@@ -119,6 +119,8 @@ export interface ConnectorAuthorization {
   domains?: ConnectorDomain[]
   operations?: ConnectorCapability[]
   current_step?: ConnectorAuthorizationStep
+  /** The old binding is gone; the initial capability directory can be retried. */
+  catalog_unavailable?: boolean
   connected?: boolean
   /** Local BA binding. Disabling it leaves the SW account and PA subscription intact. */
   enabled?: boolean
@@ -143,6 +145,8 @@ export interface ConnectorAuthorization {
 }
 
 export interface ConnectorAuthorizationOptions {
+  /** Required for remove while a connection exists; never used as MCP authority. */
+  expected_connection_id?: string
   capabilities?: string[]
   attempt_id?: string
   /** Applied by BA only on explicit finish; false preserves a disabled binding. */
@@ -193,7 +197,7 @@ export interface ConnectorDiagnostics {
   runtime?: ConnectorRuntimeDiagnostics
 }
 
-export type ConnectorAuthorizationAction = "authorize" | "permissions" | "pause" | "resume" | "app" | "user" | "poll" | "finish" | "bind" | "cancel" | "check"
+export type ConnectorAuthorizationAction = "authorize" | "permissions" | "pause" | "resume" | "app" | "user" | "poll" | "finish" | "bind" | "cancel" | "check" | "remove"
 
 export interface ConnectorArtifact {
   artifact_id: string

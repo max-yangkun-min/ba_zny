@@ -91,6 +91,19 @@ it("uses the authenticated management API for SW permissions, cancellation and d
  expect(fetchImpl.mock.calls.every(([url]) => !String(url).includes("test-only"))).toBe(true)
 })
 
+it("removes only the confirmed connection through BA without exposing a user PAT", async () => {
+ const fresh={phase:"disconnected",connected:false,enabled:false,user_authorized:false,delivery_bound:false,catalog_unavailable:true,capabilities:[]}
+ const fetchImpl=vi.fn(async (_input:RequestInfo|URL,init?:RequestInit)=>{
+  expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-only")
+  return Response.json(fresh)
+ })
+ const client=new BladeClient({baseUrl:"https://blade.example",token:"test-only",fetchImpl})
+ expect(await client.connectors.authorize("connector.builtin.feishu","remove",undefined,{expected_connection_id:"sw-old"})).toEqual(fresh)
+ expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toEqual({action:"remove",expected_connection_id:"sw-old"})
+ expect(String(fetchImpl.mock.calls[0][0])).toContain("/api/connectors/connector.builtin.feishu/authorization")
+ expect(String(fetchImpl.mock.calls[0][0])).not.toContain("test-only")
+})
+
 it("preserves the SW directory, approval evidence, flow step and explicit local enablement", async () => {
  const operation = {id:"docs_get",capability_id:"docs_read",tool_name:"docs_get",category:"docs",category_name:"文档",name:"读取文档",identity:"user",status:"permission_required",scopes:["docx:document:readonly"],description:"读取指定文档",limitations:[],approval:"unknown",approval_evidence:"尚未取得平台审核策略",effect:"读取正文",executable:true}
  const directory = {phase:"app_ready",connection_id:"sw-owned",enabled:false,user_authorized:false,delivery_bound:true,catalog_revision:"work-v2",domains:[{id:"docs",name:"文档"}],capabilities:[operation],operations:[operation],current_step:{id:"user",action:"poll",state:"waiting",message:"请授权本人读取",at:1},permissions:[{scope:"docx:document:readonly",name:"读取文档",identity:"user",approval:"需要确认企业策略",approval_status:"unknown",approval_evidence:"尚未取得平台审核策略"}]}

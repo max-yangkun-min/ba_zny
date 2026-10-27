@@ -47,7 +47,8 @@ export function createRouter(engine: Engine) {
       return engine.blade.client(ctx.owner).connectors.diagnostics('connector.builtin.feishu');
     }),
     authorizeDeviceConnector: authenticated.input(z.object({
-      action: z.enum(['authorize', 'permissions', 'app', 'user', 'poll', 'finish', 'bind', 'cancel', 'check', 'pause', 'resume']),
+      action: z.enum(['authorize', 'permissions', 'app', 'user', 'poll', 'finish', 'bind', 'cancel', 'check', 'pause', 'resume', 'remove']),
+      expected_connection_id: z.string().min(1).max(200).optional(),
       capabilities: z.array(z.string().max(100)).max(512).optional(),
       attempt_id: z.string().max(200).optional(),
       enable: z.boolean().optional(),
@@ -67,6 +68,7 @@ export function createRouter(engine: Engine) {
         ...(input.capabilities ? { capabilities: input.capabilities } : {}),
         ...(input.attempt_id ? { attempt_id: input.attempt_id } : {}),
         ...(input.enable !== undefined ? { enable: input.enable } : {}),
+        ...(input.expected_connection_id ? { expected_connection_id: input.expected_connection_id } : {}),
       });
     }),
     connectorCard: authenticated.input(z.object({ messageId: z.uuid() })).query(({ ctx, input }) => readConnectorCard(engine, ctx.owner, input.messageId)),

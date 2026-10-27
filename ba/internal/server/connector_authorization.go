@@ -69,7 +69,7 @@ func feishuFailure(w http.ResponseWriter, e error) {
 		return
 	}
 	if errors.Is(e, pluginconfig.ErrConflict) {
-		writeJSONError(w, 409, "连接状态已变化，请刷新后重试；已保存的 SW 授权仍保留")
+		writeJSONError(w, 409, "连接状态已变化，请刷新查看当前绑定后重试；不会覆盖新连接")
 		return
 	}
 	writeJSONError(w, 422, e.Error())

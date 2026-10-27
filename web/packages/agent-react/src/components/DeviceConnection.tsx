@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { QRCodeSVG } from "qrcode.react"
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle, AlertDialogTrigger } from "@blade-hq/ui/composites/alert-dialog"
 import { defaultCapabilities, FeishuCapabilitySelection, type BusinessCapability } from "./FeishuCapabilitySelection"
 import { ConnectorRuntimeDiagnostics } from "./ConnectorRuntimeDiagnostics"
 import type {
@@ -52,6 +53,7 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
   const [busy, setBusy] = useState(false)
+  const [removingConnectionID, setRemovingConnectionID] = useState<string | null>(null)
   const callbacks = useRef({ read, act, diagnostics, onChanged, onDisable })
   callbacks.current = { read, act, diagnostics, onChanged, onDisable }
   const live = useRef(false)
@@ -157,9 +159,27 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
   async function refresh() {
     if (inFlight.current) return
     inFlight.current = true; setBusy(true); setError("")
-    try { const value = await callbacks.current.read(); if (live.current) accept(value) }
+    try { const value = await callbacks.current.read(); if (live.current) { if (view?.catalog_unavailable && !value.app_id) initialized.current = false; accept(value) } }
     catch { if (live.current) setError("读取连接状态失败，请重试。") }
     finally { inFlight.current = false; if (live.current) setBusy(false) }
+  }
+  async function removeConnection(connectionID: string) {
+    if (inFlight.current) return
+    inFlight.current = true; setBusy(true); setError(""); setNotice("")
+    try {
+      const value = await callbacks.current.act("remove", { expected_connection_id: connectionID })
+      if (!live.current) return
+      if (value.error) { setError(value.error.message); return }
+      // Removal is already complete even when the new catalog is unavailable.
+      // Never recover this state by reading or retaining the previous identity.
+      flow.current = null; linking.current = false; newConnection.current = true; initialized.current = false
+      setSelected([]); setDiagnosticView(null); setRemovingConnectionID(null)
+      accept(value); setPage("select")
+      setNotice(value.catalog_unavailable ? "旧连接已移除，能力目录暂时无法读取。可以重新读取工作能力，或点击连接飞书继续。" : "旧连接已移除，历史消息和排查日志保留。点击连接飞书，重新选择或创建应用。")
+      await changed()
+    } catch {
+      if (live.current) setError("移除连接未完成，当前连接信息已保留。请重试；如仍失败，可在连接帮助中查看记录。")
+    } finally { inFlight.current = false; if (live.current) setBusy(false) }
   }
   async function inspect() {
     if (inFlight.current || !callbacks.current.diagnostics) return
@@ -202,6 +222,7 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
       {view?.phase === "permissions" && <button type="button" className="text-xs underline" disabled={busy} onClick={finishExisting}>先使用已开通能力，其他稍后处理</button>}
     </div> : view && page === "select" ? <>
       {view.app_id ? back : <p className="text-sm">先关联你的飞书应用，再确认可直接开通的工作能力。</p>}<FeishuCapabilitySelection capabilities={capabilities} permissions={view.permissions} operations={view.operations} domains={view.domains} selected={selected} onChange={setSelected} disabled={busy} />
+      {view.catalog_unavailable && <button type="button" className={button} disabled={busy} onClick={() => void refresh()}>重新读取工作能力</button>}
       <div className="flex items-center justify-between gap-3 border-t border-[color-mix(in_srgb,currentColor_18%,transparent)] pt-4"><p className="text-xs opacity-70">已选 {selected.length} 项操作。一个项目未完成，不影响其他已开通能力。</p><button type="button" className={`${button} border-blue-600 bg-blue-600 text-white`} disabled={busy || Boolean(view.app_id) && !selected.length} onClick={() => start()}>{busy ? "正在准备授权…" : view.app_id ? preserveDisabled ? "授权并保存" : "授权并启用" : "连接飞书"}</button></div>
       {preserveDisabled && <p className="text-xs">此助手当前停用，新增授权不会自动启用。需要时可在管理连接中重新启用。</p>}
     </> : view && page === "connection" ? <>
@@ -216,6 +237,18 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
         <div className="space-y-2 pt-4"><p>向助手推送飞书消息</p><p className="text-xs opacity-70">与此助手使用权限分别管理；暂停推送仍保留 SuperWork 中的授权和消息接收。</p>{["enabled", "paused"].includes(subscription) && <button type="button" className={button} disabled={busy} onClick={() => void run(subscription === "paused" ? "resume" : "pause")}>{subscription === "paused" ? "恢复向助手推送" : "暂停向助手推送"}</button>}{bindDelivery && canReceive(view) && subscription !== "paused" && <button type="button" className={button} disabled={busy} onClick={() => void run("bind")}>{subscription === "enabled" ? "更新助手接收地址" : "重新接入助手消息"}</button>}{receptionNeedsTest && <p className="text-xs">接收权限已核验，事件订阅尚待测试。请向机器人发送测试消息后在连接帮助中查看记录。</p>}</div>
         <div className="pt-4"><p>{view.label || "飞书账号"}</p><p className="text-xs opacity-70">已开通能力与新增授权均受飞书应用可用范围和数据权限限制。</p><button type="button" className="mt-2 text-xs underline" disabled={busy} onClick={() => void addCapabilities()}>查看与添加工作能力</button></div>
       </div>
+      {view.connection_id && <div className="space-y-3 rounded-xl border border-red-600/30 p-4 text-sm">
+        <p className="font-medium">移除旧连接，重新开始</p>
+        <p className="text-xs opacity-70">这会移除 SuperWork 中此连接的凭据并停止接收和转发消息，其他依赖此连接的助手也会受到影响。历史消息与排查日志保留，飞书后台应用不会删除。</p>
+        <AlertDialog open={removingConnectionID !== null} onOpenChange={open => { if (!open) setRemovingConnectionID(null) }}>
+          <AlertDialogTrigger asChild><button type="button" className={`${button} border-red-600/40 text-red-600`} disabled={busy} onClick={() => setRemovingConnectionID(view.connection_id ?? null)}>移除连接并重新连接</button></AlertDialogTrigger>
+          <AlertDialogContent className="z-[60] w-[calc(100%_-_32px)] max-w-md p-5 sm:max-w-md" overlayClassName="z-[60] bg-black/40" style={{ backgroundColor: "var(--color-canvas, hsl(var(--popover, 0 0% 100%)))", color: "var(--color-copy, hsl(var(--foreground, 0 0% 10%)))" }}>
+            <AlertDialogTitle>确认移除当前飞书连接？</AlertDialogTitle>
+            <AlertDialogDescription>SuperWork 中此连接的凭据将被移除，消息接收和转发将停止，其他依赖此连接的助手也会受影响。历史消息与排查日志会保留，飞书后台应用不会删除。移除后，由你再次点击“连接飞书”获取新二维码。</AlertDialogDescription>
+            <div className="flex flex-wrap justify-end gap-3"><AlertDialogCancel asChild><button type="button" className={button}>取消</button></AlertDialogCancel><AlertDialogAction asChild><button type="button" className={`${button} border-red-600 bg-red-600 text-white`} onClick={() => { if (removingConnectionID) void removeConnection(removingConnectionID) }}>确认移除连接</button></AlertDialogAction></div>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>}
     </> : view && page === "help" ? <>
       {back}<p className="text-sm">只处理未完成的项目，已经开通的能力不需要重新申请。</p>
       {pending.map(item => <div key={item.id} className="rounded-lg border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-3 text-sm"><p>{item.name}</p><p className="text-xs">{item.reason || item.next_action || statusLabels[item.status]}{item.actor ? ` · 由${item.actor}处理` : ""}</p></div>)}
