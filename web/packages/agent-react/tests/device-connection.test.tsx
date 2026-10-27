@@ -72,8 +72,8 @@ describe("removing a managed Feishu connection", () => {
     expect(perform).toHaveBeenCalledExactlyOnceWith("remove", { expected_connection_id: "connection" })
     expect(read).toHaveBeenCalledOnce()
     expect(onChanged).toHaveBeenCalledOnce()
-    expect(screen.getByRole("heading", { name: "选择飞书工作能力" })).toBeTruthy()
-    expect(screen.getByText(/已选 1 项操作/)).toBeTruthy()
+    expect(screen.getByRole("heading", { name: "连接飞书" })).toBeTruthy()
+    expect(screen.getByText(/权限由飞书官方页面统一选择/)).toBeTruthy()
     expect(screen.queryByText("旧应用账号")).toBeNull()
     expect(screen.queryByRole("button", { name: "移除连接并重新连接" })).toBeNull()
     expect(screen.queryByTitle("飞书授权二维码")).toBeNull()
@@ -82,7 +82,7 @@ describe("removing a managed Feishu connection", () => {
     expect(screen.queryByText(/old-trace|旧授权步骤/)).toBeNull()
     expect(screen.getByText("连接编号：尚未创建")).toBeTruthy()
     await open("返回飞书"); await open("连接飞书")
-    expect(perform.mock.calls).toEqual([["remove", { expected_connection_id: "connection" }], ["app", { capabilities: [fresh.id] }]])
+    expect(perform.mock.calls).toEqual([["remove", { expected_connection_id: "connection" }], ["authorize", { capabilities: [fresh.id] }]])
     expect(screen.getByRole("link", { name: "打开飞书授权页面" }).getAttribute("href")).toContain("new-public-code")
   })
   it.each(["network", "structured"])("keeps the existing connection on a %s failure and permits retry", async failure => {
@@ -116,7 +116,7 @@ describe("removing a managed Feishu connection", () => {
     expect(screen.queryByText("已移除账号")).toBeNull()
     expect(screen.queryByRole("button", { name: "管理连接" })).toBeNull()
     await open("连接飞书")
-    expect(perform.mock.calls).toEqual([["remove", { expected_connection_id: "connection" }], ["app", { capabilities: [] }]])
+    expect(perform.mock.calls).toEqual([["remove", { expected_connection_id: "connection" }], ["authorize", { capabilities: [] }]])
     expect(screen.getByTitle("飞书授权二维码")).toBeTruthy()
   })
   it("uses a recovered fresh catalog instead of the removed selection", async () => {
@@ -125,8 +125,8 @@ describe("removing a managed Feishu connection", () => {
     const perform = vi.fn(async () => disconnected({ catalog_unavailable: true }))
     render(<DeviceConnection read={read} act={perform} onChanged={async () => {}} />)
     await open("管理连接"); await open("移除连接并重新连接"); await open("确认移除连接"); await open("重新读取工作能力")
-    expect(screen.getByText(/已选 1 项操作/)).toBeTruthy()
-    expect(screen.getByRole("checkbox", { name: "新的文档权限" }).getAttribute("aria-checked")).toBe("true")
+    expect(screen.getByText(/权限由飞书官方页面统一选择/)).toBeTruthy()
+    expect(screen.getAllByText(/新的文档权限/).length).toBeGreaterThan(0); expect(screen.queryByRole("checkbox")).toBeNull()
     expect(screen.queryByRole("button", { name: "重新读取工作能力" })).toBeNull()
   })
   it("does not offer removal without a connection ID", async () => {
@@ -152,35 +152,22 @@ describe("durable initial activation", () => {
   const ids = [bot.id, receive.id]
   const pending = (patch: Partial<ConnectorAuthorization> = {}) => view({ connection_id: "new-connection", app_id: "new-app", enabled: false, activation_pending: true, capabilities: [bot, receive], selected_capabilities: ids, ...patch })
 
-  it.each([false, true])("enables and binds a replacement connection, including after an app-registration remount (%s)", async remount => {
-    let current = view({ enabled: false, activation_pending: false, subscription_state: "paused" })
-    const perform = vi.fn(async (action: ConnectorAuthorizationAction, options?: ConnectorAuthorizationOptions) => {
-      if (action === "remove") current = disconnected({ capabilities: [bot, receive], activation_pending: false })
-      if (action === "app") current = pending({ phase: "app", app_id: undefined, connected: false, authorization_url: "https://open.feishu.cn/page/cli?user_code=new-public" })
-      if (action === "poll") current = pending({ phase: "app_ready" })
-      if (action === "authorize") current = { ...current, phase: "ready" }
-      if (action === "finish") current = { ...current, enabled: options?.enable, activation_pending: false }
-      if (action === "bind") current = { ...current, subscription_state: "enabled", delivery_bound: true }
+  it.each([false,true])("enables a new replacement connection after the official flow, including remount (%s)",async remount=>{
+    let current=disconnected({capabilities:[bot,receive],activation_pending:false})
+    const perform=vi.fn(async(action:ConnectorAuthorizationAction,options?:ConnectorAuthorizationOptions)=>{
+      if(action==="authorize") current=pending({phase:"app",app_id:undefined,authorization_url:"https://open.feishu.cn/page/cli?user_code=new-public"})
+      if(action==="poll") current=pending()
+      if(action==="finish") current={...current,enabled:options?.enable,activation_pending:false}
+      if(action==="bind") current={...current,subscription_state:"enabled"}
       return current
     })
-    const props = { read: async () => current, act: perform, onChanged: async () => {}, bindDelivery: true }
-    let component = render(<DeviceConnection {...props} />)
-    await open("管理连接"); await open("移除连接并重新连接"); await open("确认移除连接"); await open("连接飞书"); await open("我已完成授权")
-    if (remount) {
-      component.unmount(); component = render(<DeviceConnection {...props} />)
-      await screen.findByText("连接尚未完成")
-      expect(screen.getByText("完成授权后即可开始使用")).toBeTruthy()
-      expect(screen.queryByText(/已在此助手中停用/)).toBeNull()
-      await open("添加能力")
-    }
-    expect(perform.mock.calls.some(([action]) => action === "finish")).toBe(false)
-    await open("授权并启用")
-    expect(perform).toHaveBeenCalledWith("finish", { capabilities: ids, enable: true })
+    const props={read:async()=>current,act:perform,onChanged:async()=>{},bindDelivery:true}
+    let component=render(<DeviceConnection {...props}/>);await open("连接飞书")
+    if(remount){component.unmount();component=render(<DeviceConnection {...props}/>)}
+    await open("我已完成授权")
+    expect(perform).toHaveBeenCalledWith("finish",{capabilities:ids,enable:true})
     expect(perform.mock.calls.at(-1)).toEqual(["bind"])
-    expect(perform.mock.calls.some(([action]) => action === "resume")).toBe(false)
-    expect(current.enabled).toBe(true)
     expect(current.subscription_state).toBe("enabled")
-    component.unmount()
   })
 
   it.each(["user", "permissions", "verifying"] as const)("restores pending first activation when reopening %s", async phase => {
@@ -207,52 +194,46 @@ describe("durable initial activation", () => {
       return current
     })
     render(<DeviceConnection read={async () => current} act={perform} onChanged={async () => {}} bindDelivery />)
-    await open("添加能力"); await open("授权并启用"); await open("我已完成授权")
+    await open("补充授权"); await open("我已完成授权")
     expect(perform).toHaveBeenCalledWith("finish", { capabilities: ids, enable: false })
-    expect(perform.mock.calls.map(([action]) => action)).toEqual(["check", "authorize", "poll", "finish"])
+    expect(perform.mock.calls.map(([action]) => action)).toEqual(["authorize", "poll", "finish"])
   })
 
   it("preserves an existing deliberately disabled and paused connection", async () => {
     const current = pending({ activation_pending: false, subscription_state: "paused" })
     const perform = vi.fn(async () => current)
     render(<DeviceConnection read={async () => current} act={perform} onChanged={async () => {}} bindDelivery />)
-    await open("添加能力"); await open("授权并保存")
-    expect(perform.mock.calls).toEqual([["check"], ["authorize", { capabilities: ids }], ["finish", { capabilities: ids, enable: false }]])
+    await open("补充授权")
+    expect(perform.mock.calls).toEqual([["authorize", { capabilities: ids }], ["finish", { capabilities: ids, enable: false }]])
   })
 })
 
 describe("Feishu business capability selection", () => {
-  it("defaults only real executable exempt capabilities, never inferred approval or unsupported operations", () => {
-    expect(defaultCapabilities([bot, user, capability("unsupported", "暂不支持", { status: "unsupported" }), capability("not-ready", "未实现", { executable: false }), capability("review", "待审核", { approval: "review_required" })])).toEqual([bot.id])
+  it("defaults executable capabilities regardless of approval, excluding personal sending and unsupported work", () => {
+    expect(defaultCapabilities([bot,user,capability("unsupported","未支持",{status:"unsupported"}),capability("not-ready","未实现",{executable:false}),capability("review","待审核",{approval:"review_required"}),capability("user_send","本人发送",{identity:"user",scopes:["im:message.send_as_user"]})])).toEqual([bot.id,user.id,"review"])
   })
-  it("selects business groups while keeping mixed approval requirements separate and details collapsed", () => {
-    const update = vi.fn()
-    render(<FeishuCapabilitySelection capabilities={[bot, receive, user, capability("review", "群全量接收", { approval: "review_required" }), capability("unsupported", "本人发送", { status: "unsupported" })]} selected={[bot.id]} onChange={update} />)
-    expect(screen.getByRole("checkbox", { name: "免审能力：消息与群组" }).getAttribute("aria-checked")).toBe("mixed")
-    expect(screen.getByRole("checkbox", { name: "机器人发送" }).closest("details")?.open).toBe(false)
-    fireEvent.click(screen.getByRole("checkbox", { name: "免审能力：消息与群组" }))
-    expect(update).toHaveBeenLastCalledWith([bot.id, receive.id])
-    tab(/需审核/)
-    expect(screen.getByRole("checkbox", { name: "待飞书确认：消息与群组" }).getAttribute("aria-checked")).toBe("false")
-    for (const element of screen.getAllByText("查看具体操作与权限")) fireEvent.click(element)
-    expect(screen.getByRole("checkbox", { name: "读取本人群聊" })).toBeTruthy()
-    expect(screen.getByText("待飞书确认")).toBeTruthy()
-    expect(screen.getByText("需管理员审核")).toBeTruthy()
-    expect(screen.queryByRole("checkbox", { name: "本人发送" })).toBeNull()
+  it("shows permission details without a second local selection", () => {
+    const update=vi.fn()
+    render(<FeishuCapabilitySelection capabilities={[bot,user]} selected={[bot.id]} onChange={update} />)
+    expect(screen.queryByRole("checkbox")).toBeNull()
+    expect(screen.getByText(/飞书官方页面选择权限/)).toBeTruthy()
+    expect(screen.getByText(/查看支持的能力与权限详情/)).toBeTruthy()
+    expect(update).not.toHaveBeenCalled()
   })
+
 })
 
 describe("shared Feishu authorization", () => {
   it("loads the catalog without creating a connection and defaults all executable exempt work", async () => {
     const perform = vi.fn(async () => view())
     render(<DeviceConnection read={async () => view({ app_id: undefined, connected: false, enabled: false, phase: "disconnected", capabilities: [bot, receive, user], selected_capabilities: [user.id] })} act={perform} onChanged={async () => {}} />)
-    await screen.findByText(/已选 2 项操作/)
+    await screen.findByText(/权限由飞书官方页面统一选择/)
     expect(screen.getByRole("button", { name: "连接飞书" })).toBeTruthy()
     expect(perform).not.toHaveBeenCalled()
   })
   it("presents two connection actions and moves technical logs to help", async () => {
     render(<DeviceConnection read={async () => view({ steps: [{ id: "old", state: "succeeded", message: "历史注册步骤", at: 1 }] })} act={async () => view()} diagnostics={async () => ({ connection: view(), audit_events: [] })} onChanged={async () => {}} />)
-    await screen.findByRole("button", { name: "添加能力" })
+    await screen.findByRole("button", { name: "补充授权" })
     expect(screen.getByRole("button", { name: "管理连接" })).toBeTruthy()
     expect(screen.queryByText("历史注册步骤")).toBeNull()
     expect(screen.queryByRole("button", { name: "读取排查记录" })).toBeNull()
@@ -265,13 +246,13 @@ describe("shared Feishu authorization", () => {
     const pending = view({ phase: "user", attempt_id: "attempt", authorization_url: "https://accounts.feishu.cn/authorize?state=public" })
     const perform = vi.fn(async (action: string) => action === "authorize" ? pending : action === "bind" ? view({ delivery_bound: true, subscription_state: "enabled" }) : view())
     render(<DeviceConnection read={async () => view()} act={perform} onChanged={async () => {}} bindDelivery />)
-    await open("添加能力"); await open("授权并启用")
+    await open("补充授权")
     await screen.findByRole("link", { name: "打开飞书授权页面" })
     expect(screen.getAllByTitle("飞书授权二维码")).toHaveLength(1)
     await open("我已完成授权")
     await screen.findByRole("button", { name: "管理连接" })
-    expect(perform.mock.calls.map(call => call[0])).toEqual(["check", "authorize", "poll", "finish", "bind"])
-    expect(perform.mock.calls[3]).toEqual(["finish", { capabilities: [bot.id, receive.id, user.id], enable: true }])
+    expect(perform.mock.calls.map(call => call[0])).toEqual(["authorize", "poll", "finish", "bind"])
+    expect(perform.mock.calls[2]).toEqual(["finish", { capabilities: [bot.id, receive.id, user.id], enable: true }])
     expect(screen.getByText(/其他已开通能力继续保留/)).toBeTruthy()
   })
 
@@ -279,21 +260,21 @@ describe("shared Feishu authorization", () => {
     const failure = { code, message: `当前授权失败：${code}`, retryable: true, trace_id: "trace-error" }
     const perform = vi.fn(async (action: string) => action === "authorize" ? view({ error: failure }) : view())
     render(<DeviceConnection read={async () => view()} act={perform} onChanged={async () => {}} bindDelivery />)
-    await open("添加能力"); await open("授权并启用")
+    await open("补充授权")
     await screen.findByText(failure.message)
-    expect(perform.mock.calls).toEqual([["check"], ["authorize", { capabilities: [bot.id, receive.id, user.id] }]])
+    expect(perform.mock.calls).toEqual([["authorize", { capabilities: [bot.id, receive.id, user.id] }]])
     await open("先使用已开通能力，其他稍后处理")
     await screen.findByRole("button", { name: "管理连接" })
-    expect(perform.mock.calls.map(call => call[0])).toEqual(["check", "authorize", "finish", "bind"])
+    expect(perform.mock.calls.map(call => call[0])).toEqual(["authorize", "finish", "bind"])
     expect(screen.queryByText(failure.message)).toBeNull()
   })
   it("keeps a failed finish visible and never binds a partially saved connection", async () => {
     const failure = { code: "PLATFORM_IDENTITY_MISMATCH", message: "扫码账号与此连接不同", retryable: true, trace_id: "trace-finish" }
     const perform = vi.fn(async (action: string) => action === "finish" ? view({ error: failure }) : view())
     render(<DeviceConnection read={async () => view()} act={perform} onChanged={async () => {}} bindDelivery />)
-    await open("添加能力"); await open("授权并启用")
+    await open("补充授权")
     await screen.findByText(failure.message)
-    expect(perform.mock.calls.map(call => call[0])).toEqual(["check", "authorize", "finish"])
+    expect(perform.mock.calls.map(call => call[0])).toEqual(["authorize", "finish"])
     expect(screen.getByRole("button", { name: "重试当前授权" })).toBeTruthy()
   })
   it("stops automatic polling after a verification error and allows an explicit poll to recover", async () => {
@@ -318,37 +299,14 @@ describe("shared Feishu authorization", () => {
   })
 
 
-  it("checks fresh permissions without treating a previously selected revoked grant as exempt", async () => {
-    const revoked = { ...bot, approval: "unknown" as const, status: "permission_required" as const, reason: "当前应用权限已撤销" }
-    const document = capability("docs_read", "读取文档", { category: "docs", category_name: "文档", status: "not_selected" })
-    const perform = vi.fn(async () => view({ capabilities: [revoked, document], selected_capabilities: [bot.id] }))
-    render(<DeviceConnection read={async () => view({ capabilities: [bot], selected_capabilities: [bot.id] })} act={perform} onChanged={async () => {}} />)
-    await open("添加能力")
-    expect(perform).toHaveBeenCalledExactlyOnceWith("check")
-    expect(screen.getByRole("checkbox", { name: "免审能力：文档" }).getAttribute("aria-checked")).toBe("true")
-    expect(screen.queryByRole("checkbox", { name: "免审能力：消息与群组" })).toBeNull()
-    expect(screen.getByText(/已选 2 项操作/)).toBeTruthy()
-    tab(/需审核/)
-    expect(screen.getByRole("checkbox", { name: "待飞书确认：消息与群组" }).getAttribute("aria-checked")).toBe("true")
-  })
-  it.each([false, true])("preserves existing non-exempt selections unless explicitly unchecked (%s)", async removeUnknown => {
-    const review = capability("review_work", "已选审核能力", { approval: "review_required" })
-    const unknown = capability("unknown_work", "已选待确认能力", { approval: "unknown" })
-    const unselected = capability("unselected_work", "未选待确认能力", { approval: "unknown", status: "not_selected" })
-    const document = capability("docs_read", "读取文档", { category: "docs", category_name: "文档", status: "not_selected" })
-    const current = view({ capabilities: [bot, review, unknown, unselected, document], selected_capabilities: [bot.id, review.id, unknown.id] })
-    const perform = vi.fn(async () => current)
-    render(<DeviceConnection read={async () => current} act={perform} onChanged={async () => {}} />)
-    await open("添加能力")
-    expect(perform).toHaveBeenCalledExactlyOnceWith("check")
-    expect(screen.getByRole("checkbox", { name: "免审能力：文档" }).getAttribute("aria-checked")).toBe("true")
-    tab(/需审核/)
-    expect(screen.getByRole("checkbox", { name: "已选审核能力" }).getAttribute("aria-checked")).toBe("true")
-    expect(screen.getByRole("checkbox", { name: "已选待确认能力" }).getAttribute("aria-checked")).toBe("true")
-    expect(screen.getByRole("checkbox", { name: "未选待确认能力" }).getAttribute("aria-checked")).toBe("false")
-    if (removeUnknown) fireEvent.click(screen.getByRole("checkbox", { name: "已选待确认能力" }))
-    await open("授权并启用")
-    await waitFor(() => expect(perform).toHaveBeenCalledWith("finish", { capabilities: removeUnknown ? [bot.id, review.id, document.id] : [bot.id, review.id, unknown.id, document.id], enable: true }))
+  it("requests supported work directly and preserves existing pending selections", async () => {
+    const pending=capability("pending","待审核能力",{approval:"review_required",status:"permission_required"})
+    const current=view({capabilities:[bot,user,pending],selected_capabilities:[bot.id,pending.id]})
+    const perform=vi.fn(async(action:string)=>action==="authorize"?{...current,phase:"user" as const,authorization_url:"https://accounts.feishu.cn/authorize?state=public"}:current)
+    render(<DeviceConnection read={async()=>current} act={perform} onChanged={async()=>{}} />)
+    await open("补充授权")
+    expect(perform).toHaveBeenCalledExactlyOnceWith("authorize",{capabilities:[bot.id,user.id,pending.id]})
+    expect(screen.queryByRole("checkbox")).toBeNull()
   })
   it("returns an unconnected user from help to the initial connection action", async () => {
     const current = view({ phase: "disconnected", app_id: undefined, connection_id: undefined, connected: false, enabled: false, capabilities: [user], selected_capabilities: [] })
@@ -357,26 +315,26 @@ describe("shared Feishu authorization", () => {
     await open("遇到问题？")
     await open("返回飞书")
     expect(screen.getByRole("button", { name: "连接飞书" })).toBeTruthy()
-    expect(screen.queryByRole("button", { name: "添加能力" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "补充授权" })).toBeNull()
     await open("连接飞书")
     await screen.findByTitle("飞书授权二维码")
-    expect(perform).toHaveBeenCalledExactlyOnceWith("app", { capabilities: [] })
+    expect(perform).toHaveBeenCalledExactlyOnceWith("authorize", { capabilities: [user.id] })
   })
   it("keeps a failed fresh check on the connection page without enabling or resuming it", async () => {
     const failure = { code: "PLATFORM_UNAVAILABLE", message: "应用权限暂时无法核验", retryable: true, trace_id: "trace-check" }
     const current = view({ enabled: false, subscription_state: "paused" })
     const perform = vi.fn(async () => ({ ...current, error: failure }))
     render(<DeviceConnection read={async () => current} act={perform} onChanged={async () => {}} bindDelivery />)
-    await open("添加能力")
+    await open("补充授权")
     expect(screen.getByText(failure.message)).toBeTruthy()
     expect(screen.getByText("已在此助手中停用")).toBeTruthy()
     expect(screen.queryByRole("tablist", { name: "能力审核要求" })).toBeNull()
-    expect(perform).toHaveBeenCalledExactlyOnceWith("check")
+    expect(perform).toHaveBeenCalledExactlyOnceWith("authorize", {capabilities:[bot.id,receive.id,user.id]})
   })
   it("does not reuse first-connection enablement after the user disables and adds capabilities", async () => {
     let current = view({ app_id: undefined, phase: "disconnected", connected: false, enabled: false })
     const perform = vi.fn(async (action: string, options?: { enable?: boolean }) => {
-      if (action === "app") current = { ...current, phase: "app", attempt_id: "first-app", authorization_url: "https://open.feishu.cn/page/cli?user_code=public" }
+      if (action === "authorize" && !current.app_id) current = { ...current, phase: "app", attempt_id: "first-app", authorization_url: "https://open.feishu.cn/page/cli?user_code=public" }
       if (action === "poll") current = view({ enabled: false })
       if (action === "finish") current = { ...current, enabled: options?.enable === true }
       return current
@@ -385,14 +343,14 @@ describe("shared Feishu authorization", () => {
     render(<DeviceConnection read={async () => current} act={perform} onDisable={disable} onChanged={async () => {}} />)
     await open("连接飞书")
     await open("我已完成授权")
-    await open("授权并启用")
+
     await open("管理连接")
     await open("停用此助手连接")
     await open("返回飞书")
-    await open("添加能力")
-    expect(screen.getByText(/此助手当前停用，新增授权不会自动启用/)).toBeTruthy()
+    await open("补充授权")
+    expect(screen.getByText("已在此助手中停用")).toBeTruthy()
     expect(screen.queryByRole("button", { name: "授权并启用" })).toBeNull()
-    await open("授权并保存")
+
     const finishes = perform.mock.calls.filter(call => call[0] === "finish")
     expect(finishes.map(call => call[1]?.enable)).toEqual([true, false])
     expect(screen.getByText("已在此助手中停用")).toBeTruthy()
@@ -400,34 +358,24 @@ describe("shared Feishu authorization", () => {
     expect(perform.mock.calls.map(call => call[0])).not.toContain("resume")
   })
 
-  it("reopens the application QR and returns to verified exempt selection without silently enabling", async () => {
-    const perform = vi.fn(async () => view())
-    render(<DeviceConnection read={async () => view({ phase: "app", attempt_id: "attempt", authorization_url: "https://open.feishu.cn/page/cli?user_code=public" })} act={perform} onChanged={async () => {}} />)
-    await screen.findByTitle("飞书授权二维码")
-    expect(perform).not.toHaveBeenCalled()
+  it("finishes a resumed official application flow without returning to a local permission picker",async()=>{
+    const current=view({phase:"app",app_id:undefined,activation_pending:true,authorization_url:"https://open.feishu.cn/page/cli?user_code=public"})
+    const perform=vi.fn(async(_action:string)=>view())
+    render(<DeviceConnection read={async()=>current} act={perform} onChanged={async()=>{}} />)
     await open("我已完成授权")
-    await screen.findByRole("button", { name: "授权并启用" })
-    expect(perform).toHaveBeenCalledExactlyOnceWith("poll", { attempt_id: "attempt" })
-    expect(screen.getByText(/已选 3 项操作/)).toBeTruthy()
-  })
-  it("cancels only the current optional grant and never saves or rebinds it", async () => {
-    const perform = vi.fn(async () => view())
-    render(<DeviceConnection read={async () => view({ phase: "user", attempt_id: "attempt", authorization_url: "https://accounts.feishu.cn/authorize" })} act={perform} onChanged={async () => {}} bindDelivery />)
-    await open("暂时取消")
-    await screen.findByText("已取消本次授权，已经开通的能力继续保留。")
-    expect(perform).toHaveBeenCalledExactlyOnceWith("cancel", { attempt_id: "attempt" })
-    expect(screen.queryByTitle("飞书授权二维码")).toBeNull()
+    expect(perform.mock.calls.map(call=>call[0])).toEqual(["poll","finish"])
+    expect(screen.queryByRole("checkbox")).toBeNull()
   })
   it("adds authorization to a disabled connection without enabling it or resuming paused delivery", async () => {
     const disabled = view({ enabled: false, subscription_state: "paused" })
     const perform = vi.fn(async () => disabled)
     render(<DeviceConnection read={async () => disabled} act={perform} onChanged={async () => {}} bindDelivery />)
-    await open("添加能力"); await open("授权并保存")
-    await waitFor(() => expect(perform).toHaveBeenCalledTimes(3))
-    expect(perform.mock.calls[2]).toEqual(["finish", { capabilities: [bot.id, receive.id, user.id], enable: false }])
+    await open("补充授权")
+    await waitFor(() => expect(perform).toHaveBeenCalledTimes(2))
+    expect(perform.mock.calls[1]).toEqual(["finish", { capabilities: [bot.id, receive.id, user.id], enable: false }])
     expect(screen.getByText("已在此助手中停用")).toBeTruthy()
     await open("管理连接"); await open("重新启用")
-    await waitFor(() => expect(perform.mock.calls[3]).toEqual(["finish", { capabilities: [bot.id, receive.id, user.id], enable: true }]))
+    await waitFor(() => expect(perform.mock.calls[2]).toEqual(["finish", { capabilities: [bot.id, receive.id, user.id], enable: true }]))
   })
 
   it("treats verified reception awaiting its first event as a test step, not missing approval", async () => {
@@ -440,29 +388,14 @@ describe("shared Feishu authorization", () => {
   })
 
 
-  it("replaces the complete selection at finish without restoring a capability the user unchecked", async () => {
-    let current = view()
-    const perform = vi.fn(async (action: string, options?: { capabilities?: string[] }) => {
-      if (action === "authorize") current = view({ phase: "user", attempt_id: "selection", authorization_url: "https://accounts.feishu.cn/authorize?state=public" })
-      if (action === "poll") current = view({ user_authorized: true, capabilities: [bot, receive, { ...user, approval: "exempt", status: "available" }] })
-      if (action === "finish") current = { ...current, selected_capabilities: options?.capabilities ?? [], capabilities: current.capabilities?.map(item => options?.capabilities?.includes(item.id) ? item : { ...item, status: "not_selected" }) }
-      return current
-    })
-    render(<DeviceConnection read={async () => current} act={perform} onChanged={async () => {}} />)
-    await open("添加能力")
-    fireEvent.click(screen.getByText("查看具体操作与权限"))
-    fireEvent.click(screen.getByRole("checkbox", { name: "机器人发送" }))
-    await open("授权并启用")
+  it("a chat recovery starts the failed capability automatically and retains other work", async()=>{
+    const perform=vi.fn(async(action:string)=>action==="authorize"?view({phase:"user",authorization_url:"https://accounts.feishu.cn/authorize?state=public"}):view())
+    render(<DeviceConnection read={async()=>view()} act={perform} authorizationCapabilities={[user.id]} onChanged={async()=>{}} />)
     await screen.findByTitle("飞书授权二维码")
-    expect(current.selected_capabilities).toContain(bot.id)
-    expect(perform.mock.calls.map(call => call[0])).toEqual(["check", "authorize"])
+    expect(perform).toHaveBeenCalledExactlyOnceWith("authorize",{capabilities:[user.id]})
     await open("我已完成授权")
-    expect(perform.mock.calls.find(call => call[0] === "finish")).toEqual(["finish", { capabilities: [receive.id, user.id], enable: true }])
-    expect(current.selected_capabilities).toEqual([receive.id, user.id])
-    expect(current.capabilities?.find(item => item.id === bot.id)?.status).toBe("not_selected")
+    expect(perform).toHaveBeenCalledWith("finish",{capabilities:[bot.id,receive.id,user.id],enable:true})
   })
-
-
   it("keeps a user disablement made after a failed complete-selection attempt when retrying it", async () => {
     let current = view()
     let rejected = false
@@ -474,8 +407,8 @@ describe("shared Feishu authorization", () => {
     })
     const disable = async () => { current = { ...current, enabled: false } }
     render(<DeviceConnection read={async () => current} act={perform} onDisable={disable} onChanged={async () => {}} />)
-    await open("添加能力"); await open("授权并启用")
-    await open("返回飞书"); await open("管理连接"); await open("停用此助手连接")
+    await open("补充授权")
+    await open("管理连接"); await open("停用此助手连接")
     await open("重试当前授权")
     expect(perform.mock.calls.find(call => call[0] === "finish")?.[1]?.enable).toBe(false)
     expect(screen.getByText("已在此助手中停用")).toBeTruthy()
@@ -494,7 +427,7 @@ describe("shared Feishu authorization", () => {
   it("preserves successful Feishu authorization when PA binding fails and offers a separate retry", async () => {
     const perform = vi.fn(async (action: string) => { if (action === "bind") throw new Error("network"); return view() })
     render(<DeviceConnection read={async () => view()} act={perform} onChanged={async () => {}} bindDelivery />)
-    await open("添加能力"); await open("授权并启用")
+    await open("补充授权")
     await screen.findByText(/接入助手消息未完成/)
     await open("管理连接")
     expect(screen.getByRole("button", { name: "重新接入助手消息" })).toBeTruthy()
@@ -517,9 +450,9 @@ describe("shared Feishu authorization", () => {
     const catalog = view({ app_id: undefined, phase: "disconnected", capabilities: [{ ...bot, approval: "unknown" }, user], selected_capabilities: [bot.id] })
     const perform = vi.fn(async () => view({ phase: "app", app_id: undefined, authorization_url: "https://open.feishu.cn/page/cli?user_code=public" }))
     render(<DeviceConnection read={async () => catalog} act={perform} onChanged={async () => {}} />)
-    await screen.findByText(/已选 0 项操作/)
+    await screen.findByText(/权限由飞书官方页面统一选择/)
     await open("连接飞书")
-    expect(perform).toHaveBeenCalledExactlyOnceWith("app", { capabilities: [bot.id] })
+    expect(perform).toHaveBeenCalledExactlyOnceWith("authorize", { capabilities: [bot.id, user.id] })
     expect(screen.getAllByTitle("飞书授权二维码")).toHaveLength(1)
   })
   it("allows leaving an official permission review with already opened work and preserves paused delivery", async () => {
@@ -551,9 +484,40 @@ describe("shared Feishu authorization", () => {
     const pending = new Promise<ConnectorAuthorization>(done => { resolve = done })
     const perform = vi.fn((action: string) => action === "check" ? Promise.resolve(view()) : pending)
     const component = render(<DeviceConnection read={async () => view()} act={perform} onChanged={async () => {}} bindDelivery />)
-    await open("添加能力"); await open("授权并启用")
+    await open("补充授权")
     component.unmount()
     await act(async () => { resolve(view()); await pending })
-    expect(perform.mock.calls.map(call => call[0])).toEqual(["check", "authorize"])
+    expect(perform.mock.calls.map(call => call[0])).toEqual(["authorize"])
   })
 })
+
+
+describe("first Feishu connection from a chat card", () => {
+ it("immediately requests the official QR with supported capabilities and no personal sending", async () => {
+  const catalog=disconnected({capabilities:[bot,receive,user,capability("user_send","以本人身份发送",{identity:"user",status:"unsupported",executable:false,approval:"review_required"})]});
+  const perform=vi.fn(async()=>view({phase:"app",authorization_url:"https://open.feishu.cn/page/cli?user_code=public",expires_at:Math.floor(Date.now()/1000)+300}));
+  render(<DeviceConnection read={async()=>catalog} act={perform} autoAuthorize onChanged={async()=>{}} />);
+  await screen.findByTitle("飞书授权二维码");
+  expect(perform).toHaveBeenCalledTimes(1);
+  expect(perform.mock.calls[0]).toEqual(["authorize",{capabilities:[bot.id,receive.id,user.id]}]);
+ });
+ it("keeps settings manual and resumes an existing QR instead of creating another", async () => {
+  const perform=vi.fn(async()=>view());
+  const first=render(<DeviceConnection read={async()=>disconnected({capabilities:[bot]})} act={perform} onChanged={async()=>{}} />);
+  await screen.findByRole("button",{name:"连接飞书"});expect(perform).not.toHaveBeenCalled();first.unmount();
+  render(<DeviceConnection read={async()=>view({phase:"user",authorization_url:"https://accounts.feishu.cn/oauth/v1/device/verify?user_code=public"})} act={perform} autoAuthorize onChanged={async()=>{}} />);
+  await screen.findByTitle("飞书授权二维码");expect(perform).not.toHaveBeenCalled();
+ });
+});
+
+
+it("keeps chat authorization simple while the official QR is being prepared", async () => {
+ let finish!:(value:ConnectorAuthorization)=>void;
+ const perform=vi.fn(()=>new Promise<ConnectorAuthorization>(resolve=>{finish=resolve}));
+ render(<DeviceConnection read={async()=>disconnected({capabilities:[bot,user]})} act={perform} autoAuthorize onChanged={async()=>{}} />);
+ await waitFor(()=>expect(perform).toHaveBeenCalledTimes(1));
+ expect(screen.getByRole("status").textContent).toContain("正在处理飞书授权");
+ expect(screen.queryByText(user.name)).toBeNull();
+ await act(async()=>finish(view({phase:"app",authorization_url:"https://open.feishu.cn/page/cli?user_code=public"})));
+ await screen.findByTitle("飞书授权二维码");
+});

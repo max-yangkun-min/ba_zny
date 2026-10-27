@@ -147,7 +147,7 @@ export interface ConnectorAuthorization {
 }
 
 export interface ConnectorAuthorizationOptions {
-  /** Required for remove while a connection exists; never used as MCP authority. */
+  /** Bind an authorization step to the expected connection; required for remove. Never MCP authority. */
   expected_connection_id?: string
   capabilities?: string[]
   attempt_id?: string

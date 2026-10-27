@@ -188,13 +188,18 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     return { connectors: catalog.connectors.map(({ name, display_name, description, available, connection }) => ({ name, display_name, description, available, status: connection.status })) };
   }));
   registerTool('request_connector_connection', {
-    description: '在用户聊天中发布连接器授权卡片。连接器已保存或需要正式连接时调用，name 来自 list_connectors。用户点击卡片填写表单、扫码或授权；成功后自动启用连接器并通知当前任务继续。不要收集密码、发送 BA 登录链接、直接调用连接接口或要求用户去设置页。此工具只发布卡片，不代表已连接。',
+    description: '在用户聊天中发布连接器授权卡片。连接器已保存或需要正式连接时调用，name 来自 list_connectors。用户点击卡片填写表单、扫码或授权；成功后自动启用连接器并通知当前任务继续。不要收集密码、发送 BA 登录链接、直接调用连接接口或要求用户去设置页。飞书工具缺权时系统会自动发布补授权卡片，本工具会复用它；权限选择和审核在飞书官方页面完成，不要求用户在 PA 再次勾选。此工具只发布卡片，不代表已连接。',
     inputSchema: { requestId, name: connectorName },
   }, (input, signal) => result(() => execute('request_connector_connection', input, signal, async () => {
     const catalog = connectorCatalog.parse(await engine.blade.client(conversation.owner).connectors.list({ signal }));
     const connector = catalog.connectors.find(item => item.name === input.name && item.available);
     if (!connector) throw new Error('连接器尚未保存或已不可用，请先创建并确认发现。');
+    const binding = connector.name === 'connector.builtin.feishu' ? await engine.blade.client(conversation.owner).connectors.authorization(connector.name) : undefined;
     return () => {
+      if(binding?.connection_id && binding.app_id) {
+        const pending=engine.store.get<{message_id:string}>(`SELECT r.message_id FROM connector_card_requirements r JOIN connector_cards k ON k.message_id=r.message_id WHERE r.conversation_id=? AND r.connection_id=? AND r.app_id=? AND k.name=? AND k.completed=0 ORDER BY r.rowid DESC LIMIT 1`,conversation.id,binding.connection_id,binding.app_id,connector.name);
+        if(pending) return {messageId:pending.message_id,status:'awaiting_user',authorizationRequired:true,nextAction:'补授权卡片已发布，请用户点击补充授权，在飞书官方页面选择并确认；无需在 PA 再次勾选权限。'};
+      }
       const messageId = engine.store.insertMessage(conversation.owner, 'assistant', '', [], { source: conversation.id });
       engine.store.run('INSERT INTO connector_cards(message_id,conversation_id,name,label) VALUES(?,?,?,?)', messageId, conversation.id, connector.name, connector.display_name);
       engine.store.event(conversation.owner);

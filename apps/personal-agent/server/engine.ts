@@ -1,3 +1,4 @@
+import { captureConnectorRecovery, reconcileConnectorRecoveries } from './connector-recovery.js';
 import type { LedgerEntry } from './ledger.js';
 import { Proactive } from './proactive.js';
 import { Goals, ACTION_ID_HINT } from './goals.js';
@@ -97,6 +98,8 @@ export class Engine {
       }
     } finally { this.resetting.delete(owner); this.store.event(owner, cleared ? 'reset' : 'state'); this.wake(); }
   }
+  private recoveryRunning = false;
+  private nextRecovery = 0;
   private timer?: NodeJS.Timeout;
   private closed = false;
   private observations = new Map<string, { flush: () => void; dispose: () => void }>();
@@ -117,6 +120,12 @@ export class Engine {
   private dispatch() {
     if (this.closed) return;
     this.deliverPushes();
+    if(!this.recoveryRunning && Date.now()>=this.nextRecovery) {
+      this.nextRecovery=Date.now()+5000;this.recoveryRunning=true;
+      const work=reconcileConnectorRecoveries(this).finally(()=>{this.recoveryRunning=false;this.inFlight.delete(work);});
+      this.inFlight.add(work);
+    }
+
     for (const user of this.store.all<{ id: string }>('SELECT id FROM users')) if (!this.resetting.has(user.id)) {
       try { this.proactive.tick(user.id); }
       catch (error) { console.error('PA background preparation failed:', this.safeError(error)); }
@@ -366,7 +375,10 @@ export class Engine {
           tools: message.tool_calls?.map(tool => ({ id: tool.id, name: tool.name, arguments: tool.arguments, result: redactPushUrls(tool.name, tool.result), status: tool.status })),
         },
       })));
-      for (const message of messages) persisted.add(message);
+      for (const message of messages) {
+        for (const tool of message.tool_calls ?? []) captureConnectorRecovery(this, conversation, tool);
+        persisted.add(message);
+      }
     };
     const update = () => {
       if (this.syncTimers.has(conversation.id) || this.closed) return;

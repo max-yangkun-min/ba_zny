@@ -40,12 +40,13 @@ type Record struct {
 	Audit      string `json:"audit"`
 }
 type Result struct {
-	Status      string   `json:"status"`
-	Outputs     []any    `json:"outputs"`
-	Calls       []Record `json:"calls"`
-	Diagnostics any      `json:"diagnostics,omitempty"`
-	Contracts   any      `json:"contracts,omitempty"`
-	Error       string   `json:"error,omitempty"`
+	ConnectorAuthorizations []map[string]any `json:"connector_authorizations,omitempty"`
+	Status                  string           `json:"status"`
+	Outputs                 []any            `json:"outputs"`
+	Calls                   []Record         `json:"calls"`
+	Diagnostics             any              `json:"diagnostics,omitempty"`
+	Contracts               any              `json:"contracts,omitempty"`
+	Error                   string           `json:"error,omitempty"`
 }
 type Invoke func(context.Context, Call) (any, error)
 type Save func(context.Context, string, []byte) error

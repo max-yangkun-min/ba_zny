@@ -105,9 +105,11 @@ func (d *Dispatcher) codeMode(ctx context.Context, args map[string]any) (output 
 	auditDir := path.Join(runCWD, ".blade/code-mode", hex.EncodeToString(id[:]))
 	var evidenceMu sync.Mutex
 	evidenceByCall := map[string][]sessionmcp.Evidence{}
+	var authorizations []map[string]any
 	result := codemode.Run(ctx, pipe, codemode.Input{Code: code, Force: force, Tools: tools, Declarations: codemode.Declarations(tools), CWD: runCWD, AuditDir: auditDir}, func(ctx context.Context, call codemode.Call) (any, error) {
 		called := d.runLazy(ctx, call.Tool, call.Arguments, nil, true)
 		evidenceMu.Lock()
+		authorizations = append(authorizations, connectorAuthorizations(called.Metadata)...)
 		if !called.IsError && !called.Interrupted && !called.Canceled {
 			evidenceByCall[call.ID] = called.Evidence
 		}
@@ -142,6 +144,9 @@ func (d *Dispatcher) codeMode(ctx context.Context, args map[string]any) (output 
 		}
 		return d.execution.WriteFile(ctx, name, data)
 	})
+	evidenceMu.Lock()
+	result.ConnectorAuthorizations = authorizations
+	evidenceMu.Unlock()
 	output = jsonResult(result)
 	output.IsError = result.Status != "completed"
 	evidenceMu.Lock()
@@ -163,4 +168,17 @@ func completedCallEvidence(calls []codemode.Record, byCall map[string][]sessionm
 		}
 	}
 	return evidence
+}
+
+// The Host -> runner HTTP hop decodes metadata arrays as []any.
+func connectorAuthorizations(metadata map[string]any) []map[string]any {
+	raw, err := json.Marshal(metadata["connector_authorizations"])
+	if err != nil {
+		return nil
+	}
+	var requests []map[string]any
+	if json.Unmarshal(raw, &requests) != nil {
+		return nil
+	}
+	return requests
 }

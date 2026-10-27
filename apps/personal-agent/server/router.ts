@@ -1,4 +1,4 @@
-import { readConnectorCard, completeConnectorCard } from './connector-cards.js';
+import { readConnectorCard, completeConnectorCard, assertCardAuthorization } from './connector-cards.js';
 import { initTRPC, TRPCError, tracked } from '@trpc/server';
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -48,6 +48,7 @@ export function createRouter(engine: Engine) {
       return engine.blade.client(ctx.owner).connectors.diagnostics('connector.builtin.feishu');
     }),
     authorizeDeviceConnector: authenticated.input(z.object({
+      messageId: z.uuid().optional(),
       action: z.enum(['authorize', 'permissions', 'app', 'user', 'poll', 'finish', 'bind', 'cancel', 'check', 'pause', 'resume', 'remove']),
       expected_connection_id: z.string().min(1).max(200).optional(),
       capabilities: z.array(z.string().max(100)).max(512).optional(),
@@ -56,6 +57,12 @@ export function createRouter(engine: Engine) {
     })).mutation(async ({ ctx, input }) => {
       const client = engine.blade.client(ctx.owner);
       const name = FEISHU_CONNECTOR;
+      if(input.messageId) {
+        const required=await assertCardAuthorization(engine,ctx.owner,input.messageId);
+        input.expected_connection_id=required.connection_id;
+        if(input.action==='authorize' || input.action==='permissions') input.capabilities=JSON.parse(required.capabilities);
+      }
+
       if (input.action === 'bind') {
         // Subscription setup is independent of user-reading authorization and
         // BA enablement. SW checks the actual bot receiving capability.
@@ -76,6 +83,7 @@ export function createRouter(engine: Engine) {
         ...(input.enable !== undefined ? { enable: input.enable } : {}),
         ...(input.expected_connection_id ? { expected_connection_id: input.expected_connection_id } : {}),
       });
+      if(input.messageId && !result.error && ['authorize','permissions','poll','finish'].includes(input.action)) engine.store.run('UPDATE connector_card_requirements SET started=1 WHERE message_id=?',input.messageId);
       if (input.action==='remove' && input.expected_connection_id && !result.error && result.phase==='disconnected' && !result.connection_id) engine.store.deleteManagedPushToken(ctx.owner,input.expected_connection_id);
       if (input.action==='pause' || input.action==='resume' || input.action==='remove') engine.store.event(ctx.owner,'push');
       return result;

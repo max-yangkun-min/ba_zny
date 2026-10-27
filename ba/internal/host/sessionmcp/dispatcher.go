@@ -410,6 +410,9 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 		var err error
 		admitted, err = preparer.PrepareManagedInvocation(ctx, identity, admitted, name, arguments)
 		if err != nil {
+			if result := authorizationErrorResult(ctx, err); result != nil {
+				return result, nil
+			}
 			return nil, err
 		}
 	}
@@ -563,6 +566,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 			}
 		}
 	}
+	managedAuthorizationResult(ctx, result, admitted, name)
 	evidence := trustedEvidence(ctx, result, admitted, name)
 	redactResult(result, admitted.Sensitive)
 	trustedFileResult(result, fileMetadata)

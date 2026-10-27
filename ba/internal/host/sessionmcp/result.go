@@ -128,6 +128,12 @@ func NormalizeResult(result *mcp.CallToolResult) Result {
 		out.Evidence, _ = result.Meta[Namespace+"evidence"].([]Evidence)
 	}
 	out.Metadata, _ = result.Meta[Namespace+"file_result"].(map[string]any)
+	if requests, ok := result.Meta[authorizationMeta].([]map[string]any); ok && len(requests) > 0 {
+		if out.Metadata == nil {
+			out.Metadata = map[string]any{}
+		}
+		out.Metadata["connector_authorizations"] = requests
+	}
 	media := false
 	for _, block := range blocks {
 		if block["type"] != "text" {

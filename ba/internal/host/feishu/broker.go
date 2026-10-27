@@ -130,6 +130,9 @@ func (b *Broker) Authorize(ctx context.Context, id pluginconfig.Identity, digest
 	if e != nil {
 		return nil, e
 	}
+	if a.Action != "remove" && a.ExpectedConnectionID != "" && a.ExpectedConnectionID != s.ConnectionID {
+		return nil, errors.New("飞书连接已更换，请重新发起原任务")
+	}
 	if a.Action == "remove" {
 		return b.remove(ctx, id, c, s, token, a.ExpectedConnectionID)
 	}
@@ -330,7 +333,7 @@ func (b *Broker) CheckTool(ctx context.Context, id pluginconfig.Identity, tool s
 	}
 	if capability, known := s.OperationCapabilities[tool]; known && !legacyTool(tool) {
 		if !slices.Contains(s.Capabilities, capability) {
-			return errors.New("此能力尚未在 BA 启用，请在连接器中选择并完成授权")
+			return &capabilityAuthorizationRequired{s.ConnectionID, s.AppID, tool, capability}
 		}
 		return nil
 	}
@@ -358,7 +361,7 @@ func (b *Broker) CheckTool(ctx context.Context, id pluginconfig.Identity, tool s
 		}
 	}
 	if capability != "" && !slices.Contains(s.Capabilities, capability) {
-		return errors.New("此能力尚未在 BA 启用，请在连接器中选择并完成授权")
+		return &capabilityAuthorizationRequired{s.ConnectionID, s.AppID, tool, capability}
 	}
 	return nil
 }
