@@ -665,3 +665,44 @@ def test_browser_channel_and_daemon_ws_share_one_upstream() -> None:
             if "proxy_pass" in line
         )
     assert upstreams == {"${BLADE_AGENT_DAEMON_UPSTREAM}"}, upstreams
+
+
+PHONE_STATE_LOCATIONS = (
+    "/api/mobile/hub",
+    "/api/phone/devices",
+)
+
+
+@pytest.mark.parametrize("path", PHONE_STATE_LOCATIONS)
+def test_runtime_nginx_pins_phone_state_to_one_worker(path: str) -> None:
+    """手机在线状态是进程内表，隧道入口和读它的查询必须落在同一个 worker。
+
+    8 worker 下手机连到哪个进程、设置页的列表请求又落到哪个进程都是随机的。
+    不钉死的话，断开之后有的进程已经清掉了、有的从来没登记过，用户看到的灯
+    时绿时灰——而两边的代码都没错。
+    """
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    marker = f"location = {path} "
+    assert marker in template, f"{path} 必须是精确匹配 location，否则会被 /api/ 前缀接走"
+    location = template.split(marker, 1)[1].split("\n        }", 1)[0]
+    assert "${BLADE_AGENT_DAEMON_UPSTREAM}" in location
+
+
+SESSION_PHONE_STATE_PATTERNS = (
+    "location ~ ^/api/sessions/[^/]+/phones$ {",
+    # 启用/停用也把 online 一起返回，不钉的话同一个页面里两个接口会互相矛盾：
+    # 勾上一台确实连着的手机，返回 online=false，旁边的列表又说在线。
+    "location ~ ^/api/sessions/[^/]+/phones/[^/]+/enabled$ {",
+)
+
+
+@pytest.mark.parametrize("marker", SESSION_PHONE_STATE_PATTERNS)
+def test_runtime_nginx_pins_session_phone_state_to_one_worker(marker: str) -> None:
+    """会话维度的手机接口同样读那张进程内表。
+
+    路径带参数，只能写成正则 location；精确匹配那几条管不到它们。
+    """
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    assert marker in template
+    location = template.split(marker, 1)[1].split("\n        }", 1)[0]
+    assert "${BLADE_AGENT_DAEMON_UPSTREAM}" in location

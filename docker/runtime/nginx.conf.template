@@ -218,6 +218,31 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
             proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
             include /etc/nginx/blade-agent-proxy.conf;
         }
+        # 手机隧道入口：`_phone_connections` 是进程内表，连接落在哪个进程、
+        # 设备列表的查询落到哪个进程在 8 worker 下都是随机的，状态会碎片化
+        # ——手机断了有的进程清掉了、有的从来不知道，设置页的两个灯会时绿时灰。
+        # 和 /api/browser/ws 同一个做法：钉到 daemon worker，它是跨进程连接的
+        # 单点持有者，也不在 http worker 池里。
+        location = /api/mobile/hub {
+            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
+        # 这两条读 _phone_connections，必须和隧道落在同一个进程，否则永远读到空表。
+        location = /api/phone/devices {
+            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
+        location ~ ^/api/sessions/[^/]+/phones$ {
+            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
+        # 启用/停用也会把 online 一起返回（set_phone_enabled 读同一张表）。
+        # 不钉的话：勾上一台确实连着的手机，返回里 online 却是 false，
+        # 而旁边同一个页面的列表又说是 true——两个接口自相矛盾。
+        location ~ ^/api/sessions/[^/]+/phones/[^/]+/enabled$ {
+            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
         location = /api/browser/command {
             proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
             include /etc/nginx/blade-agent-proxy.conf;

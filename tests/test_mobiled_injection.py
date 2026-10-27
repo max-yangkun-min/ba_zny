@@ -284,3 +284,53 @@ def test_mobiled_token_is_stable_per_container() -> None:
     assert _derive_mobiled_token("container-a") != _derive_mobiled_token("container-b")
     # 容器重建 → ID 变 → token 换新，这正是我们要的隔离边界。
     assert len(_derive_mobiled_token("container-a")) >= 32
+
+
+def test_bundled_scrcpy_server_is_found_without_any_install() -> None:
+    """仓库里那份 scrcpy-server 必须能被找到。
+
+    它是 Android 的 DEX 包（zip），跟宿主和沙盒的 CPU 架构都无关，所以随代码
+    分发最省事——离线部署也能构建，不用在构建期 curl 外网。找不到的话画面
+    预览不可用，而日志只有一句 "scrcpy-server not found"，看不出是文件没进镜像。
+    """
+    from blade_agent.host.sandbox._docker_mobiled import (
+        SCRCPY_SERVER_BUNDLED,
+        _repo_root,
+    )
+
+    path = _repo_root() / SCRCPY_SERVER_BUNDLED
+    assert path.is_file(), f"{SCRCPY_SERVER_BUNDLED} 应该随仓库分发"
+    # 是 zip（DEX 包），不是原生可执行文件——拷到任何架构上都一样。
+    assert path.read_bytes()[:2] == b"PK"
+
+
+def test_bundled_scrcpy_server_wins_over_a_local_install(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """开发者机器上装了别版本的 scrcpy 时，不能盖掉仓库那份。
+
+    scrcpy 客户端和服务端协议按版本对齐，版本不匹配时手机那头启动失败，错误
+    信息只有 "server did not start"。
+    """
+    from blade_agent.host.sandbox import _docker_mobiled as mod
+
+    monkeypatch.delenv("SCRCPY_SERVER", raising=False)
+    resolved = mod.resolve_scrcpy_server()
+    assert resolved is not None
+    assert mod.SCRCPY_SERVER_BUNDLED in str(resolved)
+
+
+def test_scrcpy_server_destination_matches_what_mobiled_reads() -> None:
+    """注入落点必须和 mobiled 启动参数里的路径一致。
+
+    SandboxAsset 只能指定文件名，目录由 put_assets_if_changed 的 dest 决定，
+    而它和 mobiled 二进制共用 /usr/local/bin。写错时文件确实注入进去了、
+    mobiled 也确实起来了，但采集启动报 "scrcpy-server not found"——日志看起来
+    像没注入成功，排查会跑偏。
+    """
+    from pathlib import PurePosixPath
+
+    from blade_agent.host.sandbox._docker_mobiled import MOBILED_SCRCPY_SERVER_PATH
+    from blade_agent.host.sandbox._grpc_mobiled import _MOBILED_DEST
+
+    assert PurePosixPath(MOBILED_SCRCPY_SERVER_PATH).parent == PurePosixPath(_MOBILED_DEST)

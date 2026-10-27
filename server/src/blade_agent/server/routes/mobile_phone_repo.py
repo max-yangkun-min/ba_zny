@@ -84,7 +84,10 @@ class PhoneConnections:
     "在不在"——混在一起会让用户在手机明明连着的时候看到"离线"，然后跑去
     排查网络。
 
-    进程内表：一个用户的手机只会连到一个 BA 进程。
+    进程内表成立的前提是**连接只落在一个进程上**：nginx 把 `/api/mobile/hub`
+    钉到 daemon worker（见 docker/runtime/nginx.conf.template），所以这里不需要
+    跨进程共享。多 worker 下如果这条钉死被去掉，状态会碎片化——手机连在哪个
+    进程、列表查询落到哪个进程都是随机的，灯会时绿时灰。
     """
 
     def __init__(self) -> None:
