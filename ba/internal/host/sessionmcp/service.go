@@ -134,17 +134,17 @@ func listTools(ctx context.Context, session *mcp.ClientSession) ([]*mcp.Tool, er
 }
 
 func listToolsWithMeta(ctx context.Context, session *mcp.ClientSession, meta mcp.Meta) ([]*mcp.Tool, error) {
-	return listToolsWithBudget(ctx, session, meta, 256, 512<<10)
+	return listToolsWithBudget(ctx, session, meta, 256, 512<<10, 32000)
 }
 
 func listToolsForAdmission(ctx context.Context, session *mcp.ClientSession, meta mcp.Meta, admitted Admission) ([]*mcp.Tool, error) {
 	if admitted.ExpandedToolCatalog {
-		return listToolsWithBudget(ctx, session, meta, 512, 2<<20)
+		return listToolsWithBudget(ctx, session, meta, 512, 2<<20, 256<<10)
 	}
 	return listToolsWithMeta(ctx, session, meta)
 }
 
-func listToolsWithBudget(ctx context.Context, session *mcp.ClientSession, meta mcp.Meta, maxTools, maxDefinitionBytes int) ([]*mcp.Tool, error) {
+func listToolsWithBudget(ctx context.Context, session *mcp.ClientSession, meta mcp.Meta, maxTools, maxDefinitionBytes, maxSchemaBytes int) ([]*mcp.Tool, error) {
 	var tools []*mcp.Tool
 	definitionBytes := 0
 	seen := map[string]bool{}
@@ -165,8 +165,11 @@ func listToolsWithBudget(ctx context.Context, session *mcp.ClientSession, meta m
 			}
 			names[tool.Name] = true
 			schema, err := json.Marshal(tool.InputSchema)
-			if err != nil || len(schema) > 32000 {
-				return nil, errors.New("MCP 工具参数定义超过上限")
+			if err != nil {
+				return nil, errors.New("MCP returned an invalid tool input schema")
+			}
+			if len(schema) > maxSchemaBytes {
+				return nil, fmt.Errorf("MCP 工具参数定义超过上限: tool=%s actual=%d limit=%d bytes", schemaDiagnosticToolName(tool.Name), len(schema), maxSchemaBytes)
 			}
 			encoded, err := json.Marshal(retained)
 			if err != nil {
@@ -191,6 +194,17 @@ func listToolsWithBudget(ctx context.Context, session *mcp.ClientSession, meta m
 		cursor = result.NextCursor
 	}
 	return nil, errors.New("MCP tool pagination exceeds limit")
+}
+
+// Only a plain tool identifier may enter diagnostics; never echo URL-like names.
+func schemaDiagnosticToolName(name string) string {
+	for _, char := range name {
+		if char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '_' || char == '-' || char == '.' {
+			continue
+		}
+		return "[redacted]"
+	}
+	return name
 }
 
 type pinnedTransport struct {
