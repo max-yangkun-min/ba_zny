@@ -830,6 +830,9 @@ importers:
 
   packages/ui:
     dependencies:
+      '@jvmr/pptx-to-html':
+        specifier: ^1.0.1
+        version: 1.0.1
       '@shadcn/react':
         specifier: 0.3.1
         version: 0.3.1(@types/react@19.2.14)(react@19.2.4)
@@ -842,12 +845,18 @@ importers:
       cn:
         specifier: ^0.4.0
         version: 0.4.0
+      docx-preview:
+        specifier: ^0.3.7
+        version: 0.3.7
       lucide-react:
         specifier: ^0.468.0
         version: 0.468.0(react@19.2.4)
       next-themes:
         specifier: ^0.4.6
         version: 0.4.6(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
+      papaparse:
+        specifier: ^5.5.3
+        version: 5.5.3
       radix-ui:
         specifier: ^1.4.3
         version: 1.4.3(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
@@ -857,7 +866,13 @@ importers:
       sonner:
         specifier: ^2.0.7
         version: 2.0.7(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
+      xlsx-js-style:
+        specifier: ^1.2.0
+        version: 1.2.0
     devDependencies:
+      '@types/papaparse':
+        specifier: ^5.5.2
+        version: 5.5.2
       '@types/react':
         specifier: ^19.0.0
         version: 19.2.14

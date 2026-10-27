@@ -4,15 +4,14 @@ import { ChatMenu, type ChatMode } from './ChatMenu';
 import { useConnectionRecovery } from './useConnectionRecovery';
 import { Modal } from './Modal';
 import { toolInvocations, toolValue, taskReports } from './tool-invocations';
-import { htmlPreviewDocument } from './file-preview';
+import { FilePreview } from './FilePreview';
 import { RecentArtifact } from './ArtifactIcon';
 
 import { Schedules } from "./Schedules";
 import { useEffect, useLayoutEffect, useRef, useState, useTransition, type ReactNode, lazy, Suspense } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { MessageCircle, Settings, ArrowUp, Plus, X, FileText, ArrowUpRight, Download, Check, Clock3, ChevronDown, LoaderCircle, Reply, Copy, PanelRight, CircleDot, Shapes } from 'lucide-react';
+import { MessageCircle, Settings, ArrowUp, Plus, X, FileText, ArrowUpRight, Check, Clock3, ChevronDown, LoaderCircle, Reply, Copy, PanelRight, CircleDot, Shapes } from 'lucide-react';
 import { Markdown } from './Markdown';
-import { artifactKind } from './artifact-preview';
 import { SettingsPanel } from './SettingsPanel'
 import { api, login, request } from './api';
 import { BrowserCard, BrowserPanel, releaseReloadedBrowserControls } from './Browser';
@@ -506,23 +505,3 @@ function WorkToolDetails({ step, conversations, onBack }: { step: SelectedWorkSt
 
 const DEBUG_LABELS: Record<string, string> = { user: '用户输入', assistant: '智能体输出', tool: '工具结果', error: '运行错误', delegated: '任务委派', appended: '追加指令', stopped: '任务已停止', published_message: '发布用户消息', connection_error: '连接信息', delivery_uncertain: '发送确认' };
 function formatSize(size: number) { return size < 1024 ? `${size} B` : size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`; }
-function FilePreview({ file, onClose, fullscreen = false }: { file: Attachment; onClose: () => void; fullscreen?: boolean }) {
-  const [attempt, setAttempt] = useState(0);
-  const [content, setContent] = useState(''); const [blobUrl, setBlobUrl] = useState(''); const [error, setError] = useState('');
-  useEffect(() => {
-    const controller = new AbortController(); let objectUrl = ''; setError(''); setBlobUrl(''); setContent('');
-    void fetch(`/api/files/${file.id}`, { signal: controller.signal }).then(async response => {
-      if (!response.ok) throw new Error('文件加载失败');
-      const bytes = await response.blob();
-      const text = file.mime.startsWith('text/') || file.mime === 'application/json' || artifactKind(file) === 'markdown' ? await bytes.text() : '';
-      if (controller.signal.aborted) return;
-      setContent(text);
-      const source = file.mime === 'text/html' ? htmlPreviewDocument(text) : bytes;
-      objectUrl = URL.createObjectURL(new Blob([source], { type: file.mime })); setBlobUrl(objectUrl);
-    }).catch(e => { if (e.name !== 'AbortError') setError(e.message); });
-    return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [file.id, file.mime, attempt]);
-  const actions = <div className="file-preview-actions"><span>{formatSize(file.size)}</span><a className="secondary-button" href={`/api/files/${file.id}`} download={file.name}><Download size={16} />下载</a></div>;
-  const body = <div className="preview-content">{error ? <div className="empty" role="alert"><p className="error">{error}</p><button onClick={() => setAttempt(n => n + 1)}>重新加载</button></div> : !blobUrl ? <div className="empty" role="status"><LoaderCircle className="spin" size={22} /><p>正在加载预览…</p></div> : file.mime === 'text/html' ? <iframe title={file.name} sandbox="allow-scripts" referrerPolicy="no-referrer" src={blobUrl} className="html-preview" /> : file.mime.startsWith('image/') ? <img className="image-preview" src={blobUrl} alt={file.name} onError={() => setError('图片无法预览，可下载原文件查看')} /> : artifactKind(file) === 'markdown' ? <div className="markdown preview-markdown"><Markdown>{content}</Markdown></div> : file.mime.startsWith('text/') || file.mime === 'application/json' ? <pre className="text-preview">{content}</pre> : <div className="empty"><FileText size={30} /><p>下载后查看此文件</p></div>}</div>;
-  return fullscreen ? <section className="artifact-fullscreen" aria-label={`预览 ${file.name}`}><header><h2 title={file.name}>{file.name}</h2>{actions}<button className="icon-button" aria-label="关闭预览" onClick={onClose}><X size={20} /></button></header>{body}</section> : <Modal title={file.name} titleAction={actions} className="file-preview-modal" onClose={onClose} wide>{body}</Modal>;
-}

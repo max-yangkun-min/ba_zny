@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source "../../../web/packages/ui/src/previews";
 
 .offline-banner { position:fixed; z-index:100; top:0; left:0; right:0; padding:8px 16px; background:#fff0cd; color:#604000; text-align:center; font-size:13px; }
 @source "../../../web/packages/ui/src/components/dropdown-menu.tsx";
@@ -437,3 +438,13 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .connector-authorization-card header{display:flex;align-items:center;gap:10px;margin-bottom:12px}.connector-authorization-card h3{margin:0;font-size:16px}.connector-authorization-card p{font-size:13px;line-height:1.65;color:var(--color-muted)}.connector-authorization-card .connector-status{display:inline-flex;margin-bottom:8px}.connector-authorization-card .settings-primary{margin-top:6px}
 
 .connector-authorization-card .connector-status.connected{color:#168b52}
+
+.preview-content {
+  --background:210 6% 7%; --foreground:240 6% 88%;
+  --border:225 5% 17%; --muted:220 6% 16%; --muted-foreground:228 4% 56%; --accent:220 6% 16%;
+  --color-muted:hsl(var(--muted)); --color-accent:hsl(var(--accent));
+}
+.preview-content > output.empty { display:flex; height:100%; }
+.preview-content video { max-height:100%; }
+
+.preview-content .empty { color:hsl(var(--muted-foreground)); }

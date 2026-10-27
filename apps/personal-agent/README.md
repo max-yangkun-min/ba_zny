@@ -55,6 +55,7 @@ pnpm --filter @agent/personal-agent dev
 - 任务失败只进入内部记录，不自动发布失败通知。正常 BA 终态作为 naive 任务状态，结束摘要作为内部回执返回主智能体。
 - 本地工具效果与幂等回执在同一数据库事务提交，requestId 重试不重复发布或委派；外部邮件先保存不可变请求，再使用 Resend 幂等键发送。
 - 用户消息、文件快照、任务、待发送队列和 Debug 记录持久化；SSE 带游标恢复。
+- 消息附件、目标文件、工作成果和生成内容支持图片、Markdown、文本、PDF、音视频、CSV/TSV、Excel、DOCX、PPTX 与 SQLite 预览；表格可切换工作表，SQLite 可选表、分页和查看结构。旧版 PPT、浏览器不支持的媒体及其他格式可下载查看。Office 预览按需加载，不需要在线文档服务。
 - HTML 附件在不具备同源权限的 iframe 中预览，支持内联脚本与常用 CDN 脚本（jsDelivr、Tailwind、unpkg），可缩放和翻页；禁止 API 网络请求、嵌套页面与表单提交。下载保留原文件。
 
 ## 委派交接

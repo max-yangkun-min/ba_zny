@@ -2,7 +2,7 @@
   "name": "@blade-hq/ui",
   "version": "0.0.0",
   "private": true,
-  "description": "内置 Web、agent-react 与浏览器插件共用的 shadcn 组件、主题 token 与弹层挂载约定。私有包，不发布；agent-react 构建时打包进产物。",
+  "description": "\u5185\u7f6e Web\u3001agent-react \u4e0e\u6d4f\u89c8\u5668\u63d2\u4ef6\u5171\u7528\u7684 shadcn \u7ec4\u4ef6\u3001\u4e3b\u9898 token \u4e0e\u5f39\u5c42\u6302\u8f7d\u7ea6\u5b9a\u3002\u79c1\u6709\u5305\uff0c\u4e0d\u53d1\u5e03\uff1bagent-react \u6784\u5efa\u65f6\u6253\u5305\u8fdb\u4ea7\u7269\u3002",
   "type": "module",
   "sideEffects": [
     "**/*.css"
@@ -18,7 +18,8 @@
     "./composites/*": "./src/composites/*.tsx",
     "./lib/*": "./src/lib/*.ts",
     "./hooks/*": "./src/hooks/*.ts",
-    "./styles/*": "./src/styles/*"
+    "./styles/*": "./src/styles/*",
+    "./previews/*": "./src/previews/*.tsx"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
@@ -36,7 +37,11 @@
     "next-themes": "^0.4.6",
     "radix-ui": "^1.4.3",
     "react-resizable-panels": "^4.13.3",
-    "sonner": "^2.0.7"
+    "sonner": "^2.0.7",
+    "@jvmr/pptx-to-html": "^1.0.1",
+    "docx-preview": "^0.3.7",
+    "papaparse": "^5.5.3",
+    "xlsx-js-style": "^1.2.0"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
@@ -44,6 +49,7 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "shadcn": "4.21.0",
-    "typescript": "^5.7.0"
+    "typescript": "^5.7.0",
+    "@types/papaparse": "^5.5.2"
   }
 }
