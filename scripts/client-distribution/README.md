@@ -2,7 +2,7 @@
 
 `https://dl.bladeai.com.cn` 由 gpu11 的 nginx 分发，程序与业务数据独立。nginx 配置见同目录 `nginx.conf`，下载根目录 `/srv/blade-downloads`，发布工具 `/opt/blade-downloads/release.py`。无包时元数据返回 503，页面显示暂无版本。检查更新失败不影响登录或聊天。
 
-四个客户端版本分别取自 BA Windows、PA Windows、BA Android、PA Android 自己目录的 `package.json`，不跟随镜像、SDK 或其它客户端版本。Android 还须增加同文件的 `versionCode`。Windows 包捆绑 daemon；修改 daemon 后分别提升两个 Windows 版本并重新构建，发布清单记录 `daemonSha256`。Android 不捆绑 daemon，无需跟发。正式推荐仅接受三段稳定版本，CI 构建不自动发布。
+Windows/Android 四个客户端版本分别取自 BA Windows、PA Windows、BA Android、PA Android 自己目录的 `package.json`，不跟随镜像、SDK 或其它客户端版本。Android 还须增加同文件的 `versionCode`。Windows 包捆绑 daemon；修改 daemon 后分别提升两个 Windows 版本并重新构建，发布清单记录 `daemonSha256`。Android 不捆绑 daemon，无需跟发。正式推荐仅接受三段稳定版本，CI 构建不自动发布。
 
 ## 构建与准备
 
@@ -42,3 +42,19 @@ Windows 自动检查、下载并提示用户安装；设置中也可手动检查
 ## Android 登录返回域名
 
 将 `.well-known/assetlinks.json` 部署到下载根目录的同名路径，将 `android-login.html` 放在根目录，并更新本目录 nginx 配置。关联使用已发布 Android 团队证书，BA/PA 仅接收各自 `/auth/{ba|pa}/android` 路径。完成页及中央回调页使用 App 私有 scheme 返回，HTTPS 应用链接作为第二入口；不使用指定包名的 Intent 链接，避免 Jelly 因包可见性误跳应用商店。所有入口仍依赖 App 本机的 PKCE verifier，不接收任意服务器地址或访问令牌。
+
+## macOS ARM64 签名试用包与下载页
+
+中央下载页按个人助手、Blade Agent 排序，自动推荐当前系统，也可直接选择其它系统。macOS 渠道为 `macos-arm64`，仅支持 M 系列 Mac；版本取自各产品桌面 package.json，各渠道独立发布，不覆盖 Windows 推荐记录。当前包使用 Developer ID 签名但未公证，页面明确展示试用状态。macOS 暂无客户端自动更新。
+
+在 Mac 上准备已签名 DMG（准备过程验证 DMG 内的应用、daemon、架构、版本、Team ID 和时间戳）：
+
+```sh
+python3 scripts/client-distribution/release.py prepare \
+  --product pa --platform macos-arm64 \
+  --file /path/to/Personal-Agent-0.2.2-macOS-arm64.dmg \
+  --source <完整源码提交SHA> --team-id <Developer-ID团队ID> \
+  --notes /path/to/notes.txt --output /path/to/pa-macos
+```
+
+上传后仍走同一 `publish` 命令。HTML 与 nginx 的 `macos-arm64` 路由同步部署；页面不提供尚未发布的虚假安装包。下载页、分发边界与部署顺序见[设计说明](../../docs/specs/261027-client-download-page/design.md)。定向验证为 `python3 scripts/client-distribution/test_release.py` 与 `node scripts/client-distribution/test_download_page.cjs`。

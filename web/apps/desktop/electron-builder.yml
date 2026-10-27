@@ -1,6 +1,6 @@
-# Windows 桌面客户端打包配置。
+# 桌面客户端打包配置。
 #
-# 本期只交付 Windows x64，其它架构不宣称支持。未签名（内部试用包），签名条件在
+# Windows x64 为未签名内部试用包，macOS ARM64 要求 Developer ID 签名；签名条件在
 # 交付记录里另行明确，不得把未签名产物描述成已完成正式发行签名。
 
 appId: com.bladeai.desktop
@@ -14,12 +14,28 @@ files:
   - dist/**
   - package.json
 
-# 内置 daemon 随安装包分发。构建脚本先把 blade.exe 放到 resources/daemon/。
+# 内置 daemon 随安装包分发，macOS 使用 blade，Windows 使用 blade.exe。
 extraResources:
   - from: resources/daemon
     to: daemon
     filter:
       - "blade.exe"
+      - "blade"
+
+mac:
+  icon: assets/icon.png
+  category: public.app-category.productivity
+  artifactName: Blade-${version}-macOS-${arch}.${ext}
+  target:
+    - target: dmg
+      arch: [arm64]
+  hardenedRuntime: true
+  entitlements: assets/entitlements.mac.plist
+  entitlementsInherit: assets/entitlements.mac.plist
+  binaries:
+    - Contents/Resources/daemon/blade
+dmg:
+  sign: true
 
 win:
   # Internal builds skip signing; resource editing still needs preloaded build tools.
@@ -42,5 +58,5 @@ nsis:
   # 卸载只移除程序文件；用户工作文件、独立 CLI 与浏览器扩展由用户另行处理。
   deleteAppDataOnUninstall: false
 
-# 内部试用包不做代码签名，但保留图标与版本资源编辑。
+# Windows 内部试用包不做代码签名，但保留图标与版本资源编辑。
 # 交付记录须明确「未签名试用包」，不得描述为已完成正式发行签名。

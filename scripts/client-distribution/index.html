@@ -1,23 +1,172 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Blade 客户端下载</title>
-<style>body{font:17px/1.65 system-ui,sans-serif;max-width:850px;margin:40px auto;padding:0 24px;color:#202634;background:#f5f6fa}section{background:white;padding:24px;border:1px solid #dce0ea;border-radius:12px;margin:20px 0}h1{font-size:30px}h2{font-size:22px}a{display:inline-block;padding:10px 18px;background:#263c66;color:white;border-radius:8px;text-decoration:none}pre{white-space:pre-wrap;font:inherit}small{display:block;overflow-wrap:anywhere}</style>
-<h1>Blade 客户端下载</h1><p>选择你使用的产品和设备。客户端版本独立于网页和服务版本。</p><main></main>
-<h2>安装与更新</h2><p>Windows：下载后运行安装程序；更新时先退出客户端，再覆盖安装，保留设置和登录信息。当前 Windows 包是未签名内部试用包，请确认来源后再运行。</p><p>Android：用手机浏览器下载 APK，按系统提示允许当前浏览器安装应用，再返回继续安装。更新时覆盖安装，保留数据；签名不同导致安装失败时，请联系管理员，勿先卸载丢失数据。</p>
-<script>
-for (const [product, name] of [['ba', 'Blade Agent'], ['pa', '个人助手']]) {
-  for (const [platform, label] of [['windows-x64', 'Windows x64'], ['android', 'Android']]) {
-    const section = document.createElement('section'); section.id = `${product}-${platform}`;
-    const heading = document.createElement('h2'); heading.textContent = `${name} · ${label}`; section.append(heading);
-    const state = document.createElement('p'); state.setAttribute('role', 'status'); state.textContent = '正在读取版本…'; section.append(state); document.querySelector('main').append(section);
-    fetch(`/api/${product}/${platform}/latest.json`, { cache: 'no-store' }).then(async response => {
-      if (!response.ok) throw new Error('暂无可下载版本，请稍后重试。');
-      const release = await response.json();
-      const url = new URL(release.url);
-      if (release.product !== product || release.platform !== platform || url.origin !== location.origin || !url.pathname.startsWith(`/downloads/${product}/${platform}/`)) throw new Error('版本信息异常，请稍后重试。');
-      state.textContent = `版本 ${release.version} · ${(release.size / 1048576).toFixed(1)} MB`;
-      const link = document.createElement('a'); link.href = url.href; link.textContent = '下载安装包'; section.append(link);
-      const notes = document.createElement('pre'); notes.textContent = release.notes; section.append(notes);
-      const checksum = document.createElement('small'); checksum.textContent = `SHA-256：${release.sha256}`; section.append(checksum);
-    }).catch(error => { state.textContent = error.message; });
-  }
-}
-</script></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f7f9ff">
+  <meta name="description" content="下载个人助手和 Blade Agent 官方客户端，自动匹配 macOS、Windows 或 Android 版本，支持手动选择其他系统。">
+  <title>下载 Blade · 让 AI 真正动手</title>
+  <style>
+    :root{color-scheme:light;--ink:#17213b;--muted:#65718a;--blue:#315bf4;--line:#e5eaf3;--paper:#f7f9ff;--teal:#167c79}
+    *{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:100px}body{margin:0;color:var(--ink);background:#fff;font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+    a{color:inherit;text-decoration:none}button,a,summary{-webkit-tap-highlight-color:transparent}a:focus-visible,summary:focus-visible{outline:3px solid #839cff;outline-offset:5px}svg{width:20px;height:20px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}h1,h2,h3,p{margin:0}button{font:inherit}.wrap{width:min(1160px,calc(100% - 80px));margin:auto}.symbols{position:absolute;width:0;height:0;overflow:hidden}
+    .header{height:88px;border-bottom:1px solid #edf0f7;background:#ffffffed}.header .wrap{height:100%;display:flex;align-items:center;justify-content:space-between}.brand{display:flex;align-items:center;gap:11px;font-size:24px;font-weight:750;letter-spacing:-1px}.brand svg{width:36px;height:36px;stroke:none}.brand small{font-size:12px;font-weight:500;letter-spacing:.5px;border-left:1px solid #dce2ed;padding-left:16px;margin-left:9px;color:var(--muted)}nav{display:flex;align-items:center;gap:32px;font-size:13px}nav a{color:#566179}nav a:hover{color:var(--blue)}nav .nav-cta{border:1px solid var(--line);padding:8px 17px;border-radius:7px;color:var(--ink);display:flex;align-items:center;gap:13px}
+    .hero{position:relative;overflow:hidden;background:linear-gradient(120deg,#fcfdff 25%,#f2f6ff 70%,#edf5ff)}.hero:after{content:"";position:absolute;width:560px;height:560px;border:1px solid #dbe5fb;border-radius:50%;right:-230px;top:-290px;box-shadow:0 0 0 65px #e7edfb50,0 0 0 130px #e7edfb30;pointer-events:none}.hero-grid{position:relative;z-index:1;display:grid;grid-template-columns:.95fr 1.05fr;align-items:center;gap:48px;min-height:590px;padding:70px 0 62px}.eyebrow{display:flex;align-items:center;gap:9px;color:var(--blue);font-size:11px;font-weight:650;letter-spacing:2px}.eyebrow:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;box-shadow:0 0 0 4px #315bf40d}h1{font-size:60px;line-height:1.22;letter-spacing:-2px;font-weight:700;margin:23px 0}h1 span{color:var(--blue)}.intro{max-width:390px;color:var(--muted);font-size:16px;line-height:1.95}.hero-actions{display:flex;align-items:center;flex-wrap:wrap;gap:16px 23px;margin-top:30px}.button{min-height:48px;padding:12px 22px;border-radius:8px;background:var(--blue);color:white;font-size:14px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:15px;box-shadow:0 5px 12px #315bf41a;transition:background .18s,transform .18s}.button:hover{background:#244ad3;transform:translateY(-2px)}.text-link{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:#59657c}.text-link:hover{color:var(--blue)}.available{display:flex;flex-wrap:wrap;align-items:center;gap:17px;margin-top:23px;color:#778197;font-size:11px}.available span{display:flex;align-items:center;gap:6px}.available svg{width:14px;height:14px}.available i{width:1px;height:12px;background:#dce2ed}
+    .device-hint{font-size:11px;color:var(--muted);margin-top:12px;max-width:390px}.device-label{font-size:9px;font-weight:500;color:var(--blue);background:#edf2ff;border-radius:4px;padding:2px 6px;margin-left:8px;white-space:nowrap}.recommended .download-link:not([aria-disabled]){background:var(--blue);border-color:var(--blue);color:#fff}.pa .recommended .download-link:not([aria-disabled]){background:var(--teal);border-color:var(--teal);color:#fff}
+    .scene{position:relative;height:394px;perspective:1200px}.scene-glow{position:absolute;inset:25px -20px -20px;background:radial-gradient(ellipse,#c1d3ff7a,transparent 67%);filter:blur(15px)}.desktop{position:absolute;top:28px;left:0;right:4px;height:306px;background:white;border:1px solid #d6dff1;border-radius:13px;box-shadow:0 28px 55px -22px #3654914a,0 4px 12px #36549108;overflow:hidden;transform:rotateY(-5deg) rotateX(3deg) rotateZ(-2deg)}.windowbar{height:34px;background:#fcfdff;border-bottom:1px solid #edf0f7;display:flex;align-items:center;padding:0 12px;gap:5px}.windowbar i{width:6px;height:6px;border-radius:50%;background:#dce2ed}.windowbar span{margin:auto;font-size:9px;font-weight:600;color:#778197;padding-right:25px}.app-body{display:flex;height:calc(100% - 34px)}.app-sidebar{width:112px;flex-shrink:0;background:#f7f9fd;border-right:1px solid #edf0f7;padding:17px 10px;font-size:8px;color:#8490a6}.app-brand{white-space:nowrap;display:flex;align-items:center;gap:5px;color:#233356;font-size:10px;font-weight:700;margin-bottom:18px}.app-brand svg{width:17px;height:17px;stroke:none}.app-new{background:#edf1ff;color:#4669cd;border:1px solid #e2e8fc;padding:6px;border-radius:5px;margin-bottom:20px}.app-sidebar p{padding:6px 4px}.app-sidebar .active{color:#4561b0;background:#eaf0fc;border-radius:4px}.app-content{padding:25px 25px 17px;flex:1;min-width:0}.app-greeting{font-size:15px;letter-spacing:-.3px;font-weight:650;margin-bottom:4px}.app-caption{font-size:8px;color:#97a0b2}.prompt{padding:10px 12px;margin-top:19px;border-radius:8px 8px 2px 8px;background:#f0f4ff;color:#496086;font-size:9px;max-width:260px;margin-left:auto}.app-response{display:flex;gap:8px;margin-top:17px;font-size:9px;color:#62718c;align-items:flex-start}.spark{display:grid;place-items:center;width:22px;height:22px;background:#edf2ff;border-radius:6px;color:var(--blue);flex-shrink:0}.spark svg{width:13px;height:13px}.app-response strong{font-weight:500;color:#34476b}.task-file{margin-top:8px;background:#fff;border:1px solid #e6ebf5;padding:8px 10px;display:flex;align-items:center;gap:9px;border-radius:6px;width:205px}.file-icon{height:27px;width:24px;background:#eaf5f2;color:var(--teal);display:grid;place-items:center;border-radius:4px}.file-icon svg{width:13px;height:13px}.task-file small{display:block;font-size:7px;color:#99a3b4}.app-input{height:29px;margin-top:17px;border:1px solid #e7ebf3;border-radius:6px;color:#b1b8c8;padding:6px 10px;font-size:8px;display:flex;justify-content:space-between}.app-input svg{height:13px;width:13px;color:var(--blue)}
+    .phone{position:absolute;width:132px;height:260px;background:#fff;border:5px solid #263349;border-radius:25px;right:-8px;bottom:0;transform:rotate(5deg);box-shadow:0 14px 30px #1e3f702e;overflow:hidden}.phone-top{font-size:7px;display:flex;justify-content:space-between;padding:6px 9px;color:#263349}.phone-island{width:35px;height:9px;position:absolute;top:0;left:calc(50% - 17px);background:#263349;border-radius:0 0 7px 7px}.phone-title{border-bottom:1px solid #edf0f7;padding:9px;font-size:8px;font-weight:600;display:flex;align-items:center;justify-content:space-between}.phone-title svg{width:11px;height:11px}.phone-body{padding:14px 10px;background:linear-gradient(#f5f8ff,#fff)}.phone-body .spark{margin-bottom:10px}.phone-body strong{font-size:10px;font-weight:600;display:block}.phone-body p{font-size:7px;color:#8190a9;margin-top:5px;line-height:1.8}.phone-card{padding:9px 7px;border:1px solid #e6ebf5;background:#fff;border-radius:7px;margin-top:12px;font-size:7px;color:#526381}.phone-card span{display:block;color:var(--teal);font-size:6px;margin-top:5px}.phone-input{margin:13px 7px 0;padding:6px;border:1px solid #e6ebf5;border-radius:12px;font-size:6px;color:#a2abbc}.phone-bottom{position:absolute;bottom:4px;left:40px;width:43px;height:3px;border-radius:5px;background:#263349}.scene-label{position:absolute;bottom:10px;left:15px;color:#8b97af;font-size:9px;letter-spacing:1px}.scene-label span{display:inline-block;width:18px;height:1px;background:#bcc8df;margin-right:7px;vertical-align:middle}
+    .download-section{padding:64px 0 66px}.section-top{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:28px}.overline{font-size:10px;color:var(--blue);letter-spacing:2px;font-weight:650;margin-bottom:8px}h2{font-size:29px;line-height:1.35;letter-spacing:-.7px}.section-top>p{font-size:12px;color:var(--muted)}.products{display:grid;grid-template-columns:1fr 1fr;gap:24px}.product{border:1px solid var(--line);border-radius:15px;overflow:hidden;background:#fff;box-shadow:0 4px 20px #243d7503}.product-top{padding:28px 28px 22px;background:linear-gradient(125deg,#f4f7ff,#fff 80%)}.product.pa .product-top{background:linear-gradient(125deg,#f1f9f8,#fff 80%)}.product-identity{display:flex;align-items:center;gap:14px}.product-icon{display:grid;place-items:center;width:46px;height:46px;background:#e6edff;border:1px solid #dce5ff;border-radius:12px;color:var(--blue)}.product-icon svg{width:27px;height:27px;stroke:none}.pa .product-icon{background:#e0f1ef;border-color:#d6eae8;color:var(--teal)}.pa .product-icon svg{stroke:currentColor;fill:none;width:24px;height:24px}.product h3{font-size:21px;line-height:1.3;letter-spacing:-.4px}.product-identity small{display:block;font-size:10px;margin-top:4px;letter-spacing:.5px;color:#8490a5}.product-desc{min-height:48px;margin-top:18px;color:var(--muted);font-size:13px;max-width:420px;line-height:1.85}.product-tags{display:flex;gap:7px;margin-top:13px}.product-tags span{font-size:10px;color:#657692;border:1px solid #e7ecf5;border-radius:4px;padding:2px 7px;background:#ffffffa8}.releases{padding:0 28px}.release{padding:22px 0;scroll-margin-top:24px}.release+.release{border-top:1px solid var(--line)}.release:target{background:#f3f6ff;outline:10px solid #f3f6ff;border-radius:4px}.release-row{display:flex;align-items:center;justify-content:space-between;gap:14px}.platform{display:flex;align-items:center;gap:11px}.platform>svg{color:#6f7e99;width:22px;height:22px}.platform-name{font-size:13px;font-weight:600}.release-state{font-size:10px;color:#7c879c;margin-top:2px;max-width:240px}.download-link{display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;padding:9px 12px;font-size:12px;border:1px solid #dfe6f9;border-radius:6px;background:#f2f5ff;color:#3157c9;transition:background .18s}.download-link:hover{background:#e5ecff}.download-link svg{width:14px;height:14px}.download-link[aria-disabled]{color:#939bad;background:#f7f8fa;border-color:#edf0f5;pointer-events:none}.download-link[hidden]{display:none}.pa .download-link:not([aria-disabled]){color:#167c79;border-color:#d7e9e7;background:#eef8f6}.release-signing{font-size:10px;color:#7c879c;margin:8px 0 0 33px}.release details{margin:13px 0 0 33px;font-size:10px;color:#7a879e}.release summary{width:fit-content;cursor:pointer;list-style:none;display:flex;align-items:center;gap:6px}.release summary::-webkit-details-marker{display:none}.release summary:after{content:"+";font-size:14px;line-height:1}.release details[open] summary:after{content:"−"}.release-notes{white-space:pre-wrap;font-size:11px;line-height:1.9;color:#66748c;margin:12px 0;overflow-wrap:anywhere}.checksum{display:block;font:9px/1.8 ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere;color:#7d89a0}.signing-note{font-size:11px;color:#7f8798;margin-top:22px;display:flex;align-items:center;justify-content:center;gap:7px}.signing-note svg{width:14px;height:14px;flex-shrink:0}
+    .footer{padding:26px 0}.footer .wrap{display:flex;justify-content:space-between;align-items:center;gap:20px;font-size:10px;color:#929bad}.footer .brand{font-size:17px;color:#5c6b84;gap:8px}.footer .brand svg{height:23px;width:23px}.footer-right{display:flex;gap:24px}.footer-right a:hover{color:var(--blue)}.noscript{padding:20px;color:#a13434;background:#fff2f2;text-align:center}
+    @media(min-width:1600px){.hero-grid{min-height:640px}}
+    @media(max-width:1000px){.wrap{width:calc(100% - 48px)}h1{font-size:50px}.hero-grid{gap:25px;min-height:560px}.scene{transform:scale(.9);transform-origin:left center;width:111%}.app-content{padding:24px 16px}.product-top{padding:23px}.releases{padding:0 23px}.release-row{gap:10px}.product-desc{min-height:48px}}
+    @media(max-width:760px){.wrap{width:calc(100% - 40px)}.header{height:72px}.brand{font-size:22px}.brand small{display:none}nav{gap:20px}nav>a:first-child{display:none}nav .nav-cta{padding:6px 11px;font-size:11px}nav .nav-cta svg{width:15px;height:15px}.hero-grid{grid-template-columns:1fr;padding:46px 0 24px;gap:24px;min-height:0}h1{font-size:48px;margin:20px 0}.intro{font-size:14px;max-width:350px}.hero-actions{margin-top:25px}.scene{width:min(470px,100%);height:350px;transform:none;margin:0 auto}.desktop{right:15px;top:20px;height:285px}.app-sidebar{width:98px}.app-brand{font-size:8px}.app-content{padding:20px 14px}.app-greeting{font-size:13px}.phone{right:0;bottom:0;width:116px;height:231px;border-width:4px;border-radius:23px}.phone-body{padding:10px 8px}.phone-input{margin-top:8px}.phone-card{padding:7px 6px}.scene-label{bottom:12px;font-size:8px}.download-section{padding:42px 0}.section-top{display:block;margin-bottom:23px}h2{font-size:26px}.section-top>p{margin-top:10px;font-size:11px}.products{grid-template-columns:1fr;gap:20px}.product-desc{min-height:0}.product-top{padding:24px}.releases{padding:0 24px}.signing-note{align-items:flex-start;justify-content:flex-start;line-height:1.8;font-size:10px}.signing-note svg{margin-top:2px}.footer .wrap{align-items:flex-start}.footer-right{display:block;text-align:right}.footer-right a{display:block;margin-top:5px}}
+    @media(max-width:370px){.wrap{width:calc(100% - 32px)}h1{font-size:43px}.hero-actions{gap:15px}.button{padding:12px 17px}.app-sidebar{width:80px;font-size:7px}.app-brand{font-size:7px;gap:3px}.app-brand svg{width:14px;height:14px}.app-content{padding:18px 10px}.task-file{width:170px}.scene{height:330px}.desktop{height:275px}.product-top{padding:20px}.releases{padding:0 20px}.download-link{padding:9px}.release-state{font-size:9px}}
+    @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+  </style>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="blade-gradient" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#6bdcff"/><stop offset=".55" stop-color="#3183fa"/><stop offset="1" stop-color="#2854e8"/></linearGradient>
+      <symbol id="blade" viewBox="0 0 48 48"><path fill="url(#blade-gradient)" d="M15 2 25 10 17 31C27 31 32 25 34 19H27L31 10H47L35 46 27 37H2Z"/></symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+      <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+      <symbol id="windows" viewBox="0 0 24 24"><path d="m3 5 8-1v8H3zm10-1.3L22 2v10h-9zM3 14h8v7l-8-1zm10 0h9v10l-9-1.7z" fill="currentColor" stroke="none" transform="translate(0 -1) scale(.95)"/></symbol>
+      <symbol id="mac" viewBox="0 0 24 24"><path d="M5 3h14v12H5zM2 19l3-4h14l3 4zM2 19h20"/></symbol>
+      <symbol id="android" viewBox="0 0 24 24"><path d="m7 4-2-3m12 3 2-3M4 10a8 8 0 0 1 16 0v7H4zm0 3h16M8 17v4m8-4v4M1 11v5m22-5v5"/><path d="M8 7h.01M16 7h.01" stroke-width="2.5"/></symbol>
+      <symbol id="spark" viewBox="0 0 24 24"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z"/></symbol>
+      <symbol id="file" viewBox="0 0 24 24"><path d="M14 2H5v20h14V7zm0 0v5h5M8 12h8m-8 4h5"/></symbol>
+      <symbol id="shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6zm-4 9 3 3 5-6"/></symbol>
+    </defs>
+  </svg>
+  <header class="header">
+    <div class="wrap">
+      <a class="brand" href="#" aria-label="Blade 下载首页"><svg aria-hidden="true"><use href="#blade"/></svg>Blade<small>客户端下载</small></a>
+      <nav aria-label="主导航"><a href="#downloads">客户端下载</a><a class="nav-cta" href="#downloads">获取 Blade <svg aria-hidden="true"><use href="#arrow"/></svg></a></nav>
+    </div>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap hero-grid">
+        <div>
+          <p class="eyebrow">BLADE · WORK WITH AI</p>
+          <h1 id="hero-title">让 AI，<br><span>真正动手。</span></h1>
+          <p class="intro">把想法交给 Blade，把时间留给自己。<br>在电脑上处理工作，在手机上随时跟进。</p>
+          <div class="hero-actions"><a class="button" id="hero-download" href="#downloads"><span>下载个人助手</span><svg aria-hidden="true"><use href="#download"/></svg></a><a class="text-link" href="#downloads">其他系统与产品 <svg aria-hidden="true"><use href="#arrow"/></svg></a></div>
+          <p class="device-hint" id="device-hint" role="status"></p>
+          <div class="available"><span><svg aria-hidden="true"><use href="#mac"/></svg>Mac（M系列）</span><i></i><span><svg aria-hidden="true"><use href="#windows"/></svg>Windows x64</span><i></i><span><svg aria-hidden="true"><use href="#android"/></svg>Android</span></div>
+        </div>
+        <div class="scene" role="img" aria-label="桌面和手机使用场景示意：整理销售数据、生成报告，并在手机上查看工作进展。非实际产品截图。">
+          <div class="scene-glow"></div>
+          <div class="desktop" aria-hidden="true">
+            <div class="windowbar"><i></i><i></i><i></i><span>Blade Agent</span></div>
+            <div class="app-body">
+              <div class="app-sidebar"><div class="app-brand"><svg><use href="#blade"/></svg>Blade Agent</div><div class="app-new">＋ 新建对话</div><p>最近的工作</p><p class="active">季度销售分析</p><p>市场调研</p><p>会议记录整理</p></div>
+              <div class="app-content"><div class="app-greeting">工作，往前一步。</div><p class="app-caption">从一个想法，到一份完成的工作。</p><div class="prompt">帮我整理本季度的销售数据，生成一份分析报告。</div><div class="app-response"><span class="spark"><svg><use href="#spark"/></svg></span><div><strong>报告已整理完成。</strong><div class="task-file"><span class="file-icon"><svg><use href="#file"/></svg></span><div>季度销售分析报告<small>数据汇总 · 趋势分析 · 后续建议</small></div></div></div></div><div class="app-input">继续说说你的想法…<svg><use href="#arrow"/></svg></div></div>
+            </div>
+          </div>
+          <div class="phone" aria-hidden="true"><div class="phone-island"></div><div class="phone-top"><span>9:41</span><span>▰</span></div><div class="phone-title">个人助手<svg><use href="#spark"/></svg></div><div class="phone-body"><span class="spark"><svg><use href="#spark"/></svg></span><strong>工作有新进展。</strong><p>随时聊一句，<br>把下一步安排好。</p><div class="phone-card">季度销售分析报告<span>✓ 已整理完成，可查看</span></div></div><div class="phone-input">有什么需要我帮忙的？</div><div class="phone-bottom"></div></div>
+          <p class="scene-label"><span></span>电脑与手机，工作随行 · 界面示意</p>
+        </div>
+      </div>
+    </section>
+    <section class="download-section wrap" id="downloads" aria-labelledby="downloads-title">
+      <div class="section-top"><div><p class="overline">DOWNLOAD BLADE</p><h2 id="downloads-title">选好你的助手，即刻开始。</h2></div><p>选择产品与设备，获取对应的最新版本。</p></div>
+      <noscript><p class="noscript">请启用 JavaScript 以读取最新版本和下载地址。</p></noscript>
+      <div class="products">
+        <article class="product pa" aria-labelledby="pa-title">
+          <div class="product-top"><div class="product-identity"><div class="product-icon"><svg aria-hidden="true"><use href="#spark"/></svg></div><div><h3 id="pa-title">个人助手</h3><small>你的日常 AI 搭档</small></div></div><p class="product-desc">聊聊你的目标，交代日常事务。让助手记住安排，帮你持续跟进。</p><div class="product-tags"><span>目标跟进</span><span>日常安排</span><span>随时沟通</span></div></div>
+          <div class="releases" data-product="pa"></div>
+        </article>
+        <article class="product" aria-labelledby="ba-title">
+          <div class="product-top"><div class="product-identity"><div class="product-icon"><svg aria-hidden="true"><use href="#blade"/></svg></div><div><h3 id="ba-title">Blade Agent</h3><small>你的 AI 工作台</small></div></div><p class="product-desc">把文件、资料和想法带进对话，让 AI 帮你分析、创作，推进手头的工作。</p><div class="product-tags"><span>文件处理</span><span>内容创作</span><span>数据分析</span></div></div>
+          <div class="releases" data-product="ba"></div>
+        </article>
+      </div>
+      <p class="signing-note"><svg aria-hidden="true"><use href="#shield"/></svg>Windows 为未签名内部试用包；macOS 仅支持 M 系列，已签名、未公证。各客户端独立更新。</p>
+    </section>
+  </main>
+  <footer class="footer"><div class="wrap"><a href="#" class="brand" aria-label="回到顶部"><svg aria-hidden="true"><use href="#blade"/></svg>Blade</a><div class="footer-right"><span>Blade 官方客户端下载</span><a href="#downloads">所有下载版本 ↗</a></div></div></footer>
+  <script>
+    function detectSystem(device) {
+      const platform = device.userAgentData?.platform || device.userAgent || '';
+      if (/android/i.test(platform)) return 'Android';
+      if (/iOS|iPhone|iPad|iPod/i.test(platform) || (/Mac/i.test(platform) && device.maxTouchPoints > 1)) return 'iOS';
+      if (/Windows/i.test(platform)) return 'Windows';
+      if (/Mac/i.test(platform)) return 'macOS';
+      if (/CrOS/i.test(platform)) return 'ChromeOS';
+      if (/Linux|X11/i.test(platform)) return 'Linux';
+      return null;
+    }
+
+    const system = detectSystem(navigator);
+    const matchedPlatform = { Windows: 'windows-x64', Android: 'android', macOS: 'macos-arm64' }[system];
+    const heroLink = document.querySelector('#hero-download');
+    const heroLabel = heroLink.querySelector('span');
+    const hint = document.querySelector('#device-hint');
+    if (matchedPlatform) {
+      heroLink.href = `#pa-${matchedPlatform}`;
+      heroLabel.textContent = `下载个人助手 · ${system === 'macOS' ? 'Mac（M系列）' : system}`;
+      hint.textContent = `已识别 ${system}，正在读取个人助手版本…`;
+    } else {
+      heroLabel.textContent = '查看可用版本';
+      hint.textContent = system ? `已识别 ${system}，暂未提供对应客户端。可选择 Mac（M系列）、Windows 或 Android 版本。` : '未能识别当前系统，请手动选择 Mac（M系列）、Windows 或 Android 版本。';
+    }
+    const platforms = [['macos-arm64', 'macOS', 'mac', 'DMG · M系列'], ['windows-x64', 'Windows', 'windows', 'EXE · x64'], ['android', 'Android', 'android', 'APK']];
+    platforms.sort((a, b) => Number(b[0] === matchedPlatform) - Number(a[0] === matchedPlatform));
+    for (const container of document.querySelectorAll('[data-product]')) {
+      const product = container.dataset.product;
+      const name = product === 'ba' ? 'Blade Agent' : '个人助手';
+      for (const [platform, label, icon, extension] of platforms) {
+        const section = document.createElement('section');
+        section.className = platform === matchedPlatform ? 'release recommended' : 'release';
+        section.id = `${product}-${platform}`;
+        section.setAttribute('aria-label', `${name} · ${label}`);
+        section.innerHTML = `<div class="release-row"><div class="platform"><svg aria-hidden="true"><use href="#${icon}"/></svg><div><div class="platform-name">${label}${platform === matchedPlatform ? '<span class="device-label">当前系统</span>' : ''}</div><p class="release-state" role="status">正在读取版本…</p></div></div><a class="download-link" aria-disabled="true"><svg aria-hidden="true"><use href="#download"/></svg>下载 ${extension.split(' ')[0]}</a></div>`;
+        container.append(section);
+        const state = section.querySelector('.release-state');
+        const link = section.querySelector('.download-link');
+        fetch(`/api/${product}/${platform}/latest.json`, { cache: 'no-store' }).then(async response => {
+          if (!response.ok) throw new Error('暂无可下载版本，请稍后重试。');
+          const release = await response.json();
+          const url = new URL(release.url);
+          if (release.product !== product || release.platform !== platform || url.origin !== location.origin || !url.pathname.startsWith(`/downloads/${product}/${platform}/`)) throw new Error('版本信息异常，请稍后重试。');
+          if (platform === 'macos-arm64') {
+            const signing = document.createElement('p');
+            signing.className = 'release-signing';
+            signing.textContent = 'Developer ID 已签名 · 未公证试用';
+            section.append(signing);
+          }
+          state.textContent = `v${release.version} · ${(release.size / 1048576).toFixed(1)} MB · ${extension}`;
+          link.href = url.href;
+          if (product === 'pa' && platform === matchedPlatform) {
+            heroLink.href = url.href;
+            hint.textContent = `已为你选择个人助手 · v${release.version} · ${(release.size / 1048576).toFixed(1)} MB · ${extension}${platform === 'macos-arm64' ? ' · 已签名，未公证试用' : ''}`;
+          }
+          link.removeAttribute('aria-disabled');
+          link.setAttribute('aria-label', `下载 ${name} ${label} 安装包`);
+          const details = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = '更新说明与文件校验';
+          const notes = document.createElement('p');
+          notes.className = 'release-notes';
+          notes.textContent = release.notes;
+          const checksum = document.createElement('small');
+          checksum.className = 'checksum';
+          checksum.textContent = `SHA-256: ${release.sha256}`;
+          details.append(summary, notes, checksum);
+          section.append(details);
+        }).catch(error => {
+          state.textContent = error instanceof TypeError ? '版本读取失败，请刷新重试。' : error.message;
+          link.hidden = true;
+          if (product === 'pa' && platform === matchedPlatform) {
+            heroLabel.textContent = '查看其他可用版本';
+            heroLink.href = '#downloads';
+            hint.textContent = `${system} 版${state.textContent}`;
+          }
+        });
+      }
+    }
+  </script>
+</body>
+</html>

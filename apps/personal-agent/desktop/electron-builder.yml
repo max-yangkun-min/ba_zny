@@ -15,7 +15,21 @@ files:
 extraResources:
   - from: resources/daemon
     to: daemon
-    filter: [blade.exe]
+    filter: [blade.exe, blade]
+mac:
+  icon: ../public/avatars/idle.png
+  category: public.app-category.productivity
+  artifactName: Personal-Agent-${version}-macOS-${arch}.${ext}
+  target:
+    - target: dmg
+      arch: [arm64]
+  hardenedRuntime: true
+  entitlements: assets/entitlements.mac.plist
+  entitlementsInherit: assets/entitlements.mac.plist
+  binaries:
+    - Contents/Resources/daemon/blade
+dmg:
+  sign: true
 win:
   icon: assets/icon.ico
   executableName: PersonalAgent
