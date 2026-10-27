@@ -270,5 +270,69 @@
     "development": "go",
     "runtime": "go",
     "upgrade": false
+  },
+  {
+    "name": "browser-health",
+    "method": "GET",
+    "uri": "/api/sessions/s1/browser/health",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "browser-tabs",
+    "method": "GET",
+    "uri": "/api/sessions/s1/browser/tabs",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "browser-create-tab",
+    "method": "POST",
+    "uri": "/api/sessions/s1/browser/tabs",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "browser-close-tab",
+    "method": "DELETE",
+    "uri": "/api/sessions/s1/browser/tabs/tab-1",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "browser-tab-op",
+    "method": "POST",
+    "uri": "/api/sessions/s1/browser/tabs/tab-1/navigate",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "browser-manual",
+    "method": "POST",
+    "uri": "/api/sessions/s1/browser/manual-control/start",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "browser-stream",
+    "method": "GET",
+    "uri": "/api/sessions/s1/browser/stream",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": true
+  },
+  {
+    "name": "browser-wake",
+    "method": "POST",
+    "uri": "/api/sessions/s1/browser/wake",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
   }
 ]

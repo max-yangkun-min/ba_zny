@@ -73,6 +73,19 @@ def _read_owned_session(engine: Any, session_id: str, user_id: str) -> Any:
     return session
 
 
+@router.post("/browser-heal")
+async def heal_browser(
+    lookup: RunLookup,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, bool]:
+    from blade_agent.server.routes.session_browser import _self_heal_browserd
+
+    await asyncio.to_thread(_owned_session, engine, lookup)
+    outcome = await _self_heal_browserd(lookup.session_id, lookup.user_id)
+    return outcome._asdict()
+
+
 _RUN_INPUT_FIELDS = {"message", "display_message", "client_request_id", "branch_tip", "start_reason", "context_attachments", "refs", "plugin_context", "topic_asset_refs", "mode_override", "whatif", "command_id"}
 
 

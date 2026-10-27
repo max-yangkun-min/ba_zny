@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any, NoReturn
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from blade_agent.server.deps import (
@@ -22,6 +22,7 @@ from blade_agent.server.deps import (
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 public_router = APIRouter(tags=["share"])
+browser_router = APIRouter(prefix="/api/sessions", tags=["session-browser"])
 user_settings_router = APIRouter(tags=["user-settings"])
 public_config_router = APIRouter(tags=["config"])
 agent_board_router = APIRouter(prefix="/api/agent-board", tags=["agent-board"])
@@ -380,4 +381,34 @@ def get_board_task_summary(
     Done tasks older than two days count as archive, the same rule the
     per-project board-tasks list applies when it is read.
     """
+    _go_owned_route()
+
+
+@browser_router.get("/{session_id}/browser/health")
+async def browser_health(session_id: str, user_id: str = Depends(get_current_user_id)) -> Response:
+    _go_owned_route()
+
+
+@browser_router.get("/{session_id}/browser/tabs")
+async def list_tabs(session_id: str, user_id: str = Depends(get_current_user_id)) -> Response:
+    _go_owned_route()
+
+
+@browser_router.post("/{session_id}/browser/tabs")
+async def new_tab(session_id: str, request: Request, user_id: str = Depends(get_current_user_id)) -> Response:
+    _go_owned_route()
+
+
+@browser_router.delete("/{session_id}/browser/tabs/{tab_id}")
+async def close_tab(session_id: str, tab_id: str, user_id: str = Depends(get_current_user_id)) -> Response:
+    _go_owned_route()
+
+
+@browser_router.post("/{session_id}/browser/tabs/{tab_id}/{op}")
+async def tab_op(session_id: str, tab_id: str, op: str, request: Request, user_id: str = Depends(get_current_user_id)) -> Response:
+    _go_owned_route()
+
+
+@browser_router.post("/{session_id}/browser/manual-control/{op}")
+async def manual_control_op(session_id: str, op: str, controller: str = "", user_id: str = Depends(get_current_user_id)) -> Response:
     _go_owned_route()

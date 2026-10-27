@@ -15,23 +15,29 @@ func configureBSSPortProxy(p *SandboxPortProxy, database *sql.DB, postgres bool)
 		if err != nil {
 			return "", "", "", err
 		}
-		route, err := sandboxcluster.Resolve(ctx, subject)
+		route, err := resolveBSSPanelRoute(ctx, subject)
 		if err != nil {
 			return "", "", "", err
 		}
-		panel, token := route.PanelEndpoint, route.ServiceToken
-		if !sandboxcluster.Enabled() {
-			panel = strings.TrimSpace(os.Getenv("BLADE_SERVICE_SANDBOX_PANEL_URL"))
-			token = strings.TrimSpace(os.Getenv("BLADE_SANDBOX_SERVICE_TOKEN"))
-			if panel == "" {
-				target := route.GRPCEndpoint
-				host, _, splitErr := net.SplitHostPort(target)
-				if splitErr != nil {
-					return "", "", "", splitErr
-				}
-				panel = "http://" + net.JoinHostPort(host, "9092")
-			}
-		}
-		return panel, subject, token, nil
+		return route.PanelEndpoint, subject, route.ServiceToken, nil
 	}
+}
+
+func resolveBSSPanelRoute(ctx context.Context, subject string) (sandboxcluster.Route, error) {
+	route, err := sandboxcluster.Resolve(ctx, subject)
+	if err != nil {
+		return route, err
+	}
+	if !sandboxcluster.Enabled() {
+		route.PanelEndpoint = strings.TrimSpace(os.Getenv("BLADE_SERVICE_SANDBOX_PANEL_URL"))
+		route.ServiceToken = strings.TrimSpace(os.Getenv("BLADE_SANDBOX_SERVICE_TOKEN"))
+		if route.PanelEndpoint == "" {
+			host, _, err := net.SplitHostPort(route.GRPCEndpoint)
+			if err != nil {
+				return route, err
+			}
+			route.PanelEndpoint = "http://" + net.JoinHostPort(host, "9092")
+		}
+	}
+	return route, nil
 }

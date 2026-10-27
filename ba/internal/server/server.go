@@ -93,6 +93,12 @@ const (
 )
 
 var routes = []route{
+	{path: browserPath + "health", methods: []string{http.MethodGet}},
+	{path: browserPath + "tabs", methods: []string{http.MethodGet, http.MethodPost}},
+	{path: browserPath + "tabs/{tab_id}", methods: []string{http.MethodDelete}},
+	{path: browserPath + "tabs/{tab_id}/{op}", methods: []string{http.MethodPost}},
+	{path: browserPath + "manual-control/{op}", methods: []string{http.MethodPost}},
+	{path: browserPath + "stream", methods: []string{http.MethodGet}},
 	{name: "sandbox_execute", path: "/api/sandbox/execute", methods: []string{http.MethodPost}},
 	{name: "app_channel_ticket", path: "/api/app-channels", methods: []string{http.MethodPost}},
 	{name: "app_channel_connect", path: "/api/app-channels/connect", methods: []string{http.MethodGet}},
@@ -812,6 +818,8 @@ func Run(args []string) error {
 		publicConfigAssets = bladeauth.NewAssetClient(oauthConfig.OAuth, nil)
 	}
 	publicConfigHandler := NewPublicConfigHandler(publicConfigAssets)
+	browserHandler := newSessionBrowser()
+	configureSessionBrowser(browserHandler, database, driver == sessions.PostgreSQL, publicConfigHandler, runnerQuery)
 	sessionReader := sessions.NewReader(database, driver)
 	portProxy := NewSandboxPortProxy(
 		authClient, database,
@@ -1067,6 +1075,10 @@ func Run(args []string) error {
 	}
 	for i := range activeRoutes {
 		switch activeRoutes[i].path {
+		case browserPath + "health", browserPath + "tabs", browserPath + "tabs/{tab_id}", browserPath + "tabs/{tab_id}/{op}", browserPath + "manual-control/{op}":
+			activeRoutes[i].handler = auth.RequireOwnedSession(authClient, database, browserHandler)
+		case browserPath + "stream":
+			activeRoutes[i].handler = auth.RequireOwnedSessionWithQueryToken(authClient, database, browserHandler)
 		case connectorPackageValidationPath, connectorListPath, connectorItemPath, connectorConnectionPath, connectorVerifyPath, connectorActivationPath:
 			activeRoutes[i].handler = connectorHTTP
 		case "/api/sandbox/execute":

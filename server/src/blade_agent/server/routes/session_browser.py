@@ -1,19 +1,4 @@
-"""沙盒浏览器镜像的后端代理（浏览器接入 WP2b）。
-
-把前端「电脑」面板经 BA 转发到 BSS 的 browserd 镜像代理，全程复用会话鉴权；
-CDP 与 browserd 端口不暴露给浏览器。
-
-路由：
-
-    GET  /api/sessions/{sid}/browser/health
-    POST /api/sessions/{sid}/browser/wake
-    GET  /api/sessions/{sid}/browser/tabs
-    POST /api/sessions/{sid}/browser/tabs
-    POST /api/sessions/{sid}/browser/tabs/{tab_id}/{op}   (op: activate|reload|back|forward|navigate)
-    DELETE /api/sessions/{sid}/browser/tabs/{tab_id}
-    POST /api/sessions/{sid}/browser/manual-control/{op}  (op: start|stop，见 docs/specs/260815-browser-takeover)
-    WS   /api/sessions/{sid}/browser/stream
-"""
+"""Retained browser wake and resource recovery; normal data routes belong to Go."""
 
 from __future__ import annotations
 
@@ -22,28 +7,18 @@ import base64
 import json
 import logging
 from typing import NamedTuple
-from urllib.parse import parse_qsl, quote, urlencode
 
 import httpx
-import websockets
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
+from fastapi import APIRouter, Depends, Request, Response
 
 from blade_agent.host.sandbox._docker_browserd import (
     BrowserdDormant,
     forget_browserd_token,
 )
 from blade_agent.host.sandbox._bss_mirror import mirror_target
-from blade_agent.server.internal_http import (
-    internal_async_client,
-    internal_websocket,
-)
-from blade_agent.server.auth_setup import authenticate_request
+from blade_agent.server.internal_http import internal_async_client
 from blade_agent.server.deps import get_current_user_id, get_engine
-from blade_agent.server.routes._session_ws_proxy import (
-    ProbeError,
-    pump_bidirectional,
-    safe_close_websocket,
-)
+from blade_agent.server.routes._session_ws_proxy import ProbeError
 from blade_agent.server.routes.sessions_helpers import _get_owned_session
 
 logger = logging.getLogger(__name__)
@@ -51,32 +26,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["session-browser"])
 
 _TIMEOUT = httpx.Timeout(10.0)
-_ALLOWED_TAB_OPS = frozenset({"activate", "reload", "back", "forward", "navigate"})
-_ALLOWED_MANUAL_CONTROL_OPS = frozenset({"start", "stop"})
-
-
-def _session_q(session_id: str) -> str:
-    """tab 会话隔离维度：browserd 按 ?session= 过滤列表、登记归属、守卫操作
-    （持久沙盒一用户一台 Chrome，多会话共用，标签页按会话分组互不相见）。"""
-    return f"session={quote(session_id, safe='')}"
-
-
-def _strip_session_param(raw_query: str) -> str:
-    """丢弃客户端自带 query 里的 session= 与 token=，只保留其余参数（画质/设备档等）。
-
-    session=：browserd 只认它收到的第一个 session= 值——如果原样转发客户端
-    query 再拼接服务端算出的可信 session_q，客户端塞的 session= 会排在前面被
-    优先采信，等价于绕过 WS 路由自己拼 query 强制的会话隔离（同用户下拿旧
-    会话号点开别的会话的镜像流）。
-
-    token=：前端 getAuthedUrl 给这条 WS 地址拼的 ?token=<用户 bearer token>，
-    只是给鉴权中间件做服务端鉴权用的，那一步早于这个函数已经消费完。转发时
-    如果原样带着它连去 browserd（在项目代码可执行、root 属主的不可信沙盒
-    里），沙盒里的代码就能在每次有人打开浏览器镜像面板时截获一份可重放的
-    用户凭据，直接绕过了沙盒边界要挡住的东西。
-    """
-    kept = [(k, v) for k, v in parse_qsl(raw_query) if k not in ("session", "token")]
-    return urlencode(kept)
 
 
 async def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, dict[str, str]]:
@@ -207,72 +156,6 @@ async def _self_heal_browserd(session_id: str, user_id: str) -> _HealOutcome:
         return _HealOutcome(healed=False, timed_out=False)
 
 
-def _is_token_rejection(resp: Response) -> bool:
-    """区分 browserd 的两种 401/403：token 鉴权中间件拒绝（auth.go，纯文本
-    "forbidden"）值得自愈重试；应用层业务拒绝（如 tabs.go::guardTab 的"该
-    标签页归属其他会话"，固定走 JSON `{"error": {"message": ...}}` 信封）
-    不是 token 问题，重试只会原样拿到同一个 403，白白触发一次强制 warmup
-    （Codex review 指出：陈旧的跨会话 tab 请求会被误判成 token 失效，造成
-    不必要的 Docker 开销和延迟）。
-
-    判据用"body 是不是 browserd 自己的 JSON 错误信封"而不是逐条列举具体
-    错误文案——browserd 所有应用层拒绝都经同一个 writeErr helper 走 JSON，
-    只有 auth.go 的中间件例外，用的是标准库 http.Error 纯文本；这个协议
-    差异比匹配某句具体中文文案更不容易随 browserd 后续改动漂移。
-    """
-    try:
-        payload = json.loads(bytes(resp.body))
-    except (ValueError, TypeError):
-        return True
-    return not (isinstance(payload, dict) and "error" in payload)
-
-
-async def _proxy_browser(
-    session_id: str,
-    user_id: str,
-    method: str,
-    path: str,
-    request: Request | None = None,
-    *,
-    heal_dormant: bool = False,
-) -> Response:
-    try:
-        base, headers = await _browserd_base(get_engine(), session_id, user_id)
-    except ProbeError as exc:
-        if heal_dormant and exc.status_code == 410:
-            heal = await _self_heal_browserd(session_id, user_id)
-            if heal.healed:
-                try:
-                    base, headers = await _browserd_base(get_engine(), session_id, user_id)
-                except ProbeError as retry_exc:
-                    return retry_exc.to_response()
-            elif heal.timed_out:
-                return ProbeError(503, "浏览器 token 自愈进行中，请重试").to_response()
-            else:
-                return exc.to_response()
-        else:
-            return exc.to_response()
-    resp = await _passthrough(method, f"{base}{path}", request, headers)
-    if resp.status_code in (401, 403) and _is_token_rejection(resp):
-        heal = await _self_heal_browserd(session_id, user_id)
-        if heal.healed:
-            try:
-                base, headers = await _browserd_base(get_engine(), session_id, user_id)
-            except ProbeError as exc:
-                return exc.to_response()
-            resp = await _passthrough(method, f"{base}{path}", request, headers)
-        elif heal.timed_out:
-            return ProbeError(503, "浏览器 token 自愈进行中，请重试").to_response()
-    return resp
-
-
-@router.get("/api/sessions/{session_id}/browser/health")
-async def browser_health(
-    session_id: str, user_id: str = Depends(get_current_user_id)
-) -> Response:
-    return await _proxy_browser(session_id, user_id, "GET", "/health")
-
-
 @router.post("/api/sessions/{session_id}/browser/wake")
 async def wake_browser(
     session_id: str, user_id: str = Depends(get_current_user_id)
@@ -280,8 +163,8 @@ async def wake_browser(
     """用户点"重新连接"时的显式唤醒。
 
     休眠之后 browserd 所在的持久容器已被 reaper 停掉。面板打开这一刻，
-    WS /stream 握手和 /tabs 首次轮询各自会触发一次自愈（见 _proxy_browser 的
-    heal_dormant、_self_heal_browserd），多数情况下用户不用点这个按钮就能
+    WS /stream 握手和 /tabs 首次轮询各自会触发一次自愈（见 Go 的
+    session_browser.go、session_browser_ws.go 与内部 _self_heal_browserd），多数情况下不用点此按钮就能
     自动恢复。但这两次自愈都可能超时或失败（比如 Docker 层暂时不可用），
     也可能用户停在已经打开的面板上、既没刷新页面也没跟智能体说话——这些
     场景下都没有其它路径会重新拉起容器，"重新连接"点了也没用，只会一直拿到
@@ -317,162 +200,3 @@ async def wake_browser(
         )
         return ProbeError(503, "浏览器服务尚未就绪，请稍后重试").to_response()
     return Response(status_code=204)
-
-
-@router.get("/api/sessions/{session_id}/browser/tabs")
-async def list_tabs(session_id: str, user_id: str = Depends(get_current_user_id)) -> Response:
-    return await _proxy_browser(
-        session_id, user_id, "GET", f"/tabs?{_session_q(session_id)}", heal_dormant=True
-    )
-
-
-@router.post("/api/sessions/{session_id}/browser/tabs")
-async def new_tab(
-    session_id: str, request: Request, user_id: str = Depends(get_current_user_id)
-) -> Response:
-    return await _proxy_browser(
-        session_id, user_id, "POST", f"/tabs?{_session_q(session_id)}", request
-    )
-
-
-@router.delete("/api/sessions/{session_id}/browser/tabs/{tab_id}")
-async def close_tab(
-    session_id: str, tab_id: str, user_id: str = Depends(get_current_user_id)
-) -> Response:
-    return await _proxy_browser(
-        session_id, user_id, "DELETE", f"/tabs/{tab_id}?{_session_q(session_id)}"
-    )
-
-
-@router.post("/api/sessions/{session_id}/browser/tabs/{tab_id}/{op}")
-async def tab_op(
-    session_id: str,
-    tab_id: str,
-    op: str,
-    request: Request,
-    user_id: str = Depends(get_current_user_id),
-) -> Response:
-    if op not in _ALLOWED_TAB_OPS:
-        raise HTTPException(404, "未知标签页操作")
-    return await _proxy_browser(
-        session_id, user_id, "POST", f"/tabs/{tab_id}/{op}?{_session_q(session_id)}", request
-    )
-
-
-@router.post("/api/sessions/{session_id}/browser/manual-control/{op}")
-async def manual_control_op(
-    session_id: str, op: str, controller: str = "", user_id: str = Depends(get_current_user_id),
-) -> Response:
-    """接管开始/结束的显式信号（op: start|stop），见 docs/specs/260815-browser-takeover。
-
-    前端接管悬浮球点击、以及 agent 开始新一轮时的自动退出接管，都经这个端点
-    通知 browserd 会话级的"人工驾驶"状态——不再靠 browserd 被动推断输入事件
-    时间戳。请求体不需要，browserd 侧的 ManualControlStart/Stop 都不读 body。
-
-    controller 必须原样透传给 browserd：browserd 按 controller 存接管集合而
-    不是布尔值/计数（同一会话可能同时开着两个浏览器窗口都点了接管），这里如果
-    漏转发，所有请求在 browserd 侧都会退化成同一个匿名 controller，等价于又
-    退回布尔值语义——一个窗口退出接管会把另一个窗口也顶掉（Codex review 抓到
-    的真实 bug：新加的 controller-set 实现本身没问题，是这层代理漏转发了）。
-    """
-    if op not in _ALLOWED_MANUAL_CONTROL_OPS:
-        raise HTTPException(404, "未知接管操作")
-    controller_q = f"&controller={quote(controller, safe='')}" if controller else ""
-    return await _proxy_browser(
-        session_id, user_id, "POST",
-        f"/manual-control/{op}?{_session_q(session_id)}{controller_q}",
-    )
-
-
-def _browserd_ws_url(base: str, session_id: str, raw_query: str) -> str:
-    query = _strip_session_param(raw_query)
-    return (
-        base.replace("http://", "ws://")
-        + "/stream?"
-        + (query + "&" if query else "")
-        + _session_q(session_id)
-    )
-
-
-@router.websocket("/api/sessions/{session_id}/browser/stream")
-async def browser_stream(websocket: WebSocket, session_id: str) -> None:
-    # WS 鉴权：query token 走与 HTTP 端点同一套解析（WebSocket 与 Request 同为 HTTPConnection）。
-    #
-    # 访问日志会把本函数任何一处 accept() 之前的 close() 都统一记成
-    # "403 Forbidden"（Starlette/uvicorn 的握手拒绝表现），跟真实的 close code/
-    # reason 无关——排查时不能只看访问日志的状态码，见 #1894 类似问题的教训。
-    engine = get_engine()
-    user_id = ""
-    try:
-        auth = await authenticate_request(websocket, allow_query_token=True)  # type: ignore[arg-type]
-        user_id = auth.user_id
-        base, headers = await _browserd_base(engine, session_id, user_id)
-    except HTTPException as exc:
-        await websocket.close(code=1008, reason=str(exc.detail))
-        return
-    except ProbeError as exc:
-        heal = await _self_heal_browserd(session_id, user_id)
-        if not heal.healed:
-            if heal.timed_out:
-                # 超时不等于修复失败，后台仍在跑（见 _HealOutcome）。用 1013
-                # （Try Again Later）而不是常规失败的 1008——前端 8 次指数退避
-                # 重连约 55 秒就会耗尽放弃，但 browserd 二进制变化且旧进程正在
-                # 录屏这条自愈可达的路径最长要等 10 分钟，1008 会让前端在真正
-                # 修复完成前就判定为连不上（Codex review 指出的真实问题，跟
-                # REST 端点已经修过的同一类问题）。
-                #
-                # 必须先 accept() 再关闭：accept() 之前调用 close() 只是拒绝
-                # 掉 HTTP Upgrade 本身（本函数模块 docstring 已经提过，这类
-                # 拒绝在访问日志里统一记成"403 Forbidden"），从没真正建立过
-                # WebSocket 连接，浏览器收到的是通用的异常关闭 1006，不是我们
-                # 指定的 1013——前端 BrowserMirror.tsx 的 event.code===1013
-                # 判断永远不会命中，退化回超时当真失败处理的老问题（Codex
-                # review 指出这条路径的修复实际没生效）。先 accept() 完成一次
-                # 真正的 WS 握手，1013 才能作为合法的 WS Close 帧送达浏览器。
-                await websocket.accept()
-                await safe_close_websocket(websocket, 1013, "浏览器 token 自愈进行中，请重试")
-            else:
-                await websocket.close(code=1008, reason=exc.detail)
-            return
-        try:
-            base, headers = await _browserd_base(engine, session_id, user_id)
-        except HTTPException as retry_exc:
-            await websocket.close(code=1008, reason=str(retry_exc.detail))
-            return
-        except ProbeError as retry_exc:
-            await websocket.close(code=1008, reason=retry_exc.detail)
-            return
-
-    raw_query = websocket.url.query or ""
-    ws_url = _browserd_ws_url(base, session_id, raw_query)
-
-    await websocket.accept()
-    try:
-        async with internal_websocket(
-            ws_url, max_size=None, open_timeout=10, additional_headers=headers
-        ) as upstream:
-            await pump_bidirectional(websocket, upstream)
-        return
-    except (OSError, websockets.WebSocketException) as exc:
-        logger.warning(
-            "browser stream 连接 browserd 失败 session=%s: %s，尝试自愈重连", session_id, exc
-        )
-
-    heal = await _self_heal_browserd(session_id, user_id)
-    if heal.healed:
-        try:
-            base, headers = await _browserd_base(engine, session_id, user_id)
-            retry_url = _browserd_ws_url(base, session_id, raw_query)
-            async with internal_websocket(
-                retry_url, max_size=None, open_timeout=10, additional_headers=headers
-            ) as upstream:
-                await pump_bidirectional(websocket, upstream)
-            return
-        except (OSError, websockets.WebSocketException, HTTPException, ProbeError) as exc:
-            logger.warning(
-                "browser stream 自愈后仍连接失败 session=%s: %s", session_id, exc
-            )
-    elif heal.timed_out:
-        await safe_close_websocket(websocket, 1013, "浏览器 token 自愈进行中，请重试")
-        return
-    await safe_close_websocket(websocket, 1011, "browserd 连接失败")
