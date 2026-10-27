@@ -114,6 +114,17 @@ export class Store {
         after_snapshot TEXT, refs TEXT NOT NULL, created_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS goal_event_history ON goal_events(owner,goal_id,sequence DESC);
       CREATE INDEX IF NOT EXISTS goal_event_changes ON goal_events(owner,goal_id,sequence DESC) WHERE kind='change';
+      CREATE TABLE IF NOT EXISTS goal_actions(
+        id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), goal_id TEXT NOT NULL REFERENCES goals(id),
+        observation_sequence INTEGER REFERENCES goal_events(sequence), instruction TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending', summary TEXT NOT NULL DEFAULT '', refs TEXT NOT NULL DEFAULT '{}',
+        event_sequence INTEGER REFERENCES goal_events(sequence), created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS goal_action_history ON goal_actions(owner,goal_id,created_at DESC,id);
+      CREATE TABLE IF NOT EXISTS goal_action_tasks(
+        owner TEXT NOT NULL REFERENCES users(id), action_id TEXT NOT NULL REFERENCES goal_actions(id),
+        task_id TEXT NOT NULL REFERENCES tasks(id), generation INTEGER NOT NULL, message_after INTEGER NOT NULL,
+        snapshot TEXT NOT NULL, PRIMARY KEY(task_id,generation));
+      CREATE INDEX IF NOT EXISTS goal_action_task_history ON goal_action_tasks(owner,action_id);
       CREATE TABLE IF NOT EXISTS proactive_settings(id INTEGER PRIMARY KEY CHECK(id=1), interval_minutes INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS proactive_preferences(owner TEXT PRIMARY KEY REFERENCES users(id), value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS proactive_state(
@@ -320,7 +331,7 @@ export class Store {
     const main = this.transaction(() => {
       this.run('DELETE FROM tool_receipts WHERE conversation_id IN (SELECT id FROM conversations WHERE owner=?)', owner);
       this.run('UPDATE connector_authorizations SET expires=0 WHERE owner=?', owner);
-      for (const table of [ 'proactive_state', 'goal_events', 'goals', 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
+      for (const table of [ 'proactive_state', 'goal_action_tasks', 'goal_actions', 'goal_events', 'goals', 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
       return this.main(owner);
     });
     await Promise.all(files.map(async file => {

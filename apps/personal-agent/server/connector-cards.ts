@@ -39,7 +39,11 @@ export async function completeConnectorCard(engine: Engine, owner: string, messa
     source(engine, owner, card);
     const content = `用户已通过授权卡片完成连接，来源 ${card.name} 已在当前会话启用。请继续用户原来授权的任务；不要重复已完成的业务操作。`;
     engine.store.run('UPDATE connector_cards SET completed=1 WHERE message_id=?', messageId);
-    if (conversation.task_id) engine.delegation.append(owner, conversation.task_id, content);
+    if (conversation.task_id) {
+      const actionId = engine.goals.taskActionId(owner, conversation.task_id);
+      engine.delegation.append(owner, conversation.task_id, content);
+      if (actionId) engine.goals.bindAction(owner, actionId, conversation.task_id, conversation.id);
+    }
     else engine.store.command(owner, conversation.id, 'instruction', { content });
     engine.store.event(owner);
   });

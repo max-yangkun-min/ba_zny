@@ -42,7 +42,7 @@ export class Proactive {
       }
       const through = rows[messages.length - 1]?.sequence ?? state.cursor;
       const commandId = this.store.command(owner, conversation!.id, 'instruction', {
-        content: '请围绕当前进行中目标主动获取并核查新信息；新增交互用于补充背景，没有新交互也继续调研。有相关的新事实时向主助手提供依据和建议，没有值得推进的发现就静默结束。',
+        content: '请围绕当前进行中目标主动获取并核查新信息；新增交互用于补充背景，没有新交互也继续调研。有值得保留的新事实用 goal_observe 直接记录观察；确需行动才 send_to_main。无新事实就静默结束。',
         contextAttachments: this.context(owner, at, state.cursor, through, messages),
       });
       this.store.run('UPDATE proactive_state SET conversation_id=?,through=?,command_id=?,next_at=? WHERE owner=?', conversation!.id, through, commandId, at + interval, owner);
@@ -54,13 +54,15 @@ export class Proactive {
     const active = this.goals.list(owner).filter(goal => goal.status === 'active');
     for (const goal of active) {
       const events = this.store.all<{ at: string; summary: string; kind: string }>('SELECT created_at at,summary,kind FROM goal_events WHERE owner=? AND goal_id=? ORDER BY sequence DESC LIMIT 3', owner, goal.id);
+      const actions = this.store.all<{ actionId: string; status: string; instruction: string; summary: string }>('SELECT id actionId,status,substr(instruction,1,250) instruction,substr(summary,1,250) summary FROM goal_actions WHERE owner=? AND goal_id=? ORDER BY created_at DESC,id LIMIT 3', owner, goal.id);
       const entry = [
         `## ${goal.title}`,
         `- 目标 ID：${goal.id}\n- 状态：进行中\n- 截止日期：${goal.deadline ?? '未指定'}`,
         `- 创建时间：${goal.created_at}\n- 修改时间：${goal.updated_at}\n- 最近变更来源：${goal.last_modified_origin === 'user' ? '用户' : goal.last_modified_origin === 'ai' ? 'AI' : '未知'}`,
         `### 目标说明\n${Array.from(goal.description).slice(0, 1000).join('') || '暂无说明'}`,
         ...(goal.summary ? [`### 当前进展摘要\n${goal.summary}\n\n更新时间：${goal.summary_updated_at ?? '未知'}；依据事件：${goal.summary_event_sequence ?? '未知'}`] : []),
-        `### 近期记录\n${events.map(event => `- ${event.at} · ${event.kind === 'change' ? '目标变更' : '实际进展'}：${Array.from(event.summary).slice(0, 250).join('')}`).join('\n') || '暂无记录'}`,
+        `### 行动处理记录\n${JSON.stringify(actions)}\n更多用 goal_actions 分页查询；不采纳和已处理事项不重复提议。`,
+        `### 近期记录\n${events.map(event => `- ${event.at} · ${event.kind === 'change' ? '目标变更' : event.kind === 'observation' ? '观察' : event.kind === 'action' ? '行动' : '实际进展'}：${Array.from(event.summary).slice(0, 250).join('')}`).join('\n') || '暂无记录'}`,
       ].join('\n\n');
       const length = entry.length;
       if (goals.length && size + length > 16_000) break;

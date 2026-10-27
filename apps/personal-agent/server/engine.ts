@@ -1,6 +1,6 @@
 import { Proactive } from './proactive.js';
 import { DisplayCoordinator } from './display.js';
-import { Goals } from './goals.js';
+import { Goals, ACTION_ID_HINT } from './goals.js';
 import { Schedules } from "./schedules.js";
 import type { AgentSession, PreparedSend, ContextAttachment } from '@blade-hq/agent-client';
 import { planPushes } from './push-delivery.js';
@@ -111,7 +111,7 @@ export class Engine {
     this.modelSettings = new ModelSettingsService(store, this.blade);
     this.profiles = new ProfileService(store, this.blade);
     this.email = new EmailService(store, fetch, Date.now, owner => this.profiles.refresh(owner));
-    this.delegation = new NaiveDelegation(store, () => this.wake());
+    this.delegation = new NaiveDelegation(store, () => this.wake(), this.goals);
     this.schedules = new Schedules(store, (owner,script,cwd) => this.blade.client(owner).sandbox.execute({ script,cwd }), this.delegation);
   }
   start() { this.timer = setInterval(() => { this.wake(); void this.schedules.tick().catch(error => console.error(this.safeError(error))); }, 3000); this.wake(); }
@@ -183,7 +183,11 @@ export class Engine {
       }
       if (!this.store.conversation(conversation.id)) return;
       this.store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND status IN ('pending','uncertain')", conversation.id);
-      this.store.setTask(conversation.owner, task.id, 'stopped');
+      this.store.transaction(() => {
+        this.store.setTask(conversation.owner, task!.id, 'stopped');
+        const generation = this.store.get<{ generation: number }>('SELECT generation FROM tasks WHERE id=?', task!.id)!.generation;
+        this.goals.finishActionTask(conversation.owner, task!.id, generation, '执行已停止，未形成最终结果。', 'stopped');
+      });
       this.questions.closeConversation(conversation.id);
       this.blade.releaseProvider(conversation.id);
       this.store.run("UPDATE conversations SET status='interrupted' WHERE id=?", conversation.id);
@@ -403,6 +407,7 @@ export class Engine {
     this.store.transaction(() => {
       this.store.setTask(conversation.owner, task.id, status, status === 'failed' ? error : null);
       const generations = this.store.get<{ generation: number; reported_generation: number }>('SELECT generation,reported_generation FROM tasks WHERE id=?', task.id)!;
+      const actionLink = this.goals.finishActionTask(conversation.owner, task.id, generations.generation, result, status, status === 'failed' ? error : null);
       if (generations.generation > generations.reported_generation) {
         this.store.run('UPDATE tasks SET reported_generation=generation WHERE id=?', task.id);
         const statusLabel = status === 'succeeded' ? '已完成' : status === 'failed' ? '未完成' : '已停止';
@@ -416,8 +421,8 @@ export class Engine {
           content: `任务${statusLabel}`,
           contextAttachments: [{
             id: `${task.id}:${generations.generation}`, label: `${status === 'succeeded' ? '✓ ' : ''}${task.title}`,
-            content: `状态：${statusLabel}\n\n${result || '暂无结果摘要'}${status === 'failed' && error ? `\n\n未完成原因：${error}` : ''}\n\n已发布消息：${published.length} 条${artifactNames.length ? `\n已发布文件：${artifactNames.join('、')}${files.length > 20 ? '\n其余文件请在用户时间线查看。' : ''}` : ''}`,
-            data: { taskId: task.id, status, error: status === 'failed' ? error : null, published: publications, artifacts: files }, files: files.slice(0, 20),
+            content: `状态：${statusLabel}\n\n${result || '暂无结果摘要'}${status === 'failed' && error ? `\n\n未完成原因：${error}` : ''}\n\n已发布消息：${published.length} 条${artifactNames.length ? `\n已发布文件：${artifactNames.join('、')}${files.length > 20 ? '\n其余文件请在用户时间线查看。' : ''}` : ''}${actionLink ? `\n\nactionId: ${actionLink.actionId}\n${ACTION_ID_HINT}\n本次执行结果已写回目标。请核对行动是否达成，并用 goal_action_resolve 提交业务结论；不重复转发已交付内容。` : ''}`,
+            data: { taskId: task.id, status, error: status === 'failed' ? error : null, published: publications, artifacts: files, ...actionLink }, files: files.slice(0, 20),
           }],
         });
       }

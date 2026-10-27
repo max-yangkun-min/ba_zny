@@ -287,7 +287,7 @@ test('主动会话使用独立角色与业务工具，通用工具和连接器�
     const request = s.requests.at(-1);
     assert.equal(request.biz_role_id, 'proactive');
     assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run', 'builtin:AskUserQuestion']);
-    assert.deepEqual(request.mcp_sources[0].include_tools, ['query_work_records', 'goal_list', 'goal_get', 'goal_timeline', 'send_to_main']);
+    assert.deepEqual(request.mcp_sources[0].include_tools, ['query_work_records', 'goal_list', 'goal_get', 'goal_timeline', 'goal_actions', 'goal_observe', 'send_to_main']);
     assert.equal(request.mcp_sources[0].exposure, 'lazy');
     assert.deepEqual(request.mcp_sources[0].eager_tools, ['query_work_records', 'send_to_main']);
     assert.ok(s.assets.at(-1).files.some((file: any) => file.path === 'roles/proactive/AGENTS.md.j2'));

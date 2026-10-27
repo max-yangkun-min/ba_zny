@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { Check, ChevronRight, FileText, MoreHorizontal, Pencil, Plus, Sparkles, X } from 'lucide-react';
+import { Check, ChevronRight, CircleDot, Eye, FileText, MoreHorizontal, Pencil, Plus, Sparkles, X } from 'lucide-react';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@blade-hq/ui/components/dropdown-menu';
 import { api } from './api';
 import { Markdown } from './Markdown';
 import type { Attachment, Task } from '../shared/types';
-import type { Goal, GoalEvent } from '../server/goals';
+import type { Goal, GoalAction, GoalEvent } from '../server/goals';
 import './goals.css';
 
 const statuses = { active: '持续关注', paused: '已暂停', completed: '已完成', archived: '已归档' };
@@ -58,7 +58,11 @@ function GoalDetail({ goal, onClose, onArrange, onTask, onPreview }: { goal: Goa
       {history.error && <p role="alert" className="goal-empty">动态加载失败 <button onClick={() => void history.refetch()}>重试</button></p>}
       {entries?.length === 0 && <p className="goal-empty">暂无动态。</p>}
       <div className="goal-events">{entries?.map((entry, index) => <div key={entry.sequence}>{(index === 0 || day(entries[index - 1].at) !== day(entry.at)) && <h4 className="goal-day">{day(entry.at)}</h4>}<article className="goal-event">
-        <span className={`goal-event-icon ${entry.kind}`} aria-hidden="true">{entry.kind === 'change' ? <Pencil size={12} /> : <Check size={11} />}</span><div><div className="goal-event-heading"><time>{stamp(entry.at)}</time>{entry.kind === 'change' && entry.origin === 'ai' && <span className="goal-ai"><Sparkles size={10} />AI 主动调整</span>}</div><div className="goal-event-summary markdown"><Markdown>{entry.summary}</Markdown></div>
+        <span className={`goal-event-icon ${entry.kind}`} aria-hidden="true">{entry.kind === 'change' ? <Pencil size={12} /> : entry.kind === 'observation' ? <Eye size={11} /> : entry.kind === 'action' ? <CircleDot size={11} /> : <Check size={11} />}</span><div><div className="goal-event-heading"><time>{stamp(entry.at)}</time>{entry.kind === 'observation' && <span className="goal-ai">观察</span>}{entry.kind === 'action' && <span className="goal-ai">行动</span>}{entry.kind === 'change' && entry.origin === 'ai' && <span className="goal-ai"><Sparkles size={10} />AI 主动调整</span>}</div>
+          {entry.title && <strong className="goal-observation-title">{entry.title}</strong>}
+          <div className="goal-event-summary markdown"><Markdown>{entry.summary}</Markdown></div>
+          {!!entry.sources.length && <details className="goal-sources"><summary>查看来源 · {entry.sources.length}</summary>{entry.sources.map((source, index) => <p key={index}>{source.url ? <a href={source.url} target="_blank" rel="noreferrer">{source.title}</a> : source.title}<small>{source.publishedAt && <>发布时间：{stamp(source.publishedAt)} · </>}核查时间：{stamp(source.checkedAt)}</small></p>)}</details>}
+          {entry.action && <ActionResult action={entry.action} onTask={onTask} />}
           {entry.kind === 'change' && <GoalChanges entry={entry} />}
           <div className="goal-event-links">{entry.tasks.map(task => <button key={task.id} onClick={() => onTask(task)}>查看工作：{task.title}</button>)}{entry.files.map(file => <button key={file.id} onClick={() => onPreview(file)}>查看文件：{file.name}</button>)}</div>
           {entry.messages.map(message => <blockquote key={message.sequence}>{message.preview}</blockquote>)}
@@ -66,6 +70,24 @@ function GoalDetail({ goal, onClose, onArrange, onTask, onPreview }: { goal: Goa
       {history.hasNextPage && <button className="goal-more" disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>{history.isFetchingNextPage ? '正在加载…' : '更早记录'}</button>}
     </div>
   </aside>;
+}
+const taskStatuses = { queued: '等待执行', running: '执行中', waiting: '待补充', stopping: '正在停止', stopped: '已停止', succeeded: '执行已完成', failed: '执行未完成' };
+function ActionResult({ action, onTask }: { action: GoalAction; onTask: (task: Task) => void }) {
+  const label = action.status === 'active' ? action.attempts.some(attempt => !attempt.finishedAt) ? '处理中' : '执行已结束，待确认结果'
+    : { pending: '待处理', waiting: '待补充', completed: '已完成', failed: '未完成', dismissed: '未采纳' }[action.status];
+  return <div className="goal-action-result">
+    <p className="goal-action-status">{label} · {stamp(action.updated_at)}</p>
+    {action.observation && <details className="goal-sources"><summary>关联观察：{action.observation.title}</summary><div className="goal-event-summary markdown"><Markdown>{action.observation.summary}</Markdown></div></details>}
+    {action.summary && <div className="goal-event-summary markdown"><Markdown>{action.summary}</Markdown></div>}
+    {action.attempts.map((attempt, index) => <details className="goal-attempt" key={`${attempt.task.id}:${attempt.generation}`} open={index === action.attempts.length - 1}>
+      <summary>{attempt.task.title} · {taskStatuses[attempt.task.status]}</summary>
+      {attempt.finishedAt && <small>{stamp(attempt.finishedAt)}</small>}
+      {attempt.result && <div className="goal-event-summary markdown"><Markdown>{attempt.result}</Markdown></div>}
+      {attempt.task.error && <p>{attempt.task.error}</p>}
+      <button type="button" className="goal-task-link" onClick={() => onTask(attempt.task)}>查看工作详情</button>
+    </details>)}
+    {action.conclusions.length > 1 && <details className="goal-sources"><summary>处理记录</summary>{action.conclusions.map((conclusion, index) => <div key={index}><small>{stamp(conclusion.at)}</small><div className="goal-event-summary markdown"><Markdown>{conclusion.summary}</Markdown></div></div>)}</details>}
+  </div>;
 }
 function GoalChanges({ entry }: { entry: GoalEvent }) {
   const value = (key: keyof typeof labels, text: string | null | undefined) => text == null ? '未设置' : key === 'status' ? statuses[text as keyof typeof statuses] : text || '空';

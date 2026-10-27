@@ -12,4 +12,4 @@ PA 与 BA 独立发布。PA 镜像使用同一源码提交的 workspace SDK。
 具体版本、tag、镜像与发布步骤只维护在根 [release Skill](../../.claude/skills/release/SKILL.md)，构建定义见
 [personal-agent-image-release.yml](../../.github/workflows/personal-agent-image-release.yml)。
 
-四个角色的职责与展示所有权见 [README 的智能体分工](README.md#智能体分工)。交互提问由 main 负责；worker 保持 BA headless 执行，缺少信息时通过 submit_result 交回原因，由 main 澄清，proactive 和 display 不向用户提问。已有 worker 提问的历史与回答仍按原来源恢复，不能因此启用新 worker 提问。目标现状与进展由 display 根据 main/worker 的实质结果整理，不消费 proactive 的内部探索和建议，目标由 main 管理，proactive 只围绕已有目标调研并触发 main；不要在各执行角色中重复维护展示。
+四个角色的职责与展示所有权见 [README 的智能体分工](README.md#智能体分工)。交互提问由 main 负责；worker 保持 BA headless 执行，缺少信息时通过 submit_result 交回原因，由 main 澄清，proactive 和 display 不向用户提问。已有 worker 提问的历史与回答仍按原来源恢复，不能因此启用新 worker 提问。目标由 main 管理；proactive 可直接发布已核查观察，确需处理时才请求 main 行动。actionId 通过内部 Context 附件及用途 hint 传入，main 委派/追加显式携带，PA 沿 taskId + generation 的真实回执写回目标，main 提交业务结论。display 不重复整理这些观察和已关联行动；未发布的内部探索仍不是展示内容。

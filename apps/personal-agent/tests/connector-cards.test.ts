@@ -71,6 +71,9 @@ test('只有权威连接成功才启用并继续原任务一次，失败可重�
   const s = setup();
   try {
     const c = s.source(true); const messageId = await s.publish(c);
+    const goal = s.engine.goals.create('alice', { title: '核查行业信息' }, { actor: 'main', origin: 'user', conversationId: null }, '持续关注');
+    const action = s.engine.goals.requestAction('alice', goal.id, '通过连接器核查事实');
+    s.engine.goals.bindAction('alice', action.id, c.task_id!, c.id);
     const commandCount = () => s.store.get<{ n: number }>('SELECT count(*) n FROM commands WHERE conversation_id=?', c.id)!.n;
     const before = commandCount();
     await assert.rejects(s.caller().completeConnectorCard({ messageId }));
@@ -87,6 +90,8 @@ test('只有权威连接成功才启用并继续原任务一次，失败可重�
     assert.deepEqual(s.activations[0], ['alice', c.ba_id, s.name, true]);
     assert.equal(s.store.messages('alice')[0].connector?.completed, true);
     assert.equal(s.store.task('alice', c.task_id!)?.status, 'queued');
+    assert.equal(s.engine.goals.taskActionId('alice', c.task_id!), action.id);
+    assert.deepEqual(s.engine.goals.action('alice', action.id).attempts.map(attempt => attempt.generation), [1, 2]);
     await s.caller('alice').completeConnectorCard({ messageId }); assert.equal(commandCount(), before + 1);
     s.status('disconnected'); assert.equal((await s.caller('alice').connectorCard({ messageId })).status, 'disconnected');
   } finally { await s.close(); }
