@@ -511,16 +511,26 @@ async def phone_hub(websocket: WebSocket) -> None:
 async def _idle_until_closed(websocket: WebSocket, reason: str) -> None:
     """沙盒这边没通时保持住手机连接，直到手机自己断开。
 
-    收下手机发来的字节但不转发——手机是"连着 BA"的状态，隧道那头暂时不存在。
-    关闭码用 1013 之外的值：1013 会被 ws 客户端当成"稍后重试"并立刻重连，而这条
-    连接本来就没断。
+    **要给手机一个明确的答复**：它在连上之后立刻发 hello 并等 verdict。只收不
+    回的话，App 里看到的是 "read reply: 连接被关闭（1000）"——一个看不出原因
+    的失败，而真正的问题（沙盒没起、镜像太旧）明明就在手边。
+
+    回一个带原因的 refused verdict，App 就能直接把它显示出来。连接本身不断：
+    沙盒待会儿起来了，用户重连就能用上。
     """
     logger.info("手机已接入但隧道未就绪：%s", reason)
+    replied = False
     try:
         while True:
             message = await websocket.receive()
             if message.get("type") == "websocket.disconnect":
                 return
+            payload = message.get("bytes") or (message.get("text") or "").encode()
+            if replied or not payload:
+                continue
+            # 第一条消息是 hello；回一个 refused 就够，后面保持安静等断开。
+            replied = True
+            await websocket.send_bytes(_frame_data(_verdict(False, reason)))
     except Exception:  # noqa: BLE001 - 断开就是结束
         return
 
@@ -571,6 +581,16 @@ _FRAME_DATA = 0
 
 def _frame_data(payload: bytes) -> bytes:
     return bytes([_FRAME_DATA]) + payload
+
+
+def _verdict(ok: bool, error: str = "") -> bytes:
+    """hub 的握手应答，与 mobiled/internal/hub/protocol.go 的 reply 同形。"""
+    import json
+
+    body = {"ok": ok}
+    if error:
+        body["error"] = error
+    return json.dumps(body, ensure_ascii=False).encode() + b"\n"
 
 
 def _parse_hello(raw: bytes) -> dict | None:

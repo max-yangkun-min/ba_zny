@@ -70,18 +70,18 @@ async def resolve_endpoint(engine: object, user_id: str) -> TunnelEndpoint:
     try:
         endpoint = await provider.resolve_mobiled_endpoint()
     except MobiledDormant as exc:
-        raise TunnelUnavailable("沙盒已休眠，打开会话即可唤醒", dormant=True) from exc
+        raise TunnelUnavailable("电脑端还没准备好，打开一次对话就能唤醒", dormant=True) from exc
     except Exception as exc:  # noqa: BLE001 - 任何 BSS 故障都是"暂时不可用"
         logger.warning("查询手机隧道服务端点失败 user=%s: %s", user_id, exc)
-        raise TunnelUnavailable("无法查询沙盒状态") from exc
+        raise TunnelUnavailable("电脑端状态查询失败，稍后重试") from exc
     finally:
         await provider.disconnect()
 
     if endpoint is None:
         host_port = getattr(provider, "mobiled_host_port", 0)
         if not host_port:
-            raise TunnelUnavailable("手机隧道服务的端口未发布（沙盒镜像版本过旧或尚未启动）")
-        raise TunnelUnavailable("手机隧道服务尚未就绪，请稍后重试")
+            raise TunnelUnavailable("电脑端还没准备好，打开一次对话后再连")
+        raise TunnelUnavailable("电脑端正在准备，稍等几秒再试")
     return TunnelEndpoint(host_port=endpoint.host_port, token=endpoint.token)
 
 
@@ -115,7 +115,7 @@ async def _build_provider(engine: object, user_id: str) -> _MobiledProvider:
 
     builder = getattr(engine, "_build_sandbox_service_provider", None)
     if builder is None:
-        raise TunnelUnavailable("沙盒服务不可用")
+        raise TunnelUnavailable("电脑端还没准备好，打开一次对话后再连")
     return cast(_MobiledProvider, await asyncio.to_thread(builder, user_id))
 
 
@@ -144,7 +144,7 @@ async def mobiled_request(
             )
     except httpx.HTTPError as exc:
         logger.warning("手机隧道服务不可达 user=%s path=%s: %s", user_id, path, exc)
-        raise TunnelUnavailable("手机隧道服务暂时不可达") from exc
+        raise TunnelUnavailable("电脑端暂时连不上，稍后重试") from exc
 
 
 async def open_tunnel(
@@ -192,14 +192,17 @@ async def open_tunnel(
         reply = await asyncio.wait_for(upstream.recv(), timeout=10)
         payload = reply if isinstance(reply, (bytes, bytearray)) else str(reply).encode()
         if not _hello_accepted(bytes(payload)):
+            # 具体原因（多半是沙盒里的 mobiled 凭据对不上）进日志；手机上只给
+            # 一句能照着做的话——"隧道服务拒绝接入：bad token" 对用户没有意义。
+            logger.warning("沙盒拒绝手机隧道接入：%s", _hello_reason(bytes(payload)))
             await upstream.close()
-            raise TunnelUnavailable("隧道服务拒绝接入：" + _hello_reason(bytes(payload)))
+            raise TunnelUnavailable("电脑端还没准备好，打开一次对话后再连")
         return upstream, bytes(payload)
     except TunnelUnavailable:
         raise
     except (OSError, asyncio.TimeoutError, websockets.WebSocketException) as exc:
         logger.warning("连接手机隧道服务失败 user=%s: %s", user_id, exc)
-        raise TunnelUnavailable("手机隧道服务暂时不可达") from exc
+        raise TunnelUnavailable("电脑端暂时连不上，稍后重试") from exc
 
 
 def _hello_accepted(line: bytes) -> bool:
@@ -298,4 +301,4 @@ async def open_screen_stream(
         )
     except (OSError, asyncio.TimeoutError, websockets.WebSocketException) as exc:
         logger.warning("连接画面推流失败 user=%s: %s", user_id, exc)
-        raise TunnelUnavailable("手机画面服务暂时不可达") from exc
+        raise TunnelUnavailable("画面服务暂时连不上，稍后重试") from exc

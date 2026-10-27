@@ -431,7 +431,9 @@ def test_open_tunnel_reports_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_phone_tunnel, "resolve_endpoint", endpoint)
     monkeypatch.setattr(_phone_tunnel, "internal_websocket", connect)
 
-    with pytest.raises(_phone_tunnel.TunnelUnavailable, match="bad token"):
+    # 手机上要看到的是能照着做的一句话，不是 "bad token" 这种运维细节——
+    # 后者只进日志。
+    with pytest.raises(_phone_tunnel.TunnelUnavailable, match="电脑端"):
         asyncio.run(
             _phone_tunnel.open_tunnel(
                 object(), "u1", serial="SN-1", name="", model="", android_version=""
@@ -522,3 +524,20 @@ def test_connector_config_accepts_relative_and_absolute(tmp_path: Path) -> None:
 
     assert PhoneConnectorConfig(url="/static/app.apk").url == "/static/app.apk"
     assert PhoneConnectorConfig(url="http://10.0.0.5/app.apk").url == "http://10.0.0.5/app.apk"
+
+
+def test_idle_phone_gets_a_reason_instead_of_a_silent_close() -> None:
+    """沙盒没起来时，手机必须收到带原因的拒绝，而不是干等到超时。
+
+    App 那边看到的是 "read reply: 连接被关闭（1000）"——一个看不出原因的失败，
+    而真正的问题（沙盒没起、镜像太旧）明明就在手边。
+    """
+    import json
+
+    from blade_agent.server.routes.mobile_phone_repo import _frame_data, _verdict
+
+    payload = _frame_data(_verdict(False, "沙盒里的手机服务还没连上来"))
+    assert payload[0] == 0, "带帧头，和 hub 的喇叭一致"
+    body = json.loads(payload[1:].decode())
+    assert body["ok"] is False
+    assert "沙盒" in body["error"]
