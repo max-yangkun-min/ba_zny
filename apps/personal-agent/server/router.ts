@@ -213,8 +213,12 @@ export function createRouter(engine: Engine) {
       if (questionId) return questionResult(() => engine.questions.queueAnswer(ctx.owner, questionId, { selections: {}, custom: { 0: input.content.trim() || '请参考我附上的文件。' } }, { requestId: input.requestId, content: input.content, attachments }));
       const main = store.main(ctx.owner);
       store.transaction(() => {
+        store.run("UPDATE messages SET delivery='sent' WHERE id IN (SELECT json_extract(payload,'$.messageId') FROM commands WHERE conversation_id=? AND kind='user' AND status='pending' AND json_type(payload,'$.prepared') IS NULL)", main.id);
+        store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND kind='user' AND status='pending' AND json_type(payload,'$.prepared') IS NULL", main.id);
         store.insertMessage(ctx.owner, 'user', input.content, attachments, { messageId: input.requestId, replyTo: input.replyTo });
-        store.command(ctx.owner, main.id, 'user', { content: input.content, attachments: input.attachments, messageId: input.requestId, replyTo: input.replyTo });
+        const commandId = store.command(ctx.owner, main.id, 'user', { content: input.content, attachments: input.attachments, messageId: input.requestId, replyTo: input.replyTo });
+        const title = store.createConversation(ctx.owner, '活动标题', null, 'title');
+        store.command(ctx.owner, title.id, 'instruction', { content: input.content || attachments.map(f => f.name).join('、'), titleFor: store.ledger.run(commandId)!.activity_id });
         store.event(ctx.owner);
       });
       engine.wake(); return { messageId: input.requestId };
@@ -225,9 +229,10 @@ export function createRouter(engine: Engine) {
       return engine.store.debugEntries(ctx.owner, conversation.id, input.before);
     }),
     workDetail: authenticated.input(z.object({ id: z.uuid() })).query(({ ctx, input }) => {
-      const activity = engine.store.work.activity(ctx.owner, input.id);
+      const ledgerActivity = engine.store.ledger.activity(ctx.owner, input.id);
+      const activity = ledgerActivity ?? engine.store.work.activity(ctx.owner, input.id);
       if (!activity) throw new TRPCError({ code: 'NOT_FOUND', message: '工作不存在' });
-      return { ...activity, steps: engine.store.work.progress(ctx.owner, activity.stepIds), files: activity.fileIds.map(id => engine.store.file(ctx.owner, id)).filter((f): f is NonNullable<typeof f> => !!f), tasks: activity.taskIds.map(id => engine.store.task(ctx.owner, id)).filter((t): t is NonNullable<typeof t> => !!t) };
+      return { ...activity, steps: ledgerActivity ? engine.store.ledger.steps(ctx.owner, input.id) : engine.store.work.progress(ctx.owner, activity.stepIds), files: activity.fileIds.map(id => engine.store.file(ctx.owner, id)).filter((f): f is NonNullable<typeof f> => !!f), tasks: ledgerActivity ? engine.store.ledger.tasks(ctx.owner, input.id) : activity.taskIds.map(id => engine.store.task(ctx.owner, id)).filter((t): t is NonNullable<typeof t> => !!t) };
     }),
     taskProgress: authenticated.input(z.object({ taskId: z.uuid() })).query(({ ctx, input }) => {
       if (!engine.store.task(ctx.owner, input.taskId)) throw new TRPCError({ code: 'NOT_FOUND' });

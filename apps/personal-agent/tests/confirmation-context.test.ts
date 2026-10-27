@@ -1,3 +1,4 @@
+import { toolSource } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -9,7 +10,6 @@ import { Engine } from '../server/engine.js';
 import { createRouter } from '../server/router.js';
 import { Store, type ConversationRow } from '../server/store.js';
 import { conversationTools } from '../server/tools.js';
-import { renderWorkRecords } from '../server/display.js';
 import type { ConfirmationDefinition } from '../shared/types.js';
 import { testConfig } from './support.js';
 
@@ -31,7 +31,8 @@ function setup() {
       prepared.push(content);
       return { sessionId: 'main-ba', requestId: randomUUID(), content, options };
     },
-    sendPrepared: async () => ({ status: 'accepted' }),
+    getDelivery: async () => ({ status: 'unknown' }),
+      sendPrepared: async () => ({ status: 'accepted' }),
   } as unknown as AgentSession;
   engine.blade.connect = async conversationId => {
     assert.equal(conversationId, main.id);
@@ -92,13 +93,13 @@ test('无正文卡片的文字引用、工作记录和工作查询都保留完�
     const messageId = await s.publishWorker({ confirmation });
     const card = s.store.messages('alice').find(message => message.id === messageId)!;
     assert.equal(card.content, '');
-    assertCardContext(renderWorkRecords(s.store.work.records('alice', 0)));
+    assertCardContext(JSON.stringify(s.store.work.records('alice', 0)));
     assert.equal(s.store.messageText('bob', messageId), undefined);
 
-    const display = s.store.createConversation('alice', '工作整理', null, 'display');
+    const display = s.store.main('alice');
     s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'display-ba', display.id);
     const query = conversationTools(s.engine, display).find(tool => tool.name === 'query_work_records')!;
-    const result = await query.handler({ kind: 'message', id: `M${card.sequence}` }, { sessionId: 'display-ba', signal: new AbortController().signal });
+    const result = await query.handler({ kind: 'message', id: `M${card.sequence}` }, { sessionId: 'display-ba', ...toolSource(s.store, display.id), signal: new AbortController().signal });
     assert.equal(result.isError, undefined);
     assertCardContext(result.content.filter(item => item.type === 'text').map(item => item.text).join('\n'));
 

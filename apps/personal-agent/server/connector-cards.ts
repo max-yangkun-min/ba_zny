@@ -39,12 +39,16 @@ export async function completeConnectorCard(engine: Engine, owner: string, messa
     source(engine, owner, card);
     const content = `用户已通过授权卡片完成连接，来源 ${card.name} 已在当前会话启用。请继续用户原来授权的任务；不要重复已完成的业务操作。`;
     engine.store.run('UPDATE connector_cards SET completed=1 WHERE message_id=?', messageId);
-    if (conversation.task_id) {
+    const origin = engine.store.get<{ activity_id: string; command_id: string }>('SELECT activity_id,command_id FROM activity_publications WHERE owner=? AND message_id=?', owner, messageId);
+    const resume = () => {
+      if (!conversation.task_id) return engine.store.command(owner, conversation.id, 'instruction', { content });
       const actionId = engine.goals.taskActionId(owner, conversation.task_id);
-      engine.delegation.append(owner, conversation.task_id, content);
+      const task = engine.delegation.append(owner, conversation.task_id, content);
       if (actionId) engine.goals.bindAction(owner, actionId, conversation.task_id, conversation.id);
-    }
-    else engine.store.command(owner, conversation.id, 'instruction', { content });
+      return task;
+    };
+    if (origin) engine.store.ledger.source.run({ activityId: origin.activity_id, commandId: origin.command_id }, resume);
+    else resume();
     engine.store.event(owner);
   });
   engine.wake();

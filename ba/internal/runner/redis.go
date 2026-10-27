@@ -516,6 +516,12 @@ func (h *RunHandle) Append(ctx context.Context, entry sessions.Entry) (sessions.
 	if h == nil || h.writer == nil {
 		return sessions.Entry{}, errors.New("session is not owned")
 	}
+	if entry.Kind == "message" && h.runID != "" {
+		if entry.Extra == nil {
+			entry.Extra = map[string]json.RawMessage{}
+		}
+		entry.Extra["input_run_id"], _ = json.Marshal(h.runID)
+	}
 	return h.writer.AppendImages(ctx, entry)
 }
 

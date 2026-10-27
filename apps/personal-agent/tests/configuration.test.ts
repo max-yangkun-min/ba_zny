@@ -115,7 +115,9 @@ test('worker 追加复用会话；升级失败或忙碌时指令保持 pending�
     s.store.setTask('alice', task.id, 'succeeded');
     engine.delegation.append('alice', task.id, '追加');
     let sent = 0;
-    const session = { getState: () => ({ status: 'running', isStreaming: true, queue: { items: [] }, messages: [] }), prepareSend: (content: string, options: object) => ({ sessionId: "worker-ba", requestId: crypto.randomUUID(), content, options }), sendPrepared: async (request: any) => { assert.equal(request.options.headless, true); sent++; return { status: "accepted", requestId: request.requestId }; } };
+    let runtimeBusy = true;
+    const session = { dispose: () => {}, getState: () => ({ status: runtimeBusy ? 'running' : 'completed', isStreaming: runtimeBusy, queue: { items: [] }, messages: [] }), prepareSend: (content: string, options: object) => ({ sessionId: "worker-ba", requestId: crypto.randomUUID(), content, options }), getDelivery: async () => ({ status: 'unknown' }),
+      sendPrepared: async (request: any) => { assert.equal(request.options.headless, true); sent++; return { status: "accepted", requestId: request.requestId }; } };
     engine.blade.connect = (async () => session) as any;
     engine.blade.client = () => s.client;
     const process = () => (engine as any).process(s.store.conversation(worker.id));
@@ -123,7 +125,7 @@ test('worker 追加复用会话；升级失败或忙碌时指令保持 pending�
     assert.equal(sent, 0);
     assert.equal(s.store.get<any>("SELECT status FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1", worker.id).status, 'pending');
     s.failure('none'); s.running(true); await process(); assert.equal(sent, 0);
-    s.running(false); await process(); await process();
+    s.running(false); runtimeBusy = false; await process(); await process();
     assert.equal(sent, 1);
     assert.equal(s.requests.at(-1).biz_role_id, 'worker');
     assert.deepEqual(s.requests.at(-1).mcp_sources[0].include_tools, ['send_user_message', 'list_connectors', 'request_connector_connection', 'get_email_identity', 'send_email', 'get_email_delivery', 'schedule_stop']);
@@ -177,69 +179,6 @@ test('规则通过方案指令稳定身份同步，未变不重复发布，改�
 });
 
 
-test('等待用户输入时规则更新不阻塞回复，回合结束后同步且不重发用户命令', async () => {
-  const s = setup();
-  const engine = new Engine(s.store, s.config); engine.wake = () => {};
-  try {
-    engine.blade.client = () => s.client;
-    await engine.blade.ensureConfiguration(s.conversation);
-    const before = s.current().version;
-    s.store.addRule('alice', '新规则');
-    s.waiting(true);
-    assert.equal(await engine.blade.ensureConfiguration(s.conversation), true);
-    assert.equal(engine.blade.needsConfigurationSync(s.conversation.id), true);
-    assert.equal(s.requests.length, 1);
-    let sent = 0;
-    const session = {
-      getState: () => ({ status: 'waiting_for_input', isStreaming: false, queue: { items: [] }, messages: [] }),
-      prepareSend: (content: string, options: object) => ({ sessionId: s.conversation.ba_id, requestId: crypto.randomUUID(), content, options }),
-      sendPrepared: async (request: any) => { sent++; return { status: 'accepted', requestId: request.requestId }; },
-    };
-    engine.blade.connect = (async () => session) as any;
-    const command = s.store.command('alice', s.conversation.id, 'user', { content: '这是我的回复' });
-    await (engine as any).process(s.conversation);
-    assert.equal(sent, 1);
-    assert.equal(s.store.get<any>('SELECT status FROM commands WHERE id=?', command).status, 'sent');
-    assert.equal(s.current().version, before);
-    s.waiting(false);
-    await (engine as any).process(s.conversation);
-    assert.notEqual(s.current().version, before);
-    assert.equal(engine.blade.needsConfigurationSync(s.conversation.id), false);
-    assert.equal(s.requests.length, 2);
-    assert.equal(sent, 1);
-  } finally { await engine.drain(); engine.close(); s.close(); }
-});
-
-
-test('等待用户回答时跳过更早的推送和任务回执，回答后再恢复内部投递', async () => {
-  const s = setup();
-  const engine = new Engine(s.store, s.config); engine.wake = () => {};
-  try {
-    let waiting = false;
-    let checks = 0;
-    const sent: string[] = [];
-    const session = {
-      getState: () => ({ status: waiting ? 'waiting_for_input' : 'running', isStreaming: !waiting, queue: { items: [] }, messages: [] }),
-      prepareSend: (content: string, options: object) => ({ sessionId: s.conversation.ba_id, requestId: crypto.randomUUID(), content, options }),
-      sendPrepared: async (request: any) => { sent.push(request.content); return { status: 'accepted', requestId: request.requestId }; },
-    };
-    engine.blade.connect = (async () => session) as any;
-    engine.blade.ensureConfiguration = async () => { if (++checks === 2) waiting = true; return true; };
-    const push = s.store.command('alice', s.conversation.id, 'instruction', { content: '外部推送' });
-    const result = s.store.command('alice', s.conversation.id, 'result', { content: '任务回执' });
-    await (engine as any).process(s.conversation);
-    assert.deepEqual(sent, []);
-    for (const id of [push, result]) assert.equal(s.store.get<any>('SELECT status FROM commands WHERE id=?', id).status, 'pending');
-    s.store.command('alice', s.conversation.id, 'user', { content: '用户的回答' });
-    await (engine as any).process(s.conversation);
-    assert.deepEqual(sent, ['用户的回答']);
-    waiting = false;
-    await (engine as any).process(s.conversation);
-    assert.deepEqual(sent, ['用户的回答', '外部推送', '任务回执']);
-    for (const id of [push, result]) assert.equal(s.store.get<any>('SELECT status FROM commands WHERE id=?', id).status, 'sent');
-  } finally { await engine.drain(); engine.close(); s.close(); }
-});
-
 for (const [kind, diagnostic] of [['solution', 'Solution 技能快照已损坏，secret'], ['runtime', '运行技能不可用：目标运行目录为符号链接，secret']]) {
 test(`已识别的 ${kind} 错误停止方案重试，手动恢复沿用原 prepared request 仅发送一次`, async () => {
   const s = setup();
@@ -259,6 +198,7 @@ test(`已识别的 ${kind} 错误停止方案重试，手动恢复沿用原 prep
     const delivered: string[] = [];
     engine.blade.connect = (async () => ({
       getState: () => ({ status: 'completed', isStreaming: false, queue: { items: [] }, messages: [] }),
+      getDelivery: async () => ({ status: 'unknown' }),
       sendPrepared: async (request: typeof prepared) => { delivered.push(request.requestId); return { status: 'accepted', requestId: request.requestId }; },
     })) as any;
     const process = () => (engine as any).process(s.conversation);

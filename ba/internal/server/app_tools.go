@@ -42,7 +42,7 @@ func appToolConnector(gateway *apprpc.Gateway, next sessionmcp.Connector) sessio
 						arguments = json.RawMessage(`{}`)
 					}
 					var result mcp.CallToolResult
-					err := gateway.Call(ctx, id.UserID, endpoint.Host, admitted.BearerToken, method, map[string]any{"name": params.Name, "arguments": arguments, "sessionId": id.SessionID}, &result)
+					err := gateway.Call(ctx, id.UserID, endpoint.Host, admitted.BearerToken, method, map[string]any{"name": params.Name, "arguments": arguments, "sessionId": id.SessionID, "executionId": params.Meta["executionId"], "requestId": params.Meta["requestId"], "toolCallId": params.Meta["toolCallId"]}, &result)
 					return &result, err
 				default:
 					return next(ctx, method, request)

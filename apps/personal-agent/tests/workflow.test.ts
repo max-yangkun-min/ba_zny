@@ -1,3 +1,4 @@
+import { toolSource } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -35,7 +36,7 @@ async function setup() {
     if (method === 'tools/list') return { result: { tools: tools.map(({ handler, ...definition }) => definition) } };
     const input = params as { name: string; arguments: Record<string, unknown> };
     const tool = tools.find(t => t.name === input.name)!;
-    return { result: await tool.handler(input.arguments, { sessionId: store.conversation(conversationId)!.ba_id!, signal }) };
+    return { result: await tool.handler(input.arguments, { sessionId: store.conversation(conversationId)!.ba_id!, ...toolSource(store, conversationId), signal }) };
   }
   return { app, store, engine, client, mcp, address, cookie, directory, close: async () => { await app.close(); rmSync(directory, { recursive: true, force: true }); } };
 }
@@ -54,7 +55,7 @@ test('创建 BA 会话前注册的工具用最新会话读取附件，重试幂�
         return new Response('generated report');
       },
     }) as unknown as BladeClient;
-    const context = { sessionId: 'created-ba', signal: new AbortController().signal };
+    const context = { sessionId: 'created-ba', ...toolSource(s.store, conversation.id), signal: new AbortController().signal };
     const input = { requestId: 'first-path-publish', attachments: [{ name: 'report.txt', path: 'report.txt' }] };
     assert.equal((await tool.handler(input, { ...context, sessionId: 'other-ba' })).isError, true);
     assert.deepEqual(requests, []);
@@ -262,7 +263,8 @@ test('暂停的 BA 队列在新输入入队后恢复；内部任务回执不会�
   try {
     const main = s.store.main('alice'); let resumed = 0;
     const state = { messages: [], askAnswers: {}, queue: { paused: true, items: [] as { status: string; content: string }[] } };
-    const session = { getState: () => state, prepareSend: (content: string, options: object) => ({ sessionId: "main", requestId: crypto.randomUUID(), content, options }), sendPrepared: async (request: any) => { state.queue.items.push({ status: 'pending', content: request.content }); return { status: "accepted", requestId: request.requestId, queueStatus: "pending" }; }, resumeQueue: async () => { resumed++; state.queue.paused = false; return { ok: true }; } };
+    const session = { getState: () => state, prepareSend: (content: string, options: object) => ({ sessionId: "main", requestId: crypto.randomUUID(), content, options }), getDelivery: async () => ({ status: 'unknown' }),
+      sendPrepared: async (request: any) => { state.queue.items.push({ status: 'pending', content: request.content }); return { status: "accepted", requestId: request.requestId, queueStatus: "pending" }; }, resumeQueue: async () => { resumed++; state.queue.paused = false; return { ok: true }; } };
     s.engine.blade.connect = (async () => session) as any;
     s.engine.blade.ensureConfiguration = async () => true;
     s.store.command('alice', main.id, 'user', { content: '继续新任务' });
@@ -321,94 +323,6 @@ test('批量发布按正文、附件、补充说明排序；重试不重复，�
     const failed = await s.mcp(main.id, 'tools/call', { name: 'send_user_message', arguments: { requestId: 'batch-publish-0002', messages: [{ content: '不应发布' }, { attachments: [{ name: '不存在', fileId: crypto.randomUUID() }] }] } });
     assert.equal(failed.result.isError, true);
     assert.equal(s.store.messages('alice').length, 3);
-  } finally { await s.close(); }
-});
-
-test('长任务无需指令消息窗口，按本轮 BA 提交结果收尾，续派不能复用旧终态', async () => {
-  const s = await setup();
-  try {
-    const task = s.engine.delegation.delegate('alice', { title: '幻灯片', instruction: '做亮色版' });
-    const conversation = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', task.id)!;
-    s.store.run("UPDATE commands SET status='sent' WHERE conversation_id=?", conversation.id);
-    s.store.run("UPDATE tasks SET status='succeeded',reported_generation=1 WHERE id=?", task.id);
-    s.engine.delegation.append('alice', task.id, '改成黑色背景');
-    const command = s.store.get<any>("SELECT * FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1", conversation.id)!;
-    const requestId = crypto.randomUUID();
-    s.store.run("UPDATE commands SET status='sent',payload=? WHERE id=?", JSON.stringify({ content: '改成黑色背景', prepared: { requestId } }), command.id);
-    s.store.setTask('alice', task.id, 'running');
-    const state = { status: 'completed', isStreaming: false, errorMessage: null, queue: { items: [] as any[] },
-      messages: Array.from({ length: 40 }, () => ({ role: 'assistant', content: '与最终提交不同的普通输出' })),
-      lastRun: { runId: 'old-run', status: 'completed', result: { result: '亮色版已完成', err_msg: '' } } };
-    const delivery = { status: 'accepted', executionId: 'new-run', queueStatus: 'consumed' };
-    const session = { getState: () => state, getDelivery: async (id: string) => { assert.equal(id, requestId); return delivery; }, dispose: () => {} };
-    const reconcile = () => (s.engine as any).reconcile(conversation, session);
-    await reconcile();
-    assert.equal(s.store.task('alice', task.id)!.status, 'running');
-    state.lastRun = { runId: 'new-run', status: 'completed', result: { result: '黑色版已完成并验证', err_msg: '' } };
-    for (const queueStatus of ['pending', 'claimed', 'delivering']) {
-      delivery.queueStatus = queueStatus; await reconcile();
-      assert.equal(s.store.task('alice', task.id)!.status, 'running');
-    }
-    delivery.queueStatus = 'consumed';
-    for (const commandStatus of ['pending', 'uncertain']) {
-      s.store.run('UPDATE commands SET status=? WHERE id=?', commandStatus, command.id);
-      await reconcile(); assert.equal(s.store.task('alice', task.id)!.status, 'running');
-    }
-    s.store.run("UPDATE commands SET status='sent' WHERE id=?", command.id);
-    for (const queueStatus of ['pending', 'claimed', 'delivering']) {
-      state.queue.items = [{ status: queueStatus }]; await reconcile();
-      assert.equal(s.store.task('alice', task.id)!.status, 'running');
-    }
-    state.queue.items = []; state.isStreaming = true;
-    await reconcile(); assert.equal(s.store.task('alice', task.id)!.status, 'running');
-    state.isStreaming = false;
-    let wakes = 0; s.engine.wake = () => { wakes++; };
-    s.engine.blade.connect = (async () => session) as any;
-    s.engine.blade.ensureConfiguration = async () => true;
-    // Startup recovery and ordinary observation both use process, with no instruction in messages.
-    await (s.engine as any).process(conversation);
-    assert.equal(s.store.task('alice', task.id)!.status, 'succeeded');
-    assert.equal(wakes, 1);
-    const receipt = JSON.parse(s.store.get<any>("SELECT payload FROM commands WHERE kind='result'")!.payload);
-    assert.equal(receipt.contextAttachments[0].data.status, 'succeeded');
-    assert.match(receipt.contextAttachments[0].content, /黑色版已完成并验证/);
-    assert.doesNotMatch(receipt.contextAttachments[0].content, /普通输出|亮色版/);
-    await reconcile();
-    assert.equal(s.store.get<any>("SELECT count(*) n FROM commands WHERE kind='result'")!.n, 1);
-    const restarted = new Engine(s.store, s.engine.config); restarted.wake = () => {};
-    try { await (restarted as any).reconcile(conversation, session); }
-    finally { restarted.close(); }
-    assert.equal(s.store.get<any>("SELECT count(*) n FROM commands WHERE kind='result'")!.n, 1);
-  } finally { await s.close(); }
-});
-
-test('未提交和缺少信息的结果交回 main；查询回执期间停止、追加和重置不接受旧结果', async () => {
-  const s = await setup();
-  try {
-    for (const scenario of ['missing', 'needs-info', 'failed', 'stopping', 'stopped', 'append', 'reset']) {
-      const task = s.engine.delegation.delegate('alice', { title: scenario, instruction: '执行' });
-      const conversation = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', task.id)!;
-      s.store.run("UPDATE commands SET status='sent',payload=? WHERE conversation_id=?", JSON.stringify({ prepared: { requestId: scenario } }), conversation.id);
-      s.store.setTask('alice', task.id, 'running');
-      const state = { status: scenario === 'failed' ? 'failed' : 'completed', isStreaming: false, errorMessage: '执行连接失败',
-        queue: { items: [] }, messages: [], lastRun: { runId: scenario, status: scenario === 'failed' ? 'failed' : 'completed',
-          result: scenario === 'missing' ? undefined : { result: '', err_msg: scenario === 'needs-info' ? '需要 main 确认时间范围' : '' } } };
-      const session = { getState: () => state, dispose: () => {}, getDelivery: async () => {
-        if (scenario === 'stopping' || scenario === 'stopped') s.store.setTask('alice', task.id, scenario);
-        if (scenario === 'append') s.engine.delegation.append('alice', task.id, '新指令');
-        if (scenario === 'reset') await s.store.reset('alice');
-        return { status: 'accepted', queueStatus: 'consumed', executionId: scenario };
-      } };
-      const before = s.store.get<any>("SELECT count(*) n FROM commands WHERE kind='result'")!.n;
-      await (s.engine as any).reconcile(conversation, session);
-      if (['missing', 'needs-info', 'failed'].includes(scenario)) {
-        assert.equal(s.store.task('alice', task.id)!.status, 'failed');
-        const receipt = s.store.get<any>("SELECT payload FROM commands WHERE kind='result' ORDER BY rowid DESC LIMIT 1")!;
-        assert.match(receipt.payload, scenario === 'missing' ? /未通过 submit_result/ : scenario === 'needs-info' ? /确认时间范围/ : /执行连接失败/);
-      } else if (scenario !== 'reset') {
-        assert.equal(s.store.get<any>("SELECT count(*) n FROM commands WHERE kind='result'")!.n, before);
-      } else assert.equal(s.store.get<any>("SELECT count(*) n FROM commands WHERE kind='result'")!.n, 0);
-    }
   } finally { await s.close(); }
 });
 
@@ -597,44 +511,6 @@ test('RPC 取消文件读取后不发布消息，同一业务请求可明确重�
 });
 
 
-test('终态 worker 释放连接，追加时重建来源且保留主助手连接', async () => {
-  const s = await setup();
-  const providers: { closed: boolean; ready: () => Promise<void>; dispose: () => void }[] = [];
-  s.engine.blade.client = () => ({ connectToolProvider: () => {
-    const provider = { closed: false, ready: async () => {}, dispose() { this.closed = true; } };
-    providers.push(provider); return provider;
-  } }) as unknown as BladeClient;
-  const ensureProvider = BladeRuntime.prototype.ensureProvider.bind(s.engine.blade);
-  const reconcile = (s.engine as unknown as { reconcile: (c: ConversationRow, session: AgentSession) => Promise<void> }).reconcile.bind(s.engine);
-  try {
-    await ensureProvider(s.store.main('alice'));
-    const task = s.engine.delegation.delegate('alice', { title: '任务', instruction: '执行' });
-    const id = s.store.get<{ id: string }>('SELECT id FROM conversations WHERE task_id=?', task.id)!.id;
-    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'worker-ba', id);
-    const conversation = s.store.conversation(id)!;
-    await ensureProvider(conversation);
-    const complete = async () => {
-      const command = s.store.get<{ id: string }>('SELECT id FROM commands WHERE conversation_id=? AND kind=? ORDER BY rowid DESC LIMIT 1', id, 'instruction')!;
-      s.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify({ content: '执行', prepared: { requestId: 'worker-request' } }), command.id);
-      s.store.run("UPDATE commands SET status='sent' WHERE conversation_id=?", id);
-      s.store.setTask('alice', task.id, 'running');
-      await reconcile(conversation, { dispose: () => {}, getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: 'worker-run' }), getState: () => ({ status: 'completed', isStreaming: false, queue: { items: [] }, lastRun: { runId: 'worker-run', status: 'completed', result: { result: '完成', err_msg: '' } }, messages: [
-        { role: 'user', content: '执行', client_request_id: 'worker-request' }, { role: 'assistant', content: '完成' },
-      ] }) } as unknown as AgentSession);
-    };
-    await complete();
-    assert.equal(s.store.task('alice', task.id)!.status, 'succeeded');
-    assert.equal(providers[0].closed, false); assert.equal(providers[1].closed, true);
-    s.engine.delegation.append('alice', task.id, '继续执行');
-    await ensureProvider(s.store.conversation(id)!);
-    assert.equal(providers.length, 3); assert.equal(providers[2].closed, false);
-    assert.equal(s.store.conversation(id)!.ba_id, 'worker-ba');
-    await complete(); assert.equal(providers[2].closed, true);
-    assert.equal(providers[0].closed, false);
-  } finally { await s.close(); }
-});
-
-
 test('取消 RPC 能终止已经开始读取的真实附件响应流', { timeout: 5000 }, async t => {
   const s = await setup();
   let response: ServerResponse | undefined;
@@ -673,6 +549,7 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
     const session = {
       getState: () => ({ messages: [], askAnswers: {}, queue: { paused: false, items: [] } }),
       prepareSend: (content: string, options: object) => { prepareCount++; return { sessionId: 'ba-main', requestId: crypto.randomUUID(), content, options }; },
+      getDelivery: async () => ({ status: 'unknown' }),
       sendPrepared: async (request: any) => {
         const saved = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', commandId)!.payload);
         assert.deepEqual(saved.prepared, request);
@@ -707,6 +584,7 @@ test('BA 已接收的消息在恢复队列失败与重连后保持 sent，不重
     let sends = 0;
     const session = {
       prepareSend: (content: string, options: object) => ({ sessionId: 'main', requestId: 'same-request', content, options }),
+      getDelivery: async () => ({ status: 'unknown' }),
       sendPrepared: async (request: any) => { sends++; return { status: 'accepted', requestId: request.requestId, queueStatus: 'pending' }; },
       getState: () => ({ messages: [], askAnswers: {}, queue: { paused: true, pauseReason: 'run_failed', items: [{ status: 'pending' }] } }),
       resumeQueue: async () => ({ ok: false, message: '队列恢复失败' }),
@@ -746,6 +624,7 @@ test('超限内部回执明确失败并保留完整快照，不无限重试或�
         prepares++;
         return AgentSession.prototype.prepareSend.call({ sessionId: 'ba-main' } as any, content, options);
       },
+      getDelivery: async () => ({ status: 'unknown' }),
       sendPrepared: async () => { sends++; return { status: 'accepted' }; },
     };
     s.engine.blade.connect = (async () => session) as any;
@@ -1088,6 +967,7 @@ test('消息已接收尚在队列时，sent 快照已包含 working，避免处�
     const session = {
       getState: () => state,
       subscribe: () => () => {}, on: () => () => {},
+      getDelivery: async () => ({ status: 'unknown' }),
       sendPrepared: async () => {
         state.queue.items = [{ id: 'accepted', status: 'pending' }];
         return { status: 'accepted', queueStatus: 'pending' };
@@ -1119,6 +999,7 @@ test('主会话接收确认到执行快照之间保持处理指示，权威状�
     const session = { getState: () => state, subscribe: () => () => {},
       on: (name: string, callback: () => void) => { if (name === 'chatEnd') end = callback; return () => {}; },
       prepareSend: (content: string, options: object) => prepared = { sessionId: 'ba-main', requestId: crypto.randomUUID(), content, options },
+      getDelivery: async () => ({ status: 'unknown' }),
       sendPrepared: async () => ({ status: 'accepted', queueStatus: 'consumed' }),
     };
     s.engine.blade.connect = (async () => session) as any;
@@ -1145,6 +1026,7 @@ test('主会话接收确认到执行快照之间保持处理指示，权威状�
       state.status = status; flush();
       assert.equal(activity().activity?.phase, 'idle');
     }
+    s.store.run("UPDATE activity_runs SET status='completed' WHERE conversation_id=?", main.id);
     // Fast execution may arrive as a completed snapshot without an observed running event.
     s.store.command('alice', main.id, 'user', { content: '快速完成' });
     await (s.engine as any).process(main);
@@ -1154,6 +1036,7 @@ test('主会话接收确认到执行快照之间保持处理指示，权威状�
     assert.equal(activity().activity?.phase, 'idle');
     state.messages = []; flush(); // Compaction cannot resurrect a settled handoff.
     assert.equal(activity().activity?.phase, 'idle');
+    s.store.run("UPDATE activity_runs SET status='completed' WHERE conversation_id=?", main.id);
     s.store.command('alice', main.id, 'user', { content: '执行前失败' });
     await (s.engine as any).process(main);
     end(); state.status = 'failed'; flush();

@@ -1,3 +1,4 @@
+import { toolSource } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -31,9 +32,10 @@ function setup() {
     const task = taskId ? engine.delegation.delegate(owner, { title: '任务', instruction: '发邮件' }) : null;
     const conversation = task ? store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', task.id)! : store.main(owner);
     store.run('UPDATE conversations SET ba_id=? WHERE id=?', `ba-${conversation.id}`, conversation.id);
+    const invocation = toolSource(store, conversation.id);
     const registered = conversationTools(engine, conversation);
     return { conversation, async call(name: string, input: Record<string, unknown>, sessionId = `ba-${conversation.id}`) {
-      const result = await registered.find(tool => tool.name === name)!.handler(input, { signal: new AbortController().signal, sessionId });
+      const result = await registered.find(tool => tool.name === name)!.handler(input, { signal: new AbortController().signal, ...invocation, sessionId });
       return { ...result, value: result.structuredContent as Record<string, unknown> | undefined };
     } };
   };

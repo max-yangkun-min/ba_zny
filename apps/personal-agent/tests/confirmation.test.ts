@@ -1,3 +1,4 @@
+import { toolSource } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -71,7 +72,7 @@ test('旧确认提交接口和发布参数退役，消息发布继续保持普�
     const tool = conversationTools(s.engine, conversation).find(tool => tool.name === 'send_user_message')!;
     const properties = (tool.inputSchema as { properties: Record<string, unknown> }).properties;
     assert.equal('confirmation' in properties, false);
-    const publish = (input: Record<string, unknown>) => tool.handler(input, { sessionId, signal: new AbortController().signal });
+    const publish = (input: Record<string, unknown>) => tool.handler(input, { sessionId, ...toolSource(s.store, conversation.id), signal: new AbortController().signal });
     const input = { requestId: 'plain-history-publish', content: '普通交付正文', confirmation: { title: '旧参数不再创建卡片' } };
     const first = await publish(input);
     assert.equal(first.isError, undefined);

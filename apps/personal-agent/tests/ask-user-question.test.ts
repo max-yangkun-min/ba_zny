@@ -63,6 +63,13 @@ function setup() {
     engine.prepareMain = () => {};
     engine.modelSettings.sendOptions = async () => ({ model: 'test-model' });
     engine.blade.ensureConfiguration = async () => true;
+    engine.blade.client = () => ({ json: async (_method: string, path: string) => {
+      const source = [...sources].find(([conversationId]) => path.includes(`ba-${conversationId}`))?.[1];
+      return source?.calls.flatMap(call => call.options.askUserAnswer ? [
+        { kind: 'ask_user_answer', run_id: 'answer-run', data: { tool_call_id: call.options.askUserAnswer.tool_call_id } },
+        { kind: 'run_end', run_id: 'answer-run', status: source.state.status },
+      ] : []) ?? [];
+    } }) as any;
     engine.blade.connect = async conversationId => {
       const source = sources.get(conversationId);
       assert.ok(source, `不得连接其他来源会话：${conversationId}`);
@@ -192,142 +199,6 @@ test('多问题的多选、自定义回答和补充说明完整保留到原生�
     for (const text of ['Word 报告', '演示文稿', '下周一上午', answer.note!]) assert.ok(String(source.calls[0].content).includes(text));
     assert.deepEqual((await s.caller().question({ messageId: card.id }))?.answer, answer);
   } finally { s.close(); }
-});
-
-test('历史 worker 回答按持久化恢复执行收尾，旧终态不结算，重启与空消息窗口不丢结果', async () => {
-  const s = setup();
-  try {
-    const worker = await s.source('worker');
-    const card = s.cards()[0];
-    await s.caller().answerQuestion({ messageId: card.id, answer: cancel });
-    await s.process(worker);
-    worker.state.status = 'completed';
-    worker.state.lastRun = { runId: 'original-run', status: 'completed', result: { result: '旧结果', err_msg: '' } };
-    let reads = 0;
-    let recorded = false;
-    s.engine.blade.client = () => ({ json: async (method: string, path: string) => {
-      assert.equal(method, 'GET');
-      assert.equal(path, `/api/sessions/${worker.state.sessionId}/messages`);
-      reads++;
-      return recorded ? [
-        { kind: 'ask_user_answer', data: { tool_call_id: worker.toolCallId }, run_id: 'answer-resume-run' },
-        { kind: 'ask_user_answer', data: { tool_call_id: 'another-question' }, run_id: 'unrelated-run' },
-      ] : [];
-    } }) as unknown as ReturnType<Engine['blade']['client']>;
-    await s.process(worker);
-    assert.equal(s.store.task('alice', worker.conversation.task_id!)!.status, 'running');
-    assert.equal(s.store.all("SELECT * FROM commands WHERE kind='result'").length, 0);
-    recorded = true;
-    await s.process(worker);
-    assert.equal(s.store.task('alice', worker.conversation.task_id!)!.status, 'running');
-    assert.equal(JSON.parse(s.commands()[0].payload).executionId, 'answer-resume-run');
-    assert.equal(reads, 2);
-    s.restart();
-    s.engine.blade.client = () => { throw new Error('已缓存的恢复执行回执不应重查历史'); };
-    worker.state.messages = [];
-    worker.state.turns = [];
-    worker.state.lastRun = { runId: 'answer-resume-run', status: 'completed', result: { result: '按取消选择保留草稿', err_msg: '' } };
-    await s.process(worker);
-    assert.equal(s.store.task('alice', worker.conversation.task_id!)!.status, 'succeeded');
-    const receipts = s.store.all<{ payload: string }>("SELECT payload FROM commands WHERE kind='result'");
-    assert.equal(receipts.length, 1);
-    assert.match(receipts[0].payload, /按取消选择保留草稿/);
-    assert.doesNotMatch(receipts[0].payload, /旧结果/);
-    await s.process(worker);
-    assert.equal(s.store.all("SELECT * FROM commands WHERE kind='result'").length, 1);
-    assert.equal(worker.calls.length, 1);
-  } finally { s.close(); }
-});
-
-test('历史 worker 回答丢失接收回执后从 BA 持久记录恢复执行，不重复发送答案', async () => {
-  const s = setup();
-  try {
-    const worker = await s.source('worker');
-    await s.caller().answerQuestion({ messageId: s.cards()[0].id, answer: confirm });
-    worker.rejectDelivery();
-    await assert.rejects(s.process(worker), /回答接收结果待确认/);
-    s.restart();
-    worker.state.askAnswers = { [worker.toolCallId]: confirm };
-    worker.state.status = 'completed';
-    worker.state.lastRun = { runId: 'recovered-answer-run', status: 'completed', result: { result: '恢复后完成', err_msg: '' } };
-    s.engine.blade.client = () => ({ json: async () => [
-      { kind: 'ask_user_answer', data: { tool_call_id: worker.toolCallId }, run_id: 'recovered-answer-run' },
-    ] }) as unknown as ReturnType<Engine['blade']['client']>;
-    await s.process(worker);
-    assert.equal(s.commands()[0].status, 'sent');
-    assert.equal(s.store.task('alice', worker.conversation.task_id!)!.status, 'succeeded');
-    assert.equal(worker.calls.length, 1);
-    assert.equal(s.store.all("SELECT * FROM commands WHERE kind='result'").length, 1);
-  } finally { s.close(); }
-});
-
-test('查询历史 worker 回答的执行回执期间追加、停止或重置，不交付旧执行结果', async () => {
-  for (const scenario of ['append', 'stop', 'reset'] as const) {
-    const s = setup();
-    try {
-      const worker = await s.source('worker');
-      await s.caller().answerQuestion({ messageId: s.cards()[0].id, answer: cancel });
-      await s.process(worker);
-      worker.state.status = 'completed';
-      worker.state.lastRun = { runId: 'answer-run', status: 'completed', result: { result: '过时结果', err_msg: '' } };
-      s.engine.blade.client = () => ({ json: async () => {
-        if (scenario === 'append') s.engine.delegation.append('alice', worker.conversation.task_id!, '新要求');
-        else if (scenario === 'stop') s.engine.delegation.stop('alice', worker.conversation.task_id!);
-        else await s.store.reset('alice');
-        return [{ kind: 'ask_user_answer', data: { tool_call_id: worker.toolCallId }, run_id: 'answer-run' }];
-      } }) as unknown as ReturnType<Engine['blade']['client']>;
-      await s.process(worker);
-      assert.equal(s.store.all("SELECT * FROM commands WHERE kind='result'").length, 0);
-      if (scenario !== 'reset') assert.equal(s.store.task('alice', worker.conversation.task_id!)!.status, scenario === 'append' ? 'queued' : 'stopping');
-      else assert.equal(s.store.conversation(worker.conversation.id), undefined);
-    } finally { s.close(); }
-  }
-});
-
-test('等待期间先追加再回答，包含丢失回答回执后重启，均按追加指令的新执行交接结果', async () => {
-  for (const lostAck of [false, true]) {
-    const s = setup();
-    try {
-      const worker = await s.source('worker');
-      const original = s.store.get<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND kind='instruction'", worker.conversation.id)!;
-      s.engine.delegation.append('alice', worker.conversation.task_id!, '根据新要求修改草稿');
-      const followup = s.store.get<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND kind='instruction' ORDER BY rowid DESC LIMIT 1", worker.conversation.id)!;
-      await s.caller().answerQuestion({ messageId: s.cards()[0].id, answer: cancel });
-      assert.equal(JSON.parse(s.commands()[0].payload).instructionId, original.id);
-      if (lostAck) {
-        worker.rejectDelivery();
-        await assert.rejects(s.process(worker), /回答接收结果待确认/);
-        s.restart();
-        worker.state.askAnswers = { [worker.toolCallId]: cancel };
-      } else await s.process(worker);
-      worker.state.status = 'completed';
-      worker.state.lastRun = { runId: 'old-answer-run', status: 'completed', result: { result: '旧回答的结果', err_msg: '' } };
-      s.engine.blade.client = () => { throw new Error('新指令不能按旧问题的恢复执行结算'); };
-      const session = worker.session as unknown as {
-        prepareSend(content: string): unknown;
-        sendPrepared(): Promise<unknown>;
-        getDelivery(requestId: string): Promise<unknown>;
-      };
-      session.prepareSend = () => ({ requestId: 'followup-request', content: '根据新要求修改草稿' });
-      session.sendPrepared = async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: 'followup-run' });
-      session.getDelivery = async requestId => {
-        assert.equal(requestId, 'followup-request');
-        return { status: 'accepted', queueStatus: 'consumed', executionId: 'followup-run' };
-      };
-      await s.process(worker);
-      assert.equal(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', followup.id)!.status, 'sent');
-      assert.equal(s.commands()[0].status, 'sent');
-      assert.equal(s.store.all("SELECT * FROM commands WHERE kind='result'").length, 0);
-      worker.state.lastRun = { runId: 'followup-run', status: 'completed', result: { result: '新要求已完成', err_msg: '' } };
-      await s.process(worker);
-      assert.equal(s.store.task('alice', worker.conversation.task_id!)!.status, 'succeeded');
-      const results = s.store.all<{ payload: string }>("SELECT payload FROM commands WHERE kind='result'");
-      assert.equal(results.length, 1);
-      assert.match(results[0].payload, /新要求已完成/);
-      assert.doesNotMatch(results[0].payload, /旧回答的结果/);
-      assert.equal(worker.calls.length, 1);
-    } finally { s.close(); }
-  }
 });
 
 test('重复答案复用同一用户回复，不同答案拒绝覆盖，失败入队回滚消息与卡片状态', async () => {

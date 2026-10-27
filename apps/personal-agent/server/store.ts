@@ -1,4 +1,5 @@
 import { hasBrowserToolUse } from './browser-use.js';
+import { Ledger } from './ledger.js';
 import { WorkStore } from './work-store.js';
 import { type Config } from './config.js';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
@@ -27,7 +28,7 @@ function checkRulesSize(rules: Pick<Rule, 'text'>[]) {
 export const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 export interface ConversationRow {
   id: string; owner: string; task_id: string | null; title: string; ba_id: string | null;
-  role: 'main' | 'worker' | 'display' | 'proactive';
+  role: 'main' | 'worker' | 'display' | 'proactive' | 'title';
   status: string; error: string | null; capability_hash: string; capability: string; created_at: string;
 }
 export interface Rule {
@@ -66,6 +67,7 @@ export class Store {
   readonly changes = new EventEmitter();
   readonly filesDir: string;
   readonly work: WorkStore;
+  readonly ledger: Ledger;
   private key: Buffer;
   constructor(readonly directory: string, private config: Pick<Config, 'baUrl'>) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -271,6 +273,7 @@ export class Store {
       });
     }
     this.work = new WorkStore(this);
+    this.ledger = new Ledger(this);
     this.changes.setMaxListeners(0);
   }
   private statement(sql: string) {
@@ -281,10 +284,14 @@ export class Store {
   run(sql: string, ...values: (string | number | null)[]) { return this.statement(sql).run(...values); }
   get<T>(sql: string, ...values: (string | number | null)[]): T | undefined { return this.statement(sql).get(...values) as T | undefined; }
   all<T>(sql: string, ...values: (string | number | null)[]): T[] { return this.statement(sql).all(...values) as T[]; }
+  private transactionOpen = false;
+  get inTransaction() { return this.transactionOpen; }
   transaction<T>(fn: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
+    this.transactionOpen = true;
     try { const value = fn(); this.db.exec('COMMIT'); return value; }
     catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    finally { this.transactionOpen = false; }
   }
   encrypt(value: string) {
     const nonce = randomBytes(12); const cipher = createCipheriv('aes-256-gcm', this.key, nonce);
@@ -331,7 +338,7 @@ export class Store {
     const main = this.transaction(() => {
       this.run('DELETE FROM tool_receipts WHERE conversation_id IN (SELECT id FROM conversations WHERE owner=?)', owner);
       this.run('UPDATE connector_authorizations SET expires=0 WHERE owner=?', owner);
-      for (const table of [ 'proactive_state', 'goal_action_tasks', 'goal_actions', 'goal_events', 'goals', 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
+      for (const table of [ 'activity_steps', 'activity_publications', 'activity_runs', 'activity_threads', 'proactive_state', 'goal_action_tasks', 'goal_actions', 'goal_events', 'goals', 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
       return this.main(owner);
     });
     await Promise.all(files.map(async file => {
@@ -385,13 +392,18 @@ export class Store {
       this.run('INSERT INTO ask_user_questions(message_id,conversation_id,tool_call_id,definition,status,answer) VALUES(?,?,?,?,?,?)', messageId, options.source, toolCallId, JSON.stringify(definition), status, answer ? JSON.stringify(answer) : null);
     }
     const published = this.message(owner, messageId);
+    this.ledger.publish(owner, messageId);
     this.work.record(owner, `message:${messageId}`, 'message', { sequence: published.sequence, role, content: messageText({ content, confirmation: options.confirmation, askUserQuestion: options.askUserQuestion }), attachments, ...(options.replyTo ? { replyTo: this.message(owner, options.replyTo)?.sequence } : {}) }, published.created_at);
     return messageId;
   }
-  command(owner: string, conversationId: string, kind: CommandRow['kind'], payload: unknown) {
+  command(owner: string, conversationId: string, kind: CommandRow['kind'], payload: unknown): string {
+    if (!this.inTransaction) return this.transaction(() => this.command(owner, conversationId, kind, payload));
     // A whole later run may finish while PA is closed. Invalidate before enqueueing, preserving the old bytes.
     this.run('UPDATE browser_cards SET preview_status=NULL,preview_revision=preview_revision+1 WHERE conversation_id=?', conversationId);
-    const commandId = id(); this.run('INSERT INTO commands(id,owner,conversation_id,kind,payload,created_at) VALUES(?,?,?,?,?,?)', commandId, owner, conversationId, kind, JSON.stringify(payload), now()); return commandId;
+    const commandId = id();
+    const data = payload as Record<string, unknown>;
+    this.ledger.track(owner, this.conversation(conversationId)!, commandId, kind, data);
+    this.run('INSERT INTO commands(id,owner,conversation_id,kind,payload,created_at) VALUES(?,?,?,?,?,?)', commandId, owner, conversationId, kind, JSON.stringify(payload), now()); return commandId;
   }
   task(owner: string, taskId: string): Task | undefined {
     const r = this.get<any>('SELECT * FROM tasks WHERE owner=? AND id=?', owner, taskId);
@@ -487,7 +499,7 @@ export class Store {
           ...intent, lastToolDescription: intent.lastToolDescription?.trim() || undefined,
           baUrl: r.ba_id ? `${this.config.baUrl}/chat/${encodeURIComponent(r.ba_id)}` : null };
       });
-    return { messages: this.messages(owner), tasks: this.tasks(owner), works: this.work.summaries(owner), conversations, cursor: this.cursor(owner) };
+    return { messages: this.messages(owner), tasks: this.tasks(owner), works: [...this.ledger.summaries(owner), ...this.work.summaries(owner)], conversations, cursor: this.cursor(owner) };
   }
   close() { this.statements.clear(); this.db.close(); }
 

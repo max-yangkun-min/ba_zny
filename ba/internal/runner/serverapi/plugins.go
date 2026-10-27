@@ -24,7 +24,7 @@ func (c *Client) plugin(ctx context.Context, lookup Lookup, operation string, so
 	gateway.baseURL = c.pluginURL
 	requestCtx, cancel := context.WithTimeout(ctx, sessionmcp.RequestTimeout(operation))
 	defer cancel()
-	input := map[string]any{"session_id": lookup.SessionID, "source": source, "tool": tool, "arguments": args}
+	input := map[string]any{"session_id": lookup.SessionID, "source": source, "tool": tool, "arguments": args, "invocation": sessionmcp.InvocationFromContext(ctx)}
 	if len(files) > 0 {
 		input["files"] = files[0]
 	}

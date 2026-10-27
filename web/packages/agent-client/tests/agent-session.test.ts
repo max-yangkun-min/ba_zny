@@ -1809,6 +1809,14 @@ describe("AgentSession + SessionHub", () => {
     second.dispose()
   })
 
+  it("can stop an explicit execution without a session-wide cancel", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    await session.stop("old-execution")
+    expect(socket.emittedEvents("chat:stop")[0]?.data).toEqual({ session_id: "s1", chat_run_id: "old-execution" })
+    session.dispose()
+  })
+
   it("a terminal before the manual ACK makes its waiting cancel idle", async () => {
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")

@@ -1155,9 +1155,9 @@ export class AgentSession {
   }
 
   /** 停止当前回复。 */
-  async stop(): Promise<Record<string, unknown>> {
+  async stop(executionId?: string): Promise<Record<string, unknown>> {
     const request = this.manualCompactionRequest
-    if (request) {
+    if (request && !executionId) {
       const ack = await request.ack
       if (ack.status !== "accepted") return ack
       if (this.manualCompactionRequest !== request) return { status: "idle" }
@@ -1166,7 +1166,7 @@ export class AgentSession {
         chat_run_id: request.runId,
       }, 35_000) ?? {}
     }
-    const response = await this.runtime.emitWithAck("chat:stop", { session_id: this.sessionId }, 35_000) ?? {}
+    const response = await this.runtime.emitWithAck("chat:stop", { session_id: this.sessionId, ...(executionId ? { chat_run_id: executionId } : {}) }, 35_000) ?? {}
     const cancelled = response.cancelled_client_request_ids
     if (response.status === "stopped" && Array.isArray(cancelled) &&
         this.pendingChatRequestId !== null && cancelled.includes(this.pendingChatRequestId)) {

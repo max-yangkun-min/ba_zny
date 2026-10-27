@@ -1,5 +1,5 @@
 import { connectorCatalog, connectorName } from './connectors.js';
-import { goalUpdateInput, goalInput, goalOrigin, goalActivityInput, observationInput, actionResolution, ACTION_ID_HINT } from './goals.js';
+import { goalUpdateInput, goalInput, goalOrigin, observationInput, actionResolution, ACTION_ID_HINT } from './goals.js';
 import { scheduleInput, scheduleUpdateInput } from "./schedules.js";
 import { getTextContent, type ProviderTool, type ProviderToolResult } from '@blade-hq/agent-client';
 import { z } from 'zod';
@@ -7,7 +7,6 @@ import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { Engine } from './engine.js';
 import { pushUrl } from './router.js';
-import type { ActivityInput } from './work-store.js';
 import type { Attachment } from '../shared/types.js';
 import type { ConversationRow } from './store.js';
 
@@ -26,6 +25,7 @@ const messageItem = z.union([z.string().min(1).max(64000), attachment, message])
 export const mimeFor = (name: string) => ({ html: 'text/html', htm: 'text/html', md: 'text/markdown', txt: 'text/plain', json: 'application/json', pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', csv: 'text/csv', tsv: 'text/tab-separated-values', svg: 'image/svg+xml', gif: 'image/gif', avif: 'image/avif', bmp: 'image/bmp', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', ogv: 'video/ogg', m4v: 'video/mp4', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac' }[name.split('.').pop()!.toLowerCase()] ?? 'application/octet-stream');
 const executions = new WeakMap<Engine, Map<string, Promise<Record<string, unknown>>>>();
 export function conversationTools(engine: Engine, conversation: ConversationRow): ProviderTool[] {
+  if (conversation.role === 'title' || conversation.role === 'display') return [];
   let inFlight = executions.get(engine);
   if (!inFlight) { inFlight = new Map(); executions.set(engine, inFlight); }
   const tools: ProviderTool[] = [];
@@ -38,7 +38,17 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
           if (context.signal.aborted) throw new Error('工具调用已取消');
           const current = engine.store.conversation(conversation.id);
           if (!current || current.owner !== conversation.owner || !current.ba_id || current.ba_id !== context.sessionId) throw new Error('会话来源无效或助手已重置');
-          return await handler(schema.parse(input), context.signal, current);
+          if (current.role === 'proactive') return await engine.store.ledger.source.exit(() => handler(schema.parse(input), context.signal, current));
+          if (!context.executionId) throw new Error('缺少执行来源');
+          let source;
+          try { source = engine.store.ledger.bind(current.id, context.executionId, context.requestId); }
+          catch {
+            const entries = await engine.blade.client(current.owner).json<{ kind: string; run_id?: string; data?: { tool_call_id?: string } }[]>('GET', `/api/sessions/${encodeURIComponent(current.ba_id)}/messages`);
+            const answer = entries.find(e => e.kind === 'ask_user_answer' && e.run_id === context.executionId)?.data?.tool_call_id;
+            if (!answer) throw new Error('工具执行来源没有对应活动');
+            source = engine.store.ledger.bindAnswer(current.id, context.executionId, answer);
+          }
+          return await engine.store.ledger.source.run(source, () => handler(schema.parse(input), context.signal, current));
         } catch (error) { return { isError: true, content: [{ type: 'text', text: engine.safeError(error) }] }; }
       },
     });
@@ -53,10 +63,12 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   };
   const execute = async (name: string, input: { requestId: string }, signal: AbortSignal, action: () => Promise<() => Record<string, unknown>> | (() => Record<string, unknown>)): Promise<Record<string, unknown>> => {
     guard(signal);
+    const commandId = engine.store.ledger.source.getStore()?.commandId;
+    const receiptId = commandId ? `${commandId}:${input.requestId}` : input.requestId;
     const digest = createHash('sha256').update(JSON.stringify({ name, input })).digest('hex');
-    const cached = engine.store.get<{ digest: string; result: string }>('SELECT digest,result FROM tool_receipts WHERE conversation_id=? AND request_id=?', conversation.id, input.requestId);
+    const cached = engine.store.get<{ digest: string; result: string }>('SELECT digest,result FROM tool_receipts WHERE conversation_id=? AND request_id=?', conversation.id, receiptId);
     if (cached) { if (cached.digest !== digest) throw new Error('requestId 已用于另一动作'); return JSON.parse(cached.result); }
-    const key = `${conversation.id}:${input.requestId}`;
+    const key = `${conversation.id}:${receiptId}`;
     const previous = inFlight!.get(key);
     if (previous) { await previous; return execute(name, input, signal, action); }
     const work = (async () => {
@@ -64,7 +76,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       return engine.store.transaction(() => {
         guard(signal);
         const result = commit();
-        engine.store.run('INSERT INTO tool_receipts VALUES(?,?,?,?,?)', conversation.id, input.requestId, name, digest, JSON.stringify(result));
+        engine.store.run('INSERT INTO tool_receipts VALUES(?,?,?,?,?)', conversation.id, receiptId, name, digest, JSON.stringify(result));
         return result;
       });
     })();
@@ -75,7 +87,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     try { const value = await fn(); return { content: [{ type: 'text' as const, text: JSON.stringify(value) }], structuredContent: value }; }
     catch (error) { return { isError: true, content: [{ type: 'text' as const, text: engine.safeError(error) }] }; }
   };
-  if (['display', 'main', 'proactive'].includes(conversation.role)) {
+  if (['main', 'proactive'].includes(conversation.role)) {
     registerTool('query_work_records', {
       description: '按业务引用读取工作、目标、时间线、消息、步骤或执行会话。已在 Context 提供的目录与增量无需重复查询。历史按 offset/limit 分页。',
       inputSchema: { kind: z.enum(['directory', 'activity', 'message', 'step', 'task', 'main-history', 'goals', 'goal', 'goal-timeline', 'conversation']), id: z.string().optional(), query: z.string().max(200).default(''), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(50).default(20), before: z.number().int().positive().optional() },
@@ -91,18 +103,22 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       } else if (input.kind === 'goal-timeline') {
         text = JSON.stringify(engine.goals.timeline(conversation.owner, input.id ?? '', input.before, input.limit));
       } else if (input.kind === 'directory') {
-        const page = store.work.directory(conversation.owner, input.offset, input.limit, input.query);
+        const current = store.ledger.directory(conversation.owner, input.offset, input.limit, input.query);
+        const legacy = store.work.directory(conversation.owner, Math.max(0, input.offset - current.total), input.limit - current.items.length, input.query);
+        const page = { total: current.total + legacy.total, items: [...current.items, ...legacy.items] };
         text = `# 工作目录（共 ${page.total} 条）\n` + page.items.map(w => `- ${w.id} | ${w.title} | ${w.status}`).join('\n') + `\n下一页 offset=${input.offset + input.limit}`;
       } else if (input.kind === 'activity') {
-        const activity = store.work.activity(conversation.owner, input.id ?? '');
+        const ledger = store.ledger.activity(conversation.owner, input.id ?? '');
+        const activity = ledger ?? store.work.activity(conversation.owner, input.id ?? '');
         if (!activity) throw new Error('工作不存在');
-        text = `# ${activity.title}\n状态：${activity.status}\n${activity.markdown}\n任务：${activity.taskIds.join(', ')}\n消息：${activity.messageSequences.map(s => `M${s}`).join(', ')}\n步骤：${activity.stepIds.map(s => `S${s}`).join(', ')}\n文件：${activity.fileIds.join(', ')}`;
+        text = `# ${activity.title}\n状态：${activity.status}\n${activity.markdown}\n任务：${activity.taskIds.join(', ')}\n消息：${activity.messageSequences.map(s => `M${s}`).join(', ')}\n步骤：${activity.stepIds.map(s => `${ledger ? 'L' : 'S'}${s}`).join(', ')}\n文件：${activity.fileIds.join(', ')}`;
       } else if (input.kind === 'message') {
         const row = store.get<{ id: string; role: string; attachments: string }>('SELECT id,role,attachments FROM messages WHERE owner=? AND sequence=?', conversation.owner, Number(input.id?.replace(/^M/, '')));
         if (!row) throw new Error('消息不存在');
         text = `${row.role}\n${store.messageText(conversation.owner, row.id)}\n附件：\n${JSON.parse(row.attachments).map((f: Attachment) => `- ${f.id} | ${f.name}`).join('\n')}`;
       } else if (input.kind === 'step') {
-        const steps = store.work.progress(conversation.owner, [Number(input.id?.replace(/^S/, ''))]);
+        const ledgerStep = input.id?.startsWith('L') ? store.get<{ activity_id: string }>('SELECT r.activity_id FROM activity_steps s JOIN activity_runs r ON r.command_id=s.command_id WHERE s.owner=? AND s.id=?', conversation.owner, Number(input.id.slice(1))) : undefined;
+        const steps = input.id?.startsWith('L') ? ledgerStep ? store.ledger.steps(conversation.owner, ledgerStep.activity_id).filter(step => step.id === Number(input.id!.slice(1))) : [] : store.work.progress(conversation.owner, [Number(input.id?.replace(/^S/, ''))]);
         text = steps.map(s => `${s.createdAt} [${s.completed ? '调用结束' : '执行中'}] ${s.description}`).join('\n');
       } else {
         const source = input.kind === 'conversation' ? store.get<ConversationRow>("SELECT * FROM conversations WHERE owner=? AND id=? AND role<>'display'", conversation.owner, input.id ?? '') : input.kind === 'main-history' ? store.main(conversation.owner) : store.get<ConversationRow>('SELECT * FROM conversations WHERE owner=? AND task_id=?', conversation.owner, input.id ?? '');
@@ -115,51 +131,6 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       }
       return { content: [{ type: 'text', text }] };
     });
-  }
-  if (conversation.role === 'display') {
-    registerTool('update_work_activities', {
-      description: '统一保存本批工作动态和目标进展并确认已观察。goalUpdates 记录已发生的事实，可用 currentSummary 同时更新目标现状；只更新现状时用 goalSummaries 引用已有 eventSequence，不重复追加进展。摘要回答现在怎样、有什么影响或缺口，不写已检查/已整理。不改目标或安排业务；先查目标和已有时间线避免重复。更新时传已有 id 和完整内容、引用集合；新增不传 id。无须新增也用空 updates 确认。只保存展示，不执行任务或发消息。files 用于关联同 workspace 已存在的产物，不重新发布聊天。',
-      inputSchema: { requestId, batchId: z.uuid(), updates: z.array(z.object({
-        id: z.uuid().optional(), title: z.string().trim().min(1).max(120), markdown: z.string().max(64000),
-        status: z.enum(['queued','running','waiting','succeeded','failed','stopping','stopped']),
-        taskIds: z.array(z.uuid()).max(50).default([]), messageSequences: z.array(z.number().int().positive()).max(200).default([]),
-        stepIds: z.array(z.number().int().positive()).max(200).default([]), fileIds: z.array(z.uuid()).max(50).default([]),
-        files: z.array(z.object({ name: z.string().min(1).max(200), path: z.string().min(1).max(2048) })).max(10).default([]),
-      })).max(20), goalUpdates: z.array(z.object({ id: z.uuid(), ...goalActivityInput.shape, currentSummary: z.string().trim().min(1).max(1000).optional().describe('目标此刻的事实、判断或缺口，不是执行回执；有变化才更新') })).max(20).default([]), goalSummaries: z.array(z.object({ id: z.uuid(), summary: z.string().trim().min(1).max(1000), eventSequence: z.number().int().positive() })).max(20).default([]) },
-    }, (input, signal, current) => result(async () => {
-      const imported: string[] = [];
-      try {
-        return await execute('update_work_activities', input, signal, async () => {
-          if (engine.store.work.state(conversation.owner).batch_id !== input.batchId) throw new Error('观察批次已结束');
-          const updates: ActivityInput[] = [];
-          for (const update of input.updates) {
-            const fileIds = [...update.fileIds];
-            for (const file of update.files) {
-              const bytes = await engine.blade.file(current, file.path, signal);
-              guard(signal);
-              const stored = await engine.store.saveFile(conversation.owner, basename(file.name).replace(/[\r\n\x00]/g, '_'), mimeFor(file.name), bytes, conversation.id);
-              imported.push(stored.id);
-              fileIds.push(stored.id);
-            }
-            updates.push({ ...update, fileIds });
-          }
-          return () => {
-            const committed = engine.store.work.commit(conversation.owner, input.batchId, updates);
-            const goalEvents = input.goalUpdates.map(update => {
-              const event = engine.goals.log(conversation.owner, update.id, update, { origin: 'ai', actor: 'display', conversationId: conversation.id });
-              if (!('skipped' in event) && update.currentSummary !== undefined) engine.goals.summarize(conversation.owner, update.id, update.currentSummary, event.sequence);
-              return event;
-            });
-            for (const summary of input.goalSummaries) engine.goals.summarize(conversation.owner, summary.id, summary.summary, summary.eventSequence);
-            return { ...committed, goalEvents };
-          };
-        });
-      } catch (error) {
-        await Promise.all(imported.map(fileId => engine.store.discardFile(conversation.owner, fileId)));
-        throw error;
-      }
-    }));
-    return tools;
   }
   if (conversation.role === 'main' || conversation.role === 'proactive') {
     registerTool('goal_list', { description: '查看用户目标，默认不含已归档目标；includeArchived=true 可查找并恢复。设定或调整前先查已有目标，避免重复创建。', inputSchema: { includeArchived: z.boolean().default(false) } },
@@ -176,7 +147,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       registerTool('goal_delete', { description: '不再需要的目标做归档，保留全部时间线；goal_update(status=active) 可恢复。main 标明用户要求或 AI 主动的 origin；必须说明原因。', inputSchema: { ...change, id: z.uuid() } },
         (input, signal) => result(() => execute('goal_delete', input, signal, () => () => ({ goal: engine.goals.update(conversation.owner, input.id, { status: 'archived' }, source(input.origin), input.reason) }))));
     }
-    registerTool('goal_timeline', { description: '分页查看目标变更与展示智能体整理的实际进展。按新到旧返回，nextCursor 作为下一页 before。引用消息提供预览，完整原文用 query_work_records 查询；不重复记录同一进展。', inputSchema: { id: z.uuid(), before: z.number().int().positive().optional(), limit: z.number().int().min(1).max(50).default(20) } },
+    registerTool('goal_timeline', { description: '分页查看目标变更与已记录的实际进展。按新到旧返回，nextCursor 作为下一页 before。引用消息提供预览，完整原文用 query_work_records 查询；不重复记录同一进展。', inputSchema: { id: z.uuid(), before: z.number().int().positive().optional(), limit: z.number().int().min(1).max(50).default(20) } },
       input => result(async () => engine.goals.timeline(conversation.owner, input.id, input.before, input.limit)));
   }
   if (conversation.role === 'main' || conversation.role === 'proactive') {
@@ -230,7 +201,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     };
   })));
   registerTool('send_user_message', {
-    description: '用户只能看到本工具发布的消息和附件，看不到任何普通 assistant 回复、思考、工具结果或内部回执。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 lazy_tool_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。发布不表示任务完成，用户回复始终交给主助手。',
+    description: '聊天中通过本工具发布消息和附件；活动详情另外保留本次执行的最终回复。思考、工具原始结果和内部回执只用于调试。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 lazy_tool_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。发布不表示任务完成，用户回复始终交给主助手。',
     inputSchema: { requestId, content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), messages: z.array(messageItem).min(1).max(20).optional().describe('按顺序发布的消息列表：{content,attachments}，也可使用纯字符串或{name,path}文件对象；与顶层 content/attachments 二选一') },
   }, (input, signal, current) => result(() => execute('send_user_message', input, signal, async () => {
     if (input.messages && (input.content.trim() || input.attachments.length)) throw new Error('messages 与顶层 content/attachments 不能同时使用');
@@ -405,6 +376,6 @@ const PUSH_TOOLS = ['list_push_endpoints', 'create_push_endpoint'] as const;
 export const MAIN_TOOLS = ['query_work_records', 'goal_list', 'goal_get', 'goal_create', 'goal_update', 'goal_delete', 'goal_timeline', 'goal_actions', 'goal_action_resolve', 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
 export const WORKER_TOOLS = ['send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'schedule_stop'] as const;
 
-export const DISPLAY_TOOLS = ['query_work_records', 'update_work_activities'] as const;
+
 
 export const PROACTIVE_TOOLS = ['query_work_records', 'goal_list', 'goal_get', 'goal_timeline', 'goal_actions', 'goal_observe', 'send_to_main'] as const;

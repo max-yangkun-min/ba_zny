@@ -194,14 +194,14 @@ export class Goals {
     }
     return this.action(owner, actionId);
   }
-  finishActionTask(owner: string, taskId: string, generation: number, result: string, status: 'succeeded' | 'failed' | 'stopped', error: string | null = null) {
+  finishActionTask(owner: string, taskId: string, generation: number, result: string, status: 'succeeded' | 'failed' | 'stopped', error: string | null = null, publications?: { messageSequences: number[]; fileIds: string[] }) {
     const link = this.store.get<{ action_id: string; snapshot: string; message_after: number }>('SELECT * FROM goal_action_tasks WHERE owner=? AND task_id=? AND generation=?', owner, taskId, generation);
     if (!link) return;
     const attempt = JSON.parse(link.snapshot) as ActionAttempt;
     if (attempt.finishedAt) return;
-    const messages = this.store.all<{ sequence: number; attachments: string }>('SELECT sequence,attachments FROM messages WHERE owner=? AND source=(SELECT id FROM conversations WHERE owner=? AND task_id=?) AND sequence>? ORDER BY sequence', owner, owner, taskId, link.message_after);
+    const messages = publications ? [] : this.store.all<{ sequence: number; attachments: string }>('SELECT sequence,attachments FROM messages WHERE owner=? AND source=(SELECT id FROM conversations WHERE owner=? AND task_id=?) AND sequence>? ORDER BY sequence', owner, owner, taskId, link.message_after);
     const finished: ActionAttempt = { ...attempt, task: { ...attempt.task, status, error, updatedAt: now() }, result, finishedAt: now(),
-      messageSequences: messages.map(m => m.sequence), fileIds: [...new Set(messages.flatMap(m => (JSON.parse(m.attachments) as Attachment[]).map(f => f.id)))] };
+      messageSequences: publications?.messageSequences ?? messages.map(m => m.sequence), fileIds: publications?.fileIds ?? [...new Set(messages.flatMap(m => (JSON.parse(m.attachments) as Attachment[]).map(f => f.id)))] };
     this.store.run('UPDATE goal_action_tasks SET snapshot=? WHERE owner=? AND task_id=? AND generation=?', JSON.stringify(finished), owner, taskId, generation);
     this.store.run('UPDATE goal_actions SET updated_at=? WHERE owner=? AND id=?', now(), owner, link.action_id);
     this.store.event(owner, 'goals');

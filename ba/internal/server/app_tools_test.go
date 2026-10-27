@@ -67,6 +67,7 @@ func TestApplicationProviderUsesDispatcherAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	calls := make(chan sessionmcp.Invocation, 4)
 	var changedSchema atomic.Bool
 	go func() {
 		for {
@@ -84,11 +85,13 @@ func TestApplicationProviderUsesDispatcherAdmission(t *testing.T) {
 			case "tools/call":
 				var p struct {
 					SessionID string `json:"sessionId"`
+					sessionmcp.Invocation
 				}
 				_ = json.Unmarshal(request.Params, &p)
 				if p.SessionID != "session" {
 					return
 				}
+				calls <- p.Invocation
 				result = json.RawMessage(`{"content":[{"type":"text","text":"delivered"}]}`)
 			}
 			_ = conn.WriteJSON(apprpc.Message{JSONRPC: "2.0", ID: request.ID, Result: result})
@@ -98,9 +101,19 @@ func TestApplicationProviderUsesDispatcherAdmission(t *testing.T) {
 	dispatcher := sessionmcp.NewDispatcher(store, appToolConnector(caller, sessionmcp.HTTPConnector))
 	defer dispatcher.Close()
 	identity := sessionmcp.Identity{UserID: "alice", SessionID: "session"}
-	result, err := dispatcher.AdmitAndDispatch(context.Background(), identity, "session:pa", "echo", map[string]any{"text": "hello"}, sessionmcp.AgentPurpose)
+	call := sessionmcp.Invocation{ExecutionID: "run-one", RequestID: "request-one", ToolCallID: "tool-one"}
+	result, err := dispatcher.AdmitAndDispatch(sessionmcp.WithInvocation(context.Background(), call), identity, "session:pa", "echo", map[string]any{"text": "hello"}, sessionmcp.AgentPurpose)
 	if err != nil || result == nil {
 		t.Fatalf("dispatcher: %v", err)
+	}
+	if got := <-calls; got != call {
+		t.Fatalf("runtime invocation lost: %+v", got)
+	}
+	if _, err = dispatcher.AdmitAndDispatch(context.Background(), identity, "session:pa", "echo", map[string]any{"text": "again"}, sessionmcp.AgentPurpose); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-calls; got != (sessionmcp.Invocation{}) {
+		t.Fatalf("pooled invocation leaked: %+v", got)
 	}
 	if _, err = dispatcher.AdmitAndDispatch(context.Background(), sessionmcp.Identity{UserID: "bob", SessionID: "session"}, "session:pa", "echo", map[string]any{"text": "hello"}, sessionmcp.AgentPurpose); err == nil {
 		t.Fatal("cross-user call accepted")

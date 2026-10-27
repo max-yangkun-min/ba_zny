@@ -1,7 +1,6 @@
 import type { ContextAttachment } from "@blade-hq/agent-client";
 import type { Task } from '../shared/types.js';
 import { Store, id, now } from './store.js';
-import type { Goals } from './goals.js';
 
 export interface DelegationPort {
   delegate(owner: string, input: { title: string; instruction: string; attachments?: string[]; contextAttachments?: ContextAttachment[] }): Task;
@@ -10,7 +9,7 @@ export interface DelegationPort {
   stop(owner: string, taskId: string): Task;
 }
 export class NaiveDelegation implements DelegationPort {
-  constructor(private store: Store, private wake: () => void, private goals: Goals) {}
+  constructor(private store: Store, private wake: () => void) {}
   delegate(owner: string, input: { title: string; instruction: string; attachments?: string[]; contextAttachments?: ContextAttachment[] }) {
     this.requireFiles(owner, input.attachments ?? []);
     const taskId = id(); const stamp = now();
@@ -25,8 +24,6 @@ export class NaiveDelegation implements DelegationPort {
     this.requireFiles(owner, attachments);
     const task = this.require(owner, taskId);
     if (task.status === 'stopping' || task.status === 'stopped') throw new Error('任务已停止，不能追加');
-    const generation = this.store.get<{ generation: number }>('SELECT generation FROM tasks WHERE owner=? AND id=?', owner, taskId)!.generation;
-    this.goals.finishActionTask(owner, taskId, generation, '已由后续指令接续，本次执行未形成最终结果。', 'stopped');
     const conversation = this.store.get<{ id: string }>('SELECT id FROM conversations WHERE owner=? AND task_id=?', owner, taskId)!;
     this.store.run('UPDATE tasks SET generation=generation+1,status=?,error=NULL,updated_at=? WHERE owner=? AND id=?', 'queued', now(), owner, taskId);
     this.store.command(owner, conversation.id, 'instruction', { content: instruction, attachments });

@@ -440,7 +440,10 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 		admitted.Files = files.Meta()
 		admitted.Sensitive = append(admitted.Sensitive, files.Secrets()...)
 	}
-	result, err := entry.session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: arguments, Meta: invocationMeta(identity, admitted)})
+	meta := invocationMeta(identity, admitted)
+	call := InvocationFromContext(ctx)
+	meta["executionId"], meta["requestId"], meta["toolCallId"] = call.ExecutionID, call.RequestID, call.ToolCallID
+	result, err := entry.session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: arguments, Meta: meta})
 	d.release(identity, admitted, entry, err != nil)
 	if err != nil {
 		return nil, err

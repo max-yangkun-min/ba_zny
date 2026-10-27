@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DISABLED_TOOLS, type Config } from './config.js';
 import { Store, hash, type ConversationRow } from './store.js';
-import { MAIN_TOOLS, WORKER_TOOLS, DISPLAY_TOOLS, PROACTIVE_TOOLS } from './tools.js';
+import { MAIN_TOOLS, WORKER_TOOLS, PROACTIVE_TOOLS } from './tools.js';
 
 export class BladeRuntime {
   private application: BladeApplicationClient;
@@ -97,7 +97,7 @@ export class BladeRuntime {
     if (!this.store.conversation(conversationId)) { session.dispose(); throw new Error('助手已重置'); }
     return session;
   }
-  private rulesState(conversation: ConversationRow) { return conversation.role === 'worker' ? undefined : { revision: this.store.rulesRevision(conversation.owner), content: this.store.rulesMarkdown(conversation.owner) }; }
+  private rulesState(conversation: ConversationRow) { return ['worker','title'].includes(conversation.role) ? undefined : { revision: this.store.rulesRevision(conversation.owner), content: this.store.rulesMarkdown(conversation.owner) }; }
   private solutionFiles(rules?: { revision: number; content: string }) {
     const files: { path: string; content: string }[] = [];
     const visit = (directory: string) => {
@@ -120,14 +120,14 @@ export class BladeRuntime {
     return client.json<{ asset_id: string }>('POST', '/api/session-assets/solutions', { files: this.solutionFiles(rules) });
   }
   private settings(conversation: ConversationRow) {
-    const tools = conversation.role === 'display' ? [...DISPLAY_TOOLS] : conversation.role === 'proactive' ? [...PROACTIVE_TOOLS] : conversation.task_id ? [...WORKER_TOOLS] : [...MAIN_TOOLS];
+    const tools = conversation.role === 'title' ? [] : conversation.role === 'proactive' ? [...PROACTIVE_TOOLS] : conversation.task_id ? [...WORKER_TOOLS] : [...MAIN_TOOLS];
     const hasGoals = conversation.role === 'main' || conversation.role === 'proactive';
     const disabledTools = conversation.role === 'main' ? DISABLED_TOOLS : [...DISABLED_TOOLS, 'builtin:AskUserQuestion'];
     return {
       biz_role_id: conversation.role,
       memory_enabled: false,
       skip_confirmations: true,
-      disable_tools: conversation.role === 'display' ? [...disabledTools, 'bash:Bash', 'bash:BgBash', 'file_ops:Write', 'file_ops:Edit', 'builtin:RenderHtml', 'search:WebSearch', 'webfetch:WebFetch', 'workspace:CD', 'builtin:ExitPlanMode', 'builtin:update_plan', 'lazy:search', 'lazy:run'] : disabledTools,
+      disable_tools: conversation.role === 'title' ? [...disabledTools, 'bash:Bash', 'bash:BgBash', 'file_ops:Read', 'file_ops:Ls', 'file_ops:Grep', 'skill:ReadSkill', 'file_ops:Write', 'file_ops:Edit', 'builtin:RenderHtml', 'search:WebSearch', 'webfetch:WebFetch', 'workspace:CD', 'builtin:ExitPlanMode', 'builtin:update_plan', 'lazy:search', 'lazy:run', 'code:run'] : disabledTools,
       mcp_sources: [{ id: 'personal-assistant', url: `blade-rpc://${conversation.id}`, bearer_token: this.store.decrypt(conversation.capability),
         description: '个人助手的消息、任务、定时安排与长期目标管理',
         exposure: hasGoals ? 'lazy' as const : 'eager' as const, include_tools: tools,

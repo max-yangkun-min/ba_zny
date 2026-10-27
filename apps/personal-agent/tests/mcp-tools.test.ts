@@ -1,3 +1,4 @@
+import { toolSource } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -64,7 +65,7 @@ test('推送接口工具列出已有地址并可新建，但不提供停用、�
     const conversation = s.store.conversation(main.id)!;
     const tools = new Map(conversationTools(s.engine, conversation).map(tool => [tool.name, tool]));
     const call = async (name: string, input: Record<string, unknown>) =>
-      tools.get(name)!.handler(input as never, { sessionId: 'main-ba', signal: new AbortController().signal } as never);
+      tools.get(name)!.handler(input as never, { sessionId: 'main-ba', ...toolSource(s.store, main.id), signal: new AbortController().signal } as never);
 
     const created = s.store.createPushToken('alice', '默认推送');
     const listed = await call('list_push_endpoints', {});

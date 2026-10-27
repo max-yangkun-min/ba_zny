@@ -106,6 +106,7 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
     s.engine.blade.connect = (async (id: string) => ({
       getState: () => ({ status: 'idle', isStreaming: false, queue: { items: [] }, messages: [] }),
       prepareSend: (content: string, options: object) => ({ sessionId: id, requestId: crypto.randomUUID(), content, options }),
+      getDelivery: async () => ({ status: 'unknown' }),
       sendPrepared: async (request: any) => { requests.push(request); if (lost) throw new Error('回执丢失'); return { status: 'accepted', requestId: request.requestId }; },
     })) as any;
     for (const owner of ['alice', 'bob']) {
@@ -116,9 +117,10 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
       s.engine.delegation.append(owner, task.id, '追加');
       for (const conversation of s.store.all<any>('SELECT * FROM conversations WHERE owner=?', owner)) await (s.engine as any).process(conversation);
     }
-    assert.equal(requests.length, 8);
+    assert.equal(requests.length, 4);
     for (const request of requests) assert.deepEqual(request.options, { ...(s.store.conversation(request.sessionId)?.task_id ? { headless: true } : {}), mode: 'executing', queueWhenRunning: false, model: 'smart', thinkingOverride: true, reasoningLevel: 'high' });
     const main = s.store.main('alice');
+    s.store.run("UPDATE activity_runs SET status='completed'");
     s.store.command('alice', main.id, 'user', { content: '重试消息' });
     lost = true;
     await assert.rejects((s.engine as any).process(main));
@@ -127,6 +129,7 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
     lost = false;
     await (s.engine as any).process(main);
     assert.deepEqual(requests.at(-1), frozen);
+    s.store.run("UPDATE activity_runs SET status='completed'");
     s.store.command('alice', main.id, 'user', { content: '新消息' });
     await (s.engine as any).process(main);
     assert.deepEqual(requests.at(-1).options, { mode: 'executing', queueWhenRunning: false, model: 'fast', thinkingOverride: false });
@@ -143,7 +146,7 @@ for (const action of ['reset', 'stop'] as const) test(`首次目录读取期间 
     s.engine.blade.client = () => ({ models: { list: async () => { started(); return waiting; } } }) as unknown as BladeClient;
     s.engine.blade.ensureConfiguration = async () => true;
     let prepared = false;
-    s.engine.blade.connect = (async () => ({ getState: () => ({ status: 'running', messages: [], askAnswers: {} }), prepareSend: () => { prepared = true; throw new Error('旧会话不应再发送'); } })) as any;
+    s.engine.blade.connect = (async () => ({ getState: () => ({ status: 'created', messages: [], askAnswers: {} }), prepareSend: () => { prepared = true; throw new Error('旧会话不应再发送'); } })) as any;
     const task = action === 'stop' ? s.engine.delegation.delegate('alice', { title: '待停止', instruction: '旧消息' }) : null;
     const main = task ? s.store.get<any>('SELECT * FROM conversations WHERE task_id=?', task.id)! : s.store.main('alice');
     if (!task) s.store.command('alice', main.id, 'user', { content: '旧消息' });

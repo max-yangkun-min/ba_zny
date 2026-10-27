@@ -1,3 +1,4 @@
+import { toolSource } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -33,7 +34,7 @@ function setup() {
     return store.conversation(c.id)!;
   }
   async function tool(c: ConversationRow, toolName: string, input: unknown, signal = new AbortController().signal) {
-    return conversationTools(engine, c).find(t => t.name === toolName)!.handler(input as Record<string, unknown>, { sessionId: c.ba_id!, signal });
+    return conversationTools(engine, c).find(t => t.name === toolName)!.handler(input as Record<string, unknown>, { sessionId: c.ba_id!, ...toolSource(store, c.id), signal });
   }
   async function publish(c: ConversationRow, requestId = 'request-001') {
     const result = await tool(c, 'request_connector_connection', { requestId, name });

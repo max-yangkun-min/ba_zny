@@ -47,7 +47,7 @@ export class QuestionBridge {
   }
 
   sync(conversation: ConversationRow, session: AgentSession) {
-    if (conversation.role === 'display' || conversation.role === 'proactive' || !this.store.conversation(conversation.id)) return;
+    if (conversation.role === 'display' || conversation.role === 'title' || conversation.role === 'proactive' || !this.store.conversation(conversation.id)) return;
     const state = session.getState();
     const previous = this.observed.get(session);
     if (previous?.messages === state.messages && previous.answers === state.askAnswers && previous.status === state.status) return;
@@ -191,6 +191,7 @@ export class QuestionBridge {
     this.store.transaction(() => {
       this.store.run("UPDATE ask_user_questions SET status='answered',answer=? WHERE message_id=?", JSON.stringify(answer), messageId);
       this.store.run("UPDATE commands SET status='sent',error=NULL WHERE id=?", command.id);
+      this.store.run("UPDATE activity_runs SET status='resumed',reported=1 WHERE conversation_id=? AND status='waiting_for_input' AND activity_id=(SELECT activity_id FROM activity_runs WHERE command_id=?)", command.conversation_id, command.id);
       const replyId = (JSON.parse(command.payload) as { messageId: string }).messageId;
       this.store.run("UPDATE messages SET delivery='sent' WHERE id=?", replyId);
       this.store.event(command.owner);

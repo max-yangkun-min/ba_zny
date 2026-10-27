@@ -10,7 +10,7 @@ import { conversationTools } from '../server/tools.js';
 import type { Task } from '../shared/types.js';
 import { ACTION_ID_HINT } from '../server/goals.js';
 import { snapshotContextAttachments } from '../../../web/packages/agent-client/src/schemas/context-attachments.js';
-import { testConfig } from './support.js';
+import { testConfig, toolSource } from './support.js';
 
 function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-goal-actions-'));
@@ -26,7 +26,7 @@ function setup() {
   type Outputs = { goal_observe: { observation: { sequence: number } }; send_to_main: { commandId: string; actionId: string }; delegate_task: { task: Task; actionId?: string }; append_task: { task: Task }; goal_action_resolve: unknown };
   async function call<Name extends keyof Outputs>(conversation: ConversationRow, name: Name, input: Record<string, unknown>) {
     const tool = conversationTools(engine, conversation).find(tool => tool.name === name)!;
-    const output = await tool.handler(input, { sessionId: conversation.id, signal: new AbortController().signal });
+    const output = await tool.handler(input, { sessionId: conversation.id, ...(conversation.role === 'main' ? toolSource(store, conversation.id) : {}), signal: new AbortController().signal });
     assert.equal(output.isError, undefined, JSON.stringify(output));
     return output.structuredContent as Outputs[Name];
   }
@@ -37,12 +37,13 @@ function setup() {
   };
   const delegate = (actionId?: string, requestId = 'delegate-001') => call(main, 'delegate_task', { requestId, actionId, title: '比较模型', instruction: '按真实场景比较' });
   const resolve = (actionId: string, status: string, requestId = 'resolve-001') => call(main, 'goal_action_resolve', { requestId, actionId, status, summary: '当前版本更适合，继续沿用。' });
-  async function finish(taskId: string, status = 'completed', submitted: unknown = { result: '对比已完成，当前版本更适合', err_msg: '' }, executionId = 'run-1') {
+  async function finish(taskId: string, status = 'completed', submitted: unknown = { result: '对比已完成，当前版本更适合', err_msg: '' }, executionId = 'run-1', generation?: number) {
     const conversation = store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', taskId)!;
-    const command = store.get<{ id: string }>('SELECT id FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1', conversation.id)!;
-    store.run("UPDATE commands SET status='sent',payload=? WHERE id=?", JSON.stringify({ prepared: { requestId: executionId } }), command.id);
+    const command = store.all<{ id: string; payload: string }>('SELECT id,payload FROM commands WHERE conversation_id=? ORDER BY rowid DESC', conversation.id).find(c => generation === undefined || JSON.parse(c.payload).taskGeneration === generation)!;
+    store.run("UPDATE commands SET status='sent',payload=? WHERE id=?", JSON.stringify({ ...JSON.parse(command.payload), prepared: { requestId: executionId } }), command.id);
     const session = { getState: () => ({ status, isStreaming: false, queue: { items: [] }, errorMessage: '执行连接失败', lastRun: { runId: executionId, status, result: submitted } }),
       getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId }), dispose() {} } as unknown as AgentSession;
+    store.ledger.finish(command.id, executionId, [{ kind: 'run_end', run_id: executionId, status, structured_result: submitted as { result: string; err_msg: string } }]);
     await (engine as unknown as { reconcile(c: ConversationRow, s: AgentSession): Promise<void> }).reconcile(conversation, session);
   }
   return { directory, config, store, engine, main, proactive, goal, call, observe, request, delegate, resolve, finish,
@@ -87,7 +88,8 @@ test('actionId 经内部附件及 hint 传递，委派幂等绑定，真实回�
     const worker = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', delegated.task.id)!;
     assert.ok(!conversationTools(s.engine, worker).some(t => t.name.startsWith('goal_')));
     const file = await s.store.saveFile('alice', '对比.md', 'text/markdown', Buffer.from('对比结果'), worker.id);
-    s.store.insertMessage('alice', 'assistant', '对比已完成', [file], { source: worker.id });
+    const workerCommand = s.store.get<{ id: string }>('SELECT id FROM commands WHERE conversation_id=?', worker.id)!;
+    s.store.ledger.source.run({ commandId: workerCommand.id, activityId: s.store.ledger.run(workerCommand.id)!.activity_id }, () => s.store.insertMessage('alice', 'assistant', '对比已完成', [file], { source: worker.id }));
     await s.finish(delegated.task.id);
     let event = s.engine.goals.timeline('alice', s.goal.id).items[0];
     assert.equal(event.kind, 'action'); assert.equal(event.action!.status, 'active');
@@ -126,7 +128,7 @@ test('不采纳仅留内部，跨用户/错误观察拒绝且不留下任务；�
     const bobGoal = s.engine.goals.create('bob', { title: 'Bob 目标' }, { actor: 'main', origin: 'user', conversationId: null }, '测试');
     const foreign = s.engine.goals.requestAction('bob', bobGoal.id, '其他用户的行动');
     const tool = conversationTools(s.engine, s.main).find(t => t.name === 'delegate_task')!;
-    const denied = await tool.handler({ requestId: 'foreign-task-001', actionId: foreign.id, title: '不能创建', instruction: '不能关联' }, { sessionId: s.main.id, signal: new AbortController().signal });
+    const denied = await tool.handler({ requestId: 'foreign-task-001', actionId: foreign.id, title: '不能创建', instruction: '不能关联' }, { sessionId: s.main.id, ...toolSource(s.store, s.main.id), signal: new AbortController().signal });
     assert.equal(denied.isError, true); assert.equal(s.store.tasks('alice').length, 0);
     const direct = s.engine.goals.requestAction('alice', s.goal.id, '判断是否需要改动');
     const foreignFile = await s.store.saveFile('bob', '他人的材料.txt', 'text/plain', Buffer.from('private'), s.store.main('bob').id);
@@ -171,10 +173,12 @@ test('多个任务不能提前结束，同任务追加保留每代快照；无 a
     await s.call(s.main, 'append_task', { requestId: 'append-002', taskId: second.task.id, instruction: '无关新工作' });
     const after = s.engine.goals.action('alice', actionId);
     assert.equal(after.attempts.length, 3);
-    assert.equal(after.attempts[1].task.status, 'stopped');
-    assert.match(after.attempts[1].result!, /后续指令接续/);
+    assert.equal(after.attempts[1].finishedAt, null, '追加不取消尚在执行的旧代次');
+    await s.finish(second.task.id, 'completed', { result: '原行动的真实结果', err_msg: '' }, 'original-run', 1);
+    const settled = s.engine.goals.action('alice', actionId);
+    assert.equal(settled.attempts[1].result, '原行动的真实结果');
     await s.finish(second.task.id, 'completed', { result: '无关结果', err_msg: '' }, 'unrelated-run');
-    assert.deepEqual(s.engine.goals.action('alice', actionId).attempts, after.attempts);
+    assert.deepEqual(s.engine.goals.action('alice', actionId).attempts, settled.attempts);
     await s.resolve(actionId, 'failed');
     const event = s.engine.goals.timeline('alice', s.goal.id).items[0];
     assert.throws(() => s.engine.goals.log('alice', s.goal.id, { summary: '混合行动和新进展', taskIds: [first.task.id, second.task.id] }, { actor: 'display', origin: 'ai', conversationId: null }), /混合了已关联行动和新增事实/);
@@ -198,6 +202,11 @@ test('显式停止路径写回行动，不停留在处理中', async () => {
     const { task } = await s.delegate(actionId);
     s.engine.delegation.stop('alice', task.id);
     const worker = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', task.id)!;
+    s.store.db.exec("CREATE TRIGGER reject_goal_stop BEFORE UPDATE ON goal_action_tasks BEGIN SELECT RAISE(ABORT,'reject stop'); END");
+    await assert.rejects((s.engine as unknown as { process(c: ConversationRow): Promise<void> }).process(worker), /reject stop/);
+    assert.equal(s.store.task('alice', task.id)!.status, 'stopping');
+    assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE conversation_id=?', worker.id)!.status, 'pending');
+    s.store.db.exec('DROP TRIGGER reject_goal_stop');
     await (s.engine as unknown as { process(c: ConversationRow): Promise<void> }).process(worker);
     assert.equal(s.engine.goals.action('alice', actionId).attempts[0].task.status, 'stopped');
     assert.ok(s.engine.goals.action('alice', actionId).attempts[0].finishedAt);

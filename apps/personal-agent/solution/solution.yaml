@@ -7,5 +7,5 @@ layout_type: default
 roles:
   - main
   - worker
-  - display
+  - title
   - proactive

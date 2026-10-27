@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
+
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -128,6 +131,7 @@ func (d *Dispatcher) ExecuteHook(ctx context.Context, command, payload string, t
 }
 
 func (d *Dispatcher) Call(ctx context.Context, loopName, name, callID string, args map[string]any) loop.ToolResult {
+	ctx = sessionmcp.WithInvocation(ctx, sessionmcp.Invocation{ExecutionID: llm.CallIdentityFromContext(ctx).RunID, RequestID: d.spec.ClientRequestID, ToolCallID: callID})
 	started := time.Now()
 	result := d.call(ctx, loopName, name, callID, args)
 	status := "ok"

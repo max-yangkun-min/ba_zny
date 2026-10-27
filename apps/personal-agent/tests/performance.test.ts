@@ -83,8 +83,10 @@ test('终态回执落库后释放 SDK 会话和观察者，追加沿用 BA ID �
       const conversation = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', task.id)!;
       s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', `ba-${i}`, conversation.id);
       const finish = async () => {
-        s.store.run("UPDATE commands SET status='sent',payload=? WHERE conversation_id=?", JSON.stringify({ content: 'run', prepared: { requestId: 'work' } }), conversation.id);
+        s.store.run("UPDATE commands SET status='sent',payload=? WHERE conversation_id=?", JSON.stringify({ content: 'run', taskGeneration: s.store.get<{ generation: number }>('SELECT generation FROM tasks WHERE id=?', task.id)!.generation, prepared: { requestId: 'work' } }), conversation.id);
         const session = await s.engine.blade.connect(conversation.id);
+        const command = s.store.get<{ id: string }>('SELECT id FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1', conversation.id)!;
+        s.store.ledger.finish(command.id, 'worker-run', [{ kind: 'run_end', run_id: 'worker-run', status: 'completed', structured_result: { result: `result-${opened.length}`, err_msg: '' } }]);
         // biome-ignore lint/complexity/useLiteralKeys: Inspect lifecycle ownership without adding product APIs for tests.
         await s.engine['reconcile'](s.store.conversation(conversation.id)!, session);
         assert.equal(s.store.task('alice', task.id)!.status, 'succeeded');
@@ -131,7 +133,8 @@ test('调度只领取运行、待输入、待投递与待停止会话，多个�
       s.store.run('UPDATE conversations SET ba_id=?,status=? WHERE id=?', 'ba-session', conversationStatus, conversation.id);
       s.store.run('UPDATE commands SET status=? WHERE conversation_id=?', commandStatus, conversation.id);
       s.store.run('UPDATE tasks SET status=? WHERE id=?', taskStatus, task.id);
-      if (taskStatus !== 'succeeded') expected.push(conversation.id);
+      if (taskStatus === 'succeeded') s.store.run("UPDATE activity_runs SET status='completed',reported=1 WHERE conversation_id=?", conversation.id);
+      else expected.push(conversation.id);
     }
     const selected: string[] = [];
     // biome-ignore lint/complexity/useLiteralKeys: Capture actual dispatch without starting a BA session.

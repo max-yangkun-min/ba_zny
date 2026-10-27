@@ -1,3 +1,4 @@
+import { toolSource } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync,rmSync } from 'node:fs';
@@ -47,7 +48,7 @@ test('定时 worker 用原会话级 RPC 交付文字和实际执行会话附件�
   const schedule=s.engine.schedules.create('alice',input,now);await s.engine.schedules.tick(due);await s.engine.schedules.wait();
   const run=s.engine.schedules.runs('alice',schedule.id)[0];const conversation=s.store.get<{id:string}>('SELECT id FROM conversations WHERE task_id=?',run.task_id!)!;
   s.store.run('UPDATE conversations SET ba_id=? WHERE id=?','scheduled-worker-ba',conversation.id);
-  const tools=conversationTools(s.engine,s.store.conversation(conversation.id)!);const context={sessionId:'scheduled-worker-ba',signal:new AbortController().signal};
+  const tools=conversationTools(s.engine,s.store.conversation(conversation.id)!);const context={sessionId:'scheduled-worker-ba',...toolSource(s.store,conversation.id),signal:new AbortController().signal};
   const send=tools.find(tool=>tool.name==='send_user_message')!;
   const payload={requestId:'schedule-publish-001',messages:[{content:'报表整理好了'},{attachments:[{name:'发票报表.txt',path:'/root/invoices/report.txt'}]}]};
   assert.equal((await send.handler(payload,context)).isError,undefined);
@@ -97,7 +98,7 @@ test('重叠执行独立启动，停止不打断已领取的检查，重置不�
   const schedule=s.engine.schedules.create('alice',{...input,description:'保留描述',timezone:'Asia/Tokyo'},now);
   const main=s.store.main('alice');s.store.run('UPDATE conversations SET ba_id=? WHERE id=?','main-ba',main.id);
   const update=conversationTools(s.engine,s.store.conversation(main.id)!).find(tool=>tool.name==='schedule_update')!;
-  const response=await update.handler({requestId:'schedule-title-only',id:schedule.id,title:'新标题'},{sessionId:'main-ba',signal:new AbortController().signal});
+  const response=await update.handler({requestId:'schedule-title-only',id:schedule.id,title:'新标题'},{sessionId:'main-ba',...toolSource(s.store,main.id),signal:new AbortController().signal});
   assert.equal(response.isError,undefined);
   const saved=s.engine.schedules.get('alice',schedule.id);
   assert.equal(saved.script,input.script);assert.equal(saved.workdir,input.workdir);

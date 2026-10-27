@@ -32,9 +32,9 @@ it("uses ws on HTTP, authenticates explicitly, and waits for registration", asyn
     s.socket.receive({ id: "register", result: { registered: true } }); await waiting
     s.socket.receive({ id: "list", method: "tools/list", params: {} })
     expect(s.socket.sent.at(-1)?.result?.tools?.[0]).toEqual({ name: "publish", inputSchema: { type: "object" } })
-    s.socket.receive({ id: "call", method: "tools/call", params: { name: "publish", arguments: { content: "hello" }, sessionId: "ba-session" } })
+    s.socket.receive({ id: "call", method: "tools/call", params: { name: "publish", arguments: { content: "hello" }, sessionId: "ba-session", executionId: "run-one", requestId: "request-one", toolCallId: "tool-one" } })
     await vi.waitFor(() => expect(s.socket.sent.at(-1)?.id).toBe("call"))
-    expect(s.handler).toHaveBeenCalledWith({ content: "hello" }, expect.objectContaining({ sessionId: "ba-session" }))
+    expect(s.handler).toHaveBeenCalledWith({ content: "hello" }, expect.objectContaining({ sessionId: "ba-session", executionId: "run-one", requestId: "request-one", toolCallId: "tool-one" }))
     expect(s.socket.sent.at(-1)?.result?.content?.[0]?.text).toBe("ok")
   } finally { s.provider.dispose() }
 })

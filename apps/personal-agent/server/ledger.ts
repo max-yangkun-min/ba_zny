@@ -1,0 +1,121 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import type { Store, ConversationRow } from './store.js';
+import type { WorkActivity, WorkStep, TaskStatus } from '../shared/types.js';
+
+interface Source { activityId: string; commandId: string }
+interface Run { command_id: string; activity_id: string; conversation_id: string; task_id: string | null; request_id: string | null; execution_id: string | null; status: string; output: string; reported: number; result: string }
+export interface LedgerEntry { kind: string; input_run_id?: string; run_id?: string; timestamp?: string; status?: string; output?: string; error?: string; structured_result?: { result?: string; err_msg?: string }; result?: unknown; data?: { status?: string; output?: string }; message?: { role?: string; tool_calls?: { id: string; function?: { arguments?: string } }[]; tool_call_id?: string; _error?: boolean } }
+const active = new Set(['pending', 'running', 'waiting']);
+
+/** Associations are written with the command, never inferred from titles or the latest session. */
+export class Ledger {
+  readonly source = new AsyncLocalStorage<Source>();
+  constructor(private store: Store) {
+    store.db.exec(`CREATE TABLE IF NOT EXISTS activity_threads(id TEXT PRIMARY KEY,owner TEXT NOT NULL,title TEXT NOT NULL,source TEXT NOT NULL,created_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS activity_thread_owner ON activity_threads(owner,created_at DESC);
+      CREATE TABLE IF NOT EXISTS activity_runs(command_id TEXT PRIMARY KEY,owner TEXT NOT NULL,activity_id TEXT NOT NULL,conversation_id TEXT NOT NULL,task_id TEXT,request_id TEXT,execution_id TEXT,status TEXT NOT NULL DEFAULT 'pending',output TEXT NOT NULL DEFAULT '',reported INTEGER NOT NULL DEFAULT 0,result TEXT NOT NULL DEFAULT '{}');
+      CREATE INDEX IF NOT EXISTS activity_run_request ON activity_runs(conversation_id,request_id);
+      CREATE INDEX IF NOT EXISTS activity_run_activity ON activity_runs(owner,activity_id);
+      CREATE TABLE IF NOT EXISTS activity_publications(message_id TEXT PRIMARY KEY,owner TEXT NOT NULL,activity_id TEXT NOT NULL,command_id TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS activity_publication_activity ON activity_publications(owner,activity_id);
+      CREATE TABLE IF NOT EXISTS activity_steps(id INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL,command_id TEXT NOT NULL,tool_id TEXT NOT NULL,description TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(command_id,tool_id));`);
+  }
+  track(owner: string, conversation: ConversationRow, commandId: string, kind: string, payload: Record<string, unknown>) {
+    if (!['main', 'worker'].includes(conversation.role)) return;
+    if (kind === 'answer' && !payload.activityId) payload.activityId = this.store.get<{ activity_id: string }>("SELECT r.activity_id FROM activity_runs r JOIN commands c ON c.id=r.command_id WHERE r.conversation_id=? AND c.status='sent' ORDER BY r.rowid DESC LIMIT 1", conversation.id)?.activity_id;
+    let activityId = typeof payload.activityId === 'string' ? payload.activityId : this.source.getStore()?.activityId;
+    if (!activityId) {
+      activityId = randomUUID();
+      const title = kind === 'user' ? String(payload.content || '附件消息').slice(0, 60) : conversation.task_id ? conversation.title : String(payload.title || payload.pushSource || '后台活动');
+      this.store.run('INSERT INTO activity_threads VALUES(?,?,?,?,?)', activityId, owner, title, kind === 'user' ? 'user' : 'background', new Date().toISOString());
+    }
+    if (!this.store.get('SELECT id FROM activity_threads WHERE id=? AND owner=?', activityId, owner)) throw new Error('活动来源不存在');
+    payload.activityId = activityId;
+    if (conversation.task_id && payload.taskGeneration === undefined) {
+      const instruction = typeof payload.instructionId === 'string' ? this.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', payload.instructionId) : undefined;
+      payload.taskGeneration = instruction ? JSON.parse(instruction.payload).taskGeneration : this.store.get<{ generation: number }>('SELECT generation FROM tasks WHERE owner=? AND id=?', owner, conversation.task_id)!.generation;
+    }
+    this.store.run('INSERT INTO activity_runs(command_id,owner,activity_id,conversation_id,task_id) VALUES(?,?,?,?,?)', commandId, owner, activityId, conversation.id, conversation.task_id);
+  }
+  prepare(commandId: string, requestId: string) { this.store.run('UPDATE activity_runs SET request_id=? WHERE command_id=?', requestId, commandId); }
+  bind(conversationId: string, executionId: string, requestId?: string): Source {
+    const run = this.store.get<Run>('SELECT * FROM activity_runs WHERE conversation_id=? AND execution_id=?', conversationId, executionId)
+      ?? this.store.get<Run>('SELECT * FROM activity_runs WHERE conversation_id=? AND request_id=?', conversationId, requestId ?? null);
+    if (!run || run.execution_id && run.execution_id !== executionId) throw new Error('无法确认工具所属执行，请重试');
+    this.store.run("UPDATE activity_runs SET execution_id=?,status=CASE WHEN status='pending' THEN 'running' ELSE status END WHERE command_id=?", executionId, run.command_id);
+    return { activityId: run.activity_id, commandId: run.command_id };
+  }
+  bindAnswer(conversationId: string, executionId: string, toolCallId: string) {
+    const row = this.store.get<{ id: string }>("SELECT c.id FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE c.conversation_id=? AND c.kind='answer' AND json_extract(c.payload,'$.toolCallId')=? ORDER BY c.rowid DESC LIMIT 1", conversationId, toolCallId);
+    if (!row) throw new Error('原生回答没有对应活动');
+    this.store.run('UPDATE activity_runs SET execution_id=? WHERE command_id=?', executionId, row.id);
+    return this.bind(conversationId, executionId);
+  }
+  publish(owner: string, messageId: string) {
+    const source = this.source.getStore();
+    if (source) this.store.run('INSERT OR IGNORE INTO activity_publications VALUES(?,?,?,?)', messageId, owner, source.activityId, source.commandId);
+  }
+  run(commandId: string) { return this.store.get<Run>('SELECT * FROM activity_runs WHERE command_id=?', commandId); }
+  finish(commandId: string, executionId: string, entries: LedgerEntry[]) {
+    const run = this.run(commandId); if (!run) return;
+    const end = entries.findLast(e => e.kind === 'run_end' && e.run_id === executionId);
+    if (!end?.status) return;
+    const tools = new Map<string, { description: string; status: string; at: string }>();
+    for (const entry of entries) {
+      if (entry.input_run_id !== executionId) continue;
+      for (const call of entry.message?.tool_calls ?? []) {
+        try { const description = JSON.parse(call.function?.arguments ?? '{}').description;
+          if (typeof description === 'string' && description.trim()) tools.set(call.id, { description, status: 'running', at: entry.timestamp ?? new Date().toISOString() });
+        } catch { /* incomplete arguments */ }
+      }
+      const tool = entry.message?.tool_call_id ? tools.get(entry.message.tool_call_id) : undefined;
+      if (tool) tool.status = entry.message?._error ? 'error' : 'done';
+    }
+    this.store.transaction(() => {
+      this.store.run('UPDATE activity_runs SET execution_id=?,status=?,output=?,result=? WHERE command_id=?', executionId, end.status!, run.task_id ? end.structured_result?.result ?? '' : end.output || (end.status === 'failed' ? end.error ?? '执行失败' : ''), JSON.stringify({ ...end.structured_result, runtime_error: end.error }), commandId);
+      for (const toolId of tools.keys()) this.store.run("INSERT OR IGNORE INTO activity_publications SELECT q.message_id,?, ?, ? FROM ask_user_questions q WHERE q.conversation_id=? AND q.tool_call_id=?", runOwner(this.store, commandId), run.activity_id, commandId, run.conversation_id, toolId);
+      for (const [toolId, tool] of tools) this.store.run('INSERT INTO activity_steps(owner,command_id,tool_id,description,status,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(command_id,tool_id) DO UPDATE SET status=excluded.status', runOwner(this.store, commandId), commandId, toolId, tool.description, tool.status === 'running' ? 'cancelled' : tool.status, tool.at);
+    });
+  }
+  private runs(owner: string, activityId: string) {
+    return this.store.all<Run & { delivery_status: string }>('SELECT r.*,c.status AS delivery_status FROM activity_runs r LEFT JOIN commands c ON c.id=r.command_id WHERE r.owner=? AND r.activity_id=? ORDER BY r.rowid', owner, activityId).map(r => ['cancelled','failed'].includes(r.delivery_status) ? { ...r, status: r.delivery_status === 'failed' ? 'failed' : 'interrupted', reported: 1 } : r);
+  }
+  private status(runs: Run[]): TaskStatus {
+    if (runs.some(r => active.has(r.status) || r.status === 'waiting_for_input' || !!r.task_id && !r.reported)) return runs.some(r => r.status === 'waiting_for_input') ? 'waiting' : 'running';
+    const last = runs.filter(r => !r.task_id).at(-1) ?? runs.at(-1);
+    return last?.status === 'completed' ? 'succeeded' : last?.status === 'failed' ? 'failed' : 'stopped';
+  }
+  activity(owner: string, id: string): WorkActivity | undefined {
+    const row = this.store.get<{ title: string; created_at: string }>('SELECT * FROM activity_threads WHERE owner=? AND id=?', owner, id); if (!row) return;
+    const runs = this.runs(owner, id);
+    const status = this.status(runs);
+    const publications = this.store.all<{ sequence: number; attachments: string }>('SELECT m.sequence,m.attachments FROM activity_publications p JOIN messages m ON m.id=p.message_id WHERE p.owner=? AND p.activity_id=? ORDER BY m.sequence', owner, id);
+    const steps = this.steps(owner, id);
+    return { id, title: row.title, status, markdown: runs.filter(r => r.output).map(r => `${r.task_id ? `### ${this.store.task(owner, r.task_id)?.title ?? '子任务'}\n\n` : ''}${r.output}`).join('\n\n'), taskIds: [...new Set(runs.flatMap(r => r.task_id ? [r.task_id] : []))], messageSequences: publications.map(p => p.sequence), fileIds: [...new Set(publications.flatMap(p => JSON.parse(p.attachments).map((f: { id: string }) => f.id)))], stepIds: steps.map(s => s.id), createdAt: row.created_at, updatedAt: row.created_at };
+  }
+  tasks(owner: string, activityId: string) {
+    const activity = this.activity(owner, activityId); if (!activity) return [];
+    return activity.taskIds.flatMap(taskId => {
+      const task = this.store.task(owner, taskId); if (!task) return [];
+      const runs = this.store.all<Run & { payload: string }>('SELECT r.*,c.payload FROM activity_runs r JOIN commands c ON c.id=r.command_id WHERE r.owner=? AND r.activity_id=? AND r.task_id=? ORDER BY r.rowid', owner, activityId, taskId);
+      const last = runs.at(-1)!;
+      const status: TaskStatus = runs.some(r => active.has(r.status)) ? 'running' : last.status === 'waiting_for_input' ? 'waiting' : last.status === 'completed' ? 'succeeded' : last.status === 'failed' ? 'failed' : 'stopped';
+      return [{ ...task, status, instruction: runs.map(r => String(JSON.parse(r.payload).content ?? '')).join('\n\n') }];
+    });
+  }
+  directory(owner: string, offset = 0, limit = 50, query = '') {
+    const total = this.store.get<{ n: number }>('SELECT count(*) n FROM activity_threads WHERE owner=? AND title LIKE ?', owner, `%${query}%`)!.n;
+    return { total, items: this.summaries(owner, offset, limit, query) };
+  }
+  summaries(owner: string, offset = 0, limit = 100, query = '') {
+    return this.store.all<{ id: string; title: string; created_at: string }>('SELECT id,title,created_at FROM activity_threads WHERE owner=? AND title LIKE ? ORDER BY created_at DESC,id LIMIT ? OFFSET ?', owner, `%${query}%`, limit, offset).map(row => {
+      const runs = this.runs(owner, row.id);
+      return { id: row.id, title: row.title, status: this.status(runs), taskIds: [...new Set(runs.flatMap(r => r.task_id ? [r.task_id] : []))], createdAt: row.created_at, updatedAt: row.created_at };
+    });
+  }
+  steps(owner: string, activityId: string): WorkStep[] {
+    return this.store.all<{ id: number; task_id: string | null; conversation_id: string; tool_id: string; description: string; status: string; created_at: string }>('SELECT s.*,r.task_id,r.conversation_id FROM activity_steps s JOIN activity_runs r ON r.command_id=s.command_id WHERE s.owner=? AND r.activity_id=? ORDER BY s.created_at,s.id', owner, activityId).map(r => ({ id: r.id, taskId: r.task_id, conversationId: r.conversation_id, toolId: r.tool_id, description: r.description, completed: r.status !== 'running', createdAt: r.created_at }));
+  }
+}
+function runOwner(store: Store, commandId: string) { return store.get<{ owner: string }>('SELECT owner FROM activity_runs WHERE command_id=?', commandId)!.owner; }

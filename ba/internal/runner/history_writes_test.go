@@ -338,3 +338,20 @@ func TestFollowupWriterRechecksExchangeAtQueuedAppend(t *testing.T) {
 		})
 	}
 }
+
+func TestRunHandlePersistsMessageExecution(t *testing.T) {
+	workspace, _ := historyFixture(t)
+	writer, err := sessions.OpenWriter(workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	handle := &RunHandle{writer: writer, runID: "execution-one"}
+	entry, err := handle.Append(context.Background(), sessions.Entry{Kind: "message", Message: json.RawMessage(`{"role":"assistant","content":"done"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(entry.Extra["input_run_id"]) != `"execution-one"` {
+		t.Fatalf("missing provenance: %+v", entry)
+	}
+}

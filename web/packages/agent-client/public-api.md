@@ -101,7 +101,7 @@ send: (content: MessageContent, options?: SendOptions) => Promise<boolean>
 sendPrepared: (request: PreparedSend) => Promise<DeliveryReceipt>
 sessionId: string
 setReplaySpeed: (speed: ReplaySpeed) => Promise<void>
-stop: () => Promise<Record<string, unknown>>
+stop: (executionId?: string) => Promise<Record<string, unknown>>
 subscribe: (listener: () => void) => () => void
 updateQueuedMessage: (itemId: string, expectedVersion: number, content: string) => Promise<QueueOperationResult>
 ```
@@ -869,7 +869,7 @@ providers: { name: string; authorize_url: string; }[]
 
 ```ts
 description: string | undefined
-handler: (arguments_: Record<string, unknown>, context: { sessionId: string; signal: AbortSignal; }) => Promise<ProviderToolResult>
+handler: (arguments_: Record<string, unknown>, context: { sessionId: string; signal: AbortSignal; executionId?: string; requestId?: string; toolCallId?: string; }) => Promise<ProviderToolResult>
 inputSchema: Record<string, unknown>
 name: string
 outputSchema: Record<string, unknown> | undefined

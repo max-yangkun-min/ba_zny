@@ -1,3 +1,4 @@
+import { toolSource } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -44,7 +45,7 @@ test('目标工具按用户和角色隔离，写入/内部投递幂等，重置�
   const s = setup();
   try {
     const tools = conversationTools(s.engine, s.main);
-    const context = { sessionId: 'main-ba', signal: new AbortController().signal };
+    const context = { sessionId: 'main-ba', ...toolSource(s.store, s.main.id), signal: new AbortController().signal };
     const create = tools.find(t => t.name === 'goal_create')!;
     const args = { requestId: 'goal-create-1', title: '提升口语', deadline: '2027-01-01', origin: 'user', reason: '用户希望提升口语' };
     const created = await create.handler(args, context);
@@ -247,7 +248,7 @@ test('main 管理目标保留用户与 AI 来源；归档恢复、快照和分�
   try {
     s.store.insertMessage('alice', 'user', '我最近要准备海外客户接待', []);
     const tools = conversationTools(s.engine, s.main);
-    const context = { sessionId: 'main-ba', signal: new AbortController().signal };
+    const context = { sessionId: 'main-ba', ...toolSource(s.store, s.main.id), signal: new AbortController().signal };
     const call = async (name: string, input: Record<string, unknown>) => {
       const result = await tools.find(tool => tool.name === name)!.handler(input, context);
       assert.equal(result.isError, undefined, JSON.stringify(result));
@@ -293,7 +294,7 @@ test('目标变更与审计/工具回执同事务，审计失败回滚且同请�
   try {
     const goal = input(s);
     const tool = conversationTools(s.engine, s.main).find(tool => tool.name === 'goal_update')!;
-    const context = { sessionId: 'main-ba', signal: new AbortController().signal };
+    const context = { sessionId: 'main-ba', ...toolSource(s.store, s.main.id), signal: new AbortController().signal };
     const args = { requestId: 'atomic-goal-update', id: goal.id, title: '新标题', reason: '用户修改标题', origin: 'user' };
     s.store.db.exec("CREATE TRIGGER reject_goal_event BEFORE INSERT ON goal_events BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;");
     assert.equal((await tool.handler(args, context)).isError, true);
@@ -303,54 +304,6 @@ test('目标变更与审计/工具回执同事务，审计失败回滚且同请�
     assert.equal((await tool.handler(args, context)).isError, undefined);
     assert.equal(s.engine.goals.get('alice', goal.id).title, '新标题');
     assert.equal(s.engine.goals.timeline('alice', goal.id).items.length, 2);
-  } finally { s.close(); }
-});
-
-test('业务时间线由 display 与工作动态同批提交，引用失败不吞批次，重试无重复或反馈循环', async () => {
-  const s = setup();
-  try {
-    const goal = input(s);
-    const task = s.engine.delegation.delegate('alice', { title: '接待练习', instruction: '准备练习材料' });
-    const otherTask = s.engine.delegation.delegate('bob', { title: '私有工作', instruction: '工作' });
-    const file = await s.store.saveFile('alice', '练习.txt', 'text/plain', Buffer.from('练习'), s.main.id);
-    const otherFile = await s.store.saveFile('bob', '私有.txt', 'text/plain', Buffer.from('私有'), s.store.main('bob').id);
-    s.store.insertMessage('bob', 'user', '私有消息', []);
-    const message = s.store.messages('alice')[0], otherMessage = s.store.messages('bob')[0];
-    s.engine.display.tick('alice', Date.now() + 100_000);
-    const batch = s.store.work.state('alice');
-    const conversation = s.store.conversation(batch.conversation_id!)!;
-    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'display-ba', conversation.id);
-    const tools = conversationTools(s.engine, conversation);
-    assert.ok(!tools.some(tool => tool.name.startsWith('goal_')));
-    const tool = tools.find(tool => tool.name === 'update_work_activities')!;
-    const context = { sessionId: 'display-ba', signal: new AbortController().signal };
-    const progress = { id: goal.id, summary: '已准备接待练习材料', taskIds: [task.id], fileIds: [file.id], messageSequences: [message.sequence] };
-    const args = { requestId: 'goal-progress-log', batchId: batch.batch_id, updates: [], goalUpdates: [progress] };
-    for (const patch of [{ taskIds: [otherTask.id] }, { fileIds: [otherFile.id] }, { messageSequences: [otherMessage.sequence] }]) {
-      assert.equal((await tool.handler({ ...args, goalUpdates: [{ ...progress, ...patch }] }, context)).isError, true);
-      assert.equal(s.engine.goals.timeline('alice', goal.id).items.length, 1);
-      assert.equal(s.store.work.state('alice').batch_id, batch.batch_id);
-      assert.equal(s.store.work.state('alice').cursor, batch.cursor);
-    }
-    const recordCount = s.store.work.records('alice', 0).length;
-    const recorded = await tool.handler(args, context);
-    assert.equal(recorded.isError, undefined);
-    assert.deepEqual(await tool.handler(args, context), recorded);
-    const event = s.engine.goals.timeline('alice', goal.id).items[0];
-    assert.equal(event.kind, 'activity'); assert.equal(event.origin, 'ai'); assert.equal(event.actor, 'display');
-    assert.equal(event.tasks[0].id, task.id); assert.equal(event.files[0].id, file.id);
-    assert.equal(event.messages[0].sequence, message.sequence);
-    assert.equal(s.engine.goals.get('alice', goal.id).last_modified_origin, 'user');
-    assert.equal(s.store.work.state('alice').cursor, batch.through);
-    assert.equal(s.store.work.records('alice', 0).length, recordCount);
-    const proactive = s.store.createConversation('alice', '主动助理', null, 'proactive');
-    for (const role of [s.main, proactive]) assert.ok(!conversationTools(s.engine, role).some(tool => tool.name === 'goal_log' || tool.name === 'update_work_activities'));
-    assert.throws(() => s.engine.goals.log('alice', goal.id, { summary: '无权代写' }, { origin: 'ai', actor: 'proactive', conversationId: proactive.id }), /展示智能体/);
-    const query = tools.find(tool => tool.name === 'query_work_records')!;
-    assert.equal((await query.handler({ kind: 'goal-timeline', id: goal.id }, context)).isError, undefined);
-    assert.equal((await query.handler({ kind: 'goal', id: input(s, 'bob').id }, context)).isError, true);
-    const router = createRouter(s.engine);
-    await assert.rejects(router.createCaller({ owner: 'bob', engine: s.engine }).goals.timeline({ id: goal.id }), /目标不存在/);
   } finally { s.close(); }
 });
 
@@ -378,128 +331,6 @@ test('无目标但新增用户交互仍可检查；读完后跳过空检查，�
     assert.ok(state(s).command_id);
     assert.equal(state(s).conversation_id, conversation.id);
     assert.equal(s.engine.proactive.eligible('alice', at + PROACTIVE_ACTIVE_WINDOW + 1000), false);
-  } finally { s.close(); }
-});
-
-test('display 只整理 main/worker 与目标变更，不消费 proactive 步骤或内部建议且无反馈循环', async () => {
-  const s = setup();
-  try {
-    const goal = input(s);
-    s.store.work.steps('alice', s.main.id, [{ id: 'main-analysis', arguments: { description: '主助手梳理需求' }, status: 'done' }]);
-    s.store.insertMessage('alice', 'assistant', '主助手直接完成分析', [], { source: s.main.id });
-    const task = s.engine.delegation.delegate('alice', { title: '准备分享材料', instruction: '制作分享材料' });
-    const worker = s.store.conversation(s.store.get<{ id: string }>('SELECT id FROM conversations WHERE task_id=?', task.id)!.id)!;
-    s.store.work.steps('alice', worker.id, [{ id: 'worker-output', arguments: { description: '执行助手制作材料' }, status: 'done' }]);
-    s.store.setTask('alice', task.id, 'succeeded');
-    s.store.insertMessage('alice', 'assistant', '材料已经完成', [], { source: worker.id });
-    const proactive = s.store.createConversation('alice', '主动助理', null, 'proactive');
-    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'proactive-ba', proactive.id);
-    s.store.work.steps('alice', proactive.id, [{ id: 'research', arguments: { description: '主动助理核实新案例' }, status: 'done' }]);
-    s.store.run("UPDATE conversations SET status='running' WHERE id=?", proactive.id);
-    assert.equal(s.store.work.records('alice', 0).filter(record => record.kind === 'step').length, 2);
-    const suggestion = conversationTools(s.engine, proactive).find(tool => tool.name === 'send_to_main')!;
-    const request = { requestId: 'proactive-fact-source', goalId: goal.id, content: '发现可用于分享的新案例，建议补充材料。' };
-    const context = { sessionId: 'proactive-ba', signal: new AbortController().signal };
-    assert.equal((await suggestion.handler(request, context)).isError, undefined);
-    assert.equal((await suggestion.handler(request, context)).isError, undefined);
-    assert.equal(s.store.work.records('alice', 0).filter(record => record.kind === 'proactive').length, 0);
-    assert.equal(s.engine.goals.timeline('alice', goal.id).items.filter(entry => entry.kind === 'activity').length, 0);
-    s.engine.display.tick('alice', Date.now() + 100_000);
-    const state = s.store.work.state('alice');
-    const payload = JSON.parse(s.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', state.command_id!)!.payload);
-    snapshotContextAttachments(payload.contextAttachments);
-    const text = payload.contextAttachments.map((item: { content: string }) => item.content).join('\n');
-    for (const fact of [goal.title, '主助手梳理需求', '主助手直接完成分析', '执行助手制作材料', '材料已经完成']) assert.ok(text.includes(fact), fact);
-    assert.ok(!text.includes('主动助理核实新案例')); assert.ok(!text.includes(request.content));
-    const display = s.store.conversation(state.conversation_id!)!;
-    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'display-ba', display.id);
-    const tools = conversationTools(s.engine, display), displayContext = { ...context, sessionId: 'display-ba' };
-    const read = tools.find(tool => tool.name === 'query_work_records')!;
-    assert.equal((await read.handler({ kind: 'goals', query: '分享' }, displayContext)).isError, undefined);
-    const other = s.store.createConversation('bob', '其他会话');
-    assert.equal((await read.handler({ kind: 'conversation', id: other.id }, displayContext)).isError, true);
-    const result = await tools.find(tool => tool.name === 'update_work_activities')!.handler({ requestId: 'display-all-roles', batchId: state.batch_id, updates: [], goalUpdates: [{ id: goal.id, summary: '分享材料已有两个真实案例，还缺一个失败恢复案例。', taskIds: [task.id] }] }, displayContext);
-    assert.equal(result.isError, undefined);
-    assert.equal(s.engine.goals.timeline('alice', goal.id).items[0].actor, 'display');
-    const count = s.store.work.records('alice', 0).length;
-    s.store.work.steps('alice', display.id, [{ id: 'display-self', arguments: { description: '整理展示' }, status: 'done' }]);
-    s.engine.display.tick('alice', Date.now() + 200_000);
-    assert.equal(s.store.work.records('alice', 0).length, count);
-    assert.equal(s.store.all('SELECT id FROM commands WHERE conversation_id=?', display.id).length, 1);
-  } finally { s.close(); }
-});
-
-test('目标目录与大工作目录/长交互同时注入仍符合 Context 字节预算，完整目标可分页查询', async () => {
-  const s = setup();
-  try {
-    for (let i = 0; i < 20; i++) s.engine.goals.create('alice', { title: '目'.repeat(200), description: '目标说明' }, userSource, '用户设定');
-    for (let i = 0; i < 50; i++) s.engine.delegation.delegate('alice', { title: '任'.repeat(200), instruction: '执行' });
-    s.store.work.state('alice');
-    s.store.run("UPDATE display_state SET batch_id='seed' WHERE owner=?", 'alice');
-    s.store.transaction(() => s.store.work.commit('alice', 'seed', Array.from({ length: 50 }, () => ({ title: '工'.repeat(120), markdown: '工作说明', status: 'succeeded' as const, taskIds: [], messageSequences: [], stepIds: [], fileIds: [] }))));
-    s.store.run('UPDATE display_state SET cursor=(SELECT max(sequence) FROM work_records WHERE owner=?) WHERE owner=?', 'alice', 'alice');
-    const files = Array.from({ length: 10 }, () => ({ id: crypto.randomUUID(), name: '附'.repeat(200), mime: 'text/plain', size: 1 }));
-    s.store.insertMessage('alice', 'user', '汉'.repeat(64000), files);
-    s.engine.display.tick('alice', Date.now() + 100_000);
-    const state = s.store.work.state('alice');
-    const payload = JSON.parse(s.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', state.command_id!)!.payload);
-    snapshotContextAttachments(payload.contextAttachments);
-    assert.match(payload.contextAttachments[0].content, /最近 10 个，共 20 个/);
-    assert.ok(payload.contextAttachments.slice(1).map((item: { content: string }) => item.content.slice(item.content.indexOf('\n') + 1)).join('').includes('汉'.repeat(64000)));
-    const display = s.store.conversation(state.conversation_id!)!;
-    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'display-ba', display.id);
-    const query = conversationTools(s.engine, display).find(tool => tool.name === 'query_work_records')!;
-    const page = await query.handler({ kind: 'goals', offset: 10, limit: 10 }, { sessionId: 'display-ba', signal: new AbortController().signal });
-    assert.equal(page.isError, undefined);
-    const text = page.content.find(item => item.type === 'text');
-    assert.ok(text?.type === 'text');
-    const result = JSON.parse(text.text);
-    assert.equal(result.goals.length, 10);
-    assert.equal(result.goals[0].title, '目'.repeat(200));
-  } finally { s.close(); }
-});
-
-test('现状摘要与时间线/批次原子保存，来源与目标定义不变，依据隔离且成果不受翻页限制', async () => {
-  const s = setup();
-  try {
-    const goal = input(s), other = input(s, 'bob');
-    const file = await s.store.saveFile('alice', '方案.txt', 'text/plain', Buffer.from('正文'), s.main.id);
-    const visual = { origin: 'ai' as const, actor: 'display' as const, conversationId: null };
-    s.engine.goals.log('alice', goal.id, { summary: '第一版方案', fileIds: [file.id] }, visual);
-    for (let i = 0; i < 21; i++) s.engine.goals.log('alice', goal.id, { summary: `事实 ${i}` }, visual);
-    assert.equal(s.engine.goals.timeline('alice', goal.id).items.flatMap(e => e.files).length, 0);
-    assert.deepEqual(s.engine.goals.artifacts('alice', goal.id).map(f => f.id), [file.id]);
-    assert.throws(() => s.engine.goals.artifacts('bob', goal.id), /目标不存在/);
-    s.engine.display.tick('alice', Date.now() + 100_000);
-    const state = s.store.work.state('alice'), conversation = s.store.conversation(state.conversation_id!)!;
-    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'summary-ba', conversation.id);
-    const tool = conversationTools(s.engine, conversation).find(t => t.name === 'update_work_activities')!;
-    const context = { sessionId: 'summary-ba', signal: new AbortController().signal };
-    const args = { requestId: 'goal-summary', batchId: state.batch_id, updates: [], goalUpdates: [{ id: goal.id, summary: '三项材料已有两项，失败恢复尚待实测。', currentSummary: '还缺失败恢复的实测记录。', fileIds: [file.id] }] };
-    const before = s.engine.goals.get('alice', goal.id), count = s.engine.goals.timeline('alice', goal.id, undefined, 50).items.length;
-    const wrongSequence = s.engine.goals.timeline('bob', other.id).items[0].sequence;
-    assert.equal((await tool.handler({ ...args, goalSummaries: [{ id: goal.id, summary: '不属于本目标的依据', eventSequence: wrongSequence }] }, context)).isError, true);
-    assert.equal(s.engine.goals.get('alice', goal.id).summary, null);
-    assert.equal(s.store.work.state('alice').batch_id, state.batch_id);
-    assert.equal(s.engine.goals.timeline('alice', goal.id, undefined, 50).items.length, count);
-    const result = await tool.handler(args, context); assert.equal(result.isError, undefined);
-    assert.deepEqual(await tool.handler(args, context), result);
-    const saved = s.engine.goals.get('alice', goal.id);
-    assert.equal(saved.summary, args.goalUpdates[0].currentSummary); assert.equal(saved.updated_at, before.updated_at); assert.equal(saved.last_modified_origin, 'user');
-    assert.equal(saved.summary_event_sequence, s.engine.goals.timeline('alice', goal.id).items[0].sequence);
-    assert.equal(s.store.work.state('alice').cursor, state.through);
-    s.engine.goals.update('alice', goal.id, { description: '用户重新调整了重点' }, userSource, '用户改了目标说明');
-    assert.equal(s.engine.goals.get('alice', goal.id).summary, saved.summary);
-    s.engine.display.tick('alice', Date.now() + 200_000);
-    const next = s.store.work.state('alice');
-    const countAfter = s.engine.goals.timeline('alice', goal.id, undefined, 50).items.length;
-    const summaryOnly = { requestId: 'summary-only', batchId: next.batch_id, updates: [], goalSummaries: [{ id: goal.id, summary: '仍缺实测，范围改为只验证恢复流程。', eventSequence: saved.summary_event_sequence }] };
-    assert.equal((await tool.handler(summaryOnly, context)).isError, undefined);
-    assert.equal(s.engine.goals.timeline('alice', goal.id, undefined, 50).items.length, countAfter);
-    await s.store.reset('alice');
-    assert.equal(s.engine.goals.list('alice', true).length, 0);
-    assert.equal(s.store.all('SELECT sequence FROM goal_events WHERE owner=?', 'alice').length, 0);
-    assert.equal(s.engine.goals.get('bob', other.id).id, other.id);
   } finally { s.close(); }
 });
 
@@ -533,23 +364,5 @@ test('免打扰按用户时区与跨午夜边界计算，白天恢复只执行�
     await caller('alice').proactive.initialize({ timeZone: 'UTC' }); assert.deepEqual(settings.preferences('alice'), previous);
     await caller('bob').proactive.save({ timeZone: 'UTC', quietStart: '23:00', quietEnd: '06:00' }); assert.deepEqual(settings.preferences('alice'), previous);
     const reopened = new Store(s.directory, s.config); try { assert.equal(reopened.get<any>('SELECT interval_minutes FROM proactive_settings').interval_minutes, 240); assert.ok(reopened.get('SELECT owner FROM proactive_preferences WHERE owner=?', 'alice')); } finally { reopened.close(); }
-  } finally { s.close(); }
-});
-
-
-test('冻结批次只剩被排除的内部探索时推进游标，不调用 display 或制造成果', () => {
-  const s = setup();
-  try {
-    const goal = input(s);
-    s.store.work.record('bob', 'proactive:old', 'proactive', { content: '内部建议' });
-    s.store.work.record('bob', 'tool:old', 'step', { actor: 'proactive', description: '内部探索' });
-    const through = s.store.get<{ n: number }>('SELECT max(sequence) n FROM work_records WHERE owner=?', 'bob')!.n;
-    s.store.work.state('bob');
-    s.store.run('UPDATE display_state SET batch_id=?,through=?,started_at=0 WHERE owner=?', goal.id, through, 'bob');
-    s.engine.display.tick('bob');
-    assert.equal(s.store.work.state('bob').cursor, through);
-    assert.equal(s.store.work.state('bob').batch_id, null);
-    assert.equal(s.store.work.summaries('bob').length, 0);
-    assert.equal(s.store.all('SELECT id FROM commands WHERE owner=?', 'bob').length, 0);
   } finally { s.close(); }
 });

@@ -27,6 +27,7 @@ type pluginDispatchHandler struct {
 	Notify     func()
 }
 type pluginRequest struct {
+	Invocation      sessionmcp.Invocation  `json:"invocation,omitempty"`
 	PluginSelection []string               `json:"plugin_selection,omitempty"`
 	SessionID       string                 `json:"session_id"`
 	Source          string                 `json:"source"`
@@ -81,6 +82,9 @@ func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 	ctx, cancel := context.WithTimeout(r.Context(), sessionmcp.RequestTimeout(r.PathValue("operation")))
 	defer cancel()
 	ctx = sessionmcp.WithFileRequest(ctx, input.Files)
+	if h.Identity == nil {
+		ctx = sessionmcp.WithInvocation(ctx, input.Invocation)
+	}
 	var output any
 	switch r.PathValue("operation") {
 	case "mentions":

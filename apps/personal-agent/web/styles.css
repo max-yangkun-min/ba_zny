@@ -439,6 +439,12 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 
 .connector-authorization-card .connector-status.connected{color:#168b52}
 
+.activity-live { border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 16px; }
+.activity-live h3 { font-size: 14px; }
+.activity-live p { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.activity-instruction { margin: 12px 0; white-space: pre-wrap; }
+.activity-instruction summary, .activity-debug summary { cursor: pointer; }
+.activity-debug { margin-top: 24px; }
 .preview-content {
   --background:210 6% 7%; --foreground:240 6% 88%;
   --border:225 5% 17%; --muted:220 6% 16%; --muted-foreground:228 4% 56%; --accent:220 6% 16%;

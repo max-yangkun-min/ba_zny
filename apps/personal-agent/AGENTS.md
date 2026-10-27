@@ -1,6 +1,6 @@
 # Personal Agent
 
-PA 是 BA 的独立产品应用：React UI、Node 服务、SQLite、solution 与镜像都由本目录拥有。PA 聊天时间线包含用户输入、`send_user_message` 发布内容和 BA 原生 `AskUserQuestion` 的提问/回答投影；BA 普通输出只进 Debug。消息发布、委派与投递幂等由 PA 持久化，不把 BA 全量会话历史当作用户时间线。PA 发送到 BA 的普通消息作为 steer：运行中补充当前执行，空闲时启动，不等待当前任务完成。可靠投递的持久化不能改变这一产品语义。原生回答通过公开 SDK 的专门参数恢复发起问题的会话和工具调用，不能走普通文本队列或统一送主助手。
+PA 是 BA 的独立产品应用：React UI、Node 服务、SQLite、solution 与镜像都由本目录拥有。PA 聊天时间线包含用户输入、`send_user_message` 发布内容和 BA 原生 `AskUserQuestion` 的提问/回答投影；BA 普通中间输出只进 Debug；正式 run_end.output 与 worker submit_result 进入对应活动。消息发布、委派与投递幂等由 PA 持久化，不把 BA 全量会话历史当作用户时间线。PA 的新用户要求创建独立活动：仅打断当前 main 执行，已委派的 worker 继续运行并归属原活动。内部回执等 main 空闲后处理，不能 steer 到无关活动。原生回答通过公开 SDK 的专门参数恢复发起问题的会话和工具调用，不能走普通文本队列或统一送主助手。
 
 后端通过 `@blade-hq/agent-client` 使用公开 BA API，workspace 直接消费本仓库 SDK。查 SDK 方法沿 `web/packages/agent-client/src/resources/` 和 `src/session/`；继续追查 BA 路由/runner 时看仓库根 AGENTS.md 与对应 `ba/internal/server`、`ba/internal/runner`、`server/src/blade_agent/server/routes`、`host/src/blade_agent/host`。通用能力在 BA/SDK 实现，PA 只接产品语义；不要直接导入 BA 内部代码或恢复 vendored SDK。
 
@@ -12,4 +12,6 @@ PA 与 BA 独立发布。PA 镜像使用同一源码提交的 workspace SDK。
 具体版本、tag、镜像与发布步骤只维护在根 [release Skill](../../.claude/skills/release/SKILL.md)，构建定义见
 [personal-agent-image-release.yml](../../.github/workflows/personal-agent-image-release.yml)。
 
-四个角色的职责与展示所有权见 [README 的智能体分工](README.md#智能体分工)。交互提问由 main 负责；worker 保持 BA headless 执行，缺少信息时通过 submit_result 交回原因，由 main 澄清，proactive 和 display 不向用户提问。已有 worker 提问的历史与回答仍按原来源恢复，不能因此启用新 worker 提问。目标由 main 管理；proactive 可直接发布已核查观察，确需处理时才请求 main 行动。actionId 通过内部 Context 附件及用途 hint 传入，main 委派/追加显式携带，PA 沿 taskId + generation 的真实回执写回目标，main 提交业务结论。display 不重复整理这些观察和已关联行动；未发布的内部探索仍不是展示内容。
+角色职责见 [README 的智能体分工](README.md#智能体分工)。main 负责交互；worker 保持 BA headless 执行，缺少信息时通过 submit_result 交回原因，由 main 澄清。原生问题沿来源恢复。proactive 围绕已有目标调研，title 只根据本次用户输入生成短标题。display 已移除，平台按执行来源记录活动与步骤、消息和文件，不另调模型整理。
+
+目标观察由 proactive 直接记录，目标行动按 actionId 显式关联。执行账本把对应物理命令的结果写回 task/generation，再由 main 通过 goal_action_resolve 提交业务结论，不能借移除 display 下线这些能力。
