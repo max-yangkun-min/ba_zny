@@ -2,14 +2,47 @@ import { describe, expect, it, vi } from "vitest"
 import { BladeClient, SessionSetupError, type AgentSession } from "../src"
 
 describe("声明式会话", () => {
-  it.each([undefined, "ui", "sdk"] as const)("创建时传递应用归属 %s，不依赖 headless", async (initiator) => {
+  it.each([undefined, "ui", "sdk"] as const)("创建时仅传递非默认应用归属 %s，不依赖 headless", async (initiator) => {
     const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      expect(JSON.parse(String(init?.body)).initiator).toBe(initiator ?? "sdk")
+      const payload = JSON.parse(String(init?.body))
+      if (initiator === "ui") expect(payload.initiator).toBe("ui")
+      else expect(payload).not.toHaveProperty("initiator")
       return Response.json({ session_id: "s1" })
     })
     const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
     await client.sessions.createSessionWithRequest({ initiator })
   })
+
+  it.each(["request", "shortcut", "profile", "connected", "declared"] as const)(
+    "%s 入口在不接受 initiator 的服务端仍能创建并读取会话", async (entry) => {
+      const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          const body = JSON.parse(String(init.body))
+          if ("initiator" in body) return Response.json({ detail: [{
+            type: "extra_forbidden", loc: ["body", "initiator"], msg: "Extra inputs are not permitted",
+          }] }, { status: 422 })
+          expect(body.intent).toBe("")
+          return Response.json({ session_id: "s1" })
+        }
+        expect(String(input)).toBe("https://blade.example.com/api/sessions/s1")
+        return Response.json({ id: "s1" })
+      })
+      const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+      vi.spyOn(client.sessions, "connect").mockResolvedValue({ sessionId: "s1" } as AgentSession)
+      let sessionId: string
+      if (entry === "shortcut") sessionId = (await client.sessions.createSession()).session_id
+      else if (entry === "profile") sessionId = (await client.sessions.createWithProfile({ intent: "", profile: {} })).session_id
+      else if (entry === "connected") sessionId = (await client.sessions.create()).sessionId
+      else if (entry === "declared") sessionId = (await client.sessions.create({ config: {} })).sessionId
+      else sessionId = (await client.sessions.createSessionWithRequest({
+        intent: "", solution_id: "general_chat", model: "deepseek-4.1-flash",
+      })).session_id
+
+      expect(sessionId).toBe("s1")
+      expect(await client.sessions.getSession(sessionId)).toMatchObject({ id: sessionId })
+      expect(fetchImpl).toHaveBeenCalledTimes(2)
+    },
+  )
 
   it("保留正式 Solution 来源筛选参数", async () => {
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {

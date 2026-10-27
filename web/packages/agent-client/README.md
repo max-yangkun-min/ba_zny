@@ -113,6 +113,8 @@ const configured = await client.sessions.create({ intent: "数据分析", model:
 
 SDK 创建的会话默认归接入应用（`initiator: "sdk"`），运行事件仍由 SDK 交付，提醒展示和点击导航由接入应用自行处理，BA 内置 Web 不弹出这些会话的完成或等待回复提醒。内置 Web 创建入口显式使用 `initiator: "ui"`；此字段表示应用归属，与 headless 执行模式无关。
 
+创建请求省略默认的 `sdk` 值，由服务端采用默认归属；显式 `ui` 仍会发送。这样默认创建不会因旧服务端尚未定义 `initiator` 而返回 422。接入时仍须按服务端 `/api/version` 返回的 `version` 安装配套 SDK，其他新功能参数不保证适用于旧服务端。
+
 ### 声明完整会话
 
 自定义 Solution、Skill 和模型无需手写上传步骤：

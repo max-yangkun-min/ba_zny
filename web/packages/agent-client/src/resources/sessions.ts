@@ -429,7 +429,8 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
   const solutionRef = request.solution_ref ?? externalSolutionRef(request.solution_id)
   return {
     intent: request.intent ?? "",
-    initiator: request.initiator ?? "sdk",
+    // The server defaults to sdk; older APIs reject even this redundant field.
+    initiator: request.initiator === "sdk" ? undefined : request.initiator,
     anonymous: request.anonymous,
     solution_id: solutionRef ? undefined : request.solution_id,
     solution_ref: solutionRef,
