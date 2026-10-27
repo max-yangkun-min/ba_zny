@@ -334,5 +334,29 @@
     "development": "python",
     "runtime": "python",
     "upgrade": false
+  },
+  {
+    "name": "session-background-list",
+    "method": "GET",
+    "uri": "/api/sessions/session-1/background-tasks",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "session-background-detail",
+    "method": "GET",
+    "uri": "/api/sessions/session-1/background-tasks/bg-1",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "session-background-stop",
+    "method": "POST",
+    "uri": "/api/sessions/session-1/background-tasks/bg-1/stop",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
   }
 ]

@@ -753,18 +753,6 @@ class Sandbox:
             specs, sandbox_type=sandbox_type
         )
 
-    async def signal_background_group(
-        self,
-        pgid: int,
-        *,
-        sig: str = "TERM",
-        sandbox_type: str = "default",
-    ) -> bool:
-        if not isinstance(self._provider, BackgroundProvider):
-            raise NotImplementedError("Provider does not support background execution")
-        return await self._provider.signal_background_group(
-            pgid, sig=sig, sandbox_type=sandbox_type
-        )
 
     def background_host_root(self) -> Path:
         if not isinstance(self._provider, BackgroundProvider):

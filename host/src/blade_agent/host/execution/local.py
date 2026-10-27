@@ -66,6 +66,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
         *,
         provider: SandboxProvider,
         runtime_state_root: Path | None = None,
+        background_control=None,
         max_pipe_capture_bytes: int = DEFAULT_MAX_PIPE_CAPTURE_BYTES,
     ) -> None:
         del max_pipe_capture_bytes
@@ -91,7 +92,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
                 "Docker sandbox provider is required for production execution; "
                 "local execution fallback has been removed."
             )
-        self._sandbox_background_manager = BgTaskRegistry(self._sandbox.provider)
+        self._sandbox_background_manager = BgTaskRegistry(self._sandbox.provider, background_control=background_control)
         self._background_manager = _RuntimeBackgroundManager(self)
 
     @property

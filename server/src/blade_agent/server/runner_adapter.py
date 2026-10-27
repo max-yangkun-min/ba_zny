@@ -20,6 +20,14 @@ class RunnerAdapter:
     def __init__(self, engine: Any, redis: Any, client: RunnerInternalClient, db: Any) -> None:
         self.engine, self.redis, self.client, self.db = engine, redis, client, db
 
+    async def background(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await self.client.request("background/" + operation, payload, timeout=None if operation in {"stop", "stop-all"} else 30)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                return {"ok": False, "reason": "not_found"}
+            raise
+
     @property
     def owned_runs(self):
         from .runner_lifecycle import get_owned_run_settlements

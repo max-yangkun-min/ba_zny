@@ -412,3 +412,33 @@ async def tab_op(session_id: str, tab_id: str, op: str, request: Request, user_i
 @browser_router.post("/{session_id}/browser/manual-control/{op}")
 async def manual_control_op(session_id: str, op: str, controller: str = "", user_id: str = Depends(get_current_user_id)) -> Response:
     _go_owned_route()
+
+
+@router.get("/{session_id}/background-tasks")
+async def list_background_tasks(
+    session_id: str,
+    debug: bool = False,
+    user_id: str = Depends(get_current_user_id),
+):
+    _go_owned_route()
+
+
+@router.get("/{session_id}/background-tasks/{task_id}")
+async def get_background_task(
+    session_id: str,
+    task_id: str,
+    tail: int = 100,
+    debug: bool = False,
+    user_id: str = Depends(get_current_user_id),
+):
+    _go_owned_route()
+
+
+@router.post("/{session_id}/background-tasks/{task_id}/stop")
+async def stop_background_task(
+    session_id: str,
+    task_id: str,
+    debug: bool = False,
+    user_id: str = Depends(get_current_user_id),
+):
+    _go_owned_route()

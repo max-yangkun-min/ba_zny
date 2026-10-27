@@ -1,149 +1,48 @@
-"""Background task helpers for Engine."""
-
+"""Background task facade over the Go control-file service."""
 from __future__ import annotations
 
 from typing import Any
 
-from blade_agent.core.protocols.execution import BackgroundTaskManager
 from ._async_io import run_sync_cancellation_safe
 
 
 class EngineBackgroundMixin:
-    def _get_bg_manager(self, session_id: str) -> BackgroundTaskManager | None:
-        return self._execution_runtime.background_manager_for_session(session_id)
+    def _background_control_for_session(self, session_id: str):
+        # Capture ownership while assembling the runtime: group deletion may
+        # remove the session row before its runtime performs teardown.
+        session = self._session_manager.index.get(session_id)
+        if session is None or not session.user_id:
+            raise ValueError("Session not found")
+        user_id = session.user_id
+
+        async def control(operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+            return await self.runner.background(operation, {
+                **payload, "session_id": session_id, "user_id": user_id,
+            })
+
+        return control
+
+    async def _background_request(self, session_id: str, operation: str, **payload):
+        control = await run_sync_cancellation_safe(self._background_control_for_session, session_id)
+        return await control(operation, payload)
 
     async def list_background_tasks(
-        self,
-        session_id: str,
-        *,
-        debug: bool = False,
+        self, session_id: str, *, debug: bool = False,
     ) -> list[dict[str, Any]]:
-        """List a session's background tasks.
-
-        Falls back to a read-only disk scan when no runtime is assembled, so a
-        restarted server still shows tasks instead of an empty list.
-        """
-        manager = await run_sync_cancellation_safe(self._get_bg_manager, session_id)
-        if manager is None:
-            return [
-                self._public_background_task(session_id, dict(task), debug=debug)
-                for task in await run_sync_cancellation_safe(self._scan_background_tasks, session_id)
-            ]
-        return [
-            self._public_background_task(session_id, dict(task), debug=debug)
-            for task in await manager.list_tasks()
-        ]
-
-    def _scan_background_tasks(self, session_id: str) -> list[dict[str, Any]]:
-        scanner = getattr(self._execution_runtime, "scan_background_tasks", None)
-        if not callable(scanner):
-            return []
-        try:
-            return scanner(session_id)
-        except Exception:
-            return []
+        result = await self._background_request(session_id, "list", debug=debug)
+        return result.get("tasks", [])
 
     async def get_background_task_output(
-        self,
-        session_id: str,
-        task_id: str,
-        *,
-        tail: int = 100,
-        debug: bool = False,
+        self, session_id: str, task_id: str, *, tail: int = 100, debug: bool = False,
     ) -> dict[str, Any] | None:
-        manager = await run_sync_cancellation_safe(self._get_bg_manager, session_id)
-        if manager is None:
-            return None
-        internal_id = task_id.strip()
-        if not internal_id:
-            return None
-        status = await manager.get_status(internal_id)
-        if status is None:
-            return None
-        output = manager.get_output(internal_id, tail=tail)
-        public = self._public_background_task(session_id, dict(status), debug=debug)
-        lines = [] if output is None else output.splitlines()
-        public["output"] = output
-        public["lines"] = lines
-        public["recent_output"] = lines
-        public["tail"] = tail
-        return public
-
-    def _public_background_task(
-        self,
-        session_id: str,
-        status: dict[str, Any],
-        *,
-        debug: bool = False,
-    ) -> dict[str, Any]:
-        internal_id = str(status.get("id") or status.get("task_id") or "").strip()
-        recent_output = status.get("output_preview")
-        if not isinstance(recent_output, list):
-            recent_output = []
-        public: dict[str, Any] = {
-            "id": internal_id,
-            "description": str(status.get("description") or ""),
-            "command": status.get("command"),
-            "log_path": status.get("log_path"),
-            "status": status.get("status"),
-            "failure_reason": status.get("failure_reason"),
-            "elapsed_seconds": status.get("elapsed_seconds"),
-            "exit_code": status.get("exit_code"),
-            "started_at": status.get("started_at"),
-            "finished_at": status.get("finished_at"),
-            "recent_output": recent_output,
-            "output_lines_count": status.get("output_lines_count"),
-        }
-        if debug:
-            public.update(
-                {
-                    "task_id": internal_id,
-                    "owner": status.get("owner"),
-                }
-            )
-        return {
-            key: value
-            for key, value in public.items()
-            if value is not None or key in {"exit_code", "finished_at"}
-        }
+        result = await self._background_request(session_id, "detail", task_id=task_id.strip(), tail=tail, debug=debug)
+        return result.get("task")
 
     async def stop_background_task(
-        self,
-        session_id: str,
-        task_id: str,
-        *,
-        debug: bool = False,
+        self, session_id: str, task_id: str, *, debug: bool = False,
     ) -> dict[str, Any] | None:
-        """Stop one task and report exactly what was confirmed.
-
-        `ok=False` is a real outcome, not an error to paper over: the previous
-        implementation forced a terminal state on timeout and told everyone the
-        task had stopped while the process was still running.
-        """
-        manager = await run_sync_cancellation_safe(self._get_bg_manager, session_id)
-        if manager is None:
-            return None
-        internal_id = task_id.strip()
-        if not internal_id:
-            return None
-        result = await manager.stop(internal_id)
-        if result.get("reason") == "not_found":
-            return None
-        task = result.get("task")
-        return {
-            "ok": bool(result.get("ok")),
-            "message": result.get("message"),
-            "reason": result.get("reason"),
-            "task": (
-                self._public_background_task(session_id, dict(task), debug=debug)
-                if isinstance(task, dict)
-                else None
-            ),
-        }
+        result = await self._background_request(session_id, "stop", task_id=task_id.strip(), reason="user_stop", debug=debug)
+        return None if result.get("reason") == "not_found" else result
 
     async def stop_all_background_tasks(self, session_id: str) -> None:
-        """Stop every background command owned by one session."""
-        manager = await run_sync_cancellation_safe(self._get_bg_manager, session_id)
-        if manager is None:
-            return
-        await manager.stop_all()
+        await self._background_request(session_id, "stop-all", reason="session_teardown")

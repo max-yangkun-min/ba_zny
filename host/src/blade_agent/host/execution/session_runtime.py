@@ -71,6 +71,7 @@ class SessionExecutionRuntime(ExecutionRuntime):
         runtime_state_dir_resolver: SessionDirResolver | None = None,
         sandbox_provider_factory: SandboxProviderFactory | None = None,
         bg_root_resolver: SessionDirResolver | None = None,
+        background_control_factory=None,
         sandbox_max_pipe_capture_bytes: int = DEFAULT_MAX_PIPE_CAPTURE_BYTES,
     ) -> None:
         self._workspace_root = Path(workspace_root).resolve()
@@ -81,6 +82,7 @@ class SessionExecutionRuntime(ExecutionRuntime):
         self._sandbox_provider_factory = sandbox_provider_factory
         self._sandbox_provider_overrides: dict[str, SandboxProvider] = {}
         self._bg_root_resolver = bg_root_resolver
+        self._background_control_factory = background_control_factory
         self._sandbox_max_pipe_capture_bytes = max(1, sandbox_max_pipe_capture_bytes)
         self._runtimes: dict[str, LocalExecutionRuntime] = {}
         self._session_locks: dict[str, threading.Lock] = {}
@@ -135,6 +137,7 @@ class SessionExecutionRuntime(ExecutionRuntime):
             runtime = LocalExecutionRuntime(
                 session_dir,
                 provider=sandbox_provider,
+                background_control=(self._background_control_factory(session_id) if self._background_control_factory else None),
                 runtime_state_root=(
                     self._runtime_state_dir_resolver(session_id)
                     if self._runtime_state_dir_resolver is not None

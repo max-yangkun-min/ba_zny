@@ -593,10 +593,6 @@ class SandboxServiceProvider:
     ) -> dict[int, object]:
         return await self._background.probe(specs, sandbox_type=sandbox_type)
 
-    async def signal_background_group(
-        self, pgid: int, *, sig: str = "TERM", sandbox_type: str = "default",
-    ) -> bool:
-        return await self._background.signal(pgid, sig=sig, sandbox_type=sandbox_type)
 
     async def read_background_log(self, bg_id: str, *, tail: int | None = None) -> str:
         return await self._background.read_log(bg_id, tail=tail)

@@ -2295,15 +2295,6 @@ def update_session_memory(
     return {"memory_enabled": body.memory_enabled}
 
 
-@router.get("/{session_id}/background-tasks")
-async def list_background_tasks(
-    session_id: str,
-    debug: bool = False,
-    user_id: str = Depends(get_current_user_id),
-):
-    engine = get_engine()
-    await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
-    return await engine.list_background_tasks(session_id, debug=debug)
 
 
 @router.get("/{session_id}/skill-stats")
@@ -2327,45 +2318,8 @@ async def list_session_skills(
     return await engine.list_session_skills(session_id)
 
 
-@router.get("/{session_id}/background-tasks/{task_id}")
-async def get_background_task(
-    session_id: str,
-    task_id: str,
-    tail: int = 100,
-    debug: bool = False,
-    user_id: str = Depends(get_current_user_id),
-):
-    engine = get_engine()
-    session = engine.get_session(session_id)
-    if not session:
-        raise HTTPException(404, "Session not found")
-    if session.user_id != user_id:
-        raise HTTPException(403, "Access denied")
-    task = await engine.get_background_task_output(
-        session_id, task_id, tail=tail, debug=debug
-    )
-    if not task:
-        raise HTTPException(404, "Task not found")
-    return task
 
 
-@router.post("/{session_id}/background-tasks/{task_id}/stop")
-async def stop_background_task(
-    session_id: str,
-    task_id: str,
-    debug: bool = False,
-    user_id: str = Depends(get_current_user_id),
-):
-    engine = get_engine()
-    session = engine.get_session(session_id)
-    if not session:
-        raise HTTPException(404, "Session not found")
-    if session.user_id != user_id:
-        raise HTTPException(403, "Access denied")
-    task = await engine.stop_background_task(session_id, task_id, debug=debug)
-    if not task:
-        raise HTTPException(404, "Task not found")
-    return task
 
 
 @router.get("/{session_id}/probe-url")

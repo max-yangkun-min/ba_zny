@@ -719,26 +719,6 @@ class LocalSandboxProvider:
 
         return await asyncio.to_thread(_probe)
 
-    async def signal_background_group(
-        self,
-        pgid: int,
-        *,
-        sig: str = "TERM",
-        sandbox_type: str = "default",
-    ) -> bool:
-        del sandbox_type
-        if pgid <= 0:
-            return False
-        signum = signal.SIGKILL if sig.upper() == "KILL" else signal.SIGTERM
-
-        def _kill() -> bool:
-            try:
-                os.killpg(pgid, signum)
-            except (ProcessLookupError, PermissionError, OSError):
-                return False
-            return True
-
-        return await asyncio.to_thread(_kill)
 
     def background_host_root(self) -> Path:
         return self._bg_logs_dir

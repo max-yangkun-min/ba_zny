@@ -312,81 +312,27 @@ func checkBackgroundTask(task BackgroundTask, ignoreNotified bool) (BackgroundCo
 	if json.Unmarshal(meta, &metadata) != nil || metadata.ID != task.TaskID || metadata.RunNonce != task.RunNonce {
 		return BackgroundCompletion{}, false, errors.New("background task metadata changed")
 	}
-	data, err := readSmall(root, "result.json")
-	if errors.Is(err, os.ErrNotExist) {
-		data, err = readSmall(root, "result.synthesized.json")
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		if _, pgidErr := root.Stat("pgid"); errors.Is(pgidErr, os.ErrNotExist) &&
-			task.CreatedAt > 0 && time.Since(time.Unix(0, int64(task.CreatedAt*1e9))) >= 20*time.Second {
-			return BackgroundCompletion{Task: task, Status: "failed", FailureReason: "start_failed"}, true, nil
-		}
-		if task.CreatedAt > 0 && time.Since(time.Unix(0, int64(task.CreatedAt*1e9))) >= 30*time.Minute {
-			status := "lost"
-			if _, stopErr := root.Stat("stop_request.json"); stopErr == nil {
-				status = "cancelled"
-			}
-			return BackgroundCompletion{Task: task, Status: status}, true, nil
-		}
-		return BackgroundCompletion{}, false, nil
-	}
+	snapshot, err := (BackgroundService{Root: task.HostRoot}).snapshot(task.TaskID, "unknown", float64(time.Now().UnixNano())/1e9)
 	if err != nil {
 		return BackgroundCompletion{}, false, err
 	}
-	var result struct {
-		RunNonce          string   `json:"run_nonce"`
-		ExitCode          *int     `json:"exit_code"`
-		SignalForwarded   bool     `json:"signal_forwarded"`
-		Synthesized       bool     `json:"synthesized"`
-		SynthesizedStatus string   `json:"synthesized_status"`
-		EndedAt           *float64 `json:"ended_at"`
+	completion := BackgroundCompletion{Task: task, Status: snapshot.Status, FailureReason: snapshot.Failure}
+	if snapshot.Result != nil {
+		completion.ExitCode, completion.EndedAt = snapshot.Result.ExitCode, snapshot.Result.EndedAt
+		return completion, true, nil
 	}
-	if json.Unmarshal(data, &result) != nil || result.RunNonce != task.RunNonce {
-		return BackgroundCompletion{}, false, errors.New("invalid background result")
+	if snapshot.terminal() {
+		return completion, true, nil
 	}
-	completion := BackgroundCompletion{Task: task, ExitCode: result.ExitCode, EndedAt: result.EndedAt}
-	if result.ExitCode != nil && *result.ExitCode == 0 {
-		completion.Status = "succeeded"
-	} else if result.Synthesized {
-		if result.SynthesizedStatus == "failed" {
-			completion.Status, completion.FailureReason = "failed", "start_failed"
-		} else if result.SynthesizedStatus != "" {
-			completion.Status = result.SynthesizedStatus
-		} else {
-			stop, stopErr := readSmall(root, "stop_request.json")
-			if stopErr != nil {
-				return BackgroundCompletion{}, false, nil
-			}
-			var request struct {
-				Reason string `json:"reason"`
-			}
-			_ = json.Unmarshal(stop, &request)
-			if request.Reason == "log_budget" {
-				completion.Status, completion.FailureReason = "failed", "log_budget_exceeded"
-			} else {
-				completion.Status = "cancelled"
-			}
+	// Notification recovery has its own stale-task policy; public snapshots do not.
+	if task.CreatedAt > 0 && time.Since(time.Unix(0, int64(task.CreatedAt*1e9))) >= 30*time.Minute {
+		completion.Status = "lost"
+		if snapshot.Stop != "" {
+			completion.Status = "cancelled"
 		}
-	} else if result.SignalForwarded {
-		stop, stopErr := readSmall(root, "stop_request.json")
-		if stopErr == nil {
-			var request struct {
-				Reason string `json:"reason"`
-			}
-			_ = json.Unmarshal(stop, &request)
-			if request.Reason == "log_budget" {
-				completion.FailureReason = "log_budget_exceeded"
-			} else {
-				completion.Status = "cancelled"
-			}
-		}
-		if completion.Status == "" {
-			completion.Status = "failed"
-		}
-	} else {
-		completion.Status = "failed"
+		return completion, true, nil
 	}
-	return completion, true, nil
+	return BackgroundCompletion{}, false, nil
 }
 
 func MarkBackgroundNotified(workspace string, task BackgroundTask) (err error) {

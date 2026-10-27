@@ -1,11 +1,11 @@
-"""Session-scoped cache and stop protocol over the background control files.
+"""Session-scoped notification cache and budgets over background control files.
 
 `BgStore` owns the files, `bg_state` owns the derivation, `ContainerBudget`
 owns the bounds. What is left here is the part that genuinely needs memory:
 
 * fixing a terminal verdict so a later container loss cannot un-finish a task
 * one poll loop that notices completions
-* the stop protocol, which must confirm before it reports success
+* forwarding stop requests to the single Go control-file implementation
 
 Two rules are load-bearing and easy to break:
 
@@ -22,7 +22,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -63,9 +63,6 @@ def _resolve_root(provider: Any) -> Path:
 
 POLL_INTERVAL_SECONDS = 1.0
 IDENTITY_PROBE_INTERVAL_SECONDS = 15.0
-STOP_TERM_GRACE_SECONDS = 3.0
-STOP_CONFIRM_TIMEOUT_SECONDS = 20.0
-STOP_STARTING_TIMEOUT_SECONDS = 20.0
 COMPLETION_WAIT_SECONDS = 5.0
 DEFAULT_RETAINED_TERMINAL_TASKS = 50
 
@@ -86,18 +83,16 @@ class BgTaskRegistry:
         self,
         provider: Any,
         *,
+        background_control: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
         on_task_completed: Callable[[dict[str, Any]], None] | None = None,
         poll_interval_seconds: float = POLL_INTERVAL_SECONDS,
         identity_probe_interval_seconds: float = IDENTITY_PROBE_INTERVAL_SECONDS,
         max_concurrent: int = DEFAULT_MAX_CONCURRENT,
         total_log_budget_bytes: int = DEFAULT_TOTAL_LOG_BUDGET_BYTES,
         retained_terminal_tasks: int = DEFAULT_RETAINED_TERMINAL_TASKS,
-        stop_term_grace_seconds: float = STOP_TERM_GRACE_SECONDS,
-        stop_confirm_timeout_seconds: float = STOP_CONFIRM_TIMEOUT_SECONDS,
-        stop_starting_timeout_seconds: float = STOP_STARTING_TIMEOUT_SECONDS,
-        stop_poll_interval_seconds: float = 0.2,
         clock: Callable[[], float] = time.time,
     ) -> None:
+        self._background_control = background_control
         self._provider = provider
         self._now = clock
         self._store = BgStore(_resolve_root(provider))
@@ -110,10 +105,6 @@ class BgTaskRegistry:
         self._on_task_completed = on_task_completed
         self._poll_interval = poll_interval_seconds
         self._probe_interval = identity_probe_interval_seconds
-        self._stop_term_grace = stop_term_grace_seconds
-        self._stop_confirm_timeout = stop_confirm_timeout_seconds
-        self._stop_starting_timeout = stop_starting_timeout_seconds
-        self._stop_poll_interval = stop_poll_interval_seconds
         self._retained = retained_terminal_tasks
         self._entries: dict[str, _Entry] = {}
         self._completion_event = asyncio.Event()
@@ -296,142 +287,27 @@ class BgTaskRegistry:
         self._ensure_poll_task()
 
 
+    async def _control(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._background_control is None:
+            raise RuntimeError("Go background transport is not configured")
+        return await self._background_control(operation, payload)
+
     async def stop(
         self, task_id: str, *, reason: StopReason = StopReason.USER_STOP
     ) -> dict[str, Any]:
-        snapshot = await self.snapshot(task_id)
-        if snapshot is None:
-            return {"ok": False, "message": f"任务 {task_id} 不存在", "reason": "not_found"}
-        if snapshot.is_terminal:
-            return {
-                "ok": True,
-                "message": f"任务 {task_id} 已经是 {snapshot.status}",
-                "task": self.public(snapshot),
-            }
-
-        self._store.request_stop(task_id, reason, now=self._now())
-
-        if snapshot.status is BgStatus.STARTING:
-            if not await self._await_pgid(task_id):
-                return {
-                    "ok": False,
-                    "message": (
-                        f"任务 {task_id} 仍在启动中，尚未发布进程组，无法确认停止；"
-                        "停止请求已记录，可稍后重试。"
-                    ),
-                    "reason": "starting",
-                    "task": self.public(snapshot),
-                }
-            snapshot = await self.snapshot(task_id) or snapshot
-            if snapshot.is_terminal:
-                return {
-                    "ok": True,
-                    "message": f"任务 {task_id} 已停止",
-                    "task": self.public(snapshot),
-                }
-
-        pgid = self._store.read_pgid(task_id)
-        pattern = identity_pattern(snapshot.meta)
-        probe = await self._probe_one(pgid, pattern)
-
-        if probe is Probe.MISMATCH:
-            self._synthesize(task_id, "wrapper_absent")
-            final = await self.snapshot(task_id)
-            return {
-                "ok": True,
-                "message": f"任务 {task_id} 已停止",
-                "task": self.public(final) if final else None,
-            }
-        if probe is Probe.UNKNOWN:
-            return {
-                "ok": False,
-                "message": f"无法确认任务 {task_id} 的进程状态（沙盒暂时不可达），未发送信号",
-                "reason": "probe_unknown",
-                "task": self.public(snapshot),
-            }
-
-        assert pgid is not None
-        await self._signal(pgid, "TERM")
-        confirmed = await self._await_stop(task_id, pgid, pattern, self._stop_term_grace)
-        if not confirmed:
-            await self._signal(pgid, "KILL")
-            confirmed = await self._await_stop(
-                task_id, pgid, pattern, self._stop_confirm_timeout
-            )
-        if not confirmed:
-            current = await self.snapshot(task_id)
-            return {
-                "ok": False,
-                "message": (
-                    f"任务 {task_id} 停止失败：进程组 {pgid} 在超时后仍然存活。"
-                    "任务保持 cancelling 状态，可稍后重试。"
-                ),
-                "reason": "still_running",
-                "task": self.public(current) if current else None,
-            }
-
-        final = await self.snapshot(task_id)
-        return {
-            "ok": True,
-            "message": f"任务 {task_id} 已停止",
-            "task": self.public(final) if final else None,
-        }
-
-    async def _await_pgid(self, task_id: str) -> bool:
-        deadline = time.monotonic() + self._stop_starting_timeout
-        while True:
-            if self._store.read_pgid(task_id) is not None:
-                return True
-            if self._store.read_result(task_id) is not None:
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            await asyncio.sleep(min(self._stop_poll_interval, 0.2))
-
-    async def _await_stop(self, task_id: str, pgid: int, pattern: str, timeout: float) -> bool:
-        deadline = time.monotonic() + timeout
-        while True:
-            if self._store.read_result(task_id) is not None:
-                await self.snapshot(task_id, probe=Probe.MISMATCH)
-                return True
-            if await self._probe_one(pgid, pattern) is Probe.MISMATCH:
-                self._synthesize(task_id, "killed_before_result")
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            await asyncio.sleep(min(self._stop_poll_interval, max(deadline - time.monotonic(), 0)))
-
-    def _synthesize(self, task_id: str, reason: str) -> None:
-        self._store.synthesize_terminal(task_id, reason=reason, now=self._now())
-        snapshot = self._store.snapshot(task_id, Probe.MISMATCH, now=self._now())
-        if snapshot is not None and snapshot.is_terminal:
-            self._fix_terminal(task_id, snapshot)
+        return await self._control("stop", {"task_id": task_id, "reason": str(reason), "debug": True})
 
     async def stop_all(
         self, *, reason: StopReason = StopReason.SESSION_TEARDOWN
     ) -> list[dict[str, Any]]:
-        results = []
-        for task_id in self._known_task_ids():
-            snapshot = await self.snapshot(task_id)
-            if snapshot is None or snapshot.is_terminal:
-                continue
-            results.append(await self.stop(task_id, reason=reason))
-        return results
+        if self._background_control is None and not self._known_task_ids():
+            return []
+        result = await self._control("stop-all", {"reason": str(reason), "debug": True})
+        return result["results"]
 
     async def stop_owned_by(self, owner: str) -> list[dict[str, Any]]:
-        results = []
-        for task_id in self._known_task_ids():
-            snapshot = await self.snapshot(task_id)
-            if snapshot is None or snapshot.is_terminal or snapshot.meta.owner != owner:
-                continue
-            results.append(await self.stop(task_id, reason=StopReason.SESSION_TEARDOWN))
-        return results
-
-
-    async def _probe_one(self, pgid: int | None, pattern: str) -> Probe:
-        if pgid is None:
-            return Probe.MISMATCH
-        return (await self._probe_many({pgid: pattern})).get(pgid, Probe.UNKNOWN)
+        result = await self._control("stop-all", {"reason": str(StopReason.SESSION_TEARDOWN), "owner": owner, "debug": True})
+        return result["results"]
 
     async def _probe_many(self, specs: dict[int, str]) -> dict[int, Probe]:
         if not specs:
@@ -444,17 +320,6 @@ class BgTaskRegistry:
         except Exception as exc:
             logger.warning("identity probe failed: %s", exc)
             return dict.fromkeys(specs, Probe.UNKNOWN)
-
-    async def _signal(self, pgid: int, sig: str) -> bool:
-        sender = getattr(self._provider, "signal_background_group", None)
-        if not callable(sender):
-            return False
-        try:
-            return await sender(pgid, sig=sig)
-        except Exception as exc:
-            logger.debug("signal %s to pgid %d failed: %s", sig, pgid, exc)
-            return False
-
 
     def _ensure_poll_task(self) -> None:
         """Guarantee a sweep loop exists whenever something needs watching.

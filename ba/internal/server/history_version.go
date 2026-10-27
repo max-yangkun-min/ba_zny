@@ -126,6 +126,13 @@ func (r *sessionVersionPathResolver) Resolve(ctx context.Context, sessionID stri
 	if ownerID == "" {
 		return "", nil
 	}
+	return r.resolveOwnerVersion(ctx, sessionID, ownerID)
+}
+
+func (r *sessionVersionPathResolver) resolveOwnerVersion(ctx context.Context, sessionID, ownerID string) (string, error) {
+	if validSessionID(sessionID) == "" {
+		return "", ErrHistorySessionID
+	}
 	osID, err := r.ResolveUserID(ctx, ownerID)
 	if err != nil {
 		return "", err

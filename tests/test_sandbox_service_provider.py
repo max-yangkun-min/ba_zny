@@ -360,8 +360,6 @@ async def test_background_control_recovers_container_after_ba_restart() -> None:
     assert result[123].name == "MATCH"
     assert client.run_command_calls[-1]["container_id"] == "blade-user-u1-default"
 
-    assert await provider.signal_background_group(123, sig="TERM")
-    assert client.run_command_calls[-1]["container_id"] == "blade-user-u1-default"
     assert client.ensure_running_calls == []
 
 

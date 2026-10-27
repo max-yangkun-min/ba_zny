@@ -112,13 +112,6 @@ class BackgroundProvider(Protocol):
         """
         ...
 
-    async def signal_background_group(
-        self,
-        pgid: int,
-        *,
-        sig: str = "TERM",
-        sandbox_type: str = "default",
-    ) -> bool: ...
 
     def background_host_root(self) -> Path: ...
 

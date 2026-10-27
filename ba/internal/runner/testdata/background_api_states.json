@@ -1,0 +1,517 @@
+{
+  "source": "Python bg_state.derive_status at 05d686cc1",
+  "cases": [
+    {
+      "name": "starting",
+      "probe": "unknown",
+      "now": 1005,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        }
+      },
+      "expected": {
+        "status": "starting",
+        "exit_code": null,
+        "failure_reason": null,
+        "terminal": false
+      }
+    },
+    {
+      "name": "start_failed",
+      "probe": "unknown",
+      "now": 1021,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        }
+      },
+      "expected": {
+        "status": "failed",
+        "exit_code": null,
+        "failure_reason": "start_failed",
+        "terminal": true
+      }
+    },
+    {
+      "name": "running",
+      "probe": "match",
+      "now": 1010,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        },
+        "pgid": "4242"
+      },
+      "expected": {
+        "status": "running",
+        "exit_code": null,
+        "failure_reason": null,
+        "terminal": false
+      }
+    },
+    {
+      "name": "running_unknown",
+      "probe": "unknown",
+      "now": 99999,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        },
+        "pgid": "4242"
+      },
+      "expected": {
+        "status": "running",
+        "exit_code": null,
+        "failure_reason": null,
+        "terminal": false
+      }
+    },
+    {
+      "name": "cancelling",
+      "probe": "match",
+      "now": 1010,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        },
+        "pgid": "4242",
+        "stop_request.json": {
+          "reason": "user_stop",
+          "requested_at": 1005.0
+        }
+      },
+      "expected": {
+        "status": "cancelling",
+        "exit_code": null,
+        "failure_reason": null,
+        "terminal": false
+      }
+    },
+    {
+      "name": "cancelling_unknown",
+      "probe": "unknown",
+      "now": 99999,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        },
+        "pgid": "4242",
+        "stop_request.json": {
+          "reason": "user_stop",
+          "requested_at": 1005.0
+        }
+      },
+      "expected": {
+        "status": "cancelling",
+        "exit_code": null,
+        "failure_reason": null,
+        "terminal": false
+      }
+    },
+    {
+      "name": "lost",
+      "probe": "mismatch",
+      "now": 1010,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        },
+        "pgid": "4242"
+      },
+      "expected": {
+        "status": "lost",
+        "exit_code": null,
+        "failure_reason": null,
+        "terminal": true
+      }
+    },
+    {
+      "name": "cancelled_missing",
+      "probe": "mismatch",
+      "now": 1010,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        },
+        "pgid": "4242",
+        "stop_request.json": {
+          "reason": "user_stop",
+          "requested_at": 1005.0
+        }
+      },
+      "expected": {
+        "status": "cancelled",
+        "exit_code": null,
+        "failure_reason": null,
+        "terminal": true
+      }
+    },
+    {
+      "name": "succeeded",
+      "probe": "mismatch",
+      "now": 1010,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        },
+        "pgid": "4242",
+        "result.json": {
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "exit_code": 0,
+          "ended_at": 1015.0,
+          "signal_forwarded": false
+        }
+      },
+      "expected": {
+        "status": "succeeded",
+        "exit_code": 0,
+        "failure_reason": null,
+        "terminal": true
+      }
+    },
+    {
+      "name": "zero_wins_stop",
+      "probe": "mismatch",
+      "now": 1010,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        },
+        "pgid": "4242",
+        "stop_request.json": {
+          "reason": "user_stop",
+          "requested_at": 1005.0
+        },
+        "result.json": {
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "exit_code": 0,
+          "ended_at": 1015.0,
+          "signal_forwarded": true
+        }
+      },
+      "expected": {
+        "status": "succeeded",
+        "exit_code": 0,
+        "failure_reason": null,
+        "terminal": true
+      }
+    },
+    {
+      "name": "self_exit_143",
+      "probe": "mismatch",
+      "now": 1010,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        },
+        "pgid": "4242",
+        "result.json": {
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "exit_code": 143,
+          "ended_at": 1015.0,
+          "signal_forwarded": false
+        }
+      },
+      "expected": {
+        "status": "failed",
+        "exit_code": 143,
+        "failure_reason": null,
+        "terminal": true
+      }
+    },
+    {
+      "name": "signal_without_stop",
+      "probe": "mismatch",
+      "now": 1010,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        },
+        "pgid": "4242",
+        "result.json": {
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "exit_code": 143,
+          "ended_at": 1015.0,
+          "signal_forwarded": true
+        }
+      },
+      "expected": {
+        "status": "failed",
+        "exit_code": 143,
+        "failure_reason": null,
+        "terminal": true
+      }
+    },
+    {
+      "name": "signal_with_stop",
+      "probe": "mismatch",
+      "now": 1010,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        },
+        "pgid": "4242",
+        "stop_request.json": {
+          "reason": "user_stop",
+          "requested_at": 1005.0
+        },
+        "result.json": {
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "exit_code": 143,
+          "ended_at": 1015.0,
+          "signal_forwarded": true
+        }
+      },
+      "expected": {
+        "status": "cancelled",
+        "exit_code": 143,
+        "failure_reason": null,
+        "terminal": true
+      }
+    },
+    {
+      "name": "log_budget",
+      "probe": "mismatch",
+      "now": 1010,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        },
+        "pgid": "4242",
+        "stop_request.json": {
+          "reason": "log_budget",
+          "requested_at": 1005.0
+        },
+        "result.json": {
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "exit_code": 143,
+          "ended_at": 1015.0,
+          "signal_forwarded": true
+        }
+      },
+      "expected": {
+        "status": "failed",
+        "exit_code": 143,
+        "failure_reason": "log_budget_exceeded",
+        "terminal": true
+      }
+    },
+    {
+      "name": "notified_still_readable",
+      "probe": "match",
+      "now": 1010,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        },
+        "pgid": "4242",
+        "result.json": {
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "exit_code": 0,
+          "ended_at": 1015.0,
+          "signal_forwarded": false
+        },
+        "notified": "done"
+      },
+      "expected": {
+        "status": "succeeded",
+        "exit_code": 0,
+        "failure_reason": null,
+        "terminal": true
+      }
+    },
+    {
+      "name": "synthesized_lost",
+      "probe": "unknown",
+      "now": 1005,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        },
+        "pgid": "4242",
+        "result.synthesized.json": {
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "exit_code": null,
+          "ended_at": 1015,
+          "signal_forwarded": false,
+          "synthesized": true,
+          "synthesized_reason": "process_missing",
+          "synthesized_status": "lost"
+        }
+      },
+      "expected": {
+        "status": "lost",
+        "exit_code": null,
+        "failure_reason": null,
+        "terminal": true
+      }
+    },
+    {
+      "name": "late_real_wins",
+      "probe": "unknown",
+      "now": 1005,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        },
+        "pgid": "4242",
+        "result.synthesized.json": {
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "exit_code": null,
+          "ended_at": 1015,
+          "signal_forwarded": false,
+          "synthesized": true,
+          "synthesized_reason": "process_missing",
+          "synthesized_status": "lost"
+        },
+        "result.json": {
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "exit_code": 0,
+          "ended_at": 1016,
+          "signal_forwarded": false
+        }
+      },
+      "expected": {
+        "status": "succeeded",
+        "exit_code": 0,
+        "failure_reason": null,
+        "terminal": true
+      }
+    },
+    {
+      "name": "persisted_start_failure",
+      "probe": "unknown",
+      "now": 1005,
+      "files": {
+        "meta.json": {
+          "id": "bg-contract",
+          "command": "sleep 30",
+          "description": "后台合同",
+          "cwd": ".",
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "created_at": 1000.0,
+          "owner": "root"
+        },
+        "pgid": "4242",
+        "result.synthesized.json": {
+          "run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "exit_code": null,
+          "ended_at": 1015,
+          "signal_forwarded": false,
+          "synthesized": true,
+          "synthesized_reason": "start_failed",
+          "synthesized_status": "failed"
+        }
+      },
+      "expected": {
+        "status": "failed",
+        "exit_code": null,
+        "failure_reason": "start_failed",
+        "terminal": true
+      }
+    }
+  ]
+}

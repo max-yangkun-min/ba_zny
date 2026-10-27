@@ -24,15 +24,15 @@ type platformTestLifecycleServer struct {
 
 func TestRunnerPlatformRouterReachesPythonWithoutPublicDevFallback(t *testing.T) {
 	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/sessions/owned/background-tasks" || r.Header.Get("Authorization") != "Bearer run-token" {
+		if r.URL.Path != "/api/room-agent/files" || r.Header.Get("Authorization") != "Bearer run-token" {
 			t.Errorf("unexpected retained request: %s", r.URL.Path)
 		}
-		_, _ = w.Write([]byte(`[{"id":"bg-audit","status":"succeeded"}]`))
+		_, _ = w.Write([]byte(`{"skills":[],"retained":true}`))
 	}))
 	defer python.Close()
 	table := cloneRoutes(routes)
 	public := httptest.NewRecorder()
-	routerWithSessionAdmission(table, nil, false).ServeHTTP(public, httptest.NewRequest("GET", "/api/sessions/owned/background-tasks", nil))
+	routerWithSessionAdmission(table, nil, false).ServeHTTP(public, httptest.NewRequest("GET", "/api/room-agent/files", nil))
 	if public.Code != 404 {
 		t.Fatalf("public listener unexpectedly enabled Python fallback: %d", public.Code)
 	}
@@ -42,13 +42,13 @@ func TestRunnerPlatformRouterReachesPythonWithoutPublicDevFallback(t *testing.T)
 	}
 	identity := func(context.Context, *http.Request) (string, *bladeauth.Claims, error) { return "u1", nil, nil }
 	bridge := platformAPIHandler(private, identity, func(*http.Request, string, string) bool { return true })
-	input := platformtools.NewRequest("GET", "/api/sessions/owned/background-tasks", nil, nil)
+	input := platformtools.NewRequest("GET", "/api/room-agent/files", nil, nil)
 	input.SessionID, input.UserID, input.Token = "owned", "u1", "run-token"
 	raw, _ := json.Marshal(input)
 	response := httptest.NewRecorder()
 	bridge.ServeHTTP(response, httptest.NewRequest("POST", "/api/internal/runner/platform-api", strings.NewReader(string(raw))))
 	var out platformtools.APIResponse
-	if json.Unmarshal(response.Body.Bytes(), &out) != nil || out.Status != 200 || !strings.Contains(string(out.Body), "bg-audit") {
+	if json.Unmarshal(response.Body.Bytes(), &out) != nil || out.Status != 200 || !strings.Contains(string(out.Body), "retained") {
 		t.Fatalf("retained API was not reached: %s", response.Body.String())
 	}
 }

@@ -184,12 +184,15 @@ async def test_board_background_cleanup_cold_lookup_is_off_loop_and_drained(canc
     stopped = AsyncMock()
 
     class ColdEngine(EngineBackgroundMixin):
-        def _get_bg_manager(self, session_id):
+        def _background_control_for_session(self, session_id):
             assert session_id == "owned-session"
             assert threading.get_ident() != event_thread
             entered.set()
             assert release.wait(2)
-            return SimpleNamespace(stop_all=stopped)
+            async def control(operation, payload):
+                await stopped()
+                return {}
+            return control
 
     pending = asyncio.create_task(ColdEngine().stop_all_background_tasks("owned-session"))
     try:
@@ -218,17 +221,17 @@ async def test_background_api_lookup_stays_off_loop(operation):
 
     entered, release = threading.Event(), threading.Event()
     event_thread = threading.get_ident()
-    manager = SimpleNamespace(list_tasks=AsyncMock(return_value=[]),
-                              get_status=AsyncMock(return_value=None),
-                              stop=AsyncMock(return_value={"reason": "not_found"}))
+
 
     class Engine(EngineBackgroundMixin):
-        def _get_bg_manager(self, session_id):
+        def _background_control_for_session(self, session_id):
             assert session_id == "owned"
             assert threading.get_ident() != event_thread
             entered.set()
             assert release.wait(2)
-            return manager
+            async def control(operation, payload):
+                return {"tasks": []} if operation == "list" else {"reason": "not_found"}
+            return control
 
     engine = Engine()
     if operation == "list":

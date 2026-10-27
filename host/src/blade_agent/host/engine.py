@@ -232,6 +232,7 @@ class Engine(
                     )
                 ),
                 bg_root_resolver=self._session_manager.bg_logs_dir,
+                background_control_factory=self._background_control_for_session,
                 sandbox_max_pipe_capture_bytes=config.sandbox_max_pipe_capture_bytes,
             )
         )

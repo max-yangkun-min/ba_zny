@@ -193,6 +193,9 @@ var routes = []route{
 	{name: "public_share_image", path: "/api/share/{token}/media/{asset_id}", methods: []string{http.MethodGet}, publicSharing: true},
 	{name: "user_preferences", path: userPreferencesPath, methods: []string{http.MethodGet}},
 	{name: "user_preference", path: userPreferencePath, methods: []string{http.MethodGet, http.MethodPut}},
+	{name: "session_background_list", path: backgroundPath, methods: []string{http.MethodGet}},
+	{name: "session_background_detail", path: backgroundPath + "/{task_id}", methods: []string{http.MethodGet}},
+	{name: "session_background_stop", path: backgroundPath + "/{task_id}/stop", methods: []string{http.MethodPost}},
 	{name: "user_persistent_default", path: persistentDefaultPath, methods: []string{http.MethodGet, http.MethodPut}},
 	{name: "user_env_buckets", path: envBucketsPath, methods: []string{http.MethodGet},
 		nginxMethods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
@@ -1067,6 +1070,9 @@ func Run(args []string) error {
 			return redactSharedContext(mapped)
 		},
 	})
+	backgroundHandler := &sessionBackground{versions: versionResolver, command: func(user string) runner.BackgroundCommand {
+		return backgroundBSSCommand(database, driver == sessions.PostgreSQL, user)
+	}}
 	activeRoutes := cloneRoutes(routes)
 	frontendHandler := NewFrontendHandler(configuration.FrontendDist)
 	publicSharingEnabled := strings.ToLower(os.Getenv("BLADE_PUBLIC_SHARING")) == "true"
@@ -1075,6 +1081,8 @@ func Run(args []string) error {
 	}
 	for i := range activeRoutes {
 		switch activeRoutes[i].path {
+		case backgroundPath, backgroundPath + "/{task_id}", backgroundPath + "/{task_id}/stop":
+			activeRoutes[i].handler = auth.RequireOwnedSession(authClient, database, backgroundHandler)
 		case browserPath + "health", browserPath + "tabs", browserPath + "tabs/{tab_id}", browserPath + "tabs/{tab_id}/{op}", browserPath + "manual-control/{op}":
 			activeRoutes[i].handler = auth.RequireOwnedSession(authClient, database, browserHandler)
 		case browserPath + "stream":
@@ -1255,6 +1263,7 @@ func Run(args []string) error {
 	}, redisOptions)
 	runnerConsumer := WithRunnerQueueSettlement(NewRunnerConsumer(database, configuration.Workspace, driver == sessions.PostgreSQL), socketGateway.EmitRoom)
 	runnerMux := http.NewServeMux()
+	runnerMux.HandleFunc("POST /api/internal/runner/background/{operation}", backgroundHandler.internal)
 	payloadStore := payloads.New(database, driver == sessions.PostgreSQL, configuration.Workspace, sandboxports.ResolveHostID())
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

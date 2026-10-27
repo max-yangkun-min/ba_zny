@@ -133,18 +133,6 @@ class GrpcBackgroundController:
             for pid, pattern in specs.items()
         }
 
-    async def signal(self, pgid: int, *, sig: str, sandbox_type: str) -> bool:
-        if pgid <= 0 or sig not in {"TERM", "KILL", "INT"}:
-            return False
-        container_id = self._container_ref(sandbox_type)
-        try:
-            result = await self._provider._exec_on(
-                container_id, f"kill -s {sig} -- -{pgid}", cwd="/root", timeout=5,
-            )
-        except Exception:
-            logger.debug("BSS 后台任务信号发送失败", exc_info=True)
-            return False
-        return result.exit_code == 0
 
     async def read_log(self, bg_id: str, *, tail: int | None) -> str:
         path = background_dir(self.host_root(), bg_id) / "combined.log"

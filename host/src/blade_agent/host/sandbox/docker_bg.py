@@ -480,37 +480,6 @@ class DockerBackgroundMixin:
             for pid, pattern in specs.items()
         }
 
-    async def signal_background_group(
-        self,
-        pgid: int,
-        *,
-        sig: str = "TERM",
-        sandbox_type: str = "default",
-    ) -> bool:
-        """Signal a whole process group. Callers must verify identity first."""
-        if pgid <= 0:
-            return False
-        adopted = await self._adopt_container(sandbox_type)
-        if isinstance(adopted, Probe):
-            return False
-        container = adopted
-        try:
-            command = ["kill", f"-{sig}", "--", f"-{pgid}"]
-            result = await self._background_daemon_command(
-                container, sandbox_type,
-                ["/bin/sh", "-c", 'kill -s "$1" -- "-$2"', "blade-bg-signal", sig, str(pgid)],
-                operation="signal",
-            )
-            if result is None:
-                result = await docker_to_thread(
-                    timed_call, "background.signal.docker", container.exec_run,
-                    cmd=command, workdir=self.CONTAINER_SESSION_DIR,
-                )
-            exit_code, _ = result
-        except Exception as exc:
-            logger.debug("向进程组 %d 发送 %s 失败: %s", pgid, sig, exc)
-            return False
-        return exit_code == 0
 
     def _tracker_check_container_alive(self) -> bool:
         container = self._containers.get("default")

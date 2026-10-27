@@ -1,9 +1,7 @@
 """BgTaskRegistry behaviour.
 
-The fake provider here deliberately does **not** move tasks to a terminal state
-when signalled. The previous fake did, which meant a `stop` that never actually
-confirmed anything still looked like it worked, and the split-brain the redesign
-exists to fix was invisible to the suite.
+Stop confirmation now belongs to Go and is covered by background_api_test.go.
+This provider exercises the retained Python notification and budget behavior.
 
 Anything that wants a task to finish must write `result.json`, exactly like the
 real wrapper does.
@@ -100,118 +98,7 @@ def finish(task_dir: Path, **fields: object) -> None:
 
 def make_registry(provider: FakeProvider, **kwargs) -> BgTaskRegistry:
     kwargs.setdefault("clock", lambda: 150.0)
-    kwargs.setdefault("stop_term_grace_seconds", 0.0)
-    kwargs.setdefault("stop_confirm_timeout_seconds", 0.0)
-    kwargs.setdefault("stop_poll_interval_seconds", 0.0)
     return BgTaskRegistry(provider, **kwargs)
-
-
-async def test_stop_reports_failure_when_process_survives(provider: FakeProvider) -> None:
-    """The regression that motivated the redesign.
-
-    The old tracker forced a terminal state after a timeout and returned
-    "stopped (forced)" while the provider still reported the task running.
-    """
-    seed(provider)
-    registry = make_registry(provider)
-    provider.probe_result = Probe.MATCH
-
-    result = await registry.stop("bg-1")
-
-    assert result["ok"] is False
-    assert result["reason"] == "still_running"
-    snapshot = await registry.snapshot("bg-1")
-    assert snapshot is not None
-    assert snapshot.status is BgStatus.CANCELLING
-    assert not snapshot.is_terminal
-
-
-async def test_stop_confirms_via_result_file(provider: FakeProvider) -> None:
-    task_dir = seed(provider)
-    registry = make_registry(provider)
-
-    async def die_on_signal(pgid: int, *, sig: str = "TERM") -> bool:
-        provider.signals.append((pgid, sig))
-        finish(task_dir, exit_code=143, signal_forwarded=True)
-        return True
-
-    provider.signal_background_group = die_on_signal
-
-    result = await registry.stop("bg-1")
-    assert result["ok"] is True
-    snapshot = await registry.snapshot("bg-1")
-    assert snapshot is not None
-    assert snapshot.status is BgStatus.CANCELLED
-
-
-async def test_stop_escalates_to_kill_then_synthesizes(provider: FakeProvider) -> None:
-    """KILL takes the wrapper down too, so no result.json ever appears."""
-    seed(provider)
-    registry = make_registry(provider)
-
-    async def die_on_kill(pgid: int, *, sig: str = "TERM") -> bool:
-        provider.signals.append((pgid, sig))
-        if sig == "KILL":
-            provider.probe_result = Probe.MISMATCH
-        return True
-
-    provider.signal_background_group = die_on_kill
-
-    result = await registry.stop("bg-1")
-    assert result["ok"] is True
-    assert [sig for _, sig in provider.signals] == ["TERM", "KILL"]
-    snapshot = await registry.snapshot("bg-1")
-    assert snapshot is not None
-    assert snapshot.status is BgStatus.CANCELLED
-
-
-async def test_stop_refuses_to_signal_when_identity_mismatches(provider: FakeProvider) -> None:
-    """Never signal a pgid that is no longer ours. PID reuse is real."""
-    seed(provider)
-    registry = make_registry(provider)
-    provider.probe_result = Probe.MISMATCH
-
-    result = await registry.stop("bg-1")
-
-    assert result["ok"] is True
-    assert provider.signals == []
-
-
-async def test_stop_does_not_signal_when_probe_is_unknown(provider: FakeProvider) -> None:
-    """A Docker hiccup must not be read as 'the process is gone'."""
-    seed(provider)
-    registry = make_registry(provider)
-    provider.probe_raises = True
-
-    result = await registry.stop("bg-1")
-
-    assert result["ok"] is False
-    assert result["reason"] == "probe_unknown"
-    assert provider.signals == []
-    snapshot = await registry.snapshot("bg-1")
-    assert snapshot is not None
-    assert not snapshot.is_terminal
-
-
-async def test_stop_on_terminal_task_is_idempotent(provider: FakeProvider) -> None:
-    task_dir = seed(provider)
-    finish(task_dir, exit_code=0)
-    registry = make_registry(provider)
-
-    first = await registry.stop("bg-1")
-    second = await registry.stop("bg-1")
-
-    assert first["ok"] is True
-    assert second["ok"] is True
-    assert provider.signals == []
-
-
-async def test_stop_unknown_task_reports_not_found(provider: FakeProvider) -> None:
-    provider.root.mkdir(parents=True, exist_ok=True)
-    registry = make_registry(provider)
-    result = await registry.stop("bg-nope")
-    assert result["ok"] is False
-    assert result["reason"] == "not_found"
 
 
 async def test_reading_logs_does_not_consume_the_notification(provider: FakeProvider) -> None:
@@ -312,7 +199,8 @@ async def test_lost_is_corrected_by_a_late_real_result(provider: FakeProvider) -
     task_dir = seed(provider)
     registry = make_registry(provider)
     provider.probe_result = Probe.MISMATCH
-    registry._synthesize("bg-1", "probe_mismatch")
+    registry.store.synthesize_terminal("bg-1", reason="probe_mismatch", now=150.0)
+    await registry.snapshot("bg-1", probe=Probe.MISMATCH)
     assert (await registry.snapshot("bg-1")).status is BgStatus.LOST
 
     finish(task_dir, exit_code=0)
@@ -516,47 +404,6 @@ async def test_budget_falls_back_to_own_root_for_other_layouts(tmp_path: Path) -
     await registry.check_admission()
 
 
-async def test_stop_refuses_to_conclude_while_task_is_still_starting(
-    provider: FakeProvider,
-) -> None:
-    """No pgid yet means nothing to signal and nothing to confirm.
-
-    The wrapper is launched detached, so a task without a pgid may be moments
-    away from running. Reporting it stopped would be the same false success the
-    redesign set out to remove.
-    """
-    task_dir = provider._background_dir("bg-start")
-    task_dir.mkdir(parents=True)
-    bg.atomic_write_json(
-        task_dir / bg.META_FILE,
-        {"id": "bg-start", "command": "sleep 5", "run_nonce": NONCE, "created_at": 149.0},
-    )
-    registry = make_registry(provider, stop_starting_timeout_seconds=0.0)
-
-    result = await registry.stop("bg-start")
-
-    assert result["ok"] is False
-    assert result["reason"] == "starting"
-    assert provider.signals == []
-    assert bg.read_stop_request(task_dir) is not None
-
-
-async def test_stop_proceeds_once_the_pgid_appears(provider: FakeProvider) -> None:
-    task_dir = provider._background_dir("bg-start")
-    task_dir.mkdir(parents=True)
-    bg.atomic_write_json(
-        task_dir / bg.META_FILE,
-        {"id": "bg-start", "command": "sleep 5", "run_nonce": NONCE, "created_at": 149.0},
-    )
-    (task_dir / bg.PGID_FILE).write_text("555", encoding="utf-8")
-    provider.probe_result = Probe.MISMATCH
-    registry = make_registry(provider, stop_starting_timeout_seconds=0.0)
-
-    result = await registry.stop("bg-start")
-
-    assert result["ok"] is True
-
-
 async def test_synthesized_terminal_is_persisted_for_restart(provider: FakeProvider) -> None:
     """A verdict the host reached itself must survive a restart.
 
@@ -613,19 +460,16 @@ async def test_log_budget_is_enforced_while_tasks_run(provider: FakeProvider) ->
     (task_dir / bg.LOG_FILE).write_bytes(b"x" * 4096)
     registry = make_registry(provider, total_log_budget_bytes=1024)
 
-    async def die_on_signal(pgid: int, *, sig: str = "TERM") -> bool:
-        provider.signals.append((pgid, sig))
-        finish(task_dir, exit_code=143, signal_forwarded=True)
-        return True
+    calls = []
 
-    provider.signal_background_group = die_on_signal
+    async def control(operation, payload):
+        calls.append((operation, payload))
+        return {"ok": False, "reason": "probe_unknown"}
 
+    registry._background_control = control
     await registry.sweep()
-
-    assert provider.signals, "over-budget task was never signalled"
-    snapshot = await registry.snapshot("bg-1")
-    assert snapshot is not None
-    assert snapshot.is_terminal
+    assert calls == [("stop", {"task_id": "bg-1", "reason": "log_budget", "debug": True})]
+    assert provider.signals == []
 
 
 async def test_log_budget_leaves_tasks_alone_when_under(provider: FakeProvider) -> None:
