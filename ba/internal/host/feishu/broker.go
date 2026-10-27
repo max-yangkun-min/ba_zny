@@ -29,10 +29,19 @@ type State struct {
 	AccountLabel          string            `json:"account_label,omitempty"`
 	PAT                   string            `json:"pat"`
 	Enabled               bool              `json:"enabled"`
+	ActivationPending     bool              `json:"activation_pending"`
 	Capabilities          []string          `json:"capabilities"`
 	OperationCapabilities map[string]string `json:"operation_capabilities"`
 	CatalogRevision       string            `json:"catalog_revision,omitempty"`
 }
+
+// localView annotates SW's public outcome with BA-owned activation intent.
+func (s *State) localView(result map[string]any) View {
+	result["enabled"] = s.Enabled
+	result["activation_pending"] = s.ActivationPending
+	return View(result)
+}
+
 type View map[string]any
 type Action struct {
 	Action               string   `json:"action"`
@@ -107,8 +116,7 @@ func (b *Broker) View(ctx context.Context, id pluginconfig.Identity, presented s
 			return nil, e
 		}
 	}
-	result["enabled"] = s.Enabled
-	return View(result), nil
+	return s.localView(result), nil
 }
 
 // SW outcomes and local enablement have separate ownership. CAS prevents a late
@@ -143,6 +151,7 @@ func (b *Broker) Authorize(ctx context.Context, id pluginconfig.Identity, digest
 		if s.ConnectionID == "" {
 			return nil, errors.New("SW 未返回飞书连接标识")
 		}
+		s.ActivationPending = true
 		s.updatePublicBinding(created)
 	}
 	s.PAT = token
@@ -189,15 +198,18 @@ func (b *Broker) Authorize(ctx context.Context, id pluginconfig.Identity, digest
 		if readErr != nil {
 			return nil, readErr
 		}
-		result["enabled"] = current.Enabled
-		return View(result), nil
+		return current.localView(result), nil
 	}
 	s.updatePublicBinding(result)
 	s.updateCatalog(result)
 	if a.Action == "finish" {
 		connected, _ := result["connected"].(bool)
 		if !connected {
-			return View(result), errors.New("飞书尚无可启用的能力，请完成至少一项授权")
+			_, current, readErr := b.read(ctx, id)
+			if readErr != nil {
+				return nil, readErr
+			}
+			return current.localView(result), errors.New("飞书尚无可启用的能力，请完成至少一项授权")
 		}
 		// Permission planning and SW authorization prepare a selection. Only
 		// explicit BA enablement commits that selection as execution authority.
@@ -211,6 +223,7 @@ func (b *Broker) Authorize(ctx context.Context, id pluginconfig.Identity, digest
 				}
 			}
 		}
+		s.ActivationPending = false
 		s.Enabled = true
 		if a.Enable != nil {
 			s.Enabled = *a.Enable
@@ -219,8 +232,7 @@ func (b *Broker) Authorize(ctx context.Context, id pluginconfig.Identity, digest
 	if e = b.save(ctx, id, c, s, s.AccountLabel); e != nil {
 		return nil, e
 	}
-	result["enabled"] = s.Enabled
-	return View(result), nil
+	return s.localView(result), nil
 }
 func (b *Broker) Diagnostics(ctx context.Context, id pluginconfig.Identity, presented string) (map[string]any, error) {
 	c, s, e := b.read(ctx, id)
@@ -243,7 +255,7 @@ func (b *Broker) Diagnostics(ctx context.Context, id pluginconfig.Identity, pres
 					return nil, err
 				}
 			}
-			connection["enabled"] = s.Enabled
+			s.localView(connection)
 		}
 	}
 	return result, e
@@ -361,5 +373,6 @@ func (b *Broker) Disconnect(ctx context.Context, id pluginconfig.Identity) error
 		return nil
 	}
 	s.Enabled = false
+	s.ActivationPending = false
 	return b.save(ctx, id, c, s, "")
 }

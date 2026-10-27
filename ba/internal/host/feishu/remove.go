@@ -18,7 +18,7 @@ func (b *Broker) clearBinding(ctx context.Context, id pluginconfig.Identity, cur
 }
 
 func (b *Broker) disconnectedView(ctx context.Context, token string) View {
-	view := View{"provider": "feishu", "phase": "disconnected", "connected": false, "enabled": false, "user_authorized": false, "delivery_bound": false, "subscription_state": "not_bound", "capabilities": []any{}, "permissions": []any{}, "operations": []any{}, "domains": []any{}, "selected_capabilities": []any{}}
+	view := View{"provider": "feishu", "phase": "disconnected", "connected": false, "enabled": false, "activation_pending": false, "user_authorized": false, "delivery_bound": false, "subscription_state": "not_bound", "capabilities": []any{}, "permissions": []any{}, "operations": []any{}, "domains": []any{}, "selected_capabilities": []any{}}
 	_, catalog, err := b.SuperWork.request(ctx, "GET", "/v1/feishu/catalog", token, nil)
 	if err != nil {
 		view["catalog_unavailable"] = true

@@ -124,6 +124,8 @@ export interface ConnectorAuthorization {
   connected?: boolean
   /** Local BA binding. Disabling it leaves the SW account and PA subscription intact. */
   enabled?: boolean
+  /** A new binding is waiting for its first finish; explicit disablement clears this intent. */
+  activation_pending?: boolean
   connection_id?: string
   revision?: number
   phase: "disconnected" | "app" | "app_ready" | "permissions" | "user" | "expired" | "ready"

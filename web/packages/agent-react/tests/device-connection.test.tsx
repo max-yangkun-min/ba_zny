@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
-import type { ConnectorAuthorization, ConnectorCapability } from "@blade-hq/agent-client"
+import type { ConnectorAuthorization, ConnectorAuthorizationAction, ConnectorAuthorizationOptions, ConnectorCapability } from "@blade-hq/agent-client"
 import { OverlayRootProvider } from "@blade-hq/ui/lib/overlay-container"
 import { DeviceConnection } from "../src/components/DeviceConnection"
 import { defaultCapabilities, FeishuCapabilitySelection } from "../src/components/FeishuCapabilitySelection"
@@ -145,6 +145,79 @@ describe("removing a managed Feishu connection", () => {
     expect(screen.getByRole("button", { name: "重新启用" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "恢复向助手推送" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "移除连接并重新连接" })).toBeTruthy()
+  })
+})
+
+describe("durable initial activation", () => {
+  const ids = [bot.id, receive.id]
+  const pending = (patch: Partial<ConnectorAuthorization> = {}) => view({ connection_id: "new-connection", app_id: "new-app", enabled: false, activation_pending: true, capabilities: [bot, receive], selected_capabilities: ids, ...patch })
+
+  it.each([false, true])("enables and binds a replacement connection, including after an app-registration remount (%s)", async remount => {
+    let current = view({ enabled: false, activation_pending: false, subscription_state: "paused" })
+    const perform = vi.fn(async (action: ConnectorAuthorizationAction, options?: ConnectorAuthorizationOptions) => {
+      if (action === "remove") current = disconnected({ capabilities: [bot, receive], activation_pending: false })
+      if (action === "app") current = pending({ phase: "app", app_id: undefined, connected: false, authorization_url: "https://open.feishu.cn/page/cli?user_code=new-public" })
+      if (action === "poll") current = pending({ phase: "app_ready" })
+      if (action === "authorize") current = { ...current, phase: "ready" }
+      if (action === "finish") current = { ...current, enabled: options?.enable, activation_pending: false }
+      if (action === "bind") current = { ...current, subscription_state: "enabled", delivery_bound: true }
+      return current
+    })
+    const props = { read: async () => current, act: perform, onChanged: async () => {}, bindDelivery: true }
+    let component = render(<DeviceConnection {...props} />)
+    await open("管理连接"); await open("移除连接并重新连接"); await open("确认移除连接"); await open("连接飞书"); await open("我已完成授权")
+    if (remount) {
+      component.unmount(); component = render(<DeviceConnection {...props} />)
+      await screen.findByText("连接尚未完成")
+      expect(screen.getByText("完成授权后即可开始使用")).toBeTruthy()
+      expect(screen.queryByText(/已在此助手中停用/)).toBeNull()
+      await open("添加能力")
+    }
+    expect(perform.mock.calls.some(([action]) => action === "finish")).toBe(false)
+    await open("授权并启用")
+    expect(perform).toHaveBeenCalledWith("finish", { capabilities: ids, enable: true })
+    expect(perform.mock.calls.at(-1)).toEqual(["bind"])
+    expect(perform.mock.calls.some(([action]) => action === "resume")).toBe(false)
+    expect(current.enabled).toBe(true)
+    expect(current.subscription_state).toBe("enabled")
+    component.unmount()
+  })
+
+  it.each(["user", "permissions", "verifying"] as const)("restores pending first activation when reopening %s", async phase => {
+    let current = pending(phase === "verifying" ? { current_step: { id: "identity", action: "poll", state: "verifying", message: "正在核验", at: 1 } } : { phase, authorization_url: "https://accounts.feishu.cn/authorize?state=public" })
+    const perform = vi.fn(async (action: ConnectorAuthorizationAction, options?: ConnectorAuthorizationOptions) => {
+      if (action === "poll") current = pending()
+      if (action === "finish") current = { ...current, phase: "ready", enabled: options?.enable, activation_pending: false, authorization_url: undefined, current_step: undefined }
+      if (action === "bind") current = { ...current, subscription_state: "enabled" }
+      return current
+    })
+    render(<DeviceConnection read={async () => current} act={perform} onChanged={async () => {}} bindDelivery />)
+    expect(perform).not.toHaveBeenCalled()
+    await open(phase === "permissions" ? "先使用已开通能力，其他稍后处理" : "我已完成授权")
+    expect(perform).toHaveBeenCalledWith("finish", { capabilities: ids, enable: true })
+    expect(perform.mock.calls.at(-1)).toEqual(["bind"])
+  })
+
+  it("accepts a later explicit disablement instead of retaining a stale first-activation intent", async () => {
+    let current = pending()
+    const perform = vi.fn(async (action: ConnectorAuthorizationAction, options?: ConnectorAuthorizationOptions) => {
+      if (action === "authorize") current = pending({ phase: "user", authorization_url: "https://accounts.feishu.cn/authorize?state=public" })
+      if (action === "poll") current = pending({ activation_pending: false, subscription_state: "paused" })
+      if (action === "finish") current = { ...current, enabled: options?.enable }
+      return current
+    })
+    render(<DeviceConnection read={async () => current} act={perform} onChanged={async () => {}} bindDelivery />)
+    await open("添加能力"); await open("授权并启用"); await open("我已完成授权")
+    expect(perform).toHaveBeenCalledWith("finish", { capabilities: ids, enable: false })
+    expect(perform.mock.calls.map(([action]) => action)).toEqual(["check", "authorize", "poll", "finish"])
+  })
+
+  it("preserves an existing deliberately disabled and paused connection", async () => {
+    const current = pending({ activation_pending: false, subscription_state: "paused" })
+    const perform = vi.fn(async () => current)
+    render(<DeviceConnection read={async () => current} act={perform} onChanged={async () => {}} bindDelivery />)
+    await open("添加能力"); await open("授权并保存")
+    expect(perform.mock.calls).toEqual([["check"], ["authorize", { capabilities: ids }], ["finish", { capabilities: ids, enable: false }]])
   })
 })
 

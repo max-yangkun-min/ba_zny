@@ -66,12 +66,17 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
 
   function accept(value: ConnectorAuthorization) {
     setView(value)
+    const activationKnown = typeof value.activation_pending === "boolean"
+    if (activationKnown) {
+      newConnection.current = value.activation_pending === true
+      if (flow.current) flow.current.enable = newConnection.current || value.enabled !== false
+    }
     if (!initialized.current) {
       initialized.current = true
       setSelected(value.app_id ? value.selected_capabilities ?? [] : defaultCapabilities(value.capabilities ?? []))
-      newConnection.current = !value.app_id
+      if (!activationKnown) newConnection.current = !value.app_id
       linking.current = value.phase === "app"
-      if (["user", "permissions"].includes(value.phase) && value.authorization_url || value.current_step?.state === "verifying" && value.current_step.action === "poll") flow.current = { enable: !(value.app_id && value.enabled === false), capabilities: value.selected_capabilities ?? [], focus: value.selected_capabilities ?? [] }
+      if (["user", "permissions"].includes(value.phase) && value.authorization_url || value.current_step?.state === "verifying" && value.current_step.action === "poll") flow.current = { enable: newConnection.current || value.enabled !== false, capabilities: value.selected_capabilities ?? [], focus: value.selected_capabilities ?? [] }
       if (!value.app_id) setPage("select")
     }
   }
@@ -227,7 +232,7 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
       <div className="flex items-center justify-between gap-3 border-t border-[color-mix(in_srgb,currentColor_18%,transparent)] pt-4"><p className="text-xs opacity-70">已选 {selected.length} 项操作。一个项目未完成，不影响其他已开通能力。</p><button type="button" className={`${button} border-blue-600 bg-blue-600 text-white`} disabled={busy || Boolean(view.app_id) && !selected.length} onClick={() => start()}>{busy ? "正在准备授权…" : view.app_id ? preserveDisabled ? "授权并保存" : "授权并启用" : "连接飞书"}</button></div>
       {preserveDisabled && <p className="text-xs">此助手当前停用，新增授权不会自动启用。需要时可在管理连接中重新启用。</p>}
     </> : view && page === "connection" ? <>
-      <div className="rounded-xl border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-4"><p className="font-medium">{view.enabled === false && view.app_id ? "已在此助手中停用" : active.length ? "飞书已可以使用" : "还有项目需要处理"}{view.label ? ` · ${view.label}` : ""}</p><p className="mt-1 text-xs opacity-70">{view.enabled === false ? "已有授权与 SuperWork 接收设置保留。" : "可以让助手处理已开通的飞书工作。"}</p></div>
+      <div className="rounded-xl border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-4"><p className="font-medium">{view.activation_pending === true ? "连接尚未完成" : view.enabled === false && view.app_id ? "已在此助手中停用" : active.length ? "飞书已可以使用" : "还有项目需要处理"}{view.label ? ` · ${view.label}` : ""}</p><p className="mt-1 text-xs opacity-70">{view.activation_pending === true ? "完成授权后即可开始使用" : view.enabled === false ? "已有授权与 SuperWork 接收设置保留。" : "可以让助手处理已开通的飞书工作。"}</p></div>
       {pending.length > 0 && <div className="space-y-2 rounded-xl border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-4 text-sm"><p>{pending.length} 项尚未完成，其他已开通能力继续保留。</p>{pending.map(item => <p key={item.id} className="text-xs">{item.name}：{item.reason || item.next_action || statusLabels[item.status]}</p>)}{receptionNeedsTest && <p className="text-xs">接收权限已经生效，仍需向机器人发送测试消息以确认实际接收。</p>}{pendingPermissions.length > 0 && <button type="button" className="text-xs underline" disabled={busy} onClick={() => start(pendingPermissions.map(item => item.id))}>继续开通未完成的权限</button>}{failedUser.length > 0 && <button type="button" className="text-xs underline" disabled={busy} onClick={() => start(failedUser.map(item => item.id))}>仅补充未完成的本人授权</button>}</div>}
       <dl className="divide-y divide-[color-mix(in_srgb,currentColor_18%,transparent)] rounded-xl border border-[color-mix(in_srgb,currentColor_18%,transparent)] px-4 text-sm"><div className="flex justify-between gap-3 py-4"><dt>发送消息</dt><dd>机器人身份</dd></div><div className="flex justify-between gap-3 py-4"><dt>接收飞书消息</dt><dd>{subscription === "enabled" ? "已接入助手" : subscription === "paused" ? "向助手推送已暂停" : "尚未接入助手"}</dd></div><div className="flex justify-between gap-3 py-4"><dt>已开通的工作能力</dt><dd>{categories.length} 类 · {active.length} 项操作</dd></div></dl>
       <div className="flex flex-wrap gap-2">{categories.map(name => <span key={name} className="rounded-md border border-[color-mix(in_srgb,currentColor_18%,transparent)] px-2 py-1 text-xs">{name}</span>)}</div>

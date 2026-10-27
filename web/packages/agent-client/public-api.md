@@ -456,6 +456,7 @@ type: string | undefined
 ## `ConnectorAuthorization` (interface)
 
 ```ts
+activation_pending: boolean | undefined
 app_id: string | undefined
 attempt_id: string | undefined
 authorization_url: string | undefined
