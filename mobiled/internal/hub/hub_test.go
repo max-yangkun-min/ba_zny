@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bufio"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -260,5 +261,30 @@ func TestAllocPortSeparatesPhones(t *testing.T) {
 	}
 	if a == b {
 		t.Fatalf("不同手机不能共用端口，都是 %d", a)
+	}
+}
+
+func TestReconnectReusesTheSamePortAndDoesNotLeakTheOldOne(t *testing.T) {
+	h := New(Config{PortBase: 6411, PortSpan: 8})
+	serial := "SERIAL-A"
+
+	h.mu.Lock()
+	first, err := h.allocPortLockedFor(serial)
+	if err != nil {
+		h.mu.Unlock()
+		t.Fatalf("alloc: %v", err)
+	}
+	h.usedPorts[first] = true
+	// install() 在重连时会走到这一步：释放旧端口再重新分配。
+	h.releasePortLocked(fmt.Sprintf("127.0.0.1:%d", first))
+	second, err := h.allocPortLockedFor(serial)
+	h.mu.Unlock()
+	if err != nil {
+		t.Fatalf("realloc: %v", err)
+	}
+	// 端口不还回去的话这里会一路往后挪，而 adb 里旧地址还留着，智能体就会
+	// 看到同一台手机出现好几次。
+	if first != second {
+		t.Fatalf("重连应回到同一个端口: %d -> %d", first, second)
 	}
 }

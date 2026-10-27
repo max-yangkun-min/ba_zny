@@ -320,6 +320,10 @@ func (h *Hub) install(hello Hello, sess *smux.Session, conn net.Conn) (*Device, 
 		if old.ln != nil {
 			_ = old.ln.Close()
 		}
+		// 端口也要还回池子，否则同一台手机重连时会一路往后挪（6433 →
+		// 6434 → …），而 adb 里旧地址还留着，智能体就能看到同一台手机出现
+		// 好几次，"哪一台是当前在线的"永远说不清。
+		h.releasePortLocked(old.info.Addr)
 		delete(h.devices, hello.Serial)
 	}
 	port, err := h.allocPortLockedFor(hello.Serial)
