@@ -1,5 +1,7 @@
 import {
   CollabEditor,
+  type CollabEditorMode,
+  EditorModeSwitch,
   SelectionQuoteButton,
   computeFileDiff,
   useCoEditStore,
@@ -75,30 +77,30 @@ function CodePreview({
   )
 }
 
-function SkillEditorToolbar({ file, saveStatus, save }: TextEditorToolbarState) {
+function SkillEditorActions({ file, saveStatus, save }: TextEditorToolbarState) {
   return (
-    <div className="flex items-center justify-between border-b border-border bg-[hsl(var(--muted))/0.85] px-4 py-2">
-      <div className="text-xs text-muted-foreground">
-        {file.path}
-        {file.isDirty && <span className="ml-2 text-emerald-400">未保存</span>}
-      </div>
-      <div className="flex items-center gap-2">
-        {saveStatus === "saved" && (
-          <span className="text-xs text-emerald-400">已保存</span>
-        )}
-        <button
-          type="button"
-          onClick={save}
-          disabled={!file.isDirty || saveStatus === "saving"}
-          className="flex items-center gap-1 rounded-md bg-[hsl(var(--studio-primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--studio-primary-fg))] transition-colors hover:bg-[hsl(var(--studio-primary-hover))] disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          <Save size={14} />
-          {saveStatus === "saving" ? "保存中..." : "保存"}
-        </button>
-      </div>
-    </div>
+    <>
+      {file.isDirty ? (
+        <span className="text-xs text-amber-600">未保存</span>
+      ) : saveStatus === "saved" ? (
+        <span className="text-xs text-emerald-500">已保存</span>
+      ) : null}
+      <button
+        type="button"
+        onClick={save}
+        disabled={!file.isDirty || saveStatus === "saving"}
+        title="保存（⌘S）"
+        className="flex items-center gap-1 rounded-md bg-[hsl(var(--studio-primary))] px-3 py-1 text-xs font-medium text-[hsl(var(--studio-primary-fg))] transition-colors hover:bg-[hsl(var(--studio-primary-hover))] disabled:opacity-50 disabled:cursor-not-allowed"
+      >
+        <Save size={13} />
+        {saveStatus === "saving" ? "保存中..." : "保存"}
+      </button>
+    </>
   )
 }
+
+// ponytail: 所见即所得会改写 Markdown(表格压成一行、待办框/HTML 被转义),技能编辑器只给预览和源码
+const SKILL_EDITOR_MODES: CollabEditorMode[] = ["preview", "source"]
 
 const DEFAULT_DIRTY_MARK = <span className="shrink-0 text-emerald-400">●</span>
 
@@ -127,6 +129,8 @@ export function TextEditor({
   const [saveError, setSaveError] = useState<string | null>(null)
   const editorContainerRef = useRef<HTMLDivElement>(null)
   const defaultFileRequestRef = useRef<string | null>(null)
+  // 没有自定义工具栏时模式切换和保存并进文件标签行，编辑器自己的顶栏收起
+  const [mode, setMode] = useState<CollabEditorMode>("preview")
 
   const sessionFiles = Object.entries(openedFiles)
     .filter(([key]) => key.startsWith(`${sessionId}:`))
@@ -188,6 +192,12 @@ export function TextEditor({
     setFileLoading,
     syncFileContent,
   ])
+
+  const currentPath = currentFile?.path
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 换文件回到预览，和编辑器自管模式时一致
+  useEffect(() => {
+    setMode("preview")
+  }, [currentPath])
 
   const handleSave = useEffectEvent(async () => {
     if (!currentFile) return
@@ -279,12 +289,15 @@ export function TextEditor({
           const fileKey = `${sessionId}:${file.path}`
           const isActive = activeFile === fileKey
           const fileName = file.path.split("/").pop() || file.path
+          // 默认文件(技能的 SKILL.md)固定在第一位：关掉也会被重新打开，干脆不给关闭按钮
+          const pinned = file.path === defaultFilePath
           return (
             <div
               key={fileKey}
               role="tab"
               tabIndex={0}
               aria-selected={isActive}
+              title={file.path}
               onClick={() => setActiveFile(sessionId, file.path)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
@@ -292,7 +305,7 @@ export function TextEditor({
                   setActiveFile(sessionId, file.path)
                 }
               }}
-              className={`group relative mt-2 flex min-w-0 items-center gap-2 rounded-t-sm border px-3 py-2 pr-7 text-sm cursor-pointer transition-colors ${
+              className={`group relative mt-2 flex min-w-0 items-center gap-2 rounded-t-sm border px-3 py-2 ${pinned ? "" : "pr-7"} text-sm cursor-pointer transition-colors ${
                 isActive
                   ? "border-border border-b-background bg-background text-foreground"
                   : "border-transparent text-muted-foreground hover:border-border hover:text-foreground"
@@ -300,7 +313,7 @@ export function TextEditor({
             >
               <span className="min-w-0 truncate">{fileName}</span>
               {file.isDirty && dirtyMark}
-              <button
+              {pinned ? null : <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation()
@@ -311,13 +324,25 @@ export function TextEditor({
                 title="关闭文件"
               >
                 <X size={13} />
-              </button>
+              </button>}
             </div>
           )
         })}
+        {renderToolbar ? null : (
+          <div className="ml-auto flex shrink-0 items-center gap-2 self-center py-1.5 pl-3">
+            <EditorModeSwitch
+              modes={SKILL_EDITOR_MODES}
+              mode={mode}
+              onModeChange={setMode}
+              labels={{ source: "编辑" }}
+              icons={{ source: "wysiwyg" }}
+            />
+            <SkillEditorActions {...toolbarState} />
+          </div>
+        )}
       </div>
 
-      {renderToolbar ? renderToolbar(toolbarState) : <SkillEditorToolbar {...toolbarState} />}
+      {renderToolbar ? renderToolbar(toolbarState) : null}
 
       <div ref={editorContainerRef} className="relative min-h-0 flex-1">
         <CollabEditor
@@ -326,6 +351,7 @@ export function TextEditor({
           filePath={currentFile.path}
           isLoading={currentFile.isLoading}
           placeholder="等待内容加载..."
+          {...(renderToolbar ? {} : { mode, onModeChange: setMode, hideHeader: true })}
           renderCodePreview={(input) => <CodePreview {...input} />}
           onQuote={addQuote}
           onBaselineNormalized={(normalized, source) => applyNormalizedContent(sessionId, currentFile.path, source, normalized)}

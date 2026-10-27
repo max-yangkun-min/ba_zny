@@ -6,7 +6,7 @@ import { Streamdown, defaultRehypePlugins } from "streamdown"
 import { Markdown } from "tiptap-markdown"
 import { EditorToolbar } from "./EditorToolbar"
 import type { CollabEditorMode, CollabEditorProps } from "../types"
-import { mergeFrontmatter, splitFrontmatter } from "../utils/markdown"
+import { mergeFrontmatter, parseFrontmatter, splitFrontmatter } from "../utils/markdown"
 
 const MAX_RICH_TEXT_BYTES = 200 * 1024
 
@@ -137,11 +137,80 @@ function createPreviewAssetRehypePlugin(
 }
 
 function FrontmatterBlock({ frontmatter }: { frontmatter: string }) {
+  const fields = useMemo(() => parseFrontmatter(frontmatter), [frontmatter])
+  const title = fields?.name || fields?.title
+  if (!fields || (!title && !fields.description)) {
+    return (
+      <div className="border-b border-[hsl(var(--border))] px-4 py-4">
+        <pre className="overflow-x-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.45] p-4 font-mono text-xs leading-6 text-[hsl(var(--muted-foreground))]">
+          <code>{frontmatter}</code>
+        </pre>
+      </div>
+    )
+  }
+  const extra = Object.entries(fields).filter(([key]) => !["name", "title", "description"].includes(key))
   return (
-    <div className="border-b border-[hsl(var(--border))] px-4 py-4">
-      <pre className="overflow-x-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.45] p-4 font-mono text-xs leading-6 text-[hsl(var(--muted-foreground))]">
-        <code>{frontmatter}</code>
-      </pre>
+    <div className="px-4 pt-4">
+      <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3" title="开头的技能信息；要修改请切到「源码」">
+        {title ? <div className="text-base font-semibold text-[hsl(var(--foreground))]">{title}</div> : null}
+        {fields.description ? (
+          <p className="mt-1 text-[13px] leading-6 text-[hsl(var(--muted-foreground))]">{fields.description}</p>
+        ) : null}
+        {extra.length > 0 ? (
+          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[hsl(var(--muted-foreground))]">
+            {extra.map(([key, value]) => (
+              <span key={key}>
+                <code className="font-mono">{key}</code> {value}
+              </span>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+export function EditorModeSwitch({
+  modes,
+  mode,
+  onModeChange,
+  labels,
+  icons,
+}: {
+  modes: CollabEditorMode[]
+  mode: CollabEditorMode
+  onModeChange: (mode: CollabEditorMode) => void
+  /** 外层改叫法时用,如技能编辑器把源码模式叫「编辑」 */
+  labels?: Partial<Record<CollabEditorMode, string>>
+  icons?: Partial<Record<CollabEditorMode, CollabEditorMode>>
+}) {
+  return (
+    <div className="flex items-center gap-0.5 rounded-lg bg-[hsl(var(--muted))/0.6] p-0.5">
+      {modes.map((nextMode) => {
+        const active = mode === nextMode
+        const Icon = MODE_ICON[icons?.[nextMode] ?? nextMode]
+        const label = labels?.[nextMode] ?? getModeLabel(nextMode)
+
+        return (
+          <button
+            key={nextMode}
+            type="button"
+            onClick={() => onModeChange(nextMode)}
+            title={label}
+            aria-label={label}
+            aria-pressed={active}
+            className={[
+              "flex items-center gap-1.5 rounded-md text-[12px] font-medium transition-colors",
+              active
+                ? "bg-[hsl(var(--background))] px-2.5 py-1 text-[hsl(var(--foreground))] shadow-sm"
+                : "px-1.5 py-1 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+            ].join(" ")}
+          >
+            <Icon />
+            {active ? <span>{label}</span> : null}
+          </button>
+        )
+      })}
     </div>
   )
 }
@@ -237,7 +306,7 @@ function SourceEditorPane({
         onChange={(event) => onChange(event.target.value)}
         disabled={readOnly || isLoading}
         placeholder={placeholder}
-        className="h-full w-full resize-none border-0 bg-[hsl(var(--background))] p-4 font-mono text-sm leading-6 text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))] focus-visible:ring-2 focus-visible:ring-[hsl(var(--studio-primary))] disabled:opacity-50"
+        className="h-full w-full resize-none border-0 bg-[hsl(var(--background))] p-4 font-mono text-sm leading-6 text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))] disabled:opacity-50"
       />
     </div>
   )
@@ -381,6 +450,7 @@ export function CollabEditor({
   onModeChange,
   headerActions,
   headerStatus,
+  hideHeader = false,
   resolvePreviewAssetUrl,
   renderCodePreview,
 }: CollabEditorProps) {
@@ -435,7 +505,7 @@ export function CollabEditor({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
-      <div
+      {hideHeader ? null : <div
         className={
           isModeControlled
             ? "border-b border-[hsl(var(--border))] bg-muted/50 px-3.5 py-1"
@@ -457,37 +527,11 @@ export function CollabEditor({
         </div>
         {!isModeControlled && (
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-0.5 rounded-lg bg-[hsl(var(--muted))/0.6] p-0.5">
-              {availableModes.map((nextMode) => {
-                const active = effectiveMode === nextMode
-                const Icon = MODE_ICON[nextMode]
-                const label = getModeLabel(nextMode)
-
-                return (
-                  <button
-                    key={nextMode}
-                    type="button"
-                    onClick={() => setMode(nextMode)}
-                    title={label}
-                    aria-label={label}
-                    aria-pressed={active}
-                    className={[
-                      "flex items-center gap-1.5 rounded-md text-[12px] font-medium transition-colors",
-                      active
-                        ? "bg-[hsl(var(--background))] px-2.5 py-1 text-[hsl(var(--foreground))] shadow-sm"
-                        : "px-1.5 py-1 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
-                    ].join(" ")}
-                  >
-                    <Icon />
-                    {active ? <span>{label}</span> : null}
-                  </button>
-                )
-              })}
-            </div>
+            <EditorModeSwitch modes={availableModes} mode={effectiveMode} onModeChange={setMode} />
             <div className="ml-auto flex flex-wrap items-center justify-end gap-2">{headerActions}</div>
           </div>
         )}
-      </div>
+      </div>}
 
       {effectiveMode === "preview" ? (
         <PreviewPane
