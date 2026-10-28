@@ -6,6 +6,12 @@ export const connectorStatusLabel = (status: string) => statuses[status] ?? '状
 export const connectorSourceLabel = (source: string) => ({ personal: '个人连接器', builtin: '内置连接器' })[source] ?? '应用连接器';
 
 export function ConnectorIcon({ connector, large = false }: { connector: Connector; large?: boolean }) {
+  const logos: Record<string, string> = {
+    'connector.builtin.qq-mail': '/connector-logos/qq-mail.ico',
+    'connector.builtin.netease-mail': '/connector-logos/netease-mail.png',
+    'connector.builtin.feishu': '/connector-logos/feishu.svg',
+  };
+  if (logos[connector.name]) return <span className={`connector-icon connector-brand-icon ${large ? 'large' : ''}`} aria-hidden="true"><img src={logos[connector.name]} alt="" /></span>;
   const hue = [...connector.name].reduce((n, c) => n + c.charCodeAt(0), 0) % 360;
   return <span className={`connector-icon ${large ? 'large' : ''}`} style={{ background: `hsl(${hue} 25% 24%)`, color: `hsl(${hue} 65% 80%)` }} aria-hidden="true">{(connector.display_name || connector.name).slice(0, 1).toUpperCase()}</span>;
 }
@@ -13,7 +19,7 @@ export function ConnectorIcon({ connector, large = false }: { connector: Connect
 export function ConnectorDetailLayout({ connector, children }: PropsWithChildren<{ connector: Connector }>) {
   // The managed Feishu surface owns its title, account summary and diagnostics.
   // A second generic summary would push the authorization controls below the fold.
-  if (connector.name === 'connector.builtin.feishu') return <>{children}</>;
+  if (connector.name === 'connector.builtin.feishu') return <><div className="connector-detail-heading"><ConnectorIcon connector={connector} large /></div>{children}</>;
   return <>
     <div className="connector-detail-heading"><ConnectorIcon connector={connector} large /><h2>{connector.display_name || connector.name}</h2><p>{connector.description || '连接你的应用与服务。'}</p><span className={`connector-status ${connector.connection.status === 'connected' ? 'connected' : ''}`}>{connector.available ? connectorStatusLabel(connector.connection.status) : '暂不可用'}</span></div>
     <h3 className="settings-group-title">连接信息</h3><div className="settings-surface">

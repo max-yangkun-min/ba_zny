@@ -89,3 +89,6 @@
 .connector-form-dialog > header button { color:var(--color-copy); border-radius:50%; }
 .connector-form-dialog > header button:hover { background:var(--settings-surface); }
 :is(.connector-settings,.connector-form-dialog) .browser-panel { color:var(--color-copy); }
+
+.connector-settings .connector-brand-icon { background:#fff; }
+.connector-settings .connector-brand-icon img { width:72%; height:72%; object-fit:contain; }
