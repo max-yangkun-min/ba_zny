@@ -1,8 +1,6 @@
 import {
   type ActiveRightTab,
-  type ResourceBase,
   sendSessionMessage,
-  useCheckSkillFile,
   useSessionDetail,
   useSessionState,
   useSessionStore,
@@ -10,18 +8,17 @@ import {
 } from "@/agent"
 import { extractLatestPlanMessages, PlanVisualization, type SkillCatalogItem } from "@/agent/components/plan"
 import type { AskUserAnswerData } from "@blade-hq/agent-react/internal"
-import { FileText, GitBranch, Loader2, PanelRightOpen, TestTube2 } from "lucide-react"
+import { FileText, FlaskConical, GitBranch, Loader2, PanelRightOpen } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { SkillExistingResources } from "../skill-editor/SkillExistingResources"
 import { DetailPanel } from "../skill-editor/DetailPanel"
-import { FlowView as SkillVisualization } from "../skill-editor/FlowView"
 import { TextEditor } from "../editor/TextEditor"
 import { PanelTabBar } from "./PanelTabBar"
 import { SkillTestPanel } from "./SkillTestPanel"
 import { useSkillCreatorStore } from "@/stores/workbench-store"
 import { useSkillInfo } from "../skill-editor/skill-info-query"
 import { SkillFlowView, useSkillFlowNames } from "../skill-editor/SkillFlowView"
-import { SkillFlowRefsContext } from "../editor/SkillVisualization"
+import { SkillFlowRefsContext, SkillVisualization } from "../editor/SkillVisualization"
 import { countChanges } from "../skill-editor/flow-draft"
 
 
@@ -40,7 +37,6 @@ function TabBar(
     situation: GitBranch,
     "text-editor": FileText,
     visualization: GitBranch,
-    "skill-test": TestTube2,
   }
 
   return (
@@ -61,7 +57,13 @@ export function SkillCreatorPanel() {
   const setSelectedResource = useSkillCreatorStore((state) => state.setSelectedResource)
   const setDetailPanelOpen = useSkillCreatorStore((state) => state.setDetailPanelOpen)
   const activeWorkspaceTab = useSkillCreatorStore((state) => state.activeWorkspaceTab)
-  const { exists: hasSkillTest } = useCheckSkillFile(activeSessionId)
+  const setActiveWorkspaceTab = useSkillCreatorStore((state) => state.setActiveWorkspaceTab)
+  // 测试是个动作(左上「▶ 测试」进入),不和「文本编辑 / 可视化」两个视图并排
+  const testing = activeWorkspaceTab === "test"
+  // 进入测试先落到测试对话(测试会话也是对话面板挂载时才建),要看文件再用横幅里的按钮切
+  useEffect(() => {
+    if (testing) setTab("visualization" as ActiveRightTab)
+  }, [testing, setTab])
 
   const { data: skillInfo } = useSkillInfo(activeSessionId)
   const skillTestSessionId = skillInfo?.skill_test_session_id ?? null
@@ -77,9 +79,8 @@ export function SkillCreatorPanel() {
     if (hasPlan) result.push(["situation", "规划"])
     result.push(["text-editor", "文本编辑"])
     result.push(["visualization", "可视化"])
-    if (hasSkillTest) result.push(["skill-test", "SKILL 测试"])
     return result
-  }, [hasPlan, hasSkillTest])
+  }, [hasPlan])
   const tabIds = useMemo(() => new Set(tabs.map(([id]) => id)), [tabs])
 
   useEffect(() => {
@@ -90,27 +91,47 @@ export function SkillCreatorPanel() {
   const effectiveTab =
     tab === "situation" && !hasPlan
       ? "visualization"
-      : tab === "skill-test" && !hasSkillTest
-        ? "visualization"
-        : tabIds.has(tab as string)
-          ? (tab as string)
-          : "visualization"
+      : tabIds.has(tab as string)
+        ? (tab as string)
+        : "visualization"
   useEffect(() => {
     if (!activeSessionId) return
     if (effectiveTab !== tab) {
       setTab(effectiveTab as ActiveRightTab)
     }
   }, [activeSessionId, effectiveTab, setTab, tab])
-  const handleSelectResource = useCallback((resource: ResourceBase) => {
-    setSelectedResource(resource)
-    setDetailPanelOpen(true)
-  }, [setDetailPanelOpen, setSelectedResource])
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} />
+      {testing ? (
+        <div className="flex items-center gap-2 border-b border-border bg-amber-500/10 px-4 py-2 text-xs text-amber-700">
+          <FlaskConical size={13} />
+          <span>测试中 · 用的是当前草稿，这里的对话不会改动技能文件；草稿里的固定流程要发布后才能跑</span>
+          {/* 左侧文件树此时是测试工作区：点文件会切到 text-editor，这里能切回对话 */}
+          <button
+            type="button"
+            onClick={() => setTab((effectiveTab === "text-editor" ? "visualization" : "text-editor") as ActiveRightTab)}
+            className="ml-auto rounded-md border border-border bg-background px-2.5 py-1 text-foreground hover:bg-accent"
+          >
+            {effectiveTab === "text-editor" ? "回到测试对话" : "看测试文件"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveWorkspaceTab("definition")}
+            className=" rounded-md border border-border bg-background px-2.5 py-1 text-foreground hover:bg-accent"
+          >
+            结束测试，回到编辑
+          </button>
+        </div>
+      ) : (
+        <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} />
+      )}
       <div className="min-h-0 flex-1">
-        {effectiveTab === "text-editor" ? workspaceSessionId ? (
+        {testing && effectiveTab === "text-editor" && skillTestSessionId ? (
+          <TextEditor key={skillTestSessionId} sessionId={skillTestSessionId} />
+        ) : testing ? (
+          <SkillTestPanel />
+        ) : effectiveTab === "text-editor" ? workspaceSessionId ? (
           <TextEditor sessionId={workspaceSessionId} defaultFilePath="skill_data/SKILL.md" />
         ) : (
           <EmptyState
@@ -119,15 +140,13 @@ export function SkillCreatorPanel() {
             description="选择左侧文件进行编辑。"
           />
         ) : effectiveTab === "visualization" ? activeSessionId ? (
-          <VisualizationTab key={activeSessionId} sessionId={activeSessionId} onSelectResource={handleSelectResource} />
+          <VisualizationTab key={activeSessionId} sessionId={activeSessionId} />
         ) : (
           <EmptyState
             icon={PanelRightOpen}
             title="选择一个会话"
             description="选择左侧文件查看可视化视图。"
           />
-        ) : effectiveTab === "skill-test" ? (
-          <SkillTestPanel />
         ) : activeSessionId ? (
           <PlanPanel sessionId={activeSessionId} />
         ) : (
@@ -138,7 +157,7 @@ export function SkillCreatorPanel() {
           />
         )}
       </div>
-      {activeSessionId && effectiveTab !== "skill-test" ? <SkillExistingResources sessionId={activeSessionId} /> : null}
+      {activeSessionId && !testing ? <SkillExistingResources sessionId={activeSessionId} /> : null}
       {detailPanelOpen ? (
         <DetailPanel
           resource={selectedResource}
@@ -154,10 +173,8 @@ export function SkillCreatorPanel() {
 
 function VisualizationTab({
   sessionId,
-  onSelectResource,
 }: {
   sessionId: string
-  onSelectResource: (resource: ResourceBase) => void
 }) {
   const { names, loading, error, retry } = useSkillFlowNames(sessionId)
   const [openInternal, setOpenInternal] = useState<string | null>(null)
@@ -250,7 +267,7 @@ function VisualizationTab({
       )}
       <div className="min-h-0 flex-1">
         <SkillFlowRefsContext.Provider value={{ names, open: setOpenInternal }}>
-          <SkillVisualization sessionId={sessionId} onSelectResource={onSelectResource} />
+          <SkillVisualization sessionId={sessionId} />
         </SkillFlowRefsContext.Provider>
       </div>
     </div>

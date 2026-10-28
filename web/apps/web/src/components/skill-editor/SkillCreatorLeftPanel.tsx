@@ -6,7 +6,6 @@ import {
   useDataSources,
   useToolProviders,
 } from "@/agent"
-import { ToggleGroup, ToggleGroupItem } from "@blade-hq/ui/components/toggle-group"
 import { useQueryClient } from "@tanstack/react-query"
 import {
   Bot,
@@ -15,8 +14,8 @@ import {
   ChevronRight,
   Database,
   FlaskConical,
-  Hammer,
   Minus,
+  Play,
   Plus,
   Search,
   Upload,
@@ -54,8 +53,6 @@ function buildResourceAddedKey(resourceType: string, resourceId: string) {
   return `${resourceType}::${resourceId}`
 }
 
-const WORKSPACE_TAB_CLASS =
-  "h-auto min-w-0 gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors text-muted-foreground hover:bg-muted hover:text-foreground data-[state=on]:bg-primary data-[state=on]:text-primary-foreground data-[state=on]:hover:bg-primary data-[state=on]:hover:text-primary-foreground"
 
 function SkillCreatorHeader({
   sessionId,
@@ -65,6 +62,8 @@ function SkillCreatorHeader({
   skillName: string
 }) {
   const [showPublish, setShowPublish] = useState(false)
+  const testing = useSkillCreatorStore((s) => s.activeWorkspaceTab === "test")
+  const setActiveWorkspaceTab = useSkillCreatorStore((s) => s.setActiveWorkspaceTab)
 
   return (
     <>
@@ -76,14 +75,30 @@ function SkillCreatorHeader({
               会话ID: {sessionId}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowPublish(true)}
-            className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-accent"
-          >
-            <Upload size={12} />
-            发布
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+                type="button"
+                onClick={() => setActiveWorkspaceTab(testing ? "definition" : "test")}
+                aria-pressed={testing}
+                title={testing ? "结束测试，回到编辑" : "用当前草稿开一个测试对话"}
+                className={`flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs transition-colors ${
+                  testing
+                    ? "border-amber-500/60 bg-amber-500/10 text-amber-700"
+                    : "border-border text-foreground hover:bg-accent"
+                }`}
+              >
+                {testing ? <FlaskConical size={12} /> : <Play size={12} />}
+                {testing ? "测试中" : "测试"}
+              </button>
+            <button
+              type="button"
+              onClick={() => setShowPublish(true)}
+              className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-accent"
+            >
+              <Upload size={12} />
+              发布
+            </button>
+          </div>
         </div>
       </header>
       {showPublish && (
@@ -249,27 +264,6 @@ export function SkillCreatorLeftPanel({
         skillName={skillName}
       />
       <div className="flex min-h-0 flex-1 flex-col">
-        {skillTestSessionId ? (
-          <ToggleGroup
-            type="single"
-            spacing={1}
-            value={effectiveWorkspaceTab}
-            onValueChange={(value) => {
-              if (value) setActiveWorkspaceTab(value as WorkbenchTab)
-            }}
-            aria-label="工作区"
-            className="flex w-auto shrink-0 items-center gap-1 rounded-none border-b border-border px-3 py-2"
-          >
-            <ToggleGroupItem value="definition" className={WORKSPACE_TAB_CLASS}>
-              <Hammer size={12} className="size-3" />
-              技能定义
-            </ToggleGroupItem>
-            <ToggleGroupItem value="test" className={WORKSPACE_TAB_CLASS}>
-              <FlaskConical size={12} className="size-3" />
-              SKILL 测试
-            </ToggleGroupItem>
-          </ToggleGroup>
-        ) : null}
         <WorkspaceFilesPanel
           key={workspaceSessionId}
           sessionId={workspaceSessionId}
