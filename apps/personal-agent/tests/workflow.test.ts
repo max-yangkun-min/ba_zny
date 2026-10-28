@@ -855,7 +855,26 @@ test('连接修订冲突、未确认连接和断开失败保留可重试错误�
     await assert.rejects(s.client.connectConnector.mutate({ name: 'connector.personal.example', expected_revision: '3', set: [] }), error => error instanceof Error && error.message.includes('配置已更新') && !error.message.includes('upstream-secret'));
     await assert.rejects(s.client.disconnectConnector.mutate({ name: 'connector.personal.example' }), /断开结果尚未确认/);
     s.engine.blade.client = (() => ({ json: async () => connectionFixture() })) as unknown as typeof s.engine.blade.client;
-    await assert.rejects(s.client.connectConnector.mutate({ name: 'connector.personal.example', expected_revision: '4', set: [] }), /连接未确认/);
+    await assert.rejects(s.client.connectConnector.mutate({ name: 'connector.personal.example', expected_revision: '4', set: [] }), /未能确认账号状态/);
+  } finally { await s.close(); }
+});
+
+test('连接失败通过实际路由区分授权与后台错误，不回显上游秘密', async () => {
+  const s = await setup();
+  try {
+    for (const [status, detail, expected] of [
+      [422, '邮箱授权失败或已失效，请确认已开启收发服务，并重新填写客户端授权码', '授权码验证失败'],
+      [422, '邮箱未能完成操作，请检查客户端服务是否开启或受到邮箱安全策略限制', '安全限制'],
+      [503, 'upstream-secret', '后台连接服务异常'],
+      [504, 'upstream-secret', '超时'],
+      [422, 'upstream-secret', '账号信息或授权方式未通过验证'],
+    ] as const) {
+      s.engine.blade.client = (() => ({ json: async (method: string) => {
+        if (method === 'GET') return connectionFixture();
+        throw Object.assign(new Error('upstream-secret'), { status, response: new Response(JSON.stringify({ detail }), { status, headers: { 'content-type': 'application/json' } }) });
+      } })) as unknown as typeof s.engine.blade.client;
+      await assert.rejects(s.client.connectConnector.mutate({ name: 'connector.personal.example', expected_revision: '4', set: [] }), error => error instanceof Error && error.message.includes(expected) && !error.message.includes('upstream-secret'));
+    }
   } finally { await s.close(); }
 });
 

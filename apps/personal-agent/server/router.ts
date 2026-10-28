@@ -1,3 +1,4 @@
+import { connectorConnectionFailure } from './connector-errors.js';
 import { readConnectorCard, completeConnectorCard, assertCardAuthorization } from './connector-cards.js';
 import { initTRPC, TRPCError, tracked } from '@trpc/server';
 import type { FastifyRequest } from 'fastify';
@@ -137,8 +138,7 @@ export function createRouter(engine: Engine) {
         return { connected: true };
       } catch (error) {
         if (error instanceof TRPCError) throw error;
-        const conflict = typeof error === 'object' && error !== null && 'status' in error && error.status === 409;
-        throw new TRPCError({ code: conflict ? 'CONFLICT' : 'BAD_GATEWAY', message: conflict ? '配置已更新，请检查最新表单后重新连接。' : '连接未确认，请检查填写信息后重试。' });
+        throw new TRPCError(await connectorConnectionFailure(error));
       }
     }),
     disconnectConnector: authenticated.input(z.object({ name: connectorName })).mutation(async ({ ctx, input }) => {
