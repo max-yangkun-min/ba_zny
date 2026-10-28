@@ -385,10 +385,9 @@ def test_llm_payloads_request_body_not_null_relaxed(tmp_path: Path) -> None:
     conn.commit()
     conn.close()
 
-    from blade_agent.host.sessions import PayloadRecord
     from blade_agent.host.sessions.payload_log_store import PayloadLogStore
 
-    store = PayloadLogStore(db_path)
+    PayloadLogStore(db_path)
 
     with sqlite3.connect(str(db_path)) as raw:
         schema = raw.execute("PRAGMA table_info(llm_payloads)").fetchall()
@@ -402,22 +401,12 @@ def test_llm_payloads_request_body_not_null_relaxed(tmp_path: Path) -> None:
             "SELECT request_body_json FROM llm_payloads WHERE id='p1'"
         ).fetchone() == ("{}",)
 
-    store._apply(
-        "completed",
-        (
-            PayloadRecord(
-                id="p2",
-                session_id="s2",
-                chat_run_id="r",
-                model="m",
-                request_body={"messages": [{"role": "user", "content": "hi"}]},
-                started_at="2026-09-10T00:00:00+00:00",
-            ),
-            None,
-            5,
-            None,
-        ),
-    )
+    # This is a schema migration contract; observation writes belong to Go.
+    with sqlite3.connect(str(db_path)) as raw:
+        raw.execute(
+            "INSERT INTO llm_payloads (id,session_id,seq,model,request_body_json,started_at)"
+            " VALUES ('p2','s2',1,'m',NULL,'2026-09-10T00:00:00+00:00')"
+        )
     with sqlite3.connect(str(db_path)) as raw:
         assert raw.execute(
             "SELECT request_body_json FROM llm_payloads WHERE id='p2'"

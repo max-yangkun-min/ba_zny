@@ -16,6 +16,8 @@ from blade_agent.server.routes import sessions as session_routes
 from blade_agent.host.sessions.manager import ChannelContextLimitError
 from blade_agent.host.sessions.channel_context import ChannelContext
 
+from tests._helpers.app_runtime import offline_maintenance as offline_maintenance
+
 pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 
 
@@ -23,6 +25,7 @@ def channel_context(text: str) -> ChannelContext:
     return ChannelContext(channel="飞书", chat_type="group", chat_name=text, account_user_id="owner")
 
 
+@pytest.mark.usefixtures("offline_maintenance")
 def test_session_mcp_api_hides_and_rotates_credentials(tmp_path, monkeypatch) -> None:
     async def discovery_failed(_sources, *, user_id=""):
         raise ValueError("MCP 来源 feishu 的工具发现失败")

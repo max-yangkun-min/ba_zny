@@ -38,6 +38,7 @@ type managedFilesFixture struct {
 	root                                 string
 	metadata                             map[string]any
 	uploads, toolCalls, mcpRequests      atomic.Int32
+	authorizationPlans                   atomic.Int32
 	mcpFault                             atomic.Int32
 	failDownload, nativeFailure, corrupt atomic.Bool
 	mu                                   sync.Mutex
@@ -119,6 +120,11 @@ func managedFiles(t *testing.T) *managedFilesFixture {
 				return
 			}
 			mcpHTTP.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == "/v1/connections/sw-alice/authorization-plans" {
+			f.authorizationPlans.Add(1)
+			w.Write([]byte(`{"recovery_requirements":[]}`))
 			return
 		}
 		if !strings.HasPrefix(r.URL.Path, "/v1/connections/sw-alice/files") {
@@ -361,6 +367,9 @@ func TestManagedFileScopeRejectedBeforeSessionFileIO(t *testing.T) {
 			ctx := sessionmcp.WithFileRequest(context.Background(), sessionmcp.FileRequest{Read: []string{"contract.txt"}})
 			if _, err := f.dispatcher.AdmitAndDispatch(ctx, identity, "plugin:"+feishu.Name+"/feishu", "drive_upload", args, sessionmcp.AgentPurpose); err == nil {
 				t.Fatal("invalid scope accepted")
+			}
+			if kind == "unselected" && f.authorizationPlans.Load() != 1 {
+				t.Fatal("missing capability did not query its authorization plan", f.authorizationPlans.Load())
 			}
 			if resolves.Load() != 0 || f.uploads.Load() != 0 || f.toolCalls.Load() != 0 || f.mcpRequests.Load() != 0 {
 				t.Fatal("stale references caused file IO or MCP execution", resolves.Load(), f.uploads.Load(), f.toolCalls.Load())

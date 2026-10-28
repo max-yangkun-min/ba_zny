@@ -29,7 +29,8 @@ def test_daemon_write_burst_keeps_default_executor_available(
     from blade_agent.server.routes.daemon import refresh_runtime_inventory
 
     store = daemon_store.DaemonStore(tmp_path / "daemon.db")
-    store._user_db.ensure_casdoor_user("u1", "user-1")
+    # User setup is outside the executor responsiveness measured below.
+    store._user_db.ensure_casdoor_user("u1", "user-1", budget_seconds=5.0)
     key = store.generate_key("u1")
     release = threading.Event()
     entered = []
@@ -190,7 +191,8 @@ async def test_key_change_cancel_still_disconnects_daemons(tmp_path, monkeypatch
     from blade_agent.server.routes import daemon
 
     store = DaemonStore(tmp_path / "daemon.db")
-    store._user_db.ensure_casdoor_user("u1", "user-1")
+    # User setup is outside the executor responsiveness measured below.
+    store._user_db.ensure_casdoor_user("u1", "user-1", budget_seconds=5.0)
     old_key = store.generate_key("u1")
     loop = asyncio.get_running_loop()
     entered = asyncio.Event()

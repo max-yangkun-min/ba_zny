@@ -587,7 +587,7 @@ def _verdict(ok: bool, error: str = "") -> bytes:
     """hub 的握手应答，与 mobiled/internal/hub/protocol.go 的 reply 同形。"""
     import json
 
-    body = {"ok": ok}
+    body: dict[str, bool | str] = {"ok": ok}
     if error:
         body["error"] = error
     return json.dumps(body, ensure_ascii=False).encode() + b"\n"

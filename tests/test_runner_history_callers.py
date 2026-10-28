@@ -18,6 +18,7 @@ from blade_agent.host.sessions.history_writes import (
 )
 from blade_agent.host.sessions.image_migration import try_history_guard
 from blade_agent.host.sessions.manager import SessionManager
+from blade_agent.host.sessions.payload_log_store import PayloadLogStore
 
 
 def _seed(tmp_path: Path) -> Path:
@@ -477,6 +478,7 @@ async def test_offline_maintenance_never_turns_active_facts_into_idle(tmp_path, 
     owner = Engine.__new__(Engine)
     owner._session_manager = manager
     owner._runner = SimpleNamespace(state=None, maintain_session=None, submit=None, answer=None)
+    owner._payload_log_store = PayloadLogStore(tmp_path / "payloads.db")
     bind_offline_maintenance_port(owner, monkeypatch)
     with pytest.raises(AssertionError, match="active runner facts"):
         await owner.runner.state("s")
@@ -491,6 +493,7 @@ async def test_offline_maintenance_explicitly_rejects_execution(tmp_path, monkey
     owner = Engine.__new__(Engine)
     owner._session_manager = SessionManager(tmp_path / "workspace")
     owner._runner = SimpleNamespace(state=None, maintain_session=None, submit=None, answer=None)
+    owner._payload_log_store = PayloadLogStore(tmp_path / "payloads.db")
     bind_offline_maintenance_port(owner, monkeypatch)
     for operation in (owner.runner.submit, owner.runner.answer):
         with pytest.raises(AssertionError, match="does not execute"):

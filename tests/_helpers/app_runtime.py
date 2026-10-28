@@ -72,6 +72,17 @@ def bind_offline_maintenance_port(engine, monkeypatch):
     """An explicit unit-service substitute, never a production Engine fallback."""
     manager, port = engine.session_manager, engine.runner
 
+    async def empty_payload_control(operation, payload, **_kwargs):
+        # These route units never submit LLM observations. Refuse a populated
+        # store rather than pretending to flush or delete accepted Go writes.
+        assert operation in {"payloads/flush", "payloads/purge"}, operation
+        assert not engine._payload_log_store.list_payloads(payload["session_id"]), (
+            "accepted payloads require the real go_payload_store fixture"
+        )
+        return {"ok": True}
+
+    engine._payload_log_store.set_transport(SimpleNamespace(request=empty_payload_control))
+
     async def reject_execution(*_args, **_kwargs):
         raise AssertionError("offline route fixture does not execute runner submissions")
 

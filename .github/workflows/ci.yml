@@ -460,7 +460,11 @@ jobs:
           }
           if [ "$MOBILE" = true ]; then build_filters+=(--filter @agent/mobile...); fi
           if [ "$CLIENT" = true ] || [ "$PROTOCOL" = true ]; then select_package @blade-hq/agent-client; fi
-          if [ "$REACT" = true ]; then select_package @blade-hq/agent-react; fi
+          if [ "$REACT" = true ]; then
+            select_package @blade-hq/agent-react
+            # SDK integration tests import the real PA settings host.
+            build_filters+=(--filter @agent/personal-agent...)
+          fi
           if [ "$VUE" = true ]; then select_package @blade-hq/agent-vue; fi
           if [ "$PREVIEW" = true ]; then select_package @blade-hq/app-preview; fi
           if [ "$WEB_HOST" = true ]; then select_package @agent/web; fi
