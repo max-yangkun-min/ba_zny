@@ -35,6 +35,11 @@
       "source": "./src/connectors.ts",
       "types": "./src/connectors.ts",
       "import": "./src/connectors.ts"
+    },
+    "./tool-details": {
+      "source": "./src/tool-details.ts",
+      "types": "./src/tool-details.ts",
+      "import": "./src/tool-details.ts"
     }
   },
   "publishConfig": {
@@ -61,6 +66,10 @@
       "./connectors": {
         "types": "./dist/connectors.d.ts",
         "import": "./dist/connectors.js"
+      },
+      "./tool-details": {
+        "types": "./dist/tool-details.d.ts",
+        "import": "./dist/tool-details.js"
       }
     }
   },

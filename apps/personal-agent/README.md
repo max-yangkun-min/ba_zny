@@ -36,6 +36,8 @@ pnpm --filter @agent/personal-agent dev
 
 ## 确认与选择
 
+消息输入框支持直接粘贴剪贴板图片；上传后显示缩略图卡片，可点击预览或移除，也可以不填文字直接发送图片。聊天里的图片直接显示在同条消息的文字上方，刷新后仍显示缩略图，其他附件保留文件卡片。图片预览使用深色全屏画布，底部显示文件名，右上角可下载原图或关闭，也可按 Esc 退出。粘贴和选择文件共用附件数量、大小限制及上传失败提示，普通文本仍按原方式粘贴。
+
 当 BA 会话产生原生 `AskUserQuestion` 时，PA 从共享 SDK 的 React19+ `questions` 入口加载官方 shadcn Questionnaire，逐题显示，支持单选、多选、自行填写、返回修改和补充说明，提交后显示只读摘要。回答直接送回发起问题的会话和工具调用，不会误投到其他会话。刷新、历史分页和服务重启后保留问题和回答。页面使用浅色画布、文字导航和圆角输入框，手机导航自动收为图标。
 
 等待原生问题回答时也可以直接打字，或引用具体问题回答。发送结果未确认时显示“回答已保存，正在交给助手”，后台核对同一回答，不开放改选或重复执行。此接入不修改角色提示词或新增 Skill；主助手现有提示词仍约定使用消息工具澄清，因此不保证普通业务请求会自动触发问卷。
@@ -147,6 +149,8 @@ Debug 的 `configuration_applied` 记录确认版本，`configuration_error` 记
 PA 与 BA 独立发布，镜像携带同一源码提交的 workspace SDK。完整规则见根 [release Skill](../../.claude/skills/release/SKILL.md)，
 可用输入与镜像目标以
 [personal-agent-image-release.yml](../../.github/workflows/personal-agent-image-release.yml) 为准。
+
+工具详情复用 SDK 的命令、文件、搜索与结果展示组件；计划显示为清单，其他工具按字段展示调用内容和执行结果。`submit_result` 的正文支持 Markdown，未完成原因单独显示。原始参数与结果可展开查看，详情组件在点击后加载。展示边界见[设计说明](../../docs/specs/261028-pa-builtin-tools/design.md)。
 
 ## 应用工具 RPC（2026-10-13）
 

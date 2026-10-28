@@ -76,7 +76,9 @@ function FileContent({ file }: { file: Attachment }) {
 }
 
 export function FilePreview({ file, onClose, fullscreen = false }: { file: Attachment; onClose: () => void; fullscreen?: boolean }) {
+  const image = previewKind(file) === 'image';
   const actions = <div className="file-preview-actions"><span>{file.size < 1024 ? `${file.size} B` : file.size < 1024 * 1024 ? `${(file.size / 1024).toFixed(1)} KB` : `${(file.size / 1024 / 1024).toFixed(1)} MB`}</span><a className="secondary-button" href={`/api/files/${file.id}`} download={file.name}><Download size={16} />下载</a></div>;
   const body = <div className="preview-content"><PreviewBoundary key={file.id}><Suspense fallback={<Loading />}><FileContent key={file.id} file={file} /></Suspense></PreviewBoundary></div>;
+  if (image) return <Modal title={file.name} titleAction={<a className="image-download" href={`/api/files/${file.id}`} download={file.name} aria-label="下载原图" title="下载原图"><Download size={23} /></a>} className="file-preview-modal image-lightbox" onClose={onClose}>{body}<p className="image-filename" title={file.name}>{file.name}</p></Modal>;
   return fullscreen ? <section className="artifact-fullscreen" aria-label={`预览 ${file.name}`}><header><h2 title={file.name}>{file.name}</h2>{actions}<button type="button" className="icon-button" aria-label="关闭预览" onClick={onClose}><X size={20} /></button></header>{body}</section> : <Modal title={file.name} titleAction={actions} className="file-preview-modal" onClose={onClose} wide>{body}</Modal>;
 }

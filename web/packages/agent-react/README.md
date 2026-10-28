@@ -460,6 +460,10 @@ blade-chat::part(input-toolbar) { gap: 12px; }
 
 不需要本包——用后端托管的单文件产物 `<script src=".../sdk/blade-agent.js">` + `<blade-chat>` 自定义元素，行为与 `ChatView` 一致。Vue 项目用 `@blade-hq/agent-vue` 的 `<BladeChat>` 组件；区块定制用挂载式渲染器（`<blade-chat>` 元素的 `renderers` 属性），详见 agent-client README「`<blade-chat>` 的挂载式渲染器」。
 
+## 独立工具详情
+
+自行维护消息时间线的应用可按需使用公开入口 `@blade-hq/agent-react/tool-details`，无需依赖 `/internal` 或挂载完整聊天视图。入口导出 `getRenderer(name)`、`formatToolName`、`getToolDisplayLabel`、`parsePlanUpdate`、`ToolUiCardView`、`isToolUiCard`，以及 `ToolRendererProps`、`ToolUiCard` 类型。`getRenderer` 对内置工具返回共享组件，未注册的名称返回 `null`，宿主可组合自己的通用展示。工具组件接收公开的 `ToolCallInfo`，主题及 Tailwind 编译方式与聊天视图相同；涉及会话资源的工具卡片仍需 `BladeProvider` 与对应会话权限。
+
 ## 第一方内部入口
 
 - `@blade-hq/agent-react/internal`：内置 Web 与浏览器插件用的聊天内部块、判定逻辑和连接器组件。

@@ -17,6 +17,7 @@ import { registerFilePreviews } from './file-previews.js';
 import { registerPush } from './push.js';
 import { registerBrowser } from './browser.js';
 import { registerAndroid } from './android.js';
+import { registerToolMedia } from './tool-media.js';
 
 export async function createApp(config = loadConfig()) {
   const store = new Store(config.dataDir, config); const engine = new Engine(store, config);
@@ -37,6 +38,7 @@ export async function createApp(config = loadConfig()) {
   registerPush(app, engine);
   registerAndroid(app, config, store);
   registerFilePreviews(app, store);
+  registerToolMedia(app, engine);
   app.get('/api/health', () => ({ ok: true }));
   app.post('/api/files', async (request, reply) => {
     const owner = store.authenticate(request.cookies.pa_session); if (!owner) return reply.code(401).send({ error: '请先登录' });

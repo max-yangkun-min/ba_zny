@@ -43,6 +43,9 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   UpdatePlan: "更新任务进度",
   FinishTask: "任务完成",
   ExitPlanMode: "提交计划",
+  CD: "切换工作目录",
+  RenderHtml: "生成页面",
+  submit_result: "提交结果",
   ListSessions: "列出历史会话",
   GetSessionHistory: "读取会话历史",
 }

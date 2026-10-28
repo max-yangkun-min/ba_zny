@@ -7,6 +7,7 @@ COPY web/tsconfig.base.json ./tsconfig.base.json
 COPY web/packages/agent-client ./packages/agent-client
 COPY web/packages/agent-react ./packages/agent-react
 COPY web/packages/ui ./packages/ui
+COPY web/apps/web/public/tailwindcss.js ./apps/web/public/tailwindcss.js
 COPY apps/personal-agent ../apps/personal-agent
 RUN pnpm --filter @agent/personal-agent... install --frozen-lockfile
 RUN pnpm --filter @agent/personal-agent... build

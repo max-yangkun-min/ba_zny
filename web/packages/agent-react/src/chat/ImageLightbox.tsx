@@ -1,7 +1,7 @@
 import { MessageImage } from "../components/MessageImage"
 import { ChevronLeft, ChevronRight, Download, ExternalLink, Minus, Plus, RotateCcw, X } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
-import { createPortal } from "react-dom"
+import { Dialog } from "radix-ui"
 
 interface ImageLightboxProps {
   open: boolean
@@ -54,28 +54,6 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
     }
     prevOpenRef.current = open
   }, [open, initialIndex, reset])
-
-  useEffect(() => {
-    if (!open) return
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close()
-      if (images.length > 1) {
-        if (e.key === "ArrowLeft") goPrev()
-        if (e.key === "ArrowRight") goNext()
-      }
-    }
-    document.addEventListener("keydown", handleKey)
-    return () => document.removeEventListener("keydown", handleKey)
-  }, [open, close, goPrev, goNext, images.length])
-
-  useEffect(() => {
-    if (!open) return
-    const prev = document.body.style.overflow
-    document.body.style.overflow = "hidden"
-    return () => {
-      document.body.style.overflow = prev
-    }
-  }, [open])
 
   const handleWheel = useCallback((e: React.WheelEvent) => {
     e.preventDefault()
@@ -139,31 +117,30 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
   if (!open) return null
 
   if (images.length === 0) {
-    return createPortal(
-      // biome-ignore lint/a11y/useKeyWithClickEvents: ESC handler is registered via useEffect
-      <div
+    return (
+      <LightboxDialog onClose={close}
         className="fixed inset-0 z-50 flex animate-in items-center justify-center bg-black/80 fade-in-0 duration-(--motion-duration-fast)"
         onClick={close}
       >
         <button
           type="button"
           onClick={close}
+          aria-label="关闭图片预览"
           className="absolute right-4 top-4 z-10 rounded-full bg-black/50 p-2 text-white/80 transition-colors hover:bg-black/70 hover:text-white"
         >
           <X size={20} />
         </button>
         <span className="text-sm text-white/60">加载中...</span>
-      </div>,
-      document.body,
+      </LightboxDialog>
     )
   }
 
   const current = images[currentIndex] ?? images[0]
   const showNav = images.length > 1
 
-  return createPortal(
-    // biome-ignore lint/a11y/useKeyWithClickEvents: ESC handler is registered via useEffect
-    <div
+  return (
+    <LightboxDialog onClose={close}
+      onKeyDown={event => { if (images.length > 1) { if (event.key === "ArrowLeft") goPrev(); if (event.key === "ArrowRight") goNext(); } }}
       className="fixed inset-0 z-50 animate-in bg-black/80 fade-in-0 duration-(--motion-duration-fast)"
       onClick={handleAreaClick}
     >
@@ -193,6 +170,7 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
         <button
           type="button"
           onClick={close}
+          aria-label="关闭图片预览"
           className="rounded-full bg-black/50 p-2 text-white/80 transition-colors hover:bg-black/70 hover:text-white"
         >
           <X size={20} />
@@ -225,10 +203,12 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
         </button>
       )}
 
-      <div className="absolute bottom-6 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full bg-black/50 px-2 py-1">
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: toolbar only stops backdrop click propagation */}
+      <div className="absolute bottom-6 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full bg-black/50 px-2 py-1" onClick={event => event.stopPropagation()}>
         <button
           type="button"
           onClick={zoomOut}
+          aria-label="缩小图片"
           className="rounded-full p-1.5 text-white/80 transition-colors hover:bg-white/10 hover:text-white"
         >
           <Minus size={16} />
@@ -239,6 +219,7 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
         <button
           type="button"
           onClick={zoomIn}
+          aria-label="放大图片"
           className="rounded-full p-1.5 text-white/80 transition-colors hover:bg-white/10 hover:text-white"
         >
           <Plus size={16} />
@@ -246,6 +227,7 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
         <button
           type="button"
           onClick={reset}
+          aria-label="恢复图片大小"
           className="rounded-full p-1.5 text-white/80 transition-colors hover:bg-white/10 hover:text-white"
         >
           <RotateCcw size={16} />
@@ -284,7 +266,27 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
           }}
         />
       </div>
-    </div>,
-    document.body,
+    </LightboxDialog>
   )
+}
+
+/** Register the lightbox as a nested modal, including focus and pointer ownership. */
+function LightboxDialog({ children, className, onClose, onClick, onKeyDown }: {
+  children: React.ReactNode
+  className: string
+  onClose: () => void
+  onClick: (event: React.MouseEvent<HTMLDivElement>) => void
+  onKeyDown?: (event: React.KeyboardEvent<HTMLDivElement>) => void
+}) {
+  const [opener] = useState(() => document.activeElement as HTMLElement | null)
+  return <Dialog.Root open onOpenChange={open => { if (!open) onClose() }}>
+    <Dialog.Portal>
+      <Dialog.Overlay className="fixed inset-0 z-50" />
+      <Dialog.Content className={className} aria-describedby={undefined} onClick={onClick} onKeyDown={onKeyDown}
+        onCloseAutoFocus={event => { event.preventDefault(); if (opener?.isConnected) opener.focus({ preventScroll: true }) }}>
+        <Dialog.Title className="sr-only">图片预览</Dialog.Title>
+        {children}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>
 }

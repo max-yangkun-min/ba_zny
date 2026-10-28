@@ -12,6 +12,9 @@
 @source "../../../web/packages/ui/src/components/questionnaire.tsx";
 @source "../../../web/packages/agent-react/src/chat/AskUserQuestionBlock.tsx";
 @source "../../../web/packages/agent-react/src/chat/QuestionnaireQuestionBlock.tsx";
+@source "../../../web/packages/agent-react/src/chat/tool-renderers";
+@source "../../../web/packages/agent-react/src/chat/ImageLightbox.tsx";
+@source "../../../web/packages/agent-react/src/components/ToolUiCardView.tsx";
 @source "../../../web/packages/agent-react/src/chat/markdown";
 @source "../../../web/packages/agent-react/src/components/markdown";
 @source "../../../web/packages/ui/src/composites/dialog.tsx";
@@ -237,6 +240,21 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .composer-note,.composer-quote,.pending-files { max-width:var(--composer-width); }
 .pending-files button { display:grid; place-items:center; width:20px; height:20px; border-radius:50%; transition:background-color .14s ease; }
 .pending-files button:hover { background:#ffffff10; }
+.pending-files { gap:12px; margin-bottom:12px; padding-top:6px; }
+.pending-files > .pending-image-card { position:relative; display:block; width:112px; height:100px; padding:5px; border-radius:16px; background:#202124; border-color:#ffffff14; transition:border-color .15s ease; }
+.pending-image-card:hover { border-color:#ffffff30; }
+.pending-files .pending-image { width:100%; height:100%; overflow:hidden; border-radius:11px; background:#18191c; }
+.pending-image img { width:100%; height:100%; object-fit:contain; }
+.pending-files .pending-image-card .pending-remove { position:absolute; top:-6px; right:-6px; width:24px; height:24px; min-width:24px; min-height:24px; border:2px solid #101113; border-radius:50%; background:#45474d; color:#eeeef0; box-shadow:0 2px 6px #0003; }
+.pending-files .pending-image-card .pending-remove:hover { background:#61646c; }
+.pending-files button:focus-visible { outline:2px solid #b2c5e7; outline-offset:3px; }
+.chat-image { display:block; max-width:min(420px,82%); padding:0; overflow:hidden; border:1px solid #ffffff14; border-radius:20px; background:#191a1c; line-height:0; cursor:zoom-in; transition:opacity .15s ease; }
+.chat-image img { display:block; max-width:100%; max-height:360px; object-fit:contain; }
+.attachment-image-fallback { display:block; padding:12px; font-size:12px; line-height:1.6; color:#a7a8af; }
+.chat-image:hover { opacity:.9; }
+.chat-image:focus-visible { outline:2px solid #b2c5e7; outline-offset:3px; }
+.message-group.user[data-delivery="pending"] .chat-image,.message-group.user[data-delivery="uncertain"] .chat-image { opacity:.6; }
+@media(pointer:coarse) { .pending-files .pending-image-card .pending-remove { width:32px; height:32px; min-width:32px; min-height:32px; top:-8px; right:-8px; } }
 .send-button > svg:not(.spin) { animation:send-icon-appear .14s ease-out; }
 @keyframes send-icon-appear { from { opacity:.4; scale:.8; } to { opacity:1; scale:1; } }
 @keyframes backdrop-appear { from { opacity:0; } to { opacity:1; } }
@@ -337,6 +355,18 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 /* Keep PA layout and colors; Radix owns focus, dismissal and modal stacking. */
 :where(.modal[data-slot="dialog-content"]) { width:min(440px,calc(100vw - 32px)); inset:0; margin:auto; height:fit-content; max-width:none; display:block; gap:0; --settings-surface:var(--color-card); --settings-line:var(--color-line); --settings-input:var(--color-canvas); --settings-danger:#f0a0a6; translate:none; outline:none; }
 [data-slot="dialog-overlay"] { background:#0008; backdrop-filter:blur(2px); animation:backdrop-appear .18s ease-out; }
+.modal.image-lightbox { display:flex; flex-direction:column; width:100%; height:100dvh; max-height:100dvh; padding:20px 28px; border:0; border-radius:0; background:#090a0bef; box-shadow:none; overflow:hidden; }
+.image-lightbox > header { flex-shrink:0; margin:0; padding:0; border:0; gap:12px; }
+.image-lightbox .modal-title { justify-content:flex-end; }
+.image-lightbox .modal-title h2 { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+.image-lightbox .image-download,.image-lightbox > header button { display:grid; place-items:center; width:44px; height:44px; border:1px solid #ffffff10; border-radius:50%; background:#ffffff08; color:#d8d8dd; transition:background-color .15s ease; }
+.image-lightbox .image-download:hover,.image-lightbox > header button:hover { background:#ffffff18; }
+.image-lightbox .image-download:focus-visible { outline:2px solid #b2c5e7; outline-offset:3px; }
+.image-lightbox > header button svg { width:24px; height:24px; }
+.image-lightbox .preview-content { display:grid; place-items:center; flex:1; height:auto; min-height:0; margin:20px 0; overflow:hidden; }
+.image-lightbox .preview-content .image-preview { width:auto; height:auto; max-width:100%; max-height:100%; min-height:0; border-radius:8px; object-fit:contain; }
+.image-filename { flex-shrink:0; margin:0; padding:0 16px 6px; text-align:center; font-size:14px; line-height:22px; color:#a7a8af; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+@media(max-width:640px) { .modal.image-lightbox { padding:14px 12px max(14px,env(safe-area-inset-bottom)); }.image-lightbox .preview-content{margin:14px 0}.image-filename{font-size:12px} }
 
 .modal.wide { width:min(1000px,calc(100vw - 32px)); }
 .modal.task-progress-modal { width:min(840px,calc(100vw - 32px)); }
@@ -375,6 +405,43 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .work-tool-details h4 { font-size:13px; margin:0 0 12px; }
 .work-tool-details h4 small { color:#969eac; font-weight:400; }
 .work-tool-details pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; line-height:1.7; padding:16px; border-radius:8px; background:#191b20; }
+.work-rich-tool {
+  --background:210 6% 7%; --foreground:240 6% 88%; --card:220 5% 15%;
+  --border:225 7% 24%; --muted:220 6% 18%; --muted-foreground:228 6% 65%;
+  --swf-success:148 42% 62%; --swf-success-soft:148 20% 17%; --swf-danger:0 68% 72%; --swf-danger-soft:0 25% 17%;
+  --color-card:hsl(var(--card)); --color-muted:hsl(var(--muted));
+  --color-secondary-foreground:#c8cbd2; font-size:14px;
+}
+.tool-kind { display:flex; align-items:center; gap:10px; margin-bottom:18px; color:#b2c5e7; font-size:13px; }
+.tool-kind span { min-width:0; overflow-wrap:anywhere; }
+.tool-kind small { margin-left:auto; color:#969eac; font-size:11px; }
+.tool-sections { display:grid; gap:20px; }
+.tool-sections > section { padding:18px; border:1px solid #3a3e47; border-radius:12px; background:#202228; }
+.tool-sections > section[data-error="true"] { border-color:#d7737355; background:#d773730b; color:#eaa0a0; }
+.tool-fields { display:grid; gap:14px; margin:0; }
+.tool-fields > div { min-width:0; }
+.tool-fields dt { margin-bottom:6px; color:#969eac; font-size:12px; }
+.tool-fields dd { margin:0; overflow-wrap:anywhere; }
+.tool-fields .tool-fields { border-left:2px solid #424a5b; padding-left:14px; }
+.tool-value-list { display:grid; gap:12px; padding-left:22px; list-style:decimal; }
+.tool-value-list > li { padding-left:6px; }
+.tool-state { display:inline-block; padding:2px 9px; border-radius:6px; background:#b2c5e714; color:#b2c5e7; font-size:12px; }
+.tool-state[data-status="completed"] { color:#81caa2; background:#81caa214; }
+.tool-state[data-status="pending"] { color:#969eac; background:#ffffff08; }
+.tool-error { margin-top:16px; padding:16px; border:1px solid #d7737355; border-radius:10px; color:#eaa0a0; }
+.tool-plan { display:grid; gap:12px; padding:0; list-style:none; }
+.tool-plan li { display:flex; gap:14px; padding:16px; border:1px solid #3a3e47; border-radius:10px; background:#202228; }
+.tool-plan-index { display:grid; align-content:start; padding-top:3px; color:#81caa2; min-width:18px; }
+.tool-plan p { margin:0 0 6px; }
+.tool-empty { color:#969eac; }
+.tool-original { margin-top:28px; padding-top:16px; border-top:1px solid #34363e; color:#969eac; }
+.tool-original summary { cursor:pointer; margin-bottom:16px; font-size:12px; }
+.work-rich-tool [class*="text-[11px]"] { font-size:13px; }
+.work-rich-tool [class*="text-[10px]"] { font-size:11px; }
+.work-rich-tool pre { font-size:13px; }
+.work-rich-tool .markdown h3 { font-size:17px; color:#dedee2; }
+.work-rich-tool .markdown table { display:table; font-size:13px; }
+.work-rich-tool .markdown th { background:#ffffff08; }
 
 .task-boundary-node { padding-bottom:4px; font-size:13px; line-height:22px; }
 

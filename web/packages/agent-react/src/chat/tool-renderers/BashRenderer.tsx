@@ -39,9 +39,6 @@ export function BashRenderer({ toolCall }: ToolRendererProps) {
   const normalizedName = formatToolName(toolCall.name)
 
   const command = getStringValue(result, "command") ?? getStringValue(args, "command") ?? ""
-  const description =
-    getStringValue(args, "description") ?? getStringValue(result, "description") ?? ""
-  const cwd = getStringValue(result, "cwd") ?? getStringValue(args, "cwd")
   const taskId = getStringValue(result, "task_id")
   const exitCode = getNumberValue(result, "exit_code")
   const timedOut = getBooleanValue(result, "timed_out")
@@ -64,17 +61,6 @@ export function BashRenderer({ toolCall }: ToolRendererProps) {
 
   return (
     <div className="space-y-3">
-      {(description || cwd) && (
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[hsl(var(--muted-foreground))]">
-          {description ? <span>{description}</span> : null}
-          {cwd ? (
-            <span className="rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 font-mono">
-              {cwd}
-            </span>
-          ) : null}
-        </div>
-      )}
-
       <div className="overflow-hidden rounded-lg border border-border bg-card">
         <div className="border-b border-border px-3 py-2 text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
           命令

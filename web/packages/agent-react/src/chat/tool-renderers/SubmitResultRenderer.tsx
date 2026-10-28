@@ -1,6 +1,7 @@
 import { CheckCircle2, CircleAlert } from "lucide-react"
 import type { ToolRendererProps } from "./registry"
 import { getResultText, isPlainObject, parseJsonValue } from "./shared"
+import { MarkdownContent } from "../markdown/MarkdownContent"
 
 function extractText(value: unknown, key: string): string | null {
   if (!isPlainObject(value)) return null
@@ -17,11 +18,14 @@ function parsePayload(toolCall: ToolRendererProps["toolCall"]): {
   const resultText = getResultText(toolCall.result)
   const parsedResult = parseJsonValue(resultText)
   const parsedArgs = parseJsonValue(toolCall.arguments)
-  const source = isPlainObject(parsedResult) ? parsedResult : parsedArgs
-  const description = extractText(source, "description")
-  const result = extractText(source, "result") ?? (typeof resultText === "string" ? resultText.trim() : null)
-  const error = extractText(source, "err_msg") ?? extractText(source, "error")
-  const status = extractText(source, "status")
+  // Native submit_result acknowledges with {status:"submitted"}; the submitted
+  // report remains in the arguments, independently of that acknowledgement.
+  const description = extractText(parsedArgs, "description") ?? extractText(parsedResult, "description")
+  const result = extractText(parsedArgs, "result") ?? extractText(parsedResult, "result")
+    ?? (!isPlainObject(parsedResult) ? resultText?.trim() ?? null : null)
+  const error = extractText(parsedArgs, "err_msg") ?? extractText(parsedResult, "err_msg") ?? extractText(parsedResult, "error")
+  const rawStatus = extractText(parsedResult, "status")
+  const status = rawStatus === "submitted" ? null : rawStatus
   return { description, result, error, status }
 }
 
@@ -38,11 +42,11 @@ export function SubmitResultRenderer({ toolCall }: ToolRendererProps) {
         </div>
         <div className="min-w-0 flex-1">
           <div className="font-medium text-[hsl(var(--foreground))]">
-            {description || (isError ? "任务执行失败" : "任务结果已提交")}
+            {description || (isError ? "任务未完成" : "任务结果已提交")}
           </div>
           {description ? (
             <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
-              {isError ? "任务执行失败" : "任务结果已提交"}
+              {isError ? "任务未完成" : "任务结果已提交"}
             </div>
           ) : null}
           {status ? (
@@ -51,10 +55,10 @@ export function SubmitResultRenderer({ toolCall }: ToolRendererProps) {
         </div>
       </div>
       <div className="space-y-3 px-4 py-4 text-sm leading-6 text-[hsl(var(--foreground))]">
-        {result ? <p className="whitespace-pre-wrap">{result}</p> : null}
+        {result ? <MarkdownContent mode="static">{result}</MarkdownContent> : null}
         {error ? (
           <div className="rounded-xl border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] px-3 py-2 text-sm text-[hsl(var(--swf-danger))]">
-            <div className="mb-1 font-medium">错误信息</div>
+            <div className="mb-1 font-medium">未完成原因</div>
             <div className="whitespace-pre-wrap">{error}</div>
           </div>
         ) : null}

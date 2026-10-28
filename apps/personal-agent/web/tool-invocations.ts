@@ -1,5 +1,14 @@
 import type { DebugEntry } from '../shared/types';
 export interface ToolInvocation { id: string; name: string; arguments: unknown; result?: unknown }
+/** Only image blocks use PA's authenticated media route; raw calls stay intact. */
+export function toolMediaResult(parts: unknown[]) {
+  return parts.map(part => {
+    if (!part || typeof part !== 'object' || !('type' in part) || part.type !== 'image_url' || !('image_url' in part)) return part;
+    const image = part.image_url;
+    if (!image || typeof image !== 'object' || !('url' in image) || typeof image.url !== 'string') return part;
+    return { ...part, image_url: { ...image, url: image.url.replace(/^\/api\/sessions\/([^/]+)\/media\/([a-f0-9]{64})$/, '/api/tool-media/$1/$2') } };
+  });
+}
 export function toolInvocations(entries: DebugEntry[]): ToolInvocation[] {
   const tools = new Map<string, ToolInvocation>();
   for (const entry of entries) {
