@@ -5,7 +5,7 @@ import type { WorkActivity, WorkStep, TaskStatus } from '../shared/types.js';
 
 interface Source { activityId: string; commandId: string }
 interface Run { command_id: string; activity_id: string; conversation_id: string; task_id: string | null; request_id: string | null; execution_id: string | null; status: string; output: string; reported: number; result: string }
-export interface LedgerEntry { kind: string; input_run_id?: string; run_id?: string; timestamp?: string; status?: string; output?: string; error?: string; structured_result?: { result?: string; err_msg?: string }; result?: unknown; data?: { status?: string; output?: string }; message?: { role?: string; tool_calls?: { id: string; function?: { arguments?: string } }[]; tool_call_id?: string; _error?: boolean } }
+export interface LedgerEntry { kind: string; input_run_id?: string; input_request_id?: string; client_request_id?: string; run_id?: string; timestamp?: string; status?: string; output?: string; error?: string; structured_result?: { result?: string; err_msg?: string }; result?: unknown; data?: { status?: string; output?: string }; message?: { role?: string; tool_calls?: { id: string; function?: { arguments?: string } }[]; tool_call_id?: string; _error?: boolean } }
 const active = new Set(['pending', 'running', 'waiting']);
 
 /** Associations are written with the command, never inferred from titles or the latest session. */
@@ -39,11 +39,18 @@ export class Ledger {
     this.store.run('INSERT INTO activity_runs(command_id,owner,activity_id,conversation_id,task_id) VALUES(?,?,?,?,?)', commandId, owner, activityId, conversation.id, conversation.task_id);
   }
   prepare(commandId: string, requestId: string) { this.store.run('UPDATE activity_runs SET request_id=? WHERE command_id=?', requestId, commandId); }
+  consume(commandId: string, executionId: string) {
+    this.store.transaction(() => {
+      this.store.run("UPDATE activity_runs SET execution_id=?,status=CASE WHEN status='pending' THEN 'running' ELSE status END WHERE command_id=?", executionId, commandId);
+      const run = this.run(commandId);
+      if (run && !run.task_id) this.store.run("UPDATE activity_runs SET status='steered' WHERE conversation_id=? AND execution_id=? AND task_id IS NULL AND status IN ('pending','running','waiting_for_input') AND rowid<(SELECT rowid FROM activity_runs WHERE command_id=?)", run.conversation_id, executionId, commandId);
+    });
+  }
   bind(conversationId: string, executionId: string, requestId?: string): Source {
-    const run = this.store.get<Run>('SELECT * FROM activity_runs WHERE conversation_id=? AND execution_id=?', conversationId, executionId)
-      ?? this.store.get<Run>('SELECT * FROM activity_runs WHERE conversation_id=? AND request_id=?', conversationId, requestId ?? null);
+    const run = this.store.get<Run>('SELECT * FROM activity_runs WHERE conversation_id=? AND request_id=? AND (execution_id IS NULL OR execution_id=?)', conversationId, requestId ?? null, executionId)
+      ?? this.store.get<Run>('SELECT * FROM activity_runs WHERE conversation_id=? AND execution_id=? AND (request_id IS NULL OR request_id=?)', conversationId, executionId, requestId ?? null);
     if (!run || run.execution_id && run.execution_id !== executionId) throw new Error('无法确认工具所属执行，请重试');
-    this.store.run("UPDATE activity_runs SET execution_id=?,status=CASE WHEN status='pending' THEN 'running' ELSE status END WHERE command_id=?", executionId, run.command_id);
+    this.consume(run.command_id, executionId);
     return { activityId: run.activity_id, commandId: run.command_id };
   }
   bindAnswer(conversationId: string, executionId: string, toolCallId: string) {
@@ -61,10 +68,16 @@ export class Ledger {
     const run = this.run(commandId); if (!run) return;
     const end = entries.findLast(e => e.kind === 'run_end' && e.run_id === executionId);
     if (!end?.status) return;
+    const inputs = this.store.all<{ request_id: string | null }>('SELECT request_id FROM activity_runs WHERE conversation_id=? AND execution_id=?', run.conversation_id, executionId);
+    const requests = new Set(inputs.flatMap(input => input.request_id ? [input.request_id] : []));
+    const initial = !!run.task_id || !run.request_id || entries.some(e => e.input_run_id === executionId && e.client_request_id === run.request_id && !e.run_id && e.message?.role === 'user');
     const tools = new Map<string, { description: string; status: string; at: string }>();
     for (const entry of entries) {
       if (entry.input_run_id !== executionId) continue;
-      for (const call of entry.message?.tool_calls ?? []) {
+      const belongs = entry.input_request_id
+        ? entry.input_request_id === run.request_id || !run.request_id && !requests.has(entry.input_request_id)
+        : initial;
+      for (const call of belongs ? entry.message?.tool_calls ?? [] : []) {
         try { const description = JSON.parse(call.function?.arguments ?? '{}').description;
           if (typeof description === 'string' && description.trim()) tools.set(call.id, { description, status: 'running', at: entry.timestamp ?? new Date().toISOString() });
         } catch { /* incomplete arguments */ }
@@ -73,7 +86,7 @@ export class Ledger {
       if (tool) tool.status = entry.message?._error ? 'error' : 'done';
     }
     this.store.transaction(() => {
-      this.store.run('UPDATE activity_runs SET execution_id=?,status=?,output=?,result=? WHERE command_id=?', executionId, end.status!, run.task_id ? end.structured_result?.result ?? '' : end.output || (end.status === 'failed' ? end.error ?? '执行失败' : ''), JSON.stringify({ ...end.structured_result, runtime_error: end.error }), commandId);
+      this.store.run('UPDATE activity_runs SET execution_id=?,status=?,output=?,result=? WHERE command_id=?', executionId, run.status === 'steered' ? 'interrupted' : end.status!, run.status === 'steered' ? '' : run.task_id ? end.structured_result?.result ?? '' : end.output || (end.status === 'failed' ? end.error ?? '执行失败' : ''), JSON.stringify(run.status === 'steered' ? {} : { ...end.structured_result, runtime_error: end.error }), commandId);
       for (const toolId of tools.keys()) this.store.run("INSERT OR IGNORE INTO activity_publications SELECT q.message_id,?, ?, ? FROM ask_user_questions q WHERE q.conversation_id=? AND q.tool_call_id=?", runOwner(this.store, commandId), run.activity_id, commandId, run.conversation_id, toolId);
       for (const [toolId, tool] of tools) this.store.run('INSERT INTO activity_steps(owner,command_id,tool_id,description,status,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(command_id,tool_id) DO UPDATE SET status=excluded.status', runOwner(this.store, commandId), commandId, toolId, tool.description, tool.status === 'running' ? 'cancelled' : tool.status, tool.at);
     });

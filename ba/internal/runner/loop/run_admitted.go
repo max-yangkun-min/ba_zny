@@ -231,6 +231,15 @@ func (r *runState) writeTurnInput() (bool, error) {
 			r.rememberSupplementAttachments(entry)
 		}
 	}
+	// Compaction can hide the consumed input node without changing its tool ownership.
+	for _, entry := range r.history.Entries {
+		var runID, commandID string
+		_ = json.Unmarshal(entry.Extra["run_id"], &runID)
+		_ = json.Unmarshal(entry.Extra["command_id"], &commandID)
+		if entry.Kind == "message" && runID == r.claim.Request.RunID && commandID != "" {
+			r.adoptInputIdentity(entry)
+		}
+	}
 	contextRecords, err := contextprojection.Project(r.atoms, r.history)
 	if err != nil {
 		return true, err

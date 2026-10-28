@@ -29,6 +29,7 @@ type scheduledTool struct {
 }
 
 func (r *runState) startTool(call llm.ToolCall, failure *ToolResult, after []*scheduledTool) *scheduledTool {
+	inputCtx := r.workCtx
 	var args map[string]any
 	if json.Unmarshal([]byte(call.Function.Arguments), &args) != nil {
 		args = map[string]any{}
@@ -45,12 +46,12 @@ func (r *runState) startTool(call llm.ToolCall, failure *ToolResult, after []*sc
 	r.activeTools[task] = true
 	r.toolCallLog = append(r.toolCallLog, fmt.Sprintf("%d. %s - %s", len(r.toolCallLog)+1, display, clipText(call.Function.Arguments, 80)))
 	task.launch = func(blocked *ToolResult) {
-		if blocked != nil && (failure == nil || r.workCtx.Err() != nil) {
+		if blocked != nil && (failure == nil || inputCtx.Err() != nil) {
 			failure = blocked
 		}
 
 		task.started = time.Now()
-		ctx, finish := r.e.Tracing.Start(r.workCtx, "tool.start", "tool.end", r.lookup.SessionID, r.claim.Request.RunID,
+		ctx, finish := r.e.Tracing.Start(inputCtx, "tool.start", "tool.end", r.lookup.SessionID, r.claim.Request.RunID,
 			map[string]any{"tool_name": display, "tool_call_id": call.ID, "argument_keys": argumentKeys(args)})
 		// Capture the parent conversation before the owner proceeds to another step.
 		e, hook, tool, sid := r.e, r.hookRunner, r.tool, r.lookup.SessionID

@@ -250,7 +250,7 @@ func (r *runState) admit() error {
 	}
 	r.ctx = withEvidenceCounter(r.ctx, r.history.Entries)
 	identity := llm.CallIdentity{SessionID: r.lookup.SessionID, UserID: r.lookup.UserID,
-		RunID: r.claim.Request.RunID, LoopName: "root", CallRole: "main", Source: "ui"}
+		RunID: r.claim.Request.RunID, RequestID: r.spec.ClientRequestID, LoopName: "root", CallRole: "main", Source: "ui"}
 	if r.spec.Headless {
 		identity.Source = "sdk"
 	}

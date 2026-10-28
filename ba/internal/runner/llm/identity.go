@@ -13,6 +13,7 @@ type CallIdentity struct {
 	SessionID      string `json:"session_id"`
 	UserID         string `json:"user_id"`
 	RunID          string `json:"chat_run_id"`
+	RequestID      string `json:"client_request_id,omitempty"`
 	LoopName       string `json:"loop_name"`
 	ParentLoopName string `json:"parent_loop_name,omitempty"`
 	Source         string `json:"source"`

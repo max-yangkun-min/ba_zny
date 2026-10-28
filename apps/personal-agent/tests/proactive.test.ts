@@ -229,7 +229,7 @@ test('Engine 沿用 SDK 配置与可靠请求发送，确认本轮完成后释�
     const process = () => (s.engine as any).process(s.store.conversation(conversation.id));
     await process();
     assert.equal(sent.length, 1);
-    assert.equal(sent[0].options.queueWhenRunning, false);
+    assert.equal(sent[0].options.queueWhenRunning, true);
     snapshotContextAttachments(sent[0].options.contextAttachments);
     assert.equal(state(s).command_id, commandId); // Old completed snapshot is not this run.
     sessionState.lastRun.runId = 'current-run';

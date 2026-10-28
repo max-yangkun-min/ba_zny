@@ -1,6 +1,6 @@
 # Personal Agent
 
-PA 是 BA 的独立产品应用：React UI、Node 服务、SQLite、solution 与镜像都由本目录拥有。PA 聊天时间线包含用户输入、`send_user_message` 发布内容和 BA 原生 `AskUserQuestion` 的提问/回答投影；BA 普通中间输出只进 Debug；正式 run_end.output 与 worker submit_result 进入对应活动。消息发布、委派与投递幂等由 PA 持久化，不把 BA 全量会话历史当作用户时间线。PA 的新用户要求创建独立活动：仅打断当前 main 执行，已委派的 worker 继续运行并归属原活动。内部回执等 main 空闲后处理，不能 steer 到无关活动。原生回答通过公开 SDK 的专门参数恢复发起问题的会话和工具调用，不能走普通文本队列或统一送主助手。
+PA 是 BA 的独立产品应用：React UI、Node 服务、SQLite、solution 与镜像都由本目录拥有。PA 聊天时间线包含用户输入、`send_user_message` 发布内容和 BA 原生 `AskUserQuestion` 的提问/回答投影；BA 普通中间输出只进 Debug；正式 run_end.output 与 worker submit_result 进入对应活动。消息发布、委派与投递幂等由 PA 持久化，不把 BA 全量会话历史当作用户时间线。PA 的新用户要求创建独立活动，并直接进入 main 的原生 steer，不能在 PA 等主助手或后台唤醒执行结束；同一物理执行内的工具按输入请求归属，已委派的 worker 继续运行并归属原活动。内部回执等 main 空闲后处理，不能 steer 到无关活动。原生回答通过公开 SDK 的专门参数恢复发起问题的会话和工具调用，不能走普通文本队列或统一送主助手。
 
 后端通过 `@blade-hq/agent-client` 使用公开 BA API，workspace 直接消费本仓库 SDK。查 SDK 方法沿 `web/packages/agent-client/src/resources/` 和 `src/session/`；继续追查 BA 路由/runner 时看仓库根 AGENTS.md 与对应 `ba/internal/server`、`ba/internal/runner`、`server/src/blade_agent/server/routes`、`host/src/blade_agent/host`。通用能力在 BA/SDK 实现，PA 只接产品语义；不要直接导入 BA 内部代码或恢复 vendored SDK。
 

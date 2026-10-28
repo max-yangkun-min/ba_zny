@@ -555,7 +555,7 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
         assert.deepEqual(saved.prepared, request);
         assert.equal(request.content, '任务已完成');
         assert.deepEqual(request.options.contextAttachments, attachments);
-        assert.equal(request.options.queueWhenRunning, false);
+        assert.equal(request.options.queueWhenRunning, true);
         assert.equal(request.content.includes('[delivery:'), false);
         requests.push(request); sent++;
         return { status: sent === 1 ? 'unknown' : 'accepted', requestId: request.requestId };

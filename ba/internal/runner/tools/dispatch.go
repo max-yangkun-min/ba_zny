@@ -131,7 +131,12 @@ func (d *Dispatcher) ExecuteHook(ctx context.Context, command, payload string, t
 }
 
 func (d *Dispatcher) Call(ctx context.Context, loopName, name, callID string, args map[string]any) loop.ToolResult {
-	ctx = sessionmcp.WithInvocation(ctx, sessionmcp.Invocation{ExecutionID: llm.CallIdentityFromContext(ctx).RunID, RequestID: d.spec.ClientRequestID, ToolCallID: callID})
+	identity := llm.CallIdentityFromContext(ctx)
+	requestID := identity.RequestID
+	if requestID == "" {
+		requestID = d.spec.ClientRequestID
+	}
+	ctx = sessionmcp.WithInvocation(ctx, sessionmcp.Invocation{ExecutionID: identity.RunID, RequestID: requestID, ToolCallID: callID})
 	started := time.Now()
 	result := d.call(ctx, loopName, name, callID, args)
 	status := "ok"

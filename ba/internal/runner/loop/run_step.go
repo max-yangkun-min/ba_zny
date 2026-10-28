@@ -172,7 +172,8 @@ func (r *runState) runStep(index int) (bool, error) {
 	r.lastOutput = answer.Content
 	argumentFailures := sanitizeToolArguments(&answer)
 	assistantMessage := answerMessage(answer)
-	assistant, err := appendMessageWithID(r.ctx, r.handle, r.branchTip, boundary.TurnID, assistantMessage)
+	messageCtx := llm.WithCallIdentity(r.ctx, llm.CallIdentityFromContext(r.workCtx))
+	assistant, err := appendMessageWithID(messageCtx, r.handle, r.branchTip, boundary.TurnID, assistantMessage)
 	if err != nil {
 		return true, err
 	}

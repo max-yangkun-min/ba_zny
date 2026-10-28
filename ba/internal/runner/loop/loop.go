@@ -487,10 +487,17 @@ func appendMessageWithID(ctx context.Context, handle *runner.RunHandle, parent, 
 	if err != nil {
 		return sessions.Entry{}, err
 	}
-	return handle.Append(ctx, sessions.Entry{
+	entry := sessions.Entry{
 		Kind: "message", ID: id, ParentID: parent,
 		LoopName: "root", Timestamp: time.Now().UTC().Format("2006-01-02T15:04:05.000000+00:00"), Message: raw,
-	})
+	}
+	if msg, ok := message.(map[string]any); ok && msg["role"] == "assistant" && msg["tool_calls"] != nil {
+		if requestID := llm.CallIdentityFromContext(ctx).RequestID; requestID != "" {
+			encoded, _ := json.Marshal(requestID)
+			entry.Extra = map[string]json.RawMessage{"input_request_id": encoded}
+		}
+	}
+	return handle.Append(ctx, entry)
 }
 
 func newID(prefix string) string {

@@ -26,10 +26,14 @@ type steerTestTool struct {
 	entered, release chan struct{}
 	nextRelease      chan struct{}
 	calls            atomic.Int32
+	checkIdentity    func(context.Context, string)
 }
 
 func (s *steerTestTool) Close() error { return nil }
-func (s *steerTestTool) Call(ctx context.Context, _, _, _ string, _ map[string]any) ToolResult {
+func (s *steerTestTool) Call(ctx context.Context, _, _, callID string, _ map[string]any) ToolResult {
+	if s.checkIdentity != nil {
+		defer s.checkIdentity(ctx, callID)
+	}
 	release := s.release
 	if s.calls.Add(1) == 1 {
 		close(s.entered)
@@ -72,8 +76,18 @@ func TestSteerYieldsAnyToolAndDeliversLateResult(t *testing.T) {
 				runtimeName = "builtin:Bash"
 			}
 			service.spec.ToolNames = map[string]string{"Work": runtimeName}
+			service.spec.ClientRequestID = "original-request"
 			engine.Server = service
 			tool := &steerTestTool{entered: make(chan struct{}), release: make(chan struct{})}
+			tool.checkIdentity = func(ctx context.Context, callID string) {
+				want := "original-request"
+				if callID == "new-tool" {
+					want = "request-steer"
+				}
+				if got := llm.CallIdentityFromContext(ctx).RequestID; got != want {
+					t.Errorf("old tool identity changed: %s", got)
+				}
+			}
 			if name == "batch" {
 				tool.nextRelease = make(chan struct{})
 			}
@@ -97,7 +111,15 @@ func TestSteerYieldsAnyToolAndDeliversLateResult(t *testing.T) {
 					}
 				}
 				requests <- req
-				if calls.Add(1) == 1 {
+				n := calls.Add(1)
+				wantIdentity := "request-steer"
+				if n == 1 {
+					wantIdentity = "original-request"
+				}
+				if got := llm.CallIdentityFromContext(ctx).RequestID; got != wantIdentity {
+					t.Errorf("model input identity=%s want=%s", got, wantIdentity)
+				}
+				if n == 1 {
 					call := llm.ToolCall{ID: "held", Type: "function"}
 					call.Function.Name = "Work"
 					call.Function.Arguments = `{"description":"research","prompt":"slow task"}`
@@ -108,6 +130,9 @@ func TestSteerYieldsAnyToolAndDeliversLateResult(t *testing.T) {
 						toolCalls = append(toolCalls, next)
 					}
 					return llm.Message{Role: "assistant", ToolCalls: toolCalls}, nil
+				}
+				if n == 2 && name == "builtin:Bash" {
+					return llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{orderedToolCall("new-tool", "Work", "{}")}}, nil
 				}
 				return llm.Message{Role: "assistant", Content: "continue"}, nil
 			})
@@ -165,7 +190,7 @@ func TestSteerYieldsAnyToolAndDeliversLateResult(t *testing.T) {
 				t.Fatalf("child requests=%d", childCalls.Load())
 			}
 			expectedCalls := int32(1)
-			if name == "batch" {
+			if name == "batch" || name == "builtin:Bash" {
 				expectedCalls = 2
 			}
 			if name != "fork:Agent" && tool.calls.Load() != expectedCalls {
@@ -174,6 +199,19 @@ func TestSteerYieldsAnyToolAndDeliversLateResult(t *testing.T) {
 			history, err := sessions.ReadRootHistoryAt(workspace, "s1")
 			if err != nil {
 				t.Fatal(err)
+			}
+			for _, entry := range history.Entries {
+				if strings.Contains(string(entry.Message), `"tool_calls"`) && entry.LoopName == "root" {
+					var requestID string
+					_ = json.Unmarshal(entry.Extra["input_request_id"], &requestID)
+					want := "original-request"
+					if strings.Contains(string(entry.Message), "new-tool") {
+						want = "request-steer"
+					}
+					if requestID != want {
+						t.Errorf("durable call identity=%s", requestID)
+					}
+				}
 			}
 			entries := make([]map[string]any, 0, len(history.Entries))
 			for _, entry := range history.Entries {

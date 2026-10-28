@@ -15,6 +15,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/compaction"
 	contextprojection "github.com/blade-hq/blade-agent/ba/internal/runner/context"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 )
@@ -164,6 +165,7 @@ func (r *runState) drainInputs() (int, bool, error) {
 			}
 			r.consumedSteers[commandID] = true
 			r.rememberSupplementAttachments(entry)
+			r.adoptInputIdentity(entry)
 		}
 		r.branchTip = entry.ID
 		var message map[string]any
@@ -184,6 +186,17 @@ func (r *runState) drainInputs() (int, bool, error) {
 		return len(entries), r.workCtx.Err() != nil, nil
 	}
 	return len(entries), stopped || r.workCtx.Err() != nil, nil
+}
+
+func (r *runState) adoptInputIdentity(entry sessions.Entry) {
+	var requestID string
+	if json.Unmarshal(entry.Extra["client_request_id"], &requestID) != nil || requestID == "" {
+		return
+	}
+	identity := llm.CallIdentityFromContext(r.workCtx)
+	identity.RequestID = requestID
+	// Running tools retain their captured context, including their original input.
+	r.workCtx = llm.WithCallIdentity(r.workCtx, identity)
 }
 
 func (r *runState) rememberSupplementAttachments(entry sessions.Entry) {

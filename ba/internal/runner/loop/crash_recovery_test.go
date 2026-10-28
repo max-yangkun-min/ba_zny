@@ -50,6 +50,16 @@ func TestCrashRecoveryPreservesDurableResultsAndControls(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if scenario == "generation" {
+				// The consumed input can be outside the active branch after compaction.
+				_, err = owned.Append(ctx, sessions.Entry{Kind: "message", ID: "consumed-input", ParentID: tip, LoopName: "root",
+					Message: json.RawMessage(`{"role":"user","content":"steer before crash"}`),
+					Extra:   map[string]json.RawMessage{"run_id": json.RawMessage(`"crashed"`), "command_id": json.RawMessage(`"steer-command"`), "client_request_id": json.RawMessage(`"latest-input"`)}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				appendMessage(map[string]any{"role": "user", "content": "compacted context"})
+			}
 			// Release only the owner, deliberately omitting run_end (a crash boundary).
 			if err = owned.Close(ctx); err != nil {
 				t.Fatal(err)
@@ -65,8 +75,11 @@ func TestCrashRecoveryPreservesDurableResultsAndControls(t *testing.T) {
 			recovery := claimChildRun(t, queue, recoverRequest)
 			duplicate := claimChildRun(t, queue, recoverRequest)
 			var calls atomic.Int32
-			engine.Model = steerTestModel(func(_ context.Context, req llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
+			engine.Model = steerTestModel(func(modelCtx context.Context, req llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
 				calls.Add(1)
+				if scenario == "generation" && llm.CallIdentityFromContext(modelCtx).RequestID != "latest-input" {
+					t.Error("recovery lost consumed input identity")
+				}
 				raw, _ := json.Marshal(req.Messages)
 				if scenario == "unknown_tool" && !strings.Contains(string(raw), "工具执行结果未确认") {
 					t.Error("unknown side effect was silently replayed or lost")
