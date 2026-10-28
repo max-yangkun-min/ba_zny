@@ -333,12 +333,15 @@ func (b *Broker) CheckTool(ctx context.Context, id pluginconfig.Identity, tool s
 	}
 	if capability, known := s.OperationCapabilities[tool]; known && !legacyTool(tool) {
 		if !slices.Contains(s.Capabilities, capability) {
-			return &capabilityAuthorizationRequired{s.ConnectionID, s.AppID, tool, capability}
+			return b.operationRecovery(ctx, s, tool, capability)
 		}
 		return nil
 	}
 	if !legacyTool(tool) {
 		return errors.New("此飞书操作尚未进入连接目录，请刷新连接状态后重试")
+	}
+	if tool == "messages_read_status" {
+		return errors.New("当前连接不支持可靠查询本人已读状态，不需要扫码授权")
 	}
 	capability := map[string]string{"message_send": "bot_send", "message_reply": "bot_send", "contacts_search": "contacts_search", "messages_read_status": "read_status"}[tool]
 	if tool == "messages_search" {
@@ -361,7 +364,7 @@ func (b *Broker) CheckTool(ctx context.Context, id pluginconfig.Identity, tool s
 		}
 	}
 	if capability != "" && !slices.Contains(s.Capabilities, capability) {
-		return &capabilityAuthorizationRequired{s.ConnectionID, s.AppID, tool, capability}
+		return b.operationRecovery(ctx, s, tool, capability)
 	}
 	return nil
 }

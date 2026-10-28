@@ -83,6 +83,11 @@ export interface ConnectorCapability {
 }
 
 export interface ConnectorPermission {
+  /** Application activation and personal consent are independent. */
+  app_status?: "granted" | "missing" | "unknown"
+  user_status?: "granted" | "not_granted" | "unknown"
+  category_name?: string
+  template?: boolean
   scope: string
   name: string
   identity: "bot" | "user"
@@ -115,6 +120,8 @@ export interface ConnectorAuthorizationStep {
 }
 
 export interface ConnectorAuthorization {
+  authorization_result?: {status:"waiting"|"complete"|"partial"|"incomplete";mode:"automatic"|"manual";capabilities:string[];missing_permissions:{scope:string;identity:"bot"|"user";status:string}[];next_action:string;manual_url?:string}
+  permission_template?: { id: string; name: string; source: string }
   catalog_revision?: string
   domains?: ConnectorDomain[]
   operations?: ConnectorCapability[]
@@ -156,6 +163,7 @@ export interface ConnectorAuthorizationOptions {
 }
 
 export interface ConnectorAuthorizationPlan {
+  recovery_requirements?: Array<{ connection_id: string; app_id: string; capabilities: string[]; identity: "bot" | "user"; mode: "automatic" | "manual" | "enable"; required_scopes: string[]; scopes: string[]; next_action: string; manual_url?: string }>
   capabilities: ConnectorCapability[]
   requested_scopes: string[]
   blocked_capabilities: string[]

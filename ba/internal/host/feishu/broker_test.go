@@ -296,7 +296,7 @@ func TestAuthorizationPreparationDoesNotChangeEnabledExecutionCapabilities(t *te
 					var input struct {
 						Capabilities []string `json:"capabilities"`
 					}
-					if err := json.NewDecoder(r.Body).Decode(&input); err != nil || len(input.Capabilities) != 1 || input.Capabilities[0] != "user_search" {
+					if err := json.NewDecoder(r.Body).Decode(&input); err != nil || len(input.Capabilities) != 1 || (input.Capabilities[0] != "user_search" && strings.HasSuffix(r.URL.Path, "/authorization-plans") && input.Capabilities[0] != "bot_send") {
 						t.Error("draft capabilities were not forwarded to SW", input, err)
 					}
 				}

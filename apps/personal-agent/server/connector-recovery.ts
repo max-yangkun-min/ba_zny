@@ -1,10 +1,14 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { ToolCallInfo } from '@blade-hq/agent-client';
 import type { Engine } from './engine.js';
 import { type ConversationRow } from './store.js';
 import { completeConnectorCard } from './connector-cards.js';
 
-const requirement = z.object({
+export const recoveryRequirement = z.object({
+  mode:z.enum(['automatic','manual','enable']), identity:z.enum(['bot','user']),
+  scopes:z.array(z.string().min(1).max(150)).max(512), required_scopes:z.array(z.string().min(1).max(150)).min(1).max(512),
+  next_action:z.string().max(4000), manual_url:z.string().max(2000).optional(),
   connector: z.literal('connector.builtin.feishu'),
   execution_id: z.string().min(1).max(200), request_id: z.string().min(1).max(200),
   connection_id: z.string().min(1).max(200), app_id: z.string().min(1).max(200),
@@ -12,7 +16,7 @@ const requirement = z.object({
 });
 export interface CardRequirement {
   message_id: string; conversation_id: string; tool_call_id: string;
-  connection_id: string; app_id: string; operation: string; capabilities: string; started: number;
+  connection_id: string; app_id: string; operation: string; capabilities: string; started: number; details: string;
 }
 
 export function captureConnectorRecovery(engine: Engine, conversation: ConversationRow, tool: ToolCallInfo) {
@@ -31,22 +35,25 @@ export function captureConnectorRecovery(engine: Engine, conversation: Conversat
   if (task && ['stopping', 'stopped'].includes(task.status)) return;
   let value = tool.result;
   try { if (typeof value === 'string') value = JSON.parse(value); } catch { return; }
-  const parsed = z.object({connector_authorizations:z.array(requirement).max(32)}).safeParse(value);
+  const parsed = z.object({connector_authorizations:z.array(recoveryRequirement).max(32)}).safeParse(value);
   if (!parsed.success) return;
   for (const r of parsed.data.connector_authorizations) {
+    if(r.mode==='automatic' && !r.scopes.length) continue;
+    const requirementKey=createHash('sha256').update(JSON.stringify([r.operation,r.identity,[...r.capabilities].sort(),[...r.required_scopes].sort()])).digest('hex');
+    const recoveryCallId=tool.id+':'+requirementKey;
     // A main session spans multiple activities. Only BA's exact execution and
     // prepared request may bind this publication; never borrow the latest run.
     let origin;
     try { origin=engine.store.ledger.bind(conversation.id,r.execution_id,r.request_id); } catch { continue; }
     engine.store.ledger.source.run(origin,()=>engine.store.transaction(() => {
-    const existing=engine.store.get<CardRequirement & {completed:number}>('SELECT r.*,k.completed FROM connector_card_requirements r JOIN connector_cards k ON k.message_id=r.message_id WHERE r.conversation_id=? AND r.tool_call_id=? AND r.connection_id=?',conversation.id,tool.id,r.connection_id);
+    const existing=engine.store.get<CardRequirement & {completed:number}>('SELECT r.*,k.completed FROM connector_card_requirements r JOIN connector_cards k ON k.message_id=r.message_id WHERE r.conversation_id=? AND r.tool_call_id=? AND r.connection_id=?',conversation.id,recoveryCallId,r.connection_id);
     if(existing) {
-      if(!existing.completed) engine.store.run('UPDATE connector_card_requirements SET capabilities=?,operation=? WHERE message_id=?',JSON.stringify([...new Set([...JSON.parse(existing.capabilities),...r.capabilities])]),[...new Set([...existing.operation.split(','),r.operation])].join(','),existing.message_id);
+      if(!existing.completed) engine.store.run('UPDATE connector_card_requirements SET details=? WHERE message_id=?',JSON.stringify(r),existing.message_id);
       return;
     }
     const messageId = engine.store.insertMessage(conversation.owner, 'assistant', '', [], {source:conversation.id});
     engine.store.run('INSERT INTO connector_cards(message_id,conversation_id,name,label) VALUES(?,?,?,?)',messageId,conversation.id,r.connector,'飞书补充授权');
-    engine.store.run('INSERT INTO connector_card_requirements(message_id,conversation_id,tool_call_id,connection_id,app_id,operation,capabilities) VALUES(?,?,?,?,?,?,?)',messageId,conversation.id,tool.id,r.connection_id,r.app_id,r.operation,JSON.stringify(r.capabilities));
+    engine.store.run('INSERT INTO connector_card_requirements(message_id,conversation_id,tool_call_id,connection_id,app_id,operation,capabilities,details) VALUES(?,?,?,?,?,?,?,?)',messageId,conversation.id,recoveryCallId,r.connection_id,r.app_id,r.operation,JSON.stringify(r.capabilities),JSON.stringify(r));
     engine.store.event(conversation.owner);
   }));
   }

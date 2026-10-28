@@ -30,10 +30,10 @@ export function FeishuCapabilitySelection({ capabilities, permissions = [], doma
     groups.set(key, [...(groups.get(key) ?? []), item])
   }
   return <div className="space-y-4">
-    <p className="text-sm">SuperWork 支持以下飞书工作能力。请在飞书官方页面选择权限，查看免审和审核要求。</p>
-    <p className="text-xs opacity-70">消息由机器人发送；不会默认申请以本人身份发送消息。部分未授权不会影响已开通能力。</p>
+    <p className="text-sm">初次连接采用飞书平台默认模板及官方推荐权限。在飞书页面确认，免审和审核要求以所在企业规则为准。</p>
+    <p className="text-xs opacity-70">首次可能需要两次扫码：先关联应用，再确认本人授权。部分权限未开通时，已开通权限仍可使用。</p>
     <details className="rounded-xl border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-4 text-sm">
-      <summary className="cursor-pointer">查看支持的能力与权限详情</summary>
+      <summary className="cursor-pointer">查看当前可用的工作能力</summary>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">{[...groups].map(([id, items]) => <section key={id} className="space-y-2">
         <h4 className="font-medium">{domains.find(domain => domain.id === id)?.name || items[0]?.category_name || "其他工作能力"}</h4>
         {items.map(item => <details key={item.id} className="text-xs">

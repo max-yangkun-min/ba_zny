@@ -24,6 +24,45 @@ const disconnected = (patch: Partial<ConnectorAuthorization> = {}): ConnectorAut
   capabilities: [], selected_capabilities: [], ...patch,
 })
 
+describe('exact operation authorization',()=>{
+  it('keeps a successful QR receipt incomplete when the requested scope is still missing',async()=>{
+    const pending=view({authorization_result:{status:'incomplete',mode:'manual',capabilities:[user.id],missing_permissions:[{scope:'im:chat:read',identity:'user',status:'permission_required'}],next_action:'请应用所有者开通并发布后重新核验',manual_url:'https://open.feishu.cn/app/app/auth'}})
+    const perform=vi.fn(async(_action:ConnectorAuthorizationAction)=>pending)
+    render(<DeviceConnection read={async()=>view()} act={perform} authorizationCapabilities={[user.id]} onChanged={async()=>{}} />)
+    await screen.findByText('请应用所有者开通并发布后重新核验')
+    expect(perform.mock.calls.map(c=>c[0])).toEqual(['authorize'])
+    expect(screen.queryByTitle('飞书授权二维码')).toBeNull()
+    expect(screen.getByRole('link',{name:'打开飞书权限管理'}).getAttribute('href')).toBe('https://open.feishu.cn/app/app/auth')
+    await open('我已处理，重新核验')
+    expect(perform.mock.calls.map(c=>c[0])).toEqual(['authorize','check'])
+  })
+  it('does not automatically start another QR for a known manual requirement',async()=>{
+    const pending=view({authorization_result:{status:'partial',mode:'manual',capabilities:[user.id],missing_permissions:[],next_action:'等待管理员审核'}})
+    const perform=vi.fn(async(_action:ConnectorAuthorizationAction)=>pending)
+    render(<DeviceConnection read={async()=>pending} act={perform} authorizationCapabilities={[user.id]} onChanged={async()=>{}} />)
+    await screen.findByText('等待管理员审核')
+    expect(perform).not.toHaveBeenCalled()
+    expect(screen.queryByTitle('飞书授权二维码')).toBeNull()
+  })
+  it('commits a restored pending selection after a successful manual recheck',async()=>{
+    const progress:NonNullable<ConnectorAuthorization['authorization_result']>={status:'incomplete',mode:'manual',capabilities:[user.id],missing_permissions:[],next_action:'等待管理员审核'}
+    const pending=view({selected_capabilities:[bot.id],authorization_result:progress})
+    const perform=vi.fn(async(_action:ConnectorAuthorizationAction,_options?:ConnectorAuthorizationOptions)=>view({authorization_result:{...progress,status:'complete'}}))
+    render(<DeviceConnection read={async()=>pending} act={perform} onChanged={async()=>{}} />)
+    await open('我已处理，重新核验')
+    expect(perform.mock.calls).toEqual([['check',{}],['finish',{capabilities:[bot.id,user.id],enable:true}]])
+  })
+  it.each(['manual','waiting','unknown'] as const)('does not reuse a previous operation’s %s authorization for a different card',async status=>{
+    const old=view({phase:status==='waiting'?'permissions':'ready',authorization_url:status==='waiting'?'https://open.feishu.cn/page/launcher?user_code=old-scope':undefined,authorization_result:status==='unknown'?undefined:{status:status==='waiting'?'waiting':'incomplete',mode:'manual',capabilities:[bot.id],missing_permissions:[],next_action:'另一个操作的处理说明'}})
+    const perform=vi.fn(async(_action:ConnectorAuthorizationAction,_options?:ConnectorAuthorizationOptions)=>view({phase:'user',authorization_url:'https://accounts.feishu.cn/oauth?user_code=correct-scope',authorization_result:{status:'waiting',mode:'automatic',capabilities:[user.id],missing_permissions:[],next_action:'本次授权'}}))
+    render(<DeviceConnection read={async()=>old} act={perform} authorizationCapabilities={[user.id]} onChanged={async()=>{}} />)
+    await screen.findByRole('link',{name:'打开飞书授权页面'})
+    expect(perform).toHaveBeenCalledExactlyOnceWith('authorize',{capabilities:[user.id]})
+    expect(screen.getByRole('link',{name:'打开飞书授权页面'}).getAttribute('href')).toContain('correct-scope')
+    expect(screen.queryByText('另一个操作的处理说明')).toBeNull()
+  })
+})
+
 describe("removing a managed Feishu connection", () => {
   it("keeps the confirmation in the host overlay root when embedded in Shadow DOM", async () => {
     const host = document.createElement("div")
@@ -152,6 +191,17 @@ describe("durable initial activation", () => {
   const ids = [bot.id, receive.id]
   const pending = (patch: Partial<ConnectorAuthorization> = {}) => view({ connection_id: "new-connection", app_id: "new-app", enabled: false, activation_pending: true, capabilities: [bot, receive], selected_capabilities: ids, ...patch })
 
+  it.each([false,true])('completes first connection with partial permissions without another QR; focused=%s',async focused=>{
+    const progress:NonNullable<ConnectorAuthorization['authorization_result']>={status:'partial',mode:'manual',capabilities:ids,missing_permissions:[{scope:'optional:read',identity:'user',status:'permission_required'}],next_action:'可选权限未开通'}
+    let current=pending({authorization_result:progress})
+    const perform=vi.fn(async(action:ConnectorAuthorizationAction,options?:ConnectorAuthorizationOptions)=>{if(action==='finish')current={...current,enabled:options?.enable,activation_pending:false};return current})
+    render(<DeviceConnection read={async()=>current} act={perform} authorizationCapabilities={focused?ids:undefined} onChanged={async()=>{}} />)
+    await screen.findByText('可选权限未开通')
+    if(focused) expect(perform).not.toHaveBeenCalled()
+    else await waitFor(()=>expect(perform).toHaveBeenCalledExactlyOnceWith('finish',{capabilities:ids,enable:true}))
+    expect(screen.queryByTitle('飞书授权二维码')).toBeNull()
+  })
+
   it.each([false,true])("enables a new replacement connection after the official flow, including remount (%s)",async remount=>{
     let current=disconnected({capabilities:[bot,receive],activation_pending:false})
     const perform=vi.fn(async(action:ConnectorAuthorizationAction,options?:ConnectorAuthorizationOptions)=>{
@@ -216,8 +266,8 @@ describe("Feishu business capability selection", () => {
     const update=vi.fn()
     render(<FeishuCapabilitySelection capabilities={[bot,user]} selected={[bot.id]} onChange={update} />)
     expect(screen.queryByRole("checkbox")).toBeNull()
-    expect(screen.getByText(/飞书官方页面选择权限/)).toBeTruthy()
-    expect(screen.getByText(/查看支持的能力与权限详情/)).toBeTruthy()
+    expect(screen.getByText(/官方推荐权限/)).toBeTruthy()
+    expect(screen.getByText(/查看当前可用的工作能力/)).toBeTruthy()
     expect(update).not.toHaveBeenCalled()
   })
 
@@ -389,7 +439,7 @@ describe("shared Feishu authorization", () => {
 
 
   it("a chat recovery starts the failed capability automatically and retains other work", async()=>{
-    const perform=vi.fn(async(action:string)=>action==="authorize"?view({phase:"user",authorization_url:"https://accounts.feishu.cn/authorize?state=public"}):view())
+    const perform=vi.fn(async(action:string)=>view({phase:action==="authorize"?"user":"ready",authorization_url:action==="authorize"?"https://accounts.feishu.cn/authorize?state=public":undefined,authorization_result:{status:action==="authorize"?"waiting":"complete",mode:"automatic",capabilities:[user.id],missing_permissions:[],next_action:""}}))
     render(<DeviceConnection read={async()=>view()} act={perform} authorizationCapabilities={[user.id]} onChanged={async()=>{}} />)
     await screen.findByTitle("飞书授权二维码")
     expect(perform).toHaveBeenCalledExactlyOnceWith("authorize",{capabilities:[user.id]})

@@ -42,13 +42,19 @@ func attachAuthorization(ctx context.Context, result *mcp.CallToolResult, requir
 
 // Remote content alone is not authority. Bind the SW requirement to the
 // currently admitted managed connection, application and actual invoked tool.
+// Explicit partial results may additionally carry a concrete recovery.
 func managedAuthorizationResult(ctx context.Context, result *mcp.CallToolResult, a Admission, tool string) {
 	delete(result.Meta, authorizationMeta)
-	if !result.IsError || !a.ManagedArtifactFiles || a.PublicBinding == nil {
+	if !a.ManagedArtifactFiles || a.PublicBinding == nil {
 		return
 	}
 	raw, _ := json.Marshal(result.StructuredContent)
 	var value struct {
+		OK      bool   `json:"ok"`
+		Outcome string `json:"outcome"`
+		Data    struct {
+			Authorization map[string]any `json:"authorization_required"`
+		} `json:"data"`
 		Error struct {
 			Authorization map[string]any `json:"authorization_required"`
 		} `json:"error"`
@@ -57,7 +63,30 @@ func managedAuthorizationResult(ctx context.Context, result *mcp.CallToolResult,
 		return
 	}
 	r := value.Error.Authorization
+	if !result.IsError {
+		// A managed partial result keeps completed work and may carry an
+		// exact recovery for its failed portion, regardless of business domain.
+		if !value.OK || value.Outcome != "partial" {
+			return
+		}
+		r = value.Data.Authorization
+	}
 	if r == nil || r["connection_id"] != a.PublicBinding.ConnectionID || r["app_id"] != a.PublicBinding.AppID || r["operation"] != tool {
+		return
+	}
+	if r["mode"] != "automatic" && r["mode"] != "manual" && r["mode"] != "enable" {
+		return
+	}
+	if r["identity"] != "bot" && r["identity"] != "user" {
+		return
+	}
+	var scopes struct {
+		Capabilities []string `json:"capabilities"`
+		Required     []string `json:"required_scopes"`
+		Missing      []string `json:"scopes"`
+	}
+	encoded, _ := json.Marshal(r)
+	if json.Unmarshal(encoded, &scopes) != nil || len(scopes.Capabilities) == 0 || len(scopes.Required) == 0 || (r["mode"] == "automatic" && len(scopes.Missing) == 0) {
 		return
 	}
 	r["connector"] = a.Plugin

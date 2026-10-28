@@ -1005,3 +1005,5 @@ Electron 主进程负责临时监听 `http://127.0.0.1:<port>/auth/callback`，�
 desktopApp: "pa", callbackUri })` 换码；PA 的 PAT 留在服务端。
 BA 桌面使用同源 `/api/auth/sdk/desktop-session` 建立自身 cookie 会话。
 `auth.login()` 仍是普通浏览器的弹窗登录，不负责本机监听。
+
+飞书初始授权的 `permission_template` 标明官方推荐清单来源；`permissions` 可包含尚无 SW 操作的推荐权限。`ConnectorPermission.template/category_name` 用于展示清单，`app_status` 与 `user_status` 分别表示应用开通和本人同意；未知不等于拒绝，也不能据此断言企业免审。授权范围不等于工具实现范围。

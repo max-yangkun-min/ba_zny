@@ -253,6 +253,8 @@ export class Store {
       -- Retired workspace metadata must not keep foreign keys to active conversations.
       DROP TABLE IF EXISTS workspace_bindings;
     `);
+    const recoveryColumns=this.db.prepare('PRAGMA table_info(connector_card_requirements)').all() as {name:string}[];
+    if(!recoveryColumns.some(c=>c.name==='details')) this.db.exec("ALTER TABLE connector_card_requirements ADD COLUMN details TEXT NOT NULL DEFAULT '{}'");
     const previewColumns = this.db.prepare('PRAGMA table_info(browser_cards)').all() as { name: string }[];
     if (!previewColumns.some(c => c.name === 'preview_status')) this.db.exec('ALTER TABLE browser_cards ADD COLUMN preview_status TEXT');
     if (!previewColumns.some(c => c.name === 'preview_revision')) this.db.exec('ALTER TABLE browser_cards ADD COLUMN preview_revision INTEGER NOT NULL DEFAULT 0');

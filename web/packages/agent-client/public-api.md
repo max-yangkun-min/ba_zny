@@ -459,6 +459,7 @@ type: string | undefined
 activation_pending: boolean | undefined
 app_id: string | undefined
 attempt_id: string | undefined
+authorization_result: { status: "waiting" | "complete" | "partial" | "incomplete"; mode: "automatic" | "manual"; capabilities: string[]; missing_permissions: { scope: string; identity: "bot" | "user"; status: string; }[]; next_action: string; manual_url?: string; } | undefined
 authorization_url: string | undefined
 capabilities: ConnectorCapability[] | undefined
 catalog_revision: string | undefined
@@ -473,6 +474,7 @@ error: ConnectorAuthorizationFailure | undefined
 expires_at: number | undefined
 label: string | undefined
 operations: ConnectorCapability[] | undefined
+permission_template: { id: string; name: string; source: string; } | undefined
 permissions: ConnectorPermission[] | undefined
 phase: "user" | "disconnected" | "app" | "app_ready" | "permissions" | "expired" | "ready"
 revision: number | undefined
@@ -518,6 +520,7 @@ blocked_capabilities: string[]
 capabilities: ConnectorCapability[]
 permissions_url: string | undefined
 ready_capabilities: string[] | undefined
+recovery_requirements: { connection_id: string; app_id: string; capabilities: string[]; identity: "bot" | "user"; mode: "automatic" | "manual" | "enable"; required_scopes: string[]; scopes: string[]; next_action: string; manual_url?: string; }[] | undefined
 requested_scopes: string[]
 unknown_capabilities: string[] | undefined
 unsupported_capabilities: string[] | undefined
@@ -612,15 +615,19 @@ url: string | undefined
 ## `ConnectorPermission` (interface)
 
 ```ts
+app_status: "unknown" | "missing" | "granted" | undefined
 approval: string | undefined
 approval_evidence: string | undefined
 approval_status: ConnectorApprovalStatus | undefined
+category_name: string | undefined
 description: string | undefined
 evidence: string | undefined
 identity: "user" | "bot"
 name: string
 scope: string
 status: string | undefined
+template: boolean | undefined
+user_status: "unknown" | "granted" | "not_granted" | undefined
 ```
 
 ## `ConnectorRuntimeDiagnostics` (interface)

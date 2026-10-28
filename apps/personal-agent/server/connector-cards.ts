@@ -1,4 +1,4 @@
-import { cardRequirement } from './connector-recovery.js';
+import { cardRequirement, recoveryRequirement } from './connector-recovery.js';
 import { TRPCError } from '@trpc/server';
 import type { Engine } from './engine.js';
 import { connectionPath, projectConnection } from './connectors.js';
@@ -27,24 +27,45 @@ async function recoveryStatus(engine: Engine, owner: string, messageId: string, 
  const view = check ? await client.connectors.authorize('connector.builtin.feishu','check') : await client.connectors.authorization('connector.builtin.feishu');
  const same = view.connection_id === required.connection_id && view.app_id === required.app_id;
  const capabilities: string[] = JSON.parse(required.capabilities);
- const ready = same && view.enabled !== false && capabilities.every(id => view.capabilities?.some(cap => cap.id === id && cap.status === 'available'));
- return {authorizationRequired:true as const,capabilities,ready,connectionChanged:!same, reason:!same?'连接已更换，请重新发起原任务。':view.enabled===false?'连接已停用，请先在连接器中启用。':view.capabilities?.filter(cap=>capabilities.includes(cap.id)&&cap.status!=='available').map(cap=>cap.reason||cap.next_action||cap.name).join('；')||'',view};
+ let details:{mode?:'automatic'|'manual'|'enable';identity?:string;scopes?:string[];required_scopes?:string[];next_action?:string;manual_url?:string}={};
+ try {details=JSON.parse(required.details||'{}')} catch {}
+ const exact=!!details.identity && !!details.required_scopes?.length && capabilities.every(id=>view.capabilities?.some(cap=>cap.id===id&&cap.identity===details.identity&&[...cap.scopes].sort().join(' ')===[...details.required_scopes!].sort().join(' ')));
+ const progress=view.authorization_result;
+ const sameProgress=!!progress&&[...progress.capabilities].sort().join(' ')===[...capabilities].sort().join(' ');
+ const mode=!exact?'manual' as const:sameProgress&&progress.mode==='manual'?'manual' as const:details.mode||'manual' as const;
+ const nextAction=!exact?'本次卡片缺少可核验的精确权限信息，或权限要求已变化。请重新发起原操作；暂不生成二维码。':sameProgress&&progress.next_action?progress.next_action:details.next_action||'';
+ const ready = same && exact && view.enabled !== false && capabilities.every(id => view.capabilities?.some(cap => cap.id === id && cap.status === 'available'));
+ return {authorizationRequired:true as const,mode,nextAction,identity:details.identity||'',scopes:details.scopes||[],requiredScopes:details.required_scopes||[],manualURL:details.manual_url||'',exact,capabilities,ready,connectionChanged:!same, reason:!same?'连接已更换，请重新发起原任务。':view.enabled===false?'连接已停用，请先在连接器中启用。':view.capabilities?.filter(cap=>capabilities.includes(cap.id)&&cap.status!=='available').map(cap=>cap.reason||cap.next_action||cap.name).join('；')||'',view};
 }
 export async function readConnectorCard(engine: Engine, owner: string, messageId: string) {
  const card = ownedCard(engine,owner,messageId);
  if (!card.completed) source(engine,owner,card);
  const recovery = await recoveryStatus(engine,owner,messageId);
- if (recovery) return {name:card.name,label:card.label,completed:!!card.completed,status:recovery.ready?'connected' as const:'auth_required' as const,authorizationRequired:true,capabilities:recovery.capabilities,ready:recovery.ready,connectionChanged:recovery.connectionChanged,reason:recovery.reason};
+ if (recovery) return {name:card.name,label:card.label,completed:!!card.completed,status:recovery.ready?'connected' as const:'auth_required' as const,authorizationRequired:true,capabilities:recovery.capabilities,ready:recovery.ready,connectionChanged:recovery.connectionChanged,reason:recovery.reason,mode:recovery.mode,nextAction:recovery.nextAction,identity:recovery.identity,scopes:recovery.scopes,manualURL:recovery.manualURL};
  const view=await connection(engine,owner,card.name);
- return {name:card.name,label:card.label,completed:!!card.completed,status:view.connection.status,authorizationRequired:false,capabilities:[] as string[],ready:view.connection.status==='connected',connectionChanged:false,reason:''};
+ return {name:card.name,label:card.label,completed:!!card.completed,status:view.connection.status,authorizationRequired:false,capabilities:[] as string[],ready:view.connection.status==='connected',connectionChanged:false,reason:'',mode:'automatic' as const,nextAction:'',identity:'',scopes:[] as string[],manualURL:''};
 }
-export async function assertCardAuthorization(engine: Engine,owner: string,messageId: string) {
+export async function assertCardAuthorization(engine: Engine,owner: string,messageId: string,request = false) {
  const card=ownedCard(engine,owner,messageId); source(engine,owner,card);
  const required=cardRequirement(engine,messageId);
  if (!required || card.completed) throw new TRPCError({code:'CONFLICT',message:'本次补授权已结束，请重新发起操作。'});
  const recovery=await recoveryStatus(engine,owner,messageId);
  if (!recovery || recovery.connectionChanged) throw new TRPCError({code:'CONFLICT',message:'连接已更换，请重新发起原任务。'});
+ if(request && (!recovery.exact || recovery.mode==='manual')) throw new TRPCError({code:'PRECONDITION_FAILED',message:recovery.nextAction});
  return required;
+}
+// Explicit rechecks refresh the processing route from SW, so an administrator's
+// completed action can become user consent or local enablement without a new card.
+export async function refreshCardAuthorization(engine: Engine,owner: string,messageId: string) {
+ const required=await assertCardAuthorization(engine,owner,messageId);
+ let old;try {old=recoveryRequirement.parse(JSON.parse(required.details));}catch{return;}
+ const plan=await engine.blade.client(owner).connectors.authorizationPlan('connector.builtin.feishu',old.capabilities);
+ const sameSet=(a:string[],b:string[])=>[...a].sort().join(' ')===[...b].sort().join(' ');
+ for(const item of plan.recovery_requirements||[]) {
+  if(item.connection_id!==old.connection_id||item.app_id!==old.app_id||item.identity!==old.identity||!sameSet(item.capabilities,old.capabilities)||!sameSet(item.required_scopes,old.required_scopes)) continue;
+  const parsed=recoveryRequirement.safeParse({...old,...item,operation:old.operation});
+  if(parsed.success) engine.store.run('UPDATE connector_card_requirements SET details=?,started=1 WHERE message_id=?',JSON.stringify(parsed.data),messageId);
+ }
 }
 export async function completeConnectorCard(engine: Engine, owner: string, messageId: string) {
   const card = ownedCard(engine, owner, messageId);
@@ -65,7 +86,7 @@ export async function completeConnectorCard(engine: Engine, owner: string, messa
     const current = ownedCard(engine, owner, messageId);
     if (current.completed) return;
     source(engine, owner, card);
-    const content = `用户已通过授权卡片完成连接，来源 ${card.name} 已在当前会话启用。请继续用户原来授权的任务；不要重复已完成的业务操作。${recovery ? ` 本次已核验操作 ${cardRequirement(engine,messageId)!.operation} 所需能力 ${recovery.capabilities.join(",")}。使用原操作幂等标识重试明确未执行的操作；执行结果未知时先查回执。` : ""}`;
+    const content = `用户已通过授权卡片完成连接，来源 ${card.name} 已在当前会话启用。请继续用户原来授权的任务；不要重复已完成的业务操作。${recovery ? ` 本次已核验操作 ${cardRequirement(engine,messageId)!.operation} 所需能力 ${recovery.capabilities.join(",")}。使用原操作幂等标识重试明确未执行的操作；部分成功仅处理失败项，不能整体重放；执行结果未知时先查回执。` : ""}`;
     engine.store.run('UPDATE connector_cards SET completed=1 WHERE message_id=?', messageId);
     const origin = engine.store.get<{ activity_id: string; command_id: string }>('SELECT activity_id,command_id FROM activity_publications WHERE owner=? AND message_id=?', owner, messageId);
     const resume = () => {

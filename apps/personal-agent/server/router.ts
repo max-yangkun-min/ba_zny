@@ -1,5 +1,5 @@
 import { connectorConnectionFailure } from './connector-errors.js';
-import { readConnectorCard, completeConnectorCard, assertCardAuthorization } from './connector-cards.js';
+import { readConnectorCard, completeConnectorCard, assertCardAuthorization, refreshCardAuthorization } from './connector-cards.js';
 import { initTRPC, TRPCError, tracked } from '@trpc/server';
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -60,7 +60,7 @@ export function createRouter(engine: Engine) {
       const client = engine.blade.client(ctx.owner);
       const name = FEISHU_CONNECTOR;
       if(input.messageId) {
-        const required=await assertCardAuthorization(engine,ctx.owner,input.messageId);
+        const required=await assertCardAuthorization(engine,ctx.owner,input.messageId,input.action==='authorize'||input.action==='permissions');
         input.expected_connection_id=required.connection_id;
         if(input.action==='authorize' || input.action==='permissions') input.capabilities=JSON.parse(required.capabilities);
       }
@@ -86,6 +86,7 @@ export function createRouter(engine: Engine) {
         ...(input.expected_connection_id ? { expected_connection_id: input.expected_connection_id } : {}),
       });
       if(input.messageId && !result.error && ['authorize','permissions','poll','finish'].includes(input.action)) engine.store.run('UPDATE connector_card_requirements SET started=1 WHERE message_id=?',input.messageId);
+      if(input.messageId && !result.error && input.action==='check') await refreshCardAuthorization(engine,ctx.owner,input.messageId);
       if (input.action==='remove' && input.expected_connection_id && !result.error && result.phase==='disconnected' && !result.connection_id) engine.store.deleteManagedPushToken(ctx.owner,input.expected_connection_id);
       if (input.action==='pause' || input.action==='resume' || input.action==='remove') engine.store.event(ctx.owner,'push');
       return result;
