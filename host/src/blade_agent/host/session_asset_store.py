@@ -9,10 +9,13 @@ import shutil
 import stat
 import uuid
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from blade_agent.host.solutions.manifest import SolutionLoadError, load_manifest
@@ -94,6 +97,16 @@ class SessionAssetStore:
     def __init__(self, base_dir: Path) -> None:
         self._base_dir = base_dir
         self._base_dir.mkdir(parents=True, exist_ok=True)
+
+    @contextmanager
+    def prepare_solution_files(
+        self, user_id: str, files: list[tuple[str, str]]
+    ) -> Iterator[Solution]:
+        """Stage one install without a client-owned upload or persistent quota."""
+        with TemporaryDirectory(prefix="blade-solution-") as directory:
+            store = SessionAssetStore(Path(directory))
+            metadata = store._upload_solution_files_sync(user_id, files)
+            yield store.load_solution(user_id, metadata.asset_id)
 
     async def upload_solution(self, user_id: str, zip_bytes: bytes) -> AssetMetadata:
         """Validate and store a solution zip as a temporary session asset."""

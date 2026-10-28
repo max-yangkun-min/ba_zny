@@ -136,6 +136,7 @@ export interface CreateSessionRequest {
   mcp_sources?: McpSourceConfig[]
   /** 此会话的所有普通轮次直接执行工具，不弹审批。 */
   skip_confirmations?: boolean
+  session_solution_files?: { path: string; content: string }[]
   session_solution_asset_id?: string | null
   compaction_ratio?: number | null
   chat_group_id?: string | null
@@ -158,6 +159,7 @@ export interface UpdateSessionConfigurationRequest {
   expected_revision?: number
   solution_ref?: PublishedSolutionRef
   solution_id?: string
+  session_solution_files?: { path: string; content: string }[]
   session_solution_asset_id?: string
   biz_role_id?: string
   model?: string
@@ -443,6 +445,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     mcp_sources: request.mcp_sources,
     skip_confirmations: request.skip_confirmations,
     session_solution_asset_id: request.session_solution_asset_id ?? null,
+    session_solution_files: request.session_solution_files,
     solution_snapshot_session_id: request.solution_snapshot_session_id ?? null,
     compaction_ratio: request.compaction_ratio ?? null,
     ...(request.chat_group_id ? { chat_group_id: request.chat_group_id } : {}),

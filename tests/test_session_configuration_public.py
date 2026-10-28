@@ -29,8 +29,9 @@ pytestmark = [
 ]
 
 
+@pytest.mark.parametrize("source", ["asset", "inline"])
 async def test_configuration_upgrade_through_sdk_and_go_owner(
-    session, tmp_path, monkeypatch, replay_public_binary
+    session, tmp_path, monkeypatch, replay_public_binary, source
 ):
     engine, sid = session
     manager = engine.session_manager
@@ -63,6 +64,12 @@ async def test_configuration_upgrade_through_sdk_and_go_owner(
         disable_tools=[],
         skip_confirmations=True,
     )
+    if source == "inline":
+        del payload["configuration"]["session_solution_asset_id"]
+        payload["configuration"]["session_solution_files"] = [
+            {"path": p.relative_to(package).as_posix(), "content": p.read_text()}
+            for p in package.rglob("*") if p.is_file()
+        ]
     try:
         async with asyncio.timeout(5):
             while not server.started:

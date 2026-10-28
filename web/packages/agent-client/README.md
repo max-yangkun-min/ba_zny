@@ -223,7 +223,9 @@ const applied = await client.sessions.updateSessionConfiguration(id, {
 console.log(applied.version, applied.revision)
 ```
 
-Solution 来源用 `solution_ref`、`solution_id` 或 `session_solution_asset_id` 三选一；只更新
+创建和配置升级均可直接提交 `session_solution_files: [{ path, content }]`（UTF-8）。
+服务端负责暂存、校验、安装与清理，不需要额外上传/删除请求，也不占显式上传配额。
+Solution 来源在 `solution_ref`、`solution_id`、`session_solution_asset_id` 和 `session_solution_files` 中选一个；只更新
 `biz_role_id` 时使用当前方案。其他可升级字段如示例。省略字段保持旧值；数组和对象整体
 替换，`[]`/`{}` 清空。只有 `enable_thinking`、`compaction_ratio` 接受 null，表示恢复默认。
 角色省略时保留原角色，新方案不包含它则报错。MCP 同 ID 的来源省略 bearer_token 保留旧

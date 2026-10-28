@@ -8,6 +8,7 @@ import logging
 import os
 import shutil
 import urllib.request
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Callable, Sequence
@@ -39,6 +40,8 @@ from blade_agent.host.solutions.constants import (
 )
 from blade_agent.host.orchestrator.replay import ReplayModeError, validate_replay_source
 from blade_agent.host.session_asset_store import SessionAssetError
+from blade_agent.host.skills import SessionSkillFile
+from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.host.tool_host.session_mcp import discover_session_mcp_catalog
 from blade_agent.host.sessions.mcp_sources import eager_mcp_sources
 from blade_agent.host.sandbox.listener_probe import (
@@ -180,6 +183,7 @@ class CreateSessionRequest(BaseModel):
     )
     solution_id: str | None = None
     session_solution_asset_id: str | None = None
+    session_solution_files: list[SessionSkillFile] | None = Field(None, min_length=1, max_length=10_000)
     solution_snapshot_session_id: str | None = None
     biz_role_id: str | None = None
     model: str | None = None
@@ -205,6 +209,11 @@ class CreateSessionRequest(BaseModel):
             raise ValueError("MCP 来源 ID 不能重复")
         if self.solution_ref and self.solution_id:
             raise ValueError("solution_ref 和 solution_id 不能同时填写")
+        if self.session_solution_files is not None and any((
+            self.solution_ref, self.solution_id, self.session_solution_asset_id,
+            self.solution_snapshot_session_id,
+        )):
+            raise ValueError("只能指定一个 Solution 来源")
         if self.session_solution_asset_id:
             if (
                 self.solution_id
@@ -223,6 +232,7 @@ class CreateSessionRequest(BaseModel):
             self.solution_id
             or self.solution_ref
             or self.session_solution_asset_id
+            or self.session_solution_files
             or self.solution_snapshot_session_id
         ):
             raise ValueError(
@@ -646,6 +656,7 @@ async def _resolve_session_solution_input(
     user_id: str,
     *,
     auth: AuthenticatedUser,
+    solution_scope: ExitStack | None = None,
 ) -> _ResolvedSessionSolution:
     """Resolve one explicit Engine input and the BizRole validated for that input."""
     solution_ref = _create_request_solution_ref(
@@ -673,6 +684,23 @@ async def _resolve_session_solution_input(
             ),
         )
         return _ResolvedSessionSolution(session_input, role_id)
+
+    if body.session_solution_files is not None:
+        assert solution_scope is not None
+        solution = await run_sync_cancellation_safe(
+            solution_scope.enter_context,
+            engine.session_asset_store.prepare_solution_files(
+                user_id, [(item.path, item.content) for item in body.session_solution_files]
+            ),
+        )
+        role_id = _validate_snapshot_solution_role(solution, requested_role_id)
+        return _ResolvedSessionSolution(
+            CreateWithSolutionPackage(
+                solution=solution,
+                solution_identity=SessionSolutionIdentity.from_snapshot(solution.id),
+            ),
+            role_id,
+        )
 
     if body.session_solution_asset_id:
         solution = await asyncio.to_thread(
@@ -856,6 +884,7 @@ async def create_session(
             raise HTTPException(404, "聊天分组不存在")
 
     staged_solution: Solution | None = None
+    solution_scope = ExitStack()
     try:
         default_resolver = getattr(engine, "resolve_default_model", None)
         selected_model = (
@@ -874,6 +903,7 @@ async def create_session(
             body,
             creator_id,
             auth=auth,
+            solution_scope=solution_scope,
         )
         staged_solution = resolved_solution.staged_solution
         if anonymous_id:
@@ -950,7 +980,10 @@ async def create_session(
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     finally:
-        await _release_staged_solution(engine, staged_solution)
+        try:
+            await _release_staged_solution(engine, staged_solution)
+        finally:
+            await run_sync_cancellation_safe(solution_scope.close)
 
     await broadcast_user_session_created(user_id, session_id)
 

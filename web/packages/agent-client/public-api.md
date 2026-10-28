@@ -708,6 +708,7 @@ mcp_sources: McpSourceConfig[] | undefined
 memory_enabled: boolean | null | undefined
 model: string | null | undefined
 session_solution_asset_id: string | null | undefined
+session_solution_files: { path: string; content: string; }[] | undefined
 skip_confirmations: boolean | undefined
 solution_id: string | undefined
 solution_ref: PublishedSolutionRef | undefined
@@ -1663,6 +1664,7 @@ mcp_sources: McpSourceConfig[] | undefined
 memory_enabled: boolean | undefined
 model: string | undefined
 session_solution_asset_id: string | undefined
+session_solution_files: { path: string; content: string; }[] | undefined
 skip_confirmations: boolean | undefined
 solution_id: string | undefined
 solution_ref: PublishedSolutionRef | undefined

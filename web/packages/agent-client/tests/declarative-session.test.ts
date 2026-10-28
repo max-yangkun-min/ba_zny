@@ -2,6 +2,18 @@ import { describe, expect, it, vi } from "vitest"
 import { BladeClient, SessionSetupError, type AgentSession } from "../src"
 
 describe("声明式会话", () => {
+  it("创建和配置更新直接提交方案文件，不走临时上传", async () => {
+    const files = [{ path: "solution.yaml", content: "id: demo" }]
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body)).session_solution_files).toEqual(files)
+      return Response.json({ session_id: "s1", version: "v1" })
+    })
+    const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+    await client.sessions.createSessionWithRequest({ session_solution_files: files })
+    await client.sessions.updateSessionConfiguration("s1", { version: "v1", session_solution_files: files })
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+  })
+
   it.each([undefined, "ui", "sdk"] as const)("创建时仅传递非默认应用归属 %s，不依赖 headless", async (initiator) => {
     const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const payload = JSON.parse(String(init?.body))

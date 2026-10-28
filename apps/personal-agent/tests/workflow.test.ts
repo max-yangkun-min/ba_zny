@@ -416,9 +416,9 @@ test('重置仅清空当前用户、撤销旧能力并用当前方案立即创�
     const bob = s.store.main('bob');
     const bobFile = await s.store.saveFile('bob', '保留.txt', 'text/plain', Buffer.from('keep'), s.store.main('bob').id);
     s.store.insertMessage('bob', 'assistant', '保留消息', [bobFile]);
-    const calls: string[] = []; let created: any; let asset: any;
+    const calls: string[] = []; let created: any;
     s.engine.blade.client = (() => ({
-      json: async (method: string, path: string, body: any) => { calls.push(`${method} ${path}`); if (path === '/api/session-assets/solutions') { asset = body; return { asset_id: 'new-asset' }; } return {}; },
+      json: async (method: string, path: string) => { calls.push(`${method} ${path}`); return {}; },
       chatGroups: { list: async () => [], create: async () => ({ id: 'alice-group' }) },
       sessions: { createSessionWithRequest: async (body: any) => { created = body; return { session_id: 'new-main' }; } },
       hub: { connect: async (baId: string) => ({
@@ -433,7 +433,7 @@ test('重置仅清空当前用户、撤销旧能力并用当前方案立即创�
     assert.equal(s.store.get<{ group_id: string }>('SELECT group_id FROM workspace_groups WHERE owner=?', 'alice')!.group_id, 'alice-group');
     assert.equal(created.chat_group_id, 'alice-group');
     assert.equal(created.biz_role_id, 'main'); assert.deepEqual(created.mcp_sources[0].include_tools, [...MAIN_TOOLS]);
-    assert.ok(asset.files.some((f: any) => f.path === 'roles/main/AGENTS.md.j2' && f.content.includes('用户消息的唯一出口')));
+    assert.ok(created.session_solution_files.some((f: any) => f.path === 'roles/main/AGENTS.md.j2' && f.content.includes('用户消息的唯一出口')));
     for (const oldId of ['old-main', 'old-worker']) { assert.ok(calls.includes(`cancel ${oldId}`)); assert.ok(calls.includes(`POST /api/sessions/${oldId}/stop`)); }
     assert.equal(s.store.capability(s.store.decrypt(old.capability)), undefined);
     assert.deepEqual(s.store.messages('alice'), []); assert.deepEqual(s.store.tasks('alice'), []);

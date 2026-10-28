@@ -22,7 +22,7 @@ function setup() {
   const conversation = store.conversation(main.id)!;
   let current = { version: null as string | null, revision: 0 };
   let running = false; let waiting = false; let failure: 'none' | 'busy' | 'invalid' | 'lost' = 'none';
-  const requests: any[] = []; const assets: any[] = []; const deletes: string[] = [];
+  const requests: any[] = [];
   const client = {
     sessions: {
       getSessionConfiguration: async () => ({ ...current }),
@@ -36,13 +36,10 @@ function setup() {
         return { ...current };
       },
     },
-    json: async (method: string, path: string, body: any) => {
-      if (method === 'POST') { assets.push(body); return { asset_id: `asset-${assets.length}` }; }
-      deletes.push(path);
-    },
+    json: async () => { assert.fail('配置安装不应独立上传或删除临时方案'); },
   } as unknown as BladeClient;
   runtime.client = () => client;
-  return { store, runtime, config, conversation, client, requests, assets, deletes,
+  return { store, runtime, config, conversation, client, requests,
     current: () => current, running: (value: boolean) => { running = value; }, waiting: (value: boolean) => { waiting = value; }, failure: (value: typeof failure) => { failure = value; },
     close: () => { store.close(); rmSync(directory, { recursive: true, force: true }); } };
 }
@@ -64,11 +61,11 @@ test('旧会话完整升级且并发、同版本与重启不重复提交，绑�
     assert.deepEqual(request.mcp_sources[0].eager_tools, MAIN_TOOLS.filter(name => !name.startsWith('goal_')));
     assert.equal(request.memory_enabled, false); assert.equal(request.skip_confirmations, true);
     assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run']);
-    assert.ok(s.assets[0].files.some((f: any) => f.path === 'roles/worker/AGENTS.md.j2'));
+    assert.ok(s.requests[0].session_solution_files.some((f: any) => f.path === 'roles/worker/AGENTS.md.j2'));
     assert.equal(await s.runtime.ensureConfiguration(s.conversation), true);
     const restarted = new BladeRuntime(s.store, s.config, () => {}); restarted.client = () => s.client;
     assert.equal(await restarted.ensureConfiguration(s.conversation), true);
-    assert.equal(s.requests.length, 1); assert.equal(s.assets.length, 1); assert.equal(s.deletes.length, 1);
+    assert.equal(s.requests.length, 1);
     assert.equal(s.store.conversation(s.conversation.id)!.ba_id, 'existing-ba');
     assert.equal(s.store.messages('alice')[0].id, message);
     assert.equal(s.store.task('alice', task.id)!.id, task.id);
@@ -80,7 +77,7 @@ test('运行中等待，409 准入竞态和校验失败不标记成功，结束�
   const s = setup();
   try {
     s.running(true);
-    assert.equal(await s.runtime.ensureConfiguration(s.conversation), false); assert.equal(s.assets.length, 0);
+    assert.equal(await s.runtime.ensureConfiguration(s.conversation), false); assert.equal(s.requests.length, 0);
     s.running(false); s.failure('busy');
     assert.equal(await s.runtime.ensureConfiguration(s.conversation), false);
     s.failure('invalid');
@@ -100,7 +97,7 @@ test('BA 提交成功但回执丢失后查询确认，不重复上传、升级�
     assert.equal(await s.runtime.ensureConfiguration(s.conversation), false);
     assert.equal(s.runtime.needsConfigurationSync(s.conversation.id), true);
     assert.equal(await s.runtime.ensureConfiguration(s.conversation), true);
-    assert.equal(s.requests.length, 1); assert.equal(s.assets.length, 1); assert.equal(s.current().revision, 1);
+    assert.equal(s.requests.length, 1); assert.equal(s.current().revision, 1);
   } finally { s.close(); }
 });
 
@@ -138,7 +135,7 @@ test('worker 追加复用会话；升级失败或忙碌时指令保持 pending�
 test('规则通过方案指令稳定身份同步，未变不重复发布，改回空规则也不复用旧版本', async () => {
   const s = setup();
   try {
-    const root = () => s.assets.at(-1).files.find((file: any) => file.path === 'AGENTS.md.j2').content;
+    const root = () => s.requests.at(-1).session_solution_files.find((file: any) => file.path === 'AGENTS.md.j2').content;
     await s.runtime.ensureConfiguration(s.conversation);
     const initial = s.current().version;
     assert.match(root(), /当前没有规则/);
@@ -174,7 +171,7 @@ test('规则通过方案指令稳定身份同步，未变不重复发布，改�
     s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'worker-ba', created.id);
     const worker = s.store.conversation(created.id)!;
     await s.runtime.ensureConfiguration(worker);
-    assert.ok(!s.assets.at(-1).files.some((file: any) => file.path === 'AGENTS.md.j2'));
+    assert.ok(!s.requests.at(-1).session_solution_files.some((file: any) => file.path === 'AGENTS.md.j2'));
   } finally { s.close(); }
 });
 
@@ -204,7 +201,7 @@ test(`已识别的 ${kind} 错误停止方案重试，手动恢复沿用原 prep
     const process = () => (engine as any).process(s.conversation);
     await process(); await process(); await process();
     assert.equal(attempts, 1);
-    assert.equal(s.assets.length, 1);
+    assert.equal(s.requests.length, 0);
     assert.match(engine.snapshot('alice').conversations[0].configurationError!, /无法接收新消息/);
     assert.ok(!JSON.stringify(engine.snapshot('alice')).includes('secret'));
     assert.deepEqual(delivered, []);
@@ -230,7 +227,7 @@ test('主动会话使用独立角色与业务工具，通用工具和连接器�
     assert.deepEqual(request.mcp_sources[0].include_tools, ['query_work_records', 'goal_list', 'goal_get', 'goal_timeline', 'goal_actions', 'goal_observe', 'send_to_main']);
     assert.equal(request.mcp_sources[0].exposure, 'lazy');
     assert.deepEqual(request.mcp_sources[0].eager_tools, ['query_work_records', 'send_to_main']);
-    assert.ok(s.assets.at(-1).files.some((file: any) => file.path === 'roles/proactive/AGENTS.md.j2'));
+    assert.ok(s.requests.at(-1).session_solution_files.some((file: any) => file.path === 'roles/proactive/AGENTS.md.j2'));
   } finally { s.close(); }
 });
 
@@ -249,7 +246,7 @@ test('仅主助手启用原生提问，执行任务和内部会话保持无人�
       const request = s.requests.at(-1);
       assert.equal(request.disable_tools.includes('builtin:AskUserQuestion'), conversation.role !== 'main', conversation.role);
     }
-    const workerPrompt = s.assets.at(-1).files.find((file: { path: string }) => file.path === 'roles/worker/AGENTS.md.j2').content;
+    const workerPrompt = s.requests.at(-1).session_solution_files.find((file: { path: string }) => file.path === 'roles/worker/AGENTS.md.j2').content;
     assert.ok(workerPrompt.includes('不直接向用户提问'));
     assert.ok(workerPrompt.includes('submit_result'));
   } finally { engine.close(); s.close(); }

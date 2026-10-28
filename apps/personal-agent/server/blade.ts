@@ -71,22 +71,17 @@ export class BladeRuntime {
     const client = this.client(conversation.owner);
     if (!conversation.ba_id) {
       const groupId = await this.group(conversation.owner);
-      const prepared = await this.prepareSolution(client, this.rulesState(conversation));
-      try {
-        const created = await client.sessions.createSessionWithRequest({
-          intent: `personal-agent:${conversation.id} ${conversation.title}`,
-          ...this.settings(conversation),
-          session_solution_asset_id: prepared.asset_id,
-          chat_group_id: groupId,
-        });
-        if (!this.store.conversation(conversationId)) {
-          await client.json('POST', `/api/sessions/${encodeURIComponent(created.session_id)}/stop`).catch(() => undefined);
-          throw new Error('助手已重置');
-        }
-        this.store.run('UPDATE conversations SET ba_id=? WHERE id=?', created.session_id, conversation.id);
-      } finally {
-        await client.json('DELETE', `/api/session-assets/solutions/${encodeURIComponent(prepared.asset_id)}`).catch(() => undefined);
+      const created = await client.sessions.createSessionWithRequest({
+        intent: `personal-agent:${conversation.id} ${conversation.title}`,
+        ...this.settings(conversation),
+        session_solution_files: this.solutionFiles(this.rulesState(conversation)),
+        chat_group_id: groupId,
+      });
+      if (!this.store.conversation(conversationId)) {
+        await client.json('POST', `/api/sessions/${encodeURIComponent(created.session_id)}/stop`).catch(() => undefined);
+        throw new Error('助手已重置');
       }
+      this.store.run('UPDATE conversations SET ba_id=? WHERE id=?', created.session_id, conversation.id);
       const current = this.store.conversation(conversationId);
       if (!current) throw new Error('助手已重置');
       conversation = current;
@@ -117,9 +112,6 @@ export class BladeRuntime {
       files.push({ path: 'AGENTS.md.j2', content: `{# rules revision ${rules.revision} #}\n{{ ${JSON.stringify(content)} }}` });
     }
     return files;
-  }
-  private prepareSolution(client: BladeClient, rules?: { revision: number; content: string }) {
-    return client.json<{ asset_id: string }>('POST', '/api/session-assets/solutions', { files: this.solutionFiles(rules) });
   }
   private settings(conversation: ConversationRow) {
     const tools = conversation.role === 'title' ? [] : conversation.role === 'proactive' ? [...PROACTIVE_TOOLS] : conversation.task_id ? [...WORKER_TOOLS] : [...MAIN_TOOLS];
@@ -172,19 +164,13 @@ export class BladeRuntime {
         const status = (await client.sessions.getSession(conversation.ba_id)).status;
         if (status === 'running') return false;
         if (status === 'waiting_for_input') return true;
-        phase = 'prepare-solution';
-        const prepared = await this.prepareSolution(client, rules);
-        try {
-          const request: UpdateSessionConfigurationRequest = {
-            ...this.settings(conversation), version, expected_revision: current.revision,
-            session_solution_asset_id: prepared.asset_id,
-          };
-          phase = 'apply';
-          const applied = await client.sessions.updateSessionConfiguration(conversation.ba_id, request);
-          if (applied.version !== version) throw new Error('BA 未确认目标配置版本');
-        } finally {
-          await client.json('DELETE', `/api/session-assets/solutions/${encodeURIComponent(prepared.asset_id)}`).catch(() => undefined);
-        }
+        const request: UpdateSessionConfigurationRequest = {
+          ...this.settings(conversation), version, expected_revision: current.revision,
+          session_solution_files: this.solutionFiles(rules),
+        };
+        phase = 'apply';
+        const applied = await client.sessions.updateSessionConfiguration(conversation.ba_id, request);
+        if (applied.version !== version) throw new Error('BA 未确认目标配置版本');
       }
       if (!this.store.conversation(conversation.id)) return false;
       this.configured.set(conversation.id, JSON.stringify(rules ?? null));

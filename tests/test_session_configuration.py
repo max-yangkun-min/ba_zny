@@ -1541,3 +1541,133 @@ async def test_preserving_replacement_keeps_fallback_user_skills(session, tmp_pa
     assert (target / 'user' / 'saved' / 'SKILL.md').read_bytes() == saved.read_bytes()
     assert 'NEW_ROLE' in (target / 'report' / 'SKILL.md').read_text()
     assert (await asyncio.to_thread(engine.get_session_solution, sid)).version == '2.0.0'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["success", "failure", "cancel"])
+async def test_inline_solution_scope_survives_commit_and_cleans_up(
+    session, tmp_path, monkeypatch, outcome
+):
+    engine, sid = session
+    package = _package(tmp_path / "inline", "2.0.0", "INLINE_RULE")
+    files = [
+        {"path": p.relative_to(package).as_posix(), "content": p.read_text()}
+        for p in package.rglob("*") if p.is_file()
+    ]
+    started, release = threading.Event(), threading.Event()
+    roots = []
+    commit = config._commit
+    loop_thread = threading.get_ident()
+
+    def wrapped(*args):
+        assert threading.get_ident() != loop_thread
+        solution = args[9]
+        roots.append(solution.source_dir)
+        assert solution.source_dir.is_dir()
+        started.set()
+        assert release.wait(5)
+        assert solution.source_dir.is_dir(), "Cancellation must not remove files under the writer"
+        if outcome == "failure":
+            raise ValueError("install failed")
+        return commit(*args)
+
+    monkeypatch.setattr(config, "_commit", wrapped)
+    payload = {"session_id": sid, "user_id": "alice", "configuration": {
+        "version": "inline-v2", "session_solution_files": files,
+    }}
+    before = engine.session_asset_store.count_user_assets("alice")
+    work = asyncio.create_task(config.upgrade_configuration_owned(engine, payload))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        if outcome == "cancel":
+            work.cancel()
+        release.set()
+        if outcome == "success":
+            await work
+            assert engine.get_session_solution(sid).version == "2.0.0"
+            await config.upgrade_configuration_owned(engine, payload)
+            assert len(roots) == 1, "Same-version retry must not stage another package"
+        elif outcome == "failure":
+            with pytest.raises(HTTPException, match="install failed"):
+                await work
+        else:
+            with pytest.raises(asyncio.CancelledError):
+                await work
+        assert roots and all(not p.exists() for p in roots)
+        assert engine.session_asset_store.count_user_assets("alice") == before
+    finally:
+        release.set()
+        if not work.done():
+            await work
+
+
+@pytest.mark.asyncio
+async def test_inline_create_resolution_cleans_up_after_invalid_role(session, tmp_path):
+    from contextlib import ExitStack
+    from blade_agent.server.auth import AuthenticatedUser
+    from blade_agent.server.routes import sessions
+
+    engine, _ = session
+    package = _package(tmp_path / "inline-create", "2.0.0", "CREATE_RULE")
+    files = [{"path": p.relative_to(package).as_posix(), "content": p.read_text()}
+             for p in package.rglob("*") if p.is_file()]
+    scope = ExitStack()
+    try:
+        resolved = await sessions._resolve_session_solution_input(
+            engine, sessions.CreateSessionRequest(session_solution_files=files, biz_role_id="main"),
+            "alice", auth=AuthenticatedUser(user_id="alice", username="", avatar_url=None, token=""),
+            solution_scope=scope,
+        )
+        root = resolved.session_input.solution.source_dir
+        assert root.is_dir()
+        with pytest.raises(HTTPException):
+            await sessions._resolve_session_solution_input(
+                engine, sessions.CreateSessionRequest(session_solution_files=files, biz_role_id="missing"),
+                "alice", auth=AuthenticatedUser(user_id="alice", username="", avatar_url=None, token=""),
+                solution_scope=scope,
+            )
+    finally:
+        await asyncio.to_thread(scope.close)
+    assert not root.exists()
+
+
+@pytest.mark.asyncio
+async def test_cancel_inline_preparation_waits_for_thread_then_removes_files(
+    session, tmp_path, monkeypatch
+):
+    from contextlib import contextmanager
+
+    engine, sid = session
+    package = _package(tmp_path / "cancel-prepare", "2.0.0", "UNUSED_RULE")
+    files = [{"path": p.relative_to(package).as_posix(), "content": p.read_text()}
+             for p in package.rglob("*") if p.is_file()]
+    prepare = engine.session_asset_store.prepare_solution_files
+    started, release = threading.Event(), threading.Event()
+    roots = []
+
+    @contextmanager
+    def paused(*args):
+        with prepare(*args) as solution:
+            roots.append(solution.source_dir)
+            started.set()
+            assert release.wait(5)
+            yield solution
+
+    monkeypatch.setattr(engine.session_asset_store, "prepare_solution_files", paused)
+    work = asyncio.create_task(config.upgrade_configuration_owned(engine, {
+        "session_id": sid, "user_id": "alice", "configuration": {
+            "version": "cancelled", "session_solution_files": files,
+        },
+    }))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        work.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await work
+        assert roots and all(not root.exists() for root in roots)
+        assert engine.get_session_solution(sid).version == "1.0.0"
+    finally:
+        release.set()
+        if not work.done():
+            await work

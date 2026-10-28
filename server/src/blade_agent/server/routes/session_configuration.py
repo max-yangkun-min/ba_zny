@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from typing import Any
 
 import httpx
@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
 from blade_agent.host._async_io import run_sync_cancellation_safe
+from blade_agent.host.skills import SessionSkillFile
 from blade_agent.host.sessions.chat_groups import validate_group_session
 from blade_agent.host.sessions.mcp_sources import private_file_lock, write_private_json
 from blade_agent.host.session_skill_mutation import SessionSkillMutationCoordinator
@@ -59,6 +60,7 @@ class UpdateSessionConfigurationRequest(BaseModel):
     )
     solution_id: str | None = None
     session_solution_asset_id: str | None = None
+    session_solution_files: list[SessionSkillFile] | None = Field(None, min_length=1, max_length=10_000)
     biz_role_id: str | None = None
     model: str | None = None
     enable_thinking: bool | None = None
@@ -79,6 +81,7 @@ class UpdateSessionConfigurationRequest(BaseModel):
             self.solution_ref,
             self.solution_id,
             self.session_solution_asset_id,
+            self.session_solution_files,
         )
         if sum(value is not None for value in selectors) > 1:
             raise ValueError("只能指定一个 Solution 来源")
@@ -215,9 +218,11 @@ async def upgrade_configuration_owned(
     patch = body.model_dump(
         mode="json", exclude_unset=True, exclude={"expected_revision"}
     )
-    digest = hashlib.sha256(
-        json.dumps(patch, sort_keys=True, ensure_ascii=False).encode()
-    ).hexdigest()
+    digest = await asyncio.to_thread(
+        lambda: hashlib.sha256(
+            json.dumps(patch, sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest()
+    )
     previous = await asyncio.to_thread(_metadata, engine.session_manager, sid)
     if previous.get("version") == body.version:
         if previous.get("request_digest") != digest:
@@ -276,11 +281,12 @@ async def upgrade_configuration_owned(
     solution = None
     identity = None
     resolved = None
+    solution_scope = ExitStack()
     role = body.biz_role_id if "biz_role_id" in patch else info.biz_role_id
     try:
         if any(
             name in patch
-            for name in ("solution_ref", "solution_id", "session_solution_asset_id")
+            for name in ("solution_ref", "solution_id", "session_solution_asset_id", "session_solution_files")
         ):
             request = CreateSessionRequest(
                 **{
@@ -289,6 +295,7 @@ async def upgrade_configuration_owned(
                         "solution_ref",
                         "solution_id",
                         "session_solution_asset_id",
+                        "session_solution_files",
                     )
                     if name in patch
                 },
@@ -298,6 +305,7 @@ async def upgrade_configuration_owned(
                 engine,
                 request,
                 user,
+                solution_scope=solution_scope,
                 auth=AuthenticatedUser(
                     user_id=user,
                     username="",
@@ -391,8 +399,11 @@ async def upgrade_configuration_owned(
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     finally:
-        if resolved is not None:
-            await _release_staged_solution(engine, resolved.staged_solution)
+        try:
+            if resolved is not None:
+                await _release_staged_solution(engine, resolved.staged_solution)
+        finally:
+            await run_sync_cancellation_safe(solution_scope.close)
 
 
 def _commit(
