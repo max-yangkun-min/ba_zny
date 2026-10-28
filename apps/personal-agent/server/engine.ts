@@ -414,9 +414,10 @@ export class Engine {
       if (!command || session.getState().isStreaming) return;
       const payload = JSON.parse(command.payload);
       const delivery = await session.getDelivery(payload.prepared.requestId);
-      const run = session.getState().lastRun;
-      if (!run || run.runId !== delivery.executionId || !['completed','failed','interrupted'].includes(run.status)) return;
-      const title = (run.result as { result?: string } | null)?.result?.trim();
+      if (!delivery.executionId) return;
+      const run = await this.blade.client(conversation.owner).sessions.getRunResult<LedgerEntry['structured_result']>(conversation.ba_id!, delivery.executionId);
+      if (!run || !['completed','failed','interrupted'].includes(run.status)) return;
+      const title = run.structured_result?.result?.trim();
       if (run.status === 'completed' && title) this.store.run('UPDATE activity_threads SET title=? WHERE owner=? AND id=?', title.slice(0, 120), conversation.owner, payload.titleFor);
       this.store.run("UPDATE commands SET status='finished' WHERE id=?", command.id);
       this.releaseConversation(conversation, session); this.store.event(conversation.owner); return;

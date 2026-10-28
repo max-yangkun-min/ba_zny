@@ -183,8 +183,33 @@ test('被中断的旧回执保留待收尾，标题失败保持原文且不影�
     const title = s.store.createConversation('alice', '标题', null, 'title');
     const command = s.store.command('alice', title.id, 'instruction', { titleFor: a.activityId, prepared: { requestId: 'title-request' } });
     s.store.run("UPDATE commands SET status='sent' WHERE id=?", command);
-    await (s.engine as any).reconcile(title, { getState: () => ({ isStreaming: false, lastRun: { runId: 'title-run', status: 'failed', result: null } }), getDelivery: async () => ({ executionId: 'title-run' }), dispose() {} });
+    s.engine.blade.client = () => ({ sessions: { getRunResult: async () => ({ kind: 'run_end', run_id: 'title-run', status: 'failed' }) } }) as any;
+    await (s.engine as any).reconcile(title, { getState: () => ({ isStreaming: false, lastRun: null }), getDelivery: async () => ({ executionId: 'title-run' }), dispose() {} });
     assert.equal(s.store.ledger.activity('alice', a.activityId)!.title, '旧活动');
+    assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)!.status, 'finished');
+  } finally { s.close(); }
+});
+
+test('标题按持久化执行结果回填，断线或重启后不依赖内存 lastRun', async () => {
+  const s = setup(); try {
+    const a = s.input('我想设定一个目标：维护 prodapp 上面的 BA 全家桶');
+    const b = s.input('你给我公钥吧，我加到机器上');
+    const title = s.store.createConversation('alice', '标题', null, 'title');
+    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'title-ba', title.id);
+    const command = s.store.command('alice', title.id, 'instruction', { titleFor: a.activityId, prepared: { requestId: 'title-request' } });
+    s.store.run("UPDATE commands SET status='sent' WHERE id=?", command);
+    let result: unknown = null;
+    s.engine.blade.client = () => ({ sessions: { getRunResult: async (sessionId: string, runId: string) => {
+      assert.equal(sessionId, 'title-ba'); assert.equal(runId, 'title-run'); return result;
+    } } }) as any;
+    const session = { getState: () => ({ isStreaming: false, lastRun: null }), getDelivery: async () => ({ executionId: 'title-run' }), dispose() {} };
+    await (s.engine as any).reconcile(s.store.conversation(title.id), session);
+    assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)!.status, 'sent');
+    result = { kind: 'run_end', run_id: 'title-run', status: 'completed', structured_result: { result: '维护 prodapp 服务', err_msg: '' } };
+    await (s.engine as any).reconcile(s.store.conversation(title.id), session);
+    assert.equal(s.store.ledger.activity('alice', a.activityId)!.title, '维护 prodapp 服务');
+    assert.equal(s.store.ledger.activity('alice', b.activityId)!.title, '你给我公钥吧，我加到机器上');
+    assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)!.status, 'finished');
   } finally { s.close(); }
 });
 
