@@ -141,7 +141,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     if (conversation.role === 'main') {
       const source = (origin: 'user' | 'ai') => ({ origin, actor: 'main' as const, conversationId: conversation.id });
       const change = { requestId, origin: goalOrigin, reason: z.string().trim().min(1).max(2000).describe('本次变更原因，保留用户原意或说明 AI 判断的依据') };
-      registerTool('goal_create', { description: '用户要求或根据交互发现值得长期关注的结果时创建；记录用户想达到的结果、必要背景、真实约束和明确期限，不自动拆任务。参考方向不是穷尽范围，不把 AI 提出的技术方案或细碎步骤变成目标限制。main 按用户明确要求时 origin=user，主动调整用 ai。提供 reason，变更会自动留审计。目标不授予外部业务操作的新授权。', inputSchema: { ...change, ...goalInput.shape } },
+      registerTool('goal_create', { description: '用户要求或根据交互发现值得长期关注的结果时创建；记录用户想达到的结果、必要背景、真实约束和明确期限，不自动拆任务。目标创建后，旁路 proactive 智能体会按主动关注机制持续调研、记录更新并推动进展，需要行动时向 main 提出建议；main 无需为跟进这个目标另外设置定时任务。用户明确要求具体时间或频率的独立工作时，仍使用 schedule_*。参考方向不是穷尽范围，不把 AI 提出的技术方案或细碎步骤变成目标限制。main 按用户明确要求时 origin=user，主动调整用 ai。提供 reason，变更会自动留审计。目标不授予外部业务操作的新授权。', inputSchema: { ...change, ...goalInput.shape } },
         (input, signal) => result(() => execute('goal_create', input, signal, () => () => ({ goal: engine.goals.create(conversation.owner, input, source(input.origin), input.reason) }))));
       registerTool('goal_update', { description: '按用户要求或新交互调整目标。暂停 paused、完成 completed、恢复 active；deadline=null 清除期限。main 代用户执行用 origin=user，AI 主动调整用 ai。提供原因，自动保存前后内容；没变化不写流水。', inputSchema: { ...change, id: z.uuid(), ...goalUpdateInput.shape } },
         (input, signal) => result(() => execute('goal_update', input, signal, () => () => ({ goal: engine.goals.update(conversation.owner, input.id, input, source(input.origin), input.reason) }))));

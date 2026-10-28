@@ -4,6 +4,7 @@ import { Check, ChevronRight, CircleDot, Eye, FileText, MoreHorizontal, Pencil, 
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@blade-hq/ui/components/dropdown-menu';
 import { api } from './api';
 import { Markdown } from './Markdown';
+import { Modal } from './Modal';
 import type { Attachment, Task } from '../shared/types';
 import type { Goal, GoalAction, GoalEvent } from '../server/goals';
 import './goals.css';
@@ -15,6 +16,7 @@ const labels = { title: '目标', description: '说明', deadline: '期望完成
 export default function Goals({ onArrange, onTask, onPreview }: { onArrange: (text: string) => void; onTask: (task: Task) => void; onPreview: (file: Attachment) => void }) {
   const [filter, setFilter] = useState<'active' | 'completed' | 'all'>('active');
   const [selected, setSelected] = useState<string | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
   const goals = useQuery({ queryKey: ['goals', 'list'], queryFn: () => api.goals.list.query({ includeArchived: true }) });
   const current = goals.data?.find(goal => goal.id === selected);
   const opener = useRef<HTMLButtonElement | null>(null);
@@ -22,7 +24,7 @@ export default function Goals({ onArrange, onTask, onPreview }: { onArrange: (te
   const items = goals.data?.filter(goal => filter === 'all' || goal.status === filter);
   return <main className={`goals-page ${current ? 'has-detail' : ''}`}>
     <section className="goals-overview" aria-label="目标列表">
-      <div className="goals-heading"><h1>目标</h1><button className="goal-add" onClick={() => onArrange('我想设定一个目标：')}><Plus size={15} />添加目标</button></div>
+      <div className="goals-heading"><h1>目标</h1><button className="goal-add" onClick={() => setShowCreate(true)}><Plus size={15} />添加目标</button></div>
       <nav className="goals-filters" aria-label="目标筛选">{([['active', '关注中'], ['completed', '已完成'], ['all', '全部']] as const).map(([key, label]) => <button key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}</nav>
       {goals.isPending && <p className="goal-empty" role="status">正在加载…</p>}
       {goals.error && <div className="goal-empty" role="alert"><p>目标加载失败</p><button onClick={() => void goals.refetch()}>重试</button></div>}
@@ -33,6 +35,10 @@ export default function Goals({ onArrange, onTask, onPreview }: { onArrange: (te
       </button>)}</div>
     </section>
     {current && <GoalDetail key={current.id} goal={current} onClose={close} onArrange={onArrange} onTask={onTask} onPreview={onPreview} />}
+    {showCreate && <Modal title="创建目标" className="goal-create-dialog" onClose={() => setShowCreate(false)}>
+      <p>首先，我们将在聊天中一起完善目标。你可以先说说想实现什么，助手会帮你梳理具体目标。目标确定后，你可以在这里查看后续进展。</p>
+      <button type="button" className="goal-create-start" onClick={() => { setShowCreate(false); onArrange('我想设定一个目标：'); }}><Sparkles size={17} />开始吧</button>
+    </Modal>}
   </main>;
 }
 function GoalDetail({ goal, onClose, onArrange, onTask, onPreview }: { goal: Goal; onClose: () => void; onArrange: (text: string) => void; onTask: (task: Task) => void; onPreview: (file: Attachment) => void }) {
