@@ -20,6 +20,8 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS activity_publications(message_id TEXT PRIMARY KEY,owner TEXT NOT NULL,activity_id TEXT NOT NULL,command_id TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS activity_publication_activity ON activity_publications(owner,activity_id);
       CREATE TABLE IF NOT EXISTS activity_steps(id INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL,command_id TEXT NOT NULL,tool_id TEXT NOT NULL,description TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(command_id,tool_id));`);
+    const columns = store.db.prepare('PRAGMA table_info(activity_threads)').all() as { name: string }[];
+    if (!columns.some(column => column.name === 'listed')) store.db.exec('ALTER TABLE activity_threads ADD COLUMN listed INTEGER NOT NULL DEFAULT 1');
   }
   track(owner: string, conversation: ConversationRow, commandId: string, kind: string, payload: Record<string, unknown>) {
     if (!['main', 'worker'].includes(conversation.role)) return;
@@ -28,7 +30,7 @@ export class Ledger {
     if (!activityId) {
       activityId = randomUUID();
       const title = kind === 'user' ? String(payload.content || '附件消息').slice(0, 60) : conversation.task_id ? conversation.title : String(payload.title || payload.pushSource || '后台活动');
-      this.store.run('INSERT INTO activity_threads VALUES(?,?,?,?,?)', activityId, owner, title, kind === 'user' ? 'user' : 'background', new Date().toISOString());
+      this.store.run('INSERT INTO activity_threads(id,owner,title,source,created_at) VALUES(?,?,?,?,?)', activityId, owner, title, kind === 'user' ? 'user' : 'background', new Date().toISOString());
     }
     if (!this.store.get('SELECT id FROM activity_threads WHERE id=? AND owner=?', activityId, owner)) throw new Error('活动来源不存在');
     payload.activityId = activityId;
@@ -118,11 +120,11 @@ export class Ledger {
     });
   }
   directory(owner: string, offset = 0, limit = 50, query = '') {
-    const total = this.store.get<{ n: number }>('SELECT count(*) n FROM activity_threads WHERE owner=? AND title LIKE ?', owner, `%${query}%`)!.n;
+    const total = this.store.get<{ n: number }>('SELECT count(*) n FROM activity_threads WHERE owner=? AND listed=1 AND title LIKE ?', owner, `%${query}%`)!.n;
     return { total, items: this.summaries(owner, offset, limit, query) };
   }
   summaries(owner: string, offset = 0, limit = 100, query = '') {
-    return this.store.all<{ id: string; title: string; created_at: string }>('SELECT id,title,created_at FROM activity_threads WHERE owner=? AND title LIKE ? ORDER BY created_at DESC,id LIMIT ? OFFSET ?', owner, `%${query}%`, limit, offset).map(row => {
+    return this.store.all<{ id: string; title: string; created_at: string }>('SELECT id,title,created_at FROM activity_threads WHERE owner=? AND listed=1 AND title LIKE ? ORDER BY created_at DESC,id LIMIT ? OFFSET ?', owner, `%${query}%`, limit, offset).map(row => {
       const runs = this.runs(owner, row.id);
       return { id: row.id, title: row.title, status: this.status(runs), taskIds: [...new Set(runs.flatMap(r => r.task_id ? [r.task_id] : []))], createdAt: row.created_at, updatedAt: row.created_at };
     });

@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AgentSession } from '@blade-hq/agent-client';
+import { DatabaseSync } from 'node:sqlite';
+import type { AgentSession, BladeClient } from '@blade-hq/agent-client';
 import { Store, type ConversationRow } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 import { conversationTools } from '../server/tools.js';
 import type { LedgerEntry } from '../server/ledger.js';
 import { createRouter } from '../server/router.js';
-import { testConfig } from './support.js';
+import { testConfig, TEST_BA_URL } from './support.js';
 
 function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-ledger-'));
@@ -221,10 +222,72 @@ test('标题按持久化执行结果回填，断线或重启后不依赖内存 l
     const session = { getState: () => ({ isStreaming: false, lastRun: null }), getDelivery: async () => ({ executionId: 'title-run' }), dispose() {} };
     await (s.engine as any).reconcile(s.store.conversation(title.id), session);
     assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)!.status, 'sent');
-    result = { kind: 'run_end', run_id: 'title-run', status: 'completed', structured_result: { result: '维护 prodapp 服务', err_msg: '' } };
+    result = { kind: 'run_end', run_id: 'title-run', status: 'completed', structured_result: { result: JSON.stringify({ title: '维护 prodapp 服务', showInActivities: true }), err_msg: '' } };
     await (s.engine as any).reconcile(s.store.conversation(title.id), session);
     assert.equal(s.store.ledger.activity('alice', a.activityId)!.title, '维护 prodapp 服务');
     assert.equal(s.store.ledger.activity('alice', b.activityId)!.title, '你给我公钥吧，我加到机器上');
+    assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)!.status, 'finished');
+  } finally { s.close(); }
+});
+
+test('简单确认不列为事项，实质追问保留陈述式标题；记录、分页和重启保持一致', async () => {
+  const s = setup(); try {
+    const acknowledgement = s.input('行吧');
+    const question = s.input('为什么不派给子智能体执行？');
+    s.store.insertMessage('alice', 'user', '行吧', []);
+    for (const [activity, result] of [
+      [acknowledgement, { title: '确认沟通结束', showInActivities: false }],
+      [question, { title: '解释未委派子智能体的原因', showInActivities: true }],
+    ] as const) {
+      const title = s.store.createConversation('alice', '标题', null, 'title');
+      const command = s.store.command('alice', title.id, 'instruction', { titleFor: activity.activityId, prepared: { requestId: 'title-request' } });
+      s.store.run("UPDATE commands SET status='sent' WHERE id=?", command);
+      s.engine.blade.client = () => ({ sessions: { getRunResult: async () => ({ status: 'completed', structured_result: { result: JSON.stringify(result) } }) } }) as unknown as BladeClient;
+      await (s.engine as unknown as { reconcile(conversation: ConversationRow, session: unknown): Promise<void> }).reconcile(title, { getState: () => ({ isStreaming: false }), getDelivery: async () => ({ executionId: 'title-run' }), dispose() {} });
+    }
+    const verify = (store: Store) => {
+      assert.deepEqual(store.ledger.summaries('alice').map(row => row.title), ['解释未委派子智能体的原因']);
+      assert.deepEqual(store.snapshot('alice').works.map(row => row.title), ['解释未委派子智能体的原因']);
+      assert.equal(store.messages('alice')[0].content, '行吧');
+      assert.equal(store.ledger.directory('alice').total, 1);
+      assert.deepEqual(store.ledger.directory('alice', 1, 1).items, []);
+      assert.equal(store.ledger.directory('alice', 0, 10, '确认').total, 0);
+      assert.equal(store.ledger.directory('bob').total, 0);
+      assert.ok(store.ledger.run(acknowledgement.commandId));
+      assert.equal(store.ledger.activity('alice', acknowledgement.activityId)!.title, '确认沟通结束');
+    };
+    verify(s.store);
+    const reopened = new Store(s.store.directory, { baUrl: TEST_BA_URL });
+    try { verify(reopened); } finally { reopened.close(); }
+  } finally { s.close(); }
+});
+
+test('已有 SQLite 活动表新增展示列，原记录默认保留且重复启动不改标题', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pa-ledger-upgrade-'));
+  const db = new DatabaseSync(join(directory, 'assistant.sqlite'));
+  db.exec("CREATE TABLE activity_threads(id TEXT PRIMARY KEY,owner TEXT NOT NULL,title TEXT NOT NULL,source TEXT NOT NULL,created_at TEXT NOT NULL); INSERT INTO activity_threads VALUES('old','alice','已有事项','user','2000-01-01')");
+  db.close();
+  try {
+    for (let i = 0; i < 2; i++) {
+      const store = new Store(directory, { baUrl: TEST_BA_URL });
+      try {
+        assert.equal(store.ledger.directory('alice').total, 1);
+        assert.equal(store.ledger.summaries('alice')[0].title, '已有事项');
+        assert.equal(store.get<{ listed: number }>("SELECT listed FROM activity_threads WHERE id='old'")!.listed, 1);
+      } finally { store.close(); }
+    }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('标题格式不完整时不隐藏真实请求，结束标题命令并保留临时标题', async () => {
+  const s = setup(); try {
+    const activity = s.input('帮我准备报告');
+    const title = s.store.createConversation('alice', '标题', null, 'title');
+    const command = s.store.command('alice', title.id, 'instruction', { titleFor: activity.activityId, prepared: { requestId: 'title-request' } });
+    s.store.run("UPDATE commands SET status='sent' WHERE id=?", command);
+    s.engine.blade.client = () => ({ sessions: { getRunResult: async () => ({ status: 'completed', structured_result: { result: '{"title":"报告"}' } }) } }) as unknown as BladeClient;
+    await (s.engine as unknown as { reconcile(conversation: ConversationRow, session: unknown): Promise<void> }).reconcile(title, { getState: () => ({ isStreaming: false }), getDelivery: async () => ({ executionId: 'title-run' }), dispose() {} });
+    assert.equal(s.store.ledger.summaries('alice')[0].title, '帮我准备报告');
     assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)!.status, 'finished');
   } finally { s.close(); }
 });

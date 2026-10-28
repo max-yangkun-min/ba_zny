@@ -16,6 +16,9 @@ import { ModelSettingsService } from './model-settings.js';
 import { ProfileService } from './profile.js';
 import { EmailService } from './email.js';
 import { QuestionBridge } from './questions.js';
+import { z } from 'zod';
+
+const activityTitle = z.object({ title: z.string().trim().min(1).max(120), showInActivities: z.boolean() });
 
 /** Replace push URLs inside a tool result before it is written to the trail.
  *
@@ -419,8 +422,14 @@ export class Engine {
       if (!delivery.executionId) return;
       const run = await this.blade.client(conversation.owner).sessions.getRunResult<LedgerEntry['structured_result']>(conversation.ba_id!, delivery.executionId);
       if (!run || !['completed','failed','interrupted'].includes(run.status)) return;
-      const title = run.structured_result?.result?.trim();
-      if (run.status === 'completed' && title) this.store.run('UPDATE activity_threads SET title=? WHERE owner=? AND id=?', title.slice(0, 120), conversation.owner, payload.titleFor);
+      if (run.status === 'completed') {
+        try {
+          const title = activityTitle.parse(JSON.parse(run.structured_result?.result ?? ''));
+          this.store.run('UPDATE activity_threads SET title=?,listed=? WHERE owner=? AND id=?', title.title, Number(title.showInActivities), conversation.owner, payload.titleFor);
+        } catch {
+          this.store.debug(conversation.owner, conversation.id, 'title_error', { message: '标题结果格式无效，保留临时标题' });
+        }
+      }
       this.store.run("UPDATE commands SET status='finished' WHERE id=?", command.id);
       this.releaseConversation(conversation, session); this.store.event(conversation.owner); return;
     }
