@@ -1,6 +1,6 @@
 import { randomUUID, createHash } from 'node:crypto';
 import type { Store } from './store.js';
-import type { WorkActivity, WorkStep, TaskStatus } from '../shared/types.js';
+import type { WorkActivity, WorkStep, WorkToolDetail, TaskStatus } from '../shared/types.js';
 
 export const DISPLAY_RECORD_FILTER = "kind<>'proactive' AND NOT (kind='step' AND coalesce(json_extract(data,'$.actor'),'')='proactive')";
 export interface WorkRecord { sequence: number; kind: 'message' | 'step' | 'task' | 'goal' | 'proactive'; step_ref?: number; at: string; data: string }
@@ -74,6 +74,21 @@ export class WorkStore {
       steps.set(row.source, { id: first.sequence, taskId: data.taskId, conversationId: data.conversationId, toolId: row.source.slice(`tool:${data.conversationId}:`.length), description: data.description, completed: ['done', 'error', 'cancelled'].includes(data.status), createdAt: first.at });
     }
     return [...steps.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id);
+  }
+  toolDetail(owner: string, activityId: string, stepId: number): WorkToolDetail | undefined {
+    const activity = this.activity(owner, activityId);
+    if (!activity) return;
+    const step = this.progress(owner, activity.stepIds).find(item => item.id === stepId);
+    if (!step) return;
+    // Preserve the existing read-only work source without loading an entire debug trail.
+    const row = this.store.get<{ detail: string }>("SELECT tool.value AS detail FROM debug d,json_each(d.data,'$.tools') tool WHERE d.owner=? AND d.conversation_id=? AND tool.type='object' AND json_extract(tool.value,'$.id')=? ORDER BY d.id DESC LIMIT 1", owner, step.conversationId, step.toolId);
+    if (!row) return;
+    const detail = JSON.parse(row.detail) as WorkToolDetail;
+    if (typeof detail.name !== 'string') return;
+    if (typeof detail.arguments === 'string') {
+      try { detail.arguments = JSON.parse(detail.arguments); } catch { /* Preserve original arguments. */ }
+    }
+    return detail;
   }
   commit(owner: string, batchId: string, updates: ActivityInput[]) {
     const state = this.state(owner);

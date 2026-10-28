@@ -1,11 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { Store, ConversationRow } from './store.js';
-import type { WorkActivity, WorkStep, TaskStatus } from '../shared/types.js';
+import type { WorkActivity, WorkStep, WorkToolDetail, TaskStatus } from '../shared/types.js';
+import { redactPushUrls } from './tool-results.js';
 
 interface Source { activityId: string; commandId: string }
 interface Run { command_id: string; activity_id: string; conversation_id: string; task_id: string | null; request_id: string | null; execution_id: string | null; status: string; output: string; reported: number; result: string }
-export interface LedgerEntry { kind: string; input_run_id?: string; input_request_id?: string; client_request_id?: string; run_id?: string; timestamp?: string; status?: string; output?: string; error?: string; structured_result?: { result?: string; err_msg?: string }; result?: unknown; data?: { status?: string; output?: string }; message?: { role?: string; tool_calls?: { id: string; function?: { arguments?: string } }[]; tool_call_id?: string; _error?: boolean } }
+export interface LedgerEntry { kind: string; input_run_id?: string; input_request_id?: string; client_request_id?: string; run_id?: string; timestamp?: string; status?: string; output?: string; error?: string; structured_result?: { result?: string; err_msg?: string }; result?: unknown; data?: { status?: string; output?: string }; message?: { role?: string; content?: unknown; tool_calls?: { id: string; function?: { name?: string; arguments?: string } }[]; tool_call_id?: string; _error?: boolean } }
 const active = new Set(['pending', 'running', 'waiting']);
 
 /** Associations are written with the command, never inferred from titles or the latest session. */
@@ -22,6 +23,8 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS activity_steps(id INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL,command_id TEXT NOT NULL,tool_id TEXT NOT NULL,description TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(command_id,tool_id));`);
     const columns = store.db.prepare('PRAGMA table_info(activity_threads)').all() as { name: string }[];
     if (!columns.some(column => column.name === 'listed')) store.db.exec('ALTER TABLE activity_threads ADD COLUMN listed INTEGER NOT NULL DEFAULT 1');
+    const stepColumns = store.db.prepare('PRAGMA table_info(activity_steps)').all() as { name: string }[];
+    if (!stepColumns.some(column => column.name === 'detail')) store.db.exec("ALTER TABLE activity_steps ADD COLUMN detail TEXT NOT NULL DEFAULT '{}'");
   }
   track(owner: string, conversation: ConversationRow, commandId: string, kind: string, payload: Record<string, unknown>) {
     if (!['main', 'worker'].includes(conversation.role)) return;
@@ -73,24 +76,36 @@ export class Ledger {
     const inputs = this.store.all<{ request_id: string | null }>('SELECT request_id FROM activity_runs WHERE conversation_id=? AND execution_id=?', run.conversation_id, executionId);
     const requests = new Set(inputs.flatMap(input => input.request_id ? [input.request_id] : []));
     const initial = !!run.task_id || !run.request_id || entries.some(e => e.input_run_id === executionId && e.client_request_id === run.request_id && !e.run_id && e.message?.role === 'user');
-    const tools = new Map<string, { description: string; status: string; at: string }>();
+    const tools = new Map<string, { description: string; status: string; at: string; detail: WorkToolDetail }>();
     for (const entry of entries) {
       if (entry.input_run_id !== executionId) continue;
       const belongs = entry.input_request_id
         ? entry.input_request_id === run.request_id || !run.request_id && !requests.has(entry.input_request_id)
         : initial;
       for (const call of belongs ? entry.message?.tool_calls ?? [] : []) {
-        try { const description = JSON.parse(call.function?.arguments ?? '{}').description;
-          if (typeof description === 'string' && description.trim()) tools.set(call.id, { description, status: 'running', at: entry.timestamp ?? new Date().toISOString() });
-        } catch { /* incomplete arguments */ }
+        let args: unknown = call.function?.arguments;
+        try { args = JSON.parse(call.function?.arguments ?? '{}'); } catch { /* Preserve malformed arguments for inspection. */ }
+        const fields = args && typeof args === 'object' ? args as Record<string, unknown> : {};
+        const name = call.function?.name ?? '工具调用';
+        const description = typeof fields.description === 'string' && fields.description.trim() ? fields.description.trim()
+          : /(?:^|__)delegate_task$/.test(name) ? `委派任务${typeof fields.title === 'string' ? `：${fields.title}` : ''}`
+          : /(?:^|__)send_user_message$/.test(name) ? '发布消息'
+          : /(?:^|__)submit_result$/.test(name) ? '提交结果'
+          : /(?:^|__)append_task$/.test(name) ? '追加任务' : name;
+        tools.set(call.id, { description, status: 'running', at: entry.timestamp ?? new Date().toISOString(), detail: { name, arguments: args } });
       }
       const tool = entry.message?.tool_call_id ? tools.get(entry.message.tool_call_id) : undefined;
-      if (tool) tool.status = entry.message?._error ? 'error' : 'done';
+      // Result messages may omit input_request_id after steer. The call above
+      // already established ownership; its tool_call_id is the result's source.
+      if (tool) {
+        tool.status = entry.message?._error ? 'error' : 'done';
+        tool.detail.result = redactPushUrls(tool.detail.name, entry.message?.content ?? entry.result);
+      }
     }
     this.store.transaction(() => {
       this.store.run('UPDATE activity_runs SET execution_id=?,status=?,output=?,result=? WHERE command_id=?', executionId, run.status === 'steered' ? 'interrupted' : end.status!, run.status === 'steered' ? '' : run.task_id ? end.structured_result?.result ?? '' : end.output || (end.status === 'failed' ? end.error ?? '执行失败' : ''), JSON.stringify(run.status === 'steered' ? {} : { ...end.structured_result, runtime_error: end.error }), commandId);
       for (const toolId of tools.keys()) this.store.run("INSERT OR IGNORE INTO activity_publications SELECT q.message_id,?, ?, ? FROM ask_user_questions q WHERE q.conversation_id=? AND q.tool_call_id=?", runOwner(this.store, commandId), run.activity_id, commandId, run.conversation_id, toolId);
-      for (const [toolId, tool] of tools) this.store.run('INSERT INTO activity_steps(owner,command_id,tool_id,description,status,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(command_id,tool_id) DO UPDATE SET status=excluded.status', runOwner(this.store, commandId), commandId, toolId, tool.description, tool.status === 'running' ? 'cancelled' : tool.status, tool.at);
+      for (const [toolId, tool] of tools) this.store.run('INSERT INTO activity_steps(owner,command_id,tool_id,description,status,created_at,detail) VALUES(?,?,?,?,?,?,?) ON CONFLICT(command_id,tool_id) DO UPDATE SET status=excluded.status,description=excluded.description,detail=excluded.detail', runOwner(this.store, commandId), commandId, toolId, tool.description, tool.status === 'running' ? 'cancelled' : tool.status, tool.at, JSON.stringify(tool.detail));
     });
   }
   private runs(owner: string, activityId: string) {
@@ -130,7 +145,12 @@ export class Ledger {
     });
   }
   steps(owner: string, activityId: string): WorkStep[] {
-    return this.store.all<{ id: number; task_id: string | null; conversation_id: string; tool_id: string; description: string; status: string; created_at: string }>('SELECT s.*,r.task_id,r.conversation_id FROM activity_steps s JOIN activity_runs r ON r.command_id=s.command_id WHERE s.owner=? AND r.activity_id=? ORDER BY s.created_at,s.id', owner, activityId).map(r => ({ id: r.id, taskId: r.task_id, conversationId: r.conversation_id, toolId: r.tool_id, description: r.description, completed: r.status !== 'running', createdAt: r.created_at }));
+    return this.store.all<{ id: number; task_id: string | null; conversation_id: string; tool_id: string; tool_name: string | null; description: string; status: string; created_at: string }>("SELECT s.id,s.tool_id,s.description,s.status,s.created_at,r.task_id,r.conversation_id,json_extract(s.detail,'$.name') AS tool_name FROM activity_steps s JOIN activity_runs r ON r.command_id=s.command_id WHERE s.owner=? AND r.activity_id=? ORDER BY s.created_at,s.id", owner, activityId).map(r => ({ id: r.id, taskId: r.task_id, conversationId: r.conversation_id, toolId: r.tool_id, toolName: r.tool_name ?? undefined, description: r.description, completed: r.status !== 'running', createdAt: r.created_at }));
+  }
+  toolDetail(owner: string, activityId: string, stepId: number): WorkToolDetail | undefined {
+    const row = this.store.get<{ detail: string }>('SELECT s.detail FROM activity_steps s JOIN activity_runs r ON r.command_id=s.command_id WHERE s.id=? AND s.owner=? AND r.owner=? AND r.activity_id=?', stepId, owner, owner, activityId);
+    const detail = row ? JSON.parse(row.detail) as Partial<WorkToolDetail> : undefined;
+    return typeof detail?.name === 'string' ? detail as WorkToolDetail : undefined;
   }
 }
 function runOwner(store: Store, commandId: string) { return store.get<{ owner: string }>('SELECT owner FROM activity_runs WHERE command_id=?', commandId)!.owner; }

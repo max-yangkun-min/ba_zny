@@ -3,7 +3,7 @@ import { desktop } from './Desktop';
 import { ChatMenu, type ChatMode } from './ChatMenu';
 import { useConnectionRecovery } from './useConnectionRecovery';
 import { Modal } from './Modal';
-import { toolInvocations, toolValue, taskReports } from './tool-invocations';
+import { toolValue } from './tool-invocations';
 import { FilePreview } from './FilePreview';
 import { RecentArtifact } from './ArtifactIcon';
 
@@ -19,7 +19,7 @@ import { ConnectorAuthorizationCard } from './ConnectorAuthorizationCard';
 import { createRequestId } from './request-id';
 import { Avatar, type AvatarState } from './Avatar';
 import { ConfirmationCard } from './ConfirmationCard';
-import { CHANNEL_STATUS_LABELS, TASK_LABELS, type BrowserCard as BrowserCardData, type Attachment, type Conversation, type DebugEntry, type Profile, type Task, type WorkSummary, type UserMessage } from '../shared/types';
+import { CHANNEL_STATUS_LABELS, TASK_LABELS, type BrowserCard as BrowserCardData, type Attachment, type DebugEntry, type Profile, type Task, type WorkSummary, type WorkStep, type UserMessage } from '../shared/types';
 
 const Goals = lazy(() => import('./Goals'));
 const Artifacts = lazy(() => import('./Artifacts'));
@@ -196,7 +196,7 @@ function Workspace({ user }: { user: Profile }) {
           setHasOlder(true); setHasDebugOlder(true); lastSequence.current = 0; sendRequest.current = null;
           invalidate('channelEvents');
           invalidate('artifacts');
-          client.removeQueries({ queryKey: ['question'] }); client.removeQueries({ queryKey: ['debug'] }); client.removeQueries({ queryKey: ['taskProgress'] }); client.removeQueries({ queryKey: ['workDebugEntries'] });
+          client.removeQueries({ queryKey: ['question'] }); client.removeQueries({ queryKey: ['debug'] }); client.removeQueries({ queryKey: ['taskProgress'] }); client.removeQueries({ queryKey: ['workDebugEntries'] }); client.removeQueries({ queryKey: ['workToolDetail'] });
           client.removeQueries({ queryKey: ['schedules'] }); setShowSchedules(false);
           client.removeQueries({ queryKey: ['goals'] }); setPage('chat');
           invalidate('snapshot'); return;
@@ -205,8 +205,8 @@ function Workspace({ user }: { user: Profile }) {
         if (event.data.kind === 'rules') invalidate('rules');
         if (event.data.kind === 'push') invalidate('pushTokens');
         if (event.data.kind === 'channel') invalidate('channelEvents');
-        if (event.data.kind === 'state') { invalidate('snapshot'); invalidate('question'); invalidate('artifacts'); invalidate('workDetail'); invalidate('workDebugEntries'); }
-        if (event.data.kind === 'debug') { invalidate('debug'); invalidate('taskProgress'); invalidate('snapshot'); invalidate('workDetail'); invalidate('workDebugEntries'); }
+        if (event.data.kind === 'state') { invalidate('snapshot'); invalidate('question'); invalidate('artifacts'); invalidate('workDetail'); invalidate('workDebugEntries'); invalidate('workToolDetail'); }
+        if (event.data.kind === 'debug') { invalidate('debug'); invalidate('taskProgress'); invalidate('snapshot'); invalidate('workDetail'); invalidate('workDebugEntries'); invalidate('workToolDetail'); }
       },
       onConnectionStateChange: state => setConnection(state.state),
       onError: err => { setConnection('error'); if (err.data?.code === 'UNAUTHORIZED') void client.invalidateQueries({ queryKey: ['profile'] }); },
@@ -445,29 +445,26 @@ function Workspace({ user }: { user: Profile }) {
     {confirmReset && <Modal title="重置助手？" dismissible={!reset.isPending} onClose={() => { if (!reset.isPending) setConfirmReset(false); }}><p className="reset-description">将清空消息、附件、目标、任务、定时安排及全部执行记录，停止当前任务和后续定时触发，并重新开始对话。此操作无法撤销。</p>{resetError && <p className="error" role="alert">{resetError}</p>}<div className="reset-actions"><button className="secondary-button" data-autofocus disabled={reset.isPending} onClick={() => setConfirmReset(false)}>取消</button><button className="danger-button" disabled={reset.isPending} onClick={() => reset.mutate()}>{reset.isPending ? <><LoaderCircle className="spin" size={14} />正在重置</> : '确认重置'}</button></div></Modal>}
     {fullArtifact && <FilePreview key={fullArtifact.id} file={fullArtifact} fullscreen onClose={() => setFullArtifact(null)} />}
     {preview && <FilePreview key={preview.id} file={preview} onClose={() => setPreview(null)} />}
-    {selectedWork && <WorkProgress key={selectedWork.id} conversations={data?.conversations ?? []} work={data?.works.find(w => w.id === selectedWork.id) ?? selectedWork} onClose={() => setSelectedWork(null)} onPreview={setPreview} onTask={openTask} />}
+    {selectedWork && <WorkProgress key={selectedWork.id} work={data?.works.find(w => w.id === selectedWork.id) ?? selectedWork} onClose={() => setSelectedWork(null)} onPreview={setPreview} />}
     {selectedTask && <TaskProgress task={data?.tasks.find(t => t.id === selectedTask.id) ?? selectedTask} baUrl={data?.conversations.find(c => c.taskId === selectedTask.id)?.baUrl} onClose={() => setSelectedTask(null)} />}
   </div></Suspense>;
 }
 
 function WorkingDots() { return <span className="working-dots" aria-hidden="true"><i /><i /><i /></span>; }
 
-type SelectedWorkStep = { id: string | number; toolId?: string; conversationId?: string; taskId?: string | null; description: string; kind?: 'task' | 'report' | 'overview'; content?: string };
+type SelectedWorkStep = { kind: 'tool'; step: WorkStep } | { kind: 'task'; task: Task };
 
-function WorkProgress({ work, conversations, onClose, onPreview }: { work: WorkSummary; conversations: Conversation[]; onClose: () => void; onPreview: (file: Attachment) => void; onTask: (task: Task) => void }) {
-  const [selectedStep, setSelectedStep] = useState<SelectedWorkStep | null>(null);
-  const [debugOpen, setDebugOpen] = useState(false);
+function WorkProgress({ work, onClose, onPreview }: { work: WorkSummary; onClose: () => void; onPreview: (file: Attachment) => void }) {
+  const [selected, setSelected] = useState<SelectedWorkStep | null>(null);
   const detail = useQuery({ queryKey: ['workDetail', work.id], queryFn: () => api.workDetail.query({ id: work.id }) });
-  const steps = (taskId: string | null) => <ol className="task-progress-list">{detail.data?.steps.filter(step => step.taskId === taskId).map(step => <li key={`${taskId}:${step.id}`}><button className="work-step-button" aria-pressed={selectedStep?.id === step.id} onClick={() => { setDebugOpen(false); setSelectedStep(step); }}><span className="task-progress-icon">{step.completed ? <Check size={15} /> : <WorkingDots />}</span><span>{step.description}</span></button></li>)}</ol>;
-  return <Modal title={work.title} onClose={onClose} className="work-progress-modal" titleAction={<span className="task-progress-status">{TASK_LABELS[work.status]}</span>}>
+  const finished = !['queued', 'running', 'waiting', 'stopping'].includes(detail.data?.status ?? work.status);
+  const steps = (taskId: string | null) => <ol className="task-progress-list">{taskId === null && <li className="work-boundary"><span className="task-progress-icon"><CircleDot size={15} /></span><span>开始</span></li>}{detail.data?.steps.filter(step => step.taskId === taskId).map(step => <li key={step.id}><button type="button" className="work-step-button" aria-pressed={selected?.kind === 'tool' && selected.step.id === step.id} onClick={() => setSelected({ kind: 'tool', step })}><span className="task-progress-icon">{step.completed ? <Check size={15} /> : <WorkingDots />}</span><span>{step.description}</span></button></li>)}{taskId === null && finished && <li className="work-boundary"><span className="task-progress-icon"><Check size={15} /></span><span>结束 · {TASK_LABELS[detail.data?.status ?? work.status]}</span></li>}</ol>;
+  return <Modal title={work.title} onClose={onClose} className="work-progress-modal" titleAction={<span className="task-progress-status">{TASK_LABELS[detail.data?.status ?? work.status]}</span>}>
     {detail.isPending ? <p role="status" className="muted">正在加载…</p> : detail.error ? <div className="empty"><p>活动详情加载失败</p><button onClick={() => void detail.refetch()}>重试</button></div> : detail.data && <div className="work-progress-grid">
       <section className="work-steps" aria-label="工作步骤"><p className="muted">主助手</p>{steps(null)}
-        {detail.data.tasks.map((task, index) => <section key={task.id} className="work-subagent"><h4>子智能体 {String(index + 1).padStart(2, '0')}</h4><strong>{task.title}</strong><details className="activity-instruction"><summary>任务</summary><p>{task.instruction}</p></details>{steps(task.id)}</section>)}
-        {!detail.data.steps.length && <p className="muted">本次没有工具步骤</p>}
+        {detail.data.tasks.map((task, index) => <section key={task.id} className="work-subagent"><h4>子智能体 {String(index + 1).padStart(2, '0')}</h4><strong>{task.title}</strong><button type="button" className="work-step-button work-task-button" aria-pressed={selected?.kind === 'task' && selected.task.id === task.id} onClick={() => setSelected({ kind: 'task', task })}>查看任务</button>{steps(task.id)}</section>)}
       </section>
-      <section className="work-result" aria-label="工作成果"><h3>成果与说明</h3>{detail.data.files.length > 0 && <div className="work-files">{detail.data.files.map(file => <button key={file.id} onClick={() => onPreview(file)}><FileText size={22} /><span><strong>{file.name}</strong><small>{formatSize(file.size)} · 点击预览</small></span><ArrowUpRight size={15} /></button>)}</div>}<div className="markdown"><Markdown>{detail.data.markdown || '结果会在本次执行结束后显示。'}</Markdown></div>
-        {selectedStep && <details key={selectedStep.id} className="activity-debug" onToggle={event => setDebugOpen(event.currentTarget.open)}><summary aria-label="展开所选步骤的调试详情">···</summary>{debugOpen && <WorkToolDetails step={selectedStep} conversations={conversations.filter(c => c.id === selectedStep.conversationId)} onBack={() => setSelectedStep(null)} />}</details>}
-      </section>
+      <section className="work-result" aria-label="工作详情">{selected ? <><button type="button" className="work-source" onClick={() => setSelected(null)}>← 返回成果与说明</button>{selected.kind === 'task' ? <><h3>{selected.task.title}</h3><section className="markdown"><Markdown>{selected.task.instruction}</Markdown></section></> : <WorkToolDetails key={selected.step.id} activityId={work.id} step={selected.step} />}</> : <><h3>成果与说明</h3>{detail.data.files.length > 0 && <div className="work-files">{detail.data.files.map(file => <button key={file.id} onClick={() => onPreview(file)}><FileText size={22} /><span><strong>{file.name}</strong><small>{formatSize(file.size)} · 点击预览</small></span><ArrowUpRight size={15} /></button>)}</div>}<div className="markdown"><Markdown>{detail.data.markdown || '结果会在本次执行结束后显示。'}</Markdown></div></>}</section>
     </div>}
   </Modal>;
 }
@@ -483,27 +480,13 @@ function TaskProgressSteps({ task, selectedId, onSelect }: { task: Task; selecte
   return <>{progress.isPending ? <div className="empty" role="status"><LoaderCircle className="spin" size={20} /><p>正在加载进度…</p></div> : progress.error ? <div className="empty"><p>进度加载失败</p><button disabled={progress.isFetching} onClick={() => { void progress.refetch(); }}>{progress.isFetching ? '正在加载…' : '重新加载'}</button></div> : !progress.data.length ? <p className="muted">暂无工具调用进度</p> : <ol className="task-progress-list">{progress.data.map(step => <li key={step.id}>{onSelect ? <button className="work-step-button" aria-pressed={selectedId === step.id} onClick={() => onSelect(step)}><span className="task-progress-icon" aria-label={step.completed ? '调用结束' : '执行中'}>{step.completed ? <Check size={15} /> : <WorkingDots />}</span><span>{step.description}</span></button> : <><span className="task-progress-icon" aria-label={step.completed ? '调用结束' : '执行中'}>{step.completed ? <Check size={15} /> : <WorkingDots />}</span><p>{step.description}</p></>}</li>)}</ol>}</>;
 }
 
-function WorkToolDetails({ step, conversations, onBack }: { step: SelectedWorkStep; conversations: Conversation[]; onBack: () => void }) {
-  const calls = useQuery({
-    queryKey: ['workDebugEntries', conversations.map(c => c.id)],
-    enabled: step.kind !== 'task',
-    queryFn: async () => (await Promise.all(conversations.map(async conversation => {
-      const entries: DebugEntry[] = [];
-      let before: number | undefined;
-      for (;;) {
-        const page = await api.debug.query({ conversationId: conversation.id, before });
-        entries.unshift(...page);
-        if (page.length < 100) break;
-        before = page[0].id;
-      }
-      return entries;
-    }))).flat(),
-  });
-  const tools = calls.data && conversations.flatMap(c => toolInvocations(calls.data.filter(entry => entry.conversationId === c.id)));
-  const reports = step.kind === 'report' && calls.data ? taskReports(calls.data, step.taskId!) : [];
-  const tool = tools?.find(tool => tool.id === (step.toolId ?? step.id));
-  return <div className="work-tool-details"><button className="work-source" onClick={onBack}>← 返回成果与说明</button><h3>{step.description}</h3>
-    {step.kind === 'task' ? <section className="markdown"><Markdown>{step.content ?? ''}</Markdown></section> : calls.isPending ? <p role="status">正在加载调用详情…</p> : calls.error ? <div><p>调用详情加载失败</p><button onClick={() => void calls.refetch()}>重试</button></div> : step.kind === 'report' ? reports.length ? reports.map((report, index) => <section key={index} className="markdown"><Markdown>{report}</Markdown></section>) : <p className="muted">暂无任务产出提交记录</p> : !tool ? <p className="muted">未找到这一步的原始调用记录。</p> : <><section><h4>工具调用参数 <small>{tool.name}</small></h4><pre>{toolValue(tool.arguments)}</pre></section><section><h4>返回结果</h4><pre>{toolValue(tool.result)}</pre></section></>}
+function WorkToolDetails({ activityId, step }: { activityId: string; step: WorkStep }) {
+  const call = useQuery({ queryKey: ['workToolDetail', activityId, step.id], queryFn: () => api.workToolDetail.query({ activityId, stepId: step.id }) });
+  const args = call.data?.arguments;
+  const instruction = args && typeof args === 'object' && 'instruction' in args && typeof args.instruction === 'string' ? args.instruction : null;
+  const delegated = /(?:^|__)(delegate_task|append_task)$/.test(call.data?.name ?? '');
+  return <div className="work-tool-details"><h3>{step.description}</h3>
+    {call.isPending ? <p role="status">正在加载调用详情…</p> : call.error ? <div><p>调用详情加载失败</p><button type="button" onClick={() => void call.refetch()}>重试</button></div> : delegated && instruction ? <section className="markdown"><Markdown>{instruction}</Markdown></section> : <><section><h4>工具调用参数 <small>{call.data?.name}</small></h4><pre>{toolValue(call.data?.arguments)}</pre></section><section><h4>返回结果</h4><pre>{toolValue(call.data?.result)}</pre></section></>}
   </div>;
 }
 

@@ -368,6 +368,8 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .work-steps .task-progress-list li { padding-bottom:4px; }
 .work-step-button:hover { background:#ffffff08; }
 .work-step-button[aria-pressed="true"] { background:#b2c5e72b; color:#fff; }
+.work-boundary { padding:8px; color:#969eac; }
+.work-task-button { margin:8px 0; color:#b8c5da; }
 .work-tool-details > .work-source { margin:0 0 16px; }
 .work-tool-details > section + section { margin-top:24px; padding-top:20px; border-top:1px solid #34363e; }
 .work-tool-details h4 { font-size:13px; margin:0 0 12px; }

@@ -287,6 +287,11 @@ export function createRouter(engine: Engine) {
       if (!activity) throw new TRPCError({ code: 'NOT_FOUND', message: '工作不存在' });
       return { ...activity, steps: ledgerActivity ? engine.store.ledger.steps(ctx.owner, input.id) : engine.store.work.progress(ctx.owner, activity.stepIds), files: activity.fileIds.map(id => engine.store.file(ctx.owner, id)).filter((f): f is NonNullable<typeof f> => !!f), tasks: ledgerActivity ? engine.store.ledger.tasks(ctx.owner, input.id) : activity.taskIds.map(id => engine.store.task(ctx.owner, id)).filter((t): t is NonNullable<typeof t> => !!t) };
     }),
+    workToolDetail: authenticated.input(z.object({ activityId: z.uuid(), stepId: z.number().int().positive() })).query(({ ctx, input }) => {
+      const detail = engine.store.ledger.toolDetail(ctx.owner, input.activityId, input.stepId) ?? engine.store.work.toolDetail(ctx.owner, input.activityId, input.stepId);
+      if (!detail) throw new TRPCError({ code: 'NOT_FOUND', message: '未找到这一步的调用记录' });
+      return detail;
+    }),
     taskProgress: authenticated.input(z.object({ taskId: z.uuid() })).query(({ ctx, input }) => {
       if (!engine.store.task(ctx.owner, input.taskId)) throw new TRPCError({ code: 'NOT_FOUND' });
       const rows = engine.store.all<{ data: string; created_at: string }>(`SELECT d.data,d.created_at FROM debug d

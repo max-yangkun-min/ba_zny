@@ -66,7 +66,8 @@ export const TASK_LABELS: Record<TaskStatus, string> = {
   failed: '未完成', stopping: '正在停止', stopped: '已停止',
 };
 
-export interface WorkStep { id: number; taskId: string | null; conversationId: string; toolId: string; description: string; completed: boolean; createdAt: string }
+export interface WorkStep { id: number; taskId: string | null; conversationId: string; toolId: string; toolName?: string; description: string; completed: boolean; createdAt: string }
+export interface WorkToolDetail { name: string; arguments: unknown; result?: unknown }
 export interface WorkActivity {
   id: string; title: string; markdown: string; status: TaskStatus;
   taskIds: string[]; messageSequences: number[]; stepIds: number[]; fileIds: string[];
