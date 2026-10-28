@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "在网易邮箱网页版的「设置 → POP3/SMTP/IMAP」开启 IMAP/SMTP 服务并新增客户端授权码。支持普通 163、126、yeah 邮箱。 每个用户同品牌只能连接一个账号，重新配置将替换原账号。",
+  "properties": {
+    "email": {
+      "type": "string",
+      "title": "邮箱地址",
+      "pattern": "^[^\\s@]+@(163\\.com|126\\.com|yeah\\.net)$",
+      "maxLength": 254
+    },
+    "authorization_code": {
+      "type": "string",
+      "title": "客户端授权码",
+      "description": "在网易邮箱网页版的「设置 → POP3/SMTP/IMAP」开启 IMAP/SMTP 服务并新增客户端授权码。支持普通 163、126、yeah 邮箱。 请填写授权码，不是网页登录密码。",
+      "minLength": 1,
+      "maxLength": 256,
+      "writeOnly": true
+    }
+  },
+  "required": [
+    "email",
+    "authorization_code"
+  ],
+  "additionalProperties": false
+}
