@@ -210,7 +210,8 @@
 .message-actions button { display:grid; place-items:center; width:32px; height:32px; font-size:0; border-radius:50%; background:transparent; box-shadow:none; color:#85858b; }
 .message-actions button:hover { background:#ffffff08; color:#dedee2; }
 .message-bubble,.markdown { min-width:0; }
-.markdown pre,.markdown table { max-width:100%; overscroll-behavior:contain; }
+.markdown pre { max-width:100%; overscroll-behavior:contain; }
+.markdown table { max-width:100%; overflow-x:auto; overflow-y:hidden; overscroll-behavior-x:contain; overscroll-behavior-y:auto; }
 .refresh-error { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:16px; color:#e9a4a4; font-size:12px; }
 .refresh-error button { flex-shrink:0; padding:6px 10px; border:1px solid #454b57; border-radius:8px; }
 .composer-note { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
