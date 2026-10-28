@@ -1,5 +1,21 @@
 [
   {
+    "name": "session-run-result",
+    "method": "GET",
+    "uri": "/api/sessions/s1/runs/ex1",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "session-run-result-post",
+    "method": "POST",
+    "uri": "/api/sessions/s1/runs/ex1",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
     "name": "public-version",
     "method": "GET",
     "uri": "/api/version",

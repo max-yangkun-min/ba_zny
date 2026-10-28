@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 152 个公开声明。
+共 153 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -1348,6 +1348,17 @@ revision: number
 session_id: string
 ```
 
+## `SessionRunResult` (interface)
+
+```ts
+error: string | undefined
+kind: "run_end"
+output: string | undefined
+run_id: string
+status: "completed" | "failed" | "interrupted" | "waiting_for_input"
+structured_result: T | undefined
+```
+
 ## `SessionSetupError` (class)
 
 ```ts
@@ -1392,6 +1403,7 @@ getDownloadDirUrl: (sessionId: string, dirPath: string) => string
 getMcpApp: (sessionId: string, sourceId: string, init?: RequestInit) => Promise<McpAppArchive>
 getMcpAppContext: (sessionId: string, sourceId: string, init?: RequestInit) => Promise<McpAppContextState>
 getReplayPreview: (sessionId: string) => Promise<ReplayPreview>
+getRunResult: <T = unknown>(sessionId: string, runId: string) => Promise<SessionRunResult<T> | null>
 getSession: (sessionId: string, init?: RequestInit) => Promise<SessionDetail>
 getSessionCheckpoints: (sessionId: string, init?: RequestInit) => Promise<{ nodes: CheckpointNode[]; leaf_id: string | null; }>
 getSessionConfiguration: (sessionId: string, init?: RequestInit) => Promise<SessionConfiguration>

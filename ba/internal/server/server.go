@@ -160,6 +160,7 @@ var routes = []route{
 			},
 		},
 	},
+	{path: "/api/sessions/{session_id}/runs/{run_id}", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/{session_id}/messages", methods: []string{http.MethodGet}},
 	{name: "sessions_turn_index", path: "/api/sessions/{session_id}/turn-index", methods: []string{http.MethodGet}},
 	{name: "sessions_turn_commands", path: "/api/sessions/{session_id}/turn-commands", methods: []string{http.MethodGet}},
@@ -1126,6 +1127,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = consoleHandler
 		case extraInfoByTaskPath, extraInfoPostPath, extraInfoGetPath:
 			activeRoutes[i].handler = extraInfoHandler
+		case "/api/sessions/{session_id}/runs/{run_id}":
+			activeRoutes[i].handler = historyHandler.RunResultHandler()
 		case "/api/sessions/{session_id}/messages":
 			activeRoutes[i].handler = historyHandler.MessagesHandler()
 		case "/api/sessions/{session_id}/turn-index":

@@ -63,11 +63,14 @@ function setup() {
     engine.prepareMain = () => {};
     engine.modelSettings.sendOptions = async () => ({ model: 'test-model' });
     engine.blade.ensureConfiguration = async () => true;
-    engine.blade.client = () => ({ json: async (_method: string, path: string) => {
+    engine.blade.client = () => ({ sessions: { getRunResult: async (sessionId: string, runId: string) => {
+      const source = [...sources].find(([conversationId]) => sessionId === `ba-${conversationId}`)?.[1];
+      return runId === 'answer-run' && source && ['completed', 'failed', 'interrupted'].includes(source.state.status ?? '')
+        ? { kind: 'run_end', run_id: runId, status: source.state.status } : null;
+    } }, json: async (_method: string, path: string) => {
       const source = [...sources].find(([conversationId]) => path.includes(`ba-${conversationId}`))?.[1];
       return source?.calls.flatMap(call => call.options.askUserAnswer ? [
         { kind: 'ask_user_answer', run_id: 'answer-run', data: { tool_call_id: call.options.askUserAnswer.tool_call_id } },
-        { kind: 'run_end', run_id: 'answer-run', status: source.state.status },
       ] : []) ?? [];
     } }) as any;
     engine.blade.connect = async conversationId => {

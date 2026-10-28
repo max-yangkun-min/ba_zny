@@ -77,6 +77,7 @@ export type {
   CreateSessionRequest,
   UpdateSessionConfigurationRequest,
   SessionConfiguration,
+  SessionRunResult,
   McpSourceConfig,
   FileEntry,
   PaginatedSessionsResult,

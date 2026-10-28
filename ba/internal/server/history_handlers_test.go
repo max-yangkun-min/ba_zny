@@ -1122,6 +1122,69 @@ func TestReadableRouteCapturesOwnerForContextRedaction(t *testing.T) {
 			t.Fatalf("user=%s entry=%#v", tc.user, entry)
 		}
 	}
+	for _, user := range []string{"owner", "viewer"} {
+		recorder := httptest.NewRecorder()
+		req := requestForHistory("/api/sessions/s1/runs/done")
+		req.SetPathValue("session_id", "s1")
+		req.SetPathValue("run_id", "done")
+		req.Header.Set("Authorization", "Bearer "+user)
+		handler.RunResultHandler().ServeHTTP(recorder, req)
+		want := http.StatusOK
+		if user == "viewer" {
+			want = http.StatusForbidden
+		}
+		if recorder.Code != want {
+			t.Fatalf("user=%s status=%d body=%s", user, recorder.Code, recorder.Body)
+		}
+	}
+}
+
+func TestRunResultReadsDurableOutcomeOutsideMessageBranch(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, "s1", "workspace"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(workspace, "s1", ".blade", "history")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log := `{"kind":"message","id":"m1","message":{"role":"user","content":"work"}}
+{"kind":"run_end","run_id":"old","status":"completed","output":"done","structured_result":{"result":"report","err_msg":""},"workspace_cwd":"/private"}
+{"kind":"run_start","run_id":"new","run_spec":{"secret":"hidden"}}
+`
+	if err := os.WriteFile(filepath.Join(root, "session.jsonl"), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewHistoryHandler(NewFileHistoryLoader(workspace), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := httptest.NewRecorder()
+	handler.Messages(messages, requestForHistory("/api/sessions/s1/messages"))
+	if messages.Code != http.StatusOK || strings.Contains(messages.Body.String(), "run_end") {
+		t.Fatalf("messages status=%d body=%s", messages.Code, messages.Body)
+	}
+	for _, run := range []string{"old", "new", "missing"} {
+		recorder := httptest.NewRecorder()
+		req := requestForHistory("/api/sessions/s1/runs/" + run)
+		req.SetPathValue("session_id", "s1")
+		req.SetPathValue("run_id", run)
+		handler.RunResult(recorder, req)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("run=%s status=%d body=%s", run, recorder.Code, recorder.Body)
+		}
+		value := decodeResponse(t, recorder)
+		if run != "old" {
+			if value != nil {
+				t.Fatalf("unfinished/missing run=%s result=%v", run, value)
+			}
+			continue
+		}
+		got := value.(map[string]any)
+		if got["status"] != "completed" || got["run_id"] != "old" || got["output"] != "done" || got["structured_result"] == nil || len(got) != 5 {
+			t.Fatalf("result=%v", got)
+		}
+	}
 }
 
 func TestTurnsRetainsPluginEvidenceAcrossPageBoundary(t *testing.T) {

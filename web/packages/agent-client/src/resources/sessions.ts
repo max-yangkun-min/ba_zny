@@ -857,6 +857,11 @@ export class SessionsResource {
     return this.client.json("GET", `/api/sessions/${sessionId}/tasks`)
   }
 
+  /** Durable result for this execution; null until its run_end is committed. Owner only. */
+  getRunResult<T = unknown>(sessionId: string, runId: string): Promise<SessionRunResult<T> | null> {
+    return this.client.json("GET", `/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}`)
+  }
+
   async getSessionTurns(sessionId: string): Promise<TurnProjection[]> {
     const entries = await this.client.json<RawHistoryEntry[]>(
       "GET",
@@ -1339,4 +1344,14 @@ function profileToCreateSessionRequest(profile: SessionProfile): CreateSessionRe
     disable_tools: profile.disableTools ?? null,
     env: profile.env,
   }
+}
+
+
+export interface SessionRunResult<T = unknown> {
+  kind: "run_end"
+  run_id: string
+  status: "completed" | "failed" | "interrupted" | "waiting_for_input"
+  output?: string
+  error?: string
+  structured_result?: T
 }

@@ -470,10 +470,11 @@ export class Engine {
         executionId = delivery.executionId;
       }
       if (!executionId) return false;
+      const result = await this.blade.client(conversation.owner).sessions.getRunResult<LedgerEntry['structured_result']>(conversation.ba_id!, executionId);
+      if (!result) return false;
       entries ??= await this.blade.client(conversation.owner).json<LedgerEntry[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id!)}/messages`);
-      if (!entries.some(entry => entry.kind === 'run_end' && entry.run_id === executionId)) return false;
       if (!this.store.conversation(conversation.id)) return false;
-      this.store.ledger.finish(command.id, executionId, entries);
+      this.store.ledger.finish(command.id, executionId, [...entries, result]);
     }
     return true;
   }
@@ -483,15 +484,15 @@ export class Engine {
     let entries: LedgerEntry[] | undefined;
     for (const command of commands) {
       const payload = JSON.parse(command.payload);
-      if (command.kind === 'answer' && (session.getState().isStreaming || !session.getState().lastRun)) continue;
       const delivery = payload.prepared ? await session.getDelivery(payload.prepared.requestId) : undefined;
       const executionId = command.kind === 'answer' ? await this.questions.executionId(command) : delivery?.executionId;
       if (!executionId || delivery && delivery.queueStatus !== 'consumed') continue;
       this.store.run('UPDATE activity_runs SET execution_id=? WHERE command_id=?', executionId, command.id);
       // Durable run_end is the completion authority; a stop ACK is only a request.
-      if (session.getState().isStreaming || session.getState().status === 'running') continue;
+      const result = await this.blade.client(conversation.owner).sessions.getRunResult<LedgerEntry['structured_result']>(conversation.ba_id, executionId);
+      if (!result) continue;
       entries ??= await this.blade.client(conversation.owner).json<LedgerEntry[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id)}/messages`);
-      this.store.ledger.finish(command.id, executionId, entries);
+      this.store.ledger.finish(command.id, executionId, [...entries, result]);
       this.store.event(conversation.owner);
       if (command.kind === 'result' && this.store.ledger.run(command.id)?.status === 'interrupted') {
         const { prepared: _, ...retry } = payload;

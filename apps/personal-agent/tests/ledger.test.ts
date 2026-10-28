@@ -175,7 +175,7 @@ test('被中断的旧回执保留待收尾，标题失败保持原文且不影�
     s.finish(a.commandId, 'completed', '已安排');
     const reply = s.store.command('alice', s.main.id, 'result', { activityId: a.activityId, content: '旧成果' });
     s.store.run("UPDATE commands SET status='sent',payload=? WHERE id=?", JSON.stringify({ activityId: a.activityId, content: '旧成果', prepared: { requestId: 'reply-request' } }), reply);
-    s.engine.blade.client = () => ({ json: async () => [{ kind: 'run_end', run_id: 'reply-run', status: 'interrupted', output: '' }] }) as any;
+    s.engine.blade.client = () => ({ sessions: { getRunResult: async () => ({ kind: 'run_end', run_id: 'reply-run', status: 'interrupted', output: '' }) }, json: async () => [] }) as any;
     await (s.engine as any).settleLedger(s.store.conversation(s.main.id), { getState: () => ({ status: 'completed', isStreaming: false }), getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: 'reply-run' }) });
     const retried = s.store.all<{ payload: string }>("SELECT payload FROM commands WHERE kind='result' AND status='pending'");
     assert.equal(retried.length, 1); assert.equal(JSON.parse(retried[0].payload).activityId, a.activityId);
@@ -260,7 +260,7 @@ test('停止 worker 等待真实终止记录，保留已执行步骤后再释放
     let ended = false, released = 0;
     const session = { getState: () => ({ isStreaming: !ended, status: ended ? 'interrupted' : 'running', queue: { items: [] } }), stop: async () => ({ status: 'stopping' }), getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: 'worker-run' }), dispose: () => { released++; } };
     s.engine.blade.connect = async () => session as unknown as AgentSession;
-    s.engine.blade.client = () => ({ json: async () => ended ? [{ kind: 'message', input_run_id: 'worker-run', message: { role: 'assistant', tool_calls: [{ id: 'checked-source', function: { arguments: '{"description":"核查官方来源"}' } }] } }, { kind: 'run_end', run_id: 'worker-run', status: 'interrupted' }] : [] }) as any;
+    s.engine.blade.client = () => ({ sessions: { getRunResult: async () => ended ? { kind: 'run_end', run_id: 'worker-run', status: 'interrupted' } : null }, json: async () => ended ? [{ kind: 'message', input_run_id: 'worker-run', message: { role: 'assistant', tool_calls: [{ id: 'checked-source', function: { arguments: '{"description":"核查官方来源"}' } }] } }] : [] }) as any;
     s.engine.delegation.stop('alice', task.id);
     await (s.engine as any).process(s.store.conversation(worker.id));
     assert.equal(s.store.task('alice', task.id)!.status, 'stopping'); assert.equal(released, 0);
@@ -270,5 +270,35 @@ test('停止 worker 等待真实终止记录，保留已执行步骤后再释放
     const activityId = s.store.ledger.run(command.id)!.activity_id;
     assert.deepEqual(s.store.ledger.steps('alice', activityId).map(step => step.description), ['核查官方来源']);
     assert.equal(s.store.ledger.activity('alice', activityId)!.status, 'stopped');
+  } finally { s.close(); }
+});
+
+
+test('消息接口不含 run_end，持久结果仍能在重启及新执行期间准确结算旧活动', async () => {
+  const s = setup(); try {
+    const a = s.input('旧活动');
+    s.store.run("UPDATE commands SET status='sent',payload=? WHERE id=?", JSON.stringify({ prepared: { requestId: a.requestId } }), a.commandId);
+    const reopened = new Store(s.store.directory, s.engine.config);
+    const engine = new Engine(reopened, s.engine.config); engine.wake = () => {};
+    try {
+      let result: LedgerEntry | null = null;
+      engine.blade.client = () => ({
+        sessions: { getRunResult: async (sessionId: string, runId: string) => {
+          assert.equal(sessionId, 'main-ba'); assert.equal(runId, a.executionId);
+          return result;
+        } },
+        json: async () => [{ kind: 'message', input_run_id: a.executionId, message: { role: 'assistant', tool_calls: [{ id: 'tool', function: { arguments: '{"description":"核查资料"}' } }] } }],
+      }) as any;
+      const session = { getState: () => ({ status: 'running', isStreaming: true }), getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: a.executionId }) };
+      const settle = () => (engine as any).settleLedger(reopened.conversation(s.main.id), session);
+      await settle();
+      assert.equal(reopened.ledger.activity('alice', a.activityId)!.status, 'running', '未收到持久结果不得提前完成');
+      result = { kind: 'run_end', run_id: a.executionId, status: 'completed', output: '已完成旧活动' };
+      await settle(); await settle();
+      const activity = reopened.ledger.activity('alice', a.activityId)!;
+      assert.equal(activity.status, 'succeeded');
+      assert.equal(activity.markdown, '已完成旧活动');
+      assert.equal(reopened.ledger.steps('alice', a.activityId).length, 1);
+    } finally { engine.close(); reopened.close(); }
   } finally { s.close(); }
 });

@@ -772,6 +772,49 @@ func (h *HistoryHandler) readable(next http.Handler) http.Handler {
 	return auth.RequireReadableSession(h.Auth, h.Database, next)
 }
 
+// RunResultHandler exposes durable outcomes only to the session owner.
+func (h *HistoryHandler) RunResultHandler() http.Handler {
+	return auth.RequireOwnedSession(h.Auth, h.Database, http.HandlerFunc(h.RunResult))
+}
+
+// RunResult is independent of the active branch and of any newer execution.
+func (h *HistoryHandler) RunResult(w http.ResponseWriter, r *http.Request) {
+	snapshot, ok := h.load(w, r)
+	if !ok {
+		return
+	}
+	runID := r.PathValue("run_id")
+	if runID == "" {
+		writeHistoryJSON(w, http.StatusBadRequest, map[string]string{"detail": "invalid run id"})
+		return
+	}
+	for i := len(snapshot.Entries) - 1; i >= 0; i-- {
+		entry := snapshot.Entries[i]
+		if entry.Kind != "run_end" {
+			continue
+		}
+		var id string
+		if err := json.Unmarshal(entry.Extra["run_id"], &id); err != nil || id != runID {
+			continue
+		}
+		value, err := entryMap(entry)
+		if err != nil {
+			historyError(w, err)
+			return
+		}
+		// Do not expose frozen inputs, workspace paths or internal control fields.
+		result := map[string]any{}
+		for _, key := range []string{"kind", "run_id", "status", "output", "error", "structured_result"} {
+			if field, exists := value[key]; exists {
+				result[key] = field
+			}
+		}
+		writeHistoryJSON(w, http.StatusOK, result)
+		return
+	}
+	writeHistoryJSON(w, http.StatusOK, nil)
+}
+
 // Messages serves GET /api/sessions/{session_id}/messages.
 func (h *HistoryHandler) Messages(w http.ResponseWriter, r *http.Request) {
 	if checker, ok := h.loader.(workspaceVersionLoader); ok {
