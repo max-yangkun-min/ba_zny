@@ -59,11 +59,11 @@ export interface Goal extends z.output<typeof goalInput> {
   summary: string | null; summary_updated_at: string | null; summary_event_sequence: number | null;
 }
 export interface GoalSource {
-  origin: 'user' | 'ai'; actor: 'main' | 'proactive' | 'display'; conversationId: string | null;
+  origin: 'user' | 'ai'; actor: 'user' | 'main' | 'proactive' | 'display'; conversationId: string | null;
 }
 export interface GoalEvent {
   sequence: number; goalId: string; kind: 'change' | 'activity' | 'observation' | 'action'; summary: string;
-  origin: 'user' | 'ai'; actor: 'main' | 'proactive' | 'display'; at: string;
+  origin: 'user' | 'ai'; actor: GoalSource['actor']; at: string;
   before: z.output<typeof goalFields> | null; after: z.output<typeof goalFields> | null;
   tasks: Task[]; files: Attachment[]; messages: { sequence: number; preview: string }[];
   title: string | null; sources: z.output<typeof observationInput>['sources']; action: GoalAction | null;
@@ -224,7 +224,7 @@ export class Goals {
   }
   private record(owner: string, goalId: string, kind: GoalEvent['kind'], source: GoalSource, summary: string, before: GoalEvent['before'], after: GoalEvent['after'], references: GoalReferences = { taskIds: [], messageSequences: [], fileIds: [] }) {
     const text = z.string().trim().min(1).max(4000).parse(summary);
-    const origin = source.actor === 'main' ? source.origin : 'ai';
+    const origin = source.actor === 'user' ? 'user' : source.actor === 'main' ? source.origin : 'ai';
     const result = this.store.run('INSERT INTO goal_events(owner,goal_id,kind,origin,actor,conversation_id,summary,before_snapshot,after_snapshot,refs,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', owner, goalId, kind, origin, source.actor, source.conversationId, text, before ? JSON.stringify(before) : null, after ? JSON.stringify(after) : null, JSON.stringify(references), now());
     const sequence = Number(result.lastInsertRowid);
     if (kind === 'change') this.store.work.record(owner, `goal:${goalId}`, 'goal', { goalId, title: after!.title, status: after!.status, origin, summary: text, before, after, eventSequence: sequence });

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronRight, CircleDot, Eye, FileText, MoreHorizontal, Pencil, Plus, Sparkles, X } from 'lucide-react';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@blade-hq/ui/components/dropdown-menu';
 import { api } from './api';
@@ -18,6 +18,9 @@ export default function Goals({ onArrange, onTask, onPreview }: { onArrange: (te
   const [selected, setSelected] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const goals = useQuery({ queryKey: ['goals', 'list'], queryFn: () => api.goals.list.query({ includeArchived: true }) });
+  const client = useQueryClient();
+  const completion = useMutation({ mutationFn: (input: { id: string; completed: boolean }) => api.goals.setCompleted.mutate(input),
+    onSuccess: () => client.invalidateQueries({ queryKey: ['goals'] }) });
   const current = goals.data?.find(goal => goal.id === selected);
   const opener = useRef<HTMLButtonElement | null>(null);
   const close = () => { setSelected(null); opener.current?.focus(); };
@@ -28,11 +31,14 @@ export default function Goals({ onArrange, onTask, onPreview }: { onArrange: (te
       <nav className="goals-filters" aria-label="目标筛选">{([['active', '关注中'], ['completed', '已完成'], ['all', '全部']] as const).map(([key, label]) => <button key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}</nav>
       {goals.isPending && <p className="goal-empty" role="status">正在加载…</p>}
       {goals.error && <div className="goal-empty" role="alert"><p>目标加载失败</p><button onClick={() => void goals.refetch()}>重试</button></div>}
+      {completion.error && <p className="goal-empty error" role="alert">目标状态更新失败：{completion.error.message}</p>}
       {items?.length === 0 && <div className="goal-empty">{!goals.data?.length ? '还没有目标。' : '暂无这个状态的目标。'}</div>}
-      <div className="goals-rows">{items?.map(goal => <button key={goal.id} className={`goal-row ${selected === goal.id ? 'selected' : ''}`} aria-expanded={selected === goal.id} aria-controls="goal-detail" onClick={event => { opener.current = event.currentTarget; setSelected(goal.id); }}>
-        <span className={`goal-marker ${goal.status}`} aria-hidden="true">{goal.status === 'completed' && <Check size={12} />}</span>
+      <div className="goals-rows">{items?.map(goal => <div key={goal.id} className={`goal-row ${selected === goal.id ? 'selected' : ''}`} aria-busy={completion.isPending && completion.variables?.id === goal.id}>
+        <input type="checkbox" className={`goal-marker ${goal.status}`} checked={goal.status === 'completed'} disabled={completion.isPending || goal.status === 'archived'} aria-label={`${goal.status === 'completed' ? '恢复关注' : '完成目标'}：${goal.title}`} title={goal.status === 'archived' ? '已归档的目标请先恢复后再操作' : goal.status === 'completed' ? '取消完成，恢复关注' : '标记为已完成'} onChange={event => completion.mutate({ id: goal.id, completed: event.currentTarget.checked })} />
+        <button type="button" className="goal-open" aria-expanded={selected === goal.id} aria-controls="goal-detail" onClick={event => { opener.current = event.currentTarget; setSelected(goal.id); }}>
         <span className="goal-row-content"><strong>{goal.title}</strong><span className="goal-row-summary">{goal.summary || goal.description}</span>{filter === 'all' && <small>{statuses[goal.status]}</small>}</span>
-      </button>)}</div>
+        </button>
+      </div>)}</div>
     </section>
     {current && <GoalDetail key={current.id} goal={current} onClose={close} onArrange={onArrange} onTask={onTask} onPreview={onPreview} />}
     {showCreate && <Modal title="创建目标" className="goal-create-dialog" onClose={() => setShowCreate(false)}>

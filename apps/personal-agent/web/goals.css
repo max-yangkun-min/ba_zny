@@ -8,3 +8,8 @@
 .goal-create-start { display:flex; align-items:center; justify-content:center; gap:9px; width:100%; min-height:44px; margin-top:22px; padding:10px 18px; border-radius:999px; background:var(--color-accent); color:#202634; font-size:14px; font-weight:500; transition:filter .15s ease; }
 .goal-create-start:hover { filter:brightness(1.08); }
 .goal-create-start:focus-visible { outline:2px solid var(--color-accent); outline-offset:4px; }
+
+input.goal-marker { appearance:auto; accent-color:#a5bedf; cursor:pointer; margin:5px 0 0; }
+input.goal-marker:disabled { cursor:default; opacity:.5; }
+input.goal-marker:focus-visible { outline:2px solid #a5bedf; outline-offset:4px; }
+.goal-open { flex:1; min-width:0; text-align:left; border-radius:6px; }

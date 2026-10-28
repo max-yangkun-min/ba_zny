@@ -204,6 +204,13 @@ export function createRouter(engine: Engine) {
       configure: administrator.input(proactiveInterval).mutation(({ input }) => engine.proactive.settings.configure(input.intervalMinutes)),
     }),
     goals: t.router({
+      setCompleted: authenticated.input(z.object({ id: z.uuid(), completed: z.boolean() }).strict()).mutation(({ ctx, input }) => engine.store.transaction(() => {
+        const goal = engine.store.get<{ status: string }>('SELECT status FROM goals WHERE owner=? AND id=?', ctx.owner, input.id);
+        if (!goal) throw new TRPCError({ code: 'NOT_FOUND', message: '目标不存在' });
+        if (goal.status === 'archived') throw new TRPCError({ code: 'BAD_REQUEST', message: '已归档的目标请先恢复后再操作' });
+        return engine.goals.update(ctx.owner, input.id, { status: input.completed ? 'completed' : 'active' },
+          { origin: 'user', actor: 'user', conversationId: null }, input.completed ? '用户勾选完成目标' : '用户取消完成，恢复关注目标');
+      })),
       artifacts: authenticated.input(z.object({ id: z.uuid() })).query(({ ctx, input }) => engine.goals.artifacts(ctx.owner, input.id)),
       list: authenticated.input(z.object({ includeArchived: z.boolean().default(false) }).default({ includeArchived: false })).query(({ ctx, input }) => engine.goals.list(ctx.owner, input.includeArchived)),
       timeline: authenticated.input(z.object({ id: z.uuid(), before: z.number().int().positive().optional() })).query(({ ctx, input }) => engine.goals.timeline(ctx.owner, input.id, input.before)),
