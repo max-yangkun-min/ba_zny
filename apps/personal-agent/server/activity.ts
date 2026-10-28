@@ -9,8 +9,11 @@ export function describeActivity(state: Pick<SessionState, 'status' | 'connectio
   if (state.status !== 'running' && !state.isStreaming) return { phase: 'idle', description: '' };
   const latest = state.messages.at(-1);
   const turnStart = state.messages.findLastIndex(message => message.role === 'user');
+  const turnMessages = state.messages.slice(turnStart + 1);
+  // Keep the work animation between tools until this turn ends.
+  const hasTools = turnMessages.some(message => message.tool_calls?.length);
   let latestDescription: string | undefined;
-  for (const message of state.messages.slice(turnStart + 1).reverse()) {
+  for (const message of turnMessages.reverse()) {
     for (const tool of [...(message.tool_calls ?? [])].reverse()) {
       try {
         const args = JSON.parse(tool.arguments);
@@ -40,5 +43,5 @@ export function describeActivity(state: Pick<SessionState, 'status' | 'connectio
   else if (/Read|读取/i.test(name + description)) label = /幻灯片|PPT|演示/i.test(description) ? '正在读取幻灯片资料' : '正在阅读资料';
   else if (/HTML|幻灯片|PPT/i.test(description)) label = '正在制作幻灯片';
   else if (/Write|Edit|写入|生成|制作|修改/i.test(name + description)) label = '正在整理文件';
-  return { phase: 'working', description: label, detail: latestDescription, animation: pending.length ? 'working' : 'thinking' };
+  return { phase: 'working', description: label, detail: latestDescription, animation: hasTools ? 'working' : 'thinking' };
 }

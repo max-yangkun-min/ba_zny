@@ -5,6 +5,26 @@ import { describeActivity } from '../server/activity.js';
 import { activityConversation } from '../web/activity.js';
 const state = (toolStatus: string) => ({ status: 'running', connection: 'connected', isStreaming: true, queue: { session_id: 'main', revision: 1, pause_reason: null, items: [], paused: false }, messages: [{ role: 'assistant', content: '', tool_calls: [{ id: 'tool', name: 'Bash', status: toolStatus, arguments: JSON.stringify({ description: '生成 HTML 幻灯片' }) }] }] }) as Pick<SessionState, 'status' | 'connection' | 'isStreaming' | 'messages' | 'queue'>;
 
+test('本轮调用工具后持续显示工作动画，工具间隙不切回思考', () => {
+  const current = state('pending');
+  current.messages[0].tool_calls![0].arguments = '{}';
+  assert.equal(describeActivity({ ...current, messages: [] }).animation, 'thinking');
+  for (const status of ['pending', 'done', 'error', 'cancelled'] as const) {
+    current.messages[0].tool_calls![0].status = status;
+    assert.equal(describeActivity(current).animation, 'working');
+  }
+  current.messages.push({ role: 'assistant', content: '' } as SessionState['messages'][number]);
+  assert.equal(describeActivity(current).animation, 'working');
+  current.messages.push(...state('pending').messages);
+  assert.equal(describeActivity(current).animation, 'working');
+  for (const status of ['completed', 'failed', 'interrupted', 'waiting_for_input'] as const) {
+    assert.equal(describeActivity({ ...current, status, isStreaming: false }).animation, undefined);
+  }
+  assert.equal(describeActivity({ ...current, connection: 'reconnecting' }).animation, undefined);
+  current.messages.push({ role: 'user', content: '继续' } as SessionState['messages'][number]);
+  assert.equal(describeActivity(current).animation, 'thinking');
+});
+
 test('已结束的工具不再显示为当前动作，完成、等待和断线不显示工作动画', () => {
   assert.equal(describeActivity(state('pending')).description, '正在制作幻灯片');
   const parallel = state('pending');
