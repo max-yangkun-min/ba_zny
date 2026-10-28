@@ -12,6 +12,7 @@ import { ScheduleError } from './schedules.js';
 import { availableModels, REASONING_LEVELS } from './model-settings.js';
 import { QuestionError } from './questions.js';
 import { currentManagedAuthorization, FEISHU_CONNECTOR, managedPushEndpoints } from './managed-push.js';
+import { titleInput } from './title-input.js';
 
 export interface Context { owner?: string; engine: Engine }
 const t = initTRPC.context<Context>().create({ sse: { ping: { enabled: true, intervalMs: 10000 }, client: { reconnectAfterInactivityMs: 25000 } } });
@@ -264,12 +265,13 @@ export function createRouter(engine: Engine) {
       if (questionId) return questionResult(() => engine.questions.queueAnswer(ctx.owner, questionId, { selections: {}, custom: { 0: input.content.trim() || '请参考我附上的文件。' } }, { requestId: input.requestId, content: input.content, attachments }));
       const main = store.main(ctx.owner);
       store.transaction(() => {
+        const titleContent = titleInput(store, ctx.owner, { ...input, attachments });
         store.run("UPDATE messages SET delivery='sent' WHERE id IN (SELECT json_extract(payload,'$.messageId') FROM commands WHERE conversation_id=? AND kind='user' AND status='pending' AND json_type(payload,'$.prepared') IS NULL)", main.id);
         store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND kind='user' AND status='pending' AND json_type(payload,'$.prepared') IS NULL", main.id);
         store.insertMessage(ctx.owner, 'user', input.content, attachments, { messageId: input.requestId, replyTo: input.replyTo });
         const commandId = store.command(ctx.owner, main.id, 'user', { content: input.content, attachments: input.attachments, messageId: input.requestId, replyTo: input.replyTo });
         const title = store.createConversation(ctx.owner, '活动标题', null, 'title');
-        store.command(ctx.owner, title.id, 'instruction', { content: input.content || attachments.map(f => f.name).join('、'), titleFor: store.ledger.run(commandId)!.activity_id });
+        store.command(ctx.owner, title.id, 'instruction', { content: titleContent, titleFor: store.ledger.run(commandId)!.activity_id });
         store.event(ctx.owner);
       });
       engine.wake(); return { messageId: input.requestId };
