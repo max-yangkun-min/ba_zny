@@ -8,6 +8,7 @@ import type { AgentSession, BladeClient } from '@blade-hq/agent-client';
 import { Store, type ConversationRow } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 import { conversationTools } from '../server/tools.js';
+import { PUSH_TITLE_PROMPT } from '../server/title-prompt.js';
 import type { LedgerEntry } from '../server/ledger.js';
 import { createRouter } from '../server/router.js';
 import { testConfig, TEST_BA_URL } from './support.js';
@@ -260,6 +261,33 @@ test('标题单次调用 LLM，不连接 BA 会话', async () => {
     assert.equal(s.store.conversation(title.id)!.ba_id, null);
     assert.equal(s.store.ledger.activity('alice', a.activityId)!.title, '维护 prodapp 服务');
     assert.equal(s.store.ledger.summaries('alice')[0].titlePending, false);
+  } finally { s.close(); }
+});
+
+test('推送活动使用推送标题提示词，不沿用来源编号', async () => {
+  const s = setup(); try {
+    const a = s.input('外部事件');
+    const title = s.store.createConversation('alice', '标题', null, 'title');
+    s.store.command('alice', title.id, 'instruction', { titleFor: a.activityId, content: '<pushed_events count="1">\n- 飞书私聊（message.personal）：周报写完了吗\n</pushed_events>', prompt: 'push' });
+    let system = '';
+    s.engine.blade.client = () => ({ llm: { chat: { completions: { create: async (request: any) => {
+      system = request.messages[0].content;
+      return completion({ title: '汪从武询问周报进度', showInActivities: true });
+    } } } } }) as any;
+    await (s.engine as any).process(title);
+    assert.equal(system, PUSH_TITLE_PROMPT);
+    assert.equal(s.store.ledger.activity('alice', a.activityId)!.title, '汪从武询问周报进度');
+  } finally { s.close(); }
+});
+
+test('推送标题材料不完整时不按片段隐藏活动', async () => {
+  const s = setup(); try {
+    const a = s.input('外部事件');
+    const title = s.store.createConversation('alice', '标题', null, 'title');
+    s.store.command('alice', title.id, 'instruction', { titleFor: a.activityId, content: '<pushed_events count="1">\n- 飞书群聊（message.personal_digest）：例行进展…（已截断）\n</pushed_events>', prompt: 'push', keepListed: true });
+    s.engine.blade.client = () => ({ llm: { chat: { completions: { create: async () => completion({ title: '飞书群消息汇总', showInActivities: false }) } } } }) as any;
+    await (s.engine as any).process(title);
+    assert.equal(s.store.get<{ listed: number }>('SELECT listed FROM activity_threads WHERE id=?', a.activityId)!.listed, 1);
   } finally { s.close(); }
 });
 

@@ -222,7 +222,7 @@ test('a push is queued as an instruction for the owner assistant', async () => {
     await app.inject({ method: 'POST', url: `/api/push/${created.token}`, payload: body({ content: '构建失败' }) });
     routePending(store, engine);
     const queued = store.all<{ content: string; conversation_id: string }>(
-      "SELECT json_extract(payload,'$.contextAttachments[0]') content,conversation_id FROM commands WHERE kind='instruction'");
+      "SELECT json_extract(payload,'$.contextAttachments[0]') content,conversation_id FROM commands WHERE kind='instruction' AND json_extract(payload,'$.titleFor') IS NULL");
     assert.equal(queued.length, 1);
     assert.match(queued[0].content, /外部事件推送/);
     assert.match(queued[0].content, /构建失败/);
@@ -239,10 +239,10 @@ test('the same push delivered twice wakes the assistant once', async () => {
     const url = `/api/push/${created.token}`;
     await app.inject({ method: 'POST', url, payload: body() });
     routePending(store, engine);
-    const afterFirst = store.get<{ n: number }>("SELECT count(*) n FROM commands WHERE kind='instruction'")!.n;
+    const afterFirst = store.get<{ n: number }>("SELECT count(*) n FROM commands WHERE kind='instruction' AND json_extract(payload,'$.titleFor') IS NULL")!.n;
     await app.inject({ method: 'POST', url, payload: body() });
     assert.equal(afterFirst, 1);
-    assert.equal(store.get<{ n: number }>("SELECT count(*) n FROM commands WHERE kind='instruction'")!.n, 1);
+    assert.equal(store.get<{ n: number }>("SELECT count(*) n FROM commands WHERE kind='instruction' AND json_extract(payload,'$.titleFor') IS NULL")!.n, 1);
   } finally { await cleanup(); }
 });
 
@@ -260,7 +260,7 @@ test('one source burst is delivered as a single instruction', async () => {
     assert.deepEqual(response.json(), { stored: 2, duplicates: 0, skipped: 0 });
     routePending(store, engine);
     const queued = store.all<{ content: string }>(
-      "SELECT json_extract(payload,'$.contextAttachments[0]') content FROM commands WHERE kind='instruction'");
+      "SELECT json_extract(payload,'$.contextAttachments[0]') content FROM commands WHERE kind='instruction' AND json_extract(payload,'$.titleFor') IS NULL");
     assert.equal(queued.length, 1);
     assert.match(queued[0].content, /第一条/);
     assert.match(queued[0].content, /第二条/);
@@ -281,7 +281,7 @@ test('two sources are delivered as separate instructions', async () => {
     });
     routePending(store, engine);
     const sources = store.all<{ content: string }>(
-      "SELECT json_extract(payload,'$.contextAttachments[0]') content FROM commands WHERE kind='instruction'")
+      "SELECT json_extract(payload,'$.contextAttachments[0]') content FROM commands WHERE kind='instruction' AND json_extract(payload,'$.titleFor') IS NULL")
       .map(row => JSON.parse(row.content).data.events[0].source);
     assert.deepEqual(sources.sort(), ['ci', 'monitor']);
   } finally { await cleanup(); }
@@ -294,7 +294,7 @@ test('one owner push does not wake another owner assistant', async () => {
     await app.inject({ method: 'POST', url: `/api/push/${created.token}`, payload: body() });
     routePending(store, engine);
     const mine = store.get<{ n: number }>(
-      "SELECT count(*) n FROM commands WHERE owner='u1' AND kind='instruction'")!.n;
+      "SELECT count(*) n FROM commands WHERE owner='u1' AND kind='instruction' AND json_extract(payload,'$.titleFor') IS NULL")!.n;
     const theirs = store.get<{ n: number }>(
       "SELECT count(*) n FROM commands WHERE owner='u2' AND kind='instruction'")!.n;
     assert.equal(mine, 1);
@@ -339,7 +339,7 @@ test('事件通知带上“默认不打扰”的默认值', async () => {
     await app.inject({ method: 'POST', url: `/api/push/${created.token}`, payload: body() });
     routePending(store, engine);
     const queued = store.get<{ content: string }>(
-      "SELECT json_extract(payload,'$.contextAttachments[0]') content FROM commands WHERE kind='instruction'")!;
+      "SELECT json_extract(payload,'$.contextAttachments[0]') content FROM commands WHERE kind='instruction' AND json_extract(payload,'$.titleFor') IS NULL")!;
     assert.match(queued.content, /默认不要打扰用户/);
     assert.match(queued.content, /只有真正紧急的事态才发消息/);
   } finally { await cleanup(); }
@@ -370,10 +370,18 @@ test('separate requests wait for the batch window and enqueue together atomicall
     assert.equal(store.pendingPushes('u1').length, 2, 'failed enqueue must roll back routing');
     store.run('DROP TRIGGER reject_push_command');
     engine.wake();
-    const commands = store.all<{ payload: string }>('SELECT payload FROM commands');
+    const commands = store.all<{ payload: string }>("SELECT payload FROM commands WHERE json_extract(payload,'$.titleFor') IS NULL");
     assert.equal(commands.length, 1);
     assert.equal(JSON.parse(commands[0].payload).contextAttachments[0].data.events.length, 2);
     assert.equal(store.pendingPushes('u1').length, 0);
+    // The activity gets a model title from its events instead of the push source ID.
+    const titles = store.all<{ payload: string }>("SELECT payload FROM commands WHERE json_extract(payload,'$.titleFor') IS NOT NULL").map(row => JSON.parse(row.payload));
+    assert.equal(titles.length, 1);
+    assert.equal(titles[0].prompt, 'push');
+    assert.equal(titles[0].keepListed, false);
+    assert.match(titles[0].content, /<pushed_events count="2">/);
+    assert.match(titles[0].content, /一条外部事件/);
+    assert.ok(store.ledger.activity('u1', titles[0].titleFor));
   } finally { await cleanup(); }
 });
 
@@ -402,7 +410,7 @@ for (const [name, content, count] of [['ASCII', 'a'.repeat(64000), 16], ['JSON e
       assert.equal(response.statusCode, 200);
       assert.equal(response.json().stored, count);
       routePending(store, engine);
-      const commands = store.all<{ payload: string }>('SELECT payload FROM commands ORDER BY rowid');
+      const commands = store.all<{ payload: string }>("SELECT payload FROM commands WHERE json_extract(payload,'$.titleFor') IS NULL ORDER BY rowid");
       assert.ok(commands.length > 1);
       for (const command of commands) {
         const payload = JSON.parse(command.payload);

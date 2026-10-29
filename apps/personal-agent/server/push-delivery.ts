@@ -84,3 +84,25 @@ export function planPushes(
   }
   return planned;
 }
+
+const PUSH_TITLE_EVENTS = 10;
+const PUSH_TITLE_CONTENT = 300;
+
+/**
+ * Material for the activity title of one push turn; never instructions.
+ * complete is false when events or content were cut: the model then saw only
+ * part of the batch, so it must not hide the activity on that basis.
+ */
+export function pushTitleInput(turn: PushTurn): { content: string; complete: boolean } {
+  const events = (turn.contextAttachments[0]?.data as { events?: PushEventData[] } | undefined)?.events ?? [];
+  let complete = events.length <= PUSH_TITLE_EVENTS;
+  const lines = events.slice(0, PUSH_TITLE_EVENTS).map(event => {
+    const where = event.platform === 'feishu' ? (event.chatType === 'p2p' ? '飞书私聊' : event.chatType === 'group' ? '飞书群聊' : '飞书') : event.platform;
+    const flags = [event.type, event.mentionsMe ? '@了用户' : ''].filter(Boolean).join('，');
+    const cut = event.content.length > PUSH_TITLE_CONTENT;
+    if (cut) complete = false;
+    return `- ${where}（${flags}）：${event.content.slice(0, PUSH_TITLE_CONTENT)}${cut ? '…（已截断）' : ''}`;
+  });
+  if (events.length > PUSH_TITLE_EVENTS) lines.push(`- 另有 ${events.length - PUSH_TITLE_EVENTS} 条`);
+  return { content: `<pushed_events count="${events.length}">\n${lines.join('\n')}\n</pushed_events>`, complete };
+}

@@ -1,11 +1,11 @@
-import { TITLE_PROMPT } from './title-prompt.js';
+import { PUSH_TITLE_PROMPT, TITLE_PROMPT } from './title-prompt.js';
 import { captureConnectorRecovery, reconcileConnectorRecoveries } from './connector-recovery.js';
 import type { LedgerEntry } from './ledger.js';
 import { Proactive } from './proactive.js';
 import { Goals, ACTION_ID_HINT } from './goals.js';
 import { Schedules } from "./schedules.js";
 import type { AgentSession, PreparedSend, ContextAttachment } from '@blade-hq/agent-client';
-import { planPushes } from './push-delivery.js';
+import { planPushes, pushTitleInput } from './push-delivery.js';
 import { conversationTools } from './tools.js';
 import { BladeRuntime } from './blade.js';
 import { Store, type ConversationRow, type CommandRow } from './store.js';
@@ -143,7 +143,15 @@ export class Engine {
         if (!this.store.conversation(conversationId)) continue;
         this.store.transaction(() => {
           this.store.markPushesRouted(turn.eventIds, turn.batchKey, `外部推送：${turn.source}`);
-          this.store.command(owner, conversationId, 'instruction', { content: turn.notice, pushSource: turn.source, contextAttachments: turn.contextAttachments });
+          const commandId = this.store.command(owner, conversationId, 'instruction', { content: turn.notice, pushSource: turn.source, contextAttachments: turn.contextAttachments });
+          // Name the activity from its events like user input; the push source
+          // is an internal ID and stays only as the initial fallback title.
+          const activityId = this.store.ledger.run(commandId)?.activity_id;
+          if (activityId) {
+            const title = this.store.createConversation(owner, '活动标题', null, 'title');
+            const material = pushTitleInput(turn);
+            this.store.command(owner, title.id, 'instruction', { content: material.content, titleFor: activityId, prompt: 'push', keepListed: !material.complete });
+          }
         });
         this.store.event(owner, 'channel');
         this.store.debug(owner, conversationId, 'push_received', {
@@ -166,13 +174,13 @@ export class Engine {
     try {
       const options = await this.modelSettings.sendOptions(conversation.owner);
       const result = await this.blade.client(conversation.owner).llm.chat.completions.create({
-        model: options.model!, messages: [{ role: 'system', content: TITLE_PROMPT }, { role: 'user', content: payload.content }],
+        model: options.model!, messages: [{ role: 'system', content: payload.prompt === 'push' ? PUSH_TITLE_PROMPT : TITLE_PROMPT }, { role: 'user', content: payload.content }],
         tools: [{ type: 'function', function: { name: 'record_activity_title', description: '提交标题及是否列为独立事项的判断', parameters: { type: 'object', properties: { title: { type: 'string', minLength: 1, maxLength: 120 }, showInActivities: { type: 'boolean' } }, required: ['title', 'showInActivities'], additionalProperties: false } } }],
       });
       const calls = result.choices[0]?.message.tool_calls;
       if (calls?.length !== 1 || calls[0].function.name !== 'record_activity_title') throw new Error('模型未提交标题工具调用');
       const title = activityTitle.parse(JSON.parse(calls[0].function.arguments));
-      this.store.run('UPDATE activity_threads SET title=?,listed=? WHERE owner=? AND id=?', title.title, Number(title.showInActivities), conversation.owner, payload.titleFor);
+      this.store.run('UPDATE activity_threads SET title=?,listed=? WHERE owner=? AND id=?', title.title, Number(title.showInActivities || payload.keepListed === true), conversation.owner, payload.titleFor);
     } catch (error) {
       if (this.store.conversation(conversation.id)) this.store.debug(conversation.owner, conversation.id, 'title_error', { message: this.safeError(error) });
     } finally {
