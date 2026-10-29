@@ -87,3 +87,20 @@ test('长报告不撑满上下文，最新对话优先，本轮输入与附件�
     assert.match(titleInput(s.store, 'bob', { content: '', attachments: [{ id: 'x', name: '资料.pdf', mime: 'application/pdf', size: 1 }] }), /（无上文）[\s\S]*（无文字输入）[\s\S]*资料.pdf/);
   } finally { s.close(); }
 });
+
+
+test('标题动效状态按所属用户与标题命令推导，结束后不再扫光', async () => {
+  const s = setup();
+  try {
+    await s.caller.send({ requestId: crypto.randomUUID(), content: '查苹果新品', attachments: [] });
+    const summary = () => s.store.ledger.summaries('alice')[0];
+    assert.equal(summary().titlePending, true);
+    assert.equal(s.store.ledger.summaries('bob').length, 0);
+    const command = s.store.get<{ id: string }>("SELECT q.id FROM commands q JOIN conversations c ON c.id=q.conversation_id WHERE c.role='title'")!;
+    for (const status of ['sent', 'finished', 'cancelled']) {
+      s.store.run('UPDATE commands SET status=? WHERE id=?', status, command.id);
+      assert.equal(summary().titlePending, status === 'sent');
+    }
+    assert.equal(summary().title, '查苹果新品');
+  } finally { s.close(); }
+});

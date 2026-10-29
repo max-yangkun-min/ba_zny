@@ -139,9 +139,10 @@ export class Ledger {
     return { total, items: this.summaries(owner, offset, limit, query) };
   }
   summaries(owner: string, offset = 0, limit = 100, query = '') {
+    const pendingTitles = new Set(this.store.all<{ activityId: string }>("SELECT json_extract(q.payload,'$.titleFor') AS activityId FROM commands q JOIN conversations c ON c.id=q.conversation_id WHERE q.owner=? AND c.role='title' AND q.status IN ('pending','sent')", owner).map(row => row.activityId));
     return this.store.all<{ id: string; title: string; created_at: string }>('SELECT id,title,created_at FROM activity_threads WHERE owner=? AND listed=1 AND title LIKE ? ORDER BY created_at DESC,id LIMIT ? OFFSET ?', owner, `%${query}%`, limit, offset).map(row => {
       const runs = this.runs(owner, row.id);
-      return { id: row.id, title: row.title, status: this.status(runs), taskIds: [...new Set(runs.flatMap(r => r.task_id ? [r.task_id] : []))], createdAt: row.created_at, updatedAt: row.created_at };
+      return { id: row.id, title: row.title, titlePending: pendingTitles.has(row.id), status: this.status(runs), taskIds: [...new Set(runs.flatMap(r => r.task_id ? [r.task_id] : []))], createdAt: row.created_at, updatedAt: row.created_at };
     });
   }
   steps(owner: string, activityId: string): WorkStep[] {

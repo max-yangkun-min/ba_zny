@@ -73,4 +73,4 @@ export interface WorkActivity {
   taskIds: string[]; messageSequences: number[]; stepIds: number[]; fileIds: string[];
   createdAt: string; updatedAt: string;
 }
-export type WorkSummary = Omit<WorkActivity, 'markdown' | 'stepIds' | 'messageSequences' | 'fileIds'>;
+export type WorkSummary = Omit<WorkActivity, 'markdown' | 'stepIds' | 'messageSequences' | 'fileIds'> & { titlePending?: boolean };

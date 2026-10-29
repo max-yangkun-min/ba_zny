@@ -525,3 +525,24 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .preview-content video { max-height:100%; }
 
 .preview-content .empty { color:hsl(var(--muted-foreground)); }
+
+/* Keep the temporary title legible while the final title is being prepared. */
+.activity-row strong.activity-title-pending {
+  color: #aab5c9;
+  background: linear-gradient(110deg, #aab5c9 35%, #d1e7ff 46%, #fff 50%, #d1e7ff 54%, #aab5c9 65%);
+  background-size: 250% 100%;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: activity-title-shimmer 2.4s ease-in-out infinite;
+}
+@keyframes activity-title-shimmer {
+  from { background-position: 150% 0; }
+  to { background-position: -50% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .activity-row strong.activity-title-pending {
+    animation: none;
+    background: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
