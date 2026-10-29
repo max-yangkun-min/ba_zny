@@ -151,7 +151,9 @@ PA 与 BA 独立发布，镜像携带同一源码提交的 workspace SDK。完�
 可用输入与镜像目标以
 [personal-agent-image-release.yml](../../.github/workflows/personal-agent-image-release.yml) 为准。
 
-工具详情复用 SDK 的命令、文件、搜索与结果展示组件；计划显示为清单，其他工具按字段展示调用内容和执行结果。`submit_result` 的正文支持 Markdown，未完成原因单独显示。原始参数与结果可展开查看，详情组件在点击后加载。展示边界见[设计说明](../../docs/specs/261028-pa-builtin-tools/design.md)。
+活动详情中的子智能体展示对应任务的最新有效工具说明，并随实时快照更新；暂无工具说明时展示任务状态。
+
+工具详情复用 SDK 的命令、文件、搜索与结果展示组件；计划显示为清单，提问详情直接展示问题、单选/多选提示与选项说明（回答在聊天提问卡片完成），其他工具按字段展示调用内容和执行结果。`submit_result` 的正文支持 Markdown，未完成原因单独显示。原始参数与结果可展开查看，详情组件在点击后加载。展示边界见[设计说明](../../docs/specs/261028-pa-builtin-tools/design.md)。
 
 ## 应用工具 RPC（2026-10-13）
 

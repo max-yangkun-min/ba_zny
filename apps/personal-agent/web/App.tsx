@@ -20,7 +20,7 @@ import { ConnectorAuthorizationCard } from './ConnectorAuthorizationCard';
 import { createRequestId } from './request-id';
 import { Avatar, type AvatarState } from './Avatar';
 import { ConfirmationCard } from './ConfirmationCard';
-import { CHANNEL_STATUS_LABELS, TASK_LABELS, type BrowserCard as BrowserCardData, type Attachment, type DebugEntry, type Profile, type Task, type WorkSummary, type WorkStep, type UserMessage } from '../shared/types';
+import { CHANNEL_STATUS_LABELS, TASK_LABELS, type BrowserCard as BrowserCardData, type Attachment, type DebugEntry, type Profile, type Task, type WorkSummary, type WorkStep, type UserMessage, type Conversation } from '../shared/types';
 
 const BuiltinToolDetails = lazy(() => import('./BuiltinToolDetails'));
 const Goals = lazy(() => import('./Goals'));
@@ -457,7 +457,7 @@ function Workspace({ user }: { user: Profile }) {
     {confirmReset && <Modal title="重置助手？" dismissible={!reset.isPending} onClose={() => { if (!reset.isPending) setConfirmReset(false); }}><p className="reset-description">将清空消息、附件、目标、任务、定时安排及全部执行记录，停止当前任务和后续定时触发，并重新开始对话。此操作无法撤销。</p>{resetError && <p className="error" role="alert">{resetError}</p>}<div className="reset-actions"><button className="secondary-button" data-autofocus disabled={reset.isPending} onClick={() => setConfirmReset(false)}>取消</button><button className="danger-button" disabled={reset.isPending} onClick={() => reset.mutate()}>{reset.isPending ? <><LoaderCircle className="spin" size={14} />正在重置</> : '确认重置'}</button></div></Modal>}
     {fullArtifact && <FilePreview key={fullArtifact.id} file={fullArtifact} fullscreen onClose={() => setFullArtifact(null)} />}
     {preview && <FilePreview key={preview.id} file={preview} onClose={() => setPreview(null)} />}
-    {selectedWork && <WorkProgress key={selectedWork.id} work={data?.works.find(w => w.id === selectedWork.id) ?? selectedWork} onClose={() => setSelectedWork(null)} onPreview={setPreview} />}
+    {selectedWork && <WorkProgress key={selectedWork.id} conversations={data?.conversations ?? []} work={data?.works.find(w => w.id === selectedWork.id) ?? selectedWork} onClose={() => setSelectedWork(null)} onPreview={setPreview} />}
     {selectedTask && <TaskProgress task={data?.tasks.find(t => t.id === selectedTask.id) ?? selectedTask} baUrl={data?.conversations.find(c => c.taskId === selectedTask.id)?.baUrl} onClose={() => setSelectedTask(null)} />}
   </div></Suspense>;
 }
@@ -466,7 +466,7 @@ function WorkingDots() { return <span className="working-dots" aria-hidden="true
 
 type SelectedWorkStep = { kind: 'tool'; step: WorkStep } | { kind: 'task'; task: Task };
 
-function WorkProgress({ work, onClose, onPreview }: { work: WorkSummary; onClose: () => void; onPreview: (file: Attachment) => void }) {
+function WorkProgress({ work, conversations, onClose, onPreview }: { work: WorkSummary; conversations: Conversation[]; onClose: () => void; onPreview: (file: Attachment) => void }) {
   const [selected, setSelected] = useState<SelectedWorkStep | null>(null);
   const detail = useQuery({ queryKey: ['workDetail', work.id], queryFn: () => api.workDetail.query({ id: work.id }) });
   const finished = !['queued', 'running', 'waiting', 'stopping'].includes(detail.data?.status ?? work.status);
@@ -474,7 +474,7 @@ function WorkProgress({ work, onClose, onPreview }: { work: WorkSummary; onClose
   return <Modal title={work.title} onClose={onClose} className="work-progress-modal" titleAction={<span className="task-progress-status">{TASK_LABELS[detail.data?.status ?? work.status]}</span>}>
     {detail.isPending ? <p role="status" className="muted">正在加载…</p> : detail.error ? <div className="empty"><p>活动详情加载失败</p><button onClick={() => void detail.refetch()}>重试</button></div> : detail.data && <div className="work-progress-grid">
       <section className="work-steps" aria-label="工作步骤"><p className="muted">主助手</p>{steps(null)}
-        {detail.data.tasks.map((task, index) => <section key={task.id} className="work-subagent"><h4>子智能体 {String(index + 1).padStart(2, '0')}</h4><strong>{task.title}</strong><button type="button" className="work-step-button work-task-button" aria-pressed={selected?.kind === 'task' && selected.task.id === task.id} onClick={() => setSelected({ kind: 'task', task })}>查看任务</button>{steps(task.id)}</section>)}
+        {detail.data.tasks.map((task, index) => <section key={task.id} className="work-subagent"><h4>子智能体 {String(index + 1).padStart(2, '0')}</h4><strong>{task.title}</strong><output className="work-subagent-progress">{activityConversation(task, conversations)?.lastToolDescription || TASK_LABELS[task.status]}</output><button type="button" className="work-step-button work-task-button" aria-pressed={selected?.kind === 'task' && selected.task.id === task.id} onClick={() => setSelected({ kind: 'task', task })}>查看任务</button>{steps(task.id)}</section>)}
       </section>
       <section className="work-result" aria-label="工作详情">{selected ? <><button type="button" className="work-source" onClick={() => setSelected(null)}>← 返回成果与说明</button>{selected.kind === 'task' ? <><h3>{selected.task.title}</h3><section className="markdown"><Markdown>{selected.task.instruction}</Markdown></section></> : <WorkToolDetails key={selected.step.id} activityId={work.id} step={selected.step} />}</> : <><h3>成果与说明</h3>{detail.data.files.length > 0 && <div className="work-files">{detail.data.files.map(file => <button key={file.id} onClick={() => onPreview(file)}><FileText size={22} /><span><strong>{file.name}</strong><small>{formatSize(file.size)} · 点击预览</small></span><ArrowUpRight size={15} /></button>)}</div>}<div className="markdown"><Markdown>{detail.data.markdown || '结果会在本次执行结束后显示。'}</Markdown></div></>}</section>
     </div>}

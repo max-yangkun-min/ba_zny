@@ -1,5 +1,5 @@
 import { getRenderer, formatToolName, getToolDisplayLabel, parsePlanUpdate, ToolUiCardView, isToolUiCard } from '@blade-hq/agent-react/tool-details';
-import type { ToolCallInfo } from '@blade-hq/agent-client';
+import { parseAskUserQuestion, type ToolCallInfo } from '@blade-hq/agent-client';
 import { FileCode2, Terminal, Search, ListChecks, Wrench, CheckCircle2 } from 'lucide-react';
 import type { WorkToolDetail } from '../shared/types';
 import { Markdown } from './Markdown';
@@ -48,6 +48,7 @@ export default function BuiltinToolDetails({ detail, id }: { detail: WorkToolDet
     result: Array.isArray(result) ? toolMediaResult(result) : typeof detail.result === 'object' && detail.result !== null ? JSON.stringify(detail.result) : detail.result,
     status: error ? 'error' : 'done',
   };
+  const questions = name === 'AskUserQuestion' ? parseAskUserQuestion(toolCall.arguments) : null;
   const plan = name === 'UpdatePlan' ? parsePlanUpdate(toolCall.arguments) : null;
   const meta = result && typeof result === 'object' && '_meta' in result ? result._meta : null;
   const ui = meta && typeof meta === 'object' && 'ui' in meta ? meta.ui : null;
@@ -55,7 +56,17 @@ export default function BuiltinToolDetails({ detail, id }: { detail: WorkToolDet
   const Icon = name === 'submit_result' ? CheckCircle2 : /Bash|CodeMode/.test(name) ? Terminal : /Read|Write|Edit|Skill/.test(name) ? FileCode2 : /Grep|Glob|Ls|Search|Fetch/.test(name) ? Search : /plan/i.test(name) ? ListChecks : Wrench;
   return <div className="work-rich-tool">
     <div className="tool-kind"><Icon size={18} /><span>{getToolDisplayLabel({ ...toolCall, arguments: '{}' })}</span><small>{name}</small></div>
-    {Renderer ? <div className={name === 'submit_result' ? 'markdown' : undefined}><Renderer toolCall={toolCall} /></div> : html ? <ToolUiCardView card={html} /> : plan ? <ol className="tool-plan">{plan.plan.map((item, index) => <li key={index}><span className="tool-plan-index">{item.status === 'completed' ? <CheckCircle2 size={17} /> : index + 1}</span><div><p>{item.step}</p><span className="tool-state" data-status={item.status}>{states[item.status]}</span></div></li>)}</ol> : <div className="tool-sections"><section><h4>调用内容</h4><Value value={parse(detail.arguments)} /></section><section data-error={error || undefined}><h4>{error ? '执行未完成' : '执行结果'}</h4><Value value={result} field={name === 'ReadSkill' ? 'output' : ''} /></section></div>}
+    {questions ? <div className="tool-sections">
+      {questions.questions.map((question, index) => <section key={index}>
+        <div className="tool-question-heading"><h4>问题 {index + 1}</h4><span>{question.multiSelect ? '可多选' : '单选'}</span></div>
+        <div className="markdown"><Markdown>{question.question}</Markdown></div>
+        <ul className="tool-question-options">{question.options.map((option, optionIndex) => <li key={optionIndex}>
+          <strong>{option.label}</strong>{option.description && <div className="markdown"><Markdown>{option.description}</Markdown></div>}
+        </li>)}</ul>
+      </section>)}
+      <p className="tool-empty">请在聊天中的提问卡片查看和提交回答。</p>
+      {error && <section data-error><h4>执行未完成</h4><Value value={result} /></section>}
+    </div> : Renderer ? <div className={name === 'submit_result' ? 'markdown' : undefined}><Renderer toolCall={toolCall} /></div> : html ? <ToolUiCardView card={html} /> : plan ? <ol className="tool-plan">{plan.plan.map((item, index) => <li key={index}><span className="tool-plan-index">{item.status === 'completed' ? <CheckCircle2 size={17} /> : index + 1}</span><div><p>{item.step}</p><span className="tool-state" data-status={item.status}>{states[item.status]}</span></div></li>)}</ol> : <div className="tool-sections"><section><h4>调用内容</h4><Value value={parse(detail.arguments)} /></section><section data-error={error || undefined}><h4>{error ? '执行未完成' : '执行结果'}</h4><Value value={result} field={name === 'ReadSkill' ? 'output' : ''} /></section></div>}
     {plan && error && <div className="tool-error"><Value value={result} /></div>}
     <details className="tool-original"><summary>查看原始调用</summary><h4>工具名称</h4><pre>{detail.name}</pre><h4>参数</h4><pre>{toolValue(detail.arguments)}</pre><h4>返回结果</h4><pre>{toolValue(detail.result)}</pre></details>
   </div>;
