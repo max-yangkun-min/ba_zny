@@ -21,6 +21,8 @@ import { z } from 'zod';
 import { redactPushUrls } from './tool-results.js';
 
 const activityTitle = z.object({ title: z.string().trim().min(1).max(120), showInActivities: z.boolean() });
+const COMPACTION_CHECK_INTERVAL = 2 * 60 * 60 * 1000;
+const IDLE_COMPACTION_TOKENS = 64_000;
 
 export { redactPushUrls } from './tool-results.js';
 
@@ -78,6 +80,7 @@ export class Engine {
   }
   private recoveryRunning = false;
   private nextRecovery = 0;
+  private nextCompactionCheck = Date.now() + COMPACTION_CHECK_INTERVAL;
   private timer?: NodeJS.Timeout;
   private closed = false;
   private observations = new Map<string, { flush: () => void; dispose: () => void }>();
@@ -97,6 +100,8 @@ export class Engine {
   wake() { this.store.ledger.source.exit(() => this.dispatch()); }
   private dispatch() {
     if (this.closed) return;
+    const checkCompaction = Date.now() >= this.nextCompactionCheck;
+    if (checkCompaction) this.nextCompactionCheck = Date.now() + COMPACTION_CHECK_INTERVAL;
     this.deliverPushes();
     if(!this.recoveryRunning && Date.now()>=this.nextRecovery) {
       this.nextRecovery=Date.now()+5000;this.recoveryRunning=true;
@@ -117,11 +122,11 @@ export class Engine {
       UNION SELECT c.* FROM proactive_state p JOIN conversations c ON c.id=p.conversation_id WHERE p.command_id IS NOT NULL`);
     const selected = new Set(conversations.map(c => c.id));
     for (const main of this.store.all<ConversationRow>("SELECT * FROM conversations WHERE role='main' AND ba_id IS NOT NULL")) {
-      if (this.blade.needsConfigurationSync(main.id) && !selected.has(main.id)) conversations.push(main);
+      if ((checkCompaction || this.blade.needsConfigurationSync(main.id)) && !selected.has(main.id)) conversations.push(main);
     }
     for (const conversation of conversations) if (!this.resetting.has(conversation.owner) && !this.busy.has(conversation.id)) {
       this.busy.add(conversation.id);
-      const work = this.process(conversation).catch(error => {
+      const work = this.process(conversation, checkCompaction).catch(error => {
         if (this.store.conversation(conversation.id)) this.store.debug(conversation.owner, conversation.id, 'connection_error', { message: this.safeError(error) }, 'connection_error');
       }).finally(() => { this.busy.delete(conversation.id); this.inFlight.delete(work); });
       this.inFlight.add(work);
@@ -178,7 +183,7 @@ export class Engine {
       }
     }
   }
-  private async process(conversation: ConversationRow) {
+  private async process(conversation: ConversationRow, checkCompaction = false) {
     if (conversation.role === 'title') return this.generateTitle(conversation);
     if (conversation.role === 'display') {
       this.store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND status IN ('pending','uncertain')", conversation.id);
@@ -221,6 +226,8 @@ export class Engine {
     }
     if (task?.status === 'stopped') { this.questions.closeConversation(conversation.id); this.blade.releaseProvider(conversation.id); return; }
     const session = await this.blade.connect(conversation.id);
+    // Keep new inputs in the durable PA queue until compaction finishes.
+    if (session.getState().activeCompaction || session.getState().compactionPending) return;
     const userInput = conversation.role === 'main' && !!this.store.get("SELECT id FROM commands WHERE conversation_id=? AND kind='user' AND status IN ('pending','uncertain') LIMIT 1", conversation.id);
     const canSteer = () => userInput && (session.getState().isStreaming || session.getState().status === 'running');
     if (!userInput) await this.settleLedger(conversation, session);
@@ -298,6 +305,26 @@ export class Engine {
     }
     await this.settleLedger(conversation, session);
     await this.reconcile(conversation, session);
+    if (checkCompaction) await this.compactIdleMain(conversation, session);
+  }
+  private async compactIdleMain(conversation: ConversationRow, session: AgentSession) {
+    if (conversation.role !== 'main' || !conversation.ba_id) return;
+    const idle = () => {
+      const state = session.getState();
+      return !this.closed && !this.resetting.has(conversation.owner) &&
+        this.store.conversation(conversation.id)?.ba_id === conversation.ba_id &&
+        state.connection === 'connected' && !state.isStreaming && !state.activeCompaction && !state.compactionPending &&
+        ['created', 'completed', 'failed', 'interrupted'].includes(state.status ?? '') &&
+        !this.startingInputs.has(conversation.id) &&
+        !state.queue.items.some(item => ['pending', 'claimed', 'delivering'].includes(item.status)) &&
+        !this.store.get("SELECT id FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain') LIMIT 1", conversation.id) &&
+        !this.store.get("SELECT r.command_id FROM activity_runs r JOIN commands c ON c.id=r.command_id WHERE r.conversation_id=? AND c.status NOT IN ('cancelled','failed') AND r.status IN ('pending','running','waiting_for_input','steered') LIMIT 1", conversation.id);
+    };
+    if (!idle()) return;
+    const stats = await this.blade.client(conversation.owner).sessions.getSessionContextStats(conversation.ba_id);
+    if (stats.tokens_used <= IDLE_COMPACTION_TOKENS || !idle()) return;
+    const result = await session.compact();
+    this.store.debug(conversation.owner, conversation.id, 'idle_compaction', { tokensBefore: stats.tokens_used, ...result });
   }
   private async deliverPrepared(command: CommandRow, session: AgentSession, request: PreparedSend) {
     const source = this.store.conversation(command.conversation_id);

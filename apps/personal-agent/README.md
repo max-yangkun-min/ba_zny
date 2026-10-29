@@ -94,6 +94,8 @@ SDK 在发送回执丢失时无法提供完全一致的发送结果。应用先�
 
 内部行动请求通过 Context 附件携带 actionId 及用途提示，不显示为用户消息。main 在 delegate_task / append_task 中显式传入，PA 按 taskId + generation 保存真实执行结果；未关联的新工作不会自动归到最近行动。main 使用 goal_action_resolve 提交不采纳、待补充或最终结论；goal_actions 可查询处理记录。不采纳仅留内部记录；执行完成但尚无业务结论时如实展示待确认，不自动宣称目标达成。目标暂停/归档不丢弃已有任务随后返回的结果。
 
+主助手定期整理上下文：每两小时检查一次已有会话，空闲且没有待处理输入、上下文超过阈值时自动压缩。压缩期间新输入保留，结束后继续处理；会话不会更换。阈值与周期见 [Engine 定义](server/engine.ts)，取舍见 [空闲压缩设计](../../docs/specs/261029-pa-idle-compaction/design.md)。
+
 ## 部署
 
 预览：`https://pa.preview.bladeai.com.cn`，机器 `ssh preview-app`（用户口述 previewapp，本地别名带连字符），旧单仓部署目录 `/opt/personal-agent`，端口 3100。
