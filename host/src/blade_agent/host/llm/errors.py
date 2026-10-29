@@ -47,7 +47,7 @@ class ProviderLLMError(LLMError):
     def user_message(self) -> str:
         model = f"（模型 {self.model}）" if self.model else ""
         messages = {
-            "authentication": "当前账号的访问令牌无效或已过期，请在设置页面重新生成访问令牌。",
+            "authentication": "模型服务身份验证失败，请稍后重试；若持续失败，请联系管理员检查服务。",
             "billing": "当前模型服务余额不足，请联系管理员补充余额或切换其他模型。",
             "model_not_found": "当前模型未开放或不存在，请重新选择可用模型。",
             "rate_limit": "当前模型请求过于频繁，请稍后重试。",
@@ -57,7 +57,7 @@ class ProviderLLMError(LLMError):
             "unknown": "模型服务返回了未识别的错误，请稍后重试。",
         }
         if self.category == "authentication" and self.auth_mode in {"fixed_key", "none"}:
-            return "模型服务的管理员密钥无效或已过期，请联系管理员检查模型配置。" + model
+            return "模型服务身份验证失败，请联系管理员检查模型密钥和服务状态。" + model
         return messages.get(self.category, messages["unknown"]) + model
 
 
@@ -70,9 +70,11 @@ def normalize_provider_error(
     status_code, error, message = _extract_error_details(exc)
     lowered = message.lower()
     code = str(error.get("code") or error.get("type") or "").lower()
-    if status_code != 400 and code == "context_length_exceeded":
+    if status_code is not None and status_code >= 500:
+        category, retryable = "upstream_unavailable", True
+    elif status_code != 400 and code == "context_length_exceeded":
         return None
-    if status_code == 401 or "authentication" in code or "unauthorized" in lowered:
+    elif status_code == 401 or "authentication" in code or "unauthorized" in lowered:
         category, retryable = "authentication", False
     elif status_code == 402 or "insufficient balance" in lowered or "quota" in lowered and "exceed" in lowered:
         category, retryable = "billing", False
@@ -80,8 +82,6 @@ def normalize_provider_error(
         category, retryable = "model_not_found", False
     elif status_code == 429 or "rate limit" in lowered or "cooldown" in lowered:
         category, retryable = "rate_limit", True
-    elif status_code is not None and status_code >= 500:
-        category, retryable = "upstream_unavailable", True
     elif isinstance(exc, (httpx.RequestError, APIConnectionError)):
         category, retryable = "connection", True
     elif status_code == 400:

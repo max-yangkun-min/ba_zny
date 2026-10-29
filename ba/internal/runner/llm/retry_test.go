@@ -24,7 +24,11 @@ func TestCompleteRetriesTransientHTTPFailures(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				if attempts.Add(1) == 1 {
 					w.WriteHeader(status)
-					fmt.Fprint(w, `{"error":{"message":"temporarily unavailable"}}`)
+					if status >= 500 {
+						fmt.Fprint(w, `{"error":{"code":"authentication_error","message":"authentication service unavailable"}}`)
+					} else {
+						fmt.Fprint(w, `{"error":{"message":"rate limit"}}`)
+					}
 					return
 				}
 				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"}}]}\n\ndata: [DONE]\n\n")
@@ -57,8 +61,6 @@ func TestCompleteDoesNotRetryPermanentHTTPFailures(t *testing.T) {
 		{"unprocessable", `{}`, 422},
 		{"quota", `{"error":{"message":"quota exceeded"}}`, 429},
 		{"balance", `{"error":{"message":"insufficient balance"}}`, 429},
-		{"authentication before status", `{"error":{"code":"authentication_error"}}`, 500},
-		{"model before status", `{"error":{"code":"model_not_found"}}`, 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var attempts atomic.Int32

@@ -70,7 +70,7 @@ class SessionScopedLLMClient:
             if not self.session_api_key:
                 raise
             raise RuntimeError(
-                "当前账号的访问令牌无效或已过期，请先在设置页面重新生成访问令牌"
+                "模型服务身份验证失败，请稍后重试；若持续失败，请联系管理员检查服务。"
             ) from exc
 
     def prepare_history(

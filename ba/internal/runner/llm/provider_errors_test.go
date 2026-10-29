@@ -12,13 +12,13 @@ import (
 	"testing"
 )
 
-func TestProviderErrorCategoryPreservesLegacyPrecedence(t *testing.T) {
+func TestProviderErrorCategoryPrioritizesServiceFailures(t *testing.T) {
 	for _, tc := range []struct {
 		status         int
 		body, category string
 	}{
 		{400, `{"error":{"type":"authentication_error","message":"rate limit"}}`, "authentication"},
-		{500, `{"error":{"code":"authentication_error","message":"rate limit"}}`, "authentication"},
+		{500, `{"error":{"code":"authentication_error","message":"rate limit"}}`, "upstream_unavailable"},
 		{429, `{"error":{"message":"insufficient balance; rate limit"}}`, "billing"},
 		{403, `{"error":{"code":"model_not_found","message":"cooldown"}}`, "model_not_found"},
 		{413, `{"error":{"code":"context_length_exceeded","message":"rate limit"}}`, ""},
@@ -39,6 +39,7 @@ func TestSafeProviderGuidanceNeverCopiesErrorText(t *testing.T) {
 		err      error
 		guidance string
 	}{
+		{&providerHTTPError{status: 401, message: "private-marker"}, "模型服务身份验证失败"},
 		{&providerHTTPError{status: 429, message: "private-marker"}, "请求过于频繁"},
 		{&providerHTTPError{status: 503, message: "private-marker"}, "模型服务暂时不可用"},
 		{&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("private-marker")}, "无法连接模型服务"},
@@ -64,7 +65,7 @@ func TestInBandProviderErrorsUseSharedClassification(t *testing.T) {
 			{"wording-only", `{"message":"Maximum context length exceeded"}`, "", false, false},
 			{"rate-limit", `{"message":"rate limit reached"}`, "", false, true},
 			{"cooldown", `{"message":"model cooldown"}`, "", false, true},
-			{"authentication", `{"type":"authentication_error","message":"rate limit; raw-private-diagnostic; api-secret; Bearer header-secret; custom-secret; prefixed-secret; 1"}`, "管理员密钥", false, false},
+			{"authentication", `{"type":"authentication_error","message":"rate limit; raw-private-diagnostic; api-secret; Bearer header-secret; custom-secret; prefixed-secret; 1"}`, "模型密钥", false, false},
 			{"billing", `{"message":"quota exceeded; rate limit; raw-private-diagnostic"}`, "余额不足", false, false},
 			{"model", `{"code":"model_not_found","message":"cooldown; raw-private-diagnostic"}`, "模型未开放或不存在", false, false},
 			{"unknown", `{"message":"invalid schema; raw-private-diagnostic"}`, "", false, false},

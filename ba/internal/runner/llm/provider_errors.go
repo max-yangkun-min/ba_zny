@@ -45,6 +45,8 @@ func providerErrorCategory(status int, body string) string {
 	}
 	message := strings.ToLower(details.Message)
 	switch {
+	case status >= http.StatusInternalServerError:
+		return "upstream_unavailable"
 	case status != http.StatusBadRequest && code == "context_length_exceeded":
 		return ""
 	case status == http.StatusUnauthorized || strings.Contains(code, "authentication") || strings.Contains(message, "unauthorized"):
@@ -55,8 +57,6 @@ func providerErrorCategory(status int, body string) string {
 		return "model_not_found"
 	case status == http.StatusTooManyRequests || strings.Contains(message, "rate limit") || strings.Contains(message, "cooldown"):
 		return "rate_limit"
-	case status >= http.StatusInternalServerError:
-		return "upstream_unavailable"
 	default:
 		return ""
 	}
@@ -81,9 +81,9 @@ func SafeProviderErrorMessage(err error) string {
 	switch category {
 	case "authentication":
 		if authMode == "fixed_key" || authMode == "none" {
-			return "模型服务的管理员密钥无效或已过期，请联系管理员检查模型配置。"
+			return "模型服务身份验证失败，请联系管理员检查模型密钥和服务状态。"
 		}
-		return "当前账号的访问令牌无效或已过期，请在设置页面重新生成访问令牌。"
+		return "模型服务身份验证失败，请稍后重试；若持续失败，请联系管理员检查服务。"
 	case "billing":
 		return "当前模型服务余额不足，请联系管理员补充余额或切换其他模型。"
 	case "model_not_found":

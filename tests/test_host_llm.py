@@ -2282,3 +2282,19 @@ def test_app_identity_referer_uses_version_when_set(
     headers = app_identity.build_app_identity_headers()
 
     assert headers["HTTP-Referer"] == "https://1-2-3.bladeai.com"
+
+
+def test_auth_dependency_failure_is_retryable_and_does_not_request_token_rotation():
+    class Failure(Exception):
+        status_code = 503
+        body = {"error": {"code": "authentication_error", "message": "unauthorized dependency"}}
+
+    error = normalize_provider_error(Failure("private"))
+    assert error.category == "upstream_unavailable"
+    assert error.retryable
+    assert "重新生成" not in error.user_message
+    Failure.status_code = 401
+    error = normalize_provider_error(Failure("private"))
+    assert not error.retryable
+    assert "身份验证失败" in error.user_message
+    assert "重新生成" not in error.user_message
