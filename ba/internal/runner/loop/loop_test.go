@@ -1296,7 +1296,7 @@ func (t *deniedCDTool) ApplyCommitted(ToolResult) { t.applied = true }
 func TestPostHookDeniedCDHasNoCommittedEffect(t *testing.T) {
 	tool := &deniedCDTool{}
 	runner := hooks.New([]json.RawMessage{json.RawMessage(`{"hooks":{"PostToolUse":[{"matcher":"^workspace:CD$","hooks":[{"command":"deny"}]}]}}`)}, tool)
-	result, _ := callTool(context.Background(), tool, runner, "s1", "root", "workspace:CD", "call-1", nil)
+	result, _ := callTool(context.Background(), tool, runner, "s1", "root", "workspace:CD", "call-1", nil, false)
 	if !result.IsError || result.Output != "denied" || len(result.AppendRecords) != 0 || result.Metadata != nil || tool.applied {
 		t.Fatalf("denied CD retained effects: %+v applied=%v", result, tool.applied)
 	}

@@ -95,7 +95,7 @@ func (r *runState) startTool(call llm.ToolCall, failure *ToolResult, after []*sc
 					return e.runWorkflow(ctx, handle, tool, spec, credentials, env, runID, tip, messages, call.ID, args)
 				})
 			default:
-				out.result, out.args = callTool(ctx, tool, hook, sid, "root", name, call.ID, args)
+				out.result, out.args = callTool(ctx, tool, hook, sid, "root", name, call.ID, args, spec.ToolIntentOnly[name])
 			}
 		}()
 	}

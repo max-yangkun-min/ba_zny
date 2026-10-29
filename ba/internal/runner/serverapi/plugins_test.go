@@ -72,6 +72,11 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	if len(root.Tools) != 3 || len(child.Tools) != 3 {
 		t.Fatal("fixed tools absent in a run path")
 	}
+	for _, flags := range []map[string]bool{root.ToolIntentOnly, child.ToolIntentOnly} {
+		if !flags["lazy:search"] || !flags["lazy:run"] || !flags["code:run"] {
+			t.Fatalf("root/child description transport missing: %v", flags)
+		}
+	}
 
 	for _, names := range []map[string]string{root.ToolNames, child.ToolNames} {
 		if names["lazy_tool_search"] != "lazy:search" || names["lazy_tool_inspect"] != "" || names["lazy_tool_list"] != "" || names["lazy_tool_run"] != "lazy:run" || names["platform_run"] != "" || names["plugin_run"] != "" {
@@ -90,10 +95,14 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 		}
 	}
 	var frozen struct {
-		ToolNames map[string]string `json:"tool_names"`
+		ToolNames      map[string]string `json:"tool_names"`
+		ToolIntentOnly map[string]bool   `json:"tool_intent_only"`
 	}
 	if json.Unmarshal(root.Raw, &frozen) != nil || frozen.ToolNames["lazy_tool_run"] != "lazy:run" {
 		t.Fatal("platform entry missing from frozen spec")
+	}
+	if !frozen.ToolIntentOnly["lazy:run"] {
+		t.Fatal("resume would forward the display description into strict business arguments")
 	}
 	for _, tool := range append(root.Tools, child.Tools...) {
 		if strings.Contains(string(tool), "crm") {

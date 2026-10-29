@@ -127,8 +127,17 @@ func pausedOutcome(pause map[string]any) sessions.RunOutcome {
 	return sessions.RunOutcome{Status: "waiting_for_input", FinishReason: "ask_user", PauseToolData: data}
 }
 
-func callTool(ctx context.Context, tool Tool, hookRunner *hooks.Runner, sessionID, loopName, name, callID string, args map[string]any) (ToolResult, map[string]any) {
+func callTool(ctx context.Context, tool Tool, hookRunner *hooks.Runner, sessionID, loopName, name, callID string, args map[string]any, intentOnly bool) (ToolResult, map[string]any) {
 	return callWithHooks(ctx, hookRunner, sessionID, name, args, func(args map[string]any) ToolResult {
+		if intentOnly {
+			business := make(map[string]any, len(args))
+			for key, value := range args {
+				if key != "description" {
+					business[key] = value
+				}
+			}
+			args = business
+		}
 		return tool.Call(ctx, loopName, name, callID, args)
 	})
 }

@@ -257,7 +257,7 @@ func TestS1PostToolRewritePreservesPauseAndImages(t *testing.T) {
 			}
 			tool := s1RewriteResultTool{result: result}
 			hookRunner := hooks.New([]json.RawMessage{json.RawMessage(`{"hooks":{"PostToolUse":[{"hooks":[{"command":"rewrite"}]}]}}`)}, tool)
-			got, _ := callTool(context.Background(), tool, hookRunner, "s1", "root", "builtin:Read", "call-1", nil)
+			got, _ := callTool(context.Background(), tool, hookRunner, "s1", "root", "builtin:Read", "call-1", nil, false)
 			if got.Output != "hook rewritten" || !reflect.DeepEqual(got.Pause, result.Pause) || !reflect.DeepEqual(got.ExtraContent, result.ExtraContent) {
 				t.Fatalf("post hook erased side data: %+v", got)
 			}

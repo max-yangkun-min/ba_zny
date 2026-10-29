@@ -25,6 +25,7 @@ type childSpec struct {
 	SystemPrompt          string             `json:"system_prompt"`
 	Tools                 []json.RawMessage  `json:"tools"`
 	ToolNames             map[string]string  `json:"tool_names"`
+	ToolIntentOnly        map[string]bool    `json:"tool_intent_only,omitempty"`
 	Provider              serverapi.Provider `json:"provider"`
 	ParentTip             string             `json:"parent_tip"`
 	ParentCallID          string             `json:"parent_tool_call_id"`
@@ -69,7 +70,7 @@ func (e *Engine) runChild(ctx context.Context, handle *runner.RunHandle, tool To
 	childRunID := newID("child")
 	startedAt := time.Now().UTC()
 	frozen := childSpec{SessionID: spec.SessionID, UserID: spec.UserID, Description: description, Prompt: prompt, SystemPrompt: resolved.SystemPrompt,
-		Tools: childTools, ToolNames: childNames, Provider: spec.Provider, ParentTip: parentTip, ParentCallID: callID,
+		Tools: childTools, ToolNames: childNames, ToolIntentOnly: resolved.ToolIntentOnly, Provider: spec.Provider, ParentTip: parentTip, ParentCallID: callID,
 		ParentSummary: parentHistorySummary(parentMessages), MaxTurns: spec.MaxTurns,
 		ParentHistorySnapshot: parentHistorySnapshot(parentMessages),
 		ChildRunID:            childRunID, StartedAt: startedAt, SkillID: skillID,
@@ -306,7 +307,7 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			} else if strings.HasPrefix(loopName, "workflow:") && name == "builtin:AskUserQuestion" {
 				result = ToolResult{Output: "工作流步骤不能向用户提问", IsError: true}
 			} else {
-				result, arguments = callTool(ctx, tool, hookRunner, frozen.SessionID, loopName, name, call.ID, arguments)
+				result, arguments = callTool(ctx, tool, hookRunner, frozen.SessionID, loopName, name, call.ID, arguments, frozen.ToolIntentOnly[name])
 			}
 			if strings.HasPrefix(loopName, "workflow:") && result.Pause != nil {
 				result = ToolResult{Output: "工作流步骤不能暂停等待用户", IsError: true}

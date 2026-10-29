@@ -96,6 +96,7 @@ type RunSpec struct {
 	Tools                  []json.RawMessage   `json:"tools"`
 	ToolSpecs              []json.RawMessage   `json:"tool_specs"`
 	ToolNames              map[string]string   `json:"tool_names"`
+	ToolIntentOnly         map[string]bool     `json:"tool_intent_only,omitempty"`
 
 	CWD         string `json:"cwd"`
 	RuntimeHome string `json:"runtime_home"`
@@ -139,6 +140,7 @@ type ChildSpec struct {
 	SystemPrompt    string            `json:"system_prompt"`
 	Tools           []json.RawMessage `json:"tools"`
 	ToolNames       map[string]string `json:"tool_names"`
+	ToolIntentOnly  map[string]bool   `json:"tool_intent_only,omitempty"`
 	ContextLoopName string            `json:"context_loop_name"`
 	ContextAtoms    []Atom            `json:"context_atoms"`
 }
@@ -441,9 +443,15 @@ func (c *Client) decodeRunSpec(ctx context.Context, lookup Lookup, raw json.RawM
 		}
 		var frozen map[string]json.RawMessage
 		if err == nil {
+			spec.ToolIntentOnly, err = installToolDescriptions(spec.Tools, spec.ToolNames, spec.ToolIntentOnly)
+			if err != nil {
+				return spec, err
+			}
 			err = json.Unmarshal(raw, &frozen)
 		}
 		if err == nil {
+			frozen["tools"], _ = json.Marshal(spec.Tools)
+			frozen["tool_intent_only"], _ = json.Marshal(spec.ToolIntentOnly)
 			delete(frozen, "bg_host_root")
 			delete(frozen, "bg_container_root")
 			delete(frozen, "registry_token")
@@ -481,6 +489,9 @@ func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prom
 			return spec, atomErr
 		}
 		spec.ContextAtoms = append(spec.ContextAtoms, atom)
+	}
+	if err == nil {
+		spec.ToolIntentOnly, err = installToolDescriptions(spec.Tools, spec.ToolNames, spec.ToolIntentOnly)
 	}
 	return spec, err
 }
