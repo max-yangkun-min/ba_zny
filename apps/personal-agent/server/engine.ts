@@ -1,3 +1,4 @@
+import { TITLE_PROMPT } from './title-prompt.js';
 import { captureConnectorRecovery, reconcileConnectorRecoveries } from './connector-recovery.js';
 import type { LedgerEntry } from './ledger.js';
 import { Proactive } from './proactive.js';
@@ -152,7 +153,33 @@ export class Engine {
     for (const timer of this.syncTimers.values()) clearTimeout(timer);
     await Promise.allSettled([...this.inFlight]);
   }
+  private async generateTitle(conversation: ConversationRow) {
+    const command = this.store.get<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND status IN ('pending','sent') ORDER BY rowid LIMIT 1", conversation.id);
+    if (!command) return;
+    const payload = JSON.parse(command.payload);
+    this.store.run("UPDATE commands SET status='sent' WHERE id=?", command.id);
+    try {
+      const options = await this.modelSettings.sendOptions(conversation.owner);
+      const result = await this.blade.client(conversation.owner).llm.chat.completions.create({
+        model: options.model!, messages: [{ role: 'system', content: TITLE_PROMPT }, { role: 'user', content: payload.content }],
+        tools: [{ type: 'function', function: { name: 'record_activity_title', description: '提交标题及是否列为独立事项的判断', parameters: { type: 'object', properties: { title: { type: 'string', minLength: 1, maxLength: 120 }, showInActivities: { type: 'boolean' } }, required: ['title', 'showInActivities'], additionalProperties: false } } }],
+      });
+      const calls = result.choices[0]?.message.tool_calls;
+      if (calls?.length !== 1 || calls[0].function.name !== 'record_activity_title') throw new Error('模型未提交标题工具调用');
+      const title = activityTitle.parse(JSON.parse(calls[0].function.arguments));
+      this.store.run('UPDATE activity_threads SET title=?,listed=? WHERE owner=? AND id=?', title.title, Number(title.showInActivities), conversation.owner, payload.titleFor);
+    } catch (error) {
+      if (this.store.conversation(conversation.id)) this.store.debug(conversation.owner, conversation.id, 'title_error', { message: this.safeError(error) });
+    } finally {
+      if (this.store.conversation(conversation.id)) {
+        this.store.run("UPDATE commands SET status='finished' WHERE id=?", command.id);
+        this.store.run("UPDATE conversations SET status='completed' WHERE id=?", conversation.id);
+        this.store.event(conversation.owner);
+      }
+    }
+  }
   private async process(conversation: ConversationRow) {
+    if (conversation.role === 'title') return this.generateTitle(conversation);
     if (conversation.role === 'display') {
       this.store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND status IN ('pending','uncertain')", conversation.id);
       if (conversation.ba_id && ['running','waiting_for_input'].includes(conversation.status)) await this.blade.retire(conversation);
@@ -256,7 +283,7 @@ export class Engine {
       if (!(command.kind === 'user' && canSteer()) && !await this.blade.ensureConfiguration(conversation)) break;
       if (waitingForUser()) continue;
       try {
-        payload.prepared = session.prepareSend(content, { mode: 'executing', queueWhenRunning: conversation.role !== 'main' || command.kind !== 'user', ...(conversation.task_id || conversation.role === 'title' ? { headless: true } : {}), ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
+        payload.prepared = session.prepareSend(content, { mode: 'executing', queueWhenRunning: conversation.role !== 'main' || command.kind !== 'user', ...(conversation.task_id ? { headless: true } : {}), ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
       } catch (error) {
         if (command.kind !== 'result') throw error;
         const message = `内部回执未发送：${this.safeError(error)}`;
@@ -387,25 +414,6 @@ export class Engine {
     if (conversation.role === 'proactive') {
       if (await this.proactive.settle(conversation, session)) this.releaseConversation(conversation, session);
       return;
-    }
-    if (conversation.role === 'title') {
-      const command = this.store.get<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND status='sent' ORDER BY rowid DESC LIMIT 1", conversation.id);
-      if (!command || session.getState().isStreaming) return;
-      const payload = JSON.parse(command.payload);
-      const delivery = await session.getDelivery(payload.prepared.requestId);
-      if (!delivery.executionId) return;
-      const run = await this.blade.client(conversation.owner).sessions.getRunResult<LedgerEntry['structured_result']>(conversation.ba_id!, delivery.executionId);
-      if (!run || !['completed','failed','interrupted'].includes(run.status)) return;
-      if (run.status === 'completed') {
-        try {
-          const title = activityTitle.parse(JSON.parse(run.structured_result?.result ?? ''));
-          this.store.run('UPDATE activity_threads SET title=?,listed=? WHERE owner=? AND id=?', title.title, Number(title.showInActivities), conversation.owner, payload.titleFor);
-        } catch {
-          this.store.debug(conversation.owner, conversation.id, 'title_error', { message: '标题结果格式无效，保留临时标题' });
-        }
-      }
-      this.store.run("UPDATE commands SET status='finished' WHERE id=?", command.id);
-      this.releaseConversation(conversation, session); this.store.event(conversation.owner); return;
     }
     if (!conversation.task_id || !this.store.conversation(conversation.id)) return;
     // Every physical worker execution gets its own result receipt, even when append reuses a session.

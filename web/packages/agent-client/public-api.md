@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 153 个公开声明。
+共 156 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -258,6 +258,7 @@ headless: HeadlessResource
 hub: SessionHub
 json: <T>(method: HttpMethod, path: string, body?: unknown) => Promise<T>
 jsonFromInit: <T>(path: string, init?: RequestInit) => Promise<T>
+llm: LlmResource
 login: (options?: LoginOptions) => Promise<LoginResult>
 logoutToken: () => void
 models: ModelsResource
@@ -290,6 +291,27 @@ onRefreshSuccess: (() => void | Promise<void>) | undefined
 socketToken: string | (() => string | null | undefined) | undefined
 token: string | (() => string | null | undefined) | undefined
 tokenStorage: TokenStorageMode | undefined
+```
+
+## `ChatCompletion` (interface)
+
+```ts
+choices: { index: number; finish_reason: string; message: { role: "assistant"; content: string | null; tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string; }; }[]; }; }[]
+created: number
+id: string
+model: string
+object: "chat.completion"
+usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number; } | undefined
+```
+
+## `ChatCompletionRequest` (interface)
+
+```ts
+messages: { [key: string]: unknown; role: string; content?: unknown; }[]
+model: string
+stream: false | undefined
+tool_choice: "auto" | "required" | "none" | { type: "function"; function: { name: string; }; } | undefined
+tools: { type: "function"; function: { name: string; description?: string; parameters: Record<string, unknown>; }; }[] | undefined
 ```
 
 ## `chatErrorForDisplay` (function)
@@ -813,6 +835,12 @@ runWithSession: { <T = unknown>(prompt: string, options: HeadlessRunOptions & { 
 ```ts
 image_url: { url: string; source_path?: string; width?: number; height?: number; }
 type: "image_url"
+```
+
+## `LlmResource` (class)
+
+```ts
+chat: { completions: { create: (body: ChatCompletionRequest, options?: { signal?: AbortSignal; }) => Promise<ChatCompletion>; }; }
 ```
 
 ## `LoginOptions` (interface)

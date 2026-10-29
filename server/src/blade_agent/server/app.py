@@ -1037,6 +1037,8 @@ def create_app(
                 status_code=500, content={"detail": "Internal Server Error"}
             )
 
+    from .routes import llm
+    app.include_router(llm.router)
     app.include_router(config.router)
     app.include_router(endpoints.router)
     app.include_router(health.router)

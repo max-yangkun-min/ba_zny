@@ -51,7 +51,7 @@ pnpm --filter @agent/personal-agent dev
 - 常规模式显示用户消息、send_user_message 发布的消息与附件，以及原生提问和回答投影，不显示署名、任务来源或 BA 普通输出。
 - Debug 只读展示已暴露的对话、工具调用、结果、任务状态与错误，并提供对应 BA 会话的直达链接。BA 主侧栏筛选 default 模板，自定义 Solution 会话不会出现在该列表。
 - 主智能体拥有委派、追加、停止、消息发布及 schedule_* 定时管理工具；执行对话拥有 send_user_message 和停止当前定时安排的 schedule_stop。 两种角色均提供邮件工具 get_email_identity、send_email、get_email_delivery。
-- 各角色禁用 fork:Agent、workflow:run。配置层向 main 开放 AskUserQuestion，是否调用沿用现有助手策略；worker 使用 BA headless 执行，不直接提问，缺少信息时通过 submit_result 交回原因，由主助手澄清。proactive 和 title 不向用户提问，无人值守的定时任务继续遵守不提问约定。
+- 各角色禁用 fork:Agent、workflow:run。配置层向 main 开放 AskUserQuestion，是否调用沿用现有助手策略；worker 使用 BA headless 执行，不直接提问，缺少信息时通过 submit_result 交回原因，由主助手澄清。proactive 不向用户提问，无人值守的定时任务继续遵守不提问约定。
 - 主助手另有 list_push_endpoints / create_push_endpoint，可按需给出推送地址或新建一个。停用、重置、删除地址会让已接入的外部系统立刻失效，只在设置的「推送」里由用户操作，不提供对应工具。每个用户首次登录时自动得到一个「默认推送」地址；已有地址的用户不补，删除或停用后也不会被重新创建，重置助手不影响地址。
 - 消息与附件发布独立于任务完成；消息不能编辑或撤回。用户没有停止任务接口。
 - 任务失败只进入内部记录，不自动发布失败通知。正常 BA 终态作为 naive 任务状态，结束摘要作为内部回执返回主智能体。
@@ -75,7 +75,8 @@ SDK 在发送回执丢失时无法提供完全一致的发送结果。应用先�
 | proactive 主动助理 | 围绕已有目标调研并直接发布已核查观察，确需处理时向 main 提出行动请求 | 不创建或修改目标，不指挥 worker，不直接联系用户 |
 | main 主助手 | 理解用户要求、管理目标、协调 worker，处理用户沟通与具体工作安排 | 不承担定期探索或展示整理 |
 | worker 执行助手 | 执行具体工作、验证并交付成果 | 不另行规划用户目标或调度其他任务 |
-| title 活动标题 | 异步参考上文理解本次输入，生成陈述式短标题并判断是否列为事项 | 不执行任务，不另行拉取历史，不整理活动正文 |
+
+活动标题通过 `client.llm.chat.completions.create` 单次调用生成：传入本轮输入及最近上文和工具 schema，从 `record_activity_title` 工具参数读取短标题与事项判断。由 LLM 判断是否列为事项，不创建 BA 会话。
 
 活动由平台按执行 ID 记账；有实质内容的请求和追问列为事项，标题使用陈述语气概括要处理的事情。寒暄、致谢、简单确认和结束语不单独列为事项，聊天与执行记录保留。同一句要求中的多个任务保持在同一活动，各 worker 保留自己的任务要求、description 步骤和正式结果。顶部展示 main/worker 的实时 description，结束后从持久化执行记录恢复步骤；正文使用 main 的最终输出及 worker submit_result，文件只来自本次实际发布。点击任务可在右侧查看完整要求，点击工具步骤直接查看参数和返回结果；主助手流程保留不可操作的开始与结束节点，主助手与子智能体的流程均不列出消息发布工具。没有 display，也没有额外 AI 总结。
 

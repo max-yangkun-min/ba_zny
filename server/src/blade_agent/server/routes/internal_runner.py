@@ -37,10 +37,11 @@ from blade_agent.host.solutions import build_biz_role_owner, solution_ref_manife
 from blade_agent.core.runtime.types import ToolCallContext, ToolSpec, LLMRequestConfig
 from blade_agent.host.llm.client import _profile_supports_image_input_fast, _reasoning_decision, _resolve_dialect_for
 from blade_agent.host.llm.compat import REASONING_LEVELS, OpenAICompat, ReasoningLevel, normalize_reasoning_level
-from blade_agent.host.llm.config import USER_ID_HEADER, LLMProfile, get_ssl_verify
+from blade_agent.host.llm.config import LLMProfile, get_ssl_verify
 from blade_agent.host.llm.errors import LLMError
 from blade_agent.host.llm.model_capabilities import get_model_vision_override_epoch
 from blade_agent.host.orchestrator.multimodal_policy import build_multimodal_policy
+from blade_agent.server.model_request import user_model_profile
 from blade_agent.server import deps, service_auth
 from blade_agent.server import runner_validators
 from blade_agent.server.runner_dispatch import ChatInput
@@ -199,21 +200,7 @@ def _read_run_input(engine: Any, encoded: str) -> ChatInput:
 
 
 def _runner_request_profile(profile: Any, lookup: RunLookup) -> Any:
-    """Resolve auth from shared authority, never a socket worker's PAT cache."""
-    if profile.model_auth_mode == "current_user":
-        store = deps._api_key_store
-        model_user = deps.model_user_id(lookup.user_id)
-        token = store.first_active_v3_plaintext(model_user) if store is not None else None
-        if not token:
-            raise HTTPException(409, "当前账号没有可用访问令牌，请先在设置页面生成访问令牌")
-        headers = {key: value for key, value in profile.extra_headers.items()
-                   if key.lower() not in {"authorization", USER_ID_HEADER.lower()}}
-        headers[USER_ID_HEADER] = model_user
-        return replace(profile, api_key=token, extra_headers=headers)
-    if profile.model_auth_mode == "none":
-        return replace(profile, api_key="", extra_headers={key: value for key, value in profile.extra_headers.items()
-                                                         if key.lower() != "authorization"})
-    return profile
+    return user_model_profile(profile, lookup.user_id)
 
 
 def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any], Any]:

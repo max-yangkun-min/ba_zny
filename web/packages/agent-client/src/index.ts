@@ -129,3 +129,5 @@ export type { ToolProviderOptions, ProviderTool, ProviderToolResult } from "./to
 export type { ContextAttachment } from "./schemas/context-attachments"
 
 export { SandboxResource, type SandboxScriptRequest, type SandboxScriptResult } from "./resources/sandbox"
+
+export type { LlmResource, ChatCompletionRequest, ChatCompletion } from "./resources/llm"

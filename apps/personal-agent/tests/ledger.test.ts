@@ -200,33 +200,30 @@ test('被中断的旧回执保留待收尾，标题失败保持原文且不影�
     const title = s.store.createConversation('alice', '标题', null, 'title');
     const command = s.store.command('alice', title.id, 'instruction', { titleFor: a.activityId, prepared: { requestId: 'title-request' } });
     s.store.run("UPDATE commands SET status='sent' WHERE id=?", command);
-    s.engine.blade.client = () => ({ sessions: { getRunResult: async () => ({ kind: 'run_end', run_id: 'title-run', status: 'failed' }) } }) as any;
-    await (s.engine as any).reconcile(title, { getState: () => ({ isStreaming: false, lastRun: null }), getDelivery: async () => ({ executionId: 'title-run' }), dispose() {} });
+    s.engine.blade.client = () => ({ llm: { chat: { completions: { create: async () => { throw new Error('模型调用失败'); } } } } }) as any;
+    await (s.engine as any).process(title);
     assert.equal(s.store.ledger.activity('alice', a.activityId)!.title, '旧活动');
     assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)!.status, 'finished');
   } finally { s.close(); }
 });
 
-test('标题按持久化执行结果回填，断线或重启后不依赖内存 lastRun', async () => {
+test('标题单次调用 LLM，不连接 BA 会话', async () => {
   const s = setup(); try {
-    const a = s.input('我想设定一个目标：维护 prodapp 上面的 BA 全家桶');
-    const b = s.input('你给我公钥吧，我加到机器上');
+    const a = s.input('维护 prodapp');
     const title = s.store.createConversation('alice', '标题', null, 'title');
-    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'title-ba', title.id);
-    const command = s.store.command('alice', title.id, 'instruction', { titleFor: a.activityId, prepared: { requestId: 'title-request' } });
-    s.store.run("UPDATE commands SET status='sent' WHERE id=?", command);
-    let result: unknown = null;
-    s.engine.blade.client = () => ({ sessions: { getRunResult: async (sessionId: string, runId: string) => {
-      assert.equal(sessionId, 'title-ba'); assert.equal(runId, 'title-run'); return result;
-    } } }) as any;
-    const session = { getState: () => ({ isStreaming: false, lastRun: null }), getDelivery: async () => ({ executionId: 'title-run' }), dispose() {} };
-    await (s.engine as any).reconcile(s.store.conversation(title.id), session);
-    assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)!.status, 'sent');
-    result = { kind: 'run_end', run_id: 'title-run', status: 'completed', structured_result: { result: JSON.stringify({ title: '维护 prodapp 服务', showInActivities: true }), err_msg: '' } };
-    await (s.engine as any).reconcile(s.store.conversation(title.id), session);
+    s.store.command('alice', title.id, 'instruction', { titleFor: a.activityId, content: '维护 prodapp' });
+    let calls = 0;
+    s.engine.blade.connect = async () => { throw new Error('不得创建智能体会话'); };
+    s.engine.blade.client = () => ({ llm: { chat: { completions: { create: async (request: any) => {
+      calls++; assert.equal(request.tools[0].function.name, 'record_activity_title');
+      return completion({ title: '维护 prodapp 服务', showInActivities: true });
+    } } } } }) as any;
+    await (s.engine as any).process(title);
+    await (s.engine as any).process(title);
+    assert.equal(calls, 1);
+    assert.equal(s.store.conversation(title.id)!.ba_id, null);
     assert.equal(s.store.ledger.activity('alice', a.activityId)!.title, '维护 prodapp 服务');
-    assert.equal(s.store.ledger.activity('alice', b.activityId)!.title, '你给我公钥吧，我加到机器上');
-    assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)!.status, 'finished');
+    assert.equal(s.store.ledger.summaries('alice')[0].titlePending, false);
   } finally { s.close(); }
 });
 
@@ -242,8 +239,8 @@ test('简单确认不列为事项，实质追问保留陈述式标题；记录�
       const title = s.store.createConversation('alice', '标题', null, 'title');
       const command = s.store.command('alice', title.id, 'instruction', { titleFor: activity.activityId, prepared: { requestId: 'title-request' } });
       s.store.run("UPDATE commands SET status='sent' WHERE id=?", command);
-      s.engine.blade.client = () => ({ sessions: { getRunResult: async () => ({ status: 'completed', structured_result: { result: JSON.stringify(result) } }) } }) as unknown as BladeClient;
-      await (s.engine as unknown as { reconcile(conversation: ConversationRow, session: unknown): Promise<void> }).reconcile(title, { getState: () => ({ isStreaming: false }), getDelivery: async () => ({ executionId: 'title-run' }), dispose() {} });
+      s.engine.blade.client = () => ({ llm: { chat: { completions: { create: async () => completion(result) } } } }) as unknown as BladeClient;
+      await (s.engine as any).process(title);
     }
     const verify = (store: Store) => {
       assert.deepEqual(store.ledger.summaries('alice').map(row => row.title), ['解释未委派子智能体的原因']);
@@ -285,8 +282,8 @@ test('标题格式不完整时不隐藏真实请求，结束标题命令并保�
     const title = s.store.createConversation('alice', '标题', null, 'title');
     const command = s.store.command('alice', title.id, 'instruction', { titleFor: activity.activityId, prepared: { requestId: 'title-request' } });
     s.store.run("UPDATE commands SET status='sent' WHERE id=?", command);
-    s.engine.blade.client = () => ({ sessions: { getRunResult: async () => ({ status: 'completed', structured_result: { result: '{"title":"报告"}' } }) } }) as unknown as BladeClient;
-    await (s.engine as unknown as { reconcile(conversation: ConversationRow, session: unknown): Promise<void> }).reconcile(title, { getState: () => ({ isStreaming: false }), getDelivery: async () => ({ executionId: 'title-run' }), dispose() {} });
+    s.engine.blade.client = () => ({ llm: { chat: { completions: { create: async () => completion({ title: '报告' }) } } } }) as unknown as BladeClient;
+    await (s.engine as any).process(title);
     assert.equal(s.store.ledger.summaries('alice')[0].title, '帮我准备报告');
     assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)!.status, 'finished');
   } finally { s.close(); }
@@ -458,3 +455,5 @@ test('没有工具回调时先恢复所有消费关系，最终输出只结算�
     assert.equal(s.store.ledger.run(b)!.output, '最终回复');
   } finally { s.close(); }
 });
+
+function completion(result: unknown) { return { choices: [{ message: { tool_calls: [{ function: { name: 'record_activity_title', arguments: JSON.stringify(result) } }] } }] }; }
