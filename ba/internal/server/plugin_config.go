@@ -23,14 +23,15 @@ const pluginConfigPath = "/api/sessions/{session_id}/plugins/{name}/config"
 const pluginConfigPreparePath = "/api/sessions/{session_id}/plugins/{name}:prepare-config"
 
 type pluginConfigHandler struct {
-	store        *pluginconfig.Store
-	database     *sql.DB
-	identity     consoleIdentity
-	admin        *sessionConsoleHandler
-	python       string
-	failure      error
-	organization func(context.Context, *http.Request) (string, error)
-	host         *pluginHostGateway
+	store                *pluginconfig.Store
+	database             *sql.DB
+	identity             consoleIdentity
+	admin                *sessionConsoleHandler
+	python               string
+	builtinKnowledgeRoot string
+	failure              error
+	organization         func(context.Context, *http.Request) (string, error)
+	host                 *pluginHostGateway
 }
 
 func (h *pluginConfigHandler) identityForUser(ctx context.Context, user string) (pluginconfig.Identity, error) {
@@ -67,6 +68,9 @@ func configFailure(w http.ResponseWriter, err error) {
 }
 
 func (h *pluginConfigHandler) packageFor(r *http.Request, name string) (string, error) {
+	if name == "knowledge-library" && h.builtinKnowledgeRoot != "" {
+		return h.builtinKnowledgeRoot, nil
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.python+"/api/internal/plugin-config/package?name="+url.QueryEscape(name), nil)

@@ -15,6 +15,16 @@ type Id = string | number | null | undefined
 const id = (value: Id) => (value == null ? value : String(value))
 
 export const queryKeys = {
+  knowledge: {
+    /** 我的库列表；聊天输入框的 @ 联想（agent/hooks/use-registry.ts）共用这个 key。 */
+    list: ["registry", "knowledge-bases"] as const,
+    market: ["registry", "kb-market"] as const,
+    detail: (kbId: Id) => ["registry", "kb-detail", id(kbId)] as const,
+    docs: (kbId: Id) => ["registry", "kb-docs", id(kbId)] as const,
+    netdisk: (path: string) => ["registry", "kb-netdisk", path] as const,
+    platforms: ["kb", "platforms"] as const,
+  },
+
   sessions: {
     all: ["sessions"] as const,
     detail: (sessionId: Id) => ["sessions", id(sessionId), "detail"] as const,

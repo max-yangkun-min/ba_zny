@@ -1127,6 +1127,15 @@ def create_app(
     app.include_router(agent_board_file_ops.router)
     app.include_router(agent_board_git.router)
     app.include_router(registry.router)
+    # This bundled plugin owns the Hub adapter; no store install or data migration.
+    import importlib.util
+    knowledge_spec = importlib.util.spec_from_file_location(
+        "blade_builtin_knowledge", _resolve_repo_root() / "builtin/plugins/knowledge-library/server.py"
+    )
+    assert knowledge_spec is not None and knowledge_spec.loader is not None
+    knowledge_plugin = importlib.util.module_from_spec(knowledge_spec)
+    knowledge_spec.loader.exec_module(knowledge_plugin)
+    app.include_router(knowledge_plugin.router)
     app.include_router(swagger.router)
     app.include_router(self_test.router)
     app.include_router(frontend_config.router)

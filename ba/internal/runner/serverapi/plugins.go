@@ -183,3 +183,10 @@ func filterDisabledTools(disabled []string, tools *[]json.RawMessage, names map[
 	}
 	*tools = kept
 }
+
+// BuiltinKnowledge calls the bundled Hub adapter with server-authenticated identity.
+func (c *Client) BuiltinKnowledge(ctx context.Context, id sessionmcp.Identity, method string, params any, result any) error {
+	return c.post(ctx, "/internal/runner/knowledge-library", map[string]any{
+		"session_id": id.SessionID, "user_id": id.UserID, "method": method, "params": params,
+	}, result)
+}

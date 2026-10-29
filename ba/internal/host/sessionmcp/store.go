@@ -33,6 +33,9 @@ type ConfigProvider interface {
 }
 type packageKey struct{ Root, Digest, Plugin string }
 type Store struct {
+	BuiltinKnowledgeRoot   string
+	BuiltinKnowledgeDigest string
+
 	ManagedConnector   string
 	ManagedAdmission   func(context.Context, pluginconfig.Identity, Admission, Purpose) (Admission, error)
 	ManagedToolCheck   func(context.Context, pluginconfig.Identity, string, map[string]any) error
@@ -71,7 +74,7 @@ func (s *Store) owner(ctx context.Context, id Identity) (string, []string, error
 			return "", nil, err
 		}
 		if selected, ok := ctx.Value(pendingPluginSelectionKey{}).([]string); ok {
-			return org.String, selected, nil
+			return org.String, s.withBuiltinKnowledge(selected), nil
 		}
 		rows, err := s.DB.QueryContext(ctx, `SELECT plugin_id FROM plugin_installation WHERE org_id=`+s.bind(1)+` AND owner_id=`+s.bind(2), org.String, id.UserID)
 		if err != nil {
@@ -98,7 +101,7 @@ func (s *Store) owner(ctx context.Context, id Identity) (string, []string, error
 				selected = append(selected, item.Name)
 			}
 		}
-		return org.String, selected, nil
+		return org.String, s.withBuiltinKnowledge(selected), nil
 	}
 	var owner, org sql.NullString
 	var selection sql.NullString
@@ -110,7 +113,7 @@ func (s *Store) owner(ctx context.Context, id Identity) (string, []string, error
 	if selection.Valid && json.Unmarshal([]byte(selection.String), &selected) != nil {
 		return "", nil, domainError("会话插件选择不可用")
 	}
-	return org.String, selected, nil
+	return org.String, s.withBuiltinKnowledge(selected), nil
 }
 func (s *Store) List(ctx context.Context, id Identity) ([]Entry, error) {
 	org, selected, err := s.owner(ctx, id)
@@ -303,6 +306,18 @@ func oldAppAlias(session, plugin, server string) string {
 }
 
 func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org string, purpose Purpose) ([]Admission, error) {
+	if plugin == "knowledge-library" && s.BuiltinKnowledgeRoot != "" {
+		pkg, err := s.loadPackage(s.BuiltinKnowledgeRoot, s.BuiltinKnowledgeDigest, plugin)
+		if err != nil {
+			return nil, err
+		}
+		return []Admission{{ID: "plugin:knowledge-library/library", Plugin: plugin, Server: "library",
+			Description: pkg.Description, DisplayName: pkg.DisplayName, Status: "可用",
+			Digest: s.BuiltinKnowledgeDigest, Revision: s.BuiltinKnowledgeDigest,
+			Transport: "builtin", PackageRoot: s.BuiltinKnowledgeRoot,
+			Mentions: pkg.Mentions, Context: pkg.Context, Evidence: pkg.Evidence}}, nil
+	}
+
 	root, digest, pkg, err := s.PackageFor(ctx, id.UserID, org, plugin)
 	if err != nil {
 		return nil, domainError("插件包暂时不可用")
@@ -663,4 +678,16 @@ func (s *Store) loadPackage(root, digest, plugin string) (*Package, error) {
 	}
 	s.packages[key] = pkg
 	return pkg, nil
+}
+
+func (s *Store) withBuiltinKnowledge(selected []string) []string {
+	if s.BuiltinKnowledgeRoot == "" {
+		return selected
+	}
+	for _, name := range selected {
+		if name == "knowledge-library" {
+			return selected
+		}
+	}
+	return append(selected, "knowledge-library")
 }

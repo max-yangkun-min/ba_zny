@@ -21,3 +21,7 @@ export const toolApi = new Proxy({} as RegistryResource["toolApi"], {
 export const agentApi = new Proxy({} as RegistryResource["agentApi"], {
   get: (_target, prop) => Reflect.get(r().agentApi, prop),
 })
+
+export const knowledgeApi = new Proxy({} as RegistryResource["knowledgeApi"], {
+  get: (_target, prop) => Reflect.get(r().knowledgeApi, prop),
+})

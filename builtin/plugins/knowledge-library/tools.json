@@ -1,0 +1,247 @@
+{
+  "tools": [
+    {
+      "name": "import_documents",
+      "description": "导入会话选定的文件，支持 PDF/OCR。用 files.read 授权文件；处理进度通过 list_documents 查看。",
+      "inputSchema": {
+        "properties": {
+          "kb_id": {
+            "exclusiveMinimum": 0,
+            "title": "Kb Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kb_id"
+        ],
+        "title": "UploadArguments",
+        "type": "object"
+      }
+    },
+    {
+      "name": "libraries",
+      "description": "查看、创建、设置、删除、收藏和上架知识库；删除前确认用户意图。",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "create",
+              "update",
+              "delete",
+              "install",
+              "uninstall",
+              "publish",
+              "unpublish"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "kb_id": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kb Id"
+          },
+          "settings": {
+            "additionalProperties": true,
+            "title": "Settings",
+            "type": "object"
+          },
+          "scope": {
+            "default": "default",
+            "enum": [
+              "default",
+              "mine",
+              "installed",
+              "market",
+              "all"
+            ],
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "LibraryArguments",
+        "type": "object"
+      }
+    },
+    {
+      "name": "documents",
+      "description": "分页阅读文档原文，删除、重建索引、刷新和从网盘导入；删除前确认用户意图。",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "read",
+              "delete",
+              "reindex",
+              "refresh",
+              "import_from_netdisk",
+              "refresh_library"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "kb_id": {
+            "exclusiveMinimum": 0,
+            "title": "Kb Id",
+            "type": "integer"
+          },
+          "doc_id": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Doc Id"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Paths",
+            "type": "array"
+          },
+          "offset": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "limit": {
+            "default": 200,
+            "maximum": 1000,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "kb_id"
+        ],
+        "title": "DocumentArguments",
+        "type": "object"
+      }
+    },
+    {
+      "name": "search",
+      "description": "检索知识库正文。按原文语言改写关键词；中文问题检索英文资料时使用英文主题词。结果不足不能据此推断 OCR 失败。",
+      "inputSchema": {
+        "properties": {
+          "q": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Q",
+            "type": "string"
+          },
+          "kb_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kb Ids"
+          },
+          "top_k": {
+            "default": 8,
+            "maximum": 80,
+            "minimum": 1,
+            "title": "Top K",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "q"
+        ],
+        "title": "SearchArguments",
+        "type": "object"
+      }
+    },
+    {
+      "name": "mention_search",
+      "description": "查找当前账号可引用的知识库。",
+      "inputSchema": {
+        "properties": {
+          "query": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Query",
+            "type": "string"
+          },
+          "cursor": {
+            "default": "",
+            "title": "Cursor",
+            "type": "string"
+          }
+        },
+        "title": "MentionArguments",
+        "type": "object"
+      }
+    },
+    {
+      "name": "read_selected",
+      "description": "读取已选择知识库的名称、说明和检索范围。",
+      "inputSchema": {
+        "properties": {
+          "ids": {
+            "items": {
+              "pattern": "^[1-9][0-9]*$",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "title": "SelectedArguments",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_documents",
+      "description": "列出知识库文档及索引状态。",
+      "inputSchema": {
+        "properties": {
+          "kb_id": {
+            "exclusiveMinimum": 0,
+            "title": "Kb Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kb_id"
+        ],
+        "title": "DocumentsArguments",
+        "type": "object"
+      }
+    }
+  ]
+}

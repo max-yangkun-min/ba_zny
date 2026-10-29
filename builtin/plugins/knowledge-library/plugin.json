@@ -1,0 +1,27 @@
+{
+  "name": "knowledge-library",
+  "version": "1.0.0",
+  "description": "团队知识库：管理、导入和检索现有 Hub 资料",
+  "extensions": {
+    "cn.com.bladeai.agent": {
+      "display_name": "知识库",
+      "mentions": {
+        "server": "library",
+        "tool": "mention_search"
+      },
+      "context": {
+        "server": "library",
+        "tool": "read_selected"
+      },
+      "result_presentation": {
+        "evidence": [
+          {
+            "server": "library",
+            "tool": "search"
+          }
+        ]
+      }
+    }
+  },
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+}

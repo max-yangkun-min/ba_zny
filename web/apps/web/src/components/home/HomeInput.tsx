@@ -641,6 +641,18 @@ export function HomeInput({
   const search = useSearch()
 
 
+  const libraryParam = new URLSearchParams(search).get("library")
+  const libraryPrefillRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!editor || !libraryParam || !/^[1-9]\d*$/.test(libraryParam) || libraryPrefillRef.current === libraryParam) return
+    libraryPrefillRef.current = libraryParam
+    editor.chain().insertContentAt(0, [
+      { type: "pluginMention", attrs: { provider: "plugin", plugin: "knowledge-library", server: "library",
+        id: libraryParam, label: new URLSearchParams(search).get("library_name") || "知识库" } },
+      { type: "text", text: " " },
+    ]).focus("end").run()
+  }, [editor, libraryParam, search])
+
   const skillParam = new URLSearchParams(search).get("skill")
   const skillPrefillStateRef = useRef<{ param: string; done: boolean } | null>(null)
   useEffect(() => {

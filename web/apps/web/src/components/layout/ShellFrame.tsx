@@ -14,6 +14,8 @@ const SHELL_ROUTES: readonly ShellRoute[] = [
   { path: "/chat/:sessionId", desktopOnly: true },
   { path: "/app-market" },
   { path: "/skills" },
+  { path: "/knowledge" },
+  { path: "/knowledge/:id" },
   { path: "/connectors" },
 ]
 

@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -810,7 +812,16 @@ func Run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("runner finalization query: %w", err)
 	}
-	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, appToolConnector(appTools, hostGateway.connector(pluginConnector(serviceKey, runnerQuery))))
+	knowledgeRoot := filepath.Join(configuration.RepoRoot, "builtin", "plugins", "knowledge-library")
+	knowledgeSource, err := os.ReadFile(filepath.Join(knowledgeRoot, "server.py"))
+	if err != nil {
+		return fmt.Errorf("load built-in knowledge plugin: %w", err)
+	}
+	knowledgeDigest := sha256.Sum256(knowledgeSource)
+	pluginStore.BuiltinKnowledgeRoot = knowledgeRoot
+	pluginConfigHTTP.builtinKnowledgeRoot = knowledgeRoot
+	pluginStore.BuiltinKnowledgeDigest = hex.EncodeToString(knowledgeDigest[:])
+	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, builtinKnowledgeConnector(runnerQuery, appToolConnector(appTools, hostGateway.connector(pluginConnector(serviceKey, runnerQuery)))))
 	feishuBroker := &feishu.Broker{Store: pluginConfigStore, SuperWork: feishu.NewSuperWorkClient(os.Getenv("BLADE_SERVICE_SUPERWORK_URL"))}
 	pluginStore.ManagedConnector = feishu.Name
 	pluginStore.ManagedToolCheck = feishuBroker.CheckTool

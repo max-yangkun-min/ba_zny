@@ -158,6 +158,12 @@ async def set_session_plugin_activation(
 ):
     engine = get_engine()
     await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
+    if name == "knowledge-library":
+        # The Go source is always available; it has no store installation or sandbox package.
+        if not body.active:
+            raise HTTPException(409, "内置知识库始终可用，无需停用")
+        return {"plugin": {"name": name, "active": True, "status": "valid", "reason": None},
+                "sync_version": engine.resources.sync.version(session_id)}
     try:
         plugin = await engine.resources.set_plugin_active(
             session_id, name, body.active, registry_token_for=lambda: _registry_token(auth)
