@@ -30,7 +30,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   let inFlight = executions.get(engine);
   if (!inFlight) { inFlight = new Map(); executions.set(engine, inFlight); }
   const tools: ProviderTool[] = [];
-  function registerTool<T extends z.ZodRawShape>(name: string, definition: { description: string; inputSchema: T }, handler: (input: z.output<z.ZodObject<T>>, signal: AbortSignal, current: ConversationRow) => Promise<ProviderToolResult>) {
+  function registerTool<T extends z.ZodRawShape>(name: string, definition: { description: string; inputSchema: T }, handler: (input: z.output<z.ZodObject<T>>, signal: AbortSignal, current: ConversationRow, context: Parameters<ProviderTool['handler']>[1]) => Promise<ProviderToolResult>) {
     const schema = z.object(definition.inputSchema);
     tools.push({ name, description: definition.description,
       inputSchema: z.toJSONSchema(schema, { target: 'draft-2020-12', io: 'input', unrepresentable: 'any' }),
@@ -39,17 +39,23 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
           if (context.signal.aborted) throw new Error('工具调用已取消');
           const current = engine.store.conversation(conversation.id);
           if (!current || current.owner !== conversation.owner || !current.ba_id || current.ba_id !== context.sessionId) throw new Error('会话来源无效或助手已重置');
-          if (current.role === 'proactive') return await engine.store.ledger.source.exit(() => handler(schema.parse(input), context.signal, current));
-          if (!context.executionId) throw new Error('缺少执行来源');
+          if (current.role === 'proactive') return await engine.store.ledger.source.exit(() => handler(schema.parse(input), context.signal, current, context));
           let source;
-          try { source = engine.store.ledger.bind(current.id, context.executionId, context.requestId); }
-          catch {
-            const entries = await engine.blade.client(current.owner).json<{ kind: string; run_id?: string; data?: { tool_call_id?: string } }[]>('GET', `/api/sessions/${encodeURIComponent(current.ba_id)}/messages`);
-            const answer = entries.find(e => e.kind === 'ask_user_answer' && e.run_id === context.executionId)?.data?.tool_call_id;
-            if (!answer) throw new Error('工具执行来源没有对应活动');
-            source = engine.store.ledger.bindAnswer(current.id, context.executionId, answer);
+          try {
+            if (!context.executionId) throw new Error('缺少执行来源');
+            try { source = engine.store.ledger.bind(current.id, context.executionId, context.requestId); }
+            catch {
+              const entries = await engine.blade.client(current.owner).json<{ kind: string; run_id?: string; data?: { tool_call_id?: string } }[]>('GET', `/api/sessions/${encodeURIComponent(current.ba_id)}/messages`);
+              const answer = entries.find(e => e.kind === 'ask_user_answer' && e.run_id === context.executionId)?.data?.tool_call_id;
+              if (!answer) throw new Error('工具执行来源没有对应活动');
+              source = engine.store.ledger.bindAnswer(current.id, context.executionId, answer);
+            }
+          } catch (error) {
+            if (name !== 'send_user_message') throw error;
+            engine.store.debug(current.owner, current.id, 'activity_link_failed', { executionId: context.executionId, requestId: context.requestId, message: engine.safeError(error) });
+            return await engine.store.ledger.source.exit(() => handler(schema.parse(input), context.signal, current, context));
           }
-          return await engine.store.ledger.source.run(source, () => handler(schema.parse(input), context.signal, current));
+          return await engine.store.ledger.source.run(source, () => handler(schema.parse(input), context.signal, current, context));
         } catch (error) { return { isError: true, content: [{ type: 'text', text: engine.safeError(error) }] }; }
       },
     });
@@ -62,16 +68,18 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       if (!task || task.status === 'stopped' || task.status === 'stopping') throw new Error('任务已停止，不能继续发布');
     }
   };
-  const execute = async (name: string, input: { requestId: string }, signal: AbortSignal, action: () => Promise<() => Record<string, unknown>> | (() => Record<string, unknown>)): Promise<Record<string, unknown>> => {
+  const execute = async (name: string, input: { requestId: string }, signal: AbortSignal, action: () => Promise<() => Record<string, unknown>> | (() => Record<string, unknown>), receiptScope?: string): Promise<Record<string, unknown>> => {
     guard(signal);
     const commandId = engine.store.ledger.source.getStore()?.commandId;
-    const receiptId = commandId ? `${commandId}:${input.requestId}` : input.requestId;
+    // Publishing retries must keep the same receipt even if activity linking later succeeds.
+    const scope = receiptScope ?? commandId;
+    const receiptId = scope ? `${scope}:${input.requestId}` : input.requestId;
     const digest = createHash('sha256').update(JSON.stringify({ name, input })).digest('hex');
     const cached = engine.store.get<{ digest: string; result: string }>('SELECT digest,result FROM tool_receipts WHERE conversation_id=? AND request_id=?', conversation.id, receiptId);
     if (cached) { if (cached.digest !== digest) throw new Error('requestId 已用于另一动作'); return JSON.parse(cached.result); }
     const key = `${conversation.id}:${receiptId}`;
     const previous = inFlight!.get(key);
-    if (previous) { await previous; return execute(name, input, signal, action); }
+    if (previous) { await previous; return execute(name, input, signal, action, receiptScope); }
     const work = (async () => {
       const commit = await action();
       return engine.store.transaction(() => {
@@ -213,7 +221,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   registerTool('send_user_message', {
     description: '聊天中通过本工具发布消息和附件；活动详情另外保留本次执行的最终回复。思考、工具原始结果和内部回执只用于调试。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 lazy_tool_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。发布不表示任务完成，用户回复始终交给主助手。',
     inputSchema: { requestId, content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), messages: z.array(messageItem).min(1).max(20).optional().describe('按顺序发布的消息列表：{content,attachments}，也可使用纯字符串或{name,path}文件对象；与顶层 content/attachments 二选一') },
-  }, (input, signal, current) => result(() => execute('send_user_message', input, signal, async () => {
+  }, (input, signal, current, context) => result(() => execute('send_user_message', input, signal, async () => {
     if (input.messages && (input.content.trim() || input.attachments.length)) throw new Error('messages 与顶层 content/attachments 不能同时使用');
     const messages = input.messages?.map(item => typeof item === 'string' ? { content: item, attachments: [] } : 'name' in item ? { content: '', attachments: [item] } : item) ?? [{ content: input.content, attachments: input.attachments }];
     if (messages.some(m => !m.content.trim() && !m.attachments.length)) throw new Error('消息与附件不能同时为空');
@@ -241,7 +249,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       engine.store.debug(conversation.owner, conversation.id, 'published_message', { messageIds, attachments: bubbles.flatMap(b => b.files.map(f => f.id)), fileReferences });
       engine.store.event(conversation.owner); return { messageId: messageIds[0], messageIds };
     };
-  })));
+  }, context.requestId ?? context.executionId)));
   registerTool('get_email_identity', {
     description: '查看当前用户长期助手的固定发件地址与邮件服务是否启用。地址暂不接收回复。发件身份由 PA 维护，不接受自定义 From。', inputSchema: {},
   }, () => result(async () => ({ ...await engine.email.identity(conversation.owner), enabled: engine.email.configuration().enabled })));

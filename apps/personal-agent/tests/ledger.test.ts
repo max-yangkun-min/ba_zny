@@ -74,6 +74,42 @@ test('一条要求包含两个 worker；早于 ACK 的调用、交错返回和�
   } finally { s.close(); }
 });
 
+test('发布消息不依赖活动关联，关联恢复后的重试仍只发送一次', async () => {
+  for (const failure of ['missing-execution', 'untracked-execution', 'history-unavailable', 'missing-answer-command']) {
+    const s = setup(); try {
+      const a = s.input('发布调查结论');
+      const originalClient = s.engine.blade.client;
+      s.engine.blade.client = (() => ({ json: async () => {
+        if (failure === 'history-unavailable') throw new Error('历史服务暂不可用');
+        return failure === 'missing-answer-command' ? [{ kind: 'ask_user_answer', run_id: 'continued-run', data: { tool_call_id: 'unknown-question' } }] : [];
+      } })) as unknown as typeof originalClient;
+      const tools = conversationTools(s.engine, s.store.conversation(s.main.id)!);
+      const publish = tools.find(t => t.name === 'send_user_message')!;
+      const context = { sessionId: 'main-ba', signal: new AbortController().signal, requestId: a.requestId,
+        ...(failure === 'missing-execution' ? {} : { executionId: 'continued-run' }) };
+      const input = { requestId: 'publish-conclusion', content: '调查已完成', attachments: [{ name: '结论.txt', content: '完整结论' }] };
+      const before = s.store.all('SELECT id FROM messages').length;
+      const first = await publish.handler(input, context);
+      assert.equal(first.isError, undefined, failure);
+      assert.equal(s.store.all('SELECT id FROM messages').length, before + 2);
+      assert.equal(s.store.all('SELECT * FROM activity_publications').length, 0, '不能猜测活动归属');
+      assert.equal(s.store.debugEntries('alice', s.main.id).some(e => e.kind === 'activity_link_failed'), true);
+      s.engine.blade.client = originalClient;
+      const retry = await publish.handler(input, { ...context, executionId: a.executionId, requestId: a.requestId });
+      assert.deepEqual(retry, first, '来源恢复后仍复用发布回执');
+      assert.equal(s.store.all('SELECT id FROM messages').length, before + 2);
+      const fresh = await publish.handler({ requestId: 'publish-followup', content: '补充说明' }, { ...context, executionId: a.executionId, requestId: a.requestId });
+      assert.equal(fresh.isError, undefined);
+      assert.equal(s.store.all('SELECT * FROM activity_publications').length, 1, '正常来源继续关联活动');
+      const denied = await publish.handler({ requestId: 'publish-invalid', content: '不能发送' }, { ...context, sessionId: 'other-session' });
+      assert.equal(denied.isError, true);
+      const controller = new AbortController(); controller.abort();
+      assert.equal((await publish.handler(input, { ...context, signal: controller.signal })).isError, true);
+      assert.equal(s.store.all('SELECT id FROM messages').length, before + 3);
+    } finally { s.close(); }
+  }
+});
+
 test('同 task 跨活动追加不重绑旧结果、文件和步骤；重启保持同一账本', async () => {
   const s = setup(); try {
     const a = s.input('亮色报告');
