@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -180,52 +179,10 @@ const cursorScript = `(() => {
   }, { capture: true, passive: true });
 })()`
 
-var screencastFirstFrameTimeout = 8 * time.Second
-
-const screencastFirstFrameFallbackDelay = 750 * time.Millisecond
-
-func captureScreenshotFrame(wsURL string, quality int) ([]byte, error) {
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	const requestID = 1
-	if err := conn.WriteJSON(map[string]any{
-		"id":     requestID,
-		"method": "Page.captureScreenshot",
-		"params": map[string]any{"format": "jpeg", "quality": quality, "captureBeyondViewport": false},
-	}); err != nil {
-		return nil, err
-	}
-	for {
-		var response struct {
-			ID     int `json:"id"`
-			Result struct {
-				Data string `json:"data"`
-			} `json:"result"`
-			Error any `json:"error"`
-		}
-		if err := conn.ReadJSON(&response); err != nil {
-			return nil, err
-		}
-		if response.ID != requestID {
-			continue
-		}
-		if response.Error != nil {
-			return nil, fmt.Errorf("Page.captureScreenshot failed: %v", response.Error)
-		}
-		jpeg, err := base64.StdEncoding.DecodeString(response.Result.Data)
-		if err != nil {
-			return nil, err
-		}
-		if len(jpeg) == 0 {
-			return nil, fmt.Errorf("Page.captureScreenshot returned an empty image")
-		}
-		return jpeg, nil
-	}
-}
+var (
+	screencastFirstFrameTimeout      = 8 * time.Second
+	screencastFirstFrameRefreshDelay = 750 * time.Millisecond
+)
 
 func StreamHandler(w http.ResponseWriter, r *http.Request) {
 	front, err := upgrader.Upgrade(w, r, nil)
@@ -363,24 +320,25 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 		w, h int
 	}
 	var (
-		pending   *pend
-		credits   = window
-		seq       uint16
-		sentAt    = map[uint16]int64{}
-		ewma      float64
-		level     = autoStart
-		closed    bool
-		closedCh  = make(chan struct{})
-		frameW    = 1280
-		frameH    = 800
-		copyReqID int
-		expW, expH        int
-		reassert          func()
-		lastReassert      int64
-		lastStreamMs      int64
-		firstFrame        = make(chan struct{})
-		firstOnce         sync.Once
-		firstFrameTimeout = screencastFirstFrameTimeout
+		pending                *pend
+		credits                = window
+		seq                    uint16
+		sentAt                 = map[uint16]int64{}
+		ewma                   float64
+		level                  = autoStart
+		closed                 bool
+		closedCh               = make(chan struct{})
+		frameW                 = 1280
+		frameH                 = 800
+		copyReqID              int
+		expW, expH             int
+		reassert               func()
+		lastReassert           int64
+		lastStreamMs           int64
+		firstFrame             = make(chan struct{})
+		firstOnce              sync.Once
+		firstFrameTimeout      = screencastFirstFrameTimeout
+		firstFrameRefreshDelay = screencastFirstFrameRefreshDelay
 	)
 
 	cur := ladder[autoStart]
@@ -693,7 +651,7 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	go func() {
-		timer := time.NewTimer(screencastFirstFrameFallbackDelay)
+		timer := time.NewTimer(firstFrameRefreshDelay)
 		defer timer.Stop()
 		select {
 		case <-firstFrame:
@@ -702,26 +660,9 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-timer.C:
 		}
-		mu.Lock()
-		quality := cur.q
-		mu.Unlock()
-		jpeg, err := captureScreenshotFrame(wsURL, quality)
-		if err != nil {
-			log.Printf("browser 首帧截图兜底失败 target=%s: %v", targetID, err)
-			return
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		select {
-		case <-firstFrame:
-			return
-		case <-closedCh:
-			return
-		default:
-		}
-		pending = &pend{b64: base64.StdEncoding.EncodeToString(jpeg), w: frameW, h: frameH}
-		firstOnce.Do(func() { close(firstFrame) })
-		cond.Signal()
+		// Cold targets can accept startScreencast without producing a first frame.
+		// Restart the existing capture; a screenshot would hide a stalled stream.
+		forceFrame()
 	}()
 
 	go func() {
