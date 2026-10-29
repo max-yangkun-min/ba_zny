@@ -87,8 +87,12 @@ async def test_complete_raises_context_length_exceeded_for_error_code(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("message", [
+    "This model's maximum context length is 128000 tokens, but your request is too long.",
+    "Input exceeds the context limit (1048568 tokens). Please shorten the input.",
+], ids=["context-length", "context-limit"])
 async def test_complete_raises_context_length_exceeded_for_message_keywords(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, message: str,
 ) -> None:
     _install_fake_async_client(monkeypatch)
     _install_raising_openai(
@@ -99,10 +103,7 @@ async def test_complete_raises_context_length_exceeded_for_message_keywords(
             body={
                 "error": {
                     "type": "bad_request",
-                    "message": (
-                        "This model's maximum context length is 128000 tokens, "
-                        "but your request is too long."
-                    ),
+                    "message": message,
                 }
             },
         ),

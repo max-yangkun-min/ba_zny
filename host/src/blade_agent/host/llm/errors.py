@@ -166,6 +166,7 @@ def _message_indicates_context_overflow(message: str) -> bool:
             "context length",
             "maximum context length",
             "context_length_exceeded",
+            "exceeds the context limit",
         )
     ):
         return True

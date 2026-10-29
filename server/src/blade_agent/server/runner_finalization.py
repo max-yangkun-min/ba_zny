@@ -145,8 +145,10 @@ async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, A
     if session is None:
         return {}
     entries = job["entries"]
+    # Memory must not expand history already folded by compaction or tool archives.
     messages = await asyncio.to_thread(lambda: [
-        _memory_visible_message(entry["message"]) for entry in entries
+        _memory_visible_message(entry["message"])
+        for entry in ContextBuilder(cast(HistoryStore, _Snapshot(entries))).build_llm_context_entries()
         if isinstance(entry.get("message"), dict)
     ])
     result: dict[str, Any] = {"records": [], "data": {}}

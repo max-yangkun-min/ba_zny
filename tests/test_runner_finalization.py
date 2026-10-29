@@ -362,3 +362,62 @@ def test_memory_eviction_score_fixture_matches_existing_policy(monkeypatch):
     assert store.MemoryStore._EVICTION_LIMIT == fixture["limit"]
     for case in fixture["cases"]:
         assert store._score(case["hit_count"], case["last_hit_at"], case["created_at"]) == pytest.approx(case["score"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("managed", [True, False], ids=["manager", "extractor"])
+async def test_memory_finalization_reuses_compaction_and_archive_projection(monkeypatch, managed):
+    from copy import deepcopy
+
+    source = job(task="memory", age=20)
+    source["entries"] = [
+        {"kind": "message", "id": "old-user",
+         "message": {"role": "user", "content": "COMPACTED_RAW_HISTORY" * 10000}},
+        {"kind": "message", "id": "old-answer",
+         "message": {"role": "assistant", "content": "OLD_ANSWER"}},
+        {"kind": "compaction", "id": "summary",
+         "message": {"role": "user", "content": "保留的业务经验摘要"},
+         "data": {"summary_range": {"start_entry_id": "old-user", "end_entry_id": "old-answer"}}},
+        {"kind": "message", "id": "child", "loop_name": "child",
+         "message": {"role": "assistant", "content": "CHILD_RAW_HISTORY"}},
+        {"kind": "message", "id": "tool",
+         "message": {"role": "tool", "tool_call_id": "read", "content": "ARCHIVED_RAW_RESULT" * 10000}},
+        {"kind": "tool_result_archive", "data": {"archived_tool_calls": [
+            {"entry_id": "tool", "replacement_content": "工具结果已归档"},
+        ]}},
+        {"kind": "message", "id": "latest-user",
+         "message": {"role": "user", "content": "最新业务偏好", "_display_content": "请记住最新业务偏好"}},
+    ]
+    original = deepcopy(source)
+    event_thread = threading.get_ident()
+    project = finalization.ContextBuilder.build_llm_context_entries
+    projections = []
+
+    def checked_projection(builder, **kwargs):
+        assert threading.get_ident() != event_thread
+        projections.append(True)
+        return project(builder, **kwargs)
+
+    monkeypatch.setattr(finalization.ContextBuilder, "build_llm_context_entries", checked_projection)
+    sent = []
+
+    class LLM:
+        async def complete(self, messages, **kwargs):
+            sent.append(json.dumps(messages, ensure_ascii=False))
+            return {"role": "assistant", "content": "[]"}
+
+    engine = fixture_engine(memory=True, llm=LLM())
+    if not managed:
+        engine._memory_service = None
+        engine._profile = SimpleNamespace(model="selected")
+    result = await finalization.generate_finalization(engine, source)
+    assert result["data"]["memory_operations"] == []
+    assert len(sent) == len(projections) == 1
+    assert "保留的业务经验摘要" in sent[0]
+    assert "工具结果已归档" in sent[0]
+    assert "请记住最新业务偏好" in sent[0]
+    assert all(marker not in sent[0] for marker in (
+        "COMPACTED_RAW_HISTORY", "OLD_ANSWER", "CHILD_RAW_HISTORY", "ARCHIVED_RAW_RESULT",
+    ))
+    assert len(sent[0]) < 5000
+    assert source == original
