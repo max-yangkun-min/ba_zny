@@ -1,3 +1,4 @@
+import { ResizablePanel, ResizablePanelGroup, ResizableSeparator, usePanelRef } from '@blade-hq/ui/composites/resizable';
 import { activityConversation } from './activity';
 import { previewKind } from './preview-kind';
 import { AttachmentImage } from './AttachmentImage';
@@ -104,6 +105,23 @@ function Workspace({ user }: { user: Profile }) {
     void scan(); return () => { cancelled = true; clearTimeout(timer); };
   }, [client]);
   const [fullArtifact, setFullArtifact] = useState<Attachment | null>(null);
+  const [chatCollapsed, setChatCollapsed] = useState(false);
+  const [resizingArtifact, setResizingArtifact] = useState(false);
+  const chatPanel = usePanelRef();
+  const artifactPanel = usePanelRef();
+  useLayoutEffect(() => {
+    if (!fullArtifact || (narrow && !chatCollapsed)) {
+      artifactPanel.current?.collapse(); chatPanel.current?.expand();
+    } else {
+      artifactPanel.current?.expand();
+      if (chatCollapsed) chatPanel.current?.collapse();
+      else chatPanel.current?.expand();
+    }
+  }, [fullArtifact, chatCollapsed, narrow, artifactPanel, chatPanel]);
+  const openArtifact = (file: Attachment) => {
+    setPage('chat'); setMode('normal'); setPreview(null); setSelectedWork(null); setBrowser(null);
+    setFullArtifact(file); setChatCollapsed(narrow);
+  };
   const browserOpen = page === 'chat' && !!browser && !fullArtifact;
   const panelOpen = page === 'chat' && showRight && !fullArtifact && !browserOpen;
   const openChat = () => {
@@ -377,7 +395,7 @@ function Workspace({ user }: { user: Profile }) {
     : activeTasks.some(task => task.status === 'queued') ? 'thinking' : celebrating ? 'done' : 'idle';
   const otherCount = Math.max(0, activeTasks.length - (focused?.taskId ? 1 : 0));
   const activeNav = showSettings ? 'settings' : showSchedules ? 'schedules' : fullArtifact ? 'preview' : page;
-  return <Suspense fallback={<div className="loading-screen" role="status">正在加载…</div>}><div className={`workspace ${browserOpen ? 'browser-open' : panelOpen ? 'panel-open' : 'panel-closed'} ${page === 'chat' && data && !messages.length ? 'empty-chat' : ''}`}>
+  return <Suspense fallback={<div className="loading-screen" role="status">正在加载…</div>}><div className={`workspace ${browserOpen ? 'browser-open' : panelOpen ? 'panel-open' : 'panel-closed'} ${page === 'chat' && data && !messages.length ? 'empty-chat' : ''} ${fullArtifact ? 'artifact-open' : ''}`}>
     {page === 'chat' && !fullArtifact && <button ref={activityToggle} aria-expanded={showRight} className={`assistant-profile ${showRight ? 'docked' : 'floating'}`} aria-label={showRight ? '收起活动面板' : '展开活动面板'} onClick={() => setShowRight(v => !v)}>
       <Avatar state={avatarState} /><h2>我的助手</h2><div className="connection-label" role="status">{working ? <WorkingDots /> : <span className={reconnecting ? 'offline-dot' : 'online-dot'} />}<span className="assistant-action" title={statusText}>{showRight ? statusText : reconnecting ? '正在重新连接' : focused?.activity?.description || statusText}</span></div>
       {otherCount > 0 && <small>另有 {otherCount} 项任务进行中</small>}
@@ -389,12 +407,14 @@ function Workspace({ user }: { user: Profile }) {
         <IconButton title="生成内容" active={activeNav === 'artifacts'} onClick={() => { setPage('artifacts'); setFullArtifact(null); }}><Shapes size={22} /></IconButton>
         <IconButton title={goalsPending ? '正在加载目标' : '目标'} active={activeNav === 'goals'} onClick={() => startGoalTransition(() => { setPage('goals'); setFullArtifact(null); })}>{goalsPending ? <LoaderCircle className="spin" size={22} /> : <CircleDot size={22} />}</IconButton>
         <IconButton title="定时任务" active={activeNav === 'schedules'} onClick={() => setShowSchedules(true)}><Clock3 size={22} /></IconButton>
-        {!!recentArtifacts.data?.items.length && <div className="rail-recent" role="group" aria-label="最近生成内容">{recentArtifacts.data.items.map(file => <RecentArtifact key={file.id} file={file} active={activeNav === 'preview' && fullArtifact?.id === file.id} onOpen={() => setFullArtifact(file)} />)}</div>}
+        {!!recentArtifacts.data?.items.length && <div className="rail-recent" role="group" aria-label="最近生成内容">{recentArtifacts.data.items.map(file => <RecentArtifact key={file.id} file={file} active={activeNav === 'preview' && fullArtifact?.id === file.id} onOpen={() => openArtifact(file)} />)}</div>}
         {recentArtifacts.isError && <button className="icon-button" title="重新加载最近生成内容" aria-label="重新加载最近生成内容" onClick={() => { void recentArtifacts.refetch(); }}><FileText size={20} /></button>}
       </div>
       <div className="rail-bottom"><IconButton title="设置" active={activeNav === 'settings'} onClick={() => setShowSettings(true)}><Settings size={22} /></IconButton><button className="user-avatar" title={user.name} aria-label="打开账号设置" onClick={() => setShowSettings(true)}>{user.name.slice(0, 1)}</button></div>
     </nav>
-    <main hidden={page !== 'chat' || !!fullArtifact} className="chat"><header className="chat-header"><div className="header-actions"><ChatMenu mode={mode} onModeChange={setMode} pendingEvents={pendingEvents} baUrl={main?.baUrl} /><button className="mobile-activity" aria-expanded={showRight} aria-controls="activity-panel" aria-label="查看活动" onClick={() => setShowRight(v => !v)}><PanelRight size={19} /></button></div></header>
+    <ResizablePanelGroup orientation="horizontal" className={`artifact-split ${resizingArtifact ? 'is-resizing' : ''}`} hidden={page !== 'chat'}>
+    <ResizablePanel id="conversation" onResize={(size, _id, previous) => { if (fullArtifact && !narrow && previous) setChatCollapsed(size.asPercentage === 0); }} panelRef={chatPanel} defaultSize="38%" minSize={narrow ? '0%' : '320px'} collapsible collapsedSize="0%">
+    <main hidden={page !== 'chat' || (!!fullArtifact && chatCollapsed)} className="chat"><header className="chat-header"><div className="header-actions">{fullArtifact && narrow && <button type="button" aria-label="返回产物" onClick={() => setChatCollapsed(true)}><PanelRight size={19} /></button>}<ChatMenu mode={mode} onModeChange={setMode} pendingEvents={pendingEvents} baUrl={main?.baUrl} /><button className="mobile-activity" aria-expanded={showRight} aria-controls="activity-panel" aria-label="查看活动" onClick={() => setShowRight(v => !v)}><PanelRight size={19} /></button></div></header>
       <div className="conversation" ref={scroll} onScroll={() => { const el = scroll.current!; nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 110; positions.current.set(currentView.current, el.scrollTop); }}>
         {data?.conversations.filter(c => c.configurationError).map(c => <div className="error" role="alert" key={c.id}><p>{c.taskId ? `${c.title}：` : ''}{mode === 'debug' ? c.configurationError : '助手无法处理新消息。消息已保留，请联系管理员处理。'}</p></div>)}
         {snapshot.isPending ? <div className="empty"><LoaderCircle className="spin" size={24} /><p>正在加载消息</p></div> : snapshot.error && !data && mode === 'normal' ? <div className="empty"><p>消息加载失败</p><button disabled={snapshot.isFetching} onClick={() => { void snapshot.refetch(); }}>{snapshot.isFetching ? '正在加载…' : '重新加载'}</button></div> : mode === 'normal' ? <div className="message-list">{snapshot.error && <RefreshWarning pending={snapshot.isFetching} onRetry={() => { void snapshot.refetch(); }}>消息暂未更新，已保留当前内容。</RefreshWarning>}
@@ -404,7 +424,7 @@ function Workspace({ user }: { user: Profile }) {
             if (message.connector) return <div key={message.id} id={`message-${message.id}`} className="message-group assistant"><ConnectorAuthorizationCard messageId={message.id} card={message.connector} /></div>;
             if (message.browser) return <div key={message.id} id={`message-${message.id}`} tabIndex={-1} className="message-group assistant">
               {(i === 0 || date(messages[i - 1].createdAt) !== date(message.createdAt)) && <div className="time-divider">{date(message.createdAt)}</div>}
-              <BrowserCard browser={message.browser} onOpen={() => { setShowRight(false); setBrowser(message.browser!); }} />
+              <BrowserCard browser={message.browser} onOpen={() => { setFullArtifact(null); setShowRight(false); setBrowser(message.browser!); }} />
             </div>;
             const images = message.attachments.filter(file => previewKind(file) === 'image');
             const documents = message.attachments.filter(file => previewKind(file) !== 'image');
@@ -415,14 +435,14 @@ function Workspace({ user }: { user: Profile }) {
             </>}</div>;
             return <div key={message.id} id={`message-${message.id}`} tabIndex={-1} className={`message-group ${message.role}`} data-delivery={message.delivery}>
               {(i === 0 || date(messages[i - 1].createdAt) !== date(message.createdAt)) && <div className="time-divider">{date(message.createdAt)}</div>}
-              {images.map(file => <article className={`message message-image ${message.role}`} key={file.id}><button type="button" className="chat-image" aria-label={`查看大图 ${file.name}`} onClick={() => setPreview(file)}><AttachmentImage file={file} onLoad={() => { if (nearBottom.current) scroll.current?.scrollTo({ top: scroll.current.scrollHeight }); }} /></button>{actions}</article>)}
+              {images.map(file => <article className={`message message-image ${message.role}`} key={file.id}><button type="button" className="chat-image" aria-label={`查看大图 ${file.name}`} onClick={() => openArtifact(file)}><AttachmentImage file={file} onLoad={() => { if (nearBottom.current) scroll.current?.scrollTo({ top: scroll.current.scrollHeight }); }} /></button>{actions}</article>)}
               {message.askUserQuestion ? <article className={`message ask-user-question-message ${message.role}`}><Suspense fallback={<div className="question-loading" role="status"><LoaderCircle className="spin" size={17} /><span>正在加载问题…</span></div>}><AskUserQuestionCard messageId={message.id} question={message.askUserQuestion} /></Suspense>{actions}</article> : message.confirmation ? <article className={`message confirmation-message ${message.role}`}><ConfirmationCard messageId={message.id} confirmation={message.confirmation}>
                 {message.content && <div className="markdown"><Markdown>{message.content}</Markdown></div>}
               </ConfirmationCard>{actions}</article> : (message.content || message.replyTo) && <article className={`message ${message.role}`}><div className="message-bubble">
                 {message.replyTo && <button className="quoted-message" onClick={() => locateQuote(message.replyTo!)}>↩ {(quotedMessage?.askUserQuestion?.questions[0]?.question || quotedMessage?.content || quotedMessage?.confirmation?.title)?.slice(0, 80) || '引用的消息'}</button>}
                 {message.content && <div className="markdown"><Markdown>{message.content}</Markdown></div>}
               </div>{actions}</article>}
-              {documents.map(file => <article className={`message message-file ${message.role}`} key={file.id}><button className="attachment" onClick={() => setPreview(file)}><div className="file-badge">{file.name.split('.').pop()?.slice(0, 5).toUpperCase() || 'FILE'}</div><div><strong title={file.name}>{file.name}</strong><small>{formatSize(file.size)} · 点击预览</small></div><ArrowUpRight size={17} /></button>{actions}</article>)}
+              {documents.map(file => <article className={`message message-file ${message.role}`} key={file.id}><button className="attachment" onClick={() => openArtifact(file)}><div className="file-badge">{file.name.split('.').pop()?.slice(0, 5).toUpperCase() || 'FILE'}</div><div><strong title={file.name}>{file.name}</strong><small>{formatSize(file.size)} · 点击预览</small></div><ArrowUpRight size={17} /></button>{actions}</article>)}
               {message.role === 'user' && <div className="delivery-status" role="status">{message.delivery !== 'sent' && <>{message.delivery !== 'failed' && <LoaderCircle className="spin" size={11} />}{message.delivery === 'pending' ? '发送中' : message.delivery === 'uncertain' ? '发送确认中' : '发送未完成'}</>}</div>}
             </div>;
           })}
@@ -442,7 +462,13 @@ function Workspace({ user }: { user: Profile }) {
         <div className="composer-note" role="status" title={uploadLabel}>{uploading ? uploadLabel : connection === 'connecting' ? '正在连接…' : connection === 'error' ? '连接中断，正在重连…' : mode === 'debug' ? '输入仍发送给主助手' : ''}</div>
       </div>
     </main>
-    {page === 'artifacts' && <Suspense fallback={<div className="empty"><LoaderCircle className="spin" size={24} /><p>正在加载生成内容</p></div>}><Artifacts hidden={!!fullArtifact} onOpen={setFullArtifact} /></Suspense>}
+    </ResizablePanel>
+    <ResizableSeparator className="artifact-split-handle" aria-label="调整对话与产物宽度" hidden={!fullArtifact || chatCollapsed || narrow} onDraggingChange={setResizingArtifact} />
+    <ResizablePanel id="artifact" panelRef={artifactPanel} defaultSize="62%" minSize={narrow ? '0%' : '320px'} collapsible collapsedSize="0%">
+      {fullArtifact && <FilePreview key={fullArtifact.id} file={fullArtifact} side chatCollapsed={chatCollapsed} onToggleChat={() => setChatCollapsed(value => !value)} onClose={() => setFullArtifact(null)} />}
+    </ResizablePanel>
+    </ResizablePanelGroup>
+    {page === 'artifacts' && <Suspense fallback={<div className="empty"><LoaderCircle className="spin" size={24} /><p>正在加载生成内容</p></div>}><Artifacts hidden={!!fullArtifact} onOpen={openArtifact} /></Suspense>}
     {panelOpen && <aside id="activity-panel" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); closeActivity(); } }} aria-label="活动" className="right-panel open"><button ref={activityClose} className="panel-close" aria-label="关闭活动面板" onClick={closeActivity}><X size={18} /></button><div className="activity-list"><div className="activity-heading">活动<span>{activityItems.filter(t => ['queued','running','waiting'].includes(t.status)).length} 项进行中</span></div>{data?.conversations.some(c => c.status === 'running' && c.activity?.detail) && <section className="activity-live" aria-label="进行中"><h3 className="activity-day">进行中</h3>{data.conversations.filter(c => c.status === 'running' && c.activity?.detail).map(c => <div className="activity-row" key={c.id}><div className="activity-icon" aria-label="进行中"><WorkingDots /></div><div><strong>{c.taskId ? c.title : '主助手'}</strong><p title={c.activity!.detail}>{c.taskId ? '子智能体 · ' : ''}{c.activity!.detail}</p></div></div>)}</section>}{!activityItems.length && <div className="activity-empty">任务进展会留在这里。</div>}{[...groups].map(([day, tasks]) => <section key={day}><h3 className="activity-day">{day}</h3>{tasks.map(task => {
       const conversation = activityConversation(task, data?.conversations ?? []);
       const activity = conversation?.activity;
@@ -451,13 +477,12 @@ function Workspace({ user }: { user: Profile }) {
       return <button className={`activity activity-row ${selectedTask?.id === task.id || selectedWork?.id === task.id ? 'selected' : ''}`} key={task.id} onClick={() => task.work ? setSelectedWork(task.work) : openTask(task)}><div className="activity-icon" aria-label={TASK_LABELS[task.status]} title={TASK_LABELS[task.status]}>{running ? <WorkingDots /> : task.status === 'succeeded' ? <Check size={17} /> : ['stopped', 'failed'].includes(task.status) ? <CircleDot size={16} /> : <Clock3 size={17} />}</div><div><strong className={task.work?.titlePending ? 'activity-title-pending' : undefined} title={task.work?.titlePending ? '正在整理标题' : task.title} aria-label={task.work?.titlePending ? `${task.title}，正在整理标题` : undefined}>{task.title}</strong><p title={description}>{description}</p>{!!task.work?.taskIds.length && <p>已委派 {task.work.taskIds.length} 项任务</p>}<time dateTime={task.updatedAt} title={new Date(task.updatedAt).toLocaleString('zh-CN')}>{time(task.updatedAt)}</time></div></button>;
     })}</section>)}<div className="right-footer">一个会话，持续跟进。</div></div></aside>}
     {browserOpen && <BrowserPanel key={browser!.conversationId} browser={browser!} onClose={() => setBrowser(null)} />}
-    {page === 'goals' && !fullArtifact && <Goals onTask={openTask} onPreview={setPreview} onArrange={text => { openChat(); setText(text); requestAnimationFrame(() => textarea.current?.focus()); }} />}
+    {page === 'goals' && !fullArtifact && <Goals onTask={openTask} onPreview={openArtifact} onArrange={text => { openChat(); setText(text); requestAnimationFrame(() => textarea.current?.focus()); }} />}
     {showSchedules && <Modal title="定时任务" wide onClose={()=>setShowSchedules(false)}><Schedules onArrange={text=>{setShowSchedules(false);setText(text);}} /></Modal>}
     {showSettings && <Modal title="设置" wide className="settings-dialog" onClose={() => setShowSettings(false)}><SettingsPanel accountId={user.id} accountName={user.name} onError={setError} onReset={() => { setShowSettings(false); setResetError(''); setConfirmReset(true); }} onLogout={() => loggingOut.mutate()} logoutBusy={loggingOut.isPending} logoutError={loggingOut.error?.message} isAdmin={user.isAdmin} resetBusy={loggingOut.isPending || send.isPending || uploading || !main} /></Modal>}
     {confirmReset && <Modal title="重置助手？" dismissible={!reset.isPending} onClose={() => { if (!reset.isPending) setConfirmReset(false); }}><p className="reset-description">将清空消息、附件、目标、任务、定时安排及全部执行记录，停止当前任务和后续定时触发，并重新开始对话。此操作无法撤销。</p>{resetError && <p className="error" role="alert">{resetError}</p>}<div className="reset-actions"><button className="secondary-button" data-autofocus disabled={reset.isPending} onClick={() => setConfirmReset(false)}>取消</button><button className="danger-button" disabled={reset.isPending} onClick={() => reset.mutate()}>{reset.isPending ? <><LoaderCircle className="spin" size={14} />正在重置</> : '确认重置'}</button></div></Modal>}
-    {fullArtifact && <FilePreview key={fullArtifact.id} file={fullArtifact} fullscreen onClose={() => setFullArtifact(null)} />}
     {preview && <FilePreview key={preview.id} file={preview} onClose={() => setPreview(null)} />}
-    {selectedWork && <WorkProgress key={selectedWork.id} conversations={data?.conversations ?? []} work={data?.works.find(w => w.id === selectedWork.id) ?? selectedWork} onClose={() => setSelectedWork(null)} onPreview={setPreview} />}
+    {selectedWork && <WorkProgress key={selectedWork.id} conversations={data?.conversations ?? []} work={data?.works.find(w => w.id === selectedWork.id) ?? selectedWork} onClose={() => setSelectedWork(null)} onPreview={openArtifact} />}
     {selectedTask && <TaskProgress task={data?.tasks.find(t => t.id === selectedTask.id) ?? selectedTask} baUrl={data?.conversations.find(c => c.taskId === selectedTask.id)?.baUrl} onClose={() => setSelectedTask(null)} />}
   </div></Suspense>;
 }

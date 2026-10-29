@@ -1,5 +1,5 @@
-import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
-import { Download, FileText, LoaderCircle, X } from 'lucide-react';
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Download, FileText, LoaderCircle, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, X } from 'lucide-react';
 import { Modal } from './Modal';
 import { Markdown } from './Markdown';
 import { htmlPreviewDocument } from './file-preview';
@@ -75,10 +75,25 @@ function FileContent({ file }: { file: Attachment }) {
   }
 }
 
-export function FilePreview({ file, onClose, fullscreen = false }: { file: Attachment; onClose: () => void; fullscreen?: boolean }) {
+export function FilePreview({ file, onClose, side = false, chatCollapsed = false, onToggleChat }: { file: Attachment; onClose: () => void; side?: boolean; chatCollapsed?: boolean; onToggleChat?: () => void }) {
+  const section = useRef<HTMLElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [fullscreenError, setFullscreenError] = useState('');
+  useEffect(() => {
+    const changed = () => setExpanded(document.fullscreenElement === section.current);
+    document.addEventListener('fullscreenchange', changed);
+    return () => document.removeEventListener('fullscreenchange', changed);
+  }, []);
+  const toggleFullscreen = async () => {
+    setFullscreenError('');
+    try {
+      if (document.fullscreenElement === section.current) await document.exitFullscreen();
+      else await section.current?.requestFullscreen();
+    } catch { setFullscreenError('暂时无法进入全屏，请重试'); }
+  };
   const image = previewKind(file) === 'image';
   const actions = <div className="file-preview-actions"><span>{file.size < 1024 ? `${file.size} B` : file.size < 1024 * 1024 ? `${(file.size / 1024).toFixed(1)} KB` : `${(file.size / 1024 / 1024).toFixed(1)} MB`}</span><a className="secondary-button" href={`/api/files/${file.id}`} download={file.name}><Download size={16} />下载</a></div>;
   const body = <div className="preview-content"><PreviewBoundary key={file.id}><Suspense fallback={<Loading />}><FileContent key={file.id} file={file} /></Suspense></PreviewBoundary></div>;
-  if (image) return <Modal title={file.name} titleAction={<a className="image-download" href={`/api/files/${file.id}`} download={file.name} aria-label="下载原图" title="下载原图"><Download size={23} /></a>} className="file-preview-modal image-lightbox" onClose={onClose}>{body}<p className="image-filename" title={file.name}>{file.name}</p></Modal>;
-  return fullscreen ? <section className="artifact-fullscreen" aria-label={`预览 ${file.name}`}><header><h2 title={file.name}>{file.name}</h2>{actions}<button type="button" className="icon-button" aria-label="关闭预览" onClick={onClose}><X size={20} /></button></header>{body}</section> : <Modal title={file.name} titleAction={actions} className="file-preview-modal" onClose={onClose} wide>{body}</Modal>;
+  if (image && !side) return <Modal title={file.name} titleAction={<a className="image-download" href={`/api/files/${file.id}`} download={file.name} aria-label="下载原图" title="下载原图"><Download size={23} /></a>} className="file-preview-modal image-lightbox" onClose={onClose}>{body}<p className="image-filename" title={file.name}>{file.name}</p></Modal>;
+  return side ? <section ref={section} className="artifact-side" aria-label={`预览 ${file.name}`}><header><button type="button" className="icon-button" aria-label={chatCollapsed ? '展开对话' : '折叠对话'} aria-expanded={!chatCollapsed} title={chatCollapsed ? '显示聊天栏' : '隐藏聊天栏'} onClick={onToggleChat}>{chatCollapsed ? <PanelLeftOpen size={20} /> : <PanelLeftClose size={20} />}</button><h2 title={file.name}>{file.name}</h2>{actions}<button type="button" className="icon-button" aria-label={expanded ? '退出全屏' : '进入全屏'} title={expanded ? '退出全屏' : '进入全屏'} aria-pressed={expanded} onClick={() => { void toggleFullscreen(); }}>{expanded ? <Minimize2 size={20} /> : <Maximize2 size={20} />}</button><button type="button" className="icon-button" aria-label="关闭预览" onClick={onClose}><X size={20} /></button></header>{fullscreenError && <p role="alert">{fullscreenError}</p>}{body}</section> : <Modal title={file.name} titleAction={actions} className="file-preview-modal" onClose={onClose} wide>{body}</Modal>;
 }
