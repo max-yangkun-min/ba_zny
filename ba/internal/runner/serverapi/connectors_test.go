@@ -37,7 +37,7 @@ func TestConnectorContextUsesGoForRootAndChild(t *testing.T) {
 			w.Write([]byte(entries))
 		case "/api/internal/runner/plugins/session-tools":
 			w.Write([]byte(`{"tools":[],"tool_names":{}}`))
-		case "/api/internal/runner/plugins/list":
+		case "/api/internal/runner/plugins/catalog-context":
 			w.Write([]byte(`[]`))
 		default:
 			t.Errorf("unexpected Go call %s", r.URL.Path)
@@ -142,7 +142,7 @@ func TestFrozenConnectorContextDoesNotReloadOrDuplicateEmptySet(t *testing.T) {
 				switch r.URL.Path {
 				case "/api/internal/runner/plugins/session-tools":
 					w.Write([]byte(`{"tools":[],"tool_names":{}}`))
-				case "/api/internal/runner/plugins/list":
+				case "/api/internal/runner/plugins/catalog-context":
 					w.Write([]byte(`[]`))
 				default:
 					t.Errorf("frozen set reloaded: %s", r.URL.Path)

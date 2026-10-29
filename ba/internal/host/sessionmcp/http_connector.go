@@ -35,7 +35,13 @@ func HTTPConnector(ctx context.Context, identity Identity, admitted Admission) (
 // InvocationClient also covers initialize, pagination and cancellation RPCs;
 // request metadata is never taken from business arguments.
 func InvocationClient(identity Identity, admitted Admission) *mcp.Client {
-	client := mcp.NewClient(&mcp.Implementation{Name: "blade-agent", Version: "1"}, nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: "blade-agent", Version: "1"}, &mcp.ClientOptions{
+		ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) {
+			if admitted.toolsChanged != nil {
+				admitted.toolsChanged()
+			}
+		},
+	})
 	client.AddSendingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
 			if params := request.GetParams(); params != nil {

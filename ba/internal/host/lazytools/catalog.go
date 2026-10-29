@@ -1,8 +1,12 @@
 package lazytools
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 )
 
@@ -18,10 +22,26 @@ type Tool struct {
 	Declaration  string `json:"declaration,omitempty"`
 }
 type Source struct {
-	ID          string `json:"id"`
-	Description string `json:"description"`
-	Status      string `json:"status"`
-	Tools       []Tool `json:"tools,omitempty"`
+	ID           string `json:"id"`
+	Description  string `json:"description"`
+	Status       string `json:"status"`
+	Tools        []Tool `json:"tools,omitempty"`
+	ToolsVersion string `json:"tools_version,omitempty"`
+}
+
+// DefinitionVersion excludes search bindings and ignores catalog ordering.
+func DefinitionVersion(tools []Tool) string {
+	definitions := make([]Tool, 0, len(tools))
+	for _, tool := range tools {
+		definitions = append(definitions, Tool{Tool: tool.Tool, Description: tool.Description, InputSchema: tool.InputSchema, OutputSchema: tool.OutputSchema})
+	}
+	sort.Slice(definitions, func(i, j int) bool { return definitions[i].Tool < definitions[j].Tool })
+	raw, err := json.Marshal(definitions)
+	if err != nil {
+		return ""
+	}
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:])
 }
 
 func ID(source, tool string) string {
@@ -63,9 +83,21 @@ func ShortDescription(description string) string {
 
 func Text(sources []Source) string {
 	var b strings.Builder
-	b.WriteString(Introduction + "\n参数说明仍在上下文中时可直接调用。\n")
+	b.WriteString(Introduction + "\n工具说明版本变化时，历史中的说明可能已过时，使用前请重新 lazy_tool_search；版本尚未确认的来源也请先搜索。版本未变且说明仍在上下文中时可直接调用。\n")
+	versions := map[string]string{}
+	for _, source := range sources {
+		versions[source.ID] = source.ToolsVersion
+	}
+	raw, _ := json.Marshal(versions)
+	digest := sha256.Sum256(raw)
+	fmt.Fprintf(&b, "工具说明目录版本：%x\n", digest)
 	for _, source := range sources {
 		fmt.Fprintf(&b, "\n%s — %s（%s）\n", source.ID, ShortDescription(source.Description), source.Status)
+		version := source.ToolsVersion
+		if version == "" {
+			version = "尚未确认"
+		}
+		fmt.Fprintf(&b, "工具说明版本：%s\n", version)
 	}
 	runes := []rune(b.String())
 	if len(runes) <= catalogTextRunes {

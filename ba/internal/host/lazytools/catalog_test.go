@@ -40,6 +40,42 @@ func TestCatalogOnlyExposesSourceMetadata(t *testing.T) {
 	}
 }
 
+func TestDefinitionVersionTracksUsageAndIgnoresOrdering(t *testing.T) {
+	a := Tool{Tool: "search", Description: "Search messages", InputSchema: map[string]any{"type": "object"}}
+	b := Tool{Tool: "read", Description: "Read messages"}
+	version := DefinitionVersion([]Tool{a, b})
+	if version == "" || DefinitionVersion([]Tool{b, a}) != version {
+		t.Fatal("catalog order changed its version")
+	}
+	for _, mutate := range []func(*Tool){
+		func(tool *Tool) { tool.Description += "; do not search by name" },
+		func(tool *Tool) {
+			tool.InputSchema = map[string]any{"type": "object", "properties": map[string]any{"from_ids": map[string]any{"type": "array"}}}
+		},
+		func(tool *Tool) { tool.OutputSchema = map[string]any{"type": "array"} },
+		func(tool *Tool) { tool.Tool = "renamed_search" },
+	} {
+		changed := a
+		mutate(&changed)
+		if DefinitionVersion([]Tool{changed, b}) == version {
+			t.Fatal("tool definition change was invisible")
+		}
+	}
+	if DefinitionVersion([]Tool{a}) == version {
+		t.Fatal("tool removal was invisible")
+	}
+	// Even a source below the text cap must invalidate the model's old instructions.
+	sources := make([]Source, 256)
+	for i := range sources {
+		sources[i] = Source{ID: fmt.Sprintf("plugin:%03d/server", i), Description: strings.Repeat("description", 20), ToolsVersion: version}
+	}
+	previous := Text(sources)
+	sources[255].ToolsVersion = "changed"
+	if Text(sources) == previous {
+		t.Fatal("truncated source update did not invalidate Context")
+	}
+}
+
 func TestSearchRanksGloballyAndRetainsSchemas(t *testing.T) {
 	schema := map[string]any{"type": "object", "properties": map[string]any{"invoiceNumber": map[string]any{"type": "string"}}}
 	sources := []Source{

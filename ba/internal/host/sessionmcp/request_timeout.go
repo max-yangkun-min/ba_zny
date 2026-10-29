@@ -6,7 +6,7 @@ import "time"
 // allow the shared stdio connector to prepare a cold sandbox.
 func RequestTimeout(operation string) time.Duration {
 	switch operation {
-	case "list", "search-catalog", "session-tools":
+	case "list", "catalog-context", "search-catalog", "session-tools":
 		return 25 * time.Second
 	default:
 		return 150 * time.Second

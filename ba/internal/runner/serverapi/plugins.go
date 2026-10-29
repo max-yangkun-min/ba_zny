@@ -67,7 +67,7 @@ func (c *Client) installSessionTools(ctx context.Context, lookup Lookup, mode st
 }
 func (c *Client) LazySources(ctx context.Context, lookup Lookup) ([]lazytools.Source, error) {
 	var sources []lazytools.Source
-	err := c.plugin(ctx, lookup, "list", "", "", nil, &sources)
+	err := c.plugin(ctx, lookup, "catalog-context", "", "", nil, &sources)
 	return append(sources, platformSources(false)...), err
 }
 
@@ -75,10 +75,12 @@ func platformSources(schemas bool) []lazytools.Source {
 	sources := []lazytools.Source{}
 	for _, domain := range platformtools.Catalog {
 		source := lazytools.Source{ID: "platform:" + domain.Name, Description: domain.Description, Status: "可用"}
-		if schemas {
-			for _, tool := range domain.Tools {
-				source.Tools = append(source.Tools, lazytools.Tool{Tool: lazytools.ID(source.ID, tool.Name), Description: tool.Description, InputSchema: tool.InputSchema, OutputSchema: tool.OutputSchema})
-			}
+		for _, tool := range domain.Tools {
+			source.Tools = append(source.Tools, lazytools.Tool{Tool: lazytools.ID(source.ID, tool.Name), Description: tool.Description, InputSchema: tool.InputSchema, OutputSchema: tool.OutputSchema})
+		}
+		source.ToolsVersion = lazytools.DefinitionVersion(source.Tools)
+		if !schemas {
+			source.Tools = nil
 		}
 		sources = append(sources, source)
 	}
@@ -107,7 +109,7 @@ func (c *Client) lazyAtom(ctx context.Context, lookup Lookup) (Atom, error) {
 	}
 	content := lazytools.Text(sources)
 	digest := sha256.Sum256([]byte(content))
-	return Atom{Name: "lazy_tool_catalog", Order: 54, Status: "present", UpdateFormat: "snapshot", InjectionPolicy: "refresh", Value: &ContextValue{
+	return Atom{Name: "lazy_tool_catalog", Order: 54, Status: "present", UpdateFormat: "diff", InjectionPolicy: "refresh", Value: &ContextValue{
 		Content: content, Source: map[string]any{"kind": "runtime-context", "key": "lazy_tool_catalog", "form": "diff", "version": hex.EncodeToString(digest[:])}, Display: map[string]any{"title": "可用工具"},
 	}}, nil
 }

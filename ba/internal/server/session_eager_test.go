@@ -276,8 +276,8 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 	write("main", "mcp-sources.json", []map[string]any{{"id": "personal-assistant", "url": mcpServer.URL, "exposure": "eager", "eager_tools": []string{"tool_39"}}})
 	write("main", "mcp-tool-catalog.json", map[string]any{"personal-assistant": map[string]any{"tools": catalog}})
 	refreshed, err := client.PrepareRun(ctx, lazyLookup)
-	if err != nil || refreshed.Atoms[0].Value.Source["version"] != lazy.Atoms[0].Value.Source["version"] || strings.Contains(fmt.Sprint(refreshed.Atoms[0].Value.Content), "tool_39") {
-		t.Fatalf("tool refresh changed source-only Context: %v", err)
+	if err != nil || refreshed.Atoms[0].Value.Source["version"] == lazy.Atoms[0].Value.Source["version"] || strings.Contains(fmt.Sprint(refreshed.Atoms[0].Value.Content), "tool_39") {
+		t.Fatalf("tool refresh did not update source version or leaked schemas into Context: %v", err)
 	}
 	definitions := checkCount(32)
 	overflow, err := search(lazyLookup, "tool_38", 1, definitions.ToolNames)

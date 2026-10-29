@@ -35,6 +35,7 @@ const (
 // Admission is a fresh authoritative read for this invocation. It must not
 // come from the run's frozen catalog or from a client-provided descriptor.
 type Admission struct {
+	toolsChanged        func()
 	ID                  string
 	Plugin              string
 	Server              string
@@ -124,10 +125,13 @@ type Dispatcher struct {
 	mu          sync.Mutex
 	connections map[connectionKey]*connection
 	closed      bool
+	catalogs    *catalogObserver
 }
 
 func NewDispatcher(authority Authority, connector Connector) *Dispatcher {
-	return &Dispatcher{authority: authority, connect: connector, connections: make(map[connectionKey]*connection)}
+	d := &Dispatcher{authority: authority, connect: connector, connections: make(map[connectionKey]*connection)}
+	d.catalogs = newCatalogObserver(d)
+	return d
 }
 
 func (d *Dispatcher) List(ctx context.Context, identity Identity) ([]Entry, error) {
@@ -221,6 +225,7 @@ func (d *Dispatcher) acquire(ctx context.Context, identity Identity, admitted Ad
 	entry.refs++
 	d.mu.Unlock()
 	if owner {
+		admitted.toolsChanged = func() { d.catalogs.invalidate(identity, admitted) }
 		setup, cancel := context.WithTimeout(ctx, setupTimeout)
 		session, err := d.connect(setup, identity, admitted)
 		cancel()
@@ -314,6 +319,10 @@ func (d *Dispatcher) inspect(ctx context.Context, identity Identity, id string, 
 	if err != nil {
 		return nil, err
 	}
+	return d.inspectAdmitted(ctx, identity, admitted, purpose, setupTimeout)
+}
+
+func (d *Dispatcher) inspectAdmitted(ctx context.Context, identity Identity, admitted Admission, purpose Purpose, setupTimeout time.Duration) ([]*mcp.Tool, error) {
 	entry, err := d.acquire(ctx, identity, admitted, setupTimeout)
 	if err != nil {
 		return nil, err
@@ -333,6 +342,9 @@ func (d *Dispatcher) inspect(ctx context.Context, identity Identity, id string, 
 			redactToolDefinition(tool, admitted.Sensitive)
 			visible = append(visible, tool)
 		}
+	}
+	if purpose == AgentPurpose {
+		d.catalogs.observe(identity, admitted, visible)
 	}
 	return visible, nil
 }
@@ -608,6 +620,7 @@ func (d *Dispatcher) ReadResource(ctx context.Context, identity Identity, id, ur
 }
 
 func (d *Dispatcher) Close() error {
+	d.catalogs.close()
 	d.mu.Lock()
 	d.closed = true
 	entries := d.connections

@@ -119,6 +119,12 @@ func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 			return
 		}
 		output, err = h.Dispatcher.SearchCatalog(ctx, identity)
+	case "catalog-context":
+		if h.Identity != nil {
+			writeJSONError(w, 404, "插件操作不存在")
+			return
+		}
+		output, err = h.Dispatcher.ContextCatalog(ctx, identity)
 	case "connector-catalog":
 		if h.Identity != nil {
 			writeJSONError(w, 404, "插件操作不存在")

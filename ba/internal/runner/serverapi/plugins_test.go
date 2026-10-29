@@ -29,6 +29,7 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	}))
 	defer python.Close()
 	status := "可用"
+	toolsVersion := "first-definition"
 	unavailable := false
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+strings.Repeat("00", 32) {
@@ -44,12 +45,12 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 			w.Write([]byte(`[]`))
 		case "/api/internal/runner/plugins/session-tools":
 			w.Write([]byte(`{"tools":[],"tool_names":{}}`))
-		case "/api/internal/runner/plugins/list":
+		case "/api/internal/runner/plugins/catalog-context":
 			if unavailable {
 				http.Error(w, "gateway unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			json.NewEncoder(w).Encode([]map[string]any{{"id": "plugin:crm/customer", "description": "Find customers", "status": status, "tools": []map[string]any{{"tool": "plugin:crm/customer/search", "description": "Find customers"}}}})
+			json.NewEncoder(w).Encode([]map[string]any{{"id": "plugin:crm/customer", "description": "Find customers", "status": status, "tools_version": toolsVersion, "tools": []map[string]any{{"tool": "plugin:crm/customer/search", "description": "Find customers"}}}})
 		case "/api/internal/runner/plugins/run":
 			w.Write([]byte(`{"output":"customer","is_error":false}`))
 		default:
@@ -120,6 +121,14 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	}
 	if first.Atoms[0].Value.Source["version"] != same.Atoms[0].Value.Source["version"] || first.Atoms[0].Value.Source["form"] != "diff" {
 		t.Fatal("unchanged catalog invalidates Context")
+	}
+	toolsVersion = "description-and-parameters-updated"
+	updated, err := client.PrepareRun(context.Background(), lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Atoms[0].Value.Source["version"] == updated.Atoms[0].Value.Source["version"] || !strings.Contains(updated.Atoms[0].Value.Content.(string), "历史中的说明可能已过时") {
+		t.Fatal("updated tool definitions did not invalidate the Context atom")
 	}
 	status = "已过期"
 	changed, err := client.PrepareRun(context.Background(), lookup)
