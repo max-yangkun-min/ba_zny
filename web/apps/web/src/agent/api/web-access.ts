@@ -1,6 +1,9 @@
 import { apiFetch } from "./client"
 
+export type WebProvider = "exa" | "deepseek"
+
 export interface WebAccessSettings {
+  provider: WebProvider
   enabled: boolean
   api_key_preview: string
   base_url: string
@@ -8,6 +11,7 @@ export interface WebAccessSettings {
 }
 
 export interface WebAccessInput {
+  provider?: WebProvider
   api_key?: string
   base_url?: string
   proxy?: string

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Any, cast
 
 from blade_agent.host.tool_host import WebAccessConfig
+from blade_agent.host.tool_host.web.config import WebProvider
 
 from .auth import PLATFORM_USER_ID, UserDB
 
@@ -41,9 +42,14 @@ class WebAccessSettingsStore:
             logger.warning("saved web access settings are invalid; treating as unset")
             return WebAccessConfig()
 
+        provider = parsed.get("provider", "exa")
+        if provider not in ("exa", "deepseek"):
+            logger.warning("saved web access provider is invalid; treating as unset")
+            return WebAccessConfig()
         config = WebAccessConfig(
+            provider=cast(WebProvider, provider),
             api_key=_text(parsed.get("api_key")),
-            base_url=_text(parsed.get("base_url")) or WebAccessConfig().base_url,
+            base_url=_text(parsed.get("base_url")),
             proxy=_text(parsed.get("proxy")),
         )
         return config.normalized()
@@ -52,6 +58,7 @@ class WebAccessSettingsStore:
         normalized = config.normalized()
         payload = {
             "schema_version": 1,
+            "provider": normalized.provider,
             "api_key": normalized.api_key,
             "base_url": normalized.base_url,
             "proxy": normalized.proxy,

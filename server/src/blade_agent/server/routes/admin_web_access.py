@@ -10,7 +10,8 @@ from pydantic import BaseModel, Field
 
 from blade_agent.host import Engine
 from blade_agent.host.tool_host import WebAccessConfig
-from blade_agent.host.tool_host.web import ExaClient, FailureKind, WebAccessError
+from blade_agent.host.tool_host.web import FailureKind, WebAccessError, web_client
+from blade_agent.host.tool_host.web.config import WebProvider
 from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.platform_config_fanout import (
@@ -27,6 +28,7 @@ router = APIRouter(prefix="/api/admin/web-access", tags=["admin-web-access"])
 
 
 class WebAccessResponse(BaseModel):
+    provider: WebProvider = "exa"
     enabled: bool
     api_key_preview: str = ""
     base_url: str = ""
@@ -34,6 +36,7 @@ class WebAccessResponse(BaseModel):
 
 
 class WebAccessInput(BaseModel):
+    provider: WebProvider | None = None
     # None 表示保持原值；空字符串表示清除。前端只改代理时不必回传密钥。
     api_key: str | None = Field(default=None)
     base_url: str | None = Field(default=None)
@@ -56,6 +59,7 @@ def _mask(api_key: str) -> str:
 
 def _to_response(config: WebAccessConfig) -> WebAccessResponse:
     return WebAccessResponse(
+        provider=config.provider,
         enabled=config.enabled,
         api_key_preview=_mask(config.api_key),
         base_url=config.base_url,
@@ -64,9 +68,16 @@ def _to_response(config: WebAccessConfig) -> WebAccessResponse:
 
 
 def _merge(current: WebAccessConfig, payload: WebAccessInput) -> WebAccessConfig:
+    provider = payload.provider or current.provider
+    changed = provider != current.provider
     return WebAccessConfig(
-        api_key=current.api_key if payload.api_key is None else payload.api_key,
-        base_url=current.base_url if payload.base_url is None else payload.base_url,
+        provider=provider,
+        api_key=("" if changed else current.api_key)
+        if payload.api_key is None
+        else payload.api_key,
+        base_url=("" if changed else current.base_url)
+        if payload.base_url is None
+        else payload.base_url,
         proxy=current.proxy if payload.proxy is None else payload.proxy,
     ).normalized()
 
@@ -112,7 +123,7 @@ async def test_web_access(
         return WebAccessTestResponse(ok=False, detail="还没有填写 API Key")
 
     try:
-        outcome = await ExaClient(config).search("blade agent", count=1)
+        outcome = await web_client(config).search("blade agent", count=1)
     except WebAccessError as exc:
         return WebAccessTestResponse(ok=False, detail=_explain(exc))
     return WebAccessTestResponse(

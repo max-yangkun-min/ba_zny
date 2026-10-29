@@ -1,4 +1,4 @@
-"""Exa-backed WebFetch tool."""
+"""Provider-backed WebFetch tool."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
 from .web import (
     WEB_ACCESS_DISABLED_MESSAGE,
-    ExaClient,
+    web_client,
     WebAccessConfig,
     WebAccessError,
 )
-from .web.exa_client import FetchedPage
+from .web.client import FetchedPage
 from ._util import json_error
 
 _MAX_CHARACTERS = 20000
@@ -80,7 +80,7 @@ class WebFetchProvider:
 
         live = bool(arguments.get("fresh"))
         try:
-            outcome = await ExaClient(config).fetch(
+            outcome = await web_client(config).fetch(
                 [url], max_characters=_MAX_CHARACTERS, live=live
             )
         except WebAccessError as exc:
@@ -107,7 +107,9 @@ def _render(page: FetchedPage) -> str:
         lines.append(f"# {page.title}")
     lines.append(f"URL: {page.url}")
     if page.source == "cached":
-        lines.append("内容来源：近期缓存。需要确认是最新版本时，把 fresh 设为 true 重新读取。")
+        lines.append(
+            "内容来源：近期缓存。需要确认是最新版本时，把 fresh 设为 true 重新读取。"
+        )
     elif page.source == "crawled":
         lines.append("内容来源：实时抓取。")
     lines.append("")

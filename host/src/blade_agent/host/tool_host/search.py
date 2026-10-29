@@ -1,4 +1,4 @@
-"""Exa-backed web search tool."""
+"""Provider-backed web search tool."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
 from .web import (
     WEB_ACCESS_DISABLED_MESSAGE,
-    ExaClient,
+    web_client,
     WebAccessConfig,
     WebAccessError,
 )
@@ -129,7 +129,7 @@ class SearchToolProvider:
             return json_error(WEB_ACCESS_DISABLED_MESSAGE)
 
         try:
-            outcome = await ExaClient(config).search(
+            outcome = await web_client(config).search(
                 query,
                 count=count,
                 include_domains=domains or None,

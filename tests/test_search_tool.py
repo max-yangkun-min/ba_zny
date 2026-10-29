@@ -68,7 +68,7 @@ class _AsyncClientFactory:
 
 def _patch(monkeypatch: pytest.MonkeyPatch, factory: _AsyncClientFactory) -> None:
     monkeypatch.setattr(
-        "blade_agent.host.tool_host.web.exa_client.httpx.AsyncClient", factory
+        "blade_agent.host.tool_host.web.client.httpx.AsyncClient", factory
     )
 
 
@@ -309,7 +309,6 @@ async def test_bad_proxy_is_not_reported_as_invalid_json(tmp_path: Path) -> None
 
 def _engine(tmp_path: Path) -> Engine:
     return Engine(
-
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
@@ -328,8 +327,9 @@ def test_web_tools_absent_until_configured(tmp_path: Path) -> None:
 
 @pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["exa", "deepseek"])
 async def test_running_session_picks_up_the_new_key(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider
 ) -> None:
     """一次会话运行会把 provider 复制进自己的工具表（ToolRegistry.subset）。
 
@@ -339,7 +339,9 @@ async def test_running_session_picks_up_the_new_key(
     engine.apply_web_access_config(WebAccessConfig(api_key="old-key"))
     run_registry = engine.tool_registry.subset(include_providers={"search"})
 
-    engine.apply_web_access_config(WebAccessConfig(api_key="new-key"))
+    engine.apply_web_access_config(
+        WebAccessConfig(api_key="new-key", provider=provider)
+    )
 
     factory = _AsyncClientFactory([_FakeResponse({"results": []})])
     _patch(monkeypatch, factory)
@@ -349,7 +351,12 @@ async def test_running_session_picks_up_the_new_key(
         context=_context(tmp_path),
     )
 
-    assert factory.client_kwargs[0]["headers"]["x-api-key"] == "new-key"
+    headers = factory.client_kwargs[0]["headers"]
+    if provider == "deepseek":
+        assert headers["Authorization"] == "Bearer new-key"
+        assert factory.calls[0]["url"] == "https://api.deepseek.com/v1/tools/search"
+    else:
+        assert headers["x-api-key"] == "new-key"
 
 
 @pytest.mark.usefixtures("offline_model_metadata")
@@ -392,3 +399,173 @@ def test_web_tools_appear_and_disappear_with_config(tmp_path: Path) -> None:
     assert "search" not in engine.tool_registry.provider_names()
     assert "webfetch" not in engine.tool_registry.provider_names()
     assert engine.web_access_enabled is False
+
+
+@pytest.mark.asyncio
+async def test_deepseek_search_maps_filters_and_summary(monkeypatch, tmp_path):
+    config = WebAccessConfig(api_key="ds-key", provider="deepseek")
+    factory = _AsyncClientFactory(
+        [
+            _FakeResponse(
+                {
+                    "results": [
+                        {
+                            "title": "政策",
+                            "url": "https://example.com/a",
+                            "summary": "摘要",
+                            "snippet": "短摘要",
+                            "date": "2026-01-02T00:00:00Z",
+                        }
+                    ]
+                }
+            )
+        ]
+    )
+    _patch(monkeypatch, factory)
+    result = await SearchToolProvider(lambda: config).call_tool(
+        "search:WebSearch",
+        {
+            "query": "政策",
+            "count": 3,
+            "domains": ["a.cn", "b.cn"],
+            "published_after": "2026-01-01",
+        },
+        context=_context(tmp_path),
+    )
+    assert not result.is_error
+    assert factory.calls == [
+        {
+            "url": "https://api.deepseek.com/v1/tools/search",
+            "body": {
+                "query": "政策 site:a.cn OR site:b.cn after:2026-01-01",
+                "count": 3,
+            },
+        }
+    ]
+    assert factory.client_kwargs[0]["headers"] == {
+        "Authorization": "Bearer ds-key",
+        "Content-Type": "application/json",
+    }
+    assert json.loads(result.output)[0] == {
+        "title": "政策",
+        "url": "https://example.com/a",
+        "text": "摘要",
+        "published_date": "2026-01-02T00:00:00Z",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query,domains",
+    [("税" * 129, []), ("税" * 120, ["example.com"]), ("税", ["a.cn OR x"])],
+    ids=["query-too-long", "filters-too-long", "invalid-domain"],
+)
+async def test_deepseek_rejects_invalid_query_before_request(
+    monkeypatch, tmp_path, query, domains
+):
+    factory = _AsyncClientFactory([])
+    _patch(monkeypatch, factory)
+    result = await SearchToolProvider(
+        lambda: WebAccessConfig(api_key="ds-key", provider="deepseek")
+    ).call_tool(
+        "WebSearch", {"query": query, "domains": domains}, context=_context(tmp_path)
+    )
+    assert result.is_error
+    assert not factory.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fresh", [False, True])
+async def test_deepseek_fetch_and_refresh_limit(monkeypatch, tmp_path, fresh):
+    factory = _AsyncClientFactory(
+        [_FakeResponse({"title": "公告", "content": "正" * 21000})]
+    )
+    _patch(monkeypatch, factory)
+    result = await WebFetchProvider(
+        lambda: WebAccessConfig(api_key="ds-key", provider="deepseek")
+    ).call_tool(
+        "WebFetch",
+        {"url": "https://example.com", "fresh": fresh},
+        context=_context(tmp_path),
+    )
+    if fresh:
+        assert result.is_error
+        assert "不支持强制刷新" in result.output
+        assert not factory.calls
+    else:
+        assert not result.is_error
+        assert "正" * 20000 in result.output
+        assert "正" * 20001 not in result.output
+        assert factory.calls == [
+            {
+                "url": "https://api.deepseek.com/v1/tools/fetch",
+                "body": {"url": "https://example.com"},
+            }
+        ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "response,error",
+    [
+        (_FakeResponse({}, status_code=401), "auth"),
+        (_FakeResponse({}), "invalid_response"),
+    ],
+)
+async def test_deepseek_search_reports_failure(monkeypatch, tmp_path, response, error):
+    _patch(monkeypatch, _AsyncClientFactory([response]))
+    result = await SearchToolProvider(
+        lambda: WebAccessConfig(api_key="ds-key", provider="deepseek")
+    ).call_tool("WebSearch", {"query": "test"}, context=_context(tmp_path))
+    assert result.is_error
+    assert error in result.output
+
+
+def test_web_access_provider_switch_clears_credentials_and_reloads():
+    from blade_agent.server.routes.admin_web_access import WebAccessInput, _merge
+    from blade_agent.server.web_access_config import WebAccessSettingsStore
+
+    class Preferences:
+        def get_preference(self, *_args):
+            return self.value
+
+        def set_preference(self, _user, _key, value):
+            self.value = value
+
+    current = WebAccessConfig(api_key="exa-secret", base_url="https://exa-proxy.test")
+    switched = _merge(current, WebAccessInput(provider="deepseek"))
+    assert switched.api_key == ""
+    assert switched.base_url == "https://api.deepseek.com"
+    configured = _merge(
+        current, WebAccessInput(provider="deepseek", api_key="ds-secret")
+    )
+    store = WebAccessSettingsStore(Preferences())
+    store.save(configured)
+    assert store.load() == configured
+    assert (
+        _merge(configured, WebAccessInput(proxy="http://localhost:7890")).api_key
+        == "ds-secret"
+    )
+
+
+@pytest.mark.asyncio
+async def test_admin_connection_test_uses_selected_provider(monkeypatch):
+    from blade_agent.server.routes.admin_web_access import (
+        WebAccessInput,
+        test_web_access,
+    )
+
+    class Store:
+        def load(self):
+            return WebAccessConfig(api_key="exa-secret").normalized()
+
+    factory = _AsyncClientFactory([_FakeResponse({"results": []})])
+    _patch(monkeypatch, factory)
+    result = await test_web_access(
+        WebAccessInput(provider="deepseek", api_key="ds-secret"),
+        auth=None,
+        store=Store(),
+    )
+    assert result.ok
+    assert factory.calls[0]["url"] == "https://api.deepseek.com/v1/tools/search"
+    assert factory.client_kwargs[0]["headers"]["Authorization"] == "Bearer ds-secret"

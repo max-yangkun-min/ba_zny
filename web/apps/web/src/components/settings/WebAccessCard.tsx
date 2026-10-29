@@ -4,6 +4,7 @@ import {
   updateWebAccessSettings,
   type WebAccessInput,
   type WebAccessSettings,
+  type WebProvider,
 } from "@/agent/api/web-access"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Globe, Loader2 } from "lucide-react"
@@ -12,7 +13,10 @@ import { toast } from "sonner"
 import { queryKeys } from "@/lib/query-keys"
 import { Button } from "@blade-hq/ui/composites/button"
 
+import { OptionSelect } from "./OptionSelect"
+
 interface Draft {
+  provider: WebProvider
   apiKey: string | null
   proxy: string
 }
@@ -27,9 +31,16 @@ export function WebAccessCard() {
   })
 
   const settings = settingsQuery.data
-  const current: Draft = draft ?? { apiKey: null, proxy: settings?.proxy ?? "" }
+  const current: Draft = draft ?? {
+    provider: settings?.provider ?? "exa",
+    apiKey: null,
+    proxy: settings?.proxy ?? "",
+  }
+  const providerName = current.provider === "deepseek" ? "DeepSeek" : "Exa"
+  const savedKey = current.provider === settings?.provider ? settings?.api_key_preview : ""
 
   const buildInput = (): WebAccessInput => ({
+    provider: current.provider,
     ...(current.apiKey === null ? {} : { api_key: current.apiKey }),
     proxy: current.proxy,
   })
@@ -82,7 +93,7 @@ export function WebAccessCard() {
           ) : null}
         </div>
         <div className="mt-1 text-[11px] leading-4 text-muted-foreground">
-          填入 Exa 的 API Key，智能体就能搜索互联网、读取网页正文。没配置时它拿不到这两个工具，
+          选择搜索服务并填入 API Key，智能体就能搜索互联网、读取网页正文。没配置时它拿不到这两个工具，
           会明确告诉用户查不了外部资料，而不是凭印象作答。
         </div>
       </div>
@@ -93,18 +104,30 @@ export function WebAccessCard() {
         </div>
       ) : (
         <>
+          <div className="space-y-1">
+            <label htmlFor="web-access-provider" className="text-[11px] text-foreground">搜索服务</label>
+            <OptionSelect<WebProvider>
+              id="web-access-provider"
+              value={current.provider}
+              options={[{ value: "exa", label: "Exa" }, { value: "deepseek", label: "DeepSeek" }]}
+              onValueChange={(provider) => update({ provider, apiKey: "" })}
+              disabled={busy}
+              className="w-full text-xs"
+            />
+          </div>
           <label className="space-y-1 block">
-            <div className="text-[11px] text-foreground">Exa API Key</div>
+            <div className="text-[11px] text-foreground">{providerName} API Key</div>
             <input
               type="password"
               value={current.apiKey ?? ""}
-              placeholder={settings?.api_key_preview || "在 exa.ai 申请后填入"}
+              placeholder={savedKey || `填入 ${providerName} API Key`}
+              disabled={busy}
               onChange={(e) => update({ apiKey: e.target.value })}
               className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground outline-none focus:border-ring"
             />
             <div className="text-[10px] text-muted-foreground">
-              {settings?.enabled && current.apiKey === null
-                ? `已配置 ${settings.api_key_preview}，不改就留空`
+              {savedKey && current.apiKey === null
+                ? `已配置 ${savedKey}，不改就留空`
                 : "填入密钥并保存即可开启"}
             </div>
           </label>
@@ -114,6 +137,7 @@ export function WebAccessCard() {
             <input
               type="text"
               value={current.proxy}
+              disabled={busy}
               placeholder="http://127.0.0.1:7890，能直连就留空"
               onChange={(e) => update({ proxy: e.target.value })}
               className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground outline-none focus:border-ring"
