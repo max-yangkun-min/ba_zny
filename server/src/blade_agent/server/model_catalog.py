@@ -113,7 +113,7 @@ class ModelCatalogService:
     def __init__(self, *, refresh_seconds: float = 30.0) -> None:
         self._refresh_seconds = refresh_seconds
         self._lock = threading.RLock()
-        self._snapshots: dict[str, tuple[ExtractedModels, float, bool]] = {}
+        self._snapshots: dict[str, tuple[ExtractedModels | None, float, bool]] = {}
 
     def get(
         self,
@@ -177,12 +177,11 @@ class ModelCatalogService:
                 )
                 if fetched is not None:
                     cached = (fetched, now, False)
-                    with self._lock:
-                        self._snapshots[key] = cached
-                elif cached is not None:
-                    cached = (cached[0], now, True)
-                    with self._lock:
-                        self._snapshots[key] = cached
+                else:
+                    previous = cached[0] if cached is not None else None
+                    cached = (previous, now, previous is not None)
+                with self._lock:
+                    self._snapshots[key] = cached
             capabilities = fetched or (cached[0] if cached is not None else None)
             catalogs.append(
                 _build_provider_catalog(

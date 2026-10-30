@@ -982,6 +982,42 @@ def test_catalog_backs_off_after_failed_refresh(
     assert len(attempts) == 2
 
 
+@pytest.mark.parametrize("refresh", ["window", "forced", "invalidated"])
+def test_catalog_backs_off_after_first_failed_probe(monkeypatch, refresh: str) -> None:
+    settings = RuntimeModelSettings(
+        service_config=EngineConfig(model="auto", base_url="https://gateway.example/v1"),
+        auth_mode="current_user",
+    )
+    clock = [0.0]
+    attempts = []
+    responses = iter([None, ExtractedModels(ids=["gateway/recovered"])])
+
+    def fetch(**kwargs):
+        attempts.append(kwargs)
+        return next(responses)
+
+    monkeypatch.setattr("blade_agent.server.model_catalog.fetch_model_capabilities", fetch)
+    monkeypatch.setattr("blade_agent.server.model_catalog.time.monotonic", lambda: clock[0])
+    service = ModelCatalogService(refresh_seconds=30)
+    first = service.get(settings)
+    assert first.incomplete is True
+    assert first.stale is False
+    clock[0] = 29.0
+    for _ in range(100):
+        assert service.get(settings) == first
+    assert len(attempts) == 1
+
+    if refresh == "window":
+        clock[0] = 30.0
+    elif refresh == "invalidated":
+        service.invalidate()
+    recovered = service.get(settings, force_refresh=refresh == "forced")
+    assert len(attempts) == 2
+    assert recovered.ids == ("gateway/recovered",)
+    assert recovered.incomplete is False
+    assert recovered.stale is False
+
+
 def test_validate_model_selection_uses_effective_catalog(
     user_db: UserDB, monkeypatch: pytest.MonkeyPatch
 ) -> None:

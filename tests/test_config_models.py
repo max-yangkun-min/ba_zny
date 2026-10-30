@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import threading
+
 from types import SimpleNamespace
 from typing import cast
 
@@ -1211,3 +1214,34 @@ def test_model_label_avoids_collision_with_configured_id_suffix() -> None:
     assert len(set(labels)) == 3
     assert labels[2] == "助手 (one)"
     assert [option.id for option in result.models] == ["one", "two", "three"]
+
+
+@pytest.mark.asyncio
+async def test_models_route_keeps_event_loop_live_during_blocking_probe(monkeypatch) -> None:
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    started = asyncio.Event()
+    release = threading.Event()
+    worker_threads = []
+
+    async def authenticated(_request):
+        return SimpleNamespace(user_id="u1")
+
+    def blocking_probe(**_kwargs):
+        worker_threads.append(threading.get_ident())
+        loop.call_soon_threadsafe(started.set)
+        release.wait(timeout=2)
+        return config.ModelsConfig()
+
+    monkeypatch.setattr(config.deps, "get_current_auth", authenticated)
+    monkeypatch.setattr(config.deps, "get_user_model_pat", lambda _uid: "")
+    monkeypatch.setattr(config, "get_models_config", blocking_probe)
+    task = asyncio.create_task(config.get_models_config_route(cast(Request, object())))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        assert not task.done(), "blocked probe must not prevent the loop from running"
+        assert len(worker_threads) == 1
+        assert worker_threads[0] != loop_thread
+    finally:
+        release.set()
+        await task
