@@ -1068,6 +1068,7 @@ def create_app(
     app.include_router(chat_groups.router)
     app.include_router(sessions_files.router)
     app.include_router(go_schema.router)
+    app.include_router(go_schema.search_router)
     app.include_router(go_schema.browser_router)
     app.include_router(go_schema.user_settings_router)
     app.include_router(go_schema.public_config_router)

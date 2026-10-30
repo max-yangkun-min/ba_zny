@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import blade_agent.host.service_endpoints as endpoints_module
@@ -11,7 +12,8 @@ import blade_agent.server.app as app_module
 from blade_agent.server.auth import UserDB
 from blade_agent.server.auth_setup import init_auth
 from blade_agent.server.app import create_app
-from blade_agent.server.routes import frontend_config
+from blade_agent.server.routes import frontend_config, go_schema
+from blade_agent.server.deps import get_current_user_id
 
 
 pytestmark = pytest.mark.usefixtures("offline_app_runtime")
@@ -32,6 +34,51 @@ def test_go_migrated_routes_remain_in_openapi(tmp_path: Path, monkeypatch) -> No
 
     with _make_app(tmp_path, monkeypatch) as client:
         paths = client.get("/openapi.json").json()["paths"]
+
+    queries = {
+        "/api/sessions": "SessionQueryPage",
+        "/api/sessions/{session_id}": "SessionQueryDetail",
+        "/api/sessions/{session_id}/messages": None,
+        "/api/sessions/{session_id}/turns": "SessionQueryTurnsPage",
+        "/api/sessions/{session_id}/history": "SessionQueryHistory",
+        "/api/sessions/{session_id}/turn-index": "SessionTurnIndex",
+        "/api/sessions/{session_id}/turn-commands": None,
+        "/api/search": "GlobalSearchResult",
+    }
+    for path, model in queries.items():
+        operation = paths[path]["get"]
+        schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        if model is not None:
+            assert schema["$ref"].endswith("/" + model)
+        else:
+            assert schema["type"] == "array"
+
+    parameters = {p["name"]: p for p in paths["/api/sessions/{session_id}/turns"]["get"]["parameters"]}
+    assert parameters["limit"]["schema"] == {
+        "type": "integer", "minimum": 1, "maximum": 100, "default": 40, "title": "Limit",
+    }
+    assert {"before", "from_entry_id", "session_id"} <= parameters.keys()
+    list_parameters = {p["name"] for p in paths["/api/sessions"]["get"]["parameters"]}
+    assert list_parameters == {"limit", "offset", "solution_id", "solution_registry_id", "chat_group_id", "q"}
+    search_parameters = {p["name"]: p for p in paths["/api/search"]["get"]["parameters"]}
+    assert search_parameters["q"]["required"] is True
+    assert search_parameters["limit"]["schema"]["default"] == 50
+
+    stub_app = FastAPI()
+    stub_app.include_router(go_schema.router)
+    stub_app.include_router(go_schema.search_router)
+    stub_app.dependency_overrides[get_current_user_id] = lambda: "user-1"
+    with TestClient(stub_app) as stub_client:
+        for path in queries:
+            response = stub_client.get(path.replace("{session_id}", "s1"), params={"q": "ab"})
+            assert response.status_code == 404, (path, response.text)
+
+    # Existing Go parity fixtures exercise the published response declarations.
+    fixtures = Path(__file__).resolve().parents[1] / "ba/internal/server/testdata"
+    for page in json.loads((fixtures / "turns_locate.json").read_text()).values():
+        assert go_schema.SessionQueryTurnsPage.model_validate(page).model_dump(exclude_unset=True) == page
+    for case in json.loads((fixtures / "session_list_search.json").read_text()):
+        assert go_schema.SessionQueryPage.model_validate(case["expected_response"]).model_dump(exclude_unset=True) == case["expected_response"]
 
     expected = {
         ("/api/sessions/{session_id}/ls", "get"),

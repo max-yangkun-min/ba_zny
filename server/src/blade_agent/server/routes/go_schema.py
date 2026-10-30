@@ -21,6 +21,7 @@ from blade_agent.server.deps import (
 
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+search_router = APIRouter(tags=["search"])
 public_router = APIRouter(tags=["share"])
 browser_router = APIRouter(prefix="/api/sessions", tags=["session-browser"])
 user_settings_router = APIRouter(tags=["user-settings"])
@@ -101,9 +102,261 @@ class BoardTaskSummary(BaseModel):
     )
 
 
+# These declarations describe Go JSON; no Python route serializes these models.
+class SessionSearchMatch(BaseModel):
+    field: str
+    snippet: dict[str, str] | None
+
+
+class SessionQueryItem(BaseModel):
+    id: str
+    intent: str
+    status: str
+    created_at: str
+    updated_at: str
+    plan_summary: str | None
+    user_id: str | None
+    solution_id: str | None
+    solution_ref: dict[str, Any] | None
+    biz_role_id: str | None
+    workspace_id: str | None
+    workspace_path: str | None
+    model: str | None
+    compaction_ratio: float | None
+    enable_thinking: bool | None
+    shared: bool
+    memory_enabled: bool
+    is_persistent: bool
+    initiator: str | None = None
+    is_headless: bool
+    replay_state: Any
+    is_pinned: bool
+    pinned_at: str | None
+    is_example: bool
+    disable_tools: list[str]
+    ba_version: str | None
+    sandbox_version: str | None
+    chat_group_id: str | None
+    viewer_role: str
+    anonymous: bool | None = None
+    ports: list[dict[str, int]] | None = None
+    env: dict[str, Any] | None = None
+    match: SessionSearchMatch | None = None
+
+
+class SessionQueryDetail(SessionQueryItem):
+    solution: dict[str, Any] | None
+    session_setup: dict[str, Any] | None
+    preview_url: str | None
+
+
+class SessionQueryPage(BaseModel):
+    items: list[SessionQueryItem]
+    total: int
+    limit: int
+    offset: int
+    content_match_truncated: bool | None = None
+
+
+class TurnContentBlock(BaseModel):
+    type: str
+    content: Any
+    tool_call_id: str | None
+    delivery_id: str | None
+    tool_name: str | None
+    display_name: str | None
+
+
+class TurnToolCall(BaseModel):
+    id: str
+    tool_name: str
+    display_name: str
+    arguments: str
+    status: str
+    result: Any
+    duration_ms: int | None
+    started_at: str | None
+    ran_in_parallel: bool
+    subagent_runs: list[dict[str, Any]]
+    pending_question_ref: dict[str, Any] | None
+    workflow_steps: list[dict[str, Any]] | None
+    evidence: Any = None
+
+
+class SessionQueryTurn(BaseModel):
+    id: str
+    sequence: int
+    turn_id: str
+    loop_id: str
+    kind: str
+    role: str
+    status: str
+    error_message: str | None
+    blocks: list[TurnContentBlock]
+    tool_calls: list[TurnToolCall]
+    model: str | None
+    usage: dict[str, Any] | None
+    duration_ms: int | None
+    first_token_ms: int | None
+    stream_duration_ms: int | None
+    first_token_delivery_ms: float | None
+    started_at: str | None
+    has_reported_timing: bool
+    context_window: int
+    memory_refs: list[dict[str, Any]] | None
+    parent_fork_tool_call_id: str | None
+    context_kind: str | None
+    context_key: str | None
+    context_name: str | None
+    context_order: int | None
+    context_action: str | None
+    context_revision: str | None
+    context_content: Any
+    display_title: str | None
+    display_summary: str | None
+    sources: list[Any] | None
+    client_request_id: str | None
+    refs: list[dict[str, Any]] | None = None
+    context_attachments: list[dict[str, Any]] | None = None
+    topic_asset_refs: list[dict[str, str]] | None
+    compaction_id: str | None
+    summary_preview: str | None
+    summary_full: str | None
+    archived_count: int | None
+    archived_files: list[dict[str, Any]] | None
+    archived_tool_calls: list[dict[str, Any]] | None
+    tokens_before: int | None
+    tokens_after: int | None
+    saved_ratio: float | None
+    trigger: str | None
+    failure_reason: str | None
+    fallback_applied: bool | None
+    post_chat_followup: dict[str, Any] | None
+
+
+class SessionQueryTurnsPage(BaseModel):
+    turns: list[SessionQueryTurn]
+    next_before: str | None
+    current_mode: str
+
+
+class SessionHistoryNode(BaseModel):
+    id: str
+    parent_id: str | None
+    kind: str
+    role: str
+    timestamp: str | None
+    preview: str
+    content: Any
+    tool_calls: list[dict[str, Any]] | None
+    usage: dict[str, Any] | None
+    total_tokens: int | float
+    token_diff: int | float
+    is_deprecated: bool
+    loop_name: str
+
+
+class SessionQueryHistory(BaseModel):
+    nodes: list[SessionHistoryNode]
+    active_branch: str | None
+    branches: list[str]
+
+
+class SessionTurnIndexItem(BaseModel):
+    entry_id: str
+    preview: str
+    created_at: str | None
+
+
+class SessionTurnIndex(BaseModel):
+    session_id: str
+    items: list[SessionTurnIndexItem]
+
+
+class HistoricalCommand(BaseModel):
+    delivery_id: str
+    tool_call_id: str | None
+    action: str
+    payload: Any
+
+
+class GlobalSearchItem(BaseModel):
+    type: str
+    session: SessionQueryItem
+    snippet: str
+    matched: str
+    path: str | None = None
+    name: str | None = None
+
+
+class GlobalSearchResult(BaseModel):
+    items: list[GlobalSearchItem]
+    truncated: bool
+    indexing: bool
+
+
 def _go_owned_route() -> NoReturn:
     """Keep direct-uvicorn fallbacks from executing a removed Python route."""
     raise HTTPException(status_code=404, detail="Not Found")
+
+
+@router.get("", response_model=SessionQueryPage)
+async def list_sessions(
+    limit: int = Query(default=20, ge=1),
+    offset: int = Query(default=0, ge=0),
+    solution_id: str | None = None,
+    solution_registry_id: str | None = None,
+    chat_group_id: str | None = None,
+    q: str = Query(default="", description="Title/content search; cannot combine with chat_group_id or solution_registry_id. Truncated to 200 characters."),
+    user_id: str = Depends(get_current_user_id),
+):
+    _go_owned_route()
+
+
+@router.get("/{session_id}", response_model=SessionQueryDetail)
+async def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
+    _go_owned_route()
+
+
+@router.get("/{session_id}/messages", response_model=list[dict[str, Any]])
+async def get_messages(session_id: str, user_id: str = Depends(get_current_user_id)):
+    """Raw active-branch records and annotations; Context is visible only to the owner."""
+    _go_owned_route()
+
+
+@router.get("/{session_id}/turns", response_model=SessionQueryTurnsPage)
+async def get_turns(
+    session_id: str,
+    limit: int = Query(default=40, ge=1, le=100),
+    before: str | None = None,
+    from_entry_id: str | None = Query(default=None, description="Return the tail from this entry; cannot combine with before."),
+    user_id: str = Depends(get_current_user_id),
+):
+    _go_owned_route()
+
+
+@router.get("/{session_id}/history", response_model=SessionQueryHistory)
+async def get_history(session_id: str, user_id: str = Depends(get_current_user_id)):
+    _go_owned_route()
+
+
+@router.get("/{session_id}/turn-index", response_model=SessionTurnIndex)
+async def get_turn_index(session_id: str, user_id: str = Depends(get_current_user_id)):
+    _go_owned_route()
+
+
+@router.get("/{session_id}/turn-commands", response_model=list[HistoricalCommand])
+async def get_turn_commands(session_id: str, user_id: str = Depends(get_current_user_id)):
+    _go_owned_route()
+
+
+@search_router.get("/api/search", response_model=GlobalSearchResult)
+async def search_sessions(
+    q: str = Query(min_length=2, max_length=200),
+    limit: int = Query(default=50, ge=1, le=100),
+    user_id: str = Depends(get_current_user_id),
+):
+    _go_owned_route()
 
 
 @router.get("/{session_id}/ls")
