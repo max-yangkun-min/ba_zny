@@ -92,7 +92,7 @@ test('目标工具按用户和角色隔离，写入/内部投递幂等，重置�
   } finally { s.close(); }
 });
 
-test('无目标且无新增交互或不活跃时跳过；七天边界、两小时、忙碌与漏过周期合并', () => {
+test('无目标或不活跃时跳过；七天边界、两小时、忙碌与漏过周期合并', () => {
   const s = setup();
   try {
     const at = Date.now();
@@ -307,30 +307,23 @@ test('目标变更与审计/工具回执同事务，审计失败回滚且同请�
   } finally { s.close(); }
 });
 
-test('无目标但新增用户交互仍可检查；读完后跳过空检查，助手消息不续醒', async () => {
+test('没有进行中目标时新消息不触发空检查；其他用户目标不影响唤醒', () => {
   const s = setup();
   try {
     const at = Date.now();
+    input(s, 'bob', at);
     s.store.insertMessage('alice', 'user', '最近想提高英语口语', []);
-    assert.equal(s.engine.goals.list('alice').length, 0);
+    assert.equal(s.engine.proactive.eligible('alice', at), false);
+    s.engine.proactive.tick('alice', at);
+    s.engine.proactive.tick('alice', at + PROACTIVE_INTERVAL);
+    assert.equal(state(s), undefined);
+    assert.equal(s.store.all("SELECT * FROM commands WHERE owner=?", 'alice').length, 0);
+    const goal = input(s, 'alice', at);
+    s.engine.goals.update('alice', goal.id, { status: 'paused' }, userSource, '用户暂停');
+    s.store.insertMessage('alice', 'user', '下周接待客户', []);
+    assert.equal(s.engine.proactive.eligible('alice', at), false);
+    s.engine.goals.update('alice', goal.id, { status: 'active' }, userSource, '用户恢复');
     assert.equal(s.engine.proactive.eligible('alice', at), true);
-    const conversation = start(s, at), saved = state(s);
-    const payload = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', saved.command_id).payload);
-    snapshotContextAttachments(payload.contextAttachments);
-    payload.prepared = { requestId: 'no-goal-check' };
-    s.store.run("UPDATE commands SET status='sent',payload=? WHERE id=?", JSON.stringify(payload), saved.command_id);
-    const session = { getState: () => ({ status: 'completed', isStreaming: false, queue: { items: [] }, lastRun: { runId: 'check-run', status: 'completed' } }), getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: 'check-run' }) } as unknown as AgentSession;
-    assert.equal(await s.engine.proactive.settle(conversation, session), true);
-    s.store.insertMessage('alice', 'assistant', '后台交付', []);
-    assert.equal(s.engine.proactive.eligible('alice', at + PROACTIVE_INTERVAL * 2), false);
-    s.engine.proactive.tick('alice', at + PROACTIVE_INTERVAL * 2);
-    assert.equal(state(s).command_id, null);
-    assert.equal(s.store.all('SELECT * FROM goal_events').length, 0);
-    s.store.insertMessage('alice', 'user', '下周要接待海外客户', []);
-    s.engine.proactive.tick('alice', at + PROACTIVE_INTERVAL * 2);
-    assert.ok(state(s).command_id);
-    assert.equal(state(s).conversation_id, conversation.id);
-    assert.equal(s.engine.proactive.eligible('alice', at + PROACTIVE_ACTIVE_WINDOW + 1000), false);
   } finally { s.close(); }
 });
 

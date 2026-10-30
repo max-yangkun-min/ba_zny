@@ -11,10 +11,9 @@ export class Proactive {
   readonly settings: ProactiveSettings;
   constructor(private store: Store, private goals: Goals) { this.settings = new ProactiveSettings(store); }
   eligible(owner: string, at = Date.now()) {
-    const last = this.store.get<{ created_at: string; sequence: number }>("SELECT sequence,created_at FROM messages WHERE owner=? AND role='user' ORDER BY sequence DESC LIMIT 1", owner);
+    const last = this.store.get<{ created_at: string }>("SELECT created_at FROM messages WHERE owner=? AND role='user' ORDER BY sequence DESC LIMIT 1", owner);
     return !!last && last.created_at >= new Date(at - PROACTIVE_ACTIVE_WINDOW).toISOString() &&
-      (!!this.store.get("SELECT id FROM goals WHERE owner=? AND status='active' LIMIT 1", owner) ||
-       last.sequence > (this.store.get<{ cursor: number }>('SELECT cursor FROM proactive_state WHERE owner=?', owner)?.cursor ?? 0));
+      !!this.store.get("SELECT id FROM goals WHERE owner=? AND status='active' LIMIT 1", owner);
   }
   tick(owner: string, at = Date.now()) {
     if (!this.eligible(owner, at)) return;
