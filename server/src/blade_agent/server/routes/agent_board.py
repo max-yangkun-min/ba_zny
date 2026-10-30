@@ -693,6 +693,19 @@ async def list_assignable_users(
     return []
 
 
+@router.get("/projects/check-path")
+async def check_path_exists(
+    path: str = "/root", user_id: str = Depends(get_current_user_id)
+):
+    """检查容器路径是否已存在。"""
+    user_home = await get_engine().ensure_user_home_async(user_id)
+    try:
+        host_dir = _resolve_project_dir(path, user_home)
+        return {"exists": host_dir.exists(), "is_dir": host_dir.is_dir()}
+    except HTTPException:
+        return {"exists": False, "is_dir": False}
+
+
 @router.get("/projects/{project_id}")
 def get_project(project_id: int, user_id: str = Depends(get_current_user_id)):
     project = _get_project_or_404(project_id, user_id)
@@ -2921,19 +2934,6 @@ async def export_project(
 @router.get("/projects/export/download/{token}")
 async def download_export(token: str):
     return build_download_response(token)
-
-
-@router.get("/projects/check-path")
-async def check_path_exists(
-    path: str = "/root", user_id: str = Depends(get_current_user_id)
-):
-    """检查容器路径是否已存在。"""
-    user_home = await get_engine().ensure_user_home_async(user_id)
-    try:
-        host_dir = _resolve_project_dir(path, user_home)
-        return {"exists": host_dir.exists(), "is_dir": host_dir.is_dir()}
-    except HTTPException:
-        return {"exists": False, "is_dir": False}
 
 
 @router.post("/projects/import/preview")

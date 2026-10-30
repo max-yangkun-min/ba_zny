@@ -178,3 +178,23 @@ def test_rename_session_workspace_project_keeps_workspace_path(tmp_path: Path) -
     stored = get_agent_board_store().get_for_user(project.id, "u1")
     assert stored is not None
     assert stored.workspace_path == "/root/智能助手工作空间/session-123"
+
+
+def test_import_check_path_reaches_static_route(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    headers = _auth()
+    home = get_engine().session_manager.local_user_home("u1")
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "file.txt").write_text("sample", encoding="utf-8")
+    for path, expected in [
+        ("/root", {"exists": True, "is_dir": True}),
+        ("/root/file.txt", {"exists": True, "is_dir": False}),
+        ("/root/missing", {"exists": False, "is_dir": False}),
+    ]:
+        response = client.get(
+            "/api/agent-board/projects/check-path", params={"path": path}, headers=headers,
+        )
+        assert response.status_code == 200
+        assert response.json() == expected
+    assert client.get("/api/agent-board/projects/999999", headers=headers).status_code == 404
+    assert client.get("/api/agent-board/projects/check-path").status_code == 401
