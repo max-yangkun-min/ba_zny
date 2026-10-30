@@ -132,7 +132,24 @@ def resolve_newest_local_sandbox_image(
     repo = _strip_image_tag(configured_image)
     candidates: list[tuple[tuple[int, int, int], str, str]] = []
     images = client.images.list(name=repo)
+    if not images:
+        return None
+    # The Docker daemon may run on a different machine than this Python host.
+    try:
+        platform = client.info()
+        aliases = {"x86_64": "amd64", "aarch64": "arm64"}
+        architecture = aliases.get(platform.get("Architecture"), platform.get("Architecture"))
+        operating_system = platform.get("OSType")
+    except Exception as exc:
+        logger.warning("Cannot read Docker platform; keeping configured sandbox image (%s)", type(exc).__name__)
+        return None
+    if not architecture or not operating_system:
+        return None
     for image in images:
+        metadata = image.attrs
+        image_arch = aliases.get(metadata.get("Architecture"), metadata.get("Architecture"))
+        if image_arch != architecture or metadata.get("Os") != operating_system:
+            continue
         for full_ref in getattr(image, "tags", None) or []:
             if not full_ref.startswith(f"{repo}:"):
                 continue
