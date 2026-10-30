@@ -615,3 +615,29 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .artifact-split-handle:hover,.artifact-split-handle:focus-visible,.artifact-split-handle[data-separator=active] { background:#7891bb; outline:0; }
 .artifact-split.is-resizing { user-select:none; cursor:col-resize; }
 .artifact-split.is-resizing iframe { pointer-events:none; }
+
+[data-preview-theme] {
+  color-scheme:dark;
+  --background:220 8% 9%; --foreground:220 12% 90%;
+  --border:220 8% 24%; --muted:220 8% 17%; --muted-foreground:220 8% 65%; --accent:220 8% 20%;
+  --color-line:hsl(var(--border)); --color-copy:hsl(var(--foreground));
+  --color-muted:hsl(var(--muted-foreground));
+  background:hsl(var(--background)); color:hsl(var(--foreground));
+}
+[data-preview-theme="light"] {
+  color-scheme:light;
+  --background:220 20% 99%; --foreground:222 30% 16%;
+  --border:220 16% 85%; --muted:220 20% 94%; --muted-foreground:220 12% 43%; --accent:220 20% 92%;
+}
+.preview-content[data-preview-theme] { --color-muted:hsl(var(--muted)); }
+.artifact-side[data-preview-theme] > header { background:hsl(var(--muted)); }
+[data-preview-theme] .icon-button:hover { background:hsl(var(--accent)); }
+[data-preview-theme] .secondary-button { background:hsl(var(--muted)); color:hsl(var(--foreground)); border-color:hsl(var(--border)); }
+[data-preview-theme] .text-preview { background:hsl(var(--background)); color:hsl(var(--foreground)); }
+[data-preview-theme] .preview-markdown { color:hsl(var(--foreground)); }
+[data-preview-theme] .preview-markdown :is(h1,h2,h3,h4,h5,h6,table) { color:hsl(var(--foreground)); }
+[data-preview-theme] .preview-markdown :is(pre,blockquote,th,tr:nth-child(even)),
+[data-preview-theme] .preview-markdown :not(pre) > code { background:hsl(var(--muted)); }
+[data-preview-theme] .preview-markdown :is(pre,h2,th,td,hr) { border-color:hsl(var(--border)); }
+[data-preview-theme] .preview-markdown blockquote { color:hsl(var(--muted-foreground)); }
+[data-preview-theme="light"] .preview-markdown a { color:#275cb5; }

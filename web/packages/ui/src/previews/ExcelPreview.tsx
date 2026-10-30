@@ -146,7 +146,7 @@ function parseExcelFile(arrayBuffer: ArrayBuffer): SheetData[] {
               const gVal = Number.parseInt(bgHex.substring(2, 4), 16)
               const bVal = Number.parseInt(bgHex.substring(4, 6), 16)
               const luminance = (0.299 * rVal + 0.587 * gVal + 0.114 * bVal) / 255
-              if (luminance < 0.5) color = "#FFFFFF"
+              color = luminance < 0.5 ? "#FFFFFF" : "#172033"
             }
 
             if (style.font?.bold) fontWeight = "bold"
