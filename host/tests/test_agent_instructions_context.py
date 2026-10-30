@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -1466,3 +1468,32 @@ async def test_role_and_external_sources_keep_one_rendering_budget(tmp_path: Pat
     assert [block.scope for block in loaded.blocks] == ["home", "solution", "solution-role"]
     assert loaded.diagnostics[loaded.blocks[-1].diagnostic_index].truncated
     assert any(d.scope == "workspace" and not d.adopted and d.truncated for d in loaded.diagnostics)
+
+
+@pytest.mark.asyncio
+async def test_local_timeout_does_not_cancel_other_instruction_consumers(monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+    loaded = contribution_module._LoadedInstructions()
+    calls = 0
+
+    async def load(context):
+        nonlocal calls
+        calls += 1
+        entered.set()
+        await release.wait()
+        return loaded
+
+    monkeypatch.setattr(contribution_module, "_load_instructions", load)
+    context = SimpleNamespace(shared={})
+    first = asyncio.create_task(contribution_module._shared_instructions(context))
+    await entered.wait()
+    second = asyncio.create_task(contribution_module._shared_instructions(context))
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(first, 0)
+        release.set()
+        assert await second is loaded
+        assert calls == 1
+    finally:
+        release.set()
+        await asyncio.gather(first, second, return_exceptions=True)

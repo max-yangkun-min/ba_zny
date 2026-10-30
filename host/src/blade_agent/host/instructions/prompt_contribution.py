@@ -392,7 +392,8 @@ async def _shared_instructions(context: AssembleContext) -> _LoadedInstructions:
     if task is None:
         task = asyncio.ensure_future(_load_instructions(context))
         context.shared[_SHARED_BLOCKS_KEY] = task
-    return await task
+    # A contribution timeout must not cancel the source shared by its siblings.
+    return await asyncio.shield(task)
 
 
 async def _render_instruction_group(
