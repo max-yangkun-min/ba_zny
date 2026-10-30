@@ -46,6 +46,9 @@ def library(monkeypatch):
     def upstream(request):
         requests.append(request)
         assert request.headers["authorization"] == "Bearer account-alice"
+        if request.url.path == "/api/kb/4/documents":
+            offset, limit = int(request.url.params["offset"]), int(request.url.params["limit"])
+            return httpx.Response(200, json=[{"id": i, "status": "ready"} for i in range(201)][offset:offset + limit])
         if request.url.path == "/api/kb/search":
             return httpx.Response(200, json={"hits": [{"chunk_id": i, "title": "英文资料", "text": "Original source", "kb_id": 4} for i in range(30)]})
         if request.method == "POST":
@@ -113,3 +116,26 @@ def test_tool_catalog_matches_plugin_schemas(library):
     catalog = json.loads(Path(plugin.__file__).with_name("tools.json").read_text())
     assert catalog == {"tools": [{"name": name, "description": description, "inputSchema": model.model_json_schema()}
                                for name, (model, description) in plugin.TOOL_ARGUMENTS.items()]}
+
+
+def test_document_listing_crosses_page_boundary_with_same_account(library):
+    _, client, requests = library
+    for tool in (False, True):
+        collected = []
+        for offset in (0, 200):
+            if tool:
+                response = client.post("/internal/runner/knowledge-library", json={
+                    "session_id": "owned", "user_id": "alice", "method": "tools/call",
+                    "params": {"name": "list_documents", "arguments": {"kb_id": 4, "offset": offset, "limit": 200}},
+                })
+                assert response.status_code == 200, response.text
+                page = json.loads(response.json()["content"][0]["text"])
+            else:
+                response = client.get(f"/api/registry/kb/4/documents?offset={offset}&limit=200")
+                assert response.status_code == 200
+                page = response.json()
+            collected.extend(item["id"] for item in page)
+        assert collected == list(range(201))
+    assert len(requests) == 4
+    assert client.get("/api/registry/kb/4/documents?offset=-1").status_code == 422
+    assert client.get("/api/registry/kb/4/documents?limit=1001").status_code == 422

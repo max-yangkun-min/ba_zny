@@ -227,12 +227,25 @@
     },
     {
       "name": "list_documents",
-      "description": "列出知识库文档及索引状态。",
+      "description": "分页列出知识库文档及索引状态。默认每页 200 份；返回数量等于 limit 时，用 offset + limit 继续读取，不能据第一页数量推断库容量。",
       "inputSchema": {
         "properties": {
           "kb_id": {
             "exclusiveMinimum": 0,
             "title": "Kb Id",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "limit": {
+            "default": 200,
+            "maximum": 1000,
+            "minimum": 1,
+            "title": "Limit",
             "type": "integer"
           }
         },

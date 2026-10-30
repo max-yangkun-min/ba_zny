@@ -166,11 +166,17 @@ export class RegistryResource {
         this.client
           .textFromInit(`${REGISTRY_PREFIX}/kb/${id}/unpublish`, { method: "POST" })
           .then(() => undefined),
-      listDocuments: (id: number, init?: RequestInit) =>
-        this.client.jsonFromInit<KnowledgeBaseDocument[]>(
-          `${REGISTRY_PREFIX}/kb/${id}/documents`,
-          init,
-        ),
+      listDocuments: async (id: number, init?: RequestInit) => {
+        const documents: KnowledgeBaseDocument[] = []
+        const limit = 200
+        for (let offset = 0; ; offset += limit) {
+          const page = await this.client.jsonFromInit<KnowledgeBaseDocument[]>(
+            `${REGISTRY_PREFIX}/kb/${id}/documents?offset=${offset}&limit=${limit}`, init,
+          )
+          documents.push(...page)
+          if (page.length < limit) return documents
+        }
+      },
       upload: (id: number, files: File[]) => {
         const form = new FormData()
         for (const file of files) form.append("files", file)

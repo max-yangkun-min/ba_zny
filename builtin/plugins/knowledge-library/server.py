@@ -173,10 +173,12 @@ async def get_knowledge_base(
 @router.get("/api/registry/kb/{kb_id}/documents")
 async def list_knowledge_base_documents(
     kb_id: int,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 200,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     return await _proxy(
-        f"kb/{kb_id}/documents", registry_token=await _registry_token(auth)
+        f"kb/{kb_id}/documents?offset={offset}&limit={limit}", registry_token=await _registry_token(auth)
     )
 
 
@@ -467,6 +469,8 @@ class UploadArguments(BaseModel):
 
 class DocumentsArguments(BaseModel):
     kb_id: int = Field(gt=0)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=200, ge=1, le=1000)
 
 class LibraryArguments(BaseModel):
     action: Literal["list", "create", "update", "delete", "install", "uninstall", "publish", "unpublish"]
@@ -489,7 +493,7 @@ TOOL_ARGUMENTS = {
     "search": (SearchArguments, "检索知识库正文。按原文语言改写关键词；中文问题检索英文资料时使用英文主题词。结果不足不能据此推断 OCR 失败。"),
     "mention_search": (MentionArguments, "查找当前账号可引用的知识库。"),
     "read_selected": (SelectedArguments, "读取已选择知识库的名称、说明和检索范围。"),
-    "list_documents": (DocumentsArguments, "列出知识库文档及索引状态。"),
+    "list_documents": (DocumentsArguments, "分页列出知识库文档及索引状态。默认每页 200 份；返回数量等于 limit 时，用 offset + limit 继续读取，不能据第一页数量推断库容量。"),
 }
 
 class PluginRPC(BaseModel):
@@ -596,7 +600,7 @@ async def plugin_rpc(body: PluginRPC):
         result = {"text": "\n".join(f"知识库 {kb['name']}（ID {kb['id']}）：{kb.get('description') or ''}" for kb in libraries)
                   + "\n请用本插件 search，kb_ids 指定以上库 ID；按原文语言检索，答案引用返回的原文。"}
     else:
-        result = await list_knowledge_base_documents(kb_id=args.kb_id, auth=auth)
+        result = await list_knowledge_base_documents(kb_id=args.kb_id, offset=args.offset, limit=args.limit, auth=auth)
     return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
 
 
