@@ -600,24 +600,27 @@ async function socketHandshakes(page: Page, origin = backendOrigin): Promise<Arr
 test("契约·凭据：已登录时建会话、连接、发送都带同一个令牌（REST Bearer 头 + Socket.IO 握手 auth.token）", async ({ page }) => {
   await seedToken(page, backendOrigin)
   const handshakesBefore = (await socketHandshakes(page)).length
-  const restCalls: Array<Promise<{ path: string; authorization: string | undefined }>> = []
-  page.on("request", (request) => {
+  const restCalls: Array<{ path: string; authorization: string | undefined }> = []
+  page.on("request", async (request) => {
     const url = new URL(request.url())
     if (url.origin !== backendOrigin || !url.pathname.startsWith("/api/")) return
     if (request.method() === "OPTIONS") return
-    restCalls.push(
-      request.allHeaders().then((headers) => ({
-        path: `${request.method()} ${url.pathname}`,
-        authorization: headers.authorization,
-      })),
-    )
+    const headers = await request.allHeaders()
+    restCalls.push({
+      path: `${request.method()} ${url.pathname}`,
+      authorization: headers.authorization,
+    })
   })
-  await openContractPage(page)
-  await page.evaluate((url) => (window as never as ContractWindow).mountChat({ "base-url": url }), backendOrigin)
-  await waitReadyCount(page, 1)
-  await sendViaInput(page, "带凭据发送")
+  try {
+    await openContractPage(page)
+    await page.evaluate((url) => (window as never as ContractWindow).mountChat({ "base-url": url }), backendOrigin)
+    await waitReadyCount(page, 1)
+    await sendViaInput(page, "带凭据发送")
+  } finally {
+    await page.removeAllListeners("request", { behavior: "wait" })
+  }
 
-  const calls = await Promise.all(restCalls)
+  const calls = restCalls
   expect(calls.some((call) => call.path === "POST /api/sessions")).toBe(true)
   for (const call of calls) {
     expect(call.authorization, call.path).toBe(`Bearer ${MOCK_TOKEN}`)
