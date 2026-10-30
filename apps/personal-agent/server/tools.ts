@@ -1,5 +1,5 @@
 import { connectorCatalog, connectorName } from './connectors.js';
-import { goalUpdateInput, goalInput, goalOrigin, observationInput, actionResolution, ACTION_ID_HINT } from './goals.js';
+import { goalUpdateInput, goalInput, goalOrigin, observationInput, goalContinuation, actionResolution, ACTION_ID_HINT } from './goals.js';
 import { scheduleInput, scheduleUpdateInput } from "./schedules.js";
 import { getTextContent, type ProviderTool, type ProviderToolResult } from '@blade-hq/agent-client';
 import { z } from 'zod';
@@ -142,9 +142,12 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     });
   }
   if (conversation.role === 'main' || conversation.role === 'proactive') {
-    registerTool('goal_list', { description: '查看用户目标，默认不含已归档目标；includeArchived=true 可查找并恢复。设定或调整前先查已有目标，避免重复创建。', inputSchema: { includeArchived: z.boolean().default(false) } },
-      input => result(async () => ({ goals: engine.goals.list(conversation.owner, input.includeArchived) })));
-    registerTool('goal_get', { description: '读取目标完整说明与最近一次变更来源，也可读取已归档目标。业务进展用 goal_timeline。', inputSchema: { id: z.uuid() } },
+    registerTool('goal_list', { description: '查看用户目标，默认不含已归档目标；includeArchived=true 可查找并恢复。设定或调整前先查已有目标，避免重复创建。按 offset/limit 分页，nextOffset 用于下一批；详情按需 goal_get。', inputSchema: { includeArchived: z.boolean().default(false), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(20).default(10) } },
+      input => result(async () => {
+        const goals = engine.goals.list(conversation.owner, input.includeArchived);
+        return { goals: goals.slice(input.offset, input.offset + input.limit), nextOffset: goals.length > input.offset + input.limit ? input.offset + input.limit : null };
+      }));
+    registerTool('goal_get', { description: '读取目标完整说明、当前结论/下一步/等待依据和最近一次变更来源，也可读取已归档目标。业务进展用 goal_timeline。', inputSchema: { id: z.uuid() } },
       input => result(async () => ({ goal: engine.goals.get(conversation.owner, input.id) })));
     if (conversation.role === 'main') {
       const source = (origin: 'user' | 'ai') => ({ origin, actor: 'main' as const, conversationId: conversation.id });
@@ -160,6 +163,8 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       input => result(async () => engine.goals.timeline(conversation.owner, input.id, input.before, input.limit)));
   }
   if (conversation.role === 'main' || conversation.role === 'proactive') {
+    registerTool('goal_check', { description: '保存目标的当前结论、下一步与等待依据；先读取 goal_get 和相关 goal_actions 的真实结果/决定。关联原 actionId，不重复创建行动。无变化也保存检查依据，但不新增动态或聊天通知。此记录不代表任务完成、用户授权或用户规则。', inputSchema: { requestId, goalId: z.uuid(), ...goalContinuation.shape } },
+      (input, signal) => result(() => execute('goal_check', input, signal, () => () => ({ goal: engine.goals.continue(conversation.owner, input.goalId, input) }))));
     registerTool('goal_actions', { description: '分页查询目标的行动请求、处理决定与真实执行结果，含尚未公开及不采纳记录。避免重复建议；无新增事实不重提已拒绝事项。', inputSchema: { goalId: z.uuid(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(50).default(20) } },
       input => result(async () => engine.goals.actions(conversation.owner, input.goalId, input.offset, input.limit)));
     if (conversation.role === 'main') {
@@ -392,9 +397,9 @@ const PUSH_TOOLS = ['list_push_endpoints', 'create_push_endpoint'] as const;
 // No tool rotates, disables or deletes an address: each of those invalidates a
 // URL an external system is already calling, so those live only in the settings
 // page, where the user sees the consequence firsthand.
-export const MAIN_TOOLS = ['query_work_records', 'goal_list', 'goal_get', 'goal_create', 'goal_update', 'goal_delete', 'goal_timeline', 'goal_actions', 'goal_action_resolve', 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
+export const MAIN_TOOLS = ['query_work_records', 'goal_list', 'goal_get', 'goal_create', 'goal_update', 'goal_delete', 'goal_timeline', 'goal_check', 'goal_actions', 'goal_action_resolve', 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
 export const WORKER_TOOLS = ['send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'schedule_stop'] as const;
 
 
 
-export const PROACTIVE_TOOLS = ['query_work_records', 'goal_list', 'goal_get', 'goal_timeline', 'goal_actions', 'goal_observe', 'send_to_main'] as const;
+export const PROACTIVE_TOOLS = ['query_work_records', 'goal_list', 'goal_get', 'goal_timeline', 'goal_check', 'goal_actions', 'goal_observe', 'send_to_main'] as const;

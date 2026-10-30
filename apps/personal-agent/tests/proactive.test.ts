@@ -23,7 +23,7 @@ function setup() {
   store.saveModelSettings({ model: 'test', reasoningLevel: null, thinking: false });
   const engine = new Engine(store, config);
   engine.wake = () => {};
-  for (const owner of ['alice', 'bob']) engine.proactive.settings.save(owner, { timeZone: 'UTC', quietStart: '00:00', quietEnd: '00:00' });
+  for (const owner of ['alice', 'bob']) engine.proactive.settings.save(owner, { quietStart: '00:00', quietEnd: '00:00' });
   const main = store.main('alice');
   store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'main-ba', main.id);
   return { directory, config, store, engine, main, close() { engine.close(); store.close(); rmSync(directory, { recursive: true, force: true }); } };
@@ -327,21 +327,21 @@ test('没有进行中目标时新消息不触发空检查；其他用户目标�
   } finally { s.close(); }
 });
 
-test('免打扰按用户时区与跨午夜边界计算，白天恢复只执行一次，管理员配置隔离并持久化', async () => {
+test('免打扰固定上海时区与跨午夜边界计算，白天恢复只执行一次，管理员配置隔离并持久化', async () => {
   const s = setup();
   try {
     const settings = s.engine.proactive.settings;
-    settings.save('alice', { timeZone: 'Asia/Shanghai' });
+    settings.save('alice', {});
     const allowed = (value: string) => settings.allowed('alice', Date.parse(value));
     assert.equal(allowed('2026-10-23T15:59:00Z'), true);
     assert.equal(allowed('2026-10-23T16:00:00Z'), false);
     assert.equal(allowed('2026-10-23T23:59:00Z'), false);
     assert.equal(allowed('2026-10-24T00:00:00Z'), true);
-    settings.save('alice', { timeZone: 'America/New_York', quietStart: '22:00', quietEnd: '07:00' });
-    assert.equal(allowed('2026-10-24T01:59:00Z'), true); assert.equal(allowed('2026-10-24T02:00:00Z'), false);
-    assert.equal(allowed('2026-10-24T11:00:00Z'), true);
-    assert.throws(() => settings.save('alice', { timeZone: 'not/a-zone' }));
-    settings.save('alice', { timeZone: 'Asia/Shanghai' });
+    settings.save('alice', { quietStart: '22:00', quietEnd: '07:00' });
+    assert.equal(allowed('2026-10-24T13:59:00Z'), true); assert.equal(allowed('2026-10-24T14:00:00Z'), false);
+    assert.equal(allowed('2026-10-24T23:00:00Z'), true);
+    assert.throws(() => settings.save('alice', { quietStart: '25:00' }));
+    settings.save('alice', {});
     const at = Date.parse('2026-10-23T14:00:00Z'); input(s, 'alice', at);
     s.engine.proactive.tick('alice', at); s.engine.proactive.tick('alice', at + PROACTIVE_INTERVAL);
     assert.equal(state(s).command_id, null);
@@ -351,11 +351,67 @@ test('免打扰按用户时区与跨午夜边界计算，白天恢复只执行�
     s.engine.blade.client = owner => ({ auth: { getMe: async () => ({ is_admin: owner === 'alice' }) } }) as any;
     const router = createRouter(s.engine), caller = (owner?: string) => router.createCaller({ owner, engine: s.engine });
     await assert.rejects(caller('bob').proactive.configure({ intervalMinutes: 60 }));
-    await assert.rejects(caller().proactive.save({ timeZone: 'UTC' }));
+    await assert.rejects(caller().proactive.save({}));
     assert.equal((await caller('alice').proactive.configure({ intervalMinutes: 240 })).intervalMinutes, 240);
     const previous = settings.preferences('alice');
-    await caller('alice').proactive.initialize({ timeZone: 'UTC' }); assert.deepEqual(settings.preferences('alice'), previous);
-    await caller('bob').proactive.save({ timeZone: 'UTC', quietStart: '23:00', quietEnd: '06:00' }); assert.deepEqual(settings.preferences('alice'), previous);
+    assert.deepEqual(await caller('alice').proactive.preferences(), previous);
+    await caller('bob').proactive.save({ quietStart: '23:00', quietEnd: '06:00' }); assert.deepEqual(settings.preferences('alice'), previous);
     const reopened = new Store(s.directory, s.config); try { assert.equal(reopened.get<any>('SELECT interval_minutes FROM proactive_settings').interval_minutes, 240); assert.ok(reopened.get('SELECT owner FROM proactive_preferences WHERE owner=?', 'alice')); } finally { reopened.close(); }
+  } finally { s.close(); }
+});
+
+test('无浏览器偏好采用上海默认窗口，已有窗口不受旧时区影响', () => {
+  const s = setup();
+  try {
+    s.store.run('DELETE FROM proactive_preferences');
+    const allowed = (at: string) => s.engine.proactive.settings.allowed('alice', Date.parse(at));
+    assert.equal(allowed('2026-10-23T15:59:59Z'), true);
+    assert.equal(allowed('2026-10-23T16:00:00Z'), false);
+    assert.equal(allowed('2026-10-24T00:00:00Z'), true);
+    s.store.run('INSERT INTO proactive_preferences(owner,value) VALUES(?,?)', 'alice', JSON.stringify({ timeZone: 'America/New_York', quietStart: '22:00', quietEnd: '07:00' }));
+    assert.deepEqual(s.engine.proactive.settings.preferences('alice'), { quietStart: '22:00', quietEnd: '07:00' });
+    assert.equal(allowed('2026-10-24T14:00:00Z'), false);
+    const at = Date.parse('2026-10-24T02:00:00Z'); input(s, 'alice', at); start(s, at);
+    const payload = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', state(s).command_id).payload);
+    assert.match(payload.contextAttachments[0].content, /Asia\/Shanghai/);
+    assert.match(payload.contextAttachments[0].content, /12:00:00/);
+    assert.doesNotMatch(payload.contextAttachments[0].content, /用户时区.*未知/);
+  } finally { s.close(); }
+});
+
+test('超预算目标依实际检查持久轮转，无变化检查不写动态，重启继续剩余批次', async () => {
+  const s = setup();
+  try {
+    const at = Date.now(); input(s, 'alice', at);
+    for (let i = 0; i < 35; i++) s.engine.goals.create('alice', { title: `目标 ${i}`, description: '说明'.repeat(2000) }, userSource, '用户设定');
+    const conversation = start(s, at);
+    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', conversation.id, conversation.id);
+    const before = s.store.all('SELECT sequence FROM goal_events').length;
+    const seen = new Set<string>();
+    for (let round = 0; seen.size < 36 && round < 12; round++) {
+      const payload = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', state(s).command_id).payload);
+      const material = payload.contextAttachments[0].content as string;
+      const ids = [...material.matchAll(/目标 ID：([\w-]+)/g)].map(match => match[1]);
+      assert.ok(ids.length > 0 && ids.length < 36);
+      assert.ok(material.length < 17_000);
+      const tool = conversationTools(s.engine, conversation).find(t => t.name === 'goal_check')!;
+      for (const goalId of ids) {
+        const args = { requestId: `check-${round}-${goalId}`, goalId, conclusion: '已核对原资料，没有新事实', nextStep: '收到新发布后核对差异', waitingFor: '等待公开新发布', actionId: null };
+        const output = await tool.handler(args, { sessionId: conversation.id, signal: new AbortController().signal });
+        assert.equal(output.isError, undefined, JSON.stringify(output));
+        assert.deepEqual(await tool.handler(args, { sessionId: conversation.id, signal: new AbortController().signal }), output);
+        seen.add(goalId);
+      }
+      const reopened = new Store(s.directory, s.config);
+      try { assert.ok(reopened.get<any>('SELECT continuation FROM goals WHERE id=?', ids[0]).continuation); } finally { reopened.close(); }
+      // This test exercises batching, not runner completion (covered by the cycle integration).
+      s.store.run("UPDATE commands SET status='sent' WHERE id=?", state(s).command_id);
+      s.store.run('UPDATE proactive_state SET command_id=NULL WHERE owner=?', 'alice');
+      s.engine.proactive.tick('alice', at + PROACTIVE_INTERVAL * (round + 2));
+    }
+    assert.equal(seen.size, 36);
+    assert.equal(s.store.all('SELECT sequence FROM goal_events').length, before);
+    assert.equal(s.store.messages('alice').length, 1);
+    assert.equal(s.store.rules('alice').length, 0);
   } finally { s.close(); }
 });

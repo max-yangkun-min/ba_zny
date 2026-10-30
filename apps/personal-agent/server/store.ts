@@ -280,6 +280,7 @@ export class Store {
     }
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS one_proactive ON conversations(owner) WHERE role='proactive';");
     const goalColumns = this.db.prepare('PRAGMA table_info(goals)').all() as { name: string }[];
+    if (!goalColumns.some(c => c.name === 'continuation')) this.db.exec('ALTER TABLE goals ADD COLUMN continuation TEXT');
     if (!goalColumns.some(c => c.name === 'summary')) this.db.exec('ALTER TABLE goals ADD COLUMN summary TEXT; ALTER TABLE goals ADD COLUMN summary_updated_at TEXT; ALTER TABLE goals ADD COLUMN summary_event_sequence INTEGER REFERENCES goal_events(sequence) ON DELETE SET NULL;');
     if (!this.get('SELECT id FROM proactive_settings WHERE id=1')) {
       this.transaction(() => {

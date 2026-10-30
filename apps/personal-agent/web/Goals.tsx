@@ -53,6 +53,8 @@ function GoalDetail({ goal, onClose, onArrange, onTask, onPreview }: { goal: Goa
   const history = useInfiniteQuery({ queryKey: ['goals', goal.id, 'timeline'], initialPageParam: null as number | null,
     queryFn: ({ pageParam }) => api.goals.timeline.query({ id: goal.id, before: pageParam ?? undefined }), getNextPageParam: page => page.nextCursor ?? undefined });
   const artifacts = useQuery({ queryKey: ['goals', goal.id, 'artifacts'], queryFn: () => api.goals.artifacts.query({ id: goal.id }) });
+  const [showAction, setShowAction] = useState(false);
+  const related = useQuery({ queryKey: ['goals', goal.id, 'action', goal.continuation?.actionId], queryFn: () => api.goals.action.query({ id: goal.continuation!.actionId! }), enabled: showAction && !!goal.continuation?.actionId });
   const entries = history.data?.pages.flatMap(page => page.items);
   const long = goal.description.length > 200 || goal.description.split('\n').length > 3;
   return <aside className="goal-detail" id="goal-detail" aria-labelledby="goal-title" onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); onClose(); } }}>
@@ -63,6 +65,16 @@ function GoalDetail({ goal, onClose, onArrange, onTask, onPreview }: { goal: Goa
     </DropdownMenuContent></DropdownMenu><button ref={close} className="goal-icon-button" aria-label="关闭目标详情" onClick={onClose}><X size={18} /></button></header>
     <div className="goal-detail-scroll"><div className="goal-meta"><span className={`goal-status ${goal.status}`}>{statuses[goal.status]}</span>{goal.deadline && <span>{goal.deadline} 前</span>}</div>
       {goal.description && (long ? <details className="goal-brief"><summary><span>目标说明</span><ChevronRight size={13} /></summary><div className="markdown"><Markdown>{goal.description}</Markdown></div></details> : <div className="goal-description markdown"><Markdown>{goal.description}</Markdown></div>)}
+      {goal.summary && <section className="goal-description markdown"><h3>当前进展</h3><Markdown>{goal.summary}</Markdown></section>}
+      {goal.continuation && <section className="goal-description markdown" aria-label="下一步与等待事项">
+        <h3>当前结论</h3><Markdown>{goal.continuation.conclusion}</Markdown>
+        <h3>下一步</h3><Markdown>{goal.continuation.nextStep}</Markdown>
+        {goal.continuation.waitingFor && <><h3>正在等待</h3><Markdown>{goal.continuation.waitingFor}</Markdown></>}
+        {goal.continuation.actionId && <button type="button" className="goal-task-link" onClick={() => setShowAction(value => !value)} aria-expanded={showAction}>查看相关行动与结果</button>}
+        {showAction && related.isPending && <output>正在加载相关行动…</output>}
+        {showAction && related.error && <p role="alert">行动加载失败 <button type="button" onClick={() => void related.refetch()}>重试</button></p>}
+        {showAction && related.data && <ActionResult action={related.data} onTask={onTask} />}
+      </section>}
       {artifacts.error && <p role="alert" className="goal-empty">成果加载失败 <button onClick={() => void artifacts.refetch()}>重试</button></p>}
       {!!artifacts.data?.length && <section className="goal-resources" aria-label="关联成果"><h3>关联成果 · {artifacts.data.length}</h3>{artifacts.data.map(file => <button key={file.id} className="goal-resource" onClick={() => onPreview(file)}><span className="goal-file-icon"><FileText size={18} /></span><span><strong>{file.name}</strong><small>文档</small></span><ChevronRight size={14} /></button>)}</section>}
       <h3 className="goal-timeline-title">动态</h3>

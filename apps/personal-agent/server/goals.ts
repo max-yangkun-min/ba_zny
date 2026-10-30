@@ -37,6 +37,13 @@ export const actionResolution = z.object({
   fileIds: goalActivityInput.shape.fileIds,
   currentSummary: z.string().trim().min(1).max(1000).optional(),
 });
+export const goalContinuation = z.object({
+  conclusion: z.string().trim().min(1).max(1000).describe('基于什么事实或结果，当前判断是什么；检查无变化时保留原结论'),
+  nextStep: z.string().trim().min(1).max(1000).describe('下一步具体做什么；等待时说明条件满足后如何继续'),
+  waitingFor: z.string().trim().min(1).max(1000).nullable().describe('等待的反馈、执行或用户决定；无需等待时为 null'),
+  actionId: z.uuid().nullable().describe('相关原行动；无关联行动时为 null'),
+});
+export type GoalContinuation = z.output<typeof goalContinuation> & { checkedAt: string };
 export const ACTION_ID_HINT = 'actionId 是本次目标行动的关联标识，用于把处理结果自动写回目标时间线。为本行动调用 delegate_task、append_task 或 goal_action_resolve 时原样传入；无关任务不要携带，无需向用户展示。';
 export interface ActionAttempt {
   generation: number; task: Task; result: string | null; finishedAt: string | null;
@@ -55,6 +62,7 @@ interface GoalReferences extends Omit<z.output<typeof goalActivityInput>, 'summa
 }
 export interface Goal extends z.output<typeof goalInput> {
   id: string; created_at: string; updated_at: string;
+  continuation: GoalContinuation | null;
   last_modified_origin: 'user' | 'ai' | null;
   summary: string | null; summary_updated_at: string | null; summary_event_sequence: number | null;
 }
@@ -68,18 +76,26 @@ export interface GoalEvent {
   tasks: Task[]; files: Attachment[]; messages: { sequence: number; preview: string }[];
   title: string | null; sources: z.output<typeof observationInput>['sources']; action: GoalAction | null;
 }
-const selectGoals = `SELECT g.id,g.title,g.description,g.deadline,g.status,g.created_at,g.updated_at,g.summary,g.summary_updated_at,g.summary_event_sequence,
+const selectGoals = `SELECT g.id,g.title,g.description,g.deadline,g.status,g.created_at,g.updated_at,g.summary,g.summary_updated_at,g.summary_event_sequence,g.continuation,
   (SELECT origin FROM goal_events e WHERE e.owner=g.owner AND e.goal_id=g.id AND e.kind='change' ORDER BY sequence DESC LIMIT 1) last_modified_origin FROM goals g`;
 
 export class Goals {
   constructor(private store: Store) {}
   list(owner: string, includeArchived = false): Goal[] {
-    return this.store.all<Goal>(`${selectGoals} WHERE g.owner=? ${includeArchived ? '' : "AND g.status<>'archived'"} ORDER BY g.created_at,g.id`, owner);
+    return this.store.all<Omit<Goal, 'continuation'> & { continuation: string | null }>(`${selectGoals} WHERE g.owner=? ${includeArchived ? '' : "AND g.status<>'archived'"} ORDER BY g.created_at,g.id`, owner).map(row => ({ ...row, continuation: row.continuation ? JSON.parse(row.continuation) as GoalContinuation : null }));
   }
   get(owner: string, goalId: string): Goal {
-    const goal = this.store.get<Goal>(`${selectGoals} WHERE g.owner=? AND g.id=?`, owner, goalId);
+    const goal = this.store.get<Omit<Goal, 'continuation'> & { continuation: string | null }>(`${selectGoals} WHERE g.owner=? AND g.id=?`, owner, goalId);
     if (!goal) throw new Error('目标不存在');
-    return goal;
+    return { ...goal, continuation: goal.continuation ? JSON.parse(goal.continuation) as GoalContinuation : null };
+  }
+  continue(owner: string, goalId: string, value: z.input<typeof goalContinuation>) {
+    if (this.get(owner, goalId).status !== 'active') throw new Error('目标已暂停或结束，无需新增检查');
+    const input = goalContinuation.parse(value);
+    if (input.actionId && this.action(owner, input.actionId).goal_id !== goalId) throw new Error('关联行动不属于当前目标');
+    this.store.run('UPDATE goals SET continuation=? WHERE owner=? AND id=?', JSON.stringify({ ...input, checkedAt: now() }), owner, goalId);
+    this.store.event(owner, 'goals');
+    return this.get(owner, goalId);
   }
   // Tool mutations share one transaction with their audit and idempotency receipt.
   create(owner: string, value: z.input<typeof goalInput>, source: GoalSource, reason: string) {
@@ -159,6 +175,7 @@ export class Goals {
   }
   bindAction(owner: string, actionId: string, taskId: string, conversationId: string) {
     const action = this.action(owner, actionId);
+    if (this.get(owner, action.goal_id).status !== 'active') throw new Error('目标已暂停或结束，无需安排新执行');
     if (action.status === 'dismissed') throw new Error('已不采纳的行动不能安排执行');
     const task = this.store.task(owner, taskId);
     if (!task) throw new Error('关联任务不存在');

@@ -98,7 +98,6 @@ function Workspace({ user }: { user: Profile }) {
   });
   const touch = useMedia('(pointer: coarse)');
   const narrow = useMedia(desktop?.isWindows ? '(max-width:960px)' : '(max-width:700px), (pointer: coarse) and (orientation: landscape) and (max-height:600px)');
-  useEffect(() => { void api.proactive.initialize.mutate({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }).catch(() => {}); }, [user.id]);
   const [page, setPage] = useState<'chat' | 'artifacts' | 'goals'>('chat');
   const [goalsPending, startGoalTransition] = useTransition();
   const recentArtifacts = useQuery({ queryKey: ['artifacts', 'recent'], queryFn: () => api.artifacts.query({ limit: 6 }) });

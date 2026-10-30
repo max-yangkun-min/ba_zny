@@ -212,3 +212,30 @@ test('显式停止路径写回行动，不停留在处理中', async () => {
     assert.ok(s.engine.goals.action('alice', actionId).attempts[0].finishedAt);
   } finally { s.close(); }
 });
+
+test('逐目标检查校验原行动归属，保留决定且不伪造进展或规则', async () => {
+  const s = setup();
+  try {
+    const { actionId } = await s.request();
+    const input = { conclusion: '需要用户决定是否采用新版', nextStep: '收到决定后沿原行动继续', waitingFor: '等待用户决定', actionId };
+    const before = s.engine.goals.timeline('alice', s.goal.id).items.length;
+    s.engine.goals.continue('alice', s.goal.id, input);
+    assert.equal(s.engine.goals.timeline('alice', s.goal.id).items.length, before);
+    const other = s.engine.goals.create('alice', { title: '其他目标' }, { actor: 'main', origin: 'user', conversationId: null }, '测试');
+    assert.throws(() => s.engine.goals.continue('alice', other.id, input), /行动不属于/);
+    assert.throws(() => s.engine.goals.continue('bob', s.goal.id, input), /目标不存在/);
+    await s.resolve(actionId, 'waiting');
+    const messageId = s.store.insertMessage('alice', 'user', '不考虑新版了', []);
+    const sequence = s.store.get<{ sequence: number }>('SELECT sequence FROM messages WHERE id=?', messageId)!.sequence;
+    s.engine.goals.resolveAction('alice', actionId, { status: 'failed', summary: '用户拒绝采用新版，不再推进', messageSequences: [sequence] }, s.main.id);
+    s.engine.goals.continue('alice', s.goal.id, { ...input, conclusion: '用户已拒绝采用新版', nextStep: '仅在有新的相关事实时重新判断', waitingFor: '等待有改变判断的新事实' });
+    const action = s.engine.goals.actions('alice', s.goal.id).items[0];
+    assert.equal(action.id, actionId); assert.equal(action.status, 'failed');
+    assert.ok(action.messageSequences.includes(sequence)); assert.equal(action.conclusions.length, 2);
+    assert.equal(s.store.rules('alice').length, 0);
+    s.engine.goals.update('alice', s.goal.id, { status: 'paused' }, { actor: 'main', origin: 'user', conversationId: null }, '用户暂停');
+    assert.throws(() => s.engine.goals.continue('alice', s.goal.id, input), /已暂停/);
+    await assert.rejects(s.delegate(actionId, 'paused-delegate'), /目标已暂停/);
+    assert.equal(s.store.tasks('alice').length, 0);
+  } finally { s.close(); }
+});

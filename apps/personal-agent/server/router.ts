@@ -215,7 +215,6 @@ export function createRouter(engine: Engine) {
     }),
     proactive: t.router({
       preferences: authenticated.query(({ ctx }) => engine.proactive.settings.preferences(ctx.owner)),
-      initialize: authenticated.input(z.object({ timeZone: proactivePreferences.shape.timeZone }).strict()).mutation(({ ctx, input }) => engine.proactive.settings.save(ctx.owner, input, true)),
       save: authenticated.input(proactivePreferences).mutation(({ ctx, input }) => engine.proactive.settings.save(ctx.owner, input)),
       interval: administrator.query(() => ({ intervalMinutes: engine.proactive.settings.interval() })),
       configure: administrator.input(proactiveInterval).mutation(({ input }) => engine.proactive.settings.configure(input.intervalMinutes)),
@@ -228,6 +227,7 @@ export function createRouter(engine: Engine) {
         return engine.goals.update(ctx.owner, input.id, { status: input.completed ? 'completed' : 'active' },
           { origin: 'user', actor: 'user', conversationId: null }, input.completed ? '用户勾选完成目标' : '用户取消完成，恢复关注目标');
       })),
+      action: authenticated.input(z.object({ id: z.uuid() })).query(({ ctx, input }) => engine.goals.action(ctx.owner, input.id)),
       artifacts: authenticated.input(z.object({ id: z.uuid() })).query(({ ctx, input }) => engine.goals.artifacts(ctx.owner, input.id)),
       list: authenticated.input(z.object({ includeArchived: z.boolean().default(false) }).default({ includeArchived: false })).query(({ ctx, input }) => engine.goals.list(ctx.owner, input.includeArchived)),
       timeline: authenticated.input(z.object({ id: z.uuid(), before: z.number().int().positive().optional() })).query(({ ctx, input }) => engine.goals.timeline(ctx.owner, input.id, input.before)),
