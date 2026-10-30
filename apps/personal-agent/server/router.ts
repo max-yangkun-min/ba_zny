@@ -1,3 +1,4 @@
+import { listDevices } from './devices.js';
 import { connectorConnectionFailure } from './connector-errors.js';
 import { readConnectorCard, completeConnectorCard, assertCardAuthorization, refreshCardAuthorization } from './connector-cards.js';
 import { initTRPC, TRPCError, tracked } from '@trpc/server';
@@ -31,8 +32,8 @@ function scheduleResult<T>(action: () => T): T {
     throw error;
   }
 }
-function questionResult<T>(action: () => T): T {
-  try { return action(); }
+async function questionResult<T>(action: () => T): Promise<Awaited<T>> {
+  try { return await action(); }
   catch (error) {
     if (error instanceof QuestionError) throw new TRPCError({ code: error.code, message: error.message });
     throw error;
@@ -40,6 +41,7 @@ function questionResult<T>(action: () => T): T {
 }
 export function createRouter(engine: Engine) {
   return t.router({
+    devices: authenticated.query(({ ctx }) => listDevices(engine.blade.client(ctx.owner))),
     connectorDeviceAuthorization: authenticated.query(async ({ ctx }) => {
       return engine.blade.client(ctx.owner).connectors.authorization('connector.builtin.feishu');
     }),
@@ -262,8 +264,7 @@ export function createRouter(engine: Engine) {
       const store = engine.store;
       const existing = store.message(ctx.owner, input.requestId);
       if (existing) {
-        const autoQuestionReply = !input.replyTo && store.get('SELECT message_id FROM ask_user_questions WHERE reply_message_id=?', input.requestId);
-        if (existing.role !== 'user' || existing.content !== input.content || !autoQuestionReply && existing.reply_to !== (input.replyTo ?? null) || JSON.stringify(JSON.parse(existing.attachments).map((f: { id: string }) => f.id)) !== JSON.stringify(input.attachments)) throw new TRPCError({ code: 'CONFLICT', message: '同一发送请求不能变更内容' });
+        if (existing.role !== 'user' || existing.content !== input.content || existing.reply_to !== (input.replyTo ?? null) || JSON.stringify(JSON.parse(existing.attachments).map((f: { id: string }) => f.id)) !== JSON.stringify(input.attachments)) throw new TRPCError({ code: 'CONFLICT', message: '同一发送请求不能变更内容' });
         return { messageId: existing.id };
       }
       if (!input.content.trim() && !input.attachments.length) throw new TRPCError({ code: 'BAD_REQUEST', message: '请输入消息或选择附件' });
@@ -274,8 +275,8 @@ export function createRouter(engine: Engine) {
       const main = store.main(ctx.owner);
       store.transaction(() => {
         const titleContent = titleInput(store, ctx.owner, { ...input, attachments });
-        store.run("UPDATE messages SET delivery='sent' WHERE id IN (SELECT json_extract(payload,'$.messageId') FROM commands WHERE conversation_id=? AND kind='user' AND status='pending' AND json_type(payload,'$.prepared') IS NULL)", main.id);
-        store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND kind='user' AND status='pending' AND json_type(payload,'$.prepared') IS NULL", main.id);
+        store.run("UPDATE messages SET delivery='sent' WHERE id IN (SELECT json_extract(payload,'$.messageId') FROM commands WHERE conversation_id=? AND kind='user' AND status='pending' AND json_type(payload,'$.prepared') IS NULL AND json_extract(payload,'$.questionReply') IS NULL)", main.id);
+        store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND kind='user' AND status='pending' AND json_type(payload,'$.prepared') IS NULL AND json_extract(payload,'$.questionReply') IS NULL", main.id);
         store.insertMessage(ctx.owner, 'user', input.content, attachments, { messageId: input.requestId, replyTo: input.replyTo });
         const commandId = store.command(ctx.owner, main.id, 'user', { content: input.content, attachments: input.attachments, messageId: input.requestId, replyTo: input.replyTo });
         const title = store.createConversation(ctx.owner, '活动标题', null, 'title');

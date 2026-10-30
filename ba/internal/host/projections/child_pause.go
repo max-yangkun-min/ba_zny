@@ -1,6 +1,5 @@
 package projections
 
-
 import (
 	"bytes"
 	"encoding/json"
@@ -115,6 +114,10 @@ func CollectPendingChildPauses(entries []map[string]any) PendingChildPauseMap {
 				"child_tool_call_id":  childTool,
 				"description":         description,
 			}
+			continue
+		}
+		if kind == "run_end" && pauseStringValue(entry["status"]) == "interrupted" && (pauseStringValue(entry["loop_name"]) == "" || pauseStringValue(entry["loop_name"]) == "root") {
+			clear(pending)
 			continue
 		}
 		if kind == "ask_user_answer" {
@@ -602,4 +605,20 @@ func pauseJSONKeys(value map[string]any) []string {
 	}
 	sort.Strings(rest)
 	return append(keys, rest...)
+}
+
+// interruptQuestionWait clears native wait state without recording a user answer.
+func interruptQuestionWait(turn *TurnProjection) bool {
+	changed := false
+	for i := range turn.ToolCalls {
+		if turn.ToolCalls[i].Status == ToolAwaitingAnswer {
+			turn.ToolCalls[i].Status = ToolCancelled
+			turn.ToolCalls[i].PendingQuestionRef = nil
+			changed = true
+		}
+	}
+	if changed {
+		turn.Status = StatusInterrupted
+	}
+	return changed
 }

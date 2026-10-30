@@ -22,6 +22,7 @@ type HistoryReducer struct {
 	lastAssistant         map[string]int
 	pendingMemory         map[string]MemoryInjectPending
 	pendingChild          PendingChildPauseMap
+	interruptedQuestions  map[string]bool
 	deferredChildPauses   []historyChildPause
 	answeredChild         map[string]bool
 	childPauseSourceLoops map[string]map[string]string
@@ -36,7 +37,7 @@ type HistoryReducer struct {
 
 func NewHistoryReducer(b *ProjectionBuilder) *HistoryReducer {
 	return &HistoryReducer{builder: b, projections: []TurnProjection{}, lastAssistant: map[string]int{}, pendingMemory: map[string]MemoryInjectPending{},
-		pendingChild: make(PendingChildPauseMap), answeredChild: map[string]bool{}, childPauseSourceLoops: map[string]map[string]string{},
+		pendingChild: make(PendingChildPauseMap), interruptedQuestions: map[string]bool{}, answeredChild: map[string]bool{}, childPauseSourceLoops: map[string]map[string]string{},
 		aliases: map[string]int{}, latestRootMessage: -1,
 		toolTurns: map[string]int{}, workflowCalls: map[string]string{}, savedAnnotations: map[int][]map[string]any{}}
 }
@@ -93,6 +94,24 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 				}
 				if turn, ok := result.(TurnProjection); ok {
 					r.projections = append(r.projections, turn)
+				}
+			}
+			continue
+		}
+		if kind == "run_end" && asString(entry["status"]) == "interrupted" {
+			loop := stringOrDefault(entry["loop_name"], "root")
+			loops := map[string]bool{loop: true}
+			if loop == "root" {
+				for id, pause := range r.pendingChild {
+					loops[pause["child_loop_name"]], loops[pause["parent_loop_name"]] = true, true
+					r.interruptedQuestions[id], r.interruptedQuestions[pause["parent_tool_call_id"]] = true, true
+				}
+				clear(r.pendingChild)
+				r.deferredChildPauses = nil
+			}
+			for loop := range loops {
+				if index, ok := r.lastAssistant[loop]; ok {
+					interruptQuestionWait(r.touch(index))
 				}
 			}
 			continue
@@ -454,6 +473,19 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 				childTurn = r.touch(index)
 			}
 			ApplyChildPause(parentTurn, childTurn, deferred.parentLoop, deferred.parentTool, deferred.payload, b.displayNameResolver, r.pendingChild)
+		}
+	}
+	// Separate child logs can be merged after their parent's terminal record.
+	for id := range r.interruptedQuestions {
+		if index, ok := r.toolTurns[id]; ok {
+			turn := r.touch(index)
+			for i := range turn.ToolCalls {
+				if turn.ToolCalls[i].ID == id {
+					turn.ToolCalls[i].Status = ToolCancelled
+					turn.ToolCalls[i].PendingQuestionRef = nil
+					turn.Status = StatusInterrupted
+				}
+			}
 		}
 	}
 	for i := firstNew; i < len(r.projections); i++ {

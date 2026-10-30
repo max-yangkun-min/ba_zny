@@ -96,6 +96,11 @@ func (s ProjectionStore) Entries(branchTip *string) ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Run controls have no node ID. Keep branch-associated outcomes so an
+	// interrupted question cannot become pending again on a history reload.
+	history := sessions.HistoryFromEntries(s.snapshot.Entries)
+	history.ActiveBranch = tip
+	primary = sessions.AnswerBranchEntries(history)
 	entries, err := entriesToMaps(primary)
 	if err != nil {
 		return nil, err
@@ -603,10 +608,10 @@ func newSnapshotProjectionStore(snapshot HistorySnapshot, includeContext bool) (
 		return snapshotProjectionInput{}, err
 	}
 	return snapshotProjectionInput{
-		Entries:      primary,
-		allEntries:   all,
-		Annotations:  annotations,
-		activeBranch: snapshot.ActiveBranch,
+		primary:        primary,
+		allEntries:     all,
+		Annotations:    annotations,
+		branchSelected: raw.BranchSelectionExplicit(),
 	}, nil
 }
 
@@ -617,16 +622,18 @@ func redactEntryMaps(entries []map[string]any, includeContext bool) {
 }
 
 type snapshotProjectionInput struct {
-	Entries      []map[string]any
-	Annotations  []map[string]any
-	allEntries   []map[string]any
-	activeBranch string
+	primary        []map[string]any
+	Annotations    []map[string]any
+	allEntries     []map[string]any
+	branchSelected bool
 }
 
-func (s snapshotProjectionInput) ActiveBranchTip() *string {
-	tip := s.activeBranch
-	return &tip
+// The branch was selected with its run controls before constructing this store.
+func (s snapshotProjectionInput) Entries(_ *string) ([]map[string]any, error) {
+	return cloneEntryMaps(s.primary), nil
 }
+
+func (s snapshotProjectionInput) BranchSelectionExplicit() bool { return s.branchSelected }
 
 func (s snapshotProjectionInput) AllEntries() []map[string]any {
 	return cloneEntryMaps(s.allEntries)

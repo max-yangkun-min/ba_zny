@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 const htmlTailwind = readFileSync(new URL('../../web/apps/web/public/tailwindcss.js', import.meta.url));
 
 export default defineConfig(({ command }) => ({
+  define: { 'import.meta.env.VITE_PA_VERSION': JSON.stringify(process.env.PA_VERSION || `${JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version}（开发版）`) },
   resolve: { dedupe: ['react', 'react-dom'] },
   plugins: [react(), tailwind(), {
     name: 'html-preview-runtime',
@@ -18,7 +19,8 @@ export default defineConfig(({ command }) => ({
       });
     },
   }],
-  build: { outDir: 'dist/web' },
+  // Mounted builds are served immediately; open tabs still need previous hashed chunks.
+  build: { outDir: 'dist/web', emptyOutDir: false },
   server: {
     port: 5173,
     proxy: { '/api': { target: 'http://127.0.0.1:3100', ws: true } },

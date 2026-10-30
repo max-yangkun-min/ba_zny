@@ -55,7 +55,7 @@ function setup() {
   const config = testConfig({ dataDir: directory });
   let store: Store;
   let engine: Engine;
-  const sources = new Map<string, ReturnType<typeof fakeSession>>();
+  const sources = new Map<string, ReturnType<typeof fakeSession> & { sourceRequestId: string }>();
   const open = () => {
     store = new Store(directory, config);
     engine = new Engine(store, config);
@@ -65,13 +65,16 @@ function setup() {
     engine.blade.ensureConfiguration = async () => true;
     engine.blade.client = () => ({ sessions: { getRunResult: async (sessionId: string, runId: string) => {
       const source = [...sources].find(([conversationId]) => sessionId === `ba-${conversationId}`)?.[1];
-      return runId === 'answer-run' && source && ['completed', 'failed', 'interrupted'].includes(source.state.status ?? '')
+      return ['answer-run', 'source-run'].includes(runId) && source && ['completed', 'failed', 'interrupted'].includes(source.state.status ?? '')
         ? { kind: 'run_end', run_id: runId, status: source.state.status } : null;
     } }, json: async (_method: string, path: string) => {
       const source = [...sources].find(([conversationId]) => path.includes(`ba-${conversationId}`))?.[1];
-      return source?.calls.flatMap(call => call.options.askUserAnswer ? [
-        { kind: 'ask_user_answer', run_id: 'answer-run', data: { tool_call_id: call.options.askUserAnswer.tool_call_id } },
-      ] : []) ?? [];
+      return source ? [
+        ...source.state.messages.filter(message => message.tool_calls?.length).map(message => ({ kind: 'message', input_request_id: source.sourceRequestId, input_run_id: 'source-run', message: { tool_calls: message.tool_calls!.map(tool => ({ id: tool.id })) } })),
+        ...source.calls.flatMap(call => call.options.askUserAnswer ? [
+          { kind: 'ask_user_answer', run_id: 'answer-run', data: { tool_call_id: call.options.askUserAnswer.tool_call_id } },
+        ] : []),
+      ] : [];
     } }) as any;
     engine.blade.connect = async conversationId => {
       const source = sources.get(conversationId);
@@ -94,7 +97,12 @@ function setup() {
       store.run("UPDATE commands SET status='sent' WHERE conversation_id=?", conversation.id);
       store.run("UPDATE conversations SET ba_id=?,status='waiting_for_input' WHERE id=?", `ba-${conversation.id}`, conversation.id);
       if (task) store.setTask(owner, task.id, 'waiting');
-      const source = { ...fakeSession(`ba-${conversation.id}`, toolCallId, data), conversation: store.conversation(conversation.id)!, toolCallId };
+      const origin = store.get<{ id: string }>('SELECT id FROM commands WHERE conversation_id=? ORDER BY rowid LIMIT 1', conversation.id)?.id
+        ?? store.command(owner, conversation.id, 'instruction', { content: 'source question' });
+      const sourceRequestId = randomUUID();
+      store.run("UPDATE commands SET status='sent' WHERE id=?", origin);
+      store.run("UPDATE activity_runs SET request_id=?,execution_id='source-run',status='waiting_for_input' WHERE command_id=?", sourceRequestId, origin);
+      const source = { ...fakeSession(`ba-${conversation.id}`, toolCallId, data), conversation: store.conversation(conversation.id)!, toolCallId, sourceRequestId };
       sources.set(conversation.id, source);
       await engine.questions.sync(source.conversation, source.session);
       return source;
@@ -273,10 +281,10 @@ test('重启保留待回答和已提交卡片，SDK 历史答案恢复后不再�
   } finally { s.close(); }
 });
 
-test('BA 取消提问关闭卡片，投递失败重试同一答案且不会另造用户回复', async () => {
+test('BA 取消任务提问关闭卡片，投递失败重试同一答案且不会另造用户回复', async () => {
   const s = setup();
   try {
-    const main = await s.source();
+    const main = await s.source('worker');
     const worker = await s.source('worker');
     const [closed, retry] = s.cards();
     main.state.messages = [{ ...main.state.messages[0], tool_calls: [{ ...main.state.messages[0].tool_calls![0], status: 'cancelled' }] }];
@@ -300,7 +308,7 @@ test('BA 取消提问关闭卡片，投递失败重试同一答案且不会另�
   } finally { s.close(); }
 });
 
-test('文字引用和直接回复使用原生答案并回到提问来源，重复发送不重复排队', async () => {
+test('显式文字引用使用原生答案并回到提问来源，重复发送不重复排队', async () => {
   const s = setup();
   try {
     const main = await s.source();
@@ -313,7 +321,7 @@ test('文字引用和直接回复使用原生答案并回到提问来源，重�
     await s.process(main);
     assert.deepEqual(main.calls[0].options.askUserAnswer, { tool_call_id: main.toolCallId, selections: {}, custom: { 0: first.content } });
 
-    const second = { requestId: randomUUID(), content: '取消，保留草稿', attachments: [] };
+    const second = { requestId: randomUUID(), content: '取消，保留草稿', attachments: [], replyTo: workerCard.id };
     await s.caller().send(second);
     assert.equal(s.commands()[1].conversation_id, worker.conversation.id);
     await s.process(worker);
@@ -438,4 +446,171 @@ test('SDK 回执未返回时的乐观答案不提前结算卡片，发送失败�
     await assert.rejects(s.caller().answerQuestion({ messageId: card.id, answer: cancel }), { code: 'CONFLICT' });
     assert.equal(s.commands().length, 1);
   } finally { s.close(); }
+});
+
+
+test('普通消息不自动回答任何问题，不添加引用，发送重试不改变归属', async () => {
+  const s = setup();
+  try {
+    await s.source();
+    await s.source('worker');
+    const input = { requestId: randomUUID(), content: '另外帮我查一下明天的天气', attachments: [] };
+    const reply = await s.caller().send(input);
+    assert.equal((await s.caller().send(input)).messageId, reply.messageId);
+    assert.equal(s.store.message('alice', reply.messageId).reply_to, null);
+    assert.equal(s.commands().length, 0);
+    assert.ok(s.cards().every(card => card.askUserQuestion?.status === 'waiting'));
+    assert.equal(s.store.all<CommandRow>("SELECT * FROM commands WHERE kind='user'").length, 1);
+  } finally { s.close(); }
+});
+
+test('普通消息后未答问题保留，先答第二题再答旧题，重启及后续发言不丢失带引用的回答', async () => {
+  const s = setup();
+  try {
+    const main = await s.source();
+    const first = s.cards()[0];
+    const prepared: string[] = [];
+    main.session.prepareSend = ((content: string) => ({ sessionId: main.state.sessionId, requestId: randomUUID(), content, options: {} })) as AgentSession['prepareSend'];
+    main.session.sendPrepared = async request => {
+      prepared.push(request.content as string);
+      main.state.status = 'running'; main.state.isStreaming = true;
+      return { status: 'accepted', requestId: request.requestId };
+    };
+    main.session.getDelivery = async requestId => ({ status: 'unknown', requestId });
+    await s.caller().send({ requestId: randomUUID(), content: '另外聊一件事', attachments: [] });
+    // Stop is asynchronous in the real platform: its ACK does not change SDK state.
+    main.session.stop = async () => { main.stops.push(main.state.sessionId); return { status: 'stopping' }; };
+    await s.process(main);
+    assert.equal(prepared.length, 0);
+    assert.equal(s.store.get<{ status: string }>("SELECT status FROM commands WHERE kind='user' AND json_extract(payload,'$.content')='另外聊一件事'")?.status, 'pending');
+    // The platform must publish an interrupted outcome before PA can submit normally.
+    main.state.status = 'interrupted';
+    await s.sync(main);
+    assert.equal((await s.caller().question({ messageId: first.id }))?.status, 'waiting');
+    main.state.messages = [{ ...main.state.messages[0], tool_calls: [{ ...main.state.messages[0].tool_calls![0], status: 'cancelled' }] }];
+    await s.process(main);
+    assert.equal(prepared[0], '另外聊一件事');
+    assert.equal((await s.caller().question({ messageId: first.id }))?.status, 'waiting');
+
+    const secondTool = randomUUID();
+    main.state.messages = [...main.state.messages, { role: 'assistant', content: '', entry_id: randomUUID(), tool_calls: [{ id: secondTool, name: 'AskUserQuestion', arguments: JSON.stringify({ questions: [{ ...question.questions[0], question: '第二个问题，要预约会议吗？' }] }), status: 'awaiting_answer' }] }];
+    main.state.status = 'waiting_for_input'; main.state.isStreaming = false;
+    await s.sync(main);
+    const second = s.cards()[1];
+    const secondReply = await s.caller().answerQuestion({ messageId: second.id, answer: cancel });
+    await s.process(main);
+    assert.equal((await s.caller().question({ messageId: second.id }))?.status, 'answered');
+    assert.equal((await s.caller().question({ messageId: first.id }))?.status, 'waiting');
+    assert.equal(s.store.message('alice', secondReply.messageId).reply_to, second.id);
+    assert.equal(main.calls[0].options.askUserAnswer?.tool_call_id, secondTool);
+
+    const firstReply = await s.caller().answerQuestion({ messageId: first.id, answer: confirm });
+    await s.process(main); // Convert the old answer to a same-conversation follow-up.
+    s.restart();
+    await s.caller().send({ requestId: randomUUID(), content: '再加一件事', attachments: [] });
+    await s.process(main);
+    const oldAnswer = prepared.find(text => text.includes('确认发送'))!;
+    assert.match(oldAnswer, /是否发送这封邮件/);
+    assert.match(oldAnswer, /引用的用户时间线消息/);
+    assert.equal(s.store.message('alice', firstReply.messageId).reply_to, first.id);
+    assert.equal((await s.caller().question({ messageId: first.id }))?.status, 'answered');
+    const snapshot = await s.caller().snapshot();
+    const history = await s.caller().history({ before: Number.MAX_SAFE_INTEGER });
+    for (const messages of [snapshot.messages, history]) {
+      assert.equal(messages.find(message => message.id === first.id)?.askUserQuestion?.status, 'answered');
+      assert.equal(messages.find(message => message.id === firstReply.messageId)?.replyTo, first.id);
+      assert.equal(messages.find(message => message.id === secondReply.messageId)?.replyTo, second.id);
+    }
+    assert.equal(main.calls.length, 1, '旧题不能冒充当前原生问题的回答');
+    assert.equal(s.store.messages('alice').filter(message => message.replyTo === first.id).length, 1);
+    assert.equal((await s.caller().answerQuestion({ messageId: first.id, answer: confirm })).messageId, firstReply.messageId);
+  } finally { s.close(); }
+});
+
+
+test('旧问题回答投递失败后重启复用原请求，只在接收确认后结算卡片', async () => {
+  const s = setup();
+  try {
+    const main = await s.source();
+    const card = s.cards()[0];
+    main.state.messages = [{ ...main.state.messages[0], tool_calls: [{ ...main.state.messages[0].tool_calls![0], status: 'cancelled' }] }];
+    main.state.status = 'interrupted';
+    await s.sync(main);
+    const reply = await s.caller().answerQuestion({ messageId: card.id, answer: confirm });
+    const requests: string[] = [];
+    main.session.prepareSend = ((content: string) => ({ sessionId: main.state.sessionId, requestId: randomUUID(), content, options: {} })) as AgentSession['prepareSend'];
+    let lost = true;
+    main.session.sendPrepared = async request => {
+      requests.push(request.requestId);
+      if (lost) throw new Error('回执丢失');
+      main.state.status = 'running'; main.state.isStreaming = true;
+      return { status: 'accepted', requestId: request.requestId };
+    };
+    main.session.getDelivery = async requestId => ({ status: 'unknown', requestId });
+    await s.process(main);
+    await assert.rejects(s.process(main), /回执丢失/);
+    assert.equal((await s.caller().question({ messageId: card.id }))?.status, 'submitting');
+    s.restart(); lost = false;
+    await s.process(main);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0], requests[1]);
+    assert.equal((await s.caller().question({ messageId: card.id }))?.status, 'answered');
+    assert.equal(s.store.message('alice', reply.messageId).delivery, 'sent');
+    assert.equal(s.store.messages('alice').filter(message => message.replyTo === card.id).length, 1);
+  } finally { s.close(); }
+});
+
+
+test('旧问题回答按生产者请求归回原活动，不归最近活动或同执行的其他输入', async () => {
+  const s = setup();
+  try {
+    const main = await s.source();
+    const card = s.cards()[0];
+    const original = s.store.get<{activity_id:string}>('SELECT activity_id FROM activity_runs WHERE request_id=?',main.sourceRequestId)!;
+    const unrelated = s.store.command('alice',main.conversation.id,'user',{content:'unrelated'});
+    s.store.run("UPDATE commands SET status='sent' WHERE id=?",unrelated);
+    s.store.run("UPDATE activity_runs SET request_id='other-input',execution_id='source-run',status='completed' WHERE command_id=?",unrelated);
+    assert.notEqual(s.store.ledger.run(unrelated)!.activity_id,original.activity_id);
+    main.state.status='interrupted';
+    const reply=await s.caller().answerQuestion({messageId:card.id,answer:confirm});
+    const command=s.commands()[0];
+    assert.equal(s.store.ledger.run(command.id)!.activity_id,original.activity_id);
+    await s.engine.questions.deliver(command,main.session);
+    assert.equal(s.store.ledger.run(command.id)!.activity_id,original.activity_id);
+    assert.equal(s.store.message('alice',reply.messageId).reply_to,card.id);
+  } finally {s.close();}
+});
+
+
+test('读取问题活动来源期间停止任务，不再入队答案', async () => {
+  const s=setup();
+  let release!:()=>void;
+  try {
+    const worker=await s.source('worker');const card=s.cards()[0];
+    const client=s.engine.blade.client('alice');const json=client.json.bind(client);
+    let entered!:()=>void;const ready=new Promise<void>(resolve=>{entered=resolve});
+    const gate=new Promise<void>(resolve=>{release=resolve});
+    client.json=(async (...args: Parameters<typeof client.json>)=>{entered();await gate;return json(...args)}) as typeof client.json;
+    s.engine.blade.client=()=>client;
+    const answering=s.caller().answerQuestion({messageId:card.id,answer:confirm});
+    await ready;
+    s.engine.delegation.stop('alice',worker.conversation.task_id!);
+    release();
+    await assert.rejects(answering,{code:'CONFLICT'});
+    assert.equal(s.commands().length,0);
+  } finally {release?.();s.close()}
+});
+
+
+test('更早入队的内部回执不阻塞用户对当前原生问题的回答', async () => {
+  const s=setup();
+  try {
+    const main=await s.source();const card=s.cards()[0];
+    const receipt=s.store.command('alice',main.conversation.id,'result',{content:'background receipt'});
+    await s.caller().answerQuestion({messageId:card.id,answer:confirm});
+    await s.process(main);
+    assert.equal(main.calls[0].options.askUserAnswer?.tool_call_id,main.toolCallId);
+    assert.equal((await s.caller().question({messageId:card.id}))?.status,'answered');
+    assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',receipt)?.status,'pending');
+  } finally {s.close();}
 });

@@ -62,7 +62,8 @@ export class QuestionBridge {
         if (!parsed) continue;
         // Internal loop names are routing data, never a second assistant identity in PA.
         const definition = { questions: parsed.questions };
-        const closed = tool.status === 'cancelled' || tool.status === 'error' || state.status === 'interrupted' || state.status === 'failed';
+        // Main questions remain user-facing choices after an unrelated input ends the native pause.
+        const closed = conversation.role !== 'main' && (tool.status === 'cancelled' || tool.status === 'error' || state.status === 'interrupted' || state.status === 'failed');
         const status: AskUserQuestionCard['status'] = answer ? 'answered' : closed ? 'closed' : existing?.status ?? 'waiting';
         const serialized = answer ? JSON.stringify(answer) : existing?.answer ?? null;
         let messageId = existing?.message_id;
@@ -86,7 +87,7 @@ export class QuestionBridge {
           this.store.run("UPDATE messages SET delivery='sent' WHERE id=? AND delivery!='sent'", replyId);
         }
       }
-      if (state.status === 'interrupted' || state.status === 'failed') changed = this.closeConversation(conversation.id, false) || changed;
+      if (conversation.role !== 'main' && (state.status === 'interrupted' || state.status === 'failed')) changed = this.closeConversation(conversation.id, false) || changed;
       if (changed) this.store.event(conversation.owner);
     });
     this.observed.set(session, { messages: state.messages, answers: state.askAnswers, status: state.status });
@@ -101,7 +102,7 @@ export class QuestionBridge {
     return changed;
   }
 
-  queueAnswer(owner: string, messageId: string, input: AskUserAnswerData, options: { requestId?: string; content?: string; attachments?: Attachment[] } = {}) {
+  async queueAnswer(owner: string, messageId: string, input: AskUserAnswerData, options: { requestId?: string; content?: string; attachments?: Attachment[] } = {}): Promise<{ messageId: string; question: AskUserQuestionCard }> {
     const row = this.row(owner, messageId);
     const card = this.store.question(owner, messageId);
     if (!row || !card) throw new QuestionError('NOT_FOUND', '找不到需要回答的问题');
@@ -113,6 +114,26 @@ export class QuestionBridge {
       if (JSON.stringify(normalizeAnswer(card, card.answer!)) !== JSON.stringify(answer) || !row.reply_message_id) throw new QuestionError('CONFLICT', '这个问题已提交回答，请等待助手继续');
       return { messageId: row.reply_message_id, question: card };
     }
+    // Raw producer metadata identifies the input that created this question,
+    // including earlier inputs within the same physical execution.
+    const entries = await this.engine.blade.client(owner).json<{
+      kind: string; input_request_id?: string; input_run_id?: string; run_id?: string;
+      message?: { tool_calls?: { id: string }[] }; data?: { tool_call_id?: string };
+    }[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id!)}/messages`);
+    const source = entries.find(entry => entry.message?.tool_calls?.some(tool => tool.id === row.tool_call_id));
+    const resumed = source?.input_run_id ? entries.find(entry => entry.kind === 'ask_user_answer' && entry.run_id === source.input_run_id) : undefined;
+    const origins = source?.input_request_id
+      ? this.store.all<{ activity_id: string }>('SELECT activity_id FROM activity_runs WHERE owner=? AND conversation_id=? AND request_id=?', owner, conversation.id, source.input_request_id)
+      : resumed?.data?.tool_call_id
+        ? this.store.all<{ activity_id: string }>("SELECT r.activity_id FROM activity_runs r JOIN commands c ON c.id=r.command_id WHERE r.owner=? AND r.conversation_id=? AND c.kind='answer' AND json_extract(c.payload,'$.toolCallId')=?", owner, conversation.id, resumed.data.tool_call_id)
+        : source?.input_run_id
+          ? this.store.all<{ activity_id: string }>('SELECT DISTINCT activity_id FROM activity_runs WHERE owner=? AND conversation_id=? AND execution_id=?', owner, conversation.id, source.input_run_id)
+          : [];
+    if (origins.length !== 1) throw new QuestionError('CONFLICT', '暂时无法确认问题所属活动，请稍后重试');
+    const currentTask = conversation.task_id ? this.store.task(owner, conversation.task_id) : undefined;
+    if (currentTask?.status === 'stopping' || currentTask?.status === 'stopped') throw new QuestionError('CONFLICT', '这个问题已结束，请查看助手的新消息');
+    // Another window can answer while the provenance request is in flight.
+    if (this.store.question(owner, messageId)?.status !== 'waiting') return this.queueAnswer(owner, messageId, input, options);
     const replyId = options.requestId ?? id();
     const content = options.content ?? formatAskUserAnswer(card, answer);
     const attachments = options.attachments ?? [];
@@ -120,7 +141,7 @@ export class QuestionBridge {
       // Bind before sending: queued follow-up instructions may be delivered before an answer ACK is recovered.
       const instruction = task ? this.store.get<{ id: string }>("SELECT id FROM commands WHERE conversation_id=? AND kind='instruction' AND (status='sent' OR json_type(payload,'$.prepared')='object') ORDER BY rowid DESC LIMIT 1", row.conversation_id) : undefined;
       this.store.insertMessage(owner, 'user', content, attachments, { messageId: replyId, replyTo: messageId });
-      this.store.command(owner, row.conversation_id, 'answer', { content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, instructionId: instruction?.id, attachments: attachments.map(file => file.id) });
+      this.store.command(owner, row.conversation_id, 'answer', { content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origins[0].activity_id, instructionId: instruction?.id, attachments: attachments.map(file => file.id) });
       this.store.run("UPDATE ask_user_questions SET status='submitting',answer=?,reply_message_id=? WHERE message_id=?", JSON.stringify(answer), replyId, messageId);
       this.store.event(owner);
     });
@@ -129,7 +150,8 @@ export class QuestionBridge {
   }
 
   textTarget(owner: string, replyTo?: string) {
-    return this.store.get<{ message_id: string }>(`SELECT q.message_id FROM ask_user_questions q JOIN messages m ON m.id=q.message_id WHERE m.owner=? AND q.status='waiting' ${replyTo ? 'AND m.id=?' : ''} ORDER BY m.sequence DESC LIMIT 1`, ...[owner, ...(replyTo ? [replyTo] : [])])?.message_id;
+    if (!replyTo) return undefined;
+    return this.store.get<{ message_id: string }>("SELECT q.message_id FROM ask_user_questions q JOIN messages m ON m.id=q.message_id WHERE m.owner=? AND q.status='waiting' AND m.id=?", owner, replyTo)?.message_id;
   }
 
   async deliver(command: CommandRow, session: AgentSession) {
@@ -144,6 +166,13 @@ export class QuestionBridge {
       return;
     }
     const pending = session.getState().messages.some(message => message.tool_calls?.some(tool => tool.id === payload.toolCallId && tool.status === 'awaiting_answer'));
+    if (conversation.role === 'main' && (!pending || session.getState().status !== 'waiting_for_input')) {
+      // The old execution cannot be resumed. Deliver this explicit answer as a
+      // quoted follow-up in the same conversation, using the normal durable send path.
+      this.store.run("UPDATE commands SET kind='user',payload=? WHERE id=?", JSON.stringify({ ...payload, questionReply: payload.replyTo }), command.id);
+      this.engine.wake();
+      return;
+    }
     if (row.status === 'closed' || !pending && ['completed', 'failed', 'interrupted'].includes(session.getState().status ?? '')) {
       this.store.transaction(() => {
         this.store.run("UPDATE ask_user_questions SET status='closed' WHERE message_id=?", row.message_id);

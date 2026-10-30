@@ -10,7 +10,8 @@ COPY web/packages/ui ./packages/ui
 COPY web/apps/web/public/tailwindcss.js ./apps/web/public/tailwindcss.js
 COPY apps/personal-agent ../apps/personal-agent
 RUN pnpm --filter @agent/personal-agent... install --frozen-lockfile
-RUN pnpm --filter @agent/personal-agent... build
+ARG PA_VERSION
+RUN PA_VERSION="$PA_VERSION" pnpm --filter @agent/personal-agent... build
 RUN pnpm --filter @agent/personal-agent package:production /prod/personal-agent
 
 FROM node:24-bookworm-slim

@@ -245,7 +245,7 @@ export class Engine {
     if (!this.store.conversation(conversation.id)) return;
     const configurationReady = canSteer() || await this.blade.ensureConfiguration(conversation);
     this.questions.sync(conversation, session);
-    const commands = this.store.all<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain') ORDER BY CASE WHEN kind='user' THEN 0 ELSE 1 END,created_at,rowid", conversation.id);
+    const commands = this.store.all<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain') ORDER BY CASE WHEN kind='user' THEN 0 WHEN kind='answer' THEN 1 ELSE 2 END,created_at,rowid", conversation.id);
     const retry = commands.find(c => c.kind !== 'answer' && (!userInput || c.kind === 'user') && JSON.parse(c.payload).prepared);
     if (retry && configurationReady) { await this.deliverPrepared(retry, session, JSON.parse(retry.payload).prepared); return; }
     if (userInput && !session.getState().isStreaming && session.getState().status === 'waiting_for_input') {
@@ -369,10 +369,13 @@ export class Engine {
   }
   private markSent(command: CommandRow) {
     if (!this.store.conversation(command.conversation_id)) return;
-    this.store.run("UPDATE commands SET status='sent',error=NULL WHERE id=?", command.id);
-    const payload = JSON.parse(command.payload);
-    if (payload.messageId) this.store.run("UPDATE messages SET delivery='sent' WHERE id=?", payload.messageId);
-    this.store.event(command.owner);
+    this.store.transaction(() => {
+      this.store.run("UPDATE commands SET status='sent',error=NULL WHERE id=?", command.id);
+      const payload = JSON.parse(command.payload);
+      if (payload.messageId) this.store.run("UPDATE messages SET delivery='sent' WHERE id=?", payload.messageId);
+      if (payload.questionReply) this.store.run("UPDATE ask_user_questions SET status='answered' WHERE message_id=? AND reply_message_id=? AND status='submitting'", payload.questionReply, payload.messageId);
+      this.store.event(command.owner);
+    });
   }
   private observe(conversation: ConversationRow, session: AgentSession) {
     this.observations.get(conversation.id)?.dispose();

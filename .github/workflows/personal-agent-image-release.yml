@@ -136,6 +136,8 @@ jobs:
         with:
           context: .
           file: apps/personal-agent/Dockerfile
+          build-args: |
+            PA_VERSION=${{ needs.prepare.outputs.version }}
           platforms: ${{ matrix.platform }}
           push: true
           provenance: false

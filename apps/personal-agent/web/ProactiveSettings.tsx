@@ -1,3 +1,4 @@
+import { FormSelect } from './FormSelect';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api';
@@ -21,7 +22,7 @@ export function ProactiveSettings({ isAdmin }: { isAdmin: boolean }) {
     <form className="settings-form-card" onSubmit={event => { event.preventDefault(); save.mutate(); }}>
       <label>免打扰开始<input type="time" required value={value.quietStart} onChange={event => update({ quietStart: event.target.value })} /></label>
       <label>免打扰结束<input type="time" required value={value.quietEnd} onChange={event => update({ quietEnd: event.target.value })} /></label>
-      <label>所在时区<select value={value.timeZone} onChange={event => update({ timeZone: event.target.value })}>{timeZones.map(zone => <option key={zone} value={zone}>{zone === 'Asia/Shanghai' ? '中国时间 · 上海' : zone}</option>)}</select></label>
+      <label>所在时区<FormSelect label="所在时区" value={value.timeZone} onValueChange={timeZone => update({ timeZone })} options={timeZones.map(zone => ({ value: zone, label: zone === 'Asia/Shanghai' ? '中国时间 · 上海' : zone }))} /></label>
       <p className="settings-hint">免打扰期间不主动检查目标。起止时间相同表示不设免打扰，定时任务不受影响。</p>
       {save.error && <p className="error" role="alert">{save.error.message}</p>}{save.isSuccess && <p role="status">已保存</p>}
       <button className="secondary-button" disabled={save.isPending || !draft}>{save.isPending ? '正在保存…' : '保存免打扰设置'}</button>

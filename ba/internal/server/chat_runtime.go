@@ -387,7 +387,7 @@ func (c *chatRuntime) stop(ctx context.Context, sid, requested string) (any, err
 		if err != nil {
 			return nil, err
 		}
-		if state.Status == "running" && state.RunID != "" {
+		if (state.Status == "running" || state.Status == "waiting_for_input") && state.RunID != "" {
 			targets[state.RunID] = true
 		}
 		if state.MaintenanceRunID != "" {
@@ -395,6 +395,11 @@ func (c *chatRuntime) stop(ctx context.Context, sid, requested string) (any, err
 		}
 	}
 	for rid := range targets {
+		if stopped, err := c.stopWaiting(ctx, sid, rid); err != nil {
+			return nil, err
+		} else if stopped {
+			continue
+		}
 		commandID, err := chatRunID()
 		if err != nil {
 			return nil, err

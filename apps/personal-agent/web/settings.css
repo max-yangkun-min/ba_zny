@@ -41,7 +41,6 @@
 .settings-form-card { display:flex; flex-direction:column; gap:16px; min-width:0; }
 .settings-dialog .model-settings label { display:flex; align-items:center; justify-content:space-between; gap:20px; min-width:0; font-size:15px; }
 .settings-dialog .model-settings label + label { padding-top:16px; border-top:1px solid var(--settings-line); }
-.settings-dialog .model-settings select { width:65%; min-width:0; min-height:42px; padding:8px 12px; border:0; border-radius:12px; background:var(--settings-input); color:inherit; font-size:14px; }
 .settings-dialog .model-settings input[type=password] { width:65%; min-width:0; padding:12px; border:0; border-radius:12px; background:var(--settings-input); color:inherit; font-size:14px; }
 .settings-dialog .model-settings .email-toggle { justify-content:flex-start; gap:10px; }
 .settings-dialog .email-toggle input { accent-color:var(--color-accent); width:17px; height:17px; }
@@ -92,7 +91,7 @@
   .settings-page-heading { padding:20px; }
   .settings-pane { padding:0 20px 24px; }
   .settings-dialog .model-settings label { flex-wrap:wrap; gap:10px; }
-  .settings-dialog .model-settings select,.settings-dialog .model-settings input[type=password] { width:100%; }
+  .settings-dialog .model-settings input[type=password] { width:100%; }
   .rules-list li { flex-wrap:wrap; }
   .rules-create,.push-create { flex-wrap:wrap; }
   .rules-create input,.push-create input { flex-basis:180px; }
@@ -104,3 +103,26 @@
 .proactive-hours{display:flex;align-items:center;gap:10px}.proactive-hours input{width:100px}.assistant-pane .settings-form-card + .settings-form-card{margin-top:16px}
 
 .settings-dialog .proactive-settings input[type=time]{width:65%;min-height:42px;padding:8px 12px;border:0;border-radius:12px;background:var(--settings-input);color:inherit;font-size:14px}.settings-dialog .proactive-hours{width:65%}.settings-dialog .proactive-hours input{width:100px;padding:8px 12px;border:0;border-radius:12px;background:var(--settings-input);color:inherit;font-size:14px}@media(max-width:700px){.settings-dialog .proactive-settings input[type=time],.settings-dialog .proactive-hours{width:100%}}
+/* Match the platform Select's 16px icon without the browser's extra icon padding. */
+.settings-dialog .proactive-settings input[type=time]::-webkit-calendar-picker-indicator {
+  width:16px; height:16px; margin:0; padding:0;
+}
+
+.settings-about { display:flex; align-items:center; justify-content:space-between; gap:20px; flex-wrap:wrap; font-size:15px; }
+
+.settings-devices { list-style:none; margin:0; }
+.settings-devices li { display:flex; align-items:center; gap:14px; padding:14px 0; }
+.settings-devices li:first-child { padding-top:0; }
+.settings-devices li:last-child { padding-bottom:0; }
+.settings-devices li + li { border-top:1px solid var(--settings-line); }
+.settings-devices li > svg { flex-shrink:0; color:var(--color-muted); }
+.settings-devices li > div { flex:1; min-width:0; overflow-wrap:anywhere; }
+.settings-devices li p { margin:0; }
+.device-dot { width:8px; height:8px; flex-shrink:0; border-radius:50%; background:var(--color-muted); }
+.device-dot.online { background:var(--settings-success); }
+
+.settings-dialog .settings-reset { display:flex; justify-content:flex-start; width:100%; height:auto; min-height:72px; color:var(--settings-danger); font-size:16px; font-weight:400; text-align:left; }
+.settings-dialog .settings-reset:hover:not(:disabled) { background:var(--settings-hover); }
+.settings-dialog .reset-data-description { margin:12px 16px 0; }
+
+.settings-reset-section { margin-top:26px; }

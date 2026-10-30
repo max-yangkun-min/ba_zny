@@ -71,7 +71,7 @@
 .connector-form-field { margin:16px 0; }
 .connector-form-field label { display:block; margin-bottom:7px; font-size:13px; }
 .connector-form-field label span { color:var(--settings-danger); }
-.connector-form-field input:not([type=checkbox]), .connector-form-field select, .connector-form-field textarea { width:100%; padding:9px 11px; border:1px solid var(--settings-line); border-radius:9px; background:var(--settings-input); color:var(--color-copy); font-size:13px; outline-offset:3px; }
+.connector-form-field input:not([type=checkbox]), .connector-form-field textarea { width:100%; padding:9px 11px; border:1px solid var(--settings-line); border-radius:9px; background:var(--settings-input); color:var(--color-copy); font-size:13px; outline-offset:3px; }
 .connector-form-field textarea { min-height:100px; resize:vertical; font-family:monospace; }
 .connector-form-field p { margin-top:6px; font-size:11px; color:var(--color-muted); }
 .connector-form-field :disabled { opacity:.6; }

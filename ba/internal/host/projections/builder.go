@@ -296,6 +296,32 @@ func (b *ProjectionBuilder) OnEventWithError(event Event) (ProjectionEventResult
 		}
 		return nil, nil
 	case "run_end":
+		if asString(event.Payload["status"]) == "interrupted" {
+			loops := map[string]bool{loopID: true}
+			if loopID == "root" {
+				for _, pause := range b.PendingChildPauses {
+					loops[pause["child_loop_name"]], loops[pause["parent_loop_name"]] = true, true
+				}
+				clear(b.PendingChildPauses)
+			}
+			updates := []ProjectionEventResult{}
+			for loop := range loops {
+				if latest := b.LatestTurns[loop]; latest != nil {
+					turn := cloneProjection(*latest)
+					if interruptQuestionWait(&turn) {
+						b.rememberProjection(loop, &turn)
+						updates = append(updates, turn)
+					}
+				}
+			}
+			if len(updates) == 1 {
+				return updates[0], nil
+			}
+			if len(updates) > 1 {
+				return updates, nil
+			}
+			return nil, nil
+		}
 		if asString(event.Payload["status"]) != "waiting_for_input" {
 			return nil, nil
 		}
@@ -1498,6 +1524,9 @@ func historyEntries(store any, branchTip *string) ([]map[string]any, []map[strin
 	}
 	if branchTip == nil && methodBacked {
 		branchSelected = true
+		if provider, ok := store.(interface{ BranchSelectionExplicit() bool }); ok {
+			branchSelected = provider.BranchSelectionExplicit()
+		}
 	}
 	primary, err := invokeEntries(store, "Entries", branchTip)
 	if err != nil {

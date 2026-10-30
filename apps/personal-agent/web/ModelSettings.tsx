@@ -1,3 +1,4 @@
+import { FormSelect } from './FormSelect';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ModelSettings as Settings } from '../shared/types';
@@ -24,14 +25,20 @@ export function ModelSettings() {
   return <section className="model-settings" aria-label="统一模型设置">
     <h3 className="settings-group-title">统一模型设置</h3><p className="settings-hint">仅管理员可修改，所有用户的助手和任务使用同一配置。</p>
     <div className="settings-form-card">
-    <label>模型<select value={value.model} disabled={save.isPending} onChange={event => {
-      const next = models.find(model => model.id === event.target.value)!;
+    <label>模型<FormSelect label="模型" value={value.model} disabled={save.isPending} onValueChange={id => {
+      const next = models.find(model => model.id === id)!;
       setDraft({ model: next.id, reasoningLevel: (next.defaultReasoningLevel || next.reasoningLevels?.find(level => level !== 'off') || null) as Settings['reasoningLevel'] });
       setSaved(false); save.reset();
-    }}><option value="" disabled>选择模型</option>{value.model && !model && <option value={value.model} disabled>{value.model}（当前配置，暂不可选）</option>}{models.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}</select></label>
-    <label>思考强度<select value={value.reasoningLevel ?? ''} disabled={save.isPending || !levels.length} onChange={event => { setDraft({ model: value.model, reasoningLevel: (event.target.value || null) as Settings['reasoningLevel'] }); setSaved(false); save.reset(); }}>
-      {value.reasoningLevel && !levels.includes(value.reasoningLevel) && <option value={value.reasoningLevel} disabled>{LEVEL_LABELS[value.reasoningLevel] ?? value.reasoningLevel}（当前配置，暂不可选）</option>}{levels.length > 0 && value.reasoningLevel === null && <option value="" disabled>使用模型默认值</option>}{!levels.length && !value.reasoningLevel && <option value="">{model ? '此模型使用固定思考设置' : '使用模型默认值'}</option>}{levels.map(level => <option key={level} value={level}>{LEVEL_LABELS[level] ?? level}</option>)}
-    </select></label>
+    }} options={[
+      { value: '', label: '选择模型', disabled: true },
+      ...(value.model && !model ? [{ value: value.model, label: `${value.model}（当前配置，暂不可选）`, disabled: true }] : []),
+      ...models.map(model => ({ value: model.id, label: model.label })),
+    ]} /></label>
+    <label>思考强度<FormSelect label="思考强度" value={value.reasoningLevel ?? ''} disabled={save.isPending || !levels.length} onValueChange={level => { setDraft({ model: value.model, reasoningLevel: (level || null) as Settings['reasoningLevel'] }); setSaved(false); save.reset(); }} options={[
+      { value: '', label: model && !levels.length ? '此模型使用固定思考设置' : '使用模型默认值', disabled: levels.length > 0 },
+      ...(value.reasoningLevel && !levels.includes(value.reasoningLevel) ? [{ value: value.reasoningLevel, label: `${LEVEL_LABELS[value.reasoningLevel] ?? value.reasoningLevel}（当前配置，暂不可选）`, disabled: true }] : []),
+      ...levels.map(level => ({ value: level, label: LEVEL_LABELS[level] ?? level })),
+    ]} /></label>
     <p className="muted">保存后对后续消息和任务生效，正在处理的内容会继续完成。</p>
     {save.error && <p className="error" role="alert">{save.error.message}</p>}
     {saved && <p role="status">已保存</p>}

@@ -1,11 +1,10 @@
+import { registerFrontend } from './frontend.js';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import multipart from '@fastify/multipart';
-import staticFiles from '@fastify/static';
 import { fastifyTRPCPlugin, type CreateFastifyContextOptions } from '@trpc/server/adapters/fastify';
 import type { TRPCError } from '@trpc/server';
 import { resolve } from 'node:path';
-import { existsSync } from 'node:fs';
 import { loadConfig } from './config.js';
 import { Store } from './store.js';
 import { Engine } from './engine.js';
@@ -59,10 +58,7 @@ export async function createApp(config = loadConfig()) {
     return reply.type('application/octet-stream').header('Content-Length', file.size).header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`).header('Content-Security-Policy', "sandbox; default-src 'none'").send(store.fileStream(file.id));
   });
   await app.register(fastifyTRPCPlugin, { prefix: '/api/trpc', trpcOptions: { router: createRouter(engine), createContext: ({ req }: CreateFastifyContextOptions) => context(req, engine), onError: ({ error }: { error: TRPCError }) => { if (error.code === 'INTERNAL_SERVER_ERROR') app.log.error({ message: engine.safeError(error) }, 'API error'); } } });
-  if (existsSync(resolve('dist/web/index.html'))) {
-    await app.register(staticFiles, { root: resolve('dist/web'), prefix: '/' });
-    app.setNotFoundHandler((request, reply) => request.url.startsWith('/api/') ? reply.code(404).send({ error: '接口不存在' }) : reply.sendFile('index.html'));
-  }
+  await registerFrontend(app, resolve('dist/web'));
   app.addHook('onClose', async () => { await engine.drain(); engine.close(); store.close(); });
   return { app, engine, store };
 }
