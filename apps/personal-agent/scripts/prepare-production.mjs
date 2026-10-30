@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, realpathSync, existsSync, renameSync } from 'node:fs';
+import { readFileSync, writeFileSync, realpathSync, existsSync, renameSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -7,8 +7,11 @@ const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const workspaceRoot = resolve(appRoot, '../../web');
 const target = process.argv[2];
 if (!target) throw new Error('Usage: pnpm package:production <absolute-output-directory>');
-const output = resolve(target);
-const result = spawnSync('pnpm', ['--filter', '@agent/personal-agent', '--prod', 'deploy', '--legacy', output], { cwd: workspaceRoot, stdio: 'inherit' });
+// Keep the isolation check independent of symlink aliases such as macOS /tmp.
+mkdirSync(resolve(target), { recursive: true });
+const output = realpathSync(resolve(target));
+// A dedicated deploy lockfile avoids legacy bin paths relative to the source workspace.
+const result = spawnSync('pnpm', ['--filter', '@agent/personal-agent', '--prod', 'deploy', '--config.inject-workspace-packages=true', output], { cwd: workspaceRoot, stdio: 'inherit' });
 if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);
 

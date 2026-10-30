@@ -136,7 +136,7 @@ node dist/server/index.js
 
 该检查控制模型与输入队列适配，使用真实 PA SQLite、SDK ToolProvider、BA 应用工具准入、Redis claims、Go runner 和持久 run_end；覆盖单任务跨检查点、结果续接、静默等待、正文/附件交付与后续用户输入。它不覆盖公开 Socket 输入、真实沙盒命令、线上模型的自主判断及真实目标的长期观察，不替代 #4132 的完整验收。
 
-测试覆盖用户回复路由、时间线隔离、工具幂等、权限、任务追加/停止、登录回调校验、文件交付与重启恢复。BA SDK 使用 `workspace:*` 直接连接 `web/packages/agent-client`，不再维护 vendor 压缩包。生产打包通过 pnpm deploy，并仅在独立产物内将 SDK exports 切换到已构建的 dist JavaScript。
+测试覆盖用户回复路由、时间线隔离、工具幂等、权限、任务追加/停止、登录回调校验、文件交付与重启恢复。BA SDK 使用 `workspace:*` 直接连接 `web/packages/agent-client`，不再维护 vendor 压缩包。生产打包通过 pnpm deploy 的独立 lockfile 路径执行，不使用 legacy 的源工作区 bin 路径；输出目录会先解析真实路径，支持 macOS 的 `/tmp` 符号链接。仅在独立产物内将 SDK exports 切换到已构建的 dist JavaScript。
 
 ## 重置助手
 
