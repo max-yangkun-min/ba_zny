@@ -149,12 +149,18 @@ function Workspace({ user }: { user: Profile }) {
   const artifactPanel = usePanelRef();
   useLayoutEffect(() => {
     if (!fullArtifact || (narrow && !chatCollapsed)) {
-      artifactPanel.current?.collapse(); chatPanel.current?.expand();
-    } else {
-      artifactPanel.current?.expand();
-      if (chatCollapsed) chatPanel.current?.collapse();
-      else chatPanel.current?.expand();
+      artifactPanel.current?.collapse(); chatPanel.current?.resize("100%");
+      return;
     }
+    // Wait for the group ResizeObserver after the activity panel releases its space.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        artifactPanel.current?.expand();
+        if (chatCollapsed) chatPanel.current?.collapse();
+        else chatPanel.current?.expand();
+      });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [fullArtifact, chatCollapsed, narrow, artifactPanel, chatPanel]);
   const openArtifact = (file: Attachment) => {
     setPage('chat'); setMode('normal'); setPreview(null); setSelectedWork(null); setBrowser(null);
