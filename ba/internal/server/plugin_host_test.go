@@ -104,5 +104,12 @@ func TestHostedDesiredRequiresCurrentNonemptyOrganization(t *testing.T) {
 	if err != nil || len(conflicted) != 1 || conflicted[0].Reason != "组织内插件版本不一致，请先统一版本" {
 		t.Fatal("duplicate installations hid a later version conflict", conflicted, err)
 	}
+	if _, err := db.Exec(`UPDATE plugin_installation SET package_root=NULL`); err != nil {
+		t.Fatal(err)
+	}
+	unprepared, err := h.desired(context.Background())
+	if err != nil || len(unprepared) != 1 || unprepared[0].Reason != "组织内插件版本不一致，请先统一版本" || unprepared[0].ArchiveSHA != "" {
+		t.Fatal("unprepared package hid version conflict", unprepared, err)
+	}
 
 }

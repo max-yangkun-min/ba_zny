@@ -71,7 +71,9 @@ function ConfigDialogState({
   const [host, setHost] = useState<{ state: string; digest: string; revision: string; reason: string; restarts: number; recent?: string[] } | null>(null)
  const [restarting, setRestarting] = useState(false)
  const [scope, setScope] = useState<"personal" | "global">("personal")
-  const waitingForHost = host?.state === "starting" || host?.state === "updating"
+  const [config, setConfig] = useState<SessionPluginConfigState | null>(null)
+  const pendingRevision = scope === "global" && host?.state === "ready" && config?.revision != null && host.revision !== config.revision
+  const waitingForHost = host?.state === "starting" || host?.state === "updating" || pendingRevision
   useEffect(() => {
     if (!waitingForHost) return
     const abort = new AbortController()
@@ -88,7 +90,6 @@ function ConfigDialogState({
     return () => { abort.abort(); clearTimeout(timer) }
   }, [client, sessionId, plugin.name, scope, waitingForHost])
   const [canConfigureGlobal, setCanConfigureGlobal] = useState(false)
-  const [config, setConfig] = useState<SessionPluginConfigState | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadFailure, setLoadFailure] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -224,7 +225,7 @@ function ConfigDialogState({
           </div>
         ) : null}
         {host ? <div className="mb-3 space-y-1 text-xs">
-          <p>服务：{host.reason} · 已恢复 {host.restarts} 次</p>
+          <p>服务：{pendingRevision ? "正在更新" : host.reason} · 已恢复 {host.restarts} 次</p>
           {canConfigureGlobal ? <>
             <p className="break-all text-[hsl(var(--muted-foreground))]">包摘要：{host.digest} · 配置：{host.revision}</p>
             <button type="button" disabled={restarting || saving} onClick={() => {

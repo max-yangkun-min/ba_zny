@@ -445,3 +445,28 @@ describe("SessionPluginConfigDialog", () => {
     await screen.findByRole("combobox", { name: "配置方式" })
   })
 })
+
+it.each(["ready", "failed"])("共享配置保存后等待新修订（%s），不把旧 ready 状态当成更新完成", async (outcome) => {
+  vi.useFakeTimers()
+  const config = state({ revision: "1", schema: { type: "object", properties: { endpoint: { type: "string", title: "服务地址" } } }, values: { endpoint: "old" } })
+  const host = { state: "ready", reason: "可用", digest: "d", revision: "1", restarts: 0 }
+  const getSessionPluginConfig = vi.fn().mockResolvedValue({ config, host, can_configure_global: true })
+  const updateSessionPluginConfig = vi.fn().mockResolvedValue({ config: { ...config, revision: "2", values: { endpoint: "new" } } })
+  let view: ReturnType<typeof render> | undefined
+  try {
+    await act(async () => { view = render(<SessionPluginConfigDialog client={clientWith({ getSessionPluginConfig, updateSessionPluginConfig })} sessionId="s1" plugin={plugin} onClose={vi.fn()} />) })
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "组织共享配置" })) })
+    fireEvent.change(screen.getByLabelText("服务地址"), { target: { value: "new" } })
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^保存$/ })) })
+    expect(screen.getByText(/服务：正在更新/)).toBeTruthy()
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(screen.getByText(/服务：正在更新/)).toBeTruthy()
+    getSessionPluginConfig.mockResolvedValue({ config: { ...config, revision: "2" }, host: { ...host, revision: "2", state: outcome, reason: outcome === "ready" ? "可用" : "新配置启动失败" }, can_configure_global: true })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(screen.getByText(outcome === "ready" ? /服务：可用/ : /服务：新配置启动失败/)).toBeTruthy()
+    expect(screen.getByDisplayValue("new")).toBeTruthy()
+    const calls = getSessionPluginConfig.mock.calls.length
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+    expect(getSessionPluginConfig).toHaveBeenCalledTimes(calls)
+  } finally { view?.unmount(); vi.useRealTimers() }
+})

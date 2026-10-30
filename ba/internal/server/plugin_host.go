@@ -157,6 +157,12 @@ func (h *pluginHostGateway) desired(ctx context.Context) ([]pluginhost.Desired, 
 		}
 		next[key] = hostedExport{pluginhost.Desired{Key: key, Plugin: item.plugin, Digest: item.digest, Revision: strconv.FormatInt(revision, 10), ArchiveSHA: cached.desired.ArchiveSHA, Environment: env, Servers: servers}, cached.archive}
 	}
+	for _, item := range items {
+		key := pluginhost.Key(item.org, item.plugin)
+		if _, ready := next[key]; conflicts[key] && !ready {
+			next[key] = hostedExport{desired: pluginhost.Desired{Key: key, Plugin: item.plugin, Digest: item.digest}}
+		}
+	}
 	out := []pluginhost.Desired{}
 	for key, export := range next {
 		if conflicts[key] {

@@ -138,3 +138,26 @@ func TestSignedProxyAndDrain(t *testing.T) {
 		t.Fatal("replay accepted", replay.Code)
 	}
 }
+
+func TestCrashCountsRecoveryAttemptsOnce(t *testing.T) {
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	h, err := New(t.TempDir(), "", "token", pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	close(exited)
+	i := &instance{desired: Desired{Key: "one", Reason: "组织内插件版本不一致，请先统一版本"}, status: Status{State: "ready"}, exits: []chan struct{}{exited}}
+	h.instances["one"] = i
+	h.recover(context.Background())
+	if i.status.State != "failed" || i.status.Restarts != 0 {
+		t.Fatal("crash counted as a recovery attempt", i.status)
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		i.next = time.Now().Add(-time.Second)
+		h.recover(context.Background())
+		if i.status.Restarts != attempt || i.status.State != "failed" {
+			t.Fatal("recovery attempt counted incorrectly", i.status)
+		}
+	}
+}

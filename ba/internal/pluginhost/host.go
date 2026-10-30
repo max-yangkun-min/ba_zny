@@ -190,7 +190,7 @@ func (h *Host) start(ctx context.Context, i *instance) {
 		if err.Error() == "插件监听端口已占用" || err.Error() == "插件缺少签名中间件" || err.Error() == "组织内插件版本不一致，请先统一版本" {
 			i.status.Reason = err.Error()
 		}
-		delay := time.Second << min(i.status.Restarts, 5)
+		delay := min(30*time.Second, time.Second<<min(i.status.Restarts, 5))
 		record(i)
 		i.next = time.Now().Add(delay)
 		h.mu.Unlock()
@@ -433,11 +433,10 @@ func (h *Host) recover(ctx context.Context) {
 		if crashed {
 			h.stop(i)
 			h.mu.Lock()
-			i.status.Restarts++
 			i.status.State = "failed"
 			i.status.Reason = "插件暂时不可用，正在恢复"
 			record(i)
-			i.next = time.Now().Add(time.Second << min(i.status.Restarts, 5))
+			i.next = time.Now().Add(min(30*time.Second, time.Second<<min(i.status.Restarts, 5)))
 			h.mu.Unlock()
 			continue
 		}
