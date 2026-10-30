@@ -1841,6 +1841,7 @@ describe("提问卡片的流式与历史一致性", () => {
           loop_name: "root",
           tool_call_id: "invalid-call",
           content: invalidResult,
+          is_error: true,
         },
       },
     ])

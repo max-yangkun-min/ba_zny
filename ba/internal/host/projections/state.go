@@ -1,7 +1,6 @@
 package projections
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -131,18 +130,6 @@ func ToolStatusFromResult(result any) ToolCallStatus {
 	text := extractText(result)
 	if strings.Contains(text, `"Cancelled by user"`) {
 		return ToolCancelled
-	}
-	var parsed map[string]any
-	if json.Unmarshal([]byte(text), &parsed) != nil {
-		return ToolDone
-	}
-	if pycompat.Truthy(parsed["error"]) {
-		return ToolError
-	}
-	if nested, ok := parsed["result"].(map[string]any); ok {
-		if pycompat.Truthy(nested["error"]) {
-			return ToolError
-		}
 	}
 	return ToolDone
 }

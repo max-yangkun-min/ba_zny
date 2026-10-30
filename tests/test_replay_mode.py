@@ -1177,3 +1177,27 @@ async def test_run_replay_slice_ask_user_answer_event_carries_entry_and_answer(t
     assert events[0].payload["tool_call_id"] == "call_ask"
     assert events[0].payload["entry_id"] == replayed_answer_ids[0]
     assert events[0].payload["answer_data"] == answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["message", "tool_result"])
+@pytest.mark.parametrize("failed", [False, True], ids=["business-error-field", "explicit-failure"])
+async def test_recorded_tool_status_is_preserved_in_replay_events(tmp_path, kind, failed):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from blade_agent.host.orchestrator.replay import _execute_recorded_tools, _tool_results_by_call_id
+
+    content = '{"error":0.25}'
+    entry = ({"kind": "message", "message": {"role": "tool", "tool_call_id": "call", "content": content, "_error": failed}}
+        if kind == "message" else {"kind": "tool_result", "data": {"tool_call_id": "call", "content": content, "is_error": failed}})
+    handler = _CollectingHandler()
+    await _execute_recorded_tools(
+        tool_registry=SimpleNamespace(resolve_from_llm=lambda name: name, call_tool=AsyncMock(return_value=ToolResult(output="executed"))),
+        session_manager=SimpleNamespace(), session_id="replay",
+        message={"tool_calls": [{"id": "call", "function": {"name": "Read", "arguments": "{}"}}]},
+        tool_results_by_id=_tool_results_by_call_id([entry]), mode="executing", event_handler=handler,
+        workspace_context=SimpleNamespace(tool_cwd="/workspace", host_path=tmp_path, runtime_home="/root"),
+    )
+    event = next(event for event in handler.events if event.type == "tool:result:done")
+    assert event.payload["content"] == content
+    assert event.payload["is_error"] is failed

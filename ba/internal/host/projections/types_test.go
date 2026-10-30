@@ -71,7 +71,7 @@ func TestToolStatusFromResult(t *testing.T) {
 		in   any
 		want ToolCallStatus
 	}{
-		{`{"error":"bad"}`, ToolError}, {`{"result":{"error":"bad"}}`, ToolError}, {`"Cancelled by user"`, ToolCancelled}, {`plain`, ToolDone}, {`{"_tool_pending":true,"actual":42}`, ToolDone},
+		{`{"error":0.25}`, ToolDone}, {`{"result":{"error":"预测误差"}}`, ToolDone}, {`"Cancelled by user"`, ToolCancelled}, {`plain`, ToolDone}, {`{"_tool_pending":true,"actual":42}`, ToolDone},
 	} {
 		if got := ToolStatusFromResult(tc.in); got != tc.want {
 			t.Errorf("%v: got %q want %q", tc.in, got, tc.want)

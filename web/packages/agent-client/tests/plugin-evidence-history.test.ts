@@ -7,22 +7,26 @@ import type { TurnProjection } from "../src/schemas/projection"
 const evidence = [{ n: 1, id: "same", title: "制度", text: "住宿上限600元", plugin: "library",
   server: "main", source: "plugin:library/main", digest: "old", tool_call_id: "call", loop: "root", branch: "tip" }]
 
-function entries(failed = false, toolName = "plugin_run") {
+function entries(failed = false, toolName = "plugin_run", content = "ok") {
   return [{ id: "assistant", kind: "message", loop_name: "root", message: { role: "assistant", content: "",
     tool_calls: [{ id: "call", type: "function", function: { name: toolName, arguments: "{}" } }] } },
-  { id: "result", kind: "message", loop_name: "root", message: { role: "tool", tool_call_id: "call", content: "ok", _evidence: evidence, _error: failed } }]
+  { id: "result", kind: "message", loop_name: "root", message: { role: "tool", tool_call_id: "call", content, _evidence: evidence, _error: failed } }]
 }
 
 describe("plugin evidence raw history and events", () => {
-  it.each(["plugin_run", "lazy_tool_run", "code_mode_run"])("retains %s snapshots through public share, getSessionTurns and live event projections", (toolName) => {
-    const historical = projectHistory(entries(false, toolName))
+  it.each(["plugin_run", "lazy_tool_run", "code_mode_run"].flatMap(name =>
+    ["ok", '{"error":0.25}', '{"result":{"error":"预测误差"}}'].map(content => [name, content])))
+  ("retains %s business data %s through public share, history and live projections", (toolName, content) => {
+    const historical = projectHistory(entries(false, toolName, content))
     const state = withTurns(createInitialSessionState("s"), historical)
     expect(state.messages[0].tool_calls?.[0].evidence).toEqual(evidence)
     const builder = new ClientProjectionBuilder()
     builder.processEvent({ type: "loop:turn", payload: { loop_name: "root", turn_id: "assistant" } })
     builder.processEvent({ type: "llm:tool_call:created", payload: { id: "call", function: { name: toolName, arguments: "{}" } } })
-    const updates = builder.processEvent({ type: "tool:result:done", payload: { tool_call_id: "call", content: "ok", evidence } }) ?? []
+    const updates = builder.processEvent({ type: "tool:result:done", payload: { tool_call_id: "call", content, evidence } }) ?? []
     const live = updates.find((update) => update.kind === "upsert")?.turn as TurnProjection
+    expect(live.tool_calls[0].status).toBe("done")
+    expect(historical[0].tool_calls[0].status).toBe("done")
     expect(live.tool_calls[0].evidence).toEqual(historical[0].tool_calls[0].evidence)
   })
   it("keeps confirmed evidence when the enclosing program fails", () => {

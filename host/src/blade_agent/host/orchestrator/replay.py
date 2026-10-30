@@ -485,7 +485,7 @@ async def _execute_recorded_tools(
     session_manager: SessionManager,
     session_id: str,
     message: dict[str, Any],
-    tool_results_by_id: dict[str, Any],
+    tool_results_by_id: dict[str, tuple[Any, bool]],
     tool_evidence_by_id: dict[str, Any] | None = None,
     mode: str,
     event_handler: EventHandler | None,
@@ -551,7 +551,7 @@ async def _execute_recorded_tools(
                 )
         except Exception:
             pass
-        recorded_result = tool_results_by_id.get(tool_call_id, "")
+        recorded_result, recorded_error = tool_results_by_id.get(tool_call_id, ("", False))
         emit(
             event_handler,
             "tool:result:done",
@@ -559,6 +559,7 @@ async def _execute_recorded_tools(
             loop_name="root",
             tool_call_id=tool_call_id,
             content=recorded_result,
+            is_error=recorded_error,
             **({"evidence": tool_evidence_by_id[tool_call_id]} if tool_evidence_by_id and tool_call_id in tool_evidence_by_id else {}),
             turn_id=turn_id, replayed=True,
         )
@@ -629,8 +630,8 @@ def _is_user_message(entry: dict[str, Any]) -> bool:
     return isinstance(message, dict) and message.get("role") == "user"
 
 
-def _tool_results_by_call_id(entries: list[dict[str, Any]]) -> dict[str, Any]:
-    results: dict[str, Any] = {}
+def _tool_results_by_call_id(entries: list[dict[str, Any]]) -> dict[str, tuple[Any, bool]]:
+    results: dict[str, tuple[Any, bool]] = {}
     for entry in entries:
         kind = str(entry.get("kind") or "message")
         if kind == "message":
@@ -638,13 +639,13 @@ def _tool_results_by_call_id(entries: list[dict[str, Any]]) -> dict[str, Any]:
             if isinstance(message, dict) and message.get("role") == "tool":
                 call_id = str(message.get("tool_call_id") or "")
                 if call_id:
-                    results[call_id] = message.get("content", "")
+                    results[call_id] = (message.get("content", ""), bool(message.get("_error")))
         elif kind == "tool_result":
             data = entry.get("data")
             if isinstance(data, dict):
                 call_id = str(data.get("tool_call_id") or "")
                 if call_id:
-                    results[call_id] = data.get("content", "")
+                    results[call_id] = (data.get("content", ""), bool(data.get("is_error")))
     return results
 
 

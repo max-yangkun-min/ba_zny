@@ -52,22 +52,11 @@ export interface ToolCallInfo {
 
 export type { ToolBridgeContent }
 
-/** Derive tool status from the result content string. */
+/** Only the cancellation marker is content-based; errors come from protocol fields. */
 export function inferToolStatus(
   resultStr: string,
 ): "done" | "error" | "cancelled" {
   if (resultStr.includes('"Cancelled by user"')) return "cancelled"
-  try {
-    const parsed = JSON.parse(resultStr)
-    if (typeof parsed === "object" && parsed !== null) {
-      if ("error" in parsed && parsed.error) return "error"
-      const nested = parsed.result
-      if (typeof nested === "object" && nested !== null && "error" in nested && nested.error) {
-        return "error"
-      }
-    }
-  } catch {
-  }
   return "done"
 }
 
