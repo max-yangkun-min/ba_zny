@@ -107,8 +107,9 @@ async def test_session_auth_error_only_relabels_user_pat(api_key):
 
     client = SessionScopedLLMClient(RejectedLLM(), api_key, model="selected")
     if api_key:
-        with pytest.raises(RuntimeError, match="访问令牌无效或已过期"):
+        with pytest.raises(RuntimeError, match="模型服务身份验证失败") as raised:
             await client.complete([])
+        assert raised.value.__cause__ is error
     else:
         with pytest.raises(AuthenticationError) as raised:
             await client.complete([])

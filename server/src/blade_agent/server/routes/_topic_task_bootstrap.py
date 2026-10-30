@@ -45,6 +45,7 @@ async def start_topic_task(
                 initiator="ui",
                 chat_group_id=task["group_id"],
                 solution_ref=None,
+                session_solution_files=None,
                 compaction_ratio=None,
             ),
             auth=auth,

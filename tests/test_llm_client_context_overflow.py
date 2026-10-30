@@ -154,8 +154,13 @@ async def test_complete_keeps_non_400_errors_on_original_path(
     _install_raising_openai(monkeypatch, exc)
 
     client = _make_client()
+    monkeypatch.setattr(client, "_RESPONSE_MAX_RETRIES", 0)
 
-    with pytest.raises(_FakeOpenAIError) as raised:
+    from blade_agent.host.llm.errors import ProviderLLMError
+
+    with pytest.raises(ProviderLLMError) as raised:
         await client.complete([{"role": "user", "content": "hello"}])
 
-    assert raised.value is exc
+    assert raised.value.category == "upstream_unavailable"
+    assert raised.value.status_code == 500
+    assert raised.value.__cause__ is exc

@@ -38,6 +38,7 @@ OUTBOUND_MODULES = frozenset(
         "server/asr/qwen.py",
         "server/asr/volcengine.py",
         "server/routes/registry.py",
+        "server/routes/llm.py",  # Probes the configured external model provider.
         "server/routes/skill_data.py",
         "server/routes/prod_workspaces.py",
         "server/routes/_app_dev_templates.py",
