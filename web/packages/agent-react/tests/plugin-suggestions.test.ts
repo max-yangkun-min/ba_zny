@@ -44,3 +44,17 @@ it("searches only the new conversation draft and leaves existing sessions author
     arguments: { query: "张", cursor: "" },
   })
 })
+
+
+it("retries failed account preparation without refreshing and shares the next successful preparation", async () => {
+  const catalog = vi.fn().mockRejectedValueOnce(new Error("publication unavailable")).mockResolvedValue({ plugins: [] })
+  const json = vi.fn().mockResolvedValue({ items: [{ id: "one", label: "候选" }], errors: [] })
+  const client = { token: "account", plugins: { catalog }, json } as unknown as BladeClient
+  expect((await getPluginSuggestionItems(client, null, "a", ["directory"]))[0]).toMatchObject({ kind: "pluginError" })
+  expect(json).not.toHaveBeenCalled()
+  const results = await Promise.all(["ab", "abc"].map(query => getPluginSuggestionItems(client, null, query, ["directory"])))
+  expect(results.map(items => items[0].kind)).toEqual(["plugin", "plugin"])
+  expect(catalog).toHaveBeenCalledTimes(2)
+  await getPluginSuggestionItems(client, null, "abcd", ["directory"])
+  expect(catalog).toHaveBeenCalledTimes(2)
+})

@@ -151,8 +151,8 @@ class PluginCatalog:
         if self._publisher is not None:
             try:
                 await self._publisher.installed(identity, items)
-            except (ValueError, OSError, httpx2.HTTPError):
-                logger.warning("plugin account publication unavailable", exc_info=True)
+            except (ValueError, OSError, httpx2.HTTPError) as exc:
+                raise HubError("plugin account publication unavailable") from exc
         semaphore = asyncio.Semaphore(self._max_downloads)
         entries = await asyncio.gather(
             *(self._entry(store, item, token, semaphore, identity) for item in items)

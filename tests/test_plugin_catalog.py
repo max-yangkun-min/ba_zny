@@ -253,3 +253,21 @@ async def test_schema_collection_does_not_block_package_preparation_and_closes_o
     assert not release.is_set()
     await publisher.close()
     assert closed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_account_publication_failure_is_retryable_without_false_success(tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    hub = Hub({"demo": package_bytes()})
+    publish = AsyncMock(side_effect=[OSError("internal publication failed"), None])
+    publisher = SimpleNamespace(installed=publish, package=AsyncMock(), schedule_catalog=lambda *args: None)
+    catalog = PluginCatalog(cache_root_for=lambda _: tmp_path, client_factory=lambda _: hub, publisher=publisher)
+    with pytest.raises(HubError, match="publication unavailable"):
+        await catalog.list_for_user("alice", token="token")
+    assert hub.downloads == []
+    entries = await catalog.list_for_user("alice", token="token")
+    assert [entry.name for entry in entries] == ["demo"]
+    assert publish.await_count == 2
+    assert hub.downloads == ["demo"]
