@@ -701,31 +701,31 @@ class ModelProbeRunner(ThinkingProbeMixin):
         )
 
     async def _probe_max_tokens_field(self, client: httpx.AsyncClient) -> ProbeResult:
-        body = {**self._base_body(), "stream": True}
+        body = {**self._base_body("Count from 1 to 1000, without skipping any numbers."), "stream": True}
         body.pop(self._max_tokens_field, None)
-        body["max_completion_tokens"] = self._max_tokens
+        body["max_completion_tokens"] = 16
         call = await self._post(client, body)
-        if call.ok and call.stream_valid is True:
+        if call.ok and (call.stream_valid is True or _stream_has_reasoning(call.body)) and self._stream_ended_by_length(call):
             self._max_tokens_field = "max_completion_tokens"
             return ProbeResult(
                 id="max_tokens_field",
                 title="max_tokens 字段名",
                 status="pass",
-                conclusion="接受 max_completion_tokens",
+                conclusion="max_completion_tokens 已实际限制输出长度",
                 suggests={"max_tokens_field": "max_completion_tokens"},
                 response=call.summary(),
             )
-        legacy_body = {**self._base_body(), "stream": True}
-        legacy_body.pop(self._max_tokens_field, None)
-        legacy_body["max_tokens"] = self._max_tokens
+        legacy_body = {**body}
+        legacy_body.pop("max_completion_tokens", None)
+        legacy_body["max_tokens"] = 16
         legacy = await self._post(client, legacy_body)
-        if legacy.ok and legacy.stream_valid is True:
+        if legacy.ok and (legacy.stream_valid is True or _stream_has_reasoning(legacy.body)) and self._stream_ended_by_length(legacy):
             self._max_tokens_field = "max_tokens"
             return ProbeResult(
                 id="max_tokens_field",
                 title="max_tokens 字段名",
                 status="pass",
-                conclusion="只接受旧字段 max_tokens",
+                conclusion="max_tokens 已实际限制输出长度",
                 suggests={"max_tokens_field": "max_tokens"},
                 response=legacy.summary(),
             )
@@ -733,9 +733,8 @@ class ModelProbeRunner(ThinkingProbeMixin):
             id="max_tokens_field",
             title="max_tokens 字段名",
             status="warn",
-            conclusion=f"两种字段名都被拒绝，保守使用 {self._max_tokens_field}",
+            conclusion="未能确认回复长度限制生效，请保留当前设置",
             detail=_error_message(legacy),
-            suggests={"max_tokens_field": self._max_tokens_field},
             response=legacy.summary(),
         )
 

@@ -534,7 +534,7 @@ class _FakeService:
                 "choices": [
                     {
                         "delta": message,
-                        "finish_reason": "stop",
+                        "finish_reason": "length" if isinstance(content, str) and content.startswith("Count from 1 to 1000") else "stop",
                     }
                 ]
             }
@@ -2170,3 +2170,49 @@ async def test_dialect_hint_is_tried_first_but_evidence_decides() -> None:
         _OnlyZaiControls(strict=False, thinking_format=None), dialect_hint="deepseek-official"
     )
     assert wrong.suggested_dialect == "zai-glm"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ignore_legacy", [False, True], ids=["legacy-enforced", "both-ignored"])
+async def test_token_probe_rejects_silently_ignored_limits(ignore_legacy):
+    class IgnoreLimits(_FakeService):
+        def handler(self, request):
+            response = super().handler(request)
+            if request.url.path.endswith("/models"):
+                return response
+            body = json.loads(request.content)
+            if not body.get("stream"):
+                return httpx.Response(400, json={"error": "streaming only"})
+            if body.get("stream") and ("max_completion_tokens" in body or ignore_legacy):
+                return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                    text=response.text.replace('"finish_reason": "length"', '"finish_reason": "stop"'))
+            return response
+
+    report = await _run_probes(IgnoreLimits(strict=False, thinking_format=None))
+    result = next(item for item in report.results if item.id == "max_tokens_field")
+    if ignore_legacy:
+        assert result.status == "warn"
+        assert "max_tokens_field" not in result.suggests
+    else:
+        assert result.status == "pass"
+        assert result.suggests == {"max_tokens_field": "max_tokens"}
+
+
+@pytest.mark.asyncio
+async def test_token_probe_accepts_reasoning_only_truncation():
+    class ReasoningOnly(_FakeService):
+        def handler(self, request):
+            response = super().handler(request)
+            if request.url.path.endswith("/models"):
+                return response
+            body = json.loads(request.content)
+            if 16 in (body.get("max_tokens"), body.get("max_completion_tokens")):
+                event = {"choices": [{"delta": {"reasoning_content": "thinking"}, "finish_reason": "length"}]}
+                return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                    text=f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n")
+            return response
+
+    report = await _run_probes(ReasoningOnly(strict=False, thinking_format=None))
+    result = next(item for item in report.results if item.id == "max_tokens_field")
+    assert result.status == "pass"
+    assert result.suggests == {"max_tokens_field": "max_completion_tokens"}
