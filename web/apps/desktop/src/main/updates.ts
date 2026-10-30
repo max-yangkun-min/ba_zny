@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -33,6 +33,22 @@ interface UpdatesOptions {
 }
 
 const ORIGIN = 'https://dl.bladeai.com.cn';
+
+async function cachedInstallerMatches(path: string, release: LatestRelease, signal: AbortSignal): Promise<boolean> {
+  const hash = createHash('sha256');
+  let received = 0;
+  try {
+    for await (const chunk of createReadStream(path, { signal })) {
+      received += chunk.length;
+      if (received > release.size) return false;
+      hash.update(chunk);
+    }
+    return received === release.size && hash.digest('hex') === release.sha256;
+  } catch {
+    signal.throwIfAborted();
+    return false;
+  }
+}
 
 function versionParts(value: string) {
   const match = value.trim().replace(/^v/i, '').match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
@@ -130,16 +146,23 @@ export class Updates {
       signal.throwIfAborted();
       if (!manual && !this.enabled) return;
       if (!this.options.downloadDir) throw new Error('当前客户端未配置更新目录');
+      await mkdir(this.options.downloadDir, { recursive: true });
+      const name = basename(new URL(release.url).pathname) || `Personal-Agent-${release.version}-x64-Setup.exe`;
+      if (!/\.exe$/i.test(name)) throw new Error('更新下载地址不是 Windows 安装包');
+      const path = join(this.options.downloadDir, name);
+      if (await cachedInstallerMatches(path, release, signal)) {
+        signal.throwIfAborted();
+        this.downloaded = path;
+        this.state = { state: 'ready', version: this.version, nextVersion: release.version, percent: 100 };
+        this.options.onReady?.(release);
+        return;
+      }
       const download = await fetcher(release.url, { signal, redirect: 'error' });
       if (download.url) {
         const finalUrl = new URL(download.url);
         if (finalUrl.protocol !== 'https:' || finalUrl.username || finalUrl.password) throw new Error('更新下载地址重定向到不安全地址');
       }
       if (!download.ok || !download.body) throw new Error(`更新下载失败（${download.status}）`);
-      await mkdir(this.options.downloadDir, { recursive: true });
-      const name = basename(new URL(release.url).pathname) || `Personal-Agent-${release.version}-x64-Setup.exe`;
-      if (!/\.exe$/i.test(name)) throw new Error('更新下载地址不是 Windows 安装包');
-      const path = join(this.options.downloadDir, name);
       this.state = { state: 'downloading', version: this.version, nextVersion: release.version, percent: 0 };
       const total = release.size;
       const hash = createHash('sha256');

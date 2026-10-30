@@ -57,6 +57,16 @@ it("coalesces automatic and manual preparation and restores the actual committed
   expect(restarted.getStatus()).toEqual(manager.getStatus())
 })
 
+it("keeps PA's prepared extension separate from the Blade desktop directory", async () => {
+  await packageFiles(fixture.folder, "blade-existing")
+  const paFolder = join(root, "pa-extension")
+  const manager = new ExtensionManager(paFolder)
+  await manager.prepareFromZip(new Uint8Array([1]), "http://dev16.test")
+  expect(manager.getFolder()).toBe(paFolder)
+  expect(await readFile(join(paFolder, "config.js"), "utf8")).toContain('"http://dev16.test"')
+  expect(await readFile(join(fixture.folder, "config.js"), "utf8")).toContain('"blade-existing"')
+})
+
 it("preserves the usable directory on failure and allows the next preparation to succeed", async () => {
   await packageFiles(fixture.folder, "old")
   fixture.unpack.mockRejectedValueOnce(new Error("unpack failed"))

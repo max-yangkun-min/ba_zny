@@ -162,19 +162,7 @@ export function onWindowMaximizedChanged(callback: (maximized: boolean) => void)
   return b.onWindowMaximizedChanged(callback)
 }
 
-export function extensionReadyState(params: {
-  preparedBuildId?: string
-  online: boolean
-  connectedBuildId?: string | null
-}): "prepared" | "connected" | "updated" | "idle" {
-  if (!params.online) {
-    return params.preparedBuildId ? "prepared" : "idle"
-  }
-  if (params.preparedBuildId && params.connectedBuildId && params.preparedBuildId === params.connectedBuildId) {
-    return "updated"
-  }
-  return "connected"
-}
+export { extensionReadyState } from "@blade-hq/ui/lib/extension-readiness"
 
 export async function startDesktopLogin(): Promise<void> {
   await bridge()?.startLogin()

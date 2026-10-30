@@ -22,6 +22,7 @@
     "vitest": "3.2.4"
   },
   "exports": {
+    "./extension-manager": "./src/main/extension-manager.ts",
     "./daemon-manager": "./src/main/daemon-manager.ts",
     "./browser-login": "./src/main/browser-login.ts",
     "./updates": "./src/main/updates.ts"

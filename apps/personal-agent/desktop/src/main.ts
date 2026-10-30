@@ -1,10 +1,13 @@
 import { BrowserLogin } from '@agent/desktop/browser-login';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, shell, Tray } from 'electron';
 import { join } from 'node:path';
+import { currentDevice } from './device';
 import { mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { DaemonManager } from '@agent/desktop/daemon-manager';
+import { ExtensionManager } from '@agent/desktop/extension-manager';
 import { Updates } from './updates';
+import { UpdateConfirmation } from './update-confirmation';
 import { Connection, type Pairing } from './connection';
 import { Navigation } from './navigation';
 import { defaults, readSettings, serverOrigin, writeSettings, type Settings } from './settings';
@@ -33,9 +36,21 @@ let navigation = new Navigation('');
 let error = '';
 let queue: Promise<unknown> = Promise.resolve();
 const daemon = new DaemonManager();
+const extension = new ExtensionManager(join(userData, 'browser-extension'));
 const browserLogin = new BrowserLogin();
 const shutdownAbort = new AbortController();
 let updates: Updates;
+const updateConfirmation = new UpdateConfirmation({
+  status: () => updates.status(),
+  active: () => !quitting,
+  confirm: version => dialog.showMessageBox({
+    type: 'info', title: '更新已就绪',
+    message: `Personal Agent ${version} 已下载完成`,
+    detail: '你的助手、聊天记录和已有工作都会原样保留，不会因本次更新丢失。\n\n更新会重启客户端，本机连接会短暂断开。选择“稍后”可继续使用当前版本，正常退出也不会自动安装。',
+    buttons: ['立即更新', '稍后'], defaultId: 1, cancelId: 1, noLink: true,
+  }),
+  install: () => { void quit(false, true); },
+});
 
 // Tray, cookie notifications, polling and renderer actions share one operation queue.
 function run<T>(action: () => Promise<T>): Promise<T> {
@@ -80,6 +95,7 @@ function status() {
   }
   return {
     ...connection.status(),
+    device: currentDevice(),
     autoStart,
     autoStartAvailable: process.platform === 'win32' && app.isPackaged,
     updates: updateStatus,
@@ -105,12 +121,24 @@ function attachGuards(contents: Electron.WebContents) {
   });
 }
 function createWindow(isSettings = false) {
+  const windowsChrome = process.platform === 'win32' && !isSettings ? {
+    // Keep the native window controls, but let the dark app surface own the
+    // title area instead of rendering a second light Windows title bar.
+    titleBarStyle: 'hidden' as const,
+    titleBarOverlay: { color: '#111213', symbolColor: '#dedee2', height: 36 },
+    autoHideMenuBar: true,
+    backgroundColor: '#111213',
+  } : {};
   const win = new BrowserWindow({
     title: isSettings ? 'Personal Agent · 连接与设置' : 'Personal Agent',
     width: isSettings ? 600 : 1280, height: isSettings ? 810 : 820,
     minWidth: isSettings ? 500 : 700, minHeight: 600, icon,
-    show: isSettings || !process.argv.includes('--background'),
+    show: false,
+    ...windowsChrome,
     webPreferences: { preload, partition: 'persist:personal-agent', nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false },
+  });
+  win.once('ready-to-show', () => {
+    if (isSettings || !process.argv.includes('--background')) win.show();
   });
   if (!isSettings) win.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
     if (mainFrame && !inPlace) browserLogin.cancel()
@@ -173,6 +201,7 @@ async function quit(uninstall = false, installUpdate = false) {
   // Remove autostart even if this is a running instance receiving an uninstall request.
   if (uninstall && process.platform === 'win32') app.setLoginItemSettings({ ...loginOptions, openAtLogin: false });
   await queue;
+  await extension.invalidatePreparation();
   await daemon.shutdown(); stopped = true;
   if (installUpdate) {
     const installer = updates.install();
@@ -193,6 +222,7 @@ else {
   void app.whenReady().then(async () => {
     const path = join(app.getPath('userData'), 'settings.json');
     try { settings = readSettings(path); } catch { error = '设置文件无法读取，请重新设置服务并配对'; }
+    await extension.restoreStatus();
     connection = new Connection(settings, daemon,
       async () => (await request<{ user: { id: string } | null }>('/api/auth/me')).user?.id ?? null,
       () => request<Pairing>('/api/desktop/pair', 'POST'),
@@ -202,18 +232,6 @@ else {
       updates = new Updates(app.getVersion(), {
         product: 'pa',
         downloadDir: process.platform === 'win32' && app.isPackaged ? join(app.getPath('userData'), 'updates') : undefined,
-        onReady: release => {
-          if (quitting) return;
-          void dialog.showMessageBox({
-            type: 'info',
-            title: 'Personal Agent 有可用更新',
-            message: `版本 ${release.version} 已下载完成`,
-            detail: '现在退出并安装更新，或稍后从客户端设置中安装。',
-            buttons: ['立即更新', '稍后'],
-            defaultId: 0,
-            cancelId: 1,
-          }).then(result => { if (result.response === 0 && !quitting) void quit(false, true); });
-        },
       });
       updates.configure(settings.autoUpdate);
     } catch {
@@ -277,10 +295,40 @@ else {
     handle('forget', () => connection.forget());
     handle('auth-changed', () => connection.refresh());
     handle('open-settings', () => showSettings());
+    // Package preparation must not block login, daemon reconnect or logout.
+    ipcMain.handle('pa:prepare-extension', async event => {
+      if (!trusted(event)) throw new Error('无权执行此操作');
+      const serverUrl = settings.serverUrl;
+      const response = await session.fromPartition('persist:personal-agent').fetch(serverUrl + '/api/desktop/browser-extension.zip', {
+        credentials: 'include', redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(60000), shutdownAbort.signal]),
+      });
+      if (!response.ok) throw new Error('插件暂时无法下载，请稍后重试');
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.byteLength > 20 * 1024 * 1024) throw new Error('插件安装包大小异常，请联系管理员');
+      if (serverUrl !== settings.serverUrl) throw new Error('服务地址已变化，请重试');
+      const config = await request<{ baUrl: string }>('/api/desktop/config');
+      if (serverUrl !== settings.serverUrl) throw new Error('服务地址已变化，请重试');
+      await extension.prepareFromZip(bytes, config.baUrl);
+      const status = extension.getStatus();
+      if (status.state !== 'prepared') throw new Error(status.detail || '插件准备未完成，请重试');
+      return { ...status, folder: extension.getFolder() };
+    });
+    ipcMain.handle('pa:extension-status', event => {
+      if (!trusted(event)) throw new Error('无权执行此操作');
+      return { ...extension.getStatus(), folder: extension.getFolder() };
+    });
+    handle('copy-extension-folder', () => extension.copyFolder());
+    handle('open-extension-folder', () => extension.openFolder());
+    handle('open-extension-browser', (browser: unknown) => {
+      if (browser !== 'chrome' && browser !== 'edge') throw new Error('请选择 Chrome 或 Edge');
+      extension.copyFolder();
+      return extension.openBrowser(browser);
+    });
     handle('set-server', async (value: unknown) => {
       browserLogin.cancel();
       const next = serverOrigin(value);
       if (next !== settings.serverUrl) {
+        await extension.invalidatePreparation();
         await connection.changeServer(next);
         updates.configure(settings.autoUpdate);
         void updates.check();
@@ -306,9 +354,16 @@ else {
     }, true);
     // Downloads must not hold identity and local-access operations.
     handle('check-update', () => { void updates.check(true); }, true);
+    // Download quietly; only a click on an update entry may ask to install.
+    // Do not hold the local operation queue while downloading or awaiting a dialog.
+    ipcMain.handle('pa:request-update', event => {
+      if (!trusted(event) || quitting) throw new Error('无权执行此操作');
+      if (updates.status().state === 'ready') return updateConfirmation.request();
+      void updates.check(true);
+    });
     handle('install-update', () => {
       if (updates.status().state !== 'ready') throw new Error('请先检查并下载更新');
-      void quit(false, true);
+      return updateConfirmation.request();
     }, true);
     handle('open-assistant', () => showMain(), true);
     handle('retry', async () => { await loadMain(); showMain(); }, true);

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -15,6 +15,33 @@ async function fixture(release: unknown = { version: '0.2.0', url: 'https://dl.b
 }
 
 describe('desktop update lifecycle', () => {
+  it('reuses a verified installer after postponing and restarting instead of downloading again', async () => {
+    const f = await fixture();
+    try {
+      await f.service.check(); f.fetcher.mockClear();
+      const onReady = vi.fn();
+      const restarted = new Updates('0.1.0', { product: 'pa', endpoint: 'https://dl.bladeai.com.cn/api/latest', downloadDir: f.directory, fetcher: f.fetcher, onReady });
+      await restarted.check();
+      expect(f.fetcher).toHaveBeenCalledTimes(1);
+      expect(restarted.status()).toMatchObject({ state: 'ready', nextVersion: '0.2.0' });
+      expect(onReady).toHaveBeenCalledTimes(1);
+      expect(await readFile(restarted.install(), 'utf8')).toBe('installer-bytes');
+      restarted.stop();
+      expect(() => restarted.install()).toThrow();
+      expect(await readFile(f.service.install(), 'utf8')).toBe('installer-bytes');
+    } finally { await rm(f.directory, { recursive: true, force: true }); }
+  });
+
+  it('downloads again if a cached installer has the right size but the wrong hash', async () => {
+    const f = await fixture();
+    try {
+      await f.service.check(); await writeFile(f.service.install(), Buffer.alloc(15, 'x')); f.fetcher.mockClear();
+      const restarted = new Updates('0.1.0', { product: 'pa', endpoint: 'https://dl.bladeai.com.cn/api/latest', downloadDir: f.directory, fetcher: f.fetcher });
+      await restarted.check();
+      expect(f.fetcher).toHaveBeenCalledTimes(2);
+      expect(await readFile(restarted.install(), 'utf8')).toBe('installer-bytes');
+    } finally { await rm(f.directory, { recursive: true, force: true }); }
+  });
   it('checks the central release API, downloads a newer installer and exposes it for install', async () => {
     const f = await fixture();
     await f.service.check();

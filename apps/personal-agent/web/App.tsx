@@ -2,7 +2,9 @@ import { ResizablePanel, ResizablePanelGroup, ResizableSeparator, usePanelRef } 
 import { activityConversation } from './activity';
 import { previewKind } from './preview-kind';
 import { AttachmentImage } from './AttachmentImage';
-import { desktop } from './Desktop';
+import { desktop, messageDevice } from './Desktop';
+import { prepareExtensionAfterLogin } from './extension-preparation';
+import { DesktopUpdateButton } from './DesktopUpdateButton';
 import { ChatMenu, type ChatMode } from './ChatMenu';
 import { useConnectionRecovery } from './useConnectionRecovery';
 import { Modal } from './Modal';
@@ -12,7 +14,7 @@ import { RecentArtifact } from './ArtifactIcon';
 import { Schedules } from "./Schedules";
 import { useEffect, useLayoutEffect, useRef, useState, useTransition, type ReactNode, lazy, Suspense } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { MessageCircle, Settings, ArrowUp, Plus, X, FileText, ArrowUpRight, Check, Clock3, ChevronDown, LoaderCircle, Reply, Copy, PanelRight, CircleDot, Shapes } from 'lucide-react';
+import { MessageCircle, Settings, ArrowUp, Plus, X, FileText, ArrowUpRight, Download, Check, Clock3, ChevronDown, LoaderCircle, Reply, Copy, PanelRight, CircleDot, Shapes, Monitor } from 'lucide-react';
 import { Markdown } from './Markdown';
 import { SettingsPanel } from './SettingsPanel'
 import { api, login, request } from './api';
@@ -46,6 +48,10 @@ function RefreshWarning({ pending, onRetry, children }: { pending: boolean; onRe
 }
 
 export function App() {
+  useEffect(() => {
+    document.documentElement.classList.toggle('pa-windows', desktop?.isWindows === true);
+    return () => document.documentElement.classList.remove('pa-windows');
+  }, []);
   const offline = useConnectionRecovery();
   const client = useQueryClient();
   const profile = useQuery({ queryKey: ['profile'], queryFn: () => request<{ user: Profile | null }>('/api/auth/me'), retry: false });
@@ -53,6 +59,9 @@ export function App() {
   useEffect(() => {
     if (desktop && profile.isSuccess) void desktop.authChanged().catch(() => undefined);
   }, [user?.id, profile.isSuccess]);
+  useEffect(() => {
+    if (user?.id) void prepareExtensionAfterLogin(user.id).catch(() => undefined);
+  }, [user?.id]);
   const [loginError, setLoginError] = useState('');
   const logging = useMutation({ mutationFn: login, onSuccess: () => { setLoginError(''); void client.invalidateQueries({ queryKey: ['profile'] }); }, onError: e => setLoginError(e.message) });
   if (profile.isPending) return <div className="loading-screen"><LoaderCircle className="spin" /><span>正在连接</span></div>;
@@ -64,28 +73,57 @@ export function App() {
 function Workspace({ user }: { user: Profile }) {
   useEffect(() => { releaseReloadedBrowserControls(); }, []);
   const client = useQueryClient();
-  const snapshot = useQuery({ queryKey: ['snapshot'], queryFn: () => api.snapshot.query() });
+  const [connection, setConnection] = useState('connecting');
+  // SSE is the fast path, but a desktop client can lose the stream while the
+  // HTTP API remains healthy. Poll the conversation snapshot as a fallback so
+  // a completed assistant turn is still rendered without requiring a reload.
+  const snapshot = useQuery({
+    queryKey: ['snapshot'],
+    queryFn: () => api.snapshot.query(),
+    refetchInterval: connection === 'pending' ? false : 5000,
+  });
+  const computers = useQuery({
+    queryKey: ['desktop-computers'],
+    queryFn: () => request<{ computers: { id: string; label: string; hostname: string | null; os: string | null; online: boolean }[] }>('/api/desktop/computers'),
+    enabled: Boolean(desktop),
+    staleTime: 15000,
+    refetchInterval: 5000,
+  });
+  const localDesktop = useQuery({
+    queryKey: ['desktop-status'],
+    queryFn: () => desktop!.status(),
+    enabled: Boolean(desktop),
+    refetchInterval: 5000,
+    retry: false,
+  });
   const touch = useMedia('(pointer: coarse)');
-  const narrow = useMedia('(max-width:700px)');
+  const narrow = useMedia(desktop?.isWindows ? '(max-width:960px)' : '(max-width:700px)');
   useEffect(() => { void api.proactive.initialize.mutate({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }).catch(() => {}); }, [user.id]);
   const [page, setPage] = useState<'chat' | 'artifacts' | 'goals'>('chat');
   const [goalsPending, startGoalTransition] = useTransition();
   const recentArtifacts = useQuery({ queryKey: ['artifacts', 'recent'], queryFn: () => api.artifacts.query({ limit: 6 }) });
   const [mode, setMode] = useState<ChatMode>('normal');
-  const [connection, setConnection] = useState('connecting');
   const [conversationId, setConversationId] = useState('');
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const [selectedWork, setSelectedWork] = useState<WorkSummary | null>(null);
-  const [showRight, setShowRight] = useState(() => {
+  const [wideRight, setWideRight] = useState(() => {
     try {
       const saved = localStorage.getItem('pa.activityPanelOpen');
       if (saved !== null) return saved === 'true';
     } catch { /* Layout preferences must not prevent the app from opening. */ }
     return window.innerWidth > 960;
   });
+  // Compact windows use a separate activity view without overwriting the wide
+  // window preference or replacing the chat when the window is first restored.
+  const [compactRight, setCompactRight] = useState(false);
+  const showRight = narrow ? compactRight : wideRight;
+  const setShowRight = (value: boolean | ((open: boolean) => boolean)) => {
+    if (narrow) setCompactRight(value); else setWideRight(value);
+  };
+  useEffect(() => { setCompactRight(false); }, [narrow]);
   useEffect(() => {
-    try { localStorage.setItem('pa.activityPanelOpen', String(showRight)); } catch { /* Storage may be unavailable. */ }
-  }, [showRight]);
+    try { localStorage.setItem('pa.activityPanelOpen', String(wideRight)); } catch { /* Storage may be unavailable. */ }
+  }, [wideRight]);
   const channelEvents = useQuery({ queryKey: ['channelEvents'], queryFn: () => api.channelEvents.query(), enabled: mode === 'events' });
   const [optimistic, setOptimistic] = useState<UserMessage | null>(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -265,7 +303,7 @@ function Workspace({ user }: { user: Profile }) {
   }, [data?.messages, older, optimistic, mode, panelOpen]);
   useEffect(() => { setDebugOlder([]); setHasDebugOlder(true); setLoadingDebugOlder(false); }, [selectedConversation]);
   const send = useMutation({
-    mutationFn: (draft: SendDraft) => api.send.mutate({ requestId: draft.requestId, content: draft.content, attachments: draft.attachments.map(file => file.id), replyTo: draft.quote?.id }),
+    mutationFn: async (draft: SendDraft) => api.send.mutate({ requestId: draft.requestId, content: draft.content, attachments: draft.attachments.map(file => file.id), replyTo: draft.quote?.id, device: await messageDevice(localDesktop.data?.device) }),
     onSuccess: async () => {
       sendRequest.current = null;
       await client.invalidateQueries({ queryKey: ['snapshot'] });
@@ -395,11 +433,18 @@ function Workspace({ user }: { user: Profile }) {
     : activeTasks.some(task => task.status === 'queued') ? 'thinking' : celebrating ? 'done' : 'idle';
   const otherCount = Math.max(0, activeTasks.length - (focused?.taskId ? 1 : 0));
   const activeNav = showSettings ? 'settings' : showSchedules ? 'schedules' : fullArtifact ? 'preview' : page;
-  return <Suspense fallback={<div className="loading-screen" role="status">正在加载…</div>}><div className={`workspace ${browserOpen ? 'browser-open' : panelOpen ? 'panel-open' : 'panel-closed'} ${page === 'chat' && data && !messages.length ? 'empty-chat' : ''} ${fullArtifact ? 'artifact-open' : ''}`}>
-    {page === 'chat' && !fullArtifact && <button ref={activityToggle} aria-expanded={showRight} className={`assistant-profile ${showRight ? 'docked' : 'floating'}`} aria-label={showRight ? '收起活动面板' : '展开活动面板'} onClick={() => setShowRight(v => !v)}>
+  const localDevice = localDesktop.data?.device;
+  const matchingComputers = (computers.data?.computers ?? []).filter(computer => computer.hostname === localDevice?.hostname && computer.os === localDevice?.os);
+  const currentComputer = matchingComputers.length === 1 ? matchingComputers[0] : undefined;
+  const computerReady = !computers.error && !localDesktop.error && localDesktop.data?.state === 'connected' && currentComputer?.online === true;
+  const computerStatus = computerReady ? '已连接' : localDesktop.isPending ? '正在识别' : localDesktop.data?.state === 'connecting' ? '正在连接' : localDesktop.data?.state === 'connected' ? '正在确认连接' : '未连接';
+  return <Suspense fallback={<div className="loading-screen" role="status">正在加载…</div>}><>
+    <div className={`workspace ${browserOpen ? 'browser-open' : panelOpen ? 'panel-open' : 'panel-closed'} ${page === 'chat' && data && !messages.length ? 'empty-chat' : ''} ${fullArtifact ? 'artifact-open' : ''}`}>
+    {page === 'chat' && !fullArtifact && <div className={`assistant-profile ${showRight ? 'docked' : 'floating'}`}><button className="assistant-profile-trigger" ref={activityToggle} aria-expanded={showRight} aria-label={showRight ? '收起活动面板' : '展开活动面板'} onClick={() => setShowRight(v => !v)}>
       <Avatar state={avatarState} /><h2>我的助手</h2><div className="connection-label" role="status">{working ? <WorkingDots /> : <span className={reconnecting ? 'offline-dot' : 'online-dot'} />}<span className="assistant-action" title={statusText}>{showRight ? statusText : reconnecting ? '正在重新连接' : focused?.activity?.description || statusText}</span></div>
       {otherCount > 0 && <small>另有 {otherCount} 项任务进行中</small>}
-    </button>}
+      </button>{desktop && <span className={`computer-context ${computerReady ? 'ready' : 'not-ready'}`} title={localDesktop.data?.detail || '这是当前客户端所在的电脑；可在消息中说明要操作哪台已连接电脑'}><Monitor size={12} />当前电脑：{currentComputer?.label || localDevice?.hostname || '正在识别'} · {computerStatus}{!computerReady && <button type="button" onClick={() => { void desktop!.openSettings().catch(e => setError(e.message)); }}>连接设置</button>}</span>}
+    </div>}
     <nav className="rail" aria-label="应用导航">
       {page !== 'chat' && <button className="brand-mark rail-brand" aria-label="返回聊天" onClick={openChat}><Avatar state={avatarState} /></button>}
       <div className="rail-main">
@@ -410,7 +455,7 @@ function Workspace({ user }: { user: Profile }) {
         {!!recentArtifacts.data?.items.length && <div className="rail-recent" role="group" aria-label="最近生成内容">{recentArtifacts.data.items.map(file => <RecentArtifact key={file.id} file={file} active={activeNav === 'preview' && fullArtifact?.id === file.id} onOpen={() => openArtifact(file)} />)}</div>}
         {recentArtifacts.isError && <button className="icon-button" title="重新加载最近生成内容" aria-label="重新加载最近生成内容" onClick={() => { void recentArtifacts.refetch(); }}><FileText size={20} /></button>}
       </div>
-      <div className="rail-bottom"><IconButton title="设置" active={activeNav === 'settings'} onClick={() => setShowSettings(true)}><Settings size={22} /></IconButton><button className="user-avatar" title={user.name} aria-label="打开账号设置" onClick={() => setShowSettings(true)}>{user.name.slice(0, 1)}</button></div>
+      <div className="rail-bottom"><DesktopUpdateButton status={localDesktop.data?.updates} /><IconButton title="设置" active={activeNav === 'settings'} onClick={() => setShowSettings(true)}><Settings size={22} /></IconButton><button className="user-avatar" title={user.name} aria-label="打开账号设置" onClick={() => setShowSettings(true)}>{user.name.slice(0, 1)}</button></div>
     </nav>
     <ResizablePanelGroup orientation="horizontal" className={`artifact-split ${resizingArtifact ? 'is-resizing' : ''}`} hidden={page !== 'chat'}>
     <ResizablePanel id="conversation" onResize={(size, _id, previous) => { if (fullArtifact && !narrow && previous) setChatCollapsed(size.asPercentage === 0); }} panelRef={chatPanel} defaultSize="38%" minSize={narrow ? '0%' : '320px'} collapsible collapsedSize="0%">
@@ -419,7 +464,7 @@ function Workspace({ user }: { user: Profile }) {
         {data?.conversations.filter(c => c.configurationError).map(c => <div className="error" role="alert" key={c.id}><p>{c.taskId ? `${c.title}：` : ''}{mode === 'debug' ? c.configurationError : '助手无法处理新消息。消息已保留，请联系管理员处理。'}</p></div>)}
         {snapshot.isPending ? <div className="empty"><LoaderCircle className="spin" size={24} /><p>正在加载消息</p></div> : snapshot.error && !data && mode === 'normal' ? <div className="empty"><p>消息加载失败</p><button disabled={snapshot.isFetching} onClick={() => { void snapshot.refetch(); }}>{snapshot.isFetching ? '正在加载…' : '重新加载'}</button></div> : mode === 'normal' ? <div className="message-list">{snapshot.error && <RefreshWarning pending={snapshot.isFetching} onRetry={() => { void snapshot.refetch(); }}>消息暂未更新，已保留当前内容。</RefreshWarning>}
           {!!messages.length && hasOlder && (older.length || (data?.messages.length ?? 0) === 100) && <button className="load-older" disabled={loadingOlder} onClick={() => { void loadOlder(); }}>{loadingOlder ? '加载中' : '查看更早消息'}</button>}
-          {!messages.length && <div className="empty conversation-empty"><h2>我能帮你做什么？</h2><p>交代任务、补充想法，或发一份文件。</p></div>}
+          {!messages.length && <div className="empty conversation-empty"><h2>我能帮你做什么？</h2><p>{desktop?.isWindows ? '可以说“打开计算器”或“查看当前窗口”。想结束操作时，发送“停下”。' : '交代任务、补充想法，或发一份文件。'}</p></div>}
           {messages.map((message, i) => {
             if (message.connector) return <div key={message.id} id={`message-${message.id}`} className="message-group assistant"><ConnectorAuthorizationCard messageId={message.id} card={message.connector} /></div>;
             if (message.browser) return <div key={message.id} id={`message-${message.id}`} tabIndex={-1} className="message-group assistant">
@@ -435,6 +480,7 @@ function Workspace({ user }: { user: Profile }) {
             </>}</div>;
             return <div key={message.id} id={`message-${message.id}`} tabIndex={-1} className={`message-group ${message.role}`} data-delivery={message.delivery}>
               {(i === 0 || date(messages[i - 1].createdAt) !== date(message.createdAt)) && <div className="time-divider">{date(message.createdAt)}</div>}
+              {message.role === 'user' && message.operationTarget && <div className="message-operation-target" title={`本条消息的操作位置：${message.operationTarget.label}`}><Monitor size={11} aria-hidden="true" />{message.operationTarget.label}</div>}
               {images.map(file => <article className={`message message-image ${message.role}`} key={file.id}><button type="button" className="chat-image" aria-label={`查看大图 ${file.name}`} onClick={() => openArtifact(file)}><AttachmentImage file={file} onLoad={() => { if (nearBottom.current) scroll.current?.scrollTo({ top: scroll.current.scrollHeight }); }} /></button>{actions}</article>)}
               {message.askUserQuestion ? <article className={`message ask-user-question-message ${message.role}`}><Suspense fallback={<div className="question-loading" role="status"><LoaderCircle className="spin" size={17} /><span>正在加载问题…</span></div>}><AskUserQuestionCard messageId={message.id} question={message.askUserQuestion} /></Suspense>{actions}</article> : message.confirmation ? <article className={`message confirmation-message ${message.role}`}><ConfirmationCard messageId={message.id} confirmation={message.confirmation}>
                 {message.content && <div className="markdown"><Markdown>{message.content}</Markdown></div>}
@@ -484,7 +530,8 @@ function Workspace({ user }: { user: Profile }) {
     {preview && <FilePreview key={preview.id} file={preview} onClose={() => setPreview(null)} />}
     {selectedWork && <WorkProgress key={selectedWork.id} conversations={data?.conversations ?? []} work={data?.works.find(w => w.id === selectedWork.id) ?? selectedWork} onClose={() => setSelectedWork(null)} onPreview={openArtifact} />}
     {selectedTask && <TaskProgress task={data?.tasks.find(t => t.id === selectedTask.id) ?? selectedTask} baUrl={data?.conversations.find(c => c.taskId === selectedTask.id)?.baUrl} onClose={() => setSelectedTask(null)} />}
-  </div></Suspense>;
+    </div>
+  </></Suspense>;
 }
 
 function WorkingDots() { return <span className="working-dots" aria-hidden="true"><i /><i /><i /></span>; }

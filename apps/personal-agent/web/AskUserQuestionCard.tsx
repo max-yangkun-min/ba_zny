@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import type { AskUserQuestionCard as QuestionCard, Snapshot } from '../shared/types';
 import { api } from './api';
+import { messageDevice } from './Desktop';
 
 export default function AskUserQuestionCard({ messageId, question }: { messageId: string; question: QuestionCard }) {
   const client = useQueryClient();
@@ -12,7 +13,7 @@ export default function AskUserQuestionCard({ messageId, question }: { messageId
   const state = useQuery({ queryKey: ['question', messageId], queryFn: () => api.question.query({ messageId }) });
   const current = state.data === null ? { ...question, status: 'closed' as const } : state.data ?? question;
   const answer = useMutation({
-    mutationFn: (value: AskUserAnswerData) => api.answerQuestion.mutate({ messageId, answer: value }),
+    mutationFn: async (value: AskUserAnswerData) => api.answerQuestion.mutate({ messageId, answer: value, device: await messageDevice() }),
     onMutate: () => client.cancelQueries({ queryKey: ['question', messageId] }),
     onSuccess: result => {
       client.setQueryData(['question', messageId], result.question);

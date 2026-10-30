@@ -336,6 +336,7 @@ export class Engine {
   }
   private async deliverPrepared(command: CommandRow, session: AgentSession, request: PreparedSend) {
     const source = this.store.conversation(command.conversation_id);
+    if (source?.task_id && ['stopping', 'stopped'].includes(this.store.task(command.owner, source.task_id)?.status ?? '')) return;
     if (source?.role === 'proactive') {
       this.proactive.cancelPending(source);
       if (this.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command.id)?.status === 'cancelled') return;
@@ -344,6 +345,12 @@ export class Engine {
     this.store.run("UPDATE commands SET status='uncertain',error=NULL WHERE id=?", command.id);
     const receipt = await session.sendPrepared(request);
     if (!this.store.conversation(command.conversation_id)) return;
+    // A stop request can arrive while BA is accepting this input. Keep the
+    // stop state and let the existing stop path cancel the accepted execution.
+    if (source?.task_id && ['stopping', 'stopped'].includes(this.store.task(command.owner, source.task_id)?.status ?? '')) {
+      if (receipt.status === 'accepted') this.markSent(command);
+      this.wake(); return;
+    }
     if (receipt.status !== 'accepted') {
       this.store.run("UPDATE commands SET status='uncertain',error=? WHERE id=?", receipt.message ?? null, command.id);
       const payload = JSON.parse(command.payload);

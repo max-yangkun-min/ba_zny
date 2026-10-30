@@ -1,5 +1,5 @@
 import { clipboard, shell } from "electron"
-import { execFile, spawn } from "node:child_process"
+import { execFile } from "node:child_process"
 import { access, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { promisify } from "node:util"
@@ -12,6 +12,7 @@ import {
   ExtensionUnpackError,
 } from "./extension-unpack"
 import { extensionFolder } from "./settings"
+import { openBrowserExtensions } from "./browser-extensions"
 
 const execFileAsync = promisify(execFile)
 
@@ -23,6 +24,7 @@ export interface ExtensionStatus {
 }
 
 export class ExtensionManager {
+  constructor(private readonly folder = extensionFolder()) {}
   private status: ExtensionStatus = { state: "idle" }
   private preparation: Promise<void> | null = null
   private preparationAbort?: AbortController
@@ -34,7 +36,7 @@ export class ExtensionManager {
 
   async restoreStatus(): Promise<void> {
     const revision = this.serverRevision
-    const buildId = await readBuildId(extensionFolder())
+    const buildId = await readBuildId(this.folder)
     if (buildId && !this.preparation && revision === this.serverRevision && this.status.state === "idle") {
       this.status = { state: "prepared", buildId }
     }
@@ -84,8 +86,8 @@ export class ExtensionManager {
       await injectServerUrl(extracted, serverUrl)
 
       if (revision !== this.serverRevision) return
-      await commitExtensionDir(extracted, extensionFolder())
-      this.status = { state: "prepared", buildId: await readBuildId(extensionFolder()) }
+      await commitExtensionDir(extracted, this.folder)
+      this.status = { state: "prepared", buildId: await readBuildId(this.folder) }
     } catch (error) {
       this.status = {
         state: "failed",
@@ -99,18 +101,18 @@ export class ExtensionManager {
   }
 
   async openFolder(): Promise<void> {
-    const error = (await shell.openPath(extensionFolder())) as unknown as string
+    const error = (await shell.openPath(this.folder)) as unknown as string
     if (error) {
       throw new Error(`打开插件目录失败：${error}`)
     }
   }
 
   getFolder(): string {
-    return extensionFolder()
+    return this.folder
   }
 
   copyFolder(): void {
-    clipboard.writeText(extensionFolder())
+    clipboard.writeText(this.folder)
   }
 
   async openBrowser(browser: "chrome" | "edge"): Promise<void> {
@@ -120,7 +122,7 @@ export class ExtensionManager {
       if (!executable) {
         throw new Error(`未找到 ${browser === "edge" ? "Microsoft Edge" : "Google Chrome"}，请手动打开 ${url}`)
       }
-      await launchBrowser(executable, url)
+      await openBrowserExtensions(browser, executable)
       return
     }
     const error = (await shell.openExternal(url)) as unknown as string
@@ -176,30 +178,6 @@ async function findBrowserExecutable(browser: "chrome" | "edge"): Promise<string
     }
   }
   return undefined
-}
-
-function launchBrowser(executable: string, url: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    let settled = false
-    const child = spawn(executable, [url], {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-    })
-    child.once("error", (error) => {
-      if (!settled) {
-        settled = true
-        reject(new Error(`启动浏览器失败，请在浏览器地址栏打开 ${url}：${error.message}`))
-      }
-    })
-    child.unref()
-    setTimeout(() => {
-      if (!settled) {
-        settled = true
-        resolve()
-      }
-    }, 150)
-  })
 }
 
 function quotePowerShellLiteral(value: string): string {

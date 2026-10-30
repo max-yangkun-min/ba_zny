@@ -53,7 +53,7 @@ pnpm --filter @agent/personal-agent dev
 - 主智能体拥有委派、追加、停止、消息发布及 schedule_* 定时管理工具；执行对话拥有 send_user_message 和停止当前定时安排的 schedule_stop。 两种角色均提供邮件工具 get_email_identity、send_email、get_email_delivery。
 - 各角色禁用 fork:Agent、workflow:run。配置层向 main 开放 AskUserQuestion，是否调用沿用现有助手策略；worker 使用 BA headless 执行，不直接提问，缺少信息时通过 submit_result 交回原因，由主助手澄清。proactive 不向用户提问，无人值守的定时任务继续遵守不提问约定。
 - 主助手另有 list_push_endpoints / create_push_endpoint，可按需给出推送地址或新建一个。停用、重置、删除地址会让已接入的外部系统立刻失效，只在设置的「推送」里由用户操作，不提供对应工具。每个用户首次登录时自动得到一个「默认推送」地址；已有地址的用户不补，删除或停用后也不会被重新创建，重置助手不影响地址。
-- 消息与附件发布独立于任务完成；消息不能编辑或撤回。用户没有停止任务接口。
+- 消息与附件发布独立于任务完成；消息不能编辑或撤回。用户可通过对话要求助手停止任务；停止请求经 BA 确认真正结束后才收尾，已发生的操作不自动撤销。界面不提供单独的停止入口。
 - 任务失败只进入内部记录，不自动发布失败通知。正常 BA 终态作为 naive 任务状态，结束摘要作为内部回执返回主智能体。
 - 本地工具效果与幂等回执在同一数据库事务提交，requestId 重试不重复发布或委派；外部邮件先保存不可变请求，再使用 Resend 幂等键发送。
 - 用户消息、文件快照、任务、待发送队列和 Debug 记录持久化；SSE 带游标恢复。
@@ -188,9 +188,17 @@ PA 尚未上线，本期不做旧 HTTP 回调任务的向前兼容；HTTP MCP �
 
 桌面登录在系统默认浏览器完成，授权后通过本机回调返回客户端，客户端独立保存登录态；登录等待期间可取消并重试。
 
-安装 `Personal-Agent-<版本>-x64-Setup.exe` 后客户端直接打开默认 PA 服务页面；首次登录 Blade 账号后自动完成本机配对，无需点击连接、复制命令或密钥。默认自动检查并下载更新，默认注册 Windows 登录启动；登录 Windows 后客户端只在托盘后台运行，不打断当前工作。
+安装 `Personal-Agent-<版本>-x64-Setup.exe` 后客户端直接打开默认 PA 服务页面；首次登录 Blade 账号后自动完成本机配对，无需点击连接、复制命令或密钥。默认自动检查并下载更新，首次运行时默认注册 Windows 登录启动；登录 Windows 后客户端只在托盘后台运行，不打断当前工作。
 
 在「客户端设置」中仍可修改 PA 服务地址、暂停本机连接，或关闭自动更新、自动连接和开机启动；这些偏好会保留。关闭窗口只收起界面；从托盘选择「退出」才退出客户端并停止其托管连接。
+
+Windows 默认在后台检查并下载安装包，下载完成后在左侧竖栏突出“更新”入口，不主动弹窗。点击竖栏更新或设置页安装按钮后才询问是否立即更新，提示助手、聊天记录和已有工作原样保留，并说明本机连接会短暂断开。选择“稍后”、关闭提示或正常退出都不会安装；下载包保留，下次根据官方版本信息复核大小与 SHA256，匹配时直接复用。只有确认“立即更新”才退出客户端并启动安装程序。
+
+输入区不显示“操作位置”选择器、电脑操作示例按钮或停止按钮。消息自动携带来源电脑，未由调用方显式指定操作位置时，助手结合用户自然语言判断目标；电脑目录暂时不可用也不阻断普通聊天。电脑操作仍会反馈进展。
+
+消息通过公开 SDK 的 snapshot Context 附件携带来源，委派和追加沿实际调用来源命令继承。调用方显式传入可选 `operationTarget` 时，PA 在当前账号电脑目录核实目标，与消息同事务保存目标快照；发送重试不能改变已接受消息的位置，离线或未核实时不改选其他电脑。普通客户端不自动提交显式目标，不把沙盒应用当作 Windows 本机应用；智能体运行位置仍固定在沙盒。设计见 [操作位置](../../docs/specs/261029-pa-operation-target/design.md)。
+
+“设置 → 浏览器”沿用 Blade Agent 的插件流程：登录后静默准备官方插件，分别显示文件准备情况与当前账号真实连接状态；文件就绪不表示浏览器已连接，检查失败也不保留旧的绿色确认。已知连接构建与本地不同才提示重新加载。Windows 提供复制目录、打开目录与 Chrome/Edge 扩展管理页入口。连接后收起首次安装步骤，准备目录与 Blade 桌面独立；切换服务器需在插件设置中改地址并重新登录，不覆盖已有插件登录状态。实现决策见 [Windows 三阶段体验](../../docs/specs/261029-pa-windows-experience/design.md)。
 
 退出 PA 登录或切换账号/服务时清理本机配对。独立 CLI 启动的连接不会被接管；客户端提示冲突时，先手动关闭独立连接再重试。卸载删除程序和开机启动项，保留用户设置及文件，不删除云端数据。
 
@@ -205,7 +213,7 @@ pnpm --filter @agent/personal-agent-desktop build
 pnpm --filter @agent/personal-agent-desktop run pack
 ```
 
-产物在 `desktop/release/`；`desktop-windows` workflow 生成两个独立版本的 Windows 包及可发布 bundle。PA Windows 版本维护在 `desktop/package.json`，每 6 小时从 `https://dl.bladeai.com.cn/api/pa/windows-x64/latest.json` 检查一次，校验大小与 SHA-256 后提示用户退出安装。发布步骤见[客户端分发](../../scripts/client-distribution/README.md)。当前为未签名内部试用包，Windows 真机验收继续见[验收记录](../../docs/specs/261022-personal-agent-windows/tasks.md)。
+产物在 `desktop/release/`；`desktop-windows` workflow 生成两个独立版本的 Windows 包及可发布 bundle。PA Windows 版本维护在 `desktop/package.json`，每 6 小时从 `https://dl.bladeai.com.cn/api/pa/windows-x64/latest.json` 检查一次，后台下载并校验大小与 SHA-256 后在左栏提示，点击并确认才安装。发布步骤见[客户端分发](../../scripts/client-distribution/README.md)。当前为未签名内部试用包，Windows 真机验收继续见[验收记录](../../docs/specs/261022-personal-agent-windows/tasks.md)。
 
 ### macOS ARM64 签名试用包
 

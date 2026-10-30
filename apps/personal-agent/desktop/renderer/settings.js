@@ -1,7 +1,7 @@
 const desktop = window.personalAgentDesktop;
 const byId = id => document.getElementById(id);
 const labels = { unpaired: '尚未配对', paused: '已暂停', idle: '等待连接', connecting: '正在连接', connected: '已连接', disconnected: '已断开', failed: '连接失败' };
-const updateLabels = { unavailable: '当前构建不支持更新', idle: '等待检查', checking: '正在检查更新…', downloading: '正在下载更新…', ready: '更新已下载，退出时安装', current: '已是最新版本', error: '更新检查失败' };
+const updateLabels = { unavailable: '当前构建不支持更新', idle: '等待检查', checking: '正在检查更新…', downloading: '正在下载更新…', ready: '安装包已下载，等待你确认更新', current: '已是最新版本', error: '更新检查失败' };
 const descriptions = {
   unpaired: ['把这台电脑交给助手帮忙', '登录后客户端会自动连接这台电脑。'],
   paused: ['本机访问已暂停', '助手暂时无法操作这台电脑，你的云端任务仍在继续。'],
@@ -46,7 +46,9 @@ async function refresh() {
     byId('autoConnect').disabled = busy;
     byId('autoUpdate').checked = updates.enabled;
     byId('autoUpdate').disabled = busy || !updates.available;
-    byId('updateStatus').textContent = `更新状态：${updateLabels[updates.state] || '未知'}`;
+    const updateProgress = updates.state === 'downloading' && typeof updates.percent === 'number' ? ` ${updates.percent}%` : '';
+    const nextVersion = updates.nextVersion ? `（${updates.nextVersion}）` : '';
+    byId('updateStatus').textContent = `更新状态：${updateLabels[updates.state] || '未知'}${updateProgress}${nextVersion}`;
     byId('checkUpdate').disabled = busy || !updates.available;
     byId('installUpdate').hidden = updates.state !== 'ready';
     byId('installUpdate').disabled = busy;

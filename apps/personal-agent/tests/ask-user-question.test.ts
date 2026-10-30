@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AgentSession, AskUserAnswerData, AskUserQuestionData, SessionState } from '@blade-hq/agent-client';
+import type { AgentSession, ContextAttachment, AskUserAnswerData, AskUserQuestionData, SessionState } from '@blade-hq/agent-client';
 import { Engine } from '../server/engine.js';
 import { createRouter } from '../server/router.js';
 import { Store, type CommandRow, type ConversationRow } from '../server/store.js';
@@ -28,12 +28,12 @@ function fakeSession(sessionId: string, toolCallId: string, data = question) {
     queue: { session_id: sessionId, revision: 0, paused: false, pause_reason: null, items: [] }, viewerRole: 'owner', workflowRuns: {},
     nextBefore: null, loadingOlder: false, historyRevision: 0, timelineRevision: 0,
   };
-  const calls: { content: unknown; options: { askUserAnswer?: { tool_call_id: string } & AskUserAnswerData } }[] = [];
+  const calls: { content: unknown; options: { contextAttachments?: ContextAttachment[]; askUserAnswer?: { tool_call_id: string } & AskUserAnswerData } }[] = [];
   const stops: string[] = [];
   let accepted = true;
   const session = {
     getState: () => state,
-    send: async (content: unknown, options: { askUserAnswer?: { tool_call_id: string } & AskUserAnswerData }) => {
+    send: async (content: unknown, options: { contextAttachments?: ContextAttachment[]; askUserAnswer?: { tool_call_id: string } & AskUserAnswerData }) => {
       calls.push({ content, options });
       if (!accepted) return false;
       assert.ok(options.askUserAnswer, '回答必须携带 SDK 原生 askUserAnswer');
@@ -614,3 +614,42 @@ test('更早入队的内部回执不阻塞用户对当前原生问题的回答',
     assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',receipt)?.status,'pending');
   } finally {s.close();}
 });
+
+for (const entry of ['text', 'card'] as const) for (const native of [true, false]) {
+  test(`问题回答保留当前设备和来源路由：${entry}/${native ? 'native' : 'followup'}`, async () => {
+    const s = setup();
+    try {
+      const source = await s.source();
+      const card = s.cards()[0];
+      const client = s.engine.blade.client('alice');
+      s.engine.blade.client = () => ({ ...client, computers: { listAccount: async () => ({ computers: [{ id: 'new-pc', hostname: 'NEW-PC', os: 'windows', label: '新电脑', online: true }] }) } }) as any;
+      if (!native) {
+        source.state.messages = [{ ...source.state.messages[0], tool_calls: [{ ...source.state.messages[0].tool_calls![0], status: 'cancelled' }] }];
+        source.state.status = 'interrupted';
+        await s.sync(source);
+      }
+      const device = { hostname: 'NEW-PC', os: 'windows' as const, arch: 'x64' };
+      const reply = entry === 'text'
+        ? await s.caller().send({ requestId: randomUUID(), content: '就在这台电脑执行', replyTo: card.id, device })
+        : await s.caller().answerQuestion({ messageId: card.id, answer: { selections: {}, custom: { 0: '就在这台电脑执行' } }, device });
+      const command = s.commands()[0];
+      const context = JSON.parse(command.payload).contextAttachments;
+      assert.equal(context[0].data.computer.id, 'new-pc');
+      assert.equal(command.conversation_id, source.conversation.id);
+      const delegated = s.store.ledger.source.run({ activityId: s.store.ledger.run(command.id)!.activity_id, commandId: command.id }, () => s.engine.delegation.delegate('alice', { title: '操作', instruction: '执行' }));
+      const worker = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', delegated.id)!;
+      assert.deepEqual(JSON.parse(s.store.get<CommandRow>('SELECT * FROM commands WHERE conversation_id=?', worker.id)!.payload).contextAttachments, context);
+      let sentContext: ContextAttachment[] | undefined;
+      if (!native) {
+        source.session.getDelivery = async requestId => ({ status: 'unknown', requestId });
+        source.session.prepareSend = (content, options) => ({ sessionId: source.state.sessionId, requestId: randomUUID(), content, options: options ?? {} });
+        source.session.sendPrepared = async request => { sentContext = request.options.contextAttachments; source.state.status = 'running'; source.state.isStreaming = true; return { status: 'accepted', requestId: request.requestId }; };
+      }
+      await s.process(source);
+      if (native) assert.deepEqual(source.calls[0].options.contextAttachments, context);
+      else { await s.process(source); assert.deepEqual(sentContext, context); }
+      assert.equal(s.store.message('alice', reply.messageId).reply_to, card.id);
+      assert.equal((await s.caller().question({ messageId: card.id }))?.status, 'answered');
+    } finally { s.close(); }
+  });
+}

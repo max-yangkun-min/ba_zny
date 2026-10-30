@@ -1,5 +1,6 @@
 import { listDevices } from './devices.js';
 import { connectorConnectionFailure } from './connector-errors.js';
+import { deviceContext } from './device-context.js';
 import { readConnectorCard, completeConnectorCard, assertCardAuthorization, refreshCardAuthorization } from './connector-cards.js';
 import { initTRPC, TRPCError, tracked } from '@trpc/server';
 import type { FastifyRequest } from 'fastify';
@@ -14,6 +15,8 @@ import { availableModels, REASONING_LEVELS } from './model-settings.js';
 import { QuestionError } from './questions.js';
 import { currentManagedAuthorization, managedPushIdentity, matchesPushIdentity, managedPushEndpoints } from './managed-push.js';
 import { titleInput } from './title-input.js';
+
+const deviceInput = z.object({ hostname: z.string().min(1).max(255), os: z.enum(['windows','darwin','linux']), arch: z.string().min(1).max(32) });
 
 export interface Context { owner?: string; engine: Engine }
 const t = initTRPC.context<Context>().create({ sse: { ping: { enabled: true, intervalMs: 10000 }, client: { reconnectAfterInactivityMs: 25000 } } });
@@ -254,39 +257,75 @@ export function createRouter(engine: Engine) {
       return { ok: true };
     }),
     question: authenticated.input(z.object({ messageId: z.uuid() })).query(({ ctx, input }) => engine.store.question(ctx.owner, input.messageId)),
-    answerQuestion: authenticated.input(z.object({ messageId: z.uuid(), answer: z.object({
+    answerQuestion: authenticated.input(z.object({ messageId: z.uuid(), device: deviceInput.optional(), answer: z.object({
       selections: z.record(z.string(), z.array(z.number().int().min(0)).max(4)).default({}),
       custom: z.record(z.string(), z.string().max(64000)).default({}),
       note: z.string().max(64000).optional(),
-    }) })).mutation(({ ctx, input }) => {
+    }) })).mutation(async ({ ctx, input }) => {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
-      return questionResult(() => engine.questions.queueAnswer(ctx.owner, input.messageId, input.answer));
+      const context = await deviceContext(engine.blade.client(ctx.owner), input.device);
+      if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
+      return questionResult(() => engine.questions.queueAnswer(ctx.owner, input.messageId, input.answer, { context }));
     }),
-    send: authenticated.input(z.object({ requestId: z.uuid(), content: z.string().max(64000), attachments: z.array(z.uuid()).max(10).default([]), replyTo: z.uuid().optional() })).mutation(({ ctx, input }) => {
+    send: authenticated.input(z.object({ requestId: z.uuid(), content: z.string().max(64000), attachments: z.array(z.uuid()).max(10).default([]), replyTo: z.uuid().optional(), operationTarget: z.discriminatedUnion('kind', [z.object({ kind: z.literal('sandbox') }), z.object({ kind: z.literal('local') }), z.object({ kind: z.literal('computer'), computerId: z.string().min(1).max(255) })]).optional(), device: deviceInput.optional() })).mutation(async ({ ctx, input }) => {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
       const store = engine.store;
+      const checkOperationTarget = (messageId: string) => {
+        const previous = store.messageOperationTarget(ctx.owner, messageId);
+        const selected = input.operationTarget;
+        if (previous && selected && (previous.kind !== selected.kind || selected.kind === 'computer' && previous.computerId !== selected.computerId)) {
+          throw new TRPCError({ code: 'CONFLICT', message: '同一发送请求不能变更操作位置，请作为新消息发送。' });
+        }
+      };
       const existing = store.message(ctx.owner, input.requestId);
       if (existing) {
+        checkOperationTarget(existing.id);
         if (existing.role !== 'user' || existing.content !== input.content || existing.reply_to !== (input.replyTo ?? null) || JSON.stringify(JSON.parse(existing.attachments).map((f: { id: string }) => f.id)) !== JSON.stringify(input.attachments)) throw new TRPCError({ code: 'CONFLICT', message: '同一发送请求不能变更内容' });
         return { messageId: existing.id };
       }
       if (!input.content.trim() && !input.attachments.length) throw new TRPCError({ code: 'BAD_REQUEST', message: '请输入消息或选择附件' });
       if (input.replyTo && !store.message(ctx.owner, input.replyTo)) throw new TRPCError({ code: 'NOT_FOUND', message: '引用的消息不存在' });
       const attachments = input.attachments.map(fileId => { const file = store.file(ctx.owner, fileId); if (!file) throw new TRPCError({ code: 'NOT_FOUND', message: '附件不存在' }); return file; });
-      const questionId = engine.questions.textTarget(ctx.owner, input.replyTo);
-      if (questionId) return questionResult(() => engine.questions.queueAnswer(ctx.owner, questionId, { selections: {}, custom: { 0: input.content.trim() || '请参考我附上的文件。' } }, { requestId: input.requestId, content: input.content, attachments }));
       const main = store.main(ctx.owner);
+      const context = await deviceContext(engine.blade.client(ctx.owner), input.device, input.operationTarget);
+      // A concurrent retry may have completed during device lookup.
+      const raced = store.message(ctx.owner, input.requestId);
+      if (raced) {
+        checkOperationTarget(raced.id);
+        if (raced.role !== 'user' || raced.content !== input.content || raced.reply_to !== (input.replyTo ?? null) || JSON.stringify(JSON.parse(raced.attachments).map((f: { id: string }) => f.id)) !== JSON.stringify(input.attachments)) throw new TRPCError({ code: 'CONFLICT', message: '同一发送请求不能变更内容' });
+        return { messageId: input.requestId };
+      }
+      if (engine.isResetting(ctx.owner) || !store.conversation(main.id)) throw new TRPCError({ code: 'CONFLICT', message: '助手状态已变化，请重试' });
+      const questionId = engine.questions.textTarget(ctx.owner, input.replyTo);
+      if (questionId) return questionResult(() => engine.questions.queueAnswer(ctx.owner, questionId, { selections: {}, custom: { 0: input.content.trim() || '请参考我附上的文件。' } }, { requestId: input.requestId, content: input.content, attachments, context }));
       store.transaction(() => {
         const titleContent = titleInput(store, ctx.owner, { ...input, attachments });
         store.run("UPDATE messages SET delivery='sent' WHERE id IN (SELECT json_extract(payload,'$.messageId') FROM commands WHERE conversation_id=? AND kind='user' AND status='pending' AND json_type(payload,'$.prepared') IS NULL AND json_extract(payload,'$.questionReply') IS NULL)", main.id);
         store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND kind='user' AND status='pending' AND json_type(payload,'$.prepared') IS NULL AND json_extract(payload,'$.questionReply') IS NULL", main.id);
-        store.insertMessage(ctx.owner, 'user', input.content, attachments, { messageId: input.requestId, replyTo: input.replyTo });
-        const commandId = store.command(ctx.owner, main.id, 'user', { content: input.content, attachments: input.attachments, messageId: input.requestId, replyTo: input.replyTo });
+        store.insertMessage(ctx.owner, 'user', input.content, attachments, { messageId: input.requestId, replyTo: input.replyTo, operationTarget: context.data?.operationTarget as import('../shared/device.js').MessageOperationTarget | undefined });
+        const commandId = store.command(ctx.owner, main.id, 'user', { content: input.content, attachments: input.attachments, messageId: input.requestId, replyTo: input.replyTo, contextAttachments: [context] });
         const title = store.createConversation(ctx.owner, '活动标题', null, 'title');
         store.command(ctx.owner, title.id, 'instruction', { content: titleContent, titleFor: store.ledger.run(commandId)!.activity_id });
         store.event(ctx.owner);
       });
       engine.wake(); return { messageId: input.requestId };
+    }),
+    stopAssistant: authenticated.input(z.object({ conversationId: z.uuid(), executionId: z.string().min(1).max(200) })).mutation(async ({ ctx, input }) => {
+      const conversation = engine.store.conversation(input.conversationId);
+      if (!conversation || conversation.owner !== ctx.owner || conversation.role !== 'main') throw new TRPCError({ code: 'NOT_FOUND', message: '操作不存在' });
+      const active = () => engine.store.get<{ execution_id: string }>("SELECT execution_id FROM activity_runs WHERE owner=? AND conversation_id=? AND task_id IS NULL AND execution_id IS NOT NULL AND status IN ('pending','running','waiting_for_input') ORDER BY rowid DESC LIMIT 1", ctx.owner, conversation.id)?.execution_id;
+      if (active() !== input.executionId) throw new TRPCError({ code: 'CONFLICT', message: '当前操作已变化，请刷新后重试' });
+      const session = await engine.blade.connect(conversation.id);
+      if (active() !== input.executionId) throw new TRPCError({ code: 'CONFLICT', message: '当前操作已变化，请刷新后重试' });
+      const result = await session.stop(input.executionId);
+      if (result.status === 'error') throw new TRPCError({ code: 'BAD_GATEWAY', message: '停止未完成，请重试' });
+      engine.wake(); return { requested: true };
+    }),
+    stopTask: authenticated.input(z.object({ taskId: z.uuid() })).mutation(({ ctx, input }) => {
+      const task = engine.delegation.get(ctx.owner, input.taskId);
+      if (!task) throw new TRPCError({ code: 'NOT_FOUND', message: '任务不存在' });
+      if (!['queued','running','waiting','stopping'].includes(task.status)) return { task };
+      return { task: engine.delegation.stop(ctx.owner, input.taskId) };
     }),
     debug: authenticated.input(z.object({ conversationId: z.uuid(), before: z.number().int().positive().optional() })).query(({ ctx, input }) => {
       const conversation = engine.store.conversation(input.conversationId);

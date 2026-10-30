@@ -1,4 +1,5 @@
-import { formatAskUserAnswer, parseAskUserQuestion, type AgentSession, type AskUserAnswerData, type SessionState } from '@blade-hq/agent-client';
+import { formatAskUserAnswer, parseAskUserQuestion, type ContextAttachment, type AgentSession, type AskUserAnswerData, type SessionState } from '@blade-hq/agent-client';
+import type { MessageOperationTarget } from '../shared/device.js';
 import type { AskUserQuestionCard, Attachment } from '../shared/types.js';
 import type { Engine } from './engine.js';
 import { id, type CommandRow, type ConversationRow } from './store.js';
@@ -102,7 +103,7 @@ export class QuestionBridge {
     return changed;
   }
 
-  async queueAnswer(owner: string, messageId: string, input: AskUserAnswerData, options: { requestId?: string; content?: string; attachments?: Attachment[] } = {}): Promise<{ messageId: string; question: AskUserQuestionCard }> {
+  async queueAnswer(owner: string, messageId: string, input: AskUserAnswerData, options: { requestId?: string; content?: string; attachments?: Attachment[]; context?: ContextAttachment } = {}): Promise<{ messageId: string; question: AskUserQuestionCard }> {
     const row = this.row(owner, messageId);
     const card = this.store.question(owner, messageId);
     if (!row || !card) throw new QuestionError('NOT_FOUND', '找不到需要回答的问题');
@@ -140,8 +141,8 @@ export class QuestionBridge {
     this.store.transaction(() => {
       // Bind before sending: queued follow-up instructions may be delivered before an answer ACK is recovered.
       const instruction = task ? this.store.get<{ id: string }>("SELECT id FROM commands WHERE conversation_id=? AND kind='instruction' AND (status='sent' OR json_type(payload,'$.prepared')='object') ORDER BY rowid DESC LIMIT 1", row.conversation_id) : undefined;
-      this.store.insertMessage(owner, 'user', content, attachments, { messageId: replyId, replyTo: messageId });
-      this.store.command(owner, row.conversation_id, 'answer', { content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origins[0].activity_id, instructionId: instruction?.id, attachments: attachments.map(file => file.id) });
+      this.store.insertMessage(owner, 'user', content, attachments, { messageId: replyId, replyTo: messageId, operationTarget: options.context?.data?.operationTarget as MessageOperationTarget | undefined });
+      this.store.command(owner, row.conversation_id, 'answer', { content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origins[0].activity_id, instructionId: instruction?.id, attachments: attachments.map(file => file.id), ...(options.context ? { contextAttachments: [options.context] } : {}) });
       this.store.run("UPDATE ask_user_questions SET status='submitting',answer=?,reply_message_id=? WHERE message_id=?", JSON.stringify(answer), replyId, messageId);
       this.store.event(owner);
     });
@@ -155,7 +156,7 @@ export class QuestionBridge {
   }
 
   async deliver(command: CommandRow, session: AgentSession) {
-    const payload = JSON.parse(command.payload) as { content: string; messageId: string; replyTo: string; toolCallId: string; answer: AskUserAnswerData; attachments?: string[] };
+    const payload = JSON.parse(command.payload) as { content: string; messageId: string; replyTo: string; toolCallId: string; answer: AskUserAnswerData; attachments?: string[]; contextAttachments?: ContextAttachment[] };
     const conversation = this.store.conversation(command.conversation_id);
     if (!conversation) return;
     this.sync(conversation, session);
@@ -195,7 +196,7 @@ export class QuestionBridge {
     this.store.run("UPDATE commands SET status='uncertain',error=NULL WHERE id=?", command.id);
     let accepted: boolean;
     try {
-      accepted = await session.send(content, { askUserAnswer: { tool_call_id: payload.toolCallId, ...payload.answer } });
+      accepted = await session.send(content, { askUserAnswer: { tool_call_id: payload.toolCallId, ...payload.answer }, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
     } catch (error) {
       if (this.store.conversation(conversation.id)) {
         this.store.run("UPDATE messages SET delivery='uncertain' WHERE id=?", payload.messageId);

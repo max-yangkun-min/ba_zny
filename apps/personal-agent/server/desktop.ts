@@ -7,6 +7,24 @@ import { join, resolve } from 'node:path';
 
 /** The desktop main process calls these routes using its PA cookie session. */
 export function registerDesktop(app: FastifyInstance, config: Config, engine: Engine) {
+  app.get('/api/desktop/browser-status', async (request, reply) => {
+    const owner = engine.store.authenticate(request.cookies.pa_session);
+    if (!owner) return reply.code(401).send({ error: '请先登录' });
+    try {
+      const status = await engine.blade.client(owner).json<{ online: boolean; clients?: { build_id?: string | null }[] }> ('GET', '/api/browser/clients');
+      return { online: status.online === true, clients: (status.clients ?? []).map(client => ({ build_id: typeof client.build_id === 'string' ? client.build_id : null })) };
+    } catch { return reply.code(502).send({ error: '暂时无法检查浏览器连接，请重试' }); }
+  });
+  app.get('/api/desktop/browser-extension.zip', async (request, reply) => {
+    const owner = engine.store.authenticate(request.cookies.pa_session);
+    if (!owner) return reply.code(401).send({ error: '请先登录' });
+    try {
+      const response = await engine.blade.client(owner).fetch('GET', '/api/browser/extension.zip', { signal: AbortSignal.timeout(60000) });
+      if (!response.ok) return reply.code(502).send({ error: '插件下载暂不可用，请重试' });
+      const bytes = Buffer.from(await response.arrayBuffer());
+      return reply.type('application/zip').header('Content-Disposition', 'attachment; filename="blade-browser-extension.zip"').send(bytes);
+    } catch { return reply.code(502).send({ error: '插件下载暂不可用，请重试' }); }
+  });
   app.get<{ Params: { file: string } }>('/api/desktop/updates/:file', async (request, reply) => {
     const name = request.params.file;
     if (!/^(latest\.yml|Personal-Agent-\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?-x64-Setup\.exe(?:\.blockmap)?)$/.test(name)) {
@@ -30,6 +48,22 @@ export function registerDesktop(app: FastifyInstance, config: Config, engine: En
     return reply.code(404).send({ error: '更新尚未发布' });
   });
   app.get('/api/desktop/config', () => ({ baUrl: config.baUrl }));
+  app.get('/api/desktop/computers', async (request, reply) => {
+    const owner = engine.store.authenticate(request.cookies.pa_session);
+    if (!owner) return reply.code(401).send({ error: '请先登录' });
+    try {
+      const result = await engine.blade.client(owner).computers.listAccount();
+      return { computers: result.computers.map(computer => ({
+        id: computer.id,
+        label: computer.label,
+        hostname: computer.hostname ?? null,
+        os: computer.os ?? null,
+        online: computer.online,
+      })) };
+    } catch {
+      return reply.code(502).send({ error: '暂时无法读取这台电脑的连接状态' });
+    }
+  });
   app.post('/api/desktop/pair', async (request, reply) => {
     const owner = engine.store.authenticate(request.cookies.pa_session);
     if (!owner) return reply.code(401).send({ error: '请先登录' });

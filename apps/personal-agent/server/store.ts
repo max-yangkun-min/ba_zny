@@ -1,4 +1,5 @@
 import { hasBrowserToolUse } from './browser-use.js';
+import type { MessageOperationTarget } from '../shared/device.js';
 import { Ledger } from './ledger.js';
 import { WorkStore } from './work-store.js';
 import { type Config } from './config.js';
@@ -153,6 +154,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS confirmation_cards(
         message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
         definition TEXT NOT NULL, response TEXT);
+      CREATE TABLE IF NOT EXISTS message_operation_targets(
+        message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, target TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS ask_user_questions(
         message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
         conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -374,8 +377,12 @@ export class Store {
   }
   cursor(owner: string) { return this.get<{ n: number }>('SELECT coalesce(max(sequence),0) n FROM events WHERE owner=?', owner)!.n; }
   messages(owner: string, before?: number, limit = 100): UserMessage[] {
-    const rows = this.all<any>('SELECT m.*,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status,b.preview_revision,k.name connector_name,k.label connector_label,k.completed connector_completed,q.definition confirmation_definition,q.response confirmation_response,a.definition question_definition,a.tool_call_id,a.status question_status,a.answer question_answer FROM messages m LEFT JOIN connector_cards k ON k.message_id=m.id LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id LEFT JOIN confirmation_cards q ON q.message_id=m.id LEFT JOIN ask_user_questions a ON a.message_id=m.id WHERE m.owner=? AND m.sequence<? ORDER BY m.sequence DESC LIMIT ?', owner, before ?? Number.MAX_SAFE_INTEGER, limit);
-    return rows.reverse().map(r => ({ id: r.id, sequence: r.sequence, role: r.role, content: r.content, attachments: JSON.parse(r.attachments), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.connector_name ? { connector: { name: r.connector_name, label: r.connector_label, completed: !!r.connector_completed } } : {}), ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status, previewRevision: r.preview_revision } } : {}), ...(r.confirmation_definition ? { confirmation: { ...JSON.parse(r.confirmation_definition), response: r.confirmation_response ? JSON.parse(r.confirmation_response) : null } } : {}), ...(r.question_definition ? { askUserQuestion: { ...JSON.parse(r.question_definition), toolCallId: r.tool_call_id, status: r.question_status, answer: r.question_answer ? JSON.parse(r.question_answer) : null } } : {}) }));
+    const rows = this.all<any>('SELECT m.*,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status,b.preview_revision,k.name connector_name,k.label connector_label,k.completed connector_completed,t.target operation_target,q.definition confirmation_definition,q.response confirmation_response,a.definition question_definition,a.tool_call_id,a.status question_status,a.answer question_answer FROM messages m LEFT JOIN message_operation_targets t ON t.message_id=m.id LEFT JOIN connector_cards k ON k.message_id=m.id LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id LEFT JOIN confirmation_cards q ON q.message_id=m.id LEFT JOIN ask_user_questions a ON a.message_id=m.id WHERE m.owner=? AND m.sequence<? ORDER BY m.sequence DESC LIMIT ?', owner, before ?? Number.MAX_SAFE_INTEGER, limit);
+    return rows.reverse().map(r => ({ id: r.id, sequence: r.sequence, role: r.role, content: r.content, attachments: JSON.parse(r.attachments), ...(r.operation_target ? { operationTarget: JSON.parse(r.operation_target) } : {}), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.connector_name ? { connector: { name: r.connector_name, label: r.connector_label, completed: !!r.connector_completed } } : {}), ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status, previewRevision: r.preview_revision } } : {}), ...(r.confirmation_definition ? { confirmation: { ...JSON.parse(r.confirmation_definition), response: r.confirmation_response ? JSON.parse(r.confirmation_response) : null } } : {}), ...(r.question_definition ? { askUserQuestion: { ...JSON.parse(r.question_definition), toolCallId: r.tool_call_id, status: r.question_status, answer: r.question_answer ? JSON.parse(r.question_answer) : null } } : {}) }));
+  }
+  messageOperationTarget(owner: string, messageId: string): MessageOperationTarget | undefined {
+    const row = this.get<{ target: string }>('SELECT t.target FROM message_operation_targets t JOIN messages m ON m.id=t.message_id WHERE m.owner=? AND m.id=?', owner, messageId);
+    return row ? JSON.parse(row.target) : undefined;
   }
   browserCandidates(owner: string): ConversationRow[] {
     // Backfill old persisted tool records once, never scrape all history on each poll.
@@ -401,9 +408,10 @@ export class Store {
     const row = this.get<{ definition: string; response: string | null }>('SELECT c.definition,c.response FROM confirmation_cards c JOIN messages m ON m.id=c.message_id WHERE m.owner=? AND m.id=?', owner, messageId);
     return row ? { ...JSON.parse(row.definition), response: row.response ? JSON.parse(row.response) : null } : undefined;
   }
-  insertMessage(owner: string, role: 'user' | 'assistant', content: string, attachments: Attachment[], options: { messageId?: string; source?: string; dedupe?: string; replyTo?: string; confirmation?: ConfirmationDefinition; askUserQuestion?: AskUserQuestionCard } = {}) {
+  insertMessage(owner: string, role: 'user' | 'assistant', content: string, attachments: Attachment[], options: { messageId?: string; source?: string; dedupe?: string; replyTo?: string; confirmation?: ConfirmationDefinition; askUserQuestion?: AskUserQuestionCard; operationTarget?: MessageOperationTarget } = {}) {
     const messageId = options.messageId ?? id();
     this.run('INSERT INTO messages(id,owner,role,content,attachments,created_at,reply_to,source,dedupe,delivery) VALUES(?,?,?,?,?,?,?,?,?,?)', messageId, owner, role, content, JSON.stringify(attachments), now(), options.replyTo ?? null, options.source ?? null, options.dedupe ?? null, role === 'user' ? 'pending' : 'sent');
+    if (options.operationTarget) this.run('INSERT INTO message_operation_targets(message_id,target) VALUES(?,?)', messageId, JSON.stringify(options.operationTarget));
     if (options.confirmation) this.run('INSERT INTO confirmation_cards(message_id,definition) VALUES(?,?)', messageId, JSON.stringify(options.confirmation));
     if (options.askUserQuestion) {
       if (!options.source) throw new Error('提问缺少来源会话');
@@ -505,7 +513,8 @@ export class Store {
     // Read only the last useful tool intent through the conversation index, including finished tasks.
     const toolArgs = `CASE WHEN json_valid(json_extract(tool.value,'$.arguments'))
       THEN json_extract(tool.value,'$.arguments') ELSE '{}' END`;
-    const conversations = this.all<ConversationRow & { last_tool_intent: string | null }>(`SELECT c.*,
+    const conversations = this.all<ConversationRow & { last_tool_intent: string | null; active_execution_id: string | null }>(`SELECT c.*,
+      (SELECT execution_id FROM activity_runs r WHERE r.owner=c.owner AND r.conversation_id=c.id AND r.task_id IS NULL AND r.execution_id IS NOT NULL AND r.status IN ('pending','running','waiting_for_input') ORDER BY r.rowid DESC LIMIT 1) AS active_execution_id,
       (SELECT json_object('lastToolDescription',json_extract(${toolArgs},'$.description'),'lastToolSequence',d.id) FROM debug d, json_each(d.data,'$.tools') tool
        WHERE c.task_id IS NOT NULL AND d.owner=c.owner AND d.conversation_id=c.id AND d.kind='assistant'
          AND tool.type='object' AND json_type(${toolArgs},'$.description')='text'
@@ -515,6 +524,7 @@ export class Store {
       .map<Conversation>(r => {
         const intent = r.last_tool_intent ? JSON.parse(r.last_tool_intent) : {};
         return { id: r.id, taskId: r.task_id, title: r.title, status: r.status, error: r.error,
+          ...(r.active_execution_id ? { activeExecutionId: r.active_execution_id } : {}),
           ...intent, lastToolDescription: intent.lastToolDescription?.trim() || undefined,
           baUrl: r.ba_id ? `${this.config.baUrl}/chat/${encodeURIComponent(r.ba_id)}` : null };
       });
