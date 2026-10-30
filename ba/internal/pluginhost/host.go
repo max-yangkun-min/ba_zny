@@ -11,6 +11,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -150,6 +151,37 @@ func (h *Host) Sync(ctx context.Context) {
 		h.mu.Lock()
 		delete(h.instances, i.desired.Key)
 		h.mu.Unlock()
+	}
+	h.prunePackages()
+}
+
+// Sync holds reconcile until old processes stop, including their in-flight calls.
+func (h *Host) prunePackages() {
+	used := map[string]bool{}
+	h.mu.Lock()
+	for _, i := range h.instances {
+		used[i.desired.ArchiveSHA] = true
+	}
+	h.mu.Unlock()
+	root := filepath.Join(h.Root, "packages")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("plugin host package cleanup unavailable: %v", err)
+		}
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || len(name) != 64 || used[name] {
+			continue
+		}
+		if _, err := hex.DecodeString(name); err != nil {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(root, name)); err != nil {
+			log.Printf("plugin host unused package cleanup failed archive=%s: %v", name, err)
+		}
 	}
 }
 func (h *Host) uid(key string) (uint32, error) {
