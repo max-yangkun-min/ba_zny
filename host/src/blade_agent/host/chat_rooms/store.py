@@ -133,6 +133,10 @@ class ChatRoomMemberExists(ValueError):
     """这个人 / 这个智能体已经是房间的活跃成员了。"""
 
 
+class ChatRoomMemberNameConflict(ValueError):
+    """另一个活跃成员占用了这个显示名。"""
+
+
 class ChatRoomStore:
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
         self._db_path = db_path
@@ -340,7 +344,7 @@ class ChatRoomStore:
 
         * **人**：同一个人不能加两次。不挡的话 ``find_user_member`` 会在第二次加人
           之后直接抛 ``MultipleResultsFound``——而且是在**读**的时候炸，跟写的时候
-          差着十万八千里。不查名字：账号名重不重不是我们能决定的。
+          差着十万八千里。数据库仍限制活跃显示名唯一；不同用户撞名时明确报告名称冲突。
         * **智能体**：同一款可以加多个，**名字不能重**。名字是加的时候自己起的，
           所以这条挡得住；两个一模一样的成员摆在名单里，谁也分不清该 @ 哪个。
 
@@ -392,7 +396,11 @@ class ChatRoomStore:
             except IntegrityError as exc:
                 s.rollback()
                 if kind == "user":
-                    raise ChatRoomMemberExists(f"已经在房间里了: {user_id}") from exc
+                    if self.find_user_member(room_id, user_id) is not None:
+                        raise ChatRoomMemberExists(f"已经在房间里了: {user_id}") from exc
+                    if _name_taken(s, room_id, display_name):
+                        raise ChatRoomMemberNameConflict(display_name) from exc
+                    raise
                 raise ChatRoomMemberExists(f"这个名字已经有人用了: {display_name}") from exc
             return _member_of(row)
 

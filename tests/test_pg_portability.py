@@ -1134,6 +1134,13 @@ def test_pg_retires_template_columns_without_changing_active_solutions(tmp_path)
             )
 
 
+def test_pg_room_same_name_user_conflict(tmp_path):
+    from blade_agent.host.chat_rooms import ChatRoomStore
+    from tests.test_chat_room_store import test_same_user_and_different_user_with_same_name_have_distinct_conflicts
+
+    test_same_user_and_different_user_with_same_name_have_distinct_conflicts(ChatRoomStore(tmp_path / 'rooms.db'))
+
+
 def test_pg_operations_settings_concurrent_initialization(tmp_path):
     from tests.test_operations_analytics_store import assert_concurrent_settings_creation
 

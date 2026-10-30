@@ -24,7 +24,7 @@ from .files import (
     ChatRoomFileTooLarge,
     safe_file_name,
 )
-from .store import ChatRoomMemberExists, ChatRoomNotFound, ChatRoomStore
+from .store import ChatRoomMemberNameConflict, ChatRoomMemberExists, ChatRoomNotFound, ChatRoomStore
 
 __all__ = [
     "AGENT_TURN_LIMIT_MAX",
@@ -39,6 +39,7 @@ __all__ = [
     "ChatRoomFileTooLarge",
     "ChatRoomMember",
     "ChatRoomMemberExists",
+    "ChatRoomMemberNameConflict",
     "ChatRoomMessage",
     "ChatRoomNotFound",
     "ChatRoomStore",

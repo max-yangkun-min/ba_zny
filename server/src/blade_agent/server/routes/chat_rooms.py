@@ -23,6 +23,7 @@ from blade_agent.host.chat_rooms import (
     ChatRoomFileTooLarge,
     ChatRoomMember,
     ChatRoomMemberExists,
+    ChatRoomMemberNameConflict,
 )
 from blade_agent.host.chat_rooms.views import (
     build_room_message_views,
@@ -322,6 +323,8 @@ async def add_user_member(
                 avatar_url=avatar_url,
                 added_by=user_id,
             )
+        except ChatRoomMemberNameConflict as exc:
+            raise HTTPException(409, f"房间里已有名为「{display_name}」的成员，暂时无法邀请同名用户") from exc
         except ChatRoomMemberExists as exc:
             raise HTTPException(409, "这个人已经在房间里了") from exc
         return member

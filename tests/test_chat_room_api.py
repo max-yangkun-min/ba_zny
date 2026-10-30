@@ -1305,3 +1305,18 @@ def test_a_human_message_resumes_the_agents(client: TestClient) -> None:
 
     assert resumed["agent_paused"] is False
     assert resumed["agent_messages_since_human"] == 0
+
+
+def test_inviting_a_different_same_name_user_reports_name_conflict(client, monkeypatch):
+    from blade_agent.server.routes import chat_rooms
+
+    room_id = _create_room(client, 'alice')
+    _add_user(client, room_id, 'alice', 'bob')
+    _ensure_user('charlie')
+    name = get_chat_room_store().find_user_member(room_id, 'bob').display_name
+    monkeypatch.setattr(chat_rooms, '_user_display', lambda _: (name, ''))
+    response = client.post(f'/api/rooms/{room_id}/members/users', json={'user_id': 'charlie'}, headers=_auth('alice'))
+    assert response.status_code == 409
+    assert '同名用户' in response.json()['detail']
+    assert '已经在房间里' not in response.json()['detail']
+    assert get_chat_room_store().find_user_member(room_id, 'charlie') is None

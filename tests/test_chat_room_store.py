@@ -205,3 +205,18 @@ def test_public_view_keys_are_locked_down(store: ChatRoomStore) -> None:
         "joined_at",
         "removed_at",
     }
+
+
+def test_same_user_and_different_user_with_same_name_have_distinct_conflicts(store):
+    from blade_agent.host.chat_rooms import ChatRoomMemberExists, ChatRoomMemberNameConflict
+
+    room = store.create_room(name='同名测试', created_by='owner')
+    _add_user(store, room.id, 'first', '同名成员')
+    with pytest.raises(ChatRoomMemberNameConflict):
+        _add_user(store, room.id, 'second', '同名成员')
+    assert store.find_user_member(room.id, 'second') is None
+    with pytest.raises(ChatRoomMemberExists):
+        _add_user(store, room.id, 'first', '不同名字')
+    # Existing agent names continue to conflict with every active member.
+    with pytest.raises(ChatRoomMemberExists):
+        _add_agent(store, room.id, '同名成员')
