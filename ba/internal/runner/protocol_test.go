@@ -129,7 +129,17 @@ func TestPreviousProtocolSamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertProtocolJSON(t, f.RunSpec, spec.Raw)
+	var expectedSpec map[string]any
+	if err := json.Unmarshal(f.RunSpec, &expectedSpec); err != nil {
+		t.Fatal(err)
+	}
+	// Current tool preparation derives this map; keep the historical fixture intact.
+	expectedSpec["tool_intent_only"] = map[string]bool{}
+	expected, err := json.Marshal(expectedSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertProtocolJSON(t, expected, spec.Raw)
 	if spec.SessionID != "s1" || !spec.Headless || spec.Provider.ContextWindow != 64000 || spec.MaxTurns != 30 {
 		t.Fatalf("spec=%+v", spec)
 	}

@@ -69,14 +69,14 @@ func TestProviderSafeGuidanceReachesDurableAndHeadlessOutcome(t *testing.T) {
 			status               int
 			auth, body, guidance string
 		}{
-			{"user-auth", 401, "current_user", `{"error":{"message":"raw-private-diagnostic"}}`, "重新生成访问令牌"},
-			{"sse-user-auth", 200, "current_user", "data: {\"error\":{\"type\":\"authentication_error\",\"message\":\"rate limit; raw-private-diagnostic\"}}\n\n", "重新生成访问令牌"},
-			{"sse-admin-auth", 200, "fixed_key", "data: {\"error\":{\"type\":\"authentication_error\",\"message\":\"raw-private-diagnostic\"}}\n\n", "管理员密钥"},
-			{"json-admin-auth", 200, "none", `{"error":{"type":"authentication_error","message":"rate limit; raw-private-diagnostic"}}`, "管理员密钥"},
+			{"user-auth", 401, "current_user", `{"error":{"message":"raw-private-diagnostic"}}`, "模型服务身份验证失败"},
+			{"sse-user-auth", 200, "current_user", "data: {\"error\":{\"type\":\"authentication_error\",\"message\":\"rate limit; raw-private-diagnostic\"}}\n\n", "模型服务身份验证失败"},
+			{"sse-admin-auth", 200, "fixed_key", "data: {\"error\":{\"type\":\"authentication_error\",\"message\":\"raw-private-diagnostic\"}}\n\n", "管理员检查模型密钥"},
+			{"json-admin-auth", 200, "none", `{"error":{"type":"authentication_error","message":"rate limit; raw-private-diagnostic"}}`, "管理员检查模型密钥"},
 			{"json-billing", 200, "", `{"error":{"message":"quota exceeded; rate limit; raw-private-diagnostic"}}`, "余额不足"},
 			{"json-model", 200, "", `{"error":{"code":"model_not_found","message":"cooldown; raw-private-diagnostic"}}`, "模型未开放或不存在"},
-			{"admin-auth", 401, "fixed_key", `{"error":{"message":"raw-private-diagnostic"}}`, "管理员密钥"},
-			{"no-auth", 401, "none", `{"error":{"message":"raw-private-diagnostic"}}`, "管理员密钥"},
+			{"admin-auth", 401, "fixed_key", `{"error":{"message":"raw-private-diagnostic"}}`, "管理员检查模型密钥"},
+			{"no-auth", 401, "none", `{"error":{"message":"raw-private-diagnostic"}}`, "管理员检查模型密钥"},
 			{"billing", 402, "", `{"error":{"message":"raw-private-diagnostic"}}`, "余额不足"},
 			{"model", 404, "", `{"error":{"message":"raw-private-diagnostic"}}`, "模型未开放或不存在"},
 			{"image", 400, "", `{"error":{"message":"does not support image input; raw-private-diagnostic"}}`, "不支持图片输入"},
