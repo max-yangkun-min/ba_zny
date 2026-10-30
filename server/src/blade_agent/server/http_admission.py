@@ -161,7 +161,13 @@ def _is_socketio_path(path: str) -> bool:
     return path == "/socket.io" or path.startswith("/socket.io/")
 
 
+def is_metrics_scrape(scope: Scope) -> bool:
+    return scope.get("path") == "/metrics" and scope.get("method") in {"GET", "HEAD"}
+
+
 def request_class(scope: Scope) -> str | None:
+    if is_metrics_scrape(scope):
+        return None
     path = scope.get("path", "").rstrip("/")
     method = scope.get("method", "")
     if method == "OPTIONS":

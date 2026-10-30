@@ -713,3 +713,25 @@ async def test_endpoint_metric_records_non_success_status():
         'endpoint="/api/sessions/{session_id}/stats"' in body
         and f'status="{status}"' in body
     ), body
+
+
+async def test_real_app_scrapes_bypass_capacity_and_request_metrics(tmp_path, monkeypatch):
+    import httpx
+    from blade_agent.server import app as app_module
+    from blade_agent.server.http_admission import HTTPBudgets, Limits
+
+    pools = HTTPBudgets({"ordinary": Limits(0, 1)})
+    monkeypatch.setattr(app_module, "HTTPBudgets", lambda: pools)
+    app = app_module.create_app(workspace=tmp_path / "workspace")
+    before = _route_sample_total("observability")
+    endpoint_before = [line for line in metrics_text().splitlines() if 'endpoint="/metrics"' in line]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/metrics")
+        assert response.status_code == 200
+        assert sample_value(response.text, "blade_agent_http_in_flight_requests ") == 0
+        assert (await client.head("/metrics")).status_code == 405
+        assert _route_sample_total("observability") == before
+        assert [line for line in metrics_text().splitlines() if 'endpoint="/metrics"' in line] == endpoint_before
+        assert (await client.post("/metrics")).status_code == 429
+        assert _route_sample_total("observability") == before + 1
+    pools.flush_rejections()

@@ -188,6 +188,10 @@ func groupName(group int) string {
 // Handler reserves once per process hop, including nested owner/native wrappers.
 func (b *Budgets) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if metrics.IsScrape(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if lease, ok := r.Context().Value(requestKey{}).(*requestLease); ok && lease.budgets == b {
 			next.ServeHTTP(w, r)
 			return

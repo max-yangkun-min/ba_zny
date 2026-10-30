@@ -223,3 +223,20 @@ func TestSandboxPortUpgradesUseTheTransportPool(t *testing.T) {
 		t.Fatal("the transport pool must not carry a per-user cap")
 	}
 }
+
+func TestMetricsScrapesBypassFullOrdinaryPool(t *testing.T) {
+	budgets := New()
+	budgets.limits[0] = limits{total: 0, perUser: 1}
+	handler := budgets.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(method, "/metrics", nil))
+		want := http.StatusOK
+		if method == http.MethodPost {
+			want = http.StatusTooManyRequests
+		}
+		if response.Code != want {
+			t.Fatalf("%s /metrics = %d, want %d", method, response.Code, want)
+		}
+	}
+}

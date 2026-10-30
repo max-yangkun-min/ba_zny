@@ -19,7 +19,7 @@ from contextvars import ContextVar
 from http import HTTPStatus
 from typing import Any
 
-from .http_admission import request_route_family
+from .http_admission import is_metrics_scrape, request_route_family
 from .observability import (
     observe_http_endpoint,
     observe_http_in_flight,
@@ -152,13 +152,13 @@ def endpoint_label(scope: Scope, route_family: str) -> str:
 
 
 class HTTPMetrics:
-    """Records duration, status and in-flight count for every HTTP request."""
+    """Records application HTTP requests, excluding metrics scrapes."""
 
     def __init__(self, app: Any) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Any, send: Any) -> None:
-        if scope["type"] != "http":
+        if scope["type"] != "http" or is_metrics_scrape(scope):
             await self.app(scope, receive, send)
             return
 

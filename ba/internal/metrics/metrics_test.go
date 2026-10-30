@@ -368,9 +368,9 @@ func TestMiddlewareCountsImplicitOKStatus(t *testing.T) {
 		_, _ = w.Write([]byte("ok"))
 	}))
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/search", nil))
 
-	if !strings.Contains(renderRegistry(t), `method="GET",route="observability",status="200"`) {
+	if !strings.Contains(renderRegistry(t), `method="GET",route="search",status="200"`) {
 		t.Fatal("an implicit 200 was not recorded as such")
 	}
 }
@@ -695,5 +695,27 @@ func TestWorkerMetricsURLsSkipTheDaemonPortForOneWorker(t *testing.T) {
 		if strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Fatalf("workers=%d: WorkerMetricsURLs = %v, want %v", workers, got, want)
 		}
+	}
+}
+
+func TestScrapesDoNotObserveThemselves(t *testing.T) {
+	before := histogramCount(t, "blade_agent_go_http_request_duration_seconds", "observability")
+	handler := Middleware(Handler(""))
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(method, "/metrics", nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("scrape returned %d", response.Code)
+		}
+		if method == http.MethodGet && !strings.Contains(response.Body.String(), "\nblade_agent_go_http_in_flight_requests 0\n") {
+			t.Fatal("scrape counted itself as in flight")
+		}
+	}
+	if got := histogramCount(t, "blade_agent_go_http_request_duration_seconds", "observability"); got != before {
+		t.Fatal("scrapes changed request metrics")
+	}
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/metrics", nil))
+	if got := histogramCount(t, "blade_agent_go_http_request_duration_seconds", "observability"); got != before+1 {
+		t.Fatal("POST was excluded from request metrics")
 	}
 }

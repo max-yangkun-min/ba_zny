@@ -11,14 +11,22 @@ import (
 
 // Middleware records request count, duration and transfer sizes.
 //
-// It is installed at the outermost boundary of the gateway so every request is
-// counted once, including the ones answered locally (Go-owned routes, 404s and
-// the metrics endpoint itself) and the ones forwarded to Python. Counting at
+// It is installed at the outermost boundary so each application request is
+// counted once, including local 404s and requests forwarded to Python. Metrics
+// scrapes are excluded so observing the service does not change its load. Counting at
 // the routing layer instead would leave the forwarded requests visible only in
 // Python's own metrics, and a request that never reaches Python — a 404 or a
 // 429 from admission — would disappear from both.
+func IsScrape(r *http.Request) bool {
+	return r.URL.Path == "/metrics" && (r.Method == http.MethodGet || r.Method == http.MethodHead)
+}
+
 func Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if IsScrape(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		route := RouteLabel(r)
 		method := MethodLabel(r.Method)
 		httpInFlight.Inc()
