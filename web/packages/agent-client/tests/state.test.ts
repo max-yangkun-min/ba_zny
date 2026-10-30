@@ -845,3 +845,18 @@ describe("latestPostChatFollowup", () => {
     expect(latestPostChatFollowup([assistant, user])).toBeNull()
   })
 })
+
+
+it("多块用户内容保留图片部件而非拼成 JSON 文本", () => {
+  const image = { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }
+  const state = stateWith([makeTurn({ role: "user", blocks: [textBlock([image]), textBlock("补充说明")] })])
+  expect(state.messages[0].content).toEqual([image, { type: "text", text: "补充说明" }])
+})
+
+
+it("原始历史中的纯图片输入在 SDK 消息中仍为图片部件", async () => {
+  const { projectHistory } = await import("../src/shared/projection/history")
+  const image = { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }
+  const turns = projectHistory([{ id: "image-user", kind: "message", loop_name: "root", message: { role: "user", content: [image] } }])
+  expect(stateWith(turns).messages[0].content).toEqual([image])
+})

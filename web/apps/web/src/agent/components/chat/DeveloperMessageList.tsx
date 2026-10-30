@@ -1,6 +1,6 @@
 import { ChatLoadingIndicator, isPreparingReply } from "@blade-hq/agent-react/internal"
 import { buildCitationsFromToolCalls, type CitationEntry, BackgroundWakeNotice } from "@blade-hq/agent-react/internal"
-import { getTextContent, normalizeMessageContent, isBackgroundWakeMessage, parentForkToolCallIdFromTurn } from "@blade-hq/agent-client/internal"
+import { getTextContent, getImageParts, getFileParts, messageContentFromTurn, isBackgroundWakeMessage, parentForkToolCallIdFromTurn } from "@blade-hq/agent-client/internal"
 import {
   Bot,
   Brain,
@@ -305,23 +305,19 @@ function TextEvent({ content, sessionId, citations }: { content: unknown; sessio
   )
 }
 
-function developerUserText(turn: TurnProjection): string {
-  return turn.blocks.filter((block) => block.type === "text")
-    .map((block) => getTextContent(normalizeMessageContent(block.content))).join("\n\n")
+function developerUserContent(turn: TurnProjection) {
+  if (turn.role !== "user" || turn.kind === "context" || turn.kind === "compaction" || isBackgroundWakeMessage({ blocks: turn.blocks })) return null
+  const content = messageContentFromTurn(turn)
+  if (isHiddenInternalMessage({ role: "user", content }, { includeLegacyForkContext: false })) return null
+  return getTextContent(content).trim() || getImageParts(content).length || getFileParts(content).length ? content : null
 }
 
 function UserEvent({ turn }: { turn: TurnProjection }) {
   if (isBackgroundWakeMessage({ blocks: turn.blocks })) {
     return <div data-entry-id={turn.turn_id}><BackgroundWakeNotice /></div>
   }
-  const content = developerUserText(turn)
-  if (
-    !content.trim() ||
-    isHiddenInternalMessage(
-      { role: "user", content },
-      { includeLegacyForkContext: false },
-    )
-  ) return null
+  const content = developerUserContent(turn)
+  if (content === null) return null
   return (
     <div
       id={`developer-entry-${turn.turn_id}`}
@@ -490,10 +486,7 @@ export function developerCitationsByTurn(
     group = []
   }
   for (const turn of rootTurns) {
-    const userText = developerUserText(turn)
-    if (turn.role === "user" && turn.kind !== "context" && turn.kind !== "compaction" &&
-      userText.trim() && !isBackgroundWakeMessage({ blocks: turn.blocks }) &&
-      !isHiddenInternalMessage({ role: "user", content: userText }, { includeLegacyForkContext: false })) flush()
+    if (developerUserContent(turn) !== null) flush()
     group.push(turn)
   }
   flush()
@@ -1064,15 +1057,11 @@ export function DeveloperMessageList({
   const renderRows = allRows.filter((row) => rowFilter.visibleKeys.has(row.key))
   const hasFilter = hitRecords !== null
   const promptNavItems = rootTurns
-    .filter((turn) => {
-      if (turn.role !== "user") return false
-      const content = turn.blocks.filter((block) => block.type === "text").map((block) => formatDeveloperContent(block.content)).join("\n\n")
-      return Boolean(content.trim()) && !isHiddenInternalMessage({ role: "user", content }, { includeLegacyForkContext: false })
-    })
+    .filter((turn) => developerUserContent(turn) !== null)
     .map<TurnNavItem>((turn) => ({
       id: turn.turn_id,
       title: contentPreview(
-        turn.blocks.filter((block) => block.type === "text").map((block) => formatDeveloperContent(block.content)).join("\n"),
+        developerUserContent(turn) ?? "",
         42,
       ) || "用户提问",
     }))

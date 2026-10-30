@@ -36,6 +36,7 @@ export {
   applyTurnPatch,
   createInitialSessionState,
   parentForkToolCallIdFromTurn,
+  messageContentFromTurn,
   upsertTurn,
   withTurns,
   reconcileHistoricalUserTurns,

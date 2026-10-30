@@ -4,7 +4,7 @@ import { act, createElement } from "react"
 import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
-import { contextProjectionData } from "@blade-hq/agent-client/internal"
+import { contextProjectionData, buildMessageContent } from "@blade-hq/agent-client/internal"
 import type { TurnProjection } from "../../schemas/projection"
 import { developerCitationsByTurn, DeveloperMessageList, formatDeveloperContent, getDeveloperBlockLabel } from "./DeveloperMessageList"
 import { registerFakeSession } from "./test-fake-session"
@@ -1271,6 +1271,33 @@ describe("开发者视图插件引用", () => {
     expect(sources.get("next-answer")).toEqual({})
     expect(renderDeveloperTurns(turns)).toContain("引用来源：差旅制度")
     expect(renderDeveloperTurns(turns)).not.toContain("数组后台提示")
+  })
+
+  it.each(["stream", "history"])("%s 纯图片用户消息可见并开启新的引用回合", async (channel) => {
+    const { ClientProjectionBuilder } = await import("@blade-hq/agent-client/internal")
+    const image = { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }
+    let imageTurn: TurnProjection
+    if (channel === "stream") {
+      const update = new ClientProjectionBuilder().processEvent({ type: "user:message", payload: { entry_id: "image-user", content: [image] } })!.find(item => item.kind === "upsert")!
+      if (update.kind !== "upsert") throw new Error("missing user turn")
+      imageTurn = update.turn
+    } else {
+      imageTurn = turn({ role: "user", turn_id: "image-user", blocks: [{ type: "text", content: [image] }] })
+    }
+    const turns = [turn({ role: "user", turn_id: "first", blocks: [{ type: "text", content: "问题一" }] }), evidenceTurn("search"), imageTurn, turn({ turn_id: "after-image" })]
+    const sources = developerCitationsByTurn(turns, new Map())
+    expect(sources.get("search")?.[1]).toMatchObject({ text: "每晚600元" })
+    expect(sources.get("after-image")).toEqual({})
+    const html = renderDeveloperTurns(turns)
+    expect(html).toContain('src="data:image/png;base64,AA=="')
+    expect(html).not.toContain('&quot;image_url&quot;')
+  })
+
+  it("Web 上传文件的输入构造仍显示附件，不丢失用户回合", () => {
+    const content = buildMessageContent("", [{ kind: "file", name: "report.txt", uploadedPath: "/workspace/report.txt" }])
+    const turns = [evidenceTurn("search"), turn({ role: "user", turn_id: "file-user", blocks: [{ type: "text", content }] }), turn({ turn_id: "after-file" })]
+    expect(renderDeveloperTurns(turns)).toContain("report.txt")
+    expect(developerCitationsByTurn(turns, new Map()).get("after-file")).toEqual({})
   })
 
   it("子智能体证据能用于根回答，保持 SDK 的冲突编号判定", () => {

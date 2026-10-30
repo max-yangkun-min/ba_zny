@@ -245,16 +245,14 @@ export function parentForkToolCallIdFromTurn(turn: TurnProjection): string | nul
   return null
 }
 
-function buildMessageContent(turn: TurnProjection): MessageContent {
-  const textBlocks = turn.blocks.filter((block) => block.type === "text")
-  if (textBlocks.length === 0) return ""
-  if (textBlocks.length === 1) return normalizeMessageContent(textBlocks[0].content)
-  return textBlocks
-    .map((block) => {
-      if (typeof block.content === "string") return block.content
-      return JSON.stringify(block.content)
-    })
-    .join("")
+export function messageContentFromTurn(turn: Pick<TurnProjection, "blocks">): MessageContent {
+  const contents = turn.blocks.filter((block) => block.type === "text")
+    .map((block) => normalizeMessageContent(block.content))
+  if (contents.length === 0) return ""
+  if (contents.length === 1) return contents[0]
+  if (contents.every((content) => typeof content === "string")) return contents.join("")
+  return contents.flatMap((content) => typeof content === "string"
+    ? [{ type: "text" as const, text: content }] : content)
 }
 
 function workspaceNotificationContent(turn: TurnProjection): string {
@@ -388,7 +386,7 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
     }
   }
 
-  const content = buildMessageContent(turn) || workspaceNotificationContent(turn)
+  const content = messageContentFromTurn(turn) || workspaceNotificationContent(turn)
   const reasoning = buildReasoning(turn)
   const toolCalls: ToolCallInfo[] | undefined =
     turn.tool_calls.length > 0
