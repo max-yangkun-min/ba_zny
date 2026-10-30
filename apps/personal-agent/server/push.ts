@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Engine } from './engine.js';
+import { InvalidTextError } from './store.js';
 import { PUSH_CONTEXT_DATA_BYTES, pushDataBytes, pushEventData } from './push-delivery.js';
 import { toInboundEvent } from './event-payload.js';
 import { currentManagedAuthorization, managedPushState, managedPushIdentity, matchesPushIdentity } from './managed-push.js';
@@ -30,18 +31,21 @@ export function registerPush(app: FastifyInstance, engine: Engine) {
       let stored = 0;
       let duplicates = 0;
       let skipped = 0;
-      for (const item of list) {
-        if (!item) { skipped += 1; continue; }
-        const event = toInboundEvent(item);
-        if (!event) { skipped += 1; continue; }
-        const result = engine.store.pushEvent(event, token.owner, item.source!.trim());
-        if (result.inserted) stored += 1; else duplicates += 1;
-      }
+      engine.store.transaction(() => {
+        for (const item of list) {
+          if (!item) { skipped += 1; continue; }
+          const event = toInboundEvent(item);
+          if (!event) { skipped += 1; continue; }
+          const result = engine.store.pushEvent(event, token.owner, item.source!.trim());
+          if (result.inserted) stored += 1; else duplicates += 1;
+        }
+      });
       engine.store.touchPushToken(token.id);
       if (stored) engine.wake();
       reply.code(200);
       return { stored, duplicates, skipped };
     } catch (error) {
+      if (error instanceof InvalidTextError) return reply.code(400).send({ error: error.message });
       request.log.error({ message: engine.safeError(error) }, 'push storage failed');
       return reply.code(500).send({ error: '事件入库失败' });
     }

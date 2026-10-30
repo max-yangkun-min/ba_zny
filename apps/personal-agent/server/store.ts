@@ -13,6 +13,10 @@ import { messageText } from './message-content.js';
 import type { Artifact, ArtifactCursor, Attachment, AskUserQuestionCard, ConfirmationCard, ConfirmationDefinition, Conversation, DebugEntry, ModelSettings, Profile, Snapshot, Task, TaskStatus, UserMessage } from '../shared/types.js';
 import { storedEventRaw, storedEventReferences, type InboundEvent } from './event-payload.js';
 
+export class InvalidTextError extends Error {
+  constructor() { super('文本包含无法保存的空字符，请移除后重试'); }
+}
+
 export const id = () => randomUUID();
 export const now = () => new Date().toISOString();
 /** Label of the address every user starts with. Shared with the settings page
@@ -304,7 +308,11 @@ export class Store {
     if (!statement) { statement = this.db.prepare(sql); this.statements.set(sql, statement); }
     return statement;
   }
-  run(sql: string, ...values: (string | number | null)[]) { return this.statement(sql).run(...values); }
+  run(sql: string, ...values: (string | number | null)[]) {
+    // Node 22's SQLite TEXT reader truncates at NUL; reject before persisting it.
+    if (values.some(value => typeof value === 'string' && value.includes('\0'))) throw new InvalidTextError();
+    return this.statement(sql).run(...values);
+  }
   get<T>(sql: string, ...values: (string | number | null)[]): T | undefined { return this.statement(sql).get(...values) as T | undefined; }
   all<T>(sql: string, ...values: (string | number | null)[]): T[] { return this.statement(sql).all(...values) as T[]; }
   private transactionOpen = false;

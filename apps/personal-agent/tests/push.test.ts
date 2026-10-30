@@ -699,3 +699,30 @@ test('a user that existed before the grants schema is backed off exactly once', 
     upgraded.close();
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+
+test('含空字符的推送返回明确 400，不成功写入截断内容', async () => {
+  const { app, store, cleanup } = await makeApp([{ id: 'u1', name: '用户一' }]);
+  try {
+    const created = store.createPushToken('u1', '测试');
+    const response = await app.inject({ method: 'POST', url: `/api/push/${created.token}`, payload: body({ content: 'a\0b' }) });
+    assert.equal(response.statusCode, 400);
+    assert.match(response.json().error, /空字符/);
+    assert.equal(store.channelEvents('u1').length, 0);
+  } finally { await cleanup(); }
+});
+
+
+test('NUL 批次整体拒绝，不留下前半批事件，修正后可完整重试', async () => {
+  const { app, store, cleanup } = await makeApp([{ id: 'u1', name: '用户一' }]);
+  try {
+    const created = store.createPushToken('u1', '');
+    const url = `/api/push/${created.token}`;
+    const events = [body({ message_id: 'first' }), body({ message_id: 'invalid', content: 'a\0b' }), body({ message_id: 'last' })];
+    const response = await app.inject({ method: 'POST', url, payload: { events } });
+    assert.equal(response.statusCode, 400);
+    assert.equal(store.channelEvents('u1').length, 0);
+    events[1] = body({ message_id: 'invalid', content: 'ab' });
+    assert.deepEqual((await app.inject({ method: 'POST', url, payload: { events } })).json(), { stored: 3, duplicates: 0, skipped: 0 });
+  } finally { await cleanup(); }
+});
