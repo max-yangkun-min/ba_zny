@@ -24,6 +24,36 @@ type limitedSummaryModel struct {
 	cancel    context.CancelFunc
 }
 
+type outputLimitedSummaryModel struct {
+	leaves []string
+	calls  int
+}
+
+func (m *outputLimitedSummaryModel) Complete(_ context.Context, req llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
+	m.calls++
+	content := req.Messages[1].(map[string]any)["content"].(string)
+	text := strings.TrimPrefix(strings.Split(content, "\n</conversation>")[0], "<conversation>\n")
+	if len([]rune(text)) > 1500 {
+		return llm.Message{Content: "半截摘要不能被采纳", FinishReason: "length"}, nil
+	}
+	if !strings.HasPrefix(text, "[早期对话摘要]") {
+		m.leaves = append(m.leaves, text)
+	}
+	return llm.Message{Content: "完整交接摘要", FinishReason: "stop"}, nil
+}
+
+func TestSummaryRecoversFromOutputTruncationWithoutAcceptingPartialText(t *testing.T) {
+	text := strings.Repeat("用户目标与已完成证据🧭", 600)
+	model := &outputLimitedSummaryModel{}
+	summary, err := summarize(context.Background(), model, llm.Request{}, text, summaryInstructions, 200000, 0)
+	if err != nil || summary != "完整交接摘要" {
+		t.Fatalf("summary=%q err=%v", summary, err)
+	}
+	if strings.Join(model.leaves, "") != text || model.calls <= 1 || model.calls > 32 {
+		t.Fatalf("source lost or retries unbounded: calls=%d", model.calls)
+	}
+}
+
 func (m *limitedSummaryModel) Complete(ctx context.Context, req llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
 	raw, _ := json.Marshal(req.Messages)
 	if !utf8.Valid(raw) {

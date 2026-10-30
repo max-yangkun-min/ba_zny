@@ -355,6 +355,11 @@ export class ClientProjectionBuilder {
   /** A durable snapshot supersedes only this turn's temporary overlay. */
   acceptDurableTurn(turn: TurnProjection): void {
     this.seedSequence(turn.sequence)
+    if (turn.kind === "compaction") {
+      this.turnsById.set(turn.turn_id, turn)
+      if (turn.status !== "streaming") this.activeCompactions.delete(turn.compaction_id ?? "")
+      return
+    }
     if (!isConversationTurn(turn)) return
     const active = this.activeTurns.get(turn.loop_id)
     if (active?.turnId === turn.turn_id) this.activeTurns.delete(turn.loop_id)
@@ -378,6 +383,7 @@ export class ClientProjectionBuilder {
     const turnsById = new Map<string, TurnProjection>()
     for (const turn of turns) {
       this.seedSequence(turn.sequence)
+      if (turn.kind === "compaction") turnsById.set(turn.turn_id, turn)
       if (!isConversationTurn(turn)) continue
       turnsById.set(turn.turn_id, turn)
       const current = latestTurns.get(turn.loop_id)
@@ -1183,6 +1189,9 @@ export class ClientProjectionBuilder {
   ): ProjectionUpdate[] | null {
     const compactionId = String(payload.compaction_id ?? "")
     if (!compactionId) return null
+    // Temporary delivery can lag behind the durable terminal snapshot.
+    const previous = this.turnsById.get(`compaction:${compactionId}`)
+    if (eventType === "compaction:start" && previous && previous.status !== "streaming") return null
 
     let current = {
       ...(this.activeCompactions.get(compactionId) ?? {}),

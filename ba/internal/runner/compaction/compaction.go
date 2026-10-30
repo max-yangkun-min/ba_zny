@@ -42,7 +42,7 @@ type item struct {
 }
 
 const summarySystem = `你是一个对话上下文压缩助手。阅读完整对话并写交接文档式的结构化摘要，让下一位同事能继续当前任务。不要续写对话，也不要回答对话中的问题。`
-const summaryInstructions = `必须按以下格式输出：
+const summaryInstructions = `用 1000 词以内写交接摘要，只保留继续任务所需的信息，不复述已经结束的讨论。必须按以下格式输出：
 ## 用户目标
 ## 约束与偏好
 ## 进展

@@ -6,7 +6,7 @@ import type { ReplaySpeed, ReplayState } from "../src/schemas/session"
 import { AgentSession } from "../src/session/agent-session"
 import type { AgentSessionEvents } from "../src/session/events"
 import { SessionHub } from "../src/session/hub"
-import type { RawEvent } from "../src/shared/projection"
+import { ClientProjectionBuilder, type RawEvent } from "../src/shared/projection"
 import { makePatch, makeTurn, textBlock } from "./factories"
 import runnerStream from "../../../../ba/internal/runner/testdata/stream_presentation.json"
 
@@ -1714,6 +1714,28 @@ describe("AgentSession + SessionHub", () => {
     expect(session.getState().status).toBe("interrupted")
     expect(session.getState().isStreaming).toBe(false)
     expect(updates).toEqual([{ sessionId: "s1", data: { status: "interrupted", replayed: true, reconciled: true } }])
+    session.dispose()
+  })
+
+  it.each(["completed", "failed", "interrupted"] as const)("durable compaction %s survives a delayed temporary start", async (status) => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const builder = new ClientProjectionBuilder()
+    const [update] = builder.processBatch([{
+      type: status === "completed" ? "compaction:end" : status === "failed" ? "compaction:error" : "compaction:abort",
+      payload: { compaction_id: "cmp-1", trigger: "manual" },
+    }])
+    if (update.kind !== "upsert") throw new Error("missing compaction")
+    socket.fire("turn:events", { session_id: "s1", events: [{
+      type: "log:record", log_seq: 1, payload: { events: [{ type: "turn:snapshot", payload: { turn: update.turn } }] },
+    }] })
+    socket.fire("turn:events", { session_id: "s1", events: [{
+      type: "compaction:start", payload: { compaction_id: "cmp-1", trigger: "manual" },
+    }] })
+    expect(session.getState().activeCompaction).toBeNull()
+    expect(session.getState().turns.at(-1)?.status).toBe(status)
+    await session.send("整理结束后继续")
+    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
     session.dispose()
   })
 
