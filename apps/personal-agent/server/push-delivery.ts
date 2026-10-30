@@ -117,7 +117,8 @@ export function pushTitleInput(turn: PushTurn): { content: string; complete: boo
     const flags = [event.type, event.mentionsMe ? '@了用户' : ''].filter(Boolean).join('，');
     const cut = event.content.length > PUSH_TITLE_CONTENT;
     if (cut) complete = false;
-    return `- ${where}（${flags}）：${event.content.slice(0, PUSH_TITLE_CONTENT)}${cut ? '…（已截断）' : ''}`;
+    const who = [event.chatName ? `「${event.chatName}」` : '', event.senderName ?? ''].join('');
+    return `- ${where}${who}（${flags}）：${event.content.slice(0, PUSH_TITLE_CONTENT)}${cut ? '…（已截断）' : ''}`;
   });
   if (events.length > PUSH_TITLE_EVENTS) lines.push(`- 另有 ${events.length - PUSH_TITLE_EVENTS} 条`);
   return { content: `<pushed_events count="${events.length}">\n${lines.join('\n')}\n</pushed_events>`, complete };

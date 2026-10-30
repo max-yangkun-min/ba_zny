@@ -570,12 +570,13 @@ export class Store {
       .map(r => {
         const raw = (typeof r.raw === 'string' ? JSON.parse(r.raw || '{}') : {}) as any;
         const sender = (raw?.sender ?? {}) as Record<string, unknown>;
+        const names = storedEventReferences(raw);
         return {
           id: r.id as number, eventUid: r.event_uid as string, platform: r.platform as string,
           chatId: r.chat_id as string, chatType: r.chat_type as string,
           title: (r.push_source as string | null) ?? (typeof raw?.chat_name === 'string' ? raw.chat_name : String(r.chat_id ?? '')),
           senderId: r.sender_id as string,
-          senderName: typeof sender.name === 'string' ? sender.name : '',
+          senderName: names.senderName ?? (typeof sender.name === 'string' ? sender.name : ''),
           content: r.content as string, mentionsMe: Boolean(r.mentions_me),
           pushSource: (r.push_source as string | null) ?? null, messageId: r.message_id as string,
           status: r.status as string, reason: (r.reason as string | null) ?? null,

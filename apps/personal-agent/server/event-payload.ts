@@ -6,6 +6,9 @@ export interface EventReferences {
   threadId?: string;
   replyToMessageId?: string;
   rootMessageId?: string;
+  /** Display names from the source; the IDs stay authoritative. */
+  senderName?: string;
+  chatName?: string;
 }
 
 export interface InboundEvent extends EventReferences {
@@ -48,6 +51,8 @@ export interface EventPayload {
   thread_id?: string;
   reply_to_message_id?: string;
   root_message_id?: string;
+  sender_name?: string;
+  chat_name?: string;
   raw?: unknown;
 }
 
@@ -74,14 +79,15 @@ export function toInboundEvent(input: EventPayload): InboundEvent | null {
       connectionId: input.connection_id, appId: input.app_id, subscriptionId: input.subscription_id,
       threadId: input.thread_id, replyToMessageId: input.reply_to_message_id,
       rootMessageId: input.root_message_id,
+      senderName: input.sender_name, chatName: input.chat_name,
     }),
     raw: input.raw ?? {},
   };
 }
 
-const referenceKeys = ['connectionId', 'appId', 'subscriptionId', 'threadId', 'replyToMessageId', 'rootMessageId'] as const;
+const referenceKeys = ['connectionId', 'appId', 'subscriptionId', 'threadId', 'replyToMessageId', 'rootMessageId', 'senderName', 'chatName'] as const;
 
-/** Keep only bounded public identifiers, including when reading persisted rows. */
+/** Keep only bounded public identifiers and names, including when reading persisted rows. */
 export function eventReferences(input: unknown): EventReferences {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
   const value = input as Record<string, unknown>;
