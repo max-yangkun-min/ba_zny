@@ -80,7 +80,7 @@ func (b *policy) Tools(ctx context.Context, id pluginconfig.Identity) ([]string,
 	return tools, nil
 }
 
-var legacyTools = []string{"message_send", "message_reply", "messages_search", "messages_get", "messages_list", "messages_read_status", "contacts_search", "connections_get_capabilities", "operations_get"}
+var legacyTools = []string{"message_send", "message_reply", "messages_search", "messages_get", "messages_list", "message_resource_download", "messages_read_status", "contacts_search", "connections_get_capabilities", "operations_get"}
 
 func legacyTool(name string) bool {
 	for _, tool := range legacyTools {

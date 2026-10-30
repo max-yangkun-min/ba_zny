@@ -240,6 +240,9 @@ func TestToolCapabilitySelectionUsesIdentityAndChatType(t *testing.T) {
 		{"messages_get", map[string]any{"chat_type": "p2p"}, true},
 		{"messages_list", map[string]any{"chat_type": "group"}, false},
 		{"messages_get", map[string]any{}, false},
+		{"message_resource_download", map[string]any{"identity": "bot"}, true},
+		{"message_resource_download", map[string]any{"chat_type": "p2p"}, true},
+		{"message_resource_download", map[string]any{"chat_type": "group"}, false},
 		{"operations_get", map[string]any{"operation_id": "op"}, true},
 	} {
 		if e = b.CheckTool(ctx, id, tc.tool, tc.args); (e == nil) != tc.allowed {

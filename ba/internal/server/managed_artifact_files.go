@@ -191,6 +191,9 @@ func (c *managedArtifactCall) Complete(result *mcp.CallToolResult) error {
 	c.output = selected
 
 	c.artifact = map[string]any{"file_path": c.output, "title": path.Base(c.output), "content_type": workspace.ContentType(c.output), "size": bounded.size, "content": ""}
+	// The managed service never sees the workspace path, so its own reply
+	// cannot tell the agent where BA saved the file.
+	result.Content = append(result.Content, &mcp.TextContent{Text: "\n文件已保存到当前会话：" + c.output})
 	return nil
 }
 

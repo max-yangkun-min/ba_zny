@@ -11,7 +11,7 @@ type Definition struct {
 func Lookup(name string) (Definition, bool) {
 	switch name {
 	case "connector.builtin.feishu":
-		return Definition{name, "feishu", "/mcp", "device", true, 20 << 20, 20 << 20}, true
+		return Definition{name, "feishu", "/mcp", "device", true, 20 << 20, 100 << 20}, true // Feishu message resources go up to 100 MiB.
 	case "connector.builtin.qq-mail":
 		return Definition{name, "qq-mail", "/mcp/mail", "managed", false, 15 << 20, 25 << 20}, true
 	case "connector.builtin.netease-mail":

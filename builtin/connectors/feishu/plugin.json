@@ -56,6 +56,10 @@
           },
           {
             "server": "feishu",
+            "tool": "message_resource_download"
+          },
+          {
+            "server": "feishu",
             "tool": "operations_get"
           }
         ]

@@ -162,7 +162,7 @@ func (b *policy) CheckTool(ctx context.Context, id pluginconfig.Identity, tool s
 		return errors.New("当前连接不支持可靠查询本人已读状态，不需要扫码授权")
 	}
 	capability := map[string]string{"message_send": "bot_send", "message_reply": "bot_send", "contacts_search": "contacts_search", "messages_read_status": "read_status"}[tool]
-	if tool == "messages_search" {
+	if tool == "messages_search" || tool == "message_resource_download" && args["identity"] == "bot" {
 		if args["identity"] == "bot" {
 			if !slices.Contains(s.Capabilities, "bot_receive_p2p") && !slices.Contains(s.Capabilities, "bot_receive_at") && !slices.Contains(s.Capabilities, "bot_receive_group") {
 				return errors.New("机器人消息接收尚未在 BA 启用")
@@ -171,7 +171,7 @@ func (b *policy) CheckTool(ctx context.Context, id pluginconfig.Identity, tool s
 			capability = "user_search"
 		}
 	}
-	if tool == "messages_get" || tool == "messages_list" {
+	if tool == "messages_get" || tool == "messages_list" || tool == "message_resource_download" && args["identity"] != "bot" {
 		switch args["chat_type"] {
 		case "p2p":
 			capability = "user_read_p2p"

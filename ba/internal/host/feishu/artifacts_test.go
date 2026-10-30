@@ -122,7 +122,7 @@ func TestArtifactDownloadRejectsOversizeBeforeReadingBytes(t *testing.T) {
 	enable(t, b, id)
 	fakeSW(t, b, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Artifact-SHA256", strings.Repeat("a", 64))
-		w.Header().Set("Content-Length", "20971521")
+		w.Header().Set("Content-Length", "104857601")
 		w.WriteHeader(200)
 	})
 	file, err := b.DownloadArtifact(context.Background(), id, "", testArtifactID)

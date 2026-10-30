@@ -228,6 +228,9 @@ func TestManagedMCPStagesExplicitSessionFileAndWritesVerifiedArtifact(t *testing
 	if !strings.HasPrefix(relative, "plugin-output/") {
 		t.Fatal("file was not isolated", relative)
 	}
+	if text := result.Content[len(result.Content)-1].(*mcp.TextContent).Text; !strings.Contains(text, relative) {
+		t.Fatal("agent was not told where the file was saved", text)
+	}
 }
 
 func TestManagedMCPFileBoundaryRejectsEscapesOverridesAndForeignSessions(t *testing.T) {
