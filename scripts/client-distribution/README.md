@@ -45,7 +45,7 @@ Windows 自动检查、下载并提示用户安装；设置中也可手动检查
 
 ## macOS ARM64 签名试用包与下载页
 
-中央下载页按个人助手、Blade Agent 排序，自动推荐当前系统，也可直接选择其它系统。macOS 渠道为 `macos-arm64`，仅支持 M 系列 Mac；版本取自各产品桌面 package.json，各渠道独立发布，不覆盖 Windows 推荐记录。当前包使用 Developer ID 签名但未公证，页面明确展示试用状态。macOS 暂无客户端自动更新。
+中央下载页按个人助手、Blade Agent 排序，自动推荐当前系统，也可直接选择其它系统。 页面下方同时展示已在下载服务上线的一路长红（`allthewayup`）与交易顾问（`trade`）Android 渠道，保留各自版本、更新说明和文件校验；这两项未加入本仓库发布器的构建/发布产品范围。macOS 渠道为 `macos-arm64`，仅支持 M 系列 Mac；版本取自各产品桌面 package.json，各渠道独立发布，不覆盖 Windows 推荐记录。当前包使用 Developer ID 签名但未公证，页面明确展示试用状态。macOS 暂无客户端自动更新。
 
 在 Mac 上准备已签名 DMG（准备过程验证 DMG 内的应用、daemon、架构、版本、Team ID 和时间戳）：
 
