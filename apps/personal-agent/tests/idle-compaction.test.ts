@@ -114,17 +114,17 @@ test('PA 待处理输入、未结算执行，以及读取用量期间到来的�
   assert.deepEqual(s.counts(), { statsRead: 1, compacted: 0, sent: 0 });
 });
 
-test('压缩期间用户和后台输入留在 PA 队列，压缩结束后照常发送', async context => {
+test('压缩期间主助手输入直接交给 BA，内部结果仍等压缩结束', async context => {
   const s = setup(context);
   for (const kind of ['user', 'instruction', 'result'] as const) {
     s.state.compactionPending = true;
     const command = s.store.command('alice', s.main().id, kind, { content: '新输入' });
     await s.process();
-    assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)?.status, 'pending');
+    assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)?.status, kind === 'result' ? 'pending' : 'sent');
     const before = s.counts().sent;
     s.state.compactionPending = false;
     await s.process();
-    assert.equal(s.counts().sent, before + 1);
+    assert.equal(s.counts().sent, before + (kind === 'result' ? 1 : 0));
     assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)?.status, 'sent');
     s.store.run("UPDATE activity_runs SET status='completed' WHERE command_id=?", command);
   }

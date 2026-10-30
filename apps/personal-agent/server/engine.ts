@@ -234,19 +234,20 @@ export class Engine {
     }
     if (task?.status === 'stopped') { this.questions.closeConversation(conversation.id); this.blade.releaseProvider(conversation.id); return; }
     const session = await this.blade.connect(conversation.id);
-    // Keep new inputs in the durable PA queue until compaction finishes.
-    if (session.getState().activeCompaction || session.getState().compactionPending) return;
+    const mainInput = conversation.role === 'main' && !!this.store.get("SELECT id FROM commands WHERE conversation_id=? AND kind IN ('user','instruction') AND status IN ('pending','uncertain') LIMIT 1", conversation.id);
+    // BA owns admission for main inputs, including while compaction is active.
+    if (!mainInput && (session.getState().activeCompaction || session.getState().compactionPending)) return;
     const userInput = conversation.role === 'main' && !!this.store.get("SELECT id FROM commands WHERE conversation_id=? AND kind='user' AND status IN ('pending','uncertain') LIMIT 1", conversation.id);
-    const canSteer = () => userInput && (session.getState().isStreaming || session.getState().status === 'running');
-    if (!userInput) await this.settleLedger(conversation, session);
+    const canSteer = () => mainInput && (session.getState().isStreaming || ['running', 'waiting_for_input'].includes(session.getState().status ?? '') || !!session.getState().activeCompaction || session.getState().compactionPending);
+    if (!mainInput) await this.settleLedger(conversation, session);
     if (conversation.task_id) await this.reconcile(conversation, session, false);
     const current = this.store.conversation(conversation.id); if (!current) return;
     conversation = current;
     if (!this.store.conversation(conversation.id)) return;
     const configurationReady = canSteer() || await this.blade.ensureConfiguration(conversation);
     this.questions.sync(conversation, session);
-    const commands = this.store.all<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain') ORDER BY CASE WHEN kind='user' THEN 0 WHEN kind='answer' THEN 1 ELSE 2 END,created_at,rowid", conversation.id);
-    const retry = commands.find(c => c.kind !== 'answer' && (!userInput || c.kind === 'user') && JSON.parse(c.payload).prepared);
+    const commands = this.store.all<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain') ORDER BY CASE WHEN kind='user' THEN 0 WHEN kind='answer' THEN 1 WHEN kind='instruction' THEN 2 ELSE 3 END,created_at,rowid", conversation.id);
+    const retry = commands.find(c => c.kind !== 'answer' && (!userInput || c.kind === 'user') && (!mainInput || c.kind === 'user' || c.kind === 'instruction') && JSON.parse(c.payload).prepared);
     if (retry && configurationReady) { await this.deliverPrepared(retry, session, JSON.parse(retry.payload).prepared); return; }
     if (userInput && !session.getState().isStreaming && session.getState().status === 'waiting_for_input') {
       let active = this.store.get<{ execution_id: string }>("SELECT execution_id FROM activity_runs WHERE conversation_id=? AND execution_id IS NOT NULL AND status IN ('pending','running','waiting_for_input') ORDER BY rowid DESC LIMIT 1", conversation.id);
@@ -268,7 +269,7 @@ export class Engine {
         await this.questions.deliver(command, session);
         continue;
       }
-      if (conversation.role === 'main' && command.kind !== 'user') {
+      if (conversation.role === 'main' && command.kind === 'result') {
         const running = session.getState();
         if (running.isStreaming || running.status === 'running' || running.status === 'waiting_for_input') {
           break;
@@ -277,7 +278,7 @@ export class Engine {
         if (this.store.get("SELECT command_id FROM activity_runs WHERE conversation_id=? AND status IN ('pending','running') AND command_id IN (SELECT id FROM commands WHERE status IN ('sent','uncertain')) LIMIT 1", conversation.id)) break;
       }
       if (conversation.task_id && (session.getState().isStreaming || ['running','waiting_for_input'].includes(session.getState().status ?? ''))) break;
-      const waitingForUser = () => command.kind !== 'user' && session.getState().status === 'waiting_for_input';
+      const waitingForUser = () => !(conversation.role === 'main' && ['user', 'instruction'].includes(command.kind)) && session.getState().status === 'waiting_for_input';
       if (waitingForUser()) continue;
       const payload = JSON.parse(command.payload) as { content: string; contextAttachments?: ContextAttachment[]; messageId?: string; attachments?: string[]; replyTo?: string; prepared?: PreparedSend };
       if (!configurationReady) break;
@@ -295,10 +296,10 @@ export class Engine {
       if (!this.store.conversation(conversation.id)) return;
       task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
       if (task?.status === 'stopping' || task?.status === 'stopped') break;
-      if (!(command.kind === 'user' && canSteer()) && !await this.blade.ensureConfiguration(conversation)) break;
+      if (!(['user', 'instruction'].includes(command.kind) && canSteer()) && !await this.blade.ensureConfiguration(conversation)) break;
       if (waitingForUser()) continue;
       try {
-        payload.prepared = session.prepareSend(content, { mode: 'executing', queueWhenRunning: conversation.role !== 'main' || command.kind !== 'user', ...(conversation.task_id ? { headless: true } : {}), ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
+        payload.prepared = session.prepareSend(content, { mode: 'executing', queueWhenRunning: conversation.role !== 'main' || !['user', 'instruction'].includes(command.kind), ...(conversation.task_id ? { headless: true } : {}), ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
       } catch (error) {
         if (command.kind !== 'result') throw error;
         const message = `内部回执未发送：${this.safeError(error)}`;

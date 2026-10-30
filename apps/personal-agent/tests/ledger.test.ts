@@ -172,6 +172,48 @@ test('用户输入直接 steer 已知或无账本后台执行，旧回执和运�
   }
 });
 
+test('主助手事件无视过期运行、等待与压缩状态直接 steer，旧回执不挡住发送且重试复用请求', async () => {
+  for (const blocked of [
+    { status: 'running', isStreaming: true },
+    { status: 'waiting_for_input', isStreaming: false },
+    { status: 'completed', isStreaming: false, activeCompaction: { runId: 'old-compaction' } },
+    { status: 'completed', isStreaming: false, compactionPending: true },
+  ]) {
+    const s = setup(); try {
+      const receipt = s.store.command('alice', s.main.id, 'result', { content: '旧回执', prepared: { requestId: 'old-receipt' } });
+      s.store.run("UPDATE commands SET status='uncertain' WHERE id=?", receipt);
+      const commandId = s.store.command('alice', s.main.id, 'instruction', { content: '汪从武说：hi', pushSource: '运维Agent' });
+      const requests: unknown[] = [];
+      let prepares = 0;
+      const state = { ...blocked, messages: [], askAnswers: {}, queue: { items: [] } };
+      const session = {
+        getState: () => state,
+        prepareSend: (content: string, options: object) => {
+          prepares++;
+          return { sessionId: 'main-ba', requestId: 'event-request', content, options };
+        },
+        getDelivery: async () => ({ status: 'unknown' }),
+        sendPrepared: async (request: object) => {
+          requests.push(request);
+          return { status: requests.length === 1 ? 'unknown' : 'accepted', message: '接收结果未知' };
+        },
+        stop: async () => assert.fail('事件不能停止正在等待原生回答的执行'),
+      };
+      s.engine.blade.connect = async () => session as unknown as AgentSession;
+      s.engine.blade.ensureConfiguration = async () => { assert.fail('缓存状态不应阻塞 steer'); };
+      const process = () => (s.engine as unknown as { process(conversation: ConversationRow): Promise<void> }).process(s.store.conversation(s.main.id)!);
+      await assert.rejects(process(), /接收结果未知/);
+      const frozen = JSON.parse(s.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', commandId)!.payload).prepared;
+      assert.equal(frozen.options.queueWhenRunning, false);
+      await process();
+      assert.equal(prepares, 1);
+      assert.deepEqual(requests, [frozen, frozen]);
+      assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', commandId)!.status, 'sent');
+      assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', receipt)!.status, 'uncertain');
+    } finally { s.close(); }
+  }
+});
+
 test('零工具聊天保留正式结果；标题仅一次异步生成，失败保留原输入标题，display 无工具', async () => {
   const s = setup(); try {
     const caller = createRouter(s.engine).createCaller({ owner: 'alice', engine: s.engine });
