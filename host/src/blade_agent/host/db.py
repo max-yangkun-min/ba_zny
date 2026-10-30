@@ -134,7 +134,7 @@ def _alembic_config(url: str):
     server_dir = _alembic_dir()
     cfg = Config(str(server_dir / "alembic.ini"))
     cfg.set_main_option("script_location", str(server_dir / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", url)
+    cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
     cfg.attributes["configure_logger"] = False
     return cfg
 
@@ -255,7 +255,7 @@ def _run_alembic_upgrade(url: str) -> None:
     server_dir = _alembic_dir()
     cfg = Config(str(server_dir / "alembic.ini"))
     cfg.set_main_option("script_location", str(server_dir / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", url)
+    cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
 
     if not url.startswith("postgresql"):
         command.upgrade(cfg, "head")

@@ -448,3 +448,29 @@ def test_restored_legacy_database_invalidates_current_ready_marker(
     )
     db.get_sessionmaker(path)
     _assert_no_drift(path)
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["empty", "legacy"])
+def test_percent_path_prepares_and_reopens_without_drift(tmp_path, legacy):
+    folder = tmp_path / "sales%2026"
+    folder.mkdir()
+    path = folder / "sessions.db"
+    if legacy:
+        _legacy(path)
+    db.prepare_sqlite_schema(path)
+    _assert_no_drift(path)
+    before = _snapshot(path)
+    db.dispose_all()
+    db.prepare_sqlite_schema(path)
+    assert _snapshot(path) == before
+
+
+def test_percent_encoded_database_url_survives_both_config_paths(monkeypatch):
+    url = "postgresql+psycopg://user:p%25ss@localhost/db%20name"
+    assert db._alembic_config(url).get_main_option("sqlalchemy.url") == url
+    captured = []
+    monkeypatch.setattr(command, "upgrade", lambda cfg, revision: captured.append(cfg.get_main_option("sqlalchemy.url")))
+    # Use the non-PG driver branch to inspect its config without opening a database.
+    other_url = "dm+dmPython://user:p%25ss@localhost/db"
+    db._run_alembic_upgrade(other_url)
+    assert captured == [other_url]
