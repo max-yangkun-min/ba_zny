@@ -27,7 +27,7 @@ it("uses ws on HTTP, authenticates explicitly, and waits for registration", asyn
     const ready = vi.fn(); const waiting = s.provider.ready().then(ready)
     s.socket.open()
     expect(s.socket.protocols).toEqual(["blade-rpc", "blade-bearer.b3duZXItdG9rZW4"])
-    expect(s.socket.sent[0]?.params).toEqual({ providerId: "pa-main", capability: "source-secret-123456" })
+    expect(s.socket.sent[0]?.params).toEqual({ providerId: "pa-main", capability: "source-secret-123456", tools: [{ name: "publish", inputSchema: { type: "object" } }] })
     expect(ready).not.toHaveBeenCalled()
     s.socket.receive({ id: "register", result: { registered: true } }); await waiting
     s.socket.receive({ id: "list", method: "tools/list", params: {} })
@@ -61,12 +61,13 @@ it("publishes the declared structured output contract for Code Mode discovery", 
   const outputSchema = { type: "object", properties: { count: { type: "integer" } }, required: ["count"] }
   const client = new BladeClient({ baseUrl: "http://ba.internal:8020", token: "owner-token", tokenStorage: "memory" })
   const provider = client.connectToolProvider({ providerId: "market", capability: "source-secret-123456", tools: [{
-    name: "daily", inputSchema: { type: "object" }, outputSchema,
+    name: "daily", inputSchema: { type: "object" }, outputSchema, annotations: { idempotentHint: true },
     handler: async () => ({ content: [], structuredContent: { count: 1 } }),
   }] })
   try {
     const socket = Socket.instances[0]!
     socket.open(); socket.receive({ id: "register", result: { registered: true } })
+    expect(socket.sent[0]?.params?.tools).toEqual([expect.objectContaining({ name: "daily", outputSchema, annotations: { idempotentHint: true } })])
     await provider.ready()
     socket.receive({ id: "list", method: "tools/list", params: {} })
     expect(socket.sent.at(-1)?.result?.tools?.[0]?.outputSchema).toEqual(outputSchema)

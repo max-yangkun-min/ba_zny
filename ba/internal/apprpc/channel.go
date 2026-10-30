@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -37,6 +38,15 @@ type RPCError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
 }
+
+func (e *RPCError) Error() string { return e.Message }
+func (e *RPCError) Unwrap() error {
+	if e.Code == -32002 {
+		return ErrOffline
+	}
+	return nil
+}
+
 type relay struct {
 	Message  Message `json:"message"`
 	Reply    string  `json:"reply,omitempty"`
@@ -74,30 +84,90 @@ func key(user, provider, capability string) string {
 	return prefix + hex.EncodeToString(sum[:])
 }
 
-// Call never retries: publishing may already have caused a business side effect.
+// Only declared idempotent tools may be repeated after uncertain delivery.
 func (g *Gateway) Call(ctx context.Context, user, provider, capability, method string, params any, output any) error {
 	if user == "" || !ValidProvider(provider) || capability == "" {
 		return ErrOffline
 	}
-	if _, bounded := ctx.Deadline(); !bounded {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 25*time.Second)
-		defer cancel()
-	}
-	route, err := g.redis.Get(ctx, key(user, provider, capability)).Result()
+	ctx, cancel := context.WithTimeout(ctx, 150*time.Second)
+	defer cancel()
+	data, err := json.Marshal(params)
 	if err != nil {
-		return ErrOffline
+		return err
 	}
+	var call struct {
+		Name string `json:"name"`
+	}
+	if method == "tools/call" {
+		_ = json.Unmarshal(data, &call)
+	}
+	retrying := false
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if g.ctx.Err() != nil {
+			return ErrOffline
+		}
+		registry := key(user, provider, capability)
+		route, routeErr := g.redis.Get(ctx, registry).Result()
+		online := routeErr == nil
+		var catalog mcp.ListToolsResult
+		raw, catalogErr := g.redis.Get(ctx, registry+":catalog").Result()
+		if catalogErr == nil {
+			if json.Unmarshal([]byte(raw), &catalog) != nil {
+				return ErrOffline
+			}
+			if method == "tools/list" {
+				return json.Unmarshal([]byte(raw), output)
+			}
+		} else if !errors.Is(catalogErr, redis.Nil) {
+			return ErrOffline
+		}
+		if !online && catalogErr != nil {
+			return ErrOffline
+		}
+		retryable := false
+		for _, tool := range catalog.Tools {
+			if tool != nil && tool.Name == call.Name && tool.Annotations != nil && tool.Annotations.IdempotentHint {
+				retryable = true
+			}
+		}
+		if retrying && !retryable {
+			return err
+		}
+		if !online && !retryable {
+			return ErrOffline
+		}
+		if online {
+			attempt, stop := context.WithTimeout(ctx, 25*time.Second)
+			err = g.callRoute(attempt, route, method, data, output)
+			stop()
+			if err == nil || !retryable || (!errors.Is(err, ErrOffline) && !errors.Is(err, context.DeadlineExceeded)) {
+				return err
+			}
+			retrying = true
+		}
+		timer := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-g.ctx.Done():
+			timer.Stop()
+			return ErrOffline
+		case <-timer.C:
+		}
+	}
+}
+
+func (g *Gateway) callRoute(ctx context.Context, route, method string, data json.RawMessage, output any) error {
 	id := uuid.NewString()
 	reply := prefix + "reply:" + id
 	sub := g.redis.Subscribe(ctx, reply)
 	defer sub.Close()
-	if _, err = sub.Receive(ctx); err != nil {
+	if _, err := sub.Receive(ctx); err != nil {
 		return ErrOffline
-	}
-	data, err := json.Marshal(params)
-	if err != nil {
-		return err
 	}
 	deadline, _ := ctx.Deadline()
 	req := relay{Message: Message{JSONRPC: "2.0", ID: id, Method: method, Params: data}, Reply: reply, Deadline: deadline.UnixMilli()}
@@ -126,7 +196,7 @@ func (g *Gateway) Call(ctx context.Context, user, provider, capability, method s
 			return ErrOffline
 		}
 		if wire.Error != nil {
-			return errors.New(wire.Error.Message)
+			return wire.Error
 		}
 		return json.Unmarshal(wire.Result, output)
 	}
@@ -149,7 +219,7 @@ func (p *peer) close() {
 }
 func (p *peer) call(ctx context.Context, m Message) Message {
 	response := func(message string) Message {
-		return Message{JSONRPC: "2.0", ID: m.ID, Error: &RPCError{-32000, message}}
+		return Message{JSONRPC: "2.0", ID: m.ID, Error: &RPCError{-32002, message}}
 	}
 	if ctx.Err() != nil {
 		return response("应用工具调用已取消或超时")
@@ -239,14 +309,15 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var registration struct {
-		ProviderID string `json:"providerId"`
-		Capability string `json:"capability"`
+		ProviderID string      `json:"providerId"`
+		Capability string      `json:"capability"`
+		Tools      []*mcp.Tool `json:"tools"`
 	}
 	if first.JSONRPC != "2.0" || first.ID == "" || first.Method != "provider/register" || json.Unmarshal(first.Params, &registration) != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	err = session.Register(ctx, "provider", user, registration.ProviderID, registration.Capability)
+	err = session.Register(ctx, "provider", user, registration.ProviderID, registration.Capability, registration.Tools)
 	cancel()
 	response := Message{JSONRPC: "2.0", ID: first.ID, Result: json.RawMessage(`{"registered":true}`)}
 	if err != nil {

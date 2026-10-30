@@ -18,6 +18,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/zishang520/socket.io/servers/socket/v3"
 )
 
@@ -575,9 +576,10 @@ func (a *applicationConnection) control(u *applicationUser, frame applicationFra
 		return map[string]bool{"ok": true}, nil
 	case "tool/register":
 		var input struct {
-			Handle     string `json:"handle"`
-			Provider   string `json:"providerId"`
-			Capability string `json:"capability"`
+			Handle     string      `json:"handle"`
+			Provider   string      `json:"providerId"`
+			Capability string      `json:"capability"`
+			Tools      []*mcp.Tool `json:"tools"`
 		}
 		if json.Unmarshal(frame.Params, &input) != nil || !apprpc.ValidProvider(input.Handle) {
 			return nil, errors.New("工具来源无效")
@@ -590,7 +592,7 @@ func (a *applicationConnection) control(u *applicationUser, frame applicationFra
 		}
 		a.providers[input.Handle] = frame.User
 		a.mu.Unlock()
-		if err := a.rpc.Register(ctx, input.Handle, u.identity.UserID, input.Provider, input.Capability); err != nil {
+		if err := a.rpc.Register(ctx, input.Handle, u.identity.UserID, input.Provider, input.Capability, input.Tools); err != nil {
 			a.mu.Lock()
 			delete(a.providers, input.Handle)
 			a.mu.Unlock()

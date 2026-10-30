@@ -24,14 +24,14 @@ func TestSharedSessionRoutesSameProviderByUserAndRejectsForeignResults(t *testin
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	for _, user := range []string{"alice", "bob"} {
-		if err := session.Register(ctx, user, user, "provider", capability); err != nil {
+		if err := session.Register(ctx, user, user, "provider", capability, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if connections, sources := gateway.ConnectionStats(); connections != 1 || sources != 2 {
 		t.Fatalf("connections=%d sources=%d", connections, sources)
 	}
-	if session.Register(ctx, "duplicate", "alice", "provider", capability) == nil {
+	if session.Register(ctx, "duplicate", "alice", "provider", capability, nil) == nil {
 		t.Fatal("duplicate source accepted")
 	}
 	done := make(chan error, 1)
@@ -96,7 +96,7 @@ func TestSharedSessionWriteFailureAndSourceCancellation(t *testing.T) {
 			defer session.Close()
 			defer releaseWrite()
 			for _, user := range []string{"alice", "bob"} {
-				if err := session.Register(ctx, user, user, "provider", capability); err != nil {
+				if err := session.Register(ctx, user, user, "provider", capability, nil); err != nil {
 					t.Fatal(err)
 				}
 			}

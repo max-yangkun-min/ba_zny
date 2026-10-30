@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -72,7 +73,10 @@ func (g *Gateway) NewSession(send func(string, Message) error) (*Session, error)
 	return s, nil
 }
 
-func (s *Session) Register(ctx context.Context, handle, user, provider, capability string) error {
+// Definitions survive a brief disconnect but never grant a live route.
+var registerSource = redis.NewScript(`if redis.call('EXISTS',KEYS[1])==1 then return 0 end redis.call('SET',KEYS[1],ARGV[1],'EX',ARGV[2]) if ARGV[3]~='' then redis.call('SET',KEYS[2],ARGV[3],'EX',ARGV[2]*4) else redis.call('DEL',KEYS[2]) end return 1`)
+
+func (s *Session) Register(ctx context.Context, handle, user, provider, capability string, tools []*mcp.Tool) error {
 	if handle == "" || user == "" || !ValidProvider(provider) || len(capability) < 16 || len(capability) > 4096 {
 		return errors.New("应用工具来源无效")
 	}
@@ -80,6 +84,9 @@ func (s *Session) Register(ctx context.Context, handle, user, provider, capabili
 	defer s.operations.Unlock()
 	if s.ctx.Err() != nil {
 		return ErrOffline
+	}
+	if len(tools) > 256 {
+		return errors.New("应用工具数量超过上限")
 	}
 	registry := key(user, provider, capability)
 	// Each handle and user/provider/capability source has one owner.
@@ -92,6 +99,10 @@ func (s *Session) Register(ctx context.Context, handle, user, provider, capabili
 	}
 	s.mu.Unlock()
 	route := uuid.NewString()
+	encoded, err := json.Marshal(mcp.ListToolsResult{Tools: tools})
+	if err != nil || len(encoded) > 2<<20 {
+		return errors.New("应用工具定义不可用或超过上限")
+	}
 	channel := prefix + "route:" + route
 	ready := make(chan struct{})
 	s.mu.Lock()
@@ -116,8 +127,12 @@ func (s *Session) Register(ctx context.Context, handle, user, provider, capabili
 	s.routes[channel] = item
 	s.mu.Unlock()
 	// Install the local route before publishing its registry key to other gateways.
-	ok, err := s.gateway.redis.SetNX(ctx, registry, route, lease).Result()
-	if err != nil || !ok {
+	catalog := ""
+	if tools != nil {
+		catalog = string(encoded)
+	}
+	ok, err := registerSource.Run(ctx, s.gateway.redis, []string{registry, registry + ":catalog"}, route, int(lease.Seconds()), catalog).Int()
+	if err != nil || ok != 1 {
 		s.unregister(item)
 		return errors.New("该应用来源已有连接，请等待旧连接关闭后重试")
 	}
@@ -207,7 +222,7 @@ func (s *Session) relay() {
 			select {
 			case item.slots <- struct{}{}:
 			default:
-				s.publish(input, Message{JSONRPC: "2.0", ID: input.Message.ID, Error: &RPCError{-32000, "应用工具调用繁忙"}})
+				s.publish(input, Message{JSONRPC: "2.0", ID: input.Message.ID, Error: &RPCError{-32002, "应用工具调用繁忙"}})
 				continue
 			}
 			ctx, cancel := context.WithDeadline(item.ctx, time.UnixMilli(input.Deadline))
@@ -237,7 +252,7 @@ func (s *Session) publish(input relay, m Message) {
 	_ = s.gateway.redis.Publish(ctx, input.Reply, raw).Err()
 }
 
-var renewMany = redis.NewScript(`local lost={} for i,key in ipairs(KEYS) do if redis.call('GET',key)==ARGV[i+1] then redis.call('EXPIRE',key,ARGV[1]) else table.insert(lost,key) end end return lost`)
+var renewMany = redis.NewScript(`local lost={} for i,key in ipairs(KEYS) do if redis.call('GET',key)==ARGV[i+1] then redis.call('EXPIRE',key,ARGV[1]) redis.call('EXPIRE',key..':catalog',ARGV[1]*4) else table.insert(lost,key) end end return lost`)
 
 func (s *Session) heartbeat() {
 	tick := time.NewTicker(15 * time.Second)

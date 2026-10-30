@@ -498,7 +498,7 @@ label: string | undefined
 operations: ConnectorCapability[] | undefined
 permission_template: { id: string; name: string; source: string; } | undefined
 permissions: ConnectorPermission[] | undefined
-phase: "user" | "disconnected" | "app" | "app_ready" | "permissions" | "expired" | "ready"
+phase: "user" | "disconnected" | "authorization_required" | "connected" | "app" | "app_ready" | "permissions" | "expired" | "ready"
 provider: "feishu" | "qq-mail" | "netease-mail" | undefined
 push_identity: { platform: "feishu" | "email"; connection_id: string; app_id?: string; } | undefined
 reference_scope: { connection_id: string; app_id?: string; } | undefined
@@ -1100,6 +1100,7 @@ providers: { name: string; authorize_url: string; }[]
 ## `ProviderTool` (interface)
 
 ```ts
+annotations: { idempotentHint?: boolean; } | undefined
 description: string | undefined
 handler: (arguments_: Record<string, unknown>, context: { sessionId: string; signal: AbortSignal; executionId?: string; requestId?: string; toolCallId?: string; }) => Promise<ProviderToolResult>
 inputSchema: Record<string, unknown>

@@ -6,6 +6,8 @@ export interface ProviderTool {
   description?: string
   inputSchema: Record<string, unknown>
   outputSchema?: Record<string, unknown>
+  /** Allows transport retries with identical arguments after uncertain delivery. */
+  annotations?: { idempotentHint?: boolean }
   handler: (arguments_: Record<string, unknown>, context: { sessionId: string; signal: AbortSignal; executionId?: string; requestId?: string; toolCallId?: string }) => Promise<ProviderToolResult>
 }
 export interface ProviderToolResult {
@@ -93,7 +95,7 @@ export class ToolProvider {
     this.registrationTimer = setTimeout(() => { if (this.socket === socket) { this.fail(new Error("Tool provider registration timed out")); socket.close() } }, 15_000)
     socket.addEventListener("open", () => {
       if (this.socket !== socket) return
-      socket.send(JSON.stringify({ jsonrpc: "2.0", id: "register", method: "provider/register", params: { providerId: this.options.providerId, capability: this.options.capability } }))
+      socket.send(JSON.stringify({ jsonrpc: "2.0", id: "register", method: "provider/register", params: { providerId: this.options.providerId, capability: this.options.capability, tools: this.definitions() } }))
     })
     socket.addEventListener("message", event => {
       if (this.socket !== socket || typeof event.data !== "string") return
@@ -110,6 +112,9 @@ export class ToolProvider {
   private schedule(): void {
     if (this.disposed) return
     this.timer = setTimeout(() => this.open(), Math.min(10_000, 500 * 2 ** Math.min(this.attempts++, 5)))
+  }
+  private definitions() {
+    return this.options.tools.map(({ name, description, inputSchema, outputSchema, annotations }) => ({ name, description, inputSchema, ...(outputSchema ? { outputSchema } : {}), ...(annotations ? { annotations } : {}) }))
   }
   private async receive(socket: WebSocket, text: string): Promise<void> {
     const message = JSON.parse(text) as Wire
@@ -133,7 +138,7 @@ export class ToolProvider {
     let response: Wire = { jsonrpc: "2.0", id: message.id }
     try {
       if (message.method === "tools/list") {
-        response.result = { tools: this.options.tools.map(({ name, description, inputSchema, outputSchema }) => ({ name, description, inputSchema, ...(outputSchema ? { outputSchema } : {}) })) }
+        response.result = { tools: this.definitions() }
       } else if (message.method === "tools/call") {
         const params = message.params
         const tool = this.options.tools.find(t => t.name === params?.name)
