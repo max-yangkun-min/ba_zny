@@ -367,6 +367,10 @@ export class Store {
   async reset(owner: string) {
     const files = this.all<{ id: string }>('SELECT id FROM files WHERE owner=?', owner);
     const main = this.transaction(() => {
+      // Pending commands have never attempted delivery; uncertain/sent may have run.
+      this.run(`UPDATE channel_events SET status='cancelled',reason='助手已重置，旧投递已取消'
+        WHERE owner=? AND push_source IS NOT NULL AND (status='pending' OR (status='routed' AND batch_key IN
+          (SELECT id FROM commands WHERE owner=? AND status='pending')))`, owner, owner);
       this.run('DELETE FROM tool_receipts WHERE conversation_id IN (SELECT id FROM conversations WHERE owner=?)', owner);
       this.run('UPDATE connector_authorizations SET expires=0 WHERE owner=?', owner);
       for (const table of [ 'activity_steps', 'activity_publications', 'activity_runs', 'activity_threads', 'proactive_state', 'goal_action_tasks', 'goal_actions', 'goal_events', 'goals', 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
@@ -568,9 +572,9 @@ export class Store {
     return this.all<{ owner: string }>(`SELECT DISTINCT owner FROM channel_events
       WHERE push_source IS NOT NULL AND status='pending' AND owner IS NOT NULL`).map(r => r.owner);
   }
-  markPushesRouted(ids: number[], batchKey: string, reason: string) {
+  markPushesRouted(ids: number[], commandId: string, reason: string) {
     for (const id of ids) {
-      this.run("UPDATE channel_events SET status='routed',batch_key=?,reason=? WHERE id=?", batchKey, reason, id);
+      this.run("UPDATE channel_events SET status='routed',batch_key=?,reason=? WHERE id=?", commandId, reason, id);
     }
   }
   channelEvents(owner: string, limit = 200): ChannelEventView[] {

@@ -700,6 +700,36 @@ test('a user that existed before the grants schema is backed off exactly once', 
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('重置只取消未尝试投递的外部事件，保留已投递记录、他人队列和去重', async () => {
+  const { app, engine, store, cleanup } = await makeApp([{ id: 'u1', name: '用户一' }, { id: 'u2', name: '用户二' }]);
+  try {
+    const first = store.createPushToken('u1', '');
+    const second = store.createPushToken('u2', '');
+    const push = (token: string, source: string) => app.inject({ method: 'POST', url: `/api/push/${token}`, payload: body({ source, message_id: source }) });
+    for (const source of ['queued', 'sent', 'uncertain']) await push(first.token, source);
+    await push(second.token, 'other');
+    routePending(store, engine);
+    for (const status of ['sent', 'uncertain']) {
+      store.run('UPDATE commands SET status=? WHERE id=(SELECT batch_key FROM channel_events WHERE owner=? AND push_source=?)', status, 'u1', status);
+    }
+    await push(first.token, 'not-yet-queued');
+    assert.equal(store.channelEvents('u1').find(e => e.pushSource === 'queued')?.status, 'routed');
+    assert.equal(store.channelEvents('u1').find(e => e.pushSource === 'not-yet-queued')?.status, 'pending');
+    await store.reset('u1');
+    const events = new Map(store.channelEvents('u1').map(e => [e.pushSource, e]));
+    for (const source of ['queued', 'not-yet-queued']) {
+      assert.equal(events.get(source)?.status, 'cancelled');
+      assert.match(events.get(source)?.reason ?? '', /重置/);
+    }
+    for (const source of ['sent', 'uncertain']) assert.equal(events.get(source)?.status, 'routed');
+    assert.equal(store.get<{ n: number }>('SELECT count(*) n FROM commands WHERE owner=?', 'u1')?.n, 0);
+    assert.equal(store.channelEvents('u2')[0].status, 'routed');
+    assert.ok(store.get('SELECT id FROM commands WHERE owner=?', 'u2'));
+    assert.deepEqual((await push(first.token, 'queued')).json(), { stored: 0, duplicates: 1, skipped: 0 });
+    assert.equal(store.pendingPushes('u1').length, 0);
+  } finally { await cleanup(); }
+});
+
 
 test('含空字符的推送返回明确 400，不成功写入截断内容', async () => {
   const { app, store, cleanup } = await makeApp([{ id: 'u1', name: '用户一' }]);

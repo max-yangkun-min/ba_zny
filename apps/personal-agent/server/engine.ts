@@ -142,8 +142,8 @@ export class Engine {
       for (const turn of planPushes(owner, conversationId, pending)) {
         if (!this.store.conversation(conversationId)) continue;
         this.store.transaction(() => {
-          this.store.markPushesRouted(turn.eventIds, turn.batchKey, `外部推送：${turn.source}`);
           const commandId = this.store.command(owner, conversationId, 'instruction', { content: turn.notice, pushSource: turn.source, contextAttachments: turn.contextAttachments });
+          this.store.markPushesRouted(turn.eventIds, commandId, `外部推送：${turn.source}`);
           // Name the activity from its events like user input; the push source
           // is an internal ID and stays only as the initial fallback title.
           const activityId = this.store.ledger.run(commandId)?.activity_id;

@@ -59,7 +59,7 @@ export interface ChannelEvent {
   createdAt: string;
 }
 export const CHANNEL_STATUS_LABELS: Record<string, string> = {
-  pending: '待处理', routed: '已排队', consumed: '已处理', dropped: '已忽略', failed: '失败',
+  pending: '待处理', routed: '已排队', cancelled: '已取消', consumed: '已处理', dropped: '已忽略', failed: '失败',
 };
 
 export const TASK_LABELS: Record<TaskStatus, string> = {
