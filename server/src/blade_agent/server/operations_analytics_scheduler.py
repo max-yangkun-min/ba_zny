@@ -59,13 +59,37 @@ class OperationsAnalyticsScheduler:
         analysis_end: datetime | None = None,
     ) -> str | None:
         batch = None
+        analyst_user_id = actor_user_id
         def acquire() -> None:
-            nonlocal batch
+            nonlocal batch, analyst_user_id
             batch = self.store.acquire_batch(
                 trigger_type, self.owner, now=now,
                 ba_version=self.ba_version, sandbox_version=self.sandbox_version,
                 analysis_start=analysis_start, analysis_end=analysis_end,
             )
+            if batch is None:
+                return
+            if analyst_user_id is None and self.analyst_user_id_resolver is not None:
+                analyst_user_id = self.analyst_user_id_resolver(trigger_type)
+            since = None
+            if trigger_type == "daily":
+                prior = self.store.latest_successful_batch()
+                if prior is not None:
+                    since = datetime.fromisoformat(str(prior.started_at))
+            if self.session_selector is not None:
+                try:
+                    try:
+                        selected = self.session_selector(trigger_type, since, analysis_start, analysis_end)
+                    except TypeError:
+                        selected = self.session_selector(trigger_type, since)
+                    self.store.set_session_count(str(batch.id), len(selected))
+                except Exception:
+                    logger.exception("operations analytics session selection failed")
+            else:
+                self.store.set_session_count(
+                    str(batch.id),
+                    len(self.store.select_session_ids(trigger_type=trigger_type, since=since, now=now, start=analysis_start, end=analysis_end)),
+                )
         try:
             await run_sync_cancellation_safe(acquire)
         except asyncio.CancelledError:
@@ -78,30 +102,8 @@ class OperationsAnalyticsScheduler:
         if batch is None:
             return None
         batch_id = str(batch.id)
-        analyst_user_id = actor_user_id
-        if analyst_user_id is None and self.analyst_user_id_resolver is not None:
-            analyst_user_id = self.analyst_user_id_resolver(trigger_type)
         if analyst_user_id is not None or self.analyst_user_id_resolver is not None:
             self._analyst_user_ids[batch_id] = analyst_user_id or ""
-        since = None
-        if trigger_type == "daily":
-            prior = self.store.latest_successful_batch()
-            if prior is not None:
-                since = datetime.fromisoformat(str(prior.started_at))
-        if self.session_selector is not None:
-            try:
-                try:
-                    selected = self.session_selector(trigger_type, since, analysis_start, analysis_end)
-                except TypeError:
-                    selected = self.session_selector(trigger_type, since)
-                self.store.set_session_count(batch_id, len(selected))
-            except Exception:
-                logger.exception("operations analytics session selection failed")
-        else:
-            self.store.set_session_count(
-                batch_id,
-                len(self.store.select_session_ids(trigger_type=trigger_type, since=since, now=now, start=analysis_start, end=analysis_end)),
-            )
         task = asyncio.create_task(self._run_batch(batch_id), name=f"ops-analytics:{batch_id}")
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -158,7 +160,7 @@ class OperationsAnalyticsScheduler:
 
     async def tick(self, now: datetime | None = None) -> None:
         current = now or _now()
-        settings = self.store.load_settings()
+        settings = await asyncio.to_thread(self.store.load_settings)
         if not bool(getattr(settings, "auto_enabled", False)):
             return
         run_at_utc = str(settings.run_at_utc)
@@ -169,7 +171,7 @@ class OperationsAnalyticsScheduler:
             return
         if current.hour != hour or current.minute != minute:
             return
-        prior = self.store.latest_successful_batch()
+        prior = await asyncio.to_thread(self.store.latest_successful_batch)
         if prior is not None and str(prior.started_at)[:16] == current.strftime("%Y-%m-%dT%H:%M"):
             return
         await self.trigger("daily", now=current)

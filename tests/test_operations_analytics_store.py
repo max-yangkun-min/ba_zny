@@ -230,3 +230,69 @@ def test_cancelled_trigger_waits_for_acquisition_and_releases_never_started_batc
     with store._sessionmaker() as session:
         batch = session.scalar(sa.select(OpsBatch))
         assert batch.status == "interrupted" and batch.lease_key is None
+
+
+def assert_concurrent_settings_creation(path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    import sqlalchemy as sa
+    from blade_agent.host.db_models import OpsSettings
+
+    stores = [OperationsAnalyticsStore(path), OperationsAnalyticsStore(path)]
+    engine = stores[0]._sessionmaker.kw['bind']
+    with engine.begin() as conn:
+        conn.execute(sa.delete(OpsSettings))
+    barrier = Barrier(2)
+
+    def pause_insert(_conn, _cursor, statement, _parameters, _context, _many):
+        if statement.lstrip().upper().startswith('INSERT INTO OPS_SETTINGS'):
+            barrier.wait(timeout=5)
+
+    sa.event.listen(engine, 'before_cursor_execute', pause_insert)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            rows = list(pool.map(lambda store: store.load_settings(), stores))
+        assert [(row.id, row.auto_enabled, row.run_at_utc) for row in rows] == [(1, False, '19:00')] * 2
+    finally:
+        sa.event.remove(engine, 'before_cursor_execute', pause_insert)
+    stores[0].save_settings(auto_enabled=True, run_at_utc='07:23')
+    statements = []
+    def record(_conn, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+    sa.event.listen(engine, 'before_cursor_execute', record)
+    try:
+        row = stores[1].load_settings()
+        assert row.auto_enabled and row.run_at_utc == '07:23'
+        assert all(statement.lstrip().upper().startswith('SELECT') for statement in statements)
+    finally:
+        sa.event.remove(engine, 'before_cursor_execute', record)
+
+
+def test_default_settings_creation_is_atomic_and_existing_settings_are_read_only(tmp_path):
+    assert_concurrent_settings_creation(tmp_path / 'sessions.db')
+
+
+def test_scheduler_database_work_stays_off_event_loop(tmp_path):
+    import asyncio
+    import threading
+    import sqlalchemy as sa
+
+    store = OperationsAnalyticsStore(tmp_path / 'sessions.db')
+    store.save_settings(auto_enabled=True, run_at_utc='19:00')
+    main_thread = threading.get_ident()
+    threads = []
+    def check(_conn, _cursor, _statement, _parameters, _context, _many):
+        threads.append(threading.get_ident())
+        assert threads[-1] != main_thread
+    engine = store._sessionmaker.kw['bind']
+    sa.event.listen(engine, 'before_cursor_execute', check)
+    async def scenario():
+        scheduler = OperationsAnalyticsScheduler(store, runner=lambda *_: None)
+        await scheduler.tick(datetime(2026, 10, 30, 19, 0, tzinfo=timezone.utc))
+        await asyncio.gather(*scheduler._tasks)
+        await scheduler.shutdown()
+    try:
+        asyncio.run(scenario())
+        assert threads
+    finally:
+        sa.event.remove(engine, 'before_cursor_execute', check)

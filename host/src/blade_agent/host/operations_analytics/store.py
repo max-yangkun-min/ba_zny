@@ -385,10 +385,12 @@ class OperationsAnalyticsStore:
         with self._sessionmaker() as session:
             row = session.scalar(sa.select(OpsSettings).order_by(OpsSettings.id.asc()))
             if row is None:
-                row = OpsSettings(id=1, auto_enabled=False, run_at_utc="19:00")
-                session.add(row)
+                session.execute(db.dialect_insert(session)(OpsSettings).values(
+                    id=1, auto_enabled=False, run_at_utc="19:00",
+                ).on_conflict_do_nothing(index_elements=[OpsSettings.id]))
                 session.commit()
-                session.refresh(row)
+                row = session.get(OpsSettings, 1)
+            assert row is not None
             return row
 
     def save_settings(self, *, auto_enabled: bool, run_at_utc: str) -> OpsSettings:

@@ -1132,3 +1132,9 @@ def test_pg_retires_template_columns_without_changing_active_solutions(tmp_path)
                 ).one()
                 == before
             )
+
+
+def test_pg_operations_settings_concurrent_initialization(tmp_path):
+    from tests.test_operations_analytics_store import assert_concurrent_settings_creation
+
+    assert_concurrent_settings_creation(tmp_path / 'ops-settings.db')
