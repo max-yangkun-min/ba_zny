@@ -216,6 +216,7 @@ async function loginWithBAOnce() {
   }
   const auth = await saveAuth(await response.json(), config.serverUrl);
   disconnect();
+  await queueScopeChange(() => reconcileAssistantContextOwner(config.serverUrl, auth.user?.id));
   reconnectDelay = RECONNECT_MIN_MS;
   await connect();
   notifySidePanelStateChanged();
@@ -258,6 +259,10 @@ async function refreshAuth(force = false) {
     const nextAuth = await saveAuth(payload, serverUrl);
     if (!isCurrent()) throw authRefreshSupersededError();
     disconnect();
+    await queueScopeChange(async () => {
+      if (isCurrent()) await reconcileAssistantContextOwner(serverUrl, nextAuth.user?.id);
+    });
+    if (!isCurrent()) throw authRefreshSupersededError();
     reconnectDelay = RECONNECT_MIN_MS;
     await connect();
     notifySidePanelStateChanged();
@@ -381,6 +386,28 @@ async function saveGroupAssistantContexts() {
   await chrome.storage.session.set({ groupAssistantContexts, tabToAssistantGroup });
 }
 
+async function reconcileAssistantContextOwner(serverUrl, userId) {
+  const owner = typeof userId === "string" && userId
+    ? JSON.stringify([normServerUrl(serverUrl), userId])
+    : null;
+  const { assistantContextOwner } = await chrome.storage.session.get(["assistantContextOwner"]);
+  if (owner && owner === assistantContextOwner) return;
+  await loadGroupAssistantContexts();
+  // A page group can be opened before the first authentication finishes.
+  const pending = Object.entries(groupAssistantContexts).filter(([, context]) => !context.sessionId);
+  await clearServerScopedSessionState();
+  if (pending.length) {
+    groupAssistantContexts = Object.fromEntries(pending);
+    for (const [, context] of pending) {
+      for (const tabId of context.tabIds || []) tabToAssistantGroup[tabId] = context.groupId;
+      setControlPaused(context.tabIds || [], false);
+    }
+    await saveGroupAssistantContexts();
+  }
+  if (owner) await chrome.storage.session.set({ assistantContextOwner: owner });
+  else await chrome.storage.session.remove(["assistantContextOwner"]);
+}
+
 async function clearServerScopedSessionState() {
   await loadBindings();
   await loadGroupAssistantContexts();
@@ -416,8 +443,17 @@ async function buildRegisterBindings() {
   const entries = [];
   const registeredGroups = new Set();
   const registeredTabs = new Set();
+  const registering = { ...bindings };
+  // New sessions become persistent bindings only after the server confirms ownership.
+  for (const key of pendingBindAcks.keys()) {
+    const separator = key.indexOf(":");
+    const tabId = Number(key.slice(0, separator));
+    const sessionId = key.slice(separator + 1);
+    const context = groupAssistantContexts[tabToAssistantGroup[tabId]];
+    if (context && (!context.sessionId || context.sessionId === sessionId)) registering[tabId] = sessionId;
+  }
 
-  for (const [tabIdText, sessionId] of Object.entries(bindings)) {
+  for (const [tabIdText, sessionId] of Object.entries(registering)) {
     const tabId = Number(tabIdText);
     const groupId = tabToAssistantGroup[tabId];
     const context = groupId !== undefined ? groupAssistantContexts[groupId] : null;
@@ -426,7 +462,7 @@ async function buildRegisterBindings() {
 
     let registerTabId = tabId;
     const activeTabId = Number(context?.activeTabId);
-    if (Number.isFinite(activeTabId) && bindings[activeTabId] === sessionId) {
+    if (Number.isFinite(activeTabId) && registering[activeTabId] === sessionId) {
       registerTabId = activeTabId;
     }
     if (registeredTabs.has(registerTabId)) {
@@ -724,7 +760,12 @@ async function connect() {
     } catch {
       return;
     }
+    if (ws !== socket) return;
     if (message.type === "auth_ok") {
+      await queueScopeChange(async () => {
+        if (ws === socket) await reconcileAssistantContextOwner(config.serverUrl, message.user_id);
+      });
+      if (ws !== socket) return;
       wsState = "connected";
       authedUser = message.user;
       reconnectDelay = RECONNECT_MIN_MS;
@@ -893,6 +934,10 @@ async function setLocalBinding(tabId, sessionId) {
     await updateGroupAssistantSession(owner.groupId, sessionId);
     owner = groupAssistantContexts[owner.groupId];
   }
+  if (owner && !owner.sessionId && pendingBindAcks.has(bindAckKey(tabId, sessionId))) {
+    await updateGroupAssistantSession(owner.groupId, sessionId);
+    owner = groupAssistantContexts[owner.groupId];
+  }
   if (!owner || owner.sessionId !== sessionId) return;
   bindings[tabId] = sessionId;
   await saveBindings();
@@ -951,7 +996,6 @@ async function bindSessionToTab(tabId, sessionId, tab = null) {
     await syncTabMembership(tabId);
   }
   const context = await ensureGroupAssistantContext(tab || { id: tabId });
-  await updateGroupAssistantSession(context.groupId, sessionId);
   const bindMsg = {
     type: "bind",
     tab_id: tabId,

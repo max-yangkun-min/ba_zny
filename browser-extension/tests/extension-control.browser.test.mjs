@@ -77,7 +77,7 @@ test("unpacked extension preserves conversation through native takeover and resu
       const m = JSON.parse(raw);
       wire.push(m);
       if (m.type === "auth")
-        s.send(JSON.stringify({ type: "auth_ok", user: { id: "test" } }));
+        s.send(JSON.stringify({ type: "auth_ok", user: "test", user_id: "test" }));
       if (m.type === "register")
         for (const b of m.bindings)
           s.send(

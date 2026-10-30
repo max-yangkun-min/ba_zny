@@ -34,6 +34,7 @@ test('pause fences later steps of an in-flight browser command and waits for it'
 
 test('background pause/resume retains session, reloads page and fails closed', async (t) => {
   const session = memory({
+    assistantContextOwner: JSON.stringify(['http://ba.test', 'test']),
     bindings: { 1: 'original', 2: 'original' },
     tabToAssistantGroup: { 1: 7, 2: 7 },
     groupAssistantContexts: { 7: { groupId: 7, sessionId: 'original', tabIds: [1, 2], activeTabId: 1 } },
@@ -89,7 +90,7 @@ test('background pause/resume retains session, reloads page and fails closed', a
     close() { this.readyState = 3; }
     send(text) {
       const message = JSON.parse(text); sent.push(message);
-      if (message.type === 'auth') queueMicrotask(() => this.onmessage({ data: JSON.stringify({ type: 'auth_ok', user: {} }) }));
+      if (message.type === 'auth') queueMicrotask(() => this.onmessage({ data: JSON.stringify({ type: 'auth_ok', user: 'test', user_id: 'test' }) }));
       if (message.type === 'register') for (const binding of message.bindings) queueMicrotask(() => this.onmessage({ data: JSON.stringify({ type: 'bound', tab_id: binding.tab_id, session_id: binding.session_id }) }));
       if (message.type === 'bind') queueMicrotask(() => this.onmessage({ data: JSON.stringify({ type: 'bound', tab_id: message.tab_id, session_id: message.session_id }) }));
     }
@@ -119,7 +120,7 @@ test('background pause/resume retains session, reloads page and fails closed', a
   assert.equal(sent.at(-1).code, 'control_paused');
   assert.ok(messages.some((m) => m.id === 2 && m.controlPaused));
   assert.equal((await call({ type: 'sidepanel:bindCurrentTab', sessionId: 'original' })).success, false);
-  await socket.onmessage({ data: JSON.stringify({ type: 'auth_ok', user: {} }) });
+  await socket.onmessage({ data: JSON.stringify({ type: 'auth_ok', user: 'test', user_id: 'test' }) });
   await execute(1); assert.equal(sent.at(-1).code, 'control_paused');
   await call({ type: 'sidepanel:logout' });
   assert.deepEqual(session.data.bindings, {});

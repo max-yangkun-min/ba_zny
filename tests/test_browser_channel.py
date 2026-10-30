@@ -442,6 +442,7 @@ def test_ws_auth_ok_and_status(harness) -> None:
     with harness.client.websocket_connect("/api/browser/ws") as ws:
         reply = _auth_ws(ws, harness.key)
         assert reply["type"] == "auth_ok"
+        assert reply["user_id"] == harness.user.id
         ws.send_json({"type": "bind", "tab_id": 7, "session_id": "sess-1"})
         assert ws.receive_json() == {"type": "bound", "tab_id": 7, "session_id": "sess-1"}
         ws.send_json({"type": "ping"})

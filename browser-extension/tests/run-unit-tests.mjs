@@ -15,6 +15,7 @@ const nodeTests = [
   "bg-actions-text.test.mjs",
   "bg-actions-upload.test.mjs",
   "bg-auth.test.mjs",
+  "bg-session-owner.test.mjs",
   "bg-cdp.test.mjs",
   "bg-connection.test.mjs",
   "bg-control.test.mjs",

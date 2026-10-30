@@ -476,8 +476,8 @@ assert.match(
 );
 assert.match(
   background,
-  /async function bindSessionToTab[\s\S]*ensureGroupAssistantContext[\s\S]*updateGroupAssistantSession[\s\S]*waitForServerBinding[\s\S]*(send\(bindMsg\)|connect\(\))/,
-  "background should persist group bindings and wait for server acknowledgement before returning from bind",
+  /async function bindSessionToTab[\s\S]*ensureGroupAssistantContext[\s\S]*waitForServerBinding[\s\S]*(send\(bindMsg\)|connect\(\))/,
+  "background should wait for server acknowledgement before returning from bind",
 );
 assert.match(
   background,

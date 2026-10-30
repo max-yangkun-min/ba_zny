@@ -141,7 +141,7 @@ async def browser_ws(websocket: WebSocket) -> None:
     client = manager.register_client(user_id, client_id, websocket.send_json, build_id)
 
     try:
-        await websocket.send_json({"type": "auth_ok", "user": username})
+        await websocket.send_json({"type": "auth_ok", "user": username, "user_id": user_id})
         logger.info("browser extension connected user=%s client=%s", username, client_id)
         while True:
             message = await websocket.receive_json()
