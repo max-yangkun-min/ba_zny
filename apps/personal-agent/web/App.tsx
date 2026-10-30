@@ -149,8 +149,11 @@ function Workspace({ user }: { user: Profile }) {
   const artifactPanel = usePanelRef();
   useLayoutEffect(() => {
     if (!fullArtifact || (narrow && !chatCollapsed)) {
-      artifactPanel.current?.collapse(); chatPanel.current?.resize("100%");
-      return;
+      let frame = requestAnimationFrame(() => {
+        artifactPanel.current?.collapse();
+        frame = requestAnimationFrame(() => chatPanel.current?.resize("100%"));
+      });
+      return () => cancelAnimationFrame(frame);
     }
     // Wait for the group ResizeObserver after the activity panel releases its space.
     let frame = requestAnimationFrame(() => {
@@ -166,10 +169,14 @@ function Workspace({ user }: { user: Profile }) {
     setPage('chat'); setMode('normal'); setPreview(null); setSelectedWork(null); setBrowser(null);
     setFullArtifact(file); setChatCollapsed(narrow);
   };
+  const closeArtifact = () => {
+    setFullArtifact(null);
+    setChatCollapsed(false);
+  };
   const browserOpen = page === 'chat' && !!browser && !fullArtifact;
   const panelOpen = page === 'chat' && showRight && !fullArtifact && !browserOpen;
   const openChat = () => {
-    setPage('chat'); setFullArtifact(null); setMode('normal');
+    setPage('chat'); closeArtifact(); setMode('normal');
     if (narrow) setShowRight(false);
   };
   const [quote, setQuote] = useState<UserMessage | null>(null);
@@ -440,8 +447,8 @@ function Workspace({ user }: { user: Profile }) {
   const otherCount = Math.max(0, activeTasks.length - (focused?.taskId ? 1 : 0));
   const activeNav = showSettings ? 'settings' : showSchedules ? 'schedules' : fullArtifact ? 'preview' : page;
   const navActive = (key: 'chat' | 'artifacts' | 'goals' | 'schedules' | 'settings') => activeNav === key || (key === 'artifacts' && activeNav === 'preview');
-  const openArtifacts = () => { setPage('artifacts'); setFullArtifact(null); };
-  const openGoals = () => startGoalTransition(() => { setPage('goals'); setFullArtifact(null); });
+  const openArtifacts = () => { setPage('artifacts'); closeArtifact(); };
+  const openGoals = () => startGoalTransition(() => { setPage('goals'); closeArtifact(); });
   const openSchedules = () => setShowSchedules(true);
   const openSettings = () => setShowSettings(true);
   const localDevice = localDesktop.data?.device;
@@ -529,7 +536,7 @@ function Workspace({ user }: { user: Profile }) {
     </ResizablePanel>
     <ResizableSeparator className="artifact-split-handle" aria-label="调整对话与产物宽度" hidden={!fullArtifact || chatCollapsed || narrow} onDraggingChange={setResizingArtifact} />
     <ResizablePanel id="artifact" panelRef={artifactPanel} defaultSize="62%" minSize={narrow ? '0%' : '320px'} collapsible collapsedSize="0%">
-      {fullArtifact && <FilePreview key={fullArtifact.id} file={fullArtifact} side chatCollapsed={chatCollapsed} onToggleChat={() => setChatCollapsed(value => !value)} onClose={() => setFullArtifact(null)} />}
+      {fullArtifact && <FilePreview key={fullArtifact.id} file={fullArtifact} side chatCollapsed={chatCollapsed} onToggleChat={() => setChatCollapsed(value => !value)} onClose={closeArtifact} />}
     </ResizablePanel>
     </ResizablePanelGroup>
     {page === 'artifacts' && <Suspense fallback={<div className="empty"><LoaderCircle className="spin" size={24} /><p>正在加载生成内容</p></div>}><Artifacts hidden={!!fullArtifact} onOpen={openArtifact} /></Suspense>}
