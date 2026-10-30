@@ -24,33 +24,59 @@ type limitedSummaryModel struct {
 	cancel    context.CancelFunc
 }
 
-type outputLimitedSummaryModel struct {
-	leaves []string
-	calls  int
-}
-
-func (m *outputLimitedSummaryModel) Complete(_ context.Context, req llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
-	m.calls++
-	content := req.Messages[1].(map[string]any)["content"].(string)
-	text := strings.TrimPrefix(strings.Split(content, "\n</conversation>")[0], "<conversation>\n")
-	if len([]rune(text)) > 1500 {
-		return llm.Message{Content: "半截摘要不能被采纳", FinishReason: "length"}, nil
-	}
-	if !strings.HasPrefix(text, "[早期对话摘要]") {
-		m.leaves = append(m.leaves, text)
-	}
-	return llm.Message{Content: "完整交接摘要", FinishReason: "stop"}, nil
-}
-
-func TestSummaryRecoversFromOutputTruncationWithoutAcceptingPartialText(t *testing.T) {
-	text := strings.Repeat("用户目标与已完成证据🧭", 600)
-	model := &outputLimitedSummaryModel{}
-	summary, err := summarize(context.Background(), model, llm.Request{}, text, summaryInstructions, 200000, 0)
-	if err != nil || summary != "完整交接摘要" {
-		t.Fatalf("summary=%q err=%v", summary, err)
-	}
-	if strings.Join(model.leaves, "") != text || model.calls <= 1 || model.calls > 32 {
-		t.Fatalf("source lost or retries unbounded: calls=%d", model.calls)
+func TestCompactionSummaryOutputBudget(t *testing.T) {
+	explicit := 16384
+	for _, tc := range []struct {
+		name, field string
+		window      int
+		configured  *int
+		extra       map[string]any
+		want        *int
+	}{
+		{name: "default-completions", field: "max_completion_tokens", window: 512000, want: new(131072)},
+		{name: "default-legacy", field: "max_tokens", window: 512000, want: new(131072)},
+		{name: "small-window", window: 2048, want: new(1024)},
+		{name: "configured", window: 512000, configured: &explicit, want: &explicit},
+		{name: "extra-override", window: 512000, extra: map[string]any{"max_tokens": 32768}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(workspace, "s1", ".blade", "history"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(workspace, "s1", "workspace"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			w, err := sessions.OpenWriter(workspace, "s1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			parent := ""
+			for _, row := range []struct{ id, role string }{{"u1", "user"}, {"a1", "assistant"}, {"u2", "user"}} {
+				message, _ := json.Marshal(map[string]string{"role": row.role, "content": "continue task"})
+				if _, err := w.Append(context.Background(), sessions.Entry{Kind: "message", ID: row.id, ParentID: parent, LoopName: "root", Message: message}); err != nil {
+					t.Fatal(err)
+				}
+				parent = row.id
+			}
+			model := &summaryModel{}
+			spec := serverapi.RunSpec{CompactionRatio: .75, Provider: serverapi.Provider{Model: "test", ContextWindow: tc.window, MaxTokens: tc.configured, MaxTokensField: tc.field}}
+			_, err = Run(context.Background(), workspace, "s1", parent, "manual", spec, serverapi.Credential{LLMExtraBody: tc.extra}, model, w, runner.Redis{})
+			if err != nil || model.calls != 1 {
+				t.Fatalf("calls=%d err=%v", model.calls, err)
+			}
+			got := model.request
+			if (got.MaxTokens == nil) != (tc.want == nil) || got.MaxTokens != nil && *got.MaxTokens != *tc.want {
+				t.Fatalf("output budget=%v want=%v", got.MaxTokens, tc.want)
+			}
+			if got.MaxTokensField != tc.field {
+				t.Fatalf("token field=%q want=%q", got.MaxTokensField, tc.field)
+			}
+			if tc.extra != nil && got.ExtraBody["max_tokens"] != 32768 {
+				t.Fatal("administrator override changed")
+			}
+		})
 	}
 }
 

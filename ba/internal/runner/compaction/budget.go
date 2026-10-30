@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
 // FitRequest is a model-local projection. Source history is never truncated;
@@ -140,8 +141,10 @@ func FitRequest(ctx context.Context, request llm.Request, window int, model Mode
 
 func summaryNeedsSplit(request llm.Request, text, instructions string, window int) bool {
 	output := min(4096, max(1, window/8))
-	if request.MaxTokens != nil && *request.MaxTokens > 0 {
-		output = min(output, *request.MaxTokens)
+	if configured := outputTokenBudget(serverapi.Provider{
+		MaxTokens: request.MaxTokens, MaxTokensField: request.MaxTokensField, ThinkingParams: request.ThinkingParams,
+	}, request.ExtraBody); configured > 0 {
+		output = configured
 	}
 	fixed := len([]rune(summarySystem+instructions))/2 + 128 + output
 	return len([]rune(text)) > max(512, (window-fixed)*2)

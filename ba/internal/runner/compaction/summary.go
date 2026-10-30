@@ -62,7 +62,7 @@ func summarize(ctx context.Context, model Model, request llm.Request, text, inst
 			return "", err
 		}
 		if answer.FinishReason == "length" {
-			return splitSummary(ctx, model, request, text, instructions, window, depth)
+			return "", errors.New("摘要达到输出上限，未完成整理")
 		}
 		if summary := strings.TrimSpace(answer.Content); summary != "" {
 			return summary, nil

@@ -65,3 +65,15 @@ func TestFitRequestDoesNotAddOutputLimitToOrdinaryProviderDefault(t *testing.T) 
 		t.Fatal("provider default output was silently capped")
 	}
 }
+
+func TestSummarySplitReservesActualOutputBudget(t *testing.T) {
+	for _, request := range []llm.Request{
+		{MaxTokens: new(131072)},
+		{ExtraBody: map[string]any{"max_tokens": 131072}},
+		{ThinkingParams: map[string]any{"max_completion_tokens": 131072}},
+	} {
+		if !summaryNeedsSplit(request, strings.Repeat("a", 160000), summaryInstructions, 200000) {
+			t.Fatal("input fits alone but not alongside the reserved summary output")
+		}
+	}
+}
