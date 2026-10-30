@@ -63,9 +63,9 @@ test('定时 worker 用原会话级 RPC 交付文字和实际执行会话附件�
 
 test('周期、七天有效期、续开与用户隔离',()=>{
  const s=setup(async()=>{throw new Error('unused');});try{
-  assert.throws(()=>s.engine.schedules.create('alice',{...input,cron:'* * * * *'},now),/半小时/);
+  assert.throws(()=>s.engine.schedules.create('alice',{...input,cron:'*/9 * * * *'},now),/10 分钟/);
   assert.throws(()=>s.engine.schedules.create('alice',{...input,cron:'0 0 1 1 *'},now),/没有执行/);
-  const task=s.engine.schedules.create('alice',input,now);const later=new Date(+now+86400000);
+  const task=s.engine.schedules.create('alice',{...input,cron:'*/10 * * * *'},now);const later=new Date(+now+86400000);
   assert.throws(()=>s.engine.schedules.get('bob',task.id),/不存在/);
   s.engine.schedules.update('alice',task.id,{title:'改标题'},later);assert.equal(s.engine.schedules.get('alice',task.id).expires_at,task.expires_at);
   s.engine.schedules.update('alice',task.id,{action:'stop'},later);s.engine.schedules.update('alice',task.id,{action:'start'},later);assert.equal(s.engine.schedules.get('alice',task.id).expires_at,task.expires_at);

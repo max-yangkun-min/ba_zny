@@ -25,7 +25,7 @@ export function ProactiveSettings({ isAdmin }: { isAdmin: boolean }) {
       <button className="secondary-button" disabled={save.isPending || !draft}>{save.isPending ? '正在保存…' : '保存免打扰设置'}</button>
     </form>
     {isAdmin && <form className="settings-form-card" onSubmit={event => { event.preventDefault(); configure.mutate(); }}>
-      <label>检查间隔（所有用户）<span className="proactive-hours"><input type="number" min="0.5" max="24" step="0.5" required disabled={!interval.data || configure.isPending} value={(minutes ?? interval.data?.intervalMinutes ?? 120) / 60} onChange={event => { setMinutes(Number(event.target.value) * 60); configure.reset(); }} /> 小时</span></label>
+      <label>检查间隔（所有用户）<span className="proactive-hours"><input type="number" min="10" max="1440" step="1" required disabled={!interval.data || configure.isPending} value={minutes ?? interval.data?.intervalMinutes ?? 120} onChange={event => { setMinutes(Number(event.target.value)); configure.reset(); }} /> 分钟</span></label>
       {interval.error && <p className="error" role="alert">{interval.error.message} <button type="button" onClick={() => void interval.refetch()}>重试</button></p>}
       {configure.error && <p className="error" role="alert">{configure.error.message}</p>}{configure.isSuccess && <p role="status">已保存</p>}
       <button className="secondary-button" disabled={!interval.data || configure.isPending || minutes === null}>{configure.isPending ? '正在保存…' : '保存检查间隔'}</button>

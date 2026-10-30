@@ -6,7 +6,7 @@ const clockTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 export const proactivePreferences = z.object({
   quietStart: clockTime.default('00:00'), quietEnd: clockTime.default('08:00'),
 }).strict();
-export const proactiveInterval = z.object({ intervalMinutes: z.number().int().min(30).max(1440) }).strict();
+export const proactiveInterval = z.object({ intervalMinutes: z.number().int().min(10).max(1440) }).strict();
 export const PROACTIVE_INTERVAL = 120 * 60_000;
 export class ProactiveSettings {
   constructor(private store: Store) {}

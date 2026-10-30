@@ -10,7 +10,7 @@ export function Schedules({ onArrange }: {onArrange:(text:string)=>void}) {
   const [confirmDelete,setConfirmDelete]=useState<string|null>(null);
   const list=useQuery({queryKey:['schedules'],queryFn:()=>api.schedules.list.query(),refetchInterval:10000});
   const action=useMutation({mutationFn:(input:{id:string;action:"stop"|"start"|"renew"|"delete"})=>api.schedules.update.mutate(input),onSuccess:()=>{setConfirmDelete(null);void cache.invalidateQueries({queryKey:['schedules']});}});
-  return <div className="schedule-list"><p>最密半小时一次，七天后自动停止。发现情况时，助手会处理并把结果发到聊天。</p>
+  return <div className="schedule-list"><p>最密10 分钟一次，七天后自动停止。发现情况时，助手会处理并把结果发到聊天。</p>
     <button className="secondary-button" onClick={()=>onArrange('我想新建或修改一个定时任务：')}>新建或修改定时任务</button>
     {list.isPending && <p>加载安排中…</p>}{list.error && <p role="alert">{list.error.message}</p>}{action.error && <p role="alert">{action.error.message}</p>}
     {!list.isPending && !list.data?.length && <p>还没有定时安排，直接告诉助手想做什么。</p>}

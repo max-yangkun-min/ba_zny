@@ -43,7 +43,7 @@ function validateTimes(input: Pick<ParsedScheduleInput, 'cron' | 'timezone'>, no
     const value = dates.next().toDate();
     if (value.toISOString() >= expires) break;
     first ??= value.toISOString();
-    if (previous !== undefined && value.getTime() - previous < 1800000) throw new ScheduleError('BAD_REQUEST', '执行间隔至少半小时');
+    if (previous !== undefined && value.getTime() - previous < 600000) throw new ScheduleError('BAD_REQUEST', '执行间隔至少10 分钟');
     previous = value.getTime();
   }
   if (!first) throw new ScheduleError('BAD_REQUEST', '七天有效期内没有执行时间，请调整安排');
