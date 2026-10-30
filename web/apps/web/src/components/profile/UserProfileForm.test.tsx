@@ -136,6 +136,23 @@ describe("共享用户资料表单", () => {
 })
 
 describe("Auth 配置的问卷", () => {
+  it.each([0, 5, 9])("仅回答偏好 %s 时按实际旧资料回显", (effort) => {
+    const initial = createUserProfileFormValue({
+      work_identity: [], primary_goal: [], coding_experience: null, result_preference: null,
+      response_effort: effort,
+      questionnaire: { revision: "new", definition: { enabled: true, title: "新问卷", description: "", questions: [] } },
+    })
+    renderForm(initial)
+    if (effort === 5) {
+      expect(initial.previous).toBeNull()
+      expect(container.textContent).not.toContain("之前填写的资料")
+    } else {
+      expect(initial.previous).toMatchObject({ "回答速度与质量偏好": effort })
+      expect(container.textContent).toContain("之前填写的资料")
+      expect(container.textContent).toContain(String(effort))
+    }
+  })
+
   it("显示配置的问题与品牌，将答案绑定到同一份定义", () => {
     const initial = createUserProfileFormValue({ work_identity: [], primary_goal: [], coding_experience: null, result_preference: null, response_effort: 5, questionnaire: { revision: "revision-one", definition: { enabled: true, title: "欢迎使用 {product_name}", description: "自定义说明", questions: [{ id: "department", kind: "multiple", title: "你属于哪个部门？", options: ["审计", "风控"], prompt_label: "所属部门", prompt_hint: "只供智能体理解的内部说明", help_text: "请按实际工作填写", allow_other: false }] } } })
     renderForm(initial)

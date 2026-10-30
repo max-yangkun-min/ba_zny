@@ -63,7 +63,7 @@ export function createUserProfileFormValue(
   if (!previousMatches) for (const question of questionnaire?.definition.questions ?? []) {
     if (question.kind === "scale") answers[question.id] = 5
   }
-  const legacy = profile && (profile.work_identity.length || profile.primary_goal.length || profile.coding_experience || profile.result_preference)
+  const legacy = profile && (profile.work_identity.length || profile.primary_goal.length || profile.coding_experience || profile.result_preference || normalizeResponseEffort(profile.response_effort) !== DEFAULT_RESPONSE_EFFORT)
     ? { "工作类型": profile.work_identity, "主要工作内容": profile.primary_goal, "写代码情况": profile.coding_experience, "结果偏好": profile.result_preference, "回答速度与质量偏好": profile.response_effort } : null
   return {
     questionnaire,
