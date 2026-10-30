@@ -16,21 +16,21 @@ func oldRemovalBinding(t *testing.T, b *Broker, id pluginconfig.Identity) {
 	t.Helper()
 	fakeSW(t, b, nil)
 	enable(t, b, id)
-	c, state, err := b.read(context.Background(), id)
+	c, state, err := b.Read(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	state.AppID, state.AccountLabel, state.CatalogRevision = "old-app", "old-label", "old-directory"
 	state.Capabilities = []string{"bot_send", "docs_old"}
 	state.OperationCapabilities = map[string]string{"docs_old": "docs_old"}
-	if err := b.save(context.Background(), id, c, state, state.AccountLabel); err != nil {
+	if err := b.Save(context.Background(), id, c, state, state.AccountLabel); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func assertRemovedBinding(t *testing.T, b *Broker, id pluginconfig.Identity, view View) {
 	t.Helper()
-	c, s, err := b.read(context.Background(), id)
+	c, s, err := b.Read(context.Background(), id)
 	if err != nil || c.Status != "disconnected" || c.AccountLabel != "" || c.VerifiedAt != "" || s.Enabled || s.ConnectionID != "" || s.AppID != "" || s.AccountLabel != "" || s.CatalogRevision != "" || len(s.Capabilities) != 0 || len(s.OperationCapabilities) != 0 || s.PAT != "sk-blade-v3-alice" {
 		t.Fatal("old binding was not fully cleared", c, s, err)
 	}
@@ -87,7 +87,7 @@ func TestRemoveClearsOwnedBindingAndExplicitReconnectUsesFreshID(t *testing.T) {
 	if _, err = b.Authorize(ctx, id, "auth:digest", "", Action{Action: "app"}); err != nil {
 		t.Fatal(err)
 	}
-	_, state, err := b.read(ctx, id)
+	_, state, err := b.Read(ctx, id)
 	if err != nil || created.Load() != 1 || state.ConnectionID != "sw-new" || state.AppID != "new-app" || state.Enabled || len(state.Capabilities) != 0 || state.PAT != "sk-blade-v3-alice" || state.OperationCapabilities["docs_old"] != "" {
 		t.Fatal("reconnect inherited old authority or lost its PAT", state, err)
 	}
@@ -158,11 +158,11 @@ func TestRemovalFailureKeepsBindingAndUnknownOutcomeRetriesOriginalID(t *testing
 					connection.Close()
 				}
 			})
-			before, _, _ := b.read(context.Background(), id)
+			before, _, _ := b.Read(context.Background(), id)
 			if _, err := b.Authorize(context.Background(), id, "auth:digest", "", Action{Action: "remove", ExpectedConnectionID: "sw-alice"}); err == nil {
 				t.Fatal("unconfirmed removal cleared local authority")
 			}
-			after, state, err := b.read(context.Background(), id)
+			after, state, err := b.Read(context.Background(), id)
 			if err != nil || after.Revision != before.Revision || !state.Enabled || state.AppID != "old-app" || state.ConnectionID != "sw-alice" || len(state.Capabilities) != 2 || len(state.OperationCapabilities) != 1 {
 				t.Fatal("failure changed local binding", state, err)
 			}
@@ -190,18 +190,18 @@ func TestLateRemoveCannotClearNewBinding(t *testing.T) {
 		done <- err
 	}()
 	<-entered
-	c, _, err := b.read(context.Background(), id)
+	c, _, err := b.Read(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = b.save(context.Background(), id, c, &State{ConnectionID: "sw-new", AppID: "new-app", PAT: "sk-blade-v3-alice", Enabled: true, Capabilities: []string{"bot_send"}}, "new-label"); err != nil {
+	if err = b.Save(context.Background(), id, c, &State{ConnectionID: "sw-new", AppID: "new-app", PAT: "sk-blade-v3-alice", Enabled: true, Capabilities: []string{"bot_send"}}, "new-label"); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
 	if err := <-done; !errors.Is(err, pluginconfig.ErrConflict) {
 		t.Fatal("late removal overwrote a new binding", err)
 	}
-	_, state, err := b.read(context.Background(), id)
+	_, state, err := b.Read(context.Background(), id)
 	if err != nil || state.ConnectionID != "sw-new" || state.AppID != "new-app" || !state.Enabled {
 		t.Fatal("new binding was lost", state, err)
 	}

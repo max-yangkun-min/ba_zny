@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/blade-hq/blade-agent/ba/internal/host/feishu"
+	"github.com/blade-hq/blade-agent/ba/internal/host/managedconnectors"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
@@ -27,7 +27,7 @@ type pluginFileService struct {
 	mu              sync.Mutex
 	grants          map[string]*pluginFileGrant
 	Origin          string
-	ManagedBroker   *feishu.Broker
+	ManagedBrokers  map[string]*managedconnectors.Broker
 	ManagedIdentity func(context.Context, string) (pluginconfig.Identity, error)
 	Resolve         func(context.Context, string) (*workspace.PinnedRoot, error)
 }
@@ -104,7 +104,7 @@ func (s *pluginFileService) Begin(ctx context.Context, id sessionmcp.Identity, a
 		}
 	}
 	if admitted.ManagedArtifactFiles {
-		if admitted.Plugin != feishu.Name || s.ManagedBroker == nil || s.ManagedIdentity == nil {
+		if s.ManagedBrokers[admitted.Plugin] == nil || s.ManagedIdentity == nil {
 			c.Close()
 			return nil, errors.New("托管文件传输暂不可用")
 		}
@@ -112,7 +112,7 @@ func (s *pluginFileService) Begin(ctx context.Context, id sessionmcp.Identity, a
 			c.output = path.Join("plugin-output", c.callID, request.Write)
 		}
 		context.AfterFunc(callCtx, c.Close)
-		return &managedArtifactCall{pluginFileCall: c, request: request}, nil
+		return &managedArtifactCall{pluginFileCall: c, request: request, broker: s.ManagedBrokers[admitted.Plugin]}, nil
 	}
 	expires, _ := callCtx.Deadline()
 	grant := func(operation, name string) map[string]any {

@@ -12,7 +12,7 @@ import { proactivePreferences, proactiveInterval } from './proactive-settings.js
 import { ScheduleError } from './schedules.js';
 import { availableModels, REASONING_LEVELS } from './model-settings.js';
 import { QuestionError } from './questions.js';
-import { currentManagedAuthorization, FEISHU_CONNECTOR, managedPushEndpoints } from './managed-push.js';
+import { currentManagedAuthorization, managedPushIdentity, matchesPushIdentity, managedPushEndpoints } from './managed-push.js';
 import { titleInput } from './title-input.js';
 
 export interface Context { owner?: string; engine: Engine }
@@ -42,16 +42,17 @@ async function questionResult<T>(action: () => T): Promise<Awaited<T>> {
 export function createRouter(engine: Engine) {
   return t.router({
     devices: authenticated.query(({ ctx }) => listDevices(engine.blade.client(ctx.owner))),
-    connectorDeviceAuthorization: authenticated.query(async ({ ctx }) => {
-      return engine.blade.client(ctx.owner).connectors.authorization('connector.builtin.feishu');
+    connectorDeviceAuthorization: authenticated.input(z.object({ name: connectorName })).query(async ({ ctx, input }) => {
+      return engine.blade.client(ctx.owner).connectors.authorization(input.name);
     }),
-    connectorAuthorizationPlan: authenticated.input(z.object({ capabilities: z.array(z.string().max(100)).max(512) })).mutation(async ({ ctx, input }) => {
-      return engine.blade.client(ctx.owner).connectors.authorizationPlan('connector.builtin.feishu', input.capabilities);
+    connectorAuthorizationPlan: authenticated.input(z.object({ name: connectorName, capabilities: z.array(z.string().max(100)).max(512) })).mutation(async ({ ctx, input }) => {
+      return engine.blade.client(ctx.owner).connectors.authorizationPlan(input.name, input.capabilities);
     }),
-    connectorDiagnostics: authenticated.query(async ({ ctx }) => {
-      return engine.blade.client(ctx.owner).connectors.diagnostics('connector.builtin.feishu');
+    connectorDiagnostics: authenticated.input(z.object({ name: connectorName })).query(async ({ ctx, input }) => {
+      return engine.blade.client(ctx.owner).connectors.diagnostics(input.name);
     }),
     authorizeDeviceConnector: authenticated.input(z.object({
+      name: connectorName,
       messageId: z.uuid().optional(),
       action: z.enum(['authorize', 'permissions', 'app', 'user', 'poll', 'finish', 'bind', 'cancel', 'check', 'pause', 'resume', 'remove']),
       expected_connection_id: z.string().min(1).max(200).optional(),
@@ -60,24 +61,26 @@ export function createRouter(engine: Engine) {
       enable: z.boolean().optional(),
     })).mutation(async ({ ctx, input }) => {
       const client = engine.blade.client(ctx.owner);
-      const name = FEISHU_CONNECTOR;
+      const name = input.name;
       if(input.messageId) {
         const required=await assertCardAuthorization(engine,ctx.owner,input.messageId,input.action==='authorize'||input.action==='permissions');
+        if ((engine.store.get<{name:string}>('SELECT name FROM connector_cards WHERE message_id=?',input.messageId))?.name !== name) throw new TRPCError({code:"BAD_REQUEST",message:"授权任务不属于此连接器"});
         input.expected_connection_id=required.connection_id;
         if(input.action==='authorize' || input.action==='permissions') input.capabilities=JSON.parse(required.capabilities);
       }
 
       if (input.action === 'bind') {
-        // Subscription setup is independent of user-reading authorization and
-        // BA enablement. SW checks the actual bot receiving capability.
+        // 订阅绑定独立于本人读取授权与 BA 启用，由 SW 核验接收能力。
         if (!engine.config.publicUrl) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: '请先由管理员配置 PA 对外地址。' });
-        const current = await currentManagedAuthorization(engine,ctx.owner);
-        if (!current?.connection_id || current.error) throw new TRPCError({code:'PRECONDITION_FAILED',message:'请先确认当前飞书连接后再接入助手消息。'});
+        const current = await currentManagedAuthorization(engine,ctx.owner,name);
+        const identity = managedPushIdentity(current);
+        if (!current?.connection_id || current.error || !identity) throw new TRPCError({code:'PRECONDITION_FAILED',message:'请先确认当前连接后再接入助手消息。'});
         if (current.subscription_state==='paused') throw new TRPCError({code:'PRECONDITION_FAILED',message:'向助手推送已暂停，请先在连接器中恢复后再更新地址。'});
-        const dedicated = engine.store.ensureManagedPushToken(ctx.owner,current.connection_id);
+        if (input.expected_connection_id && input.expected_connection_id !== current.connection_id) throw new TRPCError({code:'CONFLICT',message:'连接已变化，请刷新后重试'});
+        const dedicated = engine.store.ensureManagedPushToken(ctx.owner,current.connection_id,name,identity.platform);
         const token = dedicated.token;
         const bound = await client.connectors.authorize(name, 'bind', `${engine.config.publicUrl.replace(/\/$/, '')}/api/push/${token}`);
-        if (bound.connection_id!==current.connection_id) throw new TRPCError({code:'CONFLICT',message:'飞书连接已变化，请刷新并重试绑定。'});
+        if (bound.connection_id!==current.connection_id || (!bound.error && (!managedPushIdentity(bound) || !matchesPushIdentity(identity,managedPushIdentity(bound)!)))) throw new TRPCError({code:'CONFLICT',message:'连接已变化，请刷新并重试绑定。'});
         if (!bound.error && bound.delivery_bound && bound.subscription_state!=='paused') engine.store.markManagedPushBound(ctx.owner,current.connection_id,dedicated.id);
         return bound;
       }
@@ -344,20 +347,20 @@ export function createRouter(engine: Engine) {
       return { id: created.id, label: created.label, createdAt: created.createdAt, token: created.token, url: pushUrl(engine, created.token) };
     }),
     rotatePushToken: authenticated.input(z.object({ tokenId: z.uuid() })).mutation(({ ctx, input }) => {
-      if(engine.store.managedPushToken(ctx.owner,input.tokenId)) throw new TRPCError({code:'FORBIDDEN',message:'此地址由飞书连接器统一管理，请到连接器中操作。'});
+      if(engine.store.managedPushToken(ctx.owner,input.tokenId)) throw new TRPCError({code:'FORBIDDEN',message:'此地址由连接器统一管理，请到连接器中操作。'});
       const rotated = engine.store.rotatePushToken(ctx.owner, input.tokenId);
       if (!rotated) throw new TRPCError({ code: 'NOT_FOUND', message: '推送地址不存在' });
       engine.store.event(ctx.owner);
       return { id: input.tokenId, token: rotated.token, url: pushUrl(engine, rotated.token) };
     }),
     setPushTokenEnabled: authenticated.input(z.object({ tokenId: z.uuid(), enabled: z.boolean() })).mutation(({ ctx, input }) => {
-      if(engine.store.managedPushToken(ctx.owner,input.tokenId)) throw new TRPCError({code:'FORBIDDEN',message:'此地址由飞书连接器统一管理，请到连接器中操作。'});
+      if(engine.store.managedPushToken(ctx.owner,input.tokenId)) throw new TRPCError({code:'FORBIDDEN',message:'此地址由连接器统一管理，请到连接器中操作。'});
       if (!engine.store.enablePushToken(ctx.owner, input.tokenId, input.enabled)) throw new TRPCError({ code: 'NOT_FOUND', message: '推送地址不存在' });
       engine.store.event(ctx.owner);
       return { ok: true };
     }),
     deletePushToken: authenticated.input(z.object({ tokenId: z.uuid() })).mutation(({ ctx, input }) => {
-      if(engine.store.managedPushToken(ctx.owner,input.tokenId)) throw new TRPCError({code:'FORBIDDEN',message:'此地址由飞书连接器统一管理，请到连接器中操作。'});
+      if(engine.store.managedPushToken(ctx.owner,input.tokenId)) throw new TRPCError({code:'FORBIDDEN',message:'此地址由连接器统一管理，请到连接器中操作。'});
       if (!engine.store.deletePushToken(ctx.owner, input.tokenId)) throw new TRPCError({ code: 'NOT_FOUND', message: '推送地址不存在' });
       engine.store.event(ctx.owner);
       return { ok: true };

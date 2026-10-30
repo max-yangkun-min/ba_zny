@@ -1009,3 +1009,12 @@ BA 桌面使用同源 `/api/auth/sdk/desktop-session` 建立自身 cookie 会话
 `auth.login()` 仍是普通浏览器的弹窗登录，不负责本机监听。
 
 飞书初始授权的 `permission_template` 标明官方推荐清单来源；`permissions` 可包含尚无 SW 操作的推荐权限。`ConnectorPermission.template/category_name` 用于展示清单，`app_status` 与 `user_status` 分别表示应用开通和本人同意；未知不等于拒绝，也不能据此断言企业免审。授权范围不等于工具实现范围。
+
+
+`client.llm`（`LlmResource`）提供单次 `chat.completions.create` 调用，输入 `ChatCompletionRequest`、返回 `ChatCompletion`；返回的工具调用只作为数据交给调用方处理。
+
+## 托管连接契约
+
+`client.connectors` 的连接声明支持 `browser`、`device`、`managed`。`browser` 仍在用户沙盒打开登录页；`managed` 表示由部署绑定的 SW 管理认证，包内 url 为空，不要调用 `startBrowserAuthorization`。通过 `authorize(name, "authorize")` 与 `authorization(name)` 获取 SW 公共连接状态；管理页面在后续交付中消费 `authorization_url`，不会将 PAT 传入页面。
+
+`push_identity` 是 SW 提供的公开事件身份，`reference_scope` 用于保留查询或文件来源，均不含凭据。飞书继续携带 app_id，邮箱只有 connection_id；不要替旧引用补当前来源，也不要为邮箱虚构应用编号。文件仍用鉴权的 `uploadFile` / `downloadFile`，不能直接请求 SW 或采信任意下载 URL。邮箱当前只交付通道与类型，品牌包、授权页面、共享连接 UI 及 PA 推送随后续任务切换。

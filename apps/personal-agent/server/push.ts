@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Engine } from './engine.js';
 import { PUSH_CONTEXT_DATA_BYTES, pushDataBytes, pushEventData } from './push-delivery.js';
 import { toInboundEvent } from './event-payload.js';
-import { currentManagedAuthorization, managedPushState } from './managed-push.js';
+import { currentManagedAuthorization, managedPushState, managedPushIdentity, matchesPushIdentity } from './managed-push.js';
 
 export function registerPush(app: FastifyInstance, engine: Engine) {
   app.post<{ Params: { token: string } }>('/api/push/:token', async (request, reply) => {
@@ -18,11 +18,13 @@ export function registerPush(app: FastifyInstance, engine: Engine) {
     const list = 'events' in parsed.data ? parsed.data.events : [parsed.data];
     const managed = engine.store.managedPushToken(token.owner,token.id);
     if (managed) {
-      const current = await currentManagedAuthorization(engine,token.owner);
+      const current = await currentManagedAuthorization(engine,token.owner,managed.connector_name);
       const state = managedPushState(current,managed.connection_id,Boolean(managed.bound));
-      if(state==='disconnected') return reply.code(410).send({error:'此飞书连接已移除或更换'});
-      if(state!=='enabled') return reply.code(503).send({error:state==='paused'?'向助手推送已暂停，请稍后重试':'飞书连接状态待核验，请稍后重试'});
-      if(list.some(item=>item && (item.platform!=='feishu' || item.connection_id!==managed.connection_id || !current?.app_id || item.app_id!==current.app_id))) return reply.code(400).send({error:'事件不属于此飞书连接'});
+      if(state==='disconnected') { engine.store.deleteManagedPushToken(token.owner,managed.connection_id); return reply.code(410).send({error:'此连接已移除或更换'}); }
+      if(state!=='enabled') return reply.code(503).send({error:state==='paused'?'向助手推送已暂停，请稍后重试':'连接状态待核验，请稍后重试'});
+      const identity = managedPushIdentity(current);
+      if (!identity || identity.platform !== managed.platform) return reply.code(503).send({error:'连接身份待核验，请稍后重试'});
+      if(list.some(item=>item && !matchesPushIdentity(identity,item))) return reply.code(400).send({error:'事件不属于此连接'});
     }
     try {
       let stored = 0;

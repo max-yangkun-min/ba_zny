@@ -37,3 +37,5 @@ export { TopicAssetSubmitDialog, useTopicAssetSubmissionAccess } from "./compone
 export type { TopicAssetSubmitDialogProps } from "./components/TopicAssetSubmitDialog"
 
 export { DeviceConnection } from "./components/DeviceConnection"
+
+export { ConnectorConnection } from "./components/ConnectorConnection"

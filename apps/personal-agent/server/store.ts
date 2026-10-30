@@ -285,6 +285,12 @@ export class Store {
         this.run('UPDATE proactive_state SET next_at=next_at+?', 90 * 60_000);
       });
     }
+    // 旧记录全部来自飞书。仅补缺失列，保留 token、bound、enabled 与暂停意图。
+    const managedColumns = this.db.prepare('PRAGMA table_info(managed_push_tokens)').all() as {name:string}[];
+    this.transaction(() => {
+      if (!managedColumns.some(c => c.name === 'connector_name')) this.db.exec("ALTER TABLE managed_push_tokens ADD COLUMN connector_name TEXT NOT NULL DEFAULT 'connector.builtin.feishu'");
+      if (!managedColumns.some(c => c.name === 'platform')) this.db.exec("ALTER TABLE managed_push_tokens ADD COLUMN platform TEXT NOT NULL DEFAULT 'feishu'");
+    });
     this.work = new WorkStore(this);
     this.ledger = new Ledger(this);
     this.changes.setMaxListeners(0);
@@ -625,21 +631,21 @@ export class Store {
   deletePushToken(owner: string, tokenId: string): boolean {
     return Number(this.run('DELETE FROM push_tokens WHERE id=? AND owner=? AND NOT EXISTS(SELECT 1 FROM managed_push_tokens m WHERE m.owner=push_tokens.owner AND m.token_id=push_tokens.id)', tokenId, owner).changes) > 0;
   }
-  managedPushToken(owner: string, tokenId: string): { connection_id: string; bound: number } | undefined {
-    return this.get<{connection_id:string;bound:number}>('SELECT connection_id,bound FROM managed_push_tokens WHERE owner=? AND token_id=?',owner,tokenId);
+  managedPushToken(owner: string, tokenId: string): { connection_id: string; bound: number; connector_name: string; platform: string } | undefined {
+    return this.get<{connection_id:string;bound:number;connector_name:string;platform:string}>('SELECT connection_id,bound,connector_name,platform FROM managed_push_tokens WHERE owner=? AND token_id=?',owner,tokenId);
   }
-  ensureManagedPushToken(owner: string, connectionId: string) {
-    if (!connectionId) throw new Error('请先关联飞书连接');
+  ensureManagedPushToken(owner: string, connectionId: string, connectorName: string, platform: string) {
+    if (!connectionId) throw new Error('请先关联当前连接');
     return this.transaction(() => {
-      const row=this.get<{id:string;token_secret:string;label:string;created_at:string}>('SELECT p.id,p.token_secret,p.label,p.created_at FROM managed_push_tokens m JOIN push_tokens p ON p.owner=m.owner AND p.id=m.token_id WHERE m.owner=? AND m.connection_id=?',owner,connectionId);
+      const row=this.get<{id:string;token_secret:string;label:string;created_at:string;connector_name:string;platform:string}>('SELECT p.id,p.token_secret,p.label,p.created_at,m.connector_name,m.platform FROM managed_push_tokens m JOIN push_tokens p ON p.owner=m.owner AND p.id=m.token_id WHERE m.owner=? AND m.connection_id=?',owner,connectionId);
+      if (row && (row.connector_name !== connectorName || row.platform !== platform)) throw new Error('连接绑定身份不一致，请刷新后重试');
       const existing = row ? {id:row.id,token:row.token_secret ? this.decrypt(row.token_secret) : '',label:row.label,createdAt:row.created_at} : undefined;
       if (existing) {
-        if (!existing.token) throw new Error('飞书专用地址暂不可用，请检查凭据存储');
-        this.run('UPDATE push_tokens SET enabled=1 WHERE id=? AND owner=?',existing.id,owner);
+        if (!existing.token) throw new Error('连接专用地址暂不可用，请检查凭据存储');
         return existing;
       }
-      const created = this.createPushToken(owner,'飞书机器人');
-      this.run('INSERT INTO managed_push_tokens(owner,connection_id,token_id) VALUES(?,?,?)',owner,connectionId,created.id);
+      const created = this.createPushToken(owner,'连接器消息');
+      this.run('INSERT INTO managed_push_tokens(owner,connection_id,token_id,connector_name,platform) VALUES(?,?,?,?,?)',owner,connectionId,created.id,connectorName,platform);
       return created;
     });
   }
@@ -652,14 +658,14 @@ export class Store {
     if (changed) this.event(owner,'push');
     return changed;
   }
-  pushTokens(owner: string): { id: string; label: string; enabled: boolean; createdAt: string; lastUsedAt: string | null; token: string; managed: boolean; source: 'user'|'connector'; connector_name?: string; connection_id?: string; bound?: boolean }[] {
-    return this.all<any>('SELECT p.id,p.label,p.enabled,p.created_at,p.last_used_at,p.token_secret,m.connection_id,m.bound FROM push_tokens p LEFT JOIN managed_push_tokens m ON m.owner=p.owner AND m.token_id=p.id WHERE p.owner=? ORDER BY p.created_at DESC', owner)
+  pushTokens(owner: string): { id: string; label: string; enabled: boolean; createdAt: string; lastUsedAt: string | null; token: string; managed: boolean; source: 'user'|'connector'; connector_name?: string; platform?: string; connection_id?: string; bound?: boolean }[] {
+    return this.all<any>('SELECT p.id,p.label,p.enabled,p.created_at,p.last_used_at,p.token_secret,m.connection_id,m.bound,m.connector_name,m.platform FROM push_tokens p LEFT JOIN managed_push_tokens m ON m.owner=p.owner AND m.token_id=p.id WHERE p.owner=? ORDER BY p.created_at DESC', owner)
       .map(r => ({
         id: r.id as string, label: r.label as string, enabled: Boolean(r.enabled),
         createdAt: r.created_at as string, lastUsedAt: (r.last_used_at as string | null) ?? null,
         token: r.token_secret ? this.decrypt(r.token_secret as string) : '',
         managed: Boolean(r.connection_id), source: r.connection_id ? 'connector' as const : 'user' as const,
-        ...(r.connection_id ? {connector_name:'connector.builtin.feishu',connection_id:r.connection_id as string,bound:Boolean(r.bound)} : {}),
+        ...(r.connection_id ? {connector_name:r.connector_name as string,platform:r.platform as string,connection_id:r.connection_id as string,bound:Boolean(r.bound)} : {}),
       }));
   }
   pushTokenOwner(token: string): { id: string; owner: string } | undefined {

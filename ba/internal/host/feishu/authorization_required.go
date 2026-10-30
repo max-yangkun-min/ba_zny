@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/blade-hq/blade-agent/ba/internal/host/managedconnectors"
 	"net/url"
 )
 
@@ -32,8 +33,8 @@ func (e *capabilityAuthorizationRequired) ConnectorAuthorization() map[string]an
 
 // SW owns exact scopes and whether consent is possible. Local activation alone
 // is not evidence that a Feishu permission is missing.
-func (b *Broker) operationRecovery(ctx context.Context, s *State, tool, capability string) error {
-	_, plan, err := b.SuperWork.request(ctx, "POST", "/v1/connections/"+url.PathEscape(s.ConnectionID)+"/authorization-plans", s.PAT, map[string]any{"capabilities": []string{capability}})
+func (b *policy) operationRecovery(ctx context.Context, s *managedconnectors.State, tool, capability string) error {
+	_, plan, err := b.SuperWork.Request(ctx, "POST", "/v1/connections/"+url.PathEscape(s.ConnectionID)+"/authorization-plans", s.PAT, map[string]any{"capabilities": []string{capability}})
 	if err != nil {
 		return errors.New("本操作尚未在此助手启用，无法核实飞书权限；请在连接器设置重新检查，暂不生成授权二维码")
 	}

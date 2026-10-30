@@ -8,9 +8,10 @@ import (
 	"errors"
 	"hash"
 	"io"
+	"os"
 	"path"
 
-	"github.com/blade-hq/blade-agent/ba/internal/host/feishu"
+	"github.com/blade-hq/blade-agent/ba/internal/host/managedconnectors"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -24,14 +25,14 @@ type artifactReference struct {
 func parseArtifactReference(value any) (artifactReference, error) {
 	var scope artifactReference
 	raw, err := json.Marshal(value)
-	if err != nil || json.Unmarshal(raw, &scope) != nil || scope.ConnectionID == "" || scope.AppID == "" {
+	if err != nil || json.Unmarshal(raw, &scope) != nil || scope.ConnectionID == "" {
 		return scope, errors.New("文件操作需要原始reference_scope，不能给旧标识补当前来源")
 	}
 	return scope, nil
 }
 
 func (s *pluginFileService) CheckArtifactRequest(_ context.Context, _ sessionmcp.Identity, admitted sessionmcp.Admission, args map[string]any, request sessionmcp.FileRequest) error {
-	if admitted.Plugin != feishu.Name || s.ManagedBroker == nil || s.ManagedIdentity == nil {
+	if s.ManagedBrokers[admitted.Plugin] == nil || s.ManagedIdentity == nil {
 		return errors.New("托管文件传输暂不可用")
 	}
 	scope, err := parseArtifactReference(args["reference_scope"])
@@ -39,7 +40,7 @@ func (s *pluginFileService) CheckArtifactRequest(_ context.Context, _ sessionmcp
 		return err
 	}
 	binding := admitted.PublicBinding
-	if binding == nil || binding.AppID == "" {
+	if binding == nil || (s.ManagedBrokers[admitted.Plugin].RequireApp() && binding.AppID == "") {
 		return errors.New("当前应用身份未知，请刷新连接状态后再传输文件")
 	}
 	if scope.ConnectionID != binding.ConnectionID || scope.AppID != binding.AppID {
@@ -62,6 +63,7 @@ func (s *pluginFileService) CheckArtifactRequest(_ context.Context, _ sessionmcp
 type managedArtifactCall struct {
 	*pluginFileCall
 	request sessionmcp.FileRequest
+	broker  *managedconnectors.Broker
 }
 
 func (c *managedArtifactCall) Prepare(tool *mcp.Tool, args map[string]any) (map[string]any, error) {
@@ -99,7 +101,7 @@ func (c *managedArtifactCall) Prepare(tool *mcp.Tool, args map[string]any) (map[
 		return nil, err
 	}
 	defer file.Close()
-	artifact, err := c.service.ManagedBroker.UploadArtifact(c.ctx, id, "", path.Base(c.request.Read[0]), requestID, file, info.Size())
+	artifact, err := c.broker.UploadArtifact(c.ctx, id, "", path.Base(c.request.Read[0]), requestID, file, info.Size())
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +145,7 @@ func (c *managedArtifactCall) Complete(result *mcp.CallToolResult) error {
 			Size       *int64 `json:"size"`
 		} `json:"data"`
 	}
-	if json.Unmarshal(raw, &envelope) != nil || !envelope.OK || envelope.Data.ArtifactID == "" || len(envelope.Data.SHA256) != 64 || envelope.Data.Size == nil || *envelope.Data.Size < 0 || *envelope.Data.Size > feishu.ArtifactLimit {
+	if json.Unmarshal(raw, &envelope) != nil || !envelope.OK || envelope.Data.ArtifactID == "" || len(envelope.Data.SHA256) != 64 || envelope.Data.Size == nil || *envelope.Data.Size < 0 || *envelope.Data.Size > c.broker.DownloadLimit() {
 		return errors.New("工具未返回可验证的文件产物")
 	}
 	expected, err := hex.DecodeString(envelope.Data.SHA256)
@@ -159,7 +161,7 @@ func (c *managedArtifactCall) Complete(result *mcp.CallToolResult) error {
 	if err != nil {
 		return err
 	}
-	file, err := c.service.ManagedBroker.DownloadArtifact(c.ctx, id, "", envelope.Data.ArtifactID)
+	file, err := c.broker.DownloadArtifact(c.ctx, id, "", envelope.Data.ArtifactID)
 	if err != nil {
 		return err
 	}
@@ -170,11 +172,24 @@ func (c *managedArtifactCall) Complete(result *mcp.CallToolResult) error {
 	if file.Size >= 0 && file.Size != *envelope.Data.Size {
 		return errors.New("文件大小与产物记录不一致")
 	}
-	bounded := &boundedPluginReader{reader: file.Body, ctx: c.ctx, remaining: feishu.ArtifactLimit}
+	bounded := &boundedPluginReader{reader: file.Body, ctx: c.ctx, remaining: c.broker.DownloadLimit()}
 	verified := &artifactVerifyReader{reader: bounded, digest: sha256.New(), expected: hex.EncodeToString(expected), expectedSize: *envelope.Data.Size}
-	if err = c.resolver.WriteFileReader(c.ctx, c.id.UserID, c.id.SessionID, c.output, verified); err != nil {
+	// 先完整校验再发布，复用工作区上传的换名与排他创建，重试不重复读取网络流。
+	spool, err := os.CreateTemp("", "ba-managed-download-*")
+	if err != nil {
 		return err
 	}
+	defer os.Remove(spool.Name())
+	defer spool.Close()
+	if _, err = io.Copy(spool, verified); err != nil {
+		return err
+	}
+	selected, _, err := createUniqueWorkspaceFile(c.ctx, c.resolver, c.id.UserID, c.id.SessionID, c.output, spool)
+	if err != nil {
+		return err
+	}
+	c.output = selected
+
 	c.artifact = map[string]any{"file_path": c.output, "title": path.Base(c.output), "content_type": workspace.ContentType(c.output), "size": bounded.size, "content": ""}
 	return nil
 }

@@ -15,7 +15,7 @@ export function ConnectorAuthorizationCard({ messageId, card }: { messageId: str
   const recovery = view.data?.authorizationRequired === true;
   const manual=view.data?.mode==='manual';
   const manualURL = (() => { try { const url=new URL(view.data?.manualURL||''); return url.protocol==='https:' && url.hostname==='open.feishu.cn' && !url.port && !url.username && !url.password && /^\/app(?:\/[^/]+\/auth)?$/.test(url.pathname) ? url.href : undefined; } catch { return undefined; } })();
-  const verify = useMutation({mutationFn:()=>api.authorizeDeviceConnector.mutate({messageId,action:'check'}),onSuccess:async()=>{await changed();}});
+  const verify = useMutation({mutationFn:()=>api.authorizeDeviceConnector.mutate({name:card.name,messageId,action:'check'}),onSuccess:async()=>{await changed();}});
   const complete = useMutation({ mutationFn: () => api.completeConnectorCard.mutate({ messageId }), onSuccess: async () => {
     setOpen(false);
     await Promise.all([view.refetch(), client.invalidateQueries({ queryKey: ['snapshot'] }), client.invalidateQueries({ queryKey: ['connectors'] })]);

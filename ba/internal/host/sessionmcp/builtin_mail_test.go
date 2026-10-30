@@ -3,13 +3,12 @@ package sessionmcp
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 )
 
-func TestBuiltinMailConnectorsAreSelfContainedAndPersonallyConfigured(t *testing.T) {
+func TestBuiltinMailConnectorsUseManagedBusinessOperations(t *testing.T) {
 	home := t.TempDir()
 	catalog := &LocalConnectors{BuiltinRoot: "../../../../builtin/connectors", CacheRoot: t.TempDir(), UserHome: func(context.Context, string) (string, error) { return home, nil }}
 	items, err := catalog.List(context.Background(), "alice")
@@ -23,25 +22,27 @@ func TestBuiltinMailConnectorsAreSelfContainedAndPersonallyConfigured(t *testing
 		}
 		found[item.Name] = true
 		pkg := item.Package
-		if pkg.Connector == nil || len(pkg.Connector.Operations) != 9 || len(pkg.Errors) != 0 {
+		if pkg.Connector == nil || len(pkg.Connector.Operations) != 11 || len(pkg.Errors) != 0 {
 			t.Fatalf("invalid mail connector: %+v", pkg)
 		}
-		if len(pkg.Connector.tools("mail", ConnectionPurpose)) != 3 || len(pkg.Connector.tools("mail", AgentPurpose)) != 9 {
+		if len(pkg.Connector.tools("mail", ConnectionPurpose)) != 3 || len(pkg.Connector.tools("mail", AgentPurpose)) != 11 {
 			t.Fatal("lifecycle leaked or tools missing")
 		}
-		if pkg.Servers["mail"].Type != "stdio" || pkg.Servers["mail"].Command != "python3" {
-			t.Fatal("mail must run in sandbox")
+		if pkg.Servers["mail"].Type != "streamable-http" || pkg.Servers["mail"].URL != "http://127.0.0.1:5130/mcp/mail" || pkg.Connector.Authorization.Type != "managed" {
+			t.Fatal("邮箱必须由部署绑定的 SW 托管")
 		}
 		contract, err := pluginconfig.LoadConnectorContract(item.Root)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if contract == nil || len(contract.Fields) != 2 || contract.Fields["authorization_code"].Scope != "personal" || !contract.Fields["authorization_code"].Secret || contract.Fields["email"].Scope != "personal" {
-			t.Fatalf("credentials missing: %+v", contract)
+		if contract != nil {
+			t.Fatalf("邮箱不应在 BA 收集凭据: %+v", contract)
 		}
-		if _, err := os.Stat(filepath.Join(item.Root, "server.py")); err != nil {
-			t.Fatal(err)
+		entries, err := os.ReadDir(item.Root)
+		if err != nil || len(entries) != 2 {
+			t.Fatal("品牌包只保留两个 JSON", entries, err)
 		}
+
 	}
 	if len(found) != 2 {
 		t.Fatalf("missing built-in mail connectors: %+v", items)

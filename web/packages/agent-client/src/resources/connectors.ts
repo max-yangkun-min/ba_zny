@@ -14,7 +14,7 @@ export interface ConnectorConnection {
 
 export interface AccountConnector {
   available?: boolean
-	 authorization?: { type: "browser" | "device"; url: string } | null
+	 authorization?: { type: "browser" | "device" | "managed"; url: string } | null
   name: string
   display_name: string
   operations: number
@@ -36,7 +36,7 @@ export interface ConnectorConnectionView {
   description?: string
 
   display_name?: string
-	 authorization?: { type: "browser" | "device"; url: string } | null
+	 authorization?: { type: "browser" | "device" | "managed"; url: string } | null
   name: string
   config: SessionPluginConfigState
   connection: ConnectorConnection
@@ -120,6 +120,10 @@ export interface ConnectorAuthorizationStep {
 }
 
 export interface ConnectorAuthorization {
+  provider?: "feishu" | "qq-mail" | "netease-mail"
+  /** Public identity from SW; never a credential or execution authority. */
+  push_identity?: { platform: "feishu" | "email"; connection_id: string; app_id?: string }
+  reference_scope?: { connection_id: string; app_id?: string }
   authorization_result?: {status:"waiting"|"complete"|"partial"|"incomplete";mode:"automatic"|"manual";capabilities:string[];missing_permissions:{scope:string;identity:"bot"|"user";status:string}[];next_action:string;manual_url?:string}
   permission_template?: { id: string; name: string; source: string }
   catalog_revision?: string
@@ -135,7 +139,7 @@ export interface ConnectorAuthorization {
   activation_pending?: boolean
   connection_id?: string
   revision?: number
-  phase: "disconnected" | "app" | "app_ready" | "permissions" | "user" | "expired" | "ready"
+  phase: "disconnected" | "authorization_required" | "connected" | "app" | "app_ready" | "permissions" | "user" | "expired" | "ready"
   authorization_url?: string
   /** Unix seconds. */
   expires_at?: number
@@ -216,7 +220,7 @@ export interface ConnectorArtifact {
   sha256: string
   content_type: string
   expires_at?: number
-  reference_scope: { connection_id: string; app_id: string }
+  reference_scope: { connection_id: string; app_id?: string }
   /** Authenticated same-origin path; use downloadFile rather than a public URL. */
   download_path: string
 }

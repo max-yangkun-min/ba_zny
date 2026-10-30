@@ -10,29 +10,30 @@ import (
 	"os"
 	"time"
 
-	"github.com/blade-hq/blade-agent/ba/internal/host/feishu"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 )
 
 const connectorFilesPath = "/api/connectors/{name}/files"
 const connectorFilePath = "/api/connectors/{name}/files/{artifact_id}"
 
-func (h *connectorHandler) feishuFiles(w http.ResponseWriter, r *http.Request, id pluginconfig.Identity, subject string) {
-	if r.PathValue("name") != feishu.Name || h.feishu == nil {
+func (h *connectorHandler) managedConnectorFiles(w http.ResponseWriter, r *http.Request, id pluginconfig.Identity, subject string) {
+	name := r.PathValue("name")
+	broker := h.managed[name]
+	if broker == nil {
 		writeJSONError(w, 404, "此连接器不提供文件传输")
 		return
 	}
-	token, err := h.feishuPAT(r, subject)
+	token, err := h.managedPAT(r, subject)
 	if err != nil {
-		feishuFailure(w, err)
+		managedFailure(w, err)
 		return
 	}
 	if r.Method == http.MethodPost {
-		r.Body = http.MaxBytesReader(w, r.Body, feishu.ArtifactLimit+(64<<10))
+		r.Body = http.MaxBytesReader(w, r.Body, broker.UploadLimit()+(64<<10))
 		stop := context.AfterFunc(r.Context(), func() { _ = r.Body.Close() })
 		defer stop()
 		if err = r.ParseMultipartForm(64 << 10); err != nil {
-			writeJSONError(w, 413, "文件请求无效或超过20MiB限额")
+			writeJSONError(w, 413, "文件请求无效或超过上传限额")
 			return
 		}
 		defer r.MultipartForm.RemoveAll()
@@ -46,13 +47,13 @@ func (h *connectorHandler) feishuFiles(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		defer file.Close()
-		artifact, err := h.feishu.UploadArtifact(r.Context(), id, token, header.Filename, r.FormValue("request_id"), file, header.Size)
+		artifact, err := broker.UploadArtifact(r.Context(), id, token, header.Filename, r.FormValue("request_id"), file, header.Size)
 		if err != nil {
-			feishuFailure(w, err)
+			managedFailure(w, err)
 			return
 		}
 		if artifactID, ok := artifact["artifact_id"].(string); ok {
-			artifact["download_path"] = "/api/connectors/" + feishu.Name + "/files/" + url.PathEscape(artifactID)
+			artifact["download_path"] = "/api/connectors/" + name + "/files/" + url.PathEscape(artifactID)
 		}
 		writeUserJSON(w, 200, artifact)
 		return
@@ -61,9 +62,9 @@ func (h *connectorHandler) feishuFiles(w http.ResponseWriter, r *http.Request, i
 		writeJSONError(w, 405, "文件操作无效")
 		return
 	}
-	file, err := h.feishu.DownloadArtifact(r.Context(), id, token, r.PathValue("artifact_id"))
+	file, err := broker.DownloadArtifact(r.Context(), id, token, r.PathValue("artifact_id"))
 	if err != nil {
-		feishuFailure(w, err)
+		managedFailure(w, err)
 		return
 	}
 	defer file.Body.Close()
@@ -73,7 +74,7 @@ func (h *connectorHandler) feishuFiles(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer func() { _ = temporary.Close(); _ = os.Remove(temporary.Name()) }()
-	bounded := &boundedPluginReader{reader: file.Body, ctx: r.Context(), remaining: feishu.ArtifactLimit}
+	bounded := &boundedPluginReader{reader: file.Body, ctx: r.Context(), remaining: broker.DownloadLimit()}
 	verified := &artifactVerifyReader{reader: bounded, digest: sha256.New(), expected: file.SHA256, expectedSize: file.Size}
 	if _, err = io.Copy(temporary, verified); err != nil {
 		writeJSONError(w, 502, "文件传输或内容校验未完成，请重试")

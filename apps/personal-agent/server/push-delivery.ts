@@ -18,23 +18,39 @@ export interface PushTurn {
 }
 
 export type PushEventData = Omit<InboundEvent, 'raw'> & {
+  mailReferences?: { mailId: string; referenceScope: {connection_id:string;app_id?:string} }[];
   source: string;
   referenceScopeStatus?: 'known' | 'unknown';
-  referenceScope?: { connection_id: string; app_id: string };
+  referenceScope?: { connection_id: string; app_id?: string };
 };
 
 export function pushEventData(source: string, event: InboundEvent): PushEventData {
-  const { raw: _raw, ...data } = event;
-  if (event.platform !== 'feishu') return { source, ...data };
+  const { raw, ...data } = event;
+  if (!['feishu','email'].includes(event.platform)) return { source, ...data };
   const { connectionId, appId } = eventReferences(event);
-  const referenceScope = connectionId && appId ? { connection_id: connectionId, app_id: appId } : undefined;
+  const referenceScope = connectionId && (appId || event.platform === 'email') ? { connection_id: connectionId, ...(appId ? { app_id: appId } : {}) } : undefined;
   // Scope belongs to the received event. Never fill legacy references from
   // whatever Feishu application happens to be connected now.
   return {
     source, ...data,
     referenceScopeStatus: referenceScope ? 'known' as const : 'unknown' as const,
-    ...(referenceScope ? { referenceScope } : {}),
+    ...(referenceScope ? { referenceScope, ...publicMailReferences(raw,referenceScope) } : {}),
   };
+}
+// 只投影邮件工具需要的公开引用，原始负载与私有字段不进入模型上下文。
+function publicMailReferences(raw: unknown, expected: {connection_id:string;app_id?:string}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const source=raw as Record<string,unknown>;
+  const candidates=[source,...(Array.isArray(source.items)?source.items:[])];
+  const mailReferences=candidates.flatMap(value=>{
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+    const item=value as Record<string,unknown>, scope=item.reference_scope;
+    if (typeof item.mail_id!=='string' || !item.mail_id || item.mail_id.length>4000 || !scope || typeof scope!=='object' || Array.isArray(scope)) return [];
+    const reference=scope as Record<string,unknown>;
+    if (Object.keys(reference).some(key=>!['connection_id','app_id'].includes(key)) || reference.connection_id!==expected.connection_id || reference.app_id!==expected.app_id) return [];
+    return [{mailId:item.mail_id,referenceScope:{...expected}}];
+  });
+  return mailReferences.length?{mailReferences}:{};
 }
 export function pushDataBytes(events: ReturnType<typeof pushEventData>[]): number {
   return Buffer.byteLength(JSON.stringify({ events }), 'utf8');

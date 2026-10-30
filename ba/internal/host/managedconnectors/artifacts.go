@@ -1,4 +1,4 @@
-package feishu
+package managedconnectors
 
 import (
 	"bytes"
@@ -21,14 +21,14 @@ import (
 const ArtifactLimit = int64(20 << 20)
 
 func (b *Broker) artifactBinding(ctx context.Context, id pluginconfig.Identity, presented string) (string, string, error) {
-	_, s, err := b.read(ctx, id)
+	_, s, err := b.Read(ctx, id)
 	if err != nil {
 		return "", "", err
 	}
 	if s.ConnectionID == "" {
 		return "", "", ErrRequired
 	}
-	token, err := credential(s.PAT, presented)
+	token, err := Credential(s.PAT, presented)
 	return s.ConnectionID, token, err
 }
 
@@ -90,8 +90,8 @@ func (b *Broker) UploadArtifact(ctx context.Context, id pluginconfig.Identity, p
 		return nil, err
 	}
 	name = artifactName(name)
-	if name == "" || requestID == "" || len(requestID) > 100 || strings.ContainsFunc(requestID, unicode.IsControl) || size < 0 || size > ArtifactLimit {
-		return nil, errors.New("文件名、请求编号无效或文件超过20MiB限额")
+	if name == "" || requestID == "" || len(requestID) > 100 || strings.ContainsFunc(requestID, unicode.IsControl) || size < 0 || size > b.UploadLimit() {
+		return nil, errors.New("文件名、请求编号无效或文件超过上传限额")
 	}
 	var envelope bytes.Buffer
 	writer := multipart.NewWriter(&envelope)
@@ -121,7 +121,7 @@ func (b *Broker) UploadArtifact(ctx context.Context, id pluginconfig.Identity, p
 		return nil, errors.New("SW 未返回有效的文件标识")
 	}
 	scope, _ := artifact["reference_scope"].(map[string]any)
-	if scope["connection_id"] != connection || textValue(scope["app_id"]) == "" {
+	if scope["connection_id"] != connection || (b.RequireApp() && textValue(scope["app_id"]) == "") || (!b.RequireApp() && scope["app_id"] != nil) {
 		return nil, errors.New("SW文件来源与当前连接不一致")
 	}
 	public := map[string]any{}
@@ -130,7 +130,10 @@ func (b *Broker) UploadArtifact(ctx context.Context, id pluginconfig.Identity, p
 			public[key] = value
 		}
 	}
-	public["reference_scope"] = map[string]any{"connection_id": connection, "app_id": scope["app_id"]}
+	public["reference_scope"] = map[string]any{"connection_id": connection}
+	if b.RequireApp() {
+		public["reference_scope"].(map[string]any)["app_id"] = scope["app_id"]
+	}
 	public["download_path"] = "/v1/connections/" + url.PathEscape(connection) + "/files/" + url.PathEscape(textValue(artifact["artifact_id"]))
 	return public, nil
 }
@@ -163,9 +166,9 @@ func (b *Broker) DownloadArtifact(ctx context.Context, id pluginconfig.Identity,
 		response.Body.Close()
 		return nil, errors.New("SW文件校验信息缺失或无效")
 	}
-	if response.ContentLength > ArtifactLimit {
+	if response.ContentLength > b.DownloadLimit() {
 		response.Body.Close()
-		return nil, errors.New("文件超过20MiB限额")
+		return nil, errors.New("文件超过下载限额")
 	}
 	_, parameters, _ := mime.ParseMediaType(response.Header.Get("Content-Disposition"))
 	name := artifactName(parameters["filename"])

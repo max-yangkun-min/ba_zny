@@ -12,6 +12,6 @@ BA 保存 SW 连接 ID、用户 PAT、启用状态及能力选择；第三方凭
 
 SW 新域操作通过 `operations` 的 `tool_name` 与 `capability_id` 更新本地目录映射，schema 仍由受控 HTTP MCP 逐次发现，不从授权元数据伪造。旧消息工具保留按身份和会话类型的检查，目录中的新操作按本地已提交能力集合检查；`authorize`、`permissions`、轮询和核验不会提交执行选择，只有 `finish` 会提交。显式 `enable=false` 可保留停用，订阅暂停/恢复独立于 BA 启用。平台权限错误不会清除整个托管连接。
 
-文件使用 SW 私有 artifact API，经固定当前连接的鉴权代理传输，默认单文件最多20MiB。上传复用原业务 request_id；SDK 只能提供明确的附件流，不能提供远程地址。智能体沿既有 FileAccess 的 files.read/write 授权读写当前会话，复用 PinnedRoot 和严格路径解析。仅在受控 SW 工具需要 artifact_id 时内部暂存并注入，显式 artifact_id 与 files.read 冲突时拒绝；下载忽略远程 download_path，按私有ID获取，经大小与SHA256验证后原子写入隔离输出目录。
+通用绑定、PAT 与文件传输实现已移到 [managedconnectors](../managedconnectors/)，本包只装配飞书权限策略。文件使用 SW 私有 artifact API，经固定当前连接的鉴权代理传输，默认单文件最多20MiB。上传复用原业务 request_id；SDK 只能提供明确的附件流，不能提供远程地址。智能体沿既有 FileAccess 的 files.read/write 授权读写当前会话，复用 PinnedRoot 和严格路径解析。仅在受控 SW 工具需要 artifact_id 时内部暂存并注入，显式 artifact_id 与 files.read 冲突时拒绝；下载忽略远程 download_path，按私有ID获取，经大小与SHA256验证后校验后写入隔离输出目录；重名按工作区上传策略自动换名，排他创建保证不覆盖已有文件。
 
 未在 BA 启用的操作会向 SW authorization-plans 查询具体恢复要求；本地选择不等于飞书缺权。不支持的本人已读状态不生成卡片。可信 SW 的失败及明确 partial 结果可携带恢复要求，绑定当前连接、应用、实际调用和执行来源，再进入 PA；固定身份和具体 scope 由 SW 判定，BA 不猜测。补权契约及二维码核验见 [设计](../../../../../docs/specs/261028-feishu-recovery-contract/design.md)。

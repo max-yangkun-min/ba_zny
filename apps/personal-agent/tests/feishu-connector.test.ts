@@ -10,7 +10,7 @@ import { createRouter } from '../server/router.js';
 import { testConfig, TEST_BA_URL } from './support.js';
 
 const partial = (): ConnectorAuthorization => ({
-  phase: 'app_ready', connection_id: 'sw-connection', user_authorized: false, delivery_bound: false, enabled: false,
+  phase: 'app_ready', connection_id: 'sw-connection', app_id:'app-current', push_identity:{platform:'feishu',connection_id:'sw-connection',app_id:'app-current'}, user_authorized: false, delivery_bound: false, enabled: false,
   capabilities: [{id:'bot_receive_p2p',name:'接收机器人私聊',identity:'bot',status:'available',scopes:[],description:'',limitations:[]}],
 });
 function setup(publicUrl = 'https://pa.example') {
@@ -31,13 +31,13 @@ function setup(publicUrl = 'https://pa.example') {
 test('飞书订阅绑定使用当前用户的专用推送令牌，与本人读取授权及 BA 启用独立', async () => {
   const s = setup();
   try {
-    await assert.rejects(s.caller().authorizeDeviceConnector({ action: 'bind' }));
-    const result = await s.caller('alice').authorizeDeviceConnector({ action: 'bind' });
+    await assert.rejects(s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu', action: 'bind' }));
+    const result = await s.caller('alice').authorizeDeviceConnector({name:'connector.builtin.feishu', action: 'bind' });
     assert.equal(result.phase, 'app_ready');
     assert.equal(result.user_authorized, false);
     assert.equal(result.delivery_bound, true);
-    await s.caller('alice').authorizeDeviceConnector({ action: 'bind' });
-    await s.caller('bob').authorizeDeviceConnector({ action: 'bind' });
+    await s.caller('alice').authorizeDeviceConnector({name:'connector.builtin.feishu', action: 'bind' });
+    await s.caller('bob').authorizeDeviceConnector({name:'connector.builtin.feishu', action: 'bind' });
     const bindings = s.calls.filter(item => item.action === 'bind');
     assert.equal(bindings.length, 3);
     assert.equal(bindings[0].url, bindings[1].url);
@@ -51,11 +51,11 @@ test('飞书订阅绑定使用当前用户的专用推送令牌，与本人读�
 test('完成飞书授权不会隐式绑定 PA 或因 PA 配置缺失而整体失败', async () => {
   const s = setup('');
   try {
-    const result = await s.caller('alice').authorizeDeviceConnector({ action: 'finish', capabilities: ['bot_send'] });
+    const result = await s.caller('alice').authorizeDeviceConnector({name:'connector.builtin.feishu', action: 'finish', capabilities: ['bot_send'] });
     assert.equal(result.phase, 'app_ready');
     assert.deepEqual(s.calls, [{owner:'alice',action:'finish',url:undefined,options:{capabilities:['bot_send']}}]);
     assert.equal(s.store.pushTokens('alice').length, 0);
-    await assert.rejects(s.caller('alice').authorizeDeviceConnector({action:'bind'}), /PA 对外地址/);
+    await assert.rejects(s.caller('alice').authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'}), /PA 对外地址/);
     assert.equal(s.calls.length, 1);
   } finally { await s.close(); }
 });
@@ -63,10 +63,10 @@ test('完成飞书授权不会隐式绑定 PA 或因 PA 配置缺失而整体失
 test('能力选择与取消只转交当前用户的授权尝试，计划和诊断沿同一身份读取', async () => {
   const s = setup();
   try {
-    await s.caller('alice').authorizeDeviceConnector({action:'user',capabilities:['user_read_group'],attempt_id:'attempt-a'});
-    await s.caller('alice').authorizeDeviceConnector({action:'cancel',attempt_id:'attempt-a'});
-    await s.caller('bob').connectorAuthorizationPlan({capabilities:['bot_receive_p2p']});
-    await s.caller('bob').connectorDiagnostics();
+    await s.caller('alice').authorizeDeviceConnector({name:'connector.builtin.feishu',action:'user',capabilities:['user_read_group'],attempt_id:'attempt-a'});
+    await s.caller('alice').authorizeDeviceConnector({name:'connector.builtin.feishu',action:'cancel',attempt_id:'attempt-a'});
+    await s.caller('bob').connectorAuthorizationPlan({name:'connector.builtin.feishu',capabilities:['bot_receive_p2p']});
+    await s.caller('bob').connectorDiagnostics({name:'connector.builtin.feishu'});
     assert.deepEqual(s.calls.map(item => ({owner:item.owner,action:item.action,options:item.options})), [
       {owner:'alice',action:'user',options:{capabilities:['user_read_group'],attempt_id:'attempt-a'}},
       {owner:'alice',action:'cancel',options:{attempt_id:'attempt-a'}},
@@ -87,8 +87,8 @@ test('PA 订阅失败保留授权读取与后续重试入口', async () => {
     return client;
   };
   try {
-    await assert.rejects(s.caller('alice').authorizeDeviceConnector({action:'bind'}));
-    const current = await s.caller('alice').connectorDeviceAuthorization();
+    await assert.rejects(s.caller('alice').authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'}));
+    const current = await s.caller('alice').connectorDeviceAuthorization({name:'connector.builtin.feishu'});
     assert.equal(current.capabilities?.[0].status, 'available');
     assert.equal(current.user_authorized, false);
     assert.equal(s.store.pushTokens('alice').length, 1);
@@ -97,10 +97,10 @@ test('PA 订阅失败保留授权读取与后续重试入口', async () => {
 
 test('统一授权与订阅暂停恢复透传，显式 finish 的 enable:false 不被丢弃', async () => {
  const s=setup();try{
-  await s.caller('alice').authorizeDeviceConnector({action:'authorize',capabilities:['docs_read']});
-  await s.caller('alice').authorizeDeviceConnector({action:'finish',capabilities:['docs_read'],enable:false});
-  await s.caller('alice').authorizeDeviceConnector({action:'pause'});
-  await s.caller('alice').authorizeDeviceConnector({action:'resume'});
+  await s.caller('alice').authorizeDeviceConnector({name:'connector.builtin.feishu',action:'authorize',capabilities:['docs_read']});
+  await s.caller('alice').authorizeDeviceConnector({name:'connector.builtin.feishu',action:'finish',capabilities:['docs_read'],enable:false});
+  await s.caller('alice').authorizeDeviceConnector({name:'connector.builtin.feishu',action:'pause'});
+  await s.caller('alice').authorizeDeviceConnector({name:'connector.builtin.feishu',action:'resume'});
   assert.deepEqual(s.calls.map(item=>item.action),['authorize','finish','pause','resume']);
   assert.deepEqual(s.calls[1].options,{capabilities:['docs_read'],enable:false});
   assert.ok(s.calls.every(item=>item.owner==='alice'));
@@ -109,9 +109,9 @@ test('统一授权与订阅暂停恢复透传，显式 finish 的 enable:false �
 
 test('移除只透传当前用户确认的旧连接，不创建订阅或隐式开始新授权', async () => {
  const s=setup();try{
-  await assert.rejects(s.caller().authorizeDeviceConnector({action:'remove',expected_connection_id:'sw-alice'}));
-  await s.caller('alice').authorizeDeviceConnector({action:'remove',expected_connection_id:'sw-alice'});
-  await s.caller('bob').authorizeDeviceConnector({action:'remove',expected_connection_id:'sw-bob'});
+  await assert.rejects(s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'remove',expected_connection_id:'sw-alice'}));
+  await s.caller('alice').authorizeDeviceConnector({name:'connector.builtin.feishu',action:'remove',expected_connection_id:'sw-alice'});
+  await s.caller('bob').authorizeDeviceConnector({name:'connector.builtin.feishu',action:'remove',expected_connection_id:'sw-bob'});
   assert.deepEqual(s.calls,[
    {owner:'alice',action:'remove',url:undefined,options:{expected_connection_id:'sw-alice'}},
    {owner:'bob',action:'remove',url:undefined,options:{expected_connection_id:'sw-bob'}},

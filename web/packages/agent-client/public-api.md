@@ -25,7 +25,7 @@ workspace: string | null | undefined
 
 ```ts
 active: boolean
-authorization: { type: "browser" | "device"; url: string; } | null | undefined
+authorization: { type: "browser" | "device" | "managed"; url: string; } | null | undefined
 available: boolean | undefined
 connection: ConnectorConnection
 description: string
@@ -453,7 +453,7 @@ content_type: string
 download_path: string
 expires_at: number | undefined
 name: string
-reference_scope: { connection_id: string; app_id: string; }
+reference_scope: { connection_id: string; app_id?: string; }
 sha256: string
 size: number
 ```
@@ -499,6 +499,9 @@ operations: ConnectorCapability[] | undefined
 permission_template: { id: string; name: string; source: string; } | undefined
 permissions: ConnectorPermission[] | undefined
 phase: "user" | "disconnected" | "app" | "app_ready" | "permissions" | "expired" | "ready"
+provider: "feishu" | "qq-mail" | "netease-mail" | undefined
+push_identity: { platform: "feishu" | "email"; connection_id: string; app_id?: string; } | undefined
+reference_scope: { connection_id: string; app_id?: string; } | undefined
 revision: number | undefined
 selected_capabilities: string[] | undefined
 steps: ConnectorAuthorizationStep[] | undefined
@@ -600,7 +603,7 @@ verified_at: string
 ## `ConnectorConnectionView` (interface)
 
 ```ts
-authorization: { type: "browser" | "device"; url: string; } | null | undefined
+authorization: { type: "browser" | "device" | "managed"; url: string; } | null | undefined
 config: SessionPluginConfigState
 connection: ConnectorConnection
 description: string | undefined

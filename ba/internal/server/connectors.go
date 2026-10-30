@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
-	"github.com/blade-hq/blade-agent/ba/internal/host/feishu"
+	"github.com/blade-hq/blade-agent/ba/internal/host/managedconnectors"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 )
@@ -25,7 +25,7 @@ const connectorVerifyPath = "/api/connectors/{name}/connection:verify"
 type connectorHandler struct {
 	cookieName     string
 	resolvePAT     func(context.Context, string, string) (string, error)
-	feishu         *feishu.Broker
+	managed        map[string]*managedconnectors.Broker
 	discoverRemote func(context.Context, string, string) ([]*mcp.Tool, error)
 	config         *pluginConfigHandler
 	dispatcher     *sessionmcp.Dispatcher
@@ -77,7 +77,7 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if claims != nil {
 			subject = claims.Sub
 		}
-		h.feishuFiles(w, r, id, subject)
+		h.managedConnectorFiles(w, r, id, subject)
 		return
 	}
 	if r.URL.Path == connectorPackageValidationPath {
@@ -99,16 +99,16 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	if strings.HasSuffix(r.URL.Path, "/diagnostics") && name != feishu.Name {
+	if strings.HasSuffix(r.URL.Path, "/diagnostics") && h.managed[name] == nil {
 		writeJSONError(w, http.StatusNotFound, "此连接器暂不提供排查记录")
 		return
 	}
-	if name == feishu.Name && (strings.HasSuffix(r.URL.Path, "/authorization") || strings.HasSuffix(r.URL.Path, "/diagnostics")) {
+	if h.managed[name] != nil && (strings.HasSuffix(r.URL.Path, "/authorization") || strings.HasSuffix(r.URL.Path, "/diagnostics")) {
 		subject := ""
 		if claims != nil {
 			subject = claims.Sub
 		}
-		h.feishuAuthorization(w, r, id, subject)
+		h.managedAuthorization(w, r, id, subject)
 		return
 	}
 	if r.Method == http.MethodDelete {
@@ -129,26 +129,22 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		configFailure(w, pluginconfig.ErrContract)
 		return
 	}
-	if name == feishu.Name && (r.Method == http.MethodPut || r.Method == http.MethodPost) {
-		if h.feishu == nil {
-			writeJSONError(w, 503, "飞书授权服务暂不可用")
-			return
-		}
+	if h.managedPackage(pkg, name) && (r.Method == http.MethodPut || r.Method == http.MethodPost) {
 		subject := ""
 		if claims != nil {
 			subject = claims.Sub
 		}
-		token, err := h.feishuPAT(r, subject)
+		token, err := h.managedPAT(r, subject)
 		if err != nil {
-			feishuFailure(w, err)
+			managedFailure(w, err)
 			return
 		}
 		action := "check"
 		if r.Method == http.MethodPut {
 			action = "finish"
 		}
-		if _, err := h.feishu.Authorize(ctx, id, pkg.AuthorizationDigest, token, feishu.Action{Action: action}); err != nil {
-			feishuFailure(w, err)
+		if _, err := h.managed[name].Authorize(ctx, id, pkg.AuthorizationDigest, token, managedconnectors.Action{Action: action}); err != nil {
+			managedFailure(w, err)
 			return
 		}
 		h.view(w, r, id, name, root, contract, pkg)
@@ -381,8 +377,9 @@ func (h *connectorHandler) revoke(r *http.Request, id pluginconfig.Identity, nam
 		}
 	}
 	clear := func() error { return h.config.store.ClearConnection(ctx, id, name) }
-	if name == feishu.Name && h.feishu != nil {
-		clear = func() error { return h.feishu.Disconnect(ctx, id) }
+	if h.managed[name] != nil && (pkg == nil || h.managedPackage(pkg, name)) {
+		clear = func() error { return h.managed[name].Disconnect(ctx, id) }
+		logout = nil
 	}
 	if err := clear(); err != nil {
 		return err
@@ -393,4 +390,10 @@ func (h *connectorHandler) revoke(r *http.Request, id pluginconfig.Identity, nam
 		cancel()
 	}
 	return nil
+}
+
+// Mail packages remain stdio until T4. A registered name alone must not change
+// the behavior of a package that has not switched to the managed contract.
+func (h *connectorHandler) managedPackage(pkg *sessionmcp.Package, name string) bool {
+	return h.managed[name] != nil && pkg != nil && pkg.Connector != nil && pkg.Connector.Authorization != nil && (pkg.Connector.Authorization.Type == "device" || pkg.Connector.Authorization.Type == "managed")
 }

@@ -68,11 +68,11 @@ test('更换连接、停用、跨用户不推进授权；卡片开始授权不�
  const s=setup();try{
   captureConnectorRecovery(s.engine,s.source,s.tool);const messageId=s.store.messages('alice')[0].id;
   const caller=createRouter(s.engine).createCaller({owner:'alice',engine:s.engine});
-  await caller.authorizeDeviceConnector({messageId,action:'authorize',capabilities:['user_send']});
+  await caller.authorizeDeviceConnector({name:'connector.builtin.feishu',messageId,action:'authorize',capabilities:['user_send']});
   assert.deepEqual((s.calls[0][4] as {capabilities:string[]}).capabilities,['docs_documents_get']);
   s.view={...s.view,connection_id:'replacement'};
   await assert.rejects(completeConnectorCard(s.engine,'alice',messageId),/连接已更换/);
-  await assert.rejects(caller.authorizeDeviceConnector({messageId,action:'authorize'}),/连接已更换/);
+  await assert.rejects(caller.authorizeDeviceConnector({name:'connector.builtin.feishu',messageId,action:'authorize'}),/连接已更换/);
   s.view={...s.view,connection_id:'connection',enabled:false};
   await assert.rejects(completeConnectorCard(s.engine,'alice',messageId),/停用/);
  }finally{await s.close();}
@@ -247,12 +247,12 @@ test('人工处理与旧卡片缺少精确权限时不发起扫码，已连接�
   const id=s.store.messages('alice')[0].id;
   const caller=createRouter(s.engine).createCaller({owner:'alice',engine:s.engine});
   assert.equal((await readConnectorCard(s.engine,'alice',id)).mode,'manual');
-  await assert.rejects(caller.authorizeDeviceConnector({messageId:id,action:'authorize'}),/应用所有者/);
+  await assert.rejects(caller.authorizeDeviceConnector({name:'connector.builtin.feishu',messageId:id,action:'authorize'}),/应用所有者/);
   assert.equal(s.calls.length,0);
   s.store.run("UPDATE connector_card_requirements SET details='{}' WHERE message_id=?",id);
   s.view={...s.view,capabilities:s.view.capabilities!.map(cap=>({...cap,status:'available'}))};
   assert.equal((await readConnectorCard(s.engine,'alice',id)).ready,false);
-  await assert.rejects(caller.authorizeDeviceConnector({messageId:id,action:'permissions'}),/精确权限信息/);
+  await assert.rejects(caller.authorizeDeviceConnector({name:'connector.builtin.feishu',messageId:id,action:'permissions'}),/精确权限信息/);
   await assert.rejects(completeConnectorCard(s.engine,'alice',id),/所需权限/);
   assert.equal(s.store.all('SELECT * FROM commands').length,0);
  }finally{await s.close();}
@@ -282,10 +282,10 @@ test('手动处理后重新读取 SW 计划，能够转入本人授权或仅启�
   const original=s.engine.blade.client.bind(s.engine.blade);
   s.engine.blade.client=owner=>{const client=original(owner);client.connectors.authorizationPlan=async()=>({recovery_requirements:[{...detail,mode:'enable',scopes:[],next_action:'仅需启用，无需扫码'}]}) as Awaited<ReturnType<BladeClient['connectors']['authorizationPlan']>>;return client;};
   const caller=createRouter(s.engine).createCaller({owner:'alice',engine:s.engine});
-  await caller.authorizeDeviceConnector({messageId:id,action:'check'});
+  await caller.authorizeDeviceConnector({name:'connector.builtin.feishu',messageId:id,action:'check'});
   assert.equal((await readConnectorCard(s.engine,'alice',id)).mode,'enable');
   assert.equal((await readConnectorCard(s.engine,'alice',id)).nextAction,'仅需启用，无需扫码');
-  await caller.authorizeDeviceConnector({messageId:id,action:'authorize'});
+  await caller.authorizeDeviceConnector({name:'connector.builtin.feishu',messageId:id,action:'authorize'});
   assert.equal(s.calls.length,2);
  }finally{await s.close();}
 });

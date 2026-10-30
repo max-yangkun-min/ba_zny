@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @source "../../../web/packages/ui/src/components/select.tsx";
 @source "../../../web/packages/agent-react/src/components/DeviceConnection.tsx";
+@source "../../../web/packages/agent-react/src/components/ManagedConnection.tsx";
 @source "../../../web/packages/agent-react/src/components/FeishuCapabilitySelection.tsx";
 @source "../../../web/packages/agent-react/src/components/ConnectorRuntimeDiagnostics.tsx";
 @source "../../../web/packages/ui/src/previews";

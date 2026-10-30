@@ -216,7 +216,7 @@ function PushPane({ onError, onManageConnector }: { onError: (message: string) =
           <div className="push-row">
             <div className="push-row-text">
               <strong>{item.label || '未命名'}</strong>
-              <span>{item.managed ? `${connectorName === 'connector.builtin.feishu' ? '飞书连接器' : '连接器'} · ${managedPushLabels[item.managed_state ?? 'unverified'] ?? '待核验'}` : `${item.enabled ? '已启用' : '已停用'} · ${item.lastUsedAt ? `最近使用 ${time(item.lastUsedAt)}` : '尚未使用'}`}</span>
+              <span>{item.managed ? `${({ 'connector.builtin.feishu': '飞书连接器', 'connector.builtin.qq-mail': 'QQ 邮箱', 'connector.builtin.netease-mail': '网易邮箱' }[connectorName ?? ''] ?? '连接器')} · ${managedPushLabels[item.managed_state ?? 'unverified'] ?? '待核验'}` : `${item.enabled ? '已启用' : '已停用'} · ${item.lastUsedAt ? `最近使用 ${time(item.lastUsedAt)}` : '尚未使用'}`}</span>
             </div>
             <div className="push-row-actions">
               {item.managed ? <button type="button" disabled={!connectorName} onClick={() => { if (connectorName) onManageConnector(connectorName); }}>前往连接器管理</button> : <>

@@ -43,7 +43,7 @@ func TestNewActivationIntentSurvivesPreparationFailuresAndReload(t *testing.T) {
 			t.Fatalf("%s: %v %v", action, view, err)
 		}
 	}
-	rebuilt := &Broker{Store: b.Store, SuperWork: b.SuperWork}
+	rebuilt := NewBroker(b.Store, b.SuperWork)
 	view, err := rebuilt.View(ctx, id, "")
 	if err != nil || view["activation_pending"] != true {
 		t.Fatal(view, err)
@@ -57,7 +57,7 @@ func TestNewActivationIntentSurvivesPreparationFailuresAndReload(t *testing.T) {
 	if strings.Contains(string(raw), "sk-blade") {
 		t.Fatal("PAT exposed")
 	}
-	_, state, err := rebuilt.read(ctx, id)
+	_, state, err := rebuilt.Read(ctx, id)
 	if err != nil || !state.ActivationPending || state.Enabled {
 		t.Fatal(state, err)
 	}
@@ -83,7 +83,7 @@ func TestSuccessfulFinishConsumesActivationIntentAndRespectsExplicitDisable(t *t
 			if err != nil || view["activation_pending"] != false || view["enabled"] != (mode != "disabled") || view["subscription_state"] != "paused" {
 				t.Fatal(view, err)
 			}
-			_, state, err := b.read(context.Background(), id)
+			_, state, err := b.Read(context.Background(), id)
 			if err != nil || state.ActivationPending {
 				t.Fatal(state, err)
 			}
@@ -103,7 +103,7 @@ func TestDisableAndRemovalClearPendingWithoutRevivingLegacyBindings(t *testing.T
 		t.Fatal(view, err)
 	}
 	// Decode an actual old state with the field absent; no inferred activation.
-	connection, _, err := b.read(ctx, id)
+	connection, _, err := b.Read(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,12 +115,12 @@ func TestDisableAndRemovalClearPendingWithoutRevivingLegacyBindings(t *testing.T
 	if err != nil || view["activation_pending"] != false || view["enabled"] != false {
 		t.Fatal(view, err)
 	}
-	connection, state, err := b.read(ctx, id)
+	connection, state, err := b.Read(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	state.ActivationPending = true
-	if err := b.save(ctx, id, connection, state, ""); err != nil {
+	if err := b.Save(ctx, id, connection, state, ""); err != nil {
 		t.Fatal(err)
 	}
 	fakeSW(t, b, func(w http.ResponseWriter, r *http.Request) {
@@ -134,7 +134,7 @@ func TestDisableAndRemovalClearPendingWithoutRevivingLegacyBindings(t *testing.T
 	if err != nil || view["activation_pending"] != false {
 		t.Fatal(view, err)
 	}
-	_, state, err = b.read(ctx, id)
+	_, state, err = b.Read(ctx, id)
 	if err != nil || state.ActivationPending || state.ConnectionID != "" {
 		t.Fatal(state, err)
 	}
@@ -177,7 +177,7 @@ func TestLateFinishCannotRestoreClearedActivationIntent(t *testing.T) {
 			} else if !errors.Is(err, pluginconfig.ErrConflict) {
 				t.Fatal("late finish bypassed CAS", err)
 			}
-			_, state, err := b.read(context.Background(), id)
+			_, state, err := b.Read(context.Background(), id)
 			if err != nil || state.ActivationPending || state.Enabled {
 				t.Fatal(state, err)
 			}
@@ -219,7 +219,7 @@ func TestNewConnectionReusingAppStillStartsPendingAnd404ClearsIt(t *testing.T) {
 	if err != nil || view["activation_pending"] != false || view["connection_id"] != nil {
 		t.Fatal(view, err)
 	}
-	_, state, err := b.read(ctx, id)
+	_, state, err := b.Read(ctx, id)
 	if err != nil || state.ActivationPending || state.ConnectionID != "" {
 		t.Fatal(state, err)
 	}

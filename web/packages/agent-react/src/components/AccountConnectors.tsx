@@ -2,7 +2,7 @@ import { isLocalConnectorName } from "@blade-hq/agent-client/internal"
 import type { AccountConnector, BladeClient, ConnectorConnectionView } from "@blade-hq/agent-client/internal"
 import { Check, Pencil, Plug, RefreshCw, Trash2, Unplug } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { DeviceConnection } from "./DeviceConnection"
+import { ConnectorConnection } from "./ConnectorConnection"
 import { BrowserConnectionDialog } from "./BrowserConnectionDialog"
 import { SessionPluginConfigForm } from "./SessionPluginConfigForm"
 
@@ -27,8 +27,8 @@ function DeviceDialog({ client, connector, onChanged, onClose }: {
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => { const element = dialog.current; element?.showModal(); return () => element?.close() }, [])
-  return <dialog ref={dialog} aria-label="连接飞书" onCancel={(event) => { event.preventDefault(); onClose() }} className="fixed inset-0 m-auto max-h-[85vh] w-[min(640px,90vw)] overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 text-[hsl(var(--foreground))] backdrop:bg-black/40">
-    <DeviceConnection read={() => client.connectors.authorization(connector.name)} act={(action, options) => client.connectors.authorize(connector.name, action, undefined, options)} plan={capabilities => client.connectors.authorizationPlan(connector.name, capabilities)} diagnostics={() => client.connectors.diagnostics(connector.name)} onChanged={onChanged} onDisable={() => client.connectors.disconnect(connector.name)} />
+  return <dialog ref={dialog} aria-label={`连接 ${connector.display_name || connector.name}`} onCancel={(event) => { event.preventDefault(); onClose() }} className="fixed inset-0 m-auto max-h-[85vh] w-[min(640px,90vw)] overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 text-[hsl(var(--foreground))] backdrop:bg-black/40">
+    <ConnectorConnection type={connector.authorization?.type === "managed" ? "managed" : "device"} read={() => client.connectors.authorization(connector.name)} act={(action, options) => client.connectors.authorize(connector.name, action, undefined, options)} plan={capabilities => client.connectors.authorizationPlan(connector.name, capabilities)} diagnostics={() => client.connectors.diagnostics(connector.name)} onChanged={onChanged} onDisable={() => client.connectors.disconnect(connector.name)} />
     <button type="button" className={actionClass} onClick={onClose}>返回连接器</button>
   </dialog>
 }
@@ -177,7 +177,7 @@ export function AccountConnectors({ client, query = "", sessionId = null, pendin
         const ConnectIcon = connected ? RefreshCw : Plug
         const connectionClass = `${actionClass} ${!connected ? "border-transparent bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] hover:bg-[hsl(var(--primary)/0.9)]" : ""}`
         const connectAction = (
-          <button type="button" disabled={busy || item.available === false} className={connectionClass} onClick={() => { setFailure(null); setEditing(item) }}><ConnectIcon size={14} aria-hidden="true" />{item.authorization?.type === "device" ? "管理授权" : connected ? "重新连接" : "连接"}</button>
+          <button type="button" disabled={busy || item.available === false} className={connectionClass} onClick={() => { setFailure(null); setEditing(item) }}><ConnectIcon size={14} aria-hidden="true" />{["device", "managed"].includes(item.authorization?.type ?? "") ? "管理授权" : connected ? "重新连接" : "连接"}</button>
         )
         const useAction = onUse && (item.active || connected && item.operations > 0) ? (
           <button type="button" disabled={busy || Boolean(disabledReason)} title={disabledReason ?? undefined} className={actionClass} onClick={async () => {
@@ -209,7 +209,7 @@ export function AccountConnectors({ client, query = "", sessionId = null, pendin
             {catalog ? <div className="mt-4 flex items-center gap-2 border-t border-[hsl(var(--border))] pt-4">
               {connectAction}{useAction}
               {manage ? <div className="ml-auto flex items-center gap-1.5">
-                {<button type="button" disabled={busy} aria-label={item.authorization?.type === "device" ? "停用 BA 连接" : "断开"} title={item.authorization?.type === "device" ? "仅停用 BA，SuperWork 账号和消息订阅保留" : "断开连接"} className={iconActionClass} onClick={async () => {
+                {<button type="button" disabled={busy} aria-label={["device", "managed"].includes(item.authorization?.type ?? "") ? "停用 BA 连接" : "断开"} title={["device", "managed"].includes(item.authorization?.type ?? "") ? "仅停用 BA，SuperWork 账号和消息订阅保留" : "断开连接"} className={iconActionClass} onClick={async () => {
                   setBusy(true)
                   try { await client.connectors.disconnect(item.name); await reload() }
                   catch (error) { setFailure(await failureMessage(error)) }
@@ -237,7 +237,7 @@ export function AccountConnectors({ client, query = "", sessionId = null, pendin
         </div>
       </dialog> : null}
       {failure ? <div role="alert" className="px-3 py-1 text-xs text-[hsl(var(--destructive))]">{failure}<button type="button" className={`${actionClass} ml-2`} onClick={() => { void reload().catch(() => setFailure("读取失败，请重试")) }}>重试</button></div> : null}
-      {editing?.authorization?.type === "device" ? <DeviceDialog key={editing.name} client={client} connector={editing} onChanged={reload} onClose={() => { setEditing(null); void reload() }} /> : editing?.authorization?.type === "browser" ? <BrowserConnectionDialog key={editing.name} client={client} name={editing.name} label={editing.display_name || editing.name} onClose={() => {
+      {editing && ["device", "managed"].includes(editing.authorization?.type ?? "") ? <DeviceDialog key={editing.name} client={client} connector={editing} onChanged={reload} onClose={() => { setEditing(null); void reload() }} /> : editing?.authorization?.type === "browser" ? <BrowserConnectionDialog key={editing.name} client={client} name={editing.name} label={editing.display_name || editing.name} onClose={() => {
         setEditing(null)
         void reload().catch(() => setFailure("读取失败，请重试"))
       }} /> : editing ? <ConnectionDialog key={editing.name} client={client} connector={editing} onClose={() => setEditing(null)} onConnected={async () => {

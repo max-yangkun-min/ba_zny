@@ -136,3 +136,17 @@ it("过期的内置连接器仍可清除保存的凭据",async()=>{
  fireEvent.click(await screen.findByRole("button",{name:"断开"}))
  await waitFor(()=>expect(disconnect).toHaveBeenCalledWith(items[0].name))
 })
+
+it.each(["qq-mail","netease-mail"])("%s 在设置与聊天共享入口打开托管页面",async slug=>{
+ const name=`connector.builtin.${slug}`
+ const authorization=vi.fn().mockResolvedValue({provider:slug,phase:"authorization_required",connection_id:"mail-1",enabled:false,user_authorized:false,delivery_bound:false,authorization_url:"https://sw.example/connections/mail-1/authorize"})
+ const read=vi.fn()
+ const client={connectors:{list:vi.fn().mockResolvedValue({connectors:[{...items[1],name,authorization:{type:"managed",url:""}}]}),authorization,read}} as unknown as BladeClient
+ render(<AccountConnectors client={client} catalog />)
+ fireEvent.click(await screen.findByRole("button",{name:"管理授权"}))
+ const link=await screen.findByRole("link",{name:"前往连接邮箱"})
+ expect(link.getAttribute("href")).toBe("https://sw.example/connections/mail-1/authorize")
+ expect(authorization).toHaveBeenCalledWith(name)
+ expect(read).not.toHaveBeenCalled()
+ expect(screen.queryByRole("button",{name:"连接并验证"})).toBeNull()
+})

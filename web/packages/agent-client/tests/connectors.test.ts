@@ -141,3 +141,19 @@ it("stages explicit attachments and downloads private artifacts only through aut
  expect(await (await client.connectors.downloadFile("connector.builtin.feishu",artifact.artifact_id)).text()).toBe("data")
  expect(fetchImpl.mock.calls.every(([url])=>String(url).startsWith("https://blade.example/api/connectors/") && !String(url).includes("ba-session-token"))).toBe(true)
 })
+
+
+it("托管邮箱沿用鉴权连接通道，公开身份不要求飞书应用", async () => {
+ const name="connector.builtin.qq-mail"
+ const view: import("../src/resources/connectors").ConnectorAuthorization={provider:"qq-mail",connection_id:"mail-owned",phase:"disconnected",connected:false,user_authorized:false,delivery_bound:false,authorization_url:"https://sw.example/connections/mail-owned/authorize",push_identity:{platform:"email",connection_id:"mail-owned"},reference_scope:{connection_id:"mail-owned"}}
+ const fetchImpl=vi.fn(async (_input:RequestInfo|URL,init?:RequestInit)=>{
+  expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-only")
+  return Response.json(view)
+ })
+ const client=new BladeClient({baseUrl:"https://blade.example",token:"test-only",fetchImpl})
+ expect(await client.connectors.authorize(name,"authorize")).toEqual(view)
+ expect(await client.connectors.authorization(name)).toEqual(view)
+ expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toEqual({action:"authorize"})
+ expect(String(fetchImpl.mock.calls[0][0])).toBe(`https://blade.example/api/connectors/${name}/authorization`)
+ expect(String(fetchImpl.mock.calls[1][0])).toBe(`https://blade.example/api/connectors/${name}/authorization`)
+})

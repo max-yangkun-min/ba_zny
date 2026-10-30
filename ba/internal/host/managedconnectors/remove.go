@@ -1,4 +1,4 @@
-package feishu
+package managedconnectors
 
 import (
 	"context"
@@ -14,27 +14,21 @@ import (
 func (b *Broker) clearBinding(ctx context.Context, id pluginconfig.Identity, current *pluginconfig.Connection, token string) error {
 	cleared := *current
 	cleared.AccountLabel, cleared.VerifiedAt = "", ""
-	return b.save(ctx, id, &cleared, &State{PAT: token}, "")
+	return b.Save(ctx, id, &cleared, &State{PAT: token}, "")
 }
 
 func (b *Broker) disconnectedView(ctx context.Context, token string) View {
-	view := View{"provider": "feishu", "phase": "disconnected", "connected": false, "enabled": false, "activation_pending": false, "user_authorized": false, "delivery_bound": false, "subscription_state": "not_bound", "capabilities": []any{}, "permissions": []any{}, "operations": []any{}, "domains": []any{}, "selected_capabilities": []any{}}
-	_, catalog, err := b.SuperWork.request(ctx, "GET", "/v1/feishu/catalog", token, nil)
-	if err != nil {
-		view["catalog_unavailable"] = true
+	view := View{"provider": b.Policy().Provider, "phase": "disconnected", "connected": false, "enabled": false, "activation_pending": false, "user_authorized": false, "delivery_bound": false, "subscription_state": "not_bound", "capabilities": []any{}, "permissions": []any{}, "operations": []any{}, "domains": []any{}, "selected_capabilities": []any{}}
+	if b.Policy().Provider != "feishu" {
 		return view
 	}
-	// Only the public directory belongs to a fresh connection. Never copy a
-	// previous application's identity, grants, attempts or subscriptions.
-	for _, key := range []string{"catalog_revision", "domains", "operations", "capabilities", "permissions", "selected_capabilities"} {
-		if value, ok := catalog[key]; ok {
-			view[key] = value
-		}
+	if b.Feishu != nil {
+		b.Feishu.Catalog(ctx, token, view)
 	}
 	return view
 }
 
-func (b *Broker) remove(ctx context.Context, id pluginconfig.Identity, current *pluginconfig.Connection, state *State, token, expected string) (View, error) {
+func (b *Broker) Remove(ctx context.Context, id pluginconfig.Identity, current *pluginconfig.Connection, state *State, token, expected string) (View, error) {
 	if state.ConnectionID == "" {
 		return b.disconnectedView(ctx, token), nil // A confirmed removal is retryable.
 	}
@@ -44,7 +38,7 @@ func (b *Broker) remove(ctx context.Context, id pluginconfig.Identity, current *
 	if expected != state.ConnectionID {
 		return nil, pluginconfig.ErrConflict
 	}
-	_, result, err := b.SuperWork.request(ctx, "POST", "/v1/connections/"+url.PathEscape(state.ConnectionID)+"/disconnect", token, map[string]any{})
+	_, result, err := b.SuperWork.Request(ctx, "POST", "/v1/connections/"+url.PathEscape(state.ConnectionID)+"/disconnect", token, map[string]any{})
 	var remote *RemoteError
 	alreadyGone := errors.As(err, &remote) && remote.Status == http.StatusNotFound
 	if err != nil && !alreadyGone {

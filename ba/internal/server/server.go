@@ -37,6 +37,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/agentboard"
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/feishu"
+	"github.com/blade-hq/blade-agent/ba/internal/host/managedconnectors"
 	"github.com/blade-hq/blade-agent/ba/internal/host/payloads"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
@@ -758,6 +759,12 @@ func Run(args []string) error {
 		// Native development has no /app volume; keep its keys in this workspace.
 		secretsDir, controlDir = filepath.Join(configuration.Workspace, ".plugin-secrets"), filepath.Join(configuration.Workspace, ".plugin-control")
 	}
+	// Schema is owned by Python and may not exist yet on a fresh deployment.
+	// The marker and deletes share one transaction, so a failure retries on
+	// the next start instead of blocking the gateway.
+	if err := pluginconfig.PurgeLegacyMail(ctx, database); err != nil {
+		log.Printf("legacy mail cleanup deferred: %v", err)
+	}
 	pluginConfigStore, pluginConfigErr := pluginconfig.New(ctx, database, secretsDir, controlDir)
 	if pluginConfigErr != nil {
 		log.Printf("plugin config unavailable: %v", pluginConfigErr)
@@ -822,11 +829,18 @@ func Run(args []string) error {
 	pluginConfigHTTP.builtinKnowledgeRoot = knowledgeRoot
 	pluginStore.BuiltinKnowledgeDigest = hex.EncodeToString(knowledgeDigest[:])
 	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, builtinKnowledgeConnector(runnerQuery, appToolConnector(appTools, hostGateway.connector(pluginConnector(serviceKey, runnerQuery)))))
-	feishuBroker := &feishu.Broker{Store: pluginConfigStore, SuperWork: feishu.NewSuperWorkClient(os.Getenv("BLADE_SERVICE_SUPERWORK_URL"))}
-	pluginStore.ManagedConnector = feishu.Name
-	pluginStore.ManagedToolCheck = feishuBroker.CheckTool
-	pluginStore.ManagedAdmission = managedFeishuAdmission(feishuBroker)
-	connectorHTTP := &connectorHandler{config: pluginConfigHTTP, store: pluginStore, dispatcher: pluginDispatcher, feishu: feishuBroker, cookieName: oauthConfig.Cookie.CookieName(), resolvePAT: userPATResolver(oauthEndpoint)}
+	managedBrokers := map[string]*managedconnectors.Broker{}
+	pluginStore.ManagedConnectors = map[string]sessionmcp.ManagedConnector{}
+	swClient := managedconnectors.NewSuperWorkClient(os.Getenv("BLADE_SERVICE_SUPERWORK_URL"))
+	for _, d := range managedconnectors.Definitions() {
+		broker := &managedconnectors.Broker{ConnectorName: d.Name, Store: pluginConfigStore, SuperWork: swClient}
+		if d.Provider == "feishu" {
+			broker = feishu.NewBroker(pluginConfigStore, swClient)
+		}
+		managedBrokers[d.Name] = broker
+		pluginStore.ManagedConnectors[d.Name] = sessionmcp.ManagedConnector{Admission: managedConnectorAdmission(broker), CheckTool: broker.CheckTool}
+	}
+	connectorHTTP := &connectorHandler{config: pluginConfigHTTP, store: pluginStore, dispatcher: pluginDispatcher, managed: managedBrokers, cookieName: oauthConfig.Cookie.CookieName(), resolvePAT: userPATResolver(oauthEndpoint)}
 	defer pluginDispatcher.Close()
 	pluginHTTP := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Identity: consoleAuth, Notify: hostGateway.notify}
 	pluginInternal := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Notify: hostGateway.notify}
@@ -996,7 +1010,7 @@ func Run(args []string) error {
 		}
 		fileOrigin = "http://host.docker.internal:" + publicPort
 	}
-	pluginFiles := &pluginFileService{Origin: fileOrigin, ManagedBroker: feishuBroker, ManagedIdentity: pluginConfigHTTP.identityForUser, Resolve: func(ctx context.Context, id string) (*workspace.PinnedRoot, error) {
+	pluginFiles := &pluginFileService{Origin: fileOrigin, ManagedBrokers: managedBrokers, ManagedIdentity: pluginConfigHTTP.identityForUser, Resolve: func(ctx context.Context, id string) (*workspace.PinnedRoot, error) {
 		mapped, err := workspaceOptions.SessionWorkspace(ctx, id)
 		if err != nil {
 			return nil, err

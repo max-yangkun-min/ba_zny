@@ -72,7 +72,7 @@ func userPATResolver(endpoint string) func(context.Context, string, string) (str
 	}
 }
 
-func (h *connectorHandler) feishuPAT(r *http.Request, subject string) (string, error) {
+func (h *connectorHandler) managedPAT(r *http.Request, subject string) (string, error) {
 	credential := auth.SelectCredential(r, h.cookieName, false).Token
 	if persistentUserPAT(credential) {
 		return credential, nil

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-// Project display metadata only. SW owns Feishu credentials; BA owns local enablement.
+// Project display metadata only. SW 保存托管凭据；BA 保存本地启用意图。
 export const connectorCatalog = z.object({
   connectors: z.array(z.object({
     name: z.string(),
@@ -32,7 +32,7 @@ const connectionView = z.object({
   name: z.string(),
   config: configState,
   connection: connectorCatalog.shape.connectors.element.shape.connection,
-  authorization: z.object({ type: z.enum(['browser', 'device']) }).nullable().optional(),
+  authorization: z.object({ type: z.enum(['browser', 'device', 'managed']) }).nullable().optional(),
 });
 
 export function projectConnection(response: unknown) {
@@ -51,6 +51,7 @@ export function projectConnection(response: unknown) {
   return { name: view.name, config: view.config, connection: view.connection,
     browserAuthorization: view.authorization?.type === 'browser',
     deviceAuthorization: view.authorization?.type === 'device',
+    managedAuthorization: view.authorization?.type === 'managed',
   };
 }
 

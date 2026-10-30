@@ -31,7 +31,7 @@ func setup(t *testing.T) (*Broker, pluginconfig.Identity) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	return &Broker{Store: store}, pluginconfig.Identity{OrgID: "org", UserID: "alice"}
+	return NewBroker(store, nil), pluginconfig.Identity{OrgID: "org", UserID: "alice"}
 }
 func fakeSW(t *testing.T, b *Broker, handler func(http.ResponseWriter, *http.Request)) {
 	t.Helper()
@@ -75,7 +75,7 @@ func TestSWCredentialsStayAtSWAndPATEncrypted(t *testing.T) {
 	if strings.Contains(string(raw), "sk-blade") {
 		t.Fatal("PAT leaked")
 	}
-	_, state, e := b.read(ctx, id)
+	_, state, e := b.Read(ctx, id)
 	if e != nil || state.ConnectionID != "sw-alice" {
 		t.Fatal(state, e)
 	}
@@ -96,7 +96,7 @@ func TestSWCredentialsStayAtSWAndPATEncrypted(t *testing.T) {
 	if _, _, _, _, e = b.Routing(ctx, pluginconfig.Identity{OrgID: "other", UserID: "alice"}, false); e == nil {
 		t.Fatal("cross tenant binding")
 	}
-	rebuilt := &Broker{Store: b.Store, SuperWork: b.SuperWork}
+	rebuilt := NewBroker(b.Store, b.SuperWork)
 	if _, _, connection, _, e := rebuilt.Routing(ctx, id, false); e != nil || connection != "sw-alice" {
 		t.Fatal("restart lost binding", e)
 	}
@@ -115,7 +115,7 @@ func TestDisconnectOnlyDisablesBAAndExplicitFinishReenables(t *testing.T) {
 	if e := b.Disconnect(ctx, id); e != nil {
 		t.Fatal(e)
 	}
-	_, state, _ := b.read(ctx, id)
+	_, state, _ := b.Read(ctx, id)
 	if state.Enabled || state.ConnectionID != "sw-alice" || state.PAT == "" || mutations.Load() != 0 {
 		t.Fatal("SW binding deleted", state)
 	}
@@ -125,7 +125,7 @@ func TestDisconnectOnlyDisablesBAAndExplicitFinishReenables(t *testing.T) {
 	if _, e := b.Authorize(ctx, id, "auth:digest", "", Action{Action: "poll"}); e != nil {
 		t.Fatal(e)
 	}
-	_, state, _ = b.read(ctx, id)
+	_, state, _ = b.Read(ctx, id)
 	if state.Enabled {
 		t.Fatal("poll resurrected disabled binding")
 	}
@@ -161,7 +161,7 @@ func TestLateAuthorizationCannotUndoDisable(t *testing.T) {
 	if e := <-result; e == nil {
 		t.Fatal("late finish resurrected binding")
 	}
-	_, state, _ := b.read(context.Background(), id)
+	_, state, _ := b.Read(context.Background(), id)
 	if state.Enabled {
 		t.Fatal("binding enabled")
 	}
@@ -188,7 +188,7 @@ func TestPartialAuthorizationAndFailuresDoNotEraseEnabledCapabilities(t *testing
 	if _, e = b.Authorize(ctx, id, "auth:digest", "", Action{Action: "check"}); e == nil || strings.Contains(e.Error(), "secret") {
 		t.Fatal(e)
 	}
-	_, state, _ := b.read(ctx, id)
+	_, state, _ := b.Read(ctx, id)
 	if !state.Enabled || state.PAT == "" {
 		t.Fatal("failure erased existing binding")
 	}
@@ -222,12 +222,12 @@ func TestToolCapabilitySelectionUsesIdentityAndChatType(t *testing.T) {
 	fakeSW(t, b, nil)
 	enable(t, b, id)
 	ctx := context.Background()
-	c, s, e := b.read(ctx, id)
+	c, s, e := b.Read(ctx, id)
 	if e != nil {
 		t.Fatal(e)
 	}
 	s.Capabilities = []string{"bot_send", "bot_receive_at", "user_read_p2p"}
-	if e = b.save(ctx, id, c, s, ""); e != nil {
+	if e = b.Save(ctx, id, c, s, ""); e != nil {
 		t.Fatal(e)
 	}
 	for _, tc := range []struct {
@@ -269,7 +269,7 @@ func TestSWDeletedConnectionCanBeReconnectedWithoutDeletingAnythingElse(t *testi
 	if e != nil || view["enabled"] != false || view["error"] == nil {
 		t.Fatal(view, e)
 	}
-	_, state, _ := b.read(ctx, id)
+	_, state, _ := b.Read(ctx, id)
 	if state.ConnectionID != "" || state.PAT == "" || state.Enabled {
 		t.Fatal("deleted SW binding retained", state)
 	}
@@ -309,8 +309,8 @@ func TestAuthorizationPreparationDoesNotChangeEnabledExecutionCapabilities(t *te
 			}
 			// Read a fresh broker to verify persisted authority, then exercise both
 			// an existing operation and the capability only selected in the draft.
-			rebuilt := &Broker{Store: b.Store, SuperWork: b.SuperWork}
-			_, state, err := rebuilt.read(ctx, id)
+			rebuilt := NewBroker(b.Store, b.SuperWork)
+			_, state, err := rebuilt.Read(ctx, id)
 			if err != nil || !state.Enabled || len(state.Capabilities) != 1 || state.Capabilities[0] != "bot_send" {
 				t.Fatal("preparation changed execution authority", state, err)
 			}
@@ -340,7 +340,7 @@ func TestInitialAuthorizationCommitsSWSelectionOnlyOnFinish(t *testing.T) {
 	if _, err := b.Authorize(ctx, id, "auth:digest", "sk-blade-v3-alice", Action{Action: "app"}); err != nil {
 		t.Fatal(err)
 	}
-	_, state, err := b.read(ctx, id)
+	_, state, err := b.Read(ctx, id)
 	if err != nil || state.Enabled || len(state.Capabilities) != 0 {
 		t.Fatal("SW draft selection became BA execution authority before finish", state, err)
 	}
@@ -352,12 +352,12 @@ func TestInitialAuthorizationCommitsSWSelectionOnlyOnFinish(t *testing.T) {
 	}
 	// A preparation request must also leave an explicitly empty stored selection
 	// empty; a SW response must not restore capabilities through a default fallback.
-	c, state, err := b.read(ctx, id)
+	c, state, err := b.Read(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	state.Capabilities = []string{}
-	if err := b.save(ctx, id, c, state, ""); err != nil {
+	if err := b.Save(ctx, id, c, state, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := b.Authorize(ctx, id, "auth:digest", "", Action{Action: "check"}); err != nil {
@@ -421,7 +421,7 @@ func TestFailedFinishPreservesLocalBindingAndCanRetry(t *testing.T) {
 					}
 					_ = json.NewEncoder(w).Encode(result)
 				})
-				before, _, err := b.read(ctx, id)
+				before, _, err := b.Read(ctx, id)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -440,8 +440,8 @@ func TestFailedFinishPreservesLocalBindingAndCanRetry(t *testing.T) {
 				if len(selected) != 1 || selected[0] != "user_search" {
 					t.Fatal("SW outcome was replaced with a pretend rollback", view)
 				}
-				rebuilt := &Broker{Store: b.Store, SuperWork: b.SuperWork}
-				after, state, err := rebuilt.read(ctx, id)
+				rebuilt := NewBroker(b.Store, b.SuperWork)
+				after, state, err := rebuilt.Read(ctx, id)
 				if err != nil || after.Revision != before.Revision || state.Enabled != enabled || state.PAT != "sk-blade-v3-alice" || state.ConnectionID != "sw-alice" || len(state.Capabilities) != 1 || state.Capabilities[0] != "bot_send" {
 					t.Fatal("failed finish committed local execution authority", state, err)
 				}
@@ -456,7 +456,7 @@ func TestFailedFinishPreservesLocalBindingAndCanRetry(t *testing.T) {
 				if err != nil || view["error"] != nil || view["enabled"] != targetEnabled {
 					t.Fatal("explicit completion could not safely retry", view, err)
 				}
-				_, state, err = rebuilt.read(ctx, id)
+				_, state, err = rebuilt.Read(ctx, id)
 				if err != nil || state.Enabled != targetEnabled || len(state.Capabilities) != 1 || state.Capabilities[0] != "user_search" {
 					t.Fatal("successful retry did not commit the explicit completion", state, err)
 				}
@@ -504,7 +504,7 @@ func TestPublicBindingRefreshesFromSWWithoutExposingPrivateState(t *testing.T) {
 				t.Fatal(err)
 			}
 			// A fresh broker exercises the persisted snapshot, without another SW call.
-			rebuilt := &Broker{Store: b.Store}
+			rebuilt := NewBroker(b.Store, nil)
 			binding, err := rebuilt.PublicBinding(ctx, id)
 			if err != nil || binding.AppID != app || binding.AccountLabel != "Robot "+method {
 				t.Fatal(binding, err)
@@ -575,7 +575,7 @@ func TestCatalogAuthorizationKeepsLocalExecutionSelectionUntilExplicitFinish(t *
 	if _, _, _, _, err = b.Routing(ctx, id, false); err == nil {
 		t.Fatal("adding capability resurrected disabled BA")
 	}
-	_, state, err := b.read(ctx, id)
+	_, state, err := b.Read(ctx, id)
 	if err != nil || state.Enabled || len(state.Capabilities) != 2 || state.PAT != "sk-blade-v3-alice" {
 		t.Fatal(state, err)
 	}
@@ -614,7 +614,7 @@ func TestPauseAndResumeOnlyChangeSWSubscription(t *testing.T) {
 			if err != nil || view["enabled"] != enabled {
 				t.Fatal("subscription action changed BA enablement", view, err)
 			}
-			_, state, err := b.read(ctx, id)
+			_, state, err := b.Read(ctx, id)
 			if err != nil || state.Enabled != enabled || state.PAT != "sk-blade-v3-alice" || len(state.Capabilities) != 1 || state.Capabilities[0] != "bot_send" {
 				t.Fatal(state, err)
 			}

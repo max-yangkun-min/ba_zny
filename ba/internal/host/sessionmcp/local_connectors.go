@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/blade-hq/blade-agent/ba/internal/host/managedconnectors"
 	"io"
 	"os"
 	"path/filepath"
@@ -408,9 +409,13 @@ func loadConnectorPackage(root, slug, source string) (*Package, error) {
 	if pkg.Connector == nil {
 		return nil, domainError("连接器包缺少连接声明")
 	}
-	if pkg.Connector.Authorization != nil && pkg.Connector.Authorization.Type == "device" && (source != "builtin" || slug != "feishu") {
-		return nil, domainError("扫码授权仅适用于内置飞书连接器")
+	if auth := pkg.Connector.Authorization; auth != nil && (auth.Type == "device" || auth.Type == "managed") {
+		d, ok := managedconnectors.Lookup("connector." + source + "." + slug)
+		if source != "builtin" || !ok || auth.Type != d.Authorization {
+			return nil, domainError("托管授权仅适用于注册的内置连接器")
+		}
 	}
+
 	return pkg, nil
 }
 

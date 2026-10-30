@@ -13,11 +13,12 @@ const surface = createElement('section', { 'aria-label': '飞书授权' }, creat
 
 test('托管飞书详情直接展示共享授权入口，不叠加居中大标题和四行信息卡', () => {
   const html = renderToStaticMarkup(createElement(ConnectorDetailLayout, { connector: connector('connector.builtin.feishu') }, surface));
-  assert.match(html, /^<section aria-label="飞书授权">/);
+  assert.match(html, /<section aria-label="飞书授权">/);
+  assert.match(html, /<div class="connector-detail-heading"><span class="connector-icon connector-brand-icon large"[^>]*><img src="\/connector-logos\/feishu\.svg"/);
   assert.match(html, /添加能力/);
   assert.match(html, /管理连接/);
   assert.equal((html.match(/<h[23]/g) ?? []).length, 1);
-  for (const duplicate of ['connector-detail-heading', 'connector-icon large', 'settings-surface', '连接信息', '提供的操作', '最近验证']) assert.equal(html.includes(duplicate), false, duplicate);
+  for (const duplicate of ['<h2', 'connector-icon large', 'settings-surface', '连接信息', '提供的操作', '最近验证']) assert.equal(html.includes(duplicate), false, duplicate);
 });
 
 test('普通内置和个人连接器仍保留原账号、来源、操作数与验证信息', () => {

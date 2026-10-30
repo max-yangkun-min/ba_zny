@@ -3,6 +3,7 @@ package feishu
 import (
 	"context"
 	"encoding/json"
+	"github.com/blade-hq/blade-agent/ba/internal/host/managedconnectors"
 	"reflect"
 	"sort"
 
@@ -11,7 +12,7 @@ import (
 
 // Cache only the SW-owned operation -> capability routing, never a schema,
 // platform credential or an effective permission that could become stale.
-func (s *State) updateCatalog(view map[string]any) bool {
+func (b *policy) UpdateCatalog(s *managedconnectors.State, view map[string]any) bool {
 	raw, exists := view["operations"]
 	if !exists {
 		return false
@@ -51,10 +52,13 @@ func (s *State) updateCatalog(view map[string]any) bool {
 // Tools returns the business operation allowlist for the server's fixed SW
 // binding. A pre-catalog state keeps the shipped legacy operations until its
 // next View/check/authorization response supplies the authoritative directory.
-func (b *Broker) Tools(ctx context.Context, id pluginconfig.Identity) ([]string, error) {
-	_, s, err := b.read(ctx, id)
+func (b *policy) Tools(ctx context.Context, id pluginconfig.Identity) ([]string, error) {
+	_, s, err := b.Read(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if b.Policy().Provider != "feishu" {
+		return nil, nil
 	}
 	if s.OperationCapabilities == nil {
 		return nil, nil
@@ -85,4 +89,17 @@ func legacyTool(name string) bool {
 		}
 	}
 	return false
+}
+
+func (b *policy) Catalog(ctx context.Context, token string, view managedconnectors.View) {
+	_, catalog, err := b.SuperWork.Request(ctx, "GET", "/v1/feishu/catalog", token, nil)
+	if err != nil {
+		view["catalog_unavailable"] = true
+		return
+	}
+	for _, key := range []string{"catalog_revision", "domains", "operations", "capabilities", "permissions", "selected_capabilities"} {
+		if value, ok := catalog[key]; ok {
+			view[key] = value
+		}
+	}
 }

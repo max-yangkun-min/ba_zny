@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/feishu"
+	"github.com/blade-hq/blade-agent/ba/internal/host/managedconnectors"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
 )
@@ -34,8 +35,8 @@ func TestManagedRemovalHTTPUsesCurrentOwnerAndConfirmedConnection(t *testing.T) 
 		}
 	}))
 	defer sw.Close()
-	f.broker.SuperWork = feishu.NewSuperWorkClient(sw.URL)
-	h := &connectorHandler{store: f.store, feishu: f.broker, config: &pluginConfigHandler{store: f.config, database: f.config.DB, identity: func(_ context.Context, r *http.Request) (string, *bladeauth.Claims, error) {
+	f.broker.SuperWork = managedconnectors.NewSuperWorkClient(sw.URL)
+	h := &connectorHandler{store: f.store, managed: map[string]*managedconnectors.Broker{feishu.Name: f.broker}, config: &pluginConfigHandler{store: f.config, database: f.config.DB, identity: func(_ context.Context, r *http.Request) (string, *bladeauth.Claims, error) {
 		user := r.Header.Get("X-Test-User")
 		if user == "" {
 			return "", nil, errors.New("not logged in")

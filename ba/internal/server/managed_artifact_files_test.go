@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/feishu"
+	"github.com/blade-hq/blade-agent/ba/internal/host/managedconnectors"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
@@ -30,7 +31,7 @@ import (
 const serverArtifactID = "artifact-0123456789abcdef0123456789abcdef"
 
 type managedFilesFixture struct {
-	broker                               *feishu.Broker
+	broker                               *managedconnectors.Broker
 	store                                *sessionmcp.Store
 	config                               *pluginconfig.Store
 	files                                *pluginFileService
@@ -53,6 +54,8 @@ func managedFiles(t *testing.T) *managedFilesFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// SQLite 测试夹具串行复用连接，避免目录观察与状态写入争用数据库锁。
+	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { db.Close() })
 	for _, q := range []string{
 		`CREATE TABLE users(id TEXT,org_id TEXT)`, `INSERT INTO users VALUES('alice','org'),('bob','org')`,
@@ -167,11 +170,11 @@ func managedFiles(t *testing.T) *managedFilesFixture {
 		w.Write(resultData)
 	}))
 	t.Cleanup(upstream.Close)
-	f.broker = &feishu.Broker{Store: config, SuperWork: feishu.NewSuperWorkClient(upstream.URL)}
+	f.broker = feishu.NewBroker(config, managedconnectors.NewSuperWorkClient(upstream.URL))
 	pc := &pluginConfigHandler{store: config, database: db}
-	files.ManagedBroker = f.broker
+	files.ManagedBrokers = map[string]*managedconnectors.Broker{feishu.Name: f.broker}
 	files.ManagedIdentity = pc.identityForUser
-	f.store = &sessionmcp.Store{DB: db, Workspace: root, Config: pluginConfigurationProvider{config}, Connections: config, ManagedConnector: feishu.Name, ManagedAdmission: managedFeishuAdmission(f.broker), ManagedToolCheck: f.broker.CheckTool, Local: &sessionmcp.LocalConnectors{BuiltinRoot: "../../../builtin/connectors", CacheRoot: filepath.Join(root, "cache")}}
+	f.store = &sessionmcp.Store{DB: db, Workspace: root, Config: pluginConfigurationProvider{config}, Connections: config, ManagedConnectors: map[string]sessionmcp.ManagedConnector{feishu.Name: {Admission: managedConnectorAdmission(f.broker), CheckTool: f.broker.CheckTool}}, Local: &sessionmcp.LocalConnectors{BuiltinRoot: "../../../builtin/connectors", CacheRoot: filepath.Join(root, "cache")}}
 	_, _, pkg, err := f.store.PackageFor(ctx, "alice", "org", feishu.Name)
 	if err != nil {
 		t.Fatal(err)
@@ -283,7 +286,7 @@ func TestManagedDownloadFailuresDoNotPublishOutputFile(t *testing.T) {
 
 func TestManagedFileHTTPProxyUsesAuthenticationAndSameOriginPaths(t *testing.T) {
 	f := managedFiles(t)
-	h := &connectorHandler{store: f.store, feishu: f.broker, config: &pluginConfigHandler{store: f.config, database: f.config.DB, identity: func(_ context.Context, r *http.Request) (string, *bladeauth.Claims, error) {
+	h := &connectorHandler{store: f.store, managed: map[string]*managedconnectors.Broker{feishu.Name: f.broker}, config: &pluginConfigHandler{store: f.config, database: f.config.DB, identity: func(_ context.Context, r *http.Request) (string, *bladeauth.Claims, error) {
 		if r.Header.Get("X-Test-User") == "" {
 			return "", nil, errors.New("not logged in")
 		}
@@ -375,5 +378,55 @@ func TestManagedFileScopeRejectedBeforeSessionFileIO(t *testing.T) {
 				t.Fatal("stale references caused file IO or MCP execution", resolves.Load(), f.uploads.Load(), f.toolCalls.Load())
 			}
 		})
+	}
+}
+
+func TestManagedDownloadRenamesWithoutOverwriteAndRejectsCorruption(t *testing.T) {
+	f := managedFiles(t)
+	ctx := context.Background()
+	id := sessionmcp.Identity{UserID: "alice", SessionID: "alice-one"}
+	admitted, err := f.store.Admit(ctx, id, "plugin:"+feishu.Name+"/feishu", sessionmcp.AgentPurpose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := sessionmcp.FileRequest{Write: "report.txt"}
+	call, err := f.files.Begin(ctx, id, admitted, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer call.Close()
+	c := call.(*managedArtifactCall)
+	// 模拟输出目录已有同名文件，包含符号链接时也不得跟随覆盖。
+	if err = c.resolver.WriteFile(ctx, id.UserID, id.SessionID, c.output, []byte("原文件")); err != nil {
+		t.Fatal(err)
+	}
+	original := c.output
+	result := &mcp.CallToolResult{StructuredContent: map[string]any{"ok": true, "data": f.metadata}}
+	if err = c.Complete(result); err != nil {
+		t.Fatal(err)
+	}
+	if c.output == original || !strings.HasSuffix(c.output, "report_1.txt") {
+		t.Fatal("未按重名规则换名", c.output)
+	}
+	content, _, err := c.resolver.OpenRegularStrict(ctx, id.UserID, id.SessionID, original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := io.ReadAll(content)
+	content.Close()
+	if string(data) != "原文件" {
+		t.Fatal("原文件被覆盖")
+	}
+	first := c.output
+	f.corrupt.Store(true)
+	if err = c.Complete(result); err == nil {
+		t.Fatal("损坏附件写入成功")
+	}
+	if c.output != first {
+		t.Fatal("校验失败改变输出路径")
+	}
+	exists, err := c.resolver.EntryExists(ctx, id.UserID, id.SessionID, strings.TrimSuffix(first, "_1.txt")+"_2.txt")
+	if err != nil || exists {
+		t.Fatal("校验失败产生半文件", err)
 	}
 }

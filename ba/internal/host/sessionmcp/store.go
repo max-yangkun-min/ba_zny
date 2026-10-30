@@ -36,9 +36,7 @@ type Store struct {
 	BuiltinKnowledgeRoot   string
 	BuiltinKnowledgeDigest string
 
-	ManagedConnector   string
-	ManagedAdmission   func(context.Context, pluginconfig.Identity, Admission, Purpose) (Admission, error)
-	ManagedToolCheck   func(context.Context, pluginconfig.Identity, string, map[string]any) error
+	ManagedConnectors  map[string]ManagedConnector
 	connectorLockOnce  sync.Once
 	connectorLockSlots chan struct{}
 	packageMu          sync.Mutex
@@ -399,7 +397,7 @@ func (s *Store) pluginSourcesFromPackage(ctx context.Context, id Identity, plugi
 		if connection != nil {
 			admitted.ConnectionDigest = connection.Digest
 			admitted.ConnectionRevision = connection.Revision
-			if plugin != s.ManagedConnector {
+			if _, managed := s.managedConnector(admitted); !managed {
 				admitted.ConnectionState = connection.State
 				admitted.Sensitive = append(admitted.Sensitive, connectionSecrets(connection.State)...)
 			}
@@ -413,8 +411,8 @@ func (s *Store) pluginSourcesFromPackage(ctx context.Context, id Identity, plugi
 				admitted.Status = status
 			}
 		}
-		if plugin == s.ManagedConnector && s.ManagedAdmission != nil {
-			admitted, err = s.ManagedAdmission(ctx, pluginconfig.Identity{OrgID: org, UserID: id.UserID}, admitted, purpose)
+		if managed, ok := s.managedConnector(admitted); ok && managed.Admission != nil {
+			admitted, err = managed.Admission(ctx, pluginconfig.Identity{OrgID: org, UserID: id.UserID}, admitted, purpose)
 			if err != nil {
 				return nil, err
 			}

@@ -24,7 +24,7 @@ function setup() {
  let unavailable=false,removeFailed=false,bindFailed=false,reads=0;
  const calls:{owner:string;action:string;url?:string}[]=[];
  engine.blade.client=owner=>({connectors:{
-  authorization:async()=>{reads++;if(unavailable)throw new Error('BA unavailable');return views[owner]},
+  authorization:async()=>{reads++;if(unavailable)throw new Error('BA unavailable');return {...views[owner],push_identity:views[owner].connection_id ? {platform:"feishu",connection_id:views[owner].connection_id!,app_id:views[owner].app_id} : undefined}},
   authorize:async(_name:string,action:string,url?:string,options?:{expected_connection_id?:string})=>{
    calls.push({owner,action,url});
    if(action==='bind' && bindFailed) return {...views[owner],error:{code:'BIND_FAILED',message:'retry',retryable:true,trace_id:'test'}};
@@ -35,7 +35,7 @@ function setup() {
    }
    if(action==='pause')views[owner]={...views[owner],subscription_state:'paused'};
    if(action==='resume')views[owner]={...views[owner],subscription_state:'enabled'};
-   return views[owner];
+   return {...views[owner],push_identity:views[owner].connection_id ? {platform:"feishu",connection_id:views[owner].connection_id!,app_id:views[owner].app_id} : undefined};
   },
  }}) as unknown as BladeClient;
  return {dir,store,engine,views,calls,caller:(owner='alice')=>createRouter(engine).createCaller({owner,engine}),
@@ -47,9 +47,9 @@ test('managed identity never adopts a same-label manual token and cannot be inde
  const s=setup();try{
   const manual=s.store.createPushToken('alice','飞书机器人');
   assert.equal(s.store.get<{n:number}>('SELECT count(*) n FROM managed_push_tokens')?.n,0);
-  await s.caller().authorizeDeviceConnector({action:'bind'});
-  await s.caller().authorizeDeviceConnector({action:'bind'});
-  await s.caller('bob').authorizeDeviceConnector({action:'bind'});
+  await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
+  await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
+  await s.caller('bob').authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
   const managed=s.store.pushTokens('alice').find(token=>token.managed)!;
   const bob=s.store.pushTokens('bob')[0];
   assert.notEqual(managed.id,manual.id);
@@ -74,8 +74,8 @@ test('managed identity never adopts a same-label manual token and cannot be inde
 test('list derives external pause/resume from one current read and only authoritative absence cleans owned tokens',async()=>{
  const s=setup();try{
   const manual=s.store.createPushToken('alice','飞书机器人');
-  await s.caller().authorizeDeviceConnector({action:'bind'});
-  await s.caller('bob').authorizeDeviceConnector({action:'bind'});
+  await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
+  await s.caller('bob').authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
   const original=s.store.pushTokens('alice').find(token=>token.managed)!;
   const reads=s.reads();
   let list=await s.caller().pushTokens();
@@ -100,7 +100,7 @@ test('list derives external pause/resume from one current read and only authorit
   assert.equal(s.store.pushTokenOwner(original.token),undefined);
   assert.equal(s.store.pushTokens('bob').length,1);
   s.views.alice={phase:'ready',connection_id:'sw-new',app_id:'new-app',enabled:false,user_authorized:false,delivery_bound:false};
-  await s.caller().authorizeDeviceConnector({action:'bind'});
+  await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
   const next=s.store.pushTokens('alice').find(token=>token.managed)!;
   assert.notEqual(next.token,original.token);
   assert.equal(next.connection_id,'sw-new');
@@ -110,23 +110,23 @@ test('list derives external pause/resume from one current read and only authorit
 test('connector pause keeps the address and confirmed removal only deletes its exact owner/connection',async()=>{
  const s=setup();try{
   const manual=s.store.createPushToken('alice','飞书机器人');
-  await s.caller().authorizeDeviceConnector({action:'bind'});
-  await s.caller('bob').authorizeDeviceConnector({action:'bind'});
+  await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
+  await s.caller('bob').authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
   const managed=s.store.pushTokens('alice').find(token=>token.managed)!;
-  await s.caller().authorizeDeviceConnector({action:'pause'});
+  await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'pause'});
   assert.equal((await s.caller().pushTokens()).tokens.find(t=>t.managed)?.managed_state,'paused');
   assert.ok(s.store.pushTokenOwner(managed.token));
   const calls=s.calls.length;
-  await assert.rejects(s.caller().authorizeDeviceConnector({action:'bind'}),/先在连接器中恢复/);
+  await assert.rejects(s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'}),/先在连接器中恢复/);
   assert.equal(s.calls.length,calls);
-  await s.caller().authorizeDeviceConnector({action:'resume'});
-  await s.caller().authorizeDeviceConnector({action:'bind'});
+  await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'resume'});
+  await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
   assert.equal(s.store.pushTokens('alice').find(t=>t.managed)?.token,managed.token);
   s.removeFailed(true);
-  await assert.rejects(s.caller().authorizeDeviceConnector({action:'remove',expected_connection_id:'sw-current'}));
+  await assert.rejects(s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'remove',expected_connection_id:'sw-current'}));
   assert.ok(s.store.pushTokenOwner(managed.token));
   s.removeFailed(false);
-  await s.caller().authorizeDeviceConnector({action:'remove',expected_connection_id:'sw-current'});
+  await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'remove',expected_connection_id:'sw-current'});
   assert.equal(s.store.pushTokenOwner(managed.token),undefined);
   assert.deepEqual(s.store.pushTokens('alice').map(t=>t.id),[manual.id]);
   assert.equal(s.store.pushTokens('bob').length,1);
@@ -136,7 +136,7 @@ test('connector pause keeps the address and confirmed removal only deletes its e
 test('real managed ingress enforces subscription and reference scope; local BA disablement and manual pushes stay independent',async()=>{
  const s=setup();const app=Fastify();registerPush(app,s.engine);try{
   const manual=s.store.createPushToken('alice','own');
-  await s.caller().authorizeDeviceConnector({action:'bind'});
+  await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
   const managed=s.store.pushTokens('alice').find(t=>t.managed)!;
   const payload={source:'sw',message_id:'first',platform:'feishu',connection_id:'sw-current',app_id:'app-alice',content:'hello'};
   s.views.alice={...s.views.alice,subscription_state:'paused'};
@@ -160,7 +160,7 @@ test('real managed ingress enforces subscription and reference scope; local BA d
 test('failed first binding stays not_bound, persists safely, and retries the same address',async()=>{
  const s=setup();const app=Fastify();registerPush(app,s.engine);try{
   s.bindFailed(true);
-  const failed=await s.caller().authorizeDeviceConnector({action:'bind'});
+  const failed=await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
   assert.equal(failed.error?.code,'BIND_FAILED');
   const token=s.store.pushTokens('alice')[0];
   assert.equal((await s.caller().pushTokens()).tokens[0].managed_state,'not_bound');
@@ -168,11 +168,11 @@ test('failed first binding stays not_bound, persists safely, and retries the sam
   const reopened=new Store(s.dir,{baUrl:TEST_BA_URL});
   try {assert.equal(reopened.managedPushToken('alice',token.id)?.bound,0);assert.equal(reopened.pushTokens('alice')[0].token,token.token)} finally {reopened.close()}
   s.bindFailed(false);
-  await s.caller().authorizeDeviceConnector({action:'bind'});
+  await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
   assert.equal(s.store.pushTokens('alice')[0].token,token.token);
   assert.equal((await s.caller().pushTokens()).tokens[0].managed_state,'enabled');
   s.bindFailed(true);
-  await s.caller().authorizeDeviceConnector({action:'bind'});
+  await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
   assert.equal((await s.caller().pushTokens()).tokens[0].managed_state,'enabled','failed retry must not clear a previously confirmed binding');
  }finally{await app.close();await s.close()}
 });
@@ -180,7 +180,7 @@ test('failed first binding stays not_bound, persists safely, and retries the sam
  test('assistant list tool exposes provenance without distributing managed credentials',async()=>{
  const s=setup();try{
   const manual=s.store.createPushToken('alice','manual');
-  await s.caller().authorizeDeviceConnector({action:'bind'});
+  await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
   const managed=s.store.pushTokens('alice').find(t=>t.managed)!;
   const main=s.store.main('alice');
   s.store.run('UPDATE conversations SET ba_id=? WHERE id=?','main-ba',main.id);
@@ -198,8 +198,125 @@ test('managed status check is bounded and does not retry a stalled BA request',a
  const s=setup();try{
   let calls=0;let signal:AbortSignal|undefined;
   s.engine.blade.client=()=>({connectors:{authorization:async(_name:string,options:{signal:AbortSignal})=>{calls++;signal=options.signal;return new Promise(()=>{})}}}) as unknown as BladeClient;
-  assert.equal(await currentManagedAuthorization(s.engine,'alice'),undefined);
+  assert.equal(await currentManagedAuthorization(s.engine,'alice','connector.builtin.feishu'),undefined);
   assert.equal(calls,1);
   assert.equal(signal?.aborted,true);
  }finally{await s.close()}
+});
+
+const managedNames = ['connector.builtin.feishu','connector.builtin.qq-mail','connector.builtin.netease-mail'];
+function multiSetup() {
+ const s=setup(); const reads:string[]=[];
+ const views:Record<string,ConnectorAuthorization>={};
+ for(const owner of ['alice','bob']) for(const [i,name] of managedNames.entries()) {
+  const connection_id=`${owner}-${i}`;
+  const identity={platform:i===0?'feishu' as const:'email' as const,connection_id,...(i===0?{app_id:`app-${owner}`}:{})};
+  views[`${owner}:${name}`]={phase:i===0?'ready':'connected',connected:true,enabled:true,user_authorized:false,delivery_bound:true,subscription_state:'enabled',connection_id,...(i===0?{app_id:`app-${owner}`} : {}),push_identity:identity};
+ }
+ s.engine.blade.client=owner=>({connectors:{
+  authorization:async(name:string)=>{reads.push(`${owner}:${name}`);return views[`${owner}:${name}`]},
+  authorize:async(name:string,action:string)=>{
+   const key=`${owner}:${name}`;
+   if(action==='pause'||action==='resume') views[key]={...views[key],subscription_state:action==='pause'?'paused':'enabled'};
+   return views[key];
+  },
+ }}) as unknown as BladeClient;
+ return {...s,multiViews:views,multiReads:reads};
+}
+
+test('同一用户飞书和双品牌邮箱并存，逐连接核验身份且邮件摘要重复不唤醒',async()=>{
+ const s=multiSetup();const app=Fastify();registerPush(app,s.engine);
+ let wakes=0;s.engine.wake=()=>{wakes++};
+ try {
+  for(const name of managedNames) await s.caller().authorizeDeviceConnector({name,action:'bind'});
+  await s.caller('bob').authorizeDeviceConnector({name:managedNames[1],action:'bind'});
+  const tokens=s.store.pushTokens('alice');assert.equal(tokens.length,3);assert.equal(new Set(tokens.map(t=>t.token)).size,3);
+  const before=s.multiReads.length;const list=await s.caller().pushTokens();assert.equal(s.multiReads.length-before,3);
+  assert.deepEqual(new Set(list.tokens.map(t=>t.connector_name)),new Set(managedNames));
+  for(const token of tokens) {
+   const identity=s.multiViews[`alice:${token.connector_name}`].push_identity!;
+   const raw={items:[{mail_id:'signed-mail-ref',reference_scope:{connection_id:identity.connection_id}}]};
+   const payload={source:`sw:${identity.connection_id}`,message_id:'same-message-id',...identity,type:'message.mail_digest',content:'邮件摘要',raw};
+   const url=`/api/push/${token.token}`;
+   assert.equal((await app.inject({method:'POST',url,payload:{...payload,connection_id:'other'}})).statusCode,400);
+   assert.equal((await app.inject({method:'POST',url,payload:{...payload,app_id:'forged-app'}})).statusCode,400);
+   if(identity.platform==='email') assert.equal('app_id' in payload,false);
+   assert.equal((await app.inject({method:'POST',url,payload})).statusCode,200);
+   const duplicate=await app.inject({method:'POST',url,payload});assert.deepEqual(duplicate.json(),{stored:0,duplicates:1,skipped:0});
+   const bob=s.store.pushTokens('bob')[0];
+   assert.equal((await app.inject({method:'POST',url:`/api/push/${bob.token}`,payload})).statusCode,400);
+  }
+  assert.equal(wakes,3);assert.equal(s.store.pendingPushes('alice').length,3);
+  const {pushEventData,planPushes}=await import('../server/push-delivery.js');
+  const pending=s.store.pendingPushes('alice');
+  const email=pending.find(t=>t.event.platform==='email')!;
+  const projected=pushEventData(email.source,email.event);
+  assert.deepEqual(projected.referenceScope,{connection_id:email.event.connectionId});assert.equal(projected.referenceScopeStatus,'known');
+  assert.deepEqual(projected.mailReferences,[{mailId:'signed-mail-ref',referenceScope:{connection_id:email.event.connectionId}}]);
+  const turn=planPushes('alice',s.store.main('alice').id,pending,Date.now()+10000);
+  assert.equal(turn.flatMap(t=>(t.contextAttachments[0].data as {events:unknown[]}).events).length,3);
+  const history=s.store.channelEvents('alice');
+  const reopened=new Store(s.dir,{baUrl:TEST_BA_URL});
+  try{assert.deepEqual(reopened.channelEvents('alice'),history);assert.deepEqual(reopened.pendingPushes('alice'),pending)}finally{reopened.close()}
+ }finally{await app.close();await s.close()}
+});
+
+test('邮箱暂停保留 token，状态不可读返回503，权威替换返回410并只清理对应绑定',async()=>{
+ const s=multiSetup();const app=Fastify();registerPush(app,s.engine);try{
+  for(const name of managedNames) await s.caller().authorizeDeviceConnector({name,action:'bind'});
+  const name=managedNames[1],key=`alice:${name}`;
+  const token=s.store.pushTokens('alice').find(t=>t.connector_name===name)!;
+  const payload={source:'mail',message_id:'first',...s.multiViews[key].push_identity!,content:'新邮件'};
+  const post=()=>app.inject({method:'POST',url:`/api/push/${token.token}`,payload});
+  await s.caller().authorizeDeviceConnector({name,action:'pause'});
+  await assert.rejects(s.caller().authorizeDeviceConnector({name,action:'bind'}),/先在连接器中恢复/);
+  assert.equal((await post()).statusCode,503);assert.ok(s.store.pushTokenOwner(token.token));
+  const saved=s.multiViews[key];s.multiViews[key]=undefined as unknown as ConnectorAuthorization;
+  assert.equal((await post()).statusCode,503);assert.ok(s.store.pushTokenOwner(token.token));
+  assert.equal((await s.caller().pushTokens()).tokens.length,3);
+  s.multiViews[key]=saved;await s.caller().authorizeDeviceConnector({name,action:'resume'});
+  await s.caller().authorizeDeviceConnector({name,action:'bind'});
+  assert.equal(s.store.pushTokens('alice').find(t=>t.connector_name===name)?.token,token.token);
+  s.multiViews[key]={...saved,connection_id:'replacement'};
+  assert.equal((await post()).statusCode,410);assert.equal(s.store.pushTokenOwner(token.token),undefined);
+  assert.equal(s.store.pushTokens('alice').length,2);
+ }finally{await app.close();await s.close()}
+});
+
+test('旧飞书绑定迁移只补元数据并保留原 token 与停用意图',async()=>{
+ const s=setup();try{
+  await s.caller().authorizeDeviceConnector({name:managedNames[0],action:'bind'});
+  const token=s.store.pushTokens('alice')[0];
+  s.store.run('UPDATE push_tokens SET enabled=0 WHERE id=?',token.id);
+  s.store.run('ALTER TABLE managed_push_tokens DROP COLUMN connector_name');
+  s.store.run('ALTER TABLE managed_push_tokens DROP COLUMN platform');
+  const old=s.store.get('SELECT * FROM push_tokens WHERE id=?',token.id);
+  const reopened=new Store(s.dir,{baUrl:TEST_BA_URL});
+  try{
+   assert.deepEqual(reopened.get('SELECT * FROM push_tokens WHERE id=?',token.id),old);
+   assert.deepEqual({...reopened.managedPushToken('alice',token.id)},{connection_id:'sw-current',bound:1,connector_name:managedNames[0],platform:'feishu'});
+   reopened.ensureManagedPushToken('alice','sw-current',managedNames[0],'feishu');
+   assert.equal(reopened.pushTokens('alice')[0].enabled,false);assert.equal(reopened.pushTokens('alice')[0].token,token.token);
+  }finally{reopened.close()}
+ }finally{await s.close()}
+});
+
+test('邮件摘要的变更流通知、查询历史和重启后的投影一致',async()=>{
+ const s=multiSetup();const app=Fastify();registerPush(app,s.engine);try{
+  const name=managedNames[1];await s.caller().authorizeDeviceConnector({name,action:'bind'});
+  const token=s.store.pushTokens('alice')[0];
+  const cursor=s.store.get<{n:number}>('SELECT max(sequence) n FROM events WHERE owner=?','alice')?.n??0;
+  const stream=await s.caller().changes({lastEventId:String(cursor)});
+  const iterator=stream[Symbol.asyncIterator]();
+  const update=iterator.next();
+  try{
+   const identity=s.multiViews[`alice:${name}`].push_identity!;
+   assert.equal((await app.inject({method:'POST',url:`/api/push/${token.token}`,payload:{source:'sw-mail',message_id:'digest-stream',...identity,type:'message.mail_digest',content:'群发摘要',raw:{items:[{mail_id:'mail-ref',reference_scope:{connection_id:identity.connection_id}}]}}})).statusCode,200);
+   const change=await update;assert.equal(change.done,false);assert.ok(JSON.stringify(change.value).includes('channel'));
+   const live=await s.caller().channelEvents();
+   assert.equal(live[0].content,'群发摘要');assert.equal(s.store.pendingPushes('alice')[0].event.type,'message.mail_digest');
+   const reopened=new Store(s.dir,{baUrl:TEST_BA_URL});
+   try{assert.deepEqual(reopened.channelEvents('alice'),live)}finally{reopened.close()}
+  }finally{await iterator.return?.()}
+ }finally{await app.close();await s.close()}
 });

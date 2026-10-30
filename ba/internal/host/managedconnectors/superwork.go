@@ -1,4 +1,4 @@
-package feishu
+package managedconnectors
 
 import (
 	"bytes"
@@ -31,7 +31,7 @@ func (s *SuperWorkClient) endpoint() (string, error) {
 	}
 	return strings.TrimRight(s.URL, "/"), nil
 }
-func (s *SuperWorkClient) request(ctx context.Context, method, path, token string, body any) (int, map[string]any, error) {
+func (s *SuperWorkClient) Request(ctx context.Context, method, path, token string, body any) (int, map[string]any, error) {
 	endpoint, e := s.endpoint()
 	if e != nil {
 		return 0, nil, e
@@ -48,7 +48,7 @@ func (s *SuperWorkClient) request(ctx context.Context, method, path, token strin
 	req.Header.Set("Content-Type", "application/json")
 	resp, e := s.HTTP.Do(req)
 	if e != nil {
-		return 0, nil, errors.New("SW 飞书服务暂不可用，请稍后重试；已有授权仍保留")
+		return 0, nil, errors.New("SW 连接服务暂不可用，请稍后重试；已有授权仍保留")
 	}
 	defer resp.Body.Close()
 	data, e := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
@@ -65,7 +65,7 @@ func (s *SuperWorkClient) request(ctx context.Context, method, path, token strin
 			message = "用户 PAT 已失效，请重新登录或更新凭据"
 		}
 		if resp.StatusCode == 404 {
-			message = "SW 中的飞书连接已不存在，请重新连接"
+			message = "SW 中的连接已不存在，请重新连接"
 		}
 		return resp.StatusCode, nil, &RemoteError{Status: resp.StatusCode, Message: message, TraceID: safeIdentifier(result["trace_id"]), Code: safeIdentifier(result["code"])}
 	}

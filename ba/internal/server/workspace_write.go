@@ -77,16 +77,16 @@ func (p *uploadPart) closeAndRemove() {
 }
 
 const (
-	maxUploadMultipartField = 16 << 20
+	maxUploadMultipartField       = 16 << 20
 	maxUploadMultipartFiles       = 10_000
 	maxUploadMultipartBytes int64 = 2 << 30
 )
 
 var (
 	errUploadMultipartLimit = errors.New("upload multipart limits exceeded")
-	errUploadFileTooLarge = errors.New("uploaded file exceeds its size limit")
-	errMultipartRawLimit  = errors.New("multipart raw part exceeds its limit")
-	errMultipartBodyLimit = errors.New("multipart decoded part exceeds its limit")
+	errUploadFileTooLarge   = errors.New("uploaded file exceeds its size limit")
+	errMultipartRawLimit    = errors.New("multipart raw part exceeds its limit")
+	errMultipartBodyLimit   = errors.New("multipart decoded part exceeds its limit")
 )
 
 const maxInt64 = int64(^uint64(0) >> 1)
@@ -520,8 +520,17 @@ func (h *WorkspaceWriteHandlers) createLocalUpload(
 	spool *os.File,
 ) (string, bool, error) {
 	userID := authenticatedUserID(r.Context())
+	selected, renamed, err := createUniqueWorkspaceFile(r.Context(), h.Resolver, userID, sessionID, baseName, spool)
+	if err == nil {
+		_ = h.Resolver.SetFileTagsForUser(r.Context(), userID, sessionID, selected, []string{"用户上传"})
+	}
+	return selected, renamed, err
+}
+
+// createUniqueWorkspaceFile 共享下载和上传的重名策略，最终发布仍由工作区排他创建保证。
+func createUniqueWorkspaceFile(ctx context.Context, resolver workspace.Resolver, userID, sessionID, baseName string, spool *os.File) (string, bool, error) {
 	exists := func(candidate string) (bool, error) {
-		return h.Resolver.EntryExists(r.Context(), userID, sessionID, candidate)
+		return resolver.EntryExists(ctx, userID, sessionID, candidate)
 	}
 	candidate := baseName
 	for attempt := 0; attempt <= 10_000; attempt++ {
@@ -535,9 +544,8 @@ func (h *WorkspaceWriteHandlers) createLocalUpload(
 		if _, err := spool.Seek(0, io.SeekStart); err != nil {
 			return "", false, err
 		}
-		err = h.Resolver.CreateFileReader(r.Context(), userID, sessionID, selected, spool)
+		err = resolver.CreateFileReader(ctx, userID, sessionID, selected, spool)
 		if err == nil {
-			_ = h.Resolver.SetFileTagsForUser(r.Context(), userID, sessionID, selected, []string{"用户上传"})
 			return filepath.ToSlash(selected), selected != baseName, nil
 		}
 		if !errors.Is(err, os.ErrExist) {

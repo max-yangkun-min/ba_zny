@@ -2,23 +2,10 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "qq-mail",
   "version": "1.0.0",
-  "description": "连接QQ 邮箱，查询和阅读邮件、收发回复与转发、处理普通附件。每个用户同品牌仅连接一个账号。",
+  "description": "连接QQ 邮箱，查询和阅读邮件、收发回复与转发、处理普通附件。每个用户同品牌仅连接一个账号。通过 SuperWork 页面连接并接收新邮件，授权码仅由 SuperWork 保存。",
   "extensions": {
     "cn.com.bladeai.agent": {
       "display_name": "QQ 邮箱",
-      "config": {
-        "schema": "config.schema.json",
-        "fields": {
-          "email": {
-            "scope": "personal",
-            "secret": false
-          },
-          "authorization_code": {
-            "scope": "personal",
-            "secret": true
-          }
-        }
-      },
       "connector": {
         "lifecycle": {
           "connect": {
@@ -70,8 +57,20 @@
           {
             "server": "mail",
             "tool": "message_move"
+          },
+          {
+            "server": "mail",
+            "tool": "attachment_upload"
+          },
+          {
+            "server": "mail",
+            "tool": "operations_get"
           }
-        ]
+        ],
+        "authorization": {
+          "type": "managed",
+          "url": ""
+        }
       }
     }
   }

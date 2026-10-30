@@ -184,29 +184,17 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 			t.Fatal("cross-conversation use", result, err)
 		}
 	}
-	// Managed identity is part of the connected catalog even when its source ID
-	// and tool schemas do not change. Private admission data remains excluded.
-	store.ManagedConnector = name
-	binding := &sessionmcp.PublicBinding{ConnectionID: "sw-one", AppID: "app-one", AccountLabel: "First robot"}
-	store.ManagedAdmission = func(_ context.Context, _ pluginconfig.Identity, admitted sessionmcp.Admission, _ sessionmcp.Purpose) (sessionmcp.Admission, error) {
-		admitted.PublicBinding = binding
-		admitted.BearerToken = "private-managed-pat"
-		return admitted, nil
+	// Even an accidentally registered personal stdio source cannot receive
+	// managed credentials or lose its ordinary private connection state.
+	store.ManagedConnectors = map[string]sessionmcp.ManagedConnector{name: {Admission: func(_ context.Context, _ pluginconfig.Identity, a sessionmcp.Admission, _ sessionmcp.Purpose) (sessionmcp.Admission, error) {
+		t.Fatal("个人连接器获得托管通道")
+		return a, nil
+	}}}
+	personalAdmitted, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"}, "plugin:"+name+"/erp", sessionmcp.AgentPurpose)
+	if err != nil || personalAdmitted.BearerToken != "" || len(personalAdmitted.ConnectionState) == 0 {
+		t.Fatal("个人连接器原有状态丢失", personalAdmitted, err)
 	}
-	var previous string
-	for _, next := range []*sessionmcp.PublicBinding{binding, {ConnectionID: "sw-one", AppID: "app-two", AccountLabel: "Second robot"}, {ConnectionID: "sw-two", AppID: "app-two", AccountLabel: "Second robot"}} {
-		binding = next
-		entries, err := store.ConnectedConnectors(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"})
-		if err != nil || len(entries) != 1 || entries[0].PublicBinding == nil || *entries[0].PublicBinding != *next {
-			t.Fatal("managed catalog lost current identity", entries, err)
-		}
-		raw, _ := json.Marshal(entries)
-		if string(raw) == previous || strings.Contains(string(raw), "private-managed-pat") || strings.Contains(string(raw), "private-test-value") {
-			t.Fatal("identity change missing or private state leaked", string(raw))
-		}
-		previous = string(raw)
-	}
-	store.ManagedConnector, store.ManagedAdmission = "", nil
+	store.ManagedConnectors = nil
 	// Two conversations must both return successful results and carry the
 	// latest state into the following call, rather than losing one to revision CAS.
 	var wg sync.WaitGroup

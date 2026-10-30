@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/feishu"
+	"github.com/blade-hq/blade-agent/ba/internal/host/managedconnectors"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,6 +26,8 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 	if err != nil {
 		t.Fatal(err)
 	}
+	// SQLite 测试夹具串行复用连接，避免目录观察与状态写入争用数据库锁。
+	db.SetMaxOpenConns(1)
 	defer db.Close()
 	for _, q := range []string{
 		`CREATE TABLE users(id TEXT,org_id TEXT)`, `INSERT INTO users VALUES('alice','org'),('bob','org')`,
@@ -76,14 +79,14 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 		_ = json.NewEncoder(w).Encode(map[string]any{"connection_id": "sw-alice", "app_id": "app-current", "connected": true, "phase": "ready", "catalog_revision": "work-v1", "operations": operations, "selected_capabilities": []string{"bot_send"}})
 	}))
 	defer sw.Close()
-	broker := &feishu.Broker{Store: config, SuperWork: feishu.NewSuperWorkClient(sw.URL)}
-	store := &sessionmcp.Store{DB: db, Workspace: base, Config: pluginConfigurationProvider{config}, Connections: config, ManagedConnector: feishu.Name, ManagedAdmission: managedFeishuAdmission(broker), ManagedToolCheck: broker.CheckTool, Local: &sessionmcp.LocalConnectors{BuiltinRoot: "../../../builtin/connectors", CacheRoot: filepath.Join(base, "cache")}}
+	broker := feishu.NewBroker(config, managedconnectors.NewSuperWorkClient(sw.URL))
+	store := &sessionmcp.Store{DB: db, Workspace: base, Config: pluginConfigurationProvider{config}, Connections: config, ManagedConnectors: map[string]sessionmcp.ManagedConnector{feishu.Name: {Admission: managedConnectorAdmission(broker), CheckTool: broker.CheckTool}}, Local: &sessionmcp.LocalConnectors{BuiltinRoot: "../../../builtin/connectors", CacheRoot: filepath.Join(base, "cache")}}
 	_, _, pkg, err := store.PackageFor(ctx, "alice", "org", feishu.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := pluginconfig.Identity{OrgID: "org", UserID: "alice"}
-	for _, action := range []feishu.Action{{Action: "authorize"}, {Action: "finish", Capabilities: []string{"bot_send"}}} {
+	for _, action := range []managedconnectors.Action{{Action: "authorize"}, {Action: "finish", Capabilities: []string{"bot_send"}}} {
 		if _, err = broker.Authorize(ctx, id, pkg.AuthorizationDigest, "sk-blade-v3-alice", action); err != nil {
 			t.Fatal(err)
 		}
@@ -115,7 +118,7 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 	if _, err = d.AdmitAndDispatch(ctx, identity, source, "docs_get", args, sessionmcp.AgentPurpose); err == nil || calls.Load() != 0 {
 		t.Fatal("uncommitted capability executed", err)
 	}
-	if _, err = broker.Authorize(ctx, id, pkg.AuthorizationDigest, "", feishu.Action{Action: "finish", Capabilities: []string{"bot_send", "docs_get"}}); err != nil {
+	if _, err = broker.Authorize(ctx, id, pkg.AuthorizationDigest, "", managedconnectors.Action{Action: "finish", Capabilities: []string{"bot_send", "docs_get"}}); err != nil {
 		t.Fatal(err)
 	}
 	result, err := d.AdmitAndDispatch(ctx, identity, source, "docs_get", args, sessionmcp.AgentPurpose)
