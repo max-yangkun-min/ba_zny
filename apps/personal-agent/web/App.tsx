@@ -97,7 +97,7 @@ function Workspace({ user }: { user: Profile }) {
     retry: false,
   });
   const touch = useMedia('(pointer: coarse)');
-  const narrow = useMedia(desktop?.isWindows ? '(max-width:960px)' : '(max-width:700px)');
+  const narrow = useMedia(desktop?.isWindows ? '(max-width:960px)' : '(max-width:700px), (pointer: coarse) and (orientation: landscape) and (max-height:600px)');
   useEffect(() => { void api.proactive.initialize.mutate({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }).catch(() => {}); }, [user.id]);
   const [page, setPage] = useState<'chat' | 'artifacts' | 'goals'>('chat');
   const [goalsPending, startGoalTransition] = useTransition();
@@ -433,6 +433,11 @@ function Workspace({ user }: { user: Profile }) {
     : activeTasks.some(task => task.status === 'queued') ? 'thinking' : celebrating ? 'done' : 'idle';
   const otherCount = Math.max(0, activeTasks.length - (focused?.taskId ? 1 : 0));
   const activeNav = showSettings ? 'settings' : showSchedules ? 'schedules' : fullArtifact ? 'preview' : page;
+  const navActive = (key: 'chat' | 'artifacts' | 'goals' | 'schedules' | 'settings') => activeNav === key || (key === 'artifacts' && activeNav === 'preview');
+  const openArtifacts = () => { setPage('artifacts'); setFullArtifact(null); };
+  const openGoals = () => startGoalTransition(() => { setPage('goals'); setFullArtifact(null); });
+  const openSchedules = () => setShowSchedules(true);
+  const openSettings = () => setShowSettings(true);
   const localDevice = localDesktop.data?.device;
   const matchingComputers = (computers.data?.computers ?? []).filter(computer => computer.hostname === localDevice?.hostname && computer.os === localDevice?.os);
   const currentComputer = matchingComputers.length === 1 ? matchingComputers[0] : undefined;
@@ -448,14 +453,21 @@ function Workspace({ user }: { user: Profile }) {
     <nav className="rail" aria-label="应用导航">
       {page !== 'chat' && <button className="brand-mark rail-brand" aria-label="返回聊天" onClick={openChat}><Avatar state={avatarState} /></button>}
       <div className="rail-main">
-        <IconButton title="聊天" active={activeNav === 'chat'} onClick={openChat}><MessageCircle size={22} /></IconButton>
-        <IconButton title="生成内容" active={activeNav === 'artifacts'} onClick={() => { setPage('artifacts'); setFullArtifact(null); }}><Shapes size={22} /></IconButton>
-        <IconButton title={goalsPending ? '正在加载目标' : '目标'} active={activeNav === 'goals'} onClick={() => startGoalTransition(() => { setPage('goals'); setFullArtifact(null); })}>{goalsPending ? <LoaderCircle className="spin" size={22} /> : <CircleDot size={22} />}</IconButton>
-        <IconButton title="定时任务" active={activeNav === 'schedules'} onClick={() => setShowSchedules(true)}><Clock3 size={22} /></IconButton>
+        <IconButton title="聊天" active={navActive('chat')} onClick={openChat}><MessageCircle size={22} /></IconButton>
+        <IconButton title="生成内容" active={navActive('artifacts')} onClick={openArtifacts}><Shapes size={22} /></IconButton>
+        <IconButton title={goalsPending ? '正在加载目标' : '目标'} active={navActive('goals')} onClick={openGoals}>{goalsPending ? <LoaderCircle className="spin" size={22} /> : <CircleDot size={22} />}</IconButton>
+        <IconButton title="定时任务" active={navActive('schedules')} onClick={openSchedules}><Clock3 size={22} /></IconButton>
         {!!recentArtifacts.data?.items.length && <div className="rail-recent" role="group" aria-label="最近生成内容">{recentArtifacts.data.items.map(file => <RecentArtifact key={file.id} file={file} active={activeNav === 'preview' && fullArtifact?.id === file.id} onOpen={() => openArtifact(file)} />)}</div>}
         {recentArtifacts.isError && <button className="icon-button" title="重新加载最近生成内容" aria-label="重新加载最近生成内容" onClick={() => { void recentArtifacts.refetch(); }}><FileText size={20} /></button>}
       </div>
-      <div className="rail-bottom"><DesktopUpdateButton status={localDesktop.data?.updates} /><IconButton title="设置" active={activeNav === 'settings'} onClick={() => setShowSettings(true)}><Settings size={22} /></IconButton><button className="user-avatar" title={user.name} aria-label="打开账号设置" onClick={() => setShowSettings(true)}>{user.name.slice(0, 1)}</button></div>
+      <div className="rail-bottom"><DesktopUpdateButton status={localDesktop.data?.updates} /><IconButton title="设置" active={navActive('settings')} onClick={openSettings}><Settings size={22} /></IconButton><button className="user-avatar" title={user.name} aria-label="打开账号设置" onClick={() => setShowSettings(true)}>{user.name.slice(0, 1)}</button></div>
+    </nav>
+    <nav className="mobile-bottom-nav" aria-label="移动端应用导航">
+      <button type="button" className={navActive('chat') ? 'active' : ''} aria-current={navActive('chat') ? 'page' : undefined} onClick={openChat}><MessageCircle aria-hidden="true" /><span>聊天</span></button>
+      <button type="button" className={navActive('artifacts') ? 'active' : ''} aria-current={navActive('artifacts') ? 'page' : undefined} onClick={openArtifacts}><Shapes aria-hidden="true" /><span>生成内容</span></button>
+      <button type="button" className={navActive('goals') ? 'active' : ''} aria-current={navActive('goals') ? 'page' : undefined} onClick={openGoals}>{goalsPending ? <LoaderCircle className="spin" aria-hidden="true" /> : <CircleDot aria-hidden="true" />}<span>目标</span></button>
+      <button type="button" className={navActive('schedules') ? 'active' : ''} aria-current={navActive('schedules') ? 'page' : undefined} onClick={openSchedules}><Clock3 aria-hidden="true" /><span>定时任务</span></button>
+      <button type="button" className={navActive('settings') ? 'active' : ''} aria-current={navActive('settings') ? 'page' : undefined} onClick={openSettings}><Settings aria-hidden="true" /><span>设置</span></button>
     </nav>
     <ResizablePanelGroup orientation="horizontal" className={`artifact-split ${resizingArtifact ? 'is-resizing' : ''}`} hidden={page !== 'chat'}>
     <ResizablePanel id="conversation" onResize={(size, _id, previous) => { if (fullArtifact && !narrow && previous) setChatCollapsed(size.asPercentage === 0); }} panelRef={chatPanel} defaultSize="38%" minSize={narrow ? '0%' : '320px'} collapsible collapsedSize="0%">
