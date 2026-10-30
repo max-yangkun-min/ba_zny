@@ -1,3 +1,4 @@
+import { BladeApiError } from '@blade-hq/agent-client';
 import { listDevices } from './devices.js';
 import { connectorConnectionFailure } from './connector-errors.js';
 import { deviceContext } from './device-context.js';
@@ -57,7 +58,9 @@ export function createRouter(engine: Engine) {
     authorizeDeviceConnector: authenticated.input(z.object({
       name: connectorName,
       messageId: z.uuid().optional(),
-      action: z.enum(['authorize', 'permissions', 'app', 'user', 'poll', 'finish', 'bind', 'cancel', 'check', 'pause', 'resume', 'remove']),
+      action: z.enum(['authorize', 'credentials', 'permissions', 'app', 'user', 'poll', 'finish', 'bind', 'cancel', 'check', 'pause', 'resume', 'remove']),
+      email: z.string().min(1).max(254).optional(),
+      authorization_code: z.string().min(1).max(256).optional(),
       expected_connection_id: z.string().min(1).max(200).optional(),
       capabilities: z.array(z.string().max(100)).max(512).optional(),
       attempt_id: z.string().max(200).optional(),
@@ -66,10 +69,10 @@ export function createRouter(engine: Engine) {
       const client = engine.blade.client(ctx.owner);
       const name = input.name;
       if(input.messageId) {
-        const required=await assertCardAuthorization(engine,ctx.owner,input.messageId,input.action==='authorize'||input.action==='permissions');
+        const required=await assertCardAuthorization(engine,ctx.owner,input.messageId,input.action==='authorize'||input.action==='permissions'||input.action==='credentials');
         if ((engine.store.get<{name:string}>('SELECT name FROM connector_cards WHERE message_id=?',input.messageId))?.name !== name) throw new TRPCError({code:"BAD_REQUEST",message:"授权任务不属于此连接器"});
-        input.expected_connection_id=required.connection_id;
-        if(input.action==='authorize' || input.action==='permissions') input.capabilities=JSON.parse(required.capabilities);
+        if(required) input.expected_connection_id=required.connection_id;
+        if(required && (input.action==='authorize' || input.action==='permissions')) input.capabilities=JSON.parse(required.capabilities);
       }
 
       if (input.action === 'bind') {
@@ -88,12 +91,18 @@ export function createRouter(engine: Engine) {
         return bound;
       }
       const result = await client.connectors.authorize(name, input.action, undefined, {
+        ...(input.email !== undefined ? { email: input.email } : {}),
+        ...(input.authorization_code !== undefined ? { authorization_code: input.authorization_code } : {}),
         ...(input.capabilities ? { capabilities: input.capabilities } : {}),
         ...(input.attempt_id ? { attempt_id: input.attempt_id } : {}),
         ...(input.enable !== undefined ? { enable: input.enable } : {}),
         ...(input.expected_connection_id ? { expected_connection_id: input.expected_connection_id } : {}),
+      }).catch(error => {
+        if (input.action !== 'credentials') throw error;
+        // BA 的业务文案已脱敏；不把 SDK 响应、请求输入或异常 cause 交给日志。
+        throw new TRPCError({code:'BAD_REQUEST',message:error instanceof BladeApiError ? error.message : '邮箱连接未完成，请稍后重试'});
       });
-      if(input.messageId && !result.error && ['authorize','permissions','poll','finish'].includes(input.action)) engine.store.run('UPDATE connector_card_requirements SET started=1 WHERE message_id=?',input.messageId);
+      if(input.messageId && !result.error && ['authorize','credentials','permissions','poll','finish'].includes(input.action)) engine.store.run('UPDATE connector_card_requirements SET started=1 WHERE message_id=?',input.messageId);
       if(input.messageId && !result.error && input.action==='check') await refreshCardAuthorization(engine,ctx.owner,input.messageId);
       if (input.action==='remove' && input.expected_connection_id && !result.error && result.phase==='disconnected' && !result.connection_id) engine.store.deleteManagedPushToken(ctx.owner,input.expected_connection_id);
       if (input.action==='pause' || input.action==='resume' || input.action==='remove') engine.store.event(ctx.owner,'push');

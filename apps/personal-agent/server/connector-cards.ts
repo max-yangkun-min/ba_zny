@@ -48,7 +48,9 @@ export async function readConnectorCard(engine: Engine, owner: string, messageId
 export async function assertCardAuthorization(engine: Engine,owner: string,messageId: string,request = false) {
  const card=ownedCard(engine,owner,messageId); source(engine,owner,card);
  const required=cardRequirement(engine,messageId);
- if (!required || card.completed) throw new TRPCError({code:'CONFLICT',message:'本次补授权已结束，请重新发起操作。'});
+ if (card.completed) throw new TRPCError({code:'CONFLICT',message:'本次补授权已结束，请重新发起操作。'});
+ // 普通连接卡片没有飞书补授权记录，仍必须核对所有者、原任务与完成状态。
+ if (!required) return undefined;
  const recovery=await recoveryStatus(engine,owner,messageId);
  if (!recovery || recovery.connectionChanged) throw new TRPCError({code:'CONFLICT',message:'连接已更换，请重新发起原任务。'});
  if(request && (!recovery.exact || recovery.mode==='manual')) throw new TRPCError({code:'PRECONDITION_FAILED',message:recovery.nextAction});
@@ -58,6 +60,7 @@ export async function assertCardAuthorization(engine: Engine,owner: string,messa
 // completed action can become user consent or local enablement without a new card.
 export async function refreshCardAuthorization(engine: Engine,owner: string,messageId: string) {
  const required=await assertCardAuthorization(engine,owner,messageId);
+ if (!required) return;
  let old;try {old=recoveryRequirement.parse(JSON.parse(required.details));}catch{return;}
  const plan=await engine.blade.client(owner).connectors.authorizationPlan('connector.builtin.feishu',old.capabilities);
  const sameSet=(a:string[],b:string[])=>[...a].sort().join(' ')===[...b].sort().join(' ');

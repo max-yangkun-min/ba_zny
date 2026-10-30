@@ -67,6 +67,25 @@ func (s *SuperWorkClient) Request(ctx context.Context, method, path, token strin
 		if resp.StatusCode == 404 {
 			message = "SW 中的连接已不存在，请重新连接"
 		}
+		// 邮箱凭据错误仅使用已知业务码，绝不拼接上游 body 或原始协议错误。
+		if method == "PUT" && strings.HasSuffix(path, "/credentials") && resp.StatusCode == 400 {
+			switch result["code"] {
+			case "AUTH_REQUIRED":
+				message = "邮件服务拒绝授权，请核对客户端授权码"
+			case "INVALID_ACCOUNT":
+				message = "请填写支持的完整邮箱地址和客户端授权码"
+				if result["detail"] == "邮箱地址与所选品牌不匹配" {
+					message = "邮箱地址与所选品牌不匹配"
+				}
+			case "UNREACHABLE":
+				message = "邮件服务暂不可达，请稍后重试"
+			case "MAIL_ERROR":
+				message = "邮件服务操作失败，请稍后重试"
+				if result["detail"] == "邮件服务器未提供支持的登录方式" || result["detail"] == "邮箱未返回有效 UID 世代" {
+					message, _ = result["detail"].(string)
+				}
+			}
+		}
 		return resp.StatusCode, nil, &RemoteError{Status: resp.StatusCode, Message: message, TraceID: safeIdentifier(result["trace_id"]), Code: safeIdentifier(result["code"])}
 	}
 	return resp.StatusCode, result, nil

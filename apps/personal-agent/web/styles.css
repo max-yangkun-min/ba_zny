@@ -2,6 +2,12 @@
 @source "../../../web/packages/ui/src/components/select.tsx";
 @source "../../../web/packages/agent-react/src/components/DeviceConnection.tsx";
 @source "../../../web/packages/agent-react/src/components/ManagedConnection.tsx";
+@source "../../../web/packages/ui/src/components/badge.tsx";
+@source "../../../web/packages/ui/src/components/input.tsx";
+@source "../../../web/packages/ui/src/components/label.tsx";
+@source "../../../web/packages/ui/src/components/separator.tsx";
+@source "../../../web/packages/ui/src/components/alert-dialog.tsx";
+@source "../../../web/packages/ui/src/composites/alert-dialog.tsx";
 @source "../../../web/packages/agent-react/src/components/FeishuCapabilitySelection.tsx";
 @source "../../../web/packages/agent-react/src/components/ConnectorRuntimeDiagnostics.tsx";
 @source "../../../web/packages/ui/src/previews";
@@ -27,11 +33,15 @@
   --color-foreground:hsl(var(--foreground));
   --color-primary:hsl(var(--primary));
   --color-primary-foreground:hsl(var(--primary-foreground));
+  --color-secondary:hsl(var(--secondary));
+  --color-secondary-foreground:hsl(var(--secondary-foreground));
+  --color-popover:hsl(var(--popover));
+  --color-popover-foreground:hsl(var(--popover-foreground));
   --color-muted-foreground:hsl(var(--muted-foreground));
   --color-border:hsl(var(--border));
   --color-input:hsl(var(--border));
   --color-ring:hsl(var(--ring));
-  --color-destructive:#c43d4b;
+  --color-destructive:var(--destructive, #c43d4b);
 }
 @layer base {
   :root { color-scheme:dark; --window-titlebar-height:0px; }
@@ -42,6 +52,15 @@
   button { @apply cursor-pointer; } button:disabled { @apply cursor-default; }
   button:focus-visible,a:focus-visible,textarea:focus-visible { outline:2px solid #92b3fa; outline-offset:4px; }
   [hidden] { display:none !important; }
+}
+/* Map PA's palette to shared mail controls, including the portalled confirmation. */
+.managed-mail-connection {
+  --background:210 6% 7%; --foreground:240 6% 88%;
+  --primary:218 52% 80%; --primary-foreground:222 24% 16%;
+  --secondary:220 6% 18%; --secondary-foreground:240 6% 88%;
+  --border:225 7% 24%; --muted:220 6% 18%; --muted-foreground:228 6% 65%;
+  --popover:220 4% 13%; --popover-foreground:240 6% 88%; --ring:218 52% 80%;
+  --color-muted:hsl(var(--muted)); --destructive:var(--settings-danger, #f0a0a6);
 }
 @layer components {
   .workspace { @apply relative grid h-dvh; grid-template-rows:minmax(0,1fr); grid-template-columns:var(--rail-width) minmax(0,1fr); --activity-width:clamp(300px,35vw,380px); --rail-width:62px; --chat-width:680px; --composer-width:732px; }

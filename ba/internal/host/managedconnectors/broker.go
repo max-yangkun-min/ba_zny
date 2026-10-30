@@ -46,6 +46,8 @@ func (s *State) LocalView(result map[string]any) View {
 
 type View map[string]any
 type Action struct {
+	Email                string   `json:"email,omitempty"`
+	AuthorizationCode    string   `json:"authorization_code,omitempty"`
 	Action               string   `json:"action"`
 	PushURL              string   `json:"push_url,omitempty"`
 	Capabilities         []string `json:"capabilities,omitempty"`

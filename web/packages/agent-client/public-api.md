@@ -513,7 +513,7 @@ user_authorized: boolean
 ## `ConnectorAuthorizationAction` (type)
 
 ```ts
-export type ConnectorAuthorizationAction = "authorize" | "permissions" | "pause" | "resume" | "app" | "user" | "poll" | "finish" | "bind" | "cancel" | "check" | "remove"
+export type ConnectorAuthorizationAction = "authorize" | "credentials" | "permissions" | "pause" | "resume" | "app" | "user" | "poll" | "finish" | "bind" | "cancel" | "check" | "remove"
 ```
 
 ## `ConnectorAuthorizationFailure` (interface)
@@ -532,7 +532,9 @@ trace_id: string
 
 ```ts
 attempt_id: string | undefined
+authorization_code: string | undefined
 capabilities: string[] | undefined
+email: string | undefined
 enable: boolean | undefined
 expected_connection_id: string | undefined
 ```

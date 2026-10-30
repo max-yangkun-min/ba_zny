@@ -158,11 +158,14 @@ export interface ConnectorAuthorization {
 }
 
 export interface ConnectorAuthorizationOptions {
+  /** 仅 credentials 动作使用；只透传给邮箱服务，不进入连接状态。 */
+  email?: string
+  authorization_code?: string
   /** Bind an authorization step to the expected connection; required for remove. Never MCP authority. */
   expected_connection_id?: string
   capabilities?: string[]
   attempt_id?: string
-  /** Applied by BA only on explicit finish; false preserves a disabled binding. */
+  /** BA 在 finish 或 credentials 时应用；false 保留停用状态。 */
   enable?: boolean
 }
 
@@ -211,7 +214,7 @@ export interface ConnectorDiagnostics {
   runtime?: ConnectorRuntimeDiagnostics
 }
 
-export type ConnectorAuthorizationAction = "authorize" | "permissions" | "pause" | "resume" | "app" | "user" | "poll" | "finish" | "bind" | "cancel" | "check" | "remove"
+export type ConnectorAuthorizationAction = "authorize" | "credentials" | "permissions" | "pause" | "resume" | "app" | "user" | "poll" | "finish" | "bind" | "cancel" | "check" | "remove"
 
 export interface ConnectorArtifact {
   artifact_id: string

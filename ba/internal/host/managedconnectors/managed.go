@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 	"net/url"
+	"strings"
 )
 
 // 托管连接共享绑定、PAT 和附件传输；飞书能力规划由独立策略提供。
@@ -37,8 +38,11 @@ func (b *Broker) authorizeManaged(ctx context.Context, id pluginconfig.Identity,
 	if a.Action == "remove" {
 		return b.Remove(ctx, id, c, s, token, a.ExpectedConnectionID)
 	}
-	if a.Action != "authorize" && a.Action != "check" && a.Action != "finish" && a.Action != "bind" && a.Action != "pause" && a.Action != "resume" {
+	if a.Action != "authorize" && a.Action != "credentials" && a.Action != "check" && a.Action != "finish" && a.Action != "bind" && a.Action != "pause" && a.Action != "resume" {
 		return nil, errors.New("邮箱授权步骤无效")
+	}
+	if a.Action == "credentials" && (len(a.Email) > 254 || strings.TrimSpace(a.Email) == "" || len(a.AuthorizationCode) > 256 || strings.TrimSpace(a.AuthorizationCode) == "" || strings.ContainsAny(a.AuthorizationCode, "\r\n\x00")) {
+		return nil, errors.New("请填写完整邮箱地址和客户端授权码")
 	}
 	if c.Digest == "" || (s.ConnectionID == "" && c.Digest != digest) {
 		c, err = b.Store.BeginConnection(ctx, id, b.name(), digest, 0)
@@ -46,8 +50,9 @@ func (b *Broker) authorizeManaged(ctx context.Context, id pluginconfig.Identity,
 			return nil, err
 		}
 	}
-	if s.ConnectionID == "" {
-		if a.Action != "authorize" {
+	// 重填凭据先建立待验证连接；验证失败时保留当前有效绑定。
+	if s.ConnectionID == "" || a.Action == "credentials" {
+		if a.Action != "authorize" && a.Action != "credentials" {
 			return nil, errors.New("请先连接邮箱")
 		}
 		_, created, e := b.SuperWork.Request(ctx, "POST", "/v1/connections", token, map[string]any{"provider": b.Policy().Provider})
@@ -65,6 +70,8 @@ func (b *Broker) authorizeManaged(ctx context.Context, id pluginconfig.Identity,
 		method, route, body = "POST", route+"/checks", map[string]any{}
 	}
 	switch a.Action {
+	case "credentials":
+		method, route, body = "PUT", route+"/credentials", map[string]any{"email": a.Email, "authorization_code": a.AuthorizationCode}
 	case "bind":
 		method, route, body = "POST", "/v1/subscriptions", map[string]any{"connection_id": s.ConnectionID, "push_url": a.PushURL}
 	case "pause", "resume":
@@ -76,9 +83,9 @@ func (b *Broker) authorizeManaged(ctx context.Context, id pluginconfig.Identity,
 	}
 	s.PAT = token
 	s.UpdatePublicBinding(view)
-	if a.Action == "finish" {
+	if a.Action == "finish" || a.Action == "credentials" {
 		if view["connected"] != true || view["error"] != nil {
-			return s.LocalView(view), errors.New("邮箱尚未连接，请完成授权后再核验")
+			return s.LocalView(view), errors.New("邮箱尚未连接，请核对邮箱地址和授权码")
 		}
 		s.Enabled = true
 		if a.Enable != nil {

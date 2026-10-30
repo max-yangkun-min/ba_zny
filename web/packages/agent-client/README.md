@@ -1015,6 +1015,6 @@ BA 桌面使用同源 `/api/auth/sdk/desktop-session` 建立自身 cookie 会话
 
 ## 托管连接契约
 
-`client.connectors` 的连接声明支持 `browser`、`device`、`managed`。`browser` 仍在用户沙盒打开登录页；`managed` 表示由部署绑定的 SW 管理认证，包内 url 为空，不要调用 `startBrowserAuthorization`。通过 `authorize(name, "authorize")` 与 `authorization(name)` 获取 SW 公共连接状态；管理页面在后续交付中消费 `authorization_url`，不会将 PAT 传入页面。
+`client.connectors` 的连接声明支持 `browser`、`device`、`managed`。`browser` 仍在用户沙盒打开登录页；`managed` 表示由部署绑定的 SW 管理认证，包内 url 为空，不要调用 `startBrowserAuthorization`。通过 `authorization(name)` 获取公共连接状态，通过 `authorize(name, "credentials", undefined, {email, authorization_code})` 提交卡片凭据并启用邮箱。凭据只透传给 SW，不进入 View、聊天或持久化状态；PAT 由 BA 服务端用于访问 SW。
 
 `push_identity` 是 SW 提供的公开事件身份，`reference_scope` 用于保留查询或文件来源，均不含凭据。飞书继续携带 app_id，邮箱只有 connection_id；不要替旧引用补当前来源，也不要为邮箱虚构应用编号。文件仍用鉴权的 `uploadFile` / `downloadFile`，不能直接请求 SW 或采信任意下载 URL。邮箱当前只交付通道与类型，品牌包、授权页面、共享连接 UI 及 PA 推送随后续任务切换。

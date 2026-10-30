@@ -98,16 +98,17 @@ describe("PA connector-owned push addresses", () => {
   })
 })
 
-it.each([["qq-mail","QQ 邮箱"],["netease-mail","网易邮箱"]])("PA 的 %s 推送地址进入对应托管连接页",async(slug,label)=>{
+it.each([["qq-mail","QQ 邮箱"],["netease-mail","网易邮箱"]])("PA 的 %s 推送地址进入对应邮箱连接卡片",async(slug,label)=>{
  const name=`connector.builtin.${slug}`
  calls.tokens.mockResolvedValue({tokens:[{...token,label:`${label}通知`,connector_name:name}]})
  calls.connectors.mockResolvedValue({connectors:[{name,display_name:label,available:true,source:"builtin",description:"托管邮箱",operations:11,connection:{status:"connected",account_label:"邮箱",verified_at:""}}]})
  calls.connector.mockResolvedValue({name,managedAuthorization:true,deviceAuthorization:false,config:{state:"not_required",schema:null,values:{},write_only:[],revision:null},connection:{status:"connected"}})
- calls.authorization.mockResolvedValue({provider:slug,phase:"connected",connection_id:"mail-1",connected:true,enabled:true,user_authorized:false,delivery_bound:true,subscription_state:"paused",authorization_url:"https://sw.example/connections/mail-1/authorize"})
+ calls.authorization.mockResolvedValue({provider:slug,phase:"connected",connection_id:"mail-1",connected:true,enabled:true,user_authorized:false,delivery_bound:true,subscription_state:"paused"})
  render(<SettingsPanelTestHost />);await open("推送接口")
  await screen.findByText(`${label} · 推送中`)
  await open("前往连接器管理")
- expect((await screen.findByRole("link",{name:"前往连接邮箱"})).getAttribute("href")).toBe("https://sw.example/connections/mail-1/authorize")
+ await screen.findByRole("button",{name:"重新连接邮箱"})
+ expect(screen.queryByRole("link")).toBeNull()
  expect(calls.authorization).toHaveBeenCalledWith({name})
  expect(calls.authorize).not.toHaveBeenCalled()
  expect(screen.getByText("向助手推送已暂停")).toBeTruthy()

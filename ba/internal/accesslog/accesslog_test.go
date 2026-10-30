@@ -98,3 +98,17 @@ func TestPanicIsRecordedAndPropagated(t *testing.T) {
 	}()
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/version", nil))
 }
+
+func TestConnectorCredentialsBodyNeverEntersAccessLog(t *testing.T) {
+	var record map[string]any
+	handler := middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		SetRoute(r.Context(), "/api/connectors/{name}/authorization")
+		w.WriteHeader(http.StatusBadRequest)
+	}), func(value map[string]any) { record = value })
+	request := httptest.NewRequest("POST", "/api/connectors/connector.builtin.qq-mail/authorization", strings.NewReader(`{"action":"credentials","email":"private-email@qq.com","authorization_code":"private-mail-code"}`))
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	raw, _ := json.Marshal(record)
+	if strings.Contains(string(raw), "private-mail-code") || strings.Contains(string(raw), "private-email@qq.com") || strings.Contains(string(raw), "authorization_code") {
+		t.Fatal("凭据进入访问日志", string(raw))
+	}
+}

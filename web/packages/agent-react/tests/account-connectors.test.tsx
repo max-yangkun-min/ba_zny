@@ -137,16 +137,23 @@ it("过期的内置连接器仍可清除保存的凭据",async()=>{
  await waitFor(()=>expect(disconnect).toHaveBeenCalledWith(items[0].name))
 })
 
-it.each(["qq-mail","netease-mail"])("%s 在设置与聊天共享入口打开托管页面",async slug=>{
+it.each([["qq-mail",true],["qq-mail",false],["netease-mail",true],["netease-mail",false]] as const)("%s 在设置与聊天共享入口直接填写邮箱（目录：%s）",async(slug,catalog)=>{
  const name=`connector.builtin.${slug}`
- const authorization=vi.fn().mockResolvedValue({provider:slug,phase:"authorization_required",connection_id:"mail-1",enabled:false,user_authorized:false,delivery_bound:false,authorization_url:"https://sw.example/connections/mail-1/authorize"})
+ const authorization=vi.fn().mockResolvedValue({provider:slug,phase:"authorization_required",connection_id:"mail-1",enabled:false,user_authorized:false,delivery_bound:false})
  const read=vi.fn()
- const client={connectors:{list:vi.fn().mockResolvedValue({connectors:[{...items[1],name,authorization:{type:"managed",url:""}}]}),authorization,read}} as unknown as BladeClient
- render(<AccountConnectors client={client} catalog />)
+ const authorize=vi.fn().mockResolvedValue({provider:slug,phase:"connected",connected:true,enabled:true,label:slug==="qq-mail"?"alice@qq.com":"alice@163.com",user_authorized:false,delivery_bound:false})
+ const client={connectors:{list:vi.fn().mockResolvedValue({connectors:[{...items[1],name,authorization:{type:"managed",url:""}}]}),authorization,authorize,read}} as unknown as BladeClient
+ render(<AccountConnectors client={client} catalog={catalog} />)
  fireEvent.click(await screen.findByRole("button",{name:"管理授权"}))
- const link=await screen.findByRole("link",{name:"前往连接邮箱"})
- expect(link.getAttribute("href")).toBe("https://sw.example/connections/mail-1/authorize")
+ await screen.findByLabelText("邮箱地址")
+ expect(screen.getByLabelText("授权码")).toBeTruthy()
+ expect(screen.queryByRole("link")).toBeNull()
  expect(authorization).toHaveBeenCalledWith(name)
  expect(read).not.toHaveBeenCalled()
  expect(screen.queryByRole("button",{name:"连接并验证"})).toBeNull()
+ const email=slug==="qq-mail"?"alice@qq.com":"alice@163.com"
+ fireEvent.change(screen.getByLabelText("邮箱地址"),{target:{value:email}})
+ fireEvent.change(screen.getByLabelText("授权码"),{target:{value:"private-code"}})
+ fireEvent.click(screen.getByRole("button",{name:"连接邮箱"}))
+ await waitFor(()=>expect(authorize).toHaveBeenCalledExactlyOnceWith(name,"credentials",undefined,{expected_connection_id:"mail-1",email,authorization_code:"private-code"}))
 })
