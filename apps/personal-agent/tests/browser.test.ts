@@ -239,3 +239,36 @@ test('浏览器休眠时保留旧图且不标记刷新成功，恢复后可更�
     assert.deepEqual(recovered.rawPayload, fresh.subarray(6));
   } finally { await s.close(); }
 });
+
+test('分页外的浏览器卡片用当前快照更新修订，休眠保留，重置和用户不混用', async () => {
+  const { mergeMessages } = await import('../web/message-history.js');
+  const s = await setup();
+  try {
+    await s.app.inject({ url: '/api/browser/cards', headers: s.headers });
+    const card = s.store.messages('alice')[0];
+    for (let i = 0; i < 105; i++) s.store.insertMessage('alice', 'assistant', `消息 ${i}`, []);
+    const first = s.store.snapshot('alice');
+    assert.equal(first.messages.length, 100);
+    assert.ok(!first.messages.some(m => m.id === card.id));
+    const older = s.store.messages('alice', first.messages[0].sequence);
+    const merge = () => mergeMessages(older, s.store.snapshot('alice'));
+    const before = merge().find(m => m.id === card.id)!;
+    s.store.command('alice', s.conversation.id, 'instruction', { content: '新任务' });
+    s.store.run("UPDATE conversations SET status='running' WHERE id=?", s.conversation.id);
+    const running = merge().find(m => m.id === card.id)!;
+    assert.equal(running.browser?.status, 'running');
+    assert.equal(running.browser?.previewRevision, (before.browser?.previewRevision ?? 0) + 1);
+    s.store.run("UPDATE conversations SET status='completed' WHERE id=?", s.conversation.id);
+    const completed = merge().find(m => m.id === card.id)!;
+    assert.equal(completed.browser?.status, 'completed');
+    assert.equal(completed.browser?.previewRevision, running.browser?.previewRevision);
+    assert.equal(older.find(m => m.id === card.id)?.browser?.previewRevision, before.browser?.previewRevision);
+    assert.equal(new Set(mergeMessages([...older, completed], s.store.snapshot('alice')).map(m => m.id)).size, 106);
+    assert.equal(s.store.snapshot('bob').conversations.some(c => c.id === s.conversation.id), false);
+    assert.deepEqual(mergeMessages([], s.store.snapshot('bob')), []);
+    // A dormant browser keeps its last successful frame and stable URL.
+    assert.deepEqual(merge().find(m => m.id === card.id), completed);
+    await s.store.reset('alice');
+    assert.deepEqual(mergeMessages([], s.store.snapshot('alice')), []);
+  } finally { await s.close(); }
+});

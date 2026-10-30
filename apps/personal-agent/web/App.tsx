@@ -1,3 +1,4 @@
+import { mergeMessages } from './message-history';
 import { ResizablePanel, ResizablePanelGroup, ResizableSeparator, usePanelRef } from '@blade-hq/ui/composites/resizable';
 import { activityConversation } from './activity';
 import { previewKind } from './preview-kind';
@@ -395,7 +396,7 @@ function Workspace({ user }: { user: Profile }) {
     client.setQueryData(['profile'], { user: null });
   }
   const loggingOut = useMutation({ mutationFn: logout });
-  const messages = [...new Map([...older, ...(optimistic && !data?.messages.some(m => m.id === optimistic.id) ? [optimistic] : []), ...(data?.messages ?? [])].map(m => [m.id, m])).values()].sort((a, b) => a.sequence - b.sequence);
+  const messages = mergeMessages(older, data, optimistic);
   const entries = [...new Map([...debugOlder, ...(debug.data ?? [])].map(e => [e.id, e])).values()].sort((a, b) => a.id - b.id);
   const events = channelEvents.data ?? [];
   const pendingEvents = events.filter(e => e.status === 'pending').length;
