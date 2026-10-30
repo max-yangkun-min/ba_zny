@@ -1,3 +1,4 @@
+import { getSessionTitleWithoutInternalId } from "@/components/session/session-list-utils"
 import { BladeApiError } from "@blade-hq/agent-client"
 import { factoryProjectSessionPath } from "@/lib/factory-project-navigation"
 import { solutionRouteSegment } from "@/lib/solution-route"
@@ -32,5 +33,5 @@ export async function resolveTaskNotificationTarget(sessionId: string): Promise<
       if (!(error instanceof BladeApiError) || error.status !== 404) throw error
     }
   }
-  return { title: session.intent?.trim() || "会话", path }
+  return { title: getSessionTitleWithoutInternalId(session, "会话"), path }
 }

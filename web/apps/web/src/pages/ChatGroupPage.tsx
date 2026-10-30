@@ -1,3 +1,4 @@
+import { getSessionTitleWithoutInternalId, withPersonalAgentIntentPrefix } from "@/components/session/session-list-utils"
 import { sessionListQueryOptions } from "@/lib/session-list-query"
 import {
   chatGroupsApi,
@@ -174,7 +175,7 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
     if (titleSavingId) return
     setTitleSavingId(session.id)
     try {
-      const updated = await sessionsApi.updateSession(session.id, { intent: titleDraft.trim() })
+      const updated = await sessionsApi.updateSession(session.id, { intent: withPersonalAgentIntentPrefix(session, titleDraft) })
       patchSessionCaches(session.id, updated)
       setEditingSessionId(null)
       await queryClient.invalidateQueries({ queryKey: ["chat-groups", "sessions", groupId] })
@@ -406,7 +407,7 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
                       onNavigate={() => navigate(`/chat/${session.id}`)}
                       onBeginEdit={() => {
                         setEditingSessionId(session.id)
-                        setTitleDraft(session.intent ?? "")
+                        setTitleDraft(getSessionTitleWithoutInternalId(session, ""))
                       }}
                       onCancelEdit={() => setEditingSessionId(null)}
                       onDraftChange={setTitleDraft}
@@ -423,7 +424,7 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
                       }}
                       currentGroupId={groupId}
                       onMove={(target) => moveSession(session, target)}
-                      onReference={() => addText(`${session.intent?.trim() || "新会话"} (/chat/${session.id})`)}
+                      onReference={() => addText(`${getSessionTitleWithoutInternalId(session, "新会话")} (/chat/${session.id})`)}
                     />
                   ))}
                   {sessionsQuery.hasNextPage ? (

@@ -1,3 +1,4 @@
+import { getSessionTitleWithoutInternalId } from "../session/session-list-utils"
 import { useSessionDetail, useSessionStore, useUiStore } from "@/agent"
 import { useAgentAppearance } from "@/agent/api/public-config"
 import { ChatView } from "@/agent/chat-host/ChatView"
@@ -46,7 +47,7 @@ export function MobileChatPage() {
       title={
         <span className="inline-flex min-w-0 max-w-full items-center justify-center gap-1">
           <SessionGroupBreadcrumb />
-          <span className="min-w-0 truncate">{session?.intent?.trim() || "新会话"}</span>
+          <span className="min-w-0 truncate">{session ? getSessionTitleWithoutInternalId(session, "新会话") : "新会话"}</span>
         </span>
       }
       actions={

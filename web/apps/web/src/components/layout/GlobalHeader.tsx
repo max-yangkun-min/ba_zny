@@ -1,3 +1,4 @@
+import { getSessionTitleWithoutInternalId, withPersonalAgentIntentPrefix } from "../session/session-list-utils"
 import {
   patchSessionCaches,
   sessionsApi,
@@ -52,7 +53,7 @@ export function GlobalHeader() {
   const saveTitleGenRef = useRef(0)
   const titleSessionRef = useRef<string | null | undefined>(undefined)
 
-  const sessionIntent = session?.intent?.trim()
+  const sessionIntent = session ? getSessionTitleWithoutInternalId(session, "") : ""
   const title =
     session?.solution?.id === "skill_editor" && sessionIntent === "Skill Editor"
       ? session.solution.name
@@ -94,7 +95,7 @@ export function GlobalHeader() {
 
   const beginEditTitle = useCallback(() => {
     if (!session || !isOwner) return
-    setTitleDraft(session.intent?.trim() ?? "")
+    setTitleDraft(getSessionTitleWithoutInternalId(session, ""))
     setEditingTitle(true)
   }, [isOwner, session])
 
@@ -107,7 +108,7 @@ export function GlobalHeader() {
     if (!session || titleSaving) return
     const savedSessionId = session.id
     const gen = ++saveTitleGenRef.current
-    const next = titleDraft.trim()
+    const next = withPersonalAgentIntentPrefix(session, titleDraft)
     if (next === (session.intent ?? "").trim()) {
       cancelEditTitle()
       return

@@ -45,3 +45,9 @@ it("SDK 分组拥有的 PA 普通交互会话同样留给所属应用", async ()
   listGroups.mockResolvedValue([{ id: "pa-group", initiator: "ui" }])
   expect(await resolveTaskNotificationTarget("pa-main")).toEqual({ title: "会话", path: "/sol/personal-agent/sess/pa-main" })
 })
+
+
+it("提醒标题使用展示名称，不泄露个人助手的内部 ID", async () => {
+  getSession.mockResolvedValue({ id: "s1", intent: "personal-agent:private-id 我的助手", initiator: "ui", solution_id: "general_chat" })
+  expect(await resolveTaskNotificationTarget("s1")).toEqual({ title: "我的助手", path: "/chat/s1" })
+})

@@ -1,3 +1,4 @@
+import { getSessionTitleWithoutInternalId } from "@/components/session/session-list-utils"
 import type { SolutionAppUiConfig } from "@/agent"
 import { sessionsApi } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
@@ -72,7 +73,7 @@ export function SolutionAppList({ solutionId, registryId, navigationSuffix, uiCo
               <SessionCard
                 key={session.id}
                 sessionId={session.id}
-                intent={session.intent}
+                intent={getSessionTitleWithoutInternalId(session, "未命名项目")}
                 status={session.status}
                 updatedAt={session.updated_at}
                 solutionId={solutionId}

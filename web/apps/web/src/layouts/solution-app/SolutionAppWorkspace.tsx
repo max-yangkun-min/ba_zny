@@ -1,3 +1,4 @@
+import { getSessionTitleWithoutInternalId } from "@/components/session/session-list-utils"
 import type { SessionInfo, Solution, SolutionAppUiConfig, MessageContent, MessageContentPart } from "@/agent"
 import {
   sendSessionMessage,
@@ -120,7 +121,7 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
     <div className="flex h-screen flex-col bg-background">
       <SolutionAppHeader
         uiConfig={uiConfig}
-        title={session.intent || uiConfig.branding.name}
+        title={getSessionTitleWithoutInternalId(session, uiConfig.branding.name)}
         backTo={`/sol/${solutionRouteSegment(solutionId)}?${backParams.toString()}`}
         status={status as "running" | "idle"}
       />

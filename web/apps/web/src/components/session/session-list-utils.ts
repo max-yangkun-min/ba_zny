@@ -6,7 +6,7 @@ import {
   getSessionTimestamp,
   shouldShowSessionInHistory,
   type SessionGroupKey,
-} from "./session-utils"
+} from "@/agent/components/session/session-utils"
 import { solutionRouteSegment } from "@/lib/solution-route"
 
 export interface SessionGroupView {
