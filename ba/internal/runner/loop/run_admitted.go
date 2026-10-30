@@ -195,6 +195,24 @@ func (r *runState) resumeOrPause() (bool, error) {
 	return false, nil
 }
 
+func (r *runState) projectTurnContext() error {
+	contextRecords, err := contextprojection.Project(r.atoms, r.history)
+	if err != nil {
+		return err
+	}
+	for _, record := range contextRecords {
+		record.ParentID = r.branchTip
+		written, err := r.handle.Append(r.ctx, record)
+		if err != nil {
+			return err
+		}
+		r.branchTip = written.ID
+		r.history.Entries = append(r.history.Entries, written)
+		r.history.ActiveBranch = written.ID
+	}
+	return nil
+}
+
 func (r *runState) writeTurnInput() (bool, error) {
 	var err error
 	whatif := !r.resuming && r.claim.Request.Input != nil &&
@@ -240,19 +258,13 @@ func (r *runState) writeTurnInput() (bool, error) {
 			r.adoptInputIdentity(entry)
 		}
 	}
-	contextRecords, err := contextprojection.Project(r.atoms, r.history)
-	if err != nil {
-		return true, err
-	}
-	for _, record := range contextRecords {
-		record.ParentID = r.branchTip
-		written, err := r.handle.Append(r.ctx, record)
-		if err != nil {
+	startHookEnabled := !r.resuming && !r.recovering && !r.childContinuation &&
+		((len(r.spec.Message) != 0 && string(r.spec.Message) != "null") || r.claim.Request.NotificationID != "")
+	deferContext := startHookEnabled && len(r.prepared.Configs) > 0
+	if !deferContext {
+		if err := r.projectTurnContext(); err != nil {
 			return true, err
 		}
-		r.branchTip = written.ID
-		r.history.Entries = append(r.history.Entries, written)
-		r.history.ActiveBranch = written.ID
 	}
 	if input := r.chatInput; input != nil && len(input.Message) > 0 && string(input.Message) != "null" {
 		alreadyWritten := false
@@ -370,7 +382,7 @@ func (r *runState) writeTurnInput() (bool, error) {
 		}
 		r.messages = append(r.messages, map[string]any{"role": "user", "content": content})
 	}
-	if !r.resuming && !r.recovering && !r.childContinuation && ((len(r.spec.Message) != 0 && string(r.spec.Message) != "null") || r.claim.Request.NotificationID != "") {
+	if startHookEnabled {
 		var content any
 		activeEntries := r.history.ActiveBranchEntries()
 		for index := len(activeEntries) - 1; index >= 0; index-- {
@@ -412,10 +424,18 @@ func (r *runState) writeTurnInput() (bool, error) {
 			}
 			return true, err
 		}
-		if len(r.prepared.Configs) > 0 {
-			if updated, err := r.e.Server.RenderSystemSections(r.ctx, r.lookup, r.spec); err == nil && updated != "" {
-				r.spec.SystemPrompt = updated
+		if deferContext {
+			lookup := r.lookup
+			lookup.Section, lookup.Resume = "context", true
+			fresh, err := r.e.Server.PrepareRun(r.workCtx, lookup)
+			if err != nil {
+				return true, err
 			}
+			r.atoms, r.spec.SystemPrompt = fresh.Atoms, fresh.Spec.SystemPrompt
+			if err := r.projectTurnContext(); err != nil {
+				return true, err
+			}
+			r.messages = modelHistory(r.history.ActiveBranchEntries())
 		}
 	}
 	r.prompt = r.spec.SystemPrompt
