@@ -147,11 +147,14 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
     } finally { inFlight.current = false; if (live.current) setBusy(false) }
   }
   const start = (retryIDs?: string[]) => {
-    let focus = retryIDs ?? defaultCapabilities(view?.capabilities ?? [])
-    if (!view?.app_id && !focus.length) focus = view?.selected_capabilities?.length ? view.selected_capabilities : capabilities.filter(item => item.default && item.status !== "unsupported").map(item => item.id)
+    let focus = retryIDs ?? defaultCapabilities((view?.capabilities ?? []).filter(item => view?.app_id || item.identity === "bot"))
+    if (!view?.app_id && !focus.length) {
+      focus = capabilities.filter(item => item.identity === "bot" && item.default && item.status !== "unsupported").map(item => item.id)
+      if (!focus.length && view?.catalog_unavailable) focus = (view.selected_capabilities ?? []).filter(id => ["bot_send", "bot_receive_p2p", "bot_receive_at", "bot_receive_group"].includes(id))
+    }
     // Complete selections replace the enabled set only at finish. A focused
     // repair preserves every other selected capability, including pending ones.
-    const target = [...new Set([...(view?.selected_capabilities ?? []), ...focus])]
+    const target = [...new Set([...(view?.app_id ? view.selected_capabilities ?? [] : []), ...focus])]
     if (!view?.app_id) { linking.current = false; flow.current = { enable: true, capabilities: target, focus }; void run("authorize", { capabilities: focus }); return }
     flow.current = { enable: newConnection.current || view.enabled !== false, capabilities: target, focus: [...focus] }
     void run("authorize", { capabilities: focus })

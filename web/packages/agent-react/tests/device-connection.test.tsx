@@ -359,7 +359,7 @@ describe("shared Feishu authorization", () => {
     expect(screen.queryByRole("checkbox")).toBeNull()
   })
   it("returns an unconnected user from help to the initial connection action", async () => {
-    const current = view({ phase: "disconnected", app_id: undefined, connection_id: undefined, connected: false, enabled: false, capabilities: [user], selected_capabilities: [] })
+    const current = view({ phase: "disconnected", app_id: undefined, connection_id: undefined, connected: false, enabled: false, capabilities: [bot, user], selected_capabilities: [] })
     const perform = vi.fn(async () => ({ ...current, phase: "app" as const, attempt_id: "first", authorization_url: "https://open.feishu.cn/page/cli?user_code=public" }))
     render(<DeviceConnection read={async () => current} act={perform} onChanged={async () => {}} />)
     await open("遇到问题？")
@@ -368,7 +368,7 @@ describe("shared Feishu authorization", () => {
     expect(screen.queryByRole("button", { name: "补充授权" })).toBeNull()
     await open("连接飞书")
     await screen.findByTitle("飞书授权二维码")
-    expect(perform).toHaveBeenCalledExactlyOnceWith("authorize", { capabilities: [user.id] })
+    expect(perform).toHaveBeenCalledExactlyOnceWith("authorize", { capabilities: [bot.id] })
   })
   it("keeps a failed fresh check on the connection page without enabling or resuming it", async () => {
     const failure = { code: "PLATFORM_UNAVAILABLE", message: "应用权限暂时无法核验", retryable: true, trace_id: "trace-check" }
@@ -502,7 +502,7 @@ describe("shared Feishu authorization", () => {
     render(<DeviceConnection read={async () => catalog} act={perform} onChanged={async () => {}} />)
     await screen.findByText(/权限由飞书官方页面统一选择/)
     await open("连接飞书")
-    expect(perform).toHaveBeenCalledExactlyOnceWith("authorize", { capabilities: [bot.id, user.id] })
+    expect(perform).toHaveBeenCalledExactlyOnceWith("authorize", { capabilities: [bot.id] })
     expect(screen.getAllByTitle("飞书授权二维码")).toHaveLength(1)
   })
   it("allows leaving an official permission review with already opened work and preserves paused delivery", async () => {
@@ -543,13 +543,20 @@ describe("shared Feishu authorization", () => {
 
 
 describe("first Feishu connection from a chat card", () => {
- it("immediately requests the official QR with supported capabilities and no personal sending", async () => {
+ it("keeps the robot fallback when the capability catalog is unavailable", async () => {
+  const catalog = disconnected({ catalog_unavailable: true, selected_capabilities: [bot.id, user.id] })
+  const perform = vi.fn(async () => view({ phase: "app", authorization_url: "https://open.feishu.cn/page/cli?user_code=public" }))
+  render(<DeviceConnection read={async () => catalog} act={perform} onChanged={async () => {}} />)
+  await open("连接飞书")
+  expect(perform).toHaveBeenCalledExactlyOnceWith("authorize", { capabilities: [bot.id] })
+ })
+ it("immediately requests the official QR with robot capabilities only", async () => {
   const catalog=disconnected({capabilities:[bot,receive,user,capability("user_send","以本人身份发送",{identity:"user",status:"unsupported",executable:false,approval:"review_required"})]});
   const perform=vi.fn(async()=>view({phase:"app",authorization_url:"https://open.feishu.cn/page/cli?user_code=public",expires_at:Math.floor(Date.now()/1000)+300}));
   render(<DeviceConnection read={async()=>catalog} act={perform} autoAuthorize onChanged={async()=>{}} />);
   await screen.findByTitle("飞书授权二维码");
   expect(perform).toHaveBeenCalledTimes(1);
-  expect(perform.mock.calls[0]).toEqual(["authorize",{capabilities:[bot.id,receive.id,user.id]}]);
+  expect(perform.mock.calls[0]).toEqual(["authorize",{capabilities:[bot.id,receive.id]}]);
  });
  it("keeps settings manual and resumes an existing QR instead of creating another", async () => {
   const perform=vi.fn(async()=>view());
