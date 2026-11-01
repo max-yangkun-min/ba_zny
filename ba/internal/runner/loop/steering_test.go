@@ -50,10 +50,10 @@ func (s *steerTestTool) Call(ctx context.Context, _, _, callID string, _ map[str
 
 func TestSteerGraceUsesFirstArrivalAndPrefersReadyResult(t *testing.T) {
 	r := &runState{steers: make(chan steerNotice, 2)}
-	first := time.Now().Add(-2 * time.Second)
+	first := time.Now().Add(-3 * time.Second)
 	r.acceptSteer(steerNotice{id: "one", at: first})
 	r.acceptSteer(steerNotice{id: "two", at: time.Now()})
-	if !r.steerDeadline.Equal(first.Add(time.Second)) {
+	if !r.steerDeadline.Equal(first.Add(2 * time.Second)) {
 		t.Fatal("later input extended deadline")
 	}
 	task := &scheduledTool{done: make(chan toolOutcome, 1)}

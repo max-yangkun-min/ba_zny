@@ -13,7 +13,7 @@ func (r *runState) acceptSteer(notice steerNotice) bool {
 		return false
 	}
 	if r.steerDeadline.IsZero() {
-		r.steerDeadline = notice.at.Add(time.Second)
+		r.steerDeadline = notice.at.Add(2 * time.Second)
 	}
 	return true
 }
