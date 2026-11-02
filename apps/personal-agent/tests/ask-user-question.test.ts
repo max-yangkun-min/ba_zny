@@ -464,6 +464,38 @@ test('普通消息不自动回答任何问题，不添加引用，发送重试�
   } finally { s.close(); }
 });
 
+test('事件推送在主助手等待提问时解除原生等待，再以 steer 投递且保留未答卡片', async () => {
+  const s = setup();
+  try {
+    const main = await s.source();
+    const card = s.cards()[0];
+    const commandId = s.store.command('alice', main.conversation.id, 'instruction', { content: '收到新的组织事件' });
+    const prepared: { content: unknown; options: unknown }[] = [];
+    main.session.prepareSend = ((content, options) => {
+      prepared.push({ content, options });
+      return { sessionId: main.state.sessionId, requestId: randomUUID(), content, options };
+    }) as AgentSession['prepareSend'];
+    main.session.sendPrepared = async request => {
+      main.state.status = 'running'; main.state.isStreaming = true;
+      return { status: 'accepted', requestId: request.requestId };
+    };
+    main.session.getDelivery = async requestId => ({ status: 'unknown', requestId });
+    main.session.stop = async () => { main.stops.push(main.state.sessionId); return { status: 'stopping' }; };
+    await s.process(main);
+    assert.equal(main.stops.length, 1);
+    assert.equal(prepared.length, 0, 'stop ACK 不代表等待已解除');
+    assert.equal(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', commandId)?.status, 'pending');
+    main.state.status = 'interrupted';
+    await s.process(main);
+    assert.equal(prepared.length, 1);
+    assert.equal(prepared[0].content, '收到新的组织事件');
+    assert.equal((prepared[0].options as { queueWhenRunning: boolean }).queueWhenRunning, false);
+    assert.equal(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', commandId)?.status, 'sent');
+    assert.equal(s.store.question('alice', card.id)?.status, 'waiting');
+    assert.deepEqual(main.state.askAnswers, {});
+  } finally { s.close(); }
+});
+
 test('普通消息后未答问题保留，先答第二题再答旧题，重启及后续发言不丢失带引用的回答', async () => {
   const s = setup();
   try {

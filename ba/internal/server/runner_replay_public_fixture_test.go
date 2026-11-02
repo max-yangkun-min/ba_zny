@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/blade-hq/blade-agent/ba/internal/apprpc"
 	dbconfig "github.com/blade-hq/blade-agent/ba/internal/db"
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -36,7 +37,11 @@ type replayPublicServer struct{ manualStopServer }
 
 func (replayPublicServer) PrepareRun(_ context.Context, lookup serverapi.Lookup) (serverapi.PreparedRun, error) {
 	raw, _ := json.Marshal(map[string]any{"session_id": lookup.SessionID, "user_id": lookup.UserID, "mode": "executing"})
-	return serverapi.PreparedRun{Spec: serverapi.RunSpec{SessionID: lookup.SessionID, UserID: lookup.UserID, Mode: "executing", SystemPrompt: "system", MaxTurns: 1, Provider: serverapi.Provider{Model: "fixture"}, Raw: raw}}, nil
+	spec := serverapi.RunSpec{SessionID: lookup.SessionID, UserID: lookup.UserID, Mode: "executing", SystemPrompt: "system", MaxTurns: 1, Provider: serverapi.Provider{Model: "fixture"}, Raw: raw}
+	if paWaitFixture() {
+		paWaitSpec(&spec, lookup)
+	}
+	return serverapi.PreparedRun{Spec: spec}, nil
 }
 
 type replayPublicModel struct {
@@ -44,7 +49,7 @@ type replayPublicModel struct {
 	wait  func(context.Context) error
 }
 
-func (m replayPublicModel) Complete(ctx context.Context, _ llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
+func (m replayPublicModel) Complete(ctx context.Context, req llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
 	if m.calls != nil {
 		m.calls.Add(1)
 	}
@@ -52,6 +57,9 @@ func (m replayPublicModel) Complete(ctx context.Context, _ llm.Request, _ func(l
 		if err := m.wait(ctx); err != nil {
 			return llm.Message{}, err
 		}
+	}
+	if paWaitFixture() {
+		return paWaitModel(ctx, req), nil
 	}
 	return llm.Message{Role: "assistant", Content: "ordinary answer"}, nil
 }
@@ -137,6 +145,11 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	engine := loop.Engine{NewTools: func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (loop.Tool, error) {
 		return replayPublicTools{}, nil
 	}, Redis: queue, Workspace: workspace, RunnerID: "fixture", ServiceKey: key, UserLimit: 2, Model: replayPublicModel{calls: &modelCalls, wait: waitModel}, Server: replayPublicServer{}}
+	public := http.NewServeMux()
+	var paRPC *apprpc.Gateway
+	if paWaitFixture() {
+		paRPC = configurePAWait(t, ctx, db, workspace, &redis.Options{Addr: mini.Addr()}, public, &engine)
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -204,8 +217,11 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 		}()
 	}
 
-	public := http.NewServeMux()
 	public.Handle("/socket.io/", gateway.Handler())
+	if paRPC != nil {
+		public.HandleFunc("POST /api/app-channels", gateway.ApplicationTicket)
+		public.Handle("/api/app-channels/connect", gateway.ApplicationHandler(paRPC))
+	}
 	public.HandleFunc("POST /fixture/pause", func(w http.ResponseWriter, r *http.Request) {
 		reason := "fixture-paused"
 		snapshot, err := (chatqueue.Store{DB: db}).Pause(r.Context(), r.URL.Query().Get("session_id"), true, &reason, false)
