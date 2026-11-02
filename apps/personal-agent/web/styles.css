@@ -713,10 +713,10 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
   outline-offset: 3px;
 }
 
-.mod-switch-trigger{display:flex;align-items:center;gap:7px;min-height:36px;background:#fff;color:#243447;border:1px solid #d8dfe7;border-radius:10px;box-shadow:0 2px 8px #182a3d0b;font-weight:600}
-.mod-switch-menu{z-index:2147483647!important;min-width:280px;max-width:calc(100vw - 24px);max-height:min(70dvh,480px);overflow-y:auto;padding:8px;background:#fff;color:#26354a;border:1px solid #dde4ec;border-radius:14px;box-shadow:0 16px 50px #14233324}
+.mod-switch-trigger{display:flex;align-items:center;gap:7px;min-height:36px;background:transparent;color:#96979c;border:1px solid transparent;border-radius:10px;box-shadow:0 2px 8px #182a3d0b;font-weight:600}
+.mod-switch-menu{z-index:2147483647!important;min-width:280px;max-width:calc(100vw - 24px);max-height:min(70dvh,480px);overflow-y:auto;padding:8px;background:#202123;color:#a3a4aa;border:1px solid #ffffff10;border-radius:14px;box-shadow:0 12px 32px #0005}
 .mod-switch-menu [role=menuitem]{display:flex;gap:10px;padding:11px 12px;cursor:pointer;border-radius:8px;font-size:14px;line-height:1.5}
-.mod-switch-menu [role=menuitem][data-highlighted]{background:#eff4fa;color:#1f4a7b;outline:none}
+.mod-switch-menu [role=menuitem][data-highlighted]{background:#ffffff09;color:#eeeef0;outline:none}
 .mod-switch-menu small{display:block;margin-top:2px;font-size:11px;font-weight:400;color:#7a8797}
 .mod-switch-menu [data-slot=dropdown-menu-label]{padding:8px 12px;font-size:11px;color:#8a95a3;font-weight:500;letter-spacing:.08em}
 .mod-switch-check{display:flex;align-items:center;width:16px;flex:none;color:#2d6294}
@@ -734,3 +734,10 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .mod-switch-inline{position:static;flex:none;box-shadow:none;margin:0}
 body:has(.modal,.layout-dialog) .mod-switch-fixed,body:has(.modal,.layout-dialog) .layout-zoom-exit{visibility:hidden}
 .modal>header .mod-switch-inline{width:auto;height:auto;padding:7px 10px}
+
+.platform-controls{position:fixed;right:18px;top:calc(var(--window-titlebar-height,0px) + max(10px,env(safe-area-inset-top)));z-index:2147483647;display:flex;align-items:center;gap:12px;app-region:no-drag;-webkit-app-region:no-drag}
+.platform-controls .mod-switch-fixed{position:static;box-shadow:none;white-space:nowrap}
+.mod-switch-trigger:hover{background:#ffffff09;color:#eeeef0}
+body:has(.modal,.layout-dialog) .platform-controls{visibility:hidden}
+body:has(.layout-zoom-exit) .platform-controls .header-actions{display:none}
+@media(max-width:600px){.platform-controls{right:10px;gap:8px}}
