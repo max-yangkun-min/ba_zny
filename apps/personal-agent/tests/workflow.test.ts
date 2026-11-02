@@ -693,12 +693,13 @@ test('连接器列表使用当前用户的 BA 身份，只返回展示信息；�
     const owners: string[] = [];
     s.engine.blade.client = ((owner: string) => ({ json: async (method: string, path: string) => {
       owners.push(owner); assert.equal(method, 'GET'); assert.equal(path, '/api/connectors');
-      return { connectors: [{ name: `connector.personal.${owner}`, display_name: owner, available: false, description: '测试连接器', source: 'personal', operations: 2, connection: { status: 'connected', account_label: owner, verified_at: '', state: { token: 'must-stay-in-ba' } }, authorization: { secret: 'must-stay-in-ba' }, config: { token: 'must-stay-in-ba' } }] };
+      return { connectors: [{ name: `connector.personal.${owner}`, display_name: owner, icon: 'data:image/png;base64,iVBORw0KGgo=', available: false, description: '测试连接器', source: 'personal', operations: 2, connection: { status: 'connected', account_label: owner, verified_at: '', state: { token: 'must-stay-in-ba' } }, authorization: { secret: 'must-stay-in-ba' }, config: { token: 'must-stay-in-ba' } }] };
     } })) as unknown as typeof s.engine.blade.client;
     const response = await s.client.connectors.query();
     assert.deepEqual(owners, ['alice']);
     assert.equal(response.connectors[0].connection.account_label, 'alice');
     assert.equal(response.connectors[0].available, false);
+    assert.equal(response.connectors[0].icon, 'data:image/png;base64,iVBORw0KGgo=');
     assert.equal(JSON.stringify(response).includes('must-stay-in-ba'), false);
     assert.equal('manageUrl' in response, false);
     const bob = createTRPCClient<AppRouter>({ links: [httpBatchLink({ url: `${s.address}/api/trpc`, headers: { Cookie: `pa_session=${s.store.login('bob')}` } })] });

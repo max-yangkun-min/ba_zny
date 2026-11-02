@@ -151,3 +151,21 @@ it("普通商店插件即使声明 connector 扩展也保留普通选择入口",
  render(<ConnectorPanel client={client} sessionId={null} pendingPlugins={[]} onPendingPluginsChange={vi.fn()} />)
  expect(await screen.findByRole("switch",{name:"商店客户系统 待选"})).toBeTruthy()
 })
+
+
+it.each([null, "s1"])("待选及会话已启用连接器保留包图标（session=%s）", async (sessionId) => {
+  const icon = "data:image/png;base64,iVBORw0KGgo="
+  const item = { name: "connector.builtin.github", display_name: "GitHub", icon, description: "代码仓库", source: "builtin", operations: 25, active: true, connection: { status: "connected", revision: 1, account_label: "octocat", verified_at: "" } }
+  const client = clientWith({})
+  vi.mocked(client.connectors.list).mockResolvedValue({ connectors: [item] } as never)
+  vi.mocked(client.connectors.listForSession).mockResolvedValue({ connectors: [item] } as never)
+  const onSelectedChange = vi.fn()
+  const onPendingPluginsChange = vi.fn()
+  render(<ConnectorPanel client={client} sessionId={sessionId} onSelectedChange={onSelectedChange} onPendingPluginsChange={onPendingPluginsChange} />)
+  if (sessionId) {
+    await waitFor(() => expect(onSelectedChange).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ name: item.name, icon })])))
+  } else {
+    fireEvent.click(await screen.findByRole("button", { name: "使用" }))
+    await waitFor(() => expect(onPendingPluginsChange).toHaveBeenCalledWith([expect.objectContaining({ name: item.name, icon })]))
+  }
+})

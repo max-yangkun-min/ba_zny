@@ -140,7 +140,7 @@ export function ConnectorPanel({
     () => [
       ...items.filter((item) => item.active && !isLocalConnectorName(item.name)),
       ...selectedConnectors.map((item) => ({
-        name: item.name, display_name: item.display_name, icon: null,
+        name: item.name, display_name: item.display_name, icon: item.icon ?? null,
         iconSource: "account" as const, installed: true, active: true,
         status: "valid", projected: false, connector: true,
       })),
@@ -187,13 +187,13 @@ export function ConnectorPanel({
       <AccountConnectors
         client={client} query={query} sessionId={sessionId} pending={selected}
         onSelectedChange={setSelectedConnectors} disabledReason={pendingDisabledReason}
-        onUse={async (name, label, enabled) => {
+        onUse={async (name, label, enabled, icon) => {
           if (sessionId) {
             const result = await client.sessions.setSessionPluginActivation(sessionId, name, enabled)
             onPluginsChanged?.(result.plugin)
           } else {
             const kept = (pendingPlugins ?? []).filter((item) => item.name !== name)
-            onPendingPluginsChange?.(enabled ? [...kept, { name, displayName: label, icon: null, iconSource: "account" }] : kept)
+            onPendingPluginsChange?.(enabled ? [...kept, { name, displayName: label, icon: icon ?? null, iconSource: "account" }] : kept)
           }
         }}
       />

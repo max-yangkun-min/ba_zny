@@ -7,6 +7,8 @@ import { PhonePickerPanel } from "../components/chat/PhonePickerPanel"
 import { useConnectorActions } from "../components/chat/connector-actions"
 import type { ConnectionProvider } from "../lib/connection-prompts"
 
+type AccountConnectionProvider = ConnectionProvider | "github"
+
 type Connector = {
   id: string
   label: string
@@ -14,7 +16,7 @@ type Connector = {
   color: string
   path?: string
   iconUrl?: string
-  provider?: ConnectionProvider
+  provider?: AccountConnectionProvider
 }
 
 export const REPOSITORY_CONNECTORS: Connector[] = [
@@ -94,11 +96,11 @@ export function ConnectorPhoneSection({ closePanel, ...props }: ConnectorPhoneSe
 
 export function ConnectorAccountsSection({ query, closePanel }: { query: string; closePanel: () => void }) {
   const [connectionError, setConnectionError] = useState<string | null>(null)
-  const [openingProvider, setOpeningProvider] = useState<ConnectionProvider | null>(null)
+  const [openingProvider, setOpeningProvider] = useState<AccountConnectionProvider | null>(null)
 
-  const openConnectionSession = async (provider: ConnectionProvider) => {
+  const openConnectionSession = async (provider: AccountConnectionProvider) => {
     if (openingProvider) return
-    if (provider === "feishu") {
+    if (provider === "feishu" || provider === "github") {
       closePanel()
       window.location.assign("/connectors")
       return

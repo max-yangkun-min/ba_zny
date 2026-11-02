@@ -57,6 +57,14 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	personalExtension := personalPackage["extensions"].(map[string]any)["cn.com.bladeai.agent"].(map[string]any)
+	personalExtension["icon"] = "icon.png"
+	iconRaw, err := os.ReadFile("../../../builtin/connectors/github/icon.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".blade/connectors/erpnext/icon.png"), iconRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
 	personalExtension["mentions"] = map[string]string{"server": "erp", "tool": "purchase_orders_list"}
 	personalExtension["context"] = map[string]string{"server": "erp", "tool": "purchase_orders_list"}
 	personalRaw, _ = json.Marshal(personalPackage)
@@ -147,10 +155,15 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	name := "connector.personal.erpnext"
 	listing := call("GET", "/api/connectors", "", "", "", 200)
 	var catalog struct {
-		Connectors []struct{ Name, Source string }
+		Connectors []struct{ Name, Source, Icon string }
 	}
 	if err := json.Unmarshal(listing.Body.Bytes(), &catalog); err != nil || len(catalog.Connectors) != 2 {
 		t.Fatal("catalog", listing.Body.String(), err)
+	}
+	for _, item := range catalog.Connectors {
+		if item.Name == name && !strings.HasPrefix(item.Icon, "data:image/png;base64,") {
+			t.Fatal("connector catalog lost package icon")
+		}
 	}
 	if connections != 0 || warmups != 0 {
 		t.Fatal("listing started execution")

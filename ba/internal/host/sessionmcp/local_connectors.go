@@ -33,6 +33,14 @@ type LocalConnector struct {
 	Package                    *Package
 }
 
+// Icon uses the same bounded package image reader as entity mentions.
+func (c LocalConnector) Icon() string {
+	if c.Package == nil {
+		return ""
+	}
+	return packageIcon(Admission{PackageRoot: c.Root, Icon: c.Package.Icon})
+}
+
 // LocalConnectors discovers declarations without executing user code. Snapshot
 // bytes are server-owned; only the existing sandbox MCP channel executes them.
 type LocalConnectors struct {

@@ -2,9 +2,12 @@ package sessionmcp
 
 import (
 	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -108,4 +111,35 @@ func TestManagedMailAdmissionRequiresRegisteredBuiltinSource(t *testing.T) {
 	if _, err = loadConnectorPackage(root, "feishu", "builtin"); err == nil {
 		t.Fatal("飞书被替换成邮箱授权")
 	}
+}
+
+func TestBuiltinGitHubDiscoveryAndContract(t *testing.T) {
+	home := t.TempDir()
+	catalog := &LocalConnectors{BuiltinRoot: "../../../../builtin/connectors", CacheRoot: t.TempDir(), UserHome: func(context.Context, string) (string, error) { return home, nil }}
+	items, err := catalog.List(t.Context(), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.Name != "connector.builtin.github" {
+			continue
+		}
+		if item.Package.Servers["github"].Type != "stdio" || len(item.Package.Connector.Operations) != 25 {
+			t.Fatal("invalid GitHub connector contract")
+		}
+		icon := packageIcon(Admission{PackageRoot: item.Root, Icon: item.Package.Icon})
+		if item.Package.Icon != "icon.png" || !strings.HasPrefix(icon, "data:image/png;base64,") || item.Icon() != icon {
+			t.Fatal("GitHub package icon is unavailable")
+		}
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(icon, "data:image/png;base64,"))
+		expected, readErr := os.ReadFile(filepath.Join(item.Root, "icon.png"))
+		if err != nil || readErr != nil || len(raw) > 64<<10 || !bytes.Equal(raw, expected) {
+			t.Fatal("invalid GitHub PNG", err, readErr)
+		}
+		if len(item.Package.Connector.tools("github", ConnectionPurpose)) != 3 {
+			t.Fatal("missing lifecycle tools")
+		}
+		return
+	}
+	t.Fatal("GitHub was not automatically discovered")
 }

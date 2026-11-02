@@ -20,3 +20,17 @@ ERPNext 不再作为内置连接器预装。原示例包仅保留为 [测试夹�
 发送结果的「已接收」表示 SMTP 服务器接收，并不保证最终送达；部分拒收会分别列出结果。已发送副本是否保存取决于邮箱服务及设置。若提示发送结果未知，请先按返回的 Message-ID 核对网页版发信记录或向收件人核实；查不到已发送副本也不能证明未发送，勿直接重复发送。新邮件由 SuperWork 在沙盒外接收，普通邮件推送给助手，群发邮件合并摘要；暂停后恢复的积压合并补收。
 
 品牌包仅保留元数据和远程 MCP 声明；部署地址由 BA 服务端绑定，未配置 SuperWork 时不可用。离线部署不接入此邮箱服务。设计与迁移见 [说明](../../docs/specs/261029-mail-managed-by-sw/design.md)。
+
+## GitHub
+
+在「连接 → 代码仓库 → GitHub」进入连接器管理，选择 GitHub 卡片并填写「GitHub 访问令牌」。推荐使用经典令牌（classic）：前往 GitHub「Settings → Developer settings → Personal access tokens → Tokens (classic)」生成，勾选 repo；需要读取组织信息时再勾选 read:org。组织启用了单点登录（SSO）时，还需在令牌列表点击 Configure SSO，为该组织授权。
+
+只使用个人仓库或希望限制到指定仓库时，可以改用细粒度令牌（fine-grained），选择所需仓库并按需授予内容、议题和拉取请求的读写权限。一个细粒度令牌只能属于一个所有者（个人或组织）：选择个人后不能访问公司组织仓库，选择组织后可能需要管理员审批。组织仓库仍需满足组织的令牌访问策略。
+
+仅支持 github.com，不支持 GitHub Enterprise Server；账号需能使用 GitHub Copilot（含免费版）。连接器通过 GitHub 官方 MCP 服务工作，需要沙盒能访问 `https://api.githubcopilot.com/mcp/`；离线部署无法使用该连接器，不影响其他核心功能。
+
+可查询当前账号、仓库、代码与文件、分支、提交、议题、拉取请求和发布版本；可创建与修改议题、添加与修改评论、创建分支、写入文件、创建与修改拉取请求、提交评审和合并。写入工具要求助手执行前说明操作并取得用户确认；实际权限仍由令牌和 GitHub 的仓库策略决定。
+
+令牌只在连接卡片填写，由 BA 加密保存并在调用时注入，不进入聊天，也不写入沙盒 gh/git 配置。令牌过期或权限变化后在连接卡片重新连接。断开连接不会撤销 GitHub 上的令牌，需要撤销时请到 GitHub 设置中操作。
+
+工具定义保存在包内 `github/tools.json`，列举工具不需要令牌。维护者可运行 `GITHUB_TOKEN=$(gh auth token) python3 builtin/connectors/github/scripts/refresh_tools.py` 从官方刷新，仅保留声明的 25 项；缺项会失败且不覆盖快照。提交前审核定义差异；写入确认提示由代理统一添加，不改动官方快照。

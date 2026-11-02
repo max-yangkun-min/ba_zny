@@ -30,6 +30,7 @@ available: boolean | undefined
 connection: ConnectorConnection
 description: string
 display_name: string
+icon: string | null | undefined
 name: string
 operations: number
 source: "personal" | "builtin"

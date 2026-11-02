@@ -5,6 +5,7 @@ export const connectorCatalog = z.object({
   connectors: z.array(z.object({
     name: z.string(),
     display_name: z.string(),
+    icon: z.string().nullish(),
     available: z.boolean().default(true),
     description: z.string().default(''),
     source: z.string(),

@@ -158,3 +158,17 @@ describe("SessionPluginIcon", () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 })
+
+
+it("连接器复用包内 data 图片，不请求插件安装接口，解码失败回退占位", () => {
+  const fetchIcon = vi.fn()
+  const fetchSessionPluginIcon = vi.fn()
+  const client = { plugins: { fetchIcon }, sessions: { fetchSessionPluginIcon } } as unknown as BladeClient
+  const icon = "data:image/png;base64,iVBORw0KGgo="
+  const { container } = render(<SessionPluginIcon client={client} sessionId={null} plugin={{ name: "connector.builtin.github", icon }} />)
+  expect(container.querySelector("img")?.getAttribute("src")).toBe(icon)
+  expect(fetchIcon).not.toHaveBeenCalled()
+  expect(fetchSessionPluginIcon).not.toHaveBeenCalled()
+  fireEvent.error(container.querySelector("img")!)
+  expect(container.querySelector('[data-plugin-icon="placeholder"]')).toBeTruthy()
+})

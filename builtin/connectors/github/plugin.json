@@ -1,0 +1,139 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "github",
+  "version": "0.1.0",
+  "description": "连接 GitHub，查询代码仓库、处理议题和拉取请求。",
+  "extensions": {
+    "cn.com.bladeai.agent": {
+      "display_name": "GitHub",
+      "config": {
+        "schema": "config.schema.json",
+        "fields": {
+          "token": {
+            "scope": "personal",
+            "secret": true
+          }
+        }
+      },
+      "connector": {
+        "lifecycle": {
+          "connect": {
+            "server": "github",
+            "tool": "connection_connect"
+          },
+          "verify": {
+            "server": "github",
+            "tool": "connection_verify"
+          },
+          "disconnect": {
+            "server": "github",
+            "tool": "connection_disconnect"
+          }
+        },
+        "operations": [
+          {
+            "server": "github",
+            "tool": "get_me"
+          },
+          {
+            "server": "github",
+            "tool": "search_repositories"
+          },
+          {
+            "server": "github",
+            "tool": "get_file_contents"
+          },
+          {
+            "server": "github",
+            "tool": "search_code"
+          },
+          {
+            "server": "github",
+            "tool": "list_branches"
+          },
+          {
+            "server": "github",
+            "tool": "list_commits"
+          },
+          {
+            "server": "github",
+            "tool": "get_commit"
+          },
+          {
+            "server": "github",
+            "tool": "list_issues"
+          },
+          {
+            "server": "github",
+            "tool": "search_issues"
+          },
+          {
+            "server": "github",
+            "tool": "issue_read"
+          },
+          {
+            "server": "github",
+            "tool": "list_pull_requests"
+          },
+          {
+            "server": "github",
+            "tool": "search_pull_requests"
+          },
+          {
+            "server": "github",
+            "tool": "pull_request_read"
+          },
+          {
+            "server": "github",
+            "tool": "list_releases"
+          },
+          {
+            "server": "github",
+            "tool": "get_latest_release"
+          },
+          {
+            "server": "github",
+            "tool": "issue_write"
+          },
+          {
+            "server": "github",
+            "tool": "add_issue_comment"
+          },
+          {
+            "server": "github",
+            "tool": "update_issue_comment"
+          },
+          {
+            "server": "github",
+            "tool": "create_branch"
+          },
+          {
+            "server": "github",
+            "tool": "create_or_update_file"
+          },
+          {
+            "server": "github",
+            "tool": "push_files"
+          },
+          {
+            "server": "github",
+            "tool": "create_pull_request"
+          },
+          {
+            "server": "github",
+            "tool": "update_pull_request"
+          },
+          {
+            "server": "github",
+            "tool": "pull_request_review_write"
+          },
+          {
+            "server": "github",
+            "tool": "merge_pull_request"
+          }
+        ]
+      },
+      "icon": "icon.png"
+    }
+  }
+}

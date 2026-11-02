@@ -2,6 +2,7 @@ import { isLocalConnectorName } from "@blade-hq/agent-client/internal"
 import type { AccountConnector, BladeClient, ConnectorConnectionView } from "@blade-hq/agent-client/internal"
 import { Check, Pencil, Plug, RefreshCw, Trash2, Unplug } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { SessionPluginIcon } from "./SessionPluginIcon"
 import { ConnectorConnection } from "./ConnectorConnection"
 import { BrowserConnectionDialog } from "./BrowserConnectionDialog"
 import { SessionPluginConfigForm } from "./SessionPluginConfigForm"
@@ -112,7 +113,7 @@ export function AccountConnectors({ client, query = "", sessionId = null, pendin
   query?: string
   sessionId?: string | null
   pending?: Set<string>
-  onUse?: (name: string, label: string, enabled: boolean) => Promise<void>
+  onUse?: (name: string, label: string, enabled: boolean, icon?: string | null) => Promise<void>
   onSelectedChange?: (items: AccountConnector[]) => void
   disabledReason?: string | null
   manage?: boolean
@@ -185,7 +186,7 @@ export function AccountConnectors({ client, query = "", sessionId = null, pendin
             setBusy(true)
             setFailure(null)
             try {
-              await onUse(item.name, label, !item.active)
+              await onUse(item.name, label, !item.active, item.icon ?? null)
               if (sessionId) await reload()
             } catch (error) {
               const message = await failureMessage(error)
@@ -197,6 +198,7 @@ export function AccountConnectors({ client, query = "", sessionId = null, pendin
         return (
           <div key={item.name} className={catalog ? "flex flex-col rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5" : "px-3 py-1.5"}>
             <div className={`flex items-center gap-2 ${catalog ? "text-sm" : "text-[11px]"}`}>
+              <SessionPluginIcon client={client} sessionId={null} plugin={{ name: item.name, icon: item.icon ?? null }} size={catalog ? 32 : 20} />
               <span className="min-w-0 flex-1 truncate font-medium" title={label}>{label}</span>
               <span className="shrink-0 rounded-md bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">{item.source === "builtin" ? "内置" : "我创建的"}</span>
               {!catalog ? <>{connectAction}{useAction}</> : null}

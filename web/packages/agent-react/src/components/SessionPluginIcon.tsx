@@ -9,6 +9,7 @@ export interface SessionPluginIconProps {
    * 这样首页这种还没有会话的地方也能显示包内图标。
    */
   sessionId: string | null
+  /** Also accepts the package data image returned by the connector catalog. */
   plugin: Pick<SessionPlugin, "name" | "icon">
   /** 边长，默认 20。 */
   size?: number
@@ -63,10 +64,11 @@ function iconBlob(client: BladeClient, sessionId: string | null, name: string, t
 export function SessionPluginIcon({ client, sessionId, plugin, size = 20, shape = "rounded", className }: SessionPluginIconProps) {
   const [url, setUrl] = useState<string | null>(null)
   const token = plugin.icon
+  const inlineIcon = token && /^data:image\/(?:png|jpeg|gif|webp);base64,/.test(token) ? token : null
 
   useEffect(() => {
     setUrl(null)
-    if (!token) return
+    if (!token || inlineIcon) return
     let alive = true
     let objectUrl: string | null = null
     void iconBlob(client, sessionId, plugin.name, token).then((blob) => {
@@ -78,11 +80,12 @@ export function SessionPluginIcon({ client, sessionId, plugin, size = 20, shape 
       alive = false
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [client, sessionId, plugin.name, token])
+  }, [client, sessionId, plugin.name, token, inlineIcon])
 
   const frame = `flex shrink-0 items-center justify-center overflow-hidden ${shape === "circle" ? "rounded-full" : "rounded"} ${className ?? ""}`
   const frameStyle = { width: size, height: size }
-  if (!url) {
+  const source = url === "" ? null : inlineIcon ?? url
+  if (!source) {
     return (
       <span className={`${frame} bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]`} style={frameStyle} data-plugin-icon="placeholder">
         <Puzzle aria-hidden size={Math.round(size * 0.7)} />
@@ -91,7 +94,7 @@ export function SessionPluginIcon({ client, sessionId, plugin, size = 20, shape 
   }
   return (
     <span className={frame} style={frameStyle} data-plugin-icon="image">
-      <img src={url} alt="" aria-hidden className="h-full w-full object-cover" onError={() => setUrl(null)} />
+      <img src={source} alt="" aria-hidden className="h-full w-full object-cover" onError={() => setUrl("")} />
     </span>
   )
 }

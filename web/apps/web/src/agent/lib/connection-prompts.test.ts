@@ -2,21 +2,6 @@ import { describe, expect, it } from "vitest"
 import { getConnectionPrompt, parseConnectionProvider } from "./connection-prompts"
 
 describe("connection prompts", () => {
-  it("guides GitHub login entirely inside the new chat", () => {
-    const prompt = getConnectionPrompt("github")
-    expect(prompt).toContain("gh auth status")
-    expect(prompt).toContain("gh auth login --web")
-    expect(prompt).toContain("BgBash")
-    expect(prompt).toContain("lazy_tool_search")
-    expect(prompt).toContain("lazy_tool_run 调用 platform:background/logs，传入 task_id 和 tail=40")
-    expect(prompt).not.toContain("blade bg")
-    expect(prompt).toContain("最多 5 次、每次间隔 1 秒的有上限轮询")
-    expect(prompt).toContain("完成授权，然后结束本轮回复")
-    expect(prompt).toContain("用户回复“已授权”也可作为未收到通知时的兜底")
-    expect(prompt).toContain("gh auth setup-git")
-    expect(prompt).not.toContain("/api/connections")
-  })
-
   it("uses the managed Feishu connection page", () => {
     const prompt = getConnectionPrompt("feishu")
     expect(prompt).toContain("/connectors")
@@ -42,7 +27,7 @@ describe("connection prompts", () => {
   })
 
   it("accepts only supported connection providers", () => {
-    expect(parseConnectionProvider("github")).toBe("github")
+    expect(parseConnectionProvider("github")).toBeNull()
     expect(parseConnectionProvider("feishu")).toBe("feishu")
     expect(parseConnectionProvider("wecom")).toBe("wecom")
     expect(parseConnectionProvider("gitlab")).toBeNull()

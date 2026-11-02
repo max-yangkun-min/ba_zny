@@ -64,7 +64,7 @@ describe("沙盒与内置连接器共用列表", () => {
     const selected = vi.fn()
     render(<AccountConnectors client={client} sessionId="chat-one" onUse={onUse} onSelectedChange={selected} />)
     fireEvent.click(await screen.findByRole("button", { name: "已启用" }))
-    await waitFor(() => expect(onUse).toHaveBeenCalledWith(items[0].name, "ERPNext", false))
+    await waitFor(() => expect(onUse).toHaveBeenCalledWith(items[0].name, "ERPNext", false, null))
     expect(listForSession).toHaveBeenCalledWith("chat-one", expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(selected).toHaveBeenCalledWith([expect.objectContaining({ name: items[0].name, active: true })])
   })
@@ -84,7 +84,7 @@ describe("沙盒与内置连接器共用列表", () => {
     const onUse = vi.fn().mockResolvedValue(undefined)
     render(<AccountConnectors client={client} sessionId="chat-one" onUse={onUse} />)
     fireEvent.click(await screen.findByRole("button", { name: "已启用" }))
-    await waitFor(() => expect(onUse).toHaveBeenCalledWith(items[0].name, "ERPNext", false))
+    await waitFor(() => expect(onUse).toHaveBeenCalledWith(items[0].name, "ERPNext", false, null))
     expect(screen.getByText("需要重新认证")).toBeTruthy()
   })
   it("独立管理页只允许修改个人连接器，删除前确认并刷新", async () => {
@@ -113,7 +113,7 @@ it("首页已移除的待选连接器仍能取消", async () => {
  const client={connectors:{list:vi.fn().mockResolvedValue({connectors:[]})}} as unknown as BladeClient
  render(<AccountConnectors client={client} pending={new Set(["connector.personal.removed"])} onUse={onUse} />)
  fireEvent.click(await screen.findByRole("button",{name:"已启用"}))
- await waitFor(()=>expect(onUse).toHaveBeenCalledWith("connector.personal.removed","removed",false))
+ await waitFor(()=>expect(onUse).toHaveBeenCalledWith("connector.personal.removed","removed",false,null))
  expect(screen.getByRole("button",{name:"连接"}).hasAttribute("disabled")).toBe(true)
 })
 it("认证成功后的刷新失败不会重新显示登录表单",async()=>{
@@ -156,4 +156,17 @@ it.each([["qq-mail",true],["qq-mail",false],["netease-mail",true],["netease-mail
  fireEvent.change(screen.getByLabelText("授权码"),{target:{value:"private-code"}})
  fireEvent.click(screen.getByRole("button",{name:"连接邮箱"}))
  await waitFor(()=>expect(authorize).toHaveBeenCalledExactlyOnceWith(name,"credentials",undefined,{expected_connection_id:"mail-1",email,authorization_code:"private-code"}))
+})
+
+
+it.each([true, false])("管理卡片和输入框连接器行显示包图标（catalog=%s）", async (catalog) => {
+  const icon = "data:image/png;base64,iVBORw0KGgo="
+  const item = { ...items[0], name: "connector.builtin.github", display_name: "GitHub", icon }
+  const client = { connectors: { list: vi.fn().mockResolvedValue({ connectors: [item] }) } } as unknown as BladeClient
+  const onUse = vi.fn().mockResolvedValue(undefined)
+  const { container } = render(<AccountConnectors client={client} catalog={catalog} onUse={onUse} />)
+  await screen.findByText("GitHub")
+  expect(container.querySelector("img")?.getAttribute("src")).toBe(icon)
+  fireEvent.click(screen.getByRole("button", { name: "使用" }))
+  await waitFor(() => expect(onUse).toHaveBeenCalledWith(item.name, "GitHub", true, icon))
 })

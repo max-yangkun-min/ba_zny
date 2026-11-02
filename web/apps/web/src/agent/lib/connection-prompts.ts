@@ -1,13 +1,6 @@
-export type ConnectionProvider = "github" | "feishu" | "wecom"
+export type ConnectionProvider = "feishu" | "wecom"
 
 const CONNECTION_PROMPTS: Record<ConnectionProvider, string> = {
-  github: `请帮我连接 GitHub，并在这个会话中直接完成检查和引导。
-
-先运行 gh auth status 检查当前登录状态。如果尚未登录，必须使用 **BgBash** 启动 gh auth login --web（不要用 Bash 直接运行，也不要等待命令结束）。启动后立即取得该后台任务的 task_id，，先用 lazy_tool_search 搜索 platform:background/logs 获取参数，再用 lazy_tool_run 调用 platform:background/logs，传入 task_id 和 tail=40 读取输出；如果首次读取为空，允许最多 5 次、每次间隔 1 秒的有上限轮询，直到看到 GitHub 官方设备授权链接和一次性验证码。一旦看到授权信息，立刻在聊天中展示它们，明确告诉我打开链接、输入验证码并完成授权，然后结束本轮回复；不要继续轮询到超时。保持后台任务运行，收到其完成通知后自动执行后续检查，用户回复“已授权”也可作为未收到通知时的兜底。
-
-收到我确认“已授权”后，再检查后台任务状态/日志并运行 gh auth status 确认成功；必要时重新启动一次登录任务，但仍须遵守上述非阻塞规则。成功后执行 gh auth setup-git，并告诉我当前登录的 GitHub 账号。
-
-如果 gh 不可用，请明确说明 GitHub CLI 未安装，不要动态安装，也不要改用其他授权机制。`,
   feishu: "请打开 /connectors 中的飞书连接器，按需开通机器人与本人读取能力。飞书授权由 SuperWork 管理，发送默认使用机器人。",
   wecom: `请帮我连接企业微信，并在这个会话中直接完成检查和引导。
 
@@ -23,5 +16,5 @@ export function getConnectionPrompt(provider: ConnectionProvider): string {
 }
 
 export function parseConnectionProvider(value: string | null): ConnectionProvider | null {
-  return value === "github" || value === "feishu" || value === "wecom" ? value : null
+  return value === "feishu" || value === "wecom" ? value : null
 }

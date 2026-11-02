@@ -11,7 +11,9 @@ export function ConnectorIcon({ connector, large = false }: { connector: Connect
     'connector.builtin.netease-mail': '/connector-logos/netease-mail.png',
     'connector.builtin.feishu': '/connector-logos/feishu.svg',
   };
-  if (logos[connector.name]) return <span className={`connector-icon connector-brand-icon ${large ? 'large' : ''}`} aria-hidden="true"><img src={logos[connector.name]} alt="" /></span>;
+  const packageIcon = connector.icon && /^data:image\/(?:png|jpeg|gif|webp);base64,(?!$)(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(connector.icon) ? connector.icon : null;
+  const icon = packageIcon ?? logos[connector.name];
+  if (icon) return <span className={`connector-icon connector-brand-icon ${large ? 'large' : ''}`} aria-hidden="true"><img src={icon} alt="" /></span>;
   const hue = [...connector.name].reduce((n, c) => n + c.charCodeAt(0), 0) % 360;
   return <span className={`connector-icon ${large ? 'large' : ''}`} style={{ background: `hsl(${hue} 25% 24%)`, color: `hsl(${hue} 65% 80%)` }} aria-hidden="true">{(connector.display_name || connector.name).slice(0, 1).toUpperCase()}</span>;
 }

@@ -333,7 +333,7 @@ func (h *connectorHandler) list(w http.ResponseWriter, r *http.Request, id plugi
 		if !h.connectionMatches(id, item.Name, connection, config, item.Package) {
 			connection.Status, connection.AccountLabel = "disconnected", ""
 		}
-		items = append(items, map[string]any{"name": item.Name, "display_name": item.Package.DisplayName, "description": item.Package.Description, "source": item.Source, "connection": connection, "operations": len(item.Package.Connector.Operations), "active": selected[item.Name], "available": true, "authorization": item.Package.Connector.Authorization})
+		items = append(items, map[string]any{"name": item.Name, "display_name": item.Package.DisplayName, "icon": item.Icon(), "description": item.Package.Description, "source": item.Source, "connection": connection, "operations": len(item.Package.Connector.Operations), "active": selected[item.Name], "available": true, "authorization": item.Package.Connector.Authorization})
 	}
 	known := map[string]bool{}
 	for _, item := range items {

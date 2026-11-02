@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "token": {
+      "type": "string",
+      "title": "GitHub 访问令牌",
+      "description": "推荐经典令牌（classic）：到 GitHub「Settings → Developer settings → Personal access tokens → Tokens (classic)」生成，勾选 repo；需要组织信息时再勾选 read:org。组织启用了 SSO 时，在令牌列表点 Configure SSO 为该组织授权。只用个人仓库或想限制到指定仓库时，可用细粒度令牌（fine-grained），但一个令牌只能属于一个所有者，访问组织仓库可能需要管理员审批。账号需能使用 GitHub Copilot（含免费版）。",
+      "minLength": 1,
+      "writeOnly": true
+    }
+  },
+  "required": [
+    "token"
+  ],
+  "additionalProperties": false
+}

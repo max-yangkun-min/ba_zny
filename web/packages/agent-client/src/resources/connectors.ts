@@ -13,6 +13,8 @@ export interface ConnectorConnection {
 }
 
 export interface AccountConnector {
+  /** Package image as a data URL; absent when the package has no valid icon. */
+  icon?: string | null
   available?: boolean
 	 authorization?: { type: "browser" | "device" | "managed"; url: string } | null
   name: string
