@@ -1,3 +1,4 @@
+import { ModSwitcher } from './ModSwitcher';
 import { useRef, useState, type ReactNode } from 'react';
 import { Dialog, DialogContent, DialogTitle } from '@blade-hq/ui/components/dialog';
 import { X } from 'lucide-react';
@@ -19,7 +20,7 @@ export function Modal({ title, children, onClose, wide, className = '', titleAct
         event.preventDefault();
         if (opener?.isConnected && !opener.closest('[inert]')) opener.focus({ preventScroll: true });
       }}>
-      <header><div className="modal-title"><DialogTitle title={title}>{title}</DialogTitle>{titleAction}</div><button type="button" onClick={() => { if (dismissible) void onClose(); }} disabled={!dismissible} aria-label="关闭"><X size={19} /></button></header>
+      <header><div className="modal-title"><DialogTitle title={title}>{title}</DialogTitle>{titleAction}</div><ModSwitcher inline beforeSelect={()=>{if(dismissible)void onClose();}}/><button type="button" onClick={() => { if (dismissible) void onClose(); }} disabled={!dismissible} aria-label="关闭"><X size={19} /></button></header>
       {children}
     </DialogContent>
   </Dialog>;

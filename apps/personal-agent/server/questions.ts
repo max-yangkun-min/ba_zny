@@ -47,6 +47,40 @@ export class QuestionBridge {
     return this.store.get<QuestionRow>('SELECT q.* FROM ask_user_questions q JOIN messages m ON m.id=q.message_id WHERE m.owner=? AND m.id=?', owner, messageId);
   }
 
+  private async origin(owner: string, conversation: ConversationRow, toolCallId: string): Promise<string> {
+    // Raw producer metadata identifies the input that created this question,
+    // including earlier inputs within the same physical execution.
+    const entries = await this.engine.blade.client(owner).json<{
+      kind: string; input_request_id?: string; input_run_id?: string; run_id?: string;
+      message?: { tool_calls?: { id: string }[] }; data?: { tool_call_id?: string };
+    }[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id!)}/messages`);
+    const source = entries.find(entry => entry.message?.tool_calls?.some(tool => tool.id === toolCallId));
+    const resumed = source?.input_run_id ? entries.find(entry => entry.kind === 'ask_user_answer' && entry.run_id === source.input_run_id) : undefined;
+    const origins = source?.input_request_id
+      ? this.store.all<{ activity_id: string }>('SELECT activity_id FROM activity_runs WHERE owner=? AND conversation_id=? AND request_id=?', owner, conversation.id, source.input_request_id)
+      : resumed?.data?.tool_call_id
+        ? this.store.all<{ activity_id: string }>("SELECT r.activity_id FROM activity_runs r JOIN commands c ON c.id=r.command_id WHERE r.owner=? AND r.conversation_id=? AND c.kind='answer' AND json_extract(c.payload,'$.toolCallId')=?", owner, conversation.id, resumed.data.tool_call_id)
+        : source?.input_run_id
+          ? this.store.all<{ activity_id: string }>('SELECT DISTINCT activity_id FROM activity_runs WHERE owner=? AND conversation_id=? AND execution_id=?', owner, conversation.id, source.input_run_id)
+          : [];
+    if (origins.length !== 1) throw new QuestionError('CONFLICT', '暂时无法确认问题所属活动，请稍后重试');
+    return origins[0].activity_id;
+  }
+  async read(owner: string, messageId: string) {
+    const card = this.store.question(owner, messageId);
+    if (!card || this.store.mods.messageSource(owner, messageId)) return card;
+    const row = this.row(owner, messageId); const conversation = row && this.store.conversation(row.conversation_id);
+    if (!row || !conversation?.ba_id) return card;
+    const hasMod = this.store.get("SELECT 1 FROM commands c,json_each(c.payload,'$.contextAttachments') a WHERE c.owner=? AND c.conversation_id=? AND json_extract(a.value,'$.id')='pa-mod' AND json_type(a.value,'$.data.mod')='object' LIMIT 1",owner,conversation.id);
+    if (!hasMod) return card;
+    try {
+      const activity = await this.origin(owner, conversation, row.tool_call_id);
+      const context = this.store.mods.activityContext(owner, activity) ?? { id:'pa-mod',label:'默认界面',content:'无 Mod',data:{mod:null} };
+      this.store.mods.recordMessageSource(owner,messageId,context);
+      if (row.reply_message_id) this.store.mods.recordMessageSource(owner,row.reply_message_id,context);
+      this.store.event(owner); return this.store.question(owner,messageId);
+    } catch { return card; }
+  }
   sync(conversation: ConversationRow, session: AgentSession) {
     if (conversation.role === 'display' || conversation.role === 'title' || conversation.role === 'proactive' || !this.store.conversation(conversation.id)) return;
     const state = session.getState();
@@ -115,22 +149,7 @@ export class QuestionBridge {
       if (JSON.stringify(normalizeAnswer(card, card.answer!)) !== JSON.stringify(answer) || !row.reply_message_id) throw new QuestionError('CONFLICT', '这个问题已提交回答，请等待助手继续');
       return { messageId: row.reply_message_id, question: card };
     }
-    // Raw producer metadata identifies the input that created this question,
-    // including earlier inputs within the same physical execution.
-    const entries = await this.engine.blade.client(owner).json<{
-      kind: string; input_request_id?: string; input_run_id?: string; run_id?: string;
-      message?: { tool_calls?: { id: string }[] }; data?: { tool_call_id?: string };
-    }[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id!)}/messages`);
-    const source = entries.find(entry => entry.message?.tool_calls?.some(tool => tool.id === row.tool_call_id));
-    const resumed = source?.input_run_id ? entries.find(entry => entry.kind === 'ask_user_answer' && entry.run_id === source.input_run_id) : undefined;
-    const origins = source?.input_request_id
-      ? this.store.all<{ activity_id: string }>('SELECT activity_id FROM activity_runs WHERE owner=? AND conversation_id=? AND request_id=?', owner, conversation.id, source.input_request_id)
-      : resumed?.data?.tool_call_id
-        ? this.store.all<{ activity_id: string }>("SELECT r.activity_id FROM activity_runs r JOIN commands c ON c.id=r.command_id WHERE r.owner=? AND r.conversation_id=? AND c.kind='answer' AND json_extract(c.payload,'$.toolCallId')=?", owner, conversation.id, resumed.data.tool_call_id)
-        : source?.input_run_id
-          ? this.store.all<{ activity_id: string }>('SELECT DISTINCT activity_id FROM activity_runs WHERE owner=? AND conversation_id=? AND execution_id=?', owner, conversation.id, source.input_run_id)
-          : [];
-    if (origins.length !== 1) throw new QuestionError('CONFLICT', '暂时无法确认问题所属活动，请稍后重试');
+    const origin = await this.origin(owner, conversation, row.tool_call_id);
     const currentTask = conversation.task_id ? this.store.task(owner, conversation.task_id) : undefined;
     if (currentTask?.status === 'stopping' || currentTask?.status === 'stopped') throw new QuestionError('CONFLICT', '这个问题已结束，请查看助手的新消息');
     // Another window can answer while the provenance request is in flight.
@@ -138,11 +157,13 @@ export class QuestionBridge {
     const replyId = options.requestId ?? id();
     const content = options.content ?? formatAskUserAnswer(card, answer);
     const attachments = options.attachments ?? [];
+    const modContext = this.store.mods.activityContext(owner, origin);
+    if (modContext) this.store.mods.recordMessageSource(owner,messageId,modContext);
     this.store.transaction(() => {
       // Bind before sending: queued follow-up instructions may be delivered before an answer ACK is recovered.
       const instruction = task ? this.store.get<{ id: string }>("SELECT id FROM commands WHERE conversation_id=? AND kind='instruction' AND (status='sent' OR json_type(payload,'$.prepared')='object') ORDER BY rowid DESC LIMIT 1", row.conversation_id) : undefined;
-      this.store.insertMessage(owner, 'user', content, attachments, { messageId: replyId, replyTo: messageId, operationTarget: options.context?.data?.operationTarget as MessageOperationTarget | undefined });
-      this.store.command(owner, row.conversation_id, 'answer', { content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origins[0].activity_id, instructionId: instruction?.id, attachments: attachments.map(file => file.id), ...(options.context ? { contextAttachments: [options.context] } : {}) });
+      this.store.insertMessage(owner, 'user', content, attachments, { messageId: replyId, replyTo: messageId, modContext, operationTarget: options.context?.data?.operationTarget as MessageOperationTarget | undefined });
+      this.store.command(owner, row.conversation_id, 'answer', { content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origin, instructionId: instruction?.id, attachments: attachments.map(file => file.id), contextAttachments: [...(options.context ? [options.context] : []), ...(modContext ? [modContext] : [])] });
       this.store.run("UPDATE ask_user_questions SET status='submitting',answer=?,reply_message_id=? WHERE message_id=?", JSON.stringify(answer), replyId, messageId);
       this.store.event(owner);
     });

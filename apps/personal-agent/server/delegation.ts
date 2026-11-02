@@ -1,3 +1,4 @@
+import { MOD_CONTEXT_ID } from '../shared/mod.js';
 import type { ContextAttachment } from "@blade-hq/agent-client";
 import type { Task } from '../shared/types.js';
 import { Store, id, now } from './store.js';
@@ -11,17 +12,16 @@ export interface DelegationPort {
 }
 export class NaiveDelegation implements DelegationPort {
   constructor(private store: Store, private wake: () => void) {}
-  private deviceContext(owner: string): ContextAttachment[] {
-    const source = this.store.ledger.source.getStore();
-    const command = source && this.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=? AND owner=?', source.commandId, owner);
-    return command ? (JSON.parse(command.payload).contextAttachments ?? []).filter((c: ContextAttachment) => c.id === DEVICE_CONTEXT_ID) : [];
+  private inputContext(owner: string): ContextAttachment[] {
+    return this.store.inputContexts(owner).filter(c => c.id === DEVICE_CONTEXT_ID || c.id === MOD_CONTEXT_ID);
   }
   delegate(owner: string, input: { title: string; instruction: string; attachments?: string[]; contextAttachments?: ContextAttachment[] }) {
     this.requireFiles(owner, input.attachments ?? []);
     const taskId = id(); const stamp = now();
     this.store.run('INSERT INTO tasks(id,owner,title,instruction,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', taskId, owner, input.title, input.instruction, 'queued', stamp, stamp);
     const conversation = this.store.createConversation(owner, input.title, taskId);
-    const contextAttachments = [...(input.contextAttachments ?? []).filter(c => c.id !== DEVICE_CONTEXT_ID), ...this.deviceContext(owner)];
+    const source = this.inputContext(owner);
+    const contextAttachments = [...(input.contextAttachments ?? []).filter(c => c.id !== DEVICE_CONTEXT_ID && (c.id !== MOD_CONTEXT_ID || !source.some(s => s.id === MOD_CONTEXT_ID))), ...source];
     this.store.command(owner, conversation.id, 'instruction', { content: input.instruction, attachments: input.attachments ?? [], ...(contextAttachments.length ? { contextAttachments } : {}) });
     this.store.debug(owner, conversation.id, 'delegated', { taskId, instruction: input.instruction });
     this.store.event(owner); this.wake(); return this.get(owner, taskId)!;
@@ -33,7 +33,7 @@ export class NaiveDelegation implements DelegationPort {
     if (task.status === 'stopping' || task.status === 'stopped') throw new Error('任务已停止，不能追加');
     const conversation = this.store.get<{ id: string }>('SELECT id FROM conversations WHERE owner=? AND task_id=?', owner, taskId)!;
     this.store.run('UPDATE tasks SET generation=generation+1,status=?,error=NULL,updated_at=? WHERE owner=? AND id=?', 'queued', now(), owner, taskId);
-    const contextAttachments = this.deviceContext(owner);
+    const contextAttachments = this.inputContext(owner);
     this.store.command(owner, conversation.id, 'instruction', { content: instruction, attachments, ...(contextAttachments.length ? { contextAttachments } : {}) });
     this.store.debug(owner, conversation.id, 'appended', { instruction });
     this.store.event(owner); this.wake(); return this.get(owner, taskId)!;

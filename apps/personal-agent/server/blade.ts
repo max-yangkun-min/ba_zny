@@ -123,7 +123,7 @@ export class BladeRuntime {
       mcp_sources: tools.length ? [{ id: 'personal-assistant', url: `blade-rpc://${conversation.id}`, bearer_token: this.store.decrypt(conversation.capability),
         description: '个人助手的消息、任务、定时安排与长期目标管理',
         exposure: hasGoals ? 'lazy' as const : 'eager' as const, include_tools: tools,
-        ...(hasGoals ? { eager_tools: tools.filter(name => !name.startsWith('goal_')) } : {}),
+        ...(hasGoals ? { eager_tools: tools.filter(name => !name.startsWith('goal_') && !name.startsWith('mod_')) } : {}),
       }] : [],
     };
   }

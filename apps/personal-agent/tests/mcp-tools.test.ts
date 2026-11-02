@@ -129,3 +129,34 @@ test('推送地址不会以明文写进调试记录', async () => {
   // Other tools keep their results verbatim.
   assert.deepEqual(redactPushUrls('mcp_personal-assistant__goal_list', { url: secret }), { url: secret });
 });
+
+test('组织 Mod 通过对话工具发布和安装，保持权限、独立数据和重试幂等', async()=>{
+  const s=setup();
+  try{
+    s.store.saveUser({id:'bob',name:'Bob',avatar:null},'bob-token');
+    const org=s.store.organizations.create('alice','市场团队');
+    const source=s.store.modData.create('alice','私有报价');
+    s.store.run('INSERT INTO mod_records VALUES(?,?,?,?,?)',source.id,'live','items','private',JSON.stringify({amount:100}));
+    const mod=s.store.mods.create('alice',{name:'报价台',theme:'light',layout:'columns',instances:[{id:crypto.randomUUID(),component:'notes',version:1,title:'报价',config:{},dataSource:source.id}]});
+    const callFor=(owner:string)=>{const main=s.store.main(owner);s.store.run('UPDATE conversations SET ba_id=? WHERE id=?',owner+'-ba',main.id);const tools=new Map(conversationTools(s.engine,s.store.conversation(main.id)!).map(tool=>[tool.name,tool]));return async(name:string,input:Record<string,unknown>)=>tools.get(name)!.handler(input as never,{sessionId:owner+'-ba',...toolSource(s.store,main.id),signal:new AbortController().signal} as never);};
+    const alice=callFor('alice'),bob=callFor('bob');
+    const old=s.store.mods.create('alice',{name:'旧验收',theme:'light',layout:'columns',instances:[]});s.store.mods.saveDraft('alice',old.id,1,old.config);s.store.mods.archive('alice',old.id,true);
+    const visible=JSON.parse((await alice('mod_list',{})).content[0].text!);assert.deepEqual(visible.mods.map((m:{id:string})=>m.id),[mod.id]);assert.equal(visible.drafts.length,0);assert.equal(JSON.parse((await alice('mod_list',{includeArchived:true})).content[0].text!).mods.length,2);
+    const recover={requestId:'restore-archived-001',modId:old.id,archived:false};const recovered=await alice('mod_archive',recover);assert.equal(recovered.isError,undefined);assert.equal(s.store.mods.get('alice',old.id).archived,false);assert.deepEqual((await alice('mod_archive',recover)).structuredContent,recovered.structuredContent);assert.equal((await bob('mod_archive',{...recover,requestId:'restore-foreign-001'})).isError,true);
+    assert.deepEqual(JSON.parse(JSON.stringify((await alice('mod_organizations',{})).structuredContent)),{organizations:[{id:org.id,name:'市场团队',role:'admin'}]});
+    assert.equal((await bob('mod_organizations',{organizationId:org.id})).isError,true);
+    const input={requestId:'publish-market-001',organizationId:org.id,modId:mod.id};
+    const first=await alice('mod_publish',input);assert.equal(first.isError,undefined);assert.deepEqual((await alice('mod_publish',input)).structuredContent,first.structuredContent);
+    const publication=(first.structuredContent as {publication:{id:string}}).publication;
+    assert.equal(s.store.organizations.publications('alice',org.id).length,1);
+    s.store.organizations.accept('bob',s.store.organizations.invite('alice',org.id).token);
+    const installation={requestId:'install-market-001',publicationId:publication.id};
+    const installed=await bob('mod_install',installation);assert.equal(installed.isError,undefined);assert.deepEqual((await bob('mod_install',installation)).structuredContent,installed.structuredContent);
+    const copy=(installed.structuredContent as {mod:{id:string;config:{instances:{dataSource:string}[]}}}).mod;
+    assert.notEqual(copy.config.instances[0].dataSource,source.id);
+    assert.deepEqual(Object.keys(s.store.modData.read('bob',copy.config.instances[0].dataSource).records),[]);
+    assert.equal((await bob('mod_publish',{requestId:'not-admin-market',organizationId:org.id,modId:copy.id})).isError,true);
+    s.store.organizations.membership('alice',org.id,'bob',null);
+    assert.equal((await bob('mod_install',{...installation,requestId:'revoked-market-001'})).isError,true);
+  }finally{await s.cleanup();}
+});

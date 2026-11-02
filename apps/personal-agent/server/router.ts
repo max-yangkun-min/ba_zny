@@ -1,3 +1,5 @@
+import { ModError } from './mod-store.js';
+import { modConfig, modSelection, modBinding, modActionInput, modView } from '../shared/mod.js';
 import { BladeApiError } from '@blade-hq/agent-client';
 import { listDevices } from './devices.js';
 import { connectorConnectionFailure } from './connector-errors.js';
@@ -45,6 +47,33 @@ async function questionResult<T>(action: () => T): Promise<Awaited<T>> {
 }
 export function createRouter(engine: Engine) {
   return t.router({
+    modPreferences: authenticated.input(z.object({id:z.uuid()})).query(({ctx,input})=>engine.store.mods.preferences(ctx.owner,input.id)),
+    saveModPreferences: authenticated.input(z.object({id:z.uuid(),revision:z.number().int().nonnegative(),view:modView})).mutation(({ctx,input})=>engine.store.mods.savePreferences(ctx.owner,input.id,input.revision,input.view)),
+    organizations: authenticated.query(({ ctx }) => engine.store.organizations.list(ctx.owner)),
+    organizationCreate: authenticated.input(z.object({ name: z.string().trim().min(1).max(100) })).mutation(({ ctx, input }) => engine.store.organizations.create(ctx.owner, input.name)),
+    organizationDatasets: authenticated.input(z.object({ id: z.uuid() })).query(({ ctx, input }) => engine.store.organizations.datasets(ctx.owner, input.id)),
+    organizationMembers: authenticated.input(z.object({ id: z.uuid() })).query(({ ctx, input }) => engine.store.organizations.members(ctx.owner, input.id)),
+    organizationInvite: authenticated.input(z.object({ id: z.uuid() })).mutation(({ ctx, input }) => engine.store.organizations.invite(ctx.owner, input.id)),
+    organizationAccept: authenticated.input(z.object({ token: z.string().min(20).max(100) })).mutation(({ ctx, input }) => engine.store.organizations.accept(ctx.owner, input.token)),
+    organizationRevokeInvite: authenticated.input(z.object({ id: z.uuid(), invitationId: z.uuid() })).mutation(({ ctx, input }) => engine.store.organizations.revokeInvite(ctx.owner, input.id, input.invitationId)),
+    organizationMembership: authenticated.input(z.object({ id: z.uuid(), userId: z.string().min(1).max(200), role: z.enum(['admin','member']).nullable() })).mutation(({ ctx, input }) => engine.store.organizations.membership(ctx.owner, input.id, input.userId, input.role)),
+    modPublish: authenticated.input(z.object({ organizationId: z.uuid(), modId: z.uuid(), shared: z.array(z.object({ id: z.uuid(), writable: z.boolean() })).max(24) })).mutation(({ ctx, input }) => engine.store.organizations.publish(ctx.owner, input.organizationId, input.modId, input.shared)),
+    modPublications: authenticated.input(z.object({ organizationId: z.uuid() })).query(({ ctx, input }) => engine.store.organizations.publications(ctx.owner, input.organizationId)),
+    modInstall: authenticated.input(z.object({ publicationId: z.uuid() })).mutation(({ ctx, input }) => engine.store.organizations.install(ctx.owner, input.publicationId)),
+    modShareData: authenticated.input(z.object({ organizationId: z.uuid(), dataset: z.uuid(), writable: z.boolean().nullable() })).mutation(({ ctx, input }) => engine.store.organizations.share(ctx.owner, input.organizationId, input.dataset, input.writable)),
+    demoApprove: authenticated.input(z.object({ binding: modBinding, planId: z.uuid(), allowed: z.array(z.enum(['transfer','notify'])).max(2) })).mutation(({ ctx, input }) => engine.store.modData.approveDemo(ctx.owner, input.binding, input.planId, input.allowed)),
+    modData: authenticated.input(modBinding).query(({ ctx, input }) => engine.store.modData.snapshot(ctx.owner, input)),
+    modInvoke: authenticated.input(modActionInput).mutation(({ ctx, input }) => engine.store.modData.invoke(ctx.owner, input)),
+    modDraft: authenticated.input(z.object({ id: z.uuid() })).query(({ ctx, input }) => engine.store.mods.draft(ctx.owner, input.id)),
+    modDrafts: authenticated.query(({ ctx }) => engine.store.mods.drafts(ctx.owner)),
+    modComponent: authenticated.input(z.object({ id: z.uuid(), version: z.number().int().positive() })).query(({ ctx, input }) => engine.store.mods.component(ctx.owner, input.id, input.version)),
+    enableMod: authenticated.input(z.object({ draftId: z.uuid() })).mutation(({ ctx, input }) => engine.store.mods.enable(ctx.owner, input.draftId)),
+    mods: authenticated.query(({ ctx }) => engine.store.mods.list(ctx.owner)),
+    createMod: authenticated.input(modConfig).mutation(({ ctx, input }) => engine.store.mods.create(ctx.owner, input)),
+    updateMod: authenticated.input(z.object({ id: z.uuid(), revision: z.number().int().positive(), config: modConfig })).mutation(({ ctx, input }) => engine.store.mods.update(ctx.owner, input.id, input.revision, input.config)),
+    restoreMod: authenticated.input(z.object({ id: z.uuid(), revision: z.number().int().positive(), target: z.number().int().positive() })).mutation(({ ctx, input }) => engine.store.mods.restore(ctx.owner, input.id, input.revision, input.target)),
+    copyMod: authenticated.input(z.object({id:z.uuid()})).mutation(({ctx,input})=>engine.store.mods.copy(ctx.owner,input.id)),
+    archiveMod: authenticated.input(z.object({ id: z.uuid(), archived: z.boolean() })).mutation(({ ctx, input }) => engine.store.mods.archive(ctx.owner, input.id, input.archived)),
     devices: authenticated.query(({ ctx }) => listDevices(engine.blade.client(ctx.owner))),
     connectorDeviceAuthorization: authenticated.input(z.object({ name: connectorName })).query(async ({ ctx, input }) => {
       return engine.blade.client(ctx.owner).connectors.authorization(input.name);
@@ -265,7 +294,7 @@ export function createRouter(engine: Engine) {
       await engine.reset(ctx.owner);
       return { ok: true };
     }),
-    question: authenticated.input(z.object({ messageId: z.uuid() })).query(({ ctx, input }) => engine.store.question(ctx.owner, input.messageId)),
+    question: authenticated.input(z.object({ messageId: z.uuid() })).query(({ ctx, input }) => engine.questions.read(ctx.owner, input.messageId)),
     answerQuestion: authenticated.input(z.object({ messageId: z.uuid(), device: deviceInput.optional(), answer: z.object({
       selections: z.record(z.string(), z.array(z.number().int().min(0)).max(4)).default({}),
       custom: z.record(z.string(), z.string().max(64000)).default({}),
@@ -276,10 +305,12 @@ export function createRouter(engine: Engine) {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
       return questionResult(() => engine.questions.queueAnswer(ctx.owner, input.messageId, input.answer, { context }));
     }),
-    send: authenticated.input(z.object({ requestId: z.uuid(), content: z.string().max(64000), attachments: z.array(z.uuid()).max(10).default([]), replyTo: z.uuid().optional(), operationTarget: z.discriminatedUnion('kind', [z.object({ kind: z.literal('sandbox') }), z.object({ kind: z.literal('local') }), z.object({ kind: z.literal('computer'), computerId: z.string().min(1).max(255) })]).optional(), device: deviceInput.optional() })).mutation(async ({ ctx, input }) => {
+    send: authenticated.input(z.object({ mod: modSelection.optional(), requestId: z.uuid(), content: z.string().max(64000), attachments: z.array(z.uuid()).max(10).default([]), replyTo: z.uuid().optional(), operationTarget: z.discriminatedUnion('kind', [z.object({ kind: z.literal('sandbox') }), z.object({ kind: z.literal('local') }), z.object({ kind: z.literal('computer'), computerId: z.string().min(1).max(255) })]).optional(), device: deviceInput.optional() })).mutation(async ({ ctx, input }) => {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
       const store = engine.store;
       const checkOperationTarget = (messageId: string) => {
+        const source = store.get<{ payload: string }>("SELECT payload FROM commands WHERE owner=? AND kind='user' AND json_extract(payload,'$.messageId')=?", ctx.owner, messageId);
+        if (source && JSON.stringify(JSON.parse(source.payload).modSource ?? null) !== JSON.stringify(input.mod ?? null)) throw new TRPCError({ code: 'CONFLICT', message: '同一发送请求不能变更 Mod 来源' });
         const previous = store.messageOperationTarget(ctx.owner, messageId);
         const selected = input.operationTarget;
         if (previous && selected && (previous.kind !== selected.kind || selected.kind === 'computer' && previous.computerId !== selected.computerId)) {
@@ -296,6 +327,9 @@ export function createRouter(engine: Engine) {
       if (input.replyTo && !store.message(ctx.owner, input.replyTo)) throw new TRPCError({ code: 'NOT_FOUND', message: '引用的消息不存在' });
       const attachments = input.attachments.map(fileId => { const file = store.file(ctx.owner, fileId); if (!file) throw new TRPCError({ code: 'NOT_FOUND', message: '附件不存在' }); return file; });
       const main = store.main(ctx.owner);
+      let modContext;
+      try { modContext = store.mods.context(ctx.owner, input.mod, input.requestId); }
+      catch(error){if(error instanceof ModError)throw new TRPCError({code:error.code,message:error.message});throw error;}
       const context = await deviceContext(engine.blade.client(ctx.owner), input.device, input.operationTarget);
       // A concurrent retry may have completed during device lookup.
       const raced = store.message(ctx.owner, input.requestId);
@@ -311,8 +345,8 @@ export function createRouter(engine: Engine) {
         const titleContent = titleInput(store, ctx.owner, { ...input, attachments });
         store.run("UPDATE messages SET delivery='sent' WHERE id IN (SELECT json_extract(payload,'$.messageId') FROM commands WHERE conversation_id=? AND kind='user' AND status='pending' AND json_type(payload,'$.prepared') IS NULL AND json_extract(payload,'$.questionReply') IS NULL)", main.id);
         store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND kind='user' AND status='pending' AND json_type(payload,'$.prepared') IS NULL AND json_extract(payload,'$.questionReply') IS NULL", main.id);
-        store.insertMessage(ctx.owner, 'user', input.content, attachments, { messageId: input.requestId, replyTo: input.replyTo, operationTarget: context.data?.operationTarget as import('../shared/device.js').MessageOperationTarget | undefined });
-        const commandId = store.command(ctx.owner, main.id, 'user', { content: input.content, attachments: input.attachments, messageId: input.requestId, replyTo: input.replyTo, contextAttachments: [context] });
+        store.insertMessage(ctx.owner, 'user', input.content, attachments, { messageId: input.requestId, replyTo: input.replyTo, modContext, operationTarget: context.data?.operationTarget as import('../shared/device.js').MessageOperationTarget | undefined });
+        const commandId = store.command(ctx.owner, main.id, 'user', { content: input.content, attachments: input.attachments, messageId: input.requestId, replyTo: input.replyTo, modSource: input.mod ?? null, contextAttachments: [context, modContext] });
         const title = store.createConversation(ctx.owner, '活动标题', null, 'title');
         store.command(ctx.owner, title.id, 'instruction', { content: titleContent, titleFor: store.ledger.run(commandId)!.activity_id });
         store.event(ctx.owner);

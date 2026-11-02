@@ -12,11 +12,13 @@ export interface ConfirmationDefinition { title: string; options: ConfirmationOp
 export interface ConfirmationResponse { value: string; label: string; messageId: string; respondedAt: string }
 export interface ConfirmationCard extends ConfirmationDefinition { response: ConfirmationResponse | null }
 export interface AskUserQuestionCard extends AskUserQuestionData {
+  sourceMod?: import('./mod').ModSource | null;
   toolCallId: string;
   status: 'waiting' | 'submitting' | 'answered' | 'closed';
   answer: AskUserAnswerData | null;
 }
 export interface UserMessage {
+  sourceMod?: import('./mod').ModSource | null;
   operationTarget?: import('./device').MessageOperationTarget;
   connector?: ConnectorCard;
   browser?: BrowserCard;
@@ -70,6 +72,7 @@ export const TASK_LABELS: Record<TaskStatus, string> = {
 export interface WorkStep { id: number; taskId: string | null; conversationId: string; toolId: string; toolName?: string; description: string; completed: boolean; createdAt: string }
 export interface WorkToolDetail { name: string; arguments: unknown; result?: unknown }
 export interface WorkActivity {
+  sourceMod?: import('./mod').ModSource;
   id: string; title: string; markdown: string; status: TaskStatus;
   taskIds: string[]; messageSequences: number[]; stepIds: number[]; fileIds: string[];
   createdAt: string; updatedAt: string;

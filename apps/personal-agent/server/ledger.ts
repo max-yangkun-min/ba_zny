@@ -117,12 +117,12 @@ export class Ledger {
     return last?.status === 'completed' ? 'succeeded' : last?.status === 'failed' ? 'failed' : 'stopped';
   }
   activity(owner: string, id: string): WorkActivity | undefined {
-    const row = this.store.get<{ title: string; created_at: string }>('SELECT * FROM activity_threads WHERE owner=? AND id=?', owner, id); if (!row) return;
+    const row = this.store.get<{ title: string; created_at: string; mod_source:string|null }>('SELECT t.*,s.source mod_source FROM activity_threads t LEFT JOIN mod_activity_sources s ON s.activity_id=t.id WHERE t.owner=? AND t.id=?', owner, id); if (!row) return;
     const runs = this.runs(owner, id);
     const status = this.status(runs);
     const publications = this.store.all<{ sequence: number; attachments: string }>('SELECT m.sequence,m.attachments FROM activity_publications p JOIN messages m ON m.id=p.message_id WHERE p.owner=? AND p.activity_id=? ORDER BY m.sequence', owner, id);
     const steps = this.steps(owner, id);
-    return { id, title: row.title, status, markdown: runs.filter(r => r.output).map(r => `${r.task_id ? `### ${this.store.task(owner, r.task_id)?.title ?? '子任务'}\n\n` : ''}${r.output}`).join('\n\n'), taskIds: [...new Set(runs.flatMap(r => r.task_id ? [r.task_id] : []))], messageSequences: publications.map(p => p.sequence), fileIds: [...new Set(publications.flatMap(p => JSON.parse(p.attachments).map((f: { id: string }) => f.id)))], stepIds: steps.map(s => s.id), createdAt: row.created_at, updatedAt: row.created_at };
+    return { id, title: row.title, ...(row.mod_source && row.mod_source !== 'null' ? {sourceMod:JSON.parse(row.mod_source)} : {}), status, markdown: runs.filter(r => r.output).map(r => `${r.task_id ? `### ${this.store.task(owner, r.task_id)?.title ?? '子任务'}\n\n` : ''}${r.output}`).join('\n\n'), taskIds: [...new Set(runs.flatMap(r => r.task_id ? [r.task_id] : []))], messageSequences: publications.map(p => p.sequence), fileIds: [...new Set(publications.flatMap(p => JSON.parse(p.attachments).map((f: { id: string }) => f.id)))], stepIds: steps.map(s => s.id), createdAt: row.created_at, updatedAt: row.created_at };
   }
   tasks(owner: string, activityId: string) {
     const activity = this.activity(owner, activityId); if (!activity) return [];
@@ -140,9 +140,9 @@ export class Ledger {
   }
   summaries(owner: string, offset = 0, limit = 100, query = '') {
     const pendingTitles = new Set(this.store.all<{ activityId: string }>("SELECT json_extract(q.payload,'$.titleFor') AS activityId FROM commands q JOIN conversations c ON c.id=q.conversation_id WHERE q.owner=? AND c.role='title' AND q.status IN ('pending','sent')", owner).map(row => row.activityId));
-    return this.store.all<{ id: string; title: string; created_at: string }>('SELECT id,title,created_at FROM activity_threads WHERE owner=? AND listed=1 AND title LIKE ? ORDER BY created_at DESC,id LIMIT ? OFFSET ?', owner, `%${query}%`, limit, offset).map(row => {
+    return this.store.all<{ id: string; title: string; created_at: string; mod_source:string|null }>('SELECT t.id,t.title,t.created_at,s.source mod_source FROM activity_threads t LEFT JOIN mod_activity_sources s ON s.activity_id=t.id WHERE t.owner=? AND t.listed=1 AND t.title LIKE ? ORDER BY t.created_at DESC,t.id LIMIT ? OFFSET ?', owner, `%${query}%`, limit, offset).map(row => {
       const runs = this.runs(owner, row.id);
-      return { id: row.id, title: row.title, titlePending: pendingTitles.has(row.id), status: this.status(runs), taskIds: [...new Set(runs.flatMap(r => r.task_id ? [r.task_id] : []))], createdAt: row.created_at, updatedAt: row.created_at };
+      return { id: row.id, title: row.title, ...(row.mod_source && row.mod_source !== 'null' ? {sourceMod:JSON.parse(row.mod_source)} : {}), titlePending: pendingTitles.has(row.id), status: this.status(runs), taskIds: [...new Set(runs.flatMap(r => r.task_id ? [r.task_id] : []))], createdAt: row.created_at, updatedAt: row.created_at };
     });
   }
   steps(owner: string, activityId: string): WorkStep[] {

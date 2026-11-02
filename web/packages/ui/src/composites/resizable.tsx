@@ -3,6 +3,7 @@ import { Separator, type SeparatorProps } from "react-resizable-panels"
 
 export { ResizablePanel, ResizablePanelGroup } from "#components/resizable"
 export {
+  type GroupImperativeHandle,
   type Layout,
   type LayoutChangedMeta,
   type LayoutStorage,

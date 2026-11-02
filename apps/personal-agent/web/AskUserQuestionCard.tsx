@@ -31,6 +31,7 @@ export default function AskUserQuestionCard({ messageId, question }: { messageId
   const error = answer.error instanceof TRPCClientError ? answer.error.message : '回答未能提交，请检查连接后重试。';
 
   return <section className="pa-question" aria-label="助手的问题" aria-busy={answer.isPending}>
+    {current.sourceMod && <button type="button" className="message-mod-source" onClick={() => window.dispatchEvent(new CustomEvent('pa:open-mod',{detail:current.sourceMod}))}>此问题来自 {current.sourceMod.name}，回答将回到原任务</button>}
     <AskUserQuestionBlock
       data={current}
       toolCallId={current.toolCallId}

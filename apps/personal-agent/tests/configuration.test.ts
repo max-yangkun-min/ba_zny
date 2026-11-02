@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BladeClient } from '@blade-hq/agent-client';
-import { MAIN_TOOLS } from '../server/tools.js';
+import { MAIN_TOOLS, WORKER_TOOLS } from '../server/tools.js';
 import { BladeRuntime } from '../server/blade.js';
 import { Engine } from '../server/engine.js';
 import { Store, type ConversationRow } from '../server/store.js';
@@ -58,7 +58,7 @@ test('旧会话完整升级且并发、同版本与重启不重复提交，绑�
     assert.equal(request.biz_role_id, 'main');
     assert.deepEqual(request.mcp_sources[0].include_tools, [...MAIN_TOOLS]);
     assert.equal(request.mcp_sources[0].exposure, 'lazy');
-    assert.deepEqual(request.mcp_sources[0].eager_tools, MAIN_TOOLS.filter(name => !name.startsWith('goal_')));
+    assert.deepEqual(request.mcp_sources[0].eager_tools, MAIN_TOOLS.filter(name => !name.startsWith('goal_') && !name.startsWith('mod_')));
     assert.equal(request.memory_enabled, false); assert.equal(request.skip_confirmations, true);
     assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run']);
     assert.ok(s.requests[0].session_solution_files.some((f: any) => f.path === 'roles/worker/AGENTS.md.j2'));
@@ -125,7 +125,7 @@ test('worker 追加复用会话；升级失败或忙碌时指令保持 pending�
     s.running(false); runtimeBusy = false; await process(); await process();
     assert.equal(sent, 1);
     assert.equal(s.requests.at(-1).biz_role_id, 'worker');
-    assert.deepEqual(s.requests.at(-1).mcp_sources[0].include_tools, ['send_user_message', 'list_connectors', 'request_connector_connection', 'get_email_identity', 'send_email', 'get_email_delivery', 'schedule_stop']);
+    assert.deepEqual(s.requests.at(-1).mcp_sources[0].include_tools, [...WORKER_TOOLS]);
     assert.equal(s.store.conversation(worker.id)!.ba_id, 'worker-ba');
     assert.equal(s.store.tasks('alice').length, 1);
   } finally { s.close(); }

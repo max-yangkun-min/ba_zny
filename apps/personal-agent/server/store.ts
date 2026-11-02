@@ -1,3 +1,8 @@
+import type { ContextAttachment } from '@blade-hq/agent-client';
+import { ModOrganizations } from './mod-organizations.js';
+import { ModData } from './mod-data.js';
+import { MOD_CONTEXT_ID } from '../shared/mod.js';
+import { ModStore } from './mod-store.js';
 import { hasBrowserToolUse } from './browser-use.js';
 import type { MessageOperationTarget } from '../shared/device.js';
 import { Ledger } from './ledger.js';
@@ -73,6 +78,9 @@ export class Store {
   readonly filesDir: string;
   readonly work: WorkStore;
   readonly ledger: Ledger;
+  readonly mods: ModStore;
+  readonly modData: ModData;
+  readonly organizations: ModOrganizations;
   private key: Buffer;
   constructor(readonly directory: string, private config: Pick<Config, 'baUrl'>) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -301,6 +309,9 @@ export class Store {
     });
     this.work = new WorkStore(this);
     this.ledger = new Ledger(this);
+    this.mods = new ModStore(this);
+    this.modData = new ModData(this);
+    this.organizations = new ModOrganizations(this);
     this.changes.setMaxListeners(0);
   }
   private statement(sql: string) {
@@ -323,6 +334,11 @@ export class Store {
     try { const value = fn(); this.db.exec('COMMIT'); return value; }
     catch (error) { this.db.exec('ROLLBACK'); throw error; }
     finally { this.transactionOpen = false; }
+  }
+  inputContexts(owner: string): ContextAttachment[] {
+    const source = this.ledger.source.getStore();
+    const command = source && this.get<{ payload: string }>('SELECT payload FROM commands WHERE id=? AND owner=?', source.commandId, owner);
+    return command ? JSON.parse(command.payload).contextAttachments ?? [] : [];
   }
   encrypt(value: string) {
     const nonce = randomBytes(12); const cipher = createCipheriv('aes-256-gcm', this.key, nonce);
@@ -390,8 +406,8 @@ export class Store {
   }
   cursor(owner: string) { return this.get<{ n: number }>('SELECT coalesce(max(sequence),0) n FROM events WHERE owner=?', owner)!.n; }
   messages(owner: string, before?: number, limit = 100): UserMessage[] {
-    const rows = this.all<any>('SELECT m.*,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status,b.preview_revision,k.name connector_name,k.label connector_label,k.completed connector_completed,t.target operation_target,q.definition confirmation_definition,q.response confirmation_response,a.definition question_definition,a.tool_call_id,a.status question_status,a.answer question_answer FROM messages m LEFT JOIN message_operation_targets t ON t.message_id=m.id LEFT JOIN connector_cards k ON k.message_id=m.id LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id LEFT JOIN confirmation_cards q ON q.message_id=m.id LEFT JOIN ask_user_questions a ON a.message_id=m.id WHERE m.owner=? AND m.sequence<? ORDER BY m.sequence DESC LIMIT ?', owner, before ?? Number.MAX_SAFE_INTEGER, limit);
-    return rows.reverse().map(r => ({ id: r.id, sequence: r.sequence, role: r.role, content: r.content, attachments: JSON.parse(r.attachments), ...(r.operation_target ? { operationTarget: JSON.parse(r.operation_target) } : {}), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.connector_name ? { connector: { name: r.connector_name, label: r.connector_label, completed: !!r.connector_completed } } : {}), ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status, previewRevision: r.preview_revision } } : {}), ...(r.confirmation_definition ? { confirmation: { ...JSON.parse(r.confirmation_definition), response: r.confirmation_response ? JSON.parse(r.confirmation_response) : null } } : {}), ...(r.question_definition ? { askUserQuestion: { ...JSON.parse(r.question_definition), toolCallId: r.tool_call_id, status: r.question_status, answer: r.question_answer ? JSON.parse(r.question_answer) : null } } : {}) }));
+    const rows = this.all<any>('SELECT m.*,ms.source mod_source,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status,b.preview_revision,k.name connector_name,k.label connector_label,k.completed connector_completed,t.target operation_target,q.definition confirmation_definition,q.response confirmation_response,a.definition question_definition,a.tool_call_id,a.status question_status,a.answer question_answer FROM messages m LEFT JOIN mod_message_sources ms ON ms.message_id=m.id LEFT JOIN message_operation_targets t ON t.message_id=m.id LEFT JOIN connector_cards k ON k.message_id=m.id LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id LEFT JOIN confirmation_cards q ON q.message_id=m.id LEFT JOIN ask_user_questions a ON a.message_id=m.id WHERE m.owner=? AND m.sequence<? ORDER BY m.sequence DESC LIMIT ?', owner, before ?? Number.MAX_SAFE_INTEGER, limit);
+    return rows.reverse().map(r => ({ id: r.id, sequence: r.sequence, role: r.role, ...(r.mod_source && r.mod_source !== 'null' ? { sourceMod: JSON.parse(r.mod_source) } : {}), content: r.content, attachments: JSON.parse(r.attachments), ...(r.operation_target ? { operationTarget: JSON.parse(r.operation_target) } : {}), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.connector_name ? { connector: { name: r.connector_name, label: r.connector_label, completed: !!r.connector_completed } } : {}), ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status, previewRevision: r.preview_revision } } : {}), ...(r.confirmation_definition ? { confirmation: { ...JSON.parse(r.confirmation_definition), response: r.confirmation_response ? JSON.parse(r.confirmation_response) : null } } : {}), ...(r.question_definition ? { askUserQuestion: { ...JSON.parse(r.question_definition), toolCallId: r.tool_call_id, status: r.question_status, answer: r.question_answer ? JSON.parse(r.question_answer) : null } } : {}) }));
   }
   messageOperationTarget(owner: string, messageId: string): MessageOperationTarget | undefined {
     const row = this.get<{ target: string }>('SELECT t.target FROM message_operation_targets t JOIN messages m ON m.id=t.message_id WHERE m.owner=? AND m.id=?', owner, messageId);
@@ -414,16 +430,19 @@ export class Store {
     return row ? messageText({ content: row.content, askUserQuestion: this.question(owner, messageId) ?? undefined, ...(row.definition ? { confirmation: { ...JSON.parse(row.definition), response: row.response ? JSON.parse(row.response) : null } } : {}) }) : undefined;
   }
   question(owner: string, messageId: string): AskUserQuestionCard | null {
-    const row = this.get<{ definition: string; tool_call_id: string; status: AskUserQuestionCard['status']; answer: string | null }>('SELECT q.definition,q.tool_call_id,q.status,q.answer FROM ask_user_questions q JOIN messages m ON m.id=q.message_id WHERE m.owner=? AND m.id=?', owner, messageId);
-    return row ? { ...JSON.parse(row.definition), toolCallId: row.tool_call_id, status: row.status, answer: row.answer ? JSON.parse(row.answer) : null } : null;
+    const row = this.get<{ definition: string; tool_call_id: string; status: AskUserQuestionCard['status']; answer: string | null; mod_source: string | null }>('SELECT ms.source mod_source,q.definition,q.tool_call_id,q.status,q.answer FROM ask_user_questions q JOIN messages m ON m.id=q.message_id LEFT JOIN mod_message_sources ms ON ms.message_id=m.id WHERE m.owner=? AND m.id=?', owner, messageId);
+    return row ? { ...JSON.parse(row.definition), ...(row.mod_source && row.mod_source !== 'null' ? { sourceMod: JSON.parse(row.mod_source) } : {}), toolCallId: row.tool_call_id, status: row.status, answer: row.answer ? JSON.parse(row.answer) : null } : null;
   }
   confirmation(owner: string, messageId: string): ConfirmationCard | undefined {
     const row = this.get<{ definition: string; response: string | null }>('SELECT c.definition,c.response FROM confirmation_cards c JOIN messages m ON m.id=c.message_id WHERE m.owner=? AND m.id=?', owner, messageId);
     return row ? { ...JSON.parse(row.definition), response: row.response ? JSON.parse(row.response) : null } : undefined;
   }
-  insertMessage(owner: string, role: 'user' | 'assistant', content: string, attachments: Attachment[], options: { messageId?: string; source?: string; dedupe?: string; replyTo?: string; confirmation?: ConfirmationDefinition; askUserQuestion?: AskUserQuestionCard; operationTarget?: MessageOperationTarget } = {}) {
+  insertMessage(owner: string, role: 'user' | 'assistant', content: string, attachments: Attachment[], options: { messageId?: string; source?: string; dedupe?: string; replyTo?: string; confirmation?: ConfirmationDefinition; askUserQuestion?: AskUserQuestionCard; operationTarget?: MessageOperationTarget; modContext?: ContextAttachment } = {}) {
     const messageId = options.messageId ?? id();
     this.run('INSERT INTO messages(id,owner,role,content,attachments,created_at,reply_to,source,dedupe,delivery) VALUES(?,?,?,?,?,?,?,?,?,?)', messageId, owner, role, content, JSON.stringify(attachments), now(), options.replyTo ?? null, options.source ?? null, options.dedupe ?? null, role === 'user' ? 'pending' : 'sent');
+    const modContext = options.modContext ?? this.inputContexts(owner).find(c => c.id === MOD_CONTEXT_ID);
+    if (modContext) this.mods.recordMessageSource(owner, messageId, modContext);
+    else if (options.replyTo) this.run('INSERT OR IGNORE INTO mod_message_sources(message_id,source) SELECT ?,source FROM mod_message_sources WHERE message_id=?', messageId, options.replyTo);
     if (options.operationTarget) this.run('INSERT INTO message_operation_targets(message_id,target) VALUES(?,?)', messageId, JSON.stringify(options.operationTarget));
     if (options.confirmation) this.run('INSERT INTO confirmation_cards(message_id,definition) VALUES(?,?)', messageId, JSON.stringify(options.confirmation));
     if (options.askUserQuestion) {
@@ -443,6 +462,8 @@ export class Store {
     const commandId = id();
     const data = payload as Record<string, unknown>;
     this.ledger.track(owner, this.conversation(conversationId)!, commandId, kind, data);
+    const modContext = (data.contextAttachments as ContextAttachment[] | undefined)?.find(c => c.id === MOD_CONTEXT_ID);
+    if (modContext && typeof data.activityId === 'string') this.mods.recordActivitySource(data.activityId,modContext);
     this.run('INSERT INTO commands(id,owner,conversation_id,kind,payload,created_at) VALUES(?,?,?,?,?,?)', commandId, owner, conversationId, kind, JSON.stringify(payload), now()); return commandId;
   }
   task(owner: string, taskId: string): Task | undefined {

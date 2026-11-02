@@ -12,8 +12,9 @@
 .modal.settings-dialog[data-state="open"] { display:grid; }
 .settings-dialog > header { grid-area:1 / 1; margin:0; padding:24px 28px; border:0; border-right:1px solid var(--settings-line); }
 .settings-dialog h2 { font-size:22px; font-weight:650; line-height:1.3; letter-spacing:-.02em; }
-.modal.settings-dialog > header button { position:absolute; right:18px; top:18px; z-index:2; width:36px; height:36px; min-width:36px; min-height:36px; border-radius:50%; background:var(--settings-input); color:var(--color-copy); box-shadow:0 3px 18px #0001; }
-.modal.settings-dialog > header button:hover { background:var(--settings-hover); }
+.modal.settings-dialog > header button[aria-label="关闭"] { position:absolute; right:18px; top:18px; z-index:2; width:36px; height:36px; min-width:36px; min-height:36px; border-radius:50%; background:var(--settings-input); color:var(--color-copy); box-shadow:0 3px 18px #0001; }
+.modal.settings-dialog > header button[aria-label="关闭"]:hover { background:var(--settings-hover); }
+.modal.settings-dialog > header .mod-switch-inline { position:absolute; right:64px; top:18px; }
 .settings-shell { display:contents; }
 .settings-rail { grid-area:2 / 1; display:flex; flex-direction:column; gap:5px; min-height:0; overflow:auto; padding:0 20px 24px; border-right:1px solid var(--settings-line); }
 .settings-rail button { display:flex; align-items:center; gap:13px; flex-shrink:0; min-height:44px; padding:9px 12px; border-radius:15px; text-align:left; color:inherit; font-size:16px; line-height:1.5; }
@@ -140,7 +141,8 @@
 @media(max-width:760px) {
   .modal.settings-dialog { width:calc(100vw - 16px); height:calc(100dvh - 16px); grid-template-columns:minmax(0,1fr); grid-template-rows:64px 58px minmax(0,1fr); border-radius:24px; }
   .settings-dialog > header { grid-area:1 / 1; padding:18px 20px; border-right:0; }
-  .modal.settings-dialog > header button { top:14px; right:14px; }
+  .modal.settings-dialog > header button[aria-label="关闭"] { top:14px; right:14px; }
+  .modal.settings-dialog > header .mod-switch-inline { top:14px; right:60px; }
   .settings-rail { grid-area:2 / 1; flex-direction:row; overflow-x:auto; overflow-y:hidden; gap:4px; padding:4px 12px; border-right:0; border-bottom:1px solid var(--settings-line); }
   .settings-rail button { padding:8px 12px; gap:8px; font-size:14px; }
   .settings-rail .settings-logout { margin-top:0; margin-left:8px; }

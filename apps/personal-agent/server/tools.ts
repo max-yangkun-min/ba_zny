@@ -1,3 +1,5 @@
+import { componentDefinition, modConfig, modBinding, modActionInput } from '../shared/mod.js';
+import { executeModLogic } from './mod-execution.js';
 import { connectorCatalog, connectorName } from './connectors.js';
 import { goalUpdateInput, goalInput, goalOrigin, observationInput, goalContinuation, actionResolution, ACTION_ID_HINT } from './goals.js';
 import { scheduleInput, scheduleUpdateInput } from "./schedules.js";
@@ -96,6 +98,37 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     try { const value = await fn(); return { content: [{ type: 'text' as const, text: JSON.stringify(value) }], structuredContent: value }; }
     catch (error) { return { isError: true, content: [{ type: 'text' as const, text: engine.safeError(error) }] }; }
   };
+  if (conversation.role === 'main' || conversation.role === 'worker') {
+    registerTool('mod_data_create', { description: '创建独立持久业务数据源，返回 ID 后在目标组件实例的 dataSource 绑定；不会复制或修改已有数据。', inputSchema: { requestId, name: z.string().min(1).max(100), format: z.string().min(1).max(50).default('1') } }, (input, signal) => result(() => execute('mod_data_create', input, signal, () => () => ({ dataset: engine.store.modData.create(conversation.owner, input.name, input.format) }))));
+    registerTool('mod_data_read', { description: '读取明确 Mod/版本/实例绑定的业务数据；不根据用户当前打开的 Mod 猜目标。草稿读取独立预览数据；可按 operationRequestId 追溯指定动作。', inputSchema: { binding: modBinding, operationRequestId: z.string().min(8).max(160).optional() } }, async input => ({ content: [{ type: 'text', text: JSON.stringify(engine.store.modData.snapshot(conversation.owner, input.binding,input.operationRequestId)) }] }));
+    registerTool('mod_invoke', { description: '通过与界面相同的契约执行指定组件业务动作。来源必须使用请求中的固定 Mod/实例/版本；重试复用 requestId。写权限、冲突与数据结果由平台验证。', inputSchema: modActionInput.shape }, (input, signal) => result(() => engine.store.modData.invoke(conversation.owner, input, signal)));
+    registerTool('mod_list', { description: '读取可用 Mod 与其草稿；仅找回已归档界面时传 includeArchived。开发组件前读取 mod-development 技能，不需要改动时复用组件。', inputSchema: { includeArchived: z.boolean().default(false) } }, async input => { const mods=engine.store.mods.list(conversation.owner).filter(mod=>input.includeArchived||!mod.archived);const ids=new Set(mods.map(mod=>mod.id));return { content: [{ type: 'text', text: JSON.stringify({ mods, drafts: engine.store.mods.drafts(conversation.owner).filter(draft=>ids.has(draft.modId)) }) }] }; });
+    registerTool('mod_organizations', { description: '读取我所在的组织；指定 organizationId 时读取该组织的已发布 Mod。组织名称或目标不明确时先读取，不猜组织标识。', inputSchema: { organizationId: z.uuid().optional() } }, async input => result(async () => input.organizationId ? { organization: engine.store.organizations.member(conversation.owner,input.organizationId), publications: engine.store.organizations.publications(conversation.owner,input.organizationId) } : { organizations: engine.store.organizations.list(conversation.owner) }));
+    registerTool('mod_publish', { description: '把已有 Mod 的固定版本发布到指定组织，须有该组织的发布权限。默认不共享任何业务数据；只有用户明确要求共享某数据源时才传 shared，平台仍核验资源所有权与读写授权。重试复用 requestId。', inputSchema: { requestId, organizationId: z.uuid(), modId: z.uuid(), shared: z.array(z.object({ id: z.uuid(), writable: z.boolean() }).strict()).max(24).default([]) } }, (input,signal) => result(() => execute('mod_publish',input,signal,()=>()=>({ publication: engine.store.organizations.publish(conversation.owner,input.organizationId,input.modId,input.shared) }))));
+    registerTool('mod_install', { description: '把我所在组织已发布的指定 Mod 安装到我的账号，保留发布版本，建立新的组件实例；未明确共享的数据源使用独立空数据，安装不会调用模型重写组件。重试复用 requestId。', inputSchema: { requestId, publicationId: z.uuid() } }, (input,signal) => result(() => execute('mod_install',input,signal,()=>()=>({ mod: engine.store.organizations.install(conversation.owner,input.publicationId) }))));
+    registerTool('mod_view_read', {description:'按原始请求读取被冻结的完整可见面板配置和私有界面状态；用于较长界面快照，不读取当前浏览器选择。',inputSchema:{requestId:z.uuid(),instanceId:z.uuid()}},async input=>({content:[{type:'text',text:JSON.stringify(engine.store.mods.frozenPanel(conversation.owner,input.requestId,input.instanceId))}]}));
+    registerTool('mod_component_read', { description: '读取固定版本组件代码和动作定义。修改现有面板前先读取当前引用，沿用组件 id 追加版本，不根据旧工作文件重建身份。', inputSchema: { id:z.uuid(), version:z.number().int().positive() } }, async input => ({ content: [{type:'text',text:JSON.stringify(engine.store.mods.component(conversation.owner,input.id,input.version))}] }));
+    registerTool('mod_component_save', { description: '保存不可变组件：传原 id 追加版本，不传 id 则另建；不改已启用 Mod。view 为纯 JS 函数，输入 state/config/data/event，输出 html/state/可选 action；后端动作同样是受限纯函数。', inputSchema: { requestId, id: z.uuid().optional(), definition: componentDefinition } }, (input, signal) => result(async () => {
+      const type = await executeModLogic(`()=>typeof (${input.definition.view})`, {}, signal);
+      if (type !== 'function') throw new Error('组件视图必须是函数');
+      return execute('mod_component_save', input, signal, () => () => ({ component: engine.store.mods.saveComponent(conversation.owner, input.definition, input.id) }));
+    }));
+    registerTool('mod_create', { description: '创建空 Mod，保留原 Mod。随后在草稿中组装组件、预览与启用。', inputSchema: { requestId, name: z.string().min(1).max(100) } }, (input, signal) => result(() => execute('mod_create', input, signal, () => () => ({ mod: engine.store.mods.create(conversation.owner, { name: input.name, layout: 'columns', theme: 'light', instances: [] }) }))));
+    registerTool('mod_draft', { description: '为指定 Mod 保存完整草稿；只修改目标，不影响其他组件实例。revision 为读取时的生效修订。', inputSchema: { requestId, modId: z.uuid(), revision: z.number().int().positive(), config: modConfig } }, (input, signal) => result(() => execute('mod_draft', input, signal, () => () => ({ draft: engine.store.mods.saveDraft(conversation.owner, input.modId, input.revision, input.config) }))));
+    registerTool('mod_preview', { description: '检查草稿组件能否渲染并取得 PA 内预览地址；浏览器实际检查交互后再启用。预览业务数据独立。', inputSchema: { draftId: z.uuid() } }, async (input, signal) => result(async () => {
+      const draft = engine.store.mods.draft(conversation.owner, input.draftId);
+      for (const instance of draft.config.instances) {
+        if (['notes','map','game'].includes(instance.component)) continue;
+        const component = engine.store.mods.component(conversation.owner, instance.component, instance.version);
+        const output = await executeModLogic(component.view, { state: {}, config: instance.config, data: engine.store.modData.snapshot(conversation.owner,{modId:draft.modId,revision:draft.baseRevision,instanceId:instance.id,draftId:draft.id}), event: { type: 'mount' } }, signal) as { html?: unknown };
+        if (typeof output?.html !== 'string') throw new Error('组件预览失败');
+      }
+      return { draft, url: `${engine.config.publicUrl}/mod-preview#ticket=${engine.store.mods.previewTicket(conversation.owner,draft.id)}`, guidance: '可直接在沙盒浏览器打开，无需账户登录；链接仅授权此草稿和独立测试数据，30 分钟有效，不要获取或复制完整账户凭据。PA 主界面提交问题时自动附带可见组件的 state，无需为助手读取而写入业务 records；沙盒预览只测试界面交互，不自动向主会话发消息。'  };
+    }));
+    registerTool('mod_enable', { description: '启用已预览的完整草稿。原 Mod 自草稿开始后已变化则拒绝；其他 Mod 不改变。', inputSchema: { requestId, draftId: z.uuid() } }, (input, signal) => result(() => execute('mod_enable', input, signal, () => () => ({ mod: engine.store.mods.enable(conversation.owner, input.draftId) }))));
+    registerTool('mod_archive', { description: '归档或找回指定 Mod，保留代码、业务数据与历史。找回时先用 mod_list includeArchived 定位原界面，再传 archived=false；不创建副本。', inputSchema: { requestId, modId: z.uuid(), archived: z.boolean() } }, (input, signal) => result(() => execute('mod_archive', input, signal, () => () => { engine.store.mods.archive(conversation.owner,input.modId,input.archived);return { mod: engine.store.mods.get(conversation.owner,input.modId) }; })));
+    registerTool('mod_restore', { description: '回退指定 Mod 的配置/代码版本，保留业务数据和已经执行的外部动作；不兼容则拒绝且保留现状。', inputSchema: { requestId, modId: z.uuid(), revision: z.number().int().positive(), target: z.number().int().positive() } }, (input, signal) => result(() => execute('mod_restore', input, signal, () => () => ({ mod: engine.store.mods.restore(conversation.owner, input.modId, input.revision, input.target) }))));
+  }
   if (['main', 'proactive'].includes(conversation.role)) {
     registerTool('query_work_records', {
       description: '按业务引用读取工作、目标、时间线、消息、步骤或执行会话。已在 Context 提供的目录与增量无需重复查询。历史按 offset/limit 分页。',
@@ -397,8 +430,9 @@ const PUSH_TOOLS = ['list_push_endpoints', 'create_push_endpoint'] as const;
 // No tool rotates, disables or deletes an address: each of those invalidates a
 // URL an external system is already calling, so those live only in the settings
 // page, where the user sees the consequence firsthand.
-export const MAIN_TOOLS = ['query_work_records', 'goal_list', 'goal_get', 'goal_create', 'goal_update', 'goal_delete', 'goal_timeline', 'goal_check', 'goal_actions', 'goal_action_resolve', 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
-export const WORKER_TOOLS = ['send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'schedule_stop'] as const;
+const MOD_TOOLS = ['mod_organizations','mod_publish','mod_install','mod_data_create','mod_data_read','mod_invoke','mod_list','mod_view_read','mod_component_read','mod_component_save','mod_create','mod_draft','mod_preview','mod_enable','mod_restore','mod_archive'] as const;
+export const MAIN_TOOLS = [...MOD_TOOLS, 'query_work_records', 'goal_list', 'goal_get', 'goal_create', 'goal_update', 'goal_delete', 'goal_timeline', 'goal_check', 'goal_actions', 'goal_action_resolve', 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
+export const WORKER_TOOLS = [...MOD_TOOLS, 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'schedule_stop'] as const;
 
 
 

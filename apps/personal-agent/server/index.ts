@@ -1,3 +1,4 @@
+import { registerModPreviews } from './mod-previews.js';
 import { registerFrontend } from './frontend.js';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
@@ -33,6 +34,7 @@ export async function createApp(config = loadConfig()) {
   });
   await registerBrowser(app, engine, config);
   registerAuth(app, config, engine);
+  registerModPreviews(app, engine);
   registerDesktop(app, config, engine);
   registerPush(app, engine);
   registerAndroid(app, config, store);
