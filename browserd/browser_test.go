@@ -1,16 +1,293 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 )
+
+func readinessServer(t *testing.T, handler http.HandlerFunc) {
+	t.Helper()
+	oldBase, oldAuth := CDPBase, browserAuthPath
+	server := httptest.NewServer(handler)
+	CDPBase = server.URL
+	browserAuthPath = filepath.Join(t.TempDir(), "missing-auth.json")
+	t.Cleanup(func() { server.Close(); CDPBase, browserAuthPath = oldBase, oldAuth })
+}
+
+func TestChromeReadinessWaitsForSameEndpoint(t *testing.T) {
+	var ready atomic.Bool
+	seen := make(chan struct{}, 1)
+	readinessServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if ready.Load() {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		select {
+		case seen <- struct{}{}:
+		default:
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := waitChromeReady(ctx, nil); done <- err }()
+	select {
+	case <-seen:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	ready.Store(true)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestChromeCancelledCallerLeavesSharedStartupAvailable(t *testing.T) {
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	procMu.Lock()
+	old, oldPending := chrome, pendingChromeStartup
+	startupURL, profile := "about:blank#cancelled-start", t.TempDir()
+	chrome = cmd
+	pendingChromeStartup = &chromeStartup{cmd: cmd, url: startupURL, profile: profile}
+	procMu.Unlock()
+	t.Cleanup(func() { procMu.Lock(); chrome = old; pendingChromeStartup = oldPending; procMu.Unlock() })
+	statusMu.Lock()
+	oldProfile := profileUsed
+	statusMu.Unlock()
+	t.Cleanup(func() { statusMu.Lock(); profileUsed = oldProfile; statusMu.Unlock(); setStartupPage("") })
+	var ready atomic.Bool
+	seen := make(chan struct{}, 8)
+	readinessServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if ready.Load() {
+			if r.URL.Path == "/json" {
+				_ = json.NewEncoder(w).Encode([]target{{ID: "original-startup-page", Type: "page", URL: startupURL}})
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		select {
+		case seen <- struct{}{}:
+		default:
+		}
+	})
+	first, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	other, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	one, two := make(chan error, 1), make(chan error, 1)
+	go func() { one <- ensureChrome(first) }()
+	select {
+	case <-seen:
+	case <-other.Done():
+		t.Fatal(other.Err())
+	}
+	go func() { two <- ensureChrome(other) }()
+	cancel()
+	if err := <-one; !errors.Is(err, context.Canceled) {
+		t.Fatalf("first caller: %v", err)
+	}
+	ready.Store(true)
+	if err := <-two; err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatalf("cancel killed shared process: %v", err)
+	}
+	procMu.Lock()
+	same := chrome == cmd
+	procMu.Unlock()
+	if !same {
+		t.Fatal("second caller replaced original startup")
+	}
+	if got := takeStartupPage(); got != "original-startup-page" {
+		t.Fatalf("cancelled start lost initial page: %q", got)
+	}
+	statusMu.Lock()
+	gotProfile := profileUsed
+	statusMu.Unlock()
+	if gotProfile != profile {
+		t.Fatalf("cancelled start lost profile: %q", gotProfile)
+	}
+}
+
+func TestChromeReadinessCancellationInterruptsStalledProbe(t *testing.T) {
+	entered, stopped := make(chan struct{}, 1), make(chan struct{}, 1)
+	readinessServer(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+		select {
+		case stopped <- struct{}{}:
+		default:
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := waitChromeReady(ctx, nil); done <- err }()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("probe not started")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancel: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled probe retained caller")
+	}
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("upstream probe was not cancelled")
+	}
+}
+
+func TestChromeReadinessDetectsReapedProcess(t *testing.T) {
+	procMu.Lock()
+	old := chrome
+	cmd := &exec.Cmd{}
+	chrome = cmd
+	procMu.Unlock()
+	t.Cleanup(func() { procMu.Lock(); chrome = old; procMu.Unlock() })
+	seen := make(chan struct{}, 1)
+	readinessServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		select {
+		case seen <- struct{}{}:
+		default:
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	type result struct {
+		exited bool
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() { exited, err := waitChromeReady(ctx, cmd); done <- result{exited, err} }()
+	select {
+	case <-seen:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	procMu.Lock()
+	chrome = nil
+	procMu.Unlock()
+	got := <-done
+	if !got.exited || got.err == nil || errors.Is(got.err, context.DeadlineExceeded) {
+		t.Fatalf("exit: %+v", got)
+	}
+}
+
+func TestChromeQueuedCallerCanCancel(t *testing.T) {
+	seen := make(chan struct{}, 1)
+	readinessServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		select {
+		case seen <- struct{}{}:
+		default:
+		}
+	})
+	launchMu.Lock()
+	defer launchMu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- ensureChrome(ctx) }()
+	select {
+	case <-seen:
+	case <-time.After(3 * time.Second):
+		t.Fatal("probe not started")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancel: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("queued caller ignored cancellation")
+	}
+}
+
+func TestChromeDoesNotReplaceAcceptingUnreadyEndpoint(t *testing.T) {
+	oldProfile, oldPIDFile, oldLaunch := profileDir, chromePidFile, lastLaunch
+	procMu.Lock()
+	old := chrome
+	chrome = nil
+	procMu.Unlock()
+	lastLaunch = time.Time{}
+	profileDir, chromePidFile = t.TempDir(), filepath.Join(t.TempDir(), "chrome.pid")
+	t.Cleanup(func() {
+		profileDir, chromePidFile, lastLaunch = oldProfile, oldPIDFile, oldLaunch
+		procMu.Lock()
+		chrome = old
+		procMu.Unlock()
+	})
+	marker := filepath.Join(t.TempDir(), "unexpected-launch")
+	script := filepath.Join(t.TempDir(), "fake-chrome")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CHROME_BIN", script)
+	var ready atomic.Bool
+	seen := make(chan struct{}, 8)
+	readinessServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if ready.Load() {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		select {
+		case seen <- struct{}{}:
+		default:
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- ensureChrome(ctx) }()
+	for i := 0; i < 2; i++ {
+		select {
+		case <-seen:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	ready.Store(true)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("launched competing Chrome: %v", err)
+	}
+}
 
 func fakeCDPUnreachable(t *testing.T) string {
 	t.Helper()
@@ -124,7 +401,7 @@ func TestLaunchArgsUsesNeutralStartupPage(t *testing.T) {
 	}
 }
 
-func TestRememberStartupPageMatchesThisLaunchURL(t *testing.T) {
+func TestFindStartupPageMatchesThisLaunchURL(t *testing.T) {
 	oldBase := CDPBase
 	t.Cleanup(func() {
 		CDPBase = oldBase
@@ -140,9 +417,11 @@ func TestRememberStartupPageMatchesThisLaunchURL(t *testing.T) {
 	t.Cleanup(srv.Close)
 	CDPBase = srv.URL
 
-	rememberStartupPage(startupURL)
-
-	if got := takeStartupPage(); got != "current-launch" {
+	got, err := findStartupPage(context.Background(), startupURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "current-launch" {
 		t.Fatalf("记录了错误的启动占位页: got=%q want=current-launch", got)
 	}
 }

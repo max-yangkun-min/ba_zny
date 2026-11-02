@@ -38,8 +38,9 @@ type sessionBrowser struct {
 	dialer  websocket.Dialer
 }
 
+// Allow browserd readiness plus the subsequent CDP operation during a cold start.
 func newSessionBrowser() *sessionBrowser {
-	return &sessionBrowser{http: &http.Client{Transport: sandboxcluster.NewHTTPTransport(), Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, dialer: websocket.Dialer{HandshakeTimeout: 10 * time.Second}}
+	return &sessionBrowser{http: &http.Client{Transport: sandboxcluster.NewHTTPTransport(), Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, dialer: websocket.Dialer{HandshakeTimeout: 10 * time.Second}}
 }
 
 func (h *sessionBrowser) ServeHTTP(w http.ResponseWriter, r *http.Request) {

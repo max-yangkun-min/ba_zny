@@ -30,8 +30,8 @@ const (
 	recordCRF        = 22
 	recordGOP        = recordOutFPS * 12
 
-	recordMinFrameSec = 0.04
-	recordMaxFrameSec = 0.50
+	recordMinFrameSec  = 0.04
+	recordMaxFrameSec  = 0.50
 	recordTailFrameSec = 0.50
 
 	recordStopGrace = 500 * time.Millisecond
@@ -40,7 +40,7 @@ const (
 )
 
 var (
-	recordRoot = envOr("BROWSERD_RECORD_ROOT", "/root")
+	recordRoot    = envOr("BROWSERD_RECORD_ROOT", "/root")
 	recordTmpRoot = envOr("BROWSERD_RECORD_TMP", "/tmp/blade-browserd-record")
 
 	recordMaxDuration = envDuration("BROWSERD_RECORD_MAX", 10*time.Minute)
@@ -70,12 +70,12 @@ type recorder struct {
 	dir     string
 	started time.Time
 
-	stop     chan struct{}
-	finished chan struct{}
-	stopOnce sync.Once
+	stop      chan struct{}
+	finished  chan struct{}
+	stopOnce  sync.Once
 	ready     chan struct{}
 	readyOnce sync.Once
-	wake chan struct{}
+	wake      chan struct{}
 
 	frames []frameMeta
 
@@ -702,7 +702,6 @@ func stopAllRecordings(reason string) {
 	}
 }
 
-
 // RecordStart 开始录制。前置校验全部在这里做完并立即返回错误——不能先录一堆帧
 // 最后才失败。
 func RecordStart(w http.ResponseWriter, r *http.Request) {
@@ -732,7 +731,7 @@ func RecordStart(w http.ResponseWriter, r *http.Request) {
 	}
 	key := recordSessionKey(session)
 
-	if err := ensureChrome(); err != nil {
+	if err := ensureChrome(r.Context()); err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}

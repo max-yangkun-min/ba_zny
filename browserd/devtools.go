@@ -34,7 +34,7 @@ func newDevtoolsProxy() *httputil.ReverseProxy {
 // DevToolsProxy 把 /cdp/* 透传给 Chrome 调试端口（含 DevTools 前端与 CDP ws）。
 func DevToolsProxy(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
-	if err := ensureChrome(); err != nil {
+	if err := ensureChrome(r.Context()); err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}

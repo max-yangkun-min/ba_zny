@@ -94,3 +94,14 @@ PID 1，`docker stop` 只信号 PID 1，强制删除更是直接 SIGKILL。容�
   LLM 侧用 `connect_over_cdp` 附着 9222，不要自己 launch 私有实例（用户看不见）；
 - 不要对共享 tab `setViewportSize`（会踩镜像视口；有自愈但会闪一下）；
 - 批量截图走一次性私有实例，别打扰共享 Chrome。
+
+## 首次启动与取消（#4108）
+
+冷文件读取与磁盘写入竞争可能让Chrome在旧等待耗尽后继续启动。就绪等待统一受
+[browser.go](browser.go)的`chromeStartupBudget`约束，单次探活另有短截止；真实退出
+与就绪超时分别处理。HTTP入口传入请求context，等待启动锁和CDP响应都能取消。
+取消只结束该调用者等待，保留共享Chrome供其他请求使用；后续调用仍在同一启动锁内
+补齐该进程的 profile 和初始标签页登记，再开放就绪快路径，避免遗留无主空白页。
+已有监听端点暂时不响应时
+等原端点，不创建竞争进程、不重放操作。BA浏览器HTTP代理与CLI预热预算为该等待
+留出余量。画面stream先升级WebSocket再等待Chrome，握手期限不变，无新增页面状态。

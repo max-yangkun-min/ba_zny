@@ -31,7 +31,7 @@ func reply(w http.ResponseWriter, err error) {
 func Health(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
 	if r.URL.Query().Get("ensure") == "1" {
-		_ = ensureChrome()
+		_ = ensureChrome(r.Context())
 	}
 	statusMu.Lock()
 	e, pw, pu := lastErr, profileWarn, profileUsed
@@ -43,7 +43,7 @@ func Health(w http.ResponseWriter, r *http.Request) {
 	writeData(w, map[string]any{
 		"alive": alive(), "cdp": CDPBase, "viewers": viewers.Load(), "error": e,
 		"recording": recording,
-		"profile": pu, "profile_warning": pw,
+		"profile":   pu, "profile_warning": pw,
 	})
 }
 
@@ -55,7 +55,7 @@ func tabHumanActive(tabID string) bool {
 // 不带时列全部并附带归属信息（chrome CLI 判无主/收养用）。
 func Tabs(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
-	if err := ensureChrome(); err != nil {
+	if err := ensureChrome(r.Context()); err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -132,7 +132,7 @@ func NewTab(w http.ResponseWriter, r *http.Request) {
 	touchBusy()
 	shutdownGuardMu.Lock()
 	defer shutdownGuardMu.Unlock()
-	if err := ensureChrome(); err != nil {
+	if err := ensureChrome(r.Context()); err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}

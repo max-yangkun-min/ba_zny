@@ -196,7 +196,7 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 
 	q := r.URL.Query()
 
-	if err := ensureChrome(); err != nil {
+	if err := ensureChrome(r.Context()); err != nil {
 		fail(front, err.Error())
 		return
 	}

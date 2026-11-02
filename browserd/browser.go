@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -29,9 +31,16 @@ var cdpHTTP = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport
 
 var cdpDialer = &websocket.Dialer{HandshakeTimeout: 10 * time.Second}
 
+type chromeStartup struct {
+	cmd     *exec.Cmd
+	profile string
+	url     string
+}
+
 var (
-	procMu sync.Mutex
-	chrome *exec.Cmd
+	pendingChromeStartup *chromeStartup // guarded by procMu; completed under launchMu
+	procMu               sync.Mutex
+	chrome               *exec.Cmd
 
 	chromePgid int
 
@@ -119,8 +128,8 @@ type browserAuthConfig struct {
 var (
 	browserAuthMu          sync.Mutex
 	browserAuthFingerprint [sha256.Size]byte
-	browserAuthApplied bool
-	browserAuthSyncing atomic.Bool
+	browserAuthApplied     bool
+	browserAuthSyncing     atomic.Bool
 )
 
 // browserAuthCookieMaxAge 是 cookie 的存活时长。设一个明确的过期时间而不是留成
@@ -329,17 +338,21 @@ func takeStartupPage() string {
 	return id
 }
 
-func rememberStartupPage(startupURL string) {
-	setStartupPage("")
+func findStartupPage(ctx context.Context, startupURL string) (string, error) {
 	for i := 0; i < 10; i++ {
-		for _, page := range listPages() {
+		pages, _ := listPagesOKContext(ctx)
+		for _, page := range pages {
 			if page.URL == startupURL {
-				setStartupPage(page.ID)
-				return
+				return page.ID, nil
 			}
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
+	return "", nil
 }
 
 func wasOOMKilled(status syscall.WaitStatus) bool {
@@ -380,6 +393,7 @@ func reapChildren() {
 		isOwnedChrome := chrome != nil && chrome.Process != nil && chrome.Process.Pid == pid
 		if isOwnedChrome {
 			chrome = nil
+			pendingChromeStartup = nil
 		}
 		procMu.Unlock()
 		if isOwnedChrome && wasOOMKilled(status) {
@@ -391,63 +405,177 @@ func reapChildren() {
 	}
 }
 
-func ensureChrome() error {
-	if alive() {
-		return syncBrowserAuthBestEffort(true)
+// Cold file reads under IO contention can outlast the old five-second poll.
+// Bound one readiness phase, including queued callers, rather than each retry.
+const (
+	chromeStartupBudget = 15 * time.Second
+	chromeProbeBudget   = time.Second
+	chromePollInterval  = 100 * time.Millisecond
+)
+
+// A stalled CDP endpoint must not consume the whole startup budget per probe.
+func chromeReady(ctx context.Context) (bool, error) {
+	probe, cancel := context.WithTimeout(ctx, chromeProbeBudget)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probe, http.MethodGet, CDPBase+"/json/version", nil)
+	if err != nil {
+		return false, err
 	}
-	launchMu.Lock()
-	defer launchMu.Unlock()
-	if alive() {
-		return syncBrowserAuthBestEffort(true)
+	resp, err := cdpHTTP.Do(req)
+	if err != nil {
+		return false, err
 	}
-	procMu.Lock()
-	running := chrome != nil && chrome.Process != nil
-	procMu.Unlock()
-	if running || time.Since(lastLaunch) < 12*time.Second {
-		for i := 0; i < 30; i++ {
-			if alive() {
-				return syncBrowserAuthBestEffort(true)
-			}
-			time.Sleep(100 * time.Millisecond)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("CDP returned HTTP %d", resp.StatusCode)
+	}
+	return true, nil
+}
+
+func waitChromeReady(ctx context.Context, expected *exec.Cmd) (bool, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Errorf("浏览器未能在期限内就绪: %w", err)
 		}
-		err := fmt.Errorf("Chrome 启动中或上次未就绪，调试端口 %s 暂未就绪", CDPBase)
-		setLastErr(err.Error())
+		if expected != nil {
+			procMu.Lock()
+			exited := chrome != expected
+			procMu.Unlock()
+			if exited {
+				return true, errors.New("Chrome 启动后退出，请检查浏览器运行环境")
+			}
+		}
+		if ready, _ := chromeReady(ctx); ready {
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, fmt.Errorf("浏览器未能在期限内就绪: %w", ctx.Err())
+		case <-time.After(chromePollInterval):
+		}
+	}
+}
+
+func hasPendingChromeStartup() bool {
+	procMu.Lock()
+	defer procMu.Unlock()
+	return pendingChromeStartup != nil
+}
+
+// All callers that observe a pending start go through launchMu. Publish both
+// fields before clearing pending, so a fast-ready caller cannot miss the page.
+func finishChromeStartup(ctx context.Context) error {
+	procMu.Lock()
+	pending := pendingChromeStartup
+	procMu.Unlock()
+	if pending == nil {
+		return nil
+	}
+	id, err := findStartupPage(ctx, pending.url)
+	if err != nil {
+		return err
+	} // A later waiter can finish the same start.
+	procMu.Lock()
+	defer procMu.Unlock()
+	if chrome != pending.cmd || pendingChromeStartup != pending {
+		return errors.New("Chrome 启动已中断，请稍后重试")
+	}
+	statusMu.Lock()
+	profileUsed = pending.profile
+	statusMu.Unlock()
+	setStartupPage(id)
+	pendingChromeStartup = nil
+	return nil
+}
+
+func ensureChrome(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, chromeStartupBudget)
+	defer cancel()
+	ready := func() error { setLastErr(""); return syncBrowserAuthBestEffort(true) }
+	failed := func(err error) error {
+		// One departing caller must not overwrite the shared browser status.
+		if parent.Err() == nil {
+			setLastErr(err.Error())
+		}
 		return err
 	}
-
+	readyLocked := func() error {
+		if err := finishChromeStartup(ctx); err != nil {
+			return failed(err)
+		}
+		return ready()
+	}
+	if ok, _ := chromeReady(ctx); ok && !hasPendingChromeStartup() {
+		return ready()
+	}
+	// Preserve the single launcher, but let queued callers cancel their wait.
+	for !launchMu.TryLock() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	defer launchMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ok, probeErr := chromeReady(ctx)
+	if ok {
+		return readyLocked()
+	}
+	procMu.Lock()
+	running := chrome
+	procMu.Unlock()
+	if running != nil || !errors.Is(probeErr, syscall.ECONNREFUSED) {
+		// An accepting but slow CDP listener may own live tabs. Wait for it;
+		// never launch a competing Chrome because a short probe timed out.
+		_, err := waitChromeReady(ctx, running)
+		if err != nil {
+			return failed(err)
+		}
+		return readyLocked()
+	}
 	statusMu.Lock()
 	backoffUntil := oomBackoffUntil
 	statusMu.Unlock()
 	if wait := time.Until(backoffUntil); wait > 0 {
-		err := fmt.Errorf("Chrome 疑似刚因内存不足被系统杀死，%.0fs 后再试（避免立刻重启又被杀）", wait.Seconds())
-		setLastErr(err.Error())
-		return err
+		return failed(fmt.Errorf("Chrome 疑似刚因内存不足被系统杀死，%.0fs 后再试（避免立刻重启又被杀）", wait.Seconds()))
 	}
-
+	if time.Since(lastLaunch) < 12*time.Second {
+		return failed(errors.New("Chrome 上次启动已退出，请稍后再试"))
+	}
 	exe := chromeExecutable()
 	if exe == "" {
-		err := fmt.Errorf("找不到 Chrome 可执行文件（设 CHROME_BIN 或确认沙盒镜像预装了 Playwright Chromium）")
-		setLastErr(err.Error())
-		return err
+		return failed(errors.New("找不到 Chrome 可执行文件（设 CHROME_BIN 或确认沙盒镜像预装了 Playwright Chromium）"))
 	}
 	profile := preparedProfileDir()
-	exited, err := launchChrome(exe, profile)
-	if err != nil && exited && profile != tempProfileDir {
+	exited, err := launchChrome(ctx, exe, profile)
+	if err != nil && exited && profile != tempProfileDir && ctx.Err() == nil {
 		setProfileWarn("持久 profile 启动失败，已回退临时目录（本次登录态不保留）: " + err.Error())
 		_ = prepareProfile(tempProfileDir, 0, time.Now())
-		_, err = launchChrome(exe, tempProfileDir)
+		_, err = launchChrome(ctx, exe, tempProfileDir)
 	}
 	if err != nil {
-		setLastErr(err.Error())
+		return failed(err)
+	}
+	if err := finishChromeStartup(ctx); err != nil {
+		return failed(err)
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	setLastErr("")
 	return syncBrowserAuthBestEffort(false)
 }
 
-func launchChrome(exe, profile string) (exited bool, err error) {
+func launchChrome(ctx context.Context, exe, profile string) (exited bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	resetBrowserAuthSync()
 	startupURL := newStartupPageURL()
+	// Cancellation stops this caller's wait, not the shared Chrome process.
 	cmd := exec.Command(exe, launchArgs(exe, profile, startupURL)...)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
@@ -460,25 +588,11 @@ func launchChrome(exe, profile string) (exited bool, err error) {
 	procMu.Lock()
 	chrome = cmd
 	chromePgid = cmd.Process.Pid
+	pendingChromeStartup = &chromeStartup{cmd: cmd, profile: profile, url: startupURL}
 	procMu.Unlock()
+	setStartupPage("")
 	writeChromePidFile(cmd.Process.Pid)
-	for i := 0; i < 50; i++ {
-		if alive() {
-			statusMu.Lock()
-			profileUsed = profile
-			statusMu.Unlock()
-			rememberStartupPage(startupURL)
-			return false, nil
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	procMu.Lock()
-	exited = chrome == nil
-	procMu.Unlock()
-	if exited {
-		return true, fmt.Errorf("Chrome 启动后随即退出（常见：seccomp 未放行 clone3，profile 被锁/损坏，或参数/路径有误）")
-	}
-	return false, fmt.Errorf("Chrome 调试端口 %s 未就绪", CDPBase)
+	return waitChromeReady(ctx, cmd)
 }
 
 var chromePidFile = "/tmp/blade-chrome-owned.pid"
@@ -547,6 +661,7 @@ func Shutdown() bool {
 	if owned {
 		pid = chrome.Process.Pid
 		chrome = nil
+		pendingChromeStartup = nil
 	}
 	procMu.Unlock()
 	if !owned {
@@ -756,7 +871,15 @@ func listPages() []target {
 }
 
 func listPagesOK() (pages []target, ok bool) {
-	resp, err := cdpHTTP.Get(CDPBase + "/json")
+	return listPagesOKContext(context.Background())
+}
+
+func listPagesOKContext(ctx context.Context) (pages []target, ok bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, CDPBase+"/json", nil)
+	if err != nil {
+		return nil, false
+	}
+	resp, err := cdpHTTP.Do(req)
 	if err != nil {
 		return nil, false
 	}

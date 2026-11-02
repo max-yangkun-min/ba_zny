@@ -997,7 +997,8 @@ def warm_browser(cdp: str) -> tuple[bool, str]:
 
     reason = ""
     try:
-        with urllib.request.urlopen(f"{BROWSERD}/health?ensure=1", timeout=10) as resp:
+        # Allow browserd to finish its bounded cold-start readiness wait.
+        with urllib.request.urlopen(f"{BROWSERD}/health?ensure=1", timeout=30) as resp:
             try:
                 reason = ((json.loads(resp.read()) or {}).get("data") or {}).get("error") or ""
             except Exception:
