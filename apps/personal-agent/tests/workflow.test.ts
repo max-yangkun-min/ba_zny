@@ -1,3 +1,4 @@
+import { memoryContext } from '../server/memory.js';
 import { toolSource } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +11,7 @@ import { createTRPCClient, httpBatchLink } from '@trpc/client';
 import type { AppRouter } from '../server/router.js';
 import { BladeRuntime } from '../server/blade.js';
 import { BladeClient, type AgentSession } from '@blade-hq/agent-client';
-import { MAIN_TOOLS, conversationTools } from '../server/tools.js';
+import { MAIN_TOOLS, WORKER_TOOLS, conversationTools } from '../server/tools.js';
 import { Store, type ConversationRow } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 import { testConfig, TEST_BA_URL } from './support.js';
@@ -128,13 +129,13 @@ test('消息与委派工具重试幂等；相同 requestId 的不同参数被拒
   } finally { await s.close(); }
 });
 
-test('任务会话只有消息工具，停止后不能发布；不能操作其他用户的任务或文件', async () => {
+test('任务会话遵循工具白名单，停止后不能发布；不能操作其他用户的任务或文件', async () => {
   const s = await setup();
   try {
     const task = s.engine.delegation.delegate('alice', { title: '任务', instruction: '执行' });
     const worker = s.store.get<{ id: string }>('SELECT id FROM conversations WHERE task_id=?', task.id)!;
     const tools = await s.mcp(worker.id, 'tools/list', {});
-    assert.deepEqual(tools.result.tools.map((t: any) => t.name).sort(), ['send_user_message', 'list_connectors', 'request_connector_connection', 'get_email_identity', 'send_email', 'get_email_delivery', 'schedule_stop'].sort());
+    assert.deepEqual(tools.result.tools.map((t: any) => t.name).sort(), [...WORKER_TOOLS].sort());
     assert.equal(tools.result.tools[0].inputSchema.$schema, 'https://json-schema.org/draft/2020-12/schema');
     const other = s.engine.delegation.delegate('bob', { title: '其他人的任务', instruction: '执行' });
     const main = s.store.main('alice');
@@ -554,7 +555,7 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
         const saved = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', commandId)!.payload);
         assert.deepEqual(saved.prepared, request);
         assert.equal(request.content, '任务已完成');
-        assert.deepEqual(request.options.contextAttachments, attachments);
+        assert.deepEqual(request.options.contextAttachments, [...attachments, memoryContext(s.store, 'alice')]);
         assert.equal(request.options.queueWhenRunning, true);
         assert.equal(request.content.includes('[delivery:'), false);
         requests.push(request); sent++;

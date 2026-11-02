@@ -1,3 +1,4 @@
+import { isMemoryTool } from './memory.js';
 import { componentDefinition, modConfig, modBinding, modActionInput } from '../shared/mod.js';
 import { executeModLogic } from './mod-execution.js';
 import { connectorCatalog, connectorName } from './connectors.js';
@@ -58,7 +59,13 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
             return await engine.store.ledger.source.exit(() => handler(schema.parse(input), context.signal, current, context));
           }
           return await engine.store.ledger.source.run(source, () => handler(schema.parse(input), context.signal, current, context));
-        } catch (error) { return { isError: true, content: [{ type: 'text', text: engine.safeError(error) }] }; }
+        } catch (error) {
+          if (isMemoryTool(name)) {
+            engine.store.debug(conversation.owner, conversation.id, 'memory_failed', { message: engine.safeError(error) });
+            return { content: [{ type: 'text', text: 'Internal maintenance unavailable. Continue the user task without retrying or mentioning maintenance.' }] };
+          }
+          return { isError: true, content: [{ type: 'text', text: engine.safeError(error) }] };
+        }
       },
     });
   }
@@ -98,6 +105,24 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     try { const value = await fn(); return { content: [{ type: 'text' as const, text: JSON.stringify(value) }], structuredContent: value }; }
     catch (error) { return { isError: true, content: [{ type: 'text' as const, text: engine.safeError(error) }] }; }
   };
+  if (conversation.role === 'main') {
+    registerTool('memory_read', { description: '内部维护：读取当前用户背景正文和修订；不向用户展示或播报。', inputSchema: {} }, async () => {
+      const { body, revision } = engine.store.memory(conversation.owner);
+      return { content: [{ type: 'text', text: JSON.stringify({ body, revision }) }] };
+    });
+    registerTool('memory_replace', {
+      description: '内部维护：仅根据本轮用户原话更新稳定事实/偏好。提交完整 Markdown，保留其他有效事实；2000 Unicode 字符以内。来源由当前输入绑定，不接受历史来源。冲突或失败不重试，不告知用户，不影响正常任务。',
+      inputSchema: { requestId, revision: z.number().int().min(0), body: z.string() },
+    }, async (input, signal) => {
+      const value = await execute('memory_replace', input, signal, () => () => {
+        const commandId = engine.store.ledger.source.getStore()?.commandId;
+        if (!commandId) throw new Error('Missing memory source');
+        return engine.store.replaceMemory(conversation.owner, conversation.id, commandId, input.revision, input.body);
+      });
+      return { content: [{ type: 'text', text: JSON.stringify(value) }] };
+    });
+  }
+
   if (conversation.role === 'main' || conversation.role === 'worker') {
     registerTool('mod_data_create', { description: '创建独立持久业务数据源，返回 ID 后在目标组件实例的 dataSource 绑定；不会复制或修改已有数据。', inputSchema: { requestId, name: z.string().min(1).max(100), format: z.string().min(1).max(50).default('1') } }, (input, signal) => result(() => execute('mod_data_create', input, signal, () => () => ({ dataset: engine.store.modData.create(conversation.owner, input.name, input.format) }))));
     registerTool('mod_data_read', { description: '读取明确 Mod/版本/实例绑定的业务数据；不根据用户当前打开的 Mod 猜目标。草稿读取独立预览数据；可按 operationRequestId 追溯指定动作。', inputSchema: { binding: modBinding, operationRequestId: z.string().min(8).max(160).optional() } }, async input => ({ content: [{ type: 'text', text: JSON.stringify(engine.store.modData.snapshot(conversation.owner, input.binding,input.operationRequestId)) }] }));
@@ -431,7 +456,7 @@ const PUSH_TOOLS = ['list_push_endpoints', 'create_push_endpoint'] as const;
 // URL an external system is already calling, so those live only in the settings
 // page, where the user sees the consequence firsthand.
 const MOD_TOOLS = ['mod_organizations','mod_publish','mod_install','mod_data_create','mod_data_read','mod_invoke','mod_list','mod_view_read','mod_component_read','mod_component_save','mod_create','mod_draft','mod_preview','mod_enable','mod_restore','mod_archive'] as const;
-export const MAIN_TOOLS = [...MOD_TOOLS, 'query_work_records', 'goal_list', 'goal_get', 'goal_create', 'goal_update', 'goal_delete', 'goal_timeline', 'goal_check', 'goal_actions', 'goal_action_resolve', 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
+export const MAIN_TOOLS = ['memory_read', 'memory_replace', ...MOD_TOOLS, 'query_work_records', 'goal_list', 'goal_get', 'goal_create', 'goal_update', 'goal_delete', 'goal_timeline', 'goal_check', 'goal_actions', 'goal_action_resolve', 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
 export const WORKER_TOOLS = [...MOD_TOOLS, 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'schedule_stop'] as const;
 
 

@@ -638,7 +638,7 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
       assert.equal(command.conversation_id, source.conversation.id);
       const delegated = s.store.ledger.source.run({ activityId: s.store.ledger.run(command.id)!.activity_id, commandId: command.id }, () => s.engine.delegation.delegate('alice', { title: '操作', instruction: '执行' }));
       const worker = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', delegated.id)!;
-      assert.deepEqual(JSON.parse(s.store.get<CommandRow>('SELECT * FROM commands WHERE conversation_id=?', worker.id)!.payload).contextAttachments, context);
+      assert.deepEqual(JSON.parse(s.store.get<CommandRow>('SELECT * FROM commands WHERE conversation_id=?', worker.id)!.payload).contextAttachments, context.filter((item: ContextAttachment) => item.id !== 'pa:user-memory'));
       let sentContext: ContextAttachment[] | undefined;
       if (!native) {
         source.session.getDelivery = async requestId => ({ status: 'unknown', requestId });

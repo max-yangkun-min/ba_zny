@@ -1,5 +1,8 @@
+import { isMemoryTool } from './memory.js';
 import type { SessionState } from '@blade-hq/agent-client';
 import type { AssistantActivity } from '../shared/types.js';
+
+const isPublication = (name: string) => /(?:^|__)send_user_message$/.test(name);
 
 export function describeActivity(state: Pick<SessionState, 'status' | 'connection' | 'isStreaming' | 'messages' | 'queue'>): Omit<AssistantActivity, 'updatedAt'> {
   if (state.connection !== 'connected') return { phase: 'reconnecting', description: '正在重新连接' };
@@ -9,12 +12,13 @@ export function describeActivity(state: Pick<SessionState, 'status' | 'connectio
   if (state.status !== 'running' && !state.isStreaming) return { phase: 'idle', description: '' };
   const latest = state.messages.at(-1);
   const turnStart = state.messages.findLastIndex(message => message.role === 'user');
-  const turnMessages = state.messages.slice(turnStart + 1);
+  const turnMessages = state.messages.slice(turnStart + 1).map(message => ({ tool_calls: message.tool_calls?.filter(tool => !isMemoryTool(tool.name)) }));
   // Keep the work animation between tools until this turn ends.
   const hasTools = turnMessages.some(message => message.tool_calls?.length);
   let latestDescription: string | undefined;
   for (const message of turnMessages.reverse()) {
     for (const tool of [...(message.tool_calls ?? [])].reverse()) {
+      if (isPublication(tool.name)) continue;
       try {
         const args = JSON.parse(tool.arguments);
         if (typeof args?.description === 'string' && args.description.trim()) {
@@ -24,8 +28,9 @@ export function describeActivity(state: Pick<SessionState, 'status' | 'connectio
     }
     if (latestDescription) break;
   }
-  const pending = latest?.tool_calls?.filter(t => t.status === 'pending') ?? [];
+  const pending = latest?.tool_calls?.filter(t => t.status === 'pending' && !isMemoryTool(t.name)) ?? [];
   const descriptions = pending.map(tool => {
+    if (isPublication(tool.name)) return '';
     try {
       const args = JSON.parse(tool.arguments);
       return typeof args?.description === 'string' ? args.description.trim() : '';

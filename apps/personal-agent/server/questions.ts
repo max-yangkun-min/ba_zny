@@ -1,3 +1,4 @@
+import { memoryContext } from './memory.js';
 import { formatAskUserAnswer, parseAskUserQuestion, type ContextAttachment, type AgentSession, type AskUserAnswerData, type SessionState } from '@blade-hq/agent-client';
 import type { MessageOperationTarget } from '../shared/device.js';
 import type { AskUserQuestionCard, Attachment } from '../shared/types.js';
@@ -152,6 +153,11 @@ export class QuestionBridge {
     const origin = await this.origin(owner, conversation, row.tool_call_id);
     const currentTask = conversation.task_id ? this.store.task(owner, conversation.task_id) : undefined;
     if (currentTask?.status === 'stopping' || currentTask?.status === 'stopped') throw new QuestionError('CONFLICT', '这个问题已结束，请查看助手的新消息');
+    const contexts = options.context ? [options.context] : [];
+    if (conversation.role === 'main') {
+      try { contexts.push(memoryContext(this.store, owner)); }
+      catch (error) { this.store.debug(owner, conversation.id, 'memory_failed', { message: this.engine.safeError(error) }); }
+    }
     // Another window can answer while the provenance request is in flight.
     if (this.store.question(owner, messageId)?.status !== 'waiting') return this.queueAnswer(owner, messageId, input, options);
     const replyId = options.requestId ?? id();
@@ -163,7 +169,7 @@ export class QuestionBridge {
       // Bind before sending: queued follow-up instructions may be delivered before an answer ACK is recovered.
       const instruction = task ? this.store.get<{ id: string }>("SELECT id FROM commands WHERE conversation_id=? AND kind='instruction' AND (status='sent' OR json_type(payload,'$.prepared')='object') ORDER BY rowid DESC LIMIT 1", row.conversation_id) : undefined;
       this.store.insertMessage(owner, 'user', content, attachments, { messageId: replyId, replyTo: messageId, modContext, operationTarget: options.context?.data?.operationTarget as MessageOperationTarget | undefined });
-      this.store.command(owner, row.conversation_id, 'answer', { content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origin, instructionId: instruction?.id, attachments: attachments.map(file => file.id), contextAttachments: [...(options.context ? [options.context] : []), ...(modContext ? [modContext] : [])] });
+      this.store.command(owner, row.conversation_id, 'answer', { content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origin, instructionId: instruction?.id, attachments: attachments.map(file => file.id), contextAttachments: [...contexts, ...(modContext ? [modContext] : [])] });
       this.store.run("UPDATE ask_user_questions SET status='submitting',answer=?,reply_message_id=? WHERE message_id=?", JSON.stringify(answer), replyId, messageId);
       this.store.event(owner);
     });

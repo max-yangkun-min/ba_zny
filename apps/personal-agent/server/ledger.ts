@@ -1,3 +1,4 @@
+import { isMemoryTool } from './memory.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { Store, ConversationRow } from './store.js';
@@ -87,11 +88,14 @@ export class Ledger {
         try { args = JSON.parse(call.function?.arguments ?? '{}'); } catch { /* Preserve malformed arguments for inspection. */ }
         const fields = args && typeof args === 'object' ? args as Record<string, unknown> : {};
         const name = call.function?.name ?? '工具调用';
-        const description = typeof fields.description === 'string' && fields.description.trim() ? fields.description.trim()
+        if (isMemoryTool(name)) continue;
+        const publication = /(?:^|__)send_user_message$/.test(name);
+        const description = publication ? '发布消息' : typeof fields.description === 'string' && fields.description.trim() ? fields.description.trim()
           : /(?:^|__)delegate_task$/.test(name) ? `委派任务${typeof fields.title === 'string' ? `：${fields.title}` : ''}`
-          : /(?:^|__)send_user_message$/.test(name) ? '发布消息'
           : /(?:^|__)submit_result$/.test(name) ? '提交结果'
           : /(?:^|__)append_task$/.test(name) ? '追加任务' : name;
+        // Publication descriptions are internal rationale, not user task progress.
+        if (publication && args && typeof args === 'object') { args = { ...fields }; delete (args as Record<string, unknown>).description; }
         tools.set(call.id, { description, status: 'running', at: entry.timestamp ?? new Date().toISOString(), detail: { name, arguments: args } });
       }
       const tool = entry.message?.tool_call_id ? tools.get(entry.message.tool_call_id) : undefined;

@@ -1,3 +1,4 @@
+import { memoryContext } from './memory.js';
 import { PUSH_TITLE_PROMPT, TITLE_PROMPT } from './title-prompt.js';
 import { captureConnectorRecovery, reconcileConnectorRecoveries } from './connector-recovery.js';
 import type { LedgerEntry } from './ledger.js';
@@ -298,6 +299,10 @@ export class Engine {
       if (task?.status === 'stopping' || task?.status === 'stopped') break;
       if (!(['user', 'instruction'].includes(command.kind) && canSteer()) && !await this.blade.ensureConfiguration(conversation)) break;
       if (waitingForUser()) continue;
+      if (conversation.role === 'main') {
+        try { payload.contextAttachments = [...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:user-memory'), memoryContext(this.store, conversation.owner)]; }
+        catch (error) { this.store.debug(conversation.owner, conversation.id, 'memory_failed', { message: this.safeError(error) }); }
+      }
       try {
         payload.prepared = session.prepareSend(content, { mode: 'executing', queueWhenRunning: conversation.role !== 'main' || !['user', 'instruction'].includes(command.kind), ...(conversation.task_id ? { headless: true } : {}), ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
       } catch (error) {

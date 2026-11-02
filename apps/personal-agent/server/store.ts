@@ -22,6 +22,7 @@ export class InvalidTextError extends Error {
   constructor() { super('文本包含无法保存的空字符，请移除后重试'); }
 }
 
+const MEMORY_CHAR_LIMIT = 2000;
 export const id = () => randomUUID();
 export const now = () => new Date().toISOString();
 /** Label of the address every user starts with. Shared with the settings page
@@ -106,6 +107,7 @@ export class Store {
         payload TEXT NOT NULL, created_at INTEGER NOT NULL, provider_id TEXT, status TEXT NOT NULL DEFAULT 'prepared',
         PRIMARY KEY(owner, request_id));
       CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, profile TEXT NOT NULL, token TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS user_memory(owner TEXT PRIMARY KEY REFERENCES users(id), body TEXT NOT NULL, revision INTEGER NOT NULL, source_order INTEGER NOT NULL, sources TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_groups(owner TEXT PRIMARY KEY REFERENCES users(id),group_id TEXT NOT NULL UNIQUE);
       CREATE TABLE IF NOT EXISTS logins(id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS conversations(
@@ -326,6 +328,26 @@ export class Store {
   }
   get<T>(sql: string, ...values: (string | number | null)[]): T | undefined { return this.statement(sql).get(...values) as T | undefined; }
   all<T>(sql: string, ...values: (string | number | null)[]): T[] { return this.statement(sql).all(...values) as T[]; }
+  memory(owner: string) {
+    return this.get<{ body: string; revision: number; source_order: number; sources: string; updated_at: string }>('SELECT * FROM user_memory WHERE owner=?', owner)
+      ?? { body: '', revision: 0, source_order: 0, sources: '[]', updated_at: '' };
+  }
+  replaceMemory(owner: string, conversationId: string, commandId: string, revision: number, body: string) {
+    const commit = () => {
+      const source = this.get<{ source_order: number; payload: string }>(`SELECT m.sequence AS source_order,c.payload FROM commands c JOIN conversations v ON v.id=c.conversation_id JOIN activity_runs r ON r.command_id=c.id JOIN messages m ON m.id=json_extract(c.payload,'$.messageId') AND m.owner=c.owner AND m.role='user' AND m.content=json_extract(c.payload,'$.content')
+        WHERE c.id=? AND c.owner=? AND v.owner=? AND v.id=? AND v.role='main' AND c.kind IN ('user','answer') AND r.execution_id IS NOT NULL`, commandId, owner, owner, conversationId);
+      if (!source) throw new Error('Memory source must be the bound user input');
+      const current = this.memory(owner);
+      if (current.revision !== revision || source.source_order < current.source_order) throw new Error('Memory changed; do not retry this input');
+      if ([...body].length > MEMORY_CHAR_LIMIT || body.includes('\0')) throw new Error('Memory exceeds capacity or contains invalid text');
+      const payload = JSON.parse(source.payload);
+      const sources = [...JSON.parse(current.sources), { commandId, text: payload.content, revision: revision + 1 }];
+      this.run(`INSERT INTO user_memory VALUES(?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET body=excluded.body,revision=excluded.revision,source_order=excluded.source_order,sources=excluded.sources,updated_at=excluded.updated_at`, owner, body, revision + 1, source.source_order, JSON.stringify(sources), now());
+      return { revision: revision + 1 };
+    };
+    return this.inTransaction ? commit() : this.transaction(commit);
+  }
+
   private transactionOpen = false;
   get inTransaction() { return this.transactionOpen; }
   transaction<T>(fn: () => T): T {
