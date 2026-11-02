@@ -11,10 +11,7 @@ from typing import NamedTuple
 import httpx
 from fastapi import APIRouter, Depends, Request, Response
 
-from blade_agent.host.sandbox._docker_browserd import (
-    BrowserdDormant,
-    forget_browserd_token,
-)
+from blade_agent.host.sandbox.browser_state import BrowserdDormant
 from blade_agent.host.sandbox._bss_mirror import mirror_target
 from blade_agent.server.internal_http import internal_async_client
 from blade_agent.server.deps import get_current_user_id, get_engine
@@ -51,8 +48,6 @@ async def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, di
     if endpoint is None:
         raise ProbeError(503, "浏览器镜像尚未就绪（沙盒未创建或 browserd 未启动）")
     base, headers = mirror_target("browser", provider._sandbox_user_id, binding=provider.runner_route)
-    if endpoint.token:
-        headers["X-Browserd-Token"] = endpoint.token
     from blade_agent.server.deps import get_customization_source
     values = await asyncio.to_thread(get_customization_source().values)
     headers["X-Blade-Browser-Home"] = "reset"
@@ -103,21 +98,16 @@ class _HealOutcome(NamedTuple):
 
 
 async def _self_heal_browserd(session_id: str, user_id: str) -> _HealOutcome:
-    """browserd 拒绝了当前 token（记住的 token 已过期，常见于容器内 browserd 被
-    重新拉起/长时间空闲后），触发一次跟"重新连接"按钮相同的强制 warmup，让
-    provider 走一遍 ``_ensure_container`` 重新探活，并忘掉记住的 token。
+    """显式重新准备用户沙盒；组件探活与恢复由所属 BSS 完成。
 
-    force=True 跳过 warmup 的 10 分钟 ready-cache——刚拿到 401/403 就是现成的
-    证据，说明"最近 warmup 过"这个乐观假设在这次已经不成立。自愈失败（含
-    超时）只记警告，调用方按"没自愈成功"处理，不阻断原请求的错误正常返回。
+    BA 不读取组件令牌、不注入或重启 browserd。force 仅跳过平台 warmup
+    缓存；超时允许已有准备工作收尾，避免重复执行用户操作。
     """
     if not user_id:
         return _HealOutcome(healed=False, timed_out=False)
     try:
         async def _heal() -> None:
             from blade_agent.server.deps import get_sandbox_port_pool
-
-            forget_browserd_token()
 
             bindings = await asyncio.to_thread(
                 get_sandbox_port_pool().ensure_user_block, user_id
@@ -136,7 +126,7 @@ async def _self_heal_browserd(session_id: str, user_id: str) -> _HealOutcome:
             exc = task.exception()
             if exc is not None:
                 logger.warning(
-                    "浏览器 token 自愈的后台 warmup 最终失败 session=%s user=%s",
+                    "浏览器准备的后台 warmup 最终失败 session=%s user=%s",
                     session_id, user_id, exc_info=exc,
                 )
 
@@ -145,13 +135,13 @@ async def _self_heal_browserd(session_id: str, user_id: str) -> _HealOutcome:
         return _HealOutcome(healed=True, timed_out=False)
     except TimeoutError:
         logger.warning(
-            "浏览器 token 自愈超时（>%ss）session=%s user=%s",
+            "浏览器准备超时（>%ss）session=%s user=%s",
             _SELF_HEAL_TIMEOUT_SECONDS, session_id, user_id,
         )
         return _HealOutcome(healed=False, timed_out=True)
     except Exception:
         logger.warning(
-            "浏览器 token 自愈失败 session=%s user=%s", session_id, user_id, exc_info=True
+            "浏览器准备失败 session=%s user=%s", session_id, user_id, exc_info=True
         )
         return _HealOutcome(healed=False, timed_out=False)
 

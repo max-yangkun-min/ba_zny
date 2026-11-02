@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	sdkLoginPath = "/api/auth/login"
+	sdkLoginPath        = "/api/auth/login"
 	platformLoginMarker = "blade_login=1"
 )
 
@@ -24,7 +24,7 @@ func (p *SandboxPortProxy) writeAuthChallenge(w http.ResponseWriter, r *http.Req
 		return
 	}
 	next := externalURL(r, path)
-	login := sdkLoginPath + "?next=" + url.QueryEscape(next) + "&" + platformLoginMarker
+	login := rootPreviewPlatformPath(r, sdkLoginPath) + "?next=" + url.QueryEscape(next) + "&" + platformLoginMarker
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusUnauthorized)
 	_, _ = fmt.Fprint(w, loginChallengePage(login, autoLoginScript(r, next)))
@@ -35,8 +35,8 @@ func (p *SandboxPortProxy) writeAuthorizationFailure(
 ) {
 	if failure.status == http.StatusForbidden && wantsHTML(r) {
 		next := externalURL(r, path)
-		login := sdkLoginPath + "?next=" + url.QueryEscape(next) + "&" + platformLoginMarker
-		logout := "/api/auth/logout?next=" + url.QueryEscape(login)
+		login := rootPreviewPlatformPath(r, sdkLoginPath) + "?next=" + url.QueryEscape(next) + "&" + platformLoginMarker
+		logout := rootPreviewPlatformPath(r, "/api/auth/logout") + "?next=" + url.QueryEscape(login)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = fmt.Fprint(w, previewAccessDeniedPage(p.ownerLabel(r, sessionID), logout))

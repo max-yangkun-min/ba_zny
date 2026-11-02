@@ -110,15 +110,6 @@ def test_anonymous_bss_runtime_uses_local_metadata_home(tmp_path, monkeypatch):
     assert home == runtime._session_manager.local_user_home(user_id)
     assert home.is_dir()
 
-@pytest.mark.asyncio
-async def test_anonymous_containers_are_not_reclaimed(anonymous):
-    from blade_agent.host.sandbox._docker_reaper import _reap_containers
-    from blade_agent.host.sandbox._docker_persistent import LABEL_USER_ID
-    _, owner, _, _, _ = anonymous
-    containers = [SimpleNamespace(labels={LABEL_USER_ID: owner}, status=status) for status in ("running", "exited")]
-    async def read(*_args, **_kwargs):
-        pytest.fail("anonymous container entered automatic cleanup")
-    await _reap_containers(containers, timeout_sec=0, grace_period_sec=0, read_last_active_func=read, on_reap=None)
 
 
 def test_creation_requires_account_and_allocates_distinct_owners(tmp_path, monkeypatch, app, make_auth_headers):

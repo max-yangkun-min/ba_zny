@@ -33,7 +33,7 @@ from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from blade_agent.host.app_domain import host_from_header, is_app_host
+from blade_agent.host.app_domain import is_app_address
 
 _AUTH_PREFIX = "/api/auth/"
 _APP_HOST_AUTH_ALLOW = frozenset(
@@ -43,15 +43,15 @@ _APP_HOST_AUTH_ALLOW = frozenset(
 
 def is_app_origin_to_platform(headers: Headers) -> bool:
     origin = headers.get("origin")
-    if not origin or not is_app_host(host_from_header(origin)):
+    if not origin or not is_app_address(origin):
         return False
-    return not is_app_host(host_from_header(headers.get("host", "")))
+    return not is_app_address(headers.get("host", ""))
 
 
 def is_forbidden_auth_path_on_app_host(headers: Headers, path: str) -> bool:
     if not path.startswith(_AUTH_PREFIX) or path in _APP_HOST_AUTH_ALLOW:
         return False
-    return is_app_host(host_from_header(headers.get("host", "")))
+    return is_app_address(headers.get("host", ""))
 
 
 class AppDomainOriginGuard:

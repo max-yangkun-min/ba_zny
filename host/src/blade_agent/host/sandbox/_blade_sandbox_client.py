@@ -92,10 +92,10 @@ class BladeSandboxGrpcClient:
             await channel.close()
 
 
-    async def lookup(self, *, user_id: str, sandbox_type: str = "") -> lifecycle_pb2.EnsureRunningResponse:
+    async def lookup(self, *, user_id: str, sandbox_type: str = "", expected_container_id: str = "", task_id: str = "") -> lifecycle_pb2.EnsureRunningResponse:
         stub = lifecycle_pb2_grpc.LifecycleServiceStub(self._get_channel())
         return await stub.Lookup(
-            lifecycle_pb2.EnsureRunningRequest(user_id=user_id, sandbox_type=sandbox_type),
+            lifecycle_pb2.EnsureRunningRequest(user_id=user_id, sandbox_type=sandbox_type, expected_container_id=expected_container_id, task_id=task_id),
             metadata=self._metadata(), timeout=_QUICK_TIMEOUT,
         )
 
@@ -145,10 +145,10 @@ class BladeSandboxGrpcClient:
             timeout=_LIFECYCLE_TIMEOUT,
         )
 
-    async def remove_temporary(self, *, user_id: str, task_id: str) -> bool:
+    async def remove_temporary(self, *, user_id: str, task_id: str, expected_container_id: str) -> bool:
         stub = lifecycle_pb2_grpc.LifecycleServiceStub(self._get_channel())
         response = await stub.RemoveTemporary(
-            lifecycle_pb2.RemoveTemporaryRequest(user_id=user_id, task_id=task_id),
+            lifecycle_pb2.RemoveTemporaryRequest(user_id=user_id, task_id=task_id, expected_container_id=expected_container_id),
             metadata=self._metadata(),
             timeout=_LIFECYCLE_TIMEOUT,
         )
@@ -396,33 +396,5 @@ class BladeSandboxGrpcClient:
                 )
 
         return await stub.PushSessionSkills(
-            _chunks(), metadata=self._metadata(), timeout=_LIFECYCLE_TIMEOUT
-        )
-
-    async def reconcile_blade_cli(self, fingerprint: str) -> skill_pb2.ReconcileBladeCLIResponse:
-        stub = skill_pb2_grpc.SkillServiceStub(self._get_channel())
-        return await stub.ReconcileBladeCLI(
-            skill_pb2.ReconcileBladeCLIRequest(fingerprint=fingerprint),
-            metadata=self._metadata(),
-            timeout=_QUICK_TIMEOUT,
-        )
-
-    async def push_blade_cli(
-        self, data: bytes, fingerprint: str, *, chunk_size: int = 1 << 20
-    ) -> skill_pb2.PushBladeCLIResponse:
-        stub = skill_pb2_grpc.SkillServiceStub(self._get_channel())
-
-        async def _chunks() -> AsyncIterator[skill_pb2.PushBladeCLIChunk]:
-            if not data:
-                yield skill_pb2.PushBladeCLIChunk(fingerprint=fingerprint)
-                return
-            for offset in range(0, len(data), chunk_size):
-                piece = data[offset : offset + chunk_size]
-                is_last = offset + chunk_size >= len(data)
-                yield skill_pb2.PushBladeCLIChunk(
-                    data=piece, fingerprint=fingerprint if is_last else ""
-                )
-
-        return await stub.PushBladeCLI(
             _chunks(), metadata=self._metadata(), timeout=_LIFECYCLE_TIMEOUT
         )

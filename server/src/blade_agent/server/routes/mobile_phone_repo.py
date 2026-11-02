@@ -405,7 +405,7 @@ async def phone_wake(
         raise HTTPException(403, "这台手机尚未在本次对话中启用")
 
     # 忘掉记住的 token：用户点刷新，往往正是因为上一次连接被隧道服务拒绝了。
-    from blade_agent.host.sandbox import _docker_mobiled as mobiled_module
+    from blade_agent.host.sandbox import mobiled as mobiled_module
 
     mobiled_module.forget_mobiled_token()
     try:

@@ -17,7 +17,7 @@ from blade_agent.server import deps, service_auth
 from blade_agent.server.routes import internal_runner
 from blade_agent.server.runner_dispatch import ChatInput, submit_run
 from blade_agent.server.runtime_env_crypto import (
-    decrypt_runtime_secrets, derive_daemon_token, encrypt_runtime_secrets,
+    decrypt_runtime_secrets, encrypt_runtime_secrets,
 )
 
 
@@ -147,11 +147,3 @@ async def test_run_spec_returns_cold_sandbox_inputs(monkeypatch):
         "bg_wrapper_path": "/root/.blade/runtime/s1/supervisor/bg_wrapper.sh",
         "bg_host_root": "/host/bg", "bg_container_root": "/root/.blade/runtime/s1/bg_logs"}
     provider.get_runner_binding.assert_not_awaited()
-
-
-def test_daemon_token_matches_known_hmac():
-    import hashlib
-    import hmac
-    key = bytes(range(32))
-    assert derive_daemon_token(key, "full-container-id") == hmac.new(key, b"full-container-id", hashlib.sha256).hexdigest()
-    assert derive_daemon_token(key, "full-container-id") != derive_daemon_token(key, "other")

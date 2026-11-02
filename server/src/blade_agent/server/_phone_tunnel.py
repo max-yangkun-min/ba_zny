@@ -23,7 +23,7 @@ from dataclasses import dataclass
 import httpx
 import websockets
 
-from blade_agent.host.sandbox._docker_mobiled import MOBILED_CONTROL_PORT, MobiledDormant
+from blade_agent.host.sandbox.mobiled import MOBILED_CONTROL_PORT, MobiledDormant
 from blade_agent.server.internal_http import internal_async_client, internal_websocket
 
 logger = logging.getLogger(__name__)
@@ -70,7 +70,9 @@ async def resolve_endpoint(engine: object, user_id: str) -> TunnelEndpoint:
     try:
         endpoint = await provider.resolve_mobiled_endpoint()
     except MobiledDormant as exc:
-        raise TunnelUnavailable("电脑端还没准备好，打开一次对话就能唤醒", dormant=True) from exc
+        raise TunnelUnavailable(
+            "电脑端还没准备好，打开一次对话就能唤醒", dormant=True
+        ) from exc
     except Exception as exc:  # noqa: BLE001 - 任何 BSS 故障都是"暂时不可用"
         logger.warning("查询手机隧道服务端点失败 user=%s: %s", user_id, exc)
         raise TunnelUnavailable("电脑端状态查询失败，稍后重试") from exc
@@ -190,7 +192,9 @@ async def open_tunnel(
             )
         )
         reply = await asyncio.wait_for(upstream.recv(), timeout=10)
-        payload = reply if isinstance(reply, (bytes, bytearray)) else str(reply).encode()
+        payload = (
+            reply if isinstance(reply, (bytes, bytearray)) else str(reply).encode()
+        )
         if not _hello_accepted(bytes(payload)):
             # 具体原因（多半是沙盒里的 mobiled 凭据对不上）进日志；手机上只给
             # 一句能照着做的话——"隧道服务拒绝接入：bad token" 对用户没有意义。
@@ -225,7 +229,9 @@ def _hello_reason(line: bytes) -> str:
 
     raw = line[1:] if line[:1] == bytes([_FRAME_HEADER]) else line
     try:
-        return str(json.loads(raw.decode("utf-8", errors="replace")).get("error") or "未知原因")
+        return str(
+            json.loads(raw.decode("utf-8", errors="replace")).get("error") or "未知原因"
+        )
     except ValueError:
         return "未知原因"
 
@@ -239,7 +245,9 @@ def _frame_data(payload: bytes) -> bytes:
     return bytes([_FRAME_HEADER]) + payload
 
 
-def tunnel_hello(secret: str, *, serial: str, name: str, model: str, android_version: str) -> bytes:
+def tunnel_hello(
+    secret: str, *, serial: str, name: str, model: str, android_version: str
+) -> bytes:
     """隧道握手行。
 
     与服务端 ``mobiled/internal/hub/protocol.go`` 的 ``Hello`` 一一对应；

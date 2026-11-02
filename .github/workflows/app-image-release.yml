@@ -131,6 +131,74 @@ jobs:
             echo "source_ref=${source_ref}"
           } >> "${GITHUB_OUTPUT}"
 
+  # BSS owns component compilation and protocol validation. BA only exports
+  # the small, frozen source subset using the existing registry credentials.
+  publish-runtime-source:
+    needs: prepare
+    if: needs.prepare.outputs.is_maintenance != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_ref }}
+          persist-credentials: false
+      - name: Checkout current source export recipe
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .runtime-tooling
+          persist-credentials: false
+          sparse-checkout: cicd/Dockerfile.runtime-source
+          sparse-checkout-cone-mode: false
+      - name: Export committed runtime sources
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision="$(git rev-parse HEAD)"
+          source_dir="${RUNNER_TEMP}/blade-runtime-source"
+          mkdir -p "$source_dir"
+          git archive HEAD daemonrpc builtin/clis/blade-cli browserd builtin/clis/chrome-cli/chrome | tar -x -C "$source_dir"
+          printf '%s\n' "$revision" > "$source_dir/SOURCE_REVISION"
+          {
+            echo "revision=$revision"
+            echo "directory=$source_dir"
+            echo "image=${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/blade-agent-runtime-source:git-$revision"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - name: Login to Aliyun registry
+        env:
+          ALIYUN_REGISTRY_USERNAME: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+        run: |
+          printf '%s' "$ALIYUN_REGISTRY_PASSWORD" | docker login "$ALIYUN_REGISTRY" --username "$ALIYUN_REGISTRY_USERNAME" --password-stdin
+      - name: Publish frozen source artifact
+        id: artifact
+        uses: docker/build-push-action@v6
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: ${{ steps.source.outputs.directory }}
+          file: .runtime-tooling/cicd/Dockerfile.runtime-source
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          build-args: SOURCE_REVISION=${{ steps.source.outputs.revision }}
+          tags: ${{ steps.source.outputs.image }}
+      - name: Record immutable BSS source input
+        env:
+          SOURCE_REVISION: ${{ steps.source.outputs.revision }}
+          SOURCE_DIGEST: ${{ steps.artifact.outputs.digest }}
+        run: |
+          {
+            echo '### BSS 组件源码物料'
+            echo "源码 SHA：$SOURCE_REVISION"
+            echo "固定引用：${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/blade-agent-runtime-source@$SOURCE_DIGEST"
+            echo 'BSS 发布使用审核后的摘要锁文件，不读取浮动 tag。'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # web dist 是纯前端静态产物,与目标 CPU 架构无关,所以独立构建一次,
   # 后续 amd64 / arm64 通过 actions/download-artifact 共享同一份产物。
   build-web:
@@ -748,6 +816,7 @@ jobs:
       - build-and-push
       - publish-manifest
       - publish-packages
+      - publish-runtime-source
     if: always() && startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
     outputs:
@@ -820,6 +889,7 @@ jobs:
           BUILD_STATUS: ${{ needs.build-and-push.result }}
           MANIFEST_STATUS: ${{ needs.publish-manifest.result }}
           PACKAGE_STATUS: ${{ needs.publish-packages.result }}
+          RUNTIME_SOURCE_STATUS: ${{ needs.publish-runtime-source.result }}
           ALIYUN_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
           SOURCE_REF: ${{ needs.prepare.outputs.source_ref }}
@@ -838,12 +908,12 @@ jobs:
             echo "- PyPI: blade-agent-kit==${RELEASE_TAG#v}"
           )"
 
-          if [ "${BUILD_STATUS}" = "success" ] && [ "${MANIFEST_STATUS}" = "success" ] && [ "${PACKAGE_STATUS}" = "success" ]; then
+          if [ "${BUILD_STATUS}" = "success" ] && [ "${MANIFEST_STATUS}" = "success" ] && [ "${PACKAGE_STATUS}" = "success" ] && { [ "${RUNTIME_SOURCE_STATUS}" = "success" ] || [ "${RUNTIME_SOURCE_STATUS}" = "skipped" ]; }; then
             event_key="release_succeeded"
             status_text="发布成功"
             color="green"
             summary="release 镜像已完成构建并推送到阿里云，NPM 和 Python 包已发布。"
-          elif [ "${BUILD_STATUS}" = "cancelled" ] || [ "${MANIFEST_STATUS}" = "cancelled" ] || [ "${PACKAGE_STATUS}" = "cancelled" ]; then
+          elif [ "${BUILD_STATUS}" = "cancelled" ] || [ "${MANIFEST_STATUS}" = "cancelled" ] || [ "${PACKAGE_STATUS}" = "cancelled" ] || [ "${RUNTIME_SOURCE_STATUS}" = "cancelled" ]; then
             event_key="workflow_cancelled"
             status_text="发布取消"
             color="yellow"
@@ -852,11 +922,12 @@ jobs:
             event_key="release_failed"
             status_text="发布失败"
             color="red"
-            summary="release 镜像构建、阿里云推送或包发布失败。"
+            summary="release 镜像、SDK 或 BSS 组件源码物料发布失败。"
           fi
 
           details="$(cat <<EOF
           版本：${RELEASE_TAG}
+          BSS 源码物料：${RUNTIME_SOURCE_STATUS}
           提交：${commit_sha}
           触发人：${GITHUB_ACTOR}
           触发时间：${trigger_time}

@@ -21,15 +21,13 @@ from fastapi import HTTPException, Request
 from blade_agent.host import Engine, EngineConfig, app_domain
 from blade_agent.host.project_title import ProjectTitleCallbacks
 from blade_agent.host._engine_session_create import _sandbox_image_tag
-from blade_agent.host._engine_helpers import build_sandbox_config
 from blade_agent.host.container_paths import container_workspace_path
 from blade_agent.host.db import get_host_id
 from blade_agent.host.agent_biz_role import AgentBizRoleStore
-from blade_agent.host.deploy import DeployManager
 from blade_agent.host.sessions import PayloadLogStore
 from blade_agent.host.sessions.manager import SessionManager
 from blade_agent.host.memory import Mem0Client
-from blade_agent.host.sandbox.docker_utils import rewrite_loopback_proxy
+from blade_agent.host.sandbox.shell_env import rewrite_loopback_proxy
 from blade_agent.host.service_endpoints import public_service_url
 from blade_agent.host.agent_board import AgentBoardStore
 from blade_agent.host.chat_rooms import ChatRoomFileStore, ChatRoomStore
@@ -638,7 +636,6 @@ def init_deps(
     _engine = engine
     from .runner_client import RunnerInternalClient
     from .runner_adapter import RunnerAdapter
-    from .runtime_env_crypto import derive_daemon_token
     from blade_agent.host.db import get_engine as get_db_engine
     import redis.asyncio as redis
 
@@ -672,10 +669,6 @@ def init_deps(
             # the runner is busy with the caller's own tool call.
             timeout=HISTORY_WRITE_TIMEOUT_SECONDS,
         )
-    )
-    engine._runner_daemon_token_resolver = lambda container_id: derive_daemon_token(
-        service_auth._load_or_create_key(),
-        container_id,
     )
     _user_db = user_db
     _user_profile_provider = user_profile_provider
@@ -757,8 +750,7 @@ def init_deps(
     )
     _runtime_model_config_store = runtime_model_config_store
     _runtime_sandbox_limits_store = RuntimeSandboxLimitsStore(user_db)
-    engine.apply_sandbox_limits(_runtime_sandbox_limits_store.load_limits())
-    engine.set_sandbox_io_limits_reader(_runtime_sandbox_limits_store.load_io_limits)
+    engine.apply_session_concurrency_limits(_runtime_sandbox_limits_store.load_limits())
     engine._session_capacity_reader = lambda: (
         get_runtime_sandbox_limits_store().load_limits().max_active_sessions_per_user
     )
@@ -825,11 +817,6 @@ def init_deps(
         logger.warning("analytics retention cleanup failed", exc_info=True)
     _publish_service = PublishService(
         engine=engine,
-        deploy_manager=DeployManager(
-            image=config.sandbox_image,
-            config=build_sandbox_config(config),
-            network_env_getter=lambda: engine._network_monitor.startup,
-        ),
         blade_os_client=BladeOsClient(),
         agent_board_store=agent_board_store,
     )
@@ -1257,7 +1244,7 @@ def compose_blade_cli_env(
     2. 否则使用 endpoints.json 中的公开 Agent 地址（跨机 BSS 沙盒可达）
     3. 本地开发未配置公开地址时回退到 ``http://127.0.0.1:8020``
 
-    loopback 地址仅用于同机开发，交给 docker_utils 改写为
+    loopback 地址仅用于同机开发，交给 shell_env 改写为
     ``host.docker.internal``；公开域名保持原样。
 
     Token 优先取该用户最近同步的系统 PAT，其次取最新的手动 PAT。

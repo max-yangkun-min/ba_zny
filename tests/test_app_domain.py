@@ -250,14 +250,14 @@ def test_cross_node_preview_uses_agent_gateway(monkeypatch):
     monkeypatch.setenv('BLADE_SANDBOX_CLUSTER_URL', 'http://os.internal')
     monkeypatch.setenv('BLADE_PUBLIC_API_URL', 'https://agent.example.com:8443')
     base = app_domain.sandbox_port_url(21020, 's1')
-    assert base == 'https://agent.example.com:8443/proxy/s1/21020/'
+    assert base == 'https://agent.example.com:21020/'
     assert app_domain.sandbox_port_from_url(base) == 21020
     assert app_domain.sandbox_port_preview_url(21020, 's1', '/docs/index.html?q=1') == base + 'docs/index.html?q=1'
     assert app_domain.is_sandbox_port_gateway_url(base)
     assert app_domain.sandbox_port_from_url('https://untrusted.example.com/proxy/s1/21020/') is None
     assert app_domain.sandbox_port_from_url('https://agent.example.com:8443/proxy/s1/8020/') is None
     monkeypatch.delenv('BLADE_PUBLIC_API_URL')
-    assert app_domain.sandbox_port_url(21020, 's1') == '/proxy/s1/21020/'
+    assert app_domain.sandbox_port_url(21020, 's1') is None
 
 
 def test_gateway_preview_path_preserves_application_path(monkeypatch):
@@ -279,7 +279,26 @@ def test_cross_node_preview_uses_configured_public_endpoint(monkeypatch):
     monkeypatch.setenv("BLADE_SANDBOX_CLUSTER_URL", "http://os.internal")
     monkeypatch.setattr(service_endpoints, "public_service_url", lambda name: "https://agent.example.com")
     url = app_domain.sandbox_port_url(21020, "s1")
-    assert url == "https://agent.example.com/proxy/s1/21020/"
+    assert url == "https://agent.example.com:21020/"
     assert app_domain.sandbox_port_from_url(url) == 21020
     assert app_domain.sandbox_port_local_path(url + "index.html", "s1", 21020) == "/index.html"
     assert app_domain.sandbox_port_from_url("https://other.example.com/proxy/s1/21020/") is None
+
+
+@pytest.mark.parametrize("origin", ["http://localhost:8020", "http://127.0.0.1:8020", "http://192.168.130.55:8020", "http://[::1]:8020", "https://localhost:8020", "https://[::1]:8020"])
+def test_box_preview_keeps_agent_port_without_domain(monkeypatch, origin):
+    from blade_agent.host import service_endpoints
+    monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
+    monkeypatch.delenv("BLADE_PUBLIC_API_URL", raising=False)
+    monkeypatch.setenv("BLADE_SERVICE_SANDBOX_URL", "bss:19090")
+    monkeypatch.setattr(service_endpoints, "public_service_url", lambda _name: None)
+    base = app_domain.sandbox_port_url(21000, "s1", request_origin=origin)
+    assert base == origin.replace(":8020", ":21000") + "/"
+    assert app_domain.sandbox_port_from_url(base, request_origin=origin) == 21000
+    other_scheme = base.replace("https://", "http://") if origin.startswith("https:") else base.replace("http://", "https://")
+    assert app_domain.sandbox_port_from_url(other_scheme, request_origin=origin) is None
+    assert app_domain.sandbox_port_local_path(base + "docs/index.html?q=1", "s1", 21000, request_origin=origin) == "/docs/index.html"
+    assert app_domain.sandbox_port_from_url("http://another-box:8020/proxy/s1/21000/", request_origin=origin) is None
+    # Session isolation is enforced by the lease/HTTP handler; no session prefix
+    # is injected into application URLs.
+    assert app_domain.sandbox_port_local_path(base, "s2", 21000, request_origin=origin) == "/"

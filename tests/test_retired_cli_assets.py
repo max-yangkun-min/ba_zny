@@ -10,7 +10,6 @@ import pytest
 
 from blade_agent.host.sandbox._retired_cli_assets import (
     _cleanup_command,
-    retire_docker_cli_assets,
     retire_grpc_cli_assets,
 )
 
@@ -45,10 +44,7 @@ def test_unknown_binary_and_symlink_are_preserved(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_docker_and_grpc_cleanup_failures_do_not_block_sandbox():
-    failing_thread = AsyncMock(side_effect=RuntimeError("sandbox unavailable"))
-    await retire_docker_cli_assets(SimpleNamespace(exec_run=object()), failing_thread)
+async def test_grpc_cleanup_failures_do_not_block_sandbox():
     provider = SimpleNamespace(_exec_on=AsyncMock(side_effect=RuntimeError("offline")))
     await retire_grpc_cli_assets(provider, "existing-sandbox")
-    failing_thread.assert_awaited_once()
     provider._exec_on.assert_awaited_once()

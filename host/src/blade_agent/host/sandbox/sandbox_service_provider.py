@@ -14,17 +14,20 @@ from pathlib import Path
 from blade_agent.core.protocols.execution import ExecuteResult, LsEntry
 
 from ._blade_sandbox_client import BladeSandboxGrpcClient
-from ._blade_cli_push import push_blade_cli_if_needed
-from ._builtin_skill_push import _build_tar, _builtin_fingerprint, push_builtin_skills_if_needed
-from ._docker_browserd import BrowserdDormant, BrowserdEndpoint
-from ._docker_mobiled import MobiledDormant, MobiledEndpoint
-from ._docker_provider_utils import resolve_blade_cli_binary, resolve_mobiled_binary  # noqa: F401  (tests monkeypatch both through this module)
-from ._docker_threads import sandbox_support_to_thread
-from ._docker_helpers import normalize_port_bindings
-from ._grpc_browserd import GrpcBrowserdController
+from ._builtin_skill_push import (
+    _build_tar,
+    _builtin_fingerprint,
+    push_builtin_skills_if_needed,
+)
+from .browser_state import BrowserdDormant, BrowserdEndpoint
+from .mobiled import MobiledDormant, MobiledEndpoint
+from .component_assets import resolve_mobiled_binary  # noqa: F401  (phone tests patch this resolver)
+from .blocking_io import sandbox_support_to_thread
+from .component_assets import normalize_port_bindings
 from ._grpc_mobiled import GrpcMobiledController
 from ._grpc_background import GrpcBackgroundController
 from ._grpc_cli_assets import ensure_sandbox_cli_assets
+from ._grpc_assets import prepare_optional
 from ._grpc_deps import GrpcDepsController
 from .protocol import SandboxExecChunk
 from .cluster_route import SandboxRoute
@@ -47,6 +50,16 @@ def _mobiled_host_port_of(resp: object) -> int:
     service rolls out, with phone preview unavailable rather than broken.
     """
     return int(getattr(resp, "mobiled_host_port", 0) or 0)
+
+
+def _capability_transport_of(resp: object) -> str:
+    """Component ownership comes from the inspected instance, never port==0."""
+    transport = getattr(resp, "capability_transport", "") or ""
+    if transport != "unix-v1":
+        raise RuntimeError(
+            "BSS instance requires Unix runtime maintenance; update the node and migrate its sandbox without resetting user files"
+        )
+    return transport
 
 
 def _validate_env_keys(env: Mapping[str, str] | None) -> None:
@@ -97,14 +110,14 @@ class SandboxServiceProvider:
         self._session_skill_fingerprint: str | None = None
         self._session_skill_lock = asyncio.Lock()
         self._container_id: str | None = None
+        self._temporary_container_id: str | None = None
         self._container_ids: dict[str, str] = {}
+        self._prepared_port_bindings: dict[str, tuple[tuple[int, int], ...]] = {}
         self._workspace_ready_path: str | None = None
         self._ensure_lock = asyncio.Lock()
-        self._browserd_host_port: int = 0
         self._runtime_architecture: str | None = None
         self._mobiled_host_port: int = 0
         self._adb_keypair_resolver = adb_keypair_resolver
-        self._browserd = GrpcBrowserdController(self)
         self._mobiled = GrpcMobiledController(self)
         self._deps = GrpcDepsController(self)
         self._background = GrpcBackgroundController(self)
@@ -112,27 +125,26 @@ class SandboxServiceProvider:
     def binding_is_current(self) -> bool:
         if self._route is None:
             return True
-        from .cluster_route import resolve_sandbox_route
+        from .cluster_route import binding_is_current
 
-        return resolve_sandbox_route(self._sandbox_user_id) == self._route
+        return binding_is_current(self._sandbox_user_id, self._route)
 
     @property
     def runner_route(self) -> dict[str, str | int]:
         """Return the exact node that prepared this container, without resolving again."""
         binding: dict[str, str | int] = dict(self._client.runner_route)
         if self._route is not None:
-            binding.update(nodeId=self._route.node_id, generation=self._route.generation,
-                           panelEndpoint=self._route.panel_endpoint,
-                           publishHost=self._route.publish_host)
+            binding.update(
+                nodeId=self._route.node_id,
+                generation=self._route.generation,
+                panelEndpoint=self._route.panel_endpoint,
+                publishHost=self._route.publish_host,
+            )
         return binding
 
     @property
     def id(self) -> str:
         return self._container_id or f"blade-sandbox-pending-{self._user_id}"
-
-    @property
-    def browserd_host_port(self) -> int:
-        return self._browserd_host_port
 
     @property
     def mobiled_host_port(self) -> int:
@@ -171,31 +183,29 @@ class SandboxServiceProvider:
 
     async def _ensure_workspace(self, container_id: str) -> None:
         path = self.CONTAINER_SESSION_DIR
-        if not self._session_id or path == _SANDBOX_ROOT or self._workspace_ready_path == path:
+        if (
+            not self._session_id
+            or path == _SANDBOX_ROOT
+            or self._workspace_ready_path == path
+        ):
             return
         await self._client.file_mkdir(container_id, path)
         self._workspace_ready_path = path
 
     async def _ensure_container(
-        self, sandbox_type: str = "", *, force: bool = False
+        self, sandbox_type: str = "", *, force: bool = False, refresh: bool = False
     ) -> str:
-        """调用方是 _engine_runtime.py 的 warmup_user_sandbox，按 DockerSandboxProvider
-        的私有方法签名直接调用（不是走 SandboxProvider Protocol——那个 Protocol 本来
-        就没定义这个方法），所以这里签名要跟它对齐，否则 warmup 走这条 provider 会在
-        真实调用时炸 TypeError（这个不匹配之前只有 fake-client 单测覆盖过
-        execute_command 等 Protocol 方法，没人真的调过 warmup 路径，所以一直没暴露）。
+        """Ensure the assigned BSS instance is usable for warmup and tool calls.
 
-        ``force`` 在 DockerSandboxProvider 里是"绕开 browserd 探活 TTL 缓存"的语义，
-        这里没有 browserd/TTL 缓存这类东西可绕——EnsureRunning 本身在 blade-sandbox
-        那边就是幂等的健康检查，所以 force 只做一件事：清掉本地缓存的 container_id，
-        强制再问一次远端，不去信任可能过期的本地缓存。
+        Force refreshes the local binding; component readiness and recovery are
+        owned by the node. No local Docker client or component process is used.
         """
         target_type = sandbox_type or self._sandbox_type or "default"
-        await self.sync_session_skills()
+        await prepare_optional("session skills", self.sync_session_skills)
         async with self._ensure_lock:
             previous_id = self._container_ids.get(target_type)
             if previous_id is None or force:
-                await self.publish_assets()
+                await prepare_optional("builtin skills", self.publish_assets)
             bindings = (
                 normalize_port_bindings(
                     await sandbox_support_to_thread(self._port_bindings_resolver)
@@ -203,58 +213,74 @@ class SandboxServiceProvider:
                 if self._port_bindings_resolver is not None and target_type == "default"
                 else ()
             )
-            if any(host_port != container_port for host_port, container_port in bindings):
-                raise ValueError("BSS development ports require matching host and sandbox ports")
-            if self._temporary_task_id:
+            if any(
+                host_port != container_port for host_port, container_port in bindings
+            ):
+                raise ValueError(
+                    "BSS development ports require matching host and sandbox ports"
+                )
+            resp = None
+            if previous_id and not (force or refresh) and self._prepared_port_bindings.get(target_type) == tuple(bindings):
+                existing = await self._lookup_container(expected_container_id=previous_id)
+                if existing is not None:
+                    if existing.container_id != previous_id:
+                        raise RuntimeError("Prepared sandbox identity changed; prepare the environment again")
+                    if existing.status == "running":
+                        resp = existing
+                    elif existing.status != "created":
+                        raise RuntimeError("Invalid read-only sandbox state")
+            if resp is None and self._temporary_task_id:
                 resp = await self._client.ensure_temporary(
                     user_id=self._sandbox_user_id,
                     task_id=self._temporary_task_id,
                     image_tag=self._image_tag,
                 )
-            else:
+            elif resp is None:
                 resp = await self._client.ensure_running(
                     user_id=self._sandbox_user_id,
                     image_tag=self._image_tag,
                     sandbox_type=target_type,
-                    **({"app_ports": [host_port for host_port, _ in bindings]} if bindings else {}),
+                    **(
+                        {"app_ports": [host_port for host_port, _ in bindings]}
+                        if bindings
+                        else {}
+                    ),
                 )
             container_id = resp.container_id
+            if not container_id:
+                raise RuntimeError("BSS did not return a sandbox identity")
+            self._prepared_port_bindings[target_type] = tuple(bindings)
+            if self._temporary_task_id:
+                self._temporary_container_id = container_id
+            architecture = getattr(resp, "runtime_architecture", "")
+            self._runtime_architecture = architecture if architecture in ("amd64", "arm64") else None
             changed = container_id != previous_id or force
             if not changed:
                 await self._ensure_workspace(container_id)
                 if target_type == "default":
-                    await self._browserd.ensure_alive(
-                        container_id, sandbox_type=target_type, force=force
-                    )
                     await self._mobiled.ensure_alive(
                         container_id, sandbox_type=target_type, force=force
                     )
-                else:
-                    await self._browserd.ensure_alive(container_id, sandbox_type=target_type, force=force)
                 self._container_ids[target_type] = container_id
                 if target_type == "default":
                     self._container_id = container_id
-                    self._browserd_host_port = resp.browserd_host_port
                     self._mobiled_host_port = _mobiled_host_port_of(resp)
                 return container_id
             try:
                 self._workspace_ready_path = None
                 await self._ensure_workspace(container_id)
-                await ensure_sandbox_cli_assets(self, container_id)
-                await self._browserd.ensure(container_id, sandbox_type=target_type)
+                await prepare_optional("business CLIs", lambda: ensure_sandbox_cli_assets(self, container_id))
                 await self._mobiled.ensure(container_id, sandbox_type=target_type)
             except Exception:
                 self._container_ids.pop(target_type, None)
                 if target_type == "default":
                     self._container_id = None
-                    self._browserd_host_port = 0
                     self._mobiled_host_port = 0
                 self._workspace_ready_path = None
                 raise
             self._container_ids[target_type] = container_id
             if target_type == "default":
                 self._container_id = container_id
-                self._browserd_host_port = resp.browserd_host_port
                 self._mobiled_host_port = _mobiled_host_port_of(resp)
             return container_id
 
@@ -265,14 +291,6 @@ class SandboxServiceProvider:
             await push_builtin_skills_if_needed(
                 self._client, builtin_dir, self._service_publish_lock_path
             )
-        binary = await sandbox_support_to_thread(resolve_blade_cli_binary)
-        if binary is not None:
-            self._runtime_architecture = await push_blade_cli_if_needed(
-                self._client, binary, self._service_publish_lock_path,
-                known_architecture=self._runtime_architecture,
-            )
-            if not self._runtime_architecture:
-                raise RuntimeError("BSS destination runtime architecture is unavailable; retry preparation")
 
     async def sync_session_skills(self) -> None:
         """Publish changed session files before returning their sandbox paths."""
@@ -293,11 +311,16 @@ class SandboxServiceProvider:
                 )
             self._session_skill_fingerprint = fingerprint
 
-    async def _lookup_container(self):
+    async def _lookup_container(self, *, expected_container_id: str = ""):
+        identity = {"user_id": self._sandbox_user_id}
+        if self._temporary_task_id:
+            identity["task_id"] = self._temporary_task_id
+        elif not expected_container_id:
+            identity["sandbox_type"] = self._sandbox_type or "default"
+        if expected_container_id:
+            identity["expected_container_id"] = expected_container_id
         try:
-            return await self._client.lookup(
-                user_id=self._sandbox_user_id, sandbox_type=self._sandbox_type or "default"
-            )
+            return await self._client.lookup(**identity)
         except grpc.RpcError as exc:
             if exc.code() == grpc.StatusCode.NOT_FOUND:
                 return None
@@ -305,10 +328,15 @@ class SandboxServiceProvider:
 
     async def resolve_browserd_endpoint(self) -> BrowserdEndpoint | None:
         """Resolve an existing browser without waking a user's cloud computer."""
+        if self._temporary_task_id or self._sandbox_type not in ("", "default"):
+            # The mirror belongs to the persistent default instance. A temporary
+            # provider must not query/return that instance on its task's behalf.
+            return None
         state = await self._lookup_container()
         if state is None or state.status != "running":
             raise BrowserdDormant()
-        return await self._browserd.resolve_endpoint(state.container_id, state.browserd_host_port)
+        _capability_transport_of(state)
+        return BrowserdEndpoint(container_id=state.container_id)
 
     async def resolve_mobiled_endpoint(self) -> MobiledEndpoint | None:
         """Resolve the phone tunnel service of a running sandbox, without waking it."""
@@ -323,7 +351,11 @@ class SandboxServiceProvider:
         )
 
     async def probe_existing_container(
-        self, command: str, *, cwd: str, env: Mapping[str, str] | None = None,
+        self,
+        command: str,
+        *,
+        cwd: str,
+        env: Mapping[str, str] | None = None,
     ) -> tuple[str, ExecuteResult | None]:
         """Observe listeners without starting a stopped or missing sandbox."""
         try:
@@ -349,14 +381,10 @@ class SandboxServiceProvider:
         await self._client.close()
 
     @staticmethod
-    def _wrap_shell(command: str, *, cwd: str, env: Mapping[str, str] | None) -> list[str]:
-        """Start 的 cwd 仍需用 shell 切换；env 由 Docker Exec 原生传递。
-
-        先 mkdir -p 再 cd：DockerSandboxProvider 那边 cwd 总是存在，因为它是本机
-        bind-mount，session 工作目录在 host 侧已经建好；这里跨机器换成了远端命名
-        volume，容器刚 EnsureRunning 出来时压根没有 session 子目录这一层，不主动建
-        会直接 cd 失败、exit_code=2、命令根本没跑（真机测出来的，不是纸上分析）。
-        """
+    def _wrap_shell(
+        command: str, *, cwd: str, env: Mapping[str, str] | None
+    ) -> list[str]:
+        """Create a remote working directory before exec; preserve explicit env."""
         _validate_env_keys(env)
         script = f"mkdir -p {shlex.quote(cwd)} && cd {shlex.quote(cwd)} && {command}"
         return ["/bin/sh", "-c", script]
@@ -381,7 +409,9 @@ class SandboxServiceProvider:
         sandbox_type: str = "default",
     ) -> ExecuteResult:
         container_id = await self._ensure_container(sandbox_type)
-        return await self._exec_on(container_id, command, cwd=cwd, timeout=timeout, env=env)
+        return await self._exec_on(
+            container_id, command, cwd=cwd, timeout=timeout, env=env
+        )
 
     async def _exec_on(
         self,
@@ -393,7 +423,7 @@ class SandboxServiceProvider:
         env: Mapping[str, str] | None = None,
     ) -> ExecuteResult:
         """跟 execute_command 一样的两级执行逻辑，但拿 container_id 做参数、不经
-        _ensure_container()——GrpcBrowserdController 需要在 _ensure_container()
+        _ensure_container()——内置业务 CLI 与手机能力需要在 _ensure_container()
         内部（已经确定 container_id、还没返回）就跑命令，走 execute_command 会
         在 _ensure_container 还没解出 container_id 时重入死循环。
         """
@@ -429,11 +459,11 @@ class SandboxServiceProvider:
         timeout: float,
         env: Mapping[str, str] | None,
     ) -> ExecuteResult:
-        """没配 file-daemon（或 daemon 当前连不上）时的兜底——走 Start+Attach 的
-        docker exec 原生路径，跟 DockerSandboxProvider 没配 daemon 时的行为一致。
-        """
+        """Use BSS Start/Attach when its file-daemon command path is unavailable."""
         cmd = self._wrap_shell(command, cwd=cwd, env=env)
-        exec_id = await self._client.exec_start(container_id, cmd, terminal=False, env=env)
+        exec_id = await self._client.exec_start(
+            container_id, cmd, terminal=False, env=env
+        )
 
         output = bytearray()
         exit_code = 1
@@ -493,16 +523,24 @@ class SandboxServiceProvider:
             return
 
         cmd = self._wrap_shell(command, cwd=cwd, env=env)
-        exec_id = await self._client.exec_start(container_id, cmd, terminal=False, env=env)
+        exec_id = await self._client.exec_start(
+            container_id, cmd, terminal=False, env=env
+        )
 
         finished = False
         try:
             async with asyncio.timeout(timeout):
                 async for chunk in self._client.exec_attach(exec_id):
                     if chunk.stdout:
-                        yield SandboxExecChunk(kind="stdout", data=chunk.stdout.decode("utf-8", errors="replace"))
+                        yield SandboxExecChunk(
+                            kind="stdout",
+                            data=chunk.stdout.decode("utf-8", errors="replace"),
+                        )
                     if chunk.stderr:
-                        yield SandboxExecChunk(kind="stderr", data=chunk.stderr.decode("utf-8", errors="replace"))
+                        yield SandboxExecChunk(
+                            kind="stderr",
+                            data=chunk.stderr.decode("utf-8", errors="replace"),
+                        )
                     if chunk.closed:
                         finished = True
                         yield SandboxExecChunk(kind="end", exit_code=chunk.exit_code)
@@ -529,7 +567,9 @@ class SandboxServiceProvider:
         data = await self._client.file_read(container_id, self._file_path(path))
         return data.decode("utf-8", errors="replace")
 
-    async def read_file_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
+    async def read_file_bytes(
+        self, path: str, *, max_bytes: int | None = None
+    ) -> bytes:
         container_id = await self._ensure_container()
         return await self._client.file_read(
             container_id, self._file_path(path), max_bytes=max_bytes
@@ -542,13 +582,19 @@ class SandboxServiceProvider:
         )
 
     def _file_path(self, path: str) -> str:
-        return path if path.startswith("/") else str(Path(self.CONTAINER_SESSION_DIR) / path)
+        return (
+            path
+            if path.startswith("/")
+            else str(Path(self.CONTAINER_SESSION_DIR) / path)
+        )
 
     async def list_directory(self, path: str = ".") -> list[LsEntry]:
         container_id = await self._ensure_container()
         resolved = self._file_path(path)
         entries = await self._client.file_list(container_id, resolved)
-        return [LsEntry(name=e.name, is_dir=e.is_dir, size=e.size_bytes) for e in entries]
+        return [
+            LsEntry(name=e.name, is_dir=e.is_dir, size=e.size_bytes) for e in entries
+        ]
 
     async def install_requirements(
         self,
@@ -578,21 +624,35 @@ class SandboxServiceProvider:
         return self._background.logical_path(bg_id)
 
     async def start_background(
-        self, bg_id: str, command: str, *, cwd: str, run_nonce: str,
-        description: str = "", owner: str | None = None,
-        env: Mapping[str, str] | None = None, sandbox_type: str = "default",
+        self,
+        bg_id: str,
+        command: str,
+        *,
+        cwd: str,
+        run_nonce: str,
+        description: str = "",
+        owner: str | None = None,
+        env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
     ) -> None:
         await self._background.start(
-            bg_id, command, cwd=cwd, run_nonce=run_nonce,
-            description=description, owner=owner, env=env,
+            bg_id,
+            command,
+            cwd=cwd,
+            run_nonce=run_nonce,
+            description=description,
+            owner=owner,
+            env=env,
             sandbox_type=sandbox_type,
         )
 
     async def probe_background_identities(
-        self, specs: Mapping[int, str], *, sandbox_type: str = "default",
+        self,
+        specs: Mapping[int, str],
+        *,
+        sandbox_type: str = "default",
     ) -> dict[int, object]:
         return await self._background.probe(specs, sandbox_type=sandbox_type)
-
 
     async def read_background_log(self, bg_id: str, *, tail: int | None = None) -> str:
         return await self._background.read_log(bg_id, tail=tail)
@@ -608,39 +668,71 @@ class SandboxServiceProvider:
         return None
 
     async def start(self) -> None:
-        await self._ensure_container()
+        # Explicit warmup rechecks lifecycle policy; ordinary calls only inspect
+        # the exact prepared instance and never follow an unverified replacement.
+        await self._ensure_container(refresh=True)
 
     async def stop(self) -> None:
         if self._temporary_task_id:
-            await self._client.remove_temporary(
-                user_id=self._sandbox_user_id,
-                task_id=self._temporary_task_id,
-            )
+            if self._temporary_container_id:
+                await self._client.remove_temporary(
+                    user_id=self._sandbox_user_id,
+                    task_id=self._temporary_task_id,
+                    expected_container_id=self._temporary_container_id,
+                )
             self._container_id = None
+            self._temporary_container_id = None
             self._container_ids.clear()
+            self._prepared_port_bindings.clear()
             self._workspace_ready_path = None
             await self._client.close()
             return
         return
 
+    async def stop_existing_temporary(self) -> None:
+        """Recover a task's cleanup identity under the session delete writer.
+
+        Normal stop deliberately never discovers replacements. Session deletion
+        can run on a different worker, so it reads the existing task instance
+        without creating one, then removes only that observed container ID.
+        """
+        if not self._temporary_task_id:
+            raise RuntimeError("Temporary task identity required for cleanup")
+        async with self._ensure_lock:
+            if self._temporary_container_id is None:
+                existing = await self._lookup_container()
+                if existing is not None:
+                    if not existing.container_id:
+                        raise RuntimeError("BSS did not return a cleanup identity")
+                    self._temporary_container_id = existing.container_id
+            await self.stop()
 
     async def reset(self, *, confirmed: bool) -> bool:
-        resp = await self._client.reset(self._sandbox_user_id, confirmed=confirmed, sandbox_type=self._sandbox_type)
+        resp = await self._client.reset(
+            self._sandbox_user_id, confirmed=confirmed, sandbox_type=self._sandbox_type
+        )
         if resp.success:
             self._container_id = None
             self._container_ids.clear()
+            self._prepared_port_bindings.clear()
         return resp.success
 
     async def restart(self) -> bool:
-        resp = await self._client.restart(self._sandbox_user_id, sandbox_type=self._sandbox_type)
+        resp = await self._client.restart(
+            self._sandbox_user_id, sandbox_type=self._sandbox_type
+        )
         if resp.success:
             self._container_id = None
             self._container_ids.clear()
+            self._prepared_port_bindings.clear()
         return resp.success
 
     async def upgrade(self, target_image_tag: str) -> bool:
-        resp = await self._client.upgrade(self._sandbox_user_id, target_image_tag, sandbox_type=self._sandbox_type)
+        resp = await self._client.upgrade(
+            self._sandbox_user_id, target_image_tag, sandbox_type=self._sandbox_type
+        )
         if resp.success:
             self._container_id = None
             self._container_ids.clear()
+            self._prepared_port_bindings.clear()
         return resp.success

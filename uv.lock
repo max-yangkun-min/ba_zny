@@ -286,7 +286,6 @@ dependencies = [
     { name = "alembic" },
     { name = "blade-agent-core" },
     { name = "chromadb" },
-    { name = "docker" },
     { name = "grpcio" },
     { name = "grpcio-tools" },
     { name = "httpx", extra = ["socks"] },
@@ -319,7 +318,6 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.13" },
     { name = "blade-agent-core", editable = "core" },
     { name = "chromadb", specifier = ">=1.5.9" },
-    { name = "docker", specifier = ">=7.0.0" },
     { name = "grpcio", specifier = ">=1.84.0" },
     { name = "grpcio-tools", specifier = ">=1.81.1" },
     { name = "httpx", extras = ["socks"], specifier = ">=0.28.1" },
@@ -372,7 +370,6 @@ dependencies = [
     { name = "blade-agent-host" },
     { name = "blade-auth-client", extra = ["fastapi", "socketio"] },
     { name = "cryptography" },
-    { name = "docker" },
     { name = "dockerfile-parse" },
     { name = "fastapi" },
     { name = "httpx" },
@@ -383,7 +380,6 @@ dependencies = [
     { name = "pyjwt" },
     { name = "pyroscope-io", marker = "sys_platform != 'win32'" },
     { name = "python-multipart" },
-    { name = "python-on-whales" },
     { name = "python-socketio" },
     { name = "python-socks" },
     { name = "redis" },
@@ -401,7 +397,6 @@ requires-dist = [
     { name = "blade-agent-host", editable = "host" },
     { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = "==0.4.22" },
     { name = "cryptography", specifier = "<48" },
-    { name = "docker", specifier = ">=7.0.0" },
     { name = "dockerfile-parse", specifier = ">=2.0.1" },
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "httpx", specifier = ">=0.28.1" },
@@ -412,7 +407,6 @@ requires-dist = [
     { name = "pyjwt", specifier = ">=2.9.0" },
     { name = "pyroscope-io", marker = "sys_platform != 'win32'", specifier = ">=1.1.0" },
     { name = "python-multipart", specifier = ">=0.0.22" },
-    { name = "python-on-whales", specifier = ">=0.70.0" },
     { name = "python-socketio", specifier = ">=5.11.0" },
     { name = "python-socks", specifier = ">=2.5.0" },
     { name = "redis", specifier = ">=5.0" },
@@ -666,20 +660,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/fc/f8/98eea607f65de6527f8a2e8885fc8015d3e6f5775df186e443e0964a11c3/distro-1.9.0.tar.gz", hash = "sha256:2fa77c6fd8940f116ee1d6b94a2f90b13b5ea8d019b98bc8bafdcabcdd9bdbed", size = 60722, upload-time = "2023-12-24T09:54:32.31Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/12/b3/231ffd4ab1fc9d679809f356cebee130ac7daa00d6d6f3206dd4fd137e9e/distro-1.9.0-py3-none-any.whl", hash = "sha256:7bffd925d65168f85027d8da9af6bddab658135b840670a223589bc0c8ef02b2", size = 20277, upload-time = "2023-12-24T09:54:30.421Z" },
-]
-
-[[package]]
-name = "docker"
-version = "7.1.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pywin32", marker = "sys_platform == 'win32'" },
-    { name = "requests" },
-    { name = "urllib3" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/91/9b/4a2ea29aeba62471211598dac5d96825bb49348fa07e906ea930394a83ce/docker-7.1.0.tar.gz", hash = "sha256:ad8c70e6e3f8926cb8a92619b832b4ea5299e2831c14284663184e200546fa6c", size = 117834, upload-time = "2024-05-23T11:13:57.216Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/e3/26/57c6fb270950d476074c087527a558ccb6f4436657314bfb6cdf484114c4/docker-7.1.0-py3-none-any.whl", hash = "sha256:c96b93b7f0a746f9e77d325bcfb87422a3d8bd4f03136ae8a85b37f1898d5fc0", size = 147774, upload-time = "2024-05-23T11:13:55.01Z" },
 ]
 
 [[package]]
@@ -2354,19 +2334,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/69/9b/f23807317a113dc36e74e75eb265a02dd1a4d9082abc3c1064acd22997c4/python_multipart-0.0.27.tar.gz", hash = "sha256:9870a6a8c5a20a5bf4f07c017bd1489006ff8836cff097b6933355ee2b49b602", size = 44043, upload-time = "2026-04-27T10:51:26.649Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/99/78/4126abcbdbd3c559d43e0db7f7b9173fc6befe45d39a2856cc0b8ec2a5a6/python_multipart-0.0.27-py3-none-any.whl", hash = "sha256:6fccfad17a27334bd0193681b369f476eda3409f17381a2d65aa7df3f7275645", size = 29254, upload-time = "2026-04-27T10:51:24.997Z" },
-]
-
-[[package]]
-name = "python-on-whales"
-version = "0.81.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pydantic" },
-    { name = "typing-extensions" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/e9/81/4b545de811e41ff90762a1c7045fcae215f20f4114eebddedab8eab6f63e/python_on_whales-0.81.0.tar.gz", hash = "sha256:bb6172014e3fe949f908092748bddf34df758cb92c2c3d0536b75bf236abce1b", size = 115066, upload-time = "2026-03-09T14:17:43.534Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/a9/cb/5049e041a1d0e6f6cb6ac8737a8215fb4e67cb147f140ef31e67361dc61a/python_on_whales-0.81.0-py3-none-any.whl", hash = "sha256:6d5f81f56d0f95fd311a7cce29a01a1a60841074e4936000dc5f2dc9a7ffafac", size = 119240, upload-time = "2026-03-09T14:17:42.195Z" },
 ]
 
 [[package]]

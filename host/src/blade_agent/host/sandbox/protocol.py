@@ -116,11 +116,3 @@ class BackgroundProvider(Protocol):
     def background_host_root(self) -> Path: ...
 
     async def read_background_log(self, bg_id: str, *, tail: int | None = None) -> str: ...
-
-
-@dataclass(frozen=True)
-class SandboxExecutionBinding:
-    """Live sandbox execution address, never a persisted session setting."""
-
-    sandbox_address: str
-    container_id: str

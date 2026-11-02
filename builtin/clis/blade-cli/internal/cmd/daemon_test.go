@@ -3,6 +3,7 @@ package cmd
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -98,6 +99,16 @@ func TestDaemonCommandAcceptsTCPOnly(t *testing.T) {
 	err := cmd.Execute()
 	if err == nil || !strings.Contains(err.Error(), "tcp token is required") {
 		t.Fatalf("tcp-only dispatch did not reach daemon.Run: err=%v", err)
+	}
+}
+
+func TestDaemonCommandAcceptsRuntimeSocketOnly(t *testing.T) {
+	t.Setenv("BLADE_SANDBOX_DAEMON_TOKEN", "")
+	cmd := newDaemonCmd()
+	cmd.SetArgs([]string{"--runtime-sock", filepath.Join(t.TempDir(), "runtime.sock")})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "runtime socket token is required") {
+		t.Fatalf("runtime socket dispatch did not reach daemon.Run: %v", err)
 	}
 }
 

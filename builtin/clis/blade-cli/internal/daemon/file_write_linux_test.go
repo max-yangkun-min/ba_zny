@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -125,5 +126,28 @@ func TestStagedWriteCommitOutlivesAbortAndDrainsAtShutdown(t *testing.T) {
 	requireRuntimeOK(t, <-committed)
 	if err := s.shutdownRuntimeProcesses(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestConfinedWriteStoresTagsOnOpenedFile(t *testing.T) {
+	s, _ := stagedServer(t)
+	name := filepath.Join(s.workspace, "confined-tagged")
+	for _, tags := range [][]string{{"财务", "AI 生成"}, nil} {
+		written, err := s.writeFileFromReader(writeFileParams{Path: name, Root: s.workspace, AgentAccess: true, Tags: tags}, strings.NewReader("new"), 3)
+		if err != nil || !written {
+			t.Fatalf("confined write: %v %v", written, err)
+		}
+		buffer := make([]byte, 256)
+		n, err := unix.Getxattr(name, "user.blade_agent.tags", buffer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		if err := json.Unmarshal(buffer[:n], &got); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, []string{"财务", "AI 生成"}) {
+			t.Fatalf("tags=%v", got)
+		}
 	}
 }

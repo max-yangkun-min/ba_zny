@@ -56,7 +56,7 @@ class _BladeAPIHandler(BaseHTTPRequestHandler):
 
 @pytest.fixture(scope="module")
 def legacy_adapter_cli(tmp_path_factory):
-    from blade_agent.host.sandbox._docker_helpers import resolve_go_binary
+    from blade_agent.host.sandbox.component_assets import resolve_go_binary
 
     source_root = Path(os.environ.get("BLADE_TEST_SOURCE_ROOT", Path(__file__).parents[1]))
     go = resolve_go_binary()

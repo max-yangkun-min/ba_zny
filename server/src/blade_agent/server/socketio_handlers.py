@@ -19,7 +19,6 @@ from fastapi import HTTPException
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.llm import ProviderLLMError
 from blade_agent.host.sandbox import SandboxError
-from blade_agent.host.sandbox._daemon_client import SandboxDaemonError
 from blade_agent.host.sessions.access import is_owner_or_shared, is_session_owner
 from blade_agent.host.runner_port import (
     RunDeliveryError,
@@ -158,7 +157,7 @@ def _safe_error_message(error: Exception) -> str:
     if isinstance(error, ProviderLLMError):
         return _SECRET_VALUE_RE.sub("[redacted]", error.user_message)
     detail = str(error).strip() or error.__class__.__name__
-    sandbox_failure = isinstance(error, SandboxError | SandboxDaemonError) or (
+    sandbox_failure = isinstance(error, SandboxError) or (
         isinstance(error, PermissionError) and "blade-agent-daemon" in detail
     )
     detail = _SECRET_VALUE_RE.sub("[redacted]", detail)

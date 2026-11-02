@@ -158,23 +158,23 @@ async def test_capacity_waits_off_event_loop_and_cleans_cancelled_acquire(user_d
 
 @pytest.mark.asyncio
 async def test_capacity_reads_saved_limit_each_time(user_db):
-    from blade_agent.host.sandbox import SandboxResourceLimits
+    from blade_agent.host.sandbox import SessionConcurrencyLimits
     from blade_agent.host.sessions.activity_lease import sandbox_activity, SessionCapacityError
     from blade_agent.server.runtime_sandbox_limits import RuntimeSandboxLimitsStore
 
     for name in ("a", "b"):
         _seed_session(user_db, name)
     store = RuntimeSandboxLimitsStore(user_db)
-    store.save_limits(SandboxResourceLimits(max_active_sessions_per_user=1))
+    store.save_limits(SessionConcurrencyLimits(max_active_sessions_per_user=1))
     def reader():
         return store.load_limits().max_active_sessions_per_user
     async with sandbox_activity(user_db._db_path, "a", reader):
         with pytest.raises(SessionCapacityError):
             async with sandbox_activity(user_db._db_path, "b", reader):
                 pass
-        store.save_limits(SandboxResourceLimits(max_active_sessions_per_user=2))
+        store.save_limits(SessionConcurrencyLimits(max_active_sessions_per_user=2))
         async with sandbox_activity(user_db._db_path, "b", reader):
-            store.save_limits(SandboxResourceLimits(max_active_sessions_per_user=1))
+            store.save_limits(SessionConcurrencyLimits(max_active_sessions_per_user=1))
         with pytest.raises(SessionCapacityError):
             async with sandbox_activity(user_db._db_path, "b", reader):
                 pass

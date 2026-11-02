@@ -119,7 +119,10 @@ COPY mobiled/go.mod mobiled/go.sum ./
 RUN go mod download
 COPY mobiled ./
 RUN GOOS=linux GOARCH="${TARGETARCH}" \
-    go build -trimpath -ldflags "-s -w" -o "/out/blade-mobiled" .
+    go build -trimpath -ldflags "-s -w" -o "/out/blade-mobiled" . && \
+    mkdir -p /out/linux-amd64 /out/linux-arm64 && \
+    GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /out/linux-amd64/blade-mobiled . && \
+    GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /out/linux-arm64/blade-mobiled .
 
 
 FROM ${PYTHON_IMAGE} AS python-build

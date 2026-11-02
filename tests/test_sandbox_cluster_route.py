@@ -97,7 +97,7 @@ def test_expired_route_refreshes_node_generation_and_credential_together(monkeyp
 
 
 @pytest.mark.parametrize("failure", ["http503", "timeout"])
-def test_expired_route_does_not_reuse_old_node_when_authority_fails(monkeypatch, failure):
+def test_expired_route_retains_binding_when_authority_fails(monkeypatch, failure):
     clock = [100.0]
     available = [True]
 
@@ -119,8 +119,59 @@ def test_expired_route_does_not_reuse_old_node_when_authority_fails(monkeypatch,
     assert cluster_route.resolve_sandbox_route("same-user").node_id == "a"
     clock[0] += 3
     available[0] = False
+    before = cluster_route._cache["same-user"][0]
+    assert cluster_route.resolve_sandbox_route("same-user").node_id == "a"
+    assert cluster_route._cache["same-user"][0] == before
     with pytest.raises((httpx.HTTPStatusError, httpx.ReadTimeout)):
-        cluster_route.resolve_sandbox_route("same-user")
+        cluster_route.resolve_sandbox_route("unknown-user")
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 409, 429])
+def test_retained_route_does_not_hide_authoritative_rejection(monkeypatch, status):
+    clock = [100.0]
+    response_status = [200]
+
+    def handler(request):
+        if response_status[0] != 200:
+            return httpx.Response(response_status[0])
+        return httpx.Response(200, json={
+            "nodeId": "a", "generation": 1, "grpcEndpoint": "a:19090",
+            "panelEndpoint": "http://a:9092", "publishHost": "a", "serviceToken": "token-a",
+        })
+
+    monkeypatch.setenv("BLADE_SANDBOX_CLUSTER_URL", "http://os.internal")
+    monkeypatch.setenv("BLADE_OS_SERVICE_TOKEN", "service")
+    monkeypatch.setattr(cluster_route, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(cluster_route, "_client", httpx.Client(transport=httpx.MockTransport(handler)))
+    cluster_route._cache.clear()
+    route = cluster_route.resolve_sandbox_route("owner")
+    clock[0] += 3
+    response_status[0] = status
+    with pytest.raises(httpx.HTTPStatusError):
+        cluster_route.resolve_sandbox_route("owner")
+    assert cluster_route._cache["owner"][1] == route
+
+
+def test_expired_retained_generation_rejects_late_older_reply(monkeypatch):
+    clock = [100.0]
+    generation = [8]
+
+    def handler(request):
+        return httpx.Response(200, json={
+            "nodeId": str(generation[0]), "generation": generation[0],
+            "grpcEndpoint": "a:19090", "panelEndpoint": "http://a:9092",
+            "publishHost": "a", "serviceToken": "token-a",
+        })
+
+    monkeypatch.setenv("BLADE_SANDBOX_CLUSTER_URL", "http://os.internal")
+    monkeypatch.setenv("BLADE_OS_SERVICE_TOKEN", "service")
+    monkeypatch.setattr(cluster_route, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(cluster_route, "_client", httpx.Client(transport=httpx.MockTransport(handler)))
+    cluster_route._cache.clear()
+    route = cluster_route.resolve_sandbox_route("owner")
+    clock[0] += 3600
+    generation[0] = 7
+    assert cluster_route.resolve_sandbox_route("owner") == route
 
 
 def test_prepared_provider_handoff_keeps_actual_transport(monkeypatch):
@@ -161,17 +212,20 @@ def test_cached_provider_detects_changed_placement(monkeypatch):
         BladeSandboxGrpcClient(original.grpc_endpoint, original.service_token),
         user_id="local-user", sandbox_user_id="oauth-user", route=original,
     )
-    subjects = []
+    cluster_route._cache.clear()
+    cluster_route._cache["oauth-user"] = (0, original)
 
-    def resolve(subject):
-        subjects.append(subject)
-        return original
+    def unexpected_lookup(*args):
+        raise AssertionError("prepared binding check contacted control")
 
-    monkeypatch.setattr(cluster_route, "resolve_sandbox_route", resolve)
+    monkeypatch.setattr(cluster_route, "resolve_sandbox_route", unexpected_lookup)
     assert provider.binding_is_current()
-    monkeypatch.setattr(cluster_route, "resolve_sandbox_route", lambda _: replace(original, generation=2))
+    cluster_route._cache["oauth-user"] = (0, replace(original, generation=2))
     assert not provider.binding_is_current()
-    assert subjects == ["oauth-user"]
+    cluster_route._cache.clear()
+    assert provider.binding_is_current(), "eviction is not a placement revocation"
+    cluster_route._cache["oauth-user"] = (0, replace(original, generation=0))
+    assert provider.binding_is_current(), "older retained data cannot revoke a newer instance"
     # An already prepared operation still hands off its actual original transport.
     assert provider.runner_route["generation"] == 1
 
@@ -196,7 +250,7 @@ async def test_grpc_cleanup_from_placement_thread_uses_channel_owner_loop():
     assert client._channel is None
 
 
-def test_route_cache_is_bounded_and_expires_other_users(monkeypatch):
+def test_route_cache_bounds_retained_bindings_independently_of_freshness(monkeypatch):
     clock = [100.0]
     calls = []
 
@@ -219,7 +273,7 @@ def test_route_cache_is_bounded_and_expires_other_users(monkeypatch):
     assert len(calls) == 4
     clock[0] += 3
     cluster_route.resolve_sandbox_route("fresh")
-    assert list(cluster_route._cache) == ["fresh"]
+    assert list(cluster_route._cache) == ["a", "fresh"]
 
 
 def test_late_route_reply_does_not_replace_newer_cached_generation(monkeypatch):
@@ -437,3 +491,57 @@ def test_shared_lookup_real_http_outcome(monkeypatch, producer_timeout):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+@pytest.mark.process
+def test_restarted_ba_without_retained_route_fails_closed(monkeypatch):
+    """A fresh process cannot turn another worker's old cache into authority."""
+    import os
+    import subprocess
+    import sys
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    calls = []
+
+    class UnavailableControl(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            calls.append(self.path)
+            self.send_response(503)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), UnavailableControl)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    user = "restart-known-user"
+    route = cluster_route.SandboxRoute("old-node", 1, "old-node:19090", "http://old-node:9092", "old-node", "qa-node-token")
+    monkeypatch.setenv("BLADE_SANDBOX_CLUSTER_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("BLADE_OS_SERVICE_TOKEN", "qa-routing-token")
+    monkeypatch.setenv("BLADE_SERVICE_SANDBOX_URL", "127.0.0.1:1")
+    with cluster_route._lock:
+        cluster_route._cache[user] = (time.monotonic() + 60, route)
+    try:
+        assert cluster_route.resolve_sandbox_route(user) == route
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+        result = subprocess.run([sys.executable, "-c", """
+import httpx
+from blade_agent.host.sandbox.cluster_route import resolve_sandbox_route
+try:
+    resolve_sandbox_route('restart-known-user')
+except httpx.HTTPStatusError as error:
+    assert error.response.status_code == 503
+else:
+    raise AssertionError('fresh process followed an unverified fallback')
+"""], env=env, capture_output=True, text=True, timeout=15)
+        assert result.returncode == 0, result.stderr
+        assert len(calls) == 1
+    finally:
+        with cluster_route._lock:
+            cluster_route._cache.pop(user, None)
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

@@ -45,8 +45,7 @@ from ._engine_helpers import (
     prepare_builtin_skill_mount,
 )
 from .network_env import NetworkEnvMonitor
-from .sandbox import SandboxResourceLimits
-from .sandbox.io_limits import SandboxIOLimits
+from .sandbox import SessionConcurrencyLimits
 from .worker_roles import prepare_once, sources_fingerprint
 from ._engine_memory import EngineMemoryMixin
 from ._engine_model_config import EngineModelConfigMixin
@@ -163,8 +162,7 @@ class Engine(
         self._user_profile_provider = user_profile_provider
         self._project_title_callbacks = project_title_callbacks
         self._user_profile_subject_resolver: Callable[[str], str | None] | None = None
-        self._sandbox_limits = SandboxResourceLimits()
-        self._sandbox_io_limits_reader: Callable[[], SandboxIOLimits | None] | None = None
+        self._session_concurrency_limits = SessionConcurrencyLimits()
         self._event_handler = event_handler
         self._default_model_resolver: Callable[[str], str | None] | None = None
         self._session_model_resolver: Callable[[str, str | None], str] | None = None
@@ -281,7 +279,6 @@ class Engine(
         self._plan_trackers: dict[str, Any] = {}
         self._active_registry_tokens: dict[str, str] = {}
         self._runner = runner
-        self._runner_daemon_token_resolver: Callable[[str], str] | None = None
         self._tool_registry = tool_registry or ToolRegistry()
         mark_stage("tool_registry")
         self._memory_store = memory_store
@@ -509,22 +506,12 @@ class Engine(
         return self._config.model
 
     @property
-    def sandbox_limits(self) -> SandboxResourceLimits:
-        return self._sandbox_limits
+    def session_concurrency_limits(self) -> SessionConcurrencyLimits:
+        return self._session_concurrency_limits
 
-    def apply_sandbox_limits(self, limits: SandboxResourceLimits) -> None:
-        """管理员保存「设置 → 运行时」的沙盒资源上限后调用。
-
-        对新建的沙盒立即生效；已经在跑的持久容器会在下次复用时被
-        ``_ensure_persistent_resource_limits`` 补齐，不需要重启后端。
-        """
-        self._sandbox_limits = limits
-
-    def set_sandbox_io_limits_reader(
-        self, reader: Callable[[], SandboxIOLimits | None]
-    ) -> None:
-        """Read current persisted IO policy across workers; invoked off the event loop."""
-        self._sandbox_io_limits_reader = reader
+    def apply_session_concurrency_limits(self, limits: SessionConcurrencyLimits) -> None:
+        """Apply BA session admission limits without changing running sandboxes."""
+        self._session_concurrency_limits = limits
 
     async def run_self_test(self) -> dict[str, Any]:
         from .self_test import run_engine_self_test

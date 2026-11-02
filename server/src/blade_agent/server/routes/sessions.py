@@ -421,10 +421,22 @@ async def _sandbox_listeners(session_id: str) -> tuple[PortListener, ...]:
     return listeners
 
 
-def _port_lease_url(port: int, preview_path: str | None, session_id: str) -> str | None:
+def _session_preview_origin(session_id: str) -> str:
+    # Read the browser's stored origin, never the sandbox CLI request's Host.
+    # Sync consumers run in a threadpool; async callers use to_thread below.
+    if app_domain.app_domain() or app_domain.sandbox_preview_origin():
+        return ""
+    if not (os.environ.get("BLADE_SANDBOX_CLUSTER_URL") or os.environ.get("BLADE_SERVICE_SANDBOX_URL")):
+        return ""
+    from blade_agent.host.orchestrator.port_context import build_access_origin
+
+    return build_access_origin(get_session_access_host_store().get(session_id))
+
+
+def _port_lease_url(port: int, preview_path: str | None, session_id: str, *, request_origin: str = "") -> str | None:
     if preview_path is None:
         return None
-    return app_domain.sandbox_port_preview_url(port, session_id, preview_path)
+    return app_domain.sandbox_port_preview_url(port, session_id, preview_path, request_origin=request_origin)
 
 
 def _allowed_preview_ports(session_id: str, session) -> set[int]:  # noqa: ANN001
@@ -442,8 +454,8 @@ def _allowed_preview_ports(session_id: str, session) -> set[int]:  # noqa: ANN00
     }
 
 
-def _preview_probe_port(parsed) -> int | None:  # noqa: ANN001
-    domain_port = app_domain.sandbox_port_from_url(parsed.geturl())
+def _preview_probe_port(parsed, *, request_origin: str = "") -> int | None:  # noqa: ANN001
+    domain_port = app_domain.sandbox_port_from_url(parsed.geturl(), request_origin=request_origin)
     if domain_port is not None:
         return domain_port
     if parsed.port is not None:
@@ -472,6 +484,7 @@ def _session_port_payload(
         runtime_user_id=runtime_user_id,
     )
     leases_by_port = {lease.host_port: lease for lease in leases}
+    origin = _session_preview_origin(session_id)
     ports: list[dict[str, Any]] = []
     for binding in bindings:
         port = binding.host_port
@@ -489,13 +502,13 @@ def _session_port_payload(
         else:
             state = "available"
         preview_url = (
-            _port_lease_url(port, lease.preview_path, session_id)
+            _port_lease_url(port, lease.preview_path, session_id, request_origin=origin)
             if current_scope and lease
             else None
         )
         access_url = None
         if current_scope:
-            access_url = preview_url or app_domain.sandbox_port_url(port, session_id)
+            access_url = preview_url or app_domain.sandbox_port_url(port, session_id, request_origin=origin)
         ports.append(
             {
                 "port": port,
@@ -506,7 +519,7 @@ def _session_port_payload(
                 ),
                 "preview_url": preview_url,
                 "access_url": access_url,
-                "via_gateway": app_domain.is_sandbox_port_gateway_url(access_url),
+                "via_gateway": app_domain.is_sandbox_port_gateway_url(access_url, request_origin=origin),
             }
         )
     return {
@@ -1553,7 +1566,8 @@ async def acquire_session_port(
             409,
             "没有可安全分配的端口；请停止不再使用的服务并归还它的端口后重试",
         ) from exc
-    access_url = app_domain.sandbox_port_url(lease.host_port, session_id)
+    origin = await asyncio.to_thread(_session_preview_origin, session_id)
+    access_url = app_domain.sandbox_port_url(lease.host_port, session_id, request_origin=origin)
     if access_url is None:
         access_host = await asyncio.to_thread(
             lambda: get_session_access_host_store().get(session_id)
@@ -1590,7 +1604,7 @@ async def acquire_session_port(
     return {
         "port": lease.host_port,
         "access_url": access_url,
-        "via_gateway": app_domain.is_sandbox_port_gateway_url(access_url),
+        "via_gateway": app_domain.is_sandbox_port_gateway_url(access_url, request_origin=origin),
         "local_url": local_url,
         "held_ports": held,
         "message": message,
@@ -1660,7 +1674,8 @@ async def register_session_preview(
     session = await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
     preview_url = body.url.strip()
     parsed = urlparse(preview_url)
-    domain_port = app_domain.sandbox_port_from_url(preview_url)
+    origin = await asyncio.to_thread(_session_preview_origin, session_id)
+    domain_port = app_domain.sandbox_port_from_url(preview_url, request_origin=origin)
     if domain_port is not None:
         if parsed.scheme not in {"http", "https"}:
             raise HTTPException(400, "预览地址必须包含 http(s) 协议")
@@ -1681,7 +1696,7 @@ async def register_session_preview(
     if port not in _session_host_ports(session_id):
         raise HTTPException(403, "只能登记当前用户可用的预览端口")
     try:
-        app_path = app_domain.sandbox_port_local_path(preview_url, session_id, port)
+        app_path = app_domain.sandbox_port_local_path(preview_url, session_id, port, request_origin=origin)
     except ValueError as exc:
         raise HTTPException(400, "无效的会话预览地址") from exc
     normalized_url = parsed._replace(
@@ -1718,7 +1733,7 @@ async def register_session_preview(
         )
         if lease is None:
             raise HTTPException(409, "请先调用平台 ports.acquire 申请这个端口")
-        normalized_url = _port_lease_url(port, preview_path, session_id)
+        normalized_url = _port_lease_url(port, preview_path, session_id, request_origin=origin)
         assert normalized_url is not None
     else:
         engine.session_manager.write_preview_url(session_id, normalized_url)
@@ -1980,7 +1995,7 @@ async def delete_session_owned(
 async def _close_session_browser_tabs(session_id: str, user_id: str) -> None:
     """删除会话时关闭其沙盒浏览器标签组（尽力而为，失败静默不阻塞删除）。"""
     try:
-        from blade_agent.host.sandbox._docker_browserd import BrowserdDormant
+        from blade_agent.host.sandbox.browser_state import BrowserdDormant
         from blade_agent.host.sandbox._bss_mirror import mirror_target
 
         engine = get_engine()
@@ -1997,8 +2012,6 @@ async def _close_session_browser_tabs(session_id: str, user_id: str) -> None:
             return
         base, headers = mirror_target("browser", provider._sandbox_user_id, binding=provider.runner_route)
         q = f"session={quote(session_id, safe='')}"
-        if endpoint.token:
-            headers["X-Browserd-Token"] = endpoint.token
         async with internal_async_client(timeout=5.0) as client:
             resp = await client.get(f"{base}/tabs?{q}", headers=headers)
             tabs = (resp.json() or {}).get("data") or []
@@ -2368,8 +2381,9 @@ def probe_session_url(
     if session.solution_id != "app-dev" and session.user_id != user_id:
         raise HTTPException(403, "只有会话属主可以检测这个访问地址")
     parsed = urlparse(url)
+    origin = _session_preview_origin(session_id)
     try:
-        port = _preview_probe_port(parsed)
+        port = _preview_probe_port(parsed, request_origin=origin)
     except ValueError as exc:
         raise HTTPException(400, "无效的访问地址") from exc
     if parsed.scheme not in {"http", "https"} or port is None:
@@ -2378,7 +2392,7 @@ def probe_session_url(
         raise HTTPException(400, "无效的访问地址")
 
     try:
-        path = app_domain.sandbox_port_local_path(url, session_id, port)
+        path = app_domain.sandbox_port_local_path(url, session_id, port, request_origin=origin)
     except ValueError as exc:
         raise HTTPException(400, "无效的会话预览地址") from exc
     if parsed.query:

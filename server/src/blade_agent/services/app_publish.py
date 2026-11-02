@@ -27,7 +27,7 @@ from dockerfile_parse import DockerfileParser
 from blade_agent.host import app_domain
 from blade_agent.host.agent_board import AgentBoardProject, AgentBoardStore
 from blade_agent.host.deploy import DeployRecord
-from blade_agent.host.deploy.manager import DeployStatus
+from blade_agent.host.deploy import DeployStatus
 from blade_agent.host.llm.config import EngineConfig
 from blade_agent.host.service_endpoints import public_service_url
 
@@ -1468,14 +1468,12 @@ class PublishService:
         self,
         *,
         engine: Any,
-        deploy_manager: Any | None = None,
         blade_os_client: BladeOsClient | None = None,
         agent_board_store: AgentBoardStore | None = None,
         public_host: str = "{HOST}",
         reconcile_grace_seconds: float = 300.0,
     ) -> None:
         self._engine = engine
-        self._deploy_manager = deploy_manager
         self._blade_os_client = blade_os_client or BladeOsClient()
         self._agent_board_store = agent_board_store
         self._public_host = public_host

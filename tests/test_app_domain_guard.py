@@ -219,3 +219,10 @@ def _wraps(app: object, wrapper: type) -> bool:
             return True
         current = getattr(current, "app", None)
     return False
+
+
+def test_box_preview_origin_isolated_from_platform_cookie(monkeypatch):
+    client = _make_client(monkeypatch, None)
+    assert _get(client, host="localhost:8020", origin="http://localhost:21000")["cookie"] is None
+    assert _get(client, host="localhost:21000", origin="http://localhost:21000")["cookie"] == "blade_session=secret"
+    assert _get(client, host="localhost:8020", origin="http://localhost:21000", authorization="Bearer explicit")["authorization"] == "Bearer explicit"

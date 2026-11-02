@@ -14,7 +14,7 @@ import random
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, StrictInt
 
-from blade_agent.host.deploy.manager import DEPLOY_PORT_END, DEPLOY_PORT_START, _is_port_available
+from blade_agent.host.deploy.ports import DEPLOY_PORT_END, DEPLOY_PORT_START, _is_port_available
 from blade_agent.host.llm.config import EngineConfig
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_current_auth, get_publish_service

@@ -12,7 +12,7 @@ import shutil
 import string
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Iterable
 
 import yaml
 
@@ -23,7 +23,6 @@ from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.core.tracing import TRACE_SOURCE_HEADER, build_trace_headers, extract_trace_context
 
 from ._checkpoint_helpers import CheckpointHelperMixin
-from .network_env import NetworkEnv, resolve_registry
 from .orchestrator import load_tasks_from_plan_yaml
 from .orchestrator.chat_history import (
     _emit_and_persist_tool_bridge,
@@ -31,8 +30,6 @@ from .orchestrator.chat_history import (
     normalize_runtime_entry_in_place,
     with_persisted_tool_display_names,
 )
-from .sandbox import SandboxConfig, SandboxResourceLimits
-from .sandbox.io_limits import SandboxIOLimits
 from .sessions.compaction.token_budget import estimate_tokens
 from .sessions.session_stats import fold_session_stats, load_session_stats_snapshot
 
@@ -106,41 +103,6 @@ def _with_parent_fork_tool_call_id(
     enriched_message["_parent_fork_tool_call_id"] = parent_id
     enriched["message"] = enriched_message
     return enriched
-
-
-def build_sandbox_config(
-    host_config: Any,
-    *,
-    network_env: NetworkEnv | None = None,
-    limits: SandboxResourceLimits | None = None,
-    io_limits_provider: Callable[[], SandboxIOLimits | None] | None = None,
-) -> SandboxConfig:
-    """`limits` 是管理员在「设置 → 运行时」里配的资源上限；None 表示用内置默认值。"""
-    limits = limits or SandboxResourceLimits()
-    configured_pip = getattr(host_config, "sandbox_pip_index_url", "")
-    configured_npm = getattr(host_config, "sandbox_npm_config_registry", "")
-    if network_env is not None:
-        configured_pip, configured_npm = resolve_registry(
-            configured_pip=configured_pip,
-            configured_npm=configured_npm,
-            network_env=network_env,
-        )
-    return SandboxConfig(
-        io_limits=limits.io_limits,
-        io_limits_provider=io_limits_provider,
-        image=host_config.sandbox_image,
-        pip_index_url=configured_pip,
-        npm_config_registry=configured_npm,
-        max_pipe_capture_bytes=host_config.sandbox_max_pipe_capture_bytes,
-        daemon_enabled=getattr(host_config, "sandbox_daemon_enabled", False),
-        temp_mem_limit=limits.temp_mem_limit,
-        temp_storage_size=limits.temp_storage_size,
-        persistent_mem_limit=limits.persistent_mem_limit,
-        persistent_storage_size=limits.persistent_storage_size,
-        pids_limit=limits.pids_limit,
-        cpu_limit_max_cores=limits.cpu_limit_max_cores,
-        browser_seccomp=getattr(host_config, "sandbox_browser_seccomp", "unconfined"),
-    )
 
 
 def _llm_visible_message(message: dict[str, Any]) -> dict[str, Any]:

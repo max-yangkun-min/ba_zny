@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-func TestPlacementCacheBoundsHistoryAndPurgesOtherExpiredUsers(t *testing.T) {
+func TestPlacementCacheBoundsHistoryAndRetainsExpiredBindings(t *testing.T) {
 	cache := newRouteCache(2)
 	now := time.Now()
 	cache.put("a", Route{NodeID: "a", Generation: 1}, now)
@@ -21,8 +21,14 @@ func TestPlacementCacheBoundsHistoryAndPurgesOtherExpiredUsers(t *testing.T) {
 		t.Fatal("unbounded cache bookkeeping")
 	}
 	cache.get("never-seen", now.Add(3*time.Second))
-	if len(cache.values) != 0 || cache.order.Len() != 0 {
-		t.Fatal("unvisited expired users were retained")
+	if _, fresh := cache.get("b", now.Add(3*time.Second)); fresh {
+		t.Fatal("retained binding incorrectly treated as fresh")
+	}
+	if retained, ok := cache.retained("b"); !ok || retained.NodeID != "b" {
+		t.Fatal("freshness expiry erased a retained binding")
+	}
+	if len(cache.values) != 2 || cache.order.Len() != 2 {
+		t.Fatal("retained bindings exceeded capacity")
 	}
 }
 

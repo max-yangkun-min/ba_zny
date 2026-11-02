@@ -44,11 +44,10 @@ func requestHost(r *http.Request) string {
 }
 
 func isAppOriginToPlatform(origin, targetHost string) bool {
-	originHost := hostFromHeader(origin)
-	if !isAppHost(originHost) {
+	if !isAppAddress(origin) {
 		return false
 	}
-	return !isAppHost(hostFromHeader(targetHost))
+	return !isAppAddress(targetHost)
 }
 
 func hostFromHeader(value string) string {
@@ -70,7 +69,22 @@ func hostFromHeader(value string) string {
 // application page (sandbox preview or published app) rather than on one of
 // the platform's own hosts.
 func IsAppHostRequest(r *http.Request) bool {
-	return isAppHost(hostFromHeader(r.Host))
+	return isAppAddress(r.Host)
+}
+
+func isAppAddress(value string) bool {
+	if isAppHost(hostFromHeader(value)) {
+		return true
+	}
+	if !strings.Contains(value, "://") {
+		value = "//" + value
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Hostname() == "" {
+		return false
+	}
+	port, err := strconv.Atoi(parsed.Port())
+	return err == nil && port >= 21000 && port <= 25000
 }
 
 func isAppHost(host string) bool {
@@ -104,6 +118,9 @@ func isAppLabel(label string) bool {
 	}
 	return shortIDPattern.MatchString(label)
 }
+
+// HasPreviewDomain uses the same domain parser as application-origin checks.
+func HasPreviewDomain() bool { return configuredDomainHost(os.Getenv("BLADE_APP_DOMAIN")) != "" }
 
 func configuredAppDomainHosts() []string {
 	primary := configuredDomainHost(os.Getenv("BLADE_APP_DOMAIN"))

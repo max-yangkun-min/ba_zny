@@ -19,8 +19,6 @@ dependencies = [
     "websockets>=12.0",
     "python-socks>=2.5.0",
     "sentry-sdk[fastapi]>=2.0.0",
-    "docker>=7.0.0",
-    "python-on-whales>=0.70.0",
     # 部署流程的 Dockerfile FROM/COPY--from/RUN--mount=from 校验用它解析
     # Dockerfile（续行、# escape=/# syntax= parser directive、ARG 替换与
     # 作用域都交给这个成熟库处理，不再手写正则复刻 Docker 语法规范）。

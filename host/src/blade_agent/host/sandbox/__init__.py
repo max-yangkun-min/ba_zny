@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from .local import DEFAULT_MAX_PIPE_CAPTURE_BYTES, LocalSandboxProvider
 from .protocol import (
     BackgroundProvider,
@@ -14,58 +12,30 @@ from .protocol import (
 )
 from .sandbox import Sandbox
 
-if TYPE_CHECKING:
-    from .docker import (
-        DockerSandboxProvider,
-        SandboxCommError,
-        SandboxConfig,
-        SandboxCreateError,
-        SandboxError,
-        SandboxResourceLimits,
-    )
+from .models import (
+    ResetResult,
+    RestartResult,
+    UpgradeResult,
+    SandboxCommError,
+    SandboxCreateError,
+    SandboxError,
+    SessionConcurrencyLimits,
+)
 
 __all__ = [
     "DEFAULT_MAX_PIPE_CAPTURE_BYTES",
-    "DepsInstallProvider",
     "BackgroundProvider",
-    "DockerSandboxProvider",
+    "DepsInstallProvider",
     "LocalSandboxProvider",
     "Sandbox",
     "SandboxCommError",
-    "SandboxConfig",
     "SandboxCreateError",
     "SandboxError",
     "SandboxExecChunk",
-    "SandboxResourceLimits",
     "SandboxProvider",
+    "SessionConcurrencyLimits",
     "StreamingProvider",
+    "ResetResult",
+    "RestartResult",
+    "UpgradeResult",
 ]
-
-
-def __getattr__(name: str):
-    if name in {
-        "DockerSandboxProvider",
-        "SandboxCommError",
-        "SandboxConfig",
-        "SandboxCreateError",
-        "SandboxError",
-        "SandboxResourceLimits",
-    }:
-        from .docker import (
-            DockerSandboxProvider,
-            SandboxCommError,
-            SandboxConfig,
-            SandboxCreateError,
-            SandboxError,
-            SandboxResourceLimits,
-        )
-
-        return {
-            "DockerSandboxProvider": DockerSandboxProvider,
-            "SandboxCommError": SandboxCommError,
-            "SandboxConfig": SandboxConfig,
-            "SandboxCreateError": SandboxCreateError,
-            "SandboxError": SandboxError,
-            "SandboxResourceLimits": SandboxResourceLimits,
-        }[name]
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

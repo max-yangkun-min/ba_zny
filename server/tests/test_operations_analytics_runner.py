@@ -71,6 +71,10 @@ class _Provider:
     async def stop(self) -> None:
         self.stopped = True
 
+    async def stop_existing_temporary(self) -> None:
+        # Guarded delete may recover an existing task on another worker.
+        await self.stop()
+
 
 class _Runtime:
     def __init__(self) -> None:

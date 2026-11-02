@@ -1,12 +1,14 @@
 package tools
 
 import (
-	"bufio"
 	"context"
-	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
+	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
+	"google.golang.org/grpc"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,60 +18,43 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
-func TestCommandToolsShareBoundedTCPExecution(t *testing.T) {
+type outputLimitBSS struct {
+	bsspb.UnimplementedExecServiceServer
+}
+
+func (*outputLimitBSS) RunCommand(_ context.Context, r *bsspb.RunCommandRequest) (*bsspb.RunCommandResponse, error) {
+	return &bsspb.RunCommandResponse{DaemonAvailable: true, Output: strings.Repeat("x", 256*1024)}, nil
+}
+func TestCommandToolsShareBoundedBSSExecution(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		conn, err := listener.Accept()
-		if err != nil {
+	server := grpc.NewServer()
+	bsspb.RegisterExecServiceServer(server, &outputLimitBSS{})
+	go server.Serve(listener)
+	defer server.Stop()
+	t.Cleanup(sandboxcluster.CloseConnections)
+	ss := serverapi.SandboxServiceSpec{UserID: "alice"}
+	spec := serverapi.RunSpec{SessionID: "s1", UserID: "alice", SandboxServiceSpec: &ss, CWD: "/workspace", BgHostRoot: filepath.Join(t.TempDir(), "bg_logs"), BgContainerRoot: "/var/blade/bg"}
+	key := make([]byte, 32)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/runner/prepare-sandbox" {
+			http.NotFound(w, r)
 			return
 		}
-		defer conn.Close()
-		scanner := bufio.NewScanner(conn)
-		for scanner.Scan() {
-			var request struct {
-				ID, Method string
-				Params     map[string]any
-			}
-			if err := json.Unmarshal(scanner.Bytes(), &request); err != nil {
-				t.Error(err)
-				return
-			}
-			write := func(frame map[string]any) bool {
-				frame["id"] = request.ID
-				data, _ := json.Marshal(frame)
-				var header [4]byte
-				binary.BigEndian.PutUint32(header[:], uint32(len(data)))
-				_, err := conn.Write(append(header[:], data...))
-				return err == nil
-			}
-			if request.Method == "execute_command" {
-				if request.Params["max_output_bytes"] != float64(100*1024) {
-					t.Errorf("missing execution cap: %v", request.Params["max_output_bytes"])
-				}
-				for range 32 {
-					if !write(map[string]any{"type": "output", "data_base64": base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 8192)))}) {
-						return
-					}
-				}
-			}
-			if !write(map[string]any{"type": "result", "ok": true, "result": map[string]any{"exit_code": 0}}) {
-				return
-			}
-		}
-	}()
-	spec := serverapi.RunSpec{SessionID: "s1", UserID: "alice", ContainerID: "fixture",
-		SandboxAddress: listener.Addr().String(), CWD: "/workspace", BgHostRoot: filepath.Join(t.TempDir(), "bg_logs"), BgContainerRoot: "/var/blade/bg"}
-	exec, err := execution.Open(context.Background(), spec, nil, make([]byte, 32))
+		json.NewEncoder(w).Encode(serverapi.PreparedSandbox{ContainerID: "fixture", Spec: ss, Route: sandboxcluster.Route{GRPCEndpoint: listener.Addr().String(), ServiceToken: "fixture-node-token"}})
+	}))
+	defer gateway.Close()
+	api, err := serverapi.New(gateway.URL, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { exec.Close(); <-done }()
+	exec, err := execution.Open(spec, api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exec.Close()
 	d := &Dispatcher{spec: spec, execution: exec, workspace: t.TempDir()}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

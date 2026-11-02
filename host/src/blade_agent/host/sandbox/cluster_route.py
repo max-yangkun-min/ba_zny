@@ -39,21 +39,30 @@ _CACHE_SECONDS = 2.0
 
 
 
-def _purge_expired(now: float) -> None:
-    # Fixed TTL and insertion order allow amortized O(1) expiry, without a timer.
-    while _cache:
-        key = next(iter(_cache))
-        if _cache[key][0] > now:
-            break
-        _cache.popitem(last=False)
+def binding_is_current(user_id: str, route: SandboxRoute) -> bool:
+    """Compare known bindings locally; TTL expiry is not an ownership change.
+
+    The node checks actual ownership/runtime authority on data operations. A
+    cache eviction cannot revoke a prepared instance, and this hot-path check
+    must not add a control-plane request to every session operation.
+    """
+    with _lock:
+        cached = _cache.get(user_id)
+        return cached is None or cached[1].generation < route.generation or cached[1] == route
+
+
+def _control_unavailable(exc: BaseException) -> bool:
+    return isinstance(exc, httpx.TransportError) or (
+        isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500
+    )
 
 
 def resolve_sandbox_route(user_id: str) -> SandboxRoute | None:
     """Return None only for the old single-node configuration.
 
-    A configured control plane must answer successfully. Never fall back to
-    the legacy BSS target when placement is unavailable: that would let two
-    nodes create a sandbox for the same user.
+    A previous binding can survive a control-plane outage; it is routing data,
+    never permission to execute. The target node must still authorize it.
+    Unknown users never fall back to the single-node configuration.
     """
     base = os.environ.get("BLADE_SANDBOX_CLUSTER_URL", "").strip().rstrip("/")
     if not base:
@@ -63,7 +72,6 @@ def resolve_sandbox_route(user_id: str) -> SandboxRoute | None:
         raise RuntimeError("BSS cluster routing requires BLADE_OS_SERVICE_TOKEN")
     with _lock:
         now = time.monotonic()
-        _purge_expired(now)
         cached = _cache.get(user_id)
         if cached and cached[0] > now:
             return cached[1]
@@ -77,10 +85,19 @@ def resolve_sandbox_route(user_id: str) -> SandboxRoute | None:
         # wait budget could fail followers while the same request succeeds.
         return pending.result()
     try:
-        route = _fetch_route(user_id, base, token)
+        try:
+            route = _fetch_route(user_id, base, token)
+        except (httpx.TransportError, httpx.HTTPStatusError) as exc:
+            with _lock:
+                retained = _cache.get(user_id)
+            if not _control_unavailable(exc) or retained is None:
+                raise
+            # Preserve the original freshness timestamp. An outage does not
+            # renew this route or grant authority, and never replays a command.
+            pending.set_result(retained[1])
+            return retained[1]
         with _lock:
             now = time.monotonic()
-            _purge_expired(now)
             previous = _cache.get(user_id)
             if previous and previous[1].generation > route.generation:
                 route = previous[1]

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestConcurrentKeyCreationAndDaemonSeparation(t *testing.T) {
+func TestConcurrentKeyCreation(t *testing.T) {
 	root := t.TempDir()
 	var wg sync.WaitGroup
 	keys := make(chan []byte, 16)
@@ -36,10 +36,5 @@ func TestConcurrentKeyCreationAndDaemonSeparation(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Join(root, fileName)); err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("key mode: %v, %v", info, err)
-	}
-	a, _ := DaemonToken(first, "container-a")
-	b, _ := DaemonToken(first, "container-b")
-	if a == b || a == "" || b == "" {
-		t.Fatal("daemon tokens must be container-specific")
 	}
 }

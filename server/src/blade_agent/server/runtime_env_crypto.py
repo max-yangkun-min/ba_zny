@@ -5,8 +5,6 @@ Standard base64(nonce || AES-GCM ciphertext || tag); credentials stay in memory.
 
 import base64
 import json
-import hashlib
-import hmac
 import os
 
 from cryptography.hazmat.primitives import hashes
@@ -33,13 +31,6 @@ def _aad(session_id: str, run_id: str) -> bytes:
                           ("\u2028", "\\u2028"), ("\u2029", "\\u2029")):
         value = value.replace(char, escaped)
     return value.encode()
-
-
-def derive_daemon_token(key: bytes, container_id: str) -> str:
-    """Match serviceauth.DaemonToken without exposing the shared service key."""
-    if len(key) != 32 or not container_id:
-        raise ValueError("service key and container ID are required")
-    return hmac.new(key, container_id.encode(), hashlib.sha256).hexdigest()
 
 
 def encrypt_runtime_secrets(

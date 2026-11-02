@@ -181,7 +181,7 @@ describe("普通设置的配置归属", () => {
     expect(document.body.textContent).not.toContain("Blade Agent 服务地址")
     expect(document.body.querySelector("#backend-url-input")).toBeNull()
     expect(document.body.textContent).toContain("Blade Browser Agent")
-    expect(document.body.textContent).not.toContain("沙盒资源限制")
+    expect(document.body.textContent).not.toContain("会话并发限制")
   })
 
   it("关于页只保留个人工具和运行环境信息", () => {

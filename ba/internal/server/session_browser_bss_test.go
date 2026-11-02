@@ -41,12 +41,11 @@ func (b *browserBSSFixture) lookup(ctx context.Context, input *bsspb.EnsureRunni
 		return nil, status.Error(codes.NotFound, "missing")
 	case 2:
 		return &bsspb.EnsureRunningResponse{ContainerId: "existing", Status: "stopped"}, nil
-	case 3:
-		return &bsspb.EnsureRunningResponse{ContainerId: "existing", Status: "running"}, nil
 	case 4:
 		return nil, status.Error(codes.Unavailable, "unavailable")
 	}
-	return &bsspb.EnsureRunningResponse{ContainerId: "container-a", Status: "running", BrowserdHostPort: 9223}, nil
+	// Unix socket sandboxes deliberately have no browserd host port.
+	return &bsspb.EnsureRunningResponse{ContainerId: "container-a", Status: "running"}, nil
 }
 func (b *browserBSSFixture) ReadFile(input *bsspb.ReadFileRequest, stream grpc.ServerStreamingServer[bsspb.ReadFileChunk]) error {
 	b.reads.Add(1)
@@ -144,7 +143,7 @@ func TestBrowserBSSUsesReadOnlyLookupAndSamePlacement(t *testing.T) {
 	for _, tc := range []struct {
 		mode   int32
 		status int
-	}{{1, 410}, {2, 410}, {3, 503}, {4, 503}} {
+	}{{1, 410}, {2, 410}, {4, 503}} {
 		bss.mode.Store(tc.mode)
 		if code, _, body := f.request(t, "GET", "/api/sessions/owned/browser/health", "owner", ""); code != tc.status {
 			t.Fatalf("mode %d: %d %s", tc.mode, code, body)

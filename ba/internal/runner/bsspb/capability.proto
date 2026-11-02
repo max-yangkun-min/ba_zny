@@ -1,0 +1,76 @@
+// Contract source: blade-sandbox-service/api/services/capability/v1/capability.proto.
+// This copy changes only go_package for the BA client.
+syntax = "proto3";
+package blade.sandbox.v1;
+option go_package = "github.com/blade-hq/blade-agent/ba/internal/runner/bsspb;bsspb";
+
+// One authenticated business session, bound once to a sandbox instance. This is
+// not a general TCP tunnel: the client cannot choose addresses, sockets or tokens.
+service CapabilityService {
+  rpc OpenRuntime(stream RuntimeRequest) returns (stream RuntimeEvent);
+}
+
+enum RuntimeSandboxKind {
+  RUNTIME_SANDBOX_KIND_UNSPECIFIED = 0;
+  RUNTIME_SANDBOX_KIND_DEFAULT = 1;
+  RUNTIME_SANDBOX_KIND_TEMPORARY = 2;
+}
+
+message RuntimeOpen {
+  uint32 protocol_version = 1;
+  string user_id = 2;
+  string container_id = 3;
+  string node_id = 4;
+  int64 generation = 5;
+  RuntimeSandboxKind sandbox_type = 6;
+  string task_id = 7;
+}
+
+enum RuntimeMethod {
+  RUNTIME_METHOD_UNSPECIFIED = 0;
+  RUNTIME_METHOD_PING = 1;
+  RUNTIME_METHOD_PREPARE_EXECUTION = 2;
+  RUNTIME_METHOD_EXECUTE_COMMAND = 3;
+  RUNTIME_METHOD_CANCEL_EXECUTION = 4;
+  RUNTIME_METHOD_READ_FILE = 5;
+  RUNTIME_METHOD_READ_TEXT = 6;
+  RUNTIME_METHOD_READ_FILE_CHUNK = 7;
+  RUNTIME_METHOD_LIST_DIR = 8;
+  RUNTIME_METHOD_PATH_INFO = 9;
+  RUNTIME_METHOD_BEGIN_FILE_WRITE = 10;
+  RUNTIME_METHOD_WRITE_FILE_CHUNK = 11;
+  RUNTIME_METHOD_COMMIT_FILE_WRITE = 12;
+  RUNTIME_METHOD_ABORT_FILE_WRITE = 13;
+  RUNTIME_METHOD_MCP_STDIO_OPEN = 14;
+  RUNTIME_METHOD_MCP_STDIO_WRITE = 15;
+  RUNTIME_METHOD_MCP_STDIO_CLOSE = 16;
+}
+
+message RuntimeCall {
+  string request_id = 1;
+  RuntimeMethod method = 2;
+  bytes params_json = 3; // Max 1 MiB; chunk package/file uploads with existing methods.
+}
+
+message RuntimeRequest {
+  oneof message {
+    RuntimeOpen open = 1; // Exactly the first message.
+    RuntimeCall call = 2;
+  }
+}
+
+message RuntimeReady {
+  RuntimeOpen binding = 1; // Confirmed binding; no private component credentials.
+}
+
+message RuntimeFragment {
+  bytes data = 1; // <=64 KiB; reconstruct at most one 8 MiB framed JSON response.
+  bool end = 2;
+}
+
+message RuntimeEvent {
+  oneof message {
+    RuntimeReady ready = 1;
+    RuntimeFragment fragment = 2;
+  }
+}

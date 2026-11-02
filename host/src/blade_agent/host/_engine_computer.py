@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from .sandbox.docker import ResetResult, RestartResult, UpgradeResult
+from .sandbox.models import ResetResult, RestartResult, UpgradeResult
 from .sandbox.port_lifecycle_lock import user_port_lifecycle_lock
 
 
@@ -26,7 +26,10 @@ class EngineComputerMixin:
     def _user_session_history_paths(self, user_id: str) -> list[tuple[str, Path]]:
         """Return history paths for isolated, disposable operations jobs."""
         return [
-            (session.id, self._session_manager.history_dir(session.id) / "session.jsonl")
+            (
+                session.id,
+                self._session_manager.history_dir(session.id) / "session.jsonl",
+            )
             for session in self._session_manager.index.list_all(user_id=user_id)
         ]
 
@@ -58,7 +61,10 @@ class EngineComputerMixin:
         """Delete the anonymous user's sandbox through BSS, the Docker owner."""
         user_home = await self.ensure_user_home_async(user_id)
         provider = await asyncio.to_thread(
-            self._build_user_sandbox_provider, user_id, root=user_home, user_home=user_home
+            self._build_user_sandbox_provider,
+            user_id,
+            root=user_home,
+            user_home=user_home,
         )
         try:
             async with (
@@ -67,8 +73,12 @@ class EngineComputerMixin:
             ):
                 if not await provider.reset(confirmed=True):
                     raise RuntimeError("BSS 未能清理匿名用户云电脑")
-                await asyncio.to_thread(self._home_volume_marker(user_id).unlink, missing_ok=True)
-                await asyncio.to_thread(self._session_manager.purge_persistent_user_workspace, user_id)
+                await asyncio.to_thread(
+                    self._home_volume_marker(user_id).unlink, missing_ok=True
+                )
+                await asyncio.to_thread(
+                    self._session_manager.purge_persistent_user_workspace, user_id
+                )
                 releaser = getattr(self, "_sandbox_port_releaser", None)
                 if releaser is not None:
                     await asyncio.to_thread(releaser, user_id)

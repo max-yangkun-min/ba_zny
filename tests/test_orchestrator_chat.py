@@ -73,7 +73,7 @@ def _lookup(fixture, **kwargs):
 
 async def _go_test(pattern: str, package="./internal/runner/loop"):
     """Only called by explicitly process-marked tests; fail if no test matched."""
-    from blade_agent.host.sandbox._docker_helpers import resolve_go_binary
+    from blade_agent.host.sandbox.component_assets import resolve_go_binary
     go = resolve_go_binary()
     assert go is not None, "Go toolchain is required"
     process = await asyncio.create_subprocess_exec(

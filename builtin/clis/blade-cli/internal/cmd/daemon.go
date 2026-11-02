@@ -18,6 +18,7 @@ func newDaemonCmd() *cobra.Command {
 	var workspace string
 	var home string
 	var tcpListen string
+	var runtimeSocket string
 
 	cmd := &cobra.Command{
 		Use:   "daemon",
@@ -27,14 +28,15 @@ func newDaemonCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if sockPath != "" || tcpListen != "" {
+			if sockPath != "" || tcpListen != "" || runtimeSocket != "" {
 				token := takeSandboxDaemonToken()
 				return daemon.Run(context.Background(), daemon.Config{
-					SockPath:  sockPath,
-					Workspace: workspace,
-					Home:      home,
-					TCPListen: tcpListen,
-					Token:     token,
+					SockPath:      sockPath,
+					Workspace:     workspace,
+					Home:          home,
+					TCPListen:     tcpListen,
+					RuntimeSocket: runtimeSocket,
+					Token:         token,
 				})
 			}
 			return cmd.Help()
@@ -44,6 +46,7 @@ func newDaemonCmd() *cobra.Command {
 	cmd.Flags().StringVar(&workspace, "workspace", "", "工作区根目录，默认当前目录")
 	cmd.Flags().StringVar(&home, "home", "/root", "允许访问的 home 根目录")
 	cmd.Flags().StringVar(&tcpListen, "tcp", "", "平台内部 TCP 监听地址（需注入沙盒令牌）")
+	cmd.Flags().StringVar(&runtimeSocket, "runtime-sock", "", "平台内部流式运行时 Unix socket（需注入沙盒令牌）")
 
 	cmd.AddCommand(newDaemonConnectCmd())
 	cmd.AddCommand(newDaemonListCmd())

@@ -398,7 +398,7 @@ def test_sandbox_limits_save_notifies_the_other_workers(
     app.dependency_overrides[deps.get_current_auth] = lambda: _auth("admin")
     app.dependency_overrides[deps.get_user_db] = lambda: user_db
     app.dependency_overrides[deps.get_engine] = lambda: SimpleNamespace(
-        apply_sandbox_limits=lambda _limits: None
+        apply_session_concurrency_limits=lambda _limits: None
     )
     app.dependency_overrides[deps.get_runtime_sandbox_limits_store] = (
         lambda: RuntimeSandboxLimitsStore(user_db)
@@ -407,14 +407,7 @@ def test_sandbox_limits_save_notifies_the_other_workers(
     with TestClient(app) as client:
         response = client.put(
             "/api/admin/sandbox-limits",
-            json={
-                "persistent_mem_limit": "8g",
-                "persistent_storage_size": "8G",
-                "temp_mem_limit": "768m",
-                "temp_storage_size": "5G",
-                "cpu_limit_max_cores": 4.0,
-                "pids_limit": 2048,
-            },
+            json={"max_active_sessions_per_user": 3},
         )
 
     assert response.status_code == 200

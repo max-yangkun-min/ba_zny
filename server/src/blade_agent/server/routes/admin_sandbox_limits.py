@@ -1,78 +1,60 @@
-"""Administrator-only sandbox resource limits.
+"""Administrator-only BA session concurrency limits.
 
-Platform-wide caps on what a single sandbox may take from the host. Without a
-CPU cap one runaway process inside a sandbox saturates every host core and
-starves the backend, which users experience as the whole product freezing.
+Container CPU, memory, storage, PID and device IO policy is owned by BSS.
 """
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from blade_agent.host import Engine
-from blade_agent.host.sandbox import SandboxResourceLimits
-from blade_agent.host.sandbox.io_limits import SandboxIOLimits
+from blade_agent.host.sandbox import SessionConcurrencyLimits
 from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.platform_config_fanout import (
-    config_apply_lock,
-    publish_reload,
-)
+from blade_agent.server.platform_config_fanout import config_apply_lock, publish_reload
 from blade_agent.server.runtime_sandbox_limits import (
-    MAX_CPU_CORES,
-    MAX_PIDS_LIMIT,
-    MIN_CPU_CORES,
-    MIN_PIDS_LIMIT,
     RuntimeSandboxLimitsStore,
     SandboxLimitsError,
 )
 
 from .admin_env import _require_admin
 
-router = APIRouter(prefix="/api/admin/sandbox-limits", tags=["admin-sandbox-limits"])
+router = APIRouter(prefix="/api/admin/sandbox-limits", tags=["admin-session-limits"])
 
 
 class SandboxLimitsBody(BaseModel):
-    max_active_sessions_per_user: int = Field(default=16, ge=1, strict=True, description="每用户同时执行的沙盒会话上限，等待用户回答或确认不计入")
-    io_limits: SandboxIOLimits | None = Field(default=None, description="每容器设备 IO 上限；null 不管理现有规则，空 devices 显式清除")
-    persistent_mem_limit: str = Field(description="单个持久沙盒的内存上限，如 8g")
-    persistent_storage_size: str = Field(description="单个持久沙盒的磁盘上限，如 8G")
-    temp_mem_limit: str = Field(description="单个临时沙盒的内存上限，如 768m")
-    temp_storage_size: str = Field(description="单个临时沙盒的磁盘上限，如 5G")
-    cpu_limit_max_cores: float = Field(description="单个沙盒最多可用的 CPU 核数")
-    pids_limit: int = Field(description="单个沙盒最多可创建的进程数")
+    model_config = ConfigDict(extra="forbid")
 
-    def to_limits(self) -> SandboxResourceLimits:
-        return SandboxResourceLimits(
-            max_active_sessions_per_user=self.max_active_sessions_per_user,
-            io_limits=self.io_limits,
-            persistent_mem_limit=self.persistent_mem_limit,
-            persistent_storage_size=self.persistent_storage_size,
-            temp_mem_limit=self.temp_mem_limit,
-            temp_storage_size=self.temp_storage_size,
-            cpu_limit_max_cores=self.cpu_limit_max_cores,
-            pids_limit=self.pids_limit,
-        )
+    max_active_sessions_per_user: int = Field(
+        ge=1,
+        strict=True,
+        description="每用户同时执行的会话上限，等待用户回答或确认不计入",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_container_limits(cls, value: object) -> object:
+        retired = {
+            "io_limits",
+            "persistent_mem_limit",
+            "persistent_storage_size",
+            "temp_mem_limit",
+            "temp_storage_size",
+            "cpu_limit_max_cores",
+            "pids_limit",
+        }
+        if isinstance(value, dict) and retired.intersection(value):
+            raise ValueError("容器资源由 BSS 统一管理；此接口仅设置每用户会话并发数")
+        return value
 
 
-class SandboxLimitsResponse(SandboxLimitsBody):
-    #: 界面上给管理员看的可填区间，避免"填了才知道超范围"。
-    cpu_cores_range: tuple[float, float] = (MIN_CPU_CORES, MAX_CPU_CORES)
-    pids_range: tuple[int, int] = (MIN_PIDS_LIMIT, MAX_PIDS_LIMIT)
+class SandboxLimitsResponse(BaseModel):
+    max_active_sessions_per_user: int
 
     @classmethod
-    def of(cls, limits: SandboxResourceLimits) -> "SandboxLimitsResponse":
-        return cls(
-            max_active_sessions_per_user=limits.max_active_sessions_per_user,
-            io_limits=limits.io_limits,
-            persistent_mem_limit=limits.persistent_mem_limit,
-            persistent_storage_size=limits.persistent_storage_size,
-            temp_mem_limit=limits.temp_mem_limit,
-            temp_storage_size=limits.temp_storage_size,
-            cpu_limit_max_cores=limits.cpu_limit_max_cores,
-            pids_limit=limits.pids_limit,
-        )
+    def of(cls, limits: SessionConcurrencyLimits) -> "SandboxLimitsResponse":
+        return cls(max_active_sessions_per_user=limits.max_active_sessions_per_user)
 
 
 @router.get("")
@@ -93,9 +75,9 @@ def write_sandbox_limits(
     try:
         with config_apply_lock("sandbox_limits"):
             saved = store.save_limits(
-                body.to_limits(), preserve_io="io_limits" not in body.model_fields_set
+                SessionConcurrencyLimits(body.max_active_sessions_per_user)
             )
-            engine.apply_sandbox_limits(saved)
+            engine.apply_session_concurrency_limits(saved)
     except SandboxLimitsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     publish_reload("sandbox_limits")

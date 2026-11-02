@@ -55,7 +55,6 @@ func (r *fileWriteRecorder) reply(t *testing.T, method string, params map[string
 	}
 }
 
-
 func TestFileWriteRejectsMalformedRepliesAndAborts(t *testing.T) {
 	for _, tc := range []struct{ name, method, reply string }{
 		{"missing-handle", "begin_file_write", `{}`},
@@ -221,7 +220,7 @@ func TestSandboxWriteCommitEnvelopeUncertainty(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var methods []string
-			address := fakeDaemon(t, func(request map[string]any) []Frame {
+			binding, _ := fakeRuntimeBinding(t, func(request map[string]any) []Frame {
 				method := request["method"].(string)
 				methods = append(methods, method)
 				frame := Frame{Type: "result", OK: &ok, Result: validWriteReply(method)}
@@ -231,13 +230,12 @@ func TestSandboxWriteCommitEnvelopeUncertainty(t *testing.T) {
 				frame.ID = request["id"].(string)
 				return []Frame{frame}
 			})
-			client, err := Dial(context.Background(), address, "sandbox-secret")
+			client, err := DialBSSRuntime(context.Background(), binding)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			s := &sandbox{client: client}
-			err = s.WriteFile(context.Background(), "note.txt", []byte("test"))
+			err = writeRuntimeFixtureFile(context.Background(), client, daemonrpc.BeginFileWriteParams{Path: "note.txt"}, []byte("test"))
 			if err == nil || errors.Is(err, ErrResultUnknown) != tc.unknown {
 				t.Fatalf("err=%v unknown=%v", err, tc.unknown)
 			}
@@ -256,7 +254,7 @@ func TestSandboxCommitCancellationAfterAdmissionIsUnknown(t *testing.T) {
 	committed := false
 	var methods []string
 	ok := true
-	address := fakeDaemon(t, func(request map[string]any) []Frame {
+	binding, _ := fakeRuntimeBinding(t, func(request map[string]any) []Frame {
 		method := request["method"].(string)
 		methods = append(methods, method)
 		if method == "commit_file_write" {
@@ -267,13 +265,15 @@ func TestSandboxCommitCancellationAfterAdmissionIsUnknown(t *testing.T) {
 		}
 		return []Frame{{ID: request["id"].(string), Type: "result", OK: &ok, Result: validWriteReply(method)}}
 	})
-	client, err := Dial(context.Background(), address, "sandbox-secret")
+	client, err := DialBSSRuntime(context.Background(), binding)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
 	done := make(chan error, 1)
-	go func() { done <- (&sandbox{client: client}).WriteFile(ctx, "note.txt", []byte("test")) }()
+	go func() {
+		done <- writeRuntimeFixtureFile(ctx, client, daemonrpc.BeginFileWriteParams{Path: "note.txt"}, []byte("test"))
+	}()
 	select {
 	case <-admitted:
 	case <-time.After(5 * time.Second):
@@ -294,4 +294,10 @@ func TestSandboxCommitCancellationAfterAdmissionIsUnknown(t *testing.T) {
 	if !committed || !reflect.DeepEqual(methods, want) {
 		t.Fatalf("commit was retried or cleanup undid the write: committed=%v methods=%v", committed, methods)
 	}
+}
+
+func writeRuntimeFixtureFile(ctx context.Context, client *Client, params daemonrpc.BeginFileWriteParams, data []byte) error {
+	return writeFileChunks(ctx, params, data, func(ctx context.Context, method string, params any) (json.RawMessage, error) {
+		return client.Call(ctx, newID(), method, params, nil)
+	})
 }

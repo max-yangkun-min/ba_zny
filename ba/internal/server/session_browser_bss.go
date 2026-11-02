@@ -41,9 +41,6 @@ func configureSessionBrowser(h *sessionBrowser, db *sql.DB, postgres bool, confi
 		if err != nil {
 			return browserTarget{}, err
 		}
-		if state.GetBrowserdHostPort() == 0 {
-			return browserTarget{}, &browserProbeError{503, "浏览器镜像尚未就绪（沙盒未创建或 browserd 未启动）"}
-		}
 		headers := http.Header{"Authorization": {"Bearer " + route.ServiceToken}, "X-Blade-Browser-Home": {"reset"}}
 		if token := readBrowserToken(ctx, route, state.GetContainerId()); token != "" {
 			headers.Set("X-Browserd-Token", token)

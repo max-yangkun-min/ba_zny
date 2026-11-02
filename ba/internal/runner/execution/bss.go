@@ -3,8 +3,7 @@ package execution
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -164,9 +163,10 @@ func (s *sandboxServiceEnvironment) id(ctx context.Context) (string, grpc.Client
 func (s *sandboxServiceEnvironment) Close() error {
 	s.mu.Lock()
 	s.closed = true
-	temporary := s.temporary
+	temporary, containerID := s.temporary, s.containerID
+	userID, taskID := s.spec.UserID, s.spec.TemporaryTaskID
 	s.mu.Unlock()
-	if temporary && s.spec.TemporaryTaskID != "" {
+	if temporary && taskID != "" && containerID != "" {
 		conn, token, err := s.connection(context.Background())
 		if err != nil {
 			return err
@@ -174,7 +174,7 @@ func (s *sandboxServiceEnvironment) Close() error {
 		ctx, cancel := context.WithTimeout(s.rpcContext(context.Background(), token), 60*time.Second)
 		defer cancel()
 		_, err = bsspb.NewLifecycleServiceClient(conn).RemoveTemporary(ctx, &bsspb.RemoveTemporaryRequest{
-			UserId: s.spec.UserID, TaskId: s.spec.TemporaryTaskID,
+			UserId: userID, TaskId: taskID, ExpectedContainerId: containerID,
 		})
 		if err != nil {
 			return fmt.Errorf("remove temporary BSS sandbox: %w", err)
@@ -202,17 +202,16 @@ func (s *sandboxServiceEnvironment) Execute(ctx context.Context, cmd Command, ou
 		defer cancel()
 	}
 	resp, err := bsspb.NewExecServiceClient(conn).RunCommand(callCtx, &bsspb.RunCommandRequest{
-		ContainerId: containerID, Command: command, Cwd: "/root", TimeoutSec: cmd.Timeout.Seconds(), Env: callEnv,
+		ContainerId: containerID, Command: command, Cwd: "/root", TimeoutSec: cmd.Timeout.Seconds(), Env: callEnv, MaxOutputBytes: maxCommandOutputBytes,
 	})
 	if err != nil {
 		return CommandResult{}, errors.Join(ErrResultUnknown, err)
 	}
 	if resp.GetDaemonAvailable() {
-		if output != nil && resp.GetOutput() != "" {
-			output([]byte(resp.GetOutput()))
-		}
+		capture := commandOutput{emit: output}
+		capture.write([]byte(resp.GetOutput()))
 		exit := int(resp.GetExitCode())
-		return CommandResult{ExitCode: &exit, Output: resp.GetOutput(), TimedOut: resp.GetTimedOut()}, nil
+		return capture.finish(CommandResult{ExitCode: &exit, Output: resp.GetOutput(), TimedOut: resp.GetTimedOut(), Truncated: resp.GetTruncated()}), nil
 	}
 	return s.executeStreaming(ctx, conn, token, containerID, cwd, cmd, output, nil)
 }
@@ -379,112 +378,69 @@ func (s *sandboxServiceEnvironment) readFile(ctx context.Context, name, workspac
 	return data, nil
 }
 
-func (s *sandboxServiceEnvironment) WriteFile(ctx context.Context, name string, data []byte, _ ...string) error {
-	return s.writeFile(ctx, name, "", data)
+func (s *sandboxServiceEnvironment) WriteFile(ctx context.Context, name string, data []byte, tags ...string) error {
+	return s.writeFile(ctx, name, "", data, tags...)
 }
 
-func (s *sandboxServiceEnvironment) writeFile(ctx context.Context, name, workspaceRoot string, data []byte, _ ...string) error {
+func (s *sandboxServiceEnvironment) writeFile(ctx context.Context, name, workspaceRoot string, data []byte, tags ...string) error {
 	id, client, callCtx, err := s.fileClient(ctx)
 	if err != nil {
 		return err
 	}
-	var stream grpc.ClientStreamingClient[bsspb.WriteFileChunk, bsspb.WriteFileResponse]
-	if workspaceRoot != "" {
-		stream, err = client.WriteWorkspaceFile(callCtx)
-	} else {
-		stream, err = client.WriteFile(callCtx)
-	}
-	if err != nil {
-		return err
-	}
-	const chunkSize = 256 << 10
-	if len(data) == 0 {
-		if err = stream.Send(&bsspb.WriteFileChunk{
-			ContainerId: id, Path: path.Clean(name), WorkspaceRoot: workspaceRoot,
-		}); err != nil {
-			return err
-		}
-	}
-	for offset := 0; offset < len(data); offset += chunkSize {
-		end := min(offset+chunkSize, len(data))
-		chunk := &bsspb.WriteFileChunk{Data: data[offset:end]}
-		if offset == 0 {
-			chunk.ContainerId, chunk.Path, chunk.WorkspaceRoot = id, path.Clean(name), workspaceRoot
-		}
-		if err = stream.Send(chunk); err != nil {
-			return err
-		}
-	}
-	_, err = stream.CloseAndRecv()
-	return err
+	return WriteSandboxFile(callCtx, client, id, path.Clean(name), workspaceRoot, bytes.NewReader(data), tags...)
 }
 
+// ReadFileStream retains one bounded chunk and validates the source version and
+// checksum through the already prepared BSS runtime; it never spools to BA disk.
 func (s *sandboxServiceEnvironment) ReadFileStream(ctx context.Context, name string) (*FileStream, error) {
-	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	binding, err := CodeModeBinding(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	client, err := binding.dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return openFileStream(ctx, path.Clean(name), func(ctx context.Context, params daemonrpc.FileChunkParams) (json.RawMessage, error) {
+		return client.Call(ctx, "read-chunk-"+newID(), daemonrpc.MethodReadFileChunk, params, nil)
+	}, client.Close)
+}
+
+// A text page still hashes the complete source, but retains only one gRPC
+// chunk plus ReadTextPage's bounded line/page buffers, never the whole file.
+func (s *sandboxServiceEnvironment) ReadText(ctx context.Context, name string, offset, limit int) (TextPage, error) {
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	id, client, callCtx, err := s.fileClient(ctx)
 	if err != nil {
-		return nil, err
-	}
-	stat, err := client.Stat(callCtx, &bsspb.StatRequest{ContainerId: id, Path: path.Clean(name)})
-	if err != nil {
-		return nil, err
-	}
-	if !stat.GetExists() || stat.GetIsDir() {
-		return nil, os.ErrNotExist
+		return TextPage{}, err
 	}
 	stream, err := client.ReadFile(callCtx, &bsspb.ReadFileRequest{ContainerId: id, Path: path.Clean(name)})
 	if err != nil {
-		return nil, err
-	}
-	file, err := os.CreateTemp("", "blade-bss-file-*")
-	if err != nil {
-		return nil, err
-	}
-	cleanup := func(e error) (*FileStream, error) { _ = file.Close(); _ = os.Remove(file.Name()); return nil, e }
-	digest := sha256.New()
-	for {
-		chunk, recvErr := stream.Recv()
-		if errors.Is(recvErr, io.EOF) {
-			break
-		}
-		if recvErr != nil {
-			return cleanup(recvErr)
-		}
-		if _, err = file.Write(chunk.GetData()); err != nil {
-			return cleanup(err)
-		}
-		_, _ = digest.Write(chunk.GetData())
-	}
-	if stat.GetSizeBytes() >= 0 {
-		info, statErr := file.Stat()
-		if statErr != nil {
-			return cleanup(statErr)
-		}
-		if info.Size() != stat.GetSizeBytes() {
-			return cleanup(errors.New("sandbox service file changed during read"))
-		}
-	}
-	if _, err = file.Seek(0, io.SeekStart); err != nil {
-		return cleanup(err)
-	}
-	return &FileStream{ReadCloser: &tempFileReadCloser{File: file}, Size: stat.GetSizeBytes(), SHA256: hex.EncodeToString(digest.Sum(nil))}, nil
-}
-
-type tempFileReadCloser struct{ *os.File }
-
-func (f *tempFileReadCloser) Close() error {
-	name := f.Name()
-	err := f.File.Close()
-	return errors.Join(err, os.Remove(name))
-}
-
-func (s *sandboxServiceEnvironment) ReadText(ctx context.Context, name string, offset, limit int) (TextPage, error) {
-	data, err := s.ReadFile(ctx, name, 0)
-	if err != nil {
 		return TextPage{}, err
 	}
-	return daemonrpc.ReadTextPage(unicode.UTF8.NewDecoder().Reader(bytes.NewReader(data)), offset, limit)
+	return daemonrpc.ReadTextPage(unicode.UTF8.NewDecoder().Reader(&bssFileReader{stream: stream}), offset, limit)
+}
+
+type bssFileReader struct {
+	stream    grpc.ServerStreamingClient[bsspb.ReadFileChunk]
+	remaining []byte
+}
+
+func (r *bssFileReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	for len(r.remaining) == 0 {
+		chunk, err := r.stream.Recv()
+		if err != nil {
+			return 0, err
+		}
+		r.remaining = chunk.GetData()
+	}
+	n := copy(p, r.remaining)
+	r.remaining = r.remaining[n:]
+	return n, nil
 }
 
 func (s *sandboxServiceEnvironment) ReadWorkspaceFile(ctx context.Context, name, root string, maxBytes int) ([]byte, error) {

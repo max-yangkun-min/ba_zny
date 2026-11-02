@@ -8,7 +8,7 @@ import pytest
 
 from blade_agent.host._engine_runtime import EngineRuntimeMixin
 from blade_agent.host import _engine_runtime as runtime_module
-from blade_agent.host.sandbox import SandboxResourceLimits
+from blade_agent.host.sandbox import SessionConcurrencyLimits
 
 
 async def _wait_provider_started(task, started):
@@ -43,7 +43,6 @@ class _SessionManager:
 
 class _WarmupEngine(EngineRuntimeMixin):
     def __init__(self, root: Path) -> None:
-        self._runner_daemon_token_resolver = None
         self._user_session_history_paths = lambda _user_id: []
         self._workspace = root
         self._session_manager = _SessionManager(root)
@@ -51,7 +50,7 @@ class _WarmupEngine(EngineRuntimeMixin):
         self._config = SimpleNamespace(
             sandbox_image="test-image"
         )
-        self._sandbox_limits = SandboxResourceLimits()
+        self._session_concurrency_limits = SessionConcurrencyLimits()
         self._network_monitor = SimpleNamespace(current=None)
 
     def _resolve_user_home_host_path(self, session):  # noqa: ANN001

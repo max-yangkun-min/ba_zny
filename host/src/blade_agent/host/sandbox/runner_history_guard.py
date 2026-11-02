@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from ..sessions.image_migration import try_history_guard
-from ._docker_threads import sandbox_support_to_thread
+from .blocking_io import sandbox_support_to_thread
 
 HistoryPathsForUser = Callable[[str], list[tuple[str, Path]]]
 

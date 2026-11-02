@@ -9,6 +9,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"strings"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -94,13 +95,13 @@ func (*coldFileClient) Stat(_ context.Context, req *bsspb.StatRequest, _ ...grpc
 	return &bsspb.StatResponse{Exists: true, IsDir: true}, nil
 }
 func (*coldFileClient) List(_ context.Context, req *bsspb.ListRequest, _ ...grpc.CallOption) (*bsspb.ListResponse, error) {
-	return &bsspb.ListResponse{Entries: []*bsspb.FileEntry{{Name: "result.md"}}}, nil
+	return &bsspb.ListResponse{Entries: []*bsspb.FileEntry{{Name: "result.md", Tags: []string{"财务", "AI 生成"}}}}, nil
 }
 func TestBSSFileListingPreparesIdentityWithoutRunningCommands(t *testing.T) {
 	lifecycle := &coldFileLifecycle{}
 	files := &bssWorkspaceFiles{lifecycle: lifecycle, client: &coldFileClient{}, root: "/root/project", ownerID: "alice", viewerID: "bob", userID: "oauth-subject"}
 	result, err := files.ListDir(context.Background(), ".")
-	if err != nil || len(result) != 1 || lifecycle.creates != 1 || lifecycle.starts != 0 {
+	if err != nil || len(result) != 1 || strings.Join(result[0].Tags, ",") != "财务,AI 生成" || lifecycle.creates != 1 || lifecycle.starts != 0 {
 		t.Fatalf("cold listing=%+v create=%d start=%d err=%v", result, lifecycle.creates, lifecycle.starts, err)
 	}
 }

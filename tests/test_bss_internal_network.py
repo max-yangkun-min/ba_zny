@@ -108,8 +108,8 @@ async def test_grpc_client_ignores_environment_proxy(monkeypatch):
         monkeypatch.setenv(name, "")
 
     class Skills(skill_pb2_grpc.SkillServiceServicer):
-        async def ReconcileBladeCLI(self, request, context):
-            return skill_pb2.ReconcileBladeCLIResponse(runtime_architecture="amd64", needs_push=False)
+        async def ReconcileBuiltinSkills(self, request, context):
+            return skill_pb2.ReconcileBuiltinSkillsResponse(needs_push=False)
 
     server = grpc.aio.server()
     skill_pb2_grpc.add_SkillServiceServicer_to_server(Skills(), server)
@@ -121,15 +121,15 @@ async def test_grpc_client_ignores_environment_proxy(monkeypatch):
         raw = grpc.aio.insecure_channel(f"127.0.0.1:{port}")
         try:
             with pytest.raises(grpc.aio.AioRpcError):
-                await skill_pb2_grpc.SkillServiceStub(raw).ReconcileBladeCLI(
-                    skill_pb2.ReconcileBladeCLIRequest(fingerprint="test"), timeout=1,
+                await skill_pb2_grpc.SkillServiceStub(raw).ReconcileBuiltinSkills(
+                    skill_pb2.ReconcileBuiltinSkillsRequest(fingerprint="test"), timeout=1,
                 )
         finally:
             await raw.close()
         assert proxied
         proxied.clear()
-        result = await asyncio.wait_for(client.reconcile_blade_cli("test"), 3)
-        assert result.runtime_architecture == "amd64"
+        result = await asyncio.wait_for(client.reconcile_builtin_skills("test"), 3)
+        assert result.needs_push is False
         assert proxied == []
     finally:
         await client.close()

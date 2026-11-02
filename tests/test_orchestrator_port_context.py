@@ -66,7 +66,7 @@ def test_sandbox_port_mapping_uses_domain_access_url(monkeypatch) -> None:
     monkeypatch.setattr(
         app_domain,
         "sandbox_port_url",
-        lambda port, session_id: f"https://{port}-{session_id}-test.example.com",
+        lambda port, session_id, **_kwargs: f"https://{port}-{session_id}-test.example.com",
     )
 
     ports = build_sandbox_port_mappings(
@@ -142,5 +142,21 @@ def test_old_registered_preview_rewrites_to_cross_node_gateway(monkeypatch):
     manager = _SessionManager()
     manager.port_inventory_for_session = lambda _: {21000: {'state': 'assigned', 'preview_url': 'http://{HOST}:21000/docs/index.html?q=1'}}
     ports = build_sandbox_port_mappings(manager, 'session-1', None)
-    assert ports[0].access_url == 'https://agent.example.com/proxy/session-1/21000/docs/index.html?q=1'
+    assert ports[0].access_url == 'https://agent.example.com:21000/docs/index.html?q=1'
     assert ports[0].via_gateway
+
+
+def test_box_port_context_uses_browser_origin_without_public_config(monkeypatch):
+    from blade_agent.host import service_endpoints
+    monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
+    monkeypatch.delenv("BLADE_PUBLIC_API_URL", raising=False)
+    monkeypatch.setenv("BLADE_SERVICE_SANDBOX_URL", "bss:19090")
+    monkeypatch.setattr(service_endpoints, "public_service_url", lambda _name: None)
+    manager = _SessionManager()
+    manager.port_inventory_for_session = lambda _: {
+        21000: {"state": "assigned", "preview_url": "/proxy/session-1/21000/docs/index.html?q=1"}
+    }
+    ports = build_sandbox_port_mappings(manager, "session-1", lambda _: SimpleNamespace(scheme="http", host="localhost", port=8020))
+    assert ports[0].access_url == "http://localhost:21000/docs/index.html?q=1"
+    assert ports[0].via_gateway
+    assert ports[1].access_url == "http://localhost:21001/"

@@ -315,7 +315,7 @@ def test_wake_forgets_token_and_warmups(tmp_path: Path, monkeypatch: pytest.Monk
     harness.client.put(f"/api/sessions/s1/phones/{phone_id}/enabled", json={"enabled": True})
 
     forgotten: list[bool] = []
-    from blade_agent.host.sandbox import _docker_mobiled as mobiled_module
+    from blade_agent.host.sandbox import mobiled as mobiled_module
 
     monkeypatch.setattr(mobiled_module, "forget_mobiled_token", lambda *a: forgotten.append(True))
 

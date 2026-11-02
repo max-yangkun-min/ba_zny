@@ -1,23 +1,5 @@
-"""Host-side deployment container orchestration."""
+"""Blade OS deployment read models."""
 
-from .manager import (
-    APP_LABELS,
-    DEPLOY_PORT_END,
-    DEPLOY_PORT_START,
-    DeployAppSpec,
-    DeployLogs,
-    DeployManager,
-    DeployRecord,
-    DeployStatus,
-)
+from .models import DeployRecord, DeployStatus
 
-__all__ = [
-    "APP_LABELS",
-    "DEPLOY_PORT_END",
-    "DEPLOY_PORT_START",
-    "DeployAppSpec",
-    "DeployLogs",
-    "DeployManager",
-    "DeployRecord",
-    "DeployStatus",
-]
+__all__ = ["DeployRecord", "DeployStatus"]

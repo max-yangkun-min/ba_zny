@@ -47,7 +47,5 @@ func TestTCPFileWriteStoresTagsAndEditPreservesThem(t *testing.T) {
 	if err != nil || string(content) != "edited" || !reflect.DeepEqual(readTags(), tags) {
 		t.Fatalf("edit content=%q err=%v", content, err)
 	}
-	if err := setFileTags(filepath.Join(s.workspace, "missing"), tags); err != nil {
-		t.Fatalf("optional missing-file metadata error=%v", err)
-	}
+
 }

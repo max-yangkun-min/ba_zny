@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 
-from blade_agent.host.sandbox._docker_helpers import default_chrome_cli_script_path
+from blade_agent.host.sandbox.component_assets import default_chrome_cli_script_path
 
 CHROME_CLI = default_chrome_cli_script_path()
 

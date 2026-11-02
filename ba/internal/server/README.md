@@ -34,3 +34,6 @@ Go 字节级 parity 测试。此解析验证 location/map 选择，不冒充真�
 插件入口 `POST /api/sessions/{session_id}/plugin-tools/{list|inspect|run}` 由 Go 直接完成认证、会话所有权和当前插件授权；参数只有来源 ID、工具名和业务参数。内部 runner 的固定工具通过受服务密钥保护的 `/api/internal/runner/plugins/` 调同一 dispatcher。安装包来自 Python 的 Hub 冷路径，内部发布只写当前安装的摘要与服务端缓存路径；每次调用不回调 Python。
 
 执行链短 Python 查询通过 Go 私有 `/internal/` 入口分配到现有 worker pool，仅 TCP 建连失败可切换；已发出的请求不重放。该入口要求服务鉴权，公开 internal 阻断保持。`session_service_routes` 存量行保留但不再用于业务寻址，详见 [收敛设计](../../../docs/specs/261014-go-session-runtime/design.md)。
+
+
+无域名 Box 的预览端口由 BA 进程按既有租约监听，根路径 HTTP/WebSocket 转发至 BSS 固定入口，应用不需要适配平台路径前缀。`GET /api/sessions/{id}/ports`、`POST .../ports/acquire` 和 `DELETE .../ports/{port}` 的 Go 入口协调网络监听，租约业务和数据库写入仍由现有 Python 处理；两个调用入口（公开 API 和 runner 的平台工具）复用该处理器。保留 Python 权威是为避免两套租约实现，不给文件/Bash/MCP 热路径增加 Python 调用。

@@ -79,7 +79,7 @@ func (d *Dispatcher) codeMode(ctx context.Context, args map[string]any) (output 
 	if err = d.execution.EnsureRunning(ctx); err != nil {
 		return environmentError(err)
 	}
-	address, token, err := execution.CodeModeBinding(ctx, d.spec, d.key, d.execution)
+	binding, err := execution.CodeModeBinding(ctx, d.execution)
 	if err != nil {
 		return environmentError(err)
 	}
@@ -93,7 +93,7 @@ func (d *Dispatcher) codeMode(ctx context.Context, args map[string]any) (output 
 		command.PackageSource = source
 		command.PackageRoot = root
 	}
-	pipe, err := execution.OpenSandboxStdio(ctx, address, token, command)
+	pipe, err := execution.OpenSandboxStdio(ctx, binding, command)
 	if err != nil {
 		return environmentError(err)
 	}

@@ -1,16 +1,7 @@
-"""通过 SandboxServiceProvider 的 gRPC 原语在沙盒内注入并启动 blade-mobiled。
+"""Phone component publication and preparation through the assigned BSS node.
 
-跟 ``_docker_mobiled.DockerMobiledMixin`` 是同一个产品语义的两份独立实现，
-理由与 browserd 的两份实现一致：docker 版的方法签名硬编码
-``docker.models.containers.Container``，且依赖 mixin 宿主提供的
-``_config``/``_session_id``/``CONTAINER_SESSION_DIR`` 这些
-``DockerSandboxProvider`` 专属属性，``SandboxServiceProvider`` 没有这些。
-
-真正会分叉走样的核心算法（探测命令、摘要比对）复用 ``_docker_assets`` 里跟
-docker 无关的纯函数，启动命令文本与 docker 版一致，只有执行手段不同。
-
-跟 docker 版一样的取舍：手机隧道是增值能力，注入/启动失败降级为 warning，
-不阻断沙盒本身的创建/复用。
+Phone assets remain owned by BA. Container lookup and execution use BSS;
+there is no host Docker provider or parallel Docker injection path.
 """
 
 from __future__ import annotations
@@ -19,9 +10,9 @@ import logging
 import time
 from typing import TYPE_CHECKING
 
-from ._docker_assets import SandboxAsset
-from ._docker_mobiled import resolve_scrcpy_server
-from ._docker_mobiled import (
+from .asset_state import SandboxAsset
+from .mobiled import resolve_scrcpy_server
+from .mobiled import (
     MOBILED_ALIVE_TTL_SEC,
     MOBILED_CONTROL_PORT,
     MOBILED_LOG_PATH,
@@ -47,7 +38,7 @@ class GrpcMobiledController:
 
     每个 provider 实例配一个 controller，缓存自己的存活探测 TTL（与 docker 版
     挂在 provider 实例上的语义一致）。token 记忆沿用
-    ``_docker_mobiled._mobiled_token_memo``，两条 provider 路径共享同一份字典。
+    ``mobiled._mobiled_token_memo``，代理与准备流程共享同一份字典。
 
     方法一律要求调用方已经拿到 ``container_id``：``_ensure_container`` 自己就是
     本类的主要调用方，反过来调用它会重入死循环。
@@ -62,18 +53,24 @@ class GrpcMobiledController:
         if sandbox_type != "default":
             return
         try:
-            # Imported through the provider module so tests can monkeypatch one
-            # symbol and cover both provider paths.
+            architecture = getattr(self._provider, "_runtime_architecture", None)
+            if architecture not in ("amd64", "arm64"):
+                logger.warning("phone capability unavailable: destination architecture is unknown")
+                return
+            # Resolve on the support path; all writes and startup run through BSS.
             from . import sandbox_service_provider as ssp_module
 
             binary = ssp_module.resolve_mobiled_binary()
             if binary is None:
                 logger.warning("未找到 mobiled 二进制，跳过注入（手机连接不可用）")
                 return
+            from ._runtime_assets import binary_for_architecture
+            from .blocking_io import sandbox_support_to_thread
+            binary = await sandbox_support_to_thread(binary_for_architecture, binary, architecture)
             assets = [SandboxAsset("blade-mobiled", binary, 0o755)]
             from pathlib import Path
 
-            from ._docker_provider_utils import resolve_phone_cli_script
+            from .component_assets import resolve_phone_cli_script
 
             phone_cli = resolve_phone_cli_script()
             if phone_cli is not None and Path(phone_cli).is_file():
@@ -85,20 +82,28 @@ class GrpcMobiledController:
             if scrcpy is not None:
                 assets.append(SandboxAsset("scrcpy-server", scrcpy, 0o644))
             else:
-                logger.warning("未找到 scrcpy-server，手机画面预览不可用（adb 不受影响）")
+                logger.warning(
+                    "未找到 scrcpy-server，手机画面预览不可用（adb 不受影响）"
+                )
             _, expected, present = await put_assets_if_changed(
-                self._provider, container_id, assets=assets, dest=_MOBILED_DEST, label="mobiled"
+                self._provider,
+                container_id,
+                assets=assets,
+                dest=_MOBILED_DEST,
+                label="mobiled",
             )
             digest = expected[_MOBILED_CONTAINER_PATH].digest
             previous = present.get(_MOBILED_CONTAINER_PATH)
             previous_digest = previous.digest if previous is not None else None
-            token = self._mobiled_token(container_id)
+            token = self._mobiled_token()
             await self._write_token(container_id, token)
             await self._write_adb_key(container_id)
             await self._start_process(container_id, digest, previous_digest)
             forget_mobiled_token(container_id)
         except Exception:
-            logger.warning("mobiled 注入或启动失败（gRPC），手机连接本次不可用", exc_info=True)
+            logger.warning(
+                "mobiled 注入或启动失败（gRPC），手机连接本次不可用", exc_info=True
+            )
 
     async def ensure_alive(
         self, container_id: str, *, sandbox_type: str = "default", force: bool = False
@@ -142,7 +147,9 @@ class GrpcMobiledController:
             token = await self._read_token(container_id)
             if token:
                 _mobiled_token_memo[container_id] = token
-        return MobiledEndpoint(container_id=container_id, host_port=host_port, token=token)
+        return MobiledEndpoint(
+            container_id=container_id, host_port=host_port, token=token
+        )
 
     # ------------------------------------------------------------ 内部实现
 
@@ -160,9 +167,7 @@ class GrpcMobiledController:
         # 通过 shell 写而不是 WriteFile：FileService 的权限模型不保证 0600，
         # token 是凭据，用 umask 压住更可靠。
         quoted = "'" + token.replace("'", "'\\''") + "'"
-        command = (
-            f"umask 077 && printf '%s' {quoted} > {MOBILED_TOKEN_CONTAINER_PATH}"
-        )
+        command = f"umask 077 && printf '%s' {quoted} > {MOBILED_TOKEN_CONTAINER_PATH}"
         await self._provider._exec_on(container_id, command, cwd="/", timeout=10.0)
 
     async def _write_adb_key(self, container_id: str) -> None:
@@ -208,7 +213,7 @@ class GrpcMobiledController:
             )
         command = restart_prefix + (
             # 必须监听 0.0.0.0：端口是靠 docker 发布到宿主的，映射流量从容器网卡进来，
-# 绑 127.0.0.1 时宿主连 6410 会一直失败（端口映射看起来正常，实际没人接）。
+            # 绑 127.0.0.1 时宿主连 6410 会一直失败（端口映射看起来正常，实际没人接）。
             "(nohup {bin} -listen 0.0.0.0:{port} -token-file {token_file} "
             "-scrcpy-server {server} >{log} 2>&1 </dev/null &)"
         ).format(
@@ -223,16 +228,23 @@ class GrpcMobiledController:
             f"curl -sf -m 1 http://127.0.0.1:{MOBILED_CONTROL_PORT}/healthz "
             ">/dev/null 2>&1 && exit 0; sleep 0.1; done; exit 1"
         )
-        result = await self._provider._exec_on(container_id, command, cwd="/", timeout=15.0)
+        result = await self._provider._exec_on(
+            container_id, command, cwd="/", timeout=15.0
+        )
         if result.exit_code not in (0, None):
             logger.warning(
-                "mobiled 启动返回非零（gRPC）: exit=%s output=%r", result.exit_code, result.output
+                "mobiled 启动返回非零（gRPC）: exit=%s output=%r",
+                result.exit_code,
+                result.output,
             )
 
     async def _read_token(self, container_id: str) -> str | None:
         try:
             result = await self._provider._exec_on(
-                container_id, f"cat {MOBILED_TOKEN_CONTAINER_PATH}", cwd="/", timeout=5.0
+                container_id,
+                f"cat {MOBILED_TOKEN_CONTAINER_PATH}",
+                cwd="/",
+                timeout=5.0,
             )
         except Exception:
             logger.debug("读取 mobiled token 失败（gRPC）", exc_info=True)

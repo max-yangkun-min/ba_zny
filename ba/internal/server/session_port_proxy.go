@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -13,7 +15,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 
 	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
 
@@ -47,8 +48,6 @@ type SandboxPortProxy struct {
 	bssTransport *http.Transport
 	// Resolve URL and credential together from the user's durable placement.
 	bss              func(context.Context, string) (panel, subject, token string, err error)
-	baseMu           sync.Mutex
-	baseModes        map[string]previewBaseMode
 	platformClientID string
 	platformIssuers  map[string]bool
 }
@@ -202,13 +201,6 @@ func (p *SandboxPortProxy) forward(w http.ResponseWriter, r *http.Request, port 
 	if serviceToken != "" {
 		transport = p.bssTransport
 	}
-	if serviceToken != "" {
-		prefix := "/proxy/" + url.PathEscape(r.PathValue("session_id")) + "/" + strconv.Itoa(port)
-		if strings.HasPrefix(r.URL.Path, prefix+"/") || r.URL.Path == prefix {
-			nodePrefix := strings.TrimSuffix(target.Path, "/"+strings.TrimPrefix(path, "/"))
-			transport = &previewBaseTransport{base: transport, owner: p, key: target.Host + nodePrefix + prefix, prefix: prefix, nodePrefix: nodePrefix, appPath: "/" + strings.TrimPrefix(path, "/")}
-		}
-	}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(request *httputil.ProxyRequest) {
@@ -335,4 +327,60 @@ func writeFriendlyProxyError(w http.ResponseWriter, r *http.Request, status int,
 
 func wantsHTML(r *http.Request) bool {
 	return strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
+// Keep application tokens (notably Vite's WebSocket token), while stripping
+// credentials selected for platform authentication and reserved platform PATs.
+// JWT claim inspection here only removes data; it never authenticates a caller.
+func (p *SandboxPortProxy) applicationQuery(r *http.Request, v appVisitor) string {
+	raw := r.URL.RawQuery
+	if raw == "" {
+		return raw
+	}
+	kept := []string{}
+	for _, pair := range strings.Split(raw, "&") {
+		name, value, _ := strings.Cut(pair, "=")
+		decoded, err := url.QueryUnescape(name)
+		if err == nil && decoded == "token" {
+			token, _ := url.QueryUnescape(value)
+			platform := token != "" && token == v.platformToken || strings.HasPrefix(token, platformKeyPrefix)
+			for _, cookie := range r.Cookies() {
+				if _, ok := p.cookieNames[cookie.Name]; ok && token == cookie.Value {
+					platform = true
+				}
+			}
+			pieces := strings.Split(token, ".")
+			if len(pieces) == 3 && len(pieces[1]) < 16384 {
+				if payload, err := base64.RawURLEncoding.DecodeString(pieces[1]); err == nil {
+					var claims struct {
+						Audience any    `json:"aud"`
+						ClientID string `json:"client_id"`
+						Issuer   string `json:"iss"`
+					}
+					if json.Unmarshal(payload, &claims) == nil {
+						reserved := func(a string) bool {
+							return a == "blade-os" || a == "blade-agent" || (p.platformClientID != "" && a == p.platformClientID)
+						}
+						platform = platform || (claims.Issuer != "" && p.platformIssuers[strings.TrimRight(claims.Issuer, "/")])
+						platform = platform || reserved(claims.ClientID)
+						switch audience := claims.Audience.(type) {
+						case string:
+							platform = platform || reserved(audience)
+						case []any:
+							for _, a := range audience {
+								if s, ok := a.(string); ok {
+									platform = platform || reserved(s)
+								}
+							}
+						}
+					}
+				}
+			}
+			if platform {
+				continue
+			}
+		}
+		kept = append(kept, pair)
+	}
+	return strings.Join(kept, "&")
 }

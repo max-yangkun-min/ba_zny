@@ -29,19 +29,18 @@ func (c *routeCache) removeFirst() {
 	c.order.Remove(first)
 }
 
-func (c *routeCache) purge(now time.Time) {
-	for first := c.order.Front(); first != nil; first = c.order.Front() {
-		if c.values[first.Value.(string)].until.After(now) {
-			break
-		}
-		c.removeFirst()
-	}
-}
-
 func (c *routeCache) get(user string, now time.Time) (Route, bool) {
 	c.Lock()
 	defer c.Unlock()
-	c.purge(now)
+	entry, ok := c.values[user]
+	return entry.route, ok && now.Before(entry.until)
+}
+
+// retained is a routing hint, never a runtime grant. Retention is bounded by
+// capacity; freshness expiry must not erase an otherwise usable node binding.
+func (c *routeCache) retained(user string) (Route, bool) {
+	c.Lock()
+	defer c.Unlock()
 	entry, ok := c.values[user]
 	return entry.route, ok
 }
@@ -49,7 +48,6 @@ func (c *routeCache) get(user string, now time.Time) (Route, bool) {
 func (c *routeCache) put(user string, route Route, now time.Time) Route {
 	c.Lock()
 	defer c.Unlock()
-	c.purge(now)
 	if previous, ok := c.values[user]; ok && previous.route.Generation > route.Generation {
 		return previous.route
 	}

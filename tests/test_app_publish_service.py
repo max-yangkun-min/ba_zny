@@ -107,52 +107,6 @@ class _FakeEngine:
         return result
 
 
-class _FakeDeployManager:
-    def __init__(self) -> None:
-        self.deploy_calls = []
-        self.undeployed: list[str] = []
-        self.records: dict[str, DeployRecord] = {}
-        self.fail_deploy = False
-
-    async def deploy(self, **kwargs):
-        self.deploy_calls.append(kwargs)
-        if self.fail_deploy:
-            raise RuntimeError("deploy failed")
-        record = DeployRecord(
-            session_id=kwargs["session_id"],
-            user_id=kwargs["user_id"],
-            name=kwargs["manifest"].name,
-            app_port=kwargs["manifest"].port,
-            host_port=25001,
-            icon=kwargs["manifest"].icon,
-            open_in=kwargs["manifest"].open_in,
-            created_at=1234.0,
-            os_app_id=kwargs["os_app_id"],
-            status="running",
-            container_id="cid-1",
-            container_name="blade-deploy-s1",
-        )
-        self.records[record.session_id] = record
-        return record
-
-    async def read_os_app_id(self, session_id: str) -> str | None:
-        record = self.records.get(session_id)
-        return record.os_app_id if record else None
-
-    async def undeploy(self, session_id: str, *, app_name: str | None = None) -> None:
-        self.undeployed.append(session_id)
-
-    async def list_deploys(self, user_id: str | None = None):
-        return [record for record in self.records.values() if user_id is None or record.user_id == user_id]
-
-    async def get_deploy(self, session_id: str, *, app_name: str | None = None):
-        return self.records.get(session_id)
-
-    async def get_logs(self, session_id: str, *, app_name: str | None = None, tail: int = 100):
-        return None
-
-    async def list_all_os_app_ids(self):
-        return {record.os_app_id for record in self.records.values() if record.os_app_id}
 
 
 def test_generate_os_app_id_keeps_valid_short_ids_and_hashes_unsafe_ids() -> None:
@@ -176,17 +130,14 @@ async def test_publish_is_deprecated_and_always_rejected(tmp_path: Path) -> None
         "name: 报销助手\nstart: python app.py\nport: 3000\n",
         encoding="utf-8",
     )
-    deploy_manager = _FakeDeployManager()
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=deploy_manager,  # type: ignore[arg-type]
         blade_os_client=BladeOsClient(base_url=""),
     )
 
     with pytest.raises(PublishError, match="已废弃"):
         await service.publish(session_id="s1", user_id="u1")
 
-    assert deploy_manager.deploy_calls == []
 
 
 def test_env_resolver_keeps_blade_vars_in_final_overlay(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -639,32 +590,15 @@ class _FakeBladeOsClient:
 async def test_unpublish_is_disabled_after_container_ownership_moves_out_of_ba(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    deploy_manager = _FakeDeployManager()
-    deploy_manager.records["s1"] = DeployRecord(
-        session_id="s1",
-        user_id="u1",
-        name="App",
-        app_port=3000,
-        host_port=25001,
-        icon="A",
-        open_in="newTab",
-        created_at=1,
-        os_app_id="blade-app-s1",
-        status="running",
-        container_id="cid",
-        container_name="name",
-    )
     blade_os = _FakeBladeOsClient(configured=True)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=deploy_manager,  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
     with pytest.raises(PublishError, match="BA 不再管理应用容器"):
         await service.unpublish(session_id="s1", user_id="u1")
 
-    assert deploy_manager.undeployed == []
     assert blade_os.deleted == []
 
 
@@ -672,24 +606,8 @@ async def test_unpublish_is_disabled_after_container_ownership_moves_out_of_ba(t
 async def test_get_and_unpublish_reject_other_users_deploy(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    deploy_manager = _FakeDeployManager()
-    deploy_manager.records["s1"] = DeployRecord(
-        session_id="s1",
-        user_id="owner",
-        name="App",
-        app_port=3000,
-        host_port=25001,
-        icon="A",
-        open_in="newTab",
-        created_at=1,
-        os_app_id="blade-app-s1",
-        status="running",
-        container_id="cid",
-        container_name="name",
-    )
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, None),
-        deploy_manager=deploy_manager,  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
     )
 
@@ -697,7 +615,6 @@ async def test_get_and_unpublish_reject_other_users_deploy(tmp_path: Path) -> No
         await service.get_app(session_id="s1", user_id="other")
     with pytest.raises(PublishError, match="BA 不再管理应用容器"):
         await service.unpublish(session_id="s1", user_id="other")
-    assert deploy_manager.undeployed == []
 
 
 def _deploy_record(os_app_id: str, *, username: str) -> DeployRecord:
@@ -1977,7 +1894,6 @@ async def test_deploy_to_blade_os_rename_does_not_orphan_previous_archive(
     blade_os = _FakeBladeOsClient(configured=True)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=project_store,  # type: ignore[arg-type]
     )
@@ -2003,7 +1919,6 @@ async def test_deploy_to_blade_os_uploads_archive_and_returns_result(
     monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2054,7 +1969,6 @@ async def test_deploy_to_blade_os_with_compose_params_generates_deploy_files(
     monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2089,7 +2003,6 @@ async def test_deploy_to_blade_os_returns_external_url_when_domain_configured(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2134,7 +2047,6 @@ async def test_deploy_to_blade_os_overrides_developer_supplied_public_url_in_dom
     monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost")
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2168,7 +2080,6 @@ async def test_deploy_to_blade_os_strips_developer_supplied_public_url_without_d
     monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2206,7 +2117,6 @@ async def test_deploy_to_blade_os_overrides_developer_supplied_service_url(
     monkeypatch.setenv("BLADE_SERVICE_AGENT_URL", "http://192.168.130.55:8020")
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2237,7 +2147,6 @@ async def test_deploy_to_blade_os_strips_developer_supplied_service_url(
     monkeypatch.setenv("BLADE_SERVICE_AGENT_URL", "http://192.168.130.55:8020")
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2277,7 +2186,6 @@ async def test_deploy_to_blade_os_prefers_fresh_blade_os_url_when_unable_to_comp
     monkeypatch.setenv("BLADE_PUBLIC_API_URL", "https://legacy-agent.example.com")
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2316,7 +2224,6 @@ async def test_published_app_proxy_refreshes_stale_pending_record(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2359,7 +2266,6 @@ async def test_published_app_proxy_preserves_url_while_redeploy_is_pending(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2384,7 +2290,6 @@ async def test_deploy_to_blade_os_uses_url_name_for_public_domain(
     monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost")
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2416,7 +2321,6 @@ async def test_blade_os_deploy_status_activates_public_route_when_service_url_re
     monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost")
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2459,7 +2363,6 @@ async def test_deploy_to_blade_os_rejects_invalid_url_name(
     monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2481,7 +2384,6 @@ async def test_deploy_to_blade_os_injects_stable_analytics_identity(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2530,7 +2432,6 @@ async def test_list_apps_refreshes_blade_os_status_and_service_url(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
@@ -2555,12 +2456,6 @@ async def test_list_apps_prefers_blade_os_when_legacy_identity_collides(
     analytics.ensure_app(
         service_key=service_key, owner_id="u1", session_id="s1", app_name="x", enabled=True,
     )
-    deploy_manager = _FakeDeployManager()
-    deploy_manager.records["s1"] = DeployRecord(
-        session_id="s1", user_id="u1", name="x", app_port=3000, host_port=25001,
-        icon="", open_in="newTab", created_at=1, os_app_id="blade-app-legacy",
-        status="running", container_id="cid", container_name="legacy",
-    )
     blade_os = _FakeBladeOsClient(configured=True)
     blade_os.deployments[service_key] = {
         "id": "svc-1", "name": service_key, "status": "running",
@@ -2569,7 +2464,6 @@ async def test_list_apps_prefers_blade_os_when_legacy_identity_collides(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=deploy_manager,  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
@@ -2601,7 +2495,6 @@ async def test_list_apps_persists_refreshed_state_for_later_fallback(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
@@ -2636,7 +2529,6 @@ async def test_list_apps_preserves_previous_url_while_deployment_is_pending(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
@@ -2669,7 +2561,6 @@ async def test_list_apps_clears_url_when_blade_os_confirms_no_address(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
@@ -2696,7 +2587,6 @@ async def test_list_apps_preserves_confirmed_deletion_during_later_outage(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
@@ -2726,7 +2616,6 @@ async def test_list_apps_falls_back_to_stored_blade_os_state_when_refresh_fails(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
@@ -2751,7 +2640,6 @@ async def test_list_apps_keeps_deleted_blade_os_analytics_history(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
     )
 
@@ -2788,7 +2676,6 @@ async def test_deploy_to_blade_os_keeps_public_route_without_public_api(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2828,7 +2715,6 @@ async def test_deploy_to_blade_os_first_deploy_routes_without_public_endpoint(
     )
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2877,7 +2763,6 @@ async def test_deploy_to_blade_os_replaces_stored_url_when_host_port_changed(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2934,7 +2819,6 @@ async def test_deploy_to_blade_os_keeps_stale_url_while_upload_still_pending(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2962,7 +2846,6 @@ async def test_deploy_to_blade_os_preserves_analytics_when_redeploy_upload_fails
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -2996,7 +2879,6 @@ async def test_deploy_to_blade_os_leaves_orphan_reservation_on_first_upload_fail
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -3027,7 +2909,6 @@ async def test_list_apps_hides_never_deployed_reservation(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -3059,7 +2940,6 @@ async def test_list_apps_shows_stored_state_when_refresh_unavailable_even_withou
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -3084,7 +2964,6 @@ async def test_deploy_to_blade_os_skips_analytics_when_archive_has_no_utf8_html(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -3136,7 +3015,6 @@ async def test_deploy_to_blade_os_computes_verify_url_when_service_url_ready(
     monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -3160,7 +3038,6 @@ async def test_deploy_to_blade_os_persist_failure_does_not_block_upload(
     monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -3190,7 +3067,6 @@ async def test_persist_deploy_archive_rejects_deploy_symlink_escape(tmp_path: Pa
     (workspace / "deploy").symlink_to(outside, target_is_directory=True)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -3220,7 +3096,6 @@ async def test_persist_deploy_archive_rejects_target_file_symlink_escape(tmp_pat
     (workspace / "deploy" / target_name).symlink_to(outside_file)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -3243,7 +3118,6 @@ async def test_deploy_to_blade_os_requires_dockerfile(
     monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -3262,7 +3136,6 @@ async def test_deploy_to_blade_os_requires_configured_client(tmp_path: Path) -> 
     _write_deploy_dir(workspace)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=False),  # type: ignore[arg-type]
     )
 
@@ -3283,7 +3156,6 @@ async def test_get_deploy_online_summary_counts_running_deployments(tmp_path: Pa
     }
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
@@ -3304,7 +3176,6 @@ async def test_get_deploy_online_summary_skips_when_blade_os_unconfigured(tmp_pa
     workspace.mkdir()
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=False),  # type: ignore[arg-type]
     )
 
@@ -3321,7 +3192,6 @@ async def test_get_deploy_online_summary_returns_zero_when_blade_os_unreachable(
     blade_os.list_deployments_ok = False
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
@@ -3342,7 +3212,6 @@ async def test_deploy_to_blade_os_resolves_project_id_from_agent_board_store(
     store = _FakeAgentBoardStore({"s1": 42})
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=store,
     )
@@ -3359,7 +3228,6 @@ async def test_deploy_to_blade_os_rejects_other_users_session(tmp_path: Path) ->
     _write_deploy_dir(workspace)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="owner")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
     )
 
@@ -3378,7 +3246,6 @@ async def test_get_blade_os_deploy_triggers_review_summary_on_new_version(tmp_pa
     engine = _FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1"))
     service = PublishService(
         engine=engine,
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=store,  # type: ignore[arg-type]
     )
@@ -3418,7 +3285,6 @@ async def test_review_summary_task_holds_a_strong_reference_until_done(
     engine = _FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1"))
     service = PublishService(
         engine=engine,
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=store,  # type: ignore[arg-type]
     )
@@ -3455,7 +3321,6 @@ async def test_get_blade_os_deploy_does_not_retrigger_on_unchanged_version(tmp_p
     engine = _FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1"))
     service = PublishService(
         engine=engine,
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=store,  # type: ignore[arg-type]
     )
@@ -3485,7 +3350,6 @@ async def test_get_blade_os_deploy_skips_regen_when_no_listing(tmp_path: Path) -
     store = _FakeAgentBoardStore({"s1": 1})
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=store,  # type: ignore[arg-type]
     )
@@ -3515,7 +3379,6 @@ async def test_get_blade_os_deploy_skips_regen_when_no_reviews(tmp_path: Path) -
     engine = _FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1"))
     service = PublishService(
         engine=engine,
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=store,  # type: ignore[arg-type]
     )
@@ -3548,7 +3411,6 @@ async def test_get_blade_os_deploy_retries_clearing_summary_after_write_failure(
     store = _FakeAgentBoardStore({"s1": 1})
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=store,  # type: ignore[arg-type]
     )
@@ -3591,7 +3453,6 @@ async def test_get_blade_os_deploy_retries_review_summary_after_write_failure(
     engine = _FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1"))
     service = PublishService(
         engine=engine,
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=store,  # type: ignore[arg-type]
     )
@@ -3628,7 +3489,6 @@ async def test_get_blade_os_deploy_retries_review_summary_after_fetch_failure(
     store = _FakeAgentBoardStore({"s1": 1})
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=store,  # type: ignore[arg-type]
     )
@@ -3661,7 +3521,6 @@ async def test_get_blade_os_deploy_older_task_does_not_overwrite_newer_result(
     engine = _FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1"))
     service = PublishService(
         engine=engine,
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=store,  # type: ignore[arg-type]
     )
@@ -3713,7 +3572,6 @@ async def test_get_blade_os_deploy_lock_serializes_concurrent_writes(tmp_path: P
     engine = _FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1"))
     service = PublishService(
         engine=engine,
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=store,  # type: ignore[arg-type]
     )
@@ -3759,7 +3617,6 @@ async def test_get_blade_os_deploy_roundtrip_and_not_found(tmp_path: Path) -> No
     blade_os = _FakeBladeOsClient(configured=True)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -3803,7 +3660,6 @@ async def test_get_blade_os_deploy_preserves_url_while_redeploy_is_pending(
     }
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -3841,7 +3697,6 @@ async def test_blade_os_deploy_action_dispatches_to_client(
     monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -3870,7 +3725,6 @@ async def test_blade_os_delete_does_not_mask_lookup_failure(
     blade_os.find_by_project_state = "unreachable"
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -3897,7 +3751,6 @@ async def test_blade_os_delete_retry_repairs_analytics_after_remote_removal(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -3926,7 +3779,6 @@ async def test_blade_os_delete_disables_analytics(
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -3958,7 +3810,6 @@ async def test_blade_os_deploy_action_forwards_username_for_stop_and_delete(
     monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -3982,7 +3833,6 @@ async def test_change_blade_os_icon_dispatches_to_client(tmp_path: Path) -> None
     blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "project_id": "1"}
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4012,7 +3862,6 @@ async def test_search_icons_dispatches_to_client_and_returns_candidates(tmp_path
     blade_os = _FakeBladeOsClient(configured=True)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4029,7 +3878,6 @@ async def test_search_icons_raises_when_not_configured(tmp_path: Path) -> None:
     blade_os = _FakeBladeOsClient(configured=False)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4045,7 +3893,6 @@ async def test_search_icons_raises_when_client_returns_error(tmp_path: Path) -> 
     blade_os.search_icons_ok = False
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4060,7 +3907,6 @@ async def test_change_blade_os_icon_rejects_other_users_session(tmp_path: Path) 
     blade_os = _FakeBladeOsClient(configured=True)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
     with pytest.raises(PublishError):
@@ -4079,7 +3925,6 @@ async def test_get_market_categories_dispatches_to_client(tmp_path: Path) -> Non
     blade_os.market_categories_data = {"categories": ["军事/国防"]}
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
@@ -4096,7 +3941,6 @@ async def test_get_market_categories_raises_on_failure(tmp_path: Path) -> None:
     blade_os.market_categories_ok = False
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
@@ -4115,7 +3959,6 @@ async def test_publish_to_market_dispatches_using_deployed_service_id(tmp_path: 
     blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "project_id": "1"}
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4149,7 +3992,6 @@ async def test_publish_to_market_ignores_caller_name_uses_service_title(tmp_path
     }
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4169,7 +4011,6 @@ async def test_publish_to_market_requires_existing_deployment(tmp_path: Path) ->
     workspace.mkdir()
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4190,7 +4031,6 @@ async def test_publish_to_market_rejects_other_users_session(tmp_path: Path) -> 
     blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name}
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
@@ -4212,7 +4052,6 @@ async def test_publish_to_market_raises_on_failure(tmp_path: Path) -> None:
     blade_os.market_publish_ok = False
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4239,7 +4078,6 @@ async def test_get_market_status_projects_fields_from_deploy_record(tmp_path: Pa
     }
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4263,7 +4101,6 @@ async def test_unpublish_from_market_dispatches_using_listing_id(tmp_path: Path)
     }
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4288,7 +4125,6 @@ async def test_unpublish_from_market_requires_prior_publish(tmp_path: Path) -> N
     }
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4307,7 +4143,6 @@ async def test_unpublish_from_market_rejects_other_users_session(tmp_path: Path)
     blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "listing_id": "listing-1"}
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
@@ -4327,7 +4162,6 @@ async def test_upload_market_screenshot_dispatches_using_listing_id(tmp_path: Pa
     }
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4356,7 +4190,6 @@ async def test_upload_market_screenshot_requires_prior_publish(tmp_path: Path) -
     }
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4378,7 +4211,6 @@ async def test_upload_market_screenshot_rejects_other_users_session(tmp_path: Pa
     blade_os.deployments[name] = {"id": "svc-1", "status": "running", "name": name, "listing_id": "listing-1"}
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
@@ -4433,7 +4265,6 @@ async def test_upload_market_screenshot_raises_on_failure(tmp_path: Path) -> Non
     blade_os.market_screenshot_ok = False
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4583,7 +4414,6 @@ async def test_deploy_to_blade_os_reuses_existing_row_after_session_changes(
     _write_deploy_dir(workspace1)
     service1 = PublishService(
         engine=_FakeEngine(tmp_path, workspace1, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=project_store,  # type: ignore[arg-type]
     )
@@ -4595,7 +4425,6 @@ async def test_deploy_to_blade_os_reuses_existing_row_after_session_changes(
     _write_deploy_dir(workspace2)
     service2 = PublishService(
         engine=_FakeEngine(tmp_path, workspace2, _Session(id="s2", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=project_store,  # type: ignore[arg-type]
     )
@@ -4632,7 +4461,6 @@ async def test_deploy_to_blade_os_reuses_legacy_named_row_found_by_project_id(
     _write_deploy_dir(workspace)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=project_store,  # type: ignore[arg-type]
     )
@@ -4662,7 +4490,6 @@ async def test_deploy_to_blade_os_ignores_app_name_for_identity(
     _write_deploy_dir(workspace)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=project_store,  # type: ignore[arg-type]
     )
@@ -4698,7 +4525,6 @@ async def test_get_blade_os_deploy_picks_running_row_among_duplicates(tmp_path: 
     }
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4720,7 +4546,6 @@ async def test_deploy_to_blade_os_fails_fast_when_project_lookup_unreachable(tmp
     blade_os.find_by_project_state = "unreachable"
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4742,7 +4567,6 @@ async def test_get_blade_os_deploy_raises_typed_errors_for_unreachable_and_serve
     blade_os = _FakeBladeOsClient(configured=True)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
@@ -4771,7 +4595,6 @@ async def test_deploy_to_blade_os_requires_project_and_makes_no_blade_os_call(tm
     blade_os = _FakeBladeOsClient(configured=True)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=_FakeAgentBoardStore(),  # type: ignore[arg-type]  # 空映射:s1 没有项目
     )
@@ -4791,7 +4614,6 @@ async def test_get_blade_os_deploy_requires_project_without_agent_board_store(tm
     blade_os = _FakeBladeOsClient(configured=True)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 

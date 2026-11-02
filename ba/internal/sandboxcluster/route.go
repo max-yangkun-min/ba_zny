@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -52,7 +53,13 @@ func Resolve(ctx context.Context, userID string) (Route, error) {
 		}
 		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		return resolveUncached(lookupCtx, userID)
+		route, err := resolveUncached(lookupCtx, userID)
+		if err != nil && controlUnavailable(err) {
+			if retained, ok := cache.retained(userID); ok {
+				return retained, nil
+			}
+		}
+		return route, err
 	})
 	select {
 	case <-ctx.Done():
@@ -63,6 +70,20 @@ func Resolve(ctx context.Context, userID string) (Route, error) {
 		}
 		return answer.Val.(Route), nil
 	}
+}
+
+type controlHTTPError struct{ status int }
+
+func (e *controlHTTPError) Error() string {
+	return fmt.Sprintf("BSS placement unavailable: HTTP %d", e.status)
+}
+func controlUnavailable(err error) bool {
+	var status *controlHTTPError
+	if errors.As(err, &status) {
+		return status.status >= 500
+	}
+	var transport *url.Error
+	return errors.As(err, &transport) && !errors.Is(err, context.Canceled)
 }
 
 func resolveUncached(ctx context.Context, userID string) (Route, error) {
@@ -85,7 +106,7 @@ func resolveUncached(ctx context.Context, userID string) (Route, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return Route{}, fmt.Errorf("BSS placement unavailable: HTTP %d", resp.StatusCode)
+		return Route{}, &controlHTTPError{status: resp.StatusCode}
 	}
 	var route Route
 	if err := json.NewDecoder(resp.Body).Decode(&route); err != nil {

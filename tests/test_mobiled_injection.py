@@ -12,28 +12,25 @@ from typing import Any
 
 import pytest
 
-from blade_agent.host.sandbox._docker_mobiled import (
+from blade_agent.host.sandbox.mobiled import (
     MOBILED_CONTAINER_PATH,
     MOBILED_CONTROL_PORT,
     MOBILED_LOG_PATH,
     MOBILED_TOKEN_CONTAINER_PATH,
-    DockerMobiledMixin,
-    MobiledDormant,
-    forget_mobiled_token,
-    mobiled_host_port_of,
-    resolve_mobiled_endpoint,
 )
 from blade_agent.host.sandbox._grpc_mobiled import GrpcMobiledController
 
 
-def _grpc_controller(*, exit_code: int = 0, output: str = "") -> tuple[GrpcMobiledController, list[Any]]:
+def _grpc_controller(
+    *, exit_code: int = 0, output: str = ""
+) -> tuple[GrpcMobiledController, list[Any]]:
     calls: list[Any] = []
 
     async def execute(container_id: str, command: str, **kwargs: Any) -> Any:
         calls.append((container_id, command))
         return SimpleNamespace(exit_code=exit_code, output=output)
 
-    provider = SimpleNamespace(_exec_on=execute)
+    provider = SimpleNamespace(_exec_on=execute, _runtime_architecture="amd64")
     return GrpcMobiledController(provider), calls
 
 
@@ -46,7 +43,9 @@ async def test_grpc_ensure_skips_non_default_sandbox() -> None:
 
 
 @pytest.mark.asyncio
-async def test_grpc_ensure_degrades_when_binary_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_grpc_ensure_degrades_when_binary_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from blade_agent.host.sandbox import sandbox_service_provider as ssp_module
 
     monkeypatch.setattr(ssp_module, "resolve_mobiled_binary", lambda: None)
@@ -61,7 +60,9 @@ async def test_grpc_ensure_degrades_when_binary_missing(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
-async def test_grpc_ensure_swallows_upload_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_grpc_ensure_swallows_upload_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from blade_agent.host.sandbox import _grpc_mobiled as module
 
     async def boom(*args: Any, **kwargs: Any) -> Any:
@@ -104,7 +105,9 @@ async def test_grpc_restarts_when_digest_changed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_grpc_ensure_alive_skips_within_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_grpc_ensure_alive_skips_within_ttl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     controller, calls = _grpc_controller()
     probed = {"count": 0}
 
@@ -113,7 +116,7 @@ async def test_grpc_ensure_alive_skips_within_ttl(monkeypatch: pytest.MonkeyPatc
         calls.append((container_id, command))
         return SimpleNamespace(exit_code=0, output="")
 
-    controller._provider = SimpleNamespace(_exec_on=execute)
+    controller._provider = SimpleNamespace(_exec_on=execute, _runtime_architecture="amd64")
 
     await controller.ensure_alive("cid-1")
     await controller.ensure_alive("cid-1")
@@ -124,7 +127,9 @@ async def test_grpc_ensure_alive_skips_within_ttl(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.asyncio
-async def test_grpc_ensure_alive_heals_when_probe_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_grpc_ensure_alive_heals_when_probe_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     controller, _ = _grpc_controller(exit_code=1)
     healed: list[str] = []
 
@@ -146,144 +151,6 @@ async def test_grpc_resolve_endpoint_requires_host_port() -> None:
 # ---------------------------------------------------------------- docker 路径
 
 
-class _FakeContainer:
-    def __init__(
-        self,
-        *,
-        status: str = "running",
-        container_id: str = "cid-docker",
-        ports: dict[str, Any] | None = None,
-        exec_exit: int = 0,
-        token_file: str = "tok-from-file",
-    ) -> None:
-        self.status = status
-        self.id = container_id
-        self.short_id = container_id[:6]
-        self.attrs = {
-            "NetworkSettings": {
-                "Ports": ports
-                if ports is not None
-                else {f"{MOBILED_CONTROL_PORT}/tcp": [{"HostIp": "127.0.0.1", "HostPort": "39111"}]}
-            }
-        }
-        self.exec_exit = exec_exit
-        self.token_file = token_file
-        self.exec_calls: list[list[str]] = []
-        self.archives: list[tuple[str, bytes]] = []
-
-    def exec_run(self, cmd: list[str], **kwargs: Any) -> Any:
-        self.exec_calls.append(list(cmd))
-        if cmd[:2] == ["cat", MOBILED_TOKEN_CONTAINER_PATH]:
-            return SimpleNamespace(
-                exit_code=0 if self.token_file else 1,
-                output=self.token_file.encode(),
-            )
-        return SimpleNamespace(exit_code=self.exec_exit, output=b"")
-
-    def put_archive(self, path: str, data: bytes) -> bool:
-        self.archives.append((path, data))
-        return True
-
-
-def _provider(container: Any) -> Any:
-    provider = DockerMobiledMixin()
-    provider._config = SimpleNamespace()
-    provider._session_id = "s1"
-    provider.CONTAINER_SESSION_DIR = "/root"
-    return provider
-
-
-def test_mobiled_host_port_reads_published_binding() -> None:
-    assert mobiled_host_port_of(_FakeContainer()) == 39111
-
-
-def test_mobiled_host_port_missing() -> None:
-    assert mobiled_host_port_of(_FakeContainer(ports={})) is None
-
-
-def test_resolve_endpoint_reports_dormant_container() -> None:
-    container = _FakeContainer(status="exited")
-    with pytest.raises(MobiledDormant):
-        resolve_mobiled_endpoint(object(), find_container=lambda _client: container)
-
-
-def test_resolve_endpoint_requires_published_port() -> None:
-    container = _FakeContainer(ports={})
-    assert resolve_mobiled_endpoint(object(), find_container=lambda _client: container) is None
-
-
-def test_resolve_endpoint_reads_token_from_container() -> None:
-    forget_mobiled_token()
-    container = _FakeContainer(container_id="cid-token")
-    endpoint = resolve_mobiled_endpoint(object(), find_container=lambda _client: container)
-    assert endpoint is not None
-    assert endpoint.host_port == 39111
-    assert endpoint.token == "tok-from-file"
-
-    # Second lookup must come from the memo, not another exec.
-    before = len(container.exec_calls)
-    resolve_mobiled_endpoint(object(), find_container=lambda _client: container)
-    assert len(container.exec_calls) == before
-
-
-@pytest.mark.asyncio
-async def test_docker_ensure_degrades_when_binary_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(DockerMobiledMixin, "_resolve_mobiled_binary", lambda self: None)
-    container = _FakeContainer()
-    await _provider(container)._ensure_mobiled(container)
-    assert container.exec_calls == []
-
-
-@pytest.mark.asyncio
-async def test_docker_ensure_skips_non_default_sandbox() -> None:
-    container = _FakeContainer()
-    await _provider(container)._ensure_mobiled(container, sandbox_type="browser")
-    assert container.exec_calls == []
-
-
-@pytest.mark.asyncio
-async def test_docker_token_is_stable_across_provider_instances() -> None:
-    """换一个 provider 实例算出来的必须是同一个 token。
-
-    原来这里是随机的：每个实例各自生成一把。BA 重启后容器里的 mobiled 还在
-    用旧值，两边对不上，接口一律 bad token——用户看到的是"手机画面不可达"。
-    """
-    first = DockerMobiledMixin()
-    second = DockerMobiledMixin()
-    assert first._mobiled_token("container-a") == second._mobiled_token("container-a")
-    # 不同沙盒仍然是不同的凭据。
-    assert first._mobiled_token("container-a") != first._mobiled_token("container-b")
-
-
-@pytest.mark.asyncio
-async def test_docker_ensure_alive_heals_when_probe_fails(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    provider = _provider(_FakeContainer(exec_exit=1))
-    healed: list[str] = []
-
-    async def fake_ensure(container: Any, sandbox_type: str = "default") -> None:
-        healed.append(sandbox_type)
-
-    monkeypatch.setattr(provider, "_ensure_mobiled", fake_ensure)
-    container = _FakeContainer(exec_exit=1)
-    await provider._ensure_mobiled_alive(container, force=True)
-    assert healed == ["default"]
-
-
-def test_mobiled_token_is_stable_per_container() -> None:
-    """token 必须由容器 ID 派生，不能每次随机。
-
-    BA 每次重启都会新建 provider 实例。随机 token 意味着容器里的 mobiled 还在
-    用旧值，两边对不上——用户看到"手机画面不可达"，而重启一次 mobiled 又好，
-    看起来像玄学。
-    """
-    from blade_agent.host.sandbox._docker_mobiled import _derive_mobiled_token
-
-    assert _derive_mobiled_token("container-a") == _derive_mobiled_token("container-a")
-    assert _derive_mobiled_token("container-a") != _derive_mobiled_token("container-b")
-    # 容器重建 → ID 变 → token 换新，这正是我们要的隔离边界。
-    assert len(_derive_mobiled_token("container-a")) >= 32
 
 
 def test_bundled_scrcpy_server_is_found_without_any_install() -> None:
@@ -293,7 +160,7 @@ def test_bundled_scrcpy_server_is_found_without_any_install() -> None:
     分发最省事——离线部署也能构建，不用在构建期 curl 外网。找不到的话画面
     预览不可用，而日志只有一句 "scrcpy-server not found"，看不出是文件没进镜像。
     """
-    from blade_agent.host.sandbox._docker_mobiled import (
+    from blade_agent.host.sandbox.mobiled import (
         SCRCPY_SERVER_BUNDLED,
         _repo_root,
     )
@@ -312,7 +179,7 @@ def test_bundled_scrcpy_server_wins_over_a_local_install(
     scrcpy 客户端和服务端协议按版本对齐，版本不匹配时手机那头启动失败，错误
     信息只有 "server did not start"。
     """
-    from blade_agent.host.sandbox import _docker_mobiled as mod
+    from blade_agent.host.sandbox import mobiled as mod
 
     monkeypatch.delenv("SCRCPY_SERVER", raising=False)
     resolved = mod.resolve_scrcpy_server()
@@ -330,7 +197,30 @@ def test_scrcpy_server_destination_matches_what_mobiled_reads() -> None:
     """
     from pathlib import PurePosixPath
 
-    from blade_agent.host.sandbox._docker_mobiled import MOBILED_SCRCPY_SERVER_PATH
+    from blade_agent.host.sandbox.mobiled import MOBILED_SCRCPY_SERVER_PATH
     from blade_agent.host.sandbox._grpc_mobiled import _MOBILED_DEST
 
-    assert PurePosixPath(MOBILED_SCRCPY_SERVER_PATH).parent == PurePosixPath(_MOBILED_DEST)
+    assert PurePosixPath(MOBILED_SCRCPY_SERVER_PATH).parent == PurePosixPath(
+        _MOBILED_DEST
+    )
+
+
+@pytest.mark.asyncio
+async def test_grpc_phone_prepare_writes_credentials_and_starts_component(tmp_path, monkeypatch, caplog):
+    from blade_agent.host.sandbox import _grpc_mobiled as module
+    from blade_agent.host.sandbox import sandbox_service_provider as provider_module
+    from blade_agent.host.sandbox.asset_state import FileState
+
+    binary = tmp_path / "blade-mobiled"
+    binary.write_bytes(b"\x7fELF\x02\x01" + b"\0" * 12 + (62).to_bytes(2, "little"))
+    monkeypatch.setattr(provider_module, "resolve_mobiled_binary", lambda: binary)
+
+    async def publish(*args, **kwargs):
+        return True, {MOBILED_CONTAINER_PATH: FileState("d" * 64, 0o755)}, {}
+
+    monkeypatch.setattr(module, "put_assets_if_changed", publish)
+    controller, commands = _grpc_controller()
+    await controller.ensure("cid-phone-success")
+    assert any("printf" in command and MOBILED_TOKEN_CONTAINER_PATH in command for _, command in commands)
+    assert any("nohup" in command and MOBILED_CONTAINER_PATH in command for _, command in commands)
+    assert "注入或启动失败" not in caplog.text

@@ -1,108 +1,69 @@
 package execution
 
 import (
-	"bufio"
 	"context"
-	"encoding/binary"
-	"encoding/json"
-	"errors"
-	"net"
-	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
-	"google.golang.org/grpc"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
-type mcpDaemonStarter struct {
-	bsspb.ExecServiceClient
-	start func(context.Context, *bsspb.StartRequest) (*bsspb.StartResponse, error)
-}
-
-func (s mcpDaemonStarter) Start(ctx context.Context, request *bsspb.StartRequest, _ ...grpc.CallOption) (*bsspb.StartResponse, error) {
-	return s.start(ctx, request)
-}
-
-type mcpSetupStream struct{ grpc.ClientStream }
-
-func (mcpSetupStream) Recv() (*bsspb.ExecOutputChunk, error) {
-	return &bsspb.ExecOutputChunk{Closed: true}, nil
-}
-
-func (s mcpDaemonStarter) Attach(context.Context, *bsspb.AttachRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[bsspb.ExecOutputChunk], error) {
-	return mcpSetupStream{}, nil
-}
-
-func TestMCPDaemonStartsWithPrivateCredentialAndReusesAuthenticatedListener(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	t.Cleanup(func() { listener.Close() })
-	var ready atomic.Bool
-	starts := 0
-	starter := mcpDaemonStarter{start: func(_ context.Context, request *bsspb.StartRequest) (*bsspb.StartResponse, error) {
-		starts++
-		if request.ContainerId != "owned-container" || request.Env["BLADE_SANDBOX_DAEMON_TOKEN"] != "private-test-token" || strings.Contains(strings.Join(request.Cmd, " "), "private-test-token") {
-			t.Fatal("daemon credential must be scoped to the owned container and passed only through environment")
-		}
-		ready.Store(true)
-		return &bsspb.StartResponse{ExecId: "setup"}, nil
-	}}
-	go func() {
-		for {
-			conn, err := listener.Accept()
+func TestPreparedMCPRuntimeNeedsNoPublishedDaemonPortOrGlobalCredential(t *testing.T) {
+	for _, temporary := range []bool{false, true} {
+		t.Run(map[bool]string{false: "default", true: "temporary"}[temporary], func(t *testing.T) {
+			binding, service := fakeRuntimeBinding(t, nil)
+			spec := serverapi.SandboxServiceSpec{UserID: binding.Open.UserId}
+			if temporary {
+				spec.TemporaryTaskID = "analysis-task"
+			}
+			prepared := serverapi.PreparedSandbox{ContainerID: binding.Open.ContainerId, Spec: spec, Route: binding.Route}
+			t.Setenv("BLADE_SANDBOX_SERVICE_TOKEN", "wrong-global-credential")
+			t.Setenv("BLADE_SERVICE_SANDBOX_URL", "127.0.0.1:1")
+			actual, err := PreparedSandboxMCPBinding(prepared)
 			if err != nil {
-				return
+				t.Fatal(err)
 			}
-			if !ready.Load() {
-				conn.Close()
-				continue
+			wanted := bsspb.RuntimeSandboxKind_RUNTIME_SANDBOX_KIND_DEFAULT
+			if temporary {
+				wanted = bsspb.RuntimeSandboxKind_RUNTIME_SANDBOX_KIND_TEMPORARY
 			}
-			go func(conn net.Conn) {
-				defer conn.Close()
-				scanner := bufio.NewScanner(conn)
-				if !scanner.Scan() {
-					return
-				}
-				var request map[string]any
-				if json.Unmarshal(scanner.Bytes(), &request) != nil || request["token"] != "private-test-token" || request["method"] != "ping" {
-					t.Error("readiness must authenticate without executing business commands")
-					return
-				}
-				ok := true
-				data, _ := json.Marshal(Frame{ID: request["id"].(string), Type: "result", OK: &ok, Result: json.RawMessage(`{"ok":true}`)})
-				var header [4]byte
-				binary.BigEndian.PutUint32(header[:], uint32(len(data)))
-				conn.Write(append(header[:], data...))
-			}(conn)
-		}
-	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	for range 2 {
-		if err := ensureMCPDaemon(ctx, starter, "owned-container", address, "private-test-token"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if starts != 1 {
-		t.Fatalf("started %d daemons, want one across repeated bindings", starts)
+			if actual.Runtime == nil || actual.Runtime.Open.SandboxType != wanted || actual.Runtime.Open.TaskId != spec.TemporaryTaskID {
+				t.Fatal("sandbox type or task binding was lost")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			client, err := actual.dial(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			if _, err := client.Call(ctx, "ready-check", "ping", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if service.opened.Load() != 1 {
+				t.Fatal("runtime used another endpoint")
+			}
+		})
 	}
 }
 
-func TestMCPDaemonDoesNotReplaceListenerThatRejectsCredential(t *testing.T) {
-	ok := false
-	address := fakeDaemon(t, func(request map[string]any) []Frame {
-		return []Frame{{ID: request["id"].(string), Type: "result", OK: &ok, Error: "unauthorized"}}
-	})
-	starter := mcpDaemonStarter{start: func(context.Context, *bsspb.StartRequest) (*bsspb.StartResponse, error) {
-		t.Fatal("must not replace a live daemon on authentication failure")
-		return nil, errors.New("unexpected start")
-	}}
-	if err := ensureMCPDaemon(context.Background(), starter, "owned-container", address, "wrong"); err == nil {
-		t.Fatal("authentication rejection was ignored")
+func TestPreparedMCPRuntimeRejectsIncompleteIdentity(t *testing.T) {
+	binding, _ := fakeRuntimeBinding(t, nil)
+	for _, field := range []string{"container", "user", "endpoint", "credential"} {
+		prepared := serverapi.PreparedSandbox{ContainerID: binding.Open.ContainerId, Spec: serverapi.SandboxServiceSpec{UserID: binding.Open.UserId}, Route: binding.Route}
+		switch field {
+		case "container":
+			prepared.ContainerID = ""
+		case "user":
+			prepared.Spec.UserID = ""
+		case "endpoint":
+			prepared.Route.GRPCEndpoint = ""
+		case "credential":
+			prepared.Route.ServiceToken = ""
+		}
+		if _, err := PreparedSandboxMCPBinding(prepared); err == nil {
+			t.Fatalf("accepted incomplete %s binding", field)
+		}
 	}
 }

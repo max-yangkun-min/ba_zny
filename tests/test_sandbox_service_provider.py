@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import grpc
 
 from blade_agent.host.sandbox import sandbox_service_provider as ssp_module
 from blade_agent.host.sandbox.sandbox_service_provider import SandboxServiceProvider
@@ -27,7 +28,7 @@ def test_runtime_provider_factory_reports_missing_bss_config(
 ) -> None:
     """Missing BSS configuration should produce its actionable error."""
     from blade_agent.host._engine_runtime import EngineRuntimeMixin
-    from blade_agent.host.sandbox.docker import SandboxCreateError
+    from blade_agent.host.sandbox.models import SandboxCreateError
 
     monkeypatch.delenv("BLADE_SERVICE_SANDBOX_URL", raising=False)
     with pytest.raises(SandboxCreateError, match="BLADE_SERVICE_SANDBOX_URL 未配置"):
@@ -88,23 +89,11 @@ def _isolate_from_real_host_state(monkeypatch: pytest.MonkeyPatch) -> None:
     CLI/browserd"的真实降级行为一致，不是伪造一个不存在的分支。
     """
     monkeypatch.setattr(ssp_module, "builtin_skills_root", lambda: None)
-    monkeypatch.setattr(ssp_module, "resolve_blade_cli_binary", lambda: None)
 
     async def _noop_cli_assets(provider: object, container_id: str) -> None:
         return None
 
     monkeypatch.setattr(ssp_module, "ensure_sandbox_cli_assets", _noop_cli_assets)
-
-    async def _noop_browserd(self: object, container_id: str, *, sandbox_type: str = "default") -> None:
-        return None
-
-    async def _noop_browserd_alive(
-        self: object, container_id: str, *, sandbox_type: str = "default", force: bool = False
-    ) -> None:
-        return None
-
-    monkeypatch.setattr(ssp_module.GrpcBrowserdController, "ensure", _noop_browserd)
-    monkeypatch.setattr(ssp_module.GrpcBrowserdController, "ensure_alive", _noop_browserd_alive)
 
     # 手机隧道服务同理：resolve_mobiled_binary 会去读本机 mobiled/dist，
     # 这条链路与上面三步一样只是增值能力，测纯逻辑时必须短路。
@@ -116,6 +105,7 @@ class FakeBladeSandboxGrpcClient:
     """记录调用、按需返回预设的 exec/file 响应。"""
 
     ensure_running_calls: list[dict[str, Any]] = field(default_factory=list)
+    lookup_calls: list[dict[str, Any]] = field(default_factory=list)
     exec_start_calls: list[tuple[str, list[str], bool, dict[str, str]]] = field(default_factory=list)
     exec_signal_calls: list[tuple[str, str]] = field(default_factory=list)
     exec_started: asyncio.Event = field(default_factory=asyncio.Event)
@@ -145,8 +135,12 @@ class FakeBladeSandboxGrpcClient:
 
     async def ensure_running(self, **kwargs: Any) -> SimpleNamespace:
         self.ensure_running_calls.append(kwargs)
-        return SimpleNamespace(container_id=self.container_id, browserd_host_port=0)
+        return SimpleNamespace(container_id=self.container_id, capability_transport="unix-v1", runtime_architecture="amd64")
 
+
+    async def lookup(self, **kwargs: Any) -> SimpleNamespace:
+        self.lookup_calls.append(kwargs)
+        return SimpleNamespace(container_id=kwargs.get("expected_container_id") or self.container_id, status="running", capability_transport="unix-v1", runtime_architecture="amd64")
 
     async def file_mkdir(self, container_id: str, path: str) -> None:
         self.mkdir_calls.append((container_id, path))
@@ -278,7 +272,7 @@ async def test_skill_sandbox_type_is_sent_to_bss_and_used_for_exec() -> None:
     class TypedClient(FakeBladeSandboxGrpcClient):
         async def ensure_running(self, **kwargs: Any) -> SimpleNamespace:
             self.ensure_running_calls.append(kwargs)
-            return SimpleNamespace(container_id="c-" + kwargs["sandbox_type"], browserd_host_port=0)
+            return SimpleNamespace(container_id="c-" + kwargs["sandbox_type"], capability_transport="unix-v1", runtime_architecture="amd64")
 
     client = TypedClient(attach_chunks=[SimpleNamespace(stdout=b"", stderr=b"", closed=True, exit_code=0)])
     provider = SandboxServiceProvider(client, user_id="u1")
@@ -294,7 +288,7 @@ async def test_skill_dependency_install_uses_requested_sandbox_type() -> None:
     class TypedClient(FakeBladeSandboxGrpcClient):
         async def ensure_running(self, **kwargs: Any) -> SimpleNamespace:
             self.ensure_running_calls.append(kwargs)
-            return SimpleNamespace(container_id="c-" + kwargs["sandbox_type"], browserd_host_port=0)
+            return SimpleNamespace(container_id="c-" + kwargs["sandbox_type"], capability_transport="unix-v1", runtime_architecture="amd64")
 
     client = TypedClient(attach_chunks=[SimpleNamespace(stdout=b"", stderr=b"", closed=True, exit_code=0)])
     provider = SandboxServiceProvider(client, user_id="u1")
@@ -722,28 +716,22 @@ async def test_global_asset_publication_does_not_ensure_container(tmp_path, monk
     calls = []
     provider = SandboxServiceProvider(SimpleNamespace(), user_id="alice")
     monkeypatch.setattr(ssp_module, "builtin_skills_root", lambda: tmp_path)
-    monkeypatch.setattr(ssp_module, "resolve_blade_cli_binary", lambda: tmp_path / "blade")
 
     async def publish_builtin(*args):
         calls.append("skills")
-
-    async def publish_cli(*args, **kwargs):
-        calls.append("cli")
-        return "amd64"
 
     async def ensure(*args):
         pytest.fail("Publishing global assets started a container")
 
     monkeypatch.setattr(ssp_module, "push_builtin_skills_if_needed", publish_builtin)
-    monkeypatch.setattr(ssp_module, "push_blade_cli_if_needed", publish_cli)
     monkeypatch.setattr(provider, "_ensure_container", ensure)
     await provider.publish_assets()
-    assert calls == ["skills", "cli"]
+    assert calls == ["skills"]
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state", ["running", "created", "absent"], ids=["running", "stopped", "absent"])
 async def test_browser_and_port_queries_use_read_only_lookup(monkeypatch, state) -> None:
-    from blade_agent.host.sandbox._docker_browserd import BrowserdDormant
+    from blade_agent.host.sandbox.browser_state import BrowserdDormant
 
     lookups = []
     commands = []
@@ -752,7 +740,7 @@ async def test_browser_and_port_queries_use_read_only_lookup(monkeypatch, state)
         lookups.append(kwargs)
         if state == "absent":
             return None
-        return SimpleNamespace(status=state, container_id="sandbox-1", browserd_host_port=9223)
+        return SimpleNamespace(status=state, container_id="sandbox-1", capability_transport="unix-v1")
 
     provider = SandboxServiceProvider(SimpleNamespace(lookup=lookup), user_id="alice")
 
@@ -763,14 +751,10 @@ async def test_browser_and_port_queries_use_read_only_lookup(monkeypatch, state)
         commands.append((container_id, command))
         return SimpleNamespace(output="listeners", exit_code=0, timed_out=False)
 
-    async def endpoint(container_id, port):
-        return SimpleNamespace(container_id=container_id, host_port=port)
-
     monkeypatch.setattr(provider, "_ensure_container", ensure)
     monkeypatch.setattr(provider, "_exec_on", execute)
-    monkeypatch.setattr(provider._browserd, "resolve_endpoint", endpoint)
     if state == "running":
-        assert (await provider.resolve_browserd_endpoint()).host_port == 9223
+        assert (await provider.resolve_browserd_endpoint()).container_id == "sandbox-1"
         status, result = await provider.probe_existing_container("listeners", cwd=".")
         assert status == "running" and result.output == "listeners"
         assert commands == [("sandbox-1", "listeners")]
@@ -780,3 +764,206 @@ async def test_browser_and_port_queries_use_read_only_lookup(monkeypatch, state)
         assert await provider.probe_existing_container("listeners", cwd=".") == ("stopped", None)
         assert commands == []
     assert lookups == [{"user_id": "alice", "sandbox_type": "default"}] * 2
+
+
+@pytest.mark.asyncio
+async def test_unix_instance_browser_ownership_stays_in_bss(monkeypatch) -> None:
+    from blade_agent.host.sandbox._blade_sandbox_client import lifecycle_pb2
+
+    # Exercise the generated field, including its wire serialization, instead
+    # of inferring this mode from a synthetic zero host port.
+    state = lifecycle_pb2.EnsureRunningResponse.FromString(
+        lifecycle_pb2.EnsureRunningResponse(
+            container_id="unix-container", status="running", capability_transport="unix-v1", runtime_architecture="amd64"
+        ).SerializeToString()
+    )
+    client = FakeBladeSandboxGrpcClient()
+
+    async def ensure(**kwargs):
+        return state
+
+    async def lookup(**kwargs):
+        return state
+
+    client.ensure_running = ensure
+    client.lookup = lookup
+    provider = SandboxServiceProvider(client, user_id="alice")
+
+    for force in (False, False, True):
+        assert await provider._ensure_container(force=force) == "unix-container"
+    endpoint = await provider.resolve_browserd_endpoint()
+    assert endpoint.container_id == "unix-container"
+    assert not hasattr(endpoint, "host_port") and not hasattr(endpoint, "token")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["", "unknown-v2"])
+async def test_old_or_unknown_transport_only_blocks_requested_unix_capability(monkeypatch, transport) -> None:
+    async def response(**kwargs):
+        return SimpleNamespace(container_id="future-container", status="running", capability_transport=transport, runtime_architecture="amd64")
+
+    client = SimpleNamespace(ensure_running=response, lookup=response)
+    provider = SandboxServiceProvider(client, user_id="alice")
+    assert await provider._ensure_container() == "future-container"
+    with pytest.raises(RuntimeError, match="Unix runtime maintenance"):
+        await provider.resolve_browserd_endpoint()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kwargs", [{"sandbox_type": "analysis"}, {"temporary_task_id": "task-1"}])
+async def test_non_default_provider_never_resolves_default_browser(kwargs) -> None:
+    async def lookup(**ignored):
+        pytest.fail("non-default provider queried a persistent default browser")
+
+    provider = SandboxServiceProvider(SimpleNamespace(lookup=lookup), user_id="alice", **kwargs)
+    assert await provider.resolve_browserd_endpoint() is None
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["architecture", "business_cli", "builtin_skills", "session_skills"])
+async def test_optional_preparation_failure_keeps_file_and_bash_available(monkeypatch, failure):
+    client = FakeBladeSandboxGrpcClient(attach_chunks=[_chunk(stdout=b"command-ok", closed=True, exit_code=0)])
+    original_ensure = client.ensure_running
+
+    async def ensure(**kwargs):
+        state = await original_ensure(**kwargs)
+        if failure == "architecture":
+            del state.runtime_architecture
+        return state
+
+    async def unavailable(*args, **kwargs):
+        raise FileNotFoundError("retired optional feature")
+
+    client.ensure_running = ensure
+    provider = SandboxServiceProvider(client, user_id="alice")
+    if failure == "business_cli":
+        monkeypatch.setattr(ssp_module, "ensure_sandbox_cli_assets", unavailable)
+    elif failure == "builtin_skills":
+        monkeypatch.setattr(provider, "publish_assets", unavailable)
+    elif failure == "session_skills":
+        monkeypatch.setattr(provider, "sync_session_skills", unavailable)
+    for force in (False, False, True):
+        assert await provider._ensure_container(force=force) == client.container_id
+    await provider.write_file("/root/isolated.txt", "file-ok")
+    assert await provider.read_file("/root/isolated.txt") == "file-ok"
+    result = await provider.execute_command("printf command-ok", cwd="/root", timeout=5)
+    assert result.exit_code == 0 and "command-ok" in result.output
+
+
+@pytest.mark.asyncio
+async def test_optional_preparation_never_masks_required_workspace_error(monkeypatch):
+    client = FakeBladeSandboxGrpcClient()
+
+    async def denied(*args):
+        raise PermissionError("user directory denied")
+
+    client.file_mkdir = denied
+    provider = SandboxServiceProvider(client, user_id="alice", session_id="session-isolation", workspace_path="/root/project")
+    with pytest.raises(PermissionError, match="user directory denied"):
+        await provider._ensure_container()
+
+
+@pytest.mark.asyncio
+async def test_optional_preparation_preserves_cancellation():
+    from blade_agent.host.sandbox._grpc_assets import prepare_optional
+
+    async def cancelled():
+        raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await prepare_optional("retired feature", cancelled)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sandbox_type", ["", "analysis"])
+async def test_temporary_cleanup_uses_prepared_instance_and_never_creates(sandbox_type: str) -> None:
+    from unittest.mock import AsyncMock
+
+    client = FakeBladeSandboxGrpcClient()
+    client.remove_temporary = AsyncMock(return_value=True)
+    client.close = AsyncMock()
+    client.ensure_temporary = AsyncMock(return_value=SimpleNamespace(container_id="prepared-exact-cid", runtime_architecture="amd64"))
+    provider = SandboxServiceProvider(client, user_id="cleanup-user", temporary_task_id="task-1", sandbox_type=sandbox_type)
+    await provider.stop()
+    client.remove_temporary.assert_not_awaited()
+    assert not client.ensure_running_calls
+    await provider._ensure_container(sandbox_type or "python")
+    await provider.stop()
+    client.remove_temporary.assert_awaited_once_with(
+        user_id="cleanup-user", task_id="task-1", expected_container_id="prepared-exact-cid",
+    )
+    assert provider._container_id is None
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["running", "stopped", "missing", "denied", "wrong-cid"])
+async def test_warm_tool_lookup_never_replays_or_follows_unverified_identity(mode: str) -> None:
+    class ProbeError(grpc.RpcError):
+        def code(self):
+            return grpc.StatusCode.NOT_FOUND if mode == "missing" else grpc.StatusCode.PERMISSION_DENIED
+
+    client = FakeBladeSandboxGrpcClient()
+    provider = SandboxServiceProvider(client, user_id="lookup-user")
+    await provider.start()
+
+    async def lookup(**kwargs):
+        assert kwargs == {"user_id": "lookup-user", "expected_container_id": "c1"}
+        if mode in {"missing", "denied"}:
+            raise ProbeError()
+        return SimpleNamespace(container_id="other" if mode == "wrong-cid" else "c1", status="created" if mode == "stopped" else "running", runtime_architecture="amd64")
+
+    client.lookup = lookup
+    if mode in {"denied", "wrong-cid"}:
+        with pytest.raises((grpc.RpcError, RuntimeError)):
+            await provider.write_file("/root/probe.txt", "data")
+        assert len(client.ensure_running_calls) == 1
+        assert "/root/probe.txt" not in client.file_store
+    else:
+        await provider.write_file("/root/probe.txt", "data")
+        assert len(client.ensure_running_calls) == (1 if mode == "running" else 2)
+        assert client.file_store["/root/probe.txt"] == b"data"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", [False, True], ids=["existing-task", "missing-task"])
+async def test_cross_worker_cleanup_looks_up_exact_task_without_creation(missing: bool) -> None:
+    from unittest.mock import AsyncMock
+
+    client = FakeBladeSandboxGrpcClient()
+    client.remove_temporary = AsyncMock(return_value=True)
+    client.close = AsyncMock()
+    client.ensure_temporary = AsyncMock(side_effect=AssertionError("cleanup must not create a task"))
+
+    class MissingTask(grpc.RpcError):
+        def code(self):
+            return grpc.StatusCode.NOT_FOUND
+
+    async def lookup(**identity):
+        assert identity == {"user_id": "cleanup-user", "task_id": "analysis-task"}
+        if missing:
+            raise MissingTask()
+        return SimpleNamespace(container_id="observed-task-cid", status="created")
+
+    client.lookup = lookup
+    provider = SandboxServiceProvider(client, user_id="cleanup-user", sandbox_type="analysis", temporary_task_id="analysis-task")
+    await provider.stop_existing_temporary()
+    if missing:
+        client.remove_temporary.assert_not_awaited()
+    else:
+        client.remove_temporary.assert_awaited_once_with(user_id="cleanup-user", task_id="analysis-task", expected_container_id="observed-task-cid")
+    assert not client.ensure_running_calls
+    client.ensure_temporary.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_task_lookup_client_serializes_read_only_identity(monkeypatch) -> None:
+    from blade_agent.host.sandbox import _blade_sandbox_client as transport
+
+    async def lookup(request, **kwargs):
+        decoded = transport.lifecycle_pb2.EnsureRunningRequest.FromString(request.SerializeToString())
+        assert (decoded.user_id, decoded.task_id, decoded.expected_container_id, decoded.sandbox_type) == ("owner", "task-1", "exact-cid", "")
+        return transport.lifecycle_pb2.EnsureRunningResponse(container_id="exact-cid", status="created")
+
+    client = transport.BladeSandboxGrpcClient("localhost:9090", "task-test-token")
+    monkeypatch.setattr(client, "_get_channel", lambda: object())
+    monkeypatch.setattr(transport.lifecycle_pb2_grpc, "LifecycleServiceStub", lambda _: SimpleNamespace(Lookup=lookup))
+    result = await client.lookup(user_id="owner", task_id="task-1", expected_container_id="exact-cid")
+    assert result.container_id == "exact-cid"

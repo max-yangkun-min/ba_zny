@@ -42,6 +42,15 @@ Chrome 按用户一台（登录态跨会话共享），标签页按会话分组�
 
 命令、环境变量和默认值统一从 [chrome](chrome) 与 `chrome help` 查询。
 
+Unix 通道接入：节点为新传输容器注入 `BLADE_BROWSERD_SOCKET`（绝对 socket 路径），
+以及可选的 `BLADE_BROWSERD_TOKEN_FILE`（默认同目录 `browser.token`）。所有 browserd
+控制请求及 CDP 存活心跳使用这个 socket，并在每次连接重读组件令牌；拒绝代理、
+重定向及其他目标地址，连接失败不会回退 TCP。没有配置 socket 的存量环境沿用
+原 HTTP 路径。Playwright 的 CDP 连接仍在容器内部，不需要宿主机发布端口。
+
+这只是 CLI 消费侧支持；必须由 BSS 完成组件资产交付、启动及容器配置后才能启用，
+不能仅部署这个脚本就宣称已取消宿主端口。
+
 ## 输入语义
 
 - `chrome fill <选择器> <文本>` 会先聚焦并清空目标，再输入新文本；

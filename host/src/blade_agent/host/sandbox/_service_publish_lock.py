@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
 
-from ._docker_threads import sandbox_support_to_thread
+from .blocking_io import sandbox_support_to_thread
 
 _local_lock = asyncio.Lock()
 

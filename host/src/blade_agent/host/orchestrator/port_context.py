@@ -38,14 +38,15 @@ def build_port_access_url(
     inventory_entry: dict[str, str],
 ) -> str:
     registered_url = str(inventory_entry.get("preview_url") or "")
-    gateway = app_domain.sandbox_port_url(host_port, session_id)
-    if gateway and "/proxy/" in gateway:
-        path = urlsplit(registered_url) if registered_url else None
-        if path and not app_domain.is_sandbox_port_gateway_url(registered_url):
-            return f"{gateway.rstrip('/')}/{path.path.lstrip('/')}" + (
-                f"?{path.query}" if path.query else ""
-            ) + (f"#{path.fragment}" if path.fragment else "")
-        return registered_url or gateway
+    origin = build_access_origin(access_host)
+    gateway = app_domain.sandbox_port_url(host_port, session_id, request_origin=origin)
+    if gateway:
+        if not registered_url:
+            return gateway
+        registered = urlsplit(registered_url)
+        path = app_domain.sandbox_port_local_path(registered_url, session_id, host_port, request_origin=origin)
+        base = urlsplit(gateway)
+        return urlunsplit((base.scheme, base.netloc, path, registered.query, registered.fragment))
     if registered_url:
         host = str(getattr(access_host, "host", "") or "")
         if "{HOST}" not in registered_url:
@@ -88,7 +89,7 @@ def build_sandbox_port_mappings(
                 container_port=int(port["container_port"]),
                 host_port=host_port,
                 access_url=access_url,
-                via_gateway=app_domain.is_sandbox_port_gateway_url(access_url),
+                via_gateway=app_domain.is_sandbox_port_gateway_url(access_url, request_origin=build_access_origin(access_host)),
                 access_scheme=access_scheme,
                 access_host=access_hostname,
                 state=str(entry.get("state", "available")),

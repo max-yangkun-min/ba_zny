@@ -5,14 +5,12 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -27,10 +25,9 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 )
 
-var codeSandboxImage = flag.String("code-mode-sandbox-image", "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v2610.0.0-beta.49", "local sandbox image for Code Mode acceptance")
-
-// This opt-in test starts an isolated Docker sandbox and drives the real
-// Dispatcher, Skill manifest, dependency launcher, stdio protocol and compiler.
+// This opt-in test consumes an isolated sandbox prepared by the real BSS
+// integration harness (BSS_LIVE_PREPARED_FILE), which owns its lifecycle.
+// It drives the real Dispatcher, Skill launcher, stdio and compiler through BSS.
 // Its market endpoint deliberately returns a controlled dataset, not live data.
 func TestCodeModeDockerPython(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
@@ -38,20 +35,14 @@ func TestCodeModeDockerPython(t *testing.T) {
 	if _, err := codemode.RuntimeDirectory(); err != nil {
 		t.Fatal(err)
 	}
-	root, err := filepath.Abs("../../../..")
-	if err != nil {
-		t.Fatal(err)
+	_, testFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("acceptance source path unavailable")
 	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(testFile), "../../../.."))
 	temp := t.TempDir()
-	binary := filepath.Join(temp, "blade")
-	command := exec.CommandContext(ctx, "go", "build", "-o", binary, ".")
-	command.Dir = filepath.Join(root, "builtin/clis/blade-cli")
-	command.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("build daemon: %v %s", err, output)
-	}
 	skill := filepath.Join(temp, "strategy")
-	if err = os.MkdirAll(filepath.Join(skill, "python"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(skill, "python"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range []string{"SKILL.md", "mcp.json", "python/server.py", "python/compute.py", "python/pyproject.toml", "python/launch.py"} {
@@ -81,43 +72,48 @@ if __name__ == "__main__":`, 1))
 			t.Fatal(err)
 		}
 	}
+	preparedFile := os.Getenv("BSS_LIVE_PREPARED_FILE")
+	if preparedFile == "" {
+		t.Fatal("BSS_LIVE_PREPARED_FILE must identify an isolated sandbox owned by the BSS integration harness")
+	}
+	preparedData, err := os.ReadFile(preparedFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prepared serverapi.PreparedSandbox
+	if err := json.Unmarshal(preparedData, &prepared); err != nil {
+		t.Fatal(err)
+	}
 	key := make([]byte, 32)
-	token, err := serviceauth.DaemonToken(key, "code-mode-test")
+	prepareAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/runner/prepare-sandbox" || r.Header.Get("Authorization") != serviceauth.Bearer(key) {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode(prepared)
+	}))
+	defer prepareAPI.Close()
+	preparation, err := serverapi.New(prepareAPI.URL, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := exec.CommandContext(ctx, "docker", "run", "--rm", "-d", "--platform=linux/amd64", "-p", "127.0.0.1::9225", "-v", binary+":/blade:ro", "-v", skill+":/skill", "-e", "BLADE_SANDBOX_DAEMON_TOKEN="+token, "--entrypoint", "/blade", *codeSandboxImage, "daemon", "--tcp", "0.0.0.0:9225", "--workspace", "/root", "--home", "/root")
-	output, err := run.CombinedOutput()
-	if err != nil {
-		t.Fatalf("start sandbox: %v %s", err, output)
-	}
-	container := strings.TrimSpace(string(output))
-	if i := strings.LastIndex(container, "\n"); i >= 0 {
-		container = container[i+1:]
-	}
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", container).Run() })
-	output, err = exec.CommandContext(ctx, "docker", "port", container, "9225/tcp").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := strings.TrimSpace(string(output))
-	for {
-		conn, err := net.DialTimeout("tcp", address, 100*time.Millisecond)
-		if err == nil {
-			conn.Close()
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
-	env, err := execution.Open(ctx, serverapi.RunSpec{SandboxAddress: address, ContainerID: "code-mode-test"}, nil, key)
+	spec := serverapi.RunSpec{SessionID: "code-test", UserID: prepared.Spec.UserID, Mode: "executing", SandboxServiceSpec: &prepared.Spec, CWD: "/root"}
+	env, err := execution.Open(spec, preparation)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer env.Close()
+	remoteSkill := fmt.Sprintf("/root/.blade/qa-code-mode-%d", time.Now().UnixNano())
+	for _, name := range []string{"SKILL.md", "mcp.json", "python/server.py", "python/compute.py", "python/pyproject.toml", "python/launch.py"} {
+		data, err := os.ReadFile(filepath.Join(skill, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = env.WriteFile(ctx, remoteSkill+"/"+name, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer env.Execute(context.Background(), execution.Command{Text: "rm -rf " + remoteSkill, CWD: "/root", Timeout: 10 * time.Second}, nil)
 	market := lazytools.Tool{Tool: "session:market/daily", Description: "daily market data", InputSchema: map[string]any{"type": "object", "additionalProperties": false}, OutputSchema: map[string]any{"type": "object", "properties": map[string]any{"bars": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"code": map[string]any{"type": "string"}, "close": map[string]any{"type": "number"}}, "required": []string{"code", "close"}}}}, "required": []string{"bars"}}}
 	bars := []map[string]any{}
 	var lines strings.Builder
@@ -164,9 +160,9 @@ if __name__ == "__main__":`, 1))
 		t.Fatal(err)
 	}
 	api.EnablePluginGateway(gateway.URL)
-	d := &Dispatcher{execution: env, key: key, api: api, lookup: serverapi.Lookup{SessionID: "code-test", UserID: "alice", EffectiveMode: "executing"}, spec: serverapi.RunSpec{SessionID: "code-test", UserID: "alice", Mode: "executing", SandboxAddress: address, ContainerID: "code-mode-test", CWD: "/root"}, env: map[string]string{"PIP_INDEX_URL": "https://pypi.org/simple", "PIP_RETRIES": "0", "PIP_DEFAULT_TIMEOUT": "10"}}
+	d := &Dispatcher{execution: env, key: key, api: api, lookup: serverapi.Lookup{SessionID: "code-test", UserID: spec.UserID, EffectiveMode: "executing"}, spec: spec, env: map[string]string{"PIP_INDEX_URL": "https://pypi.org/simple", "PIP_RETRIES": "0", "PIP_DEFAULT_TIMEOUT": "10"}}
 	defer d.Close()
-	attached := d.Call(ctx, "root", "lazy:run", "attach", map[string]any{"tool": "platform:code/attach_skill", "arguments": map[string]any{"skill_path": "/skill"}})
+	attached := d.Call(ctx, "root", "lazy:run", "attach", map[string]any{"tool": "platform:code/attach_skill", "arguments": map[string]any{"skill_path": remoteSkill}})
 	if attached.IsError {
 		t.Fatal(attached.Output)
 	}

@@ -1,0 +1,10 @@
+# Source-only build artifact for BSS; no binaries, credentials or BA runtime.
+FROM scratch
+ARG SOURCE_REVISION
+LABEL org.opencontainers.image.source="https://github.com/blade-hq/blade-agent" \
+      org.opencontainers.image.revision="${SOURCE_REVISION}"
+COPY daemonrpc /daemonrpc
+COPY builtin/clis/blade-cli /builtin/clis/blade-cli
+COPY browserd /browserd
+COPY builtin/clis/chrome-cli/chrome /builtin/clis/chrome-cli/chrome
+COPY SOURCE_REVISION /SOURCE_REVISION

@@ -14,8 +14,8 @@ from blade_agent.host.execution import bg_state as bg
 from blade_agent.host.execution.bg_state import Probe
 
 from ._background_ids import background_dir
-from ._docker_threads import sandbox_support_to_thread
-from .docker_bg import _PROBE_SCRIPT, parse_probe_output
+from .blocking_io import sandbox_support_to_thread
+from .background_probe import _PROBE_SCRIPT, parse_probe_output
 
 if TYPE_CHECKING:
     from .sandbox_service_provider import SandboxServiceProvider

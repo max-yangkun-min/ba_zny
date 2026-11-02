@@ -2,4 +2,6 @@
 
 package daemon
 
-func setFileTags(string, []string) error { return nil }
+import "os"
+
+func setOpenFileTags(*os.File, []string) error { return nil }

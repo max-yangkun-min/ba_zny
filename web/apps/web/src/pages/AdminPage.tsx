@@ -16,7 +16,7 @@ const sections: Array<{ id: Section; label: string; icon: typeof Bot }> = [
   { id: "trends", label: "趋势", icon: TrendingUp },
   { id: "models", label: "模型与服务", icon: Bot },
   { id: "env", label: "平台环境变量", icon: Variable },
-  { id: "runtime", label: "运行资源", icon: Server },
+  { id: "runtime", label: "会话并发", icon: Server },
   { id: "capabilities", label: "平台能力", icon: Globe },
   { id: "nav", label: "导航配置", icon: PanelLeft },
   { id: "sessions", label: "会话控制台", icon: Activity },

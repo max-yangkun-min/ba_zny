@@ -1,22 +1,6 @@
 package execution
 
-import (
-	"context"
-	"encoding/json"
+import "github.com/blade-hq/blade-agent/daemonrpc"
 
-	"github.com/blade-hq/blade-agent/daemonrpc"
-)
-
-// TextPage is a bounded display page. ContentChars includes the omitted
-// portion, while checksum and line count describe the complete source file.
+// TextPage describes a bounded display page of the complete source file.
 type TextPage = daemonrpc.TextPage
-
-func (s *sandbox) ReadText(ctx context.Context, path string, offset, limit int) (TextPage, error) {
-	raw, err := s.client.Call(ctx, "read-text-"+newID(), daemonrpc.MethodReadText, daemonrpc.TextReadParams{Path: path, Offset: offset, Limit: limit, AgentAccess: true}, nil)
-	if err != nil {
-		return TextPage{}, err
-	}
-	var page TextPage
-	err = json.Unmarshal(raw, &page)
-	return page, err
-}

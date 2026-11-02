@@ -14,7 +14,6 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
-	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -24,17 +23,19 @@ import (
 
 type bindingClusterLifecycle struct {
 	bsspb.UnimplementedLifecycleServiceServer
-	owner     string
-	temporary bool
-	response  *bsspb.EnsureRunningResponse
-	calls     atomic.Int32
-	removed   atomic.Int32
+	owner            string
+	temporary        bool
+	response         *bsspb.EnsureRunningResponse
+	calls            atomic.Int32
+	removed          atomic.Int32
+	currentTemporary atomic.Value
+	runtime          *runtimeAdapterServer
 }
 
 func (s *bindingClusterLifecycle) check(ctx context.Context, user string, temporary bool) (*bsspb.EnsureRunningResponse, error) {
 	s.calls.Add(1)
 	md, _ := metadata.FromIncomingContext(ctx)
-	if user != s.owner || temporary != s.temporary || len(md.Get("authorization")) != 1 || md.Get("authorization")[0] != "Bearer node-credential" {
+	if user != s.owner || temporary != s.temporary || len(md.Get("authorization")) != 1 || md.Get("authorization")[0] != "Bearer scoped-node-credential" {
 		return nil, status.Error(codes.PermissionDenied, "wrong owner, sandbox kind, or node credential")
 	}
 	if s.response != nil {
@@ -53,8 +54,14 @@ func (s *bindingClusterLifecycle) EnsureTemporary(ctx context.Context, r *bsspb.
 func (s *bindingClusterLifecycle) RemoveTemporary(ctx context.Context, r *bsspb.RemoveTemporaryRequest) (*bsspb.RemoveTemporaryResponse, error) {
 	s.removed.Add(1)
 	md, _ := metadata.FromIncomingContext(ctx)
-	if r.UserId != s.owner || len(md.Get("authorization")) != 1 || md.Get("authorization")[0] != "Bearer node-credential" {
+	if r.UserId != s.owner || r.ExpectedContainerId == "" || s.response == nil || r.ExpectedContainerId != s.response.ContainerId || len(md.Get("authorization")) != 1 || md.Get("authorization")[0] != "Bearer scoped-node-credential" {
 		return nil, status.Error(codes.PermissionDenied, "wrong cleanup node or identity")
+	}
+	if current, ok := s.currentTemporary.Load().(string); ok {
+		if current != r.ExpectedContainerId {
+			return &bsspb.RemoveTemporaryResponse{Removed: false}, nil
+		}
+		s.currentTemporary.Store("")
 	}
 	return &bsspb.RemoveTemporaryResponse{}, nil
 }
@@ -66,24 +73,15 @@ func TestPreparedMCPKeepsExecutionNodeAfterPlacementMoves(t *testing.T) {
 				owner := "pinned-code-mode-" + strconv.FormatBool(temporary)
 				key := []byte(strings.Repeat("p", 32))
 				container := "owned-" + owner
-				token, err := serviceauth.DaemonToken(key, container)
-				if err != nil {
-					t.Fatal(err)
-				}
-				address := fakeDaemon(t, func(request map[string]any) []Frame {
-					ok := request["token"] == token && request["method"] == "ping"
-					return []Frame{{ID: request["id"].(string), Type: "result", OK: &ok, Result: json.RawMessage(`{"ok":true}`)}}
-				})
-				_, portString, _ := net.SplitHostPort(address)
-				port, _ := strconv.Atoi(portString)
 				start := func(id string) (*bindingClusterLifecycle, string) {
 					listener, err := net.Listen("tcp", "127.0.0.1:0")
 					if err != nil {
 						t.Fatal(err)
 					}
-					life := &bindingClusterLifecycle{owner: owner, temporary: temporary, response: &bsspb.EnsureRunningResponse{ContainerId: id, DaemonHostPort: int32(port)}}
+					life := &bindingClusterLifecycle{owner: owner, temporary: temporary, response: &bsspb.EnsureRunningResponse{ContainerId: id}, runtime: &runtimeAdapterServer{}}
 					server := grpc.NewServer()
 					bsspb.RegisterLifecycleServiceServer(server, life)
+					bsspb.RegisterCapabilityServiceServer(server, life.runtime)
 					go server.Serve(listener)
 					t.Cleanup(server.Stop)
 					return life, listener.Addr().String()
@@ -96,7 +94,7 @@ func TestPreparedMCPKeepsExecutionNodeAfterPlacementMoves(t *testing.T) {
 					if moved.Load() {
 						node, target, generation = "b", targetB, 2
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"nodeId": node, "generation": generation, "grpcEndpoint": target, "panelEndpoint": "http://127.0.0.1:19092", "publishHost": "127.0.0.1", "serviceToken": "node-credential"})
+					_ = json.NewEncoder(w).Encode(map[string]any{"nodeId": node, "generation": generation, "grpcEndpoint": target, "panelEndpoint": "http://127.0.0.1:19092", "publishHost": "127.0.0.1", "serviceToken": "scoped-node-credential"})
 				}))
 				t.Cleanup(control.Close)
 				t.Cleanup(sandboxcluster.CloseConnections)
@@ -115,7 +113,7 @@ func TestPreparedMCPKeepsExecutionNodeAfterPlacementMoves(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(serverapi.PreparedSandbox{
 						ContainerID: container,
 						Spec:        ss,
-						Route:       sandboxcluster.Route{NodeID: "a", Generation: 1, GRPCEndpoint: targetA, PublishHost: "127.0.0.1", ServiceToken: "node-credential"},
+						Route:       sandboxcluster.Route{NodeID: "a", Generation: 1, GRPCEndpoint: targetA, PublishHost: "127.0.0.1", ServiceToken: "scoped-node-credential"},
 					})
 				}))
 				t.Cleanup(prepareAPI.Close)
@@ -123,7 +121,7 @@ func TestPreparedMCPKeepsExecutionNodeAfterPlacementMoves(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				opened, err := Open(context.Background(), serverapi.RunSpec{UserID: owner, SessionID: "session-" + owner, SandboxServiceSpec: &ss}, api, key)
+				opened, err := Open(serverapi.RunSpec{UserID: owner, SessionID: "session-" + owner, SandboxServiceSpec: &ss}, api)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -144,22 +142,38 @@ func TestPreparedMCPKeepsExecutionNodeAfterPlacementMoves(t *testing.T) {
 				if err != nil || current.NodeID != "b" {
 					t.Fatalf("placement did not move: %+v %v", current, err)
 				}
-				var actual, credential string
+				var binding MCPBinding
 				if plugin {
-					actual, credential, err = PreparedSandboxMCPBinding(ctx, serverapi.PreparedSandbox{
+					binding, err = PreparedSandboxMCPBinding(serverapi.PreparedSandbox{
 						ContainerID: environment.containerID, Spec: environment.spec, Route: environment.route,
-					}, key)
+					})
 				} else {
-					actual, credential, err = CodeModeBinding(ctx, serverapi.RunSpec{UserID: owner, SandboxServiceSpec: &ss}, key, environment)
+					binding, err = CodeModeBinding(ctx, environment)
 				}
-				if err != nil || actual != address || credential != token {
-					t.Fatalf("prepared binding changed: %q %v", actual, err)
+				if err != nil || binding.Runtime == nil || binding.Runtime.Route.GRPCEndpoint != targetA || binding.Runtime.Open.ContainerId != container || binding.Runtime.Open.UserId != owner || binding.Runtime.Open.TaskId != ss.TemporaryTaskID {
+					t.Fatalf("prepared binding changed: %v", err)
+				}
+				client, err := binding.dial(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				client.Close()
+				if a.runtime.opened.Load() != 1 || b.runtime.opened.Load() != 0 {
+					t.Fatal("runtime stream did not use the prepared node")
+				}
+
+				if temporary {
+					// The same task was replaced on A while this old runner unwinds.
+					a.currentTemporary.Store("replacement-container")
 				}
 				if err := environment.Close(); err != nil {
 					t.Fatal(err)
 				}
 				if b.calls.Load() != 0 || b.removed.Load() != 0 {
 					t.Fatal("Code Mode or cleanup touched the replacement node")
+				}
+				if temporary && a.currentTemporary.Load() != "replacement-container" {
+					t.Fatal("stale cleanup removed the successor container")
 				}
 				if temporary && a.removed.Load() != 1 {
 					t.Fatal("temporary cleanup did not use its original node")
@@ -192,7 +206,7 @@ func TestCodeModeRoutesDefaultAndTemporaryBySandboxSubject(t *testing.T) {
 					return
 				}
 				owners <- body.UserID
-				_ = json.NewEncoder(w).Encode(map[string]any{"nodeId": "node", "generation": 1, "grpcEndpoint": listener.Addr().String(), "panelEndpoint": "http://127.0.0.1:19092", "publishHost": "127.0.0.1", "serviceToken": "node-credential"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"nodeId": "node", "generation": 1, "grpcEndpoint": listener.Addr().String(), "panelEndpoint": "http://127.0.0.1:19092", "publishHost": "127.0.0.1", "serviceToken": "scoped-node-credential"})
 			}))
 			t.Cleanup(control.Close)
 			t.Setenv("BLADE_SANDBOX_CLUSTER_URL", control.URL)
@@ -203,7 +217,7 @@ func TestCodeModeRoutesDefaultAndTemporaryBySandboxSubject(t *testing.T) {
 			if temporary {
 				ss.TemporaryTaskID = "analysis-task"
 			}
-			_, _, err = CodeModeBinding(context.Background(), serverapi.RunSpec{UserID: "local-ba-user", SandboxServiceSpec: ss}, []byte("test-key"), newSandboxServiceEnvironment(*ss))
+			_, err = CodeModeBinding(context.Background(), newSandboxServiceEnvironment(*ss))
 			if err == nil || !strings.Contains(err.Error(), "assigned-node-lifecycle-reached") {
 				t.Fatalf("did not reach assigned node with correct identity: %v", err)
 			}

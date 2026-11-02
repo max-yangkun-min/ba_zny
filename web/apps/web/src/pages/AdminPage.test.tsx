@@ -17,7 +17,7 @@ vi.mock("@/components/settings/ModelConfigPanel", () => ({
   ModelConfigPanel: () => <p>模型服务配置</p>,
 }))
 vi.mock("@/components/settings/RuntimePanel", () => ({
-  SandboxLimitsPanel: () => <p>沙盒资源限制配置</p>,
+  SandboxLimitsPanel: () => <p>会话并发设置</p>,
 }))
 vi.mock("@/components/settings/SentryCard", () => ({ SentryCard: () => <p>Sentry DSN 配置</p> }))
 vi.mock("@/components/settings/SiteVisitsCard", () => ({
@@ -83,7 +83,7 @@ describe("运营中心页面", () => {
     expect(await renderPage()).toContain("平台环境变量配置")
 
     routeState.search = "tab=runtime"
-    expect(await renderPage()).toContain("沙盒资源限制配置")
+    expect(await renderPage()).toContain("会话并发设置")
 
     routeState.search = "tab=nav"
     expect(await renderPage()).toContain("导航页签配置")

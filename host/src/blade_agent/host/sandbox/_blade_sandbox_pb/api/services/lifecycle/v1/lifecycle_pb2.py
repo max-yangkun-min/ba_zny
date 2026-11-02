@@ -22,9 +22,10 @@ _runtime_version.ValidateProtobufRuntimeVersion(
 _sym_db = _symbol_database.Default()
 
 
+from api.types.v1 import sandbox_pb2 as api_dot_types_dot_v1_dot_sandbox__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n)api/services/lifecycle/v1/lifecycle.proto\x12\x10\x62lade.sandbox.v1\x1a\x1a\x61pi/types/v1/sandbox.proto\"\x98\x01\n\x16\x45nsureTemporaryRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x0f\n\x07task_id\x18\x02 \x01(\t\x12\x11\n\timage_tag\x18\x03 \x01(\t\x12\x1d\n\x15\x62uiltin_skill_version\x18\x04 \x01(\t\x12*\n\x06skills\x18\x05 \x03(\x0b\x32\x1a.blade.sandbox.v1.SkillRef\":\n\x16RemoveTemporaryRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x0f\n\x07task_id\x18\x02 \x01(\t\"*\n\x17RemoveTemporaryResponse\x12\x0f\n\x07removed\x18\x01 \x01(\x08\"\xae\x01\n\x14\x45nsureRunningRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x11\n\timage_tag\x18\x02 \x01(\t\x12\x1d\n\x15\x62uiltin_skill_version\x18\x03 \x01(\t\x12*\n\x06skills\x18\x04 \x03(\x0b\x32\x1a.blade.sandbox.v1.SkillRef\x12\x14\n\x0csandbox_type\x18\x05 \x01(\t\x12\x11\n\tapp_ports\x18\x06 \x03(\r\"\x9f\x01\n\x15\x45nsureRunningResponse\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x0f\n\x07host_id\x18\x02 \x01(\t\x12\x0e\n\x06status\x18\x03 \x01(\t\x12\x1a\n\x12\x62rowserd_host_port\x18\x04 \x01(\x05\x12\x18\n\x10\x64\x61\x65mon_host_port\x18\x05 \x01(\x05\x12\x19\n\x11mobiled_host_port\x18\x06 \x01(\x05\"H\n\x0cResetRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x11\n\tconfirmed\x18\x02 \x01(\x08\x12\x14\n\x0csandbox_type\x18\x03 \x01(\t\"}\n\rResetResponse\x12\x0f\n\x07success\x18\x01 \x01(\x08\x12\x11\n\terror_msg\x18\x02 \x01(\t\x12\x1a\n\x12removed_containers\x18\x03 \x01(\x05\x12\x16\n\x0eremoved_volume\x18\x04 \x01(\x08\x12\x14\n\x0c\x63leared_memo\x18\x05 \x01(\x05\"7\n\x0eRestartRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x14\n\x0csandbox_type\x18\x02 \x01(\t\"g\n\x0fRestartResponse\x12\x0f\n\x07success\x18\x01 \x01(\x08\x12\x11\n\terror_msg\x18\x02 \x01(\t\x12\x1a\n\x12removed_containers\x18\x03 \x01(\x05\x12\x14\n\x0c\x63leared_memo\x18\x04 \x01(\x05\"Q\n\x0eUpgradeRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x18\n\x10target_image_tag\x18\x02 \x01(\t\x12\x14\n\x0csandbox_type\x18\x03 \x01(\t\"\x7f\n\x0fUpgradeResponse\x12\x0f\n\x07success\x18\x01 \x01(\x08\x12\x11\n\terror_msg\x18\x02 \x01(\t\x12\x1a\n\x12removed_containers\x18\x03 \x01(\x05\x12\x16\n\x0eremoved_volume\x18\x04 \x01(\x08\x12\x14\n\x0c\x63leared_memo\x18\x05 \x01(\x05\"@\n\x17GetUpgradeStatusRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x14\n\x0csandbox_type\x18\x02 \x01(\t\"v\n\x18GetUpgradeStatusResponse\x12\x19\n\x11upgrade_available\x18\x01 \x01(\x08\x12\x0e\n\x06reason\x18\x02 \x01(\t\x12\x17\n\x0f\x63urrent_version\x18\x03 \x01(\t\x12\x16\n\x0etarget_version\x18\x04 \x01(\t2\xa5\x07\n\x10LifecycleService\x12Y\n\x06Lookup\x12&.blade.sandbox.v1.EnsureRunningRequest\x1a\'.blade.sandbox.v1.EnsureRunningResponse\x12`\n\rEnsureCreated\x12&.blade.sandbox.v1.EnsureRunningRequest\x1a\'.blade.sandbox.v1.EnsureRunningResponse\x12`\n\rEnsureRunning\x12&.blade.sandbox.v1.EnsureRunningRequest\x1a\'.blade.sandbox.v1.EnsureRunningResponse\x12\x64\n\x0f\x45nsureTemporary\x12(.blade.sandbox.v1.EnsureTemporaryRequest\x1a\'.blade.sandbox.v1.EnsureRunningResponse\x12\x66\n\x0fRemoveTemporary\x12(.blade.sandbox.v1.RemoveTemporaryRequest\x1a).blade.sandbox.v1.RemoveTemporaryResponse\x12H\n\x05Reset\x12\x1e.blade.sandbox.v1.ResetRequest\x1a\x1f.blade.sandbox.v1.ResetResponse\x12N\n\x07Restart\x12 .blade.sandbox.v1.RestartRequest\x1a!.blade.sandbox.v1.RestartResponse\x12N\n\x07Upgrade\x12 .blade.sandbox.v1.UpgradeRequest\x1a!.blade.sandbox.v1.UpgradeResponse\x12O\n\x08Rollback\x12 .blade.sandbox.v1.UpgradeRequest\x1a!.blade.sandbox.v1.UpgradeResponse\x12i\n\x10GetUpgradeStatus\x12).blade.sandbox.v1.GetUpgradeStatusRequest\x1a*.blade.sandbox.v1.GetUpgradeStatusResponseBQZOgithub.com/blade-hq/blade-sandbox-service/api/services/lifecycle/v1;lifecyclev1b\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n)api/services/lifecycle/v1/lifecycle.proto\x12\x10\x62lade.sandbox.v1\x1a\x1a\x61pi/types/v1/sandbox.proto\"\x98\x01\n\x16\x45nsureTemporaryRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x0f\n\x07task_id\x18\x02 \x01(\t\x12\x11\n\timage_tag\x18\x03 \x01(\t\x12\x1d\n\x15\x62uiltin_skill_version\x18\x04 \x01(\t\x12*\n\x06skills\x18\x05 \x03(\x0b\x32\x1a.blade.sandbox.v1.SkillRef\"Y\n\x16RemoveTemporaryRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x0f\n\x07task_id\x18\x02 \x01(\t\x12\x1d\n\x15\x65xpected_container_id\x18\x03 \x01(\t\"*\n\x17RemoveTemporaryResponse\x12\x0f\n\x07removed\x18\x01 \x01(\x08\"\xde\x01\n\x14\x45nsureRunningRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x11\n\timage_tag\x18\x02 \x01(\t\x12\x1d\n\x15\x62uiltin_skill_version\x18\x03 \x01(\t\x12*\n\x06skills\x18\x04 \x03(\x0b\x32\x1a.blade.sandbox.v1.SkillRef\x12\x14\n\x0csandbox_type\x18\x05 \x01(\t\x12\x11\n\tapp_ports\x18\x06 \x03(\r\x12\x1d\n\x15\x65xpected_container_id\x18\x07 \x01(\t\x12\x0f\n\x07task_id\x18\x08 \x01(\t\"\xe3\x01\n\x15\x45nsureRunningResponse\x12\x14\n\x0c\x63ontainer_id\x18\x01 \x01(\t\x12\x0f\n\x07host_id\x18\x02 \x01(\t\x12\x0e\n\x06status\x18\x03 \x01(\t\x12\x1e\n\x12\x62rowserd_host_port\x18\x04 \x01(\x05\x42\x02\x18\x01\x12\x1c\n\x10\x64\x61\x65mon_host_port\x18\x05 \x01(\x05\x42\x02\x18\x01\x12\x19\n\x11mobiled_host_port\x18\x06 \x01(\x05\x12\x1c\n\x14\x63\x61pability_transport\x18\x07 \x01(\t\x12\x1c\n\x14runtime_architecture\x18\x08 \x01(\t\"H\n\x0cResetRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x11\n\tconfirmed\x18\x02 \x01(\x08\x12\x14\n\x0csandbox_type\x18\x03 \x01(\t\"}\n\rResetResponse\x12\x0f\n\x07success\x18\x01 \x01(\x08\x12\x11\n\terror_msg\x18\x02 \x01(\t\x12\x1a\n\x12removed_containers\x18\x03 \x01(\x05\x12\x16\n\x0eremoved_volume\x18\x04 \x01(\x08\x12\x14\n\x0c\x63leared_memo\x18\x05 \x01(\x05\"7\n\x0eRestartRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x14\n\x0csandbox_type\x18\x02 \x01(\t\"g\n\x0fRestartResponse\x12\x0f\n\x07success\x18\x01 \x01(\x08\x12\x11\n\terror_msg\x18\x02 \x01(\t\x12\x1a\n\x12removed_containers\x18\x03 \x01(\x05\x12\x14\n\x0c\x63leared_memo\x18\x04 \x01(\x05\"p\n\x0eUpgradeRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x18\n\x10target_image_tag\x18\x02 \x01(\t\x12\x14\n\x0csandbox_type\x18\x03 \x01(\t\x12\x1d\n\x15\x65xpected_container_id\x18\x04 \x01(\t\"\x7f\n\x0fUpgradeResponse\x12\x0f\n\x07success\x18\x01 \x01(\x08\x12\x11\n\terror_msg\x18\x02 \x01(\t\x12\x1a\n\x12removed_containers\x18\x03 \x01(\x05\x12\x16\n\x0eremoved_volume\x18\x04 \x01(\x08\x12\x14\n\x0c\x63leared_memo\x18\x05 \x01(\x05\"@\n\x17GetUpgradeStatusRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x14\n\x0csandbox_type\x18\x02 \x01(\t\"v\n\x18GetUpgradeStatusResponse\x12\x19\n\x11upgrade_available\x18\x01 \x01(\x08\x12\x0e\n\x06reason\x18\x02 \x01(\t\x12\x17\n\x0f\x63urrent_version\x18\x03 \x01(\t\x12\x16\n\x0etarget_version\x18\x04 \x01(\t2\xa5\x07\n\x10LifecycleService\x12Y\n\x06Lookup\x12&.blade.sandbox.v1.EnsureRunningRequest\x1a\'.blade.sandbox.v1.EnsureRunningResponse\x12`\n\rEnsureCreated\x12&.blade.sandbox.v1.EnsureRunningRequest\x1a\'.blade.sandbox.v1.EnsureRunningResponse\x12`\n\rEnsureRunning\x12&.blade.sandbox.v1.EnsureRunningRequest\x1a\'.blade.sandbox.v1.EnsureRunningResponse\x12\x64\n\x0f\x45nsureTemporary\x12(.blade.sandbox.v1.EnsureTemporaryRequest\x1a\'.blade.sandbox.v1.EnsureRunningResponse\x12\x66\n\x0fRemoveTemporary\x12(.blade.sandbox.v1.RemoveTemporaryRequest\x1a).blade.sandbox.v1.RemoveTemporaryResponse\x12H\n\x05Reset\x12\x1e.blade.sandbox.v1.ResetRequest\x1a\x1f.blade.sandbox.v1.ResetResponse\x12N\n\x07Restart\x12 .blade.sandbox.v1.RestartRequest\x1a!.blade.sandbox.v1.RestartResponse\x12N\n\x07Upgrade\x12 .blade.sandbox.v1.UpgradeRequest\x1a!.blade.sandbox.v1.UpgradeResponse\x12O\n\x08Rollback\x12 .blade.sandbox.v1.UpgradeRequest\x1a!.blade.sandbox.v1.UpgradeResponse\x12i\n\x10GetUpgradeStatus\x12).blade.sandbox.v1.GetUpgradeStatusRequest\x1a*.blade.sandbox.v1.GetUpgradeStatusResponseBQZOgithub.com/blade-hq/blade-sandbox-service/api/services/lifecycle/v1;lifecyclev1b\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -32,32 +33,36 @@ _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'api.services.lifecycle.v1.l
 if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
   _globals['DESCRIPTOR']._serialized_options = b'ZOgithub.com/blade-hq/blade-sandbox-service/api/services/lifecycle/v1;lifecyclev1'
+  _globals['_ENSURERUNNINGRESPONSE'].fields_by_name['browserd_host_port']._loaded_options = None
+  _globals['_ENSURERUNNINGRESPONSE'].fields_by_name['browserd_host_port']._serialized_options = b'\030\001'
+  _globals['_ENSURERUNNINGRESPONSE'].fields_by_name['daemon_host_port']._loaded_options = None
+  _globals['_ENSURERUNNINGRESPONSE'].fields_by_name['daemon_host_port']._serialized_options = b'\030\001'
   _globals['_ENSURETEMPORARYREQUEST']._serialized_start=92
   _globals['_ENSURETEMPORARYREQUEST']._serialized_end=244
   _globals['_REMOVETEMPORARYREQUEST']._serialized_start=246
-  _globals['_REMOVETEMPORARYREQUEST']._serialized_end=304
-  _globals['_REMOVETEMPORARYRESPONSE']._serialized_start=306
-  _globals['_REMOVETEMPORARYRESPONSE']._serialized_end=348
-  _globals['_ENSURERUNNINGREQUEST']._serialized_start=351
-  _globals['_ENSURERUNNINGREQUEST']._serialized_end=525
-  _globals['_ENSURERUNNINGRESPONSE']._serialized_start=528
-  _globals['_ENSURERUNNINGRESPONSE']._serialized_end=687
-  _globals['_RESETREQUEST']._serialized_start=689
-  _globals['_RESETREQUEST']._serialized_end=761
-  _globals['_RESETRESPONSE']._serialized_start=763
-  _globals['_RESETRESPONSE']._serialized_end=888
-  _globals['_RESTARTREQUEST']._serialized_start=890
-  _globals['_RESTARTREQUEST']._serialized_end=945
-  _globals['_RESTARTRESPONSE']._serialized_start=947
-  _globals['_RESTARTRESPONSE']._serialized_end=1050
-  _globals['_UPGRADEREQUEST']._serialized_start=1052
-  _globals['_UPGRADEREQUEST']._serialized_end=1133
-  _globals['_UPGRADERESPONSE']._serialized_start=1135
-  _globals['_UPGRADERESPONSE']._serialized_end=1262
-  _globals['_GETUPGRADESTATUSREQUEST']._serialized_start=1264
-  _globals['_GETUPGRADESTATUSREQUEST']._serialized_end=1328
-  _globals['_GETUPGRADESTATUSRESPONSE']._serialized_start=1330
-  _globals['_GETUPGRADESTATUSRESPONSE']._serialized_end=1448
-  _globals['_LIFECYCLESERVICE']._serialized_start=1451
-  _globals['_LIFECYCLESERVICE']._serialized_end=2384
+  _globals['_REMOVETEMPORARYREQUEST']._serialized_end=335
+  _globals['_REMOVETEMPORARYRESPONSE']._serialized_start=337
+  _globals['_REMOVETEMPORARYRESPONSE']._serialized_end=379
+  _globals['_ENSURERUNNINGREQUEST']._serialized_start=382
+  _globals['_ENSURERUNNINGREQUEST']._serialized_end=604
+  _globals['_ENSURERUNNINGRESPONSE']._serialized_start=607
+  _globals['_ENSURERUNNINGRESPONSE']._serialized_end=834
+  _globals['_RESETREQUEST']._serialized_start=836
+  _globals['_RESETREQUEST']._serialized_end=908
+  _globals['_RESETRESPONSE']._serialized_start=910
+  _globals['_RESETRESPONSE']._serialized_end=1035
+  _globals['_RESTARTREQUEST']._serialized_start=1037
+  _globals['_RESTARTREQUEST']._serialized_end=1092
+  _globals['_RESTARTRESPONSE']._serialized_start=1094
+  _globals['_RESTARTRESPONSE']._serialized_end=1197
+  _globals['_UPGRADEREQUEST']._serialized_start=1199
+  _globals['_UPGRADEREQUEST']._serialized_end=1311
+  _globals['_UPGRADERESPONSE']._serialized_start=1313
+  _globals['_UPGRADERESPONSE']._serialized_end=1440
+  _globals['_GETUPGRADESTATUSREQUEST']._serialized_start=1442
+  _globals['_GETUPGRADESTATUSREQUEST']._serialized_end=1506
+  _globals['_GETUPGRADESTATUSRESPONSE']._serialized_start=1508
+  _globals['_GETUPGRADESTATUSRESPONSE']._serialized_end=1626
+  _globals['_LIFECYCLESERVICE']._serialized_start=1629
+  _globals['_LIFECYCLESERVICE']._serialized_end=2562
 # @@protoc_insertion_point(module_scope)

@@ -41,6 +41,12 @@ _accept_dialog = False  # 本条命令是否"接受"对话框（--confirm）；�
 
 CDP_DEFAULT = os.environ.get("BLADE_CHROME_CDP", "http://127.0.0.1:9222")
 BROWSERD = os.environ.get("BLADE_BROWSERD", "http://127.0.0.1:9223")
+# BSS 的 unix-v1 容器显式注入此路径；配置后绝不回退 TCP。CDP 本身仍是
+# 同一容器内的 9222，只有 browserd 控制请求及其存活心跳改走 Unix socket。
+BROWSERD_SOCKET = os.environ.get("BLADE_BROWSERD_SOCKET", "")
+BROWSERD_TOKEN_FILE = os.environ.get("BLADE_BROWSERD_TOKEN_FILE") or (
+    os.path.join(os.path.dirname(BROWSERD_SOCKET), "browser.token") if BROWSERD_SOCKET else ""
+)
 
 #: 会话隔离：Chrome 按用户一台（登录态共享），标签页按会话分组。本 CLI 只看、
 #: 只操作归属本会话的 tab（归属表在 browserd，见其 sessions.go）。会话号由后端
@@ -196,6 +202,56 @@ HELP = """chrome — 沙盒浏览器自动化（Playwright over CDP，与「浏�
 
 class ChromeError(Exception):
     """命令执行失败（消息面向调用方，stderr 输出）。"""
+
+
+def _browserd_token() -> str:
+    # 每次连接重读，组件重启轮换令牌时不沿用常驻 CLI 的旧凭据。
+    if not os.path.isabs(BROWSERD_SOCKET) or not BROWSERD_TOKEN_FILE:
+        raise OSError("browserd Unix 通道配置无效")
+    with open(BROWSERD_TOKEN_FILE, "rb") as stream:
+        raw = stream.read(257)
+    token = raw.strip()
+    if len(raw) > 256 or not token or any(c < 33 or c > 126 for c in token):
+        raise OSError("browserd Unix 通道凭据无效")
+    return token.decode("ascii")
+
+
+def _browserd_open(request, *, timeout):
+    """统一 browserd HTTP 请求；不影响自定义 CDP 地址、下载及其他 HTTP 调用。"""
+    import http.client
+    import urllib.parse
+    import urllib.request
+
+    if not BROWSERD_SOCKET:
+        return urllib.request.urlopen(request, timeout=timeout)
+    req = request if isinstance(request, urllib.request.Request) else urllib.request.Request(request)
+    target = urllib.parse.urlsplit(req.full_url)
+    origin = urllib.parse.urlsplit(BROWSERD)
+    if target.scheme != "http" or (target.scheme, target.netloc) != (origin.scheme, origin.netloc):
+        raise OSError("browserd Unix 通道拒绝其他目标地址")
+    req.add_header("X-Browserd-Token", _browserd_token())
+
+    class UnixConnection(http.client.HTTPConnection):
+        def connect(self):
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                self.sock.settimeout(self.timeout)
+                self.sock.connect(BROWSERD_SOCKET)
+            except BaseException:
+                self.close()
+                raise
+
+    class UnixHandler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(UnixConnection, req)
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    # 显式关闭环境代理和重定向，组件凭据不能流向其他端点。
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), UnixHandler(), NoRedirect())
+    return opener.open(req, timeout=timeout)
 
 
 # 快速可见性探测的封顶等待——见 execute_verb 里的 fail_fast_if_not_visible。
@@ -450,11 +506,9 @@ def _session_query() -> str:
 def browserd_tabs(scoped: bool = False):
     """browserd 的 tab 列表。scoped=True 只取本会话的；否则全量（含 session 归属字段）。
     browserd 不可达返回 None（调用方退化为不过滤，保可用）。"""
-    import urllib.request
-
     url = f"{BROWSERD}/tabs{_session_query() if scoped else ''}"
     try:
-        with urllib.request.urlopen(url, timeout=2) as r:
+        with _browserd_open(url, timeout=2) as r:
             return (json.load(r) or {}).get("data") or []
     except (OSError, ValueError):
         return None
@@ -472,10 +526,8 @@ def browserd_watching() -> bool:
     **带上 session**：录屏状态要按会话问。同容器里别的会话在录屏时，我们本来（无头、
     没人看）不该去碰全局前台——碰了就会把对方的录屏拽到我们的页面上。
     """
-    import urllib.request
-
     try:
-        with urllib.request.urlopen(f"{BROWSERD}/health{_session_query()}", timeout=1) as r:
+        with _browserd_open(f"{BROWSERD}/health{_session_query()}", timeout=1) as r:
             data = (json.load(r) or {}).get("data") or {}
             return int(data.get("viewers") or 0) > 0 or bool(data.get("recording"))
     except (OSError, ValueError, TypeError):
@@ -501,10 +553,8 @@ def session_human_active() -> bool:
     browserd 的 /manual-control/status，不依赖 /tabs 里已经有标签（Codex review
     抓到的真实 bug：之前 `chrome new` 完全没查这一步，接管期间还能建新标签并
     抢前台）。browserd 不可达时返回 False，理由同 human_active_on。"""
-    import urllib.request
-
     try:
-        with urllib.request.urlopen(
+        with _browserd_open(
             f"{BROWSERD}/manual-control/status{_session_query()}", timeout=2
         ) as r:
             data = (json.load(r) or {}).get("data") or {}
@@ -562,7 +612,7 @@ def touch_tab_id(tab_id: str | None, busy_ms: int | None = None) -> None:
         query = f"{query}&busy_ms={busy_ms}" if query else f"?busy_ms={busy_ms}"
     try:
         req = urllib.request.Request(f"{BROWSERD}/tabs/{tab_id}/touch{query}", method="POST")
-        urllib.request.urlopen(req, timeout=2).close()
+        _browserd_open(req, timeout=2).close()
     except OSError:
         pass
 
@@ -589,9 +639,16 @@ def _cdp_heartbeat_loop(session, generation: int, host: str, port: int, path: st
     while session._heartbeat_generation == generation:
         sock = None
         try:
-            sock = socket.create_connection((host, port), timeout=5)
+            auth = ""
+            if BROWSERD_SOCKET:
+                auth = f"X-Browserd-Token: {_browserd_token()}\r\n"
+                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                sock.settimeout(5)
+                sock.connect(BROWSERD_SOCKET)
+            else:
+                sock = socket.create_connection((host, port), timeout=5)
             sock.sendall(
-                f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n".encode()
+                f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\n{auth}Connection: close\r\n\r\n".encode()
             )
             sock.settimeout(2)
             while session._heartbeat_generation == generation:
@@ -637,7 +694,7 @@ def mark_creation_lease() -> None:
         req = urllib.request.Request(
             f"{BROWSERD}/tabs/creation-lease{_session_query()}", method="POST"
         )
-        urllib.request.urlopen(req, timeout=6).close()
+        _browserd_open(req, timeout=6).close()
     except OSError as e:
         raise ChromeError(f"占位新建标签失败，浏览器服务可能正忙或不可达: {e}") from e
 
@@ -679,7 +736,7 @@ def _record_request(path: str, payload: dict | None, method: str):
     if body is not None:
         req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=180) as r:
+        with _browserd_open(req, timeout=180) as r:
             return (json.load(r) or {}).get("data") or {}
     except urllib.error.HTTPError as e:
         try:
@@ -750,7 +807,7 @@ def shutdown_verb(flags: dict) -> None:
         query = f"{query}&confirm=1" if query else "?confirm=1"
     req = urllib.request.Request(f"{BROWSERD}/shutdown{query}", data=b"", method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with _browserd_open(req, timeout=10) as r:
             data = (json.load(r) or {}).get("data") or {}
     except urllib.error.HTTPError as e:
         try:
@@ -783,7 +840,7 @@ def claim_tab(target_id: str | None) -> bool:
         req = urllib.request.Request(
             f"{BROWSERD}/tabs/{target_id}/claim{_session_query()}", method="POST"
         )
-        urllib.request.urlopen(req, timeout=2).close()
+        _browserd_open(req, timeout=2).close()
         return True
     except OSError:
         # 403(归属冲突)、超时、browserd 暂时不可达都归为"没确认成功"——调用方应
@@ -912,7 +969,7 @@ def activate_tab_id(tab_id: str | None) -> None:
         req = urllib.request.Request(
             f"{BROWSERD}/tabs/{tab_id}/activate{_session_query()}", method="POST"
         )
-        urllib.request.urlopen(req, timeout=2).close()
+        _browserd_open(req, timeout=2).close()
     except OSError:
         pass
 
@@ -998,7 +1055,7 @@ def warm_browser(cdp: str) -> tuple[bool, str]:
     reason = ""
     try:
         # Allow browserd to finish its bounded cold-start readiness wait.
-        with urllib.request.urlopen(f"{BROWSERD}/health?ensure=1", timeout=30) as resp:
+        with _browserd_open(f"{BROWSERD}/health?ensure=1", timeout=30) as resp:
             try:
                 reason = ((json.loads(resp.read()) or {}).get("data") or {}).get("error") or ""
             except Exception:

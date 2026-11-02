@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from blade_agent.host.sandbox import _docker_assets
-from blade_agent.host.sandbox._docker_assets import (
+from blade_agent.host.sandbox import asset_state
+from blade_agent.host.sandbox.asset_state import (
     FileState,
     SandboxAsset,
     host_asset_digest,
@@ -51,22 +51,22 @@ def test_concurrent_misses_hash_once(tmp_path: Path, monkeypatch) -> None:
     source.write_bytes(b"payload")
 
     calls: list[int] = []
-    real = _docker_assets._stream_digest
+    real = asset_state._stream_digest
     started = threading.Barrier(8)
 
     def counting(path: Path) -> str:
         calls.append(1)
         return real(path)
 
-    monkeypatch.setattr(_docker_assets, "_stream_digest", counting)
-    monkeypatch.setattr(_docker_assets, "_digest_cache", {})
-    monkeypatch.setattr(_docker_assets, "_digest_inflight", {})
+    monkeypatch.setattr(asset_state, "_stream_digest", counting)
+    monkeypatch.setattr(asset_state, "_digest_cache", {})
+    monkeypatch.setattr(asset_state, "_digest_inflight", {})
 
     results: list[str] = []
 
     def worker() -> None:
         started.wait(timeout=5)
-        results.append(_docker_assets.host_asset_digest(source))
+        results.append(asset_state.host_asset_digest(source))
 
     threads = [threading.Thread(target=worker) for _ in range(8)]
     for thread in threads:

@@ -19,7 +19,7 @@ import tarfile
 from pathlib import Path
 
 from ._blade_sandbox_client import BladeSandboxGrpcClient
-from ._docker_threads import sandbox_support_to_thread
+from .blocking_io import sandbox_support_to_thread
 from ._service_publish_lock import service_publish_lock
 
 logger = logging.getLogger(__name__)

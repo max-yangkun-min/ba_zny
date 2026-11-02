@@ -13,13 +13,14 @@ except ModuleNotFoundError:
 
 from fastapi import APIRouter
 
-from blade_agent.host.sandbox.docker import get_docker_client_stats
 from blade_agent.server.sdk_version import version_payload
 
 router = APIRouter(tags=["health"])
 
 
-def _get_fd_limit(resource_module: ModuleType | None = resource) -> dict[str, int] | None:
+def _get_fd_limit(
+    resource_module: ModuleType | None = resource,
+) -> dict[str, int] | None:
     if resource_module is None:
         return None
     soft_limit, hard_limit = resource_module.getrlimit(resource_module.RLIMIT_NOFILE)
@@ -52,7 +53,8 @@ def get_healthz() -> dict[str, str]:
 @router.get("/api/health/docker-client-stats")
 def get_health_docker_client_stats() -> dict[str, object]:
     return {
-        "docker_client_stats": get_docker_client_stats(),
+        # BA owns no Docker client. Keep the existing diagnostic response shape.
+        "docker_client_stats": {},
     }
 
 

@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from blade_agent.host.sandbox._docker_agent_home import (
+from blade_agent.host.sandbox.git_identity import (
     build_anonymous_git_email,
     normalize_git_user_name,
 )
@@ -943,13 +943,14 @@ async def _reject_busy_workspace(project_id: int) -> None:
     store = get_agent_board_store()
     tasks = await asyncio.to_thread(store.list_tasks, project_id)
     if any(
-        task.assignee_type == "agent" and task.status == "running"
-        for task in tasks
+        task.assignee_type == "agent" and task.status == "running" for task in tasks
     ):
         raise HTTPException(409, "智能体正在这个项目里工作，请等它完成后再切换分支")
     engine = get_engine()
     linked_sessions = await asyncio.to_thread(store.list_sessions, project_id)
-    states = await asyncio.gather(*(engine.has_running_chat(linked.session_id) for linked in linked_sessions))
+    states = await asyncio.gather(
+        *(engine.has_running_chat(linked.session_id) for linked in linked_sessions)
+    )
     if any(states):
         raise HTTPException(409, "智能体正在这个项目里工作，请等它完成后再切换分支")
 

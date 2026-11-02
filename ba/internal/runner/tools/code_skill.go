@@ -47,7 +47,7 @@ func (d *Dispatcher) attachSkill(ctx context.Context, directory string) loop.Too
 	if err != nil {
 		return toolError(err.Error())
 	}
-	address, token, err := execution.CodeModeBinding(ctx, d.spec, d.key, d.execution)
+	binding, err := execution.CodeModeBinding(ctx, d.execution)
 	if err != nil {
 		return environmentError(err)
 	}
@@ -55,7 +55,7 @@ func (d *Dispatcher) attachSkill(ctx context.Context, directory string) loop.Too
 	// sandbox and may take longer than ordinary warm metadata requests.
 	setup, cancel := context.WithTimeout(ctx, 150*time.Second)
 	defer cancel()
-	session, err := execution.ConnectSandboxMCP(setup, address, token, command)
+	session, err := execution.ConnectSandboxMCP(setup, binding, command)
 	if err != nil {
 		return toolError(err.Error())
 	}
@@ -234,7 +234,7 @@ func (d *Dispatcher) callSkill(ctx context.Context, source, name string, args ma
 		return toolError("Skill 参数无效: " + err.Error())
 	}
 	if entry.session == nil {
-		address, token, err := execution.CodeModeBinding(ctx, d.spec, d.key, d.execution)
+		binding, err := execution.CodeModeBinding(ctx, d.execution)
 		if err != nil {
 			return toolError(err.Error())
 		}
@@ -242,7 +242,7 @@ func (d *Dispatcher) callSkill(ctx context.Context, source, name string, args ma
 		if err != nil {
 			return toolError(err.Error())
 		}
-		entry.session, err = execution.ConnectSandboxMCP(ctx, address, token, command)
+		entry.session, err = execution.ConnectSandboxMCP(ctx, binding, command)
 		if err != nil {
 			return toolError(err.Error())
 		}

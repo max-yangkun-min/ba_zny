@@ -38,10 +38,8 @@ def temporary_workspace(manager: Any, session_id: str, session: Any) -> Path | N
 
 
 async def stop_temporary_provider(provider: Any) -> None:
-    """Keep batch identity/files when Docker's best-effort stop leaves a container."""
+    """Finish only the instance prepared by this run; preserve failures for retry."""
     await provider.stop()
-    if getattr(provider, "_containers", None):
-        raise RuntimeError("运营分析临时容器尚未清理，保留会话等待重试")
 
 
 async def prepare_session_delete(engine: Any, session_id: str, session: Any) -> None:
@@ -55,7 +53,7 @@ async def prepare_session_delete(engine: Any, session_id: str, session: Any) -> 
         session_id,
         user_id=getattr(session, "user_id", None),
     )
-    await stop_temporary_provider(provider)
+    await provider.stop_existing_temporary()
     def remove_output() -> None:
         if root.exists():
             shutil.rmtree(root)

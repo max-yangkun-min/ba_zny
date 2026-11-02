@@ -16,6 +16,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 	bsspb "github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/execution"
 	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -184,7 +185,7 @@ func (d *bssWorkspaceFiles) ListDirWithHidden(ctx context.Context, raw string, s
 		if name == "" || name == ".blade" || (!showHidden && strings.HasPrefix(name, ".")) {
 			continue
 		}
-		items = append(items, workspace.ListEntry{Name: name, Path: path.Join(full, name), IsDir: entry.GetIsDir(), Tags: []string{}})
+		items = append(items, workspace.ListEntry{Name: name, Path: path.Join(full, name), IsDir: entry.GetIsDir(), Tags: workspace.NormalizeFileTags(entry.GetTags())})
 	}
 	return items, nil
 }
@@ -310,33 +311,7 @@ func (d *bssWorkspaceFiles) WriteFile(ctx context.Context, raw string, body io.R
 	if full == d.root {
 		return fs.ErrPermission
 	}
-	stream, err := d.client.WriteWorkspaceFile(d.rpcContext(ctx))
-	if err != nil {
-		return err
-	}
-	buf := make([]byte, 256<<10)
-	first := true
-	for {
-		n, readErr := body.Read(buf)
-		if n > 0 || first {
-			chunk := &bsspb.WriteFileChunk{Data: append([]byte(nil), buf[:n]...)}
-			if first {
-				chunk.ContainerId, chunk.Path, chunk.WorkspaceRoot, first =
-					d.containerIDValue(), full, d.confinementRoot(), false
-			}
-			if err := stream.Send(chunk); err != nil {
-				return err
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
-		if readErr != nil {
-			return readErr
-		}
-	}
-	_, err = stream.CloseAndRecv()
-	return err
+	return execution.WriteSandboxFile(d.rpcContext(ctx), d.client, d.containerIDValue(), full, d.confinementRoot(), body)
 }
 
 func (d *bssWorkspaceFiles) RemovePath(ctx context.Context, raw string) error {

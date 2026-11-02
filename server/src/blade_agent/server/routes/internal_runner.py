@@ -286,8 +286,6 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "tool_names": {item["function"]["name"]: tool_registry.resolve_from_llm(item["function"]["name"])
                        for item in tool_schemas},
 
-        "sandbox_address": None,
-        "container_id": None,
         "bg_host_root": str(manager.bg_logs_dir(lookup.session_id)),
         "bg_container_root": (
             "/var/blade/bg" if getattr(engine, "_uses_home_volume", lambda _user: False)(lookup.user_id)

@@ -9,11 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
@@ -50,7 +53,7 @@ func TestFileStreamRejectsInvalidFirstChunk(t *testing.T) {
 			response := chunkResponse([]byte("pdf"), 0)
 			tc.change(response)
 			raw, _ := json.Marshal(response)
-			stream, err := openFileStream(context.Background(), "/tmp/file.pdf", func(context.Context, daemonrpc.FileChunkParams) (json.RawMessage, error) { return raw, nil })
+			stream, err := openTestFileStream(context.Background(), "/tmp/file.pdf", func(context.Context, daemonrpc.FileChunkParams) (json.RawMessage, error) { return raw, nil })
 			if err == nil {
 				stream.Close()
 				t.Fatal("invalid chunk accepted")
@@ -63,7 +66,7 @@ func TestFileStreamExactBytesAndMidReadFailures(t *testing.T) {
 	for _, mode := range []string{"unchanged", "same-size replacement", "wrong offset", "changed size", "changed stamp", "short read", "disconnected"} {
 		t.Run(mode, func(t *testing.T) {
 			calls := 0
-			stream, err := openFileStream(context.Background(), "/tmp/file.pdf", func(_ context.Context, p daemonrpc.FileChunkParams) (json.RawMessage, error) {
+			stream, err := openTestFileStream(context.Background(), "/tmp/file.pdf", func(_ context.Context, p daemonrpc.FileChunkParams) (json.RawMessage, error) {
 				offset := *p.Offset
 				calls++
 				if !p.AgentAccess || p.Length != fileChunkBytes {
@@ -118,7 +121,7 @@ func TestFileStreamCancellationStopsPendingRead(t *testing.T) {
 			data := bytes.Repeat([]byte("x"), fileChunkBytes+1)
 			entered := make(chan struct{})
 			var calls atomic.Int32
-			stream, err := openFileStream(ctx, "/tmp/file.pdf", func(ctx context.Context, p daemonrpc.FileChunkParams) (json.RawMessage, error) {
+			stream, err := openTestFileStream(ctx, "/tmp/file.pdf", func(ctx context.Context, p daemonrpc.FileChunkParams) (json.RawMessage, error) {
 				calls.Add(1)
 				offset := *p.Offset
 				if offset > 0 {
@@ -145,6 +148,100 @@ func TestFileStreamCancellationStopsPendingRead(t *testing.T) {
 			}
 			if _, err := stream.Read(make([]byte, 1)); !errors.Is(err, context.Canceled) || calls.Load() != 2 {
 				t.Fatalf("read after cancellation: %v calls=%d", err, calls.Load())
+			}
+		})
+	}
+}
+
+func openTestFileStream(ctx context.Context, path string, call fileChunkCall) (*FileStream, error) {
+	return openFileStream(ctx, path, call, nil)
+}
+
+func TestBSSFileStreamUsesBoundRuntimeWithoutSpooling(t *testing.T) {
+	data := bytes.Repeat([]byte("binary PDF\x00"), 60000)
+	for _, mode := range []string{"unchanged", "same-size replacement", "changed stamp", "partial close", "large source", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			binding, service := fakeRuntimeBinding(t, func(request map[string]any) []Frame {
+				if request["method"] != daemonrpc.MethodReadFileChunk {
+					t.Errorf("unexpected method: %v", request["method"])
+				}
+				params := request["params"].(map[string]any)
+				if params["path"] != "/tmp/file.pdf" || params["agent_access"] != true {
+					t.Errorf("unexpected file identity: %v", params)
+				}
+				offset := int64(params["offset"].(float64))
+				result := chunkResponse(data, offset)
+				if mode == "large source" {
+					result["total_size"] = int64(1 << 40)
+				}
+				if offset > 0 {
+					if params["total_size"] != float64(len(data)) || params["modified_ns"] != "1234567890123456789" {
+						t.Errorf("lost source version: %v", params)
+					}
+					switch mode {
+					case "same-size replacement":
+						result["content_base64"] = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), min(fileChunkBytes, len(data)-int(offset))))
+					case "changed stamp":
+						result["modified_ns"] = "changed"
+					}
+				}
+				raw, _ := json.Marshal(result)
+				ok := true
+				return []Frame{{ID: request["id"].(string), Type: "result", OK: &ok, Result: raw}}
+			})
+			environment := newSandboxServiceEnvironment(serverapi.SandboxServiceSpec{})
+			environment.prepare = func(context.Context) (serverapi.PreparedSandbox, error) {
+				return serverapi.PreparedSandbox{ContainerID: binding.Open.ContainerId, Spec: serverapi.SandboxServiceSpec{UserID: binding.Open.UserId}, Route: binding.Route}, nil
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			stream, err := environment.ReadFileStream(ctx, "/tmp/file.pdf")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.Close()
+			size := int64(len(data))
+			if mode == "large source" {
+				size = 1 << 40
+			}
+			if service.calls.Load() != 1 || stream.Size != size || stream.SHA256 != fileDigest(data) {
+				t.Fatal("open eagerly copied the source or lost its identity")
+			}
+			switch mode {
+			case "partial close", "large source":
+				_, err = stream.Read(make([]byte, 17))
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "cancel":
+				cancel()
+				if _, err = stream.Read(make([]byte, 1)); !errors.Is(err, context.Canceled) {
+					t.Fatalf("canceled read: %v", err)
+				}
+			default:
+				got, err := io.ReadAll(stream)
+				if mode == "unchanged" {
+					if err != nil || !bytes.Equal(got, data) {
+						t.Fatalf("BSS bytes differ: %v", err)
+					}
+				} else if err == nil {
+					t.Fatal("accepted a mutated source")
+				}
+			}
+			if err = stream.Close(); err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(3 * time.Second)
+			for service.active.Load() != 0 && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			if service.active.Load() != 0 {
+				t.Fatal("BSS runtime was not released")
+			}
+			entries, err := os.ReadDir(os.Getenv("TMPDIR"))
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("read materialized a local snapshot: %d, %v", len(entries), err)
 			}
 		})
 	}

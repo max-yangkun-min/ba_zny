@@ -192,3 +192,23 @@ func TestIsAppHostMatchesTheLeftmostLabel(t *testing.T) {
 		t.Error("an app-shaped label outside the configured domain is not an app host")
 	}
 }
+
+func TestRootPreviewOriginDoesNotBorrowPlatformCookie(t *testing.T) {
+	t.Setenv("BLADE_APP_DOMAIN", "")
+	for _, target := range []string{"localhost:8020", "localhost:21000"} {
+		r := httptest.NewRequest("GET", "http://"+target+"/api/me", nil)
+		r.Header.Set("Origin", "http://localhost:21000")
+		r.Header.Set("Cookie", "blade_token=private")
+		r.Header.Set("Authorization", "Bearer explicit")
+		result := WithoutAppDomainCookies(r)
+		if target == "localhost:8020" && result.Header.Get("Cookie") != "" {
+			t.Fatal("root preview borrowed platform cookie")
+		}
+		if target == "localhost:21000" && result.Header.Get("Cookie") == "" {
+			t.Fatal("same-preview request lost login")
+		}
+		if result.Header.Get("Authorization") != "Bearer explicit" {
+			t.Fatal("explicit authorization changed")
+		}
+	}
+}

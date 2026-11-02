@@ -107,8 +107,6 @@ type RunSpec struct {
 	ArtifactsDisplay      string          `json:"artifacts_display"`
 	PlanProgressProvider  Provider        `json:"plan_progress_provider"`
 	MaxTurns              int             `json:"max_turns"`
-	SandboxAddress        string          `json:"sandbox_address"`
-	ContainerID           string          `json:"container_id"`
 	BranchTip             string          `json:"branch_tip"`
 	Headless              bool            `json:"headless"`
 	OutputSchema          json.RawMessage `json:"output_schema"`

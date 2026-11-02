@@ -117,8 +117,8 @@ func (p *stdioPipe) Close() error {
 // OpenSandboxStdio owns the sandbox process and its protocol connection.
 // A dedicated daemon channel makes disconnect cleanup deterministic and
 // leaves ordinary commands and other plugins untouched.
-func OpenSandboxStdio(ctx context.Context, address, token string, command StdioCommand) (io.ReadWriteCloser, error) {
-	client, err := Dial(ctx, address, token)
+func OpenSandboxStdio(ctx context.Context, binding MCPBinding, command StdioCommand) (io.ReadWriteCloser, error) {
+	client, err := binding.dial(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -156,8 +156,8 @@ func OpenSandboxStdio(ctx context.Context, address, token string, command StdioC
 	return pipe, nil
 }
 
-func ConnectSandboxMCP(ctx context.Context, address, token string, command StdioCommand) (*mcp.ClientSession, error) {
-	pipe, err := OpenSandboxStdio(ctx, address, token, command)
+func ConnectSandboxMCP(ctx context.Context, binding MCPBinding, command StdioCommand) (*mcp.ClientSession, error) {
+	pipe, err := OpenSandboxStdio(ctx, binding, command)
 	if err != nil {
 		return nil, err
 	}

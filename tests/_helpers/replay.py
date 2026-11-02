@@ -169,7 +169,7 @@ async def run_go_context_turn(engine: Engine, binary: Path, session_id: str, mes
 @pytest.fixture(scope="session")
 def go_replay_baseline_binary(tmp_path_factory):
     import subprocess
-    from blade_agent.host.sandbox._docker_helpers import resolve_go_binary
+    from blade_agent.host.sandbox.component_assets import resolve_go_binary
 
     go = resolve_go_binary()
     assert go is not None, "Go toolchain is required for the replay/Context integration fixture"

@@ -22,6 +22,7 @@ class _BSSClient:
         self.target = target
         self.token = token
         self.removed: list[tuple[str, str]] = []
+        self.lookup = AsyncMock(return_value=SimpleNamespace(container_id="analytics-existing"))
         self.remove_temporary = AsyncMock(side_effect=self._remove)
         self.reconcile_session_skills = AsyncMock(
             return_value=SimpleNamespace(needs_push=False)
@@ -29,7 +30,8 @@ class _BSSClient:
         self.close = AsyncMock()
         type(self).instances.append(self)
 
-    async def _remove(self, *, user_id: str, task_id: str) -> bool:
+    async def _remove(self, *, user_id: str, task_id: str, expected_container_id: str) -> bool:
+        assert expected_container_id == "analytics-existing"
         if type(self).remove_error is not None:
             raise type(self).remove_error
         self.removed.append((user_id, task_id))
@@ -86,7 +88,7 @@ async def test_analytics_run_spec_uses_bss_temporary_identity_and_never_serializ
     assert output == provider.root
     assert provider.CONTAINER_SESSION_DIR == "/root/.blade/operations-analytics/" + session_id
     await provider.stop()
-    assert _BSSClient.instances[0].removed == [("oauth-alice", session_id)]
+    assert _BSSClient.instances[0].removed == []
     assert owner._execution_runtime._sandbox_provider_overrides[session_id] is provider
 
 

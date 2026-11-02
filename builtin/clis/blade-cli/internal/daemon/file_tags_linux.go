@@ -3,11 +3,12 @@ package daemon
 import (
 	"encoding/json"
 	"errors"
+	"os"
 
 	"golang.org/x/sys/unix"
 )
 
-func setFileTags(path string, tags []string) error {
+func setOpenFileTags(file *os.File, tags []string) error {
 	if len(tags) == 0 {
 		return nil
 	}
@@ -16,7 +17,7 @@ func setFileTags(path string, tags []string) error {
 		return err
 	}
 	for _, name := range []string{"user.blade_agent.tags", "com.blade-agent.tags"} {
-		err = unix.Setxattr(path, name, payload, 0)
+		err = unix.Fsetxattr(int(file.Fd()), name, payload, 0)
 		if err == nil {
 			return nil
 		}

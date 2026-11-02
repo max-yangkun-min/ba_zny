@@ -1,9 +1,7 @@
 package serviceauth
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -61,17 +59,3 @@ func valid(key []byte) ([]byte, error) {
 }
 
 func Bearer(key []byte) string { return "Bearer " + hex.EncodeToString(key) }
-
-// DaemonToken binds the shared key to one sandbox container. It is never
-// written to the event log or Redis.
-func DaemonToken(key []byte, containerID string) (string, error) {
-	if _, err := valid(key); err != nil {
-		return "", err
-	}
-	if containerID == "" {
-		return "", errors.New("container ID is required")
-	}
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(containerID))
-	return hex.EncodeToString(mac.Sum(nil)), nil
-}

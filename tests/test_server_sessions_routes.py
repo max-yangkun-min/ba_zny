@@ -783,8 +783,9 @@ def test_probe_session_url_rejects_unassigned_loopback_port(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("browser_host", ["localhost", "127.0.0.1", "192.168.130.55", "[::1]"])
 async def test_acquire_app_dev_port_returns_a_port_without_a_service_name(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, browser_host: str,
 ) -> None:
     session = SimpleNamespace(
         id="session-1",
@@ -844,6 +845,37 @@ async def test_acquire_app_dev_port_returns_a_port_without_a_service_name(
     assert domain_result["local_url"] == "http://127.0.0.1:21000"
     assert "http://21000-session-1-test.app.localhost" in domain_result["message"]
     assert "不要自己拼 host:port" in domain_result["message"]
+
+    # Box without any public URL configuration: acquire -> show preview -> reopen.
+    from blade_agent.host import service_endpoints
+    from blade_agent.server.session_access import SessionAccessHost
+    monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
+    monkeypatch.delenv("BLADE_PUBLIC_API_URL", raising=False)
+    monkeypatch.setenv("BLADE_SERVICE_SANDBOX_URL", "bss:19090")
+    monkeypatch.setattr(service_endpoints, "public_service_url", lambda _name: None)
+    access = SessionAccessHost(scheme="http", host=browser_host, port=8020)
+    event_loop_thread = threading.get_ident()
+    def browser_origin(_session_id):
+        assert threading.get_ident() != event_loop_thread, "origin file read blocked the event loop"
+        return access
+    monkeypatch.setattr(sessions_routes, "get_session_access_host_store", lambda: SimpleNamespace(get=browser_origin))
+    box_result = await sessions_routes.acquire_session_port("session-1", "user-1")
+    expected = f"http://{browser_host}:21000/"
+    assert box_result["access_url"] == expected
+    assert box_result["local_url"] == "http://127.0.0.1:21000"
+    assert box_result["via_gateway"]
+    async def running(_session_id):
+        return (PortListener(port=21000, pid=42, command="node vite", cwd="/root/app"),)
+    monkeypatch.setattr(sessions_routes, "_sandbox_listeners", running)
+    captured = {}
+    def register(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace()
+    monkeypatch.setattr(Store, "register_port_preview", staticmethod(register), raising=False)
+    monkeypatch.setattr(sessions_routes, "_session_host_ports", lambda _: {21000})
+    preview = await sessions_routes.register_session_preview("session-1", sessions_routes.RegisterSessionPreviewRequest(url=expected+"docs/index.html?view=compact"), "user-1")
+    assert preview["preview_url"] == expected+"docs/index.html?view=compact"
+    assert captured["preview_path"] == "/docs/index.html?view=compact"
 
 
 def test_port_acquire_removes_new_draft_lease_if_session_was_deleted(

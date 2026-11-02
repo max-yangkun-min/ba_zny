@@ -1,15 +1,7 @@
-"""通过 SandboxServiceProvider 的 gRPC 原语往沙盒里装文件，跳过已经一致的部分。
+"""Publish BA business assets via BSS, skipping unchanged content and modes.
 
-跟 ``_docker_assets.put_assets_if_changed`` 同一个产品语义（同样的摘要比对算法，
-直接复用 ``_docker_assets`` 里已经抽出来、跟 docker 无关的纯函数
-``_probe_command``/``_parse_probe``/``host_asset_digest``），只是落盘手段换成
-gRPC FileService 的逐文件 WriteFile + chmod——FileService 没有 put_archive 那种
-批量 tar 接口（见 file.proto 的说明：这次只做"够 file-daemon 换血用"的最小集合），
-所以没法直接复用 put_archive 那条路径。
-
-两个调用方共用这一份：browserd 注入（``_grpc_browserd.py``）、沙盒内置 CLI 注入
-（blade/langchain2cli/legacy_skill_mcp.py，见 docker.py::_install_sandbox_cli_assets
-的 gRPC 对应实现）。
+Runtime components are immutable node assets; BA publishes only its business
+adapters and optional phone components through these file/exec primitives.
 """
 
 from __future__ import annotations
@@ -17,9 +9,16 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import TYPE_CHECKING, Sequence
+from collections.abc import Awaitable, Callable
 
-from ._docker_assets import FileState, SandboxAsset, _parse_probe, _probe_command, host_asset_digest
-from ._docker_threads import sandbox_support_to_thread
+from .asset_state import (
+    FileState,
+    SandboxAsset,
+    _parse_probe,
+    _probe_command,
+    host_asset_digest,
+)
+from .blocking_io import sandbox_support_to_thread
 
 if TYPE_CHECKING:
     from .sandbox_service_provider import SandboxServiceProvider
@@ -27,6 +26,19 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _asset_upload_semaphore = asyncio.Semaphore(2)
+
+
+async def prepare_optional(name: str, operation: Callable[[], Awaitable[object]]) -> bool:
+    """Failure belongs to this preparation only; base RPCs retain their own
+    authentication/ownership checks. Cancellation still propagates. No tool
+    command is retried and no alternate node/credential is selected.
+    """
+    try:
+        await operation()
+        return True
+    except Exception as error:
+        logger.warning("optional sandbox capability %s unavailable: %s", name, error)
+        return False
 
 
 async def file_states(
@@ -71,7 +83,9 @@ async def put_assets_if_changed(
     """
     base = dest.rstrip("/")
     expected = {
-        f"{base}/{a.name}": FileState(digest=host_asset_digest(a.source), mode=a.mode & 0o7777)
+        f"{base}/{a.name}": FileState(
+            digest=host_asset_digest(a.source), mode=a.mode & 0o7777
+        )
         for a in assets
     }
     present = await file_states(provider, container_id, sorted(expected))
@@ -80,7 +94,8 @@ async def put_assets_if_changed(
         return False, expected, present
 
     digest_mismatched = [
-        a for a in assets
+        a
+        for a in assets
         if present.get(f"{base}/{a.name}") is None
         or present[f"{base}/{a.name}"].digest != expected[f"{base}/{a.name}"].digest
     ]
@@ -91,12 +106,17 @@ async def put_assets_if_changed(
         if present[target].mode & expected[target].mode == expected[target].mode:
             continue
         chmod_result = await provider._exec_on(
-            container_id, f"chmod {asset.mode & 0o7777:o} {target}", cwd="/", timeout=10.0
+            container_id,
+            f"chmod {asset.mode & 0o7777:o} {target}",
+            cwd="/",
+            timeout=10.0,
         )
         if chmod_result.exit_code != 0:
             logger.warning(
                 "%s 内容一致但 chmod 失败（gRPC，大概率是只读挂载），忽略: path=%s exit=%s",
-                label, target, chmod_result.exit_code,
+                label,
+                target,
+                chmod_result.exit_code,
             )
 
     for asset in digest_mismatched:
@@ -105,15 +125,22 @@ async def put_assets_if_changed(
             data = await sandbox_support_to_thread(asset.source.read_bytes)
             await provider._client.file_write(container_id, target, data)
         chmod_result = await provider._exec_on(
-            container_id, f"chmod {asset.mode & 0o7777:o} {target}", cwd="/", timeout=10.0
+            container_id,
+            f"chmod {asset.mode & 0o7777:o} {target}",
+            cwd="/",
+            timeout=10.0,
         )
         if chmod_result.exit_code != 0:
             logger.warning(
-                "%s chmod 失败（gRPC）: path=%s exit=%s", label, target, chmod_result.exit_code
+                "%s chmod 失败（gRPC）: path=%s exit=%s",
+                label,
+                target,
+                chmod_result.exit_code,
             )
     if digest_mismatched:
         logger.info(
             "已安装 %s 到沙盒（gRPC）: %s",
-            label, ", ".join(str(a.source) for a in digest_mismatched),
+            label,
+            ", ".join(str(a.source) for a in digest_mismatched),
         )
     return bool(digest_mismatched), expected, present

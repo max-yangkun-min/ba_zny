@@ -201,7 +201,7 @@ func (h *pluginDispatchHandler) publish(w http.ResponseWriter, r *http.Request) 
 	writeUserJSON(w, 200, map[string]bool{"ok": true})
 }
 
-func pluginConnector(key []byte, api *serverapi.Client) sessionmcp.Connector {
+func pluginConnector(api *serverapi.Client) sessionmcp.Connector {
 	return func(ctx context.Context, id sessionmcp.Identity, admitted sessionmcp.Admission) (*mcp.ClientSession, error) {
 		if admitted.Transport != "stdio" {
 			return sessionmcp.HTTPConnector(ctx, id, admitted)
@@ -213,7 +213,7 @@ func pluginConnector(key []byte, api *serverapi.Client) sessionmcp.Connector {
 		if err != nil {
 			return nil, err
 		}
-		address, token, err := execution.PreparedSandboxMCPBinding(ctx, prepared, key)
+		binding, err := execution.PreparedSandboxMCPBinding(prepared)
 		if err != nil {
 			return nil, err
 		}
@@ -247,6 +247,6 @@ func pluginConnector(key []byte, api *serverapi.Client) sessionmcp.Connector {
 		for name, value := range admitted.Environment {
 			env[name] = value
 		}
-		return execution.ConnectSandboxMCP(ctx, address, token, execution.StdioCommand{ProtocolClient: sessionmcp.InvocationClient(id, admitted), PackageSource: admitted.PackageRoot, PackageRoot: root, Command: command, Args: args, CWD: cwd, DataDir: data, Env: env})
+		return execution.ConnectSandboxMCP(ctx, binding, execution.StdioCommand{ProtocolClient: sessionmcp.InvocationClient(id, admitted), PackageSource: admitted.PackageRoot, PackageRoot: root, Command: command, Args: args, CWD: cwd, DataDir: data, Env: env})
 	}
 }

@@ -26,18 +26,19 @@ import (
 )
 
 type Config struct {
-	SockPath  string
-	Workspace string
-	Home      string
-	TCPListen string
-	Token     string
+	SockPath      string
+	Workspace     string
+	Home          string
+	TCPListen     string
+	RuntimeSocket string
+	Token         string
 }
 
 type Server struct {
-	sockPath  string
-	workspace string
-	home      string
-	transferBaseURL string
+	sockPath               string
+	workspace              string
+	home                   string
+	transferBaseURL        string
 	clientCfg              ClientConfig
 	readOnlyRoots          []string
 	mu                     sync.RWMutex
@@ -187,11 +188,17 @@ type runningExecution struct {
 }
 
 func Run(ctx context.Context, cfg Config) error {
-	if strings.TrimSpace(cfg.SockPath) == "" && cfg.TCPListen == "" {
+	if strings.TrimSpace(cfg.SockPath) == "" && cfg.TCPListen == "" && cfg.RuntimeSocket == "" {
 		return errors.New("no listen channel configured")
 	}
 	if cfg.TCPListen != "" && cfg.Token == "" {
 		return errors.New("tcp token is required")
+	}
+	if cfg.RuntimeSocket != "" && cfg.Token == "" {
+		return errors.New("runtime socket token is required")
+	}
+	if cfg.RuntimeSocket != "" && filepath.Clean(cfg.RuntimeSocket) == filepath.Clean(cfg.SockPath) {
+		return errors.New("runtime and file sockets must have different paths")
 	}
 	workspace := strings.TrimSpace(cfg.Workspace)
 	if workspace == "" {
@@ -213,10 +220,10 @@ func Run(ctx context.Context, cfg Config) error {
 			filepath.Clean(sandboxMetaRoot),
 		},
 	}
-	return server.runWithTCP(ctx, cfg.TCPListen, cfg.Token)
+	return server.runWithListeners(ctx, cfg.TCPListen, cfg.RuntimeSocket, cfg.Token)
 }
 
-func (s *Server) runWithTCP(ctx context.Context, address, token string) error {
+func (s *Server) runWithListeners(ctx context.Context, address, runtimeSocket, token string) error {
 	defer s.shutdownRuntimes()
 
 	var ln net.Listener
@@ -265,8 +272,19 @@ func (s *Server) runWithTCP(ctx context.Context, address, token string) error {
 		}()
 	}
 
+	var runtimeListener net.Listener
+	if runtimeSocket != "" {
+		runtimeListener, err = listenRuntimeSocket(runtimeSocket)
+		if err != nil {
+			return err
+		}
+		defer runtimeListener.Close()
+	}
 	stopCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if runtimeListener != nil {
+		go s.serveRuntimeSocket(stopCtx, runtimeListener, token)
+	}
 	go func() {
 		<-stopCtx.Done()
 		if ln != nil {
@@ -922,9 +940,6 @@ func (s *Server) writeFileResult(params writeFileParams) (bool, error) {
 }
 
 func (s *Server) writeFileFromReader(params writeFileParams, source io.Reader, size int64) (bool, error) {
-	if strings.TrimSpace(params.Root) != "" && len(params.Tags) > 0 {
-		return false, fmt.Errorf("file tags are not supported for confined writes")
-	}
 	path, err := s.resolveFileMutationPath(
 		params.Path,
 		params.Root,
@@ -991,6 +1006,9 @@ func (s *Server) writeFileFromReader(params writeFileParams, source io.Reader, s
 	if err == nil && params.Mode != nil {
 		err = file.Chmod(mode)
 	}
+	if err == nil {
+		err = setOpenFileTags(file, params.Tags)
+	}
 	closeErr := file.Close()
 	if err != nil {
 		return false, err
@@ -1000,11 +1018,6 @@ func (s *Server) writeFileFromReader(params writeFileParams, source io.Reader, s
 	}
 	if params.Mode != nil && confinedRoot == nil {
 		if err := os.Chmod(path, mode); err != nil {
-			return false, err
-		}
-	}
-	if confinedRoot == nil {
-		if err := setFileTags(path, params.Tags); err != nil {
 			return false, err
 		}
 	}

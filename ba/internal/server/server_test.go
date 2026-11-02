@@ -345,12 +345,14 @@ func captureStdout(t *testing.T, fn func() error) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var output bytes.Buffer
+	drained := make(chan error, 1)
+	go func() { _, err := output.ReadFrom(reader); drained <- err }()
 	os.Stdout = writer
 	callErr := fn()
 	_ = writer.Close()
 	os.Stdout = old
-	var output bytes.Buffer
-	_, readErr := output.ReadFrom(reader)
+	readErr := <-drained
 	_ = reader.Close()
 	if callErr != nil {
 		t.Fatal(callErr)

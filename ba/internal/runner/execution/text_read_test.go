@@ -1,34 +1,77 @@
 package execution
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
-
+	"crypto/md5"
+	"fmt"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
+	"github.com/blade-hq/blade-agent/daemonrpc"
+	"google.golang.org/grpc"
+	"runtime"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
-const textPageReply = `{"content":"     3\tthird","content_chars":12,"total_lines":90000,"checksum":"the-whole-file"}`
-
-func checkTextReadCall(t *testing.T, method any, params map[string]any) {
-	t.Helper()
-	if method != "read_text" || params["path"] != "/work/big.csv" || params["agent_access"] != true || params["offset"] != float64(2) || params["limit"] != float64(1) || params["max_bytes"] != nil {
-		t.Fatalf("not a paged text read: method=%v params=%v", method, params)
+func TestSandboxTextReadPagesBSSFile(t *testing.T) {
+	text := "first\n第二行\r\nthird\n" + strings.Repeat("line\n", 90000)
+	service := &fileServiceFixture{read: func(r *bsspb.ReadFileRequest, stream grpc.ServerStreamingServer[bsspb.ReadFileChunk]) error {
+		if r.ContainerId != "prepared-container" || r.Path != "/work/big.csv" {
+			t.Errorf("wrong file: %v", r)
+		}
+		data := []byte(text)
+		for offset := 0; offset < len(data); offset += 4097 {
+			if err := stream.Send(&bsspb.ReadFileChunk{Data: data[offset:min(offset+4097, len(data))]}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+	s := testBSSEnvironment(t, func(server *grpc.Server) { bsspb.RegisterFileServiceServer(server, service) })
+	page, err := s.ReadText(context.Background(), "/work/big.csv", 2, 1)
+	want, wantErr := daemonrpc.ReadTextPage(strings.NewReader(text), 2, 1)
+	if err != nil || wantErr != nil || page != want || !strings.Contains(page.Content, "third") {
+		t.Fatalf("page=%+v err=%v", page, err)
 	}
 }
 
-func TestSandboxTextReadUsesPageRPC(t *testing.T) {
-	ok := true
-	address := fakeDaemon(t, func(req map[string]any) []Frame {
-		checkTextReadCall(t, req["method"], req["params"].(map[string]any))
-		return []Frame{{ID: req["id"].(string), Type: "result", OK: &ok, Result: json.RawMessage(textPageReply)}}
-	})
-	client, err := Dial(context.Background(), address, "sandbox-secret")
-	if err != nil {
-		t.Fatal(err)
+func TestBSSTextPagingRetainsBoundedHeap(t *testing.T) {
+	// Generate a 16 MiB file at the server; neither side needs a full fixture copy.
+	chunk := bytes.Repeat([]byte("abc\n"), 16<<10)
+	const chunks = 256
+	digest := md5.New()
+	for range chunks {
+		digest.Write(chunk)
 	}
-	defer client.Close()
-	page, err := (&sandbox{client: client}).ReadText(context.Background(), "/work/big.csv", 2, 1)
-	if err != nil || page.TotalLines != 90000 || page.Checksum != "the-whole-file" {
+	runtime.GC()
+	var initial runtime.MemStats
+	runtime.ReadMemStats(&initial)
+	var peak atomic.Uint64
+	service := &fileServiceFixture{read: func(_ *bsspb.ReadFileRequest, stream grpc.ServerStreamingServer[bsspb.ReadFileChunk]) error {
+		for i := range chunks {
+			if err := stream.Send(&bsspb.ReadFileChunk{Data: chunk}); err != nil {
+				return err
+			}
+			if i%32 == 31 {
+				runtime.GC()
+				var m runtime.MemStats
+				runtime.ReadMemStats(&m)
+				if m.HeapAlloc > peak.Load() {
+					peak.Store(m.HeapAlloc)
+				}
+			}
+		}
+		return nil
+	}}
+	env := testBSSEnvironment(t, func(server *grpc.Server) { bsspb.RegisterFileServiceServer(server, service) })
+	page, err := env.ReadText(context.Background(), "/root/large.csv", 1000000, 1)
+	if err != nil || page.TotalLines != chunks*len(chunk)/4 || page.Checksum != fmt.Sprintf("%x", digest.Sum(nil)) || page.Content != "1000001\tabc" {
 		t.Fatalf("page=%+v error=%v", page, err)
 	}
+	growth := int64(peak.Load()) - int64(initial.HeapAlloc)
+	if growth > 12<<20 {
+		t.Fatalf("one-line page retained %d bytes for a 16 MiB file", growth)
+	}
+	t.Logf("16 MiB streamed source, one-line page, observed retained heap growth=%d bytes", growth)
 }

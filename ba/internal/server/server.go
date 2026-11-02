@@ -215,6 +215,9 @@ var routes = []route{
 	{name: "public_config", path: publicConfigPath, methods: []string{http.MethodGet}},
 	{name: "agent_board_task_summary", path: boardTaskSummaryPath, methods: []string{http.MethodGet}},
 	{name: "public_config_asset", path: publicConfigAssetPath, methods: []string{http.MethodGet}},
+	{name: "preview_ports", path: previewPortsPath, methods: []string{http.MethodGet}},
+	{name: "preview_port_acquire", path: previewPortsPath + "/acquire", methods: []string{http.MethodPost}},
+	{name: "preview_port_release", path: previewPortsPath + "/{port}", methods: []string{http.MethodDelete}},
 	{
 		name: "sandbox_port_proxy", path: sandboxPortProxyPath,
 		methods: sandboxPortProxyMethods, templateOwned: true,
@@ -828,7 +831,7 @@ func Run(args []string) error {
 	pluginStore.BuiltinKnowledgeRoot = knowledgeRoot
 	pluginConfigHTTP.builtinKnowledgeRoot = knowledgeRoot
 	pluginStore.BuiltinKnowledgeDigest = hex.EncodeToString(knowledgeDigest[:])
-	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, builtinKnowledgeConnector(runnerQuery, appToolConnector(appTools, hostGateway.connector(pluginConnector(serviceKey, runnerQuery)))))
+	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, builtinKnowledgeConnector(runnerQuery, appToolConnector(appTools, hostGateway.connector(pluginConnector(runnerQuery)))))
 	managedBrokers := map[string]*managedconnectors.Broker{}
 	pluginStore.ManagedConnectors = map[string]sessionmcp.ManagedConnector{}
 	swClient := managedconnectors.NewSuperWorkClient(os.Getenv("BLADE_SERVICE_SUPERWORK_URL"))
@@ -863,6 +866,15 @@ func Run(args []string) error {
 		authClient, database,
 		sandboxports.NewStore(database, driver == sessions.PostgreSQL), oauthConfig)
 	configureBSSPortProxy(portProxy, database, driver == sessions.PostgreSQL)
+	previewPorts := newRootPreviewPorts(portProxy, configuration.Workspace)
+	defer previewPorts.Close()
+	go previewPorts.Run(ctx)
+	retainedWorker := authBaseURL
+	if metrics.PythonWorkerCount() > 1 {
+		retainedWorker = strings.TrimSuffix(pythonMetricsURLs[metrics.PythonWorkerCount()], "/metrics")
+	}
+	previewTarget, _ := url.Parse(retainedWorker)
+	previewControl := previewPorts.Control(newCORSStrippingReverseProxy(previewTarget))
 	versionResolver, err := newSessionVersionPathResolver(sessionReader, configuration.Workspace)
 	if err != nil {
 		return fmt.Errorf("configure history version resolver: %w", err)
@@ -1237,6 +1249,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = publicConfigHandler.ConfigHandler()
 		case publicConfigAssetPath:
 			activeRoutes[i].handler = publicConfigHandler.AssetHandler()
+		case previewPortsPath, previewPortsPath + "/acquire", previewPortsPath + "/{port}":
+			activeRoutes[i].handler = previewControl
 		case sandboxPortProxyPath, sandboxPortProxyDeepPath:
 			activeRoutes[i].handler = portProxy.Handler()
 		case "/metrics":
@@ -1266,10 +1280,6 @@ func Run(args []string) error {
 		if activeRoutes[i].path == "/socket.io" || activeRoutes[i].path == "/socket.io/" {
 			activeRoutes[i].handler = socketGateway.Handler()
 		}
-	}
-	retainedWorker := authBaseURL
-	if metrics.PythonWorkerCount() > 1 {
-		retainedWorker = strings.TrimSuffix(pythonMetricsURLs[metrics.PythonWorkerCount()], "/metrics")
 	}
 	runnerQueue := runner.NewRedisClient(*redisOptions)
 	defer runnerQueue.Client.Close()

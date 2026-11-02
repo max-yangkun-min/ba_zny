@@ -211,7 +211,7 @@ def _reload_model_config() -> None:
 def _reload_sandbox_limits() -> None:
     from . import deps
 
-    deps.get_engine().apply_sandbox_limits(
+    deps.get_engine().apply_session_concurrency_limits(
         deps.get_runtime_sandbox_limits_store().load_limits()
     )
 

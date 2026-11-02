@@ -133,7 +133,6 @@ func (r *runState) prepareSpec() (bool, error) {
 		}
 		r.spec.BgHostRoot, r.spec.BgContainerRoot = fresh.BgHostRoot, fresh.BgContainerRoot
 		r.spec.BgWrapperPath = fresh.BgWrapperPath
-		r.spec.SandboxAddress, r.spec.ContainerID = fresh.SandboxAddress, fresh.ContainerID
 		r.spec.SandboxServiceSpec = fresh.SandboxServiceSpec
 		if _, ok := e.Server.(modelSource); ok {
 			r.spec.Model, r.spec.Provider = fresh.Model, fresh.Provider

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 
-from blade_agent.host.sandbox._docker_browserd import (
+from blade_agent.host.sandbox.browser_state import (
     BrowserdDormant,
     BrowserdEndpoint,
 )
@@ -55,13 +55,22 @@ def _stub_resolver(monkeypatch, outcome):
 
 
 @pytest.mark.asyncio
+async def test_node_owned_browser_uses_fixed_mirror_without_component_credentials(monkeypatch):
+    mod, engine = _stub_resolver(monkeypatch, BrowserdEndpoint(container_id="unix"))
+    base, headers = await mod._browserd_base(engine, "sid-1", "user-1")
+    assert base == "http://bss.test:9092/api/mirror/browser/oauth-user-1"
+    assert headers["Authorization"] == "Bearer service-secret"
+    assert "X-Browserd-Token" not in headers
+
+
+@pytest.mark.asyncio
 async def test_slow_mirror_placement_does_not_block_the_event_loop(monkeypatch):
     import threading
 
     started = asyncio.Event()
     release = threading.Event()
     loop = asyncio.get_running_loop()
-    endpoint = BrowserdEndpoint(container_id="owned", host_port=9223, token="browser-token")
+    endpoint = BrowserdEndpoint(container_id="owned")
     mod, engine = _stub_resolver(monkeypatch, endpoint)
 
     original = engine._build_sandbox_service_provider
@@ -80,7 +89,7 @@ async def test_slow_mirror_placement_does_not_block_the_event_loop(monkeypatch):
         release.set()
         base, headers = await request
         assert base.startswith("http://bss.test:")
-        assert headers["X-Browserd-Token"] == "browser-token"
+        assert "X-Browserd-Token" not in headers
     finally:
         release.set()
         await asyncio.gather(request, return_exceptions=True)
@@ -128,44 +137,6 @@ def test_browserd_base_reports_docker_failure_as_503(monkeypatch) -> None:
     assert caught.value.status_code == 503
 
 
-@pytest.mark.asyncio
-async def test_reaper_stops_idle_default_persistent_container_without_side_files(tmp_path) -> None:
-    """空闲回收只 stop 容器，不再写任何休眠标记文件——休眠由代理从"容器存在但
-    没在跑"推导（见 test_browserd_base_reports_stopped_container_as_dormant）。"""
-    from blade_agent.host.sandbox._docker_reaper import _reap_containers
-
-    class _Container:
-        short_id = "dormant-container"
-        status = "running"
-        labels = {
-            "blade.session_id": "session-1",
-            "blade.sandbox_type": "default",
-            "blade.persistent": "true",
-            "blade.user_id": "test-reaper-user",
-        }
-        stopped: list[int] = []
-
-        def reload(self) -> None:
-            return None
-
-        def stop(self, timeout: int) -> None:
-            self.stopped.append(timeout)
-            self.status = "exited"
-
-    async def old_heartbeat(container, *, grace_period_sec: int) -> float:
-        del container, grace_period_sec
-        return 0.0
-
-    container = _Container()
-    await _reap_containers(
-        [container],
-        timeout_sec=1,
-        grace_period_sec=0,
-        read_last_active_func=old_heartbeat,
-        on_reap=None, history_paths_for_user=lambda _user: [],
-        port_lock_root=tmp_path,
-    )
-    assert container.stopped == [10] and container.status == "exited"
 
 
 @pytest.mark.asyncio
@@ -344,15 +315,15 @@ def test_browserd_base_attaches_token_header(monkeypatch) -> None:
     走自愈路径重读）。"""
     from blade_agent.server.routes.session_browser import _browserd_base
 
-    _, engine = _stub_resolver(monkeypatch, BrowserdEndpoint("cid-1", 49155, None))
+    _, engine = _stub_resolver(monkeypatch, BrowserdEndpoint("cid-1"))
     base, headers = asyncio.run(_browserd_base(engine, "sid-1", "user-1"))
     assert base.endswith("/api/mirror/browser/oauth-user-1")
     assert headers["Authorization"] == "Bearer service-secret"
     assert "X-Browserd-Token" not in headers
     assert headers["X-Blade-Browser-Home"] == "reset"
-    _, engine = _stub_resolver(monkeypatch, BrowserdEndpoint("cid-1", 49155, "sekret"))
+    _, engine = _stub_resolver(monkeypatch, BrowserdEndpoint("cid-1"))
     _, headers = asyncio.run(_browserd_base(engine, "sid-1", "user-1"))
-    assert headers["X-Browserd-Token"] == "sekret"
+    assert "X-Browserd-Token" not in headers
 
 
 @pytest.mark.asyncio
@@ -370,7 +341,7 @@ async def test_browserd_base_uses_bss_provider_when_enabled(monkeypatch) -> None
 
         async def resolve_browserd_endpoint(self):
             calls.append("resolve")
-            return BrowserdEndpoint("bss-cid", 49200, "token")
+            return BrowserdEndpoint("bss-cid")
 
         async def disconnect(self):
             calls.append("disconnect")
@@ -389,7 +360,6 @@ async def test_browserd_base_uses_bss_provider_when_enabled(monkeypatch) -> None
     base, headers = await mod._browserd_base(Engine(), "sid-1", "user-1")
     assert base.endswith("/api/mirror/browser/oauth-user-1")
     assert headers == {
-        "X-Browserd-Token": "token",
         "Authorization": "Bearer service-secret",
         "X-Blade-Browser-Home": "reset",
     }
@@ -623,7 +593,7 @@ async def test_self_heal_browserd_retains_task_after_timeout_and_logs_late_failu
                 await asyncio.sleep(0.01)
             assert not mod._background_heal_tasks, "任务完成后应该从强引用集合里摘除"
         assert any(
-            "自愈的后台 warmup 最终失败" in record.message for record in caplog.records
+            "准备的后台 warmup 最终失败" in record.message for record in caplog.records
         ), "后台任务的延迟失败应该被记进日志，不能被静默吞掉"
     finally:
         mod.get_engine = original_get_engine
@@ -697,9 +667,9 @@ def test_browser_proxy_attaches_configured_home_payload(monkeypatch):
     from blade_agent.server.routes.session_browser import _browserd_base
     home = {"title": "数智·网信", "message": "等待页面渲染中...", "font_size": 48, "background": "#ffffff", "color": "#123456"}
     monkeypatch.setattr(deps, "get_customization_source", lambda: SimpleNamespace(values=lambda: {"browser_home": home}))
-    _, engine = _stub_resolver(monkeypatch, BrowserdEndpoint("cid-1", 49155, "sekret"))
+    _, engine = _stub_resolver(monkeypatch, BrowserdEndpoint("cid-1"))
     _, headers = asyncio.run(_browserd_base(engine, "sid-1", "user-1"))
-    assert headers["X-Browserd-Token"] == "sekret"
+    assert "X-Browserd-Token" not in headers
     assert json.loads(base64.b64decode(headers["X-Blade-Browser-Home"])) == home
 
 
@@ -709,7 +679,7 @@ async def test_browser_mirror_keeps_provider_node_after_placement_moves(monkeypa
     from blade_agent.host.sandbox import cluster_route
     from blade_agent.server.routes import sessions
 
-    endpoint = BrowserdEndpoint(container_id="container-a", host_port=9223, token="browser-a")
+    endpoint = BrowserdEndpoint(container_id="container-a")
     mod, engine = _stub_resolver(monkeypatch, endpoint)
     original = engine._build_sandbox_service_provider
 
@@ -728,7 +698,7 @@ async def test_browser_mirror_keeps_provider_node_after_placement_moves(monkeypa
         base, headers = await mod._browserd_base(engine, "sid-1", "user-1")
         assert base == "http://a:9092/api/mirror/browser/oauth-user-1"
         assert headers["Authorization"] == "Bearer token-a"
-        assert headers["X-Browserd-Token"] == "browser-a"
+        assert "X-Browserd-Token" not in headers
     else:
         import httpx
 
@@ -744,7 +714,7 @@ async def test_browser_mirror_keeps_provider_node_after_placement_moves(monkeypa
         await sessions._close_session_browser_tabs("sid-1", "user-1")
         assert [r.method for r in requests] == ["GET", "DELETE"]
         assert all(r.url.host == "a" and r.headers["Authorization"] == "Bearer token-a"
-                   and r.headers["X-Browserd-Token"] == "browser-a" for r in requests)
+                   and "X-Browserd-Token" not in r.headers for r in requests)
 
 
 @pytest.mark.asyncio

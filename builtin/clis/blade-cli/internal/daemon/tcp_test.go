@@ -102,7 +102,12 @@ func TestTCPDisconnectClearsPreparedExecutions(t *testing.T) {
 }
 
 func TestTCPMultiplexesStreamingCommandAndFileRequest(t *testing.T) {
-	s, conn, reader := tcpPair(t)
+	t.Run("tcp", func(t *testing.T) { testMultiplexesStreamingCommandAndFileRequest(t, tcpPair) })
+	t.Run("runtime-unix", func(t *testing.T) { testMultiplexesStreamingCommandAndFileRequest(t, runtimePair) })
+}
+
+func testMultiplexesStreamingCommandAndFileRequest(t *testing.T, pair func(*testing.T) (*Server, net.Conn, *bufio.Reader)) {
+	s, conn, reader := pair(t)
 	sendTCP(t, conn, "prepare", "sandbox-secret", "prepare_execution", map[string]string{"execution_id": "exec-1"})
 	if frame := readTCP(t, conn, reader); frame.OK == nil || !*frame.OK {
 		t.Fatalf("prepare: %+v", frame)
@@ -153,7 +158,12 @@ func TestTCPMultiplexesStreamingCommandAndFileRequest(t *testing.T) {
 }
 
 func TestTCPCancelConfirmsProcessExited(t *testing.T) {
-	s, conn, reader := tcpPair(t)
+	t.Run("tcp", func(t *testing.T) { testCancelConfirmsProcessExited(t, tcpPair) })
+	t.Run("runtime-unix", func(t *testing.T) { testCancelConfirmsProcessExited(t, runtimePair) })
+}
+
+func testCancelConfirmsProcessExited(t *testing.T, pair func(*testing.T) (*Server, net.Conn, *bufio.Reader)) {
+	s, conn, reader := pair(t)
 	sendTCP(t, conn, "prepare", "sandbox-secret", "prepare_execution", map[string]string{"execution_id": "exec-stop"})
 	if frame := readTCP(t, conn, reader); frame.OK == nil || !*frame.OK {
 		t.Fatalf("prepare: %+v", frame)

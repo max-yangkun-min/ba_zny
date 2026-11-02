@@ -16,8 +16,8 @@ import (
 
 const fileChunkBytes = 256 << 10
 
-// FileStream owns only a bounded local buffer. Closing it cancels further RPCs;
-// there is no remote handle to release. Size and SHA256 describe the full source.
+// FileStream retains one bounded chunk. Close cancels further reads and closes
+// its bound BSS runtime stream. Size and SHA256 describe the complete source.
 type FileStream struct {
 	io.ReadCloser
 	Size   int64
@@ -29,24 +29,29 @@ type fileChunkReply = daemonrpc.FileChunkResult
 type fileChunkCall func(context.Context, daemonrpc.FileChunkParams) (json.RawMessage, error)
 
 type fileStreamReader struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	call     fileChunkCall
-	path     string
-	offset   int64
-	size     int64
-	modified string
-	checksum string
-	digest   hash.Hash
-	buffer   []byte
-	err      error
+	ctx         context.Context
+	cancel      context.CancelFunc
+	release     func() error
+	stopRelease func() bool
+	call        fileChunkCall
+	path        string
+	offset      int64
+	size        int64
+	modified    string
+	checksum    string
+	digest      hash.Hash
+	buffer      []byte
+	err         error
 }
 
-func openFileStream(ctx context.Context, path string, call fileChunkCall) (*FileStream, error) {
+func openFileStream(ctx context.Context, path string, call fileChunkCall, release func() error) (*FileStream, error) {
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
-	r := &fileStreamReader{ctx: ctx, cancel: cancel, call: call, path: path, digest: sha256.New()}
+	r := &fileStreamReader{ctx: ctx, cancel: cancel, call: call, path: path, digest: sha256.New(), release: release}
+	if release != nil {
+		r.stopRelease = context.AfterFunc(ctx, func() { _ = release() })
+	}
 	if err := r.next(); err != nil {
-		cancel()
+		_ = r.Close()
 		return nil, err
 	}
 	return &FileStream{ReadCloser: r, Size: r.size, SHA256: r.checksum}, nil
@@ -118,11 +123,11 @@ func (r *fileStreamReader) Read(p []byte) (int, error) {
 
 func (r *fileStreamReader) Close() error {
 	r.cancel()
+	if r.stopRelease != nil {
+		r.stopRelease()
+	}
+	if r.release != nil {
+		return r.release()
+	}
 	return nil
-}
-
-func (s *sandbox) ReadFileStream(ctx context.Context, path string) (*FileStream, error) {
-	return openFileStream(ctx, path, func(ctx context.Context, params daemonrpc.FileChunkParams) (json.RawMessage, error) {
-		return s.client.Call(ctx, "read-chunk-"+newID(), daemonrpc.MethodReadFileChunk, params, nil)
-	})
 }

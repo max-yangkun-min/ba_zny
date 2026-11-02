@@ -996,7 +996,7 @@ async def test_commit_injects_identity_when_repo_has_none(
 
     assert result["ok"] is True
     author = _git(repo, "log", "-1", "--format=%an <%ae>")
-    from blade_agent.host.sandbox._docker_agent_home import build_anonymous_git_email
+    from blade_agent.host.sandbox.git_identity import build_anonymous_git_email
 
     assert author == f"张三 <{build_anonymous_git_email('u1')}>"
 
@@ -1033,7 +1033,7 @@ async def test_commit_injects_full_identity_on_half_config(
         1, git_routes.CommitProjectRequest(message="面板提交"), user_id="u1"
     )
 
-    from blade_agent.host.sandbox._docker_agent_home import build_anonymous_git_email
+    from blade_agent.host.sandbox.git_identity import build_anonymous_git_email
 
     author = _git(repo, "log", "-1", "--format=%an <%ae>")
     assert author == f"张三 <{build_anonymous_git_email('u1')}>"
