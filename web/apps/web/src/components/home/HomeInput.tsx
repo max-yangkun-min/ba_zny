@@ -206,6 +206,19 @@ export function HomeInput({
       ? defaultReasoningLevel
       : reasoningLevels[0] || "")
   const pendingPlugins = usePendingConnectorsStore((state) => state.pendingPlugins)
+  useEffect(() => {
+    if (isAppDevMode) return
+    let current = true
+    const token = client.token
+    const sync = () => {
+      if (client.token !== token) return
+      const catalog = client.plugins.getCatalogSnapshot()
+      if (current && catalog) usePendingConnectorsStore.getState().syncDefaultPlugins(catalog)
+    }
+    const unsubscribe = client.plugins.subscribeCatalog(sync)
+    void client.plugins.ensureCatalog().then(sync).catch(() => {})
+    return () => { current = false; unsubscribe() }
+  }, [client, client.token, isAppDevMode])
   const referenceCandidates = useReferenceCandidates(
     () => [client, client.token, usePendingConnectorsStore.getState().pendingPlugins, topicId],
     {

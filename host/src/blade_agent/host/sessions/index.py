@@ -274,15 +274,20 @@ class SessionIndex:
 
     def set_plugin_selected(self, session_id: str, name: str, active: bool) -> set[str]:
         with self._lock, self._sessionmaker.begin() as s:
-            db.lock_session_transaction(s, session_id)
-            found = s.execute(sa.update(SessionRow).where(SessionRow.id == session_id)
-                .values(plugin_selection=SessionRow.plugin_selection))
-            if not db.rowcount(found):
-                raise ValueError("会话不存在")
-            raw = s.execute(sa.select(SessionRow.plugin_selection).where(
+            if db.is_postgresql(s):
+                db.lock_session_transaction(s, session_id)
+            else:
+                # Reserve SQLite's writer slot before reading, across workers.
+                # PostgreSQL uses the session advisory lock without a dummy UPDATE.
+                s.execute(sa.text("BEGIN IMMEDIATE"))
+            row = s.execute(sa.select(SessionRow.plugin_selection).where(
                 SessionRow.id == session_id
-            )).scalar_one()
-            selected = set(_load_string_list_json(raw))
+            )).first()
+            if row is None:
+                raise ValueError("会话不存在")
+            selected = set(_load_string_list_json(row[0]))
+            if (name in selected) == active:
+                return selected
             if active:
                 selected.add(name)
             else:

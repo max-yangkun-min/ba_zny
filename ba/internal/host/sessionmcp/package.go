@@ -41,6 +41,7 @@ type HostedCommand struct {
 type Package struct {
 	Name, Description   string
 	DisplayName, Icon   string
+	DefaultEnabled      bool
 	FileOpeners         []FileOpener
 	Mentions, Context   *EntityTool
 	Evidence            []EntityTool
@@ -127,6 +128,7 @@ func loadPackage(path, expected string, connector bool) (*Package, error) {
 	blade, _ := extensions["cn.com.bladeai.agent"].(map[string]any)
 	out.DisplayName, _ = blade["display_name"].(string)
 	out.Icon, _ = blade["icon"].(string)
+	out.DefaultEnabled, _ = blade["default_enabled"].(bool)
 	if remote, exists := blade["remote_mcp_url"]; connector && exists {
 		endpoint, ok := remote.(string)
 		if !ok {

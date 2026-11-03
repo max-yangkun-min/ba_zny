@@ -1,7 +1,7 @@
 import { BladeApiError } from "@blade-hq/agent-client"
 import { isLocalConnectorName } from "@blade-hq/agent-client/internal"
 import { getClient } from "@/agent/api/client"
-import type { SessionPluginConfigState } from "@blade-hq/agent-client/internal"
+import type { PluginCatalogEntry, SessionPluginConfigState } from "@blade-hq/agent-client/internal"
 import type { PluginConnectorSelection } from "@blade-hq/agent-react/internal"
 import { create } from "zustand"
 import { createJSONStorage, persist } from "zustand/middleware"
@@ -31,6 +31,12 @@ export interface ConfiguringPlugin {
 
 interface PendingConnectorsState {
   pendingPlugins: PluginConnectorSelection[]
+  excludedDefaultPlugins: string[]
+  defaultPlugins: PluginCatalogEntry[]
+  /** Names from the last loaded catalog; persisted to recognize stale automatic selections. */
+  knownDefaultPlugins: string[]
+  syncDefaultPlugins: (catalog: PluginCatalogEntry[]) => void
+  loadDefaultPlugins: () => Promise<void>
   excludedComputers: string[]
   configuring: ConfiguringPlugin | null
   setPendingPlugins: (next: PluginConnectorSelection[]) => void
@@ -39,6 +45,8 @@ interface PendingConnectorsState {
   activateForFirstMessage: (sessionId: string, names: string[]) => Promise<string[]>
   applyExcludedComputers: (sessionId: string) => Promise<void>
 }
+
+let preparedActive: { sessionId: string; names: Set<string> } | null = null
 
 let settleConfig: ((configured: boolean) => void) | null = null
 
@@ -70,13 +78,65 @@ export const usePendingConnectorsStore = create<PendingConnectorsState>()(
   persist(
     (set, get) => ({
       pendingPlugins: [],
+  excludedDefaultPlugins: [],
+  defaultPlugins: [],
+  knownDefaultPlugins: [],
+  syncDefaultPlugins: (catalog) => {
+    const defaults = catalog.filter((plugin) => plugin.installed && plugin.default_enabled)
+    const current = get()
+    const installed = new Set(catalog.filter((plugin) => plugin.installed).map((plugin) => plugin.name))
+    // Persisted so a reload can still recognize automatic selections of plugins
+    // uninstalled since then; defaultPlugins itself starts empty after reload.
+    const previousDefaults = new Set(current.knownDefaultPlugins)
+    const pending = current.pendingPlugins.filter((plugin) => !previousDefaults.has(plugin.name) || installed.has(plugin.name))
+    for (const plugin of defaults) {
+      if (current.excludedDefaultPlugins.includes(plugin.name) || pending.some((item) => item.name === plugin.name)) continue
+      pending.push({ name: plugin.name, displayName: plugin.display_name, icon: plugin.icon, iconSource: "account" })
+    }
+    set({ defaultPlugins: defaults, knownDefaultPlugins: defaults.map((plugin) => plugin.name), pendingPlugins: pending })
+  },
+  loadDefaultPlugins: async () => {
+    const client = getClient()
+    const token = client.token
+    try {
+      const { plugins } = await client.plugins.ensureCatalog()
+      if (client.token === token) get().syncDefaultPlugins(plugins)
+    } catch {
+      // Optional catalog metadata must not block starting a conversation.
+      // Retain known choices so explicit exclusions can still be applied.
+    }
+  },
   excludedComputers: [],
   configuring: null,
 
-  setPendingPlugins: (next) => set({ pendingPlugins: next }),
+  setPendingPlugins: (next) => set({
+    pendingPlugins: next,
+    excludedDefaultPlugins: [...new Set([
+      ...get().excludedDefaultPlugins,
+      ...get().defaultPlugins.map((plugin) => plugin.name),
+    ])].filter((name) => !next.some((item) => item.name === name)),
+  }),
   setExcludedComputers: (next) => set({ excludedComputers: next }),
 
   prepareForFirstMessage: async (sessionId, plugins) => {
+    preparedActive = null
+    // Persisted cancellations must still apply after a reload if catalog loading
+    // fails. Deactivation is local; listing session plugins would wait on Hub.
+    const known = new Set([...get().defaultPlugins.map((plugin) => plugin.name), ...get().knownDefaultPlugins])
+    const chosen = new Set(plugins.map((plugin) => plugin.name))
+    const excluded = [...new Set([...known, ...get().excludedDefaultPlugins])].filter((name) => !chosen.has(name))
+    try {
+      for (const name of excluded) {
+        const { plugin: disabled } = await getClient().sessions.setSessionPluginActivation(sessionId, name, false)
+        if (disabled.active) throw new Error("plugin still active")
+      }
+    } catch {
+      toast.error("插件选择未生效，请重试")
+      return false
+    }
+    // ponytail: kept defaults were enabled by session creation; re-activating them
+    // would refresh from Hub. A failed default shows as an error in the plugin list.
+    preparedActive = { sessionId, names: new Set([...known].filter((name) => chosen.has(name))) }
     for (const plugin of plugins) {
       const label = plugin.displayName?.trim() || plugin.name
       let state: SessionPluginConfigState["state"]
@@ -92,6 +152,12 @@ export const usePendingConnectorsStore = create<PendingConnectorsState>()(
         const { config } = await getClient().sessions.prepareSessionPluginConfig(sessionId, plugin.name)
         state = config.state
       } catch {
+        // Defaults were already enabled from local packages at creation; a Hub
+        // outage during this optional check must not block the message.
+        if (preparedActive?.names.has(plugin.name)) {
+          toast.warning(`暂时无法检查「${label}」的配置，已按现有设置继续`)
+          continue
+        }
         toast.error(`「${label}」暂时无法启用，请稍后重试`)
         return false
       }
@@ -105,6 +171,8 @@ export const usePendingConnectorsStore = create<PendingConnectorsState>()(
         set({ configuring: { sessionId, name: plugin.name, displayName: plugin.displayName, icon: null } })
       })
       if (!configured) return false
+      // A default that waited for configuration was not prepared at creation.
+      preparedActive?.names.delete(plugin.name)
     }
     return true
   },
@@ -112,6 +180,10 @@ export const usePendingConnectorsStore = create<PendingConnectorsState>()(
   activateForFirstMessage: async (sessionId, names) => {
     const activated: string[] = []
     for (const name of names) {
+      if (preparedActive?.sessionId === sessionId && preparedActive.names.has(name)) {
+        activated.push(name)
+        continue
+      }
       try {
         const { plugin } = await getClient().sessions.setSessionPluginActivation(sessionId, name, true)
         if (plugin.active) activated.push(name)
@@ -145,6 +217,8 @@ export const usePendingConnectorsStore = create<PendingConnectorsState>()(
     storage: createJSONStorage(() => localStorage),
     partialize: (state) => ({
       pendingPlugins: state.pendingPlugins,
+      excludedDefaultPlugins: state.excludedDefaultPlugins,
+      knownDefaultPlugins: state.knownDefaultPlugins,
       excludedComputers: state.excludedComputers,
     }),
     merge: (persisted, current) => {
@@ -152,6 +226,8 @@ export const usePendingConnectorsStore = create<PendingConnectorsState>()(
       return {
         ...current,
         pendingPlugins: sanitizeSelections(saved?.pendingPlugins),
+        excludedDefaultPlugins: sanitizeComputers(saved?.excludedDefaultPlugins),
+        knownDefaultPlugins: sanitizeComputers(saved?.knownDefaultPlugins),
         excludedComputers: sanitizeComputers(saved?.excludedComputers),
       }
     },

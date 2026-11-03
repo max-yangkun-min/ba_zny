@@ -998,6 +998,13 @@ async def create_session(
         finally:
             await run_sync_cancellation_safe(solution_scope.close)
 
+    if not anonymous_id:
+        from blade_agent.host.resources.default_plugins import enable_default_plugins
+
+        await enable_default_plugins(
+            engine.resources, engine._workspace / ".sessions.db", session_id, user_id,
+            registry_token_for=lambda: _registry_token(auth),
+        )
     await broadcast_user_session_created(user_id, session_id)
 
     return {"session_id": session_id}

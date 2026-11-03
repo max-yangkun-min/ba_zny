@@ -6,6 +6,7 @@ export interface PluginFileOpener {
   extensions: string[]
   server: string
   resource: string
+  default?: boolean
 }
 
 /**
@@ -27,6 +28,8 @@ export interface PluginCatalogEntry {
   /** 当前用户是否安装了它。 */
   auth_status?: "login_required" | "ready" | "expired" | "unavailable"
   installed: boolean
+  /** Enable once when a new conversation is created. */
+  default_enabled?: boolean
   file_openers?: PluginFileOpener[]
   connector?: boolean
 }

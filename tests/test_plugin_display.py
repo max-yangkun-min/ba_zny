@@ -289,3 +289,18 @@ def test_file_openers_ignore_invalid_entries_and_duplicates():
     assert display.file_openers == (good,)
     many = [{**good, "id": f"opener-{i}"} for i in range(10)]
     assert len(read_plugin_display(manifest(file_openers=many).encode()).file_openers) == 8
+
+
+@pytest.mark.parametrize("default", [True, False])
+def test_file_opener_default_is_optional_boolean(default):
+    opener = {"id": "proofread", "label": "公文校对", "extensions": [".docx"],
+              "server": "proof", "resource": "ui://proof/editor", "default": default}
+    assert read_plugin_display(manifest(file_openers=[opener]).encode()).file_openers == (opener,)
+
+
+@pytest.mark.parametrize("default", [None, 1, "true", [], {}])
+def test_file_opener_invalid_default_ignores_only_that_entry(default):
+    opener = {"id": "proofread", "label": "公文校对", "extensions": [".docx"],
+              "server": "proof", "resource": "ui://proof/editor"}
+    entries = [{**opener, "default": default}, opener]
+    assert read_plugin_display(manifest(file_openers=entries).encode()).file_openers == (opener,)

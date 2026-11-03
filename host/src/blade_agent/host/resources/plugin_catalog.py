@@ -50,6 +50,7 @@ class CatalogPlugin:
 
     connector: bool = False
     file_openers: tuple[dict[str, object], ...] = ()
+    default_enabled: bool = False
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -60,6 +61,7 @@ class CatalogPlugin:
             "auth_required": self.auth_required,
             "connector": self.connector,
             "file_openers": list(self.file_openers),
+            "default_enabled": self.default_enabled,
         }
 
 
@@ -260,6 +262,7 @@ class PluginCatalog:
             auth_required=auth_required,
             connector=connector,
             file_openers=display.file_openers,
+            default_enabled=display.default_enabled,
         )
 
     async def _materialize(
@@ -271,7 +274,7 @@ class PluginCatalog:
     ) -> Path:
         """Download (bounded) and cache one missing package, then return it."""
         async with semaphore:
-            cached = store.cached("plugins", item.name, item.digest)
+            cached = await asyncio.to_thread(store.cached, "plugins", item.name, item.digest)
             if cached is not None:
                 return cached
             if not token:

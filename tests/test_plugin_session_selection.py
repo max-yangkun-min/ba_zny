@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+import sqlalchemy as sa
 
 from blade_agent.host.resources.hub import HubError, InstalledItem
 from blade_agent.host.resources.runtime import ResourceRuntime
@@ -935,3 +936,25 @@ async def test_hub_names_are_rejected_before_projection_paths_are_probed(tmp_pat
     with pytest.raises(HubError, match="名称非法"):
         await runtime.list_plugins("s1")
     assert hub.downloads == 0
+
+
+def test_unchanged_plugin_selection_does_not_update(index):
+    engine = index._sessionmaker.kw["bind"]
+    updates = []
+    def observe(_conn, _cursor, statement, *_args):
+        if statement.lstrip().upper().startswith("UPDATE"):
+            updates.append(statement)
+    sa.event.listen(engine, "before_cursor_execute", observe)
+    try:
+        assert index.set_plugin_selected("s1", "a", False) == set()
+        assert updates == []
+        assert index.set_plugin_selected("s1", "a", True) == {"a"}
+        assert len(updates) == 1
+        updates.clear()
+        assert index.set_plugin_selected("s1", "a", True) == {"a"}
+        assert index.set_plugin_selected("s1", "b", False) == {"a"}
+        assert updates == []
+        assert index.set_plugin_selected("s1", "a", False) == set()
+        assert len(updates) == 1
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", observe)

@@ -34,6 +34,8 @@ const readConnector = vi.hoisted(() => vi.fn())
 const setSessionPluginActivation = vi.hoisted(() => vi.fn())
 const setEnabled = vi.hoisted(() => vi.fn())
 const listComputers = vi.hoisted(() => vi.fn())
+const listSessionPlugins = vi.hoisted(() => vi.fn())
+const ensureCatalog = vi.hoisted(() => vi.fn())
 const sessionStore = vi.hoisted(() => ({
   setMode: vi.fn(),
 }))
@@ -66,8 +68,9 @@ vi.mock("@/agent", () => ({
 
 vi.mock("@/agent/api/client", () => ({
   getClient: () => ({
+    plugins: { ensureCatalog },
     connectors: { read: readConnector },
-    sessions: { prepareSessionPluginConfig, setSessionPluginActivation },
+    sessions: { prepareSessionPluginConfig, setSessionPluginActivation, listSessionPlugins },
     computers: { setEnabled, list: listComputers },
   }),
 }))
@@ -103,10 +106,14 @@ beforeEach(() => {
   window.history.replaceState({}, "", "/chat")
   usePendingConnectorsStore.setState({
     pendingPlugins: [],
+    defaultPlugins: [],
+    excludedDefaultPlugins: [],
+    knownDefaultPlugins: [],
     excludedComputers: [],
     configuring: null,
   })
   listComputers.mockResolvedValue({ computers: [{ id: "dmi_a", enabled: true }, { id: "dmi_b", enabled: true }] })
+  ensureCatalog.mockResolvedValue({ plugins: [] })
   socketSend.mockResolvedValue(true)
   apiFetch.mockResolvedValue({ session_id: "s-new" })
   createSessionWithRequest.mockImplementation((request) => apiFetch("/api/sessions", {
@@ -533,4 +540,156 @@ describe("first-message topic references", () => {
     expect(apiFetch).toHaveBeenCalledTimes(2)
     expect(socketSend.mock.calls[1]?.[4]).toMatchObject({ topicAssetRefs: undefined })
   })
+})
+
+describe("default plugin selection", () => {
+  const catalog = [{ name: "proof", display_name: "公文校对", icon: null, installed: true, default_enabled: true }]
+
+  it("preselects defaults and preserves a user cancellation across catalog refreshes", () => {
+    const store = usePendingConnectorsStore.getState()
+    store.syncDefaultPlugins(catalog)
+    expect(usePendingConnectorsStore.getState().pendingPlugins.map((plugin) => plugin.name)).toEqual(["proof"])
+    store.setPendingPlugins([])
+    store.syncDefaultPlugins(catalog)
+    expect(usePendingConnectorsStore.getState().pendingPlugins).toEqual([])
+  })
+
+  it("does not re-activate a default that the server already prepared", async () => {
+    listSessionPlugins.mockResolvedValue({ plugins: [{ name: "proof", active: true, status: "valid" }] })
+    const store = usePendingConnectorsStore.getState()
+    store.syncDefaultPlugins(catalog)
+    const selected = usePendingConnectorsStore.getState().pendingPlugins
+    expect(await store.prepareForFirstMessage("new", selected)).toBe(true)
+    expect(await store.activateForFirstMessage("new", ["proof"])).toEqual(["proof"])
+    // Configuration is still checked; only the Hub-refreshing re-activation is skipped.
+    expect(prepareSessionPluginConfig).toHaveBeenCalledWith("new", "proof")
+    expect(setSessionPluginActivation).not.toHaveBeenCalled()
+  })
+
+  it("disables a cancelled default before allowing the first message", async () => {
+    listSessionPlugins.mockResolvedValue({ plugins: [{ name: "proof", active: true, status: "valid" }] })
+    setSessionPluginActivation.mockResolvedValue({ plugin: { active: false } })
+    const store = usePendingConnectorsStore.getState()
+    store.syncDefaultPlugins(catalog)
+    store.setPendingPlugins([])
+    expect(await store.prepareForFirstMessage("new", [])).toBe(true)
+    expect(setSessionPluginActivation).toHaveBeenCalledWith("new", "proof", false)
+  })
+
+  it("does not send when cancelling a server default fails", async () => {
+    listSessionPlugins.mockResolvedValue({ plugins: [{ name: "proof", active: true, status: "valid" }] })
+    setSessionPluginActivation.mockRejectedValue(new Error("offline"))
+    const store = usePendingConnectorsStore.getState()
+    store.syncDefaultPlugins(catalog)
+    store.setPendingPlugins([])
+    expect(await store.prepareForFirstMessage("new", [])).toBe(false)
+    expect(socketSend).not.toHaveBeenCalled()
+  })
+})
+
+
+it("sends after disabling a default deselected on the home page", async () => {
+  ensureCatalog.mockResolvedValue({ plugins: [{ name: "proof", display_name: "公文校对", icon: null, installed: true, default_enabled: true }] })
+  usePendingConnectorsStore.setState({ excludedDefaultPlugins: ["proof"] })
+  listSessionPlugins.mockResolvedValue({ plugins: [{ name: "proof", active: true, status: "valid" }] })
+  setSessionPluginActivation.mockResolvedValue({ plugin: { active: false } })
+  await act(async () => {
+    await createSession({ text: "校对", attachments: [], isPlanningMode: false, isAppDevMode: false, model: null, thinkingEnabled: undefined, reasoningLevel: undefined })
+  })
+  expect(setSessionPluginActivation).toHaveBeenCalledWith("s-new", "proof", false)
+  expect(socketSend).toHaveBeenCalledOnce()
+  expect(setSessionPluginActivation.mock.invocationCallOrder[0]).toBeLessThan(socketSend.mock.invocationCallOrder[0])
+})
+
+it("catalog outages do not block a conversation without explicit plugin choices", async () => {
+  ensureCatalog.mockRejectedValue(new Error("catalog unavailable"))
+  await act(async () => {
+    await createSession({ text: "你好", attachments: [], isPlanningMode: false, isAppDevMode: false, model: null, thinkingEnabled: undefined, reasoningLevel: undefined })
+  })
+  expect(socketSend).toHaveBeenCalledOnce()
+})
+
+
+it("honors a persisted default cancellation after reload during a catalog outage", async () => {
+  ensureCatalog.mockRejectedValue(new Error("catalog unavailable"))
+  usePendingConnectorsStore.setState({ excludedDefaultPlugins: ["proof"], defaultPlugins: [] })
+  // Editing another choice must not erase the saved cancellation.
+  usePendingConnectorsStore.getState().setPendingPlugins([])
+  expect(usePendingConnectorsStore.getState().excludedDefaultPlugins).toEqual(["proof"])
+  listSessionPlugins.mockResolvedValue({ plugins: [{ name: "proof", active: true, status: "valid" }] })
+  setSessionPluginActivation.mockResolvedValue({ plugin: { active: false } })
+  await act(async () => { await createSession(baseParams()) })
+  expect(setSessionPluginActivation).toHaveBeenCalledWith("s-new", "proof", false)
+  expect(setSessionPluginActivation.mock.invocationCallOrder[0]).toBeLessThan(socketSend.mock.invocationCallOrder[0])
+})
+
+it("removes an uninstalled preselected default when the catalog refreshes", () => {
+  const store = usePendingConnectorsStore.getState()
+  store.syncDefaultPlugins([{ name: "proof", display_name: "校对", icon: null, installed: true, default_enabled: true }])
+  store.syncDefaultPlugins([])
+  expect(usePendingConnectorsStore.getState().pendingPlugins).toEqual([])
+})
+
+it("does not let a hanging catalog block the first message", async () => {
+  vi.useFakeTimers()
+  try {
+    ensureCatalog.mockReturnValue(new Promise(() => {}))
+    let outcome: unknown
+    const run = act(async () => {
+      outcome = await createSession({ text: "你好", attachments: [], isPlanningMode: false, isAppDevMode: false, model: null, thinkingEnabled: undefined, reasoningLevel: undefined })
+    })
+    await vi.advanceTimersByTimeAsync(3000)
+    await run
+    expect(outcome).toEqual({ status: "sent", sessionId: "s-new" })
+    expect(socketSend).toHaveBeenCalledTimes(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it("still asks for required configuration of a kept default, then activates it", async () => {
+  usePendingConnectorsStore.setState({ knownDefaultPlugins: ["proof"] })
+  prepareSessionPluginConfig.mockResolvedValueOnce({ config: { state: "required" } })
+  setSessionPluginActivation.mockResolvedValue({ plugin: { active: true } })
+  const kept = [{ name: "proof", displayName: "校对", icon: null, iconSource: "account" as const }]
+  const store = usePendingConnectorsStore.getState()
+  const ready = store.prepareForFirstMessage("s-new", kept)
+  await vi.waitFor(() => expect(usePendingConnectorsStore.getState().configuring?.name).toBe("proof"))
+  finishPluginConfig(true)
+  expect(await ready).toBe(true)
+  expect(await store.activateForFirstMessage("s-new", ["proof"])).toEqual(["proof"])
+  expect(setSessionPluginActivation).toHaveBeenCalledWith("s-new", "proof", true)
+})
+
+it("does not block the first message when checking a kept default fails", async () => {
+  usePendingConnectorsStore.setState({ knownDefaultPlugins: ["proof"] })
+  prepareSessionPluginConfig.mockRejectedValueOnce(new Error("hub offline"))
+  const kept = [{ name: "proof", displayName: "校对", icon: null, iconSource: "account" as const }]
+  expect(await usePendingConnectorsStore.getState().prepareForFirstMessage("s-new", kept)).toBe(true)
+  expect(setSessionPluginActivation).not.toHaveBeenCalled()
+})
+
+it("drops a restored automatic selection whose plugin was uninstalled before reload", () => {
+  usePendingConnectorsStore.setState({
+    defaultPlugins: [],
+    knownDefaultPlugins: ["proof"],
+    pendingPlugins: [
+      { name: "proof", displayName: "校对", icon: null, iconSource: "account" },
+      { name: "manual", displayName: "手动选择", icon: null, iconSource: "account" },
+    ],
+  })
+  usePendingConnectorsStore.getState().syncDefaultPlugins([])
+  expect(usePendingConnectorsStore.getState().pendingPlugins.map((plugin) => plugin.name)).toEqual(["manual"])
+})
+
+it("applies persisted exclusions locally without listing session plugins from Hub", async () => {
+  usePendingConnectorsStore.setState({ excludedDefaultPlugins: ["proof"], knownDefaultPlugins: ["proof", "kept"] })
+  setSessionPluginActivation.mockResolvedValue({ plugin: { active: false } })
+  const kept = [{ name: "kept", displayName: null, icon: null, iconSource: "account" as const }]
+  expect(await usePendingConnectorsStore.getState().prepareForFirstMessage("s-new", kept)).toBe(true)
+  expect(listSessionPlugins).not.toHaveBeenCalled()
+  expect(setSessionPluginActivation).toHaveBeenCalledTimes(1)
+  expect(setSessionPluginActivation).toHaveBeenCalledWith("s-new", "proof", false)
+  expect(await usePendingConnectorsStore.getState().activateForFirstMessage("s-new", ["kept"])).toEqual(["kept"])
+  expect(setSessionPluginActivation).toHaveBeenCalledTimes(1)
 })

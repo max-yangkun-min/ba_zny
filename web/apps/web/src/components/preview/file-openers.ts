@@ -42,3 +42,15 @@ export function resolveSessionPreviewFile(target: PreviewTarget | undefined, ses
   if (!owner || !path || path.startsWith("/") || path.includes("\\") || /^[a-z][a-z0-9+.-]*:/i.test(path) || path.split("/").includes("..")) return
   return { sessionId: owner, path }
 }
+
+export const fileOpenerPreferenceKey = (path: string) => `blade:file-opener:${fileExtension(path)}`
+
+/** A browser choice, including preview, takes priority over package defaults. */
+export function preferredFileOpener(path: string, options: readonly FileOpeningOption[]): string {
+  try {
+    const saved = localStorage.getItem(fileOpenerPreferenceKey(path))
+    if (saved === "preview" || options.some((item) => item.key === saved)) return saved!
+  } catch { /* Storage can be disabled by the browser. */ }
+  const defaults = options.filter((item) => item.opener.default === true)
+  return defaults.length === 1 ? defaults[0]!.key : "preview"
+}

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { BladeApiError } from "@blade-hq/agent-client"
 import type { McpAppFrameProps } from "@blade-hq/agent-react/internal"
 import { FileOpenerPreview } from "./FileOpenerPreview"
-import { matchingFileOpeners } from "./file-openers"
+import { matchingFileOpeners, preferredFileOpener } from "./file-openers"
 
 const state = vi.hoisted(() => ({
   sessions: { listSessionPlugins: vi.fn(), setSessionPluginActivation: vi.fn(), openFileOpener: vi.fn(), callFileOpener: vi.fn() },
@@ -50,8 +50,8 @@ beforeEach(() => {
   root = createRoot(node)
 })
 afterEach(() => { act(() => root.unmount()); node.remove() })
-async function mount() {
-  await act(async () => { root.render(<FileOpenerPreview file={{ sessionId: target.bridgeSessionId, path: target.content }} options={options}><p>原有预览</p></FileOpenerPreview>) })
+async function mount(openingOptions = options) {
+  await act(async () => { root.render(<FileOpenerPreview file={{ sessionId: target.bridgeSessionId, path: target.content }} options={openingOptions}><p>原有预览</p></FileOpenerPreview>) })
 }
 async function choose(value = options[0]!.key) {
   await act(async () => {
@@ -276,4 +276,38 @@ it.each(["permission", "expired-again", "renewal-fails"])("does not loop or rene
   expect(state.sessions.openFileOpener).toHaveBeenCalledTimes(failure === "permission" ? 1 : 2)
   expect(state.sessions.callFileOpener).toHaveBeenCalledTimes(failure === "expired-again" ? 2 : 1)
   expect(state.unmountFrame).not.toHaveBeenCalled()
+})
+
+const defaultOptions = options.map((item) => ({ ...item, opener: { ...item.opener, default: true } }))
+it("opens the unique package default after enabling it in this conversation", async () => {
+  await mount(defaultOptions)
+  expect(node.textContent).toContain("应用内容")
+  expect(state.sessions.setSessionPluginActivation.mock.invocationCallOrder[0]).toBeLessThan(state.sessions.openFileOpener.mock.invocationCallOrder[0]!)
+})
+it("falls back to preview for conflicting defaults and honors valid browser choices", () => {
+  const other = { ...defaultOptions[0]!, key: "other", plugin: "other" }
+  expect(preferredFileOpener(target.content, [...defaultOptions, other])).toBe("preview")
+  localStorage.setItem("blade:file-opener:.docx", other.key)
+  expect(preferredFileOpener(target.content, [...defaultOptions, other])).toBe(other.key)
+  localStorage.setItem("blade:file-opener:.docx", "removed")
+  expect(preferredFileOpener(target.content, defaultOptions)).toBe(defaultOptions[0]!.key)
+})
+it("remembers switching to preview across reopening even with a package default", async () => {
+  await mount(defaultOptions)
+  await choose("preview")
+  expect(localStorage.getItem("blade:file-opener:.docx")).toBe("preview")
+  await act(async () => { root.render(<p>关闭</p>) })
+  await mount(defaultOptions)
+  expect(node.textContent).toContain("原有预览")
+  expect(state.sessions.openFileOpener).toHaveBeenCalledTimes(1)
+  await choose()
+  expect(localStorage.getItem("blade:file-opener:.docx")).toBe(options[0]!.key)
+})
+it.each(["activation", "open"])("returns to preview with a notice when default %s fails", async (stage) => {
+  if (stage === "activation") state.sessions.setSessionPluginActivation.mockRejectedValueOnce(new Error("failed"))
+  else state.sessions.openFileOpener.mockRejectedValueOnce(new Error("failed"))
+  await mount(defaultOptions)
+  expect(node.textContent).toContain("原有预览")
+  expect(node.querySelector('[role="alert"]')?.textContent).toBe("打开失败，请稍后重试")
+  if (stage === "activation") expect(state.sessions.openFileOpener).not.toHaveBeenCalled()
 })

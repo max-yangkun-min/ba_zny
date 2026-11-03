@@ -54,6 +54,9 @@ def test_builtin_package_input_must_use_builtin_ref_resolution() -> None:
 
 class _FakeEngine:
     def __init__(self) -> None:
+        if not hasattr(self, "_workspace"):
+            self._workspace = Path("workspace")
+        self.resources = SimpleNamespace(plugin_catalog=None)
         self.initiators: dict[str, str] = {}
         self.session_manager = SimpleNamespace(index=SimpleNamespace(
             record_initiator=lambda sid, source: self.initiators.setdefault(sid, source),
@@ -138,6 +141,9 @@ def _client(
     port_pool: _FakeSandboxPortPool | None = None,
     user_db: _FakeUserDB | None = None,
 ) -> TestClient:
+    from blade_agent.host.resources import default_plugins
+
+    monkeypatch.setattr(default_plugins, "read_default_plugins", lambda *_: [])
     app = FastAPI()
     app.include_router(sessions.router)
     app.dependency_overrides[deps.get_current_user_id] = lambda: "user-1"
@@ -506,3 +512,19 @@ def test_create_records_application_ownership_before_first_run(monkeypatch, init
         response = client.post("/api/sessions", json=payload)
     assert response.status_code == 200
     assert engine.initiators == {"session-1": initiator or "sdk"}
+
+
+@pytest.mark.parametrize("group_id", [None, "group-1"])
+def test_new_session_awaits_host_default_activation(monkeypatch, group_id):
+    from unittest.mock import AsyncMock
+    from blade_agent.host.resources import default_plugins
+
+    engine = _FakeEngine()
+    engine._chat_group_store = SimpleNamespace(get=lambda *_: object())
+    activate = AsyncMock()
+    monkeypatch.setattr(default_plugins, "enable_default_plugins", activate)
+    with _client(engine, monkeypatch) as client:
+        response = client.post("/api/sessions", json={"intent": "demo", "chat_group_id": group_id})
+    assert response.status_code == 200
+    activate.assert_awaited_once()
+    assert activate.call_args.args == (engine.resources, engine._workspace / ".sessions.db", "session-1", "user-1")

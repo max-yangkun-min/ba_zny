@@ -6,7 +6,7 @@ import type { FileOpenerInstance } from "@blade-hq/agent-client/internal"
 import { McpAppFrame, type McpAppFrameProps } from "@blade-hq/agent-react/internal"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@blade-hq/ui/composites/select"
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { fileExtension, type FileOpeningOption, type SessionPreviewFile } from "./file-openers"
+import { fileOpenerPreferenceKey, preferredFileOpener, type FileOpeningOption, type SessionPreviewFile } from "./file-openers"
 import { PreviewLoading } from "./PreviewLoading"
 
 // Observing a new revision never advances the baseline of an App's draft.
@@ -18,15 +18,6 @@ type OpenedFile = Omit<FileOpenerInstance, "file"> & {
 function openedFile(instance: FileOpenerInstance): OpenedFile {
   const { revision, ...file } = instance.file
   return { ...instance, file, latestRevision: revision }
-}
-
-const preferenceKey = (path: string) => `blade:file-opener:${fileExtension(path)}`
-function readPreference(path: string, options: FileOpeningOption[]): string {
-  try {
-    const saved = localStorage.getItem(preferenceKey(path))
-    if (options.some((item) => item.key === saved)) return saved!
-  } catch { /* Storage can be disabled by the browser. */ }
-  return "preview"
 }
 
 async function failureMessage(error: unknown, fallback: string): Promise<string> {
@@ -64,7 +55,7 @@ export function FileOpenerPreview({ file: sessionFile, options, children }: {
 }) {
   const client = useBladeClient()
   const { sessionId, path } = sessionFile
-  const [selected, setSelected] = useState(() => readPreference(path, options))
+  const [selected, setSelected] = useState(() => preferredFileOpener(path, options))
   const [instance, setInstance] = useState<OpenedFile>()
   const [notice, setNotice] = useState<string>()
   const [loading, setLoading] = useState(false)
@@ -88,7 +79,7 @@ export function FileOpenerPreview({ file: sessionFile, options, children }: {
   const choose = (value: string) => {
     setSelected(value)
     setNotice(undefined)
-    try { localStorage.setItem(preferenceKey(path), value) } catch { /* Optional preference. */ }
+    try { localStorage.setItem(fileOpenerPreferenceKey(path), value) } catch { /* Optional preference. */ }
   }
 
   useEffect(() => {

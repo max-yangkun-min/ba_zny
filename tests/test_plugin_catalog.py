@@ -275,8 +275,15 @@ async def test_account_publication_failure_is_retryable_without_false_success(tm
 
 @pytest.mark.asyncio
 async def test_catalog_exposes_file_openers_without_activation(tmp_path):
-    opener = {"id": "proofread", "label": "公文校对", "extensions": [".docx"], "server": "proof", "resource": "ui://proof/editor"}
+    opener = {"id": "proofread", "label": "公文校对", "extensions": [".docx"], "server": "proof", "resource": "ui://proof/editor", "default": True}
     hub = Hub({"demo": package_bytes(metadata={"file_openers": [opener]})})
     catalog = catalog_for(tmp_path, hub)
     entries = await catalog.list_for_user("user-a", token="token")
     assert entries[0].as_dict()["file_openers"] == [opener]
+
+
+@pytest.mark.asyncio
+async def test_catalog_exposes_default_enabled(tmp_path):
+    hub = Hub({"proof": package_bytes("proof", metadata={"default_enabled": True}), "plain": package_bytes("plain")})
+    entries = await catalog_for(tmp_path, hub).list_for_user("ba-user", token="pat")
+    assert {entry.name: entry.as_dict()["default_enabled"] for entry in entries} == {"plain": False, "proof": True}

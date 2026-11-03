@@ -577,7 +577,7 @@ class Engine(
 
     async def _prepare_plugin_session(self, session_id: str) -> None:
         """Resolve the authenticated session's authoritative HOME before plugin IO."""
-        user_id = self._resolve_session_user_id(session_id)
+        user_id = await asyncio.to_thread(self._resolve_session_user_id, session_id)
         if not user_id:
             raise ValueError("会话不存在")
         await self.ensure_user_home_async(user_id)

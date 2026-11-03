@@ -30,6 +30,8 @@ interface CreateProjectResponse {
   initialization_session_id: string
 }
 
+const DEFAULT_PLUGINS_WAIT_MS = 3000
+
 export interface CreateSessionParams {
   text: string
   attachments: HomeAttachment[]
@@ -265,6 +267,15 @@ export function useCreateSession() {
           staged.current = { key, sessionId, sessionPath, uploadedFilePaths, identity }
         }
 
+        if (!bootstrapStarted) {
+          // Optional catalog metadata: wait briefly, then continue with known
+          // selections and persisted exclusions so a slow Hub cannot stall sending.
+          await Promise.race([
+            usePendingConnectorsStore.getState().loadDefaultPlugins(),
+            new Promise((resolve) => setTimeout(resolve, DEFAULT_PLUGINS_WAIT_MS)),
+          ])
+          ensureCreateIdentity(identity)
+        }
         const connectors = usePendingConnectorsStore.getState()
         if (!bootstrapStarted && (reusable || connectors.excludedComputers.length > 0)) {
           await connectors.applyExcludedComputers(sessionId)
@@ -275,7 +286,7 @@ export function useCreateSession() {
           if (ref.provider !== "plugin") continue
           if (!pendingPluginsToApply.some((item) => item.name === ref.plugin)) pendingPluginsToApply.push({ name: ref.plugin, displayName: null, icon: null, iconSource: "account" })
         }
-        if (pendingPluginsToApply.length > 0) {
+        if (!bootstrapStarted) {
           const ready = await connectors.prepareForFirstMessage(sessionId, pendingPluginsToApply)
           ensureCreateIdentity(identity)
           if (!ready) {
@@ -294,7 +305,8 @@ export function useCreateSession() {
             pendingPluginsToApply.map((entry) => entry.name),
           )
           ensureCreateIdentity(identity)
-          connectors.setPendingPlugins([])
+          usePendingConnectorsStore.setState({ pendingPlugins: [] })
+          connectors.syncDefaultPlugins(connectors.defaultPlugins)
         }
         ensureCreateIdentity(identity)
         const accepted = await sendSessionMessage(sessionId, message, mode, undefined, {

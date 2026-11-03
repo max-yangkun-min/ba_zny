@@ -427,7 +427,16 @@ class ResourceRuntime:
             for name in sorted(selected)
         ]
 
-    async def set_plugin_active(self, session_id: str, name: str, active: bool, *, registry_token_for: Callable[[], Awaitable[str | None]] | None = None) -> dict[str, Any]:
+    async def set_plugin_active(
+        self, session_id: str, name: str, active: bool, *,
+        registry_token_for: Callable[[], Awaitable[str | None]] | None = None,
+        installed_plugin: InstalledItem | None = None,
+        cached_package: Path | None = None,
+    ) -> dict[str, Any]:
+        # New-session defaults already resolved account ownership from the local
+        # installation mirror; cached_package is that mirror's package_root for
+        # installed_plugin.digest, already published to Go. Ordinary activation
+        # still refreshes from Hub.
         if session_id in self._closing_sessions:
             raise asyncio.CancelledError
         ResourceStore.validate_resource_name("plugins", name)
@@ -456,21 +465,21 @@ class ResourceRuntime:
                     if self._prepare_session is not None:
                         await self._prepare_session(session_id)
                         home_prepared = True
-                    item = next(
+                    item = installed_plugin or next(
                         (item for item in await self._installed_plugins(session_id, registry_token_for) if item.name == name), None
                     )
                     if item is None:
                         raise HubError("插件已不在用户的安装列表中")
                     async with self._activation_locks.setdefault((session_id, name), asyncio.Lock()):
                         failure = await self._prepare_plugin(
-                            session_id, item, registry_token_for, activation_epoch=epoch
+                            session_id, item, registry_token_for, activation_epoch=epoch, cached_package=cached_package
                         )
                 except (HubError, OSError, SandboxCreateError):
                     failure = "插件暂不可用，请重试"
                     if home_prepared:
                         with contextlib.suppress(OSError):
                             failure = await self._record_plugin_error(session_id, name, failure)
-                current = name in self.selected_plugins(session_id)
+                current = name in await asyncio.to_thread(self.selected_plugins, session_id)
                 if failure == _PLUGIN_ACTIVATION_STALE:
                     return {"name": name, "active": current, "status": "not_prepared", "reason": None}
                 if failure == _PLUGIN_ACTIVATION_NEEDS_CONFIG:
@@ -491,8 +500,9 @@ class ResourceRuntime:
     async def _record_plugin_error(self, session_id: str, name: str, reason: str) -> str:
         with contextlib.suppress(OSError, SessionSkillMutationLockError):
             status = PLUGIN_MCP_UNSUPPORTED_RUNTIME if reason == PLUGIN_MCP_UNSUPPORTED_RUNTIME else "error"
+            store = await asyncio.to_thread(self.store_for, session_id)
             await self._plugin_store_io(
-                session_id, self.store_for(session_id).set_plugin_status,
+                session_id, store.set_plugin_status,
                 name, status, reason
             )
         return reason
@@ -511,23 +521,31 @@ class ResourceRuntime:
         session_id: str,
         item: InstalledItem,
         registry_token_for: Callable[[], Awaitable[str | None]] | None = None,
+        *,
+        cached_package: Path | None = None,
     ) -> str | None:
         """下载(或复用缓存)、安装包并校验 readiness,返回失败原因或 None。
 
         只准备包本身:不提交选择、不写 plugin status、不连接 MCP。失败原因由
         调用方决定是记进会话状态(激活)还是回报给用户(配置准备)。
         """
-        store = self.store_for(session_id)
+        store = await asyncio.to_thread(self.store_for, session_id)
         limit_reason = "此会话的插件准备数量已达上限，请新建会话使用其他插件"
-        if store.get("plugins", item.name) is None:
+        def inspect_cache():
+            if store.get("plugins", item.name) is not None:
+                return None
             staging_digest = store.plugin_staging_digest(item.name)
-            if (
-                staging_digest is None
-                and store.plugin_preparation_count() >= LIMITS.account_resources_per_kind
-            ):
-                return limit_reason
-            prepared_digest = staging_digest if staging_digest is not None else item.digest
-            package = store.cached("plugins", item.name, prepared_digest)
+            if staging_digest is None and store.plugin_preparation_count() >= LIMITS.account_resources_per_kind:
+                return (limit_reason, None, None, None)
+            digest = staging_digest if staging_digest is not None else item.digest
+            package = cached_package if digest == item.digest and cached_package is not None else store.cached("plugins", item.name, digest)
+            return (None, staging_digest, digest, package)
+
+        inspection = await asyncio.to_thread(inspect_cache)
+        if inspection is not None:
+            failure, staging_digest, prepared_digest, package = inspection
+            if failure is not None:
+                return failure
             raw = None
             if package is None:
                 if staging_digest is not None:
@@ -563,19 +581,23 @@ class ResourceRuntime:
             lambda: self._validate_plugin_readiness(store, item.name),
         )
         if self._go_plugins is not None:
-            package = await asyncio.to_thread(store.cached, "plugins", item.name, item.digest)
-            if package is None:
-                token = await registry_token_for() if registry_token_for else await self._token_for(session_id)
-                if not token:
-                    raise HubError("请先登录插件商店")
-                raw = await self.sync._client_factory(token).download("plugins", item.name)
-                package = await self._plugin_store_io(
-                    session_id, lambda: store.cache_put("plugins", item.name, item.digest, raw),
-                )
-            await self._go_plugins.package(session_id, item.name, item.digest, package)
+            # Go resolves packages by owner/org from the installation mirror, so
+            # defaults can reuse another session's published package_root. Only
+            # newly acquired packages need publication from this session's cache.
+            if cached_package is None:
+                package = await asyncio.to_thread(store.cached, "plugins", item.name, item.digest)
+                if package is None:
+                    token = await registry_token_for() if registry_token_for else await self._token_for(session_id)
+                    if not token:
+                        raise HubError("请先登录插件商店")
+                    raw = await self.sync._client_factory(token).download("plugins", item.name)
+                    package = await self._plugin_store_io(
+                        session_id, lambda: store.cache_put("plugins", item.name, item.digest, raw),
+                    )
+                await self._go_plugins.package(session_id, item.name, item.digest, package)
             self._go_plugins.schedule_catalog(session_id, item.name)
         if self._invalidate_skills is not None:
-            self._invalidate_skills(store.skill_root())
+            await asyncio.to_thread(self._invalidate_skills, store.skill_root())
         return None
 
     async def _prepare_plugin(
@@ -585,16 +607,17 @@ class ResourceRuntime:
         registry_token_for: Callable[[], Awaitable[str | None]] | None = None,
         *,
         activation_epoch: int | None = None,
+        cached_package: Path | None = None,
     ) -> str | None:
-        store = self.store_for(session_id)
+        store = await asyncio.to_thread(self.store_for, session_id)
         if session_id in self._closing_sessions:
             raise asyncio.CancelledError
         try:
-            failure = await self._prepare_plugin_package(session_id, item, registry_token_for)
+            failure = await self._prepare_plugin_package(session_id, item, registry_token_for, cached_package=cached_package)
             if failure is not None:
                 return await self._record_plugin_error(session_id, item.name, failure)
             config_state = await self.config.state_for_activation(session_id, item.name)
-            if not self._activation_is_current(session_id, item.name, activation_epoch):
+            if not await asyncio.to_thread(self._activation_is_current, session_id, item.name, activation_epoch):
                 return _PLUGIN_ACTIVATION_STALE
             if config_state not in {"not_required", "configured"}:
                 await self._plugin_store_io(
@@ -607,9 +630,9 @@ class ResourceRuntime:
                 return _PLUGIN_ACTIVATION_NEEDS_CONFIG
             if self._prepare_mcp is not None:
                 await self._prepare_mcp(session_id, item.name, store.dir("plugins", item.name))
-                if not self._activation_is_current(session_id, item.name, activation_epoch):
+                if not await asyncio.to_thread(self._activation_is_current, session_id, item.name, activation_epoch):
                     return _PLUGIN_ACTIVATION_STALE
-            elif not self._activation_is_current(session_id, item.name, activation_epoch):
+            elif not await asyncio.to_thread(self._activation_is_current, session_id, item.name, activation_epoch):
                 return _PLUGIN_ACTIVATION_STALE
             await self._plugin_store_io(session_id, store.set_plugin_status, item.name, "valid")
         except PluginMCPUnsupportedRuntimeError:
@@ -617,7 +640,7 @@ class ResourceRuntime:
                 session_id, item.name, PLUGIN_MCP_UNSUPPORTED_RUNTIME
             )
         except (HubError, PackageError, OSError, ValueError, SessionSkillMutationLockError):
-            if not self._activation_is_current(session_id, item.name, activation_epoch):
+            if not await asyncio.to_thread(self._activation_is_current, session_id, item.name, activation_epoch):
                 return _PLUGIN_ACTIVATION_STALE
             logger.warning("plugin %s preparation failed", item.name, exc_info=True)
             return await self._record_plugin_error(session_id, item.name, "插件暂不可用，请重试")

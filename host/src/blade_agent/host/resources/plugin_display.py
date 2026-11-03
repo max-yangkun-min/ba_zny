@@ -42,6 +42,7 @@ class PluginDisplay:
     display_name: str | None = None
     icon: str | None = None
     file_openers: tuple[dict[str, object], ...] = ()
+    default_enabled: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +69,7 @@ def read_plugin_display(manifest: bytes) -> PluginDisplay:
         display_name=_display_name(namespace.get(DISPLAY_NAME_KEY)),
         icon=_icon_path(namespace.get(ICON_KEY)),
         file_openers=_file_openers(namespace.get("file_openers")),
+        default_enabled=namespace.get("default_enabled") is True,
     )
 
 
@@ -89,6 +91,7 @@ def _file_openers(value: object) -> tuple[dict[str, object], ...]:
         if (
             not isinstance(key, str) or re.fullmatch(r"[a-z0-9-]{1,32}", key) is None
             or key in seen
+            or ("default" in entry and not isinstance(entry["default"], bool))
             or not isinstance(label, str) or not label.strip() or len(label) > 20
             or not isinstance(server, str) or not server
             or not isinstance(resource, str) or not resource.startswith("ui://")
@@ -96,7 +99,10 @@ def _file_openers(value: object) -> tuple[dict[str, object], ...]:
             or any(not isinstance(ext, str) or not ext.startswith(".") or ext != ext.lower() for ext in extensions)
         ):
             continue
-        result.append({"id": key, "label": label, "extensions": extensions, "server": server, "resource": resource})
+        result.append({
+            "id": key, "label": label, "extensions": extensions, "server": server, "resource": resource,
+            **({"default": entry["default"]} if "default" in entry else {}),
+        })
         seen.add(key)
         if len(result) == 8:
             break

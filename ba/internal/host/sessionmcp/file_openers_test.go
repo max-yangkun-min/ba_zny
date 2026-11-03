@@ -103,3 +103,24 @@ func TestResolveFileOpenerRequiresCurrentSelectionAndOwner(t *testing.T) {
 		t.Fatal("removed installation accepted")
 	}
 }
+
+func TestFileOpenerDefaultBoolean(t *testing.T) {
+	servers := map[string]ServerDefinition{"proof": {}}
+	for _, raw := range []string{`true`, `false`, `null`, `1`, `"true"`, `[]`, `{}`} {
+		t.Run(raw, func(t *testing.T) {
+			var entries []any
+			err := json.Unmarshal([]byte(`[{"id":"edit","label":"校对","extensions":[".docx"],"server":"proof","resource":"ui://proof/editor","default":`+raw+`},{"id":"fallback","label":"预览","extensions":[".docx"],"server":"proof","resource":"ui://proof/editor"}]`), &entries)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := parseFileOpeners(entries, servers)
+			if raw == "true" || raw == "false" {
+				if len(got) != 2 || got[0].Default != (raw == "true") {
+					t.Fatalf("%+v", got)
+				}
+			} else if len(got) != 1 || got[0].ID != "fallback" {
+				t.Fatalf("%+v", got)
+			}
+		})
+	}
+}

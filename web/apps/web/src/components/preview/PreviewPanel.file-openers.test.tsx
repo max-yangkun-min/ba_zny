@@ -3,6 +3,11 @@ import { act, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { PreviewPanel } from "./PreviewPanel"
+import { BladeProvider, FileDeliveryCards } from "@blade-hq/agent-react/internal"
+import type { BladeClient } from "@blade-hq/agent-client"
+import type { PreviewTarget } from "@/agent"
+import { builtinHost } from "@/agent/chat-host/host"
+import { openSessionFileInPreview } from "@/agent/lib/open-session-file"
 import { resolveSessionPreviewFile } from "./file-openers"
 
 vi.hoisted(() => {
@@ -12,6 +17,7 @@ const state = vi.hoisted(() => ({
   catalog: undefined as unknown[] | undefined,
   listeners: new Set<() => void>(),
   ensureCatalog: vi.fn(),
+  pushArtifact: vi.fn(),
   sessions: { listSessionPlugins: vi.fn(), setSessionPluginActivation: vi.fn(), openFileOpener: vi.fn() },
 }))
 vi.mock("@/agent", () => {
@@ -23,6 +29,8 @@ vi.mock("@/agent", () => {
   const ui = { setActiveArtifact: vi.fn(), previewUnreadArtifactKeys: [], closeArtifact: vi.fn(), filePreviewMode: "preview" }
   return { useBladeClient: () => client, useSessionStore: { getState: () => ({ activeSessionId: "s1" }) }, useUiStore: (selector: (value: typeof ui) => unknown) => selector(ui) }
 })
+vi.mock("@/agent/stores/ui-store", () => ({ useUiStore: { getState: () => ({ pushArtifact: state.pushArtifact }) } }))
+vi.mock("@/agent/api/client", () => ({ getAuthedUrl: (path: string) => path, apiFetchResponse: vi.fn() }))
 vi.mock("./TextArtifactView", () => ({ TextArtifactView: () => <p>原有文本预览</p> }))
 vi.mock("./SessionFilePreview", () => ({ SessionFilePreview: () => <p>原有文件预览</p> }))
 vi.mock("./preview-loaders", async () => ({
@@ -124,4 +132,24 @@ it("keeps a resource file's owning session instead of the surrounding session", 
 })
 it("does not treat an application URL as a session file", () => {
   expect(resolveSessionPreviewFile({ type: "url", key: "app.html", content: "http://localhost:3000" }, "s1")).toBeUndefined()
+})
+
+it.each(["card", "tree"])("opens the package default from the %s entry without selecting an opener", async (entry) => {
+  state.catalog = [{ installed: true, name: "demo", display_name: "校对", file_openers: [{
+    id: "edit", label: "校对", extensions: [".docx"], default: true, server: "proof", resource: "ui://proof/editor",
+  }] }]
+  let target: PreviewTarget | undefined
+  state.pushArtifact.mockImplementation((value: PreviewTarget) => { target = value })
+  if (entry === "card") {
+    await act(async () => { root.render(<BladeProvider client={{} as BladeClient} host={builtinHost}>
+      <FileDeliveryCards sessionId="s1" toolCalls={[{ id: "write", name: "Write", status: "done", arguments: JSON.stringify({ file_path: "目录/通知.docx" }) }]} />
+    </BladeProvider>) })
+    await act(async () => { node.querySelector<HTMLButtonElement>('[aria-label="打开文件：通知.docx"]')!.click() })
+  } else {
+    await openSessionFileInPreview("s1", "目录/通知.docx", "通知.docx", state.pushArtifact)
+  }
+  expect(target).toMatchObject({ key: "目录/通知.docx", type: "docx" })
+  await act(async () => { root.render(<PreviewPanel sessionId="s1" activeIndex={0} artifacts={[target!]} />) })
+  expect(node.textContent).toContain("应用内容")
+  expect(state.sessions.openFileOpener).toHaveBeenCalledWith("s1", { plugin: "demo", opener: "edit", path: "目录/通知.docx" }, expect.anything())
 })

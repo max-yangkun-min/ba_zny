@@ -129,6 +129,9 @@ def test_creation_requires_account_and_allocates_distinct_owners(tmp_path, monke
             index.create(sid, intent, user_id=user_id, memory_enabled=False, is_persistent=True)
             return super().create_session(intent, user_id=user_id, **kwargs)
 
+    from blade_agent.host.resources import default_plugins
+    defaults = AsyncMock()
+    monkeypatch.setattr(default_plugins, "enable_default_plugins", defaults)
     model_auth = AsyncMock(return_value="creator-pat")
     monkeypatch.setattr(sessions, "get_registry_pat_for_user_async", model_auth)
     engine = Engine()
@@ -144,6 +147,7 @@ def test_creation_requires_account_and_allocates_distinct_owners(tmp_path, monke
         for _ in range(2):
             response = client.post("/api/sessions", json={"anonymous": True}, headers=headers)
             assert response.status_code == 200, response.text
+            defaults.assert_not_awaited()
             sid = response.json()["session_id"]
             ids.append(sid)
             assert UUID(sid).version == 4
