@@ -1,6 +1,9 @@
 package server
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestRewritePluginFileOrigin(t *testing.T) {
 	tests := []struct {
@@ -30,5 +33,29 @@ func TestRewritePluginFileOrigin(t *testing.T) {
 				t.Errorf("rewritePluginFileOrigin(%q) = %q, want %q", tt.origin, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestPluginFileOriginPrefersPublicAgentURL(t *testing.T) {
+	endpoints := t.TempDir() + "/endpoints.json"
+	if err := os.WriteFile(endpoints, []byte(`{"services":{"agent":"https://agent.example.com/"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BLADE_SERVICE_AGENT_URL", "http://127.0.0.1:8020")
+	t.Setenv("BLADE_PUBLIC_API_URL", "https://public.example.com/")
+	if got := pluginFileOrigin(endpoints); got != "https://public.example.com" {
+		t.Fatalf("public override: got %q", got)
+	}
+	t.Setenv("BLADE_PUBLIC_API_URL", "")
+	if got := pluginFileOrigin(endpoints); got != "https://agent.example.com" {
+		t.Fatalf("endpoints agent: got %q", got)
+	}
+	if got := pluginFileOrigin(t.TempDir() + "/missing.json"); got != "http://host.docker.internal:8020" {
+		t.Fatalf("local fallback: got %q", got)
+	}
+	t.Setenv("BLADE_SERVICE_AGENT_URL", "")
+	t.Setenv("BLADE_AGENT_PORT", "9000")
+	if got := pluginFileOrigin(t.TempDir() + "/missing.json"); got != "http://host.docker.internal:9000" {
+		t.Fatalf("port fallback: got %q", got)
 	}
 }

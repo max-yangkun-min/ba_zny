@@ -1016,15 +1016,7 @@ func Run(args []string) error {
 	}
 	workspaceRead := NewWorkspaceFileHandlers(workspaceOptions)
 	workspaceWrite := NewWorkspaceWriteHandlers(workspaceOptions)
-	fileOrigin := strings.TrimRight(os.Getenv("BLADE_SERVICE_AGENT_URL"), "/")
-	if fileOrigin == "" {
-		publicPort := strings.TrimSpace(os.Getenv("BLADE_AGENT_PORT"))
-		if publicPort == "" {
-			publicPort = "8020"
-		}
-		fileOrigin = "http://host.docker.internal:" + publicPort
-	}
-	fileOrigin = rewritePluginFileOrigin(fileOrigin)
+	fileOrigin := pluginFileOrigin("/etc/blade/endpoints.json")
 	pluginFiles := &pluginFileService{Origin: fileOrigin, ManagedBrokers: managedBrokers, ManagedIdentity: pluginConfigHTTP.identityForUser, Resolve: func(ctx context.Context, id string) (*workspace.PinnedRoot, error) {
 		mapped, err := workspaceOptions.SessionWorkspace(ctx, id)
 		if err != nil {
