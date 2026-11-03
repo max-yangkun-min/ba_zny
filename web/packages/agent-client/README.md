@@ -312,6 +312,27 @@ await client.sessions.updateSessionPluginConfig(id, "crm", {
 配置保持不变。平台只写用户 Home 下的 `~/.plugin/<plugin_id>/config.json`，不会
 重启 MCP、清缓存或刷新 token。
 
+文件打开方式由插件目录的 `file_openers` 声明，单项类型为 `PluginFileOpener`。
+`client.plugins.getCatalogSnapshot()` 和 `subscribeCatalog()` 可观察已加载的目录；
+`ensureCatalog()` 在缺少快照时按需加载，并与其他目录消费者共享在途请求。
+这些方法本身不会在客户端启动时请求目录。
+
+选定打开方式后，先用现有 `setSessionPluginActivation` 确保插件在对话中启用，再打开文件：
+
+```ts
+const app: FileOpenerInstance = await client.sessions.openFileOpener(sessionId, {
+  plugin: "docx-opener-demo", opener: "edit", path: "公文/通知.docx",
+})
+const saved = await client.sessions.callFileOpener(sessionId, {
+  token: app.token, request_id: "save-1", name: "save_document", arguments: {},
+  file: "save", base_revision: app.file.revision,
+})
+```
+
+`FileOpenerInstance` 包含界面资源、文件信息和本次打开的令牌。
+保存成功后使用响应里的新版本；409 表示文件已变化，重新加载后再编辑。
+文件打开方式实例不进入聊天历史。
+
 ### 会话回放（演示 / 彩排）
 
 拿一个已经聊完的会话当素材，重现当时的回复和工具调用，**完全不调用模型**。

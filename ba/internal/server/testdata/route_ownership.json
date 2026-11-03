@@ -374,5 +374,29 @@
     "development": "go",
     "runtime": "go",
     "upgrade": false
+  },
+  {
+    "name": "file-opener-open",
+    "method": "POST",
+    "uri": "/api/sessions/s1/file-openers:open",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "file-opener-call",
+    "method": "POST",
+    "uri": "/api/sessions/s1/file-openers:call",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "file-opener-open-get",
+    "method": "GET",
+    "uri": "/api/sessions/s1/file-openers:open",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
   }
 ]

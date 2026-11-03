@@ -25,9 +25,12 @@ func (d *Dispatcher) RunProgram(ctx context.Context, identity Identity, source, 
 	return NormalizeProgramResult(remote)
 }
 
+// RunOptions selects an unarchived response for a standalone App host.
+type RunOptions struct{ AppOnly bool }
+
 // Run retains only gateway-derived identity and an archived, same-source App.
 // Result metadata is never interpreted as credentials or a dispatch target.
-func (d *Dispatcher) Run(ctx context.Context, identity Identity, source, name string, args map[string]any, purpose Purpose, workspace string) (Result, error) {
+func (d *Dispatcher) Run(ctx context.Context, identity Identity, source, name string, args map[string]any, purpose Purpose, workspace string, options ...RunOptions) (Result, error) {
 	tools, err := d.Inspect(ctx, identity, source, purpose)
 	if err != nil {
 		return Result{}, err
@@ -45,6 +48,9 @@ func (d *Dispatcher) Run(ctx context.Context, identity Identity, source, name st
 	remote, err := d.AdmitAndDispatch(ctx, identity, source, name, args, purpose)
 	if err != nil {
 		return Result{}, err
+	}
+	if purpose == WebPurpose && len(options) > 0 && options[0].AppOnly {
+		return Result{AppResponse: remote}, nil
 	}
 	result := NormalizeResult(remote)
 	title := definition.Title
@@ -75,35 +81,13 @@ func (d *Dispatcher) Run(ctx context.Context, identity Identity, source, name st
 	return result, nil
 }
 func (d *Dispatcher) archiveApp(ctx context.Context, id Identity, source, name, title, uri string, args map[string]any, result *mcp.CallToolResult, workspace string) (map[string]any, error) {
-	resources, err := d.ReadResource(ctx, id, source, uri)
+	resource, err := d.ReadAppResource(ctx, id, source, uri)
 	if err != nil {
 		return nil, err
-	}
-	var resource *mcp.ResourceContents
-	for _, candidate := range resources.Contents {
-		if candidate.URI == uri {
-			resource = candidate
-			break
-		}
-	}
-	if resource == nil {
-		return nil, errors.New("界面不存在")
-	}
-	media, params, err := mime.ParseMediaType(resource.MIMEType)
-	if err != nil || media != "text/html" || params["profile"] != "mcp-app" {
-		return nil, errors.New("界面类型无效")
 	}
 	admitted, err := d.admitted(ctx, id, source, ResourcePurpose)
 	if err != nil {
 		return nil, err
-	}
-	html := resource.Text
-	if resource.Blob != nil {
-		html = string(resource.Blob)
-	}
-	html = redactText(html, admitted.Sensitive)
-	if len(html) > 2<<20 || !utf8.ValidString(html) {
-		return nil, errors.New("界面超过上限或文本无效")
 	}
 	tools, err := d.Inspect(ctx, id, source, WebPurpose)
 	if err != nil {
@@ -118,18 +102,14 @@ func (d *Dispatcher) archiveApp(ctx context.Context, id Identity, source, name, 
 		return nil, err
 	}
 	sourceID := hex.EncodeToString(random[:])
-	resourceMeta := mcp.Meta{}
-	if value, ok := resource.Meta["ui"]; ok {
-		resourceMeta["ui"] = redactValue(value, admitted.Sensitive)
-	}
 	clean := *result
 	clean.Meta = nil
-	app := map[string]any{"sourceId": sourceID, "resourceUri": uri, "mimeType": resource.MIMEType, "resourceMeta": resourceMeta, "toolInput": args, "toolResult": &clean}
+	app := map[string]any{"sourceId": sourceID, "resourceUri": uri, "mimeType": resource.MIMEType, "resourceMeta": resource.Meta, "toolInput": args, "toolResult": &clean}
 	card := map[string]any{}
 	for key, value := range app {
 		card[key] = value
 	}
-	card["html"] = html
+	card["html"] = resource.HTML
 	card["serverAlias"] = source
 	card["plugin"] = admitted.Plugin
 	card["toolName"] = name
@@ -162,5 +142,51 @@ func (d *Dispatcher) archiveApp(ctx context.Context, id Identity, source, name, 
 	if closeErr != nil {
 		return nil, closeErr
 	}
-	return map[string]any{"resourceHTML": html, "mcpApp": app, "target": "inline", "height": 320, "title": title}, nil
+	return map[string]any{"resourceHTML": resource.HTML, "mcpApp": app, "target": "inline", "height": 320, "title": title}, nil
+}
+
+// AppResource contains only validated, redacted MCP App presentation data.
+type AppResource struct {
+	HTML     string
+	MIMEType string
+	Meta     mcp.Meta
+}
+
+// ReadAppResource is shared by chat cards and file openers. It never archives.
+func (d *Dispatcher) ReadAppResource(ctx context.Context, id Identity, source, uri string) (*AppResource, error) {
+	resources, err := d.ReadResource(ctx, id, source, uri)
+	if err != nil {
+		return nil, err
+	}
+	var resource *mcp.ResourceContents
+	for _, candidate := range resources.Contents {
+		if candidate != nil && candidate.URI == uri {
+			resource = candidate
+			break
+		}
+	}
+	if resource == nil {
+		return nil, errors.New("界面不存在")
+	}
+	media, params, err := mime.ParseMediaType(resource.MIMEType)
+	if err != nil || media != "text/html" || params["profile"] != "mcp-app" {
+		return nil, errors.New("界面类型无效")
+	}
+	admitted, err := d.admitted(ctx, id, source, ResourcePurpose)
+	if err != nil {
+		return nil, err
+	}
+	html := resource.Text
+	if resource.Blob != nil {
+		html = string(resource.Blob)
+	}
+	html = redactText(html, admitted.Sensitive)
+	if len(html) > 2<<20 || !utf8.ValidString(html) {
+		return nil, errors.New("界面超过上限或文本无效")
+	}
+	resourceMeta := mcp.Meta{}
+	if value, ok := resource.Meta["ui"]; ok {
+		resourceMeta["ui"] = redactValue(value, admitted.Sensitive)
+	}
+	return &AppResource{HTML: html, MIMEType: resource.MIMEType, Meta: resourceMeta}, nil
 }

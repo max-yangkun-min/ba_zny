@@ -159,6 +159,7 @@ def test_catalog_route_returns_plugins_with_exactly_the_locked_shape(monkeypatch
         "installed": True,
         "auth_required": False,
         "connector": False,
+        "file_openers": [],
     }
     assert {item["name"] for item in plugins} == {"crm-a"}
 

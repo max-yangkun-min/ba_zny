@@ -101,6 +101,7 @@ export function FilePreviewTab({
     <div className="flex h-full min-h-0 min-w-0 flex-col">
       {artifacts.length > 0 ? (
         <PreviewPanel
+          sessionId={sessionId}
           artifacts={artifacts}
           activeIndex={activeIndex}
           modeControlledByTabBar={modeControlledByTabBar}

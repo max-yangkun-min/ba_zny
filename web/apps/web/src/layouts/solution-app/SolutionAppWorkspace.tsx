@@ -160,7 +160,7 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
               </div>
             )}
             <div className="min-h-0 flex-1 overflow-y-auto">
-              <PreviewPanel artifacts={artifacts} activeIndex={activeArtifactIndex} />
+              <PreviewPanel sessionId={sessionId} artifacts={artifacts} activeIndex={activeArtifactIndex} />
             </div>
           </div>
         </ResizablePanel>

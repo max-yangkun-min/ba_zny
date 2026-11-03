@@ -37,7 +37,7 @@ export function CenterPanel({
             </ResizablePanel>
             <PanelSeparator disableDoubleClick />
             <ResizablePanel style={{ overflow: "hidden" }} defaultSize="66%" minSize="30%">
-              <PreviewPanel artifacts={artifacts} activeIndex={activeArtifactIndex} />
+              <PreviewPanel sessionId={sessionId} artifacts={artifacts} activeIndex={activeArtifactIndex} />
             </ResizablePanel>
           </ResizablePanelGroup>
         </ResizablePanel>

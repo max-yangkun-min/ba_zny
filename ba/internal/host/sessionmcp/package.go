@@ -41,6 +41,7 @@ type HostedCommand struct {
 type Package struct {
 	Name, Description   string
 	DisplayName, Icon   string
+	FileOpeners         []FileOpener
 	Mentions, Context   *EntityTool
 	Evidence            []EntityTool
 	Servers             map[string]ServerDefinition
@@ -220,6 +221,7 @@ func loadPackage(path, expected string, connector bool) (*Package, error) {
 		}
 		out.Servers[name] = server
 	}
+	out.FileOpeners = parseFileOpeners(blade["file_openers"], out.Servers)
 	if out.Connector != nil {
 		if err := out.Connector.validate(out.Servers); err != nil {
 			return nil, err

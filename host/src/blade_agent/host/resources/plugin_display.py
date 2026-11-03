@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -40,6 +41,7 @@ class PluginDisplayError(ValueError):
 class PluginDisplay:
     display_name: str | None = None
     icon: str | None = None
+    file_openers: tuple[dict[str, object], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,7 +67,40 @@ def read_plugin_display(manifest: bytes) -> PluginDisplay:
     return PluginDisplay(
         display_name=_display_name(namespace.get(DISPLAY_NAME_KEY)),
         icon=_icon_path(namespace.get(ICON_KEY)),
+        file_openers=_file_openers(namespace.get("file_openers")),
     )
+
+
+def _file_openers(value: object) -> tuple[dict[str, object], ...]:
+    """Parse optional declarations without any additional package IO.
+
+    The Go package loader also checks server membership against mcp.json.
+    """
+    if not isinstance(value, list):
+        return ()
+    result: list[dict[str, object]] = []
+    seen: set[str] = set()
+    for entry in value:
+        if not isinstance(entry, dict):
+            continue
+        key, label = entry.get("id"), entry.get("label")
+        extensions = entry.get("extensions")
+        server, resource = entry.get("server"), entry.get("resource")
+        if (
+            not isinstance(key, str) or re.fullmatch(r"[a-z0-9-]{1,32}", key) is None
+            or key in seen
+            or not isinstance(label, str) or not label.strip() or len(label) > 20
+            or not isinstance(server, str) or not server
+            or not isinstance(resource, str) or not resource.startswith("ui://")
+            or not isinstance(extensions, list) or not 1 <= len(extensions) <= 16
+            or any(not isinstance(ext, str) or not ext.startswith(".") or ext != ext.lower() for ext in extensions)
+        ):
+            continue
+        result.append({"id": key, "label": label, "extensions": extensions, "server": server, "resource": resource})
+        seen.add(key)
+        if len(result) == 8:
+            break
+    return tuple(result)
 
 
 def _display_name(value: object) -> str | None:

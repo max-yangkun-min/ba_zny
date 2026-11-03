@@ -1,8 +1,8 @@
 import type { PreviewTarget } from "@/agent"
-import { useUiStore } from "@/agent"
+import { useBladeClient, useUiStore } from "@/agent"
 import { Tabs, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
 import { X } from "lucide-react"
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react"
+import { Suspense, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { cn } from "../../lib/utils"
 import { ChunkErrorBoundary } from "../common/ChunkErrorBoundary"
 import { AudioPreview } from "./AudioPreview"
@@ -17,7 +17,7 @@ import { IframePreview } from "./IframePreview"
 import { ImagePreview } from "./ImagePreview"
 import { PdfPreview } from "./PdfPreview"
 import { PreviewLoading } from "./PreviewLoading"
-import { LazyDocxPreview, LazyExcelPreview, LazyPptPreview } from "./preview-loaders"
+import { LazyDocxPreview, LazyExcelPreview, LazyPptPreview, LazyFileOpenerPreview } from "./preview-loaders"
 import { ResourceHtmlPreview } from "./ResourceHtmlPreview"
 import { ResourceUriPreview } from "./ResourceUriPreview"
 import { isHtmlFilePreview, ManualHtmlPreview } from "./ManualHtmlPreview"
@@ -26,6 +26,7 @@ import { SqlitePreview } from "./SqlitePreview"
 import { TextArtifactView } from "./TextArtifactView"
 import type { TextArtifactDraftState } from "./TextArtifactView"
 import { VideoPreview } from "./VideoPreview"
+import { fileExtension, matchingFileOpeners, resolveSessionPreviewFile } from "./file-openers"
 
 function isTextArtifact(target: PreviewTarget) {
   // html 也算文本产物：代码页签下它走 TextArtifactView 可编辑，
@@ -218,6 +219,7 @@ export function PreviewContent(props: Parameters<typeof PreviewContentBody>[0]) 
 
 interface Props {
   artifacts: PreviewTarget[]
+  sessionId?: string
   activeIndex: number
   modeControlledByTabBar?: boolean
   hideTabBar?: boolean
@@ -226,13 +228,28 @@ interface Props {
   appDevPreviewSessionId?: string
 }
 
-export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, hideTabBar, compactLayout, appDevPreviewSessionId }: Props) {
+export function PreviewPanel({ sessionId, artifacts, activeIndex, modeControlledByTabBar, hideTabBar, compactLayout, appDevPreviewSessionId }: Props) {
   const setActive = useUiStore((s) => s.setActiveArtifact)
   const unreadArtifactKeys = useUiStore((s) => s.previewUnreadArtifactKeys)
   const closeArtifact = useUiStore((s) => s.closeArtifact)
   const [textArtifactStates, setTextArtifactStates] = useState<Record<string, TextArtifactDraftState>>({})
 
+  const client = useBladeClient()
+  const catalog = useSyncExternalStore(
+    useCallback((listener) => client.plugins.subscribeCatalog(listener), [client]),
+    useCallback(() => client.plugins.getCatalogSnapshot(), [client]),
+  )
   const active = artifacts[activeIndex]
+  const sessionFile = resolveSessionPreviewFile(active, sessionId)
+  const fileSessionId = sessionFile?.sessionId
+  const filePath = sessionFile?.path
+  useEffect(() => {
+    if (fileSessionId && filePath && !catalog) {
+      void client.plugins.ensureCatalog().catch(() => {})
+    }
+  }, [client, catalog, fileSessionId, filePath])
+  const openingOptions = useMemo(() => fileSessionId && filePath
+    ? matchingFileOpeners(catalog, fileExtension(filePath) ? filePath : active?.title ?? filePath) : [], [catalog, fileSessionId, filePath, active?.title])
   const activeArtifactId = active ? getArtifactId(active) : null
   const activeTextState = activeArtifactId ? textArtifactStates[activeArtifactId] : undefined
 
@@ -304,6 +321,18 @@ export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, h
     [artifacts, textArtifactStates],
   )
 
+  const preview = active ? (
+    <PreviewContent
+      key={activeArtifactId ?? "active-preview"}
+      target={active}
+      textState={activeTextState}
+      onTextStateChange={handleTextStateChange}
+      modeControlledByTabBar={modeControlledByTabBar}
+      compactLayout={compactLayout}
+      onOpenApplicationPreview={appDevPreviewSessionId ? openApplicationPreview : undefined}
+    />
+  ) : null
+
   return (
     <div className="flex h-full flex-col">
       <Tabs
@@ -354,15 +383,15 @@ export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, h
       <div className="relative min-h-0 flex-1">
         <div className="h-full overflow-auto">
           {active ? (
-            <PreviewContent
-              key={activeArtifactId ?? "active-preview"}
-              target={active}
-              textState={activeTextState}
-              onTextStateChange={handleTextStateChange}
-              modeControlledByTabBar={modeControlledByTabBar}
-              compactLayout={compactLayout}
-              onOpenApplicationPreview={appDevPreviewSessionId ? openApplicationPreview : undefined}
-            />
+            <ChunkErrorBoundary label="预览">
+              <Suspense fallback={preview}>
+                {sessionFile && openingOptions.length ? (
+                  <LazyFileOpenerPreview key={`${sessionFile.sessionId}:${sessionFile.path}`} file={sessionFile} options={openingOptions}>
+                    {preview}
+                  </LazyFileOpenerPreview>
+                ) : preview}
+              </Suspense>
+            </ChunkErrorBoundary>
           ) : (
             <div className="flex h-full items-center justify-center px-6 text-sm text-muted-foreground">
               <p>暂无预览</p>

@@ -25,13 +25,15 @@ type Presentation struct {
 	UI          map[string]any `json:"ui,omitempty"`
 }
 type Result struct {
-	ProgramValue json.RawMessage `json:"program_value,omitempty"`
-	Evidence     []Evidence      `json:"evidence,omitempty"`
-	Presentation *Presentation   `json:"presentation,omitempty"`
-	Output       string          `json:"output"`
-	IsError      bool            `json:"is_error"`
-	ExtraContent []any           `json:"extra_content,omitempty"`
-	Metadata     map[string]any  `json:"metadata,omitempty"`
+	// AppResponse preserves the sanitized wire result for Web callers only.
+	AppResponse  *mcp.CallToolResult `json:"-"`
+	ProgramValue json.RawMessage     `json:"program_value,omitempty"`
+	Evidence     []Evidence          `json:"evidence,omitempty"`
+	Presentation *Presentation       `json:"presentation,omitempty"`
+	Output       string              `json:"output"`
+	IsError      bool                `json:"is_error"`
+	ExtraContent []any               `json:"extra_content,omitempty"`
+	Metadata     map[string]any      `json:"metadata,omitempty"`
 }
 
 func resultError(text string) Result { return Result{Output: text, IsError: true} }

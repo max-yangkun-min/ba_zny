@@ -49,6 +49,7 @@ class CatalogPlugin:
     auth_required: bool = False
 
     connector: bool = False
+    file_openers: tuple[dict[str, object], ...] = ()
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -58,6 +59,7 @@ class CatalogPlugin:
             "installed": self.installed,
             "auth_required": self.auth_required,
             "connector": self.connector,
+            "file_openers": list(self.file_openers),
         }
 
 
@@ -257,6 +259,7 @@ class PluginCatalog:
             installed=True,
             auth_required=auth_required,
             connector=connector,
+            file_openers=display.file_openers,
         )
 
     async def _materialize(

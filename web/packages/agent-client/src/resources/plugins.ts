@@ -1,5 +1,13 @@
 import type { BladeClient } from "../blade-client"
 
+export interface PluginFileOpener {
+  id: string
+  label: string
+  extensions: string[]
+  server: string
+  resource: string
+}
+
 /**
  * 一个插件在当前用户眼里的展示信息，**与会话无关**。
  *
@@ -19,6 +27,7 @@ export interface PluginCatalogEntry {
   /** 当前用户是否安装了它。 */
   auth_status?: "login_required" | "ready" | "expired" | "unavailable"
   installed: boolean
+  file_openers?: PluginFileOpener[]
   connector?: boolean
 }
 
@@ -29,7 +38,21 @@ export interface PluginCatalogEntry {
  * 路径要靠 cookie，token 用户会拿到 401/403。
  */
 export class PluginsResource {
+  private catalogSnapshot: { token: string | null | undefined; entries: PluginCatalogEntry[] } | undefined
+  private pendingCatalog: { token: string | null | undefined; request: Promise<{ plugins: PluginCatalogEntry[] }> } | undefined
+  private catalogListeners = new Set<() => void>()
+
   constructor(private client: BladeClient) {}
+
+  /** Observe the directory loaded by existing plugin surfaces without starting a request. */
+  getCatalogSnapshot(): PluginCatalogEntry[] | undefined {
+    return this.catalogSnapshot?.token === this.client.token ? this.catalogSnapshot?.entries : undefined
+  }
+
+  subscribeCatalog(listener: () => void): () => void {
+    this.catalogListeners.add(listener)
+    return () => { this.catalogListeners.delete(listener) }
+  }
 
   /**
    * 列出当前用户安装的插件及其展示信息。
@@ -38,7 +61,25 @@ export class PluginsResource {
    * 单个插件的展示信息读不出来只会降级成占位，不会让整份目录失败。
    */
   catalog(init?: RequestInit): Promise<{ plugins: PluginCatalogEntry[] }> {
-    return this.client.jsonFromInit("/api/plugins/catalog", init)
+    const token = this.client.token
+    if (!init && this.pendingCatalog && this.pendingCatalog.token === token) return this.pendingCatalog.request
+    const request = this.client.jsonFromInit<{ plugins: PluginCatalogEntry[] }>("/api/plugins/catalog", init).then((result) => {
+      if (token === this.client.token) {
+        this.catalogSnapshot = { token, entries: result.plugins }
+        for (const listener of this.catalogListeners) listener()
+      }
+      return result
+    }).finally(() => {
+      if (this.pendingCatalog?.request === request) this.pendingCatalog = undefined
+    })
+    if (!init) this.pendingCatalog = { token, request }
+    return request
+  }
+
+  /** Load once on demand; share both the snapshot and any request already in flight. */
+  ensureCatalog(): Promise<{ plugins: PluginCatalogEntry[] }> {
+    const plugins = this.getCatalogSnapshot()
+    return plugins ? Promise.resolve({ plugins }) : this.catalog()
   }
 
   /** 取一个插件的包内图标字节（用户级，不需要会话）。 */

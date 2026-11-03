@@ -26,6 +26,15 @@ import {
 import type { SessionProfile } from "../types/sdk-profile"
 import { projectHistory, type RawHistoryEntry } from "../shared/projection"
 
+export interface FileOpenerInstance {
+  token: string
+  title: string
+  html: string
+  resourceMeta: Record<string, unknown>
+  appToolNames: string[]
+  file: { path: string; name: string; revision: string }
+}
+
 export interface SessionPlugin {
   /** Technical ID: always used for paths, authorization, caching and calls. */
   name: string
@@ -500,6 +509,21 @@ export class SessionsResource {
   }
 
   constructor(private client: BladeClient) {}
+
+  openFileOpener(sessionId: string, body: { plugin: string; opener: string; path: string }, init?: RequestInit): Promise<FileOpenerInstance> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/file-openers:open`, {
+      ...init, method: "POST", body: JSON.stringify(body),
+    })
+  }
+
+  callFileOpener(sessionId: string, body: {
+    token: string; request_id: string; name: string; arguments: Record<string, unknown>
+    file?: "read" | "save"; base_revision?: string
+  }, init?: RequestInit): Promise<{ response: Record<string, unknown>; file?: { revision: string } }> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/file-openers:call`, {
+      ...init, method: "POST", body: JSON.stringify(body),
+    })
+  }
 
   getMcpApp(sessionId: string, sourceId: string, init?: RequestInit): Promise<McpAppArchive> {
     return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/mcp-apps/${encodeURIComponent(sourceId)}`, init)

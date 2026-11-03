@@ -275,3 +275,17 @@ async def test_icon_route_serves_png_and_maps_missing_icons_to_404(tmp_path, ind
     with pytest.raises(HTTPException) as missing:
         await routes.get_session_plugin_icon("s2", "demo", auth)
     assert missing.value.status_code == 404
+
+
+def test_file_openers_ignore_invalid_entries_and_duplicates():
+    good = {"id": "proofread", "label": "公文校对", "extensions": [".docx"], "server": "proof", "resource": "ui://proof/editor"}
+    invalid = [None, 1, "bad"] + [
+        {**good, key: value} for key, value in {
+            "id": "UPPER", "label": "", "extensions": [".DOCX"],
+            "server": "", "resource": "https://example.com",
+        }.items()
+    ]
+    display = read_plugin_display(manifest(file_openers=invalid + [good, good]).encode())
+    assert display.file_openers == (good,)
+    many = [{**good, "id": f"opener-{i}"} for i in range(10)]
+    assert len(read_plugin_display(manifest(file_openers=many).encode()).file_openers) == 8

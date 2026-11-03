@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 156 个公开声明。
+共 158 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -798,6 +798,17 @@ path: string
 tags: string[] | undefined
 ```
 
+## `FileOpenerInstance` (interface)
+
+```ts
+appToolNames: string[]
+file: { path: string; name: string; revision: string; }
+html: string
+resourceMeta: Record<string, unknown>
+title: string
+token: string
+```
+
 ## `formatAskUserAnswer` (function)
 
 ```ts
@@ -1060,6 +1071,16 @@ whep: (sessionId: string, phoneId: string, offerSdp: string) => Promise<string>
 
 ```ts
 export type PhoneState = "enabled" | "offline" | "idle"
+```
+
+## `PluginFileOpener` (interface)
+
+```ts
+extensions: string[]
+id: string
+label: string
+resource: string
+server: string
 ```
 
 ## `PluginRef` (interface)
@@ -1423,6 +1444,7 @@ export type SessionSetupStage = "solution" | "session" | "skill" | "connection"
 
 ```ts
 attachAppCli: (sessionId: string, definition: AppCliDefinition) => Promise<AppCliAttachment>
+callFileOpener: (sessionId: string, body: { token: string; request_id: string; name: string; arguments: Record<string, unknown>; file?: "read" | "save"; base_revision?: string; }, init?: RequestInit) => Promise<{ response: Record<string, unknown>; file?: { revision: string; }; }>
 callMcpApp: (sessionId: string, sourceId: string, request: { request_id: string; name: string; arguments: Record<string, unknown>; }, init?: RequestInit) => Promise<{ response: Record<string, unknown>; replayed: boolean; }>
 checkoutSession: (sessionId: string, checkpointId: string, position: "before" | "turn_end", mode?: "both" | "conversation" | "code", linear?: boolean) => Promise<{ id: string; content: string; position: string; mode?: string; files_restored?: boolean; linear?: boolean; history_committed?: boolean; file_checkpoint_cleanup_failed?: boolean; warning?: string; }>
 connect: (sessionId: string) => Promise<AgentSession>
@@ -1469,6 +1491,7 @@ listSessions: (solution_id?: string) => Promise<SessionInfo[]>
 listSessionsPaginated: (params: { limit: number; offset: number; solution_id?: string; solution_registry_id?: string; q?: string; chat_group_id?: string; }) => Promise<PaginatedSessionsResult>
 listSessionsWithSkillData: () => Promise<SkillDevSession[]>
 onMcpAppChanged: (sessionId: string, sourceId: string, listener: () => void) => () => void
+openFileOpener: (sessionId: string, body: { plugin: string; opener: string; path: string; }, init?: RequestInit) => Promise<FileOpenerInstance>
 pinSession: (sessionId: string, pinned: boolean) => Promise<SessionInfo>
 prepareSessionPluginConfig: (sessionId: string, name: string, init?: RequestInit) => Promise<{ plugin: string; config: SessionPluginConfigState; }>
 previewImport: (file: File) => Promise<ImportPreview>

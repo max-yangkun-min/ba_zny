@@ -33,6 +33,8 @@ Go 字节级 parity 测试。此解析验证 location/map 选择，不冒充真�
 
 插件入口 `POST /api/sessions/{session_id}/plugin-tools/{list|inspect|run}` 由 Go 直接完成认证、会话所有权和当前插件授权；参数只有来源 ID、工具名和业务参数。内部 runner 的固定工具通过受服务密钥保护的 `/api/internal/runner/plugins/` 调同一 dispatcher。安装包来自 Python 的 Hub 冷路径，内部发布只写当前安装的摘要与服务端缓存路径；每次调用不回调 Python。
 
+文件打开方式入口 `POST /api/sessions/{session_id}/file-openers:open` 和 `file-openers:call` 由 Go 直接处理认证、插件准入、MCP App 资源与文件授权，不调用 Python、不写聊天归档。保存复用工作区的临时文件与原子替换；版本比对后立即写入，不加网关锁，因为沙盒文件写入不会遵守该锁，接受比对与替换之间的小窗口。
+
 执行链短 Python 查询通过 Go 私有 `/internal/` 入口分配到现有 worker pool，仅 TCP 建连失败可切换；已发出的请求不重放。该入口要求服务鉴权，公开 internal 阻断保持。`session_service_routes` 存量行保留但不再用于业务寻址，详见 [收敛设计](../../../docs/specs/261014-go-session-runtime/design.md)。
 
 

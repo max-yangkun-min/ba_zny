@@ -105,3 +105,6 @@ export { ChatLoadingIndicator, isPreparingReply } from "./chat/ChatLoadingIndica
 export { BrowserConnectionDialog } from "./components/BrowserConnectionDialog"
 
 export { AccountConnectors } from "./components/AccountConnectors"
+
+export { McpAppFrame } from "./components/McpAppFrame"
+export type { McpAppFrameProps } from "./components/McpAppFrame"

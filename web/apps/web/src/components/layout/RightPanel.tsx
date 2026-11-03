@@ -349,6 +349,7 @@ export function RightPanel({
       <div className="min-h-0 flex-1">
         {effectiveTab === "preview" ? (
           <PreviewPanel
+            sessionId={activeSessionId ?? undefined}
             artifacts={artifacts}
             activeIndex={activeIndex}
             compactLayout={compactLayout}

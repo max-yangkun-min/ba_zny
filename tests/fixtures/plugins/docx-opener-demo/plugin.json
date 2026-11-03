@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "docx-opener-demo",
+  "version": "0.1.0",
+  "description": "编辑 Word 段落，查看智能体写回的校对批注。",
+  "extensions": {
+    "cn.com.bladeai.agent": {
+      "display_name": "公文校对演示",
+      "file_openers": [
+        {
+          "id": "proofread",
+          "label": "公文校对演示",
+          "extensions": [
+            ".docx"
+          ],
+          "server": "docx",
+          "resource": "ui://docx-demo/editor"
+        }
+      ]
+    }
+  }
+}

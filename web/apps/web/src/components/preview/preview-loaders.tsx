@@ -41,3 +41,9 @@ export const LazyMonacoCodeView = lazy(async () => ({
     await withChunkLoadTimeout(import("./MonacoCodeView"), "MonacoCodeView"),
   ).MonacoCodeView,
 }))
+
+export const LazyFileOpenerPreview = lazy(async () => ({
+  default: requireChunkModule(
+    await withChunkLoadTimeout(import("./FileOpenerPreview"), "FileOpenerPreview"),
+  ).FileOpenerPreview,
+}))

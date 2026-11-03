@@ -1,0 +1,127 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { PreviewPanel } from "./PreviewPanel"
+import { resolveSessionPreviewFile } from "./file-openers"
+
+vi.hoisted(() => {
+  Object.defineProperty(window, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) })
+})
+const state = vi.hoisted(() => ({
+  catalog: undefined as unknown[] | undefined,
+  listeners: new Set<() => void>(),
+  ensureCatalog: vi.fn(),
+  sessions: { listSessionPlugins: vi.fn(), setSessionPluginActivation: vi.fn(), openFileOpener: vi.fn() },
+}))
+vi.mock("@/agent", () => {
+  const client = { sessions: state.sessions, plugins: {
+    getCatalogSnapshot: () => state.catalog,
+    subscribeCatalog: (listener: () => void) => { state.listeners.add(listener); return () => state.listeners.delete(listener) },
+    ensureCatalog: state.ensureCatalog,
+  } }
+  const ui = { setActiveArtifact: vi.fn(), previewUnreadArtifactKeys: [], closeArtifact: vi.fn(), filePreviewMode: "preview" }
+  return { useBladeClient: () => client, useSessionStore: { getState: () => ({ activeSessionId: "s1" }) }, useUiStore: (selector: (value: typeof ui) => unknown) => selector(ui) }
+})
+vi.mock("./TextArtifactView", () => ({ TextArtifactView: () => <p>原有文本预览</p> }))
+vi.mock("./SessionFilePreview", () => ({ SessionFilePreview: () => <p>原有文件预览</p> }))
+vi.mock("./preview-loaders", async () => ({
+  LazyFileOpenerPreview: (await import("./FileOpenerPreview")).FileOpenerPreview,
+  LazyDocxPreview: () => null, LazyPptPreview: () => null, LazyExcelPreview: () => null,
+}))
+vi.mock("./ManualHtmlPreview", () => ({ isHtmlFilePreview: () => false, ManualHtmlPreview: () => null }))
+vi.mock("@/agent/stores/ui-bridge-store", () => ({ useUiBridgeStore: { getState: () => ({ addPendingContext: vi.fn() }) } }))
+vi.mock("@blade-hq/agent-react/internal", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@blade-hq/agent-react/internal")>(),
+  McpAppFrame: () => <p>应用内容</p>,
+}))
+vi.mock("@blade-hq/ui/composites/select", () => ({
+  Select: ({ value, disabled, onValueChange, children }: { value: string; disabled: boolean; onValueChange: (value: string) => void; children: ReactNode }) => <select aria-label="打开方式" value={value} disabled={disabled} onChange={(event) => onValueChange(event.target.value)}>{children}</select>,
+  SelectTrigger: () => null,
+  SelectValue: () => null,
+  SelectContent: ({ children }: { children: ReactNode }) => <>{children}</>,
+  SelectItem: ({ value, children }: { value: string; children: ReactNode }) => <option value={value}>{children}</option>,
+}))
+let root: Root
+let node: HTMLDivElement
+beforeEach(() => {
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  localStorage.clear()
+  state.sessions.listSessionPlugins.mockResolvedValue({ plugins: [{ name: "demo", active: true }] })
+  state.sessions.openFileOpener.mockResolvedValue({ html: "app", file: { path: "目录/通知.docx", revision: "first" } })
+  state.sessions.openFileOpener.mockClear()
+  state.catalog = undefined
+  state.listeners.clear()
+  state.ensureCatalog.mockReset().mockResolvedValue({ plugins: [] })
+  node = document.createElement("div")
+  document.body.append(node)
+  root = createRoot(node)
+})
+afterEach(() => { act(() => root.unmount()); node.remove() })
+async function show(type: "resource-file" | "image" = "resource-file") {
+  await act(async () => { root.render(<PreviewPanel activeIndex={0} artifacts={[{ type, bridgeSessionId: "s1", content: "通知.docx" }]} />) })
+}
+it("fetches a missing directory when opening a file, including without visiting a connector menu", async () => {
+  await show()
+  expect(state.ensureCatalog).toHaveBeenCalledOnce()
+  expect(node.textContent).toContain("原有文件预览")
+  await act(async () => {
+    state.catalog = [{ installed: true, name: "demo", display_name: "校对", file_openers: [{ id: "edit", label: "校对", extensions: [".docx"] }] }]
+    for (const listener of state.listeners) listener()
+  })
+  expect(node.textContent).toContain("打开方式")
+})
+it("makes no directory request for a target without a session file path", async () => {
+  await show("image")
+  expect(state.ensureCatalog).not.toHaveBeenCalled()
+})
+it("reuses an existing directory and leaves files without matching openers unchanged", async () => {
+  state.catalog = []
+  await show()
+  expect(state.ensureCatalog).not.toHaveBeenCalled()
+  expect(node.textContent).toContain("原有文件预览")
+  expect(node.textContent).not.toContain("打开方式")
+})
+it("silently preserves preview when the directory cannot be loaded", async () => {
+  state.ensureCatalog.mockRejectedValueOnce(new Error("offline"))
+  await show()
+  expect(node.textContent).toContain("原有文件预览")
+  expect(node.textContent).not.toContain("offline")
+  expect(node.textContent).not.toContain("打开方式")
+})
+
+it.each([["docx", ".docx"], ["file", ".txt"], ["image", ".png"]] as const)("offers openers for a file-tree %s target and opens its relative path", async (type, extension) => {
+  const path = `目录/通知${extension}`
+  state.catalog = [{ installed: true, name: "demo", display_name: "校对", file_openers: [{ id: "edit", label: "校对", extensions: [extension] }] }]
+  await act(async () => {
+    root.render(<PreviewPanel sessionId="s1" activeIndex={0} artifacts={[{
+      type, content: type === "file" ? "正文" : "/api/sessions/s1/files/download?token=secret", key: path, title: `通知${extension}`,
+    }]} />)
+  })
+  const select = node.querySelector("select")!
+  expect(select).not.toBeNull()
+  await act(async () => {
+    select.value = JSON.stringify(["demo", "edit"])
+    select.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  expect(state.sessions.openFileOpener).toHaveBeenCalledWith("s1", {
+    plugin: "demo", opener: "edit", path,
+  }, expect.anything())
+})
+it("loads the directory for file-tree targets without visiting another menu", async () => {
+  await act(async () => {
+    root.render(<PreviewPanel sessionId="s1" activeIndex={0} artifacts={[{ type: "docx", content: "/download", key: "通知.docx" }]} />)
+  })
+  expect(state.ensureCatalog).toHaveBeenCalledOnce()
+})
+
+it.each(["/root/通知.docx", "https://example.test/通知.docx", "../通知.docx"])("does not offer session openers for an outside path: %s", (path) => {
+  expect(resolveSessionPreviewFile({ type: "docx", key: path, content: "/download" }, "s1")).toBeUndefined()
+})
+it("keeps a resource file's owning session instead of the surrounding session", () => {
+  expect(resolveSessionPreviewFile({ type: "resource-file", content: "通知.docx", bridgeSessionId: "owner" }, "other"))
+    .toEqual({ sessionId: "owner", path: "通知.docx" })
+})
+it("does not treat an application URL as a session file", () => {
+  expect(resolveSessionPreviewFile({ type: "url", key: "app.html", content: "http://localhost:3000" }, "s1")).toBeUndefined()
+})

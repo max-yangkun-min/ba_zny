@@ -271,3 +271,12 @@ async def test_account_publication_failure_is_retryable_without_false_success(tm
     assert [entry.name for entry in entries] == ["demo"]
     assert publish.await_count == 2
     assert hub.downloads == ["demo"]
+
+
+@pytest.mark.asyncio
+async def test_catalog_exposes_file_openers_without_activation(tmp_path):
+    opener = {"id": "proofread", "label": "公文校对", "extensions": [".docx"], "server": "proof", "resource": "ui://proof/editor"}
+    hub = Hub({"demo": package_bytes(metadata={"file_openers": [opener]})})
+    catalog = catalog_for(tmp_path, hub)
+    entries = await catalog.list_for_user("user-a", token="token")
+    assert entries[0].as_dict()["file_openers"] == [opener]

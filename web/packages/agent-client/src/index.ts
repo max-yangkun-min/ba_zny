@@ -131,3 +131,6 @@ export type { ContextAttachment } from "./schemas/context-attachments"
 export { SandboxResource, type SandboxScriptRequest, type SandboxScriptResult } from "./resources/sandbox"
 
 export type { LlmResource, ChatCompletionRequest, ChatCompletion } from "./resources/llm"
+
+export type { FileOpenerInstance } from "./resources/sessions"
+export type { PluginFileOpener } from "./resources/plugins"

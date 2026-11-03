@@ -121,6 +121,8 @@ var routes = []route{
 	{path: connectorActivationPath, methods: []string{http.MethodPost}},
 	{path: pluginConfigPath, methods: []string{http.MethodGet, http.MethodPut}},
 	{path: pluginConfigPreparePath, methods: []string{http.MethodPost}},
+	{path: fileOpenerOpenPath, methods: []string{http.MethodPost}},
+	{path: fileOpenerCallPath, methods: []string{http.MethodPost}},
 	{path: pluginFilesPath, methods: []string{http.MethodGet, http.MethodPut}},
 	{path: "/api/plugin-mentions/{operation}", methods: []string{http.MethodPost}},
 	{path: pluginToolsPath, methods: []string{http.MethodPost}},
@@ -1022,6 +1024,7 @@ func Run(args []string) error {
 		}
 		fileOrigin = "http://host.docker.internal:" + publicPort
 	}
+	fileOrigin = rewritePluginFileOrigin(fileOrigin)
 	pluginFiles := &pluginFileService{Origin: fileOrigin, ManagedBrokers: managedBrokers, ManagedIdentity: pluginConfigHTTP.identityForUser, Resolve: func(ctx context.Context, id string) (*workspace.PinnedRoot, error) {
 		mapped, err := workspaceOptions.SessionWorkspace(ctx, id)
 		if err != nil {
@@ -1036,6 +1039,7 @@ func Run(args []string) error {
 		return nil, workspace.ErrOutsideRoot
 	}}
 	pluginDispatcher.Files = pluginFiles
+	fileOpenerHTTP := &fileOpenerHandler{Identity: consoleAuth, Owner: pluginHTTP.owner, Opener: pluginStore.ResolveFileOpener, Resolve: pluginFiles.Resolve, Dispatcher: pluginDispatcher, Key: string(serviceKey)}
 	if !versionResolver.usesBladeOS() {
 		allowSessionLocalRoot := func(context.Context) bool { return false }
 		workspaceRead.Resolver.AllowUserHome = allowSessionLocalRoot
@@ -1156,6 +1160,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = pluginConfigHTTP
 		case topicAssetsPath, topicAssetFilePath, topicAssetUploadPath, topicAssetFoldersPath, topicAgentFilesPath, topicAgentContentPath, topicAgentSubmitPath:
 			activeRoutes[i].handler = topicAssetHandler
+		case fileOpenerOpenPath, fileOpenerCallPath:
+			activeRoutes[i].handler = fileOpenerHTTP
 		case pluginFilesPath:
 			activeRoutes[i].handler = pluginFiles
 		case pluginToolsPath, "/api/plugin-mentions/{operation}":
