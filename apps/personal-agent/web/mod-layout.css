@@ -109,7 +109,6 @@
   gap: 8px;
 }
 .mod-bar button,
-.mod-edit-tools button,
 .mod-settings button {
   border: 1px solid #cad5e3;
   border-radius: 7px;
@@ -117,17 +116,6 @@
   background: white;
   color: #304c70;
   font-size: 13px;
-}
-.mod-edit-tools {
-  padding: 10px 16px;
-  background: #f5f8fc;
-  border-top: 1px solid #cdd8e5;
-  font-size: 13px;
-  max-height: 24vh;
-  overflow: auto;
-}
-.mod-edit-tools p {
-  margin: 0;
 }
 .mod-settings {
   display: flex;
@@ -289,45 +277,6 @@
   background: #6499c655;
   outline: 2px solid #639cd4;
   outline-offset: -2px;
-}
-.layout-editing .layout-block {
-  outline: 1px dashed #6d8dab;
-  outline-offset: -1px;
-}
-.layout-drop-targets {
-  position: absolute;
-  inset: 0;
-  z-index: 20;
-  display: grid;
-  grid-template-areas: ". top ." "left center right" ". bottom .";
-  grid-template-columns: 1fr 1fr 1fr;
-  grid-template-rows: 1fr 1fr 1fr;
-  background: #edf5ff77;
-}
-.layout-drop-targets > div {
-  display: grid;
-  place-items: center;
-  background: #d6e8fb;
-  border: 1px dashed #7198c1;
-  color: #234465;
-}
-.layout-drop-targets > div:hover {
-  background: #84b4e8;
-}
-.layout-drop-targets > [data-edge="left"] {
-  grid-area: left;
-}
-.layout-drop-targets > [data-edge="right"] {
-  grid-area: right;
-}
-.layout-drop-targets > [data-edge="top"] {
-  grid-area: top;
-}
-.layout-drop-targets > [data-edge="bottom"] {
-  grid-area: bottom;
-}
-.layout-drop-targets > [data-edge="center"] {
-  grid-area: center;
 }
 .layout-float {
   position: absolute;
@@ -509,6 +458,10 @@
   height: 100%;
   flex: 1;
   min-height: 0;
+}
+.mod-workspace.mod-preview-page {
+  height: 100dvh;
+  flex: none;
 }
 .mod-layout .message-bubble {
   background: #f0f4f8;

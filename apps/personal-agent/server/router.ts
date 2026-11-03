@@ -1,3 +1,5 @@
+import { interfaceContext } from './interface-context.js';
+import { subscriptionInput } from './event-subscriptions.js';
 import { ModError } from './mod-store.js';
 import { modConfig, modSelection, modBinding, modActionInput, modView } from '../shared/mod.js';
 import { BladeApiError } from '@blade-hq/agent-client';
@@ -12,12 +14,13 @@ import { Store, id } from './store.js';
 import type { Engine } from './engine.js';
 import { cancelAuthorization, cleanupExpiredAuthorizations, queueBrowserCleanup, reconcileBrowserSessions } from './connector-authorization.js';
 import { connectorCatalog, connectorName, connectorUpdate, connectionPath, projectConnection } from './connectors.js';
-import { proactivePreferences, proactiveInterval } from './proactive-settings.js';
+import { attentionPreferences, attentionInterval } from './attention-settings.js';
 import { ScheduleError } from './schedules.js';
 import { availableModels, REASONING_LEVELS } from './model-settings.js';
 import { QuestionError } from './questions.js';
 import { currentManagedAuthorization, managedPushIdentity, matchesPushIdentity, managedPushEndpoints } from './managed-push.js';
 import { titleInput } from './title-input.js';
+import { inputTimeContext, inputTimeZone } from './input-time.js';
 
 const deviceInput = z.object({ hostname: z.string().min(1).max(255), os: z.enum(['windows','darwin','linux']), arch: z.string().min(1).max(32) });
 
@@ -46,7 +49,16 @@ async function questionResult<T>(action: () => T): Promise<Awaited<T>> {
   }
 }
 export function createRouter(engine: Engine) {
+  const modChange = <T>(owner: string, verb: string, work: () => T, modId?: string) => engine.store.transaction(() => {
+    const result = work();
+    const mod = (modId ? engine.store.mods.get(owner, modId) : result) as { id: string; revision: number; archived: boolean; config: {name: string} };
+    engine.store.uiEvents.record(owner, `用户在工作界面${verb}「${mod.config.name}」（${mod.id}），版本 ${mod.revision}，${mod.archived ? '已归档' : '使用中'}`);
+    return result;
+  });
   return t.router({
+    subscriptions: authenticated.query(({ ctx }) => engine.events.list(ctx.owner)),
+    saveSubscription: authenticated.input(subscriptionInput.extend({ id: z.uuid().optional(), revision: z.number().int().nonnegative().default(0) })).mutation(({ ctx, input }) => engine.store.uiEvents.change(ctx.owner, (result) => `用户在事件页${input.enabled ? '启用或修改' : '停用'}订阅（${result.id}），来源「${input.sourceRef}」；条件：${JSON.stringify(input.condition)}；关联：${JSON.stringify(input.workRefs)}`, () => engine.events.save(ctx.owner, input, input.id, input.revision))),
+    subscriptionSamples: authenticated.input(z.object({ id: z.uuid().optional() })).query(({ ctx, input }) => ({ events: engine.store.channelEvents(ctx.owner, 20), decisions: engine.events.decisions(ctx.owner, input.id) })),
     modPreferences: authenticated.input(z.object({id:z.uuid()})).query(({ctx,input})=>engine.store.mods.preferences(ctx.owner,input.id)),
     saveModPreferences: authenticated.input(z.object({id:z.uuid(),revision:z.number().int().nonnegative(),view:modView})).mutation(({ctx,input})=>engine.store.mods.savePreferences(ctx.owner,input.id,input.revision,input.view)),
     organizations: authenticated.query(({ ctx }) => engine.store.organizations.list(ctx.owner)),
@@ -59,21 +71,21 @@ export function createRouter(engine: Engine) {
     organizationMembership: authenticated.input(z.object({ id: z.uuid(), userId: z.string().min(1).max(200), role: z.enum(['admin','member']).nullable() })).mutation(({ ctx, input }) => engine.store.organizations.membership(ctx.owner, input.id, input.userId, input.role)),
     modPublish: authenticated.input(z.object({ organizationId: z.uuid(), modId: z.uuid(), shared: z.array(z.object({ id: z.uuid(), writable: z.boolean() })).max(24) })).mutation(({ ctx, input }) => engine.store.organizations.publish(ctx.owner, input.organizationId, input.modId, input.shared)),
     modPublications: authenticated.input(z.object({ organizationId: z.uuid() })).query(({ ctx, input }) => engine.store.organizations.publications(ctx.owner, input.organizationId)),
-    modInstall: authenticated.input(z.object({ publicationId: z.uuid() })).mutation(({ ctx, input }) => engine.store.organizations.install(ctx.owner, input.publicationId)),
+    modInstall: authenticated.input(z.object({ publicationId: z.uuid() })).mutation(({ ctx, input }) => modChange(ctx.owner, '安装共享工作界面', () => engine.store.organizations.install(ctx.owner, input.publicationId))),
     modShareData: authenticated.input(z.object({ organizationId: z.uuid(), dataset: z.uuid(), writable: z.boolean().nullable() })).mutation(({ ctx, input }) => engine.store.organizations.share(ctx.owner, input.organizationId, input.dataset, input.writable)),
-    demoApprove: authenticated.input(z.object({ binding: modBinding, planId: z.uuid(), allowed: z.array(z.enum(['transfer','notify'])).max(2) })).mutation(({ ctx, input }) => engine.store.modData.approveDemo(ctx.owner, input.binding, input.planId, input.allowed)),
+    demoApprove: authenticated.input(z.object({ binding: modBinding, planId: z.uuid(), allowed: z.array(z.enum(['transfer','notify'])).max(2) })).mutation(({ ctx, input }) => engine.store.modData.approveDemo(ctx.owner, input.binding, input.planId, input.allowed, true)),
     modData: authenticated.input(modBinding).query(({ ctx, input }) => engine.store.modData.snapshot(ctx.owner, input)),
-    modInvoke: authenticated.input(modActionInput).mutation(({ ctx, input }) => engine.store.modData.invoke(ctx.owner, input)),
+    modInvoke: authenticated.input(modActionInput).mutation(({ ctx, input }) => engine.store.modData.invoke(ctx.owner, input, undefined, true)),
     modDraft: authenticated.input(z.object({ id: z.uuid() })).query(({ ctx, input }) => engine.store.mods.draft(ctx.owner, input.id)),
     modDrafts: authenticated.query(({ ctx }) => engine.store.mods.drafts(ctx.owner)),
     modComponent: authenticated.input(z.object({ id: z.uuid(), version: z.number().int().positive() })).query(({ ctx, input }) => engine.store.mods.component(ctx.owner, input.id, input.version)),
-    enableMod: authenticated.input(z.object({ draftId: z.uuid() })).mutation(({ ctx, input }) => engine.store.mods.enable(ctx.owner, input.draftId)),
+    enableMod: authenticated.input(z.object({ draftId: z.uuid() })).mutation(({ ctx, input }) => modChange(ctx.owner, '启用版本', () => engine.store.mods.enable(ctx.owner, input.draftId))),
     mods: authenticated.query(({ ctx }) => engine.store.mods.list(ctx.owner)),
-    createMod: authenticated.input(modConfig).mutation(({ ctx, input }) => engine.store.mods.create(ctx.owner, input)),
-    updateMod: authenticated.input(z.object({ id: z.uuid(), revision: z.number().int().positive(), config: modConfig })).mutation(({ ctx, input }) => engine.store.mods.update(ctx.owner, input.id, input.revision, input.config)),
-    restoreMod: authenticated.input(z.object({ id: z.uuid(), revision: z.number().int().positive(), target: z.number().int().positive() })).mutation(({ ctx, input }) => engine.store.mods.restore(ctx.owner, input.id, input.revision, input.target)),
-    copyMod: authenticated.input(z.object({id:z.uuid()})).mutation(({ctx,input})=>engine.store.mods.copy(ctx.owner,input.id)),
-    archiveMod: authenticated.input(z.object({ id: z.uuid(), archived: z.boolean() })).mutation(({ ctx, input }) => engine.store.mods.archive(ctx.owner, input.id, input.archived)),
+    createMod: authenticated.input(modConfig).mutation(({ ctx, input }) => modChange(ctx.owner, '创建', () => engine.store.mods.create(ctx.owner, input))),
+    updateMod: authenticated.input(z.object({ id: z.uuid(), revision: z.number().int().positive(), config: modConfig })).mutation(({ ctx, input }) => modChange(ctx.owner, '修改', () => engine.store.mods.update(ctx.owner, input.id, input.revision, input.config))),
+    restoreMod: authenticated.input(z.object({ id: z.uuid(), revision: z.number().int().positive(), target: z.number().int().positive() })).mutation(({ ctx, input }) => modChange(ctx.owner, '恢复版本', () => engine.store.mods.restore(ctx.owner, input.id, input.revision, input.target))),
+    copyMod: authenticated.input(z.object({id:z.uuid()})).mutation(({ctx,input})=>modChange(ctx.owner, '复制', () => engine.store.mods.copy(ctx.owner,input.id))),
+    archiveMod: authenticated.input(z.object({ id: z.uuid(), archived: z.boolean() })).mutation(({ ctx, input }) => modChange(ctx.owner, '调整归档状态', () => engine.store.mods.archive(ctx.owner, input.id, input.archived), input.id)),
     devices: authenticated.query(({ ctx }) => listDevices(engine.blade.client(ctx.owner))),
     connectorDeviceAuthorization: authenticated.input(z.object({ name: connectorName })).query(async ({ ctx, input }) => {
       return engine.blade.client(ctx.owner).connectors.authorization(input.name);
@@ -242,13 +254,16 @@ export function createRouter(engine: Engine) {
         catch { throw new TRPCError({ code: 'BAD_REQUEST', message: '配置未保存，启用邮件发送前请填写服务密钥' }); }
       }),
     }),
-    proactive: t.router({
-      preferences: authenticated.query(({ ctx }) => engine.proactive.settings.preferences(ctx.owner)),
-      save: authenticated.input(proactivePreferences).mutation(({ ctx, input }) => engine.proactive.settings.save(ctx.owner, input)),
-      interval: administrator.query(() => ({ intervalMinutes: engine.proactive.settings.interval() })),
-      configure: administrator.input(proactiveInterval).mutation(({ input }) => engine.proactive.settings.configure(input.intervalMinutes)),
+    attention: t.router({
+      preferences: authenticated.query(({ ctx }) => engine.attention.preferences(ctx.owner)),
+      save: authenticated.input(attentionPreferences).mutation(({ ctx, input }) => engine.attention.save(ctx.owner, input)),
+      interval: administrator.query(() => ({ intervalMinutes: engine.attention.interval() })),
+      configure: administrator.input(attentionInterval).mutation(({ input }) => engine.attention.configure(input.intervalMinutes)),
     }),
     goals: t.router({
+      setStatus: authenticated.input(z.object({ id: z.uuid(), status: z.enum(['active','paused','completed','archived']) }).strict()).mutation(({ ctx, input }) =>
+        engine.goals.update(ctx.owner, input.id, { status: input.status }, { origin: 'user', actor: 'user', conversationId: null },
+          ({ active: '恢复关注', paused: '暂停关注', completed: '标记完成', archived: '归档目标' })[input.status])),
       setCompleted: authenticated.input(z.object({ id: z.uuid(), completed: z.boolean() }).strict()).mutation(({ ctx, input }) => engine.store.transaction(() => {
         const goal = engine.store.get<{ status: string }>('SELECT status FROM goals WHERE owner=? AND id=?', ctx.owner, input.id);
         if (!goal) throw new TRPCError({ code: 'NOT_FOUND', message: '目标不存在' });
@@ -264,7 +279,12 @@ export function createRouter(engine: Engine) {
     schedules: t.router({
       list: authenticated.query(({ctx}) => ctx.engine.schedules.list(ctx.owner)),
       get: authenticated.input(z.object({id:z.uuid()})).query(({ctx,input}) => scheduleResult(() => ctx.engine.schedules.get(ctx.owner,input.id))),
-      update: authenticated.input(z.object({id:z.uuid(),action:z.enum(['stop','start','renew','delete'])})).mutation(({ctx,input}) => scheduleResult(() => ctx.engine.schedules.update(ctx.owner,input.id,{action:input.action}))),
+      update: authenticated.input(z.object({id:z.uuid(),action:z.enum(['stop','start','renew','delete'])})).mutation(({ctx,input}) => scheduleResult(() => {
+        const old = ctx.engine.schedules.get(ctx.owner, input.id);
+        const state = (value: typeof old) => ({ enabled: !!value.enabled, deleted: !!value.deleted, nextAt: value.next_at, dueAt: value.dueAt, cron: value.cron, expiresAt: value.expires_at });
+        return ctx.engine.store.uiEvents.change(ctx.owner, result => `用户在安排页${({stop:'停止触发',start:'恢复',renew:'续开七天',delete:'删除'})[input.action]}「${old.title}」（${input.id}）；变更前：${JSON.stringify(state(old))}；变更后：${JSON.stringify(state(result))}`,
+          () => ctx.engine.schedules.update(ctx.owner, input.id, {action:input.action}));
+      })),
       runs: authenticated.input(z.object({id:z.uuid(),offset:z.number().int().min(0).default(0)})).query(({ctx,input}) => scheduleResult(() => ctx.engine.schedules.runs(ctx.owner,input.id,input.offset))),
       run: authenticated.input(z.object({id:z.uuid()})).query(({ctx,input}) => scheduleResult(() => ctx.engine.schedules.run(ctx.owner,input.id))),
     }),
@@ -295,22 +315,24 @@ export function createRouter(engine: Engine) {
       return { ok: true };
     }),
     question: authenticated.input(z.object({ messageId: z.uuid() })).query(({ ctx, input }) => engine.questions.read(ctx.owner, input.messageId)),
-    answerQuestion: authenticated.input(z.object({ messageId: z.uuid(), device: deviceInput.optional(), answer: z.object({
+    answerQuestion: authenticated.input(z.object({ messageId: z.uuid(), goalId: z.uuid().optional(), mod: modSelection.optional(), device: deviceInput.optional(), timeZone: inputTimeZone.optional(), answer: z.object({
       selections: z.record(z.string(), z.array(z.number().int().min(0)).max(4)).default({}),
       custom: z.record(z.string(), z.string().max(64000)).default({}),
       note: z.string().max(64000).optional(),
     }) })).mutation(async ({ ctx, input }) => {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
+      const inputTime = inputTimeContext(input.timeZone);
       const context = await deviceContext(engine.blade.client(ctx.owner), input.device);
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
-      return questionResult(() => engine.questions.queueAnswer(ctx.owner, input.messageId, input.answer, { context }));
+      return questionResult(() => engine.questions.queueAnswer(ctx.owner, input.messageId, input.answer, { context, inputTime, goalId: input.goalId, mod: input.mod }));
     }),
-    send: authenticated.input(z.object({ mod: modSelection.optional(), requestId: z.uuid(), content: z.string().max(64000), attachments: z.array(z.uuid()).max(10).default([]), replyTo: z.uuid().optional(), operationTarget: z.discriminatedUnion('kind', [z.object({ kind: z.literal('sandbox') }), z.object({ kind: z.literal('local') }), z.object({ kind: z.literal('computer'), computerId: z.string().min(1).max(255) })]).optional(), device: deviceInput.optional() })).mutation(async ({ ctx, input }) => {
+    send: authenticated.input(z.object({ goalId: z.uuid().optional(), mod: modSelection.optional(), requestId: z.uuid(), content: z.string().max(64000), attachments: z.array(z.uuid()).max(10).default([]), replyTo: z.uuid().optional(), timeZone: inputTimeZone.optional(), operationTarget: z.discriminatedUnion('kind', [z.object({ kind: z.literal('sandbox') }), z.object({ kind: z.literal('local') }), z.object({ kind: z.literal('computer'), computerId: z.string().min(1).max(255) })]).optional(), device: deviceInput.optional() })).mutation(async ({ ctx, input }) => {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
       const store = engine.store;
       const checkOperationTarget = (messageId: string) => {
         const source = store.get<{ payload: string }>("SELECT payload FROM commands WHERE owner=? AND kind='user' AND json_extract(payload,'$.messageId')=?", ctx.owner, messageId);
         if (source && JSON.stringify(JSON.parse(source.payload).modSource ?? null) !== JSON.stringify(input.mod ?? null)) throw new TRPCError({ code: 'CONFLICT', message: '同一发送请求不能变更 Mod 来源' });
+        if (source && (JSON.parse(source.payload).goalId ?? null) !== (input.goalId ?? null)) throw new TRPCError({ code: 'CONFLICT', message: '同一请求不能更改目标' });
         const previous = store.messageOperationTarget(ctx.owner, messageId);
         const selected = input.operationTarget;
         if (previous && selected && (previous.kind !== selected.kind || selected.kind === 'computer' && previous.computerId !== selected.computerId)) {
@@ -326,10 +348,16 @@ export function createRouter(engine: Engine) {
       if (!input.content.trim() && !input.attachments.length) throw new TRPCError({ code: 'BAD_REQUEST', message: '请输入消息或选择附件' });
       if (input.replyTo && !store.message(ctx.owner, input.replyTo)) throw new TRPCError({ code: 'NOT_FOUND', message: '引用的消息不存在' });
       const attachments = input.attachments.map(fileId => { const file = store.file(ctx.owner, fileId); if (!file) throw new TRPCError({ code: 'NOT_FOUND', message: '附件不存在' }); return file; });
+      const quoted = input.replyTo ? store.message(ctx.owner, input.replyTo) : undefined;
+      const publisher = quoted?.source ? store.conversation(quoted.source) : undefined;
+      const requester = publisher?.task_id ? store.task(ctx.owner, publisher.task_id)?.requesterConversationId : publisher?.id;
+      const recipient = requester ? store.conversation(requester) : undefined;
       const main = store.main(ctx.owner);
+      if (input.goalId) engine.goals.get(ctx.owner, input.goalId);
       let modContext;
       try { modContext = store.mods.context(ctx.owner, input.mod, input.requestId); }
       catch(error){if(error instanceof ModError)throw new TRPCError({code:error.code,message:error.message});throw error;}
+      const inputTime = inputTimeContext(input.timeZone);
       const context = await deviceContext(engine.blade.client(ctx.owner), input.device, input.operationTarget);
       // A concurrent retry may have completed during device lookup.
       const raced = store.message(ctx.owner, input.requestId);
@@ -340,13 +368,11 @@ export function createRouter(engine: Engine) {
       }
       if (engine.isResetting(ctx.owner) || !store.conversation(main.id)) throw new TRPCError({ code: 'CONFLICT', message: '助手状态已变化，请重试' });
       const questionId = engine.questions.textTarget(ctx.owner, input.replyTo);
-      if (questionId) return questionResult(() => engine.questions.queueAnswer(ctx.owner, questionId, { selections: {}, custom: { 0: input.content.trim() || '请参考我附上的文件。' } }, { requestId: input.requestId, content: input.content, attachments, context }));
+      if (questionId) return questionResult(() => engine.questions.queueAnswer(ctx.owner, questionId, { selections: {}, custom: { 0: input.content.trim() || '请参考我附上的文件。' } }, { requestId: input.requestId, content: input.content, attachments, context, inputTime, goalId: input.goalId, mod: input.mod }));
       store.transaction(() => {
         const titleContent = titleInput(store, ctx.owner, { ...input, attachments });
-        store.run("UPDATE messages SET delivery='sent' WHERE id IN (SELECT json_extract(payload,'$.messageId') FROM commands WHERE conversation_id=? AND kind='user' AND status='pending' AND json_type(payload,'$.prepared') IS NULL AND json_extract(payload,'$.questionReply') IS NULL)", main.id);
-        store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND kind='user' AND status='pending' AND json_type(payload,'$.prepared') IS NULL AND json_extract(payload,'$.questionReply') IS NULL", main.id);
         store.insertMessage(ctx.owner, 'user', input.content, attachments, { messageId: input.requestId, replyTo: input.replyTo, modContext, operationTarget: context.data?.operationTarget as import('../shared/device.js').MessageOperationTarget | undefined });
-        const commandId = store.command(ctx.owner, main.id, 'user', { content: input.content, attachments: input.attachments, messageId: input.requestId, replyTo: input.replyTo, modSource: input.mod ?? null, contextAttachments: [context, modContext] });
+        const commandId = store.command(ctx.owner, main.id, 'user', { goalId: input.goalId ?? null, content: input.content, attachments: input.attachments, messageId: input.requestId, replyTo: input.replyTo, modSource: input.mod ?? null, contextAttachments: [context, inputTime, interfaceContext(store, ctx.owner, { goalId: input.goalId, replyTo: input.replyTo, modContext })] });
         const title = store.createConversation(ctx.owner, '活动标题', null, 'title');
         store.command(ctx.owner, title.id, 'instruction', { content: titleContent, titleFor: store.ledger.run(commandId)!.activity_id });
         store.event(ctx.owner);
@@ -367,8 +393,13 @@ export function createRouter(engine: Engine) {
     stopTask: authenticated.input(z.object({ taskId: z.uuid() })).mutation(({ ctx, input }) => {
       const task = engine.delegation.get(ctx.owner, input.taskId);
       if (!task) throw new TRPCError({ code: 'NOT_FOUND', message: '任务不存在' });
-      if (!['queued','running','waiting','stopping'].includes(task.status)) return { task };
-      return { task: engine.delegation.stop(ctx.owner, input.taskId) };
+      if (!['queued','running','waiting'].includes(task.status)) return { task };
+      return engine.store.transaction(() => {
+        const stopped = engine.delegation.stop(ctx.owner, input.taskId);
+        const recipient = task.requesterConversationId ?? engine.store.main(ctx.owner).id;
+        engine.store.command(ctx.owner, recipient, 'instruction', { content: `用户已明确停止工作「${task.title}」（taskId: ${task.id}）。保持这项工作停止，不重新创建或继续同一工作；其他工作照常推进。只有用户再次要求时才重开。`, workRefs: { taskId: task.id } });
+        return { task: stopped };
+      });
     }),
     debug: authenticated.input(z.object({ conversationId: z.uuid(), before: z.number().int().positive().optional() })).query(({ ctx, input }) => {
       const conversation = engine.store.conversation(input.conversationId);
@@ -406,16 +437,21 @@ export function createRouter(engine: Engine) {
     channelEvents: authenticated.query(({ ctx }) => engine.store.channelEvents(ctx.owner)),
     rules: authenticated.query(({ ctx }) => ({ rules: engine.store.rules(ctx.owner) })),
     addRule: authenticated.input(z.object({ text: z.string().min(1).max(500) })).mutation(({ ctx, input }) => ({
-      rule: engine.store.addRule(ctx.owner, input.text),
+      rule: engine.store.uiEvents.change(ctx.owner, `用户在设置中新增规则：${input.text}`, () => engine.store.addRule(ctx.owner, input.text)),
     })),
     updateRule: authenticated.input(z.object({ ruleId: z.uuid(), text: z.string().min(1).max(500) })).mutation(({ ctx, input }) => {
-      const rule = engine.store.updateRule(ctx.owner, input.ruleId, input.text);
-      if (!rule) throw new TRPCError({ code: 'NOT_FOUND', message: '规则不存在' });
-      return { rule };
+      return engine.store.uiEvents.change(ctx.owner, `用户在设置中修改规则（${input.ruleId}）：${input.text}`, () => {
+        const rule = engine.store.updateRule(ctx.owner, input.ruleId, input.text);
+        if (!rule) throw new TRPCError({ code: 'NOT_FOUND', message: '规则不存在' });
+        return { rule };
+      });
     }),
     deleteRule: authenticated.input(z.object({ ruleId: z.uuid() })).mutation(({ ctx, input }) => {
-      if (!engine.store.deleteRule(ctx.owner, input.ruleId)) throw new TRPCError({ code: 'NOT_FOUND', message: '规则不存在' });
-      return { ok: true };
+      const old = engine.store.rules(ctx.owner).find(rule => rule.id === input.ruleId);
+      return engine.store.uiEvents.change(ctx.owner, `用户在设置中删除规则（${input.ruleId}）：${old?.text ?? ''}`, () => {
+        if (!engine.store.deleteRule(ctx.owner, input.ruleId)) throw new TRPCError({ code: 'NOT_FOUND', message: '规则不存在' });
+        return { ok: true };
+      });
     }),
     pushTokens: authenticated.query(async ({ ctx }) => ({
       baseUrl: engine.config.publicUrl,

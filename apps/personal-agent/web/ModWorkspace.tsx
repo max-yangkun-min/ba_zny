@@ -1,8 +1,8 @@
 import type { ReactNode, ComponentProps } from 'react';
 import { Modal } from './Modal';
-import { LayoutMount, LayoutBoundary } from './LayoutSlots';
+import { LayoutMount, LayoutSource, LayoutBoundary } from './LayoutSlots';
 import { modLayout, resolveModSelection } from '../shared/mod';
-import { mapLayout, walkLayout, moveLayout, applyLayoutCommand, layoutInstanceIds } from '../shared/mod-layout';
+import { applyLayoutCommand } from '../shared/mod-layout';
 import type { LayoutNode } from '../shared/mod-layout';
 const ModLayout = lazy(() => import('./ModLayout'));
 import { TRPCClientError } from '@trpc/client';
@@ -18,15 +18,13 @@ const ModOrganizations = lazy(() => import('./ModOrganizations'));
 const IsolatedMod = lazy(() => import('./IsolatedMod'));
 
 export default function ModWorkspace(props:ComponentProps<typeof Workspace>){return <LayoutBoundary><Workspace {...props}/></LayoutBoundary>;}
-function Workspace({ selection, onChange, owner, host }: { host?: (name:string)=>ReactNode; narrow: boolean; owner: string; selection?: ModSelection; onChange: (value?: ModSelection) => void }) {
+function Workspace({ selection, onChange, owner, host, toolbarInHeader = false }: { toolbarInHeader?: boolean; host?: (name:string)=>ReactNode; narrow: boolean; owner: string; selection?: ModSelection; onChange: (value?: ModSelection) => void }) {
   const client = useQueryClient();
   const live=useRef(true);useLayoutEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
   const preferenceWrites=useRef<Promise<void>>(Promise.resolve());
   const mods = useQuery({ queryKey: ['mods'], queryFn: () => api.mods.query() });
-  const [editing,setEditing]=useState(false);
-  const [settingsOpen,setSettingsOpen]=useState(false);
   const [organizationsOpen, setOrganizationsOpen] = useState(new URLSearchParams(location.hash.slice(1)).has('organizationInvite'));
-  const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const [preferencesSaving,setPreferencesSaving]=useState(false); const [search,setSearch]=useState(''); const [showArchived,setShowArchived]=useState(false);
+  const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
   const drafts = useQuery({ queryKey: ['modDrafts'], queryFn: () => api.modDrafts.query() });
   const previewId = new URLSearchParams(location.search).get('modPreview');
   const linkedDraft = useQuery({ queryKey: ['modDraft', previewId], queryFn: () => api.modDraft.query({ id: previewId! }), enabled: !!previewId });
@@ -71,7 +69,6 @@ function Workspace({ selection, onChange, owner, host }: { host?: (name:string)=
     if(!active||!selection)return;
     const selected={...currentSelection.current!,view:next};currentSelection.current=selected;onChange(selected);
     if(preview)return;
-    setPreferencesSaving(true);
     const write=preferenceWrites.current.catch(()=>undefined).then(async()=>{
       const current=client.getQueryData<Mod[]>(['mods'])?.find(m=>m.id===active.id)??active;
       const preferences=await api.saveModPreferences.mutate({id:active.id,revision:current.preferences.revision,view:next});
@@ -79,7 +76,7 @@ function Workspace({ selection, onChange, owner, host }: { host?: (name:string)=
       client.setQueryData<Mod[]>(['mods'],old=>old?.map(m=>m.id===active.id&&m.preferences.revision<=preferences.revision?{...m,preferences}:m));
     });
     preferenceWrites.current=write;
-    try{await write;}catch(e){if(live.current)setError(`${active.config.name}的显示偏好未同步：${(e as Error).message}`);}finally{if(live.current&&preferenceWrites.current===write)setPreferencesSaving(false);}
+    try{await write;}catch(e){if(live.current)setError(`${active.config.name}的显示偏好未同步：${(e as Error).message}`);}
   }
 
   const quickSwitch=useRef((step:number)=>{});
@@ -91,36 +88,22 @@ function Workspace({ selection, onChange, owner, host }: { host?: (name:string)=
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
   const tree=active?modLayout(active.config,view):undefined;
-  const windows:{parent:string;id:string;title:string;open:boolean}[]=[];
-  const floats:{parent:string;id:string;title:string;hidden:boolean}[]=[];if(tree)walkLayout(tree,n=>{for(const w of n.windows??[])windows.push({parent:n.id,id:w.id,title:w.title??w.node.title??w.id,open:w.open!==false});for(const f of n.floating??[])floats.push({parent:n.id,id:f.id,title:f.node.title??f.id,hidden:!!f.hidden});});
-  const unplaced=tree?active?.config.instances.filter(i=>!layoutInstanceIds(tree).includes(i.id))??[]:[];
-  const hiddenNodes:LayoutNode[]=[];if(tree)walkLayout(tree,n=>{if(n.hidden)hiddenNodes.push(n);});
   function changeTree(change:LayoutNode|((current:LayoutNode)=>LayoutNode)){if(!active)return;const current=currentSelection.current?.view??view;const layout=typeof change==='function'?change(modLayout(active.config,current)):change;void saveView({...current,layout});}
   function renderHost(name:string){
     if(name==='chat')return <div className="layout-chat"><LayoutMount name="messages"/><LayoutMount name="input"/></div>;
     if(['messages','input','navigation','status','activity'].includes(name))return <LayoutMount name={name}/>;
     return <Suspense fallback={<p>正在加载面板…</p>}>{host?.(name)??<p>正在加载…</p>}</Suspense>;
   }
+  const toolbar = active&&<div className="mod-bar" hidden={tree?.chrome===false}><div className="mod-current-name">{active.config.name}</div><button type="button" onClick={()=>setOrganizationsOpen(true)}>团队共享</button></div>;
   return <section className={active?"mod-workspace mod-full-surface":undefined} aria-label={active?"Mod 工作界面":undefined} data-theme={active?.config.theme}>
-    {active&&<div className="mod-bar" hidden={tree?.chrome===false&&!editing}><div className="mod-current-name">{active.config.name}</div><div className="mod-bar-actions"><button type="button" aria-pressed={editing} onClick={()=>setEditing(v=>!v)}>{editing?'完成调整':'调整界面'}</button><button type="button" onClick={()=>setSettingsOpen(true)}>更多</button></div></div>}
+    {toolbarInHeader ? <LayoutSource name="mod-toolbar">{toolbar}</LayoutSource> : toolbar}
     {preview&&<div className="mod-preview-banner">正在预览 · 独立测试数据<button type="button" disabled={busy} onClick={()=>{void action(async()=>select(await api.enableMod.mutate({draftId:preview.id})));}}>启用此版本</button></div>}
     {(error||mods.error)&&<p className="error" role="alert">{error||mods.error?.message}</p>}
 
-    {tree&&active&&<Suspense fallback={<p>正在加载工作界面…</p>}><ModLayout root={tree} onChange={changeTree} editing={editing} zoom={view.zoom} onZoom={zoom=>{void saveView({...currentSelection.current?.view??view,zoom});}} host={renderHost} panel={id=>{const instance=active.config.instances.find(i=>i.id===id);return instance?<ComponentPanel key={`${viewKey}:${id}:${instance.version}`} owner={owner} binding={{modId:active.id,revision:active.revision,instanceId:id,...(selection?.draftId?{draftId:selection.draftId}:{})}} instance={instance} state={selection?.states[id]} onChange={state=>remember(active,id,state)} onLayout={command=>changeTree(current=>applyLayoutCommand(current,command))}/>:<p>此面板暂不可用</p>;}}/></Suspense>}
-    {editing&&tree&&<div className="mod-edit-tools"><p>拖动面板标题，放到另一面板中央可交换，放到边缘可拆分。也可以用下方选项移动。</p><LayoutMove tree={tree} onChange={changeTree}/>{windows.map(w=><button type="button" key={w.id} onClick={()=>changeTree(mapLayout(tree,n=>n.id===w.parent?{...n,windows:n.windows?.map(v=>v.id===w.id?{...v,open:!w.open}:v)}:n))}>{w.open?'关闭':'打开'}{w.title}</button>)}{floats.map(f=><button type="button" key={f.id} onClick={()=>changeTree(mapLayout(tree,n=>n.id===f.parent?{...n,floating:n.floating?.map(v=>v.id===f.id?{...v,hidden:!f.hidden}:v)}:n))}>{f.hidden?'显示':'隐藏'}{f.title}</button>)}{unplaced.map(i=><button type="button" key={i.id} onClick={()=>changeTree({id:createRequestId(),type:'row',chrome:tree.chrome,look:tree.look,children:[tree,{id:i.id,type:'block',title:i.title,content:{instance:i.id}}]})}>添加{i.title}</button>)}{hiddenNodes.map(n=><button type="button" key={n.id} onClick={()=>changeTree(mapLayout(tree,v=>v.id===n.id?{...v,hidden:false}:v))}>显示{n.title??n.id}</button>)}<button type="button" disabled={preferencesSaving} onClick={()=>{void saveView({...view,layout:undefined,zoom:undefined});}}>恢复布局定义</button></div>}
-    {settingsOpen&&<Modal title="界面设置" wide onClose={()=>setSettingsOpen(false)}><div className="mod-settings"><label>搜索界面<input value={search} onChange={e=>setSearch(e.target.value)}/></label><label><input type="checkbox" checked={showArchived} onChange={e=>setShowArchived(e.target.checked)}/>显示已归档</label><ul>{mods.data?.filter(m=>(!m.archived||showArchived)&&m.config.name.includes(search)).map(m=><li key={m.id}><button type="button" onClick={()=>{select(m);setSettingsOpen(false);}}>{m.config.name}</button>{m.archived&&<button type="button" onClick={()=>{void action(()=>api.archiveMod.mutate({id:m.id,archived:false}));}}>恢复</button>}</li>)}</ul>
-      {active&&!preview&&<><button type="button" disabled={busy} onClick={()=>{void action(async()=>select(await api.copyMod.mutate({id:active.id})));}}>复制当前界面</button><button type="button" disabled={busy} onClick={()=>{void action(async()=>{await api.archiveMod.mutate({id:active.id,archived:true});select();});}}>归档当前界面</button><button type="button" disabled={busy||active.revision<2} onClick={()=>{void action(async()=>select(await api.restoreMod.mutate({id:active.id,revision:active.revision,target:active.revision-1})));}}>回到上一版本</button></>}
-      <button type="button" onClick={()=>{setSettingsOpen(false);setOrganizationsOpen(true);}}>团队共享</button>{!!drafts.data?.length&&<label>待预览版本<select aria-label="预览草稿" value={selection?.draftId??''} onChange={e=>{const d=drafts.data?.find(d=>d.id===e.target.value);if(d){onChange({id:d.modId,revision:d.baseRevision,draftId:d.id,states:states.current[d.id]??{}});setSettingsOpen(false);}}}><option value="">选择草稿</option>{drafts.data.map(d=><option key={d.id} value={d.id}>{d.config.name}</option>)}</select></label>}</div></Modal>}
+    {tree&&active&&<Suspense fallback={<p>正在加载工作界面…</p>}><ModLayout toolbarInHeader={toolbarInHeader} root={tree} onChange={changeTree} zoom={view.zoom} onZoom={zoom=>{void saveView({...currentSelection.current?.view??view,zoom});}} host={renderHost} panel={id=>{const instance=active.config.instances.find(i=>i.id===id);return instance?<ComponentPanel key={`${viewKey}:${id}:${instance.version}`} owner={owner} binding={{modId:active.id,revision:active.revision,instanceId:id,...(selection?.draftId?{draftId:selection.draftId}:{})}} instance={instance} state={selection?.states[id]} onChange={state=>remember(active,id,state)} onLayout={command=>changeTree(current=>applyLayoutCommand(current,command))}/>:<p>此面板暂不可用</p>;}}/></Suspense>}
     {organizationsOpen&&<Modal title="团队共享" wide onClose={()=>setOrganizationsOpen(false)}><Suspense fallback={<p>正在加载团队…</p>}><ModOrganizations owner={owner} active={preview?undefined:active} onInstalled={m=>{select(m);setOrganizationsOpen(false);}}/></Suspense></Modal>}
   </section>;
 }
-function LayoutMove({tree,onChange}:{tree:LayoutNode;onChange:(change:LayoutNode|((current:LayoutNode)=>LayoutNode))=>void}){
- const [source,setSource]=useState('');
- const [target,setTarget]=useState('');
- const [edge,setEdge]=useState<'center'|'left'|'right'|'top'|'bottom'>('center');const nodes:LayoutNode[]=[];walkLayout(tree,n=>{if(n.type==='block')nodes.push(n);});
- return <div className="mod-toolbar"><label>移动<select aria-label="移动面板" value={source} onChange={e=>setSource(e.target.value)}><option value="">选择面板</option>{nodes.map(n=><option key={n.id} value={n.id}>{n.title??n.id}</option>)}</select></label><label>到<select aria-label="目标面板" value={target} onChange={e=>setTarget(e.target.value)}><option value="">选择目标</option>{nodes.filter(n=>n.id!==source).map(n=><option key={n.id} value={n.id}>{n.title??n.id}</option>)}</select></label><select aria-label="放置位置" value={edge} onChange={e=>setEdge(e.target.value as typeof edge)}>{(['center','left','right','top','bottom'] as const).map((v,i)=><option key={v} value={v}>{['交换','左侧','右侧','上方','下方'][i]}</option>)}</select><button type="button" disabled={!source||!target} onClick={()=>onChange(current=>moveLayout(current,source,target,edge))}>移动</button></div>;
-}
-
 export function BuiltinPanel({ component, state, onChange }: { component: string; state: unknown; onChange: (value: unknown) => void }) {
   const value = state && typeof state === 'object' ? state as Record<string, unknown> : {};
   if (component === 'notes') return <textarea maxLength={16000} aria-label="写作草稿" placeholder="在这里写下草稿，切换后仍会保留…" value={String(value.text ?? '')} onChange={e => onChange({ text: e.target.value })} />;

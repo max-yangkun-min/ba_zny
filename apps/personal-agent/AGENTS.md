@@ -1,23 +1,28 @@
 # Personal Agent
 
-PA 是 BA 的独立产品应用：React UI、Node 服务、SQLite、solution 与镜像都由本目录拥有。PA 聊天时间线包含用户输入、`send_user_message` 发布内容和 BA 原生 `AskUserQuestion` 的提问/回答投影；BA 普通中间输出只进 Debug；正式 run_end.output 与 worker submit_result 进入对应活动。消息发布、委派与投递幂等由 PA 持久化，不把 BA 全量会话历史当作用户时间线。PA 的新用户要求创建独立活动，并直接进入 main 的原生 steer，不能在 PA 等主助手或后台唤醒执行结束；同一物理执行内的工具按输入请求归属，已委派的 worker 继续运行并归属原活动。主助手的事件推送和其他 instruction 与用户输入一样直接通过可靠 steer 投递，何时消费由 BA 决定，不依赖 SDK 缓存的忙闲或压缩状态阻塞发送。内部结果回执仍等 main 空闲后处理，不能 steer 到无关活动。普通输入不自动回答或引用待答问题。主助手未答卡片独立于原生执行等待状态保留，允许乱序作答；原生调用仍在等待时通过公开 SDK 的专门参数回答来源工具。主助手已处理其他消息时，旧题回答按同一来源会话的显式引用输入继续处理，不恢复过时执行。任务来源的原生回答仍只恢复原任务，不能统一送主助手。
+PA 是独立个人助手应用，拥有产品数据、角色、UI 与镜像。BA/公开 SDK 拥有沙盒执行、可靠投递、原生提问、Context 投影与执行历史。运行和验证入口见 [README](README.md)，本轮取舍见 [设计](../../docs/specs/261102-pa-modular-redesign/design.md)。
 
-后端通过 `@blade-hq/agent-client` 使用公开 BA API，workspace 直接消费本仓库 SDK。查 SDK 方法沿 `web/packages/agent-client/src/resources/` 和 `src/session/`；继续追查 BA 路由/runner 时看仓库根 AGENTS.md 与对应 `ba/internal/server`、`ba/internal/runner`、`server/src/blade_agent/server/routes`、`host/src/blade_agent/host`。通用能力在 BA/SDK 实现，PA 只接产品语义；不要直接导入 BA 内部代码或恢复 vendored SDK。
+## 职责与设计意图
 
-PA 由后端主动建立到 BA 的应用工具连接，工具来源绑定当前实例与用户。连接配置见 [README](README.md)。配置同步必须保留会话 ID/历史/文件，运行中等待 BA 准入，不能为升级停止任务或重发业务动作。
+- 只有 main 管家与 worker 执行者。管家直接决策、委派、验收、沟通；目标是账本中的业务结果，不创建负责人会话。管家可只读文件和工作记录，代码、文件修改、浏览器、连接器及 Mod 开发交 worker。
+- 目标结论、下一步和等待条件由 goal_check 保存。时间等待与兜底检查通过 schedules 进入 main，外部反馈关联订阅与等待；worker 结果本身就是输入。没有具体等待时才安排兜底检查。到期目标合并、按在途工作/等待/免打扰代码跳过，用户输入优先。
+- 目标摘要、在途工作、记忆、时间和 Mod 通过稳定 id 的 Context contribution 追加注入，使用 diff，由 BA 投影、去重与压缩恢复；不改写 system prompt 或删除历史轮次。冻结输入继续使用原内容与身份。
+- 用户背景由 [Memory](server/memory.ts) 维护，保留既有 SQLite 与来源约定；更新绑定实际消费的 main 用户原话。目标结论属于 goals，工作事实属于执行账本，方法反思保存在工作记录，各自保留证据来源。
+- 时间安排保存继续要求及原工作；长等待结束本轮计算，到期在管家或原任务继续。事件满足等待时关闭该等待的未来触发。技术巡检恢复原请求和原执行，业务路线由实际委派者决定。
 
-启动、构建和测试命令见 README。从现有 web workspace 使用包名过滤，pnpm 会把命令工作目录切到 PA；服务按工作目录读取 config、solution、dist 与 data。独立生产包必须先构建 SDK/PA，再运行 package:production；SDK 源码 exports 不能直接交给生产 Node。数据库与加密 key 一起保留，迁仓库不重置用户数据。
+## 容易静默出错的边界
 
-PA 与 BA 独立发布。PA 镜像使用同一源码提交的 workspace SDK。
-具体版本、tag、镜像与发布步骤只维护在根 [release Skill](../../.claude/skills/release/SKILL.md)，构建定义见
-[personal-agent-image-release.yml](../../.github/workflows/personal-agent-image-release.yml)。
+- PA 时间线只包含用户输入、send_user_message 发布内容和原生问题/回答投影。普通模型中间输出留在 Debug，正式结果进入对应活动；给用户的短答、进度和交付都须实际发布。
+- 任务持久保存实际委派者；结果与问题回原会话。追加保持 taskId 并递增 generation，目标行动继续绑定精确 task/generation。晚到结果按自己的持久执行结算。
+- “今天”等相对时间按本条用户输入的时区与接收时间理解；输入、问题回答及委派保留该快照，避免服务器 UTC 或旧界面日期改写用户的日期。
+- 新用户要求独立成活动并进入原来源会话；已委派工作继续运行。后台事件在当前回复结束后进入，内部结果回执等待接收者空闲，保持原活动归属。普通输入不自动回答问题；原生等待结束后，旧卡片的回答作为原会话中明确引用的后续输入继续。
+- 遵守根 [I1–I5](../../AGENTS.md#pa-主链路验收)：实际消费、持续交互、工具与持久发布、实时/历史/恢复终态一致，以及来源归属。HTTP 成功或队列 ACK 只证明对应阶段；整体验收穿过真实存储、runner、工具和 PA 时间线，并继续消费下一条输入。
+- 消息发布、委派、安排和外部动作沿各自原请求保持幂等。检查结果未知时查询原回执或交回管家核对；BA 会话配置升级保留会话身份、历史与文件。
+- Mod 的新建、结构/尺寸/外观与功能调整通过对话交给智能体执行，产品不提供手工布局编辑器。新 Mod 默认保留聊天入口，纯画布由用户明确选择。内部草稿测试用独立浏览器并只操作本任务的页面，避免共享 CDP 中多个 worker 的预览互相干扰；外部网站业务继续使用可见浏览器。页签、放大和抽屉开关用于查看已有内容。界面选择随输入冻结，组件和实例固定版本；业务动作与 UI 共用同一数据契约。数据、实例和工作来源不能随重试换成当前界面。开发后在真实预览操作、刷新并检查持久数据，再启用。
+- 数据目录与加密 key 成对保留。PA 按 BA 地址分目录；产品运行、工具连接与登录使用同一 BA。通过 workspace SDK 使用 BA，跨层修改同时检查 SDK 与 BA 对应实现。
 
-角色职责见 [README 的智能体分工](README.md#智能体分工)。main 负责交互；worker 保持 BA headless 执行，缺少信息时通过 submit_result 交回原因，由 main 澄清。原生问题和后续引用回答遵循上面的来源及生命周期边界。proactive 围绕已有目标调研，标题通过 SDK 单次 LLM 调用生成短标题并判断是否列为事项，不创建 BA 会话。display 已移除，平台按执行来源记录活动与步骤、消息和文件，不另调模型整理。
+## 验收与改进
 
-目标观察由 proactive 直接记录，目标行动按 actionId 显式关联。执行账本把对应物理命令的结果写回 task/generation，再由 main 通过 goal_action_resolve 提交业务结论，不能借移除 display 下线这些能力。
+固定案例、模型、输入材料和版本记录在 [benchmarks](benchmarks/README.md)。Mod 以固定 Flash 的首次交付成功、意图达成、耗时、调用、修复和实际业务操作评估。真实缺陷补针对性回归；产品组合以部署场景和持久证据验收。
 
-## 主链路开发与 review
-
-修改前按根目录的 I1–I5 标明影响范围。输入投递改动验证原持久请求及来源在重试/恢复后不变；提问与停止改动验证 runner 已退出后的原生等待真实解除，普通消息不自动作答且旧卡片仍按原来源回答；发布改动验证目录发现到 handler、正文/附件持久发布及 ACK 丢失后的幂等，不以活动关联或标题成功为发布前提。生命周期与归属改动验证迟到事件不重开执行/压缩终态，旧执行在新输入及重启后仍按自己的持久结果结算；保留真实压缩准入、身份、取消/停止和文件校验。
-
-按触达链路运行现有回归并记录命令、结果和未覆盖项；PA 局部回归入口及证据边界见 [基线核对](../../docs/specs/261030-pa-main-chain/baseline.md)。涉及跨层行为时补真实路径的故障注入证据，允许控制模型、网络和事件顺序，不能 mock stop/getDelivery 直接伪造已中断或已接收。该基线核对尚未完成 #4132 的跨层验收。
+发布按根 [release Skill](../../.claude/skills/release/SKILL.md) 的 PA 独立序列执行。正式包先构建 SDK/PA 再打包，保留真实存储和主链路行为。本文只保留意图与易失效边界；字段、默认值、工具清单与命令以代码和 package.json 为准。

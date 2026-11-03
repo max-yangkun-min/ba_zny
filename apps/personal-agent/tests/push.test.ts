@@ -36,9 +36,10 @@ async function makeApp(users: { id: string; name: string }[]) {
   return { app, engine, store, dataDir, cleanup: async () => { await app.close(); rmSync(dataDir, { recursive: true, force: true }); } };
 }
 
-function routePending(store: Store, engine: Engine) {
+async function routePending(store: Store, engine: Engine) {
   store.run("UPDATE channel_events SET created_at=? WHERE status='pending'", new Date(Date.now() - 2001).toISOString());
-  engine.wake();
+  await Promise.allSettled([...(engine as any).inFlight]);
+  await (engine as any).deliverPushes();
 }
 
 const body = (over: Record<string, unknown> = {}) => ({
@@ -220,7 +221,7 @@ test('a push is queued as an instruction for the owner assistant', async () => {
   try {
     const created = store.createPushToken('u1', '');
     await app.inject({ method: 'POST', url: `/api/push/${created.token}`, payload: body({ content: '构建失败' }) });
-    routePending(store, engine);
+    await routePending(store, engine);
     const queued = store.all<{ content: string; conversation_id: string }>(
       "SELECT json_extract(payload,'$.contextAttachments[0]') content,conversation_id FROM commands WHERE kind='instruction' AND json_extract(payload,'$.titleFor') IS NULL");
     assert.equal(queued.length, 1);
@@ -238,7 +239,7 @@ test('the same push delivered twice wakes the assistant once', async () => {
     const created = store.createPushToken('u1', '');
     const url = `/api/push/${created.token}`;
     await app.inject({ method: 'POST', url, payload: body() });
-    routePending(store, engine);
+    await routePending(store, engine);
     const afterFirst = store.get<{ n: number }>("SELECT count(*) n FROM commands WHERE kind='instruction' AND json_extract(payload,'$.titleFor') IS NULL")!.n;
     await app.inject({ method: 'POST', url, payload: body() });
     assert.equal(afterFirst, 1);
@@ -258,7 +259,7 @@ test('one source burst is delivered as a single instruction', async () => {
       ] },
     });
     assert.deepEqual(response.json(), { stored: 2, duplicates: 0, skipped: 0 });
-    routePending(store, engine);
+    await routePending(store, engine);
     const queued = store.all<{ content: string }>(
       "SELECT json_extract(payload,'$.contextAttachments[0]') content FROM commands WHERE kind='instruction' AND json_extract(payload,'$.titleFor') IS NULL");
     assert.equal(queued.length, 1);
@@ -279,7 +280,7 @@ test('two sources are delivered as separate instructions', async () => {
         body({ source: 'monitor', message_id: '1' }),
       ] },
     });
-    routePending(store, engine);
+    await routePending(store, engine);
     const sources = store.all<{ content: string }>(
       "SELECT json_extract(payload,'$.contextAttachments[0]') content FROM commands WHERE kind='instruction' AND json_extract(payload,'$.titleFor') IS NULL")
       .map(row => JSON.parse(row.content).data.events[0].source);
@@ -292,7 +293,7 @@ test('one owner push does not wake another owner assistant', async () => {
   try {
     const created = store.createPushToken('u1', '');
     await app.inject({ method: 'POST', url: `/api/push/${created.token}`, payload: body() });
-    routePending(store, engine);
+    await routePending(store, engine);
     const mine = store.get<{ n: number }>(
       "SELECT count(*) n FROM commands WHERE owner='u1' AND kind='instruction' AND json_extract(payload,'$.titleFor') IS NULL")!.n;
     const theirs = store.get<{ n: number }>(
@@ -323,12 +324,12 @@ test('the event reaches the owner event list, not the pipeline fallback', async 
   try {
     const created = store.createPushToken('u1', '');
     await app.inject({ method: 'POST', url: `/api/push/${created.token}`, payload: body({ content: '外部推送' }) });
-    routePending(store, engine);
+    await routePending(store, engine);
     const events = store.channelEvents('u1');
     assert.equal(events[0].content, '外部推送');
     assert.equal(events[0].pushSource, 'ci');
     assert.equal(events[0].status, 'routed');
-    assert.match(events[0].reason ?? '', /外部推送/);
+    assert.match(events[0].reason ?? '', /事件订阅/);
   } finally { await cleanup(); }
 });
 
@@ -337,7 +338,7 @@ test('事件通知带上“默认不打扰”的默认值', async () => {
   try {
     const created = store.createPushToken('u1', '');
     await app.inject({ method: 'POST', url: `/api/push/${created.token}`, payload: body() });
-    routePending(store, engine);
+    await routePending(store, engine);
     const queued = store.get<{ content: string }>(
       "SELECT json_extract(payload,'$.contextAttachments[0]') content FROM commands WHERE kind='instruction' AND json_extract(payload,'$.titleFor') IS NULL")!;
     assert.match(queued.content, /默认不要打扰用户/);
@@ -366,10 +367,10 @@ test('separate requests wait for the batch window and enqueue together atomicall
     await app.inject({ method: 'POST', url: `/api/push/${token}`, payload: body({ message_id: 'second' }) });
     assert.equal(store.all('SELECT * FROM commands').length, 0);
     store.run("CREATE TRIGGER reject_push_command BEFORE INSERT ON commands BEGIN SELECT RAISE(FAIL, 'injected failure'); END");
-    assert.throws(() => routePending(store, engine), /injected failure/);
+    await assert.rejects(() => routePending(store, engine), /injected failure/);
     assert.equal(store.pendingPushes('u1').length, 2, 'failed enqueue must roll back routing');
     store.run('DROP TRIGGER reject_push_command');
-    engine.wake();
+    await routePending(store, engine);
     const commands = store.all<{ payload: string }>("SELECT payload FROM commands WHERE json_extract(payload,'$.titleFor') IS NULL");
     assert.equal(commands.length, 1);
     assert.equal(JSON.parse(commands[0].payload).contextAttachments[0].data.events.length, 2);
@@ -409,12 +410,12 @@ for (const [name, content, count] of [['ASCII', 'a'.repeat(64000), 16], ['JSON e
         payload: { events: Array.from({ length: count }, (_, i) => body({ message_id: String(i), content })) } });
       assert.equal(response.statusCode, 200);
       assert.equal(response.json().stored, count);
-      routePending(store, engine);
+      await routePending(store, engine);
       const commands = store.all<{ payload: string }>("SELECT payload FROM commands WHERE json_extract(payload,'$.titleFor') IS NULL ORDER BY rowid");
       assert.ok(commands.length > 1);
       for (const command of commands) {
         const payload = JSON.parse(command.payload);
-        assert.equal(payload.content, '请按 external-events Skill 处理新收到的外部事件资料。');
+        assert.equal(payload.content, '请结合事件来源、订阅条件和关联工作处理新资料；需要读取外部应用或执行实际工作时委派 worker。');
         assert.ok(Buffer.byteLength(JSON.stringify(payload.contextAttachments), 'utf8') <= 256 * 1024);
         const prepared = AgentSession.prototype.prepareSend.call({ sessionId: 'ba-test' } as AgentSession, payload.content, { contextAttachments: payload.contextAttachments });
         assert.deepEqual(prepared.options.contextAttachments, payload.contextAttachments);
@@ -708,7 +709,7 @@ test('重置只取消未尝试投递的外部事件，保留已投递记录、�
     const push = (token: string, source: string) => app.inject({ method: 'POST', url: `/api/push/${token}`, payload: body({ source, message_id: source }) });
     for (const source of ['queued', 'sent', 'uncertain']) await push(first.token, source);
     await push(second.token, 'other');
-    routePending(store, engine);
+    await routePending(store, engine);
     for (const status of ['sent', 'uncertain']) {
       store.run('UPDATE commands SET status=? WHERE id=(SELECT batch_key FROM channel_events WHERE owner=? AND push_source=?)', status, 'u1', status);
     }

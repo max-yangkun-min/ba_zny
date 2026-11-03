@@ -1,3 +1,4 @@
+import { inputModContext } from '../server/mod-store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -119,6 +120,19 @@ function setup() {
   };
 }
 
+test('不再执行的角色只保留历史提问，不接收无法续接的原生回答', async () => {
+  const s = setup();
+  try {
+    const source = await s.source(), card = s.cards()[0];
+    s.store.run('UPDATE conversations SET role=? WHERE id=?', 'goal', source.conversation.id);
+    assert.equal((await s.engine.questions.read('alice', card.id))?.status, 'closed');
+    await assert.rejects(s.caller().answerQuestion({ messageId: card.id, answer: confirm }), /这个问题已结束/);
+    assert.equal(s.commands().length, 0);
+    assert.equal(source.calls.length, 0);
+    assert.equal(s.store.question('alice', card.id)?.status, 'waiting', '保留原始历史，不伪造回答或删除记录');
+  } finally { s.close(); }
+});
+
 test('原生提问从参数或工具结果恢复，重复同步不重复发布，普通 BA 输出不进入用户时间线', async () => {
   const s = setup();
   try {
@@ -146,7 +160,7 @@ test('原生提问从参数或工具结果恢复，重复同步不重复发布�
 test('展示与主动助理会话的内部提问及历史答案不发布到用户时间线', async () => {
   const s = setup();
   try {
-    for (const role of ['display', 'proactive'] as const) {
+    for (const role of ['display'] as const) {
       const conversation = s.store.createConversation('alice', role, null, role);
       const source = fakeSession(`ba-${role}`, `${role}-question`);
       s.engine.questions.sync(conversation, source.session);
@@ -464,7 +478,7 @@ test('普通消息不自动回答任何问题，不添加引用，发送重试�
   } finally { s.close(); }
 });
 
-test('事件推送在主助手等待提问时解除原生等待，再以 steer 投递且保留未答卡片', async () => {
+test('事件推送等待用户回答，不解除原生等待或抢占用户问题', async () => {
   const s = setup();
   try {
     const main = await s.source();
@@ -482,14 +496,14 @@ test('事件推送在主助手等待提问时解除原生等待，再以 steer �
     main.session.getDelivery = async requestId => ({ status: 'unknown', requestId });
     main.session.stop = async () => { main.stops.push(main.state.sessionId); return { status: 'stopping' }; };
     await s.process(main);
-    assert.equal(main.stops.length, 1);
-    assert.equal(prepared.length, 0, 'stop ACK 不代表等待已解除');
+    assert.equal(main.stops.length, 0);
+    assert.equal(prepared.length, 0, '后台输入等待原生问题回答');
     assert.equal(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', commandId)?.status, 'pending');
     main.state.status = 'interrupted';
     await s.process(main);
     assert.equal(prepared.length, 1);
     assert.equal(prepared[0].content, '收到新的组织事件');
-    assert.equal((prepared[0].options as { queueWhenRunning: boolean }).queueWhenRunning, false);
+    assert.equal((prepared[0].options as { queueWhenRunning: boolean }).queueWhenRunning, true);
     assert.equal(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', commandId)?.status, 'sent');
     assert.equal(s.store.question('alice', card.id)?.status, 'waiting');
     assert.deepEqual(main.state.askAnswers, {});
@@ -543,7 +557,8 @@ test('普通消息后未答问题保留，先答第二题再答旧题，重启�
     await s.process(main);
     const oldAnswer = prepared.find(text => text.includes('确认发送'))!;
     assert.match(oldAnswer, /是否发送这封邮件/);
-    assert.match(oldAnswer, /引用的用户时间线消息/);
+    const oldContext = JSON.parse(s.store.get<CommandRow>("SELECT * FROM commands WHERE json_extract(payload,'$.messageId')=?", firstReply.messageId)!.payload).contextAttachments.find((c: ContextAttachment) => c.id === 'pa:input-interface');
+    assert.equal(oldContext.data.quotedMessageId, first.id);
     assert.equal(s.store.message('alice', firstReply.messageId).reply_to, first.id);
     assert.equal((await s.caller().question({ messageId: first.id }))?.status, 'answered');
     const snapshot = await s.caller().snapshot();
@@ -652,6 +667,9 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
     const s = setup();
     try {
       const source = await s.source();
+      const goal=s.engine.goals.create('alice',{title:'原目标'},{actor:'user',origin:'user',conversationId:null},'要求');
+      const origin=s.store.get<CommandRow>('SELECT c.* FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE r.request_id=?',source.sourceRequestId)!;
+      s.store.run("UPDATE commands SET kind='user',payload=? WHERE id=?",JSON.stringify({...JSON.parse(origin.payload),goalId:goal.id}),origin.id);
       const card = s.cards()[0];
       const client = s.engine.blade.client('alice');
       s.engine.blade.client = () => ({ ...client, computers: { listAccount: async () => ({ computers: [{ id: 'new-pc', hostname: 'NEW-PC', os: 'windows', label: '新电脑', online: true }] }) } }) as any;
@@ -662,15 +680,18 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
       }
       const device = { hostname: 'NEW-PC', os: 'windows' as const, arch: 'x64' };
       const reply = entry === 'text'
-        ? await s.caller().send({ requestId: randomUUID(), content: '就在这台电脑执行', replyTo: card.id, device })
-        : await s.caller().answerQuestion({ messageId: card.id, answer: { selections: {}, custom: { 0: '就在这台电脑执行' } }, device });
+        ? await s.caller().send({ requestId: randomUUID(), content: '就在这台电脑执行', replyTo: card.id, goalId: goal.id, device, timeZone: 'Asia/Shanghai' })
+        : await s.caller().answerQuestion({ messageId: card.id, goalId: goal.id, answer: { selections: {}, custom: { 0: '就在这台电脑执行' } }, device, timeZone: 'Asia/Shanghai' });
       const command = s.commands()[0];
       const context = JSON.parse(command.payload).contextAttachments;
       assert.equal(context[0].data.computer.id, 'new-pc');
+      assert.equal(context.find((item: ContextAttachment) => item.id === 'pa:input-time').data.timeZone, 'Asia/Shanghai');
+      assert.equal(context.find((item:ContextAttachment)=>item.id==='pa:input-interface').data.goalId,goal.id);
+      assert.equal(context.find((item:ContextAttachment)=>item.id==='pa:input-interface').update_format,'diff');
       assert.equal(command.conversation_id, source.conversation.id);
       const delegated = s.store.ledger.source.run({ activityId: s.store.ledger.run(command.id)!.activity_id, commandId: command.id }, () => s.engine.delegation.delegate('alice', { title: '操作', instruction: '执行' }));
       const worker = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', delegated.id)!;
-      assert.deepEqual(JSON.parse(s.store.get<CommandRow>('SELECT * FROM commands WHERE conversation_id=?', worker.id)!.payload).contextAttachments, context.filter((item: ContextAttachment) => item.id !== 'pa:user-memory'));
+      assert.deepEqual(new Map(JSON.parse(s.store.get<CommandRow>('SELECT * FROM commands WHERE conversation_id=?', worker.id)!.payload).contextAttachments.map((item: ContextAttachment) => [item.id,item])), new Map([...context.filter((item: ContextAttachment) => item.id !== 'pa:user-memory' && item.id !== 'pa:current-matters' && item.id !== 'pa:input-interface'), inputModContext(context)!].map((item: ContextAttachment) => [item.id,item])));
       let sentContext: ContextAttachment[] | undefined;
       if (!native) {
         source.session.getDelivery = async requestId => ({ status: 'unknown', requestId });
@@ -678,10 +699,41 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
         source.session.sendPrepared = async request => { sentContext = request.options.contextAttachments; source.state.status = 'running'; source.state.isStreaming = true; return { status: 'accepted', requestId: request.requestId }; };
       }
       await s.process(source);
-      if (native) assert.deepEqual(source.calls[0].options.contextAttachments, context);
-      else { await s.process(source); assert.deepEqual(sentContext, context); }
+      if (native) assert.deepEqual(source.calls[0].options.contextAttachments?.filter((c:ContextAttachment)=>c.id!=='pa:ui-events'), context);
+      else { await s.process(source); assert.deepEqual(sentContext?.filter(c=>c.id!=='pa:current-matters' && c.id!=='pa:ui-events'), context.filter((c:ContextAttachment)=>c.id!=='pa:current-matters')); assert.match(sentContext!.find(c=>c.id==='pa:current-matters')!.content,new RegExp(delegated.id)); }
       assert.equal(s.store.message('alice', reply.messageId).reply_to, card.id);
       assert.equal((await s.caller().question({ messageId: card.id }))?.status, 'answered');
     } finally { s.close(); }
   });
 }
+
+ test('后台事件在管家处理用户要求时保留入队，不接管当前活动', async () => {
+  const s=setup();
+  try {
+    const main=await s.source();
+    main.state.status='running'; main.state.isStreaming=true;
+    const event=s.store.command('alice',main.conversation.id,'instruction',{content:'产品交付有新反馈'});
+    await s.process(main);
+    assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',event)!.status,'pending');
+    assert.equal(main.calls.length,0);assert.equal(main.stops.length,0);
+  }finally{s.close();}
+ });
+
+test('压缩期间已 ACK 但未消费的用户输入，恢复原生等待后仍优先接续且不重新投递',async()=>{
+ const s=setup();try{
+  const main=await s.source();
+  const prepared={sessionId:main.state.sessionId,requestId:'accepted-during-compaction',content:'青禾这笔先不管了',options:{queueWhenRunning:false}};
+  const command=s.store.command('alice',main.conversation.id,'user',{content:prepared.content,prepared});
+  s.store.ledger.prepare(command,prepared.requestId);s.store.run("UPDATE commands SET status='sent' WHERE id=?",command);
+  let consumed=false;const stops:string[]=[];
+  main.session.getDelivery=async requestId=>({requestId,status:'accepted',queueStatus:requestId===prepared.requestId&&!consumed?'pending':'consumed',executionId:requestId===prepared.requestId?(consumed?'next-run':null):'source-run'});
+  main.session.stop=async executionId=>{stops.push(executionId!);main.state.status='interrupted';return{status:'stopped'};};
+  await s.process(main);
+  assert.deepEqual(stops,['source-run']);
+  assert.equal(s.store.ledger.run(command)?.execution_id,null);
+  assert.equal(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?',command)?.status,'sent');
+  consumed=true;await s.process(main);
+  assert.equal(s.store.ledger.run(command)?.execution_id,'next-run');
+  assert.deepEqual(JSON.parse(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?',command)!.payload).prepared,prepared);
+ }finally{s.close();}
+});

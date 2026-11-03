@@ -1,9 +1,10 @@
+import { inputModContext } from '../server/mod-store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { BladeClient, AgentSession, PreparedSend } from '@blade-hq/agent-client';
+import type { ContextAttachment, BladeClient, AgentSession, PreparedSend } from '@blade-hq/agent-client';
 import { Store, type CommandRow, type ConversationRow } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 import { createRouter } from '../server/router.js';
@@ -38,7 +39,7 @@ test('来源识别失败不阻断普通聊天，也不伪造用户显式选择�
     await s.caller().send({ requestId, content: '你好', device });
     assert.equal(s.store.message('alice', requestId)!.content, '你好');
     const command = s.store.get<CommandRow>("SELECT * FROM commands WHERE owner='alice' AND kind='user'")!;
-    const context = JSON.parse(command.payload).contextAttachments[0];
+    const context = JSON.parse(command.payload).contextAttachments.find((c:ContextAttachment)=>c.id==='pa-message-device');
     assert.equal(context.data.computer, null);
     assert.equal(context.data.operationTarget, undefined);
     assert.equal(s.store.messages('alice')[0].operationTarget, undefined);
@@ -88,7 +89,7 @@ test('操作位置随消息持久化，重试不能更换目标；后续切换�
     const task = s.store.ledger.source.run({ activityId: s.store.ledger.run(command.id)!.activity_id, commandId: command.id }, () => s.engine.delegation.delegate('alice', { title: '打开应用', instruction: '打开记事本' }));
     const worker = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', task.id)!;
     const delegated = s.store.get<CommandRow>('SELECT * FROM commands WHERE conversation_id=?', worker.id)!;
-    assert.equal(JSON.parse(delegated.payload).contextAttachments[0].data.operationTarget.computerId, 'office');
+    assert.equal(JSON.parse(delegated.payload).contextAttachments.find((c:ContextAttachment)=>c.id==='pa-message-device').data.operationTarget.computerId, 'office');
     assert.equal(s.store.messages('alice').at(-1)!.operationTarget?.kind, 'sandbox');
     assert.equal(s.store.messages('bob').length, 0);
   } finally { s.close(); }
@@ -117,21 +118,21 @@ test('消息来源随命令持久化并按实际调用传播到任务与追加�
     const command = s.store.get<CommandRow>("SELECT * FROM commands WHERE owner='alice' AND kind='user'")!;
     const payload = JSON.parse(command.payload);
     assert.equal(payload.content, '打开记事本');
-    assert.equal(payload.contextAttachments[0].data.computer.id, 'own');
-    assert.equal(payload.contextAttachments[0].update_format, 'snapshot');
+    assert.equal(payload.contextAttachments.find((c:ContextAttachment)=>c.id==='pa-message-device').data.computer.id, 'own');
+    assert.equal(payload.contextAttachments.find((c:ContextAttachment)=>c.id==='pa-message-device').update_format, 'diff');
     assert.equal(s.store.message('alice', requestId)!.content, '打开记事本');
     const task = s.store.ledger.source.run({ activityId: s.store.ledger.run(command.id)!.activity_id, commandId: command.id }, () => s.engine.delegation.delegate('alice', { title: '打开应用', instruction: '打开记事本' }));
     const worker = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', task.id)!;
     const delegated = s.store.get<CommandRow>('SELECT * FROM commands WHERE conversation_id=?', worker.id)!;
-    assert.deepEqual(JSON.parse(delegated.payload).contextAttachments, payload.contextAttachments);
+    assert.deepEqual(new Map(JSON.parse(delegated.payload).contextAttachments.map((c:ContextAttachment)=>[c.id,c])), new Map([...payload.contextAttachments.filter((c:ContextAttachment)=>c.id!=='pa:input-interface'), inputModContext(payload.contextAttachments)!].map((c:ContextAttachment)=>[c.id,c])));
     s.store.ledger.source.run({ activityId: s.store.ledger.run(command.id)!.activity_id, commandId: command.id }, () => s.engine.delegation.append('alice', task.id, '再看窗口'));
     const appended = s.store.all<CommandRow>('SELECT * FROM commands WHERE conversation_id=? ORDER BY rowid', worker.id).at(-1)!;
-    assert.deepEqual(JSON.parse(appended.payload).contextAttachments, payload.contextAttachments);
+    assert.deepEqual(new Map(JSON.parse(appended.payload).contextAttachments.map((c:ContextAttachment)=>[c.id,c])), new Map([...payload.contextAttachments.filter((c:ContextAttachment)=>c.id!=='pa:input-interface'), inputModContext(payload.contextAttachments)!].map((c:ContextAttachment)=>[c.id,c])));
     await s.caller().send({ requestId, content: '打开记事本', device });
     assert.equal(s.store.all("SELECT * FROM commands WHERE owner='alice' AND kind='user'").length, 1);
     await assert.rejects(s.caller().send({ requestId, content: '不同内容', device }), /不能变更内容/);
     await s.caller('bob').send({ requestId: crypto.randomUUID(), content: '你好', device });
-    assert.equal(JSON.parse(s.store.get<CommandRow>("SELECT * FROM commands WHERE owner='bob' AND kind='user'")!.payload).contextAttachments[0].data.computer, null);
+    assert.equal(JSON.parse(s.store.get<CommandRow>("SELECT * FROM commands WHERE owner='bob' AND kind='user'")!.payload).contextAttachments.find((c:ContextAttachment)=>c.id==='pa-message-device').data.computer, null);
   } finally { s.close(); }
 });
 
@@ -147,10 +148,10 @@ test('网页追问保留已有任务及显式电脑目标，同时更新消息�
       s.store.ledger.source.run({ activityId: s.store.ledger.run(followup.id)!.activity_id, commandId: followup.id }, () => s.engine.delegation.append('alice', task.id, '接着导出 PDF'));
       const worker = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', task.id)!;
       const commands = s.store.all<CommandRow>('SELECT * FROM commands WHERE conversation_id=? ORDER BY rowid', worker.id).map(c => JSON.parse(c.payload));
-      assert.equal(commands[0].contextAttachments[0].data.operationTarget.computerId, 'office');
-      assert.equal(commands[1].contextAttachments[0].data.client, 'web');
-      assert.equal(commands[1].contextAttachments[0].data.operationTarget, undefined);
-      assert.match(commands[1].contextAttachments[0].content, /可以继续用户已明确指定目标的任务/);
+      assert.equal(commands[0].contextAttachments.find((c:ContextAttachment)=>c.id==='pa-message-device').data.operationTarget.computerId, 'office');
+      assert.equal(commands[1].contextAttachments.find((c:ContextAttachment)=>c.id==='pa-message-device').data.client, 'web');
+      assert.equal(commands[1].contextAttachments.find((c:ContextAttachment)=>c.id==='pa-message-device').data.operationTarget, undefined);
+      assert.match(commands[1].contextAttachments.find((c:ContextAttachment)=>c.id==='pa-message-device').content, /可以继续用户已明确指定目标的任务/);
       assert.equal(s.engine.delegation.get('alice', task.id)!.instruction, '在办公室电脑打开文件并处理');
       assert.equal(s.store.all('SELECT * FROM tasks').length, 1);
     } finally { s.close(); }

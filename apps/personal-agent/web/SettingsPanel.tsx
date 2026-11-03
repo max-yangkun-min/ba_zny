@@ -1,6 +1,6 @@
 import { Button } from '@blade-hq/ui/components/button';
 import { Devices } from './Devices';
-import { ProactiveSettings } from './ProactiveSettings';
+import { AttentionSettings } from './AttentionSettings';
 import { Connectors } from './Connectors';
 import { ModelSettings } from './ModelSettings';
 import { EmailSettings } from './EmailSettings';
@@ -66,7 +66,7 @@ function AssistantPane({ accountName, isAdmin, onReset, resetBusy }: {
       <Check size={18} aria-label="已连接" />
     </div>
     {isAdmin && <ModelSettings />}
-    <ProactiveSettings isAdmin={isAdmin === true} />
+    <AttentionSettings isAdmin={isAdmin === true} />
     <h3 className="settings-group-title">关于</h3>
     <div className="settings-surface settings-about">
       <span>版本</span><span>{import.meta.env.VITE_PA_VERSION}</span>

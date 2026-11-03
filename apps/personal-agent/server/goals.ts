@@ -1,6 +1,8 @@
+import { syncGoalFallback } from './schedules.js';
+import { contextSummary } from './context-summary.js';
 import { z } from 'zod';
 import { Store, id, now } from './store.js';
-import type { Attachment, Task } from '../shared/types.js';
+import { TASK_LABELS, type Attachment, type Task } from '../shared/types.js';
 
 export const goalFields = z.object({
   title: z.string().trim().min(1).max(200),
@@ -63,11 +65,13 @@ interface GoalReferences extends Omit<z.output<typeof goalActivityInput>, 'summa
 export interface Goal extends z.output<typeof goalInput> {
   id: string; created_at: string; updated_at: string;
   continuation: GoalContinuation | null;
+  previous_continuation: GoalContinuation | null;
   last_modified_origin: 'user' | 'ai' | null;
+  last_change: { origin: GoalSource['origin']; actor: GoalSource['actor']; at: string; summary: string; beforeStatus: Goal['status'] | null; status: Goal['status'] } | null;
   summary: string | null; summary_updated_at: string | null; summary_event_sequence: number | null;
 }
 export interface GoalSource {
-  origin: 'user' | 'ai'; actor: 'user' | 'main' | 'proactive' | 'display'; conversationId: string | null;
+  origin: 'user' | 'ai'; actor: 'user' | 'main' | 'display'; conversationId: string | null;
 }
 export interface GoalEvent {
   sequence: number; goalId: string; kind: 'change' | 'activity' | 'observation' | 'action'; summary: string;
@@ -77,41 +81,106 @@ export interface GoalEvent {
   title: string | null; sources: z.output<typeof observationInput>['sources']; action: GoalAction | null;
 }
 const selectGoals = `SELECT g.id,g.title,g.description,g.deadline,g.status,g.created_at,g.updated_at,g.summary,g.summary_updated_at,g.summary_event_sequence,g.continuation,
-  (SELECT origin FROM goal_events e WHERE e.owner=g.owner AND e.goal_id=g.id AND e.kind='change' ORDER BY sequence DESC LIMIT 1) last_modified_origin FROM goals g`;
+  (SELECT origin FROM goal_events e WHERE e.owner=g.owner AND e.goal_id=g.id AND e.kind='change' ORDER BY sequence DESC LIMIT 1) last_modified_origin,
+  (SELECT json_object('origin',e.origin,'actor',e.actor,'at',e.created_at,'summary',e.summary,
+    'beforeStatus',json_extract(e.before_snapshot,'$.status'),'status',json_extract(e.after_snapshot,'$.status'))
+    FROM goal_events e WHERE e.owner=g.owner AND e.goal_id=g.id AND e.kind='change' ORDER BY sequence DESC LIMIT 1) last_change FROM goals g`;
+
+type GoalRow = Omit<Goal, 'continuation' | 'previous_continuation' | 'last_change'> & { continuation: string | null; last_change: string | null };
+const readGoal = (row: GoalRow): Goal => {
+  const continuation = row.continuation ? JSON.parse(row.continuation) as GoalContinuation : null;
+  // Status is the current decision. Earlier plans remain evidence, not pending work after a goal ends.
+  return { ...row, continuation: row.status === 'active' ? continuation : null,
+    previous_continuation: row.status === 'active' ? null : continuation,
+    last_change: row.last_change ? JSON.parse(row.last_change) as Goal['last_change'] : null };
+};
+
+const line = (value?: string | null) => value?.replace(/\s+/g, ' ').trim() || '无';
+const goalStatusLabels = { active: '进行中', paused: '已暂停', completed: '已完成', archived: '已归档' };
+export function goalSummary(goal: Goal): string[] {
+  if (goal.status !== 'active') return [`### ${line(goal.title)}（${goalStatusLabels[goal.status]}）`, `- 编号：${goal.id}`, `- 截止：${line(goal.deadline)}`];
+  return [`### ${line(goal.title)}`,
+    `- 编号：${goal.id}`, `- 说明：${line(goal.description)}`, `- 截止：${line(goal.deadline)}`,
+    `- 当前结论：${line(goal.continuation?.conclusion)}`, `- 下一步：${line(goal.continuation?.nextStep)}`,
+    `- 在等：${line(goal.continuation?.waitingFor)}`];
+}
+
+// The directory answers which goals exist; prior progress is read only with explicit historical scope.
+export function goalDirectoryEntry(goal: Goal) {
+  return { id: goal.id, title: goal.title, status: goal.status, deadline: goal.deadline, last_change: goal.last_change };
+}
+export function goalRecord(goal: Goal, scope = 'live') {
+  if (goal.status === 'active') return goal;
+  if (scope !== 'history') return goalDirectoryEntry(goal);
+  return { ...goalDirectoryEntry(goal), created_at: goal.created_at, updated_at: goal.updated_at,
+    history_before_latest_decision: { description: goal.description, summary: goal.summary, continuation: goal.previous_continuation } };
+}
 
 export class Goals {
   constructor(private store: Store) {}
+  context(owner: string) {
+    const tasks = this.store.all<Pick<Task, 'id' | 'title' | 'status' | 'goalId'>>(`SELECT t.id,t.title,t.status,t.goal_id AS goalId FROM tasks t
+      JOIN conversations c ON c.id=t.requester_conversation_id WHERE t.owner=? AND c.owner=t.owner AND c.role='main'
+      AND t.status IN ('queued','running','waiting','stopping') ORDER BY t.created_at,t.id`, owner);
+    const allGoals = this.list(owner, true);
+    const goals = allGoals.filter(goal => goal.status === 'active' || tasks.some(task => task.goalId === goal.id));
+    const work = (task: typeof tasks[number]) => `${line(task.title)}（${task.id}，${TASK_LABELS[task.status]}）`;
+    const lines = ['## 目标状态（与目标页相同）',
+      `- 关注中：${allGoals.filter(goal => goal.status === 'active').length} 个`,
+      `- 已完成：${allGoals.filter(goal => goal.status === 'completed').length} 个`,
+      `- 已暂停：${allGoals.filter(goal => goal.status === 'paused').length} 个`,
+      `- 已归档：${allGoals.filter(goal => goal.status === 'archived').length} 个`,
+      '', `## 关注中的目标与仍有在途工作的目标（${goals.length} 个）`, ''];
+    if (!goals.length) lines.push('无', '');
+    for (const goal of goals) {
+      const own = tasks.filter(task => task.goalId === goal.id);
+      lines.push(...goalSummary(goal),
+        `- 进行中的工作：${own.length ? '' : '无'}`, ...own.map(task => `  - ${work(task)}`), '');
+    }
+    const shown = new Set(goals.map(goal => goal.id));
+    const inactive = allGoals.filter(goal => !shown.has(goal.id));
+    lines.push('## 其余目标的当前状态', ...(inactive.length ? inactive.map(goal => `- ${line(goal.title)}（${goal.id}）：${goalStatusLabels[goal.status]}`) : ['无']), '');
+    const independent = tasks.filter(task => !task.goalId);
+    lines.push('## 不属于目标的工作', ...(independent.length ? independent.map(task => `- ${work(task)}`) : ['无']));
+    return { id: 'pa:current-matters', label: '当前事项', content: contextSummary(lines.join('\n'),
+      '完整目标目录用 query_work_records(kind="goals", offset=0, limit=20) 分页查询，目标详情用 kind="goal" 和目标编号查询；在途工作用 kind="directory" 查询。'), update_format: 'diff' as const };
+  }
   list(owner: string, includeArchived = false): Goal[] {
-    return this.store.all<Omit<Goal, 'continuation'> & { continuation: string | null }>(`${selectGoals} WHERE g.owner=? ${includeArchived ? '' : "AND g.status<>'archived'"} ORDER BY g.created_at,g.id`, owner).map(row => ({ ...row, continuation: row.continuation ? JSON.parse(row.continuation) as GoalContinuation : null }));
+    return this.store.all<GoalRow>(`${selectGoals} WHERE g.owner=? ${includeArchived ? '' : "AND g.status<>'archived'"} ORDER BY g.created_at,g.id`, owner).map(readGoal);
   }
   get(owner: string, goalId: string): Goal {
-    const goal = this.store.get<Omit<Goal, 'continuation'> & { continuation: string | null }>(`${selectGoals} WHERE g.owner=? AND g.id=?`, owner, goalId);
+    const goal = this.store.get<GoalRow>(`${selectGoals} WHERE g.owner=? AND g.id=?`, owner, goalId);
     if (!goal) throw new Error('目标不存在');
-    return { ...goal, continuation: goal.continuation ? JSON.parse(goal.continuation) as GoalContinuation : null };
+    return readGoal(goal);
   }
   continue(owner: string, goalId: string, value: z.input<typeof goalContinuation>) {
-    if (this.get(owner, goalId).status !== 'active') throw new Error('目标已暂停或结束，无需新增检查');
+    this.get(owner, goalId);
     const input = goalContinuation.parse(value);
     if (input.actionId && this.action(owner, input.actionId).goal_id !== goalId) throw new Error('关联行动不属于当前目标');
     this.store.run('UPDATE goals SET continuation=? WHERE owner=? AND id=?', JSON.stringify({ ...input, checkedAt: now() }), owner, goalId);
+    syncGoalFallback(this.store, owner, goalId, this.get(owner, goalId).status === 'active' && !input.waitingFor);
     this.store.event(owner, 'goals');
     return this.get(owner, goalId);
   }
   // Tool mutations share one transaction with their audit and idempotency receipt.
-  create(owner: string, value: z.input<typeof goalInput>, source: GoalSource, reason: string) {
+  create(owner: string, value: z.input<typeof goalInput>, source: GoalSource, reason: string): Goal {
+    if (!this.store.inTransaction) return this.store.transaction(() => this.create(owner, value, source, reason));
     const input = goalInput.parse(value), goalId = id(), stamp = now();
     z.string().trim().min(1).max(4000).parse(reason);
     this.store.run('INSERT INTO goals(id,owner,title,description,deadline,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)', goalId, owner, input.title, input.description, input.deadline, input.status, stamp, stamp);
     this.record(owner, goalId, 'change', source, reason, null, input);
+    syncGoalFallback(this.store, owner, goalId, input.status === 'active');
     return this.get(owner, goalId);
   }
-  update(owner: string, goalId: string, patch: z.input<typeof goalUpdateInput>, source: GoalSource, reason: string) {
+  update(owner: string, goalId: string, patch: z.input<typeof goalUpdateInput>, source: GoalSource, reason: string): Goal {
+    if (!this.store.inTransaction) return this.store.transaction(() => this.update(owner, goalId, patch, source, reason));
     z.string().trim().min(1).max(4000).parse(reason);
     const old = this.get(owner, goalId), before = goalFields.parse(old);
     const input = goalInput.parse({ ...old, ...goalUpdateInput.parse(patch) });
     if (JSON.stringify(before) === JSON.stringify(input)) return old;
     this.store.run('UPDATE goals SET title=?,description=?,deadline=?,status=?,updated_at=? WHERE owner=? AND id=?', input.title, input.description, input.deadline, input.status, now(), owner, goalId);
     this.record(owner, goalId, 'change', source, reason, before, input);
+    syncGoalFallback(this.store, owner, goalId, input.status === 'active' && !old.continuation?.waitingFor);
     return this.get(owner, goalId);
   }
   log(owner: string, goalId: string, value: z.input<typeof goalActivityInput>, source: GoalSource) {
@@ -138,7 +207,7 @@ export class Goals {
   observe(owner: string, goalId: string, value: z.input<typeof observationInput>, conversationId: string) {
     if (this.get(owner, goalId).status !== 'active') throw new Error('目标已暂停或结束，无需新增观察');
     const input = observationInput.parse(value);
-    const event = this.record(owner, goalId, 'observation', { origin: 'ai', actor: 'proactive', conversationId }, input.summary, null, null,
+    const event = this.record(owner, goalId, 'observation', { origin: 'ai', actor: 'main', conversationId }, input.summary, null, null,
       { taskIds: [], messageSequences: [], fileIds: [], title: input.title, sources: input.sources });
     if (input.currentSummary) this.summarize(owner, goalId, input.currentSummary, event.sequence);
     return event;
@@ -148,7 +217,7 @@ export class Goals {
     if (observationSequence !== undefined && !this.store.get("SELECT sequence FROM goal_events WHERE owner=? AND goal_id=? AND sequence=? AND kind='observation'", owner, goalId, observationSequence)) throw new Error('来源观察不属于当前目标');
     const actionId = id();
     const at = now();
-    this.store.run('INSERT INTO goal_actions(id,owner,goal_id,observation_sequence,instruction,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', actionId, owner, goalId, observationSequence ?? null, z.string().trim().min(1).max(16000).parse(instruction), at, at);
+    this.store.run('INSERT INTO goal_actions(id,owner,goal_id,observation_sequence,instruction,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', actionId, owner, goalId, observationSequence ?? null, z.string().trim().min(1).max(64000).parse(instruction), at, at);
     return this.action(owner, actionId);
   }
   action(owner: string, actionId: string): GoalAction {
@@ -179,6 +248,9 @@ export class Goals {
     if (action.status === 'dismissed') throw new Error('已不采纳的行动不能安排执行');
     const task = this.store.task(owner, taskId);
     if (!task) throw new Error('关联任务不存在');
+    if (task.goalId && task.goalId !== action.goal_id) throw new Error('工作属于其他目标');
+    this.store.run('UPDATE tasks SET goal_id=? WHERE owner=? AND id=?', action.goal_id, owner, taskId);
+    task.goalId = action.goal_id;
     const generation = this.store.get<{ generation: number }>('SELECT generation FROM tasks WHERE owner=? AND id=?', owner, taskId)!.generation;
     const messageAfter = this.store.get<{ n: number }>('SELECT coalesce(max(sequence),0) n FROM messages WHERE owner=?', owner)!.n;
     const snapshot: ActionAttempt = { task, generation, result: null, finishedAt: null, messageSequences: [], fileIds: [] };
@@ -236,7 +308,12 @@ export class Goals {
     const rows = this.store.all<{ file_id: string }>(`SELECT r.value file_id FROM goal_events e,json_each(e.refs,'$.fileIds') r WHERE e.owner=? AND e.goal_id=?
       UNION SELECT r.value FROM goal_actions a,json_each(a.refs,'$.fileIds') r WHERE a.owner=? AND a.goal_id=? AND a.event_sequence IS NOT NULL
       UNION SELECT r.value FROM goal_action_tasks t JOIN goal_actions a ON a.id=t.action_id JOIN json_each(t.snapshot,'$.fileIds') r
-        WHERE a.owner=? AND a.goal_id=? AND a.event_sequence IS NOT NULL`, owner, goalId, owner, goalId, owner, goalId);
+        WHERE a.owner=? AND a.goal_id=? AND a.event_sequence IS NOT NULL
+      UNION SELECT json_extract(f.value,'$.id') FROM activity_publications p JOIN messages m ON m.id=p.message_id
+        JOIN commands c ON c.id=p.command_id JOIN json_each(m.attachments) f
+        WHERE p.owner=? AND (json_extract(c.payload,'$.goalId')=? OR (
+          EXISTS(SELECT 1 FROM activity_runs r JOIN tasks t ON t.id=r.task_id WHERE r.activity_id=p.activity_id AND t.goal_id=?)
+          AND NOT EXISTS(SELECT 1 FROM activity_runs r JOIN tasks t ON t.id=r.task_id WHERE r.activity_id=p.activity_id AND t.goal_id IS NOT ?)))`, owner, goalId, owner, goalId, owner, goalId, owner, goalId, goalId, goalId);
     return rows.flatMap(row => this.store.file(owner, row.file_id) ?? []);
   }
   private record(owner: string, goalId: string, kind: GoalEvent['kind'], source: GoalSource, summary: string, before: GoalEvent['before'], after: GoalEvent['after'], references: GoalReferences = { taskIds: [], messageSequences: [], fileIds: [] }) {
@@ -244,6 +321,7 @@ export class Goals {
     const origin = source.actor === 'user' ? 'user' : source.actor === 'main' ? source.origin : 'ai';
     const result = this.store.run('INSERT INTO goal_events(owner,goal_id,kind,origin,actor,conversation_id,summary,before_snapshot,after_snapshot,refs,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', owner, goalId, kind, origin, source.actor, source.conversationId, text, before ? JSON.stringify(before) : null, after ? JSON.stringify(after) : null, JSON.stringify(references), now());
     const sequence = Number(result.lastInsertRowid);
+    if (kind === 'change' && source.actor === 'user') this.store.uiEvents.record(owner, null, { goalEvent: sequence });
     if (kind === 'change') this.store.work.record(owner, `goal:${goalId}`, 'goal', { goalId, title: after!.title, status: after!.status, origin, summary: text, before, after, eventSequence: sequence });
     this.store.event(owner, 'goals');
     return { sequence };

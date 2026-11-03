@@ -172,9 +172,8 @@ test('用户输入直接 steer 已知或无账本后台执行，旧回执和运�
   }
 });
 
-test('主助手事件无视过期运行、等待与压缩状态直接 steer，旧回执不挡住发送且重试复用请求', async () => {
+test('主助手用户输入在原生等待与压缩期间可继续，旧回执不挡住发送且重试复用请求', async () => {
   for (const blocked of [
-    { status: 'running', isStreaming: true },
     { status: 'waiting_for_input', isStreaming: false },
     { status: 'completed', isStreaming: false, activeCompaction: { runId: 'old-compaction' } },
     { status: 'completed', isStreaming: false, compactionPending: true },
@@ -182,7 +181,7 @@ test('主助手事件无视过期运行、等待与压缩状态直接 steer，�
     const s = setup(); try {
       const receipt = s.store.command('alice', s.main.id, 'result', { content: '旧回执', prepared: { requestId: 'old-receipt' } });
       s.store.run("UPDATE commands SET status='uncertain' WHERE id=?", receipt);
-      const commandId = s.store.command('alice', s.main.id, 'instruction', { content: '汪从武说：hi', pushSource: '运维Agent' });
+      const commandId = s.store.command('alice', s.main.id, 'user', { content: '汪从武说：hi', pushSource: '运维Agent' });
       const requests: unknown[] = [];
       let prepares = 0;
       const state = { ...blocked, messages: [], askAnswers: {}, queue: { items: [] } };
@@ -202,9 +201,13 @@ test('主助手事件无视过期运行、等待与压缩状态直接 steer，�
       s.engine.blade.connect = async () => session as unknown as AgentSession;
       s.engine.blade.ensureConfiguration = async () => { assert.fail('缓存状态不应阻塞 steer'); };
       const process = () => (s.engine as unknown as { process(conversation: ConversationRow): Promise<void> }).process(s.store.conversation(s.main.id)!);
+      const boardGoal = s.engine.goals.create('alice',{title:'说明会'},{actor:'user',origin:'user',conversationId:null},'用户要求');
       await assert.rejects(process(), /接收结果未知/);
       const frozen = JSON.parse(s.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', commandId)!.payload).prepared;
       assert.equal(frozen.options.queueWhenRunning, false);
+      const frozenBoard = frozen.options.contextAttachments.find((item:{id:string})=>item.id==='pa:current-matters').content;
+      s.store.run("UPDATE goals SET status='paused' WHERE id=?",boardGoal.id);
+      assert.notEqual(s.engine.goals.context('alice').content,frozenBoard);
       await process();
       assert.equal(prepares, 1);
       assert.deepEqual(requests, [frozen, frozen]);
@@ -396,18 +399,6 @@ test('标题格式不完整时不隐藏真实请求，结束标题命令并保�
 });
 
 
-test('工具中唤醒调度不会把独立后台事件归入调用工具的活动', () => {
-  const s = setup(); try {
-    const a = s.input('前台活动');
-    s.engine.proactive.tick = owner => { if (owner === 'alice') s.store.command(owner, s.main.id, 'instruction', { content: '独立后台事件' }); };
-    (s.engine as any).process = async () => {};
-    s.store.ledger.source.run(a, () => Engine.prototype.wake.call(s.engine));
-    const command = s.store.get<{ id: string }>("SELECT id FROM commands WHERE kind='instruction' ORDER BY rowid DESC LIMIT 1")!;
-    assert.notEqual(s.store.ledger.run(command.id)!.activity_id, a.activityId);
-  } finally { s.close(); }
-});
-
-
 test('活动目录在完整账本中过滤和分页，快照仍只取最近 100 项', () => {
   const s = setup(); try {
     const old = s.input('最早的无人机报告');
@@ -563,3 +554,40 @@ test('没有工具回调时先恢复所有消费关系，最终输出只结算�
 });
 
 function completion(result: unknown) { return { choices: [{ message: { tool_calls: [{ function: { name: 'record_activity_title', arguments: JSON.stringify(result) } }] } }] }; }
+
+test('运行中追加 worker 要求直接 steer，旧 generation 结算不覆盖新结果',async()=>{
+ const s=setup();try{
+  const source=s.input('原设计');const task=s.store.ledger.source.run(source,()=>s.engine.delegation.delegate('alice',{title:'界面布局',instruction:'原设计'}));
+  const worker=s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?',task.id)!;s.store.run('UPDATE conversations SET ba_id=? WHERE id=?','worker-ba',worker.id);
+  const original=s.store.get<{id:string}>('SELECT id FROM commands WHERE conversation_id=?',worker.id)!;s.store.ledger.prepare(original.id,'worker-original');s.store.ledger.bind(worker.id,'shared-worker-run','worker-original');s.store.run("UPDATE commands SET status='sent',payload=json_set(payload,'$.prepared',json(?)) WHERE id=?",JSON.stringify({requestId:'worker-original'}),original.id);
+  s.store.ledger.source.run(s.input('保留资料修改布局'),()=>s.engine.delegation.append('alice',task.id,'保留资料修改布局'));
+  const calls:string[]=[];const state={isStreaming:true,status:'running',messages:[],askAnswers:{},queue:{items:[]}};
+  const session={getState:()=>state,prepareSend:(content:string,options:Record<string,unknown>)=>{assert.equal(options.queueWhenRunning,false);return{sessionId:'worker-ba',requestId:'worker-appended',content,options}},getDelivery:async()=>({status:'accepted',queueStatus:'consumed',executionId:'shared-worker-run'}),sendPrepared:async(request:{requestId:string})=>{calls.push(request.requestId);return{status:'accepted',queueStatus:'consumed',executionId:'shared-worker-run'}}};
+  s.engine.blade.connect=async()=>session as unknown as AgentSession;s.engine.blade.ensureConfiguration=async()=>assert.fail('运行中的追加直接进入原执行');s.engine.blade.client=()=>({sessions:{getRunResult:async()=>null}})as any;
+  await (s.engine as any).process(s.store.conversation(worker.id));assert.deepEqual(calls,['worker-appended']);assert.equal(s.store.ledger.run(original.id)!.status,'steered');
+  const next=s.store.get<{id:string}>('SELECT id FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1',worker.id)!;
+  const end:LedgerEntry[]=[{kind:'run_end',run_id:'shared-worker-run',status:'completed',structured_result:{result:'保留资料的新布局',err_msg:''}}];s.store.ledger.finish(original.id,'shared-worker-run',end);await s.reconcile(worker,state);assert.equal(s.store.task('alice',task.id)!.status,'running');
+  const oldReceipt=JSON.parse(s.store.get<{payload:string}>("SELECT payload FROM commands WHERE kind='result' ORDER BY rowid DESC LIMIT 1")!.payload).contextAttachments[0];
+  assert.equal(oldReceipt.data.generation,1);assert.equal(oldReceipt.data.currentGeneration,2);assert.equal(oldReceipt.data.superseded,true);assert.equal(oldReceipt.data.taskStatus,'running');
+  assert.match(oldReceipt.content,/旧轮次结束不表示整个任务被停止/);assert.doesNotMatch(oldReceipt.content,/未通过 submit_result/);
+  s.store.ledger.finish(next.id,'shared-worker-run',end);await s.reconcile(worker);assert.equal(s.store.ledger.run(original.id)!.output,'');assert.equal(s.store.ledger.run(next.id)!.output,'保留资料的新布局');assert.equal(s.store.task('alice',task.id)!.status,'succeeded');
+  const latestReceipt=JSON.parse(s.store.get<{payload:string}>("SELECT payload FROM commands WHERE kind='result' ORDER BY rowid DESC LIMIT 1")!.payload).contextAttachments[0];assert.equal(latestReceipt.data.superseded,false);assert.equal(latestReceipt.data.taskStatus,'succeeded');assert.equal(latestReceipt.data.generation,2);
+  assert.equal(s.engine.delegation.stop('alice',task.id).status,'succeeded','结束目标不改写已完成工作的事实');
+ }finally{s.close();}
+});
+
+test('目录分别提供工作记录与执行任务引用，可据任务引用读取并追加原工作', async () => {
+  const s=setup();try{
+    const source=s.input('把账本放左边、聊天放右边');
+    const task=s.store.ledger.source.run(source,()=>s.engine.delegation.delegate('alice',{title:'调整账本布局',instruction:'左账右聊'}));
+    const legacyId=crypto.randomUUID();s.store.run('INSERT INTO work_activities VALUES(?,?,?,?,?,?,?,?)',legacyId,'alice','旧工作记录','', 'running',JSON.stringify({taskIds:[task.id],messageSequences:[],stepIds:[],fileIds:[]}),new Date().toISOString(),new Date().toISOString());
+    const tool=conversationTools(s.engine,s.main).find(t=>t.name==='query_work_records')!;
+    const call=(args:Record<string,unknown>)=>tool.handler(args,{sessionId:'main-ba',requestId:source.requestId,executionId:source.executionId,signal:new AbortController().signal});
+    const output=await call({kind:'directory',offset:0,limit:20,query:''});const text=(output.content[0] as {text:string}).text;
+    assert.match(text,new RegExp(`activityId=${source.activityId}`));assert.match(text,new RegExp(`activityId=${legacyId}`));
+    assert.equal(text.split(`taskIds=["${task.id}"]`).length-1,2);
+    const inspected=await call({kind:'task',id:task.id,offset:0,limit:20,query:''});assert.equal(JSON.parse((inspected.content[0] as {text:string}).text).task.id,task.id);
+    s.store.ledger.source.run(source,()=>s.engine.delegation.append('alice',task.id,'只要简单左右布局'));
+    assert.equal(s.store.tasks('alice').length,1);assert.equal(s.store.get<{generation:number}>('SELECT generation FROM tasks WHERE id=?',task.id)!.generation,2);
+  }finally{s.close();}
+});

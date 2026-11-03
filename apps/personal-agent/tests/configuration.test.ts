@@ -1,3 +1,4 @@
+import { MANAGEMENT_DISABLED_TOOLS } from '../server/config.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -57,10 +58,10 @@ test('旧会话完整升级且并发、同版本与重启不重复提交，绑�
     const request = s.requests[0];
     assert.equal(request.biz_role_id, 'main');
     assert.deepEqual(request.mcp_sources[0].include_tools, [...MAIN_TOOLS]);
-    assert.equal(request.mcp_sources[0].exposure, 'lazy');
-    assert.deepEqual(request.mcp_sources[0].eager_tools, MAIN_TOOLS.filter(name => !name.startsWith('goal_') && !name.startsWith('mod_')));
+    assert.equal(request.mcp_sources[0].exposure, 'eager');
+    assert.equal(request.mcp_sources[0].eager_tools, undefined);
     assert.equal(request.memory_enabled, false); assert.equal(request.skip_confirmations, true);
-    assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run']);
+    assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run', ...MANAGEMENT_DISABLED_TOOLS]);
     assert.ok(s.requests[0].session_solution_files.some((f: any) => f.path === 'roles/worker/AGENTS.md.j2'));
     assert.equal(await s.runtime.ensureConfiguration(s.conversation), true);
     const restarted = new BladeRuntime(s.store, s.config, () => {}); restarted.client = () => s.client;
@@ -101,7 +102,7 @@ test('BA 提交成功但回执丢失后查询确认，不重复上传、升级�
   } finally { s.close(); }
 });
 
-test('worker 追加复用会话；升级失败或忙碌时指令保持 pending，成功后只发送一次', async () => {
+test('worker 追加复用会话：空闲升级失败时保留输入，运行中的追加直接 steer', async () => {
   const s = setup();
   try {
     const engine = new Engine(s.store, s.config); engine.wake = () => {};
@@ -112,7 +113,7 @@ test('worker 追加复用会话；升级失败或忙碌时指令保持 pending�
     s.store.setTask('alice', task.id, 'succeeded');
     engine.delegation.append('alice', task.id, '追加');
     let sent = 0;
-    let runtimeBusy = true;
+    let runtimeBusy = false;
     const session = { dispose: () => {}, getState: () => ({ status: runtimeBusy ? 'running' : 'completed', isStreaming: runtimeBusy, queue: { items: [] }, messages: [] }), prepareSend: (content: string, options: object) => ({ sessionId: "worker-ba", requestId: crypto.randomUUID(), content, options }), getDelivery: async () => ({ status: 'unknown' }),
       sendPrepared: async (request: any) => { assert.equal(request.options.headless, true); sent++; return { status: "accepted", requestId: request.requestId }; } };
     engine.blade.connect = (async () => session) as any;
@@ -128,6 +129,7 @@ test('worker 追加复用会话；升级失败或忙碌时指令保持 pending�
     assert.deepEqual(s.requests.at(-1).mcp_sources[0].include_tools, [...WORKER_TOOLS]);
     assert.equal(s.store.conversation(worker.id)!.ba_id, 'worker-ba');
     assert.equal(s.store.tasks('alice').length, 1);
+    runtimeBusy=true;s.running(true);engine.delegation.append('alice',task.id,'立即纠正运行中的要求');await process();assert.equal(sent,2);
   } finally { s.close(); }
 });
 
@@ -215,22 +217,6 @@ test(`已识别的 ${kind} 错误停止方案重试，手动恢复沿用原 prep
 });
 }
 
-test('主动会话使用独立角色与业务工具，通用工具和连接器沿用主助手能力', async () => {
-  const s = setup();
-  try {
-    const conversation = s.store.createConversation('alice', '主动助理', null, 'proactive');
-    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'proactive-ba', conversation.id);
-    assert.equal(await s.runtime.ensureConfiguration(s.store.conversation(conversation.id)!), true);
-    const request = s.requests.at(-1);
-    assert.equal(request.biz_role_id, 'proactive');
-    assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run', 'builtin:AskUserQuestion']);
-    assert.deepEqual(request.mcp_sources[0].include_tools, ['query_work_records', 'goal_list', 'goal_get', 'goal_timeline', 'goal_check', 'goal_actions', 'goal_observe', 'send_to_main']);
-    assert.equal(request.mcp_sources[0].exposure, 'lazy');
-    assert.deepEqual(request.mcp_sources[0].eager_tools, ['query_work_records', 'send_to_main']);
-    assert.ok(s.requests.at(-1).session_solution_files.some((file: any) => file.path === 'roles/proactive/AGENTS.md.j2'));
-  } finally { s.close(); }
-});
-
 test('仅主助手启用原生提问，执行任务和内部会话保持无人值守配置', async () => {
   const s = setup();
   const engine = new Engine(s.store, s.config);
@@ -239,8 +225,7 @@ test('仅主助手启用原生提问，执行任务和内部会话保持无人�
     const task = engine.delegation.delegate('alice', { title: '后台执行', instruction: '完成汇报材料' });
     const worker = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', task.id)!;
     const display = s.store.createConversation('alice', '工作整理', null, 'display');
-    const proactive = s.store.createConversation('alice', '主动助理', null, 'proactive');
-    for (const conversation of [s.conversation, worker, display, proactive]) {
+    for (const conversation of [s.conversation, worker, display]) {
       s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', `ba-${conversation.role}`, conversation.id);
       assert.equal(await s.runtime.ensureConfiguration(s.store.conversation(conversation.id)!), true);
       const request = s.requests.at(-1);

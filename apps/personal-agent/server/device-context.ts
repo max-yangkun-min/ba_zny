@@ -21,7 +21,7 @@ export async function deviceContext(client: Pick<BladeClient, 'computers'>, devi
     const target: MessageOperationTarget = selection.kind === 'sandbox' ? { kind: 'sandbox', label: '沙盒工作区' }
       : { kind: selection.kind, label: computer?.label || computer?.hostname || device?.hostname || '这台电脑', ...(computer ? { computerId: computer.id, os: computer.os } : {}) };
     return {
-      id: DEVICE_CONTEXT_ID, label: '本条消息的来源与操作位置', update_format: 'snapshot',
+      id: DEVICE_CONTEXT_ID, label: '本条消息的来源与操作位置', update_format: 'diff',
       content: JSON.stringify({ source: device ? { client: 'desktop', ...device } : { client: 'web' }, operationTarget: target,
         computer: computer ? { id: computer.id, label: target.label, online: computer.online } : null,
         guidance: selection.kind === 'sandbox' ? '本条消息明确选择沙盒工作区。使用沙盒文件和应用，不访问本机或其他电脑；沙盒不能打开用户 Windows 上的应用。文字与位置冲突时先澄清。'
@@ -30,7 +30,7 @@ export async function deviceContext(client: Pick<BladeClient, 'computers'>, devi
       data: { client: device ? 'desktop' : 'web', ...(device ?? {}), operationTarget: target, computer: computer ? { id: computer.id, label: target.label, online: computer.online } : null },
     };
   }
-  if (!device) return { id: DEVICE_CONTEXT_ID, label: '本条消息的设备', update_format: 'snapshot', content: '本条消息来自网页，未提供来源电脑；不能据此推断“这台电脑”的身份，但可以继续用户已明确指定目标的任务。', data: { client: 'web' } };
+  if (!device) return { id: DEVICE_CONTEXT_ID, label: '本条消息的设备', update_format: 'diff', content: '本条消息来自网页，未提供来源电脑；不能据此推断“这台电脑”的身份，但可以继续用户已明确指定目标的任务。', data: { client: 'web' } };
   let matches: AccountComputer[];
   try {
     matches = (await client.computers.listAccount()).computers.filter(c => c.hostname === device.hostname && c.os === device.os);
@@ -38,7 +38,7 @@ export async function deviceContext(client: Pick<BladeClient, 'computers'>, devi
   const computer = matches.length === 1 ? matches[0] : undefined;
   const target = computer ? { id: computer.id, label: computer.label || device.hostname, online: computer.online } : null;
   return {
-    id: DEVICE_CONTEXT_ID, label: '本条消息的设备', update_format: 'snapshot',
+    id: DEVICE_CONTEXT_ID, label: '本条消息的设备', update_format: 'diff',
     content: JSON.stringify({ client: 'desktop', ...device, computer: target,
       guidance: computer ? '来源电脑用于解释“这台电脑”；用户明确指定的任务目标优先，后续追问可延续该目标。' : '来源电脑尚未唯一匹配，不能据此确定电脑 ID；不影响继续用户已明确指定目标的任务。' }),
     data: { client: 'desktop', ...device, computer: target },

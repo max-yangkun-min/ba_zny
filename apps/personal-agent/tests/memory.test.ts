@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { Store } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 import { conversationTools } from '../server/tools.js';
-import { memoryContext } from '../server/memory.js';
 import { describeActivity } from '../server/activity.js';
 import type { SessionState } from '@blade-hq/agent-client';
 import { TEST_BA_URL, testConfig } from './support.js';
@@ -33,23 +32,23 @@ function setup() {
 test('持久记忆隔离、码点容量、冲突与事务失败保留旧正文和来源', () => {
   const s = setup(); try {
     const a = s.input('我喜欢茶，也喜欢猫');
-    s.store.replaceMemory('alice', s.main.id, a.commandId, 0, '😀'.repeat(2000));
-    assert.equal(s.store.memory('bob').body, '');
-    assert.throws(() => s.store.replaceMemory('bob', s.main.id, a.commandId, 0, '泄露'));
-    assert.throws(() => s.store.replaceMemory('alice', s.main.id, a.commandId, 1, '😀'.repeat(2001)));
-    assert.equal([...s.store.memory('alice').body].length, 2000);
+    s.store.memory.replace('alice', s.main.id, a.commandId, 0, '😀'.repeat(2000));
+    assert.equal(s.store.memory.read('bob').body, '');
+    assert.throws(() => s.store.memory.replace('bob', s.main.id, a.commandId, 0, '泄露'));
+    assert.throws(() => s.store.memory.replace('alice', s.main.id, a.commandId, 1, '😀'.repeat(2001)));
+    assert.equal([...s.store.memory.read('alice').body].length, 2000);
     const b = s.input('现在更喜欢咖啡');
-    s.store.replaceMemory('alice', s.main.id, b.commandId, 1, '喜欢咖啡；喜欢猫');
-    assert.throws(() => s.store.replaceMemory('alice', s.main.id, a.commandId, 2, '喜欢茶'));
-    assert.throws(() => s.store.replaceMemory('alice', s.main.id, b.commandId, 1, '过期'));
+    s.store.memory.replace('alice', s.main.id, b.commandId, 1, '喜欢咖啡；喜欢猫');
+    assert.throws(() => s.store.memory.replace('alice', s.main.id, a.commandId, 2, '喜欢茶'));
+    assert.throws(() => s.store.memory.replace('alice', s.main.id, b.commandId, 1, '过期'));
     const receipt = s.input('内部结果', 'result');
-    assert.throws(() => s.store.replaceMemory('alice', s.main.id, receipt.commandId, 2, '内部结果'));
+    assert.throws(() => s.store.memory.replace('alice', s.main.id, receipt.commandId, 2, '内部结果'));
     s.store.db.exec("CREATE TRIGGER memory_failure BEFORE UPDATE ON user_memory BEGIN SELECT RAISE(ABORT,'injected'); END");
-    assert.throws(() => s.store.replaceMemory('alice', s.main.id, b.commandId, 2, ''));
-    assert.equal(s.store.memory('alice').body, '喜欢咖啡；喜欢猫');
-    assert.equal(JSON.parse(s.store.memory('alice').sources)[1].text, '现在更喜欢咖啡');
-    assert.equal(memoryContext(s.store, 'alice').update_format, 'snapshot');
-    assert.ok(memoryContext(s.store, 'bob').content.length > 0);
+    assert.throws(() => s.store.memory.replace('alice', s.main.id, b.commandId, 2, ''));
+    assert.equal(s.store.memory.read('alice').body, '喜欢咖啡；喜欢猫');
+    assert.equal(JSON.parse(s.store.memory.read('alice').sources)[1].text, '现在更喜欢咖啡');
+    assert.equal(s.store.memory.context('alice').update_format, 'diff');
+    assert.ok(s.store.memory.context('bob').content.length > 0);
   } finally { s.close(); }
 });
 
@@ -61,10 +60,10 @@ test('main 工具绑定当前输入、幂等、失败静默且历史/实时投�
     const args = { requestId: 'memory-first', revision: 0, body: '喜欢茶' };
     await tool.handler(args, source);
     await tool.handler(args, source);
-    assert.equal(s.store.memory('alice').revision, 1);
+    assert.equal(s.store.memory.read('alice').revision, 1);
     const fail = await tool.handler({ ...args, requestId: 'memory-failed' }, source);
     assert.equal(fail.isError, undefined);
-    assert.equal(s.store.memory('alice').revision, 1);
+    assert.equal(s.store.memory.read('alice').revision, 1);
     const call = { id: 'internal-memory', function: { name: 'mcp_personal-assistant__memory_replace', arguments: JSON.stringify(args) } };
     s.store.ledger.finish(source.commandId, source.executionId, [
       { kind: 'message', input_run_id: source.executionId, input_request_id: source.requestId, message: { tool_calls: [call] } },
@@ -95,7 +94,7 @@ test('main 工具绑定当前输入、幂等、失败静默且历史/实时投�
 test('新输入取当前快照；可靠投递重试不改变已冻结快照，读取失败不阻断发送', async () => {
   const s = setup(); try {
     const source = s.input('喜欢茶');
-    s.store.replaceMemory('alice', s.main.id, source.commandId, 0, '喜欢茶');
+    s.store.memory.replace('alice', s.main.id, source.commandId, 0, '喜欢茶');
     s.store.run("UPDATE commands SET status='sent' WHERE id=?", source.commandId);
     s.store.run("UPDATE activity_runs SET status='completed' WHERE command_id=?", source.commandId);
     s.engine.blade.needsConfigurationSync = () => false;
@@ -115,7 +114,7 @@ test('新输入取当前快照；可靠投递重试不改变已冻结快照，�
     await process().catch(() => {});
     const frozen = JSON.stringify(sent);
     assert.match(frozen, /喜欢茶/);
-    s.store.replaceMemory('alice', s.main.id, source.commandId, 1, '喜欢咖啡');
+    s.store.memory.replace('alice', s.main.id, source.commandId, 1, '喜欢咖啡');
     reject = false;
     await process();
     assert.equal(JSON.stringify(sent), frozen);
@@ -127,7 +126,7 @@ test('新输入取当前快照；可靠投递重试不改变已冻结快照，�
     assert.doesNotMatch(JSON.stringify(sent), /喜欢茶/);
     s.store.run("UPDATE activity_runs SET status='completed'");
     s.store.command('alice', s.main.id, 'user', { content: '读取失败仍继续' });
-    s.store.memory = () => { throw new Error('injected read failure'); };
+    s.store.memory.read = () => { throw new Error('injected read failure'); };
     await process();
     assert.match(JSON.stringify(sent), /读取失败仍继续/);
   } finally { s.close(); }

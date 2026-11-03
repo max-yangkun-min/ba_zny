@@ -116,3 +116,68 @@ func TestTextAttachmentsUseSessionProjectionAndRestoreBaseline(t *testing.T) {
 		t.Fatal("missing baseline restored as patch")
 	}
 }
+
+func TestContinuationAttachmentsOverrideFrozenBatch(t *testing.T) {
+	var frozen []serverapi.Atom
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var lookup serverapi.Lookup
+		if err := json.NewDecoder(r.Body).Decode(&lookup); err != nil {
+			t.Error(err)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"spec": lookup.Input, "atoms": frozen, "contexts_frozen": true})
+	}))
+	defer endpoint.Close()
+	client, err := serverapi.New(endpoint.URL, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepare := func(content string) []serverapi.Atom {
+		input, _ := json.Marshal(map[string]any{"start_reason": "ask-user-resume", "context_attachments": []any{
+			map[string]any{"id": "events", "content": content, "update_format": "snapshot"},
+		}})
+		result, err := client.PrepareRun(context.Background(), serverapi.Lookup{Input: input, Resume: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Atoms
+	}
+	old := prepare("用户完成报销")
+	for _, atom := range old {
+		if atom.Status == "present" {
+			frozen = append(frozen, atom)
+		}
+	}
+	frozen = append(frozen, serverapi.Atom{Name: "profile", Order: 10, Status: "present", UpdateFormat: "snapshot", Value: &serverapi.ContextValue{
+		Content: "用户背景", Source: map[string]any{"kind": "profile", "key": "user", "form": "snapshot", "version": 1},
+	}})
+	history := sessions.History{}
+	appendProjection := func(atoms []serverapi.Atom, want int) {
+		t.Helper()
+		records, err := projector.Project(atoms, history)
+		if err != nil || len(records) != want {
+			t.Fatalf("records=%+v, want %d, err=%v", records, want, err)
+		}
+		for _, record := range records {
+			record.ParentID = history.ActiveBranch
+			history.Entries = append(history.Entries, record)
+			history.ActiveBranch = record.ID
+		}
+	}
+	appendProjection(old, 1)
+	current := prepare("用户暂停水费")
+	count := 0
+	for _, atom := range current {
+		if atom.Name == "application-text:events" {
+			count++
+			if atom.Value.Content != "用户暂停水费" {
+				t.Fatalf("continuation kept stale batch: %+v", atom)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("same contribution supplied %d times", count)
+	}
+	appendProjection(current, 2) // Keep the unrelated frozen profile alongside the new batch.
+	appendProjection(current, 0) // Retrying this prepared answer must not replay either batch.
+}

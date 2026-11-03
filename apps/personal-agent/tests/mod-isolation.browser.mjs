@@ -31,8 +31,8 @@ createRoot(document.getElementById('root')).render(React.createElement(Fixture))
   server.middlewares.use('/__mod-switcher',async(_req,res)=>{
     res.setHeader('Content-Type','text/html');
     res.end(await server.transformIndexHtml('/__mod-switcher',`<html><body><div id="root"></div><script type="module">
-import React from 'react';import{createRoot}from'react-dom/client';import{QueryClient,QueryClientProvider}from'@tanstack/react-query';import{ModSwitchProvider,ModSwitcher}from'/web/ModSwitcher.tsx';import{Modal}from'/web/Modal.tsx';import{LayoutProvider}from'/web/LayoutSlots.tsx';
-function Fixture(){const[selected,select]=React.useState(),[dialog,setDialog]=React.useState(false);return React.createElement(ModSwitchProvider,{currentId:selected?.id,select},React.createElement(LayoutProvider,{enabled:true},React.createElement(ModSwitcher),React.createElement('p',{id:'selected'},selected?.config.name??'默认助手'),React.createElement('iframe',{title:'外部画布',srcDoc:'<p>点击画布</p><input aria-label=画布输入>'}),React.createElement('button',{onClick:()=>document.getElementById('root').requestFullscreen()},'全屏'),React.createElement('button',{onClick:()=>setDialog(true)},'打开弹窗'),dialog&&React.createElement(Modal,{title:'测试弹窗',onClose:()=>setDialog(false)},'内容')));}
+import React from 'react';import{createRoot}from'react-dom/client';import{QueryClient,QueryClientProvider}from'@tanstack/react-query';import{ModSwitchProvider,ModSwitcher}from'/web/ModSwitcher.tsx';import{Modal}from'/web/Modal.tsx';import{LayoutProvider}from'/web/LayoutSlots.tsx';import'/web/styles.css';
+function Fixture(){const[selected,select]=React.useState(),[dialog,setDialog]=React.useState(false),[locked,setLocked]=React.useState(false);return React.createElement(ModSwitchProvider,{currentId:selected?.id,select},React.createElement(LayoutProvider,{enabled:true},React.createElement(ModSwitcher),React.createElement('p',{id:'selected'},selected?.config.name??'默认助手'),React.createElement('iframe',{title:'外部画布',srcDoc:'<p>点击画布</p><input aria-label=画布输入>'}),React.createElement('button',{onClick:()=>document.getElementById('root').requestFullscreen()},'全屏'),React.createElement('section',{className:'mod-workspace','data-theme':selected?.config.theme},React.createElement('button',{onClick:()=>{setLocked(false);setDialog(true)}},'打开弹窗'),React.createElement('button',{onClick:()=>{setLocked(true);setDialog(true)}},'打开锁定弹窗')),dialog&&React.createElement(Modal,{title:'测试弹窗',dismissible:!locked,onClose:()=>setDialog(false)},React.createElement('input',{'aria-label':'弹窗输入'}))));}
 createRoot(document.getElementById('root')).render(React.createElement(QueryClientProvider,{client:new QueryClient({defaultOptions:{queries:{retry:false}}})},React.createElement(Fixture)));
 </script></body></html>`));
   });
@@ -112,7 +112,7 @@ try {
   await page.route('**/api/mod-preview',async route=>{
     const ticket=route.request().headers().authorization?.slice(7);
     const instance={id:'same-instance',component:'notes',version:1,title:'草稿文字',config:{}};
-    await route.fulfill({json:{draft:{id:ticket,modId:ticket,baseRevision:1,config:{name:ticket,layout:'columns',theme:'light',instances:[instance]}},panels:[{instance,component:null,data:{id:null,revision:0,records:{}}}]}});
+    await route.fulfill({json:{draft:{id:ticket,modId:ticket,baseRevision:1,config:{name:ticket,layout:ticket==='preview-row'?{id:'row',type:'row',children:[{id:'notes',type:'block',content:{instance:instance.id}},{id:'chat',type:'block',content:{host:'chat'}}]}:'columns',theme:'light',instances:[instance]}},panels:[{instance,component:null,data:{id:null,revision:0,records:{}}}]}});
   });
   await page.goto(server.resolvedUrls.local[0]+'__mod-preview-navigation#ticket=preview-a');
   await page.getByRole('heading',{name:'preview-a',exact:true}).waitFor();
@@ -121,6 +121,14 @@ try {
   await page.getByRole('heading',{name:'preview-b',exact:true}).waitFor();
   assert.equal(await page.getByRole('textbox',{name:'写作草稿',exact:true}).inputValue(),'','same-tab preview navigation must not carry another draft state');
   assert.equal(await page.evaluate(()=>location.hash),'');
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(server.resolvedUrls.local[0]+'__mod-preview-navigation#ticket=preview-row');
+  await page.getByRole('heading',{name:'preview-row',exact:true}).waitFor();
+  const preview=await page.locator('main.mod-preview-page').boundingBox();
+  const layout=await page.locator('.layout-tree').boundingBox();
+  assert.ok(preview.height>=840&&layout.height>400,JSON.stringify({preview,layout}));
+  await page.getByRole('textbox',{name:'写作草稿',exact:true}).fill('窄屏预览可用');
+  await page.setViewportSize({width:1280,height:900});
 
   await page.goto(server.resolvedUrls.local[0]+'__mod-zoom');
   await page.getByRole('button',{name:'放大对话',exact:true}).click();
@@ -212,10 +220,25 @@ try {
   const canvasInput=page.frameLocator('iframe[title=外部画布]').getByRole('textbox',{name:'画布输入'});await canvasInput.click();await page.getByRole('menu').waitFor({state:'detached'});await page.keyboard.type('first click works');assert.equal(await canvasInput.inputValue(),'first click works','dismissing the menu must not steal iframe focus');
   await page.getByRole('button',{name:'切换 Mod',exact:true}).click();await page.keyboard.press('Escape');await page.getByRole('menu').waitFor({state:'detached'});
   await page.getByRole('button',{name:'打开弹窗',exact:true}).click();
-  await page.getByRole('dialog').getByRole('button',{name:'切换 Mod',exact:true}).click();
-  await page.getByRole('menuitem').filter({hasText:'默认助手'}).click();
-  assert.equal(await page.locator('#selected').textContent(),'默认助手');
-  assert.equal(await page.getByRole('dialog').count(),0);
+  const dialog=page.getByRole('dialog');
+  assert.equal(await dialog.getByRole('button',{name:'切换 Mod',exact:true}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'切换 Mod',exact:true}).count(),0,'page controls stay behind the modal');
+  for(const theme of ['dark','light']) {
+    await page.locator('.mod-workspace').evaluate((node,theme)=>{node.dataset.theme=theme;node.style.setProperty('--popover','0 0% 0% / 0')},theme);
+    const expected=theme==='light'?'rgb(255, 255, 255)':'rgb(39, 40, 43)';
+    await page.waitForFunction(expected=>getComputedStyle(document.querySelector('[role=dialog]')).backgroundColor===expected,expected);
+  }
+  await dialog.getByRole('textbox',{name:'弹窗输入'}).focus();await page.keyboard.press('Tab');
+  assert.equal(await dialog.evaluate(node=>node.contains(document.activeElement)),true,'Radix traps focus');
+  await page.keyboard.press('Escape');await dialog.waitFor({state:'detached'});
+  await page.waitForFunction(()=>document.activeElement?.textContent==='打开弹窗');
+  await page.getByRole('button',{name:'打开锁定弹窗',exact:true}).click();
+  await page.locator('[data-slot=dialog-overlay]').click({position:{x:5,y:5}});await page.keyboard.press('Escape');
+  assert.equal(await dialog.count(),1,'non-dismissible dialogs survive outside click and Escape');
+  assert.equal(await dialog.getByRole('button',{name:'关闭',exact:true}).isDisabled(),true);
+  await page.reload();
+  await page.getByRole('button',{name:'打开弹窗',exact:true}).click();
+  await page.locator('[data-slot=dialog-overlay]').click({position:{x:5,y:5}});await dialog.waitFor({state:'detached'});
   await page.getByRole('button',{name:'全屏',exact:true}).click();
   await page.getByRole('button',{name:'切换 Mod',exact:true}).click();
   await page.getByRole('menu').waitFor();
@@ -228,5 +251,5 @@ try {
   await page.getByRole('menuitem').filter({hasText:'默认助手'}).click();
   assert.equal(await page.locator('#selected').textContent(),'默认助手','failed list loading still offers default recovery');
 
-  console.log(JSON.stringify({passed:true, checks:['interaction','no host globals','no markup scripts/navigation','network denied','CPU interrupted','recovery responsive','inactive stack windows','window drag/keyboard and reserved controls','independent draft layout','modal switching','default recovery after list failure'], errors}));
+  console.log(JSON.stringify({passed:true, checks:['interaction','no host globals','no markup scripts/navigation','network denied','CPU interrupted','recovery responsive','inactive stack windows','window drag/keyboard and reserved controls','independent draft layout','opaque modal themes, focus and dismissal','default recovery after list failure'], errors}));
 } finally { await browser.close(); await server.close(); }

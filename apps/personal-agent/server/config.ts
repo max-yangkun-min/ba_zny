@@ -9,6 +9,8 @@ const schema = z.object({
   baUrl: z.url().default(DEFAULT_BA_URL),
   dataDir: z.string().default('./data'),
 });
+// Management roles execute work through workers; disable the existing execution entry points.
+export const MANAGEMENT_DISABLED_TOOLS = ['bash:Bash', 'bash:BgBash', 'file_ops:Write', 'file_ops:Edit', 'workspace:CD', 'search:WebSearch', 'webfetch:WebFetch', 'builtin:RenderHtml', 'builtin:ExitPlanMode', 'headless:submit_result', 'skill:ReadSkill', 'lazy:search', 'lazy:run', 'code:run'];
 export const DISABLED_TOOLS = ['fork:Agent', 'workflow:run'];
 /**
  * Data belongs to one BA: accounts, tokens, sessions and model settings are only

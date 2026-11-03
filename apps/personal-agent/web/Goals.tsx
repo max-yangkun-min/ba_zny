@@ -13,7 +13,7 @@ const statuses = { active: '持续关注', paused: '已暂停', completed: '已�
 const stamp = (value: string) => new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
 const day = (value: string) => new Date(value).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' });
 const labels = { title: '目标', description: '说明', deadline: '期望完成', status: '状态' };
-export default function Goals({ onArrange, onTask, onPreview }: { onArrange: (text: string) => void; onTask: (task: Task) => void; onPreview: (file: Attachment) => void }) {
+export default function Goals({ onArrange, onTask, onPreview }: { onArrange: (text: string, goalId?: string) => void; onTask: (task: Task) => void; onPreview: (file: Attachment) => void }) {
   const [filter, setFilter] = useState<'active' | 'completed' | 'all'>('active');
   const [selected, setSelected] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -36,23 +36,26 @@ export default function Goals({ onArrange, onTask, onPreview }: { onArrange: (te
       <div className="goals-rows">{items?.map(goal => <div key={goal.id} className={`goal-row ${selected === goal.id ? 'selected' : ''}`} aria-busy={completion.isPending && completion.variables?.id === goal.id}>
         <input type="checkbox" className={`goal-marker ${goal.status}`} checked={goal.status === 'completed'} disabled={completion.isPending || goal.status === 'archived'} aria-label={`${goal.status === 'completed' ? '恢复关注' : '完成目标'}：${goal.title}`} title={goal.status === 'archived' ? '已归档的目标请先恢复后再操作' : goal.status === 'completed' ? '取消完成，恢复关注' : '标记为已完成'} onChange={event => completion.mutate({ id: goal.id, completed: event.currentTarget.checked })} />
         <button type="button" className="goal-open" aria-expanded={selected === goal.id} aria-controls="goal-detail" onClick={event => { opener.current = event.currentTarget; setSelected(goal.id); }}>
-        <span className="goal-row-content"><strong>{goal.title}</strong><span className="goal-row-summary">{goal.summary || goal.description}</span>{filter === 'all' && <small>{statuses[goal.status]}</small>}</span>
+        <span className="goal-row-content"><strong>{goal.title}</strong><span className="goal-row-summary">{goal.continuation?.conclusion || goal.summary || goal.description}</span>{filter === 'all' && <small>{statuses[goal.status]}</small>}</span>
         </button>
       </div>)}</div>
     </section>
-    {current && <GoalDetail key={current.id} goal={current} onClose={close} onArrange={onArrange} onTask={onTask} onPreview={onPreview} />}
+    {current && <GoalDetail key={current.id} goal={current} onClose={close} onArrange={text => onArrange(text, current.id)} onTask={onTask} onPreview={onPreview} />}
     {showCreate && <Modal title="创建目标" className="goal-create-dialog" onClose={() => setShowCreate(false)}>
       <p>首先，我们将在聊天中一起完善目标。你可以先说说想实现什么，助手会帮你梳理具体目标。目标确定后，你可以在这里查看后续进展。</p>
       <button type="button" className="goal-create-start" onClick={() => { setShowCreate(false); onArrange('我想设定一个目标：'); }}><Sparkles size={17} />开始吧</button>
     </Modal>}
   </main>;
 }
-function GoalDetail({ goal, onClose, onArrange, onTask, onPreview }: { goal: Goal; onClose: () => void; onArrange: (text: string) => void; onTask: (task: Task) => void; onPreview: (file: Attachment) => void }) {
+function GoalDetail({ goal, onClose, onArrange, onTask, onPreview }: { goal: Goal; onClose: () => void; onArrange: (text: string, goalId?: string) => void; onTask: (task: Task) => void; onPreview: (file: Attachment) => void }) {
   const close = useRef<HTMLButtonElement>(null);
   useEffect(() => { close.current?.focus(); }, []);
   const history = useInfiniteQuery({ queryKey: ['goals', goal.id, 'timeline'], initialPageParam: null as number | null,
     queryFn: ({ pageParam }) => api.goals.timeline.query({ id: goal.id, before: pageParam ?? undefined }), getNextPageParam: page => page.nextCursor ?? undefined });
   const artifacts = useQuery({ queryKey: ['goals', goal.id, 'artifacts'], queryFn: () => api.goals.artifacts.query({ id: goal.id }) });
+  const cache = useQueryClient();
+  const statusChange = useMutation({ mutationFn: (status: Goal['status']) => api.goals.setStatus.mutate({ id: goal.id, status }),
+    onSuccess: () => cache.invalidateQueries({ queryKey: ['goals'] }) });
   const [showAction, setShowAction] = useState(false);
   const related = useQuery({ queryKey: ['goals', goal.id, 'action', goal.continuation?.actionId], queryFn: () => api.goals.action.query({ id: goal.continuation!.actionId! }), enabled: showAction && !!goal.continuation?.actionId });
   const entries = history.data?.pages.flatMap(page => page.items);
@@ -60,12 +63,13 @@ function GoalDetail({ goal, onClose, onArrange, onTask, onPreview }: { goal: Goa
   return <aside className="goal-detail" id="goal-detail" aria-labelledby="goal-title" onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); onClose(); } }}>
     <header className="goal-detail-header"><h2 id="goal-title">{goal.title}</h2><DropdownMenu><DropdownMenuTrigger asChild><button className="goal-icon-button" aria-label="目标操作"><MoreHorizontal size={18} /></button></DropdownMenuTrigger><DropdownMenuContent align="end" className="goal-menu">
       <DropdownMenuItem onSelect={() => onArrange(`我想调整“${goal.title}”这个目标：`)}>和助手调整</DropdownMenuItem>
-      <DropdownMenuItem onSelect={() => onArrange(`请${goal.status === 'active' ? '暂停' : '恢复'}“${goal.title}”这个目标。`)}>{goal.status === 'active' ? '暂停关注' : '恢复关注'}</DropdownMenuItem>
-      {goal.status !== 'archived' && <DropdownMenuItem onSelect={() => onArrange(`请归档“${goal.title}”这个目标。`)}>归档</DropdownMenuItem>}
+      <DropdownMenuItem disabled={statusChange.isPending} onSelect={() => statusChange.mutate(goal.status === 'active' ? 'paused' : 'active')}>{goal.status === 'active' ? '暂停关注' : '恢复关注'}</DropdownMenuItem>
+      {goal.status !== 'archived' && <DropdownMenuItem disabled={statusChange.isPending} onSelect={() => statusChange.mutate('archived')}>归档</DropdownMenuItem>}
     </DropdownMenuContent></DropdownMenu><button ref={close} className="goal-icon-button" aria-label="关闭目标详情" onClick={onClose}><X size={18} /></button></header>
+    {statusChange.error && <p role="alert">{statusChange.error.message}</p>}
     <div className="goal-detail-scroll"><div className="goal-meta"><span className={`goal-status ${goal.status}`}>{statuses[goal.status]}</span>{goal.deadline && <span>{goal.deadline} 前</span>}</div>
       {goal.description && (long ? <details className="goal-brief"><summary><span>目标说明</span><ChevronRight size={13} /></summary><div className="markdown"><Markdown>{goal.description}</Markdown></div></details> : <div className="goal-description markdown"><Markdown>{goal.description}</Markdown></div>)}
-      {goal.summary && <section className="goal-description markdown"><h3>当前进展</h3><Markdown>{goal.summary}</Markdown></section>}
+      {goal.summary && !goal.continuation && <section className="goal-description markdown"><h3>当前进展</h3><Markdown>{goal.summary}</Markdown></section>}
       {goal.continuation && <section className="goal-description markdown" aria-label="下一步与等待事项">
         <h3>当前结论</h3><Markdown>{goal.continuation.conclusion}</Markdown>
         <h3>下一步</h3><Markdown>{goal.continuation.nextStep}</Markdown>

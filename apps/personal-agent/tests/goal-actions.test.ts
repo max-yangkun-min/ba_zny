@@ -19,7 +19,7 @@ function setup() {
   for (const owner of ['alice', 'bob']) store.saveUser({ id: owner, name: owner, avatar: null }, owner);
   const engine = new Engine(store, config); engine.wake = () => {};
   const main = store.main('alice');
-  const proactive = store.createConversation('alice', '主动关注', null, 'proactive');
+  const proactive = main;
   for (const conversation of [main, proactive]) store.run('UPDATE conversations SET ba_id=? WHERE id=?', conversation.id, conversation.id);
   const goal = engine.goals.create('alice', { title: '持续关注模型进展' }, { actor: 'main', origin: 'user', conversationId: main.id }, '用户要求');
   store.insertMessage('alice', 'user', '关注新发布', []);
@@ -30,10 +30,14 @@ function setup() {
     assert.equal(output.isError, undefined, JSON.stringify(output));
     return output.structuredContent as Outputs[Name];
   }
-  const observe = () => call(proactive, 'goal_observe', { requestId: 'observe-001', goalId: goal.id, title: '发现新发布', summary: '新增能力需独立验证，先记录公开事实。', sources: [{ title: '官方发布记录', url: 'https://example.com/release', checkedAt: '2026-10-27T10:00:00Z' }], currentSummary: '已发现新发布，效果尚待验证' });
+  const observe = async () => ({ observation: engine.goals.observe('alice', goal.id, { title: '发现新发布', summary: '新增能力需独立验证，先记录公开事实。', sources: [{ title: '官方发布记录', url: 'https://example.com/release', checkedAt: '2026-10-27T10:00:00Z' }], currentSummary: '已发现新发布，效果尚待验证' }, main.id) });
+  let requested: { commandId: string; actionId: string } | undefined;
   const request = async () => {
+    if (requested) return requested;
     const observation = await observe();
-    return call(proactive, 'send_to_main', { requestId: 'request-001', goalId: goal.id, observationSequence: observation.observation.sequence, content: '验证新版是否值得切换' });
+    const action = engine.goals.requestAction('alice', goal.id, '验证新版是否值得切换', observation.observation.sequence);
+    const commandId = store.command('alice', main.id, 'instruction', { content: '目标行动', contextAttachments: [{ id: 'test-action', label: '目标行动', content: action.id + ACTION_ID_HINT, data: { actionId: action.id } }] });
+    return requested = { commandId, actionId: action.id };
   };
   const delegate = (actionId?: string, requestId = 'delegate-001') => call(main, 'delegate_task', { requestId, actionId, title: '比较模型', instruction: '按真实场景比较' });
   const resolve = (actionId: string, status: string, requestId = 'resolve-001') => call(main, 'goal_action_resolve', { requestId, actionId, status, summary: '当前版本更适合，继续沿用。' });
@@ -49,25 +53,6 @@ function setup() {
   return { directory, config, store, engine, main, proactive, goal, call, observe, request, delegate, resolve, finish,
     close() { engine.close(); store.close(); rmSync(directory, { force: true, recursive: true }); } };
 }
-
-test('观察幂等且直接可见，不生成消息/行动/主助手或展示输入，来源校验并更新业务现状', async () => {
-  const s = setup();
-  try {
-    const beforeRecords = s.store.work.records('alice', 0).length;
-    const first = await s.observe(); assert.deepEqual(await s.observe(), first);
-    const events = s.engine.goals.timeline('alice', s.goal.id).items;
-    assert.equal(events.length, 2); assert.equal(events[0].kind, 'observation');
-    assert.equal(events[0].sources[0].url, 'https://example.com/release');
-    assert.equal(s.engine.goals.get('alice', s.goal.id).summary, '已发现新发布，效果尚待验证');
-    assert.equal(s.store.messages('alice').length, 1);
-    assert.equal(s.store.all('SELECT * FROM commands').length, 0);
-    assert.equal(s.store.work.records('alice', 0).length, beforeRecords);
-    assert.throws(() => s.engine.goals.timeline('bob', s.goal.id), /目标不存在/);
-    const tool = conversationTools(s.engine, s.proactive).find(t => t.name === 'goal_observe')!;
-    const invalid = await tool.handler({ requestId: 'invalid-001', goalId: s.goal.id, title: '错误来源', summary: '不能执行链接', sources: [{ title: '来源', url: 'javascript:alert(1)', checkedAt: '2026-10-27T10:00:00Z' }] }, { sessionId: s.proactive.id, signal: new AbortController().signal });
-    assert.equal(invalid.isError, true);
-  } finally { s.close(); }
-});
 
 test('actionId 经内部附件及 hint 传递，委派幂等绑定，真实回执自动回流，业务结论另交', async () => {
   const s = setup();
@@ -234,7 +219,7 @@ test('逐目标检查校验原行动归属，保留决定且不伪造进展或�
     assert.ok(action.messageSequences.includes(sequence)); assert.equal(action.conclusions.length, 2);
     assert.equal(s.store.rules('alice').length, 0);
     s.engine.goals.update('alice', s.goal.id, { status: 'paused' }, { actor: 'main', origin: 'user', conversationId: null }, '用户暂停');
-    assert.throws(() => s.engine.goals.continue('alice', s.goal.id, input), /已暂停/);
+    assert.equal(s.engine.goals.continue('alice', s.goal.id, input).status, 'paused');
     await assert.rejects(s.delegate(actionId, 'paused-delegate'), /目标已暂停/);
     assert.equal(s.store.tasks('alice').length, 0);
   } finally { s.close(); }

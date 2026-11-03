@@ -17,7 +17,7 @@ function setup(context: TestContext) {
   const main = store.main('alice');
   store.run("UPDATE conversations SET ba_id='ba-main',status='completed' WHERE id=?", main.id);
   let clock = 0;
-  let tokens = 64_000;
+  let tokens = 256_000;
   let statsRead = 0;
   let compacted = 0;
   let sent = 0;
@@ -29,7 +29,6 @@ function setup(context: TestContext) {
     process(conversation: ConversationRow): Promise<void>;
   };
   internal.nextRecovery = Number.POSITIVE_INFINITY;
-  context.mock.method(engine.proactive, 'tick', () => {});
   engine.blade.needsConfigurationSync = () => false;
   engine.blade.ensureConfiguration = async () => true;
   const state = {
@@ -62,13 +61,13 @@ function setup(context: TestContext) {
   };
 }
 
-test('每两小时检查已有 main，仅超过 64000 tokens 才压缩，不创建新会话', async context => {
+test('每两小时检查已有 main，仅超过 256000 tokens 才压缩，不创建新会话', async context => {
   const s = setup(context);
   await s.tick(interval - 1);
   assert.deepEqual(s.counts(), { statsRead: 0, compacted: 0, sent: 0 });
   await s.tick(interval);
   assert.deepEqual(s.counts(), { statsRead: 1, compacted: 0, sent: 0 });
-  s.tokens(64_001);
+  s.tokens(256_001);
   await s.tick(interval * 2);
   await s.tick(interval * 2 + 3000);
   assert.deepEqual(s.counts(), { statsRead: 2, compacted: 1, sent: 0 });
@@ -78,7 +77,7 @@ test('每两小时检查已有 main，仅超过 64000 tokens 才压缩，不创�
 
 test('忙碌、等待回答、压缩中、断线和 SDK 队列有输入时跳过', async context => {
   const s = setup(context);
-  s.tokens(100_000);
+  s.tokens(300_000);
   for (const patch of [
     { status: 'running' }, { status: 'waiting_for_input' }, { isStreaming: true }, { connection: 'disconnected' },
     { activeCompaction: { status: 'streaming' } }, { compactionPending: true },
@@ -101,7 +100,7 @@ test('忙碌、等待回答、压缩中、断线和 SDK 队列有输入时跳过
 
 test('PA 待处理输入、未结算执行，以及读取用量期间到来的输入都阻止开始压缩', async context => {
   const s = setup(context);
-  s.tokens(100_000);
+  s.tokens(300_000);
   const command = s.store.command('alice', s.main().id, 'instruction', { content: '后台通知' });
   await s.check();
   assert.equal(s.counts().statsRead, 0);
@@ -120,11 +119,11 @@ test('压缩期间主助手输入直接交给 BA，内部结果仍等压缩结�
     s.state.compactionPending = true;
     const command = s.store.command('alice', s.main().id, kind, { content: '新输入' });
     await s.process();
-    assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)?.status, kind === 'result' ? 'pending' : 'sent');
+    assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)?.status, kind !== 'user' ? 'pending' : 'sent');
     const before = s.counts().sent;
     s.state.compactionPending = false;
     await s.process();
-    assert.equal(s.counts().sent, before + (kind === 'result' ? 1 : 0));
+    assert.equal(s.counts().sent, before + (kind !== 'user' ? 1 : 0));
     assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)?.status, 'sent');
     s.store.run("UPDATE activity_runs SET status='completed' WHERE command_id=?", command);
   }
@@ -132,7 +131,7 @@ test('压缩期间主助手输入直接交给 BA，内部结果仍等压缩结�
 
 test('用量查询失败记录错误，等下一个两小时周期重试', async context => {
   const s = setup(context);
-  s.tokens(100_000);
+  s.tokens(300_000);
   s.beforeStatsReturn(() => { throw new Error('BA unavailable'); });
   await s.tick(interval);
   await s.tick(interval + 3000);
@@ -145,7 +144,7 @@ test('用量查询失败记录错误，等下一个两小时周期重试', async
 
 test('已取消或失败的历史输入留下未结算记录，也不会阻止空闲压缩', async context => {
   const s = setup(context);
-  s.tokens(100_000);
+  s.tokens(300_000);
   for (const status of ['cancelled', 'failed']) {
     const command = s.store.command('alice', s.main().id, 'user', { content: '未执行的旧输入' });
     s.store.run('UPDATE commands SET status=? WHERE id=?', status, command);

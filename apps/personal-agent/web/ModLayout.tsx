@@ -18,12 +18,10 @@ import {
   type GroupImperativeHandle,
   ResizablePanel,
   ResizablePanelGroup,
-  ResizableSeparator,
 } from "@blade-hq/ui/composites/resizable";
-import { LayoutMount, LayoutAppearance } from "./LayoutSlots";
+import { LayoutMount, LayoutSource, LayoutAppearance } from "./LayoutSlots";
 import {
   mapLayout,
-  moveLayout,
   walkLayout,
   type LayoutNode,
   type LayoutWindow,
@@ -31,11 +29,11 @@ import {
 } from "../shared/mod-layout";
 
 type Props = {
+  toolbarInHeader?: boolean;
   root: LayoutNode;
   onChange: (change: LayoutNode|((current:LayoutNode)=>LayoutNode)) => void;
   host: (name: string) => ReactNode;
   panel: (id: string) => ReactNode;
-  editing?: boolean;
   zoom?: string;
   onZoom?: (id?: string) => void;
 };
@@ -105,7 +103,6 @@ function appearance(n: LayoutNode): CSSProperties {
   } as CSSProperties;
 }
 export default function ModLayout(props: Props) {
-  const [drag, setDrag] = useState("");
   const [narrow, setNarrow] = useState(
     () => matchMedia("(max-width:700px)").matches,
   );
@@ -157,13 +154,12 @@ export default function ModLayout(props: Props) {
   function update(id: string, change: (n: LayoutNode) => LayoutNode) {
     props.onChange(current=>mapLayout(current, (n) => (n.id === id ? change(n) : n)));
   }
-  function render(n: LayoutNode, inheritedMovable = true, visible = true): ReactNode {
-    const movable = n.movable ?? inheritedMovable;
+  function render(n: LayoutNode, visible = true): ReactNode {
     if (n.hidden) return null;
     const children = n.children?.filter((c) => !c.hidden) ?? [];
     const selected =
       children.find((c) => c.id === n.active)?.id ?? children[0]?.id;
-    const header = n.header?.visible !== false && (n.title || props.editing);
+    const header = n.header?.visible !== false && n.title;
     return (
       <section
         key={n.id}
@@ -177,12 +173,6 @@ export default function ModLayout(props: Props) {
           <div
             className={`layout-node-heading ${n.header?.reveal === "hover" ? "reveal-hover" : ""} ${n.header?.position === "bottom" ? "heading-bottom" : ""}`}
             style={{ height: n.header?.height }}
-            draggable={props.editing && movable}
-            onDragStart={(e) => {
-              e.stopPropagation();
-              setDrag(n.id);
-              e.dataTransfer.setData("text/plain", n.id);
-            }}
           >
             <span>{n.title ?? (n.type === "block" ? "面板" : "分组")}</span>
             {!props.zoom && props.onZoom && <button
@@ -192,47 +182,6 @@ export default function ModLayout(props: Props) {
             >
               放大
             </button>}
-            {props.editing && n.closable !== false && (
-              <button
-                type="button"
-                aria-label={`隐藏${n.title ?? n.id}`}
-                onClick={() => update(n.id, (v) => ({ ...v, hidden: true }))}
-              >
-                隐藏
-              </button>
-            )}
-          </div>
-        )}
-        {props.editing && drag && drag !== n.id && (
-          <div className="layout-drop-targets">
-            {(["left", "top", "center", "bottom", "right"] as const).map(
-              (edge) => (
-                <div
-                  key={edge}
-                  data-edge={edge}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    props.onChange(current=>moveLayout(current, drag, n.id, edge));
-                    setDrag("");
-                  }}
-                >
-                  {edge === "center"
-                    ? "交换"
-                    : edge === "left"
-                      ? "左侧"
-                      : edge === "right"
-                        ? "右侧"
-                        : edge === "top"
-                          ? "上方"
-                          : "下方"}
-                </div>
-              ),
-            )}
           </div>
         )}
         {n.type === "block" ? (
@@ -275,7 +224,7 @@ export default function ModLayout(props: Props) {
                   hidden={selected !== c.id}
                   className="layout-stack-page"
                 >
-                  {render(c, movable,visible&&selected===c.id)}
+                  {render(c,visible&&selected===c.id)}
                 </div>
               ))}
             </div>
@@ -285,16 +234,8 @@ export default function ModLayout(props: Props) {
             key={`${n.id}:${children.map((c) => c.id).join(",")}`}
             node={n}
             narrow={narrow}
-            onChange={(sizes) =>
-              update(n.id, (v) => ({
-                ...v,
-                children: v.children?.map((c) =>
-                  sizes[c.id] ? { ...c, size: sizes[c.id] } : c,
-                ),
-              }))
-            }
           >
-            {children.map((c) => render(c, movable,visible))}
+            {children.map((c) => render(c,visible))}
           </LayoutSplit>
         ) : (
           <div className="layout-empty" />
@@ -314,7 +255,7 @@ export default function ModLayout(props: Props) {
                   }))
                 }
               >
-                {render(f.node, movable,visible)}
+                {render(f.node,visible)}
               </Floating>
             ),
         )}
@@ -338,7 +279,7 @@ export default function ModLayout(props: Props) {
                   }))
                 }
               >
-                {render(w.node, movable,visible)}
+                {render(w.node,visible)}
               </Window>
             ),
         )}
@@ -355,14 +296,14 @@ export default function ModLayout(props: Props) {
     if (n.content && "instance" in n.content)
       instances.push(n.content.instance);
   });
+  const zoomExit = props.zoom && props.onZoom && <button type="button" className="layout-zoom-exit" onClick={() => props.onZoom?.(undefined)}>退出放大</button>;
   return (
     <LayoutAppearance.Provider value={appearanceValue}>
       <div
-        className={`mod-layout ${props.editing ? "layout-editing" : ""}`}
+        className="mod-layout"
         style={{ ...appearance(root), padding: undefined, gap: undefined }}
-        onDragEnd={() => setDrag("")}
       >
-        {props.zoom && props.onZoom && <button type="button" className="layout-zoom-exit" onClick={() => props.onZoom?.(undefined)}>退出放大</button>}
+        {props.toolbarInHeader ? <LayoutSource name="mod-zoom">{zoomExit}</LayoutSource> : zoomExit}
         <div className="layout-tree">{render(shown)}</div>
         {fontError && (
           <output className="layout-font-warning">{fontError}</output>
@@ -730,12 +671,10 @@ function LayoutSplit({
   node,
   narrow,
   children,
-  onChange,
 }: {
   node: LayoutNode;
   narrow: boolean;
   children: ReactNode[];
-  onChange: (sizes: Record<string, LayoutNode["size"]>) => void;
 }) {
   const element = useRef<HTMLDivElement>(null);
   const group = useRef<GroupImperativeHandle>(null);
@@ -791,32 +730,15 @@ function LayoutSplit({
         groupRef={group}
         orientation={horizontal ? "horizontal" : "vertical"}
         className="layout-split"
-        disabled={node.resizable === false}
-        onLayoutChanged={(sizes, meta) => {
-          if (!meta.isUserInteraction) return;
-          const el = element.current;
-          if (!el) return;
-          const total =
-            (horizontal ? el.clientWidth : el.clientHeight) -
-            gap * (panels.length - 1);
-          onChange(
-            Object.fromEntries(
-              panels.map((c) => [
-                c.id,
-                c.size && "px" in c.size
-                  ? { px: Math.max(0, (total * (sizes[c.id] ?? 0)) / 100) }
-                  : { weight: Math.max(0.001, sizes[c.id] ?? 1) },
-              ]),
-            ),
-          );
-        }}
+        disabled
       >
         {panels.flatMap((c, index) => [
           index > 0 ? (
-            <ResizableSeparator
+            <div
               key={`handle:${c.id}`}
               className="layout-divider"
-              style={{ flexBasis: gap, display: "grid", placeItems: "center" }}
+              aria-hidden="true"
+              style={{ flex: `0 0 ${gap}px`, display: "grid", placeItems: "center" }}
             >
               <span
                 style={{
@@ -826,7 +748,7 @@ function LayoutSplit({
                   height: horizontal ? "100%" : (node.divider?.width ?? 1),
                 }}
               />
-            </ResizableSeparator>
+            </div>
           ) : null,
           <ResizablePanel
             id={c.id}

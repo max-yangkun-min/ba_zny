@@ -72,7 +72,7 @@ export class ModData {
     if (JSON.stringify(records).length > 512000) throw new Error('业务快照过大，请减少单次查询资料');
     return { id: dataset, name:source.name, scope:namespace, revision, records };
   }
-  approveDemo(owner: string, binding: ModBinding, planId: string, allowed: unknown) {
+  approveDemo(owner: string, binding: ModBinding, planId: string, allowed: unknown, fromUI = false) {
     const { instance, component, namespace } = this.binding(owner, binding);
     if (!instance.dataSource || !component?.services.includes('demo-business')) throw new Error('面板未接入演示业务系统');
     const dataset=instance.dataSource;
@@ -81,11 +81,16 @@ export class ModData {
     try { return this.store.transaction(() => {
       const result = this.demo.approve(dataset, namespace, planId, allowed);
       this.store.run('INSERT INTO mod_data_revisions VALUES(?,?,1) ON CONFLICT(dataset,namespace) DO UPDATE SET revision=revision+1', dataset, namespace);
-      this.recordOperation(dataset,namespace,{...operation,time:Date.now(),status:'succeeded',approved:result.approved}); return result;
+      this.recordOperation(dataset,namespace,{...operation,time:Date.now(),status:'succeeded',approved:result.approved}, fromUI); return result;
     }); }catch(error){this.recordOperation(dataset,namespace,{...operation,time:Date.now(),status:'failed',error:(error instanceof Error?error.message:String(error)).slice(0,2000)});throw error;}
   }
-  private recordOperation(dataset:string,namespace:string,operation:ModOperation) {
-    this.store.run('INSERT INTO mod_operations(dataset,namespace,body) VALUES(?,?,?)',dataset,namespace,JSON.stringify(operation));
+  private recordOperation(dataset:string,namespace:string,operation:ModOperation & { changes?: unknown }, fromUI = false) {
+    const mod = this.store.mods.get(operation.actor, operation.binding.modId);
+    const config = operation.binding.draftId ? this.store.mods.draft(operation.actor, operation.binding.draftId).config
+      : JSON.parse(this.store.get<{config: string}>('SELECT config FROM mod_versions WHERE mod_id=? AND revision=?', mod.id, operation.binding.revision)!.config) as typeof mod.config;
+    const panel = config.instances.find(item => item.id === operation.binding.instanceId);
+    const result = this.store.run('INSERT INTO mod_operations(dataset,namespace,body) VALUES(?,?,?)',dataset,namespace,JSON.stringify({ ...operation, modName: config.name, panelTitle: panel?.title ?? '业务面板', dataset, namespace, source: fromUI ? 'ui' : 'agent' }));
+    if (fromUI && operation.status === 'succeeded') this.store.uiEvents.record(operation.actor, null, { modOperation: Number(result.lastInsertRowid) });
     this.changed(operation.actor,dataset,namespace);
   }
   private receipt(owner: string, input: ModActionInput, digest: string) {
@@ -94,7 +99,7 @@ export class ModData {
     if (row.digest !== digest) throw new Error('requestId 已用于另一业务动作');
     return JSON.parse(row.result) as { result: unknown; revision: number };
   }
-  async invoke(owner: string, raw: ModActionInput, signal?: AbortSignal) {
+  async invoke(owner: string, raw: ModActionInput, signal?: AbortSignal, fromUI = false) {
     const input = modActionInput.parse(raw); const bound = this.binding(owner, input.binding);
     const action = bound.component && Object.hasOwn(bound.component.actions, input.action) ? bound.component.actions[input.action] : undefined;
     if (!action) throw new Error('此组件没有声明该动作');
@@ -102,10 +107,12 @@ export class ModData {
     const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
     const saved = this.receipt(owner, input, digest); if (saved) return saved;
     let planId:string|undefined;
+    let factChanges: unknown;
+    let mutated = false;
     const audit=(status:ModOperation['status'],error?:string)=>{
       if(!action.write||!bound.instance.dataSource)return;
       const operation:ModOperation={requestId:input.requestId,binding:input.binding,action:input.action,actor:owner,time:Date.now(),status,...(planId?{planId}:{}),...(error?{error:error.slice(0,2000)}:{})};
-      this.recordOperation(bound.instance.dataSource,bound.namespace,operation);
+      this.recordOperation(bound.instance.dataSource,bound.namespace,{...operation, ...(factChanges ? {changes: factChanges} : {})}, fromUI && mutated);
     };
     try {
     const data = this.snapshot(owner, input.binding);
@@ -124,12 +131,14 @@ export class ModData {
       const latest = bound.instance.dataSource ? this.read(owner,bound.instance.dataSource,bound.namespace) : {revision:0};
       if (latest.revision !== (input.expectedRevision ?? data.revision)) throw new Error('业务数据已变化，请刷新后重新判断');
       const dataset = bound.instance.dataSource;
+      factChanges = changes.map(change => ({ ...change, operation: change.op === 'delete' ? '删除' : '保存', before: data.records[change.collection]?.[change.key] ?? null }));
+      if (service && service.operation !== 'query') factChanges = { records: factChanges, businessAction: service.operation, before: data.demo };
       for (const change of changes) {
         if (change.op === 'put') this.store.run('INSERT INTO mod_records VALUES(?,?,?,?,?) ON CONFLICT(dataset,namespace,collection,key) DO UPDATE SET value=excluded.value', dataset!, bound.namespace, change.collection, change.key, JSON.stringify(change.value));
         else this.store.run('DELETE FROM mod_records WHERE dataset=? AND namespace=? AND collection=? AND key=?', dataset!, bound.namespace, change.collection, change.key);
       }
       if (changes.length) this.read(owner, dataset!, bound.namespace);
-      const mutated = changes.length > 0 || !!service && service.operation !== 'query';
+      mutated = changes.length > 0 || !!service && service.operation !== 'query';
       const revision = latest.revision + (mutated ? 1 : 0);
       if (mutated) this.store.run('INSERT INTO mod_data_revisions VALUES(?,?,?) ON CONFLICT(dataset,namespace) DO UPDATE SET revision=excluded.revision', dataset!, bound.namespace, revision);
       const serviceResult = service ? this.demo.call(dataset!, bound.namespace, service.operation, service.args, owner) : undefined;

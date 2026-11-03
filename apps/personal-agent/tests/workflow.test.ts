@@ -1,4 +1,5 @@
-import { memoryContext } from '../server/memory.js';
+import { interfaceContext } from '../server/interface-context.js';
+import { inputTimeContext } from '../server/input-time.js';
 import { toolSource } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -434,7 +435,7 @@ test('重置仅清空当前用户、撤销旧能力并用当前方案立即创�
     assert.equal(s.store.get<{ group_id: string }>('SELECT group_id FROM workspace_groups WHERE owner=?', 'alice')!.group_id, 'alice-group');
     assert.equal(created.chat_group_id, 'alice-group');
     assert.equal(created.biz_role_id, 'main'); assert.deepEqual(created.mcp_sources[0].include_tools, [...MAIN_TOOLS]);
-    assert.ok(created.session_solution_files.some((f: any) => f.path === 'roles/main/AGENTS.md.j2' && f.content.includes('用户消息的唯一出口')));
+    assert.ok(created.session_solution_files.some((f: any) => f.path === 'roles/main/AGENTS.md.j2' && f.content.includes('个人管家')));
     for (const oldId of ['old-main', 'old-worker']) { assert.ok(calls.includes(`cancel ${oldId}`)); assert.ok(calls.includes(`POST /api/sessions/${oldId}/stop`)); }
     assert.equal(s.store.capability(s.store.decrypt(old.capability)), undefined);
     assert.deepEqual(s.store.messages('alice'), []); assert.deepEqual(s.store.tasks('alice'), []);
@@ -545,7 +546,9 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
   try {
     const main = s.store.main('alice');
     const attachments = [{ id: 'receipt', label: '报告', content: '当时的完整结果', data: { status: 'succeeded' } }];
+    const expectedContexts=[...attachments, s.store.memory.context('alice'), interfaceContext(s.store, 'alice', {}), s.engine.goals.context('alice')];
     const commandId = s.store.command('alice', main.id, 'result', { content: '任务已完成', contextAttachments: attachments });
+    expectedContexts.splice(attachments.length,0,inputTimeContext('Asia/Shanghai',s.store.get<{created_at:string}>('SELECT created_at FROM commands WHERE id=?',commandId)!.created_at));
     let prepareCount = 0; let sent = 0; const requests: any[] = [];
     const session = {
       getState: () => ({ messages: [], askAnswers: {}, queue: { paused: false, items: [] } }),
@@ -555,7 +558,7 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
         const saved = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', commandId)!.payload);
         assert.deepEqual(saved.prepared, request);
         assert.equal(request.content, '任务已完成');
-        assert.deepEqual(request.options.contextAttachments, [...attachments, memoryContext(s.store, 'alice')]);
+        assert.deepEqual(request.options.contextAttachments,expectedContexts);
         assert.equal(request.options.queueWhenRunning, true);
         assert.equal(request.content.includes('[delivery:'), false);
         requests.push(request); sent++;
@@ -565,6 +568,8 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
     s.engine.blade.connect = (async () => session) as any;
     s.engine.blade.ensureConfiguration = async () => true;
     await assert.rejects(() => (s.engine as any).process(main), /待确认/);
+    s.engine.delegation.delegate('alice',{title:'重试前另行安排的工作',instruction:'后续工作'});
+    assert.notDeepEqual(s.engine.goals.context('alice'),expectedContexts.at(-1));
     const restarted = new Engine(s.store, testConfig({ publicUrl: "http://localhost:5173", dataDir: s.store.directory })); restarted.wake = () => {};
     restarted.blade.connect = (async () => session) as any;
     restarted.blade.ensureProvider = async () => {};
@@ -1062,5 +1067,20 @@ test('主会话接收确认到执行快照之间保持处理指示，权威状�
     await (s.engine as any).process(main);
     end(); state.status = 'failed'; flush();
     assert.equal(activity().activity?.phase, 'idle');
+  } finally { await s.close(); }
+});
+
+
+test('连续用户输入不丢弃尚未准备的目标页请求，各自保留目标来源', async () => {
+  const s = await setup();
+  try {
+    const goal = s.engine.goals.create('alice', { title: '回款' }, { origin: 'user', actor: 'user', conversationId: null }, '用户要求');
+    const first = crypto.randomUUID(), second = crypto.randomUUID();
+    await s.client.send.mutate({ requestId: first, content: '先不管了', goalId: goal.id });
+    await s.client.send.mutate({ requestId: second, content: '那个怎么样了' });
+    const commands = s.store.all<{ status: string; payload: string }>("SELECT status,payload FROM commands WHERE kind='user' ORDER BY rowid");
+    assert.equal(commands.length, 2);
+    assert.ok(commands.every(command => command.status === 'pending'));
+    assert.deepEqual(commands.map(command => { const p = JSON.parse(command.payload); return [p.messageId, p.goalId]; }), [[first, goal.id], [second, null]]);
   } finally { await s.close(); }
 });

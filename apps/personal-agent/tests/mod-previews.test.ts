@@ -11,7 +11,7 @@ test('preview capability exposes only one draft/test namespace, cannot authentic
   const dir=mkdtempSync(join(tmpdir(),'pa-preview-'));const config=testConfig({dataDir:dir});const{app,engine,store}=await createApp(config);
   try{
     store.saveUser({id:'a',name:'A',avatar:null},'token');const dataset=store.modData.create('a','数据');
-    const main=store.main('a');store.run('UPDATE conversations SET ba_id=? WHERE id=?','preview-ba',main.id);
+    engine.wake=()=>{};const task=engine.delegation.delegate('a',{title:'开发 Mod',instruction:'验证预览'});const main=store.get<import('../server/store.js').ConversationRow>('SELECT * FROM conversations WHERE task_id=?',task.id)!;store.run('UPDATE conversations SET ba_id=? WHERE id=?','preview-ba',main.id);
     const tools=new Map(conversationTools(engine,store.conversation(main.id)!).map(t=>[t.name,t]));
     const call=(name:string,input:Record<string,unknown>)=>tools.get(name)!.handler(input as never,{sessionId:'preview-ba',...toolSource(store,main.id),signal:new AbortController().signal} as never);
     const savedComponent=await call('mod_component_save',{requestId:crypto.randomUUID(),definition:{name:'依赖真实输入',view:'({config,data})=>({html:config.title.toUpperCase()+Object.keys(data.records).length,state:{}})',actions:{}}});

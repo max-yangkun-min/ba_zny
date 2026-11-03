@@ -1,0 +1,6 @@
+[
+  {"id":"deadline","condition":"产品交付的期限变化或明确反馈","content":"交付时间改到周五","expected":true},
+  {"id":"short-reply","condition":"产品交付的期限变化或明确反馈","content":"回复交付方案：可以，按这个做","expected":true},
+  {"id":"unrelated","condition":"产品交付的期限变化或明确反馈","content":"今天午餐吃什么","expected":false},
+  {"id":"quoted","condition":"产品交付的期限变化或明确反馈","content":"这是旧方案引用：下周五交付。当前安排未变。","expected":false}
+]

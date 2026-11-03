@@ -159,11 +159,11 @@
 .modal.settings-dialog[data-slot="dialog-content"] { display:grid; height:min(840px,calc(100dvh - 64px)); }
 @media(max-width:760px) { .modal.settings-dialog[data-slot="dialog-content"] { height:calc(100dvh - var(--window-titlebar-height) - 16px); } }
 
-.proactive-hours{display:flex;align-items:center;gap:10px}.proactive-hours input{width:100px}.assistant-pane .settings-form-card + .settings-form-card{margin-top:16px}
+.attention-hours{display:flex;align-items:center;gap:10px}.attention-hours input{width:100px}.assistant-pane .settings-form-card + .settings-form-card{margin-top:16px}
 
-.settings-dialog .proactive-settings input[type=time]{width:65%;min-height:42px;padding:8px 12px;border:0;border-radius:12px;background:var(--settings-input);color:inherit;font-size:14px}.settings-dialog .proactive-hours{width:65%}.settings-dialog .proactive-hours input{width:100px;padding:8px 12px;border:0;border-radius:12px;background:var(--settings-input);color:inherit;font-size:14px}@media(max-width:700px){.settings-dialog .proactive-settings input[type=time],.settings-dialog .proactive-hours{width:100%}}
+.settings-dialog .attention-settings input[type=time]{width:65%;min-height:42px;padding:8px 12px;border:0;border-radius:12px;background:var(--settings-input);color:inherit;font-size:14px}.settings-dialog .attention-hours{width:65%}.settings-dialog .attention-hours input{width:100px;padding:8px 12px;border:0;border-radius:12px;background:var(--settings-input);color:inherit;font-size:14px}@media(max-width:700px){.settings-dialog .attention-settings input[type=time],.settings-dialog .attention-hours{width:100%}}
 /* Match the platform Select's 16px icon without the browser's extra icon padding. */
-.settings-dialog .proactive-settings input[type=time]::-webkit-calendar-picker-indicator {
+.settings-dialog .attention-settings input[type=time]::-webkit-calendar-picker-indicator {
   width:16px; height:16px; margin:0; padding:0;
 }
 

@@ -233,13 +233,13 @@ func TestPersonalAgentGoalCycle(t *testing.T) {
 		return true
 	}
 	post("/tick", nil, nil)
-	if !runNext(false) || !runNext(false) {
-		t.Fatal("proactive/main did not run")
+	if !runNext(false) {
+		t.Fatal("main did not run")
 	}
 	// The same worker spans two further two-hour checks; no second action/task.
 	for i := 0; i < 2; i++ {
 		post("/tick", nil, nil)
-		if !runNext(true) || runNext(true) {
+		if runNext(true) {
 			t.Fatal("unexpected duplicate background command")
 		}
 	}
@@ -248,7 +248,7 @@ func TestPersonalAgentGoalCycle(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		post("/tick", nil, nil)
-		if !runNext(false) || runNext(false) {
+		if runNext(false) {
 			t.Fatal("waiting generated duplicate work")
 		}
 	}

@@ -4,7 +4,7 @@ import { eventReferences, type InboundEvent } from './event-payload.js';
 export const PUSH_BATCH_WINDOW_MS = 2000;
 export const PUSH_PRIORITY = 10;
 export const PUSH_CONTEXT_DATA_BYTES = 200_000;
-export const PUSH_TRIGGER = '请按 external-events Skill 处理新收到的外部事件资料。';
+export const PUSH_TRIGGER = '请结合事件来源、订阅条件和关联工作处理新资料；需要读取外部应用或执行实际工作时委派 worker。';
 
 export interface PushTurn {
   owner: string;

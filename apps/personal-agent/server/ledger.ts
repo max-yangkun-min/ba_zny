@@ -49,7 +49,7 @@ export class Ledger {
     this.store.transaction(() => {
       this.store.run("UPDATE activity_runs SET execution_id=?,status=CASE WHEN status='pending' THEN 'running' ELSE status END WHERE command_id=?", executionId, commandId);
       const run = this.run(commandId);
-      if (run && !run.task_id) this.store.run("UPDATE activity_runs SET status='steered' WHERE conversation_id=? AND execution_id=? AND task_id IS NULL AND status IN ('pending','running','waiting_for_input') AND rowid<(SELECT rowid FROM activity_runs WHERE command_id=?)", run.conversation_id, executionId, commandId);
+      if (run) this.store.run("UPDATE activity_runs SET status='steered' WHERE conversation_id=? AND execution_id=? AND status IN ('pending','running','waiting_for_input') AND rowid<(SELECT rowid FROM activity_runs WHERE command_id=?)", run.conversation_id, executionId, commandId);
     });
   }
   bind(conversationId: string, executionId: string, requestId?: string): Source {

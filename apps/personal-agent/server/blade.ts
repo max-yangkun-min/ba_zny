@@ -1,9 +1,9 @@
 import { BladeApplicationClient, BladeClient, type AgentSession, type ToolProvider, type ProviderTool, type UpdateSessionConfigurationRequest } from '@blade-hq/agent-client';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { DISABLED_TOOLS, type Config } from './config.js';
+import { MANAGEMENT_DISABLED_TOOLS, DISABLED_TOOLS, type Config } from './config.js';
 import { Store, hash, type ConversationRow } from './store.js';
-import { MAIN_TOOLS, WORKER_TOOLS, PROACTIVE_TOOLS } from './tools.js';
+import { MAIN_TOOLS, WORKER_TOOLS } from './tools.js';
 
 export class BladeRuntime {
   private application: BladeApplicationClient;
@@ -112,9 +112,8 @@ export class BladeRuntime {
     return files;
   }
   private settings(conversation: ConversationRow) {
-    const tools = conversation.role === 'proactive' ? [...PROACTIVE_TOOLS] : conversation.task_id ? [...WORKER_TOOLS] : [...MAIN_TOOLS];
-    const hasGoals = conversation.role === 'main' || conversation.role === 'proactive';
-    const disabledTools = conversation.role === 'main' ? DISABLED_TOOLS : [...DISABLED_TOOLS, 'builtin:AskUserQuestion'];
+    const tools = conversation.task_id ? [...WORKER_TOOLS] : [...MAIN_TOOLS];
+    const disabledTools = (conversation.role === 'main') ? [...DISABLED_TOOLS, ...MANAGEMENT_DISABLED_TOOLS] : [...DISABLED_TOOLS, 'builtin:AskUserQuestion'];
     return {
       biz_role_id: conversation.role,
       memory_enabled: false,
@@ -122,8 +121,8 @@ export class BladeRuntime {
       disable_tools: disabledTools,
       mcp_sources: tools.length ? [{ id: 'personal-assistant', url: `blade-rpc://${conversation.id}`, bearer_token: this.store.decrypt(conversation.capability),
         description: '个人助手的消息、任务、定时安排与长期目标管理',
-        exposure: hasGoals ? 'lazy' as const : 'eager' as const, include_tools: tools,
-        ...(hasGoals ? { eager_tools: tools.filter(name => !name.startsWith('goal_') && !name.startsWith('mod_')) } : {}),
+        exposure: 'eager' as const, include_tools: tools,
+
       }] : [],
     };
   }

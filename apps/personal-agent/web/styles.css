@@ -206,7 +206,7 @@
   .login-screen { @apply grid min-h-dvh place-items-center px-6 py-12; background:radial-gradient(ellipse at 50% 28%,#282c34 0, #191a1c 60%); }
   .login-panel { @apply w-full max-w-[380px] text-center; } .login-eyebrow { @apply mt-7 text-xs tracking-widest text-muted; } .login-panel h1 { @apply mt-4 mb-5 text-[32px] font-medium leading-[1.55] tracking-tight text-[#eceef2]; } .login-panel p { @apply text-xs text-[#989da7]; } .login-panel > small { @apply mt-5 block text-[10px] text-[#6d7380]; }
   .login-button { @apply mx-auto mt-8 flex w-[220px] items-center justify-center gap-2 rounded-xl bg-accent px-4 py-3 text-[13px] font-medium text-[#202634] transition-colors hover:bg-[#c5d4ed] disabled:opacity-60; }
-  .modal { @apply fixed inset-0 m-auto max-h-[90dvh] w-[min(440px,calc(100vw-32px))] overflow-auto rounded-2xl border border-[#454b57] bg-[#25272d] p-6 text-copy shadow-2xl; } .modal[data-state="open"] { animation:modal-appear .18s cubic-bezier(.2,.7,.2,1); }
+  .modal { @apply fixed inset-0 m-auto max-h-[90dvh] w-[min(440px,calc(100vw-32px))] overflow-auto rounded-2xl border border-[#454b57] p-6 shadow-2xl; } .modal[data-state="open"] { animation:modal-appear .18s cubic-bezier(.2,.7,.2,1); }
   .modal.wide { @apply w-[min(1000px,calc(100vw-32px))]; } .modal > header { @apply mb-5 flex items-center justify-between gap-3 border-b border-[#ffffff08] pb-4; } .modal h2 { @apply truncate text-[15px] font-medium leading-6; } .modal > header button { @apply shrink-0 text-muted; }
   .reset-description { @apply mb-6 text-base leading-6 text-muted; }
   .reset-actions { @apply mt-5 flex justify-end gap-3; }
@@ -443,12 +443,15 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .work-source { display:block; margin:10px 0 16px; font-size:12px; text-align:left; overflow-wrap:anywhere; }
 @media(max-width:700px) { .work-progress-grid { grid-template-columns:1fr; grid-template-rows:minmax(0,1fr) minmax(0,2fr); }.work-steps { border-right:0; border-bottom:1px solid #34363e; padding-right:0; padding-bottom:16px; } }
 
-/* Keep PA layout and colors; Radix owns focus, dismissal and modal stacking. */
+/* Portals live outside Mod themes; give the shared Dialog an opaque PA palette. */
+.modal[data-slot="dialog-content"] { --popover:220 5% 16%; --popover-foreground:240 6% 88%; background-color:hsl(var(--popover)); color:hsl(var(--popover-foreground)); }
+body:has(.mod-workspace[data-theme="light"]) .modal[data-slot="dialog-content"] { --popover:0 0% 100%; --popover-foreground:222 25% 16%; --color-copy:#202b3b; --color-muted:#657084; --color-card:#f4f6f8; --color-line:#dce1e7; --color-canvas:#fff; }
+/* Keep PA sizing; Radix owns focus, dismissal and modal stacking. */
 :where(.modal[data-slot="dialog-content"]) { width:min(440px,calc(100vw - 32px)); inset:0; margin:auto; height:fit-content; max-width:none; display:block; gap:0; --settings-surface:var(--color-card); --settings-line:var(--color-line); --settings-input:var(--color-canvas); --settings-danger:#f0a0a6; translate:none; outline:none; }
 .pa-windows .modal[data-slot="dialog-content"] { top:var(--window-titlebar-height); max-height:calc(100dvh - var(--window-titlebar-height) - 16px); }
 .pa-windows [data-slot="dialog-overlay"] { top:var(--window-titlebar-height); }
 [data-slot="dialog-overlay"] { background:#0008; backdrop-filter:blur(2px); animation:backdrop-appear .18s ease-out; }
-.modal.image-lightbox { display:flex; flex-direction:column; width:100%; height:100dvh; max-height:100dvh; padding:20px 28px; border:0; border-radius:0; background:#090a0bef; box-shadow:none; overflow:hidden; }
+.modal.image-lightbox { display:flex; flex-direction:column; width:100%; height:100dvh; max-height:100dvh; padding:20px 28px; border:0; border-radius:0; background:#090a0b; box-shadow:none; overflow:hidden; }
 .image-lightbox > header { flex-shrink:0; margin:0; padding:0; border:0; gap:12px; }
 .image-lightbox .modal-title { justify-content:flex-end; }
 .image-lightbox .modal-title h2 { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
@@ -733,7 +736,6 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .workspace:has(.mod-workspace[data-theme="dark"]){background:#16202c}
 .mod-switch-inline{position:static;flex:none;box-shadow:none;margin:0}
 body:has(.modal,.layout-dialog) .mod-switch-fixed,body:has(.modal,.layout-dialog) .layout-zoom-exit{visibility:hidden}
-.modal>header .mod-switch-inline{width:auto;height:auto;padding:7px 10px}
 
 .platform-controls{position:fixed;right:18px;top:calc(var(--window-titlebar-height,0px) + max(10px,env(safe-area-inset-top)));z-index:2147483647;display:flex;align-items:center;gap:12px;app-region:no-drag;-webkit-app-region:no-drag}
 .platform-controls .mod-switch-fixed{position:static;box-shadow:none;white-space:nowrap}
@@ -741,3 +743,15 @@ body:has(.modal,.layout-dialog) .mod-switch-fixed,body:has(.modal,.layout-dialog
 body:has(.modal,.layout-dialog) .platform-controls{visibility:hidden}
 body:has(.layout-zoom-exit) .platform-controls .header-actions{display:none}
 @media(max-width:600px){.platform-controls{right:10px;gap:8px}}
+
+/* Mod actions share the platform row so the canvas starts directly below it. */
+.workspace.custom-layout{padding-top:calc(var(--window-titlebar-height,0px) + var(--pa-controls-height))}
+.platform-controls.mod-header{left:0;right:0;top:var(--window-titlebar-height,0px);height:var(--pa-controls-height);padding:env(safe-area-inset-top) 18px 0;background:#f9fbfd;border-bottom:1px solid #dce3ec}
+.platform-controls.mod-header .mod-bar{flex:1;flex-wrap:nowrap;min-width:0;min-height:0;padding:0;background:transparent;border:0}
+.platform-controls.mod-header .mod-current-name{min-width:0}
+.platform-controls.mod-header .mod-bar-actions,.platform-controls.mod-header .header-actions,.platform-controls.mod-header .mod-switch-trigger{flex-shrink:0}
+.platform-controls.mod-header[data-theme="dark"]{background:#16202c;border-color:#ffffff1f}
+.platform-controls.mod-header[data-theme="dark"] .mod-current-name{color:#eeeef0}
+@media(max-width:600px){.platform-controls.mod-header{padding-right:10px;padding-left:10px;gap:8px}.platform-controls.mod-header .mod-switch-trigger{gap:4px;padding:7px 4px}}
+.platform-controls.mod-header .layout-zoom-exit{position:static;flex:none}
+.platform-controls.mod-header:has(.layout-zoom-exit) .mod-bar-actions{display:none}

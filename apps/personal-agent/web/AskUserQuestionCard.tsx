@@ -4,16 +4,17 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import type { AskUserQuestionCard as QuestionCard, Snapshot } from '../shared/types';
 import { api } from './api';
+import type { ModSelection } from '../shared/mod';
 import { messageDevice } from './Desktop';
 
-export default function AskUserQuestionCard({ messageId, question }: { messageId: string; question: QuestionCard }) {
+export default function AskUserQuestionCard({ messageId, question, getInterface }: { messageId: string; question: QuestionCard; getInterface: () => { goalId?: string; mod?: ModSelection } }) {
   const client = useQueryClient();
   // History pages live outside the latest snapshot. Read the same live question
   // state for both old and new messages, including answers from another window.
   const state = useQuery({ queryKey: ['question', messageId], queryFn: () => api.question.query({ messageId }) });
   const current = state.data === null ? { ...question, status: 'closed' as const } : state.data ?? question;
   const answer = useMutation({
-    mutationFn: async (value: AskUserAnswerData) => api.answerQuestion.mutate({ messageId, answer: value, device: await messageDevice() }),
+    mutationFn: async (value: AskUserAnswerData) => api.answerQuestion.mutate({ messageId, ...getInterface(), answer: value, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, device: await messageDevice() }),
     onMutate: () => client.cancelQueries({ queryKey: ['question', messageId] }),
     onSuccess: result => {
       client.setQueryData(['question', messageId], result.question);

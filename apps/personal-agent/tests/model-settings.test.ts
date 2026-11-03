@@ -1,4 +1,4 @@
-import { memoryContext } from '../server/memory.js';
+import { interfaceContext } from '../server/interface-context.js';
 import test from 'node:test';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
@@ -119,7 +119,11 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
       for (const conversation of s.store.all<any>('SELECT * FROM conversations WHERE owner=?', owner)) await (s.engine as any).process(conversation);
     }
     assert.equal(requests.length, 4);
-    for (const request of requests) assert.deepEqual(request.options, { ...(s.store.conversation(request.sessionId)?.task_id ? { headless: true } : { contextAttachments: [memoryContext(s.store, 'alice')] }), mode: 'executing', queueWhenRunning: !!s.store.conversation(request.sessionId)?.task_id, model: 'smart', thinkingOverride: true, reasoningLevel: 'high' });
+    for (const request of requests) {
+      const conversation=s.store.conversation(request.sessionId)!,{contextAttachments,...options}=request.options;
+      assert.deepEqual(options,{...(conversation.task_id?{headless:true}:{}),mode:'executing',queueWhenRunning:false,model:'smart',thinkingOverride:true,reasoningLevel:'high'});
+      if(!conversation.task_id)for(const id of ['pa:user-memory','pa:current-matters'])assert.ok(contextAttachments.some((c:{id:string})=>c.id===id));
+    }
     const main = s.store.main('alice');
     s.store.run("UPDATE activity_runs SET status='completed'");
     s.store.command('alice', main.id, 'user', { content: '重试消息' });
@@ -133,7 +137,7 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
     s.store.run("UPDATE activity_runs SET status='completed'");
     s.store.command('alice', main.id, 'user', { content: '新消息' });
     await (s.engine as any).process(main);
-    assert.deepEqual(requests.at(-1).options, { mode: 'executing', queueWhenRunning: false, model: 'fast', thinkingOverride: false, contextAttachments: [memoryContext(s.store, 'alice')] });
+    assert.deepEqual(requests.at(-1).options, { mode: 'executing', queueWhenRunning: false, model: 'fast', thinkingOverride: false, contextAttachments: [requests.at(-1).options.contextAttachments.find((item:{id:string})=>item.id==='pa:input-time'), s.store.memory.context('alice'), interfaceContext(s.store, 'alice', {}), s.engine.goals.context('alice')] });
   } finally { s.close(); }
 });
 

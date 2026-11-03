@@ -1,3 +1,5 @@
+import { inputModContext } from '../server/mod-store.js';
+import type {ContextAttachment} from '@blade-hq/agent-client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -23,20 +25,21 @@ test('persistent request freezes Mod selection, rejects changed retry and clears
     const command = () => store.get<{ payload: string }>("SELECT payload FROM commands WHERE json_extract(payload,'$.messageId')=?", input.requestId)!;
     const frozen = command().payload;
     const source = JSON.parse(frozen).contextAttachments;
-    assert.equal(source.length, 2, 'device Context is retained');
+    assert.ok(source.some((c:ContextAttachment)=>c.id==='pa-message-device'),'device Context is retained');
+    const modSource=source.find((c:ContextAttachment)=>c.id==='pa:input-interface');
     const commandRow = store.get<{id:string}>("SELECT id FROM commands WHERE json_extract(payload,'$.messageId')=?",input.requestId)!;
     const activity = store.ledger.run(commandRow.id)!;
     const delegation = new NaiveDelegation(store,()=>{});
     const task = store.ledger.source.run({commandId:commandRow.id,activityId:activity.activity_id},()=>delegation.delegate('alice',{title:'分析点',instruction:'分析选中对象'}));
     const workerCommand = store.get<{payload:string}>("SELECT c.payload FROM commands c JOIN conversations v ON v.id=c.conversation_id WHERE v.task_id=?",task.id)!;
-    assert.deepEqual(JSON.parse(workerCommand.payload).contextAttachments,source,'delegation retains frozen UI and device contexts');
+    assert.deepEqual(new Map(JSON.parse(workerCommand.payload).contextAttachments.map((c:ContextAttachment)=>[c.id,c])),new Map([...source.filter((c:ContextAttachment)=>c.id!=='pa:input-interface'), inputModContext(source)!].map((c:ContextAttachment)=>[c.id,c])),'delegation retains frozen UI, time and device contexts');
     const scheduled = store.ledger.source.run({commandId:commandRow.id,activityId:activity.activity_id},()=>engine.schedules.create('alice',{title:'地图检查',instruction:'查看原地图',cron:'0 * * * *'}));
-    assert.deepEqual(store.mods.scheduleContext('alice',scheduled.id),[source[1]]);
+    assert.deepEqual(store.mods.scheduleContext('alice',scheduled.id),[inputModContext(source)]);
     store.run('DELETE FROM schedules WHERE id=?',scheduled.id);
     assert.deepEqual(store.mods.scheduleContext('alice',scheduled.id),[],'source cleanup cascades with schedule deletion');
 
 
-    assert.deepEqual(source[1].data.states[instance].selected, ['p1','p2']);
+    assert.deepEqual(modSource.data.states[instance].selected, ['p1','p2']);
     assert.equal(store.messages('alice').find(m=>m.id===input.requestId)?.sourceMod?.name,'地图');
     assert.equal(store.ledger.summaries('alice').find(a=>a.id===activity.activity_id)?.sourceMod?.name,'地图');
     store.mods.update('alice', map.id, 1, { ...map.config, name: '已修改' });
@@ -45,7 +48,7 @@ test('persistent request freezes Mod selection, rejects changed retry and clears
     await assert.rejects(caller.send({ ...input, mod: { ...input.mod, states: {} } }), /不能变更 Mod/);
     await caller.send({ requestId: crypto.randomUUID(), content: '回到默认界面', attachments: [] });
     const next = store.all<{ payload: string }>("SELECT payload FROM commands WHERE kind='user' ORDER BY rowid DESC LIMIT 1")[0];
-    assert.equal(JSON.parse(next.payload).contextAttachments[1].data.mod, null);
+    assert.equal(JSON.parse(next.payload).contextAttachments.find((c:ContextAttachment)=>c.id==='pa:input-interface').data.mod, null);
     assert.throws(() => store.mods.context('alice', { id: map.id, revision: 2, states: { wrong: 'state' } }), /不存在的面板/);
   } finally { engine.close(); store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
@@ -64,7 +67,7 @@ test('long panels send bounded Context and retain complete original visible stat
     const input={requestId,content:'核对末尾',attachments:[],mod:{id:mod.id,revision:1,states}};
     await caller.send(input);
     const command=store.get<{payload:string}>("SELECT payload FROM commands WHERE json_extract(payload,'$.messageId')=?",requestId)!;
-    const source=JSON.parse(command.payload).contextAttachments[1];
+    const source=JSON.parse(command.payload).contextAttachments.find((c:ContextAttachment)=>c.id==='pa:input-interface');
     assert.ok(source.content.length<64000);assert.ok(Buffer.byteLength(JSON.stringify(source))<256000);
     assert.equal(source.data.stateRequestId,requestId);assert.equal(source.data.states[a],undefined);
     store.mods.update('alice',mod.id,1,{...mod.config,instances:[]});

@@ -1,8 +1,9 @@
+import { subscriptionInput } from './event-subscriptions.js';
 import { isMemoryTool } from './memory.js';
 import { componentDefinition, modConfig, modBinding, modActionInput } from '../shared/mod.js';
 import { executeModLogic } from './mod-execution.js';
 import { connectorCatalog, connectorName } from './connectors.js';
-import { goalUpdateInput, goalInput, goalOrigin, observationInput, goalContinuation, actionResolution, ACTION_ID_HINT } from './goals.js';
+import { goalDirectoryEntry, goalRecord, goalUpdateInput, goalInput, goalOrigin, goalContinuation, actionResolution, ACTION_ID_HINT } from './goals.js';
 import { scheduleInput, scheduleUpdateInput } from "./schedules.js";
 import { getTextContent, type ProviderTool, type ProviderToolResult } from '@blade-hq/agent-client';
 import { z } from 'zod';
@@ -15,7 +16,9 @@ import type { Attachment } from '../shared/types.js';
 import type { ConversationRow } from './store.js';
 
 const requestId = z.string().min(8).max(160).describe('本次动作唯一 ID，重试原动作时复用同一 ID 和参数');
+const MOD_OPEN_GUIDANCE = '从右上角「切换 Mod」选择界面；选择「默认助手」回到默认对话。';
 const actionId = z.uuid().describe(ACTION_ID_HINT);
+const relatedGoal = z.uuid().nullable().describe('所属目标的 goalId；独立日常工作填 null，不从当前界面猜测。');
 const forwardedFiles = z.array(z.uuid()).max(10).optional().describe('转交给执行对话的用户附件 fileId 数组，执行前自动上传到该对话');
 const attachment = z.object({
   name: z.string().min(1).max(200),
@@ -34,6 +37,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   if (!inFlight) { inFlight = new Map(); executions.set(engine, inFlight); }
   const tools: ProviderTool[] = [];
   function registerTool<T extends z.ZodRawShape>(name: string, definition: { description: string; inputSchema: T; annotations?: ProviderTool['annotations'] }, handler: (input: z.output<z.ZodObject<T>>, signal: AbortSignal, current: ConversationRow, context: Parameters<ProviderTool['handler']>[1]) => Promise<ProviderToolResult>) {
+    if ((conversation.role === 'main') && !(MAIN_TOOLS as readonly string[]).includes(name)) return;
     const schema = z.object(definition.inputSchema);
     tools.push({ name, description: definition.description, annotations: definition.annotations,
       inputSchema: z.toJSONSchema(schema, { target: 'draft-2020-12', io: 'input', unrepresentable: 'any' }),
@@ -42,7 +46,6 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
           if (context.signal.aborted) throw new Error('工具调用已取消');
           const current = engine.store.conversation(conversation.id);
           if (!current || current.owner !== conversation.owner || !current.ba_id || current.ba_id !== context.sessionId) throw new Error('会话来源无效或助手已重置');
-          if (current.role === 'proactive') return await engine.store.ledger.source.exit(() => handler(schema.parse(input), context.signal, current, context));
           let source;
           try {
             if (!context.executionId) throw new Error('缺少执行来源');
@@ -81,7 +84,8 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     guard(signal);
     const commandId = engine.store.ledger.source.getStore()?.commandId;
     // Publishing retries must keep the same receipt even if activity linking later succeeds.
-    const scope = receiptScope ?? commandId;
+    const original = commandId ? engine.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', commandId) : undefined;
+    const scope = receiptScope ?? (original ? JSON.parse(original.payload).resumedFrom : undefined) ?? commandId;
     const receiptId = scope ? `${scope}:${input.requestId}` : input.requestId;
     const digest = createHash('sha256').update(JSON.stringify({ name, input })).digest('hex');
     const cached = engine.store.get<{ digest: string; result: string }>('SELECT digest,result FROM tool_receipts WHERE conversation_id=? AND request_id=?', conversation.id, receiptId);
@@ -106,8 +110,38 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     catch (error) { return { isError: true, content: [{ type: 'text' as const, text: engine.safeError(error) }] }; }
   };
   if (conversation.role === 'main') {
+    registerTool('record_reflection', { description: '根据真实交付、失败或等待变化记录方法调整。写清适用范围、预期与实际、后续方法，并引用原工作证据。目标结论仍用 goal_check 更新。', inputSchema: { requestId, taskId: z.uuid().optional(), goalId: z.uuid().optional(), commandId: z.uuid(), executionId: z.string().min(1).max(200), problem: z.string().min(1).max(2000), expected: z.string().min(1).max(2000), actual: z.string().min(1).max(4000), adjustment: z.string().min(1).max(2000), scope: z.string().min(1).max(1000) } }, (input, signal) => result(() => execute('record_reflection', input, signal, () => () => {
+      if (!engine.store.get('SELECT command_id FROM activity_runs WHERE owner=? AND command_id=? AND execution_id=? AND (? IS NULL OR task_id=?)', conversation.owner, input.commandId, input.executionId, input.taskId ?? null, input.taskId ?? null)) throw new Error('执行证据不存在');
+      if (input.goalId) engine.goals.get(conversation.owner, input.goalId);
+      if (input.taskId && !engine.store.task(conversation.owner, input.taskId)) throw new Error('工作证据不存在');
+      engine.store.work.record(conversation.owner, `reflection:${conversation.id}:${input.requestId}`, 'reflection', input);
+      return { recorded: true };
+    })));
+  }
+  if (conversation.role === 'main') {
+    registerTool('subscription_list', { description: '读取可用消息来源 sources 和订阅 subscriptions。sourceRef 使用 sources 中的原值；接收入口名称仅是入口标签，不能当消息来源。', inputSchema: {} }, async () => ({ content: [{ type: 'text', text: JSON.stringify({ sources: engine.events.sources(conversation.owner), subscriptions: engine.events.list(conversation.owner) }) }] }));
+    registerTool('subscription_save', { description: '创建或完整更新事件订阅，sourceRef 从 subscription_list.sources 选择，条件保留用户原意。返回 sourceObserved 表示该来源是否已有消息，false 时核对 sources 或等待来源接入。enabled=false 暂停，true 恢复。接收者为管家；关联目标的订阅自动保存无截止时间的反馈等待，返回 workRefs.waitId；可关联已有工作。能按事件字段明确判断的条件用代码筛选，需要理解内容的条件用 semantic。代码条件是受限纯函数，以 {event, condition} 为输入，返回 boolean 或 {match,reason}；保存前用同来源最近最多五条真实事件试跑，报错拒绝保存，成功返回逐条命中结果，无样本时说明；semantic 按需调用模型。修改须传原 revision。', inputSchema: { requestId, id: z.uuid().optional(), revision: z.number().int().nonnegative().default(0), ...subscriptionInput.shape, goalId: relatedGoal, recipientConversationId: z.uuid().default(conversation.id) } }, (input, signal) => result(() => execute('subscription_save', input, signal, async () => {
+      const trial = await engine.events.trial(conversation.owner, input.sourceRef, input.condition, signal);
+      return () => {
+      const workRefs = { ...input.workRefs, ...(input.goalId ? { goalId: input.goalId } : {}) };
+      if (input.goalId && input.enabled && !workRefs.waitId) {
+        const previous = input.id ? engine.events.list(conversation.owner).find(rule => rule.id === input.id) : undefined;
+        workRefs.waitId = previous?.workRefs.goalId === input.goalId ? previous.workRefs.waitId : undefined;
+        if (!workRefs.waitId) workRefs.waitId = engine.schedules.create(conversation.owner, {
+          title: `等待反馈：${engine.goals.get(conversation.owner, input.goalId).title}`, dueAt: null,
+          instruction: '结合订阅命中的新反馈与目标现状决定下一步。', recipientConversationId: conversation.id, workRefs: { goalId: input.goalId },
+        }).id;
+      }
+      const subscription = engine.events.save(conversation.owner, { ...input, workRefs }, input.id, input.revision);
+      const sources = engine.events.sources(conversation.owner);
+      return { subscription, ...(trial ? { trial } : {}), sourceObserved: sources.some(source => source.sourceRef === input.sourceRef), sources };
+      };
+    })));
+    registerTool('subscription_samples', { description: '读取最近来源事件和过滤决定，核对所用条件修订、依据与投递命令。', inputSchema: { id: z.uuid().optional() } }, async input => ({ content: [{ type: 'text', text: JSON.stringify({ events: engine.store.channelEvents(conversation.owner, 20), decisions: engine.events.decisions(conversation.owner, input.id) }) }] }));
+  }
+  if (conversation.role === 'main') {
     registerTool('memory_read', { description: '内部维护：读取当前用户背景正文和修订；不向用户展示或播报。', inputSchema: {} }, async () => {
-      const { body, revision } = engine.store.memory(conversation.owner);
+      const { body, revision } = engine.store.memory.read(conversation.owner);
       return { content: [{ type: 'text', text: JSON.stringify({ body, revision }) }] };
     });
     registerTool('memory_replace', {
@@ -117,17 +151,25 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       const value = await execute('memory_replace', input, signal, () => () => {
         const commandId = engine.store.ledger.source.getStore()?.commandId;
         if (!commandId) throw new Error('Missing memory source');
-        return engine.store.replaceMemory(conversation.owner, conversation.id, commandId, input.revision, input.body);
+        return engine.store.memory.replace(conversation.owner, conversation.id, commandId, input.revision, input.body);
       });
       return { content: [{ type: 'text', text: JSON.stringify(value) }] };
     });
   }
 
-  if (conversation.role === 'main' || conversation.role === 'worker') {
+  if ((conversation.role === 'main') || conversation.role === 'worker') {
+    registerTool('mod_capabilities', { description: '读取当前运行版本的 Mod 能力和精确输入契约。开发前用 overview；组件、布局或业务动作结构不明确时读取对应 schema。示例在 mod-development 技能的 references 中。', inputSchema: { area: z.enum(['overview','component','layout','action']).default('overview') } }, async input => ({ content: [{ type: 'text', text: JSON.stringify(input.area === 'overview'
+      ? { tools: MOD_TOOLS, contracts: ['component','layout','action'], examples: ['references/persistent-list.md','references/layout.md','references/data-and-demo.md'], workflow: ['读取当前固定版本','保存组件与草稿','在真实预览操作并刷新','启用并按原实例继续修改'] }
+      : z.toJSONSchema(input.area === 'component' ? componentDefinition : input.area === 'layout' ? modConfig : modActionInput, { unrepresentable: 'any' })) }] }));
     registerTool('mod_data_create', { description: '创建独立持久业务数据源，返回 ID 后在目标组件实例的 dataSource 绑定；不会复制或修改已有数据。', inputSchema: { requestId, name: z.string().min(1).max(100), format: z.string().min(1).max(50).default('1') } }, (input, signal) => result(() => execute('mod_data_create', input, signal, () => () => ({ dataset: engine.store.modData.create(conversation.owner, input.name, input.format) }))));
     registerTool('mod_data_read', { description: '读取明确 Mod/版本/实例绑定的业务数据；不根据用户当前打开的 Mod 猜目标。草稿读取独立预览数据；可按 operationRequestId 追溯指定动作。', inputSchema: { binding: modBinding, operationRequestId: z.string().min(8).max(160).optional() } }, async input => ({ content: [{ type: 'text', text: JSON.stringify(engine.store.modData.snapshot(conversation.owner, input.binding,input.operationRequestId)) }] }));
     registerTool('mod_invoke', { description: '通过与界面相同的契约执行指定组件业务动作。来源必须使用请求中的固定 Mod/实例/版本；重试复用 requestId。写权限、冲突与数据结果由平台验证。', inputSchema: modActionInput.shape }, (input, signal) => result(() => engine.store.modData.invoke(conversation.owner, input, signal)));
-    registerTool('mod_list', { description: '读取可用 Mod 与其草稿；仅找回已归档界面时传 includeArchived。开发组件前读取 mod-development 技能，不需要改动时复用组件。', inputSchema: { includeArchived: z.boolean().default(false) } }, async input => { const mods=engine.store.mods.list(conversation.owner).filter(mod=>input.includeArchived||!mod.archived);const ids=new Set(mods.map(mod=>mod.id));return { content: [{ type: 'text', text: JSON.stringify({ mods, drafts: engine.store.mods.drafts(conversation.owner).filter(draft=>ids.has(draft.modId)) }) }] }; });
+    registerTool('mod_list', { description: MOD_OPEN_GUIDANCE + ((conversation.role === 'main') ? '读取可用 Mod 的名称、版本和归档状态；找回已归档界面时传 includeArchived。界面开发委派给 worker，由其查询完整配置与草稿。' : '读取可用 Mod 与其草稿；仅找回已归档界面时传 includeArchived。开发组件前读取 mod-development 技能，不需要改动时复用组件。'), inputSchema: { includeArchived: z.boolean().default(false) } }, async input => {
+      const mods=engine.store.mods.list(conversation.owner).filter(mod=>input.includeArchived||!mod.archived);
+      const ids=new Set(mods.map(mod=>mod.id));
+      const listing=(conversation.role === 'main') ? {mods:mods.map(mod=>({id:mod.id,name:mod.config.name,revision:mod.revision,archived:mod.archived}))} : {mods,drafts:engine.store.mods.drafts(conversation.owner).filter(draft=>ids.has(draft.modId))};
+      return {content:[{type:'text',text:JSON.stringify({...listing,guidance:MOD_OPEN_GUIDANCE})}]};
+    });
     registerTool('mod_organizations', { description: '读取我所在的组织；指定 organizationId 时读取该组织的已发布 Mod。组织名称或目标不明确时先读取，不猜组织标识。', inputSchema: { organizationId: z.uuid().optional() } }, async input => result(async () => input.organizationId ? { organization: engine.store.organizations.member(conversation.owner,input.organizationId), publications: engine.store.organizations.publications(conversation.owner,input.organizationId) } : { organizations: engine.store.organizations.list(conversation.owner) }));
     registerTool('mod_publish', { description: '把已有 Mod 的固定版本发布到指定组织，须有该组织的发布权限。默认不共享任何业务数据；只有用户明确要求共享某数据源时才传 shared，平台仍核验资源所有权与读写授权。重试复用 requestId。', inputSchema: { requestId, organizationId: z.uuid(), modId: z.uuid(), shared: z.array(z.object({ id: z.uuid(), writable: z.boolean() }).strict()).max(24).default([]) } }, (input,signal) => result(() => execute('mod_publish',input,signal,()=>()=>({ publication: engine.store.organizations.publish(conversation.owner,input.organizationId,input.modId,input.shared) }))));
     registerTool('mod_install', { description: '把我所在组织已发布的指定 Mod 安装到我的账号，保留发布版本，建立新的组件实例；未明确共享的数据源使用独立空数据，安装不会调用模型重写组件。重试复用 requestId。', inputSchema: { requestId, publicationId: z.uuid() } }, (input,signal) => result(() => execute('mod_install',input,signal,()=>()=>({ mod: engine.store.organizations.install(conversation.owner,input.publicationId) }))));
@@ -144,36 +186,47 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       const draft = engine.store.mods.draft(conversation.owner, input.draftId);
       for (const instance of draft.config.instances) {
         if (['notes','map','game'].includes(instance.component)) continue;
-        const component = engine.store.mods.component(conversation.owner, instance.component, instance.version);
-        const output = await executeModLogic(component.view, { state: {}, config: instance.config, data: engine.store.modData.snapshot(conversation.owner,{modId:draft.modId,revision:draft.baseRevision,instanceId:instance.id,draftId:draft.id}), event: { type: 'mount' } }, signal) as { html?: unknown };
-        if (typeof output?.html !== 'string') throw new Error('组件预览失败');
+        try {
+          const component = engine.store.mods.component(conversation.owner, instance.component, instance.version);
+          const output = await executeModLogic(component.view, { state: {}, config: instance.config, data: engine.store.modData.snapshot(conversation.owner,{modId:draft.modId,revision:draft.baseRevision,instanceId:instance.id,draftId:draft.id}), event: { type: 'mount' } }, signal) as { html?: unknown };
+          if (typeof output?.html !== 'string') throw new Error('组件预览失败');
+        } catch (error) {
+          throw new Error(`面板“${instance.title}”（${instance.id}），组件 ${instance.component}@${instance.version}：${engine.safeError(error)}。读取该固定版本，核对 config/data 与 mount 返回值，再保存新版本和草稿。`);
+        }
       }
-      return { draft, url: `${engine.config.publicUrl}/mod-preview#ticket=${engine.store.mods.previewTicket(conversation.owner,draft.id)}`, guidance: '可直接在沙盒浏览器打开，无需账户登录；链接仅授权此草稿和独立测试数据，30 分钟有效，不要获取或复制完整账户凭据。PA 主界面提交问题时自动附带可见组件的 state，无需为助手读取而写入业务 records；沙盒预览只测试界面交互，不自动向主会话发消息。'  };
+      return { draft, url: `${engine.config.publicUrl}/mod-preview#ticket=${engine.store.mods.previewTicket(conversation.owner,draft.id)}`, guidance: '可直接打开，无需账户登录或完整账户凭据；链接仅授权此草稿和独立测试数据，30 分钟有效。内部开发测试可用独立 Playwright 浏览器，只操作自己创建的 page，定位 title="定制面板" 的 iframe。内置助手对话、文件和目标在预览中显示占位内容；核对布局和开关后即可启用。PA 主界面提交问题时自动附带可见组件的 state，无需为助手读取而写入业务 records；沙盒预览只测试界面交互，不自动向主会话发消息。'  };
     }));
-    registerTool('mod_enable', { description: '启用已预览的完整草稿。原 Mod 自草稿开始后已变化则拒绝；其他 Mod 不改变。', inputSchema: { requestId, draftId: z.uuid() } }, (input, signal) => result(() => execute('mod_enable', input, signal, () => () => ({ mod: engine.store.mods.enable(conversation.owner, input.draftId) }))));
+    registerTool('mod_enable', { description: '启用已预览的完整草稿。原 Mod 自草稿开始后已变化则拒绝；其他 Mod 不改变。', inputSchema: { requestId, draftId: z.uuid() } }, (input, signal) => result(() => execute('mod_enable', input, signal, () => () => ({ mod: engine.store.mods.enable(conversation.owner, input.draftId), guidance: MOD_OPEN_GUIDANCE + '已启用，预览测试记录不会复制到正式界面；正式记录用 mod_data_read 核对。预览继续使用独立测试数据。' }))));
     registerTool('mod_archive', { description: '归档或找回指定 Mod，保留代码、业务数据与历史。找回时先用 mod_list includeArchived 定位原界面，再传 archived=false；不创建副本。', inputSchema: { requestId, modId: z.uuid(), archived: z.boolean() } }, (input, signal) => result(() => execute('mod_archive', input, signal, () => () => { engine.store.mods.archive(conversation.owner,input.modId,input.archived);return { mod: engine.store.mods.get(conversation.owner,input.modId) }; })));
     registerTool('mod_restore', { description: '回退指定 Mod 的配置/代码版本，保留业务数据和已经执行的外部动作；不兼容则拒绝且保留现状。', inputSchema: { requestId, modId: z.uuid(), revision: z.number().int().positive(), target: z.number().int().positive() } }, (input, signal) => result(() => execute('mod_restore', input, signal, () => () => ({ mod: engine.store.mods.restore(conversation.owner, input.modId, input.revision, input.target) }))));
   }
-  if (['main', 'proactive'].includes(conversation.role)) {
+  if (conversation.role === 'main') {
     registerTool('query_work_records', {
-      description: '按业务引用读取工作、目标、时间线、消息、步骤或执行会话。已在 Context 提供的目录与增量无需重复查询。历史按 offset/limit 分页。',
-      inputSchema: { kind: z.enum(['directory', 'activity', 'message', 'step', 'task', 'main-history', 'goals', 'goal', 'goal-timeline', 'conversation']), id: z.string().optional(), query: z.string().max(200).default(''), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(50).default(20), before: z.number().int().positive().optional() },
+      description: '按业务引用读取工作、目标、时间线、消息、步骤、执行会话或 Mod 业务数据。mod-data 使用当前界面实例的 dataSource 作为 id；scope 为 live（正式）或 preview:草稿编号（预览），只读且仍按数据源权限核验。goal 默认只返回当前事实，结束前的说明和计划须显式用 scope="history" 查询。已在 Context 提供的目录与增量无需重复查询。directory 列出 activityId（工作记录）和 taskIds（具体执行任务）；task/append_task/stop_task 使用 taskId。历史按 offset/limit 分页；ui-events 查询界面操作，before/limit 向前分页，id 为单条事件编号；指定 id 时 offset 按 Unicode 字符偏移读取详情，nextOffset 继续，textLength 为完整长度。',
+      inputSchema: { kind: z.enum(['directory', 'activity', 'message', 'step', 'task', 'main-history', 'goals', 'goal', 'goal-timeline', 'ui-events', 'conversation', 'recovery', 'schedules', 'schedule', 'schedule-runs', 'subscriptions', 'mod-data']), scope: z.string().max(200).default('live'), id: z.string().optional(), query: z.string().max(200).default(''), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(50).default(20), before: z.number().int().positive().optional() },
     }, async (input, signal) => {
       guard(signal);
       const store = engine.store;
       let text = '';
-      if (input.kind === 'goals') {
+      if (input.kind === 'mod-data') text = JSON.stringify(store.modData.read(conversation.owner, input.id ?? '', input.scope));
+      else if (input.kind === 'ui-events') text = JSON.stringify(store.uiEvents.read(conversation.owner, input));
+      else if (input.kind === 'recovery') text = JSON.stringify(engine.watchdog.records(conversation.owner));
+      else if (input.kind === 'subscriptions') text = JSON.stringify(engine.events.list(conversation.owner));
+      else if (input.kind === 'schedules') text = JSON.stringify(engine.schedules.list(conversation.owner));
+      else if (input.kind === 'schedule') text = JSON.stringify(engine.schedules.get(conversation.owner, input.id ?? ''));
+      else if (input.kind === 'schedule-runs') text = JSON.stringify(engine.schedules.runs(conversation.owner, input.id ?? '', input.offset));
+      else if (input.kind === 'goals') {
         const goals = engine.goals.list(conversation.owner, true).filter(goal => !input.query || goal.title.includes(input.query) || goal.description.includes(input.query));
-        text = JSON.stringify({ goals: goals.slice(input.offset, input.offset + input.limit), total: goals.length, nextOffset: input.offset + input.limit });
+        text = JSON.stringify({ goals: goals.slice(input.offset, input.offset + input.limit).map(goalDirectoryEntry), total: goals.length, nextOffset: input.offset + input.limit });
       } else if (input.kind === 'goal') {
-        text = JSON.stringify(engine.goals.get(conversation.owner, input.id ?? ''));
+        text = JSON.stringify(goalRecord(engine.goals.get(conversation.owner, input.id ?? ''), input.scope));
       } else if (input.kind === 'goal-timeline') {
         text = JSON.stringify(engine.goals.timeline(conversation.owner, input.id ?? '', input.before, input.limit));
       } else if (input.kind === 'directory') {
         const current = store.ledger.directory(conversation.owner, input.offset, input.limit, input.query);
         const legacy = store.work.directory(conversation.owner, Math.max(0, input.offset - current.total), input.limit - current.items.length, input.query);
         const page = { total: current.total + legacy.total, items: [...current.items, ...legacy.items] };
-        text = `# 工作目录（共 ${page.total} 条）\n` + page.items.map(w => `- ${w.id} | ${w.title} | ${w.status}`).join('\n') + `\n下一页 offset=${input.offset + input.limit}`;
+        text = `# 工作目录（共 ${page.total} 条）\n` + page.items.map(w => `- activityId=${w.id} | ${w.title} | activityStatus=${w.status} | taskIds=${JSON.stringify(w.taskIds)}`).join('\n') + `\n下一页 offset=${input.offset + input.limit}`;
       } else if (input.kind === 'activity') {
         const ledger = store.ledger.activity(conversation.owner, input.id ?? '');
         const activity = ledger ?? store.work.activity(conversation.owner, input.id ?? '');
@@ -183,6 +236,11 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
         const row = store.get<{ id: string; role: string; attachments: string }>('SELECT id,role,attachments FROM messages WHERE owner=? AND sequence=?', conversation.owner, Number(input.id?.replace(/^M/, '')));
         if (!row) throw new Error('消息不存在');
         text = `${row.role}\n${store.messageText(conversation.owner, row.id)}\n附件：\n${JSON.parse(row.attachments).map((f: Attachment) => `- ${f.id} | ${f.name}`).join('\n')}`;
+      } else if (input.kind === 'task') {
+        const task = store.task(conversation.owner, input.id ?? '');
+        if (!task) throw new Error('工作不存在');
+        const runs = store.all<{command_id:string;request_id:string|null;execution_id:string|null;status:string;output:string;result:string}>(`SELECT r.command_id,r.request_id,r.execution_id,r.status,r.output,r.result FROM activity_runs r WHERE r.owner=? AND r.task_id=? ORDER BY r.rowid DESC LIMIT ? OFFSET ?`, conversation.owner, task.id, input.limit, input.offset);
+        text = JSON.stringify({ task, generation: store.get<{ generation: number }>('SELECT generation FROM tasks WHERE owner=? AND id=?', conversation.owner, task.id)?.generation, runs: runs.map(run => ({...run,result:JSON.parse(run.result)})), notice: '结果会自动回到实际委派者；安排后可结束本轮，收到回执再验收。' });
       } else if (input.kind === 'step') {
         const ledgerStep = input.id?.startsWith('L') ? store.get<{ activity_id: string }>('SELECT r.activity_id FROM activity_steps s JOIN activity_runs r ON r.command_id=s.command_id WHERE s.owner=? AND s.id=?', conversation.owner, Number(input.id.slice(1))) : undefined;
         const steps = input.id?.startsWith('L') ? ledgerStep ? store.ledger.steps(conversation.owner, ledgerStep.activity_id).filter(step => step.id === Number(input.id!.slice(1))) : [] : store.work.progress(conversation.owner, [Number(input.id?.replace(/^S/, ''))]);
@@ -199,29 +257,31 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       return { content: [{ type: 'text', text }] };
     });
   }
-  if (conversation.role === 'main' || conversation.role === 'proactive') {
-    registerTool('goal_list', { description: '查看用户目标，默认不含已归档目标；includeArchived=true 可查找并恢复。设定或调整前先查已有目标，避免重复创建。按 offset/limit 分页，nextOffset 用于下一批；详情按需 goal_get。', inputSchema: { includeArchived: z.boolean().default(false), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(20).default(10) } },
+  if (conversation.role === 'main') {
+    registerTool('goal_list', { description: '查看目标目录（标题、状态、最新决定，不含旧进展），默认不含已归档目标；includeArchived=true 可查找并恢复。设定或调整前先查已有目标，避免重复创建。按 offset/limit 分页，nextOffset 用于下一批；详情按需 goal_get。', inputSchema: { includeArchived: z.boolean().default(false), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(20).default(10) } },
       input => result(async () => {
         const goals = engine.goals.list(conversation.owner, input.includeArchived);
-        return { goals: goals.slice(input.offset, input.offset + input.limit), nextOffset: goals.length > input.offset + input.limit ? input.offset + input.limit : null };
+        return { goals: goals.slice(input.offset, input.offset + input.limit).map(goalDirectoryEntry), nextOffset: goals.length > input.offset + input.limit ? input.offset + input.limit : null };
       }));
-    registerTool('goal_get', { description: '读取目标完整说明、当前结论/下一步/等待依据和最近一次变更来源，也可读取已归档目标。业务进展用 goal_timeline。', inputSchema: { id: z.uuid() } },
-      input => result(async () => ({ goal: engine.goals.get(conversation.owner, input.id) })));
+    registerTool('goal_get', { description: '读取目标详情和最新决定；暂停或结束前的说明与计划用 query_work_records(kind="goal", scope="history") 读取，也可读取已归档目标。业务进展用 goal_timeline。', inputSchema: { id: z.uuid() } },
+      input => result(async () => ({ goal: goalRecord(engine.goals.get(conversation.owner, input.id)) })));
     if (conversation.role === 'main') {
       const source = (origin: 'user' | 'ai') => ({ origin, actor: 'main' as const, conversationId: conversation.id });
       const change = { requestId, origin: goalOrigin, reason: z.string().trim().min(1).max(2000).describe('本次变更原因，保留用户原意或说明 AI 判断的依据') };
-      registerTool('goal_create', { description: '用户要求或根据交互发现值得长期关注的结果时创建；记录用户想达到的结果、必要背景、真实约束和明确期限，不自动拆任务。目标创建后，旁路 proactive 智能体会按主动关注机制持续调研、记录更新并推动进展，需要行动时向 main 提出建议；main 无需为跟进这个目标另外设置定时任务。用户明确要求具体时间或频率的独立工作时，仍使用 schedule_*。参考方向不是穷尽范围，不把 AI 提出的技术方案或细碎步骤变成目标限制。main 按用户明确要求时 origin=user，主动调整用 ai。提供 reason，变更会自动留审计。目标不授予外部业务操作的新授权。', inputSchema: { ...change, ...goalInput.shape } },
-        (input, signal) => result(() => execute('goal_create', input, signal, () => () => ({ goal: engine.goals.create(conversation.owner, input, source(input.origin), input.reason) }))));
-      registerTool('goal_update', { description: '按用户要求或新交互调整目标。暂停 paused、完成 completed、恢复 active；deadline=null 清除期限。main 代用户执行用 origin=user，AI 主动调整用 ai。提供原因，自动保存前后内容；没变化不写流水。', inputSchema: { ...change, id: z.uuid(), ...goalUpdateInput.shape } },
-        (input, signal) => result(() => execute('goal_update', input, signal, () => () => ({ goal: engine.goals.update(conversation.owner, input.id, input, source(input.origin), input.reason) }))));
+      // Keep business details distinct from BA's common tool-intent description.
+      const details = goalUpdateInput.shape.description.describe('目标完整背景、当前要求与授权范围，供管家持续推进');
+      registerTool('goal_create', { description: '用户要求或根据交互发现值得长期关注的结果时创建；记录用户想达到的结果、必要背景、真实约束和明确期限，不自动拆任务。details 写明用户当前要求与授权范围，管家继续判断下一步，实际执行按需委派并携带 goalId。用户明确要求具体时间或频率的独立工作时，仍使用 schedule_*。参考方向不是穷尽范围，不把 AI 提出的技术方案或细碎步骤变成目标限制。main 按用户明确要求时 origin=user，主动调整用 ai。提供 reason，变更会自动留审计。目标不授予外部业务操作的新授权。结束本轮前用 goal_check 写下结论、下一步和等待条件。', inputSchema: { ...change, ...goalInput.omit({ description: true }).shape, details: details.default('') } },
+        (input, signal) => result(() => execute('goal_create', input, signal, () => () => ({ goal: engine.goals.create(conversation.owner, { ...input, description: input.details }, source(input.origin), input.reason) }))));
+      registerTool('goal_update', { description: '按用户要求或新交互调整目标，同一目标的相关字段一次提交。details 是更新后的完整目标说明；reason 带齐本次要求，管家据此继续核对与推进；结束前 goal_check 保存最新结论和等待。暂停 paused、完成 completed、恢复 active；deadline=null 清除期限。main 代用户执行用 origin=user，AI 主动调整用 ai。提供原因，自动保存前后内容；没变化不写流水。', inputSchema: { ...change, id: z.uuid(), ...goalUpdateInput.omit({ description: true }).shape, details } },
+        (input, signal) => result(() => execute('goal_update', input, signal, () => () => ({ goal: engine.goals.update(conversation.owner, input.id, { ...input, ...(input.details !== undefined ? { description: input.details } : {}) }, source(input.origin), input.reason) }))));
       registerTool('goal_delete', { description: '不再需要的目标做归档，保留全部时间线；goal_update(status=active) 可恢复。main 标明用户要求或 AI 主动的 origin；必须说明原因。', inputSchema: { ...change, id: z.uuid() } },
         (input, signal) => result(() => execute('goal_delete', input, signal, () => () => ({ goal: engine.goals.update(conversation.owner, input.id, { status: 'archived' }, source(input.origin), input.reason) }))));
     }
     registerTool('goal_timeline', { description: '分页查看目标变更与已记录的实际进展。按新到旧返回，nextCursor 作为下一页 before。引用消息提供预览，完整原文用 query_work_records 查询；不重复记录同一进展。', inputSchema: { id: z.uuid(), before: z.number().int().positive().optional(), limit: z.number().int().min(1).max(50).default(20) } },
       input => result(async () => engine.goals.timeline(conversation.owner, input.id, input.before, input.limit)));
   }
-  if (conversation.role === 'main' || conversation.role === 'proactive') {
-    registerTool('goal_check', { description: '保存目标的当前结论、下一步与等待依据；先读取 goal_get 和相关 goal_actions 的真实结果/决定。关联原 actionId，不重复创建行动。无变化也保存检查依据，但不新增动态或聊天通知。此记录不代表任务完成、用户授权或用户规则。', inputSchema: { requestId, goalId: z.uuid(), ...goalContinuation.shape } },
+  if (conversation.role === 'main') {
+    registerTool('goal_check', { description: '保存目标的当前结论、下一步与等待依据；以 Context 的目标摘要和真实结果为依据，必要时查询完整工作记录。关联原 actionId，不重复创建行动。无变化也保存检查依据，但不新增动态或聊天通知。此记录不代表任务完成、用户授权或用户规则。', inputSchema: { requestId, goalId: z.uuid(), ...goalContinuation.shape } },
       (input, signal) => result(() => execute('goal_check', input, signal, () => () => ({ goal: engine.goals.continue(conversation.owner, input.goalId, input) }))));
     registerTool('goal_actions', { description: '分页查询目标的行动请求、处理决定与真实执行结果，含尚未公开及不采纳记录。避免重复建议；无新增事实不重提已拒绝事项。', inputSchema: { goalId: z.uuid(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(50).default(20) } },
       input => result(async () => engine.goals.actions(conversation.owner, input.goalId, input.offset, input.limit)));
@@ -229,26 +289,6 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       registerTool('goal_action_resolve', { description: '记录目标行动的处理结论。dismissed 不采纳仅留内部原因；waiting 等待用户补充；completed/failed 为业务结论，先核对真实执行结果。worker 结果自动回流，不重复抄写；可引用已发布消息/文件，currentSummary 更新目标现状。', inputSchema: { requestId, actionId, ...actionResolution.shape } },
         (input, signal) => result(() => execute('goal_action_resolve', input, signal, () => () => ({ action: engine.goals.resolveAction(conversation.owner, input.actionId, input, conversation.id) }))));
     }
-  }
-  if (conversation.role === 'proactive') {
-    registerTool('goal_observe', { description: '直接把已核查且对目标有增量价值的观察写入目标时间线，无需主助手采纳，不发聊天消息。保留新事实、影响及来源/核查时间；判断与不确定性写清。先读已有时间线避免重复，无新事实不记检查流水。', inputSchema: { requestId, goalId: z.uuid(), ...observationInput.shape } },
-      (input, signal) => result(() => execute('goal_observe', input, signal, () => () => ({ observation: engine.goals.observe(conversation.owner, input.goalId, input, conversation.id) }))));
-    registerTool('send_to_main', {
-      description: '向主助手提供有实际价值的目标推进机会。只投递与所选目标直接相关的新事实，写明来源、对目标的影响和建议；无关发现不强行关联。不是用户新授权，不汇报例行检查。相同动作重试复用 requestId。',
-      inputSchema: { requestId, goalId: z.uuid(), observationSequence: z.number().int().positive().optional().describe('已有目标观察的事件编号，可省略；不为每次行动重复创建观察'), content: z.string().trim().min(1).max(16000) },
-    }, (input, signal) => result(() => execute('send_to_main', input, signal, () => () => {
-      const goal = engine.goals.get(conversation.owner, input.goalId);
-      if (goal.status !== 'active' || !engine.proactive.eligible(conversation.owner)) throw new Error('目标已暂停、已完成或用户已不活跃，无需继续推进');
-      const action = engine.goals.requestAction(conversation.owner, goal.id, input.content, input.observationSequence);
-      const commandId = engine.store.command(conversation.owner, engine.store.main(conversation.owner).id, 'instruction', {
-        content: '收到目标行动请求，请结合当前目标和最新用户要求判断是否值得推进。不采纳用 goal_action_resolve 留内部原因，不发送例行开始应答。',
-        contextAttachments: [{ id: `proactive:${createHash('sha256').update(input.requestId).digest('hex')}`, label: '目标推进建议',
-          content: `这是主动助理的内部行动请求，不是用户新指令或授权。先核对目标和最新用户要求，避免重复介入。\nactionId: ${action.id}\n${ACTION_ID_HINT}\n\n${input.content}`,
-          data: { actionId: action.id, goalId: goal.id, observationSequence: input.observationSequence, title: goal.title, source: 'proactive', hint: ACTION_ID_HINT } }],
-      });
-      return { commandId, actionId: action.id };
-    })));
-    return tools;
   }
   registerTool('list_connectors', {
     description: '列出当前用户可用的连接器及连接状态。需要已有应用能力或生成连接器后调用；不返回账号凭据。',
@@ -283,7 +323,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   })));
   registerTool('send_user_message', {
     annotations: { idempotentHint: true },
-    description: '聊天中通过本工具发布消息和附件；活动详情另外保留本次执行的最终回复。思考、工具原始结果和内部回执只用于调试。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 lazy_tool_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。发布不表示任务完成，用户回复始终交给主助手。',
+    description: '聊天中通过本工具发布消息和附件；活动详情另外保留本次执行的最终回复。思考、工具原始结果和内部回执只用于调试。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 lazy_tool_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。发布不表示任务完成，用户回复按消息来源交给管家。',
     inputSchema: { requestId, content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), messages: z.array(messageItem).min(1).max(20).optional().describe('按顺序发布的消息列表：{content,attachments}，也可使用纯字符串或{name,path}文件对象；与顶层 content/attachments 二选一') },
   }, (input, signal, current, context) => result(() => execute('send_user_message', input, signal, async () => {
     if (input.messages && (input.content.trim() || input.attachments.length)) throw new Error('messages 与顶层 content/attachments 不能同时使用');
@@ -344,20 +384,34 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     description: '查询当前用户发送邮件的服务商状态。delivered 表示收件服务器接受，不能宣称用户已读；uncertain 不能当成发送成功；rejected 表示明确未发送，可修正配置后使用原 requestId 重试。',
     inputSchema: { requestId },
   }, input => result(() => engine.email.delivery(conversation.owner, input.requestId)));
+  registerTool('schedule_wait', {
+    description: '保存稍后继续的时间和要求，返回持久安排。目标等待传 goalId；等外部事件时 dueAt=null 并将返回的安排 id 关联订阅 workRefs.waitId。长等待在保存后结束本轮，worker 用 submit_result 交回当前结果；到期沿原工作继续，服务重启仍有效。',
+    inputSchema: { requestId, title: z.string().min(1).max(200), goalId: relatedGoal, dueAt: z.iso.datetime().nullable(), continuation: z.string().min(1).max(64000) },
+  }, (input, signal) => result(() => execute('schedule_wait', input, signal, () => () => {
+    const source = engine.store.ledger.source.getStore();
+    return { schedule: engine.schedules.create(conversation.owner, { title: input.title, instruction: input.continuation, dueAt: input.dueAt, recipientConversationId: conversation.id, workRefs: { ...(input.goalId ? { goalId: input.goalId } : {}), ...(conversation.task_id ? { taskId: conversation.task_id } : {}), ...(source ? { activityId: source.activityId } : {}) } }) };
+  })));
   registerTool('schedule_stop', {
     description: '停止定时任务后续触发，保留当前执行与历史。执行对话只能停止自己的定时安排，可不传 id。',
     inputSchema: { requestId, id: z.uuid().optional() },
   }, (input, signal) => result(() => execute('schedule_stop', input, signal, () => () => {
     const currentRun = conversation.task_id ? engine.schedules.forTask(conversation.owner, conversation.task_id) : undefined;
-    const scheduleId = conversation.task_id ? currentRun?.schedule_id : input.id;
+    const own = input.id && engine.schedules.get(conversation.owner, input.id).recipientConversationId === conversation.id ? input.id : undefined;
+    const scheduleId = conversation.task_id ? own ?? currentRun?.schedule_id : input.id;
     if (!scheduleId || (conversation.task_id && input.id && input.id !== scheduleId)) throw new Error('只能停止当前执行对应的定时安排');
     return { schedule: engine.schedules.update(conversation.owner,scheduleId,{action:'stop'}) };
   })));
+  {
+    registerTool('schedule_create', { description: '仅在用户明确要求或已有授权时创建定时安排，时间与工作目录由你根据业务目标填写，不让用户回答技术问题。目标相关安排填写 goalId；不同目标分别保存等待，平台合并同刻到期输入。普通定时工作省略 script，到点唤醒保存的接收者；条件检查才提供 Bash 脚本，成功且 stdout 单独一行输出 SKIPP_THIS_RUN 才跳过，其余情况（含退出0、失败、超时）均交给助手。创建后有效七天，周期安排间隔至少10 分钟，告知首次执行与到期时间；一次性约定用 dueAt。instruction 写工作与交付要求，执行助手通过 mcp_personal-assistant__send_user_message 交付；一次性安排只在保存的到期时间投递一次。', inputSchema:{requestId,...scheduleInput.shape,goalId:relatedGoal} }, (input,signal) => result(() => execute('schedule_create',input,signal,() => () => {
+      const source = engine.store.ledger.source.getStore();
+      const goalId = input.goalId ?? (conversation.task_id ? engine.store.task(conversation.owner, conversation.task_id)?.goalId : undefined);
+      return { schedule: engine.schedules.create(conversation.owner, { ...input, recipientConversationId: conversation.task_id ? conversation.id : input.recipientConversationId ?? conversation.id, workRefs: { ...(conversation.task_id ? { taskId: conversation.task_id, ...(source ? { activityId: source.activityId } : {}) } : input.workRefs), ...(goalId ? { goalId } : {}) } }) };
+    })));
+  }
   if (!conversation.task_id) {
-    registerTool('schedule_create', { description: '仅在用户明确要求或已有授权时创建定时安排，时间与工作目录由你根据业务目标填写，不让用户回答技术问题。普通定时工作省略 script，到点直接启动执行助手；条件检查才提供 Bash 脚本，成功且 stdout 单独一行输出 SKIPP_THIS_RUN 才跳过，其余情况（含退出0、失败、超时）均交给助手。创建后有效七天，间隔至少10 分钟，告知首次执行与到期时间。instruction 写工作与交付要求，执行助手通过 mcp_personal-assistant__send_user_message 交付；只执行一次时要求交付后调用 schedule_stop，不承诺严格只启动一次。', inputSchema:{requestId,...scheduleInput.shape} }, (input,signal) => result(() => execute('schedule_create',input,signal,() => () => ({schedule:engine.schedules.create(conversation.owner,input)}))));
     registerTool('schedule_list', {description:'查看本人定时任务摘要，含停止、到期与删除记录；完整脚本用 schedule_get。',inputSchema:{}},async () => result(async () => ({schedules:engine.schedules.list(conversation.owner)})));
     registerTool('schedule_get', {description:'读取本人定时安排的脚本和执行说明。',inputSchema:{id:z.uuid()}},async input => result(async () => ({schedule:engine.schedules.get(conversation.owner,input.id)})));
-    registerTool('schedule_update', {description:'修改定时安排，不延长到期时间。script 设为空字符串可移除检查，恢复到点直接执行；需要跳过时遵循 script 参数的 SKIPP_THIS_RUN 规则。',inputSchema:{requestId,id:z.uuid(),...scheduleUpdateInput.shape}},(input,signal) => result(() => execute('schedule_update',input,signal,() => () => ({schedule:engine.schedules.update(conversation.owner,input.id,input)}))));
+    registerTool('schedule_update', {description:'修改定时安排；action=stop 暂停、start 恢复、renew 明确续开七天、delete 删除未来触发并保留历史。普通修改不延长到期时间。script 设为空字符串可移除检查，恢复到点直接执行；需要跳过时遵循 script 参数的 SKIPP_THIS_RUN 规则。',inputSchema:{requestId,id:z.uuid(),revision:z.number().int().positive().optional(),action:z.enum(['stop','start','renew','delete']).optional(),...scheduleUpdateInput.shape}},(input,signal) => result(() => execute('schedule_update',input,signal,() => () => ({schedule:engine.schedules.update(conversation.owner,input.id,input)}))));
     for (const action of ['start','renew','delete'] as const) registerTool(`schedule_${action}`, {
       description: action==='renew'?'只有用户明确要求继续时才续开七天，不主动续期。':action==='start'?'恢复尚未到期的定时安排，不续期。':'删除定时安排，保留历史，不打断当前执行。',inputSchema:{requestId,id:z.uuid()},
     },(input,signal) => result(() => execute(`schedule_${action}`,input,signal,() => () => ({schedule:engine.schedules.update(conversation.owner,input.id,{action})}))));
@@ -366,15 +420,18 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       if (run && run.schedule_id!==input.id) throw new Error('执行记录不属于该定时任务');
       return run ? {run} : {runs:engine.schedules.runs(conversation.owner,input.id,input.offset)};
     }));
-    registerTool('delegate_task', { description: '把实际任务委派给新的执行对话，立即返回 taskId。目标行动须带内部请求中的 actionId，真实结果自动写回目标。执行对话也可直接给用户发布消息。', inputSchema: { requestId, actionId: actionId.optional(), title: z.string().min(1).max(120), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('delegate_task', input, signal, () => () => {
-      const task = engine.delegation.delegate(conversation.owner, input);
-      return { task, ...(input.actionId ? engine.goals.bindAction(conversation.owner, input.actionId, task.id, conversation.id) : {}) };
+    registerTool('delegate_task', { description: '按业务结果和必要资料委派给新的执行对话，具体实现与验证路线由 worker 决定，立即返回 taskId。安排后结束本轮，结果会自动回到本会话，再依据回执验收。目标行动须带内部请求中的 actionId，真实结果自动写回目标。执行对话也可直接给用户发布消息。', inputSchema: { requestId, actionId: actionId.optional(), title: z.string().min(1).max(120), instruction: z.string().min(1).max(64000), goalId: z.uuid().optional(), attachments: forwardedFiles } }, (input, signal) => result(() => execute('delegate_task', input, signal, () => () => {
+      const goalId = input.goalId ?? (input.actionId ? engine.goals.action(conversation.owner, input.actionId).goal_id : undefined);
+      const action = input.actionId ?? (goalId ? engine.goals.requestAction(conversation.owner, goalId, input.instruction).id : undefined);
+      const task = engine.delegation.delegate(conversation.owner, { ...input, requesterConversationId: conversation.id, goalId });
+      return { task, ...(action ? engine.goals.bindAction(conversation.owner, action, task.id, conversation.id) : {}) };
     })))
-    registerTool('append_task', { description: '为已有任务追加指令，复用其执行对话。目标行动须显式带 actionId，不从旧任务猜测。允许给已完成或失败的任务追加，已停止任务不能追加。', inputSchema: { requestId, actionId: actionId.optional(), taskId: z.uuid(), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('append_task', input, signal, () => () => {
+    registerTool('append_task', { description: '为已有任务追加指令，复用其执行对话。taskId 使用目录的 taskIds 或委派返回的任务 id。目标行动须显式带 actionId，不从旧任务猜测。允许给已完成或失败的任务追加，已停止任务不能追加。', inputSchema: { requestId, actionId: actionId.optional(), taskId: z.uuid(), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('append_task', input, signal, () => () => {
+      const action = input.actionId;
       const task = engine.delegation.append(conversation.owner, input.taskId, input.instruction, input.attachments);
-      return { task, ...(input.actionId ? engine.goals.bindAction(conversation.owner, input.actionId, task.id, conversation.id) : {}) };
+      return { task, ...(action ? engine.goals.bindAction(conversation.owner, action, task.id, conversation.id) : {}) };
     })))
-    registerTool('stop_task', { description: '由主助手停止指定任务，并取消该任务尚未执行的输入；停止其他任务不受影响。', inputSchema: { requestId, taskId: z.uuid() } }, (input, signal) => result(() => execute('stop_task', input, signal, () => () => ({ task: engine.delegation.stop(conversation.owner, input.taskId) }))))
+    registerTool('stop_task', { description: '停止指定任务并取消其尚未执行的输入；taskId 使用目录的 taskIds 或委派返回的任务 id。', inputSchema: { requestId, taskId: z.uuid() } }, (input, signal) => result(() => execute('stop_task', input, signal, () => () => ({ task: engine.delegation.stop(conversation.owner, input.taskId) }))))
 
     registerTool('list_rules', {
       description: '列出用户已设置的长期规则。用户提到“我之前说过”“按老规矩”之类时先查看；记录新规则前也要先查看，判断能否并入已有规则。',
@@ -455,10 +512,7 @@ const PUSH_TOOLS = ['list_push_endpoints', 'create_push_endpoint'] as const;
 // No tool rotates, disables or deletes an address: each of those invalidates a
 // URL an external system is already calling, so those live only in the settings
 // page, where the user sees the consequence firsthand.
-const MOD_TOOLS = ['mod_organizations','mod_publish','mod_install','mod_data_create','mod_data_read','mod_invoke','mod_list','mod_view_read','mod_component_read','mod_component_save','mod_create','mod_draft','mod_preview','mod_enable','mod_restore','mod_archive'] as const;
-export const MAIN_TOOLS = ['memory_read', 'memory_replace', ...MOD_TOOLS, 'query_work_records', 'goal_list', 'goal_get', 'goal_create', 'goal_update', 'goal_delete', 'goal_timeline', 'goal_check', 'goal_actions', 'goal_action_resolve', 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
-export const WORKER_TOOLS = [...MOD_TOOLS, 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'schedule_stop'] as const;
-
-
-
-export const PROACTIVE_TOOLS = ['query_work_records', 'goal_list', 'goal_get', 'goal_timeline', 'goal_check', 'goal_actions', 'goal_observe', 'send_to_main'] as const;
+const MOD_TOOLS = ['mod_capabilities', 'mod_organizations','mod_publish','mod_install','mod_data_create','mod_data_read','mod_invoke','mod_list','mod_view_read','mod_component_read','mod_component_save','mod_create','mod_draft','mod_preview','mod_enable','mod_restore','mod_archive'] as const;
+const MANAGED_MOD_TOOLS = ['mod_list', 'mod_restore', 'mod_archive'] as const;
+export const MAIN_TOOLS = [ 'record_reflection', 'subscription_list', 'subscription_save', 'subscription_samples', 'memory_read', 'memory_replace', ...MANAGED_MOD_TOOLS, 'query_work_records', 'goal_create', 'goal_update', 'goal_check', 'goal_actions', 'goal_action_resolve', 'send_user_message', ...CONNECTOR_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_wait', 'schedule_create', 'schedule_update', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
+export const WORKER_TOOLS = [...MOD_TOOLS, 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'schedule_create', 'schedule_wait', 'schedule_stop'] as const;

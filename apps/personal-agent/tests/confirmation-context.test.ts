@@ -25,10 +25,12 @@ function setup() {
   const main = store.main('alice');
   store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'main-ba', main.id);
   const prepared: string[] = [];
+  const contexts: string[] = [];
   const session = {
     getState: () => ({ messages: [], askAnswers: {}, queue: { paused: false, items: [] } }),
     prepareSend: (content: string, options: object) => {
       prepared.push(content);
+      contexts.push((options as any).contextAttachments.find((c: any) => c.id === 'pa:input-interface').content);
       return { sessionId: 'main-ba', requestId: randomUUID(), content, options };
     },
     getDelivery: async () => ({ status: 'unknown' }),
@@ -39,7 +41,7 @@ function setup() {
     return session;
   };
   const caller = createRouter(engine).createCaller({ owner: 'alice', engine });
-  return { store, engine, main, caller, prepared,
+  return { store, engine, main, caller, prepared, contexts,
     async processMain() {
       await (engine as unknown as { process(conversation: ConversationRow): Promise<void> }).process(main);
     },
@@ -79,10 +81,10 @@ test('历史任务卡片已保存的选择在继续引用时保留标题、正�
     s.store.run('UPDATE confirmation_cards SET response=? WHERE message_id=?', JSON.stringify({ value: 'document', label: '方案一', messageId: reply.messageId, respondedAt: new Date().toISOString() }), messageId);
     await s.processMain();
     assert.equal(s.prepared.length, 1);
-    assertCardContext(s.prepared[0]);
-    assert.ok(s.prepared[0].includes(body));
-    assert.ok(s.prepared[0].includes('处理结果：方案一（document）'));
-    assert.ok(s.prepared[0].startsWith('按这个历史选择继续。\n引用的用户时间线消息：\n'));
+    assertCardContext(s.contexts[0]);
+    assert.ok(s.contexts[0].includes(body));
+    assert.ok(!s.contexts[0].includes('处理结果：方案一（document）'), '引用在提交时冻结，不跟随后来的卡片更新');
+    assert.equal(s.prepared[0], '按这个历史选择继续。');
     assert.equal(s.store.get<{ status: string }>("SELECT status FROM commands WHERE conversation_id=? AND kind='user'", s.main.id)?.status, 'sent');
   } finally { s.close(); }
 });
@@ -106,8 +108,8 @@ test('无正文卡片的文字引用、工作记录和工作查询都保留完�
     await s.caller.send({ requestId: randomUUID(), content: '请先补充这两个方案的预计工期。', attachments: [], replyTo: messageId });
     await s.processMain();
     assert.equal(s.prepared.length, 1);
-    assertCardContext(s.prepared[0]);
-    assert.ok(s.prepared[0].startsWith('请先补充这两个方案的预计工期。\n引用的用户时间线消息：\n'));
+    assertCardContext(s.contexts[0]);
+    assert.equal(s.prepared[0], '请先补充这两个方案的预计工期。');
   } finally { s.close(); }
 });
 
@@ -120,6 +122,7 @@ test('普通消息的引用文本和工作记录保持原样', async () => {
     assert.equal(JSON.parse(s.store.work.records('alice', 0)[0].data).content, content);
     await s.caller.send({ requestId: randomUUID(), content: '按这个继续', attachments: [], replyTo: messageId });
     await s.processMain();
-    assert.deepEqual(s.prepared, [`按这个继续\n引用的用户时间线消息：\n${content}`]);
+    assert.deepEqual(s.prepared, ['按这个继续']);
+    assert.ok(s.contexts[0].includes(content));
   } finally { s.close(); }
 });

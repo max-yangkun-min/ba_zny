@@ -1,7 +1,9 @@
+import { UIEvents } from './ui-events.js';
+import { Memory } from './memory.js';
 import type { ContextAttachment } from '@blade-hq/agent-client';
 import { ModOrganizations } from './mod-organizations.js';
 import { ModData } from './mod-data.js';
-import { MOD_CONTEXT_ID } from '../shared/mod.js';
+import { inputModContext } from './mod-store.js';
 import { ModStore } from './mod-store.js';
 import { hasBrowserToolUse } from './browser-use.js';
 import type { MessageOperationTarget } from '../shared/device.js';
@@ -22,7 +24,6 @@ export class InvalidTextError extends Error {
   constructor() { super('文本包含无法保存的空字符，请移除后重试'); }
 }
 
-const MEMORY_CHAR_LIMIT = 2000;
 export const id = () => randomUUID();
 export const now = () => new Date().toISOString();
 /** Label of the address every user starts with. Shared with the settings page
@@ -39,7 +40,7 @@ function checkRulesSize(rules: Pick<Rule, 'text'>[]) {
 export const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 export interface ConversationRow {
   id: string; owner: string; task_id: string | null; title: string; ba_id: string | null;
-  role: 'main' | 'worker' | 'display' | 'proactive' | 'title';
+  role: 'main' | 'worker' | 'display' | 'title';
   status: string; error: string | null; capability_hash: string; capability: string; created_at: string;
 }
 export interface Rule {
@@ -75,8 +76,10 @@ export interface CommandRow {
 export class Store {
   readonly db: DatabaseSync;
   private statements = new Map<string, StatementSync>();
+  readonly uiEvents: UIEvents;
   readonly changes = new EventEmitter();
   readonly filesDir: string;
+  readonly memory: Memory;
   readonly work: WorkStore;
   readonly ledger: Ledger;
   readonly mods: ModStore;
@@ -142,12 +145,8 @@ export class Store {
         task_id TEXT NOT NULL REFERENCES tasks(id), generation INTEGER NOT NULL, message_after INTEGER NOT NULL,
         snapshot TEXT NOT NULL, PRIMARY KEY(task_id,generation));
       CREATE INDEX IF NOT EXISTS goal_action_task_history ON goal_action_tasks(owner,action_id);
-      CREATE TABLE IF NOT EXISTS proactive_settings(id INTEGER PRIMARY KEY CHECK(id=1), interval_minutes INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS proactive_preferences(owner TEXT PRIMARY KEY REFERENCES users(id), value TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS proactive_state(
-        owner TEXT PRIMARY KEY REFERENCES users(id), conversation_id TEXT,
-        cursor INTEGER NOT NULL DEFAULT 0, through INTEGER NOT NULL DEFAULT 0,
-        command_id TEXT, next_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS attention_settings(id INTEGER PRIMARY KEY CHECK(id=1), interval_minutes INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS attention_preferences(owner TEXT PRIMARY KEY REFERENCES users(id), value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS schedules(
         id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), title TEXT NOT NULL,
         description TEXT NOT NULL, script TEXT NOT NULL, instruction TEXT NOT NULL, workdir TEXT NOT NULL,
@@ -292,28 +291,35 @@ export class Store {
         INSERT OR IGNORE INTO push_default_grants(owner, granted_at)
           SELECT id, 'pre-feature' FROM users;`);
     }
-    this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS one_proactive ON conversations(owner) WHERE role='proactive';");
     const goalColumns = this.db.prepare('PRAGMA table_info(goals)').all() as { name: string }[];
+    const taskColumns = this.db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[];
+    if (!taskColumns.some(c => c.name === 'requester_conversation_id')) this.db.exec('ALTER TABLE tasks ADD COLUMN requester_conversation_id TEXT REFERENCES conversations(id); ALTER TABLE tasks ADD COLUMN goal_id TEXT REFERENCES goals(id);');
     if (!goalColumns.some(c => c.name === 'continuation')) this.db.exec('ALTER TABLE goals ADD COLUMN continuation TEXT');
     if (!goalColumns.some(c => c.name === 'summary')) this.db.exec('ALTER TABLE goals ADD COLUMN summary TEXT; ALTER TABLE goals ADD COLUMN summary_updated_at TEXT; ALTER TABLE goals ADD COLUMN summary_event_sequence INTEGER REFERENCES goal_events(sequence) ON DELETE SET NULL;');
-    if (!this.get('SELECT id FROM proactive_settings WHERE id=1')) {
-      this.transaction(() => {
-        this.run('INSERT INTO proactive_settings VALUES(1,120)');
-        // Existing schedules were anchored to the former 30-minute default.
-        this.run('UPDATE proactive_state SET next_at=next_at+?', 90 * 60_000);
-      });
-    }
+    this.run('INSERT OR IGNORE INTO attention_settings VALUES(1,120)');
     // 旧记录全部来自飞书。仅补缺失列，保留 token、bound、enabled 与暂停意图。
     const managedColumns = this.db.prepare('PRAGMA table_info(managed_push_tokens)').all() as {name:string}[];
     this.transaction(() => {
       if (!managedColumns.some(c => c.name === 'connector_name')) this.db.exec("ALTER TABLE managed_push_tokens ADD COLUMN connector_name TEXT NOT NULL DEFAULT 'connector.builtin.feishu'");
       if (!managedColumns.some(c => c.name === 'platform')) this.db.exec("ALTER TABLE managed_push_tokens ADD COLUMN platform TEXT NOT NULL DEFAULT 'feishu'");
     });
+    const scheduleColumns = this.db.prepare('PRAGMA table_info(schedules)').all() as { name: string }[];
+    if (!scheduleColumns.some(c => c.name === 'recipientConversationId')) this.db.exec("ALTER TABLE schedules ADD COLUMN recipientConversationId TEXT REFERENCES conversations(id); ALTER TABLE schedules ADD COLUMN workRefs TEXT NOT NULL DEFAULT '{}'; ALTER TABLE schedules ADD COLUMN dueAt TEXT; ALTER TABLE schedules ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;");
+    const runColumns = this.db.prepare('PRAGMA table_info(schedule_runs)').all() as { name: string }[];
+    if (!runColumns.some(c => c.name === 'command_id')) this.db.exec('ALTER TABLE schedule_runs ADD COLUMN command_id TEXT');
+    if (!runColumns.some(c => c.name === 'snapshot')) this.db.exec("ALTER TABLE schedule_runs ADD COLUMN snapshot TEXT NOT NULL DEFAULT '{}'");
+    this.db.exec(`CREATE TABLE IF NOT EXISTS event_subscriptions(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id),value TEXT NOT NULL,revision INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS event_subscription_owner ON event_subscriptions(owner);
+      CREATE TABLE IF NOT EXISTS event_decisions(owner TEXT NOT NULL,event_id INTEGER NOT NULL,subscription_id TEXT NOT NULL,revision INTEGER NOT NULL,recipient_id TEXT NOT NULL,matched INTEGER NOT NULL,reason TEXT NOT NULL,implementation TEXT NOT NULL,duration_ms INTEGER NOT NULL,usage TEXT,command_id TEXT,created_at TEXT NOT NULL,retry_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(event_id,subscription_id));`);
+    const decisionColumns = this.db.prepare('PRAGMA table_info(event_decisions)').all() as { name: string }[];
+    if (!decisionColumns.some(c => c.name === 'retry_at')) this.db.exec('ALTER TABLE event_decisions ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0');
+    this.memory = new Memory(this);
     this.work = new WorkStore(this);
     this.ledger = new Ledger(this);
     this.mods = new ModStore(this);
     this.modData = new ModData(this);
     this.organizations = new ModOrganizations(this);
+    this.uiEvents = new UIEvents(this);
     this.changes.setMaxListeners(0);
   }
   private statement(sql: string) {
@@ -328,26 +334,6 @@ export class Store {
   }
   get<T>(sql: string, ...values: (string | number | null)[]): T | undefined { return this.statement(sql).get(...values) as T | undefined; }
   all<T>(sql: string, ...values: (string | number | null)[]): T[] { return this.statement(sql).all(...values) as T[]; }
-  memory(owner: string) {
-    return this.get<{ body: string; revision: number; source_order: number; sources: string; updated_at: string }>('SELECT * FROM user_memory WHERE owner=?', owner)
-      ?? { body: '', revision: 0, source_order: 0, sources: '[]', updated_at: '' };
-  }
-  replaceMemory(owner: string, conversationId: string, commandId: string, revision: number, body: string) {
-    const commit = () => {
-      const source = this.get<{ source_order: number; payload: string }>(`SELECT m.sequence AS source_order,c.payload FROM commands c JOIN conversations v ON v.id=c.conversation_id JOIN activity_runs r ON r.command_id=c.id JOIN messages m ON m.id=json_extract(c.payload,'$.messageId') AND m.owner=c.owner AND m.role='user' AND m.content=json_extract(c.payload,'$.content')
-        WHERE c.id=? AND c.owner=? AND v.owner=? AND v.id=? AND v.role='main' AND c.kind IN ('user','answer') AND r.execution_id IS NOT NULL`, commandId, owner, owner, conversationId);
-      if (!source) throw new Error('Memory source must be the bound user input');
-      const current = this.memory(owner);
-      if (current.revision !== revision || source.source_order < current.source_order) throw new Error('Memory changed; do not retry this input');
-      if ([...body].length > MEMORY_CHAR_LIMIT || body.includes('\0')) throw new Error('Memory exceeds capacity or contains invalid text');
-      const payload = JSON.parse(source.payload);
-      const sources = [...JSON.parse(current.sources), { commandId, text: payload.content, revision: revision + 1 }];
-      this.run(`INSERT INTO user_memory VALUES(?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET body=excluded.body,revision=excluded.revision,source_order=excluded.source_order,sources=excluded.sources,updated_at=excluded.updated_at`, owner, body, revision + 1, source.source_order, JSON.stringify(sources), now());
-      return { revision: revision + 1 };
-    };
-    return this.inTransaction ? commit() : this.transaction(commit);
-  }
-
   private transactionOpen = false;
   get inTransaction() { return this.transactionOpen; }
   transaction<T>(fn: () => T): T {
@@ -411,7 +397,7 @@ export class Store {
           (SELECT id FROM commands WHERE owner=? AND status='pending')))`, owner, owner);
       this.run('DELETE FROM tool_receipts WHERE conversation_id IN (SELECT id FROM conversations WHERE owner=?)', owner);
       this.run('UPDATE connector_authorizations SET expires=0 WHERE owner=?', owner);
-      for (const table of [ 'activity_steps', 'activity_publications', 'activity_runs', 'activity_threads', 'proactive_state', 'goal_action_tasks', 'goal_actions', 'goal_events', 'goals', 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
+      for (const table of [ 'ui_events', 'event_decisions', 'event_subscriptions', 'activity_steps', 'activity_publications', 'activity_runs', 'activity_threads', 'goal_action_tasks', 'goal_actions', 'goal_events', 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'goals', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
       return this.main(owner);
     });
     await Promise.all(files.map(async file => {
@@ -462,7 +448,7 @@ export class Store {
   insertMessage(owner: string, role: 'user' | 'assistant', content: string, attachments: Attachment[], options: { messageId?: string; source?: string; dedupe?: string; replyTo?: string; confirmation?: ConfirmationDefinition; askUserQuestion?: AskUserQuestionCard; operationTarget?: MessageOperationTarget; modContext?: ContextAttachment } = {}) {
     const messageId = options.messageId ?? id();
     this.run('INSERT INTO messages(id,owner,role,content,attachments,created_at,reply_to,source,dedupe,delivery) VALUES(?,?,?,?,?,?,?,?,?,?)', messageId, owner, role, content, JSON.stringify(attachments), now(), options.replyTo ?? null, options.source ?? null, options.dedupe ?? null, role === 'user' ? 'pending' : 'sent');
-    const modContext = options.modContext ?? this.inputContexts(owner).find(c => c.id === MOD_CONTEXT_ID);
+    const modContext = options.modContext ?? inputModContext(this.inputContexts(owner));
     if (modContext) this.mods.recordMessageSource(owner, messageId, modContext);
     else if (options.replyTo) this.run('INSERT OR IGNORE INTO mod_message_sources(message_id,source) SELECT ?,source FROM mod_message_sources WHERE message_id=?', messageId, options.replyTo);
     if (options.operationTarget) this.run('INSERT INTO message_operation_targets(message_id,target) VALUES(?,?)', messageId, JSON.stringify(options.operationTarget));
@@ -484,13 +470,13 @@ export class Store {
     const commandId = id();
     const data = payload as Record<string, unknown>;
     this.ledger.track(owner, this.conversation(conversationId)!, commandId, kind, data);
-    const modContext = (data.contextAttachments as ContextAttachment[] | undefined)?.find(c => c.id === MOD_CONTEXT_ID);
+    const modContext = inputModContext(data.contextAttachments as ContextAttachment[] ?? []);
     if (modContext && typeof data.activityId === 'string') this.mods.recordActivitySource(data.activityId,modContext);
     this.run('INSERT INTO commands(id,owner,conversation_id,kind,payload,created_at) VALUES(?,?,?,?,?,?)', commandId, owner, conversationId, kind, JSON.stringify(payload), now()); return commandId;
   }
   task(owner: string, taskId: string): Task | undefined {
     const r = this.get<any>('SELECT * FROM tasks WHERE owner=? AND id=?', owner, taskId);
-    return r ? { id: r.id, title: r.title, instruction: r.instruction, status: r.status, createdAt: r.created_at, updatedAt: r.updated_at, error: r.error } : undefined;
+    return r ? { requesterConversationId: r.requester_conversation_id ?? null, goalId: r.goal_id ?? null, id: r.id, title: r.title, instruction: r.instruction, status: r.status, createdAt: r.created_at, updatedAt: r.updated_at, error: r.error } : undefined;
   }
   tasks(owner: string): Task[] { return this.all<{ id: string }>('SELECT id FROM tasks WHERE owner=? ORDER BY updated_at DESC,created_at DESC,id DESC LIMIT 100', owner).map(t => this.task(owner, t.id)!); }
   setTask(owner: string, taskId: string, status: TaskStatus, error: string | null = null) {
@@ -579,7 +565,7 @@ export class Store {
       FROM conversations c LEFT JOIN browser_cards b ON b.conversation_id=c.id WHERE c.owner=? AND c.role IN ('main','worker') ORDER BY c.created_at`, owner)
       .map<Conversation>(r => {
         const intent = r.last_tool_intent ? JSON.parse(r.last_tool_intent) : {};
-        return { id: r.id, taskId: r.task_id, title: r.title, status: r.status, error: r.error,
+        return { role: r.role, id: r.id, taskId: r.task_id, title: r.title, status: r.status, error: r.error,
           ...(r.active_execution_id ? { activeExecutionId: r.active_execution_id } : {}),
           ...(r.browser_preview_revision === null ? {} : { browserPreviewRevision: r.browser_preview_revision }),
           ...intent, lastToolDescription: intent.lastToolDescription?.trim() || undefined,
@@ -606,9 +592,13 @@ export class Store {
     if (inserted) this.event(owner, 'channel');
     return { inserted, id: Number(result.lastInsertRowid) };
   }
+  recentSourceEvents(owner: string, source: string, limit: number) {
+    return this.all<any>('SELECT * FROM channel_events WHERE owner=? AND push_source=? ORDER BY id DESC LIMIT ?', owner, source, limit)
+      .map(row => ({ id: row.id as number, event: this.rowToEvent(row) }));
+  }
   pendingPushes(owner: string, limit = 50): { id: number; source: string; receivedAtMs: number; event: InboundEvent }[] {
     return this.all<any>(`SELECT * FROM channel_events
-      WHERE owner=? AND push_source IS NOT NULL AND status='pending' ORDER BY id LIMIT ?`, owner, limit)
+      WHERE owner=? AND push_source IS NOT NULL AND status='pending' AND NOT EXISTS (SELECT 1 FROM event_decisions d WHERE d.event_id=channel_events.id AND d.matched=-1 AND d.retry_at>?) ORDER BY id LIMIT ?`, owner, Date.now(), limit)
       .map(row => ({ id: row.id as number, source: row.push_source as string, receivedAtMs: Date.parse(row.created_at), event: this.rowToEvent(row) }));
   }
   pushOwners(): string[] {

@@ -1,12 +1,6 @@
 id: main
-name: 我的助手
-version: 0.1.0
-description: 接收用户交代，委派任务，跟进执行
+name: 个人管家
+version: 0.2.0
+description: 理解用户意图、直接管理工作并协调多个目标
 layout_type: default
 initial_mode: executing
-local_skills:
-  - mod-development
-  - email
-  - external-events
-  - user-rules
-  - browser-handoff

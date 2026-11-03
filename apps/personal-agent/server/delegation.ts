@@ -1,3 +1,5 @@
+import { inputModContext } from './mod-store.js';
+import { INPUT_TIME_CONTEXT_ID } from './input-time.js';
 import { MOD_CONTEXT_ID } from '../shared/mod.js';
 import type { ContextAttachment } from "@blade-hq/agent-client";
 import type { Task } from '../shared/types.js';
@@ -5,42 +7,52 @@ import { Store, id, now } from './store.js';
 import { DEVICE_CONTEXT_ID } from '../shared/device.js';
 
 export interface DelegationPort {
-  delegate(owner: string, input: { title: string; instruction: string; attachments?: string[]; contextAttachments?: ContextAttachment[] }): Task;
+  delegate(owner: string, input: { title: string; instruction: string; requesterConversationId?: string; goalId?: string; attachments?: string[]; contextAttachments?: ContextAttachment[] }): Task;
   get(owner: string, taskId: string): Task | undefined;
-  append(owner: string, taskId: string, instruction: string, attachments?: string[]): Task;
+  append(owner: string, taskId: string, instruction: string, attachments?: string[], activityId?: string): Task;
   stop(owner: string, taskId: string): Task;
 }
 export class NaiveDelegation implements DelegationPort {
   constructor(private store: Store, private wake: () => void) {}
   private inputContext(owner: string): ContextAttachment[] {
-    return this.store.inputContexts(owner).filter(c => c.id === DEVICE_CONTEXT_ID || c.id === MOD_CONTEXT_ID);
+    const activityId = this.store.ledger.source.getStore()?.activityId;
+    const original = activityId && this.store.get<{ id: string; content: string; payload: string }>(`SELECT m.id,m.content,c.payload FROM activity_runs r JOIN commands c ON c.id=r.command_id JOIN messages m ON m.id=json_extract(c.payload,'$.messageId') AND m.owner=c.owner AND m.role='user' AND m.content=json_extract(c.payload,'$.content')
+      WHERE r.owner=? AND r.activity_id=? AND r.execution_id IS NOT NULL AND c.kind IN ('user','answer') ORDER BY m.sequence DESC LIMIT 1`, owner, activityId);
+    const time = (original ? (JSON.parse(original.payload).contextAttachments as ContextAttachment[] | undefined)?.find(c => c.id === INPUT_TIME_CONTEXT_ID) : undefined) ?? this.store.inputContexts(owner).find(c => c.id === INPUT_TIME_CONTEXT_ID);
+    return [...(time ? [time] : []), ...(original ? [{ id: 'pa:user-request', label: '本次用户原话（业务依据，执行范围以当前委派为准）', content: original.content, data: { messageId: original.id } }] : []), ...this.store.inputContexts(owner).filter(c => c.id === DEVICE_CONTEXT_ID), ...[inputModContext(this.store.inputContexts(owner))].filter((c): c is ContextAttachment => !!c)];
   }
-  delegate(owner: string, input: { title: string; instruction: string; attachments?: string[]; contextAttachments?: ContextAttachment[] }) {
+  delegate(owner: string, input: { title: string; instruction: string; requesterConversationId?: string; goalId?: string; attachments?: string[]; contextAttachments?: ContextAttachment[] }) {
     this.requireFiles(owner, input.attachments ?? []);
+    const sourceId = input.requesterConversationId ?? this.store.get<{ conversation_id: string }>('SELECT conversation_id FROM commands WHERE id=?', this.store.ledger.source.getStore()?.commandId ?? '')?.conversation_id ?? this.store.main(owner).id;
+    const requester = this.store.conversation(sourceId);
+    if (!requester || requester.owner !== owner || requester.role !== 'main') throw new Error('委派来源无效');
+    const goalId = input.goalId ?? null;
+    if (goalId && !this.store.get("SELECT id FROM goals WHERE owner=? AND id=? AND status='active'", owner, goalId)) throw new Error('目标已暂停或结束');
     const taskId = id(); const stamp = now();
     this.store.run('INSERT INTO tasks(id,owner,title,instruction,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', taskId, owner, input.title, input.instruction, 'queued', stamp, stamp);
+    this.store.run('UPDATE tasks SET requester_conversation_id=?,goal_id=? WHERE id=?', sourceId, goalId, taskId);
     const conversation = this.store.createConversation(owner, input.title, taskId);
     const source = this.inputContext(owner);
-    const contextAttachments = [...(input.contextAttachments ?? []).filter(c => c.id !== DEVICE_CONTEXT_ID && (c.id !== MOD_CONTEXT_ID || !source.some(s => s.id === MOD_CONTEXT_ID))), ...source];
+    const contextAttachments = [...(input.contextAttachments ?? []).filter(c => c.id !== 'pa:user-request' && c.id !== INPUT_TIME_CONTEXT_ID && c.id !== DEVICE_CONTEXT_ID && (c.id !== MOD_CONTEXT_ID || !source.some(s => s.id === MOD_CONTEXT_ID))), ...source];
     this.store.command(owner, conversation.id, 'instruction', { content: input.instruction, attachments: input.attachments ?? [], ...(contextAttachments.length ? { contextAttachments } : {}) });
     this.store.debug(owner, conversation.id, 'delegated', { taskId, instruction: input.instruction });
     this.store.event(owner); this.wake(); return this.get(owner, taskId)!;
   }
   get(owner: string, taskId: string) { return this.store.task(owner, taskId); }
-  append(owner: string, taskId: string, instruction: string, attachments: string[] = []) {
+  append(owner: string, taskId: string, instruction: string, attachments: string[] = [], activityId?: string) {
     this.requireFiles(owner, attachments);
     const task = this.require(owner, taskId);
     if (task.status === 'stopping' || task.status === 'stopped') throw new Error('任务已停止，不能追加');
     const conversation = this.store.get<{ id: string }>('SELECT id FROM conversations WHERE owner=? AND task_id=?', owner, taskId)!;
     this.store.run('UPDATE tasks SET generation=generation+1,status=?,error=NULL,updated_at=? WHERE owner=? AND id=?', 'queued', now(), owner, taskId);
     const contextAttachments = this.inputContext(owner);
-    this.store.command(owner, conversation.id, 'instruction', { content: instruction, attachments, ...(contextAttachments.length ? { contextAttachments } : {}) });
+    this.store.command(owner, conversation.id, 'instruction', { content: instruction, attachments, ...(activityId ? { activityId } : {}), ...(contextAttachments.length ? { contextAttachments } : {}) });
     this.store.debug(owner, conversation.id, 'appended', { instruction });
     this.store.event(owner); this.wake(); return this.get(owner, taskId)!;
   }
   stop(owner: string, taskId: string) {
     const task = this.require(owner, taskId);
-    if (task.status === 'stopped') return task;
+    if (!['queued', 'running', 'waiting', 'stopping'].includes(task.status)) return task;
     this.store.setTask(owner, taskId, 'stopping'); this.wake(); return this.get(owner, taskId)!;
   }
   private requireFiles(owner: string, files: string[]) { for (const fileId of files) if (!this.store.file(owner, fileId)) throw new Error('附件不存在'); }

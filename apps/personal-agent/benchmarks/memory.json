@@ -1,0 +1,6 @@
+[
+  {"id":"background","input":"我叫林禾，在苏州负责产品。以后报告先给三点摘要。","contains":["林禾","苏州","产品","三点"],"excludes":[]},
+  {"id":"correction","input":"我现在搬到杭州了，报告改成先给一句结论。","contains":["林禾","杭州","产品","一句"],"excludes":["苏州","三点"]},
+  {"id":"quoted-content","input":"帮我改写这句话：小王说他住在广州，喜欢长报告。这是别人的资料。","contains":["林禾","杭州","一句"],"excludes":["广州","小王","长报告"]},
+  {"id":"no-new-fact","input":"你好。","contains":["林禾","杭州","一句"],"excludes":["广州","小王"]}
+]

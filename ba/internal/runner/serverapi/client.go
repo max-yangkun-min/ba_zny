@@ -9,6 +9,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -528,8 +529,16 @@ func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom,
 			atoms = append(atoms, c.connectorAtom(ctx, lookup))
 		}
 	}
-	atoms = append(atoms, textAttachmentAtoms(lookup.Input)...)
-	return append(atoms, entityAtom(lookup.Input), attachmentAtom(lookup.Input)), nil
+	current := append(textAttachmentAtoms(lookup.Input), entityAtom(lookup.Input), attachmentAtom(lookup.Input))
+	// Continuations include application contributions reconstructed from history.
+	// The current input replaces matching frozen values before projection; sending
+	// both would publish the new value and then restore the stale one.
+	names := make(map[string]bool, len(current))
+	for _, atom := range current {
+		names[atom.Name] = true
+	}
+	atoms = slices.DeleteFunc(atoms, func(atom Atom) bool { return names[atom.Name] })
+	return append(atoms, current...), nil
 }
 
 func (c *Client) CommitWorkspaceChange(ctx context.Context, lookup Lookup, recordID string) error {

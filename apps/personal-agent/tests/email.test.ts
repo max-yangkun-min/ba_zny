@@ -69,13 +69,13 @@ test('管理员配置加密且不回显，撤权拒绝修改；身份隔离并�
   } finally { s.close(); }
 });
 
-test('主助手与任务共用 PA 身份，附件按用户隔离，声明覆盖正文和 HTML', async () => {
+test('执行任务共用 PA 身份，管家委派发送，附件按用户隔离，声明覆盖正文和 HTML', async () => {
   const s = setup();
   try {
     s.email.configure(true, 'private-test-key');
-    const main = s.tools('alice');
+    const main = s.tools('alice', 'sender');
     const worker = s.tools('alice', 'task-one');
-    const bob = s.tools('bob');
+    const bob = s.tools('bob', 'bob-sender');
     assert.deepEqual((await main.call('get_email_identity', {})).value, (await worker.call('get_email_identity', {})).value);
     const file = await s.store.saveFile('alice', 'report.txt', 'text/plain', Buffer.from('report'), s.store.main('alice').id);
     const args = { ...input, attachments: [{ name: 'report.txt', fileId: file.id }] };
