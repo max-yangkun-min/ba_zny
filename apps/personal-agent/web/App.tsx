@@ -94,6 +94,7 @@ function Workspace({ user }: { user: Profile }) {
     queryKey: ['snapshot'],
     queryFn: () => api.snapshot.query(),
     refetchInterval: connection === 'pending' ? false : 5000,
+    refetchIntervalInBackground: Boolean(desktop?.isWindows),
   });
   const computers = useQuery({
     queryKey: ['desktop-computers'],
@@ -315,6 +316,17 @@ function Workspace({ user }: { user: Profile }) {
     if (mode === 'normal' && nearBottom.current) requestAnimationFrame(() => { if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; });
   }, [panelOpen]);
   const data = snapshot.data;
+  const notificationSequence = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!data || !desktop?.isWindows || !desktop.notifyNewMessage) return;
+    const previous = notificationSequence.current;
+    notificationSequence.current = Math.max(previous ?? 0, ...data.messages.map(message => message.sequence));
+    // The first snapshot is history. Both SSE refreshes and reconnect polling
+    // pass through this cursor, independently of the selected page or Mod.
+    if (previous !== undefined && data.messages.some(message => message.sequence > previous && message.role === 'assistant')) {
+      void desktop.notifyNewMessage().catch(() => undefined);
+    }
+  }, [data?.messages]);
   useLayoutEffect(() => {
     const el = textarea.current; if (!el) return;
     const resize = () => { const top = el.scrollTop; el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, 150)}px`; el.scrollTop = top; };
@@ -352,7 +364,7 @@ function Workspace({ user }: { user: Profile }) {
           setLoadingOlder(false); setLoadingDebugOlder(false); positions.current.clear();
           setConversationId(''); setSelectedTask(null); setSelectedWork(null); setOptimistic(null); setPreview(null); setFullArtifact(null); setBrowser(null); setQuote(null);
           setOlder([]); setDebugOlder([]); setFiles([]); setText(''); setError(''); setUnread(0);
-          setHasOlder(true); setHasDebugOlder(true); lastSequence.current = 0; sendRequest.current = null; modRequests.current.clear(); drafts.current = {};
+          setHasOlder(true); setHasDebugOlder(true); lastSequence.current = 0; notificationSequence.current = undefined; sendRequest.current = null; modRequests.current.clear(); drafts.current = {};
           try { sessionStorage.removeItem(draftKey); localStorage.removeItem(draftKey); sessionStorage.removeItem(requestKey); localStorage.removeItem(requestKey); } catch { /* The reset remains usable without local storage. */ }
           invalidate('channelEvents');
           invalidate('artifacts');

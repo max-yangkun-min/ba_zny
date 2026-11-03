@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('personalAgentDesktop', {
   authChanged: () => ipcRenderer.invoke('pa:auth-changed'),
   openSettings: () => ipcRenderer.invoke('pa:open-settings'),
   requestUpdate: () => ipcRenderer.invoke('pa:request-update'),
+  notifyNewMessage: () => ipcRenderer.invoke('pa:notify-new-message'),
   setServer: (url: string) => ipcRenderer.invoke('pa:set-server', url),
   setAutoStart: (enabled: boolean) => ipcRenderer.invoke('pa:set-autostart', enabled),
   setAutoConnect: (enabled: boolean) => ipcRenderer.invoke('pa:set-auto-connect', enabled),

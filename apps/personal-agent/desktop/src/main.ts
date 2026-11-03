@@ -8,6 +8,7 @@ import { DaemonManager } from '@agent/desktop/daemon-manager';
 import { ExtensionManager } from '@agent/desktop/extension-manager';
 import { Updates } from './updates';
 import { UpdateConfirmation } from './update-confirmation';
+import { createMessageAttention, TRAY_TOOLTIP } from './message-attention';
 import { Connection, type Pairing } from './connection';
 import { Navigation } from './navigation';
 import { defaults, readSettings, serverOrigin, writeSettings, type Settings } from './settings';
@@ -26,6 +27,8 @@ const loginOptions = { path: process.execPath, args: ['--background'] };
 let main: BrowserWindow | null = null;
 let settingsWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
+let trayIcon: Electron.NativeImage | null = null;
+let messageAttention: ReturnType<typeof createMessageAttention> | undefined;
 let quitting = false;
 let stopped = false;
 let timer: ReturnType<typeof setInterval>;
@@ -165,8 +168,9 @@ function createTray() {
     const image = nativeImage.createFromPath(icon);
     const trayImage = image.isEmpty() ? nativeImage.createFromPath(join(__dirname, 'icon.png')) : image;
     if (trayImage.isEmpty()) throw new Error('图标资源不可用');
-    tray = new Tray(trayImage.resize({ width: 16, height: 16 }));
-    tray.setToolTip('Personal Agent · 关闭窗口后仍在后台运行');
+    trayIcon = trayImage.resize({ width: 16, height: 16 });
+    tray = new Tray(trayIcon);
+    tray.setToolTip(TRAY_TOOLTIP);
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: '打开 Personal Agent', click: showMain },
       { label: '连接与设置', click: showSettings },
@@ -195,6 +199,7 @@ async function quit(uninstall = false, installUpdate = false) {
   if (quitting) return;
   browserLogin.cancel();
   quitting = true; clearInterval(timer); clearInterval(updateTimer); shutdownAbort.abort();
+  messageAttention?.clear();
   // A queued retry may be awaiting loadURL on a server that never responds.
   main?.webContents.stop();
   if (!installUpdate) updates?.stop();
@@ -262,6 +267,10 @@ else {
     };
     // Status is read-only and must not clear an action's failure message.
     ipcMain.handle('pa:status', event => { if (!trusted(event)) throw new Error('无权执行此操作'); return status(); });
+    ipcMain.handle('pa:notify-new-message', event => {
+      if (!trusted(event) || event.sender !== main?.webContents || quitting) throw new Error('无权执行此操作');
+      messageAttention?.notify();
+    });
     ipcMain.handle('pa:start-login', async event => {
       if (!trusted(event) || event.sender !== main?.webContents || quitting) throw new Error('无权执行此操作');
       const serverUrl = settings.serverUrl;
@@ -293,7 +302,7 @@ else {
       return connection.setAutoConnect(enabled);
     }, true);
     handle('forget', () => connection.forget());
-    handle('auth-changed', () => connection.refresh());
+    handle('auth-changed', () => { messageAttention?.clear(); return connection.refresh(); });
     handle('open-settings', () => showSettings());
     // Package preparation must not block login, daemon reconnect or logout.
     ipcMain.handle('pa:prepare-extension', async event => {
@@ -380,6 +389,7 @@ else {
       { type: 'separator' }, { label: '退出', click: () => { void quit(); } },
     ] }, { label: '编辑', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] }]));
     main = createWindow();
+    messageAttention = createMessageAttention(main, tray, trayIcon);
     await loadMain();
     if (quitting) return;
     report(() => connection.refresh());

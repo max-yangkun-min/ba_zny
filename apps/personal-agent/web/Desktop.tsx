@@ -15,6 +15,7 @@ export interface PersonalAgentDesktop {
   forget(): Promise<void>;
   openSettings(): Promise<void>;
   requestUpdate?(): Promise<void>;
+  notifyNewMessage?(): Promise<void>;
   prepareExtension(): Promise<ExtensionFiles>;
   extensionStatus(): Promise<ExtensionFiles>;
   copyExtensionFolder(): Promise<void>;
