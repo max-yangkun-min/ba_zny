@@ -3,6 +3,7 @@
 import importlib.util
 import io
 import json
+import sys
 import urllib.error
 from email.message import Message
 from pathlib import Path
@@ -98,6 +99,8 @@ def test_failed_write_has_unknown_outcome(monkeypatch):
 
 def test_refresh_requires_all_tools_and_preserves_official_fields(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT))
+    # Other tests may have cached the repository's unrelated server namespace.
+    monkeypatch.setitem(sys.modules, "server", github)
     refresh_spec = importlib.util.spec_from_file_location("refresh_github_tools", ROOT / "scripts/refresh_tools.py")
     refresh = importlib.util.module_from_spec(refresh_spec)
     refresh_spec.loader.exec_module(refresh)
