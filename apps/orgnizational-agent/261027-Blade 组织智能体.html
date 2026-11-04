@@ -1,0 +1,1301 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blade 组织智能体 · 产品演示</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&family=Space+Grotesk:wght@400;500;700&display=swap">
+<style>
+:root{
+  --ai-uri:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%235CC4FF%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%231F45D8%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%2216%22%20fill%3D%22url%28%23g%29%22%2F%3E%3Cpath%20d%3D%22M16%207.5A8.5%208.5%200%201%201%208.64%2011.75%22%20fill%3D%22none%22%20stroke%3D%22%23fff%22%20stroke-width%3D%222.6%22%20stroke-linecap%3D%22round%22%2F%3E%3Ccircle%20cx%3D%228.64%22%20cy%3D%2211.75%22%20r%3D%222.3%22%20fill%3D%22%23fff%22%2F%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%222.7%22%20fill%3D%22%23fff%22%2F%3E%3C%2Fsvg%3E");
+  --paper:#EBEFEC; --panel:#FFFFFF; --panel2:#F6F8F6; --ink:#15202A; --ink2:#47525C; --mute:#7D878F; --line:#D7DDD9;
+  --agent:#3247D1; --agent-soft:#E5E8FA; --you:#E59A00; --you-soft:#FCEFD2; --you-ink:#7A4E00;
+  --ok:#14885A; --ok-soft:#DCF0E6; --warn:#CF5326; --warn-soft:#FAE3D9; --wait-soft:#ECEEEF;
+  --sans:"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif; --num:"Space Grotesk","Noto Sans SC",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#0E151C;overflow:hidden}
+body{font-family:var(--sans);color:var(--ink);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit}
+.num{font-family:var(--num)}
+
+/* ---------- player ---------- */
+#player{position:fixed;inset:0;display:flex;flex-direction:column}
+#stageWrap{flex:1;position:relative;overflow:hidden}
+#stage{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0;overflow:hidden;background:#C9D0CC}
+#screen{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0;transition:transform .9s cubic-bezier(.45,0,.2,1)}
+#controls{height:58px;background:#0E151C;display:flex;align-items:center;gap:16px;padding:0 20px;color:#C9D4DC;font-size:13px}
+#pp{width:38px;height:38px;border-radius:50%;border:0;background:#fff;color:var(--ink);font-size:15px;cursor:pointer;flex:none}
+#chaps{display:flex;gap:6px;flex:none}
+#chaps button{border:1px solid #2E3B47;background:none;color:#C9D4DC;border-radius:999px;padding:3px 12px;font-size:12px;cursor:pointer}
+#chaps button.on{background:#2E3B47;color:#fff}
+#bar{flex:1;height:22px;position:relative;cursor:pointer;display:flex;align-items:center}
+#bar .seg{height:5px;background:#2E3B47;margin-right:3px;border-radius:2px;position:relative;overflow:hidden}
+#bar .seg i{position:absolute;left:0;top:0;bottom:0;background:#fff;width:0}
+#tm{font:500 13px var(--num);min-width:92px;text-align:right}
+#playBig{position:absolute;inset:0;display:grid;place-items:center;background:rgba(14,21,28,.55);z-index:80;cursor:pointer}
+#playBig div{background:#fff;border-radius:999px;padding:18px 36px;font-size:30px;font-weight:700;color:var(--ink);display:flex;gap:14px;align-items:center}
+#playBig.off{display:none}
+.seeking *, .seeking{transition:none!important;animation:none!important}
+
+/* ---------- browser chrome ---------- */
+.browser{position:absolute;inset:0;background:var(--paper);display:flex;flex-direction:column}
+.tabs{height:42px;background:#DEE3E0;display:flex;align-items:flex-end;padding:0 14px;gap:8px}
+.dots{display:flex;gap:8px;align-self:center;margin-right:14px}
+.dots i{width:13px;height:13px;border-radius:50%;background:#C3CAC6;display:block}
+.tab{height:34px;background:var(--paper);border-radius:10px 10px 0 0;padding:0 18px;display:flex;align-items:center;gap:10px;font-size:14px;min-width:260px}
+.tab .mk{width:17px;height:16px}
+.urlbar{height:44px;background:var(--paper);display:flex;align-items:center;padding:0 16px;gap:14px;border-bottom:1px solid var(--line)}
+.urlbar .nav{color:#9AA3A9;font-size:18px;letter-spacing:10px}
+.urlbar .addr{flex:1;max-width:900px;height:30px;border-radius:999px;background:#fff;display:flex;align-items:center;padding:0 16px;font-size:14px;color:var(--ink2)}
+.urlbar .addr b{color:var(--ink);font-weight:500}
+
+/* ---------- app ---------- */
+.app{flex:1;position:relative;overflow:hidden;font-size:16px;line-height:1.55}
+.atop{height:54px;background:var(--ink);color:#fff;display:flex;align-items:center;gap:18px;padding:0 22px}
+.logo{display:flex;align-items:center;gap:9px;font:700 20px/1 var(--num)}
+.logo .mk{width:30px;height:28px}
+.logo em{font-style:normal;font:700 18px/1 var(--sans);padding-left:9px;border-left:1px solid #3A4A57}
+.mk{display:block;flex:none}
+.atop .org{font-size:14px;color:#9FB0BE}
+.atop .area{font-size:14px;background:#24313D;border-radius:999px;padding:4px 14px;color:#DDE5EB}
+.atop .me{margin-left:auto;display:flex;align-items:center;gap:10px;font-size:14px;color:#C5D0D9}
+.av{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:700;color:#fff;flex:none;font-size:15px}
+.scr{position:absolute;top:54px;left:0;right:0;bottom:0;display:none}
+.scr.on{display:grid}
+
+/* desk */
+#scr-desk{grid-template-columns:250px 1fr}
+.rail{background:var(--panel);border-right:1px solid var(--line);padding:20px 16px;display:flex;flex-direction:column;gap:20px}
+.rnav{display:flex;flex-direction:column;gap:2px}
+.rnav div{display:flex;justify-content:space-between;align-items:center;padding:9px 12px;border-radius:8px;color:var(--ink2);font-size:16px}
+.rnav div.on{background:var(--paper);color:var(--ink);font-weight:500}
+.cnt{font:500 13px var(--num);min-width:24px;text-align:center;border-radius:999px;padding:1px 7px}
+.cnt.you{background:var(--you);color:#2A1B00}
+.cnt.agent{background:var(--agent-soft);color:var(--agent)}
+.bump{animation:bump .6s}
+@keyframes bump{40%{transform:scale(1.5)}}
+.rail h4{margin:0 0 8px;font-size:13px;color:var(--mute);font-weight:500}
+.mini{display:flex;flex-direction:column;gap:6px;font-size:14px}
+.mini div{display:flex;justify-content:space-between}
+.st{font-size:13px;white-space:nowrap}
+.st.ok{color:var(--ok)} .st.warn{color:var(--warn)} .st.ai{color:var(--agent)}
+.rail .foot{margin-top:auto;font-size:13px;color:var(--mute);border-top:1px solid var(--line);padding-top:12px}
+.dmain{padding:22px 30px;overflow:hidden;position:relative;display:flex;flex-direction:column;min-width:0}
+.greet h2{margin:0;font-size:25px}
+.greet p{margin:2px 0 14px;color:var(--ink2)}
+.btn{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:8px 16px;font-size:15px;white-space:nowrap}
+.btn.pri{background:var(--ink);border-color:var(--ink);color:#fff}
+.btn.you{background:var(--you);border-color:var(--you);color:#2A1B00;font-weight:500}
+.btn.agent{background:var(--agent);border-color:var(--agent);color:#fff}
+.btn.sm{padding:5px 12px;font-size:14px}
+.press{transform:scale(.95);filter:brightness(.92)}
+.cv{display:flex;gap:10px;align-items:flex-start;animation:rise .35s ease both}
+.cv .av{width:30px;height:30px;font-size:13px}
+.cv .bd{background:var(--panel2);border-radius:10px;padding:8px 12px;font-size:15px;max-width:820px}
+.cv .who{font-size:12px;color:var(--mute);margin-bottom:2px}
+.cv.ai .av,.ai-mk{background:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%235CC4FF%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%231F45D8%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%2216%22%20fill%3D%22url%28%23g%29%22%2F%3E%3Cpath%20d%3D%22M16%207.5A8.5%208.5%200%201%201%208.64%2011.75%22%20fill%3D%22none%22%20stroke%3D%22%23fff%22%20stroke-width%3D%222.6%22%20stroke-linecap%3D%22round%22%2F%3E%3Ccircle%20cx%3D%228.64%22%20cy%3D%2211.75%22%20r%3D%222.3%22%20fill%3D%22%23fff%22%2F%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%222.7%22%20fill%3D%22%23fff%22%2F%3E%3C%2Fsvg%3E") center/100% no-repeat}
+.cv.ai .bd{background:var(--agent-soft)}
+.cv.me{flex-direction:row-reverse}
+.cv.me .bd{background:var(--ink);color:#fff}
+.cv .rule{display:grid;grid-template-columns:90px 1fr;gap:2px 10px;margin:6px 0;font-size:14px}
+.cv .rule b{color:var(--agent);font-weight:500}
+.cv .acts{display:flex;gap:8px;margin-top:8px}
+.typing{display:inline-flex;gap:4px;padding:4px 0}
+.typing i{width:7px;height:7px;border-radius:50%;background:var(--agent);opacity:.3;animation:dot 1s infinite}
+.typing i:nth-child(2){animation-delay:.2s}.typing i:nth-child(3){animation-delay:.4s}
+@keyframes dot{40%{opacity:1}}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}}
+.sum{display:grid;grid-template-columns:repeat(3,170px) 1fr;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:16px 0 18px}
+.sum>div{background:var(--panel);padding:10px 16px}
+.sum .k{font-size:13px;color:var(--mute)}
+.sum .v{font:700 26px/1.2 var(--num)}
+.sum .v.you{color:var(--you-ink)} .sum .v.agent{color:var(--agent)}
+.sum .note{font-size:14px;color:var(--ink2);display:flex;align-items:center}
+.boards{flex:1;overflow:hidden;position:relative}
+.board{margin-bottom:22px}
+.bhd{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.bhd h3{margin:0;font-size:18px}
+.bhd .src{font-size:13px;color:var(--mute)}
+.tag{font-size:12px;border-radius:4px;padding:1px 7px;background:var(--wait-soft);color:var(--ink2);white-space:nowrap}
+.tag.mine{background:var(--you-soft);color:var(--you-ink)}
+.tag.new{background:var(--agent);color:#fff}
+.cols{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.col{background:#E0E5E2;border-radius:12px;padding:10px;min-height:120px}
+.chd{display:flex;justify-content:space-between;font-size:14px;font-weight:500;color:var(--ink2);padding:0 4px 8px}
+.card{background:var(--panel);border-radius:8px;padding:11px 13px;margin-bottom:9px;border:1px solid transparent}
+.card.drop{animation:drop .6s cubic-bezier(.3,1.4,.5,1) both}
+@keyframes drop{from{opacity:0;transform:translateY(-30px) scale(.96)}}
+.card.flash{animation:flash 1.6s}
+@keyframes flash{0%{box-shadow:0 0 0 4px var(--agent)}100%{box-shadow:0 0 0 0 transparent}}
+.card .t{font-weight:700;font-size:15px;line-height:1.4}
+.card .s{font-size:13px;color:var(--mute);margin:2px 0 6px}
+.card .msg{font-size:14px;color:var(--ink2);background:var(--panel2);border-radius:6px;padding:6px 9px;margin-bottom:7px}
+.card .facts{display:flex;flex-direction:column;gap:3px;margin-bottom:6px}
+.card .facts div{font-size:13px;color:var(--ink2);animation:rise .35s both}
+.card .facts b{color:var(--agent);font-weight:500;margin-right:4px}
+.card .nx{font-size:14px;color:var(--ink2);margin-bottom:8px}
+.card .ft{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.card .think{font-size:13px;color:var(--agent);margin-bottom:6px}
+.prob{font:700 15px var(--num)}
+.prob.pop{animation:bump .6s}
+.baton{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:2px 10px 2px 8px;border-radius:999px;white-space:nowrap;font-weight:500}
+.baton::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.baton.agent{background:var(--agent-soft);color:var(--agent)}
+.baton.you{background:var(--you-soft);color:var(--you-ink)}
+.baton.you::before{background:var(--you)}
+.baton.wait{background:var(--wait-soft);color:#5E676E}
+.baton.run::before{animation:dot 1s infinite}
+.spin{display:inline-block;width:11px;height:11px;border:2px solid var(--agent);border-right-color:transparent;border-radius:50%;animation:rot .8s linear infinite;vertical-align:-1px;margin-right:6px}
+@keyframes rot{to{transform:rotate(360deg)}}
+
+/* turn view */
+.turnv{display:none}
+.turnv.on{display:block}
+.grp{margin-bottom:18px}
+.grp h3{font-size:17px;margin:0 0 2px}
+.grp>p{margin:0 0 8px;font-size:14px;color:var(--mute)}
+.turn{background:var(--panel);border-radius:12px;border-left:5px solid var(--you);padding:13px 18px;margin-bottom:9px;display:grid;grid-template-columns:1fr auto;gap:16px;align-items:center;animation:rise .4s both}
+.turn .t{font-weight:700;font-size:16px}
+.turn .d{font-size:14px;color:var(--ink2);margin-top:2px}
+.turn .acts{display:flex;gap:8px}
+.turn.opp{border-left-color:var(--agent);display:block}
+.turn.opp .hd{display:flex;gap:10px;align-items:center}
+.opp-list{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}
+.opp-list div{background:var(--panel2);border-radius:8px;padding:8px 10px;font-size:14px}
+.opp-list b{display:block;font-size:15px}
+.opp .ft{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--mute)}
+.opp .ft .acts{margin-left:auto}
+
+/* drawer */
+.drawer{position:absolute;top:0;right:0;bottom:0;width:600px;background:var(--panel);box-shadow:-20px 0 50px -20px rgba(21,32,42,.35);transform:translateX(105%);transition:transform .35s ease;padding:24px 28px;overflow:hidden;z-index:5}
+.drawer.on{transform:none}
+.drawer h2{margin:8px 0 2px;font-size:22px}
+.drawer .sub{color:var(--mute);font-size:14px;margin-bottom:14px}
+.hand{border:2px solid var(--you);background:var(--you-soft);border-radius:12px;padding:14px 16px}
+.hand .why{font-size:13px;color:var(--you-ink);font-weight:500}
+.hand .ask{font-size:17px;font-weight:700;margin:2px 0 8px}
+.draft{background:var(--panel);border-radius:8px;padding:11px 13px;font-size:15px;color:var(--ink2);margin-bottom:12px;line-height:1.7}
+.draft .hl{background:#B9D3FF;color:var(--ink)}
+.caret::after{content:"";display:inline-block;width:2px;height:1.1em;background:var(--ink);vertical-align:-3px;animation:dot 1s infinite}
+.hand .acts{display:flex;gap:8px}
+.sec{margin-top:18px}
+.sec h4{margin:0 0 8px;font-size:14px;color:var(--mute);font-weight:500}
+.reason{background:var(--panel2);border-radius:8px;padding:10px 14px;font-size:15px;display:flex;flex-direction:column;gap:7px}
+.reason div{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.srcs{display:flex;gap:5px;flex:none}
+.srcs span{font-size:12px;border:1px solid var(--line);background:#fff;border-radius:4px;padding:0 7px;color:var(--ink2);white-space:nowrap}
+.tl{list-style:none;margin:0;padding:0;border-left:2px solid var(--line);margin-left:6px}
+.tl li{position:relative;padding:0 0 8px 16px;font-size:14px}
+.tl li::before{content:"";position:absolute;left:-6px;top:6px;width:10px;height:10px;border-radius:50%;background:var(--agent)}
+.tl time{font:500 13px var(--num);color:var(--mute);margin-right:8px}
+
+/* studio */
+#scr-studio{grid-template-columns:230px 1fr}
+.spane{display:none;min-width:0;overflow:hidden}
+.spane.on{display:block}
+#st-build.on{display:grid;grid-template-columns:560px 1fr}
+.chat{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;height:100%}
+.chat-hd{padding:14px 20px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}
+.chat-hd b{display:block;font-size:17px}
+.chat-hd span{font-size:13px;color:var(--mute)}
+.timer{font:500 15px var(--num);background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:3px 12px;color:var(--ink2)}
+.msgs{flex:1;overflow:hidden;padding:18px 20px;display:flex;flex-direction:column;gap:12px;justify-content:flex-end}
+.m{max-width:94%;font-size:15px;border-radius:12px;padding:10px 14px;animation:rise .35s both}
+.m.me{align-self:flex-end;background:var(--ink);color:#fff}
+.m.ai{align-self:flex-start;background:var(--panel2);border:1px solid var(--line)}
+.m .q{font-weight:500;margin-top:8px}
+.opt{display:flex;flex-direction:column;gap:6px;margin-top:6px}
+.opt div{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:7px 11px;font-size:14px}
+.opt div.picked{border-color:var(--agent);background:var(--agent-soft);color:var(--agent)}
+.compose{border-top:1px solid var(--line);padding:12px 16px;display:flex;gap:10px;align-items:flex-end}
+.compose .ta{flex:1;border:1px solid var(--line);border-radius:8px;font-size:15px;padding:9px 12px;min-height:118px;max-height:240px;background:var(--panel2);overflow:hidden}
+.compose .ta:empty::before{content:"描述这个岗位每天要处理的事…";color:#9AA3A9}
+.preview{padding:24px 30px 900px;overflow:hidden}
+.pv-hd{display:flex;align-items:center;gap:12px;margin-bottom:4px}
+.pv-hd h2{margin:0;font-size:22px}
+.pv-sub{color:var(--mute);font-size:14px;margin-bottom:16px}
+.empty{border:2px dashed #B6BFC4;border-radius:16px;padding:60px 30px;text-align:center;color:var(--mute);font-size:16px}
+.empty b{display:block;color:var(--ink);font-size:18px;margin-bottom:6px}
+.parts{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.part{background:var(--panel);border-radius:12px;padding:13px 16px;border:1px solid var(--line);animation:rise .4s both}
+.part.wide{grid-column:1/-1}
+.part h4{margin:0 0 8px;font-size:14px;color:var(--mute);font-weight:500;display:flex;justify-content:space-between}
+.part ul{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:5px;font-size:15px}
+.part li{display:flex;justify-content:space-between;gap:10px}
+.part .mu{color:var(--mute);font-size:14px}
+.crow{display:grid;grid-template-columns:1fr 250px 250px;gap:10px;align-items:center;padding:7px 0;border-top:1px solid var(--line);font-size:15px}
+.crow:first-of-type{border-top:0}
+.crow .how{color:var(--mute);font-size:13px}
+.crow b{font-weight:500;display:block}
+.trial{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line);border-radius:8px;overflow:hidden;margin-bottom:10px}
+.trial div{background:var(--panel2);padding:8px 14px}
+.trial .v{font:700 24px var(--num)}
+.trial .k{font-size:13px;color:var(--mute)}
+.mb{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.mb .col{min-height:0;padding:7px}
+.mb .card{padding:6px 9px;margin-bottom:5px}
+.mb .card .t{font-size:13px}
+.mb .card .s{margin:0;font-size:12px}
+.mb .baton{font-size:11px;padding:1px 7px 1px 6px}
+.mb .card .ft{margin-top:3px}
+.mbsum{display:flex;gap:26px;background:var(--panel);border-radius:8px;padding:6px 14px;margin-bottom:8px;font-size:13px;color:var(--mute);animation:rise .4s both}
+.mbsum b{font:700 20px var(--num);color:var(--ink);margin-right:6px}
+.mbsum b.agent{color:var(--agent)} .mbsum b.you{color:var(--you-ink)}
+.mini>div.on span:first-child{color:var(--ink)}
+.dock{position:absolute;left:535px;width:1100px;bottom:22px;background:var(--panel);border:2px solid var(--ink);border-radius:14px;display:flex;align-items:center;gap:12px;padding:8px 8px 8px 14px;z-index:4;box-shadow:0 18px 40px -18px rgba(21,32,42,.45)}
+.dock .ai-dot{width:28px;height:28px;border-radius:50%;background:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%235CC4FF%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%231F45D8%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%2216%22%20fill%3D%22url%28%23g%29%22%2F%3E%3Cpath%20d%3D%22M16%207.5A8.5%208.5%200%201%201%208.64%2011.75%22%20fill%3D%22none%22%20stroke%3D%22%23fff%22%20stroke-width%3D%222.6%22%20stroke-linecap%3D%22round%22%2F%3E%3Ccircle%20cx%3D%228.64%22%20cy%3D%2211.75%22%20r%3D%222.3%22%20fill%3D%22%23fff%22%2F%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%222.7%22%20fill%3D%22%23fff%22%2F%3E%3C%2Fsvg%3E") center/100% no-repeat;flex:none}
+.dock .in{flex:1;font-size:17px;min-height:28px;color:var(--ink)}
+.dock .in:empty::before{content:"交给助手一件事，或问我任何事";color:#9AA3A9}
+.dock.ping{animation:ping 1.1s 2}
+@keyframes ping{0%{box-shadow:0 0 0 0 rgba(50,71,209,.6)}100%{box-shadow:0 0 0 20px rgba(50,71,209,0)}}
+.sheet{position:absolute;left:535px;width:1100px;bottom:80px;background:var(--panel);border:2px solid var(--ink);border-bottom:0;border-radius:14px 14px 0 0;z-index:4;display:none;flex-direction:column;max-height:560px;box-shadow:0 -24px 50px -26px rgba(21,32,42,.45);animation:sheetup .35s ease both}
+.sheet.on{display:flex}
+.sheet.on~.dock{border-radius:0 0 14px 14px;box-shadow:none;border-top:1px solid var(--line)}
+@keyframes sheetup{from{opacity:0;transform:translateY(40px)}}
+.sh-hd{display:flex;align-items:baseline;gap:12px;padding:10px 18px;border-bottom:1px solid var(--line)}
+.sh-hd b{font-size:15px}
+.sh-hd span{font-size:13px;color:var(--mute)}
+.sh-hd .x{margin-left:auto;color:var(--ink2)}
+.sh-body{flex:1;overflow:hidden;padding:14px 18px;display:flex;flex-direction:column;justify-content:flex-end;gap:10px;min-height:180px}
+.cv .bd b.k{color:var(--agent);font-weight:700}
+.cv .ref{background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:6px 0 8px;font-size:13px;color:var(--mute)}
+.cv .ref b{display:block;font-size:15px;color:var(--ink);margin-top:2px}
+#sub.top{top:36px;bottom:auto}
+.prob{display:inline-flex;align-items:baseline;gap:5px}
+.prob i{font:400 12px var(--sans);color:var(--mute);font-style:normal}
+.prob b{font:700 15px var(--num)}
+#rnProb{display:inline-block}
+.mb .prob i{font-size:10px}
+.mb .prob b{font-size:13px}
+.draft .kf{background:var(--agent-soft);color:var(--ink);font-weight:700;border-radius:3px;padding:0 2px}
+.draft .kt{background:var(--you-soft);color:var(--you-ink);font-weight:700;border-bottom:2px solid var(--you);padding:0 2px}
+.draft .kt.ed{background:var(--ok-soft);color:#0D5C3C;border-bottom-color:var(--ok)}
+.draft .kt.ed::after{content:"已改";font-size:11px;margin-left:5px;font-weight:500;background:var(--ok);color:#fff;border-radius:3px;padding:0 4px;vertical-align:2px}
+.draft sup{font-size:11px;color:var(--agent);font-weight:500;margin-left:3px;vertical-align:4px;border:1px solid #C8CEF3;border-radius:3px;padding:0 4px;background:#fff;line-height:1.3}
+.legend{display:flex;gap:18px;font-size:12px;color:var(--ink2);margin:-4px 0 12px}
+.legend i{display:inline-block;width:22px;height:9px;border-radius:2px;margin-right:6px;vertical-align:1px}
+.wf{display:grid;grid-template-columns:220px 1fr;grid-template-rows:auto 1fr;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--paper);font-size:13px;min-height:320px}
+.wf-top{grid-column:1/-1;background:var(--ink);color:#fff;padding:7px 12px;font-size:12px;display:flex;gap:10px;align-items:center}
+.wf-top .mk{width:16px;height:15px}
+.wf-rail{background:#fff;border-right:1px solid var(--line);padding:10px;display:flex;flex-direction:column;gap:2px}
+.wf-h{font-size:11px;color:var(--mute);margin:6px 0 2px}
+.wf-i{padding:4px 8px;border-radius:6px;color:var(--ink2)}
+.wf-i.on{background:var(--paper);font-weight:700;color:var(--ink)}
+.wf-i em{display:block;font-style:normal;font-size:11px;color:var(--mute)}
+.wf-main{padding:12px 14px;display:flex;flex-direction:column;gap:9px}
+.wf-greet{font-weight:700;font-size:14px}
+.wf-greet span{display:block;font-weight:400;font-size:12px;color:var(--mute)}
+.wf-sum{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.wf-sum div{background:#fff;border-radius:6px;padding:5px 10px;font-size:11px;color:var(--mute);animation:flash 1.6s}
+.wf-sum b{display:block;font:700 18px var(--num);color:var(--ink)}
+.wf-boards{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.wf-b{background:#fff;border-radius:8px;padding:8px 10px}
+.wf-b b{display:block;font-size:13px}
+.wf-b>span{font-size:11px;color:var(--mute)}
+.wf-bt{display:flex;gap:4px;margin-top:6px;animation:flash 1.6s;border-radius:6px}
+.wf-bt .baton{font-size:10px;padding:0 6px}
+.wf-dock{margin-top:auto;border:1.5px solid var(--ink);border-radius:8px;background:#fff;padding:5px 10px;font-size:11px;color:var(--mute)}
+.pr{display:flex;flex-direction:column;gap:6px}
+.pr-row{display:grid;grid-template-columns:300px 70px 1fr;align-items:center;gap:12px;font-size:14px;opacity:0;transition:opacity .3s}
+.pr-row.on{opacity:1}
+.pr-row .v{font:700 15px var(--num);text-align:right}
+.pr-row .v.up{color:var(--agent)} .pr-row .v.down{color:var(--warn)}
+.pr-row .tr{position:relative;height:16px;background:var(--panel2);border-radius:4px}
+.pr-row .tr i{position:absolute;top:0;bottom:0;border-radius:3px}
+.pr-row.tot{border-top:1px solid var(--line);padding-top:7px;font-weight:700}
+.ht{width:100%;border-collapse:separate;border-spacing:0;background:var(--panel);border-radius:12px;overflow:hidden;font-size:14px;border:1px solid var(--line)}
+.ht th{text-align:left;font-weight:500;color:var(--mute);font-size:13px;padding:9px 14px;background:var(--panel2);border-bottom:1px solid var(--line)}
+.ht td{padding:9px 14px;border-bottom:1px solid var(--line);vertical-align:middle;color:var(--ink2)}
+.ht tr:last-child td{border-bottom:0}
+.ht td>b{display:block;color:var(--ink);font-size:15px}
+.ht td>b+span{display:block;font-size:12px;color:var(--mute)}
+.ht td svg{display:block}
+.hd-dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px}
+.cal{display:grid;grid-template-columns:60px repeat(5,1fr);grid-template-rows:auto 414px;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.cal-h{padding:8px 12px;font-size:13px;font-weight:500;color:var(--ink2);border-bottom:1px solid var(--line);background:var(--panel2)}
+.cal-t{display:flex;flex-direction:column}
+.cal-t span{height:46px;font:12px var(--num);color:var(--mute);padding:2px 8px}
+.cal-d{position:relative;border-left:1px solid var(--line);background:repeating-linear-gradient(to bottom,transparent 0 45px,#EEF1EF 45px 46px)}
+.cev{position:absolute;left:6px;right:6px;border-radius:7px;padding:5px 9px;font-size:12px;overflow:hidden;background:var(--agent-soft);border-left:4px solid var(--agent)}
+.cev b{display:block;font-size:13px;color:var(--ink)}
+.cev span{color:var(--ink2)}
+.cev.pl{background:#ECEEEF;border-left-color:#9AA3A9}
+.cev.new{background:var(--agent);border-left-color:#1B2A9E}
+.cev.new b,.cev.new span{color:#fff}
+.cev.sg{background:#FFFDF6;border:2px dashed var(--you)}
+.cev.sg b{color:var(--you-ink)}
+.pf{display:grid;grid-template-columns:1fr 1.3fr;gap:14px}
+.pf-k{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.pf-k>div,.pf-f,.pf-d{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px}
+.pf-k span{font-size:13px;color:var(--mute);display:block}
+.pf-k b{font:700 30px var(--num)}
+.pf-k b.agent{color:var(--agent)}
+.pf-k small{margin-left:10px;color:var(--warn);font-size:13px}
+.pbar{display:block;height:7px;background:var(--you-soft);border-radius:4px;margin-top:6px;overflow:hidden}
+.pbar i{display:block;height:100%;background:var(--agent)}
+.pf h4{margin:0 0 10px;font-size:14px;color:var(--mute);font-weight:500}
+.fn{display:grid;grid-template-columns:70px 1fr 50px;align-items:center;gap:10px;margin-bottom:7px;font-size:14px}
+.fn i{display:block;height:18px;background:var(--agent);border-radius:4px;opacity:.85}
+.fn b{font-size:15px;text-align:right}
+.pd{display:grid;grid-template-columns:1fr 80px 120px 110px;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);font-size:14px}
+.pd em{font-style:normal;font-size:13px;color:var(--mute)}
+.pf-d p{margin:10px 0 0;font-size:14px}
+.qt{width:100%;border-collapse:collapse;font-size:14px;margin:6px 0 12px}
+.qt th{text-align:left;font-weight:500;color:var(--mute);font-size:13px;padding:6px 8px;border-bottom:1px solid var(--line)}
+.qt td{padding:7px 8px;border-bottom:1px solid var(--line)}
+.qt td.num,.qt th:nth-child(n+3){text-align:right}
+.qt tr.sm td{color:var(--mute);font-size:13px}
+.qt tr.tot td{font-weight:700;font-size:16px;border-bottom:0}
+.qchk{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.qchk div{background:var(--panel2);border-radius:8px;padding:8px 12px}
+.qchk span{display:block;font-size:12px;color:var(--mute)}
+.qchk b{font-size:18px}
+.qchk b.ok{color:var(--ok)}
+.qchk em{display:block;font-style:normal;font-size:12px;color:var(--ink2)}
+.mx-wrap{display:grid;grid-template-columns:auto 1fr;gap:18px;align-items:start}
+.mx{display:grid;grid-template-columns:150px repeat(3,104px);gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px}
+.mx-h{font-size:13px;font-weight:500;color:var(--ink2);text-align:center;padding:4px 0}
+.mx-r{font-size:14px;display:flex;align-items:center}
+.mx-c{height:34px;border-radius:6px;display:grid;place-items:center;font:700 15px var(--num)}
+.mx-c.sel{outline:3px solid var(--you);outline-offset:1px}
+.mx-d{background:var(--panel);border:1px solid var(--line);border-left:5px solid var(--you);border-radius:12px;padding:14px 18px}
+.mx-d h4{margin:6px 0 6px;font-size:18px}
+.mx-d ul{margin:0 0 10px;padding-left:18px;font-size:14px;color:var(--ink2)}
+.mx-d .acts{display:flex;gap:8px}
+#scr-alt{grid-template-columns:250px 1fr}
+.flashin{animation:flashin .35s ease both}
+@keyframes flashin{from{opacity:.2;transform:scale(.985)}}
+.cs{display:grid;grid-template-columns:520px 1fr;gap:18px}
+.cs h3{margin:0 0 10px;font-size:18px;display:flex;gap:8px;align-items:center}
+.tk{background:var(--panel);border-radius:10px;padding:10px 14px;margin-bottom:8px;display:grid;grid-template-columns:1fr auto;gap:2px 10px;border:1px solid var(--line)}
+.tk.on{border:2px solid var(--agent)}
+.tk b{font-size:15px}
+.tk span{font-size:14px;color:var(--ink2)}
+.tk em{font-style:normal;font-size:13px;color:var(--warn)}
+.tk .baton{grid-column:2;grid-row:1/4;align-self:center}
+.cs-c{background:var(--panel);border-radius:12px;padding:16px 20px;display:flex;flex-direction:column;gap:12px;border:1px solid var(--line)}
+.gt{display:grid;grid-template-columns:90px repeat(6,1fr);background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;row-gap:10px}
+.gt-h{font-size:13px;color:var(--mute);padding-bottom:4px;border-bottom:1px solid var(--line)}
+.gt-l{font-size:14px;font-weight:500;display:flex;align-items:center}
+.gt-row{grid-column:2/-1;position:relative;height:40px}
+.gb{position:absolute;top:2px;bottom:2px;border-radius:6px;padding:0 10px;font-size:13px;display:flex;align-items:center;color:#fff;white-space:nowrap;overflow:hidden}
+.gb.b1{background:#4A6FA5}
+.gb.b2{background:var(--you);color:#2A1B00}
+.gb.b3{background:var(--agent)}
+.gb.b4{background:#9AA3A9}
+.gb.dash{background:transparent;border:2px dashed var(--agent);color:var(--agent)}
+.th{display:flex;align-items:stretch;gap:10px}
+.tarr{display:flex;align-items:center;color:var(--mute);font-size:22px}
+.ts{flex:1;background:var(--panel);border:1px solid var(--line);border-top:5px solid var(--ok);border-radius:12px;padding:12px 14px;font-size:14px}
+.ts.run{border-top-color:var(--agent)}
+.ts.wait{border-top-color:#9AA3A9}
+.ts .tn{font-size:12px;color:var(--mute)}
+.ts b{display:block;font-size:18px}
+.ts span{font-size:13px;color:var(--agent)}
+.ts p{margin:6px 0;color:var(--ink2)}
+.ts em{font-style:normal;font-size:13px;color:var(--mute)}
+.sk{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.hub{position:relative;width:1240px;height:600px;margin:4px auto 0}
+.hub svg{position:absolute;inset:0}
+.hub line{stroke:var(--agent);stroke-opacity:.35;stroke-width:2;stroke-dasharray:6 8;animation:flow 1.2s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-28}}
+.hn{position:absolute;transform:translate(-50%,-50%);background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px 14px;min-width:170px;text-align:center;box-shadow:0 2px 8px rgba(20,40,80,.06)}
+.hn b{display:block;font-size:16px}
+.hn span{display:block;font-size:12px;color:var(--mute)}
+.hn em{display:block;font-style:normal;font-size:13px;color:var(--agent);font-weight:500;margin-top:2px}
+.hn.ad{border-color:var(--warn)}
+.hn.ad span{color:var(--warn)}
+.hc{position:absolute;transform:translate(-50%,-50%);text-align:center;background:var(--agent-soft);border-radius:50%;width:190px;height:190px;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.hc .ai-mk{width:64px;height:64px;border-radius:50%;margin-bottom:8px}
+.hc b{font-size:18px}
+.hc span{font-size:13px;color:var(--mute)}
+.hub-more{text-align:center;color:var(--mute);font-size:14px;margin-top:6px}
+.au-k{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:16px}
+.au-k>div{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 18px}
+.au-k span{display:block;font-size:13px;color:var(--mute)}
+.au-k b{display:block;font-size:20px;margin:4px 0 2px}
+.au-k em{font-style:normal;font-size:13px;color:var(--ok)}
+.au-top{display:flex;justify-content:space-between;align-items:flex-start}
+.au{display:block}
+.au h4{margin:0 0 8px;font-size:14px;color:var(--mute);font-weight:500}
+.au-c{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px}
+.cn{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line);font-size:14px}
+.cn span{color:var(--ok);font-size:13px}
+.cn span.warn{color:var(--warn)}
+.cn.more{color:var(--mute);border:0}
+.au-l .ht .baton{font-size:12px}
+.rconn{margin:2px 0 4px;border:1px solid var(--line);border-radius:10px;background:#fff;padding:10px 12px;font-size:13px}
+.rconn.on{border-color:var(--agent);box-shadow:0 0 0 2px var(--agent-soft)}
+.rc-h{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px}
+.rc-h>b{font-size:15px;color:var(--ink)}
+.rc-h span{color:var(--mute);font-size:12px}
+.rc-h span b{color:var(--ok);font-size:16px;font-weight:700}
+.rc-r{display:flex;align-items:center;gap:7px;padding:3px 0;color:var(--ink2)}
+.rc-r i{width:7px;height:7px;border-radius:50%;background:var(--ok);flex:none}
+.rc-r span{margin-left:auto;color:var(--mute);font-size:11px}
+.rc-f{display:flex;justify-content:space-between;margin-top:5px;padding-top:6px;border-top:1px solid var(--line);font-size:12px;color:var(--mute)}
+.rc-f em{font-style:normal;color:var(--warn)}
+.lg-st{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+.lg-s{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:9px 11px;font-size:13px}
+.lg-s h5{margin:0 0 6px;font-size:15px}
+.lg-s .a{color:var(--ink2);min-height:58px}
+.lg-s .a b{display:block;color:var(--agent);font-weight:500;font-size:12px}
+.lg-s .h{margin-top:6px;color:var(--you-ink);background:var(--you-soft);border-radius:5px;padding:3px 7px;font-size:12px}
+.lg-pg{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;align-items:center;font-size:13px;color:var(--mute)}
+.lg-pg>span{background:#fff;border:1px solid var(--line);border-radius:6px;padding:3px 9px;color:var(--ink)}
+.lg-pg i{font-style:normal;color:var(--mute);margin-left:5px}
+.lg-pg i.plus{color:#fff;background:var(--agent);border-radius:4px;padding:0 5px;animation:flash 1.6s}
+.lg-dc{margin-top:10px;background:var(--agent-soft);border-radius:10px;padding:10px 14px;display:flex;gap:16px;align-items:center;font-size:13px;color:var(--ink2);animation:flash 1.6s}
+.lg-dc>b{font-size:15px;color:var(--agent)}
+.dc{display:flex;gap:8px}
+.dc>div{background:#fff;border-radius:8px;padding:6px 12px;border:1px solid var(--line);font-size:13px}
+.dc b{display:block;font-size:14px}
+.dc span{color:var(--mute);font-size:12px}
+.dc em{display:block;font-style:normal;font-size:12px;margin-top:2px}
+.dc .ok em{color:var(--ok)}
+.dc .miss{border-color:var(--you);background:var(--you-soft)}
+.dc .miss em{color:var(--you-ink);font-weight:500}
+.dc-tip{margin:8px 0 0;font-size:14px;color:var(--agent)}
+.pub-h{display:flex;align-items:baseline;gap:14px}
+.pub-h b{font-size:19px}
+.pub-h span{font-size:14px;color:#2F7A57}
+.ppl{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin:12px 0 10px}
+.pp{background:#fff;border-radius:10px;padding:10px 6px;text-align:center;border:1px solid #CFE8DA;transition:border-color .3s}
+.pp .av{margin:0 auto 5px;width:40px;height:40px;font-size:16px}
+.pp span{display:block;font-size:14px;color:var(--ink)}
+.pp em{font-style:normal;font-size:12px;color:var(--mute)}
+.pp.ok{border-color:var(--ok);animation:flash 1s}
+.pp.ok em{color:var(--ok);font-weight:500}
+.pub-f{font-size:15px}
+.pr .note{font-size:13px;color:var(--mute);margin-top:4px}
+.pub{background:var(--ok-soft);border:1px solid #A9D9C1;border-radius:12px;padding:14px 18px;color:#0D5C3C;animation:rise .4s both;grid-column:1/-1}
+.pub b{font-size:17px}
+.page{padding:26px 34px;height:100%;overflow:hidden}
+.page h2{margin:0 0 2px;font-size:23px}
+.page>p{margin:0 0 18px;color:var(--mute);font-size:15px}
+.fb{background:var(--panel);border-radius:12px;border:1px solid var(--line);padding:16px 20px;margin-bottom:12px;max-width:1100px}
+.fb .t{font-weight:700;font-size:17px}
+.fb .d{font-size:15px;color:var(--ink2);margin:4px 0 10px}
+.fb .ev{display:flex;gap:28px;font-size:13px;color:var(--mute);margin-bottom:12px}
+.fb .ev b{font:700 20px var(--num);color:var(--ink);display:block}
+.fb .acts{display:flex;gap:8px;align-items:center}
+.stats{display:flex;gap:36px;margin:0 0 18px;width:fit-content}
+.stats .v{font:700 30px var(--num)}
+.stats .k{font-size:13px;color:var(--mute)}
+.bpgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;transition:transform 6s linear}
+.bp{background:var(--panel);border-radius:12px;border:1px solid var(--line);padding:14px 16px}
+.bp.hot{border:2px solid var(--agent)}
+.bp .t{font-weight:700;font-size:16px;display:flex;justify-content:space-between}
+.bp .s{font-size:13px;color:var(--mute);margin-bottom:8px}
+.meter{height:6px;border-radius:3px;background:var(--you-soft);overflow:hidden;margin:4px 0 2px}
+.meter i{display:block;height:100%;background:var(--agent)}
+.bp .kv{display:flex;justify-content:space-between;font-size:13px;color:var(--ink2)}
+
+/* overlays on stage */
+#cursor{position:absolute;left:1500px;top:800px;width:30px;height:30px;z-index:50;pointer-events:none;transition:left .7s cubic-bezier(.45,0,.2,1),top .7s cubic-bezier(.45,0,.2,1)}
+#cursor svg{filter:drop-shadow(0 2px 3px rgba(0,0,0,.35))}
+#cursor.hide{opacity:0}
+.ripple{position:absolute;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;border:3px solid var(--agent);z-index:49;pointer-events:none;animation:rip .5s ease-out forwards}
+@keyframes rip{from{transform:scale(.3);opacity:1}to{transform:scale(1.4);opacity:0}}
+#sub{position:absolute;left:0;right:0;margin:0 auto;width:fit-content;bottom:54px;max-width:1500px;background:rgba(14,21,28,.82);color:#fff;font-size:38px;font-weight:500;line-height:1.45;padding:12px 30px;border-radius:12px;text-align:center;z-index:60;opacity:0;transition:opacity .35s}
+#sub.on{opacity:1}
+#pill{position:absolute;right:36px;top:4px;background:var(--ink);color:#fff;font-size:22px;padding:8px 20px;border-radius:999px;z-index:60;opacity:0;transition:opacity .4s}
+#pill.on{opacity:1}
+#lower{position:absolute;left:60px;bottom:160px;display:flex;align-items:center;gap:16px;background:rgba(14,21,28,.88);color:#fff;border-radius:14px;padding:14px 28px 14px 16px;z-index:60;opacity:0;transform:translateX(-30px);transition:opacity .4s,transform .4s}
+#lower.on{opacity:1;transform:none}
+#lower .av{width:58px;height:58px;font-size:24px;background:#2E5C8A}
+#lower b{display:block;font-size:30px;line-height:1.3}
+#lower span{font-size:20px;color:#C9D4DC}
+.overlay{position:absolute;inset:0;background:var(--ink);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;z-index:70;opacity:0;pointer-events:none;transition:opacity .9s}
+.overlay.on{opacity:1}
+.overlay .mkbig{width:150px;height:140px}
+.overlay h1{margin:0;font:700 92px/1 var(--num);letter-spacing:1px;display:flex;gap:30px;align-items:baseline}
+.overlay h1 span{font-family:var(--sans);font-weight:900}
+.overlay p{margin:0;font-size:40px;color:#C9D4DC}
+.overlay small{font-size:22px;color:#7F8F9C}
+#phone{position:absolute;right:150px;top:150px;width:400px;height:820px;border-radius:56px;background:#0B1117;padding:14px;z-index:55;transform:translateX(700px);transition:transform .7s cubic-bezier(.45,0,.2,1);box-shadow:0 40px 80px -30px rgba(0,0,0,.6)}
+#phone.on{transform:none}
+.ph{width:100%;height:100%;border-radius:44px;background:var(--paper);overflow:hidden;position:relative;font-size:15px}
+.ph .sb{height:44px;display:flex;justify-content:space-between;align-items:center;padding:0 28px;font:600 15px var(--num)}
+.ph .hd{background:var(--ink);color:#fff;padding:12px 20px;display:flex;align-items:center;gap:10px;font:700 18px var(--sans)}
+.ph .hd .mk{width:24px;height:22px}
+.ph .cardp{margin:16px;background:#fff;border-radius:16px;padding:16px;border-top:5px solid var(--you)}
+.ph .cardp .k{font-size:12px;color:var(--you-ink);font-weight:500}
+.ph .cardp b{display:block;font-size:17px;margin:2px 0 8px}
+.ph .cardp h5{margin:10px 0 3px;font-size:12px;color:var(--mute);font-weight:500}
+.ph .cardp p{margin:0;font-size:14px;color:var(--ink2)}
+.ph pre{background:#14202B;color:#CFE0EC;border-radius:8px;padding:9px 10px;font:11.5px/1.5 Consolas,monospace;margin:8px 0 0;white-space:pre-wrap}
+.ph .acts{display:flex;gap:8px;margin-top:12px}
+.ph .acts .btn{flex:1;text-align:center;font-size:15px}
+.ph .okmsg{margin:16px;background:var(--ok-soft);color:#0D5C3C;border-radius:12px;padding:12px 16px;font-size:15px;display:none}
+.ph .okmsg.on{display:block;animation:rise .4s both}
+/* 侧栏统一规格：行高 36、字号 15、左内边距 10、图标 18 */
+.rail{padding:16px 12px;gap:14px}
+.rnav{gap:1px}
+.rnav>div:not(.grp-h),.mini>div{display:flex;justify-content:flex-start;align-items:center;gap:10px;height:36px;padding:0 10px;border-radius:7px;color:var(--ink2);font-size:15px;font-weight:400;line-height:1}
+.rnav>div.on,.mini>div.on{background:var(--paper);color:var(--ink);font-weight:500;box-shadow:inset 0 0 0 1px var(--line)}
+.rnav>div>.cnt,.mini>div>span:last-child{margin-left:auto}
+.cnt{font:500 12px var(--num);min-width:22px;padding:1px 6px}
+[data-i]::before,.rnav div.pri::before{content:"";width:18px;height:18px;flex:none;background:currentColor;opacity:.75;-webkit-mask:var(--ic) center/contain no-repeat;mask:var(--ic) center/contain no-repeat}
+.on[data-i]::before{opacity:1;background:var(--agent)}
+[data-i=dot]::before{background:var(--ok);opacity:1;transform:scale(.7)}
+.rnav div.pri{color:var(--agent);font-weight:600}
+.rnav div.pri::before{-webkit-mask:none;mask:none;opacity:1;background:var(--ai-uri) center/100% no-repeat}
+.rail h4,.rnav .grp-h{margin:0;padding:0 10px 4px;font-size:13px;color:var(--mute);font-weight:500;height:auto;line-height:1.4}
+.rnav .grp-h{padding-top:12px}
+.rnav .grp-h:first-child{padding-top:0}
+.mini{gap:1px;font-size:15px}
+.mini .tag,.mini>div>span.st{background:none;padding:0;font-size:13px;color:var(--mute);font-weight:400}
+.mini .tag.mine{color:var(--you-ink)}
+.mini>div>span.st.ok{color:var(--ok)}
+.mini>div>span:first-child{color:inherit}
+.rail .foot{font-size:12px;padding:10px 10px 0}
+.rconn{margin:6px 0;padding:10px}
+.rc-h{padding:0 0 4px}
+.rc-h>b{font-size:14px;font-weight:600}
+.rc-r{font-size:13px;height:26px;padding:0;gap:8px}
+[data-i=home]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M4%2011l8-6%208%206v8a1%201%200%200%201-1%201h-4v-6H9v6H5a1%201%200%200%201-1-1z%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=flag]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M6%2021V4M6%204h11l-2.5%204L17%2012H6%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=spark]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%203v4M12%2017v4M3%2012h4M17%2012h4M5.6%205.6l2.8%202.8M15.6%2015.6l2.8%202.8M5.6%2018.4l2.8-2.8M15.6%208.4l2.8-2.8%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=clock]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%228%22%2F%3E%3Cpath%20d%3D%22M12%208v4l3%202%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=chat]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M5%205h14v10H10l-5%204z%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=board]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Crect%20x%3D%224%22%20y%3D%224%22%20width%3D%2216%22%20height%3D%2216%22%20rx%3D%222%22%2F%3E%3Cpath%20d%3D%22M10%204v16M16%204v10%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=table]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Crect%20x%3D%224%22%20y%3D%225%22%20width%3D%2216%22%20height%3D%2214%22%20rx%3D%222%22%2F%3E%3Cpath%20d%3D%22M4%2010h16M4%2015h16M10%205v14%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=cal]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Crect%20x%3D%224%22%20y%3D%226%22%20width%3D%2216%22%20height%3D%2214%22%20rx%3D%222%22%2F%3E%3Cpath%20d%3D%22M4%2010h16M9%203v4M15%203v4%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=gauge]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M4%2017a8%208%200%201%201%2016%200%22%2F%3E%3Cpath%20d%3D%22M12%2017l4-5%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=radar]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%228%22%2F%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%224%22%2F%3E%3Cpath%20d%3D%22M12%2012l5.5-5.5%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=doc]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M7%203h7l4%204v14H7z%22%2F%3E%3Cpath%20d%3D%22M14%203v4h4M10%2012h5M10%2016h5%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=gantt]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M4%206h8M8%2012h9M6%2018h12%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=list]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M9%206h11M9%2012h11M9%2018h11M4.5%206h.5M4.5%2012h.5M4.5%2018h.5%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=layers]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%204l8%204-8%204-8-4z%22%2F%3E%3Cpath%20d%3D%22M4%2012l8%204%208-4M4%2016l8%204%208-4%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=merge]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M7%204v5a6%206%200%200%200%206%206h5%22%2F%3E%3Cpath%20d%3D%22M15%2012l3%203-3%203M7%2020v-3%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=star]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%203.5l2.6%205.2%205.7.8-4.1%204%201%205.7L12%2016.5l-5.2%202.7%201-5.7-4.1-4%205.7-.8z%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=book]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M4%205h5a3%203%200%200%201%203%203v12a2%202%200%200%200-2-2H4zM20%205h-5a3%203%200%200%200-3%203v12a2%202%200%200%201%202-2h6z%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=shield]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%203l7%203v6c0%204-3%207-7%209-4-2-7-5-7-9V6z%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=pulse]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M3%2012h4l3-7%204%2014%203-7h4%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=audit]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M7%203h10v18H7z%22%2F%3E%3Cpath%20d%3D%22M10%208h4M10%2012h4M10%2016h2%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=bars]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M6%2020V11M12%2020V5M18%2020v-6%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=users]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Ccircle%20cx%3D%229%22%20cy%3D%228%22%20r%3D%223.5%22%2F%3E%3Cpath%20d%3D%22M3%2020c0-3.5%202.7-6%206-6s6%202.5%206%206M16%204.5a3.5%203.5%200%200%201%200%207M18%2014.3c1.8.7%203%202.8%203%205.7%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=server]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Crect%20x%3D%224%22%20y%3D%224%22%20width%3D%2216%22%20height%3D%227%22%20rx%3D%221.5%22%2F%3E%3Crect%20x%3D%224%22%20y%3D%2213%22%20width%3D%2216%22%20height%3D%227%22%20rx%3D%221.5%22%2F%3E%3Cpath%20d%3D%22M8%207.5h1M8%2016.5h1%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=dot]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%224%22%20fill%3D%22%23000%22%20stroke%3D%22none%22%2F%3E%3C%2Fsvg%3E")}
+.cnt.warn{background:var(--warn-soft);color:var(--warn)}
+.cnt.n{background:var(--wait-soft);color:var(--ink2)}
+#altRail{overflow:hidden}
+.mc{display:flex;align-items:center;gap:8px;margin-top:14px;font-size:14px;color:var(--mute)}
+.mc b{color:var(--ink);font-size:15px;margin-right:6px}
+.mc span{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:4px 12px}
+.mc span.ok{color:var(--ok);border-color:#BFE3CF}
+.mc span.run{color:var(--agent);border-color:var(--agent);font-weight:500}
+[data-i=coin]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%228%22%2F%3E%3Cpath%20d%3D%22M9%208.5l3%203.5%203-3.5M9%2013h6M12%2012v5%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=alert]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%204l9%2016H3z%22%2F%3E%3Cpath%20d%3D%22M12%2010v4M12%2017h.01%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=box]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M4%208l8-4%208%204v8l-8%204-8-4z%22%2F%3E%3Cpath%20d%3D%22M4%208l8%204%208-4M12%2012v8%22%2F%3E%3C%2Fsvg%3E")}
+[data-i=phone]{--ic:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M6%204h3.5l1.5%204-2.2%201.4a11%2011%200%200%200%205.8%205.8L16%2013l4%201.5V18a2%202%200%200%201-2%202A15%2015%200%200%201%204%206a2%202%200%200%201%202-2z%22%2F%3E%3C%2Fsvg%3E")}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<linearGradient id="bl0" x1="249.62" y1="116" x2="249.62" y2="212" gradientUnits="userSpaceOnUse"><stop stop-color="#80CFFF"/><stop offset="1" stop-color="#48BAFF"/></linearGradient>
+<linearGradient id="bl1" x1="276.207" y1="131.601" x2="276.207" y2="211.899" gradientUnits="userSpaceOnUse"><stop stop-color="#0038C8"/><stop offset="1" stop-color="#4D7FFF"/></linearGradient>
+<symbol id="mark" viewBox="196 114 107 100"><path d="M245.175 131.599L227.999 177.5C250.028 177.5 260.99 174.274 270.95 149V194.5L210.954 194.604C205.52 194.604 202.803 194.604 201.159 193.29C200.25 192.563 199.572 191.586 199.208 190.48C198.55 188.482 199.499 185.936 201.396 180.844L225.553 116C229.234 118.95 245.175 131.599 245.175 131.599Z" fill="url(#bl0)"/><path d="M260.724 131.601H288.371C293.787 131.601 296.494 131.601 298.136 132.91C299.045 133.635 299.723 134.608 300.089 135.711C300.75 137.704 299.814 140.245 297.942 145.327L273.416 211.899L253.341 194.499L270.056 151.316C270.387 150.461 270.552 150.034 270.444 149.698C270.385 149.511 270.272 149.347 270.12 149.224C269.845 149.002 269.387 149.002 268.47 149.002H249.415L254.368 135.983C255.029 134.245 255.36 133.376 255.967 132.77C256.31 132.428 256.712 132.151 257.153 131.952C257.936 131.601 258.865 131.601 260.724 131.601Z" fill="url(#bl1)"/></symbol>
+</defs></svg>
+<div id="player">
+<div id="stageWrap">
+<div id="stage">
+  <div id="screen">
+    <div class="browser">
+      <div class="tabs"><div class="dots"><i></i><i></i><i></i></div><div class="tab"><svg class="mk"><use href="#mark"/></svg><span id="tabTitle">工作台 · 组织智能体</span></div></div>
+      <div class="urlbar"><span class="nav">‹ › ↻</span><div class="addr" id="addr"><b>lanhai.bladeai.com.cn</b>/desk</div></div>
+      <div class="app">
+        <div class="atop"><div class="logo"><svg class="mk"><use href="#mark"/></svg>Blade<em>组织智能体</em></div><span class="org">澜海科技</span><span class="area" id="area">工作台</span>
+          <div class="me" id="me"><span id="meName">林晓 · 华东区销售</span><div class="av" id="meAv" style="background:#B5651D">林</div></div></div>
+
+        <!-- ===== 员工工作台 ===== -->
+        <div class="scr on" id="scr-desk">
+          <aside class="rail">
+            <div class="rnav">
+              <div class="on" id="nv-board" data-i="home">我的工作台</div>
+              <div id="nv-turn" data-i="flag">轮到我 <span class="cnt you num" id="cntYou">6</span></div>
+              <div data-i="spark">助手在办 <span class="cnt agent num" id="cntAg">11</span></div>
+              <div data-i="clock">等对方 <span class="cnt agent num">3</span></div>
+              <div id="nv-chat" data-i="chat">和助手对话</div>
+            </div>
+            <div><h4>我的页面</h4><div class="mini" id="myBoards"><div data-i="board"><span>线索看板</span><span class="tag">看板</span></div><div id="mb-follow" data-i="table"><span>客户健康表</span><span class="tag">表格</span></div><div id="pg-cal" data-i="cal"><span>本周日程</span><span class="tag">日程</span></div><div id="pg-perf" data-i="gauge"><span>我的业绩</span><span class="tag">仪表盘</span></div></div></div>
+            <div><h4>接入的系统</h4><div class="mini">
+              <div data-i="dot"><span>企业邮箱</span><span class="st ok">已连通</span></div>
+              <div data-i="dot"><span>官网留言</span><span class="st ok">已连通</span></div>
+              <div data-i="dot"><span>企业微信</span><span class="st ok">已连通</span></div>
+              <div data-i="dot"><span>CRM</span><span class="st ok">已连通</span></div>
+              <div data-i="dot"><span>产品手册</span><span class="st ok">340 份</span></div></div></div>
+            <div class="foot">由工坊发布：华东销售 · 蓝图 v1</div>
+          </aside>
+          <div class="dmain">
+            <div class="greet"><h2>早上好，林晓</h2><p>昨晚到现在，助手处理了 41 条新消息，推进了 26 件事。</p></div>
+            <div class="sum">
+              <div><div class="k">助手已推进</div><div class="v agent num" id="sumDone">26</div></div>
+              <div><div class="k">轮到你</div><div class="v you num" id="sumYou">6</div></div>
+              <div><div class="k">等对方回复</div><div class="v num">3</div></div>
+              <div class="note">15:00 与恒信精密线上会，助手已备好方案和历史沟通摘要。</div>
+            </div>
+            <div class="boards" id="boards"></div>
+            <div class="turnv" id="turnv"></div>
+          </div>
+          <aside class="drawer" id="drawer"></aside>
+          <div class="sheet" id="sheet"><div class="sh-hd"><b>和助手的对话</b><span>同事转来的事、助手的提醒、你交代的事，都在这里</span><span class="x">全屏 ⤢　收起 ⌄</span></div><div class="sh-body" id="convo"></div></div>
+          <div class="dock" id="dock"><span class="ai-dot"></span><div class="in" id="cmdIn"></div><button class="btn pri" id="cmdGo">交给助手</button></div>
+        </div>
+
+        <!-- ===== 工坊 ===== -->
+        <div class="scr" id="scr-studio">
+          <aside class="rail srail" id="studioRail"></aside>
+          <div class="spane" id="st-build">
+            <div class="chat">
+              <div class="chat-hd"><div><b>用对话搭一张工作台</b><span>说清这个岗位要处理什么、从哪来、哪些事必须人来定</span></div><span class="timer" id="timer">搭建用时 00:00</span></div>
+              <div class="msgs" id="msgs"></div>
+              <div class="compose"><div class="ta" id="bIn"></div><button class="btn pri" id="bGo">发送</button></div>
+            </div>
+            <div class="preview" id="pv"></div>
+          </div>
+          <div class="spane" id="st-fb"></div>
+          <div class="spane" id="st-bps"></div>
+        </div>
+        <div class="scr" id="scr-alt"><aside class="rail" id="altRail"></aside><div class="dmain" id="altMain"></div></div>
+      </div>
+    </div>
+    <div id="cursor"><svg width="30" height="30" viewBox="0 0 30 30"><path d="M4 2 L4 24 L10 18.5 L14 27 L18 25.2 L14 17 L22 17 Z" fill="#fff" stroke="#15202A" stroke-width="1.6" stroke-linejoin="round"/></svg></div>
+  </div>
+
+  <div id="phone"><div class="ph">
+    <div class="sb"><span>15:26</span><span>5G ▮▮▮</span></div>
+    <div class="hd"><svg class="mk"><use href="#mark"/></svg>组织智能体</div>
+    <div class="cardp" id="phCard">
+      <div class="k">需要你补一步 · 来自周宁的新工作台</div>
+      <b>官网留言后台没有接口</b>
+      <h5>AI 已经做了</h5><p>2016 年的老系统，没有开放接口。已生成网页适配器：登录 → 读取新留言 → 只读导出；在测试环境跑通 5/5。</p>
+      <h5>需要你做的一步</h5><p>审核脚本，并提供一个只读账号。</p>
+      <pre>// 组织智能体生成 · 官网留言只读适配器
+await page.goto(env.CMS_URL + '/admin')
+await login(page, secrets.CMS_READONLY)
+const rows = await readTable('#msgList')
+return rows.filter(r =&gt; r.time &gt; cursor)</pre>
+      <div class="acts"><span class="btn">要求修改</span><span class="btn agent" id="phOk">审核通过</span></div>
+    </div>
+    <div class="okmsg" id="phDone">✓ 已通过，只读账号已下发，正在重新连接。</div>
+  </div></div>
+
+  <div id="pill"></div>
+  <div id="lower"><div class="av">周</div><div><b>周宁</b><span>销售运营负责人 · 不是工程师</span></div></div>
+  <div id="sub"></div>
+  <div class="overlay" id="titleCard"><svg class="mk mkbig"><use href="#mark"/></svg><h1>Blade<span>组织智能体</span></h1><p>业务来了，AI 已经在办。</p><small>Organizational Agent · 每个岗位，一张会自己干活的工作台</small></div>
+  <div class="overlay" id="endCard"><svg class="mk mkbig"><use href="#mark"/></svg><h1>Blade<span>组织智能体</span></h1><p>业务来了，AI 已经在办。</p><small>每个岗位，都有一个一直在线、主动把事办完的智能体</small></div>
+  <div id="playBig"><div>▶ 播放</div></div>
+</div>
+</div>
+<div id="controls">
+  <button id="pp" aria-label="播放或暂停">▶</button>
+  <div id="chaps"></div>
+  <div id="bar"></div>
+  <div id="tm" class="num">0:00 / 0:00</div>
+</div>
+</div>
+
+<script>
+/* =================== 播放引擎 =================== */
+const $=s=>document.querySelector(s);
+const stage=$('#stage'), screenEl=$('#screen'), cur=$('#cursor');
+let RUN=0, paused=true, clock=0, seekTarget=0, TOTAL=0, OFF=[];
+class Abort{}
+function fit(){const w=$('#stageWrap'),s=Math.min(w.clientWidth/1920,w.clientHeight/1080);stage.style.transform=`translate(${(w.clientWidth-1920*s)/2}px,${(w.clientHeight-1080*s)/2}px) scale(${s})`}
+addEventListener('resize',fit);fit();
+
+async function wait(ms){
+  const id=RUN; if(id!==RUN) throw new Abort();
+  if(clock<seekTarget){const st=Math.min(ms,seekTarget-clock);clock+=st;ms-=st;await Promise.resolve();if(id!==RUN)throw new Abort();if(ms<=0)return;}
+  stage.classList.remove('seeking');
+  let last=performance.now();
+  while(ms>0){
+    await new Promise(r=>setTimeout(r,30));
+    if(id!==RUN) throw new Abort();
+    const now=performance.now(), d=now-last; last=now;
+    if(!paused){const st=Math.min(d,ms);ms-=st;clock+=st}
+  }
+}
+const seeking=()=>clock<seekTarget;
+
+/* 坐标：元素在 1920×1080 屏幕坐标中的位置（与当前缩放无关） */
+function rel(el){const r=el.getBoundingClientRect(),s=screenEl.getBoundingClientRect(),f=s.width/1920;return{x:(r.left-s.left)/f,y:(r.top-s.top)/f,w:r.width/f,h:r.height/f}}
+const E=x=>typeof x==='string'?$(x):x;
+async function cursorTo(t,ms=700,dx=0,dy=0){
+  const r=rel(E(t)); cur.classList.remove('hide');
+  cur.style.transitionDuration=ms+'ms'; cur.style.left=(r.x+r.w/2+dx-4)+'px'; cur.style.top=(r.y+r.h/2+dy-2)+'px';
+  await wait(ms+80);
+}
+function cursorAt(x,y){cur.style.transitionDuration='0ms';cur.style.left=x+'px';cur.style.top=y+'px'}
+async function click(t,ms=700,dx=0,dy=0){
+  const el=E(t); await cursorTo(el,ms,dx,dy);
+  if(!seeking()){const rp=document.createElement('div');rp.className='ripple';rp.style.left=(parseFloat(cur.style.left)+4)+'px';rp.style.top=(parseFloat(cur.style.top)+2)+'px';screenEl.appendChild(rp);setTimeout(()=>rp.remove(),600)}
+  el.classList.add('press'); await wait(160); el.classList.remove('press'); await wait(120);
+}
+async function tap(t){
+  const el=E(t), ph=$('.ph'); await wait(500);
+  if(!seeking()){const a=el.getBoundingClientRect(),b=ph.getBoundingClientRect(),f=b.width/ph.offsetWidth;
+    const rp=document.createElement('div');rp.className='ripple';rp.style.left=((a.left-b.left+a.width/2)/f)+'px';rp.style.top=((a.top-b.top+a.height/2)/f)+'px';ph.appendChild(rp);setTimeout(()=>rp.remove(),600)}
+  el.classList.add('press'); await wait(200); el.classList.remove('press'); await wait(150);
+}
+async function scrollIn(c,t,ms=800,pad=16){
+  c=E(c);t=E(t);const f=screenEl.getBoundingClientRect().width/1920;
+  const st=c.scrollTop, to=Math.max(0,st+(t.getBoundingClientRect().top-c.getBoundingClientRect().top)/f-pad), n=Math.max(1,Math.round(ms/30));
+  for(let i=1;i<=n;i++){const k=i/n;c.scrollTop=st+(to-st)*(k<.5?2*k*k:1-Math.pow(-2*k+2,2)/2);await wait(30)}
+}
+let Z={s:1,x:0,y:0};
+function applyZ(ms){screenEl.style.transitionDuration=ms+'ms';screenEl.style.transform=`translate(${Z.x}px,${Z.y}px) scale(${Z.s})`}
+async function zoom(t,s=1.6,ms=900,dy=0){
+  if(!t||s===1){Z={s:1,x:0,y:0};applyZ(ms);return wait(ms)}
+  const r=rel(E(t)), cx=r.x+r.w/2, cy=r.y+r.h/2+dy; s=Math.max(1,Math.min(s,1800/r.w,860/r.h));
+  let x=960-cx*s, y=480-cy*s; x=Math.min(0,Math.max(1920-1920*s,x)); y=Math.min(0,Math.max(1080-1080*s,y));
+  Z={s,x,y}; applyZ(ms); await wait(ms);
+}
+async function typeIn(t,text,per=45){
+  const el=E(t); el.classList.add('caret'); cur.classList.add('hide');
+  for(let i=0;i<text.length;i++){el.textContent+=text[i]; await wait(per+(i%5)*6)}
+  el.classList.remove('caret');
+}
+function sub(t,pos){const s=$('#sub');if(!t){s.classList.remove('on');return}s.textContent=t;s.classList.toggle('top',pos==='top');s.classList.add('on')}
+function pill(t){const p=$('#pill');if(!t){p.classList.remove('on');return}p.textContent=t;p.classList.add('on')}
+function addr(path,title){$('#addr').innerHTML='<b>lanhai.bladeai.com.cn</b>'+path;$('#tabTitle').textContent=title}
+function bump(el){el=E(el);el.classList.remove('bump');void el.offsetWidth;el.classList.add('bump')}
+
+/* =================== 数据与渲染 =================== */
+const BOARD0={
+  '新线索':[['bc','杭州北辰 · 仓储机器人','官网留言 · 赵经理','正在查工商信息和历史沟通','agentrun',null],['qm','苏州启明 · 产线视觉检测','共享线索表','预算明显不足，建议转入培育名单','you',18]],
+  '跟进中':[['nb','宁波港湾 · 堆场巡检方案','刘经理 · 企业微信','对方问交付周期，助手已查排产：6 周','you',55],['yy','远洋物流 · 车队调度 50 席','王总 · 企业邮箱','已发技术交流邀约，等王总回复时间','wait',41],['hr','华锐电子 · 二期扩容','采购部 · 企业邮箱','新联系人已写回 CRM，周五前准备二期方案','agent',63]],
+  '待报价':[['hx','恒信精密 · 检测设备 6 台','张工 · 企业微信','报价已起草 46.8 万，等你确认后发出','you',72]],
+  '谈判中':[['zt','中通冷链 · 温控监测','李总 · 企业邮箱','合同条款法务已过，等对方盖章','wait',80],['wx','无锡恒远 · 年底续约','老客户 · 企业微信','客户想当面聊二期，拜访邀约已发','wait',68]]
+};
+function batonHTML(b){return b==='you'?'<span class="baton you">轮到你</span>':b==='agent'?'<span class="baton agent">助手在办</span>':b==='agentrun'?'<span class="baton agent run">助手在办</span>':'<span class="baton wait">等对方</span>'}
+function cardHTML(c){return `<div class="card" id="c-${c[0]}"><div class="t">${c[1]}</div><div class="s">${c[2]}</div><div class="nx">${c[3]}</div><div class="ft">${batonHTML(c[4])}${c[5]!=null?probHTML(c[5]):''}</div></div>`}
+function leadBoardHTML(){return `<div class="board" id="leadBoard"><div class="bhd"><h3>线索看板</h3><span class="tag">来自蓝图</span><span class="src">企业邮箱 · 官网留言 · 企业微信 → 助手去重并写回 CRM</span></div>
+  <div class="cols">${Object.entries(BOARD0).map(([k,cs])=>`<div class="col" data-col="${k}"><div class="chd"><span>${k}</span><span class="num">${cs.length}</span></div>${cs.map(cardHTML).join('')}</div>`).join('')}</div></div>`}
+
+const MB=[['新线索',[['杭州北辰','补全中',null,'agentrun'],['苏州启明','18%',18,'you']]],['跟进中',[['宁波港湾','55%',55,'you'],['远洋物流','41%',41,'wait']]],['待报价',[['恒信精密','72%',72,'you']]],['谈判中',[['中通冷链','80%',80,'wait']]]];
+function mbHTML(cu){
+  const top=cu?`<div class="mbsum"><div><b class="num agent">26</b>助手已推进</div><div><b class="num you">6</b>轮到你</div><div><b class="num">3</b>等对方回复</div></div>`:'';
+  return top+`<div class="mb">${MB.map(c=>`<div class="col"><div class="chd"><span>${c[0]}</span></div>${c[1].map(x=>cu?`<div class="card"><div class="t">${x[0]}</div><div class="ft">${batonHTML(x[3])}${x[2]!=null?probHTML(x[2]):''}</div></div>`:`<div class="card"><div class="t">${x[0]}</div><div class="s">${x[1]}</div></div>`).join('')}</div>`).join('')}</div>`}
+function sheetOpen(){const d=$('#dock'),sh=$('#sheet');sh.style.bottom=(22+d.offsetHeight-2)+'px';sh.classList.add('on')}
+function sheetClose(){$('#sheet').classList.remove('on')}
+function say(html){sheetOpen();$('#convo').insertAdjacentHTML('beforeend',html);return $('#convo').lastElementChild}
+function ping(){const d=$('#dock');d.classList.remove('ping');void d.offsetWidth;d.classList.add('ping')}
+function probHTML(n){return `<span class="prob"><i>成单概率</i><b class="num">${n}%</b></span>`}
+function spark(a,c){const mx=Math.max(...a),mn=Math.min(...a),w=130,h=30;const pts=a.map((v,i)=>`${(i/(a.length-1)*w).toFixed(1)},${(h-3-(v-mn)/(mx-mn||1)*(h-6)).toFixed(1)}`).join(' ');return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><polyline points="${pts}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round"/></svg>`}
+function followHTML(){
+  const R=[['嘉兴明川','red','误检率偏高 · 售后工单 2 张',[82,80,81,78,74,70,66,61,58,55,52,50],'维保 2027-03','已约售后工程师周二上门，HX-5 可把误检率降到 0.3%','agent'],
+   ['中通冷链','amber','维保即将到期',[60,62,61,63,60,62,61,60,62,61,60,61],'维保 12-15 到期','续签草稿已起草，等你确认价格','you'],
+   ['无锡恒远','amber','合同即将到期',[55,57,58,60,59,61,62,63,64,63,65,66],'合同 11-30 到期','续约方案和报价已备好，约了下周拜访','wait'],
+   ['宁波港湾','amber','45 天没有拜访',[40,42,41,43,44,45,44,46,45,47,46,48],'2027-06','回访提纲已备好，建议本周打个电话','agent'],
+   ['华锐电子','green','设备负载连续 3 周超过 90%',[61,64,66,70,73,76,80,84,88,91,92,93],'2027-09','建议聊二期扩容，方案已备好','you'],
+   ['杭州云杉','green','上季度新购 2 台',[30,34,38,41,44,47,50,52,54,55,57,58],'2027-02','满意度回访已发出','wait']];
+  const dot={red:'#CF5326',amber:'#E59A00',green:'#14885A'}, lab={red:'有风险',amber:'需关注',green:'健康'};
+  return `<div class="board" id="follow"><div class="bhd"><h3>客户健康表</h3><span class="tag">表格</span><span class="tag">来自蓝图</span><span class="src">CRM 合同与回款 · 设备运行数据 · 售后工单 · 往来邮件 → 按风险排序</span></div>
+  <table class="ht"><thead><tr><th>客户</th><th>健康度</th><th>近 12 周设备用量</th><th>合同 / 维保</th><th>助手建议的下一步</th><th>现在</th></tr></thead><tbody>
+  ${R.map(r=>`<tr><td><b>${r[0]}</b><span>${r[2]}</span></td><td><span class="hd-dot" style="background:${dot[r[1]]}"></span>${lab[r[1]]}</td><td>${spark(r[3],dot[r[1]])}</td><td>${r[4]}</td><td>${r[5]}</td><td>${batonHTML(r[6])}</td></tr>`).join('')}</tbody></table></div>`}
+function calHTML(){
+  const days=['周一 10/26','周二 10/27','周三 10/28','周四 10/29','周五 10/30'];
+  const ev=[[0,10,1.5,'华锐电子 · 二期方案沟通','助手约好','ag'],[1,15,1,'恒信精密 · 线上会','方案已备好','ag'],[1,10,1,'团队周会','','pl'],[2,14,1.5,'苏州锐能 · 线上技术交流','刘工已确认 · 助手约好','new'],[3,10.5,2,'无锡恒远 · 拜访谈续约','续约方案已备好','ag'],[2,9.5,1,'嘉兴明川 · 售后上门','售后工程师同行','pl'],[4,9.5,2.5,'建议：拜访常州天择','HX-5 匹配 92 · 新产线刚投产','sg'],[4,15,1,'建议：给宁波港湾打电话','45 天没联系','sg']];
+  return `<div class="board" id="calv"><div class="bhd"><h3>本周日程</h3><span class="tag">日程</span><span class="src">助手约好的会，和它建议的拜访时段（虚线框，点一下就去约）</span></div>
+  <div class="cal"><div class="cal-h"></div>${days.map(d=>`<div class="cal-h">${d}</div>`).join('')}
+  <div class="cal-t">${[9,10,11,12,13,14,15,16,17].map(h=>`<span>${h}:00</span>`).join('')}</div>
+  ${days.map((d,i)=>`<div class="cal-d">${ev.filter(e=>e[0]===i).map(e=>`<div class="cev ${e[5]}" style="top:${(e[1]-9)*46}px;height:${e[2]*46-4}px"><b>${e[3]}</b><span>${e[4]}</span></div>`).join('')}</div>`).join('')}</div></div>`}
+function perfHTML(){
+  const F=[['线索',148,100],['跟进中',62,42],['已报价',21,14],['谈判中',9,6.1],['赢单',6,4.1]];
+  return `<div class="board" id="perfv"><div class="bhd"><h3>我的业绩</h3><span class="tag">仪表盘</span><span class="src">CRM 商机与回款 · 每天早上 8 点更新</span></div>
+  <div class="pf"><div class="pf-k"><div><span>Q4 目标</span><b class="num">600 万</b></div><div><span>已完成</span><b class="num">412 万</b><i class="pbar"><i style="width:69%"></i></i></div><div><span>助手预测</span><b class="num agent">588 万</b><small>差 12 万</small></div></div>
+  <div class="pf-f"><h4>商机漏斗</h4>${F.map(f=>`<div class="fn"><span>${f[0]}</span><i style="width:${f[2]}%"></i><b class="num">${f[1]}</b></div>`).join('')}</div>
+  <div class="pf-d"><h4>决定这个季度的 3 单</h4>${[['恒信精密 · 检测设备 6 台','46.8 万',72,'报价待你确认'],['中通冷链 · 温控监测','38.0 万',80,'等对方盖章'],['华锐电子 · 二期扩容','52.0 万',63,'方案已备好']].map(d=>`<div class="pd"><b>${d[0]}</b><span class="num">${d[1]}</span>${probHTML(d[2])}<em>${d[3]}</em></div>`).join('')}<p>这 3 单都拿下，季度完成率 <b class="num">102%</b>。</p></div></div></div>`}
+function quoteHTML(){
+  const L=[['HX-3 视觉检测主机','4 台','6.50','26.00'],['HX-5 极片检测模组','2 套','9.00','18.00'],['安装调试与培训','1 项','3.30','3.30'],['首年维保','1 年','2.00','2.00']];
+  return `<span class="tag">单据</span><h2>报价单 QT-2610-0187</h2><div class="sub">恒信精密 · 张工 · 检测设备 6 台 · 助手根据 CRM 商机和价格表生成</div>
+  <table class="qt"><thead><tr><th>项目</th><th>数量</th><th>单价（万）</th><th>小计（万）</th></tr></thead><tbody>${L.map(l=>`<tr><td>${l[0]}</td><td>${l[1]}</td><td class="num">${l[2]}</td><td class="num">${l[3]}</td></tr>`).join('')}
+  <tr class="sm"><td colspan="3">标价合计</td><td class="num">49.30</td></tr><tr class="sm"><td colspan="3">折扣 5%（老客户，规则允许 8% 以内）</td><td class="num">−2.50</td></tr><tr class="tot"><td colspan="3">报价</td><td class="num">46.80</td></tr></tbody></table>
+  <div class="qchk"><div><span>毛利率</span><b class="num ok">31%</b><em>公司底线 25%，通过</em></div><div><span>交期</span><b class="num">6 周</b><em>已查排产</em></div><div><span>付款</span><b>3-6-1</b><em>与上次合同一致</em></div></div>
+  <div class="hand" style="margin-top:14px"><div class="why">要授权 · 报价超过 30 万，需要你本人确认（蓝图规则）</div><div class="acts" style="margin-top:8px"><span class="btn you">确认并发送</span><span class="btn">改一下</span></div></div>`}
+function radarHTML(){
+  const C=['常州天择新能源','华锐电子','嘉兴明川','苏州锐能电池','湖州储能科技','恒信精密','宁波港湾','无锡恒远'];
+  const K=['HX-5 新品','电池新国标','HX-3 增购'];
+  const M=[[92,78,40],[85,30,70],[81,22,35],[66,88,20],[48,84,25],[60,35,55],[25,10,45],[30,15,62]];
+  return `<div class="board" id="radar"><div class="bhd"><h3>机会雷达</h3><span class="tag mine">我的个人页面</span><span class="tag">矩阵</span><span class="tag new">新</span><span class="src">触发：公司发新品、客户行业出新规 · 范围：你负责的 41 家客户（显示前 8 家）</span></div>
+  <div class="mx-wrap"><div class="mx"><div></div>${K.map(k=>`<div class="mx-h">${k}</div>`).join('')}
+  ${C.map((c,i)=>`<div class="mx-r">${c}</div>${M[i].map((v,j)=>`<div class="mx-c ${i===0&&j===0?'sel':''}" style="background:rgba(50,71,209,${(v/100*.85+.05).toFixed(2)});color:${v>55?'#fff':'#15202A'}">${v}</div>`).join('')}`).join('')}</div>
+  <div class="mx-d"><span class="tag new">匹配 92</span><h4>常州天择新能源 × HX-5</h4><ul><li>三季度新增两条极片产线，在用设备已 5 年</li><li>上次采购负责人仍在任，去年见过两次</li><li>HX-5 的极片检测正对新产线的验收要求</li></ul><div class="draft" style="font-size:14px">陈总您好，听说天择新的两条极片产线已经投产了……我们这周刚发布的 HX-5 专门做极片缺陷检测，想约您 20 分钟聊聊验收标准。</div><div class="acts"><span class="btn you sm">确认并发出</span><span class="btn sm">改一下</span></div></div></div></div>`}
+function showAlt(o){
+  document.querySelectorAll('.scr').forEach(s=>s.classList.toggle('on',s.id==='scr-alt'));
+  addr(o.path,o.tab); $('#area').textContent=o.area; $('#meName').textContent=o.me; $('#meAv').textContent=o.me[0]; $('#meAv').style.background=o.av;
+  $('#altRail').innerHTML=o.rail; const m=$('#altMain'); m.innerHTML='<div class="altw">'+o.main+'</div>'; Z={s:1,x:0,y:0}; applyZ(0); m.classList.remove('flashin'); void m.offsetWidth; m.classList.add('flashin');
+}
+const NAVI={'我的工作台':'home','轮到我':'flag','助手在办':'spark','等对方':'clock','和助手对话':'chat'},TYPI={'看板':'board','表格':'table','日程':'cal','仪表盘':'gauge','单据':'doc','列表':'list','对话':'chat','甘特图':'gantt'};
+function railHTML(items,pages,o={}){items=[...items,['和助手对话']];const pg=o.biz!==undefined;
+  const row=x=>`<div data-i="${x[3]}">${x[0]}${x[1]!=null?` <span class="cnt ${x[2]||'agent'} num">${x[1]}</span>`:''}</div>`;
+  return `<div class="rnav">${items.map((x,i)=>`<div class="${i===0&&!pg?'on':''}" data-i="${NAVI[x[0]]}">${x[0]}${x[1]!=null?` <span class="cnt ${x[2]||'agent'} num">${x[1]}</span>`:''}</div>`).join('')}</div>`+
+  (pg?`<div><h4>${o.biz[0]}</h4><div class="rnav">${o.biz[1].map(row).join('')}</div></div>`:'')+
+  `<div><h4>我的页面</h4><div class="mini">${pages.map((p,i)=>`<div data-i="${TYPI[p[1]]||'doc'}" class="${pg&&i===0?'on':''}"><span>${p[0]}</span><span class="tag">${p[1]}</span></div>`).join('')}</div></div>`+
+  (o.sys?`<div><h4>接入的系统</h4><div class="mini">${o.sys.map(x=>`<div data-i="dot"><span>${x}</span><span class="st ok">已连通</span></div>`).join('')}</div></div>`:'')}
+const ALT={
+ fin:{path:'/desk',tab:'工作台 · 组织智能体',area:'工作台',me:'陈静 · 财务对账',av:'#2F7D6D',
+  rail:railHTML([['我的工作台'],['轮到我',3,'you'],['助手在办',14],['等对方',2]],[['差异核对表','表格'],['回款日历','日程'],['发票台账','单据'],['月结看板','看板']],{biz:['对账与回款',[['待核对差异',31,'agent','table'],['今日到账',12,'n','coin'],['发票待开',6,'you','doc'],['月结进度','4/6','n','bars']]],sys:['用友 U8','银行流水','CRM']}),
+  main:`<div class="greet"><h2>10 月银行流水 × 应收台账</h2><p>2,341 笔流水，助手已自动核对 2,310 笔（98.7%）；剩下 31 笔差异如下。</p></div>
+  <div class="sum" style="margin-top:4px"><div><div class="k">助手已核对</div><div class="v agent num">2,310</div></div><div><div class="k">轮到你</div><div class="v you num">3</div></div><div><div class="k">等销售回复</div><div class="v num">2</div></div><div class="note">月结第 4 步“应收核销”进行中，助手预计今天 17:00 前完成，剩 3 笔要你确认。</div></div>
+  <table class="ht"><thead><tr><th>客户</th><th>流水金额</th><th>台账金额</th><th>差异</th><th>助手的判断</th><th>现在</th></tr></thead><tbody>
+  ${[['远帆物流','¥128,800','¥130,000','−1,200','银行手续费，按规则归入财务费用','agent'],['星河制造','¥240,000 ×2','¥480,000','0','对方分两笔付款，建议合并核销','you'],['澄江电子','¥96,500','—','+96,500','台账里找不到对应发票，已发邮件问销售','wait'],['北辰仓储','¥52,000','¥52,000','0','付款方名称是母公司，已按集团关系匹配','agent'],['华锐电子','¥310,000','¥320,000','−10,000','对方扣了质保金，按合同第 8 条核对中','agent'],['中通冷链','¥18,600','¥18,060','+540','多付 540 元，已起草退款说明','you'],['宁波港湾','¥75,000','¥75,000','0','已核销，回单已归档','agent']].map(r=>`<tr><td><b>${r[0]}</b></td><td class="num">${r[1]}</td><td class="num">${r[2]}</td><td class="num">${r[3]}</td><td>${r[4]}</td><td>${batonHTML(r[5])}</td></tr>`).join('')}</tbody></table>
+  <div class="mc"><b>10 月月结</b>${[['银行对账','ok'],['应付核对','ok'],['费用计提','ok'],['应收核销','run'],['结账',''],['出报表','']].map((x,i)=>`<span class="${x[1]}">${x[1]==='ok'?'✓ ':''}${i+1} ${x[0]}${x[1]==='run'?' · 进行中':''}</span>`).join('')}</div>`},
+ cs:{path:'/desk',tab:'工作台 · 组织智能体',area:'工作台',me:'吴悦 · 客服一线',av:'#8A4FA8',
+  rail:railHTML([['我的工作台'],['轮到我',4,'you'],['助手在办',37],['等对方',9]],[['工单队列','列表'],['客户对话','对话'],['设备告警','表格']],{biz:['工单与客户',[['我的工单',23,'agent','list'],['SLA 快到期',2,'warn','alert'],['待回访',5,'n','phone'],['知识库缺口',3,'n','book']]],sys:['工单系统','设备运行数据','企业微信']}),
+  main:`<div class="greet"><h2>早上好，吴悦</h2><p>夜里进来 64 张工单，助手直接解决了 52 张，剩下的按紧急程度排好了。</p></div>
+  <div class="sum" style="margin-top:4px"><div><div class="k">助手已解决</div><div class="v agent num">52</div></div><div><div class="k">轮到你</div><div class="v you num">4</div></div><div><div class="k">SLA 快到期</div><div class="v num" style="color:var(--warn)">2</div></div><div class="note">平均首次响应 40 秒；宁波港湾的离线问题，助手已查到原因并起草了回复。</div></div>
+  <div class="cs"><div class="cs-q"><h3>工单队列 <span class="tag">列表</span></h3>${[['宁波港湾','巡检机器人离线 2 次','SLA 剩 35 分','you'],['中通冷链','温控数据导出失败','助手已修复，等确认','agent'],['杭州云杉','发票抬头要改','已改好重开','agent'],['嘉兴明川','误检率偏高','已转售后，周二上门','wait'],['温州瓯江','巡检路线要调整','助手已改好，等确认','you']].map((t,i)=>`<div class="tk ${i===0?'on':''}"><b>${t[0]}</b><span>${t[1]}</span><em>${t[2]}</em>${batonHTML(t[3])}</div>`).join('')}</div>
+  <div class="cs-c"><h3>宁波港湾 · 刘经理 <span class="tag">对话</span></h3><div class="cv"><div class="av" style="background:#5B6B7A">刘</div><div class="bd">今天上午巡检机器人又离线了两次，堆场那边很着急。</div></div>
+  <div class="cv ai"><div class="av"></div><div class="bd"><div class="who">助手起草 · 等吴悦确认</div>刘经理您好，查了设备日志：两次离线都发生在 <b class="k">3 号基站切换</b>时，是上周固件的已知问题。工程师可以<b class="k">今天 16:00 远程升级</b>，大约 20 分钟，期间机器人暂停巡检，您看可以吗？<div class="ref">设备运行数据 · 宁波港湾 R-07 · 今天 09:12、10:47<b>两次离线前 3 秒都在切换 3 号基站；固件 v2.3.1 已知问题，v2.3.2 已修复</b></div></div></div>
+  <div class="acts" style="margin-left:40px"><span class="btn you sm">确认发送</span><span class="btn sm">改一下</span></div></div></div>`},
+ plan:{path:'/desk',tab:'工作台 · 组织智能体',area:'工作台',me:'郑涛 · 生产计划',av:'#4A6FA5',
+  rail:railHTML([['我的工作台'],['轮到我',2,'you'],['助手在办',8],['等对方',1]],[['排产甘特','甘特图'],['物料齐套','表格'],['产能','仪表盘']],{biz:['排产与物料',[['本周排产','18 单','n','gantt'],['物料缺口',2,'warn','box'],['插单申请',1,'you','flag'],['产线负荷','86%','n','gauge']]],sys:['自研 MES','用友 U8','设备运行数据']}),
+  main:`<div class="greet"><h2>11 月第 1 周 · 排产</h2><p>新增恒信精密 6 台、HX-5 首批 20 台；助手已重排，有一处冲突需要你定。</p></div>
+  <div class="sum" style="margin-top:4px"><div><div class="k">本周排产</div><div class="v agent num">18 单</div></div><div><div class="k">轮到你</div><div class="v you num">2</div></div><div><div class="k">预计准时率</div><div class="v num">96%</div></div><div class="note">HX-5 插单后 1 号线负荷 92%，助手已把华锐二期的装配挪到周三晚班。</div></div>
+  <div class="gt"><div></div>${['周一','周二','周三','周四','周五','周六'].map(d=>`<div class="gt-h">${d}</div>`).join('')}
+  ${[['1 号线',[[0,3,'HX-3 · 华锐二期 8 台','b1'],[3,3,'HX-3 · 恒信精密 4 台','b2']]],['2 号线',[[0,2,'HX-5 模组 · 恒信 2 套','b2'],[2,4,'HX-5 首批 20 台','b3']]],['6 号线',[[0,2,'例行检修','b4'],[2,4,'HX-5 首批 20 台（备选）','b3 dash']]],['总装',[[1,5,'整机装配与出厂测试','b1']]]].map(l=>`<div class="gt-l">${l[0]}</div><div class="gt-row">${l[1].map(b=>`<div class="gb ${b[3]}" style="left:${b[0]/6*100}%;width:${b[1]/6*100}%">${b[2]}</div>`).join('')}</div>`).join('')}</div>
+  <div class="hand" style="margin-top:14px"><div class="why">拿不准 · 两种排法各有代价</div><div class="ask" style="margin:2px 0 6px">HX-5 首批放 2 号线（恒信交期不变）还是 6 号线检修后（首批晚 2 天）？</div><div class="acts"><span class="btn you sm">放 2 号线</span><span class="btn sm">放 6 号线</span></div></div>
+  <h3 style="margin:16px 0 8px;font-size:17px">物料齐套 · HX-5 首批</h3><table class="ht"><thead><tr><th>物料</th><th>需求</th><th>库存</th><th>缺口</th><th>助手的处理</th><th>现在</th></tr></thead><tbody>${[['HX-5 光学模组','20','14','−6','已向苏州供应商催货，周三到','agent'],['线阵相机','20','12','−8','两家供应商已比价，等你选','you'],['伺服电机 750W','28','28','0','齐套','agent']].map(r=>`<tr><td><b>${r[0]}</b></td><td class="num">${r[1]}</td><td class="num">${r[2]}</td><td class="num">${r[3]}</td><td>${r[4]}</td><td>${batonHTML(r[5])}</td></tr>`).join('')}</tbody></table>`},
+ thread:{path:'/items/HX-2610-0187',tab:'事情线 · 组织智能体',area:'事情线',me:'林晓 · 华东区销售',av:'#B5651D',
+  rail:railHTML([['我的工作台'],['轮到我',5,'you'],['助手在办',12],['等对方',3]],[['线索看板','看板'],['客户健康表','表格'],['本周日程','日程']]),
+  main:`<div class="greet"><h2>恒信精密 · 检测设备 6 台 · 46.8 万</h2><p>一件事，从签单到交付经过 4 个岗位。每一棒都是那个岗位的助手先办，只把要人定的事交给人。</p></div>
+  <div class="th">${[['销售','林晓的助手','报价确认、合同发出','✓ 10-27 林晓确认','done'],['法务','合同审查助手','对照模板审了 3 处条款','✓ 10-28 王律师批准','done'],['财务','应收助手','开票、建回款计划 3-6-1','进行中 · 首付款已到账','run'],['交付','排产助手','排进 11 月第 1 周','等财务确认 · 拿不准的一处已交郑涛','wait']].map((s,i)=>`<div class="ts ${s[4]}"><div class="tn num">${i+1}</div><b>${s[0]}</b><span>${s[1]}</span><p>${s[2]}</p><em>${s[3]}</em></div>`).join('<div class="tarr">→</div>')}</div>
+  <ul class="tl" style="margin-top:18px"><li><time>10-27 09:41</time>林晓确认报价 46.8 万，助手发出合同</li><li><time>10-28 11:05</time>法务助手：违约金条款与模板不一致，王律师确认可接受</li><li><time>10-29 16:20</time>财务助手：首付款 14.04 万到账，开出第一张发票</li><li><time>10-29 16:21</time>排产助手：已排进 1 号线；HX-5 模组产线冲突交给郑涛决定</li></ul>`},
+ skills:{path:'/studio/skills',tab:'工坊 · 组织智能体',area:'工坊',me:'周宁 · 销售运营',av:'#2E5C8A',
+  rail:studioRail('技能库'),
+  main:`<div class="greet"><h2>公司技能库</h2><p>做对过一次的办法，沉淀成公司的技能；换了人、换了岗位，拿来就能用。</p></div><div class="stats" style="margin-bottom:14px"><div><div class="v num">214</div><div class="k">个技能</div></div><div><div class="v num">63</div><div class="k">个岗位在用</div></div><div><div class="v num">1.2 万</div><div class="k">次调用 · 本周</div></div></div>
+  <div class="sk">${[['机会雷达：新品、新规与客户匹配','沉淀自 林晓（华东销售）','23 个岗位在用','v3',1],['报价单生成与底线检查','沉淀自 华东销售蓝图','17 个岗位在用','v4'],['银行流水与应收对账','沉淀自 陈静（财务对账）','6 个岗位在用','v5'],['老系统网页适配器：官网留言后台','IT 王磊审核','9 个岗位在用','v2'],['合同条款与模板比对','沉淀自 法务合同蓝图','12 个岗位在用','v3'],['售后工单分诊','沉淀自 吴悦（客服一线）','8 个岗位在用','v2']].map(k=>`<div class="bp ${k[4]?'hot':''}"><div class="t"><span>${k[0]}</span><span class="tag">${k[3]}</span></div><div class="s">${k[1]}</div><div class="kv"><span>${k[2]}</span></div></div>`).join('')}</div>`},
+ conn:{path:'/studio/connectors',tab:'工坊 · 组织智能体',area:'工坊',me:'王磊 · IT',av:'#55606B',
+  rail:studioRail('连接器'),
+  main:`<div class="greet"><h2>系统连接 · 38 个已打通</h2><p>有接口的走接口，没接口的由助手生成网页适配器，都经 IT 审核。每条连接下面是助手本周经它办的事。</p></div><div class="hub"><svg viewBox="0 0 1240 600" width="1240" height="600"><line x1="620" y1="300" x2="620" y2="65"/><line x1="620" y1="300" x2="914" y2="110"/><line x1="620" y1="300" x2="1096" y2="227"/><line x1="620" y1="300" x2="1096" y2="373"/><line x1="620" y1="300" x2="914" y2="490"/><line x1="620" y1="300" x2="620" y2="535"/><line x1="620" y1="300" x2="326" y2="490"/><line x1="620" y1="300" x2="144" y2="373"/><line x1="620" y1="300" x2="144" y2="227"/><line x1="620" y1="300" x2="326" y2="110"/></svg><div class="hn" style="left:620px;top:65px"><b>CRM</b><span>Salesforce · 读写商机</span><em>本周 1,284 件</em></div><div class="hn" style="left:914px;top:110px"><b>企业邮箱</b><span>Exchange · 收发与归档</span><em>本周 3,920 封</em></div><div class="hn" style="left:1096px;top:227px"><b>企业微信</b><span>客户联系接口</span><em>本周 2,106 条</em></div><div class="hn" style="left:1096px;top:373px"><b>用友 U8</b><span>开放接口 · 应收应付</span><em>本周 642 笔</em></div><div class="hn" style="left:914px;top:490px"><b>银行流水</b><span>前置机文件</span><em>本周 2,341 笔</em></div><div class="hn" style="left:620px;top:535px"><b>自研 MES</b><span>数据库只读</span><em>本周 318 单</em></div><div class="hn" style="left:326px;top:490px"><b>设备运行数据</b><span>消息订阅</span><em>本周 12,880 条</em></div><div class="hn ad" style="left:144px;top:373px"><b>泛微 OA</b><span>网页适配器</span><em>本周 455 份</em></div><div class="hn" style="left:144px;top:227px"><b>共享盘</b><span>产品手册与合同</span><em>本周 340 份</em></div><div class="hn ad" style="left:326px;top:110px"><b>2016 官网留言后台</b><span>网页适配器</span><em>本周 96 条</em></div><div class="hc" style="left:620px;top:300px"><div class="ai-mk"></div><b>组织智能体</b><span>63 个岗位的助手</span></div></div><div class="hub-more">还有 28 个系统 · 2 个适配器等 IT 审批</div>`},
+ audit:{path:'/studio/audit',tab:'工坊 · 组织智能体',area:'工坊',me:'王磊 · IT',av:'#55606B',
+  rail:studioRail('审计与留痕'),
+  main:`<div class="au-top"><div class="greet"><h2>审计与留痕</h2><p>部署在澜海内网 · 数据不出机房 · 每一步都留痕</p></div><span class="btn" style="border-color:var(--warn);color:var(--warn);font-weight:700">一键暂停全部助手</span></div>
+  <div class="au"><div class="au-l"><h4>操作记录</h4><table class="ht"><thead><tr><th>时间</th><th>谁</th><th>做了什么</th><th>凭什么</th><th>批准</th></tr></thead><tbody>${[['09:41','AI · 林晓的助手','向恒信精密发出报价单','蓝图规则 7 · 报价 ≥30 万','林晓 本人'],['09:43','AI · 林晓的助手','在 CRM 更新商机阶段','委托权限 · 读写商机','—'],['10:05','AI · 应收助手','核销远帆物流 ¥1,200 差异','技能：手续费差异归类','规则自动'],['10:12','人 · 王磊','批准官网留言适配器 v2','—','—'],['10:30','AI · 合同审查助手','标出违约金条款差异','技能：条款比对','王律师']].map(r=>`<tr><td class="num">${r[0]}</td><td>${r[1].startsWith('AI')?`<span class="baton agent">${r[1]}</span>`:`<span class="baton wait">${r[1]}</span>`}</td><td>${r[2]}</td><td>${r[3]}</td><td>${r[4]}</td></tr>`).join('')}</tbody></table></div><div class="au-k">${[['部署位置','澜海内网机房','数据不出机房'],['模型','私有化部署','不用企业数据训练'],['权限','继承企业通讯录','助手权限不超过本人'],['本月操作','186,240 次','每一步都可回放']].map(k=>`<div><span>${k[0]}</span><b>${k[1]}</b><em>${k[2]}</em></div>`).join('')}</div></div>`}
+};
+function resetAll(){
+  $('#studioRail').innerHTML=studioRail();
+  $('#titleCard').classList.remove('on');$('#endCard').classList.remove('on');$('#lower').classList.remove('on');$('#phone').classList.remove('on');
+  $('#phDone').classList.remove('on');$('#phCard').style.display='';
+  sub('');pill('');Z={s:1,x:0,y:0};applyZ(0);cursorAt(1560,860);cur.classList.add('hide');
+  showScr('desk');
+  $('#boards').innerHTML=leadBoardHTML();$('#boards').style.display='';$('#turnv').classList.remove('on');$('#turnv').innerHTML='';
+  $('#nv-board').classList.add('on');$('#nv-turn').classList.remove('on');
+  $('#drawer').classList.remove('on');$('#drawer').innerHTML='';
+  sheetClose();$('#convo').innerHTML='';$('#cmdIn').textContent='';
+  $('#cntYou').textContent='6';$('#sumYou').textContent='6';$('#sumDone').textContent='26';$('#cntAg').textContent='11';
+  $('#myBoards').innerHTML='<div data-i="board"><span>线索看板</span><span class="tag">看板</span></div><div id="mb-follow" data-i="table"><span>客户健康表</span><span class="tag">表格</span></div><div id="pg-cal" data-i="cal"><span>本周日程</span><span class="tag">日程</span></div><div id="pg-perf" data-i="gauge"><span>我的业绩</span><span class="tag">仪表盘</span></div>';
+  $('#msgs').innerHTML='';$('#bIn').textContent='';$('#timer').textContent='搭建用时 00:00';$('#pv').innerHTML=pvEmpty();$('#pv').scrollTop=0;
+  $('#st-fb').innerHTML=fbHTML();$('#st-bps').innerHTML=bpsHTML();
+}
+function showScr(k){
+  document.querySelectorAll('.scr').forEach(s=>s.classList.toggle('on',s.id==='scr-'+k));
+  if(k==='desk'){addr('/desk','工作台 · 组织智能体');$('#area').textContent='工作台';$('#meName').textContent='林晓 · 华东区销售';$('#meAv').textContent='林';$('#meAv').style.background='#B5651D'}
+  else{addr('/studio/new','工坊 · 组织智能体');$('#area').textContent='工坊';$('#meName').textContent='周宁 · 销售运营';$('#meAv').textContent='周';$('#meAv').style.background='#2E5C8A'}
+}
+function studioPane(k){
+  ['build','fb','bps'].forEach(p=>{$('#st-'+p).classList.toggle('on',p===k);$('#sn-'+p).classList.toggle('on',p===k)});
+  addr({build:'/studio/new',fb:'/studio/feedback',bps:'/studio/blueprints'}[k],'工坊 · 组织智能体');
+}
+
+/* ---- 锐能卡片 ---- */
+function insertRN(anim=true){
+  const col=document.querySelector('[data-col="新线索"]');
+  col.querySelector('.chd').insertAdjacentHTML('afterend',`<div class="card ${anim?'drop':''}" id="c-rn"><div class="t">苏州锐能电池 · 极片检测</div><div class="s">官网留言 · 刘工（设备部）</div>
+    <div class="msg">“产线想加视觉检测，主要看极片划痕和褶皱，有没有方案？交期多久？”</div>
+    <div class="think" id="rnThink"><span class="spin"></span>正在查 CRM…</div><div class="facts" id="rnFacts"></div><div class="nx" id="rnNext" style="display:none"></div>
+    <div class="ft"><span id="rnBaton">${batonHTML('agentrun')}</span><span id="rnProb"></span></div></div>`);
+  col.querySelector('.chd span.num').textContent='3';
+}
+function rnFact(k,t){$('#rnFacts').insertAdjacentHTML('beforeend',`<div><b>${k}</b>${t}</div>`)}
+function rnFinal(){
+  const th=$('#rnThink'); if(th) th.remove();
+  $('#rnFacts').innerHTML='<div><b>CRM</b>恒信集团子公司，集团内 4 台 HX-3 在用</div><div><b>手册</b>极片检测场景，推荐新品 HX-5</div>';
+  $('#rnProb').innerHTML=probHTML(64);const n=$('#rnNext');n.style.display='';n.textContent='下一步：周四线上技术交流 · 回复草稿已备好';$('#rnBaton').innerHTML=batonHTML('you');
+}
+function drawerRN(){
+  $('#drawer').innerHTML=`<span class="baton you">轮到你</span><h2>苏州锐能电池 · 极片检测</h2><div class="sub">官网留言 · 刘工（设备部） · 成单概率 <b class="num">64%</b> · 推荐 HX-5</div>
+  <div class="hand" id="dHand"><div class="why">要授权 · 首次对外回复，需要你本人确认（蓝图规则）</div><div class="ask">确认回复，并约技术交流</div>
+  <div class="draft" id="dDraft">刘工您好，我是澜海科技华东区的林晓。贵集团的<span class="kf">恒信精密从 2023 年起一直在用我们的 HX-3</span><sup>CRM</sup>。针对电池极片的划痕和褶皱检测，我们上周发布的 <span class="kf">HX-5</span> 更合适：<span class="kf">可识别 0.05mm 的缺陷，单线速度提升 40%</span><sup>手册 p.12</sup>。附上一份同行案例，想约您<span class="kt" id="dWhen"><span id="dDay">周四</span>下午</span>做一次线上技术交流，您看方便吗？</div>
+  <div class="legend"><span><i style="background:var(--agent-soft);border:1px solid #B9C2F2"></i>引用的事实，附来源</span><span><i style="background:var(--you-soft);border:1px solid var(--you)"></i>需要你确认的时间和承诺</span></div>
+  <div class="acts"><span class="btn you" id="dOk">确认并发送</span><span class="btn">改一下</span><span class="btn">和助手商量</span></div></div>
+  <div class="sec" id="dDc"><h4>客户的决策链</h4><div class="dc"><div class="ok"><b>刘工</b><span>设备部 · 使用方</span><em>✓ 已接触</em></div><div class="miss"><b>采购部</b><span>管预算</span><em>还没接触</em></div><div class="miss"><b>周总</b><span>厂长 · 拍板人</span><em>还没接触</em></div></div><p class="dc-tip">助手建议：技术交流时，请刘工引荐采购部。</p></div>
+  <div class="sec" id="dWhy"><h4>助手的判断依据</h4><div class="reason">
+   <div><span>是恒信集团的子公司，集团内 4 台 HX-3 稳定运行</span><span class="srcs"><span>CRM</span></span></div>
+   <div><span>留言提到“极片”“划痕”，正是 HX-5 的适用场景</span><span class="srcs"><span>产品手册 p.12</span><span>留言原文</span></span></div>
+   <div><span>留言人是设备部负责人，且问到交期，处在选型阶段</span><span class="srcs"><span>留言原文</span></span></div></div></div>
+  <div class="sec" id="dTl"><h4>接力记录</h4><ul class="tl"><li><time>08:51</time>从官网留言识别为新线索</li><li><time>08:51</time>查 CRM：匹配到恒信集团</li><li><time>08:52</time>查产品手册：推荐 HX-5</li><li><time>08:52</time>起草回复，交给林晓确认</li></ul></div>`;
+}
+
+/* ---- 工坊渲染 ---- */
+function pvEmpty(){return `<div class="pv-hd"><h2>蓝图草稿</h2></div><div class="pv-sub">还没有内容</div><div class="empty"><b>从描述一个岗位开始</b>说清楚要处理什么事、从哪来、哪些动作必须人来定，其余自动生成。</div>`}
+const CONNS=[['mail','企业邮箱','Exchange Online','管理员一次授权'],['wx','企业微信','客户联系接口','开放接口'],['crm','CRM','Salesforce · 读写商机','开放接口'],['doc','产品手册','共享盘 · 340 份 PDF','建立索引'],['web','官网留言后台','2016 年老系统，无接口','—']];
+function pvBuild(){return `<div class="pv-hd"><h2>华东销售 · 蓝图草稿</h2><span class="tag" id="pvTag">未发布</span></div><div class="pv-sub">12 人 · 由周宁通过对话创建</div><div class="parts" id="parts"></div>`}
+const PARTS={
+ item:`<div class="part" id="p-item"><h4>事项类型：线索</h4><ul><li><span>客户、联系人、来源渠道</span><span class="mu">自动识别</span></li><li><span>成单概率</span><span class="mu">学习 CRM 两年记录</span></li><li><span>推荐产品</span><span class="mu">对照产品手册</span></li><li><span>跟进建议 + 回复草稿</span><span class="mu">每条线索</span></li></ul></div>`,
+ rule:`<div class="part" id="p-rule"><h4>规则：助手何时停下交给人</h4><ul><li><span>报价 ≥ 30 万</span><span class="mu">销售本人确认</span></li><li><span>首次对外回复</span><span class="mu">销售本人确认</span></li><li><span>放弃一条线索</span><span class="mu">销售本人确认</span></li><li><span>可见范围</span><span class="mu">本人 + 主管</span></li></ul></div>`,
+ skill:`<div class="part" id="p-skill"><h4>技能 <span>4 个，3 个来自公司技能库</span></h4><ul><li><span>线索识别与去重</span><span class="mu">技能库</span></li><li><span>成单概率评估</span><span class="mu">新生成</span></li><li><span>产品匹配与推荐</span><span class="mu">技能库</span></li><li><span>跟进回复起草</span><span class="mu">技能库</span></li></ul></div>`,
+ board:`<div class="part" id="p-board"><h4>看板</h4><ul><li><span>线索看板</span><span class="mu">新线索 / 跟进中 / 待报价 / 谈判中</span></li><li><span>轮到我</span><span class="mu">按“要授权 / 拿不准 / 要出面”分组</span></li><li><span>老客户跟进</span><span class="mu">续约 / 用量信号 / 回访</span></li><li><span>大总管入口</span><span class="mu">同事请求、提醒、临时事项</span></li></ul></div>`,
+ ui:`<div class="part wide" id="p-ui"><h4>工作台 · 按团队的工作逻辑生成 <span>每位销售拿到自己的一份</span></h4>
+  <div class="lg-st">${[['新线索','识别去重，查 CRM 和产品手册，估成单概率，起草回复','首次对外回复'],['跟进中','起草跟进、约会议，纪要写回 CRM','放弃一条线索'],['待报价','按价格表出报价单，查毛利底线','报价 ≥ 30 万'],['谈判中','和法务、财务交接合同与付款条件','让步条款'],['老客户','盯续约、设备用量和回访','续约价格']].map(x=>`<div class="lg-s"><h5>${x[0]}</h5><div class="a"><b>助手办</b>${x[1]}</div><div class="h">交给人：${x[2]}</div></div>`).join('')}</div>
+  <div id="lgDc"></div>
+  <div class="lg-pg" id="lgPg">由这套逻辑生成的页面：<span id="pgLead">线索看板<i>看板</i></span><span>客户健康表<i>表格</i></span><span>本周日程<i>日程</i></span><span>我的业绩<i>仪表盘</i></span><span>报价<i>单据</i></span><span>轮到我<i>按要授权 / 拿不准 / 要出面分组</i></span></div></div>`,
+ prob:`<div class="part wide" id="p-prob"><h4>成单概率怎么估 <span>从过去两年 CRM 里 1,236 条赢单和丢单记录学出来</span></h4><div class="pr">${[['同类线索的历史赢单率','18%',0,18,'base'],['集团内已有我们的设备','+22',18,22,'up'],['需求和产品手册里的方案吻合','+12',40,12,'up'],['联系人是设备或采购负责人','+8',52,8,'up'],['问到交期，处在选型阶段','+6',60,6,'up'],['留言里没提预算','−2',64,2,'down'],['例：苏州锐能电池的官网留言','64%',0,64,'tot']].map(r=>`<div class="pr-row ${r[4]==='tot'?'tot':''}"><span>${r[0]}</span><span class="v ${r[4]}">${r[1]}</span><span class="tr"><i style="left:${r[2]}%;width:${r[3]}%;background:${{base:'#AAB3B9',up:'var(--agent)',down:'var(--warn)',tot:'var(--ink)'}[r[4]]}"></i></span></div>`).join('')}<div class="note">每张线索卡片都能展开看到这几项。口径可以随时用一句话调整，例如“老客户转介绍加分”。</div></div></div>`,
+ conn:()=>`<div class="part wide" id="p-conn"><h4>连接 · 从公司已打通的 38 个系统里，接上这个岗位要用的 <span id="connCnt">0 / 5 已连通</span></h4>${CONNS.map(c=>`<div class="crow"><div><b>${c[1]}</b><span class="how">${c[2]}</span></div><span class="how" id="how-${c[0]}">${c[3]}</span><span class="st ai" id="cs-${c[0]}"><span class="spin"></span>尝试连接…</span></div>`).join('')}</div>`
+};
+const PPL=[['林晓','#B5651D'],['王浩','#2E5C8A'],['李雪','#8A4FA8'],['赵峰','#2F7D6D'],['孙倩','#A0522D'],['刘洋','#4A6FA5'],['何静','#7A5C2E'],['郭磊','#55606B'],['马骁','#3C7A4A'],['宋雨','#9B4D6B'],['唐悦','#5B6B7A'],['韩冬','#6B4C9A']];
+function pubHTML(){return `<div class="pub" id="pub"><div class="pub-h"><b>已发布给华东销售组 12 人</b><span>搭建用时 22 分钟 · 蓝图 v1</span></div><div class="ppl">${PPL.map((n,i)=>`<div class="pp" id="pp${i}"><div class="av" style="background:${n[1]}">${n[0][0]}</div><span>${n[0]}</span><em>下发中…</em></div>`).join('')}</div><div class="pub-f" id="pubF">正在给每个人生成自己的一份工作台…</div></div>`}
+function studioRail(on){
+  const nav=gs=>`<div class="rnav">${gs.map(g=>`<div class="grp-h">${g[0]}</div>`+g[1].map(x=>`<div ${x[0]?`id="${x[0]}"`:''} class="${x[3]||''} ${x[1]===on?'on':''}" ${x[4]?`data-i="${x[4]}"`:''}>${x[1]}${x[2]!=null?` <span class="cnt agent num" ${x[0]==='sn-fb'?'id="cntFb"':''}>${x[2]}</span>`:''}</div>`).join('')).join('')}</div>`;
+  const sys=[['CRM','Salesforce'],['企业邮箱','Exchange'],['企业微信',''],['用友 U8','ERP'],['自研 MES',''],['泛微 OA','网页适配器']];
+  return nav([['搭建',[['sn-build','对话搭建',null,'pri'],['sn-bps','岗位蓝图',null,'','layers'],['sn-fb','回流建议',3,'','merge']]]])+
+  `<div class="rconn ${on==='连接器'?'on':''}"><div class="rc-h"><b>系统连接</b><span><b class="num">38</b> 个已打通</span></div>${sys.map(x=>`<div class="rc-r"><i></i>${x[0]}<span>${x[1]}</span></div>`).join('')}<div class="rc-f"><span>还有 32 个</span><em>2 个待 IT 审批</em></div></div>`+
+  nav([['能力',[['','技能库',64,'','star'],['','知识与资料',null,'','book'],['','规则与权限',21,'','shield']]],['运行',[['','运行中的助手',null,'','pulse'],['','审计与留痕',null,'','audit'],['','用量与成本',null,'','bars']]],['组织',[['','成员与岗位',null,'','users'],['','部署与安全',null,'','server']]]])+
+  `<div class="foot">部署在澜海内网</div>`}
+function uiCustom(){$('#lgDc').innerHTML=`<div class="lg-dc"><b>决策链</b><div class="dc"><div class="ok"><b>刘工</b><span>设备部 · 使用方</span><em>✓ 已接触</em></div><div class="miss"><b>采购部</b><span>管预算</span><em>还没接触</em></div><div class="miss"><b>周总</b><span>厂长 · 拍板人</span><em>还没接触</em></div></div><span>例：苏州锐能电池。从邮件签名、CRM 联系人和会议纪要里自动补全</span></div>`;$('#pgLead').insertAdjacentHTML('beforeend','<i class="plus">+ 决策链</i>');return;$('#wfSum').innerHTML='<div class="wf-sum"><div><b>26</b>助手已推进</div><div><b>6</b>轮到你</div><div><b>3</b>等对方回复</div></div>';document.querySelectorAll('.wf-b.bt').forEach(b=>b.insertAdjacentHTML('beforeend','<div class="wf-bt"><span class="baton agent">助手在办</span><span class="baton you">轮到你</span><span class="baton wait">等对方</span></div>'))}
+async function probShow(){for(const r of document.querySelectorAll('#p-prob .pr-row')){r.classList.add('on');await wait(380)}}
+function connSet(k,cls,txt,how){const e=$('#cs-'+k);e.className='st '+cls;e.innerHTML=txt;if(how)$('#how-'+k).textContent=how;$('#connCnt').textContent=document.querySelectorAll('#p-conn .st.ok').length+' / 5 已连通'}
+function trialHTML(){return `<div class="part wide" id="p-trial"><h4>试跑：最近 30 天真实数据</h4><div id="trialBody"><div class="empty" style="padding:22px"><span class="spin"></span>正在读取邮件、官网留言和企业微信消息…</div></div></div>`}
+function trialDone(){$('#trialBody').innerHTML=`<div class="trial"><div><div class="v num">612 → 148</div><div class="k">消息中识别出的线索</div></div><div><div class="v num">9 / 10</div><div class="k">主管李峰抽查，与助手判断一致</div></div><div><div class="v num">31</div><div class="k">会交给销售本人确认的事</div></div></div>
+ <div id="mbWrap">${mbHTML(true)}</div>`}
+function msg(cls,html){$('#msgs').insertAdjacentHTML('beforeend',`<div class="m ${cls}">${html}</div>`);return $('#msgs').lastElementChild}
+async function aiSay(html,think=900){const m=msg('ai','<span class="typing"><i></i><i></i><i></i></span>');await wait(think);m.innerHTML=html;return m}
+
+function fbHTML(){return `<div class="page"><h2>回流建议</h2><p>员工在自己工作台上的改动、对助手建议的修改、连接的失败，都会汇总到这里。合入后，下个版本对所有人生效。</p>
+ <div class="fb" id="fbRadar"><div class="t">把林晓的「机会雷达」加进华东销售蓝图</div><div class="d">林晓用一句话给自己加了这个看板：公司发新品、客户行业出新规时，自动筛出匹配客户并备好开场白。</div>
+  <div class="ev"><div><b class="num">5</b>位同事复制了它</div><div><b class="num">38</b>次使用 · 7 天</div><div><b class="num">3</b>个新商机</div></div>
+  <div class="acts" id="fbActs"><span class="btn agent" id="fbOk">合入蓝图 v2</span><span class="btn">暂不处理</span></div></div>
+ <div class="fb"><div class="t">首次对外回复时，31% 的销售会改动称呼和开场</div><div class="d">建议在回复草稿中沿用每位销售过去的称呼习惯。</div><div class="ev"><div><b class="num">31%</b>确认时被改</div><div><b class="num">212</b>次回复</div></div><div class="acts"><span class="btn agent">采用建议</span><span class="btn">暂不处理</span></div></div></div>`}
+const BPS=[['华东销售',12,'v2',71,1],['华南销售',15,'v1',66],['客服一线',38,'v4',83],['售后工程师',22,'v2',61],['采购',9,'v3',58],['生产计划',6,'v2',54],['仓储物流',14,'v1',69],['质量检验',11,'v2',63],['财务对账',5,'v3',77],['应收管理',4,'v1',72],['法务合同',3,'v2',46],['招聘专员',6,'v1',59],['HRBP',8,'v1',52],['研发经理',7,'v2',57],['测试工程师',16,'v1',64],['产品经理',9,'v1',48],['市场活动',6,'v2',55],['品牌内容',4,'v1',62],['行政',5,'v1',74],['IT 服务台',8,'v3',81],['安全合规',3,'v1',49],['投资者关系',2,'v1',44],['战略分析',3,'v1',51],['总经理办公室',4,'v1',47]];
+function bpsHTML(){return `<div class="page"><h2>岗位蓝图</h2><p>每个蓝图定义一个岗位的工作台。员工拿到的是自己的一份，在规则范围内可以继续调整。</p>
+ <div class="stats"><div><div class="v num">63</div><div class="k">个岗位有了自己的工作台</div></div><div><div class="v num">1,400</div><div class="k">人在用</div></div><div><div class="v num">38</div><div class="k">个系统已接通</div></div><div><div class="v num">68%</div><div class="k">事项由助手独立推进</div></div><div><div class="v num">214</div><div class="k">个技能沉淀进公司技能库</div></div></div>
+ <div id="bpview" style="overflow:hidden;height:640px"><div class="bpgrid" id="bpgrid">${BPS.map(b=>`<div class="bp ${b[4]?'hot':''}"><div class="t"><span>${b[0]}</span><span class="tag">${b[2]}</span></div><div class="s">${b[1]} 人在用</div><div class="kv"><span>助手独立推进</span><span class="num">${b[3]}%</span></div><div class="meter"><i style="width:${b[3]}%"></i></div></div>`).join('')}</div></div></div>`}
+
+/* =================== 章节 =================== */
+async function ch0(){ // 开场：先给结果
+  resetAll(); await wait(600);
+  sub('华东区销售林晓的工作台。');
+  await wait(1200);
+  insertRN(); await wait(500);
+  await zoom('#c-rn',1.9,800);
+  sub('一条线索刚从官网留言进来。');
+  await wait(1000);
+  rnFact('CRM','恒信集团子公司，集团内 4 台 HX-3 在用'); $('#rnThink').innerHTML='<span class="spin"></span>正在查产品手册…'; await wait(650);
+  rnFact('手册','极片检测场景，推荐新品 HX-5'); $('#rnThink').innerHTML='<span class="spin"></span>正在评估成单概率…'; await wait(600);
+  $('#rnProb').innerHTML=probHTML(64); $('#rnProb').classList.add('pop'); $('#rnThink').innerHTML='<span class="spin"></span>正在起草回复…'; await wait(600);
+  rnFinal(); await wait(200);
+  sub('几秒钟，助手已经做完了一个好销售会做的功课。');
+  await wait(2200);
+  await zoom(null,1,600);
+  await click('#c-rn',600);
+  drawerRN(); $('#drawer').classList.add('on'); await wait(500);
+  await zoom('#dDraft',1.55,700);
+  sub('推荐产品、成单概率、回复草稿，都有依据。');
+  await wait(2200);
+  sub('这张工作台，是前一天用一段话搭出来的。');
+  await wait(2400);
+  sub(''); await zoom(null,1,600);
+}
+async function ch1(){ // 片名
+  resetAll(); insertRN(false); rnFinal(); drawerRN(); $('#drawer').classList.add('on');
+  await wait(200); $('#titleCard').classList.add('on'); await wait(3500); $('#titleCard').classList.remove('on'); await wait(900);
+}
+async function ch2(){ // 搭建
+  resetAll(); showScr('studio'); studioPane('build'); $('#pv').scrollTop=0; cursorAt(1300,700); cur.classList.add('hide');
+  await wait(300); pill('前一天 15:10 · 工坊');
+  sub('这张工作台是怎么来的？回到前一天下午。');
+  await wait(900);
+  await wait(1300);
+  $('#lower').classList.add('on'); sub('周宁是销售运营负责人，不是工程师。');
+  await wait(2600);
+  sub('她只要把团队每天的工作说一遍，一段话，就能把工作台搭出来。');
+  await wait(3400);
+  $('#lower').classList.remove('on'); sub(''); await zoom(null,1,600);
+  await click('#bIn',800);
+  await zoom('.compose',2.1,800);
+  await typeIn('#bIn','给华东销售团队做一个工作台。线索从企业邮箱、官网留言和企业微信里来。每条线索都结合 CRM 和产品手册，给出成单概率、推荐产品、跟进建议和回复草稿。老客户的续约和回访也要盯着。报价超过 30 万要销售本人确认。',38);
+  await wait(900);
+  await click('#bGo',600);
+  await zoom(null,1,700);
+  sub('一段话发出去，工作台就开始搭了。');
+  msg('me',$('#bIn').textContent); $('#bIn').textContent=''; $('#timer').textContent='搭建用时 01:42';
+  pill(''); $('#pv').innerHTML=pvBuild();
+  await aiSay('我理解成一张以<b>线索</b>为中心的销售工作台。开始搭之前先确认两件事：<div class="q">成单概率按什么口径算？</div><div class="opt"><div id="o1">用过去两年 CRM 的赢单和丢单记录学习（推荐）</div><div>按销售主管给的打分规则</div></div><div class="q">销售之间能看到彼此的线索吗？</div><div class="opt"><div id="o2">只看自己的，主管看全组（推荐）</div><div>全组互相可见</div></div>',1200);
+  sub('');
+  await wait(1200);
+  await click('#o1',800); $('#o1').classList.add('picked'); await wait(500);
+  await click('#o2',600); $('#o2').classList.add('picked'); $('#timer').textContent='搭建用时 03:05';
+  await wait(500);
+  await aiSay('好，开始搭建。我先生成事项类型、规则、技能和整张工作台的界面，同时接通需要的 5 个系统。',800);
+  cur.classList.add('hide');
+  await zoom('#pv',1.18,900,180);
+  for(const k of ['item','rule','skill']){$('#parts').insertAdjacentHTML('beforeend',PARTS[k]);await wait(650)}
+  $('#parts').insertAdjacentHTML('beforeend',PARTS.ui); $('#timer').textContent='搭建用时 05:20';
+  await scrollIn('#pv','#p-ui',800,40);
+  await zoom('#p-ui',1.4,800);
+  sub('她讲的不是界面，是团队怎么做生意。');
+  await wait(2200);
+  sub('每一段谁来办、哪一步必须人拍板，工作台就按这套逻辑生成。');
+  await wait(3000); sub(''); await zoom(null,1,600);
+  /* 用对话改界面 */
+  await click('#bIn',700);
+  await zoom('.compose',2.1,700);
+  await typeIn('#bIn','每条线索标出客户的决策链：谁拍板、谁在用、谁管预算。还没接触到的人，提醒我去约。',42);
+  await wait(400);
+  await click('#bGo',500);
+  msg('me',$('#bIn').textContent); $('#bIn').textContent='';
+  await zoom(null,1,600);
+  await aiSay('加好了：每条线索多了“决策链”，从邮件签名、CRM 联系人和会议纪要里自动补全；没接触到的角色标橙，我会在合适的时机提醒你，比如请已经接触的人引荐。',800);
+  cur.classList.add('hide');
+  await zoom('#p-ui',1.4,700);
+  uiCustom(); $('#timer').textContent='搭建用时 06:48';
+  sub('调的不是按钮和颜色，是她对生意的理解。');
+  await wait(3000); sub(''); await zoom(null,1,600);
+  /* 连接 */
+  $('#parts').insertAdjacentHTML('beforeend',PARTS.conn()); $('#timer').textContent='搭建用时 07:30';
+  await scrollIn('#pv','#p-conn',800,140);
+  await zoom('#p-conn',1.45,900);
+  sub('它不另起一套系统，而是接进公司已有的系统里干活。'); await wait(2800);
+  sub('能接的，它自己接。');
+  await wait(900); connSet('mail','ok','✓ 已连通'); await wait(800);
+  connSet('wx','ok','✓ 已连通'); await wait(700);
+  connSet('crm','ok','✓ 已连通'); await wait(900);
+  connSet('doc','ok','✓ 已建索引 · 340 份'); await wait(1100);
+  connSet('web','warn','没有接口 · 已生成网页适配器','AI 生成网页适配器'); $('#timer').textContent='搭建用时 09:12';
+  await wait(1600);
+  sub('接不上的，它把方案写好，只请人补最后一步。');
+  connSet('web','ai','等 IT 王磊审核'); await wait(1200);
+  await zoom(null,1,700);
+  cur.classList.add('hide'); pill('15:26 · IT 王磊的手机'); $('#phone').classList.add('on'); await wait(1800);
+  await tap('#phOk'); $('#phCard').style.display='none'; $('#phDone').classList.add('on');
+  await wait(1800); $('#phone').classList.remove('on'); pill(''); cur.classList.add('hide');
+  connSet('web','ok','✓ 已连通 · 网页适配器'); $('#timer').textContent='搭建用时 16:40';
+  await zoom('#p-conn',1.45,700); await wait(1500); sub('');
+  await zoom(null,1,700);
+  /* 成单概率的逻辑 */
+  await aiSay('5 个系统已全部接通。成单概率我从过去两年的赢单和丢单记录里学出了这几项，你看口径对不对？<div class="opt"><div id="oProb">对，就按这个算</div><div>我来调整</div></div>',900);
+  $('#parts').insertAdjacentHTML('beforeend',PARTS.prob); cur.classList.add('hide');
+  await scrollIn('#pv','#p-prob',800,240);
+  await zoom('#p-prob',1.4,900,20);
+  sub('成单概率怎么估，先画给她看，她确认了才用。');
+  await probShow();
+  await wait(2600); sub(''); await zoom(null,1,600);
+  await click('#oProb',800); $('#oProb').classList.add('picked'); $('#timer').textContent='搭建用时 18:05';
+  /* 试跑 */
+  await aiSay('好。要用最近 30 天的真实数据试跑一遍吗？<div class="opt"><div id="oTrial">用最近 30 天数据试跑</div></div>',800);
+  await click('#oTrial',800); $('#oTrial').classList.add('picked');
+  $('#parts').insertAdjacentHTML('beforeend',trialHTML()); cur.classList.add('hide');
+  await scrollIn('#pv','#p-trial',800,320);
+  await zoom('#p-trial',1.3,900,60);
+  await wait(1600); trialDone(); $('#timer').textContent='搭建用时 20:31';
+  sub('用真实数据试跑：主管抽查 10 条，9 条判断一致。');
+  await wait(3400); sub(''); await zoom(null,1,700);
+  await aiSay('试跑结果不错。不一致的那条是老客户转介绍，我已把“转介绍”加为加分项。可以发布了。<div class="opt"><div id="oPub">发布给华东销售组 12 人</div><div>先给 2 人灰度试用一周</div></div>',900);
+  await click('#oPub',900); $('#oPub').classList.add('picked');
+  $('#parts').insertAdjacentHTML('beforeend',pubHTML());
+  $('#pvTag').textContent='v1 已发布'; $('#timer').textContent='搭建用时 22:14'; cur.classList.add('hide');
+  await scrollIn('#pv','#pub',700,120);
+  await zoom('#pub',1.6,900);
+  for(let i=0;i<12;i++){const e=$('#pp'+i);e.classList.add('ok');e.querySelector('em').textContent='✓ 已下发';await wait(140)}
+  $('#pubF').innerHTML='<b class="num">12 / 12</b> 已下发，明早 8:30 生效。每人拿到自己的一份，在规则范围内还能用一句话继续调整。';
+  sub('从一段话，到 12 个人可用的工作台：22 分钟。');
+  await wait(3400); sub(''); await zoom(null,1,800);
+}
+async function ch3(){ // 使用
+  resetAll(); insertRN(false); rnFinal(); cursorAt(1200,760);
+  await wait(400); pill('第二天 8:52 · 林晓的工作台');
+  sub('第二天早上，林晓打开她的工作台。');
+  await wait(2600); pill('');
+  await click('#c-rn',900); drawerRN(); $('#drawer').classList.add('on'); await wait(700);
+  await zoom('#dDraft',1.6,900,20);
+  sub('回复里的关键信息都标了出来：引用的事实附来源，要她拍板的时间单独标出。');
+  await wait(3600);
+  await zoom('#dDc',1.6,700);
+  sub('决策链也在：采购和厂长还没接触，助手建议请刘工引荐。');
+  await wait(3000);
+  await zoom('#dHand',1.5,800);
+  sub('她只做判断。');
+  await cursorTo('#dDay',800); $('#dDay').classList.add('hl'); await wait(600);
+  $('#dDay').classList.remove('hl'); $('#dDay').textContent=''; await typeIn('#dDay','周三',160);
+  $('#dWhen').classList.add('ed');
+  await wait(1200);
+  await click('#dOk',800);
+  $('#drawer').classList.remove('on'); await zoom(null,1,800);
+  const c=$('#c-rn'); c.remove(); const col=document.querySelector('[data-col="跟进中"]');
+  col.querySelector('.chd').insertAdjacentHTML('afterend',`<div class="card flash" id="c-rn2"><div class="t">苏州锐能电池 · 极片检测</div><div class="s">官网留言 · 刘工（设备部）</div><div class="nx">回复已发出，等刘工确认周三的时间</div><div class="ft">${batonHTML('agent')}${probHTML(64)}</div></div>`);
+  document.querySelector('[data-col="新线索"] .chd span.num').textContent='2'; col.querySelector('.chd span.num').textContent='4';
+  $('#cntYou').textContent='5';$('#sumYou').textContent='5';$('#sumDone').textContent='27';
+  sub('剩下的，交回给助手。');
+  await zoom('#c-rn2',1.7,900); await wait(2400); await zoom(null,1,800); sub('');
+  /* 同一个对话：同事转来的请求 */
+  ping();
+  say(`<div class="cv"><div class="av" style="background:#6B4C9A">许</div><div class="bd"><div class="who">许诺 · 产品经理 · 转给你</div>HX-5 想找 3 家客户做试点，你那边有合适的吗？</div></div>`);
+  await zoom('#sheet',1.45,900);
+  sub('看板之外的事，也从同一个对话进来。','top');
+  await wait(1400);
+  say(`<div class="cv ai" id="cvA1"><div class="av"></div><div class="bd"><span class="typing"><i></i><i></i><i></i></span></div></div>`);
+  await wait(1000);
+  $('#cvA1 .bd').innerHTML='<div class="who">助手</div>我按产线匹配度先挑了 3 家：<b class="k">华锐电子、常州天择、嘉兴明川</b>。恒信精密匹配度也高，但<b class="k">上月刚签了 HX-3 续约</b>，我没有放进去。';
+  await wait(3400);
+  await click('#cmdIn',700);
+  await typeIn('#cmdIn','把恒信也加进去，周五前约好。',90);
+  await click('#cmdGo',500);
+  say(`<div class="cv me"><div class="av" style="background:#B5651D">林</div><div class="bd">把恒信也加进去，周五前约好。</div></div>`); $('#cmdIn').textContent='';
+  await wait(600);
+  say(`<div class="cv ai" id="cvA2"><div class="av"></div><div class="bd"><span class="typing"><i></i><i></i><i></i></span></div></div>`);
+  await wait(1000);
+  $('#cvA2 .bd').innerHTML='<div class="who">助手</div>好。<b class="k">4 封试点邀请</b>已起草，恒信精密我直接约张工；<b class="k">周五前</b>把确定的时间告诉你和许诺。邀请发出前需要你过一眼，已放进“轮到我”。';
+  $('#cntYou').textContent='6';$('#sumYou').textContent='6'; bump('#cntYou');
+  await wait(3600); sub(''); await zoom(null,1,700);
+  sheetClose();
+  /* 老客户：健康表 */
+  await click('#mb-follow',800);
+  $('#mb-follow').classList.add('on'); $('#leadBoard').style.display='none'; $('#boards').insertAdjacentHTML('beforeend',followHTML());
+  cur.classList.add('hide');
+  sub('老客户的续约、回访、扩容，它也一直盯着。');
+  await wait(3000);
+  /* 形态快闪：日程、业绩、报价单 */
+  sub('每一页界面，都按她的业务需要生成。');
+  await click('#pg-cal',600);
+  $('#mb-follow').classList.remove('on'); $('#pg-cal').classList.add('on'); $('#follow').remove(); $('#boards').insertAdjacentHTML('beforeend',calHTML());
+  await wait(2200);
+  await click('#pg-perf',600);
+  $('#pg-cal').classList.remove('on'); $('#pg-perf').classList.add('on'); $('#calv').remove(); $('#boards').insertAdjacentHTML('beforeend',perfHTML());
+  await wait(2200);
+  await click('.pd',600);
+  $('#drawer').innerHTML=quoteHTML(); $('#drawer').classList.add('on');
+  await wait(2800);
+  $('#drawer').classList.remove('on'); sub('');
+  $('#pg-perf').classList.remove('on'); $('#perfv').remove(); $('#leadBoard').style.display='';
+  await wait(500);
+  /* 主动提醒：直接说在对话里 */
+  ping();
+  say(`<div class="cv ai" id="cvMail"><div class="av"></div><div class="bd"><div class="who">助手 · 刚刚</div>产品部刚发了全员邮件：<div class="ref">企业邮箱 · 产品部全员邮件 · 09:30<b>HX-5 极片检测设备今天正式上线</b></div><b>要不要趁这次上线，向你的老客户推荐 HX-5？</b>我对照了你负责的 <b class="k">41 家客户</b>，有 <b class="k">7 家</b>的产线最匹配，名单、匹配理由和开场白都备好了。<div class="acts"><span class="btn agent sm" id="goOpp">要，先看看这 7 家</span><span class="btn sm">这次先不用</span></div></div></div>`);
+  $('#cntYou').textContent='8';$('#sumYou').textContent='8'; bump('#cntYou');
+  await zoom('#sheet',1.45,800);
+  sub('公司一发新品，助手主动来问要不要推荐给老客户，名单已经过了一遍。','top');
+  await wait(3600);
+  await click('#goOpp',700);
+  sheetClose(); sub('');
+  $('#nv-board').classList.remove('on');$('#nv-turn').classList.add('on');$('#boards').style.display='none';
+  $('#turnv').innerHTML=`<div class="grp"><h3>助手发现的机会</h3><p>公司和行业有了新变化，助手先替你过了一遍客户名单。</p>
+   <div class="turn opp" id="oppA"><div class="hd"><span class="tag new">新品机会</span><div class="t">HX-5 今天上线：你负责的 41 家客户里，7 家的产线最匹配</div></div>
+    <div class="opp-list"><div><b>常州天择新能源</b>三季度新增两条极片产线，在用设备已 5 年</div><div><b>华锐电子</b>HX-3 已满负荷，二期扩容在谈</div><div><b>嘉兴明川</b>上月反馈误检率偏高，HX-5 可降到 0.3%</div></div>
+    <div class="ft">另有 4 家 · 每家都备好了开场白草稿<div class="acts"><span class="btn sm">逐个看看</span><span class="btn you sm">全部交给助手发出</span></div></div></div>
+   <div class="turn opp" id="oppB"><div class="hd"><span class="tag new">行业动态</span><div class="t">动力电池新国标明年 7 月实施，新增极片缺陷检测要求</div></div>
+    <div class="opp-list"><div><b>苏州锐能电池</b>现有产线没有极片缺陷检测</div><div><b>湖州储能科技</b>明年 7 月前要完成产线改造</div><div><b>常州天择新能源</b>新产线验收需满足新标</div></div>
+    <div class="ft">来源：工信部公告 10-24、你的 CRM · 共 4 家<div class="acts"><span class="btn sm">看看怎么聊</span></div></div></div></div>
+   <div class="grp"><h3>要授权</h3><p>规则要求你本人确认。</p>
+    <div class="turn"><div><div class="t">确认恒信精密报价 46.8 万并发出</div><div class="d">恒信精密 · 检测设备 6 台 · 超过 30 万须本人确认</div></div><div class="acts"><span class="btn you sm">确认并发送</span><span class="btn sm">看详情</span></div></div>
+    <div class="turn"><div><div class="t">过一眼 4 封 HX-5 试点邀请</div><div class="d">许诺转来的请求 · 华锐电子、常州天择、嘉兴明川、恒信精密</div></div><div class="acts"><span class="btn you sm">逐封确认</span><span class="btn sm">看详情</span></div></div></div>`;
+  $('#turnv').classList.add('on');
+  cur.classList.add('hide');
+  await zoom('#oppA',1.35,900,90);
+  sub('每家为什么匹配、该怎么开口，都写好了。');
+  await wait(3200);
+  await zoom(null,1,800); sub('');
+  /* 一句话加工作流 */
+  await click('#cmdIn',800);
+  await typeIn('#cmdIn','以后公司发新品、行业有新规，都这样帮我过一遍。',85);
+  await click('#cmdGo',500);
+  say(`<div class="cv me"><div class="av" style="background:#B5651D">林</div><div class="bd">以后公司发新品、行业有新规，都这样帮我过一遍。</div></div>`); $('#cmdIn').textContent='';
+  say(`<div class="cv ai" id="cvA3"><div class="av"></div><div class="bd"><span class="typing"><i></i><i></i><i></i></span></div></div>`);
+  await zoom('#sheet',1.45,900);
+  await wait(1100);
+  $('#cvA3 .bd').innerHTML=`<div class="who">助手</div>明白，我会这样做：<div class="rule"><b>什么时候</b><span>公司发布新品，或出现与你客户行业相关的<b class="k">新规、新闻</b></span><b>看谁</b><span>你负责的 <b class="k">41 家客户</b>，按产线和现有设备匹配</span><b>交给你</b><span>匹配名单、理由和开场白草稿；<b class="k">你确认后再发出</b></span></div>要给你建一个“机会雷达”看板吗？<div class="acts"><span class="btn agent sm" id="radarOk">建这个看板</span><span class="btn sm">先不用</span></div>`;
+  sub('她说清楚要什么，助手把做法列出来请她确认。','top');
+  await wait(3400);
+  await click('#radarOk',800);
+  await zoom(null,1,700); sub('');
+  sheetClose();
+  $('#turnv').classList.remove('on'); $('#boards').style.display=''; $('#nv-turn').classList.remove('on'); $('#nv-board').classList.add('on');
+  $('#boards').insertAdjacentHTML('afterbegin',radarHTML());
+  $('#myBoards').insertAdjacentHTML('afterbegin','<div data-i="radar"><span>机会雷达</span><span class="tag mine">矩阵 · 我加的</span></div>');
+  cur.classList.add('hide');
+  await zoom('#radar',1.3,900,30);
+  sub('交代一次，以后每次都照办。');
+  await wait(3600); sub(''); await zoom(null,1,800);
+  /* 回流 */
+  showScr('studio'); studioPane('fb'); pill('一周后 · 工坊'); cursorAt(1100,760);
+  await wait(1000);
+  await zoom('#fbRadar',1.4,900);
+  sub('一周后，“机会雷达”被组里 5 个人复制了。');
+  await wait(3000);
+  await click('#fbOk',900);
+  $('#fbActs').innerHTML='<span class="st ok">✓ 已合入华东销售蓝图 v2，12 人明天早上生效</span>';
+  sub('一个人想出的好办法，很快就成了整个团队的。');
+  await wait(3800); sub(''); pill(''); await zoom(null,1,800);
+}
+async function ch4(){ // 收尾
+  resetAll(); showScr('studio'); studioPane('bps'); cursorAt(1700,900); cur.classList.add('hide');
+  await wait(300); pill('三个月后 · 岗位蓝图');
+  sub('销售只是第一张。三个月后，63 个岗位都有了自己的工作台。');
+  const g=$('#bpgrid'); g.style.transitionDuration=seeking()?'0ms':'4000ms'; g.style.transform='translateY(-330px)';
+  await wait(3600);
+  sub('每个岗位，长成自己的样子。');
+  showAlt(ALT.fin); pill('财务对账 · 差异核对表'); await wait(2000);
+  showAlt(ALT.cs); pill('客服一线 · 工单队列和对话'); await wait(2000);
+  showAlt(ALT.plan); pill('生产计划 · 排产甘特图'); await wait(2200);
+  showAlt(ALT.thread); await zoom('#altMain .altw',1.3,0); pill('一件事，经过 4 个岗位');
+  sub('办公助手帮一个人做完一件事；组织智能体，替公司接管一整段流程。'); await wait(4000);
+  showAlt(ALT.skills); await zoom('#altMain .altw',1.3,0); pill('公司技能库');
+  sub('每次做对，都沉淀成公司的能力；人走了，能力还在。'); await wait(3600);
+  showAlt(ALT.conn); await zoom('#altMain .altw',1.25,0); pill('系统连接');
+  sub('不换掉公司现有的系统：38 个系统打通，助手在里面替人把事办完。'); await wait(4000);
+  showAlt(ALT.audit); await zoom('#altMain .altw',1.3,0); pill('审计与留痕');
+  sub('部署在企业内网，每一步都可追溯，随时可以一键暂停。'); await wait(3400);
+  sub(''); pill(''); Z={s:1,x:0,y:0}; applyZ(0); $('#endCard').classList.add('on'); await wait(5200);
+}
+const CH=[['开场',ch0],['片名',ch1],['搭建',ch2],['使用',ch3],['收尾',ch4]];
+
+
+/* =================== 播放控制 =================== */
+async function runFrom(i){
+  const id=++RUN;
+  try{for(let k=i;k<CH.length;k++){clock=OFF[k];curCh=k;markChap();await CH[k][1]()}
+    if(id===RUN&&!measuring){paused=true;$('#pp').textContent='↺';ended=true}
+  }catch(e){if(!(e instanceof Abort))console.error(e)}
+}
+let curCh=0, measuring=false, ended=false;
+async function measure(){
+  measuring=true; seekTarget=Infinity; stage.classList.add('seeking'); OFF=[];
+  for(let k=0;k<CH.length;k++){OFF[k]=clock;RUN++;try{await CH[k][1]()}catch(e){console.error(e)}}
+  TOTAL=clock; measuring=false; seekTarget=0;
+}
+function seek(t){
+  t=Math.max(0,Math.min(TOTAL-1,t)); let k=0; while(k+1<CH.length&&OFF[k+1]<=t)k++;
+  seekTarget=t; stage.classList.add('seeking'); ended=false; runFrom(k);
+}
+function markChap(){document.querySelectorAll('#chaps button').forEach((b,i)=>b.classList.toggle('on',i===curCh))}
+const fmt=s=>{s=Math.floor(s/1000);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+function tick(){
+  document.querySelectorAll('#bar .seg').forEach((sg,k)=>{const a=OFF[k],b=k+1<OFF.length?OFF[k+1]:TOTAL;sg.firstChild.style.width=Math.max(0,Math.min(1,(clock-a)/(b-a)))*100+'%'});
+  $('#tm').textContent=fmt(clock)+' / '+fmt(TOTAL); requestAnimationFrame(tick);
+}
+function setPaused(p){paused=p;$('#pp').textContent=p?'▶':'❚❚';$('#playBig').classList.add('off')}
+$('#pp').onclick=()=>{if(ended){ended=false;seek(0);setPaused(false);return}setPaused(!paused)};
+$('#playBig').onclick=()=>{setPaused(false)};
+document.addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();$('#pp').click()}
+  if(e.key==='ArrowRight'&&curCh+1<CH.length){seek(OFF[curCh+1])} if(e.key==='ArrowLeft'){seek(OFF[Math.max(0,clock-OFF[curCh]<2000?curCh-1:curCh)])}});
+
+(async()=>{
+  await measure();
+  $('#chaps').innerHTML=CH.map((c,i)=>`<button>${c[0]}</button>`).join('');
+  document.querySelectorAll('#chaps button').forEach((b,i)=>b.onclick=()=>{seek(OFF[i]);if(paused)setPaused(false)});
+  $('#bar').innerHTML=CH.map((c,k)=>`<div class="seg" style="flex:${(k+1<OFF.length?OFF[k+1]:TOTAL)-OFF[k]}"><i></i></div>`).join('');
+  $('#bar').onclick=e=>{const r=$('#bar').getBoundingClientRect();seek((e.clientX-r.left)/r.width*TOTAL);if(paused)setPaused(false)};
+  tick();
+  const m=location.hash.match(/t=(\d+(?:\.\d+)?)/);
+  if(m){$('#playBig').classList.add('off');seek(+m[1]*1000);paused=true}
+  else{seek(0)}
+})();
+</script>
+</body>
+</html>

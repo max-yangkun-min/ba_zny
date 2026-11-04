@@ -1,0 +1,47 @@
+{
+  "name": "@agent/organizational-agent",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "files": ["dist"],
+  "scripts": {
+    "dev": "node scripts/check-ports.mjs && concurrently -k -n api,web \"tsx watch server/index.ts\" \"vite\"",
+    "dev:api": "tsx watch server/index.ts",
+    "dev:web": "vite",
+    "build": "tsc --noEmit && vite build && node scripts/build-server.mjs",
+    "start": "node scripts/start.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "dev:stop": "node scripts/stop-dev.mjs",
+    "dev:restart": "pnpm run dev:stop && pnpm dev",
+    "start:once": "node scripts/start.mjs --once",
+    "start:prod": "node dist/server/index.js",
+    "dev:preview": "OA_BA_URL=https://agent.preview.bladeai.com.cn OA_PUBLIC_URL=http://localhost:5174 OA_DATA_DIR=/tmp/oa-preview-data pnpm dev",
+    "start:preview": "OA_BA_URL=https://agent.preview.bladeai.com.cn OA_PUBLIC_URL=http://localhost:3102 OA_DATA_DIR=/tmp/oa-preview-data pnpm start:once"
+  },
+  "dependencies": {
+    "@blade-hq/agent-client": "workspace:*",
+    "@fastify/cookie": "^11.1.3",
+    "@fastify/static": "^10.1.5",
+    "@tanstack/react-query": "^5.104.1",
+    "@trpc/client": "^11.19.0",
+    "@trpc/server": "^11.19.0",
+    "fastify": "^5.12.5",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "^6.1.2",
+    "concurrently": "^10.0.6",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.4",
+    "@types/node": "^24.19.1"
+  }
+}
