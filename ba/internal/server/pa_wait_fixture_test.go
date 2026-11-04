@@ -23,10 +23,12 @@ import (
 func paWaitFixture() bool { return os.Getenv("BLADE_PA_WAIT_FIXTURE") == "1" }
 func paWaitSpec(spec *serverapi.RunSpec, lookup serverapi.Lookup) {
 	var input struct {
-		RequestID string `json:"client_request_id"`
+		RequestID   string          `json:"client_request_id"`
+		Attachments json.RawMessage `json:"context_attachments"`
 	}
 	json.Unmarshal(lookup.Input, &input)
 	spec.ClientRequestID = input.RequestID
+	spec.ContextAttachments = input.Attachments
 	spec.MaxTurns = 5
 	spec.ToolNames = map[string]string{"AskUserQuestion": "builtin:AskUserQuestion", "send_user_message": "pa:send_user_message"}
 }
@@ -38,12 +40,16 @@ func paWaitModel(ctx context.Context, req llm.Request) llm.Message {
 	}
 	_ = json.Unmarshal(raw, &messages)
 	text := ""
+	ask := false
 	lastUser := -1
 	for i, m := range messages {
 		if m.Role == "user" {
 			lastUser = i
 			b, _ := json.Marshal(m.Content)
 			text = string(b)
+			content, _ := m.Content.(string)
+			// Adjacent user Context records are coalesced with the actual input.
+			ask = content == "ask" || strings.HasSuffix(content, "\n\nask")
 		}
 	}
 	if len(messages) > 0 && messages[len(messages)-1].Role == "tool" && lastUser < len(messages)-2 {
@@ -52,7 +58,7 @@ func paWaitModel(ctx context.Context, req llm.Request) llm.Message {
 	var call llm.ToolCall
 	call.ID = "call-" + llm.CallIdentityFromContext(ctx).RequestID
 	call.Type = "function"
-	if strings.Contains(text, `"ask"`) {
+	if ask {
 		call.Function.Name = "AskUserQuestion"
 		call.Function.Arguments = `{"questions":[{"question":"Continue?","multiSelect":false,"options":[{"label":"Yes","description":"Continue"},{"label":"No","description":"Wait"}]}]}`
 	} else {

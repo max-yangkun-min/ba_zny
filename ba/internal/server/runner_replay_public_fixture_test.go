@@ -38,10 +38,12 @@ type replayPublicServer struct{ manualStopServer }
 func (replayPublicServer) PrepareRun(_ context.Context, lookup serverapi.Lookup) (serverapi.PreparedRun, error) {
 	raw, _ := json.Marshal(map[string]any{"session_id": lookup.SessionID, "user_id": lookup.UserID, "mode": "executing"})
 	spec := serverapi.RunSpec{SessionID: lookup.SessionID, UserID: lookup.UserID, Mode: "executing", SystemPrompt: "system", MaxTurns: 1, Provider: serverapi.Provider{Model: "fixture"}, Raw: raw}
+	prepared := serverapi.PreparedRun{Spec: spec}
 	if paWaitFixture() {
-		paWaitSpec(&spec, lookup)
+		paWaitSpec(&prepared.Spec, lookup)
+		prepared.Atoms = serverapi.ApplicationAttachmentAtoms(lookup.Input)
 	}
-	return serverapi.PreparedRun{Spec: spec}, nil
+	return prepared, nil
 }
 
 type replayPublicModel struct {

@@ -1041,3 +1041,19 @@ BA 桌面使用同源 `/api/auth/sdk/desktop-session` 建立自身 cookie 会话
 `client.connectors` 的连接声明支持 `browser`、`device`、`managed`。`browser` 仍在用户沙盒打开登录页；`managed` 表示由部署绑定的 SW 管理认证，包内 url 为空，不要调用 `startBrowserAuthorization`。通过 `authorization(name)` 获取公共连接状态，通过 `authorize(name, "credentials", undefined, {email, authorization_code})` 提交卡片凭据并启用邮箱。凭据只透传给 SW，不进入 View、聊天或持久化状态；PAT 由 BA 服务端用于访问 SW。
 
 `push_identity` 是 SW 提供的公开事件身份，`reference_scope` 用于保留查询或文件来源，均不含凭据。飞书继续携带 app_id，邮箱只有 connection_id；不要替旧引用补当前来源，也不要为邮箱虚构应用编号。文件仍用鉴权的 `uploadFile` / `downloadFile`，不能直接请求 SW 或采信任意下载 URL。邮箱当前只交付通道与类型，品牌包、授权页面、共享连接 UI 及 PA 推送随后续任务切换。
+
+### 撤销应用提供的会话上下文
+
+带 `update_format` 的 `contextAttachments` 按稳定 `id` 更新会话 Context。
+本轮未提供某个 ID 表示沿用原状态；下线来源时必须显式撤销：
+
+```ts
+session.prepareSend("继续处理", {
+  contextAttachments: [{ id: "app:board", label: "工作摘要", content: "", action: "remove" }],
+})
+```
+
+撤销不能同时携带正文、数据、文件或 `update_format`。BA 持久保存撤销结果，
+压缩和恢复不再注入旧快照，原始历史仍可查看。普通快照（包括撤销前已经排队的快照）不会重新启用已撤销的来源。
+需要重新启用时，用新请求显式提供 `action: "restore"` 和同一 ID 的完整快照
+（`update_format: "snapshot"` 或 `"diff"`）。可靠请求重试应复用原 `requestId`，不能换 ID 重发。

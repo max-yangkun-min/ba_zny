@@ -20,6 +20,7 @@ export namespace ChatSendPayloadSchema {
   export type Id = string
   export type Label = string
   export type Content = string
+  export type Action = (("remove" | "restore") | null)
   export type UpdateFormat = (("snapshot" | "diff") | null)
   export type Data = ({
   [k: string]: unknown
@@ -101,6 +102,7 @@ export namespace ChatSendPayloadSchema {
   id: Id
   label: Label
   content: Content
+  action?: Action
   update_format?: UpdateFormat
   data?: Data
   files?: Files
@@ -164,6 +166,7 @@ export namespace ChatAppendPayloadSchema {
   export type Id = string
   export type Label = string
   export type Content = string
+  export type Action = (("remove" | "restore") | null)
   export type UpdateFormat = (("snapshot" | "diff") | null)
   export type Data = ({
   [k: string]: unknown
@@ -202,6 +205,7 @@ export namespace ChatAppendPayloadSchema {
   id: Id
   label: Label
   content: Content
+  action?: Action
   update_format?: UpdateFormat
   data?: Data
   files?: Files

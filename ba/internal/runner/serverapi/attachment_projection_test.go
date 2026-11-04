@@ -3,6 +3,7 @@ package serverapi_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -180,4 +181,97 @@ func TestContinuationAttachmentsOverrideFrozenBatch(t *testing.T) {
 	}
 	appendProjection(current, 2) // Keep the unrelated frozen profile alongside the new batch.
 	appendProjection(current, 0) // Retrying this prepared answer must not replay either batch.
+}
+
+func TestApplicationContextRevocationSurvivesCompactionAndFrozenRetries(t *testing.T) {
+	for _, compactFirst := range []bool{false, true} {
+		t.Run(fmt.Sprint("compacted=", compactFirst), func(t *testing.T) {
+			history := sessions.History{}
+			atoms := func(request, content string, removed bool) []serverapi.Atom {
+				attachment := map[string]any{"id": "board", "label": "Board", "content": content}
+				if removed {
+					attachment["action"] = "remove"
+				} else {
+					attachment["update_format"] = "diff"
+					if request == "new" {
+						attachment["action"] = "restore"
+					}
+				}
+				input, _ := json.Marshal(map[string]any{"client_request_id": request, "context_attachments": []any{attachment}})
+				return serverapi.ApplicationAttachmentAtoms(input)
+			}
+			appendEntry := func(entry sessions.Entry) {
+				entry.ParentID = history.ActiveBranch
+				history.Entries = append(history.Entries, entry)
+				history.ActiveBranch = entry.ID
+			}
+			project := func(a []serverapi.Atom, want int) []sessions.Entry {
+				t.Helper()
+				entries, err := projector.Project(a, history)
+				if err != nil || len(entries) != want {
+					t.Fatalf("records=%+v want=%d err=%v", entries, want, err)
+				}
+				for _, entry := range entries {
+					appendEntry(entry)
+				}
+				return entries
+			}
+			compact := func(id string) {
+				appendEntry(sessions.Entry{ID: id, Kind: "compaction", Message: json.RawMessage(`{"role":"user","content":"summary"}`)})
+			}
+			old := atoms("old", "retired board contents", false)
+			project(old, 1)
+			unchanged := atoms("unchanged", "retired board contents", false)
+			project(unchanged, 0)
+			appendEntry(sessions.Entry{ID: "unchanged-input", Kind: "message", Message: json.RawMessage(`{"role":"user","content":"same context"}`), Extra: map[string]json.RawMessage{"client_request_id": json.RawMessage(`"unchanged"`)}})
+			if compactFirst {
+				compact("before-remove")
+			}
+			remove := atoms("remove", "", true)
+			if len(remove) != 1 || remove[0].Status != "absent" {
+				t.Fatalf("remove atoms=%+v", remove)
+			}
+			removed := project(remove, 1)
+			var data map[string]any
+			json.Unmarshal(removed[0].Extra["data"], &data)
+			if data["action"] != "removed" || data["full_content"] != nil {
+				t.Fatal(data)
+			}
+			project(remove, 0)
+			project(unchanged, 0) // No new snapshot was needed when this input originally ran.
+			project(old, 0)       // A frozen/retried older request must not resurrect its value.
+			project(nil, 0)       // Missing keys do not request any update or deletion.
+			compact("after-remove")
+			project(remove, 0)
+			project(old, 0)
+			project(atoms("queued-before-removal", "stale queued value", false), 0)
+			restored := project(atoms("new", "current board contents", false), 1)
+			json.Unmarshal(restored[0].Extra["data"], &data)
+			if data["reason"] != "restored" || data["update_format"] != "snapshot" {
+				t.Fatal(data)
+			}
+			project(remove, 0) // An old removal retry must not delete a newer explicit value.
+			compact("after-restore")
+			rehydrated := project(unchanged, 1)
+			if !strings.Contains(string(rehydrated[0].Message), "current board contents") || strings.Contains(string(rehydrated[0].Message), "retired board contents") {
+				t.Fatalf("stale rehydration: %s", rehydrated[0].Message)
+			}
+		})
+	}
+}
+
+func TestApplicationContextRevocationWithoutVisibleBaseline(t *testing.T) {
+	remove := serverapi.ApplicationAttachmentAtoms(json.RawMessage(`{"command_id":"remove","context_attachments":[{"id":"board","label":"Board","content":"","action":"remove"}]}`))
+	records, err := projector.Project(remove, sessions.History{})
+	if err != nil || len(records) != 1 {
+		t.Fatalf("remove=%+v err=%v", records, err)
+	}
+	history := sessions.History{Entries: records, ActiveBranch: records[0].ID}
+	if next, err := projector.Project(remove, history); err != nil || len(next) != 0 {
+		t.Fatalf("repeated removal=%+v err=%v", next, err)
+	}
+	fresh := serverapi.ApplicationAttachmentAtoms(json.RawMessage(`{"command_id":"new","context_attachments":[{"id":"board","label":"Board","content":"new value","update_format":"snapshot","action":"restore"}]}`))
+	if next, err := projector.Project(fresh, history); err != nil || len(next) != 1 || !strings.Contains(string(next[0].Message), "new value") {
+		t.Fatalf("restore=%+v err=%v", next, err)
+	}
 }

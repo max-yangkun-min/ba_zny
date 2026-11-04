@@ -19,8 +19,13 @@ export function contextSummary(content: string, details: string, limit = 32 * 10
 }
 // Both normal sends and native answers use the complete serialized request
 // budget. External material stays intact; only our queryable summaries shrink.
-export function fitContextSummaries(attachments: ContextAttachment[], eventsThrough?: number) {
-  const result = attachments.map(item => ({ ...item }));
+export function prepareContextAttachments(attachments: ContextAttachment[] = [], eventsThrough?: number) {
+  // Retired application Contexts must be revoked explicitly; omitting them
+  // would leave their frozen snapshots available to BA continuations.
+  const result: ContextAttachment[] = [
+    ...attachments.filter(item => item.id !== 'pa:whiteboard').map(item => ({ ...item })),
+    { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' },
+  ];
   let size = Buffer.byteLength(JSON.stringify(result));
   while (size > 256 * 1024) {
     const summaries = result.filter(item => ['pa:current-matters', 'pa:ui-events'].includes(item.id) && Buffer.byteLength(item.content) > 1024);

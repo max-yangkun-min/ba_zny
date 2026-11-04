@@ -546,7 +546,7 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
   try {
     const main = s.store.main('alice');
     const attachments = [{ id: 'receipt', label: '报告', content: '当时的完整结果', data: { status: 'succeeded' } }];
-    const expectedContexts=[...attachments, s.store.memory.context('alice'), interfaceContext(s.store, 'alice', {}), s.engine.goals.context('alice')];
+    const expectedContexts=[...attachments, s.store.memory.context('alice'), interfaceContext(s.store, 'alice', {}), s.engine.goals.context('alice'), { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }];
     const commandId = s.store.command('alice', main.id, 'result', { content: '任务已完成', contextAttachments: attachments });
     expectedContexts.splice(attachments.length,0,inputTimeContext('Asia/Shanghai',s.store.get<{created_at:string}>('SELECT created_at FROM commands WHERE id=?',commandId)!.created_at));
     let prepareCount = 0; let sent = 0; const requests: any[] = [];
@@ -569,7 +569,7 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
     s.engine.blade.ensureConfiguration = async () => true;
     await assert.rejects(() => (s.engine as any).process(main), /待确认/);
     s.engine.delegation.delegate('alice',{title:'重试前另行安排的工作',instruction:'后续工作'});
-    assert.notDeepEqual(s.engine.goals.context('alice'),expectedContexts.at(-1));
+    assert.notDeepEqual(s.engine.goals.context('alice'),expectedContexts.find(item => item.id === 'pa:current-matters'));
     const restarted = new Engine(s.store, testConfig({ publicUrl: "http://localhost:5173", dataDir: s.store.directory })); restarted.wake = () => {};
     restarted.blade.connect = (async () => session) as any;
     restarted.blade.ensureProvider = async () => {};

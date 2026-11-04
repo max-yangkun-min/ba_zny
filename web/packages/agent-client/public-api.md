@@ -702,6 +702,7 @@ contentPreview: (content: MessageContent, maxLen?: number) => string
 ## `ContextAttachment` (interface)
 
 ```ts
+action: "remove" | "restore" | undefined
 content: string
 data: Record<string, unknown> | null | undefined
 files: { name: string; session_id?: string; path?: string; }[] | undefined
@@ -1076,6 +1077,7 @@ export type PhoneState = "enabled" | "offline" | "idle"
 ## `PluginFileOpener` (interface)
 
 ```ts
+default: boolean | undefined
 extensions: string[]
 id: string
 label: string

@@ -788,3 +788,51 @@ func TestSteerAttachmentsSurviveForcedCompaction(t *testing.T) {
 		t.Fatalf("attachment lost after compaction: summaries=%d chats=%d retry=%s", model.summaryCalls, model.chatCalls, retry)
 	}
 }
+
+func TestSteerContextRevocationSurvivesForcedCompaction(t *testing.T) {
+	engine, queue, workspace, _ := childRunFixture(t, false)
+	service := engine.Server.(childServer)
+	service.spec.CompactionRatio = 0.75
+	service.spec.Provider.ContextWindow = 128000
+	service.atoms = serverapi.ApplicationAttachmentAtoms(json.RawMessage(`{"client_request_id":"original","context_attachments":[{"id":"board","label":"Board","content":"retired-board-content","update_format":"diff"}]}`))
+	engine.Server = service
+	model := &overflowThenSummaryModel{}
+	engine.Model = model
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "remove-compact", Kind: "start", Input: &runner.ChatInput{ClientRequestID: "original", Message: json.RawMessage(`"start work"`)}})
+	_, err := queue.SendCommand(ctx, "s1", runner.Command{ID: "remove-input", Kind: "AppendInput", Payload: json.RawMessage(`{"run_id":"remove-compact","client_request_id":"remove-request","message":"continue without board","context_attachments":[{"id":"board","label":"Board","content":"","action":"remove"}]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = engine.Run(ctx, claim); err != nil {
+		t.Fatal(err)
+	}
+	retry, _ := json.Marshal(model.retry)
+	if model.summaryCalls != 1 || model.chatCalls != 2 || !strings.Contains(string(retry), "has been removed") {
+		t.Fatalf("revocation lost: summaries=%d chats=%d retry=%s", model.summaryCalls, model.chatCalls, retry)
+	}
+	history, err := sessions.ReadHistoryAt(workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed, published := 0, 0
+	for _, entry := range history.Entries {
+		if entry.Kind != "context" {
+			continue
+		}
+		var source, data map[string]any
+		json.Unmarshal(entry.Extra["source"], &source)
+		json.Unmarshal(entry.Extra["data"], &data)
+		if source["key"] == "board" {
+			if data["action"] == "removed" {
+				removed++
+			} else {
+				published++
+			}
+		}
+	}
+	if removed != 1 || published != 1 {
+		t.Fatalf("removed=%d published=%d", removed, published)
+	}
+}

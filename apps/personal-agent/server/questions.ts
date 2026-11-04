@@ -1,5 +1,5 @@
 import { interfaceContext } from './interface-context.js';
-import { fitContextSummaries } from './context-summary.js';
+import { prepareContextAttachments } from './context-summary.js';
 import type { ModSelection } from '../shared/mod.js';
 import { formatAskUserAnswer, parseAskUserQuestion, type ContextAttachment, type AgentSession, type AskUserAnswerData, type SessionState } from '@blade-hq/agent-client';
 import type { MessageOperationTarget } from '../shared/device.js';
@@ -225,7 +225,7 @@ export class QuestionBridge {
     const key = `${conversation.id}:${payload.toolCallId}`;
     // SDK askAnswers is optimistic until send resolves. Do not persist it as an accepted answer mid-request.
     if (conversation.role === 'main') this.store.uiEvents.attach(command, payload);
-    if (payload.contextAttachments) payload.contextAttachments = fitContextSummaries(payload.contextAttachments, payload.uiEventsThrough);
+    payload.contextAttachments = prepareContextAttachments(payload.contextAttachments, payload.uiEventsThrough);
     this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
     this.sending.add(key);
     this.store.run("UPDATE commands SET status='uncertain',error=NULL WHERE id=?", command.id);

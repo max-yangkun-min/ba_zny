@@ -95,3 +95,22 @@ func TestPreparedHeadlessInput(t *testing.T) {
 		t.Fatal("non-boolean headless accepted")
 	}
 }
+
+func TestPreparedContextRevocation(t *testing.T) {
+	for _, tc := range []struct {
+		content string
+		valid   bool
+	}{
+		{`{"id":"board","label":"Board","content":"","action":"remove"}`, true},
+		{`{"id":"board","label":"Board","content":"old","action":"remove"}`, false},
+		{`{"id":"board","label":"Board","content":"","action":"remove","update_format":"diff"}`, false},
+		{`{"id":"board","label":"Board","content":"","action":"remove","data":{}}`, false},
+		{`{"id":"board","label":"Board","content":""}`, false},
+		{`{"id":"board","label":"Board","action":"remove"}`, false},
+	} {
+		_, err := normalizePreparedOptions(json.RawMessage(`{"context_attachments":[` + tc.content + `]}`))
+		if (err == nil) != tc.valid {
+			t.Fatalf("%s: valid=%v err=%v", tc.content, tc.valid, err)
+		}
+	}
+}

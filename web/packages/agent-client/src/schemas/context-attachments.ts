@@ -3,6 +3,8 @@ export interface ContextAttachment {
   id: string
   label: string
   content: string
+  /** Explicitly remove or restore a named Context. Ordinary updates cannot revive a removed source. */
+  action?: "remove" | "restore"
   /** Project plain text as a named session Context; the producer supplies full state. */
   update_format?: "snapshot" | "diff"
   data?: Record<string, unknown> | null
@@ -16,7 +18,10 @@ export function snapshotContextAttachments(value: ContextAttachment[]): ContextA
   const ids = new Set<string>()
   const validText = (text: unknown, limit: number): text is string => typeof text === "string" && [...text].length > 0 && [...text].length <= limit
   for (const item of snapshot) {
-    if (!item || !validText(item.id, 128) || !validText(item.label, 512) || !validText(item.content, 64000) || ids.has(item.id)) throw new Error("附加资料格式错误或 ID 重复")
+    if (!item || !validText(item.id, 128) || !validText(item.label, 512) || (item.action !== "remove" && !validText(item.content, 64000)) || ids.has(item.id)) throw new Error("附加资料格式错误或 ID 重复")
+    if (item.action != null && item.action !== "remove" && item.action !== "restore") throw new Error("资料操作无效")
+    if (item.action === "restore" && item.update_format === undefined) throw new Error("恢复会话资料需要提供完整快照的更新格式")
+    if (item.action === "remove" && (item.content !== "" || item.data != null || (item.files?.length ?? 0) > 0 || item.update_format !== undefined)) throw new Error("撤销资料不能同时提供正文、数据、文件或更新格式")
     ids.add(item.id)
     if (item.update_format !== undefined && item.update_format !== "snapshot" && item.update_format !== "diff") throw new Error("资料更新格式无效")
     if (item.data != null && (typeof item.data !== "object" || Array.isArray(item.data))) throw new Error("资料数据必须是 JSON 对象")

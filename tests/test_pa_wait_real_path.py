@@ -19,10 +19,28 @@ pytestmark = [pytest.mark.process, pytest.mark.asyncio]
 
 
 async def test_pa_event_releases_native_wait(tmp_path, replay_public_binary):  # noqa: F811
+    await run_pa_path(tmp_path, replay_public_binary, 'pa-wait-real-path.ts')
+
+
+async def test_pa_context_revocation_real_path(tmp_path, replay_public_binary):  # noqa: F811
+    await run_pa_path(tmp_path, replay_public_binary, 'pa-context-revocation-real-path.ts', seed_board=True)
+
+
+async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False):
     root = Path(__file__).parents[1]
     manager = SessionManager(tmp_path / 'workspace')
     bind_offline_history(manager)
     manager.create_session('pa-wait01', 'PA wait', user_id='u')
+    if seed_board:
+        # Existing PA sessions retain a whiteboard snapshot from before its removal.
+        manager.history_store('pa-wait01').append({
+            "kind": "context", "id": "legacy-board",
+            "source": {"kind": "application-text", "key": "pa:whiteboard", "form": "snapshot", "version": 1},
+            "data": {"action": "published", "contribution_name": "application-text:pa:whiteboard",
+                     "order": 57, "revision": "legacy", "full_content": "retired-whiteboard-value",
+                     "display": {"title": "Whiteboard"}, "update_format": "snapshot"},
+            "message": {"role": "user", "content": "retired-whiteboard-value"},
+        })
     SessionMessageQueueStore(manager.workspace / '.sessions.db')
     service_auth.configure(manager.workspace)
     service_auth._load_or_create_key()
@@ -36,7 +54,7 @@ async def test_pa_event_releases_native_wait(tmp_path, replay_public_binary):  #
     try:
         for name, command, extra in [
             ('worker', [sys.executable, '-m', 'tests._helpers.session_topology_worker', str(manager.workspace), str(ready), str(port)], {}),
-            ('go', [str(replay_public_binary), '-test.run=^TestReplayPublicFixtureServer$', '-test.v'], {
+            ('go', [str(public_binary), '-test.run=^TestReplayPublicFixtureServer$', '-test.v'], {
                 'BLADE_REPLAY_WORKSPACE': str(manager.workspace), 'BLADE_REPLAY_PYTHON_URL': url,
                 'BLADE_REPLAY_READY': str(ready), 'BLADE_TOPOLOGY_WORKERS': url, 'BLADE_PA_WAIT_FIXTURE': '1',
             }),
@@ -53,7 +71,7 @@ async def test_pa_event_releases_native_wait(tmp_path, replay_public_binary):  #
                     except httpx.HTTPError:
                         pass
                     await asyncio.sleep(.02)
-        command = [str(root / 'apps/personal-agent/node_modules/.bin/tsx'), 'tests/pa-wait-real-path.ts', json.loads(ready.read_text())['socket'], str(tmp_path / 'pa'), str(manager.workspace)]
+        command = [str(root / 'apps/personal-agent/node_modules/.bin/tsx'), f'tests/{script}', json.loads(ready.read_text())['socket'], str(tmp_path / 'pa'), str(manager.workspace)]
         node = await asyncio.create_subprocess_exec(*command, cwd=root / 'apps/personal-agent', stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         processes.append(node)
         stdout, stderr = await asyncio.wait_for(node.communicate(), 90)

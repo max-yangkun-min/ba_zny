@@ -18,6 +18,7 @@ type preparedQueueOptions struct {
 	Attachments      []queueContextAttachment `json:"context_attachments"`
 }
 type queueContextAttachment struct {
+	Action       *string            `json:"action"`
 	UpdateFormat *string            `json:"update_format"`
 	ID           string             `json:"id"`
 	Label        string             `json:"label"`
@@ -84,14 +85,26 @@ func normalizePreparedOptions(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	seen := map[string]bool{}
 	for n, a := range typed.Attachments {
-		if !textWithin(a.ID, 1, 128) || !textWithin(a.Label, 1, 512) || !textWithin(a.Content, 1, 64000) || seen[a.ID] || len(a.Files) > 20 {
+		if !textWithin(a.ID, 1, 128) || !textWithin(a.Label, 1, 512) || ((a.Action == nil || *a.Action != "remove") && !textWithin(a.Content, 1, 64000)) || seen[a.ID] || len(a.Files) > 20 {
 			return nil, invalid
 		}
 		if a.UpdateFormat != nil && *a.UpdateFormat != "snapshot" && *a.UpdateFormat != "diff" {
 			return nil, invalid
 		}
+		if a.Action != nil && *a.Action == "remove" && (a.Content != "" || a.Data != nil || len(a.Files) != 0 || a.UpdateFormat != nil) {
+			return nil, invalid
+		}
+		if a.Action != nil && (*a.Action != "remove" && *a.Action != "restore" || *a.Action == "restore" && a.UpdateFormat == nil) {
+			return nil, invalid
+		}
 		seen[a.ID] = true
 		item := values["context_attachments"].([]any)[n].(map[string]any)
+		if _, ok := item["content"].(string); !ok {
+			return nil, invalid
+		}
+		if item["action"] == nil {
+			delete(item, "action")
+		}
 		if item["update_format"] == nil {
 			delete(item, "update_format")
 		}

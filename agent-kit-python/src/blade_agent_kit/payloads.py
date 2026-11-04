@@ -35,6 +35,17 @@ class TopicAssetRefPayload(TypedDict):
     path: str
 
 
+class ContextAttachmentPayload(TypedDict):
+    """Remove with action="remove"/empty content; restore with action="restore" and a snapshot."""
+    id: str
+    label: str
+    content: str
+    action: NotRequired[Literal["remove", "restore"]]
+    update_format: NotRequired[Literal["snapshot", "diff"]]
+    data: NotRequired[dict[str, Any] | None]
+    files: NotRequired[list[dict[str, str]]]
+
+
 class ChatSendPayload(TypedDict):
     session_id: str
     message: str | list[dict[str, Any]]
@@ -48,7 +59,7 @@ class ChatSendPayload(TypedDict):
     replay_decision: NotRequired[Literal["keep_replay", "continue_replay"]]
     runtime_env: NotRequired[dict[str, str]]
     app_context: NotRequired[dict[str, Any]]
-    context_attachments: NotRequired[list[dict[str, Any]]]
+    context_attachments: NotRequired[list[ContextAttachmentPayload]]
     refs: NotRequired[list[PluginRefPayload | SkillRefPayload]]
     topic_asset_refs: NotRequired[list[TopicAssetRefPayload]]
 

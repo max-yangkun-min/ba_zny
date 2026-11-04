@@ -137,7 +137,7 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
     s.store.run("UPDATE activity_runs SET status='completed'");
     s.store.command('alice', main.id, 'user', { content: '新消息' });
     await (s.engine as any).process(main);
-    assert.deepEqual(requests.at(-1).options, { mode: 'executing', queueWhenRunning: false, model: 'fast', thinkingOverride: false, contextAttachments: [requests.at(-1).options.contextAttachments.find((item:{id:string})=>item.id==='pa:input-time'), s.store.memory.context('alice'), interfaceContext(s.store, 'alice', {}), s.engine.goals.context('alice')] });
+    assert.deepEqual(requests.at(-1).options, { mode: 'executing', queueWhenRunning: false, model: 'fast', thinkingOverride: false, contextAttachments: [requests.at(-1).options.contextAttachments.find((item:{id:string})=>item.id==='pa:input-time'), s.store.memory.context('alice'), interfaceContext(s.store, 'alice', {}), s.engine.goals.context('alice'), { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }] });
   } finally { s.close(); }
 });
 

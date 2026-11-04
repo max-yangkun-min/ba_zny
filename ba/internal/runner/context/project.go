@@ -41,12 +41,28 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 	usable := map[string]string{}
 	retaining := map[string]bool{}
 	baselines := map[string]visible{}
+	latest := map[string]visible{}
+	latestPosition := map[string]int{}
+	requestPosition := map[string]int{}
+	applicationSources := map[string]bool{}
 	for _, atom := range atoms {
+		if atom.Value != nil && atom.Value.Source["kind"] == "application-text" {
+			applicationSources[identity(atom.Value.Source)] = true
+		}
 		if atom.Status == "unavailable" && atom.RetainedValue == nil && atom.UnavailableRetention == "baseline" {
 			retaining[atom.Name] = true
 		}
 	}
-	for _, entry := range history.ActiveBranchEntries() {
+	for position, entry := range history.ActiveBranchEntries() {
+		var requestID string
+		if len(applicationSources) > 0 {
+			_ = json.Unmarshal(entry.Extra["client_request_id"], &requestID)
+		}
+		if requestID != "" {
+			if _, seen := requestPosition[requestID]; !seen {
+				requestPosition[requestID] = position
+			}
+		}
 		if entry.Kind != "context" {
 			continue
 		}
@@ -55,6 +71,19 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 			continue
 		}
 		identities[identity(source)] = true
+		if applicationSources[identity(source)] {
+			var data map[string]any
+			if json.Unmarshal(entry.Extra["data"], &data) == nil {
+				name, _ := data["contribution_name"].(string)
+				latest[name] = visible{entry, source, data}
+				latestPosition[name] = position
+				if requestID := applicationRequest(source); requestID != "" {
+					if _, seen := requestPosition[requestID]; !seen {
+						requestPosition[requestID] = position
+					}
+				}
+			}
+		}
 		if len(retaining) > 0 {
 			var data map[string]any
 			if json.Unmarshal(entry.Extra["data"], &data) == nil {
@@ -102,6 +131,35 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 	published := map[string]bool{}
 	for _, atom := range atoms {
 		prior, hasPrior := current[atom.Name]
+		application := atom.Value != nil && atom.Value.Source["kind"] == "application-text"
+		if application {
+			stored, exists := latest[atom.Name]
+			requestID := applicationRequest(atom.Value.Source)
+			position, replayed := requestPosition[requestID]
+			// A frozen input can predate a later update/removal from a supplement.
+			// Keep the latest durable state, even when compaction hid both records.
+			stale := exists && replayed && position < latestPosition[atom.Name] && requestID != applicationRequest(stored.source)
+			inputData, _ := atom.Value.Source["data"].(map[string]any)
+			// Ordinary updates, including old queued snapshots, cannot reactivate
+			// a retired source. Re-enabling it requires explicit action:restore.
+			retired := stored.data["action"] == "removed" && atom.Status == "present" && inputData["restore"] != true
+			if exists && (stale || retired) {
+				atom.Value = &serverapi.ContextValue{Source: stored.source, Content: stored.data["full_content"]}
+				atom.Value.Display, _ = stored.data["display"].(map[string]any)
+				atom.Status = "present"
+				if stored.data["action"] == "removed" {
+					atom.Status = "absent"
+				}
+			}
+			if !hasPrior && (atom.Status == "absent" || exists && stored.data["action"] == "removed") {
+				// Removal is durable even if there is no model-visible baseline.
+				prior, hasPrior = stored, exists
+				if !hasPrior {
+					prior = visible{source: atom.Value.Source, data: map[string]any{"display": atom.Value.Display}}
+					hasPrior = true
+				}
+			}
+		}
 		value := atom.Value
 		if atom.Status == "unavailable" {
 			if hasPrior {
@@ -120,17 +178,22 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 			if !hasPrior || prior.data["action"] == "removed" {
 				continue
 			}
-			content := fmt.Sprintf(removedTemplate, prior.source["kind"], prior.source["key"])
-			revision, err := Revision(prior.source, content)
+			source := prior.source
+			display := prior.data["display"]
+			if application {
+				source, display = atom.Value.Source, atom.Value.Display
+			}
+			content := fmt.Sprintf(removedTemplate, source["kind"], source["key"])
+			revision, err := Revision(source, content)
 			if err != nil {
 				return nil, err
 			}
-			record, err := newRecord(atom, prior.source, prior.data["display"], "removed", "removed", revision, content, prior.entry.ID, nil, "snapshot", "")
+			record, err := newRecord(atom, source, display, "removed", "removed", revision, content, prior.entry.ID, nil, "snapshot", "")
 			if err != nil {
 				return nil, err
 			}
 			records = append(records, record)
-			current[atom.Name] = visible{record, prior.source, map[string]any{"action": "removed", "revision": revision}}
+			current[atom.Name] = visible{record, source, map[string]any{"action": "removed", "revision": revision}}
 			continue
 		}
 		if value == nil {
@@ -288,4 +351,11 @@ func unifiedDiff(previous, current string, source map[string]any, fromRevision, 
 	}
 	patch, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{A: lines(previous), B: lines(current), FromFile: label + "@" + fromRevision, ToFile: label + "@" + toRevision, Context: 2})
 	return strings.TrimSuffix(patch, "\n"), err
+}
+
+// Application input identity is metadata, excluded from the content revision.
+func applicationRequest(source map[string]any) string {
+	data, _ := source["data"].(map[string]any)
+	request, _ := data["input_request_id"].(string)
+	return request
 }

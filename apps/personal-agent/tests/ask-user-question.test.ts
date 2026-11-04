@@ -715,8 +715,8 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
         source.session.sendPrepared = async request => { sentContext = request.options.contextAttachments; source.state.status = 'running'; source.state.isStreaming = true; return { status: 'accepted', requestId: request.requestId }; };
       }
       await s.process(source);
-      if (native) assert.deepEqual(source.calls[0].options.contextAttachments?.filter((c:ContextAttachment)=>c.id!=='pa:ui-events'), context);
-      else { await s.process(source); assert.deepEqual(sentContext?.filter(c=>c.id!=='pa:current-matters' && c.id!=='pa:ui-events'), context.filter((c:ContextAttachment)=>c.id!=='pa:current-matters')); assert.match(sentContext!.find(c=>c.id==='pa:current-matters')!.content,new RegExp(delegated.id)); }
+      if (native) assert.deepEqual(source.calls[0].options.contextAttachments?.filter((c:ContextAttachment)=>c.id!=='pa:ui-events'), [...context, { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }]);
+      else { await s.process(source); assert.deepEqual(sentContext?.filter(c=>c.id!=='pa:current-matters' && c.id!=='pa:ui-events'), [...context.filter((c:ContextAttachment)=>c.id!=='pa:current-matters'), { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }]); assert.match(sentContext!.find(c=>c.id==='pa:current-matters')!.content,new RegExp(delegated.id)); }
       assert.equal(s.store.message('alice', reply.messageId).reply_to, card.id);
       assert.equal((await s.caller().question({ messageId: card.id }))?.status, 'answered');
     } finally { s.close(); }

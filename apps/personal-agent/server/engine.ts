@@ -1,5 +1,5 @@
 import { interfaceContext, INTERFACE_CONTEXT_ID } from './interface-context.js';
-import { fitContextSummaries } from './context-summary.js';
+import { prepareContextAttachments } from './context-summary.js';
 import { MOD_CONTEXT_ID } from '../shared/mod.js';
 import { inputTimeContext, INPUT_TIME_CONTEXT_ID } from './input-time.js';
 import { mergeBackgroundInputs } from './background-input.js';
@@ -321,7 +321,7 @@ export class Engine {
       }
       if (conversation.role === 'main') payload.contextAttachments = [...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:current-matters'), this.goals.context(conversation.owner)];
       if (conversation.role === 'main') this.store.uiEvents.attach(command, payload);
-      if (payload.contextAttachments) payload.contextAttachments = fitContextSummaries(payload.contextAttachments, payload.uiEventsThrough);
+      payload.contextAttachments = prepareContextAttachments(payload.contextAttachments, payload.uiEventsThrough);
       try {
         payload.prepared = session.prepareSend(content, { mode: 'executing', queueWhenRunning: !directInput || !(command.kind === 'user' || conversation.task_id && command.kind === 'instruction'), ...(conversation.task_id ? { headless: true } : {}), ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
       } catch (error) {

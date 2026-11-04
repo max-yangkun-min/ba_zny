@@ -475,3 +475,18 @@ it("keeps the BA submitted result independently of the message window for live a
   expect(restored.getState().lastRun).toBeNull()
   live.dispose(); restored.dispose()
 })
+
+it("freezes explicit Context revocations and preserves them in stream and history", async () => {
+  const { snapshotContextAttachments } = await import("../src/schemas/context-attachments")
+  const { projectHistory, ClientProjectionBuilder } = await import("../src/shared/projection")
+  const revoked = { id: "board", label: "Board", content: "", action: "remove" as "remove" | "restore" }
+  const request = new AgentSession("s1", makeRuntime(), "connected").prepareSend("continue", { contextAttachments: [revoked] })
+  revoked.action = "restore"
+  expect(request.options.contextAttachments).toEqual([{ ...revoked, action: "remove" as "remove" | "restore" }])
+  expect(() => snapshotContextAttachments([{ ...revoked, action: "remove" as "remove" | "restore", content: "stale value" }])).toThrow()
+  const attachments = request.options.contextAttachments
+  const historical = projectHistory([{ id: "input", kind: "message", message: { role: "user", content: "continue", context_attachments: attachments } }])
+  const live = new ClientProjectionBuilder().processBatch([{ type: "user:message", payload: { entry_id: "input", content: "continue", context_attachments: attachments } }])
+  expect(historical[0].context_attachments).toEqual(attachments)
+  expect(live.filter(update => update.kind === "upsert")[0].turn.context_attachments).toEqual(attachments)
+})

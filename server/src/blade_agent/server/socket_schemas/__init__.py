@@ -58,10 +58,22 @@ class ContextAttachment(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str = Field(min_length=1, max_length=128)
     label: str = Field(min_length=1, max_length=512)
-    content: str = Field(min_length=1, max_length=64000)
+    content: str = Field(max_length=64000)
+    action: Literal["remove", "restore"] | None = None
     update_format: Literal["snapshot", "diff"] | None = None
     data: dict[str, Any] | None = None
     files: list[ContextAttachmentFile] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def context_operation(self) -> "ContextAttachment":
+        if self.action == "remove":
+            if self.content or self.data is not None or self.files or self.update_format is not None:
+                raise ValueError("撤销资料不能同时提供正文、数据、文件或更新格式")
+        elif not self.content:
+            raise ValueError("资料正文不能为空")
+        if self.action == "restore" and self.update_format is None:
+            raise ValueError("恢复会话资料需要提供完整快照的更新格式")
+        return self
 
 
 class MessageContext(BaseModel):

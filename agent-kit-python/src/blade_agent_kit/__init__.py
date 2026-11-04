@@ -16,6 +16,7 @@ from blade_agent_kit.models import (
 )
 from blade_agent_kit.payloads import (
     ChatSendPayload,
+    ContextAttachmentPayload,
     CreateSessionPayload,
     UpdateSessionConfigurationPayload,
     SessionSkillFilePayload,
@@ -38,6 +39,7 @@ __all__ = [
     "BladeChatError",
     "ChatEnd",
     "ChatSendPayload",
+    "ContextAttachmentPayload",
     "Checkpoints",
     "CreateSessionPayload",
     "UpdateSessionConfigurationPayload",

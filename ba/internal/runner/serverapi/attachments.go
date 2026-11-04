@@ -28,9 +28,10 @@ func attachmentAtom(input json.RawMessage) Atom {
 	for _, item := range value.Attachments {
 		var a struct {
 			UpdateFormat string `json:"update_format"`
+			Action       string `json:"action"`
 		}
 		_ = json.Unmarshal(item, &a)
-		if a.UpdateFormat == "" {
+		if a.UpdateFormat == "" && a.Action != "remove" {
 			legacy = append(legacy, item)
 		}
 	}
@@ -61,11 +62,14 @@ func attachmentAtom(input json.RawMessage) Atom {
 // Full snapshots are supplied on each turn; Project computes the model delta.
 func textAttachmentAtoms(input json.RawMessage) []Atom {
 	var value struct {
+		RequestID   string `json:"client_request_id"`
+		CommandID   string `json:"command_id"`
 		Attachments []struct {
 			ID           string          `json:"id"`
 			Label        string          `json:"label"`
 			Content      string          `json:"content"`
 			UpdateFormat string          `json:"update_format"`
+			Action       string          `json:"action"`
 			Data         json.RawMessage `json:"data"`
 			Files        json.RawMessage `json:"files"`
 		} `json:"context_attachments"`
@@ -73,9 +77,12 @@ func textAttachmentAtoms(input json.RawMessage) []Atom {
 	if json.Unmarshal(input, &value) != nil {
 		return nil
 	}
+	if value.RequestID == "" {
+		value.RequestID = value.CommandID
+	}
 	var atoms []Atom
 	for _, a := range value.Attachments {
-		if a.UpdateFormat != "snapshot" && a.UpdateFormat != "diff" {
+		if a.Action != "remove" && a.UpdateFormat != "snapshot" && a.UpdateFormat != "diff" {
 			continue
 		}
 		content := a.Content
@@ -87,7 +94,11 @@ func textAttachmentAtoms(input json.RawMessage) []Atom {
 			}{a.Data, a.Files})
 			content += "\n\n附加数据与文件：\n" + string(extra)
 		}
-		atoms = append(atoms, Atom{Name: "application-text:" + a.ID, Order: 57, Status: "present", UpdateFormat: a.UpdateFormat, InjectionPolicy: "refresh", Value: &ContextValue{Content: content, Source: map[string]any{"kind": "application-text", "key": a.ID, "form": "snapshot", "version": 1}, Display: map[string]any{"title": a.Label}}})
+		status := "present"
+		if a.Action == "remove" {
+			status = "absent"
+		}
+		atoms = append(atoms, Atom{Name: "application-text:" + a.ID, Order: 57, Status: status, UpdateFormat: a.UpdateFormat, InjectionPolicy: "refresh", Value: &ContextValue{Content: content, Source: map[string]any{"kind": "application-text", "key": a.ID, "form": "snapshot", "version": 1, "data": map[string]any{"input_request_id": value.RequestID, "restore": a.Action == "restore"}}, Display: map[string]any{"title": a.Label}}})
 	}
 	return atoms
 }

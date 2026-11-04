@@ -11,7 +11,7 @@ import { createRouter } from '../server/router.js';
 import { dueSchedules } from '../server/schedules.js';
 import { testConfig, toolSource } from './support.js';
 import { conversationTools } from '../server/tools.js';
-import { fitContextSummaries } from '../server/context-summary.js';
+import { prepareContextAttachments } from '../server/context-summary.js';
 import { planPushes } from '../server/push-delivery.js';
 import { inputTimeContext } from '../server/input-time.js';
 
@@ -43,10 +43,10 @@ test('大目标与大操作记录不会卡住输入，完整操作可分页查�
         messageId: `m${i}`, senderId: 'sender', content: 'a'.repeat(49500), origin: 'live' as const, occurredAtMs: 0, observedAtMs: 0, type: 'message', mentionsMe: false, raw: {} } })), 3000)[0].contextAttachments;
     const combined = [...external, matters, events];
     assert.throws(() => snapshotContextAttachments(combined), /256 KiB/);
-    const fitted = fitContextSummaries(combined, payload.uiEventsThrough);
+    const fitted = prepareContextAttachments(combined, payload.uiEventsThrough);
     assert.doesNotThrow(() => snapshotContextAttachments(fitted));
     assert.deepEqual(fitted[0], external[0], '外部事件保持完整');
-    assert.deepEqual(fitContextSummaries(fitted, payload.uiEventsThrough), fitted, '重试保持相同资料');
+    assert.deepEqual(prepareContextAttachments(fitted, payload.uiEventsThrough), fitted, '重试保持相同资料');
     assert.match(matters.content, /部分摘要.*完整目标目录/s);
     assert.match(events.content, /本批共 2 条界面操作/);
     assert.equal(payload.uiEventsThrough, 2);
