@@ -3,16 +3,31 @@ import { createTRPCClient, httpBatchLink, httpSubscriptionLink, splitLink } from
 import type { AppRouter } from '../server/router';
 
 let identityGeneration = 0;
+let requestAccount: string | undefined;
+export function setRequestAccount(id: string) { requestAccount = id; }
+export function announceAccountSwitch() {
+  try { localStorage.setItem('pa.account-switch',crypto.randomUUID()); } catch { /* The request identity check also protects documents without shared storage. */ }
+  window.location.reload();
+}
 const sessionFetch: typeof fetch = async (input, init) => {
   const generation = identityGeneration;
-  const response = await fetch(input, init);
+  const expectedAccount = requestAccount;
+  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+  if (expectedAccount) headers.set('X-PA-Account',expectedAccount);
+  const response = await fetch(input, {...init,headers});
+  const actualAccount = response.headers.get('X-PA-Account');
+  if (expectedAccount && actualAccount && expectedAccount !== actualAccount) {
+    window.location.reload();
+    throw new Error('账号已切换，正在重新打开');
+  }
   // A delayed request from before login/logout must not clear the new identity.
-  if (response.ok && (input === '/api/auth/complete' || input === '/api/auth/logout')) identityGeneration++;
+  if (response.ok && (input === '/api/auth/complete' || input === '/api/auth/logout' || input === '/api/accounts/switch')) identityGeneration++;
+  if (response.ok && input === '/api/auth/logout') requestAccount = undefined;
   if (response.status === 401 && generation === identityGeneration) window.dispatchEvent(new Event('pa:unauthorized'));
   return response;
 };
 export const api = createTRPCClient<AppRouter>({
-  links: [splitLink({ condition: op => op.type === 'subscription', true: httpSubscriptionLink({ url: '/api/trpc' }), false: httpBatchLink({ url: '/api/trpc', fetch: sessionFetch }) })],
+  links: [splitLink({ condition: op => op.type === 'subscription', true: httpSubscriptionLink({ url: () => `/api/trpc?account=${encodeURIComponent(requestAccount ?? '')}` }), false: httpBatchLink({ url: '/api/trpc', fetch: sessionFetch }) })],
 });
 
 export const time = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false });

@@ -97,6 +97,8 @@ const (
 )
 
 var routes = []route{
+	{path: subaccountsPath, methods: []string{http.MethodGet, http.MethodPost}},
+	{path: subaccountCredentialPath, methods: []string{http.MethodPost}},
 	{path: browserPath + "health", methods: []string{http.MethodGet}},
 	{path: browserPath + "tabs", methods: []string{http.MethodGet, http.MethodPost}},
 	{path: browserPath + "tabs/{tab_id}", methods: []string{http.MethodDelete}},
@@ -1237,6 +1239,8 @@ func Run(args []string) error {
 			}
 		case userConfigPath:
 			activeRoutes[i].handler = userConfigHandler.Handler()
+		case subaccountsPath, subaccountCredentialPath:
+			activeRoutes[i].handler = subaccountsHandler(authClient, oauthEndpoint)
 		case boardTaskSummaryPath:
 			activeRoutes[i].handler = boardTaskSummaryHandler.Handler()
 		case effectiveConfigPath:

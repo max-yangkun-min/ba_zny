@@ -113,6 +113,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS user_memory(owner TEXT PRIMARY KEY REFERENCES users(id), body TEXT NOT NULL, revision INTEGER NOT NULL, source_order INTEGER NOT NULL, sources TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_groups(owner TEXT PRIMARY KEY REFERENCES users(id),group_id TEXT NOT NULL UNIQUE);
       CREATE TABLE IF NOT EXISTS logins(id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS subaccounts(parent TEXT NOT NULL REFERENCES users(id), oauth_id TEXT NOT NULL, account_id TEXT NOT NULL UNIQUE REFERENCES users(id), PRIMARY KEY(parent,oauth_id));
       CREATE TABLE IF NOT EXISTS conversations(
         id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), task_id TEXT UNIQUE, title TEXT NOT NULL,
         ba_id TEXT, status TEXT NOT NULL DEFAULT 'created', error TEXT, capability_hash TEXT UNIQUE NOT NULL,
@@ -269,6 +270,8 @@ export class Store {
       -- Retired workspace metadata must not keep foreign keys to active conversations.
       DROP TABLE IF EXISTS workspace_bindings;
     `);
+    const loginColumns = this.db.prepare('PRAGMA table_info(logins)').all() as {name:string}[];
+    if (!loginColumns.some(c => c.name === 'actor')) this.db.exec('ALTER TABLE logins ADD COLUMN actor TEXT REFERENCES users(id)');
     const recoveryColumns=this.db.prepare('PRAGMA table_info(connector_card_requirements)').all() as {name:string}[];
     if(!recoveryColumns.some(c=>c.name==='details')) this.db.exec("ALTER TABLE connector_card_requirements ADD COLUMN details TEXT NOT NULL DEFAULT '{}'");
     const previewColumns = this.db.prepare('PRAGMA table_info(browser_cards)').all() as { name: string }[];
@@ -372,13 +375,16 @@ export class Store {
     this.run(initialize ? 'INSERT OR IGNORE INTO model_settings VALUES(1,?)' : 'INSERT INTO model_settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value', JSON.stringify(settings));
   }
   token(owner: string) { return this.decrypt(this.get<{ token: string }>('SELECT token FROM users WHERE id=?', owner)!.token); }
-  login(owner: string) {
+  login(owner: string, actor = owner) {
     const cookie = randomBytes(32).toString('base64url');
-    this.run('INSERT INTO logins VALUES(?,?,?)', hash(cookie), owner, Date.now() + 30 * 86400_000);
+    this.run('INSERT INTO logins(id,owner,expires,actor) VALUES(?,?,?,?)', hash(cookie), owner, Date.now() + 30 * 86400_000, actor);
     return cookie;
   }
   authenticate(cookie?: string) {
     return cookie ? this.get<{ owner: string }>('SELECT owner FROM logins WHERE id=? AND expires>?', hash(cookie), Date.now())?.owner : undefined;
+  }
+  loginActor(cookie?: string) {
+    return cookie ? this.get<{ actor: string }>('SELECT coalesce(actor,owner) actor FROM logins WHERE id=? AND expires>?',hash(cookie),Date.now())?.actor : undefined;
   }
   createConversation(owner: string, title: string, taskId: string | null = null, role: ConversationRow['role'] = taskId ? 'worker' : 'main') {
     const secret = randomBytes(32).toString('base64url'); const conversationId = id();

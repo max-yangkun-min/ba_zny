@@ -18,12 +18,15 @@ export function useConnectionRecovery() {
       client.removeQueries({ predicate: query => query.queryKey[0] !== 'profile' });
       client.setQueryData(['profile'], { user: null });
     };
+    const switched = (event:StorageEvent) => { if (event.key === 'pa.account-switch') window.location.reload(); };
+    window.addEventListener('storage',switched);
     window.addEventListener('online', recover);
     window.addEventListener('offline', disconnected);
     window.addEventListener('pa:resume', recover);
     window.addEventListener('pa:unauthorized', unauthorized);
     document.addEventListener('visibilitychange', recover);
     return () => {
+      window.removeEventListener('storage',switched);
       window.removeEventListener('online', recover);
       window.removeEventListener('offline', disconnected);
       window.removeEventListener('pa:resume', recover);

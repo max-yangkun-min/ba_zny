@@ -1,3 +1,4 @@
+import { AccountMenu } from './AccountMenu';
 import { EventSubscriptions } from './EventSubscriptions';
 import { ModSwitcher, ModSwitchProvider } from './ModSwitcher';
 import { layoutHasHost } from '../shared/mod-layout';
@@ -27,7 +28,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MessageCircle, Settings, ArrowUp, Plus, X, FileText, ArrowUpRight, Download, Check, Clock3, ChevronDown, LoaderCircle, Reply, Copy, PanelRight, CircleDot, Shapes, Monitor } from 'lucide-react';
 import { Markdown } from './Markdown';
 import { SettingsPanel } from './SettingsPanel'
-import { api, login, request } from './api';
+import { api, login, request, setRequestAccount } from './api';
 import { BrowserCard, BrowserPanel, releaseReloadedBrowserControls } from './Browser';
 import { ConnectorAuthorizationCard } from './ConnectorAuthorizationCard';
 import { createRequestId } from './request-id';
@@ -85,6 +86,7 @@ function AuthenticatedApp() {
 }
 
 function Workspace({ user }: { user: Profile }) {
+  setRequestAccount(user.id);
   useEffect(() => { releaseReloadedBrowserControls(); }, []);
   const client = useQueryClient();
   const [connection, setConnection] = useState('connecting');
@@ -113,6 +115,7 @@ function Workspace({ user }: { user: Profile }) {
   });
   const touch = useMedia('(pointer: coarse)');
   const narrow = useMedia(desktop?.isWindows ? '(max-width:960px)' : '(max-width:700px), (pointer: coarse) and (orientation: landscape) and (max-height:600px)');
+  const mobileNavigation = useMedia('(max-width:700px), (pointer: coarse) and (orientation: landscape) and (max-height:600px)');
   const [page, setPage] = useState<'chat' | 'artifacts' | 'goals'>('chat');
   const [goalsPending, startGoalTransition] = useTransition();
   const recentArtifacts = useQuery({ queryKey: ['artifacts', 'recent'], queryFn: () => api.artifacts.query({ limit: 6 }) });
@@ -595,9 +598,10 @@ function Workspace({ user }: { user: Profile }) {
         {!!recentArtifacts.data?.items.length && <div className="rail-recent" role="group" aria-label="最近生成内容">{recentArtifacts.data.items.map(file => <RecentArtifact key={file.id} file={file} active={activeNav === 'preview' && fullArtifact?.id === file.id} onOpen={() => openArtifact(file)} />)}</div>}
         {recentArtifacts.isError && <button className="icon-button" title="重新加载最近生成内容" aria-label="重新加载最近生成内容" onClick={() => { void recentArtifacts.refetch(); }}><FileText size={20} /></button>}
       </div>
-      <div className="rail-bottom"><DesktopUpdateButton status={localDesktop.data?.updates} /><IconButton title="设置" active={navActive('settings')} onClick={openSettings}><Settings size={22} /></IconButton><button className="user-avatar" title={user.name} aria-label="打开账号设置" onClick={() => setShowSettings(true)}>{user.name.slice(0, 1)}</button></div>
+      <div className="rail-bottom"><DesktopUpdateButton status={localDesktop.data?.updates} /><IconButton title="设置" active={navActive('settings')} onClick={openSettings}><Settings size={22} /></IconButton>{!mobileNavigation && <AccountMenu user={user} />}</div>
     </nav></LayoutSource>
     <nav className="mobile-bottom-nav" aria-label="移动端应用导航">
+      {mobileNavigation && <AccountMenu user={user} />}
       <button type="button" className={navActive('chat') ? 'active' : ''} aria-current={navActive('chat') ? 'page' : undefined} onClick={openChat}><MessageCircle aria-hidden="true" /><span>聊天</span></button>
       <button type="button" className={navActive('artifacts') ? 'active' : ''} aria-current={navActive('artifacts') ? 'page' : undefined} onClick={openArtifacts}><Shapes aria-hidden="true" /><span>生成内容</span></button>
       <button type="button" className={navActive('goals') ? 'active' : ''} aria-current={navActive('goals') ? 'page' : undefined} onClick={openGoals}>{goalsPending ? <LoaderCircle className="spin" aria-hidden="true" /> : <CircleDot aria-hidden="true" />}<span>目标</span></button>

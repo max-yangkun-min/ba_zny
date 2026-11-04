@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 158 个公开声明。
+共 159 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -205,12 +205,15 @@ getContext: () => Record<string, unknown> | Promise<Record<string, unknown>>
 ## `AuthResource` (class)
 
 ```ts
+createSubaccount: (name: string, requestId: string) => Promise<Subaccount>
 exchangeCode: (params: ExchangeCodeParams) => Promise<ExchangeCodeResult>
 getMe: (options?: { signal?: AbortSignal; }) => Promise<UserInfo>
 getProviders: () => Promise<ProvidersResponse>
 login: (options?: LoginOptions) => Promise<LoginResult>
 logout: () => Promise<{ logout_url: string; }>
 logoutToken: () => void
+subaccountCredential: (id: string) => Promise<{ account: Subaccount; access_token: string; }>
+subaccounts: () => Promise<{ items: Subaccount[]; }>
 ```
 
 ## `BladeApiError` (class)
@@ -1615,6 +1618,15 @@ export type SolutionDefinition =
   | { id: string; role?: string }
   /** 自定义 Solution：文本文件路径均相对于 Solution 根目录。 */
   | { files: TextFile[]; role?: string }
+```
+
+## `Subaccount` (interface)
+
+```ts
+avatar_url: string
+id: string
+name: string
+status: string
 ```
 
 ## `TextContentPart` (interface)

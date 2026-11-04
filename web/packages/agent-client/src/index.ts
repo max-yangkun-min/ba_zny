@@ -52,6 +52,7 @@ export type {
 
 export type {
   AuthResource,
+  Subaccount,
   ExchangeCodeParams,
   ExchangeCodeResult,
   ProvidersResponse,

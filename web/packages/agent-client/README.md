@@ -73,6 +73,17 @@ SDK 会固定订阅普通聊天所需的完整实时事件。产品内置 Web �
 > **`baseUrl` 填哪个地址？** 必须是 Blade Agent 后端的地址（形如 `http://<主机>:8020`），只要域名和端口、不带路径。
 > 注意别填成你平时打开的 Blade OS 地址（同主机的 `:80`）—— 那是另一套接口，SDK 连不上。
 
+### 主账号管理子账号
+
+服务端可以使用主账号的 `client.auth.subaccounts()` 列出子账号，使用
+`createSubaccount(name, requestId)` 创建。`requestId` 使用 UUID，同一次创建的
+重试保持原值，防止响应丢失后重复建号。
+
+`subaccountCredential(id)` 由 OAuth 核验父子关系后返回子账号凭据，仅供服务端
+保存和使用，不放进浏览器状态。用返回的凭据创建 `BladeClient`，再通过
+`auth.getMe()` 取得 BA 本地用户 ID；OAuth 子账号 ID 与 BA 用户 ID 不属于同一
+命名空间。子账号共用主账号余额，但其会话、记忆和机器人连接仍使用自身身份。
+
 ### 登录相关
 
 ```ts

@@ -11,6 +11,14 @@ export interface UserInfo {
   is_admin?: boolean
 }
 
+/** Managed execution account; its opaque ID belongs to the identity service. */
+export interface Subaccount {
+  id: string
+  name: string
+  avatar_url: string
+  status: string
+}
+
 export interface ProvidersResponse {
   providers: Array<{
     name: string
@@ -47,6 +55,19 @@ export interface ExchangeCodeResult {
 
 export class AuthResource {
   constructor(private client: BladeClient) {}
+
+  subaccounts(): Promise<{ items: Subaccount[] }> {
+    return this.client.json("GET", "/api/auth/subaccounts")
+  }
+
+  createSubaccount(name: string, requestId: string): Promise<Subaccount> {
+    return this.client.json("POST", "/api/auth/subaccounts", { name, request_id: requestId })
+  }
+
+  /** Server-side only: keep the returned execution credential out of the UI. */
+  subaccountCredential(id: string): Promise<{ account: Subaccount; access_token: string }> {
+    return this.client.json("POST", `/api/auth/subaccounts/${encodeURIComponent(id)}/credential`, {})
+  }
 
   /**
    * 弹窗授权登录（浏览器专用）：弹出后端授权页，用户点击"许可授权"后

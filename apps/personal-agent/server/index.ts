@@ -11,6 +11,7 @@ import { Store } from './store.js';
 import { Engine } from './engine.js';
 import { context, createRouter } from './router.js';
 import { registerAuth } from './auth.js';
+import { registerAccounts } from './accounts.js';
 import { registerDesktop } from './desktop.js';
 import { mimeFor } from './tools.js';
 import { registerFilePreviews } from './file-previews.js';
@@ -28,12 +29,19 @@ export async function createApp(config = loadConfig()) {
   await app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
   app.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'same-origin');
-    if (request.url.startsWith('/api/')) reply.header('Cache-Control', 'no-store');
+    if (request.url.startsWith('/api/')) {
+      reply.header('Cache-Control', 'no-store');
+      const owner = store.authenticate(request.cookies.pa_session);
+      if (owner) reply.header('X-PA-Account',owner);
+      const expected = request.headers['x-pa-account'] ?? (request.query as { account?:string })?.account;
+      if (owner && expected && expected !== owner) return reply.code(409).send({error:'账号已切换，请刷新后重试'});
+    }
     const serverToServer = request.url.startsWith('/api/push/');
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method) && !serverToServer && request.headers.origin !== config.publicUrl) return reply.code(403).send({ error: '请求来源不匹配' });
   });
   await registerBrowser(app, engine, config);
   registerAuth(app, config, engine);
+  registerAccounts(app, engine);
   registerModPreviews(app, engine);
   registerDesktop(app, config, engine);
   registerPush(app, engine);
