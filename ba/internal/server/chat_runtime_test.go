@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -463,5 +465,43 @@ func TestSteeringTextPartsDoNotDropImages(t *testing.T) {
 	payload := map[string]json.RawMessage{"message": json.RawMessage(`[{"type":"text","text":"change direction"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]`)}
 	if _, ok := plainChatInput(payload); ok {
 		t.Fatal("mixed content entered the text-only steering path")
+	}
+}
+
+func TestGoAnswerRejectionIsDefiniteAndDoesNotLogInput(t *testing.T) {
+	c, d := chatRuntimeFixture(t)
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
+	value, err := c.handlers()["chat:send"](context.Background(), socketiogateway.Identity{UserID: "u", Token: "private-token"}, []any{map[string]any{
+		"session_id": "s1", "message": "private-answer", "client_request_id": "private-request",
+		"askuser_answer": map[string]any{"tool_call_id": "private-question", "answer": "private-answer"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err = value.(socketiogateway.PendingBusiness).Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack := value.(map[string]any)
+	if ack["status"] != "error" || ack["code"] != "no_pending_question" || ack["ok"] != false {
+		t.Fatalf("expected definite rejection: %+v", ack)
+	}
+	if !strings.Contains(output.String(), `kind="no_pending_question"`) || strings.Contains(output.String(), "private-") {
+		t.Fatalf("unsafe or unclassified log: %s", output.String())
+	}
+	history, err := sessions.ReadRootHistoryAt(c.business.workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range history.Entries {
+		if entry.Kind == "ask_user_answer" {
+			t.Fatal("rejected answer was written")
+		}
+	}
+	if len(pendingQueueRuns(t, d.queue)) != 0 {
+		t.Fatal("rejected answer submitted a run")
 	}
 }

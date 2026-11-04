@@ -7,7 +7,7 @@ import { AgentSession } from "../src/session/agent-session"
 import type { AgentSessionEvents } from "../src/session/events"
 import { SessionHub } from "../src/session/hub"
 import { ClientProjectionBuilder, type RawEvent } from "../src/shared/projection"
-import { makePatch, makeTurn, textBlock } from "./factories"
+import { makePatch, makeToolCall, makeTurn, textBlock } from "./factories"
 import runnerStream from "../../../../ba/internal/runner/testdata/stream_presentation.json"
 
 type AnyHandler = (...args: unknown[]) => void
@@ -2478,6 +2478,113 @@ describe("AgentSession + SessionHub", () => {
     expect(socket.emittedEvents("chat:send")).toHaveLength(1)
     expect(session.getState().messages.at(-1)).toMatchObject({ role: "user", status: "completed" })
     expect(session.getState().isStreaming).toBe(true)
+  })
+
+  it.each([
+    ["live", 0], ["live", 3001],
+    ["history", 0], ["history", 3001],
+    ["detail", 0], ["detail", 3001],
+  ] as const)("%s 恢复的追问等待在 %dms 后回答不会自动停止", async (source, delay) => {
+    let now = 100_000
+    vi.spyOn(Date, "now").mockImplementation(() => now)
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const session = await new SessionHub(client).connect("s1")
+    // Exercise restored waiting inside a previous completion's stop window too.
+    socket.fire("chat:end", { session_id: "s1", status: "completed" })
+    await session.reloadHistory()
+    if (source === "live") {
+      socket.fire("chat:end", { session_id: "s1", status: "paused" })
+    } else if (source === "history") {
+      vi.mocked(client.sessions.getSessionTurnsPage).mockResolvedValue(projectedPage([
+        makeTurn({ tool_calls: [makeToolCall({ id: "q1", tool_name: "AskUserQuestion", status: "awaiting_answer" })] }),
+      ]))
+      await session.reloadHistory()
+    } else {
+      vi.mocked(client.sessions.getSession).mockResolvedValue({ status: "waiting_for_input" } as never)
+      socket.fire("disconnect", "transport close")
+      socket.fire("connect")
+      await vi.waitFor(() => expect(session.getState().status).toBe("waiting_for_input"))
+    }
+    expect(session.getState().status).toBe("waiting_for_input")
+    now += delay
+    const askUserAnswer = { tool_call_id: "q1", answer: "继续" }
+    await expect(session.send("继续", { askUserAnswer })).resolves.toBe(true)
+    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
+    expect(socket.emittedEvents("chat:send")[0]?.data).toMatchObject({ askuser_answer: askUserAnswer })
+    session.dispose()
+  })
+
+  it("问题先投影、暂停终态后到时保留回答，等待收尾后才发送", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.fire("chat:start", { session_id: "s1" })
+    session._handleTurnEnd(makeTurn({ tool_calls: [makeToolCall({ id: "q1", tool_name: "AskUserQuestion", status: "awaiting_answer" })] }))
+    expect(session.getState()).toMatchObject({ status: "waiting_for_input", isStreaming: true })
+    const answer = { tool_call_id: "q1", answer: "继续" }
+    const sending = session.send("继续", { askUserAnswer: answer })
+    await Promise.resolve()
+    expect(socket.emittedEvents("chat:send")).toHaveLength(0)
+    socket.fire("chat:end", { session_id: "s1", status: "paused" })
+    await expect(sending).resolves.toBe(true)
+    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
+    expect(socket.emittedEvents("chat:send")[0]?.data).toMatchObject({ askuser_answer: answer })
+    session.dispose()
+  })
+
+  it.each([
+    ["disconnect", "connection_lost"], ["dispose", "session_disposed"],
+    ["failed", "question_not_ready"], ["interrupted", "question_not_ready"],
+    ["timeout", "question_not_ready"],
+  ])("等待暂停期间 %s 会明确结束发送且不提交回答", async (boundary, code) => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.fire("chat:start", { session_id: "s1" })
+    session._handleTurnEnd(makeTurn({ tool_calls: [makeToolCall({ id: "q1", tool_name: "AskUserQuestion", status: "awaiting_answer" })] }))
+    vi.useFakeTimers()
+    try {
+      const sending = session.send("继续", { askUserAnswer: { tool_call_id: "q1", answer: "继续" } })
+      const rejected = expect(sending).rejects.toMatchObject({ code })
+      if (boundary === "disconnect") socket.fire("disconnect", "transport close")
+      else if (boundary === "dispose") session.dispose()
+      else if (boundary === "timeout") await vi.advanceTimersByTimeAsync(30_000)
+      else socket.fire("chat:end", { session_id: "s1", status: boundary })
+      await rejected
+      expect(socket.emittedEvents("chat:send")).toHaveLength(0)
+      expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
+      expect(session.getState().askAnswers.q1).toBeUndefined()
+      // Failure releases sendPending so the persisted answer can be retried.
+      if (boundary !== "dispose") {
+        session._setConnection("connected")
+        socket.fire("chat:end", { session_id: "s1", status: "paused" })
+        await expect(session.send("继续", { askUserAnswer: { tool_call_id: "q1", answer: "继续" } })).resolves.toBe(true)
+      }
+      session.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("追问等待时普通文本回答也不自动停止，显式停止仍发送", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.fire("chat:end", { session_id: "s1", status: "paused" })
+    await expect(session.send("继续")).resolves.toBe(true)
+    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
+    socket.fire("chat:end", { session_id: "s1", status: "paused" })
+    await session.stop()
+    expect(socket.emittedEvents("chat:stop")).toHaveLength(1)
+    session.dispose()
+  })
+
+  it("普通完成后立即发送仍先收尾再发送", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.fire("chat:end", { session_id: "s1", status: "completed" })
+    await expect(session.send("下一条")).resolves.toBe(true)
+    expect(socket.emitted.filter(({ event }) => event === "chat:stop" || event === "chat:send").map(({ event }) => event))
+      .toEqual(["chat:stop", "chat:send"])
+    session.dispose()
   })
 
   it("运行中提交不会触发上一轮收尾的停止逻辑", async () => {

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -252,6 +253,19 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 		resume := !boolValue(prepared.Input.Headless)
 		answer, err := PrepareRunnerAnswer(ctx, c.business.workspace, c.queue, sid, id.UserID, call, prepared.Answer, rid, &resume)
 		if err != nil {
+			// These checks reject before appending an answer. Other failures may
+			// occur after a durable write and must retain the unknown-result ACK.
+			code, message := "", ""
+			switch {
+			case errors.Is(err, ErrNoPendingQuestion):
+				code, message = "no_pending_question", "这个问题已结束，回答未提交，请刷新对话查看当前状态。"
+			case errors.Is(err, ErrOldChildQuestion):
+				code, message = "old_child_question", "上一次等待确认的问题状态已失效，请重新发起该步骤后再继续。"
+			}
+			if code != "" {
+				log.Printf("socket_operation_rejected event=%q session=%q stage=%q kind=%q", "chat:send", sid, "prepare_answer", code)
+				return map[string]any{"ok": false, "status": "error", "code": code, "message": message}, nil
+			}
 			return nil, err
 		}
 		rid = answer.RunID

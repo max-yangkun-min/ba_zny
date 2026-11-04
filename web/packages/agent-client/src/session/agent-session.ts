@@ -365,6 +365,7 @@ export class AgentSession {
     null
   private systemErrorGeneration = 0
   private subscriptionReplaySource: "bootstrap_replay" | "reconnect_replay" | null = null
+  private readonly lifetimeAbort = new AbortController()
   private disposed = false
   private getAppContext: AttachAppOptions["getContext"] | null = null
   private sendPending = false
@@ -1268,6 +1269,7 @@ export class AgentSession {
     if (this.disposed) return
     if (!this.runtime.onDispose(this)) return
     this.disposed = true
+    this.lifetimeAbort.abort()
     this.invalidateTimeline()
     this.invalidateOlderPaging()
     this.state = { ...this.state, nextBefore: null, loadingOlder: false }
@@ -2374,7 +2376,45 @@ export class AgentSession {
   }
 
   private async ensureIdleBeforeSend(): Promise<void> {
-    if (this.state.isStreaming) return
+    if (this.disposed) throw new AgentSessionError("会话已关闭，回答未发送。", "session_disposed")
+    // The question projection can arrive before chat:end releases the runner.
+    // Keep the user's answer pending until that existing lifecycle completes.
+    if (this.state.status === "waiting_for_input" && this.state.isStreaming) {
+      await new Promise<void>((resolve, reject) => {
+        const signal = this.lifetimeAbort.signal
+        const finish = (error?: AgentSessionError) => {
+          globalThis.clearTimeout(timeout)
+          unsubscribe()
+          offEnd()
+          offError()
+          signal.removeEventListener("abort", onDispose)
+          if (error) reject(error)
+          else resolve()
+        }
+        const onDispose = () => finish(new AgentSessionError("会话已关闭，回答未发送。", "session_disposed"))
+        const timeout = globalThis.setTimeout(() => {
+          finish(new AgentSessionError("问题还在准备中，回答未发送，请稍后重试。", "question_not_ready"))
+        }, 30_000)
+        const unsubscribe = this.subscribe(() => {
+          if (this.state.connection !== "connected") {
+            finish(new AgentSessionError("连接已断开，回答未发送，请重连后重试。", "connection_lost"))
+          } else if (this.state.status !== "waiting_for_input") {
+            finish(new AgentSessionError("问题状态已改变，回答未发送，请查看当前对话。", "question_not_ready"))
+          }
+        })
+        const offEnd = this.on("chatEnd", ({ status }) => {
+          if (status === "paused") finish()
+          else finish(new AgentSessionError("问题已结束，回答未发送，请查看当前对话。", "question_not_ready"))
+        })
+        const offError = this.on("error", () => {
+          finish(new AgentSessionError("问题执行失败，回答未发送，请查看当前对话。", "question_not_ready"))
+        })
+        signal.addEventListener("abort", onDispose, { once: true })
+      })
+    }
+    // A paused question is ready for an answer, not a run to stop. This status
+    // is shared by live events, history projection and session-detail recovery.
+    if (this.state.isStreaming || this.state.status === "waiting_for_input") return
     if (Date.now() - this.recentChatEndAt > 3000) return
     const deadline = Date.now() + 3000
     while (Date.now() < deadline) {
