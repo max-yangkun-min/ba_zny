@@ -409,6 +409,10 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     })));
   }
   if (!conversation.task_id) {
+    registerTool('record_activity', {
+      description: '整理当前输入所属活动的标题和展示判断，重复调用更新同一活动。实质请求、追问或需要跟进的外部事件列为活动，直接回答的简短问题也属于实质请求，不以是否调用工具或制作文件判断；寒暄、致谢、无新增工作的确认，以及无需处理的群聊或后台资料不列出。根据当前输入及明确引用理解承接，不替历史工作重建活动。此工具不创建执行任务，不发送用户消息，不影响执行结果；实际工作仍用 delegate_task。',
+      inputSchema: { requestId, title: z.string().trim().min(1).max(120).describe('用用户语言概括工作，8 词以内，不使用来源编号'), showInActivities: z.boolean().describe('是否作为独立事项显示在最近活动') },
+    }, (input, signal) => result(() => execute('record_activity', input, signal, () => () => engine.store.ledger.recordActivity(conversation.owner, input.title, input.showInActivities))));
     registerTool('schedule_list', {description:'查看本人定时任务摘要，含停止、到期与删除记录；完整脚本用 schedule_get。',inputSchema:{}},async () => result(async () => ({schedules:engine.schedules.list(conversation.owner)})));
     registerTool('schedule_get', {description:'读取本人定时安排的脚本和执行说明。',inputSchema:{id:z.uuid()}},async input => result(async () => ({schedule:engine.schedules.get(conversation.owner,input.id)})));
     registerTool('schedule_update', {description:'修改定时安排；action=stop 暂停、start 恢复、renew 明确续开七天、delete 删除未来触发并保留历史。普通修改不延长到期时间。script 设为空字符串可移除检查，恢复到点直接执行；需要跳过时遵循 script 参数的 SKIPP_THIS_RUN 规则。',inputSchema:{requestId,id:z.uuid(),revision:z.number().int().positive().optional(),action:z.enum(['stop','start','renew','delete']).optional(),...scheduleUpdateInput.shape}},(input,signal) => result(() => execute('schedule_update',input,signal,() => () => ({schedule:engine.schedules.update(conversation.owner,input.id,input)}))));
@@ -514,5 +518,5 @@ const PUSH_TOOLS = ['list_push_endpoints', 'create_push_endpoint'] as const;
 // page, where the user sees the consequence firsthand.
 const MOD_TOOLS = ['mod_capabilities', 'mod_organizations','mod_publish','mod_install','mod_data_create','mod_data_read','mod_invoke','mod_list','mod_view_read','mod_component_read','mod_component_save','mod_create','mod_draft','mod_preview','mod_enable','mod_restore','mod_archive'] as const;
 const MANAGED_MOD_TOOLS = ['mod_list', 'mod_restore', 'mod_archive'] as const;
-export const MAIN_TOOLS = [ 'record_reflection', 'subscription_list', 'subscription_save', 'subscription_samples', 'memory_read', 'memory_replace', ...MANAGED_MOD_TOOLS, 'query_work_records', 'goal_create', 'goal_update', 'goal_check', 'goal_actions', 'goal_action_resolve', 'send_user_message', ...CONNECTOR_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_wait', 'schedule_create', 'schedule_update', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
+export const MAIN_TOOLS = [ 'record_activity', 'record_reflection', 'subscription_list', 'subscription_save', 'subscription_samples', 'memory_read', 'memory_replace', ...MANAGED_MOD_TOOLS, 'query_work_records', 'goal_create', 'goal_update', 'goal_check', 'goal_actions', 'goal_action_resolve', 'send_user_message', ...CONNECTOR_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_wait', 'schedule_create', 'schedule_update', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
 export const WORKER_TOOLS = [...MOD_TOOLS, 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'schedule_create', 'schedule_wait', 'schedule_stop'] as const;

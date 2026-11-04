@@ -34,7 +34,8 @@ export class Ledger {
     if (!activityId) {
       activityId = randomUUID();
       const title = kind === 'user' ? String(payload.content || '附件消息').slice(0, 60) : conversation.task_id ? conversation.title : String(payload.title || payload.pushSource || '后台活动');
-      this.store.run('INSERT INTO activity_threads(id,owner,title,source,created_at) VALUES(?,?,?,?,?)', activityId, owner, title, kind === 'user' ? 'user' : 'background', new Date().toISOString());
+      // Unrelated external events stay internal until the main agent records actual work.
+      this.store.run('INSERT INTO activity_threads(id,owner,title,source,created_at,listed) VALUES(?,?,?,?,?,?)', activityId, owner, title, kind === 'user' ? 'user' : 'background', new Date().toISOString(), Number(!payload.pushSource));
     }
     if (!this.store.get('SELECT id FROM activity_threads WHERE id=? AND owner=?', activityId, owner)) throw new Error('活动来源不存在');
     payload.activityId = activityId;
@@ -43,6 +44,13 @@ export class Ledger {
       payload.taskGeneration = instruction ? JSON.parse(instruction.payload).taskGeneration : this.store.get<{ generation: number }>('SELECT generation FROM tasks WHERE owner=? AND id=?', owner, conversation.task_id)!.generation;
     }
     this.store.run('INSERT INTO activity_runs(command_id,owner,activity_id,conversation_id,task_id) VALUES(?,?,?,?,?)', commandId, owner, activityId, conversation.id, conversation.task_id);
+  }
+  recordActivity(owner: string, title: string, showInActivities: boolean) {
+    const source = this.source.getStore();
+    if (!source) throw new Error('无法确认当前工作来源');
+    this.store.run('UPDATE activity_threads SET title=?,listed=? WHERE owner=? AND id=?', title, Number(showInActivities), owner, source.activityId);
+    this.store.event(owner);
+    return { activityId: source.activityId, title, showInActivities };
   }
   prepare(commandId: string, requestId: string) { this.store.run('UPDATE activity_runs SET request_id=? WHERE command_id=?', requestId, commandId); }
   consume(commandId: string, executionId: string) {
@@ -143,10 +151,9 @@ export class Ledger {
     return { total, items: this.summaries(owner, offset, limit, query) };
   }
   summaries(owner: string, offset = 0, limit = 100, query = '') {
-    const pendingTitles = new Set(this.store.all<{ activityId: string }>("SELECT json_extract(q.payload,'$.titleFor') AS activityId FROM commands q JOIN conversations c ON c.id=q.conversation_id WHERE q.owner=? AND c.role='title' AND q.status IN ('pending','sent')", owner).map(row => row.activityId));
     return this.store.all<{ id: string; title: string; created_at: string; mod_source:string|null }>('SELECT t.id,t.title,t.created_at,s.source mod_source FROM activity_threads t LEFT JOIN mod_activity_sources s ON s.activity_id=t.id WHERE t.owner=? AND t.listed=1 AND t.title LIKE ? ORDER BY t.created_at DESC,t.id LIMIT ? OFFSET ?', owner, `%${query}%`, limit, offset).map(row => {
       const runs = this.runs(owner, row.id);
-      return { id: row.id, title: row.title, ...(row.mod_source && row.mod_source !== 'null' ? {sourceMod:JSON.parse(row.mod_source)} : {}), titlePending: pendingTitles.has(row.id), status: this.status(runs), taskIds: [...new Set(runs.flatMap(r => r.task_id ? [r.task_id] : []))], createdAt: row.created_at, updatedAt: row.created_at };
+      return { id: row.id, title: row.title, ...(row.mod_source && row.mod_source !== 'null' ? {sourceMod:JSON.parse(row.mod_source)} : {}), titlePending: false, status: this.status(runs), taskIds: [...new Set(runs.flatMap(r => r.task_id ? [r.task_id] : []))], createdAt: row.created_at, updatedAt: row.created_at };
     });
   }
   steps(owner: string, activityId: string): WorkStep[] {

@@ -4,11 +4,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { AgentSession, BladeClient } from '@blade-hq/agent-client';
+import type { AgentSession } from '@blade-hq/agent-client';
 import { Store, type ConversationRow } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 import { conversationTools } from '../server/tools.js';
-import { PUSH_TITLE_PROMPT } from '../server/title-prompt.js';
 import type { LedgerEntry } from '../server/ledger.js';
 import { createRouter } from '../server/router.js';
 import { testConfig, TEST_BA_URL } from './support.js';
@@ -217,21 +216,26 @@ test('主助手用户输入在原生等待与压缩期间可继续，旧回执�
   }
 });
 
-test('零工具聊天保留正式结果；标题仅一次异步生成，失败保留原输入标题，display 无工具', async () => {
+test('用户输入幂等入账且不创建标题会话，未整理时保留原输入和正式结果', async () => {
   const s = setup(); try {
     const caller = createRouter(s.engine).createCaller({ owner: 'alice', engine: s.engine });
     const requestId = crypto.randomUUID();
     await caller.send({ requestId, content: '你好', attachments: [] });
     await caller.send({ requestId, content: '你好', attachments: [] });
     const roots = s.store.ledger.summaries('alice'); assert.equal(roots.length, 1);
-    const title = s.store.get<ConversationRow>("SELECT * FROM conversations WHERE role='title'")!;
-    assert.equal(s.store.all("SELECT id FROM commands WHERE conversation_id=?", title.id).length, 1);
-    assert.deepEqual(conversationTools(s.engine, title), []);
+    assert.equal(s.store.all("SELECT * FROM conversations WHERE role='title'").length, 0);
     const command = s.store.get<{ id: string }>("SELECT id FROM commands WHERE kind='user'")!;
     s.finish(command.id, 'completed', '你好，有什么可以帮你？');
     assert.equal(s.store.ledger.activity('alice', roots[0].id)!.markdown, '你好，有什么可以帮你？');
     assert.equal(s.store.ledger.activity('alice', roots[0].id)!.status, 'succeeded');
     assert.equal(s.store.ledger.steps('alice', roots[0].id).length, 0);
+    s.store.ledger.prepare(command.id, 'record-failure-request');
+    const tool = conversationTools(s.engine, s.main).find(tool => tool.name === 'record_activity')!;
+    const failed = await tool.handler({ requestId: 'record-invalid-title', title: '', showInActivities: true }, { sessionId: 'main-ba', executionId: `run-${command.id}`, requestId: 'record-failure-request', signal: new AbortController().signal });
+    assert.equal(failed.isError, true);
+    await caller.send({ requestId: crypto.randomUUID(), content: '再解释一下', attachments: [] });
+    assert.equal(s.store.messages('alice').length, 2);
+    assert.equal(s.store.ledger.activity('alice', roots[0].id)!.title, '你好');
     const display = s.store.createConversation('alice', '旧整理', null, 'display');
     assert.deepEqual(conversationTools(s.engine, display), []);
   } finally { s.close(); }
@@ -268,7 +272,7 @@ test('不同执行复用动作 requestId 仍各自发布，原执行重试只发
   } finally { s.close(); }
 });
 
-test('被中断的旧回执保留待收尾，标题失败保持原文且不影响活动', async () => {
+test('被中断的旧回执保留待收尾且不改变原活动', async () => {
   const s = setup(); try {
     const a = s.input('旧活动');
     s.finish(a.commandId, 'completed', '已安排');
@@ -279,60 +283,6 @@ test('被中断的旧回执保留待收尾，标题失败保持原文且不影�
     const retried = s.store.all<{ payload: string }>("SELECT payload FROM commands WHERE kind='result' AND status='pending'");
     assert.equal(retried.length, 1); assert.equal(JSON.parse(retried[0].payload).activityId, a.activityId);
     assert.equal(s.store.ledger.activity('alice', a.activityId)!.status, 'running');
-    const title = s.store.createConversation('alice', '标题', null, 'title');
-    const command = s.store.command('alice', title.id, 'instruction', { titleFor: a.activityId, prepared: { requestId: 'title-request' } });
-    s.store.run("UPDATE commands SET status='sent' WHERE id=?", command);
-    s.engine.blade.client = () => ({ llm: { chat: { completions: { create: async () => { throw new Error('模型调用失败'); } } } } }) as any;
-    await (s.engine as any).process(title);
-    assert.equal(s.store.ledger.activity('alice', a.activityId)!.title, '旧活动');
-    assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)!.status, 'finished');
-  } finally { s.close(); }
-});
-
-test('标题单次调用 LLM，不连接 BA 会话', async () => {
-  const s = setup(); try {
-    const a = s.input('维护 prodapp');
-    const title = s.store.createConversation('alice', '标题', null, 'title');
-    s.store.command('alice', title.id, 'instruction', { titleFor: a.activityId, content: '维护 prodapp' });
-    let calls = 0;
-    s.engine.blade.connect = async () => { throw new Error('不得创建智能体会话'); };
-    s.engine.blade.client = () => ({ llm: { chat: { completions: { create: async (request: any) => {
-      calls++; assert.equal(request.tools[0].function.name, 'record_activity_title');
-      return completion({ title: '维护 prodapp 服务', showInActivities: true });
-    } } } } }) as any;
-    await (s.engine as any).process(title);
-    await (s.engine as any).process(title);
-    assert.equal(calls, 1);
-    assert.equal(s.store.conversation(title.id)!.ba_id, null);
-    assert.equal(s.store.ledger.activity('alice', a.activityId)!.title, '维护 prodapp 服务');
-    assert.equal(s.store.ledger.summaries('alice')[0].titlePending, false);
-  } finally { s.close(); }
-});
-
-test('推送活动使用推送标题提示词，不沿用来源编号', async () => {
-  const s = setup(); try {
-    const a = s.input('外部事件');
-    const title = s.store.createConversation('alice', '标题', null, 'title');
-    s.store.command('alice', title.id, 'instruction', { titleFor: a.activityId, content: '<pushed_events count="1">\n- 飞书私聊（message.personal）：周报写完了吗\n</pushed_events>', prompt: 'push' });
-    let system = '';
-    s.engine.blade.client = () => ({ llm: { chat: { completions: { create: async (request: any) => {
-      system = request.messages[0].content;
-      return completion({ title: '汪从武询问周报进度', showInActivities: true });
-    } } } } }) as any;
-    await (s.engine as any).process(title);
-    assert.equal(system, PUSH_TITLE_PROMPT);
-    assert.equal(s.store.ledger.activity('alice', a.activityId)!.title, '汪从武询问周报进度');
-  } finally { s.close(); }
-});
-
-test('推送标题材料不完整时不按片段隐藏活动', async () => {
-  const s = setup(); try {
-    const a = s.input('外部事件');
-    const title = s.store.createConversation('alice', '标题', null, 'title');
-    s.store.command('alice', title.id, 'instruction', { titleFor: a.activityId, content: '<pushed_events count="1">\n- 飞书群聊（message.personal_digest）：例行进展…（已截断）\n</pushed_events>', prompt: 'push', keepListed: true });
-    s.engine.blade.client = () => ({ llm: { chat: { completions: { create: async () => completion({ title: '飞书群消息汇总', showInActivities: false }) } } } }) as any;
-    await (s.engine as any).process(title);
-    assert.equal(s.store.get<{ listed: number }>('SELECT listed FROM activity_threads WHERE id=?', a.activityId)!.listed, 1);
   } finally { s.close(); }
 });
 
@@ -345,11 +295,12 @@ test('简单确认不列为事项，实质追问保留陈述式标题；记录�
       [acknowledgement, { title: '确认沟通结束', showInActivities: false }],
       [question, { title: '解释未委派子智能体的原因', showInActivities: true }],
     ] as const) {
-      const title = s.store.createConversation('alice', '标题', null, 'title');
-      const command = s.store.command('alice', title.id, 'instruction', { titleFor: activity.activityId, prepared: { requestId: 'title-request' } });
-      s.store.run("UPDATE commands SET status='sent' WHERE id=?", command);
-      s.engine.blade.client = () => ({ llm: { chat: { completions: { create: async () => completion(result) } } } }) as unknown as BladeClient;
-      await (s.engine as any).process(title);
+      const tool = conversationTools(s.engine, s.main).find(tool => tool.name === 'record_activity')!;
+      const input = { requestId: 'record-current-activity', ...result };
+      const context = { sessionId: 'main-ba', executionId: activity.executionId, requestId: activity.requestId, signal: new AbortController().signal };
+      const reply = await tool.handler(input, context);
+      assert.equal(reply.isError, undefined);
+      assert.deepEqual(await tool.handler(input, context), reply);
     }
     const verify = (store: Store) => {
       assert.deepEqual(store.ledger.summaries('alice').map(row => row.title), ['解释未委派子智能体的原因']);
@@ -384,20 +335,6 @@ test('已有 SQLite 活动表新增展示列，原记录默认保留且重复启
     }
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
-
-test('标题格式不完整时不隐藏真实请求，结束标题命令并保留临时标题', async () => {
-  const s = setup(); try {
-    const activity = s.input('帮我准备报告');
-    const title = s.store.createConversation('alice', '标题', null, 'title');
-    const command = s.store.command('alice', title.id, 'instruction', { titleFor: activity.activityId, prepared: { requestId: 'title-request' } });
-    s.store.run("UPDATE commands SET status='sent' WHERE id=?", command);
-    s.engine.blade.client = () => ({ llm: { chat: { completions: { create: async () => completion({ title: '报告' }) } } } }) as unknown as BladeClient;
-    await (s.engine as any).process(title);
-    assert.equal(s.store.ledger.summaries('alice')[0].title, '帮我准备报告');
-    assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)!.status, 'finished');
-  } finally { s.close(); }
-});
-
 
 test('活动目录在完整账本中过滤和分页，快照仍只取最近 100 项', () => {
   const s = setup(); try {
@@ -553,7 +490,6 @@ test('没有工具回调时先恢复所有消费关系，最终输出只结算�
   } finally { s.close(); }
 });
 
-function completion(result: unknown) { return { choices: [{ message: { tool_calls: [{ function: { name: 'record_activity_title', arguments: JSON.stringify(result) } }] } }] }; }
 
 test('运行中追加 worker 要求直接 steer，旧 generation 结算不覆盖新结果',async()=>{
  const s=setup();try{

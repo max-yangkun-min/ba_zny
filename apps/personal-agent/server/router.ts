@@ -19,7 +19,6 @@ import { ScheduleError } from './schedules.js';
 import { availableModels, REASONING_LEVELS } from './model-settings.js';
 import { QuestionError } from './questions.js';
 import { currentManagedAuthorization, managedPushIdentity, matchesPushIdentity, managedPushEndpoints } from './managed-push.js';
-import { titleInput } from './title-input.js';
 import { inputTimeContext, inputTimeZone } from './input-time.js';
 
 const deviceInput = z.object({ hostname: z.string().min(1).max(255), os: z.enum(['windows','darwin','linux']), arch: z.string().min(1).max(32) });
@@ -370,11 +369,8 @@ export function createRouter(engine: Engine) {
       const questionId = engine.questions.textTarget(ctx.owner, input.replyTo);
       if (questionId) return questionResult(() => engine.questions.queueAnswer(ctx.owner, questionId, { selections: {}, custom: { 0: input.content.trim() || '请参考我附上的文件。' } }, { requestId: input.requestId, content: input.content, attachments, context, inputTime, goalId: input.goalId, mod: input.mod }));
       store.transaction(() => {
-        const titleContent = titleInput(store, ctx.owner, { ...input, attachments });
         store.insertMessage(ctx.owner, 'user', input.content, attachments, { messageId: input.requestId, replyTo: input.replyTo, modContext, operationTarget: context.data?.operationTarget as import('../shared/device.js').MessageOperationTarget | undefined });
-        const commandId = store.command(ctx.owner, main.id, 'user', { goalId: input.goalId ?? null, content: input.content, attachments: input.attachments, messageId: input.requestId, replyTo: input.replyTo, modSource: input.mod ?? null, contextAttachments: [context, inputTime, interfaceContext(store, ctx.owner, { goalId: input.goalId, replyTo: input.replyTo, modContext })] });
-        const title = store.createConversation(ctx.owner, '活动标题', null, 'title');
-        store.command(ctx.owner, title.id, 'instruction', { content: titleContent, titleFor: store.ledger.run(commandId)!.activity_id });
+        store.command(ctx.owner, main.id, 'user', { goalId: input.goalId ?? null, content: input.content, attachments: input.attachments, messageId: input.requestId, replyTo: input.replyTo, modSource: input.mod ?? null, contextAttachments: [context, inputTime, interfaceContext(store, ctx.owner, { goalId: input.goalId, replyTo: input.replyTo, modContext })] });
         store.event(ctx.owner);
       });
       engine.wake(); return { messageId: input.requestId };

@@ -5,14 +5,13 @@ import { inputTimeContext, INPUT_TIME_CONTEXT_ID } from './input-time.js';
 import { mergeBackgroundInputs } from './background-input.js';
 import { Watchdog } from './watchdog.js';
 import { EventSubscriptions, eventDecision, type EventRoute } from './event-subscriptions.js';
-import { PUSH_TITLE_PROMPT, TITLE_PROMPT } from './title-prompt.js';
 import { captureConnectorRecovery, reconcileConnectorRecoveries } from './connector-recovery.js';
 import type { LedgerEntry } from './ledger.js';
 import { AttentionSettings } from './attention-settings.js';
 import { Goals, ACTION_ID_HINT } from './goals.js';
 import { Schedules } from "./schedules.js";
 import type { AgentSession, PreparedSend, ContextAttachment } from '@blade-hq/agent-client';
-import { planPushes, pushTitleInput } from './push-delivery.js';
+import { planPushes } from './push-delivery.js';
 import { conversationTools } from './tools.js';
 import { BladeRuntime } from './blade.js';
 import { Store, type ConversationRow, type CommandRow } from './store.js';
@@ -27,7 +26,6 @@ import { QuestionBridge } from './questions.js';
 import { z } from 'zod';
 import { redactPushUrls } from './tool-results.js';
 
-const activityTitle = z.object({ title: z.string().trim().min(1).max(120), showInActivities: z.boolean() });
 const COMPACTION_CHECK_INTERVAL = 2 * 60 * 60 * 1000;
 // 目标状态在账本，历史只保留对话细节；留 16K 余量先于 BA 自动压缩。
 const IDLE_COMPACTION_MAX = 256_000;
@@ -178,12 +176,6 @@ export class Engine {
               ...(workRefs.activityId ? { activityId: workRefs.activityId } : {}),
               contextAttachments: [...turn.contextAttachments, ...(Object.keys(workRefs).length ? [{ id: 'pa:event-work', label: '事件关联工作', content: JSON.stringify(workRefs) }] : [])] });
             for (const route of group.filter(route => turn.eventIds.includes(route.item.id))) this.store.run('UPDATE event_decisions SET command_id=? WHERE owner=? AND event_id=? AND subscription_id=? AND command_id IS NULL', commandId, owner, route.item.id, route.subscriptionId);
-            const activityId = this.store.ledger.run(commandId)?.activity_id;
-            if (activityId && !workRefs.activityId) {
-              const title = this.store.createConversation(owner, '活动标题', null, 'title');
-              const material = pushTitleInput(turn);
-              this.store.command(owner, title.id, 'instruction', { content: material.content, titleFor: activityId, prompt: 'push', keepListed: !material.complete });
-            }
           });
           this.store.debug(owner, conversationId, 'push_received', { source: turn.source, eventIds: turn.eventIds, workRefs }, `push:${turn.batchKey}`);
         }
@@ -198,35 +190,9 @@ export class Engine {
     for (const timer of this.syncTimers.values()) clearTimeout(timer);
     await Promise.allSettled([...this.inFlight]);
   }
-  private async generateTitle(conversation: ConversationRow) {
-    const command = this.store.get<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND status IN ('pending','sent') ORDER BY rowid LIMIT 1", conversation.id);
-    if (!command) return;
-    const payload = JSON.parse(command.payload);
-    this.store.run("UPDATE commands SET status='sent' WHERE id=?", command.id);
-    try {
-      const options = await this.modelSettings.sendOptions(conversation.owner);
-      const result = await this.blade.client(conversation.owner).llm.chat.completions.create({
-        model: options.model!, messages: [{ role: 'system', content: payload.prompt === 'push' ? PUSH_TITLE_PROMPT : TITLE_PROMPT }, { role: 'user', content: payload.content }],
-        tools: [{ type: 'function', function: { name: 'record_activity_title', description: '提交标题及是否列为独立事项的判断', parameters: { type: 'object', properties: { title: { type: 'string', minLength: 1, maxLength: 120 }, showInActivities: { type: 'boolean' } }, required: ['title', 'showInActivities'], additionalProperties: false } } }],
-      });
-      const calls = result.choices[0]?.message.tool_calls;
-      if (calls?.length !== 1 || calls[0].function.name !== 'record_activity_title') throw new Error('模型未提交标题工具调用');
-      const title = activityTitle.parse(JSON.parse(calls[0].function.arguments));
-      this.store.run('UPDATE activity_threads SET title=?,listed=? WHERE owner=? AND id=?', title.title, Number(title.showInActivities || payload.keepListed === true), conversation.owner, payload.titleFor);
-    } catch (error) {
-      if (this.store.conversation(conversation.id)) this.store.debug(conversation.owner, conversation.id, 'title_error', { message: this.safeError(error) });
-    } finally {
-      if (this.store.conversation(conversation.id)) {
-        this.store.run("UPDATE commands SET status='finished' WHERE id=?", command.id);
-        this.store.run("UPDATE conversations SET status='completed' WHERE id=?", conversation.id);
-        this.store.event(conversation.owner);
-      }
-    }
-  }
   private async process(conversation: ConversationRow, checkCompaction = false) {
-    if (conversation.role === 'title') return this.generateTitle(conversation);
-    if (conversation.role === 'display') {
-      this.store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND status IN ('pending','uncertain')", conversation.id);
+    if (conversation.role === 'display' || conversation.role === 'title') {
+      this.store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND status IN ('pending','uncertain','sent')", conversation.id);
       if (conversation.ba_id && ['running','waiting_for_input'].includes(conversation.status)) await this.blade.retire(conversation);
       this.store.run("UPDATE conversations SET status='interrupted' WHERE id=?", conversation.id); return;
     }
