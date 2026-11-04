@@ -254,7 +254,11 @@ export class Engine {
     if (conversation.role === 'main' && !userInput) mergeBackgroundInputs(this.store, conversation.id);
     const commands = this.store.all<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain') ORDER BY CASE WHEN kind='user' THEN 0 WHEN kind='answer' THEN 1 WHEN kind='instruction' THEN 2 ELSE 3 END,created_at,rowid", conversation.id);
     const retry = commands.find(c => c.kind !== 'answer' && (!userInput || c.kind === 'user') && (!mainInput || c.kind === 'user' || c.kind === 'instruction') && JSON.parse(c.payload).prepared);
-    if (mainInput && !session.getState().isStreaming && session.getState().status === 'waiting_for_input' && this.store.get("SELECT message_id FROM ask_user_questions WHERE conversation_id=? AND status IN ('waiting','submitting') LIMIT 1", conversation.id)) {
+    // A native question pauses computation, not the main's event inbox. Keep an
+    // explicit answer ahead of background work; otherwise release the native wait
+    // and retain its card for a later quoted answer, just as for a new user input.
+    const backgroundInput = conversation.role === 'main' && !commands.some(c => c.kind === 'answer') && commands.some(c => ['instruction', 'result'].includes(c.kind));
+    if ((mainInput || backgroundInput) && !session.getState().isStreaming && session.getState().status === 'waiting_for_input' && this.store.get("SELECT message_id FROM ask_user_questions WHERE conversation_id=? AND status IN ('waiting','submitting') LIMIT 1", conversation.id)) {
       let active = this.store.get<{ execution_id: string }>("SELECT execution_id FROM activity_runs WHERE conversation_id=? AND execution_id IS NOT NULL AND status IN ('pending','running','waiting_for_input') ORDER BY rowid DESC LIMIT 1", conversation.id);
       if (!active) {
         const answer = this.store.get<CommandRow>("SELECT c.* FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE c.conversation_id=? AND c.kind='answer' AND c.status='sent' AND r.status IN ('pending','running') ORDER BY c.rowid DESC LIMIT 1", conversation.id);
@@ -546,7 +550,14 @@ export class Engine {
     for (const command of commands) {
       const payload = JSON.parse(command.payload);
       const delivery = payload.prepared ? await session.getDelivery(payload.prepared.requestId) : undefined;
-      const executionId = command.kind === 'answer' ? await this.questions.executionId(command) : delivery?.executionId;
+      let executionId = command.kind === 'answer' ? await this.questions.executionId(command) : delivery?.executionId;
+      if (!executionId && delivery?.status === 'accepted' && delivery.queueStatus === 'consumed') {
+        // A late queue receipt can lose its run link after terminal release.
+        // Recover only from this request's durable user input, never session idle.
+        entries ??= await this.blade.client(conversation.owner).json<LedgerEntry[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id)}/messages`);
+        executionId = entries.find(entry => entry.kind === 'message' && entry.message?.role === 'user' &&
+          entry.client_request_id === payload.prepared.requestId && entry.input_run_id)?.input_run_id;
+      }
       if (!executionId || delivery && delivery.queueStatus !== 'consumed') continue;
       this.store.ledger.consume(command.id, executionId);
       consumed.push({ command, executionId });

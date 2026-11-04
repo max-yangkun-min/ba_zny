@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { AgentSession } from '@blade-hq/agent-client';
+import type { AgentSession, BladeClient } from '@blade-hq/agent-client';
 import { Store, type ConversationRow } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 import { conversationTools } from '../server/tools.js';
@@ -438,6 +438,32 @@ test('消息接口不含 run_end，持久结果仍能在重启及新执行期间
   } finally { s.close(); }
 });
 
+
+test('已消费回执缺失执行身份时按持久用户输入恢复，未知归属不结算也不重发', async () => {
+  const s = setup(); try {
+    const commandId = s.store.command('alice', s.main.id, 'instruction', { content: '组织事件', prepared: { requestId: 'event-request' } });
+    s.store.ledger.prepare(commandId, 'event-request');
+    s.store.run("UPDATE commands SET status='sent' WHERE id=?", commandId);
+    let history: LedgerEntry[] = [{ kind: 'message', client_request_id: 'other-request', input_run_id: 'other-run', message: { role: 'user' } }];
+    const runs: string[] = [];
+    s.engine.blade.client = () => ({
+      sessions: { getRunResult: async (_session: string, run: string) => {
+        runs.push(run); return { kind: 'run_end', run_id: run, status: 'completed', output: '事件已处理' };
+      } }, json: async () => history,
+    }) as unknown as BladeClient;
+    const session = { getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: null }) };
+    const settle = () => (s.engine as unknown as { settleLedger(conversation: ConversationRow, session: unknown): Promise<void> }).settleLedger(s.store.conversation(s.main.id)!, session);
+    await settle();
+    assert.equal(s.store.ledger.run(commandId)!.status, 'pending');
+    assert.deepEqual(runs, []);
+    history = [...history, { kind: 'message', client_request_id: 'event-request', input_run_id: 'event-run', message: { role: 'user' } }];
+    await settle(); await settle();
+    assert.deepEqual(runs, ['event-run']);
+    assert.equal(s.store.ledger.run(commandId)!.execution_id, 'event-run');
+    assert.equal(s.store.ledger.run(commandId)!.status, 'completed');
+    assert.equal(s.store.get<{ n: number }>('SELECT count(*) n FROM commands')!.n, 1, '恢复归属不重发已消费指令');
+  } finally { s.close(); }
+});
 
 test('同 run 的两次输入按请求绑定活动，晚返回的旧工具、worker 和最终结果不串归属', () => {
   const s = setup(); try {

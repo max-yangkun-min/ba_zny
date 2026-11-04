@@ -478,12 +478,12 @@ test('普通消息不自动回答任何问题，不添加引用，发送重试�
   } finally { s.close(); }
 });
 
-test('事件推送等待用户回答，不解除原生等待或抢占用户问题', async () => {
+for (const kind of ['instruction', 'result'] as const) test(`${kind} 在提问等待期间解除原生暂停，保留问题且等待真实终止后投递`, async () => {
   const s = setup();
   try {
     const main = await s.source();
     const card = s.cards()[0];
-    const commandId = s.store.command('alice', main.conversation.id, 'instruction', { content: '收到新的组织事件' });
+    const commandId = s.store.command('alice', main.conversation.id, kind, { content: '收到新的组织事件' });
     const prepared: { content: unknown; options: unknown }[] = [];
     main.session.prepareSend = ((content, options) => {
       prepared.push({ content, options });
@@ -496,8 +496,10 @@ test('事件推送等待用户回答，不解除原生等待或抢占用户问�
     main.session.getDelivery = async requestId => ({ status: 'unknown', requestId });
     main.session.stop = async () => { main.stops.push(main.state.sessionId); return { status: 'stopping' }; };
     await s.process(main);
-    assert.equal(main.stops.length, 0);
-    assert.equal(prepared.length, 0, '后台输入等待原生问题回答');
+    assert.equal(main.stops.length, 1);
+    assert.equal(prepared.length, 0, 'stop ACK 不能替代真实终止');
+    assert.equal(s.store.question('alice', card.id)?.status, 'waiting');
+    assert.equal(main.calls.length, 0, '后台输入不能自动回答问题');
     assert.equal(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', commandId)?.status, 'pending');
     main.state.status = 'interrupted';
     await s.process(main);
@@ -507,6 +509,20 @@ test('事件推送等待用户回答，不解除原生等待或抢占用户问�
     assert.equal(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', commandId)?.status, 'sent');
     assert.equal(s.store.question('alice', card.id)?.status, 'waiting');
     assert.deepEqual(main.state.askAnswers, {});
+  } finally { s.close(); }
+});
+
+test('问题答案与后台事件同时待投递时优先原生回答，运行中事件继续等待', async () => {
+  const s = setup(); try {
+    const main = await s.source();
+    const commandId = s.store.command('alice', main.conversation.id, 'instruction', { content: '组织事件' });
+    await s.caller().answerQuestion({ messageId: s.cards()[0].id, answer: confirm });
+    await s.process(main);
+    assert.equal(main.stops.length, 0);
+    assert.equal(main.calls.length, 1);
+    assert.equal(main.calls[0].options.askUserAnswer?.tool_call_id, main.toolCallId);
+    assert.equal(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', commandId)?.status, 'pending');
+    assert.equal(s.cards()[0].askUserQuestion?.status, 'answered');
   } finally { s.close(); }
 });
 
