@@ -246,3 +246,31 @@ func TestWithoutAppDomainCookiesStripsCrossSiteSubresource(t *testing.T) {
 		}
 	}
 }
+
+func TestWithoutAppDomainCookiesStripsNullOriginWebSocket(t *testing.T) {
+	t.Setenv("BLADE_APP_DOMAIN", "")
+	t.Setenv("BLADE_PUBLISHED_APP_DOMAIN", "")
+	cases := []struct {
+		origin, upgrade string
+		strip           bool
+	}{
+		{"null", "websocket", true},
+		{"null", "h2c, WebSocket", true},
+		{"https://agent.example.com", "websocket", false},
+		{"", "websocket", false},
+		{"null", "", false},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, "https://agent.example.com/socket.io/", nil)
+		req.Header.Set("Cookie", "session=platform")
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
+		if tc.upgrade != "" {
+			req.Header.Set("Upgrade", tc.upgrade)
+		}
+		if stripped := WithoutAppDomainCookies(req).Header.Get("Cookie") == ""; stripped != tc.strip {
+			t.Fatalf("origin=%q upgrade=%q stripped=%v, want %v", tc.origin, tc.upgrade, stripped, tc.strip)
+		}
+	}
+}

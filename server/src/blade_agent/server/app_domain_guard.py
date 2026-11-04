@@ -21,8 +21,8 @@
 ``/api/auth/sdk/authorize``,拿子域 cookie 静默走完授权页换出用户的 PAT。登录、回调、登出之外
 的一律 403。
 
-套在 Socket.IO 外面而不是 FastAPI 的 add_middleware:``/socket.io/`` 由 ``socketio.ASGIApp``
-直接分发、不经过 FastAPI 中间件,而它的 connect 同样接受 cookie 登录态。
+包在整个 ASGI 应用最外层而不是 FastAPI 的 add_middleware,让 WebSocket 路由也经过它。
+``/socket.io/`` 现在由 Go 网关承载,对应规则在 Go ``WithoutAppDomainCookies``,这里的测试不覆盖它。
 
 规则三(与 Go ``WithoutAppDomainCookies`` 一致):**浏览器标记为跨站或同站
 (``Sec-Fetch-Site`` 为 ``cross-site``/``same-site``)的请求也剥 cookie,只有 GET/HEAD 导航
@@ -54,7 +54,13 @@ def is_app_origin_to_platform(headers: Headers) -> bool:
     return not is_app_address(headers.get("host", ""))
 
 
-def is_cross_site_subresource(headers: Headers, method: str) -> bool:
+def is_cross_site_subresource(
+    headers: Headers, method: str, *, websocket: bool = False
+) -> bool:
+    # Chrome 的 WebSocket 握手不带 Fetch Metadata,改看 Origin:沙箱 iframe 等不透明来源
+    # 为 "null",平台自己的页面永远不是。不比较 Origin 与 Host:改写 Host 的代理会误伤平台自己的 WS。
+    if websocket and headers.get("origin") == "null":
+        return True
     site = (headers.get("sec-fetch-site") or "").lower()
     if site not in {"cross-site", "same-site"}:
         return False
@@ -86,7 +92,7 @@ class AppDomainOriginGuard:
             await response(scope, receive, send)
             return
         if is_app_origin_to_platform(headers) or is_cross_site_subresource(
-            headers, scope.get("method", "GET")
+            headers, scope.get("method", "GET"), websocket=scope["type"] == "websocket"
         ):
             scope = dict(scope)
             scope["headers"] = [

@@ -43,13 +43,35 @@ func WithoutAppDomainCookies(r *http.Request) *http.Request {
 
 // isCrossSiteSubresource reads the browser-set Fetch Metadata headers.  Requests
 // without them (non-browser clients, old browsers) are left unchanged.
+//
+// Chrome sends no Fetch Metadata on WebSocket handshakes, so an opaque origin
+// ("null", e.g. a sandboxed MCP App iframe) is checked there instead.  A real
+// first-party page never has a null Origin.  Comparing Origin with Host would
+// also cover other sites, but proxies that rewrite Host would then break the
+// platform's own WebSockets.
 func isCrossSiteSubresource(r *http.Request) bool {
+	if isWebSocketUpgrade(r) && r.Header.Get("Origin") == "null" {
+		return true
+	}
 	site := strings.ToLower(r.Header.Get("Sec-Fetch-Site"))
 	if site != "cross-site" && site != "same-site" {
 		return false
 	}
 	navigate := strings.EqualFold(r.Header.Get("Sec-Fetch-Mode"), "navigate")
 	return !navigate || (r.Method != http.MethodGet && r.Method != http.MethodHead)
+}
+
+// isWebSocketUpgrade matches the upgrader's token-list parsing, so a request
+// that is upgraded is never missed here.
+func isWebSocketUpgrade(r *http.Request) bool {
+	for _, value := range r.Header.Values("Upgrade") {
+		for _, token := range strings.Split(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "websocket") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func requestHost(r *http.Request) string {

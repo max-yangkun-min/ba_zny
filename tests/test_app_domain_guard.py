@@ -273,3 +273,14 @@ def test_cross_site_form_post_loses_cookie(monkeypatch: pytest.MonkeyPatch) -> N
     }
     body = client.post("/api/sandbox/execute", headers=headers, content="{}").json()
     assert body["cookie"] is None
+
+
+def test_null_origin_websocket_loses_cookie(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _make_client(monkeypatch, None)
+    headers = {"host": "agent.example.com", "cookie": "blade_session=secret"}
+    null = {"origin": "null"}
+    with client.websocket_connect("/ws", headers={**headers, **null}) as ws:
+        assert ws.receive_text() == ""
+    origin = {"origin": "http://agent.example.com"}
+    with client.websocket_connect("/ws", headers={**headers, **origin}) as ws:
+        assert ws.receive_text() == "blade_session=secret"
