@@ -226,3 +226,50 @@ def test_box_preview_origin_isolated_from_platform_cookie(monkeypatch):
     assert _get(client, host="localhost:8020", origin="http://localhost:21000")["cookie"] is None
     assert _get(client, host="localhost:21000", origin="http://localhost:21000")["cookie"] == "blade_session=secret"
     assert _get(client, host="localhost:8020", origin="http://localhost:21000", authorization="Bearer explicit")["authorization"] == "Bearer explicit"
+
+
+@pytest.mark.parametrize(
+    ("site", "mode", "stripped"),
+    [
+        ("cross-site", "cors", True),
+        ("same-site", "cors", True),
+        ("cross-site", "websocket", True),
+        ("cross-site", "navigate", False),
+        ("same-origin", "cors", False),
+        ("none", "navigate", False),
+    ],
+    ids=["cross", "same-site", "ws", "nav", "same-origin", "none"],
+)
+def test_cross_site_subresource_loses_cookie(
+    monkeypatch: pytest.MonkeyPatch, site: str, mode: str, stripped: bool
+) -> None:
+    client = _make_client(monkeypatch, None)
+    body = _get(
+        client,
+        host="agent.example.com",
+        origin="null",
+        authorization="Bearer t",
+        **{"sec-fetch-site": site, "sec-fetch-mode": mode},
+    )
+    assert body["authorization"] == "Bearer t"
+    assert (body["cookie"] is None) is stripped
+
+
+def test_cross_site_form_post_loses_cookie(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = FastAPI()
+
+    @app.post("/api/sandbox/execute")
+    def execute(request: Request) -> dict[str, str | None]:
+        return {"cookie": request.headers.get("cookie")}
+
+    client = TestClient(AppDomainOriginGuard(app))
+    headers = {
+        "host": "agent.example.com",
+        "origin": "null",
+        "cookie": "blade_session=secret",
+        "sec-fetch-site": "cross-site",
+        "sec-fetch-mode": "navigate",
+        "content-type": "text/plain",
+    }
+    body = client.post("/api/sandbox/execute", headers=headers, content="{}").json()
+    assert body["cookie"] is None

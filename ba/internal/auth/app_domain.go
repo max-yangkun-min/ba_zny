@@ -20,8 +20,16 @@ var sandboxLabelPattern = regexp.MustCompile(`^([0-9]{1,5})-.+-test$`)
 // same-site with the platform and therefore send the platform cookie.  Such a
 // request must authenticate with its explicit Bearer token (if any), not with
 // the ambient platform cookie.  The original request is never mutated.
+//
+// The same applies to any cross-site or same-site browser subresource request
+// (fetch, WebSocket, image): first-party pages are same-origin, and every
+// cross-origin client (SDK embed, extension) sends a Bearer token.  Without
+// this, a sandboxed MCP App page or another site could ride the cookie when a
+// deployment sets SameSite=None, since CORS reflects the request Origin.
+// Only GET/HEAD navigations keep the cookie so login callbacks still work; a
+// cross-site form POST is a navigation too and must not carry it.
 func WithoutAppDomainCookies(r *http.Request) *http.Request {
-	if r == nil || !isAppOriginToPlatform(r.Header.Get("Origin"), requestHost(r)) {
+	if r == nil || !(isAppOriginToPlatform(r.Header.Get("Origin"), requestHost(r)) || isCrossSiteSubresource(r)) {
 		return r
 	}
 	if r.Header.Get("Cookie") == "" {
@@ -31,6 +39,17 @@ func WithoutAppDomainCookies(r *http.Request) *http.Request {
 	clone.Header = r.Header.Clone()
 	clone.Header.Del("Cookie")
 	return clone
+}
+
+// isCrossSiteSubresource reads the browser-set Fetch Metadata headers.  Requests
+// without them (non-browser clients, old browsers) are left unchanged.
+func isCrossSiteSubresource(r *http.Request) bool {
+	site := strings.ToLower(r.Header.Get("Sec-Fetch-Site"))
+	if site != "cross-site" && site != "same-site" {
+		return false
+	}
+	navigate := strings.EqualFold(r.Header.Get("Sec-Fetch-Mode"), "navigate")
+	return !navigate || (r.Method != http.MethodGet && r.Method != http.MethodHead)
 }
 
 func requestHost(r *http.Request) string {

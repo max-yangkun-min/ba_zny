@@ -212,3 +212,37 @@ func TestRootPreviewOriginDoesNotBorrowPlatformCookie(t *testing.T) {
 		}
 	}
 }
+
+func TestWithoutAppDomainCookiesStripsCrossSiteSubresource(t *testing.T) {
+	t.Setenv("BLADE_APP_DOMAIN", "")
+	t.Setenv("BLADE_PUBLISHED_APP_DOMAIN", "")
+	cases := []struct {
+		method, site, mode string
+		strip              bool
+	}{
+		{http.MethodGet, "cross-site", "cors", true},
+		{http.MethodGet, "same-site", "cors", true},
+		{http.MethodGet, "cross-site", "websocket", true},
+		{http.MethodPost, "cross-site", "navigate", true},
+		{http.MethodGet, "cross-site", "navigate", false},
+		{http.MethodPost, "same-origin", "navigate", false},
+		{http.MethodGet, "none", "navigate", false},
+		{http.MethodPost, "", "", false},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(tc.method, "https://agent.example.com/api/sessions", nil)
+		req.Header.Set("Cookie", "session=platform")
+		req.Header.Set("Authorization", "Bearer token")
+		if tc.site != "" {
+			req.Header.Set("Sec-Fetch-Site", tc.site)
+			req.Header.Set("Sec-Fetch-Mode", tc.mode)
+		}
+		got := WithoutAppDomainCookies(req)
+		if stripped := got.Header.Get("Cookie") == ""; stripped != tc.strip {
+			t.Fatalf("%s %s/%s stripped=%v, want %v", tc.method, tc.site, tc.mode, stripped, tc.strip)
+		}
+		if got.Header.Get("Authorization") != "Bearer token" || req.Header.Get("Cookie") == "" {
+			t.Fatalf("%s/%s changed bearer or mutated the caller request", tc.site, tc.mode)
+		}
+	}
+}

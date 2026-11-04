@@ -24,6 +24,12 @@
 套在 Socket.IO 外面而不是 FastAPI 的 add_middleware:``/socket.io/`` 由 ``socketio.ASGIApp``
 直接分发、不经过 FastAPI 中间件,而它的 connect 同样接受 cookie 登录态。
 
+规则三(与 Go ``WithoutAppDomainCookies`` 一致):**浏览器标记为跨站或同站
+(``Sec-Fetch-Site`` 为 ``cross-site``/``same-site``)的请求也剥 cookie,只有 GET/HEAD 导航
+例外。** 平台自己的页面都是同源请求;跨域接入方(SDK 嵌入、扩展)都带 Bearer。不剥的话,
+``SameSite=None`` 的部署里沙箱 MCP App 页面或任意网站都能借 cookie 调平台接口。跨站表单
+POST 也算导航,同样要剥;GET/HEAD 导航保留,登录回调不受影响。
+
 这是跨用户隔离的平台不变量,所以放在服务端强制,而不是靠提示词。
 """
 
@@ -46,6 +52,14 @@ def is_app_origin_to_platform(headers: Headers) -> bool:
     if not origin or not is_app_address(origin):
         return False
     return not is_app_address(headers.get("host", ""))
+
+
+def is_cross_site_subresource(headers: Headers, method: str) -> bool:
+    site = (headers.get("sec-fetch-site") or "").lower()
+    if site not in {"cross-site", "same-site"}:
+        return False
+    navigate = (headers.get("sec-fetch-mode") or "").lower() == "navigate"
+    return not navigate or method not in {"GET", "HEAD"}
 
 
 def is_forbidden_auth_path_on_app_host(headers: Headers, path: str) -> bool:
@@ -71,7 +85,9 @@ class AppDomainOriginGuard:
             )
             await response(scope, receive, send)
             return
-        if is_app_origin_to_platform(headers):
+        if is_app_origin_to_platform(headers) or is_cross_site_subresource(
+            headers, scope.get("method", "GET")
+        ):
             scope = dict(scope)
             scope["headers"] = [
                 (name, value)
