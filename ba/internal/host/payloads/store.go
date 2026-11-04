@@ -41,11 +41,12 @@ type Summary struct {
 
 type Observation struct {
 	Record
-	DurationMS     *int64   `json:"duration_ms"`
-	Response       *Summary `json:"response"`
-	Error          *string  `json:"error"`
-	ParentLoopName *string  `json:"parent_loop_name,omitempty"`
-	CallRole       string   `json:"call_role,omitempty"`
+	ClientRequestID string   `json:"client_request_id,omitempty"`
+	DurationMS      *int64   `json:"duration_ms"`
+	Response        *Summary `json:"response"`
+	Error           *string  `json:"error"`
+	ParentLoopName  *string  `json:"parent_loop_name,omitempty"`
+	CallRole        string   `json:"call_role,omitempty"`
 }
 
 type job struct {
@@ -141,7 +142,15 @@ func (s *Store) Enqueue(o Observation) (bool, error) {
 		return false, err
 	}
 	var trace map[string]json.RawMessage
-	if json.Unmarshal(o.DecisionTrace, &trace) == nil && len(trace) == 0 {
+	_ = json.Unmarshal(o.DecisionTrace, &trace)
+	// Keep the consumed input identity in the existing diagnostic metadata.
+	if o.ClientRequestID != "" {
+		if trace == nil {
+			trace = make(map[string]json.RawMessage)
+		}
+		trace["client_request_id"], _ = json.Marshal(o.ClientRequestID)
+		o.DecisionTrace, _ = json.Marshal(trace)
+	} else if len(trace) == 0 {
 		o.DecisionTrace = nil
 	}
 	return s.submit(o.SessionID, job{work: func() error { return s.writeObservation(o) }})
