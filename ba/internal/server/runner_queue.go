@@ -97,7 +97,9 @@ func WithRunnerQueueSettlement(c consumer.Consumer, broadcast ...func(context.Co
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		var changed int64
 		if receipt {
-			result, err := tx.ExecContext(ctx, "UPDATE queued_chat_messages SET status='consumed',version=version+1,updated_at="+b(1)+" WHERE id="+b(2)+" AND session_id="+b(3)+" AND status IN ('delivering','pending','claimed')", now, commandID, sid)
+			// The durable input identifies the run that actually consumed it, even
+			// when an untargeted supplement was released or reclaimed meanwhile.
+			result, err := tx.ExecContext(ctx, "UPDATE queued_chat_messages SET status='consumed',execution_id=COALESCE(NULLIF("+b(1)+",''),execution_id),target_run_id=COALESCE(NULLIF("+b(2)+",''),target_run_id),version=version+1,updated_at="+b(3)+" WHERE id="+b(4)+" AND session_id="+b(5)+" AND status IN ('delivering','pending','claimed')", runID, runID, now, commandID, sid)
 			if err != nil {
 				return err
 			}
