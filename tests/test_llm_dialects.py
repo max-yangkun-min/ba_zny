@@ -45,6 +45,13 @@ from blade_agent.host.llm.compat import (
             "deepseek-official",
             "model",
         ),
+        (
+            "ba/ds/deepseek-flash",
+            "https://llm.preview.bladeai.com.cn/v1",
+            "",
+            "deepseek-official",
+            "model",
+        ),
         ("some-local-model", "https://proxy.internal/v1", "", "default", "fallback"),
     ],
 )

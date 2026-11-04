@@ -8,7 +8,7 @@ from dataclasses import replace
 from typing import Any
 
 from .llm import EngineConfig, RuntimeLLMClient
-from .llm.config import detect_backend
+from .llm.config import DEFAULT_MAX_OUTPUT_TOKENS, detect_backend
 from .llm.model_capabilities import (
     ExtractedModels,
     clear_model_text_only_override,
@@ -22,7 +22,7 @@ _MODEL_SCOPED_FIELDS: dict[str, Any] = {
     "reasoning_effort_map": {},
     "supports_developer_role": None,
     "supports_reasoning_effort": None,
-    "max_tokens": None,
+    "max_tokens": DEFAULT_MAX_OUTPUT_TOKENS,
     "max_tokens_field": "auto",
     "temperature": None,
     "top_p": None,

@@ -22,6 +22,7 @@ from .compat import ThinkingRequestFormatSetting
 
 logger = logging.getLogger(__name__)
 USER_ID_HEADER = "X-User-ID"
+DEFAULT_MAX_OUTPUT_TOKENS = 65_536
 
 
 class ToolResultImageMode(StrEnum):
@@ -243,7 +244,7 @@ class LLMProfile:
     supports_reasoning_effort: bool | None = None
     # None 表示跟随方言默认；False 表示服务拒绝 stream_options.include_usage。
     supports_stream_usage: bool | None = None
-    max_tokens: int | None = None
+    max_tokens: int | None = DEFAULT_MAX_OUTPUT_TOKENS
     max_tokens_field: str = "auto"
     temperature: float | None = None
     top_p: float | None = None
@@ -490,9 +491,9 @@ class EngineConfig(BaseSettings):
         validation_alias="supports_stream_usage",
     )
     max_tokens: int = Field(
-        default=0,
+        default=DEFAULT_MAX_OUTPUT_TOKENS,
         ge=0,
-        description="单次响应的最大 token 数，0 表示不发送该参数。",
+        description="单次响应的最大 token 数，默认 65536；0 表示不发送该参数。",
         validation_alias=AliasChoices("MAX_TOKENS", "max_tokens"),
     )
     max_tokens_field: str = Field(

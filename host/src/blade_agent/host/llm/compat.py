@@ -443,9 +443,9 @@ DIALECT_RULES: tuple[DialectRule, ...] = (
     DialectRule(dialect="qwen-thinking", model_prefixes=("qwen/",)),
     DialectRule(dialect="kimi-k2.5", model_equals=("moonshotai/kimi-k2.5",)),
     DialectRule(dialect="minimax-m2", model_prefixes=("minimax/",)),
-    # llm-gateway 把 DeepSeek 挂成 ds/…，地址对不上 api.deepseek.com；不认出来就走通用
-    # openai 方言，回放历史时不带 reasoning_content，思考模式的工具续轮直接 400。
-    DialectRule(dialect="deepseek-official", model_prefixes=("ds/",)),
+    # 网关使用 ds/…，两层转发时为 ba/ds/…；都应发送 max_tokens 并回放
+    # reasoning_content，不能因地址不再是 api.deepseek.com 就退回通用方言。
+    DialectRule(dialect="deepseek-official", model_prefixes=("ds/", "ba/ds/")),
 )
 
 
