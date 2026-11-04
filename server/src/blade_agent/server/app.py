@@ -62,6 +62,7 @@ from .deps import (
     get_payload_log_store,
     get_publish_service,
     get_analytics_store,
+    get_scheduler,
     get_operations_analytics_scheduler,
     get_search_index_runtime,
     get_session_message_queue,
@@ -115,6 +116,7 @@ from .routes import (
     registry,
     computer_transfers,
     remote_computers,
+    scheduled_tasks,
     mobile_phone_repo,
     self_test,
     agent_board,
@@ -782,6 +784,8 @@ def create_app(
         )
         from .session_guards import reap_runaway_sessions_loop
         session_reaper_task = asyncio.create_task(reap_runaway_sessions_loop(engine))
+        scheduler = get_scheduler()
+        scheduler_task = asyncio.create_task(scheduler.run())
         operations_analytics_scheduler = get_operations_analytics_scheduler()
         operations_analytics_task = asyncio.create_task(
             operations_analytics_scheduler.run(), name="operations-analytics-scheduler"
@@ -822,7 +826,9 @@ def create_app(
             yield
         finally:
             await sio.close()
+            scheduler.stop()
             operations_analytics_scheduler.stop()
+            await _cancel_and_await(scheduler_task)
             await _cancel_and_await(session_reaper_task)
             await _cancel_and_await(operations_analytics_task)
             await _cancel_and_await(startup_agent_board_recovery_task)
@@ -831,6 +837,7 @@ def create_app(
             if publisher is not None:
                 await publisher.close()
             await _shutdown_active_chats(engine)
+            await scheduler.shutdown()
             await operations_analytics_scheduler.shutdown()
             await runner_lifecycle.close()
             await _cancel_and_await(startup_search_reconciliation_task)
@@ -1102,6 +1109,7 @@ def create_app(
     app.include_router(mobile_phone_repo.router)
     app.include_router(computer_transfers.session_router)
     app.include_router(computer_transfers.daemon_router)
+    app.include_router(scheduled_tasks.router)
     app.include_router(solutions.router)
     app.include_router(solution_layouts.router)
     app.include_router(solutions.admin_router)

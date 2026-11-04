@@ -137,6 +137,7 @@ class EngineSessionCreateMixin:
         defer_solution_init: bool = False,
         sandbox_version: str | None | object = _SANDBOX_VERSION_UNSET,
         chat_group_id: str | None = None,
+        scheduled_task: dict[str, Any] | None = None,
     ) -> str:
         legacy_solution_inputs = sum(
             value is not None for value in (solution_ref, solution_id, session_solution)
@@ -279,6 +280,7 @@ class EngineSessionCreateMixin:
                             else str(recorded_sandbox_version)
                         ),
                         chat_group_id=chat_group_id,
+                        scheduled_task=scheduled_task,
                     )
                 except IntegrityError as exc:
                     if session_id is not None or attempt == attempts - 1:

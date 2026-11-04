@@ -400,7 +400,7 @@ func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 			lookup.Input, err = json.Marshal(input)
 		}
 		if err == nil && value.Spec.StartReason != "manual-compaction" {
-			value.Atoms, err = c.completeAtoms(ctx, lookup, response.Atoms, response.ContextsFrozen)
+			value.Atoms, err = c.completeAtoms(ctx, lookup, response.Atoms, response.ContextsFrozen, value.Spec.DisableTools)
 		}
 	}
 	return value, err
@@ -483,7 +483,7 @@ func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prom
 		installLazyDefinitions(lookup.EffectiveMode, &spec.Tools, &spec.ToolNames)
 		filterDisabledTools(spec.DisableTools, &spec.Tools, spec.ToolNames)
 		spec.ContextAtoms = append(spec.ContextAtoms, entityAtom(lookup.Input), c.connectorAtom(ctx, lookup))
-		atom, atomErr := c.lazyAtom(ctx, lookup)
+		atom, atomErr := c.lazyAtom(ctx, lookup, spec.DisableTools)
 		if atomErr != nil {
 			return spec, atomErr
 		}
@@ -517,10 +517,10 @@ func (c *Client) RenderSystemSections(ctx context.Context, lookup Lookup, spec R
 	return value.SystemPrompt, err
 }
 
-func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, frozen bool) ([]Atom, error) {
+func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, frozen bool, disabled []string) ([]Atom, error) {
 	if c.pluginURL != "" {
 
-		atom, err := c.lazyAtom(ctx, lookup)
+		atom, err := c.lazyAtom(ctx, lookup, disabled)
 		if err != nil {
 			return nil, err
 		}

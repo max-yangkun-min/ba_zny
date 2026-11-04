@@ -193,3 +193,27 @@ func TestDynamicToolDefinitionsRespectSessionDisabledNames(t *testing.T) {
 		t.Fatalf("disabled lazy definitions survived: %s %+v", tools, names)
 	}
 }
+
+func TestDisabledScheduleIsAbsentFromCatalogAndSearch(t *testing.T) {
+	for _, schemas := range []bool{false, true} {
+		sources := platformSources(schemas)
+		enabled := false
+		for _, source := range sources {
+			if source.ID == "platform:schedule" {
+				enabled = true
+			}
+		}
+		if !enabled {
+			t.Fatal("BA default catalog lost schedules")
+		}
+		filtered := FilterPlatformSources(sources, []string{"platform:schedule"})
+		for _, source := range filtered {
+			if source.ID == "platform:schedule" {
+				t.Fatal("disabled schedule advertised")
+			}
+		}
+		if len(filtered) != len(sources)-1 {
+			t.Fatal("unrelated platform domains changed")
+		}
+	}
+}

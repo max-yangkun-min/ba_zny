@@ -1,6 +1,5 @@
 package server
 
-
 import (
 	"context"
 	"database/sql"
@@ -30,7 +29,7 @@ const (
 	sessionDetailPath = "/api/sessions/{session_id}"
 
 	defaultSessionPageSize = 20
-	maxSessionPageSize = int(^uint(0) >> 1)
+	maxSessionPageSize     = int(^uint(0) >> 1)
 )
 
 var errMetadataNotRegular = errors.New("session metadata is not a regular file")
@@ -524,6 +523,14 @@ func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id 
 	if err := h.addDetailMetadata(ctx, payload, *session, userID); err != nil {
 		writeReaderError(w, r, id, err)
 		return
+	}
+	taskID, err := h.reader.ScheduledTaskID(ctx, id)
+	if err != nil {
+		writeReaderError(w, r, id, err)
+		return
+	}
+	if taskID != "" {
+		payload["scheduled_task_id"] = taskID
 	}
 	writeSessionJSON(w, http.StatusOK, payload)
 }

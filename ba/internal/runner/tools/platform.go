@@ -24,6 +24,11 @@ func jsonResult(value any) loop.ToolResult {
 	return loop.ToolResult{Output: string(raw)}
 }
 func (d *Dispatcher) platformRun(ctx context.Context, domain, tool string, args map[string]any) loop.ToolResult {
+	for _, disabled := range d.spec.DisableTools {
+		if disabled == "platform:"+domain {
+			return toolError("当前会话未提供此工具")
+		}
+	}
 	if err := platformtools.Validate(domain, tool, args); err != nil {
 		return toolError("平台工具参数无效: " + err.Error())
 	}
@@ -136,6 +141,32 @@ func (d *Dispatcher) runPlatform(ctx context.Context, domain, tool string, args 
 	var body any
 	q := url.Values{}
 	switch domain {
+	case "schedule":
+		endpoint = "/api/scheduled-tasks"
+		if tool != "list" && tool != "create" {
+			endpoint += "/" + url.PathEscape(textArg(args, "task_id"))
+		}
+		switch tool {
+		case "create":
+			method = "POST"
+			b := selected(args, "title", "description", "script", "prompt", "cron", "timezone", "workdir")
+			b["source_session_id"] = sid
+			if _, ok := b["workdir"]; !ok {
+				b["workdir"] = d.cwd()
+			}
+			body = b
+		case "update":
+			method = "PATCH"
+			body = selected(args, "title", "description", "script", "prompt", "cron", "timezone", "workdir")
+		case "stop", "start", "renew":
+			method = "POST"
+			endpoint += "/" + tool
+		case "delete":
+			method = "DELETE"
+		case "runs":
+			endpoint += "/runs"
+			q = queryArgs(args, "offset", "run_id")
+		}
 	case "memory":
 		endpoint = "/api/memories"
 		switch tool {

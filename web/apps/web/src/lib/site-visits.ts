@@ -38,6 +38,7 @@ const COUNTED_PAGES: readonly string[] = [
   "/sol/:solutionId/new",
   "/sol/:solutionId/sess/:sessionId",
   "/solutions",
+  "/tasks/scheduled/:taskId",
   "/elite-design/:sessionId",
   "/p/:projectId/elite-design/:sessionId",
   "/sol/elite-design/sess/:sessionId",

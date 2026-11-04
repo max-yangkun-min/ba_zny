@@ -102,11 +102,12 @@ func (c *Client) LazyTools(ctx context.Context, lookup Lookup, active map[string
 	return sources, nil
 }
 
-func (c *Client) lazyAtom(ctx context.Context, lookup Lookup) (Atom, error) {
+func (c *Client) lazyAtom(ctx context.Context, lookup Lookup, disabled []string) (Atom, error) {
 	sources, err := c.LazySources(ctx, lookup)
 	if err != nil {
 		return Atom{}, err
 	}
+	sources = FilterPlatformSources(sources, disabled)
 	content := lazytools.Text(sources)
 	digest := sha256.Sum256([]byte(content))
 	return Atom{Name: "lazy_tool_catalog", Order: 54, Status: "present", UpdateFormat: "diff", InjectionPolicy: "refresh", Value: &ContextValue{
@@ -191,4 +192,22 @@ func (c *Client) BuiltinKnowledge(ctx context.Context, id sessionmcp.Identity, m
 	return c.post(ctx, "/internal/runner/knowledge-library", map[string]any{
 		"session_id": id.SessionID, "user_id": id.UserID, "method": method, "params": params,
 	}, result)
+}
+
+// FilterPlatformSources keeps disabled domains out of both context and search.
+func FilterPlatformSources(sources []lazytools.Source, disabled []string) []lazytools.Source {
+	out := make([]lazytools.Source, 0, len(sources))
+	for _, source := range sources {
+		blocked := false
+		for _, name := range disabled {
+			if strings.HasPrefix(source.ID, "platform:") && source.ID == name {
+				blocked = true
+				break
+			}
+		}
+		if !blocked {
+			out = append(out, source)
+		}
+	}
+	return out
 }

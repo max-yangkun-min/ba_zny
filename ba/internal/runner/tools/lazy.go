@@ -7,6 +7,7 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/lazytools"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
 func (d *Dispatcher) lazyCall(ctx context.Context, name string, input map[string]any) loop.ToolResult {
@@ -46,7 +47,7 @@ func (d *Dispatcher) lazyCall(ctx context.Context, name string, input map[string
 			d.lazySources = append(d.lazySources, sources...)
 			d.lazyReady = true
 		}
-		matches := lazytools.Search(d.lazySources, query, limit)
+		matches := lazytools.Search(serverapi.FilterPlatformSources(d.lazySources, d.spec.DisableTools), query, limit)
 		if d.discovered == nil {
 			d.discovered = map[string]lazytools.Tool{}
 		}

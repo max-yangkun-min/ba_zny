@@ -141,6 +141,7 @@ export interface CreateSessionRequest {
   enable_thinking?: boolean | null
   memory_enabled?: boolean | null
   env?: Record<string, string>
+  /** Pass ["platform:schedule"] to disable BA scheduled work for this session. */
   disable_tools?: string[] | null
   mcp_sources?: McpSourceConfig[]
   /** 此会话的所有普通轮次直接执行工具，不弹审批。 */
@@ -465,6 +466,7 @@ const builtinSolutionIds = new Set([
   "app-dev",
   "general_chat",
   "night_build",
+  "scheduled_tasks",
   "skill_editor",
   "smart_bid",
   "solution_generate",

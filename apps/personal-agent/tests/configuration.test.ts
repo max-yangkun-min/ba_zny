@@ -61,7 +61,7 @@ test('旧会话完整升级且并发、同版本与重启不重复提交，绑�
     assert.equal(request.mcp_sources[0].exposure, 'eager');
     assert.equal(request.mcp_sources[0].eager_tools, undefined);
     assert.equal(request.memory_enabled, false); assert.equal(request.skip_confirmations, true);
-    assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run', ...MANAGEMENT_DISABLED_TOOLS]);
+    assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run', 'platform:schedule', ...MANAGEMENT_DISABLED_TOOLS]);
     assert.ok(s.requests[0].session_solution_files.some((f: any) => f.path === 'roles/worker/AGENTS.md.j2'));
     assert.equal(await s.runtime.ensureConfiguration(s.conversation), true);
     const restarted = new BladeRuntime(s.store, s.config, () => {}); restarted.client = () => s.client;
@@ -229,6 +229,7 @@ test('仅主助手启用原生提问，执行任务和内部会话保持无人�
       s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', `ba-${conversation.role}`, conversation.id);
       assert.equal(await s.runtime.ensureConfiguration(s.store.conversation(conversation.id)!), true);
       const request = s.requests.at(-1);
+      assert.equal(request.disable_tools.includes('platform:schedule'), true, conversation.role);
       assert.equal(request.disable_tools.includes('builtin:AskUserQuestion'), conversation.role !== 'main', conversation.role);
     }
     const workerPrompt = s.requests.at(-1).session_solution_files.find((file: { path: string }) => file.path === 'roles/worker/AGENTS.md.j2').content;

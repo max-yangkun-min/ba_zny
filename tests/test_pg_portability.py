@@ -39,6 +39,9 @@ pytestmark = pytest.mark.skipif(
 
 
 _ALL_TABLES = (
+    "scheduled_task_sessions",
+    "scheduled_task_runs",
+    "scheduled_tasks",
     "user_biz_role_whitelist",
     "user_admins",
     "user_api_keys",
@@ -870,7 +873,6 @@ def test_all_expected_tables_present_in_pg() -> None:
                 sa.text("select tablename from pg_tables where schemaname='public'")
             )
         }
-    assert not {"scheduled_tasks", "scheduled_task_runs", "scheduled_task_sessions"} & tables
     assert set(_ALL_TABLES) <= tables
 
 

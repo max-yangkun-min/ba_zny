@@ -68,6 +68,7 @@ export const SessionInfo = type({
   "is_persistent?": "boolean",
   "initiator?": "'ui' | 'sdk' | 'unknown' | null",
   "is_headless?": "boolean",
+  "scheduled_task_id?": "string",
   "viewer_role?": "'owner' | 'viewer'",
   "model?": "string | null",
   "enable_thinking?": "boolean | null",

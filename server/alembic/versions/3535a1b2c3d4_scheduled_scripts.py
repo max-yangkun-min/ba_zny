@@ -1,4 +1,4 @@
-"""Add sandbox script schedules and retire prompt-only schedules."""
+"""Add optional sandbox script checks while preserving prompt schedules."""
 
 import sqlalchemy as sa
 from alembic import op
@@ -24,7 +24,6 @@ def upgrade() -> None:
     ):
         if column.name not in task_columns:
             op.add_column("scheduled_tasks", column)
-    op.execute(sa.text("UPDATE scheduled_tasks SET enabled=false,next_run_at=NULL WHERE enabled=true AND script IS NULL"))
     for column in (
         sa.Column("script_output", sa.Text(), nullable=False, server_default=""),
         sa.Column("exit_code", sa.Integer(), nullable=True),

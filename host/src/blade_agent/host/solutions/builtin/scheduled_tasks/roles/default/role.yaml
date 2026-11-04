@@ -1,0 +1,10 @@
+id: default
+name: 定时任务助手
+version: 0.1.0
+description: 通过对话安排、修改和管理定时任务
+layout_type: default
+initial_mode: executing
+initial_message: 告诉我想安排什么工作、什么时候执行。
+local_skills:
+  - scheduled_tasks
+imported_skills: []

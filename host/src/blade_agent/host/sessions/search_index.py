@@ -16,6 +16,7 @@ import sqlalchemy as sa
 
 from .. import db
 from ..db_models import (
+    ScheduledSessionRow,
     SessionRow,
     SessionSearchDocumentRow,
     SessionSearchFileIndexRow,
@@ -631,6 +632,7 @@ class SessionSearchIndex:
                 )
                 .where(
                     SessionRow.user_id == user_id,
+                    ~sa.exists().where(ScheduledSessionRow.session_id == SessionRow.id),
                     sa.or_(
                         title,
                         sa.and_(
@@ -657,6 +659,7 @@ class SessionSearchIndex:
                 )
                 .where(
                     SessionRow.user_id == user_id,
+                    ~sa.exists().where(ScheduledSessionRow.session_id == SessionRow.id),
                     SessionSearchFileRow.user_id == user_id,
                     sa.or_(file_name, file_path),
                 )

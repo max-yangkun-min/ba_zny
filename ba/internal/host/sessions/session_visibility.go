@@ -1,6 +1,5 @@
 package sessions
 
-
 import (
 	"context"
 	"database/sql"
@@ -392,4 +391,14 @@ func appDomainConfig() (string, string) {
 		}
 	}
 	return scheme, host
+}
+
+// ScheduledTaskID identifies task-owned sessions for all ordinary consumers.
+func (r *Reader) ScheduledTaskID(ctx context.Context, sessionID string) (string, error) {
+	var task string
+	err := r.db.QueryRowContext(ctx, `SELECT task_id FROM scheduled_task_sessions WHERE session_id=`+r.bind(1), sessionID).Scan(&task)
+	if errors.Is(err, sql.ErrNoRows) || isMissingRelation(err) {
+		return "", nil
+	}
+	return task, err
 }

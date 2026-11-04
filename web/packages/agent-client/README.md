@@ -1057,3 +1057,5 @@ session.prepareSend("继续处理", {
 压缩和恢复不再注入旧快照，原始历史仍可查看。普通快照（包括撤销前已经排队的快照）不会重新启用已撤销的来源。
 需要重新启用时，用新请求显式提供 `action: "restore"` 和同一 ID 的完整快照
 （`update_format: "snapshot"` 或 `"diff"`）。可靠请求重试应复用原 `requestId`，不能换 ID 重发。
+
+BA 默认提供内置定时任务。应用自行管理定时安排时，可在声明式会话的 `config.disableTools`（或 SDK profile 的 `disableTools`）传入 `["platform:schedule"]`；底层创建与配置更新请求使用 `disable_tools: ["platform:schedule"]`。该配置隐藏 BA 定时工具并阻止调用，不影响应用自己的定时安排，也不会停止已有 BA 任务。

@@ -32,6 +32,7 @@ export interface SessionConfig {
   memoryEnabled?: boolean
   compactionRatio?: number
   env?: Record<string, string>
+  /** Disable tools or an entire platform domain, e.g. ["platform:schedule"]. */
   disableTools?: string[]
 }
 

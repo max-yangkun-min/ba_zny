@@ -539,6 +539,7 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
             "runtime-connected-phones",
                 "chat-room",
             "external-channel",
+            "scheduled-task",
             "topic-asset-references",
             "application-runtime",
             "mcp-app-context",

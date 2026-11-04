@@ -49,6 +49,8 @@ from .session_computer_store import SessionComputerStore, build_views
 from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from .customization import CustomizationSource
 from .auth_setup import authenticate_request, init_auth, get_auth
+from .scheduled_tasks import ScheduledTaskStore
+from .scheduler import SchedulerService
 from .operations_analytics_scheduler import OperationsAnalyticsScheduler
 from .operations_analytics_runner import OperationsAnalyticsRunner
 from blade_agent.host.operations_analytics import OperationsAnalyticsStore
@@ -127,6 +129,8 @@ _session_computer_store: SessionComputerStore | None = None
 _phone_device_store: PhoneDeviceStore | None = None
 _computer_transfer_store: ComputerTransferStore | None = None
 _api_key_last_used_buffer: LastUsedBuffer | None = None
+_scheduled_task_store: ScheduledTaskStore | None = None
+_scheduler: SchedulerService | None = None
 _operations_analytics_scheduler: OperationsAnalyticsScheduler | None = None
 _sandbox_port_pool: SandboxPortPool | None = None
 _publish_service: PublishService | None = None
@@ -533,7 +537,7 @@ def init_deps(
     global _daemon_store, _daemon_registry
     global _session_computer_store, _computer_transfer_store
     global _phone_device_store
-    global _operations_analytics_scheduler
+    global _scheduled_task_store, _scheduler, _operations_analytics_scheduler
     global _sandbox_port_pool, _publish_service, _analytics_store
     global _agent_biz_role_store
     global _agent_platform_service
@@ -768,6 +772,8 @@ def init_deps(
     from .search_index_runtime import SearchIndexRuntime, build_search_index
 
     def _search_session_allowed(session_id: str) -> bool:
+        if engine.session_manager.index.scheduled_task_context(session_id) is not None:
+            return False
         if (
             _agent_board_store is not None
             and _agent_board_store.get_by_session(session_id) is not None
@@ -788,6 +794,8 @@ def init_deps(
         logger.info("revoked %d leftover active v2 api key(s) on startup", _migrated_v2)
     mark_stage("api_key_migration")
     _api_key_last_used_buffer = LastUsedBuffer()
+    _scheduled_task_store = ScheduledTaskStore(workspace / ".sessions.db")
+    _scheduler = SchedulerService(store=_scheduled_task_store, engine=engine)
     _sandbox_port_pool = SandboxPortPool(workspace / ".sessions.db")
     engine.set_sandbox_port_resolver(
         lambda user_id: get_sandbox_port_pool().ensure_user_block(user_id, renew=True),
@@ -1591,6 +1599,16 @@ async def upload_zip_to_registry(
             raise HTTPException(exc.response.status_code, detail) from exc
         except Exception as exc:
             raise HTTPException(502, f"Failed to upload {item_label}: {exc}") from exc
+
+
+def get_scheduled_task_store() -> ScheduledTaskStore:
+    assert _scheduled_task_store is not None, "ScheduledTaskStore not initialized"
+    return _scheduled_task_store
+
+
+def get_scheduler() -> SchedulerService:
+    assert _scheduler is not None, "SchedulerService not initialized"
+    return _scheduler
 
 
 def get_operations_analytics_scheduler() -> OperationsAnalyticsScheduler:

@@ -163,3 +163,13 @@ func TestDisabledLazyExecutionCannotReachGateway(t *testing.T) {
 		}
 	}
 }
+
+func TestDisabledScheduleCannotRunThroughLazyOrCodeMode(t *testing.T) {
+	d := &Dispatcher{spec: serverapi.RunSpec{Mode: "executing", DisableTools: []string{"platform:schedule"}}}
+	for _, program := range []bool{false, true} {
+		result := d.runLazy(context.Background(), "platform:schedule/list", map[string]any{}, nil, program)
+		if !result.IsError || !strings.Contains(result.Output, "当前会话未提供此工具") {
+			t.Fatalf("disabled schedule ran (program=%v): %+v", program, result)
+		}
+	}
+}

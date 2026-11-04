@@ -88,6 +88,10 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
       }
 
       const existingSession = findCachedSession(sessionId)
+      if (existingSession?.scheduled_task_id) {
+        navigate(`/tasks/scheduled/${encodeURIComponent(existingSession.scheduled_task_id)}`)
+        return
+      }
       if (routeSolutionSession(existingSession?.solution_id)) {
         return
       }
@@ -97,6 +101,10 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
         try {
           const sessionDetail = await fetchSessionDetail(sessionId)
           if (sessionDetail && !cancelled) {
+            if (sessionDetail.scheduled_task_id) {
+              navigate(`/tasks/scheduled/${encodeURIComponent(sessionDetail.scheduled_task_id)}`)
+              return
+            }
             if (routeSolutionSession(sessionDetail.solution_id)) {
               return
             }

@@ -11,7 +11,7 @@ const schema = z.object({
 });
 // Management roles execute work through workers; disable the existing execution entry points.
 export const MANAGEMENT_DISABLED_TOOLS = ['bash:Bash', 'bash:BgBash', 'file_ops:Write', 'file_ops:Edit', 'workspace:CD', 'search:WebSearch', 'webfetch:WebFetch', 'builtin:RenderHtml', 'builtin:ExitPlanMode', 'headless:submit_result', 'skill:ReadSkill', 'lazy:search', 'lazy:run', 'code:run'];
-export const DISABLED_TOOLS = ['fork:Agent', 'workflow:run'];
+export const DISABLED_TOOLS = ['fork:Agent', 'workflow:run', 'platform:schedule'];
 /**
  * Data belongs to one BA: accounts, tokens, sessions and model settings are only
  * meaningful on the server that issued them, and BA account systems are fully

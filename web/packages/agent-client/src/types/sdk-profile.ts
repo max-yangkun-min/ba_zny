@@ -18,6 +18,7 @@ export interface SessionProfile {
   compactionRatio?: number
   enableThinking?: boolean
   memoryEnabled?: boolean
+  /** Disable tools or an entire platform domain, e.g. ["platform:schedule"]. */
   disableTools?: string[]
   env?: Record<string, string>
 }

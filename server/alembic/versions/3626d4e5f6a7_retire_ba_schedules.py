@@ -1,6 +1,4 @@
-"""Retire unused BA schedules; PA owns new scheduled work."""
-import sqlalchemy as sa
-from alembic import op
+"""Preserve BA schedules; retirement was superseded by restoration (#4269)."""
 
 revision = "3626d4e5f6a7"
 down_revision = "3535a1b2c3d4"
@@ -9,11 +7,9 @@ depends_on = None
 
 
 def upgrade() -> None:
-    tables = set(sa.inspect(op.get_bind()).get_table_names())
-    for name in ("scheduled_task_sessions", "scheduled_task_runs", "scheduled_tasks"):
-        if name in tables:
-            op.drop_table(name)
+    # Superseded by BA schedule restoration: preserve tasks on direct upgrades.
+    pass
 
 
 def downgrade() -> None:
-    raise NotImplementedError("Retired BA schedules are not restored")
+    pass
