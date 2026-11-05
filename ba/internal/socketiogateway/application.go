@@ -219,21 +219,56 @@ func (a *applicationConnection) send(frame applicationFrame) error {
 	if err != nil {
 		return err
 	}
-	if a.bytes.Add(int64(len(raw))) > 8<<20 {
-		a.bytes.Add(-int64(len(raw)))
-		a.cancel()
-		return errors.New("应用连接发送积压")
+	if a.enqueue(raw) {
+		return nil
+	}
+	a.cancel()
+	return errors.New("应用连接发送积压")
+}
+
+func (a *applicationConnection) enqueue(raw []byte) bool {
+	for {
+		pending := a.bytes.Load()
+		if pending+int64(len(raw)) > 8<<20 {
+			return false
+		}
+		if a.bytes.CompareAndSwap(pending, pending+int64(len(raw))) {
+			break
+		}
 	}
 	select {
 	case a.out <- raw:
-		return nil
-	case <-a.ctx.Done():
-		a.bytes.Add(-int64(len(raw)))
-		return errors.New("应用连接已关闭")
+		return true
 	default:
 		a.bytes.Add(-int64(len(raw)))
-		a.cancel()
-		return errors.New("应用连接发送积压")
+		return false
+	}
+}
+
+func (a *applicationConnection) sendRunner(frame applicationFrame) error {
+	raw, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
+	// Replay can exceed the connection's memory budget. Wait for the writer
+	// between frames instead of treating the whole history as live backlog.
+	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+	defer cancel()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if a.ctx.Err() != nil {
+			return errors.New("应用连接已关闭")
+		}
+		if a.enqueue(raw) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			a.cancel()
+			return errors.New("应用连接发送积压")
+		case <-tick.C:
+		}
 	}
 }
 func (a *applicationConnection) write() {
@@ -713,6 +748,9 @@ func (p *applicationPeer) emit(event string, args []any, timeout time.Duration) 
 	}
 	value := encode(args)
 	frame.Args = &value
+	if event == "turn:events" {
+		return p.app.sendRunner(frame)
+	}
 	return p.app.send(frame)
 }
 func (p *applicationPeer) close() {

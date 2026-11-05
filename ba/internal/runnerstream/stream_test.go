@@ -357,6 +357,82 @@ func TestCancelledInitialReadDoesNotInstallSender(t *testing.T) {
 	}
 }
 
+type coldProjectionSource struct {
+	testSource
+	entered chan context.Context
+	release chan struct{}
+	built   bool
+}
+
+func (s *coldProjectionSource) Read(ctx context.Context, after uint64, scope Scope) ([]Wire, error) {
+	if !s.built {
+		s.entered <- ctx
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-s.release:
+			s.built = true
+		}
+	}
+	return s.testSource.Read(ctx, after, scope)
+}
+
+func TestColdProjectionSurvivesSubscribeDeadline(t *testing.T) {
+	mini := miniredis.RunT(t)
+	source := &coldProjectionSource{entered: make(chan context.Context, 1), release: make(chan struct{})}
+	delivered := make(chan []Wire, 4)
+	m := New(context.Background(), &redis.Options{Addr: mini.Addr()}, func(string) Source { return source },
+		func(context.Context, string, string) (string, error) { return "owner", nil },
+		func(_ context.Context, _, _ string, events []Wire, _ bool, _ func(bool)) error {
+			delivered <- events
+			return nil
+		}, func(string) {})
+	defer m.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	wait, err := m.BeginSubscribe(ctx, "cancelled", "u", "s", Scope{Context: true}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readCtx := <-source.entered
+	_, limited := readCtx.Deadline()
+	cancel()
+	err = wait()
+	stillActive := readCtx.Err() == nil
+	close(source.release)
+	if err != context.Canceled || limited || !stillActive {
+		t.Fatalf("shared projection inherited network/request deadline: err=%v limited=%v active=%v", err, limited, stillActive)
+	}
+	if err := m.Subscribe(context.Background(), "retry", "u", "s", Scope{Context: true}, 0); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, delivered)
+	source.mu.Lock()
+	reads := source.reads
+	source.mu.Unlock()
+	if reads < 2 {
+		t.Fatal("retry did not reuse the completed shared projection")
+	}
+}
+
+func TestShutdownCancelsColdProjection(t *testing.T) {
+	mini := miniredis.RunT(t)
+	source := &coldProjectionSource{entered: make(chan context.Context, 1), release: make(chan struct{})}
+	m := New(context.Background(), &redis.Options{Addr: mini.Addr()}, func(string) Source { return source },
+		func(context.Context, string, string) (string, error) { return "owner", nil },
+		func(context.Context, string, string, []Wire, bool, func(bool)) error { return nil }, func(string) {})
+	wait, err := m.BeginSubscribe(context.Background(), "viewer", "u", "s", Scope{}, 0)
+	if err != nil {
+		m.Close()
+		t.Fatal(err)
+	}
+	readCtx := <-source.entered
+	m.Close()
+	if readCtx.Err() != context.Canceled || wait() != context.Canceled {
+		t.Fatal("shutdown did not cancel shared projection")
+	}
+}
+
 type timingSource struct{ testSource }
 
 func (s *timingSource) Observe(Wire, []Wire) func(bool) { return func(bool) {} }

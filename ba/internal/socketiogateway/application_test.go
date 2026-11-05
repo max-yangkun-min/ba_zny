@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
@@ -18,6 +19,49 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/zishang520/socket.io/servers/socket/v3"
 )
+
+func TestApplicationReplayWaitsForWriterCapacity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		a := &applicationConnection{ctx: ctx, cancel: cancel, out: make(chan []byte, 1)}
+		// Fill the byte budget, then release it exactly as the writer does.
+		occupied := make([]byte, 8<<20)
+		a.out <- occupied
+		a.bytes.Store(int64(len(occupied)))
+		finished := make(chan error, 1)
+		go func() { finished <- a.sendRunner(applicationFrame{Event: "turn:events"}) }()
+		synctest.Wait()
+		select {
+		case err := <-finished:
+			t.Fatalf("replay did not wait for writer: %v", err)
+		default:
+		}
+		if a.ctx.Err() != nil || a.bytes.Load() != 8<<20 {
+			t.Fatal("replay disconnected the application or exceeded its budget")
+		}
+		raw := <-a.out
+		a.bytes.Add(-int64(len(raw)))
+		if err := <-finished; err != nil {
+			t.Fatal(err)
+		}
+		if len(a.out) != 1 || a.ctx.Err() != nil {
+			t.Fatal("replay was not queued after capacity became available")
+		}
+	})
+}
+
+func TestApplicationStalledReplayStillDisconnects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		a := &applicationConnection{ctx: ctx, cancel: cancel, out: make(chan []byte, 1)}
+		a.out <- []byte("occupied")
+		if err := a.sendRunner(applicationFrame{Event: "turn:events"}); err == nil || ctx.Err() == nil {
+			t.Fatal("stalled writer lost its timeout protection")
+		}
+	})
+}
 
 func TestApplicationTransportDisconnectReleasesSharedRouting(t *testing.T) {
 	for _, cause := range []string{"transport", "rpc"} {

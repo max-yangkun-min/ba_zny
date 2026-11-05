@@ -377,15 +377,16 @@ func (s *session) enqueue(sub *subscription, events []Wire, ack ...func(bool)) e
 		}
 	}
 drained:
-	raw, err := json.Marshal(events)
-	if err != nil {
-		return err
-	}
-	size := int64(len(raw))
+	var size int64
 	// Replay is a finite, expected burst; the budget only protects the live
 	// stream. Counting replay bytes would drop the subscription while its
 	// first projection is still being sent, so reconnect could never settle.
 	if !sub.replayed {
+		raw, err := json.Marshal(events)
+		if err != nil {
+			return err
+		}
+		size = int64(len(raw))
 		sub.bytes += size
 		if sub.bytes > 8<<20 {
 			s.manager.drop(sub.sid)
@@ -415,10 +416,8 @@ drained:
 	}
 }
 func (s *session) pollAll() {
-	ctx, cancel := context.WithTimeout(s.manager.ctx, 5*time.Second)
-	defer cancel()
 	s.streamCache = map[string]streamRead{}
-	rebuilt, err := s.source.Refresh(ctx)
+	rebuilt, err := s.source.Refresh(s.manager.ctx)
 	if err != nil {
 		for sid, sub := range s.subs {
 			sub.cancel()
@@ -480,7 +479,7 @@ func (s *session) project(sub *subscription, refresh bool) error {
 	defer cancel()
 	if refresh {
 		s.streamCache = map[string]streamRead{}
-		if _, err := s.source.Refresh(ctx); err != nil {
+		if _, err := s.source.Refresh(s.manager.ctx); err != nil {
 			return err
 		}
 	}
@@ -489,7 +488,7 @@ func (s *session) project(sub *subscription, refresh bool) error {
 	if initial {
 		tail, err := s.readStream(ctx, "tail", "")
 		if err != nil {
-			return s.catchup(ctx, sub)
+			return s.catchup(sub)
 		}
 		sub.position = "0-0"
 		if len(tail) > 0 {
@@ -509,14 +508,14 @@ func (s *session) project(sub *subscription, refresh bool) error {
 		rows, err = s.readStream(ctx, "bootstrap", sub.position)
 		if err != nil {
 			sub.position = ""
-			return s.catchup(ctx, sub)
+			return s.catchup(sub)
 		}
 	} else {
 		if sub.position != "0-0" {
 			last, err := s.readStream(ctx, "boundary", sub.position)
 			if err != nil {
 				sub.position = ""
-				return s.catchup(ctx, sub)
+				return s.catchup(sub)
 			}
 			if len(last) == 0 {
 				sub.position = ""
@@ -527,10 +526,10 @@ func (s *session) project(sub *subscription, refresh bool) error {
 		rows, err = s.readStream(ctx, "next", sub.position)
 		if err != nil && err != redis.Nil {
 			sub.position = ""
-			return s.catchup(ctx, sub)
+			return s.catchup(sub)
 		}
 	}
-	if err := s.catchup(ctx, sub); err != nil {
+	if err := s.catchup(sub); err != nil {
 		return err
 	}
 	for _, row := range rows {
@@ -615,7 +614,7 @@ func (s *session) project(sub *subscription, refresh bool) error {
 	}
 	return nil
 }
-func (s *session) catchup(ctx context.Context, sub *subscription) error {
+func (s *session) catchup(sub *subscription) error {
 	// Resume from the subscription cursor. The client's LogCursor already
 	// applied every record at or below it, so rebuilding from log_seq 0 only
 	// replays the whole session on every reconnect. A retry after a partial
@@ -626,7 +625,11 @@ func (s *session) catchup(ctx context.Context, sub *subscription) error {
 			sub.closed = seq
 		}
 	}
-	records, err := s.source.Read(ctx, sub.cursor, sub.scope)
+	// Shared projection work must outlive an individual subscribe ACK or Redis
+	// deadline. Otherwise long cold histories lose their cache on every retry.
+	// run() still rejects a cancelled subscriber before installing its sender,
+	// and manager shutdown cancels this work.
+	records, err := s.source.Read(s.manager.ctx, sub.cursor, sub.scope)
 	if err != nil {
 		return err
 	}
