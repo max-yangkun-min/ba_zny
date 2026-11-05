@@ -59,16 +59,11 @@ function AttentionWizard({ attention, pending, onAnswer }: {
   );
 }
 
-export function WorkbenchOverview({ id, name, memberId, onBack }: { id: string; name: string; memberId: string; onBack: () => void }) {
+export function WorkbenchOverview({ id, name, onBack }: { id: string; name: string; onBack: () => void }) {
   const queryClient = useQueryClient();
   const workbench = useQuery({ queryKey: ['workbench', 'mine', id], queryFn: () => api.workbench.getMine.query({ id }) });
   const runtime = useQuery({ queryKey: ['runtime', id], queryFn: () => api.runtime.list.query({ workbenchId: id }), refetchInterval: 2500 });
   const org = useQuery({ queryKey: ['org', 'members'], queryFn: () => api.org.members.query({}) });
-  const setVisibility = useMutation({
-    mutationFn: (visibility: 'private' | 'team' | 'organization') => api.workbench.setVisibility.mutate({ id, visibility }),
-    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['workbench', 'mine', id] }); setError(''); },
-    onError: (reason: unknown) => setError(reason instanceof Error ? reason.message : '可见性更新失败'),
-  });
   const [activeId, setActiveId] = useState<string | null>(null);
   const artifacts = useQuery({ queryKey: ['runtime', 'artifacts', id, activeId], queryFn: () => api.runtime.artifacts.query({ workbenchId: id, itemId: activeId! }), enabled: Boolean(activeId) });
   const [view, setView] = useState<'all' | 'self' | 'agent' | 'external' | 'completed'>('all');
@@ -218,13 +213,6 @@ export function WorkbenchOverview({ id, name, memberId, onBack }: { id: string; 
       <main className="dmain runtime-main" style={model ? modSurfaceStyle(availableThemes.length ? modTheme : 'linear', modFont) : undefined}>
       {model ? (
         <div className="runtime-page-actions">
-          {model?.source.authorId === memberId ? (
-            <select className="visibility-select" aria-label="工作台可见性" title="工作台可见性" value={model.visibility ?? 'organization'} disabled={setVisibility.isPending} onChange={event => setVisibility.mutate(event.target.value as 'private' | 'team' | 'organization')}>
-              <option value="private">仅自己</option>
-              <option value="team">团队可见</option>
-              <option value="organization">组织可见</option>
-            </select>
-          ) : null}
           {picker}
           <button className="rt-add" type="button" aria-label="手工新建任务" title="手工新建任务" onClick={() => { setCreateOpen(true); setActiveId(null); setError(''); }}>＋</button>
           <button className="rt-flow" type="button" aria-label="查看流程步骤" title="查看流程步骤" onClick={() => setFlowOpen(true)}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="6" rx="1" /><rect x="14" y="15" width="7" height="6" rx="1" /><path d="M6.5 9v3.5A2.5 2.5 0 0 0 9 15h5" /><path d="m12 12 2 3-2 3" /></svg></button>

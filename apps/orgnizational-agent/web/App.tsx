@@ -144,7 +144,7 @@ export function App() {
         route.id === BLUEPRINT.id ? (
           <Desk name={name} blueprint={BLUEPRINT} pages={pages} items={items} onApprove={approve} onAddRadar={addRadar} onExternalConfirm={(itemId, chainId, nodeId) => { setItems(current => current.map(item => item.id === itemId ? { ...item, chains: item.chains.map(chain => chain.chainId === chainId ? { ...chain, nodes: { ...chain.nodes, [nodeId]: 'approved' } } : chain) } : item)); }} />
         ) : (
-          <WorkbenchOverview id={route.id} name={name} memberId={user.id} onBack={() => switchMode('home')} />
+          <WorkbenchOverview id={route.id} name={name} onBack={() => switchMode('home')} />
         )
       ) : null}
     </div>

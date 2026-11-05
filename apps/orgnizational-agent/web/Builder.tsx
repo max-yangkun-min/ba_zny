@@ -264,6 +264,16 @@ export function Builder({ workbenchId, onBack, onPublished, canPublish }: {
     },
     onError: reason => setError(reason instanceof Error ? reason.message : '标题修改失败'),
   });
+  const setVisibility = useMutation({
+    mutationFn: (visibility: 'private' | 'team' | 'organization') => api.workbench.setVisibility.mutate({ id: workbenchId, visibility }),
+    onSuccess: (_result, visibility) => {
+      setNotice(visibility === 'private' ? '已设为仅自己可见' : visibility === 'team' ? '已设为团队可见' : '已设为组织可见');
+      void queryClient.invalidateQueries({ queryKey: ['blueprints'] });
+      void queryClient.invalidateQueries({ queryKey: ['blueprint', workbenchId] });
+      void queryClient.invalidateQueries({ queryKey: ['builder', workbenchId] });
+    },
+    onError: reason => setError(reason instanceof Error ? reason.message : '可见性更新失败'),
+  });
 
   useEffect(() => {
     if (model?.status === 'published') void queryClient.invalidateQueries({ queryKey: ['blueprints'] });
@@ -373,6 +383,13 @@ export function Builder({ workbenchId, onBack, onPublished, canPublish }: {
             </svg>
           </button>
           <span className={`tag${model?.status === 'published' && !model.draftChanges ? ' new' : model?.draftChanges ? ' draft' : ''}`}>{model?.status === 'published' ? (model.draftChanges ? `v${model.version} 草稿 · 有未发布修改` : `v${model.version} 已发布`) : '草稿'}</span>
+          {canPublish && model ? (
+            <select className="visibility-select" aria-label="工作台可见性" title="工作台可见性" value={model.visibility ?? 'organization'} disabled={setVisibility.isPending} onChange={event => setVisibility.mutate(event.target.value as 'private' | 'team' | 'organization')}>
+              <option value="private">仅自己</option>
+              <option value="team">团队可见</option>
+              <option value="organization">组织可见</option>
+            </select>
+          ) : null}
           {canPublish ? (
             <button
               className="btn pri sm"
