@@ -68,11 +68,13 @@ function assertCanView(ctx: Context & { memberId: string }, workbenchId: string)
   const member = ctx.store.member(ctx.memberId);
   const blueprint = ctx.blueprints.get(workbenchId);
   if (!blueprint) throw new TRPCError({ code: 'NOT_FOUND', message: '工作台不存在' });
-  if (ctx.blueprints.isPrivate(workbenchId) && blueprint.source.authorId !== ctx.memberId) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: '这份工作台仅创建者可见' });
-  }
-  if (!member?.is_admin && blueprint.source.authorId !== ctx.memberId && !ctx.blueprints.isMember(workbenchId, ctx.memberId)) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: '没有访问这份工作台的权限' });
+  const visibility = blueprint.visibility ?? 'organization';
+  const owner = blueprint.source.authorId === ctx.memberId;
+  if (owner) return blueprint;
+  if (visibility === 'private') throw new TRPCError({ code: 'FORBIDDEN', message: '这份工作台仅负责人可见' });
+  if (member?.is_admin) return blueprint;
+  if (visibility === 'team' && !ctx.blueprints.isMember(workbenchId, ctx.memberId)) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: '这份工作台仅团队成员可见' });
   }
   return blueprint;
 }
@@ -156,6 +158,20 @@ export function createRouter(store: Store, blueprints: BlueprintRepo, builder: B
         const accepted = await agents.notify(input.itemId, input.instruction ?? '当前步骤没有未完成确认卡点，请继续完成并调用 workbench_task_advance 进入下一阶段。');
         return { ok: accepted };
       }),
+      updateItem: authed.input(z.object({
+        workbenchId: z.string().min(1),
+        itemId: z.string().min(1),
+        itemType: z.string().trim().min(1).max(60).optional(),
+        assigneeId: z.string().min(1).nullable().optional(),
+        priority: z.enum(['low', 'normal', 'high', 'urgent']).nullable().optional(),
+        dueAt: z.string().max(80).nullable().optional().refine(value => value == null || !Number.isNaN(Date.parse(value)), { message: '截止时间格式无效' }),
+        labels: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+      })).mutation(({ ctx, input }) => {
+        assertCanView(ctx, input.workbenchId);
+        assertItemInWorkbench(ctx, input.workbenchId, input.itemId);
+        const { workbenchId, itemId, ...fields } = input;
+        return runtime.updateItem(workbenchId, itemId, ctx.memberId!, fields);
+      }),
       complete: authed.input(z.object({ workbenchId: z.string().min(1), itemId: z.string().min(1) })).mutation(({ ctx, input }) => {
         assertCanView(ctx, input.workbenchId);
         return runtime.complete(input.workbenchId, input.itemId, ctx.memberId!);
@@ -206,16 +222,14 @@ export function createRouter(store: Store, blueprints: BlueprintRepo, builder: B
     workbench: t.router({
       owned: authed.query(({ ctx }) => blueprints.owned(ctx.memberId!)),
       mine: authed.query(({ ctx }) => blueprints.mine(ctx.memberId!)),
-      getMine: authed.input(z.object({ id: z.string().min(1) })).query(({ ctx, input }) => {
-        const blueprint = blueprints.get(input.id);
-        if (!blueprint) throw new TRPCError({ code: 'NOT_FOUND', message: '工作台不存在' });
-        const owner = blueprint.source.authorId === ctx.memberId;
-        if (!owner && !blueprints.isMember(input.id, ctx.memberId!)) throw new TRPCError({ code: 'FORBIDDEN', message: '这份工作台还没有发布给你' });
-        if (blueprints.isPrivate(input.id) && !owner) throw new TRPCError({ code: 'FORBIDDEN', message: '这份工作台仅创建者可见' });
-        return blueprint;
-      }),
+      shared: authed.query(({ ctx }) => blueprints.shared(ctx.memberId!)),
+      getMine: authed.input(z.object({ id: z.string().min(1) })).query(({ ctx, input }) => assertCanView(ctx, input.id)),
       members: authed.input(z.object({ id: z.string().min(1) })).query(({ ctx, input }) => { assertCanEdit(ctx, input.id); return blueprints.members(input.id); }),
       rename: authed.input(z.object({ id: z.string().min(1), title: z.string().trim().min(1).max(80) })).mutation(({ ctx, input }) => { assertCanEdit(ctx, input.id); return blueprints.rename(input.id, input.title); }),
+      setVisibility: authed.input(z.object({ id: z.string().min(1), visibility: z.enum(['private', 'team', 'organization']) })).mutation(({ ctx, input }) => {
+        assertCanEdit(ctx, input.id);
+        return blueprints.setVisibility(input.id, input.visibility);
+      }),
       delete: authed.input(z.object({ id: z.string().min(1) })).mutation(({ ctx, input }) => {
         assertCanEdit(ctx, input.id);
         if (!blueprints.remove(input.id)) throw new TRPCError({ code: 'NOT_FOUND', message: '工作台不存在' });

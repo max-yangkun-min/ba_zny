@@ -142,7 +142,7 @@ export interface Blueprint {
   /** 已发布之后又改过，但还没再次发布。 */
   draftChanges?: boolean;
   /** private 仅创建者可用；organization 发布后可见。 */
-  visibility?: 'private' | 'organization';
+  visibility?: 'private' | 'team' | 'organization';
   memberCount: number;
   source: {
     conversationId: string;

@@ -452,6 +452,7 @@ pnpm start      # 构建后由 API 直接托管，3102；改代码自动重建�
 | 2026-11-02 | 搭建会话不再生成页面（需求说明书/本体矩阵/原型/开发清单/流程看板等）；页面由其他板块维护。 |
 | 2026-11-02 | 岗位蓝图支持新建、编辑、删除和成员二次打标，数据落 `position_blueprints`；工作台按描述匹配岗位暂未接入。 |
 | 2026-11-04 | 点击「对话搭建」先进入引导页 `#/studio/new`；输入业务话题并提交后才创建私有工作台，并自动把话题作为首条消息发给搭建助手。 |
+| 2026-11-05 | 运行事项补齐 issue_key/item_type/assignee/priority/due_at/labels；新增流程看板/任务列表/Issue 三种 Mod、clean/compact/contrast 主题和 `docs/runtime-ui-contract.md`。 |
 | 2026-11-04 | 增加 ORGA 独立发布：`orga-YYMM.M.N[-beta.N/-rc.N]` tag、双架构 GHCR/ACR 镜像、首个版本 `orga-2612.0.0-beta.1`；发布说明见 RELEASE.md。 |
 | 2026-11-04 | 工坊左侧每个入口都有独立深链：`#/studio/list`、`#/studio/teams`、`#/studio/skills`、`#/studio/members` 等；工作台级页面用 `#/studio/<id>/builder|skills|rules|members|knowledge|connectors`。成员与岗位按成员展示团队、工作台标签。 |
 | 2026-11-04 | 工坊「岗位蓝图」tab 改为「我的团队」，接 OAuth Team：列出我所在团队、标记管理员/负责人；支持创建团队、添加/移除组织成员；默认从 BA 地址推导 OAuth 地址，可用 OA_OAUTH_URL 覆盖。 |

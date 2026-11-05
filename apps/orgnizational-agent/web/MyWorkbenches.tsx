@@ -10,6 +10,25 @@ export function MyWorkbenches({ name, admin, onOpen, onStudio }: {
 }) {
   const mine = useQuery({ queryKey: ['workbench', 'mine'], queryFn: () => api.workbench.mine.query() });
   const items = (mine.data ?? []) as (BlueprintSummary & { role: string })[];
+  const shared = useQuery({ queryKey: ['workbench', 'shared'], queryFn: () => api.workbench.shared.query() });
+  const sharedItems = (shared.data ?? []) as BlueprintSummary[];
+
+  const card = (item: BlueprintSummary & { role?: string }) => (
+    <button className="home-card" key={item.id} onClick={() => onOpen(item.id)}>
+      <div className="home-card-top">
+        <span className="home-role">{item.role}</span>
+        <span className="home-version">{item.visibility === 'private' ? '仅自己可见' : item.visibility === 'team' ? '团队可见' : item.draftChanges ? '草稿 · 待发布' : `v${item.version}`}</span>
+      </div>
+      <b>{item.name}</b>
+      <span className="home-position">{item.position}</span>
+      <p>{item.summary}</p>
+      <div className="home-card-ft">
+        <span>{item.members} 人</span>
+        <span>{new Date(item.updatedAt).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}</span>
+        <em>进入 →</em>
+      </div>
+    </button>
+  );
 
   return (
     <div className="home" id="scr-home">
@@ -32,22 +51,9 @@ export function MyWorkbenches({ name, admin, onOpen, onStudio }: {
       ) : null}
 
       <div className="home-grid">
-        {items.map(item => (
-          <button className="home-card" key={item.id} onClick={() => onOpen(item.id)}>
-            <div className="home-card-top">
-              <span className="home-role">{item.role}</span>
-              <span className="home-version">{item.visibility === 'private' ? '仅自己可见' : item.draftChanges ? '草稿 · 待发布' : `v${item.version}`}</span>
-            </div>
-            <b>{item.name}</b>
-            <span className="home-position">{item.position}</span>
-            <p>{item.summary}</p>
-            <div className="home-card-ft">
-              <span>{item.members} 人</span>
-              <span>{new Date(item.updatedAt).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}</span>
-              <em>进入 →</em>
-            </div>
-          </button>
-        ))}
+        {items.map(item => card(item))}
+        {sharedItems.length ? <div className="home-shared-hd"><b>组织共享</b><span>其他同事公开的工作台，只能使用，不能编辑</span></div> : null}
+        {sharedItems.map(item => card({ ...item, role: '组织可见' }))}
       </div>
     </div>
   );

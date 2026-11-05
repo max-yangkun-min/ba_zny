@@ -36,9 +36,12 @@ export function App() {
   const mode = route.mode;
   const [items, setItems] = useState<WorkItem[]>(INITIAL_ITEMS);
   const [pages, setPages] = useState<PageDef[]>(PAGES);
+  const [appTheme, setAppTheme] = useState<'light' | 'dark'>(() => localStorage.getItem('oa-app-theme') === 'dark' ? 'dark' : 'light');
 
   const user = me.data ?? null;
   const isAdmin = Boolean(user?.is_admin);
+
+  useEffect(() => { localStorage.setItem('oa-app-theme', appTheme); }, [appTheme]);
 
   useEffect(() => {
     if (previousUser.current && previousUser.current !== user?.id) queryClient.clear();
@@ -105,7 +108,7 @@ export function App() {
   const name = user.display_name || user.username;
 
   return (
-    <div className="app">
+    <div className="app" data-app-theme={appTheme}>
       <header className="atop">
         <div className="logo">
           <AiMark size={30} />
@@ -118,6 +121,9 @@ export function App() {
           <button className={mode === 'studio' ? 'on' : ''} onClick={() => switchMode('studio')}>工坊</button>
         </div>
         <div className="me">
+          <button className={`theme-toggle${appTheme === 'dark' ? ' is-dark' : ''}`} type="button" role="switch" aria-checked={appTheme === 'dark'} onClick={() => setAppTheme(theme => theme === 'dark' ? 'light' : 'dark')} title={appTheme === 'dark' ? '切换到白色主题' : '切换到黑色主题'} aria-label={appTheme === 'dark' ? '切换到白色主题' : '切换到黑色主题'}>
+            <span className="theme-toggle-track"><span className="theme-toggle-thumb">{appTheme === 'dark' ? '☾' : '☀'}</span></span>
+          </button>
           {isAdmin ? <span className="admin-badge">管理员</span> : null}
           <span>{name}</span>
           <span className="av" style={{ background: '#B5651D' }}>{name.slice(0, 1)}</span>
@@ -138,7 +144,7 @@ export function App() {
         route.id === BLUEPRINT.id ? (
           <Desk name={name} blueprint={BLUEPRINT} pages={pages} items={items} onApprove={approve} onAddRadar={addRadar} onExternalConfirm={(itemId, chainId, nodeId) => { setItems(current => current.map(item => item.id === itemId ? { ...item, chains: item.chains.map(chain => chain.chainId === chainId ? { ...chain, nodes: { ...chain.nodes, [nodeId]: 'approved' } } : chain) } : item)); }} />
         ) : (
-          <WorkbenchOverview id={route.id} name={name} onBack={() => switchMode('home')} />
+          <WorkbenchOverview id={route.id} name={name} memberId={user.id} onBack={() => switchMode('home')} />
         )
       ) : null}
     </div>

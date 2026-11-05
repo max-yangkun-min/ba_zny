@@ -62,3 +62,27 @@ test('external confirmation advances the item before notifying the BA session', 
     store.close();
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('runtime items get issue keys and editable issue fields', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'oa-runtime-fields-'));
+  try {
+    const store = new Store(directory);
+    const repo = new BlueprintRepo(store.db);
+    repo.init();
+    const draft = repo.createDraft({ name: '字段测试', author: 'u1' });
+    const blueprint = repo.get(draft.id)!;
+    blueprint.flow.stages = [{ id: 's1', name: '处理中', order: 1, board: 'pipeline', agent: { actions: ['处理'], doneWhen: '完成' } }];
+    blueprint.flow.triggerStageId = 's1';
+    repo.saveDraft(draft.id, blueprint);
+    const runtime = new RuntimeService(store, repo);
+    const first = runtime.createManual(draft.id, 'u1', '第一条', '内容');
+    const second = runtime.createManual(draft.id, 'u1', '第二条', '内容');
+    assert.match(first.issueKey, /^OA-\d+$/);
+    assert.notEqual(first.issueKey, second.issueKey);
+    const updated = runtime.updateItem(draft.id, first.id, 'u1', { priority: 'high', labels: ['财务', '加急'], dueAt: '2026-12-01' });
+    assert.equal(updated.priority, 'high');
+    assert.deepEqual(updated.labels, ['财务', '加急']);
+    assert.equal(updated.dueAt, '2026-12-01');
+    store.close();
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});

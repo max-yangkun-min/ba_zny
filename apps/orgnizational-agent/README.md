@@ -2,6 +2,8 @@
 
 ORGA 独立发布，tag 使用 `orga-YYMM.M.N[-beta.N/-rc.N]`，首个版本为 `orga-2612.0.0-beta.1`；镜像由 `.github/workflows/orga-image-release.yml` 构建。步骤见 [RELEASE.md](RELEASE.md)。
 
+运行工作台支持流程看板、任务列表、Issue、文字表格 1/2 号、图标聚集、3D 流程战场、极简清单八种 Mod，以及 Mod 专属配色主题。字段、接口、Mod 和主题的扩展契约见 [`docs/runtime-ui-contract.md`](docs/runtime-ui-contract.md)。
+
 原型见 [`261027-Blade 组织智能体.html`](261027-Blade%20组织智能体.html)，需求与取舍见 [`REQUIREMENTS.md`](REQUIREMENTS.md)，**已实现功能的详细说明见 [`docs/functional-overview.md`](docs/functional-overview.md)**。
 
 **当前状态：可点击骨架 + 真实 BA 登录 + 真实对话搭建 + 蓝图持久化 + 同组织发布。** 搭建会话走 BA 智能体，通过 MCP 工具直接改数据库里的蓝图；管理员发布时可选同组织成员，成员登录后从「我的工作台」进入。工作台的业务数据仍是演示数据，模版沙箱、真实事项尚未接入。
@@ -70,7 +72,7 @@ curl -i http://agent.ba.test/api/version
 - 组织人员来自 BA `GET /api/agent-board/assignable-users`（内部是 `OrgClient.my_members`），只返回同组织的人；服务端缓存到 `org_people`，5 分钟过期，可手动刷新。
 - 管理员/创建者在工坊里按当前工作台编辑技能、规则、连接器、知识库和成员；技能来自 BA 全量技能库，系统连接来自 BA `/api/connectors`，知识库来自 BA `/api/registry/kb`。
 - 新建工作台时**创建人默认加入并成为负责人，且不能移出自己**；发布弹窗默认勾选创建人，其他同组织成员按需选择。确认后写入 `workbench_members`，普通成员登录后先看到「我的工作台」列表，进入具体工作台才是 Desk。
-- 所有登录成员都可以创建工作台。新建默认「仅自己可见」：创建者可以在「我的工作台」直接使用，也能编辑技能、规则、成员、连接、知识库和接口；其他成员和管理员都看不到，也不能通过接口访问。
+- 所有登录成员都可以创建工作台。工作台负责人可以设置三档可见性：`仅自己`、`团队可见`（工作台成员）、`组织可见`（所有登录成员）。新建默认「仅自己可见」；负责人可以在工作台页右上角切换。
 
 ## 对外接口
 

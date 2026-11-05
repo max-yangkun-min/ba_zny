@@ -1,37 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api';
+import { MOD_FONT_SCALES, MOD_THEMES, WORKBENCH_MODS, modSurfaceStyle } from './mods';
 
-interface RuntimePending {
-  kind: 'self' | 'external' | 'agent';
-  actor: string;
-  role?: string;
-  ruleId?: string;
-  chainId?: string;
-  nodeId?: string;
-  need?: 'contacted' | 'approved';
-}
+import type { RuntimeItemView as RuntimeItem } from './mods';
 
-interface RuntimeItem {
-  id: string;
-  title: string;
-  source: string;
-  content: string;
-  agentSessionId: string | null;
-  sessionUrl: string | null;
-  agentStatus: string | null;
-  status: 'active' | 'completed';
-  completedAt: string | null;
-  attention: { id: string; question: string; toolCallId: string | null; questions: { question: string; options: { label: string; description: string }[]; multiSelect?: boolean }[]; createdAt: string } | null;
-  stageId: string;
-  stageName: string;
-  pending: RuntimePending;
-  createdAt: string;
-  updatedAt: string;
-  events: { id: string; type: string; text: string; createdAt: string }[];
-}
-
-function pendingLabel(pending: RuntimePending) {
+function pendingLabel(pending: RuntimeItem['pending']) {
   if (pending.kind === 'self') return '轮到你';
   if (pending.kind === 'external') return `等 ${pending.actor}`;
   return '助手在办';
@@ -85,16 +59,25 @@ function AttentionWizard({ attention, pending, onAnswer }: {
   );
 }
 
-export function WorkbenchOverview({ id, name, onBack }: { id: string; name: string; onBack: () => void }) {
+export function WorkbenchOverview({ id, name, memberId, onBack }: { id: string; name: string; memberId: string; onBack: () => void }) {
   const queryClient = useQueryClient();
   const workbench = useQuery({ queryKey: ['workbench', 'mine', id], queryFn: () => api.workbench.getMine.query({ id }) });
   const runtime = useQuery({ queryKey: ['runtime', id], queryFn: () => api.runtime.list.query({ workbenchId: id }), refetchInterval: 2500 });
+  const org = useQuery({ queryKey: ['org', 'members'], queryFn: () => api.org.members.query({}) });
+  const setVisibility = useMutation({
+    mutationFn: (visibility: 'private' | 'team' | 'organization') => api.workbench.setVisibility.mutate({ id, visibility }),
+    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['workbench', 'mine', id] }); setError(''); },
+    onError: (reason: unknown) => setError(reason instanceof Error ? reason.message : '可见性更新失败'),
+  });
   const [activeId, setActiveId] = useState<string | null>(null);
   const artifacts = useQuery({ queryKey: ['runtime', 'artifacts', id, activeId], queryFn: () => api.runtime.artifacts.query({ workbenchId: id, itemId: activeId! }), enabled: Boolean(activeId) });
   const [view, setView] = useState<'all' | 'self' | 'agent' | 'external' | 'completed'>('all');
   const [createOpen, setCreateOpen] = useState(false);
   const [fullDrawer, setFullDrawer] = useState(false);
   const [flowOpen, setFlowOpen] = useState(false);
+  const [modId, setModId] = useState(() => localStorage.getItem(`oa-mod:${id}`) ?? 'board');
+  const [modTheme, setModTheme] = useState(() => { const value = localStorage.getItem(`oa-theme:${id}`); return MOD_THEMES.some(theme => theme.id === value) ? value! : 'linear'; });
+  const [modFont, setModFont] = useState(() => { const value = localStorage.getItem(`oa-font:${id}`); return MOD_FONT_SCALES.some(scale => scale.id === value) ? value! : 'base'; });
   const [artifactDetail, setArtifactDetail] = useState<{ name: string; mime: string; content: string } | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [newContent, setNewContent] = useState('');
@@ -106,11 +89,69 @@ export function WorkbenchOverview({ id, name, onBack }: { id: string; name: stri
   const completedItems = items.filter(item => item.status === 'completed');
   const visibleItems = view === 'all' ? activeItems : view === 'completed' ? completedItems : activeItems.filter(item => item.pending.kind === view);
   const stages = model ? [...model.flow.stages].sort((a, b) => a.order - b.order) : [];
+  const memberNames = Object.fromEntries((org.data?.people ?? []).map(person => [person.id, person.displayName]));
+  const currentMod = WORKBENCH_MODS.find(mod => mod.id === modId) ?? WORKBENCH_MODS[0]!;
+  const availableThemes = MOD_THEMES.filter(theme => (currentMod.themes ?? []).includes(theme.id));
+  const fontIndex = Math.max(0, MOD_FONT_SCALES.findIndex(scale => scale.id === modFont));
+  const changeFont = (delta: number) => { const next = MOD_FONT_SCALES[Math.max(0, Math.min(MOD_FONT_SCALES.length - 1, fontIndex + delta))]; if (!next) return; setModFont(next.id); localStorage.setItem(`oa-font:${id}`, next.id); };
+  const CurrentMod = currentMod.component;
   const counts = {
     agent: activeItems.filter(item => item.pending.kind === 'agent').length,
     self: activeItems.filter(item => item.pending.kind === 'self').length,
     external: activeItems.filter(item => item.pending.kind === 'external').length,
   };
+  const fullPage = Boolean(currentMod.fullPage) && view !== 'completed' && activeItems.length > 0;
+  const pageInfo = model ? { userName: name, workbenchName: model.name, position: model.position, version: model.version, counts, total: activeItems.length, onCreate: () => { setCreateOpen(true); setActiveId(null); setError(''); }, onFlow: () => setFlowOpen(true) } : undefined;
+  useEffect(() => {
+    if (!availableThemes.length || availableThemes.some(theme => theme.id === modTheme)) return;
+    const next = availableThemes[0]?.id;
+    if (next) { setModTheme(next); localStorage.setItem(`oa-theme:${id}`, next); }
+  }, [availableThemes, modTheme, id]);
+  const chooseMod = (nextId: string, requestedTheme?: string) => {
+    const next = WORKBENCH_MODS.find(mod => mod.id === nextId) ?? WORKBENCH_MODS[0]!;
+    const nextTheme = requestedTheme && next.themes.includes(requestedTheme) ? requestedTheme : next.themes.includes(modTheme) ? modTheme : (next.themes[0] ?? modTheme);
+    setModId(next.id); setModTheme(nextTheme);
+    localStorage.setItem(`oa-mod:${id}`, next.id);
+    localStorage.setItem(`oa-theme:${id}`, nextTheme);
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  };
+  const picker = (
+    <div className="mod-picker">
+      <button type="button" className="mod-picker-trigger" aria-haspopup="menu" title={`视图：${currentMod.name}${availableThemes.length ? ` · ${MOD_THEMES.find(theme => theme.id === modTheme)?.name ?? ''}` : ''}`}>
+        <span className="mod-picker-icon">▦</span>
+      </button>
+      <div className="mod-picker-pop" role="menu">
+        <div className="mod-picker-section">
+          <span className="mod-picker-label">视图 <em>主题在右侧切换</em></span>
+          <div className="mod-choice-list">
+            {WORKBENCH_MODS.map(mod => (
+              <div className={`mod-choice${mod.id === modId ? ' on' : ''}`} key={mod.id} role="button" tabIndex={0} onClick={() => chooseMod(mod.id)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); chooseMod(mod.id); } }}>
+                <div className="mod-choice-heading">
+                  <b>{mod.name}</b>
+                  <div className="mod-choice-themes" aria-label={`${mod.name}主题`} onClick={event => event.stopPropagation()}>
+                    {mod.themes.length ? mod.themes.map(themeId => {
+                      const theme = MOD_THEMES.find(item => item.id === themeId);
+                      if (!theme) return null;
+                      return <button type="button" key={themeId} className={mod.id === modId && modTheme === themeId ? 'on' : ''} title={`${theme.name}：${theme.description}`} aria-label={`${mod.name} ${theme.name}`} style={{ background: `linear-gradient(135deg, ${theme.colors.primary}, ${theme.colors.accent})`, borderColor: theme.colors.surface }} onClick={() => chooseMod(mod.id, themeId)} />;
+                    }) : <span className="mod-choice-fixed">固定</span>}
+                  </div>
+                </div>
+                <small>{mod.description}</small>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="mod-picker-section">
+          <span className="mod-picker-label">整体字号 <em>第 {fontIndex + 1} / {MOD_FONT_SCALES.length} 级</em></span>
+          <div className="mod-font-stepper">
+            <button type="button" aria-label="减小字号" disabled={fontIndex === 0} onClick={() => changeFont(-1)}>−</button>
+            <div><b>{MOD_FONT_SCALES[fontIndex]?.name}</b><span>{MOD_FONT_SCALES[fontIndex]?.base}</span></div>
+            <button type="button" aria-label="增大字号" disabled={fontIndex === MOD_FONT_SCALES.length - 1} onClick={() => changeFont(1)}>＋</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
   const activeRule = active?.pending.ruleId && model ? model.capability.rules.find(rule => rule.id === active.pending.ruleId) : undefined;
 
   const createItem = useMutation({
@@ -174,14 +215,34 @@ export function WorkbenchOverview({ id, name, onBack }: { id: string; name: stri
         <div className="foot">{model ? `由工坊发布：${model.name} · v${model.version}` : '正在确认权限…'}</div>
       </aside>
 
-      <main className="dmain runtime-main">
-      <div className="rt-greet"><h2>早上好，{name}</h2><p>当前 {activeItems.length} 件事项在流程里，按阶段分组；点开卡片看卡在谁那里。</p></div>
+      <main className="dmain runtime-main" style={model ? modSurfaceStyle(availableThemes.length ? modTheme : 'linear', modFont) : undefined}>
+      {model ? (
+        <div className="runtime-page-actions">
+          {model?.source.authorId === memberId ? (
+            <select className="visibility-select" aria-label="工作台可见性" title="工作台可见性" value={model.visibility ?? 'organization'} disabled={setVisibility.isPending} onChange={event => setVisibility.mutate(event.target.value as 'private' | 'team' | 'organization')}>
+              <option value="private">仅自己</option>
+              <option value="team">团队可见</option>
+              <option value="organization">组织可见</option>
+            </select>
+          ) : null}
+          {picker}
+          <button className="rt-add" type="button" aria-label="手工新建任务" title="手工新建任务" onClick={() => { setCreateOpen(true); setActiveId(null); setError(''); }}>＋</button>
+          <button className="rt-flow" type="button" aria-label="查看流程步骤" title="查看流程步骤" onClick={() => setFlowOpen(true)}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="6" rx="1" /><rect x="14" y="15" width="7" height="6" rx="1" /><path d="M6.5 9v3.5A2.5 2.5 0 0 0 9 15h5" /><path d="m12 12 2 3-2 3" /></svg></button>
+        </div>
+      ) : null}
+      {!fullPage ? (
+        <>
+      <div className="rt-page-head">
+        <div className="rt-greet"><h2>早上好，{name}</h2><p>当前 {activeItems.length} 件事项在流程里，按阶段分组；点开卡片看卡在谁那里。</p></div>
+      </div>
       <div className="sum rt-sum">
         <div><div className="k">助手在办</div><div className="v agent num">{counts.agent}</div></div>
         <div><div className="k">轮到你</div><div className="v you num">{counts.self}</div></div>
         <div><div className="k">等对方</div><div className="v num">{counts.external}</div></div>
         <div className="note">每个事项当前只卡在一个确认点；自己确认后进入下一步。</div>
       </div>
+        </>
+      ) : null}
 
       {workbench.isError ? <div className="login-error">{workbench.error instanceof Error ? workbench.error.message : '无法打开这份工作台'}</div> : null}
       {runtime.isError ? <div className="login-error">{runtime.error instanceof Error ? runtime.error.message : '无法读取事项'}</div> : null}
@@ -193,7 +254,7 @@ export function WorkbenchOverview({ id, name, onBack }: { id: string; name: stri
             <div className="rt-board-hd rt-board-title">
               <div>
                 <span className="eyebrow">{model.position}</span>
-                <div className="rt-title-row"><h2>{model.name}</h2><button className="rt-add" type="button" aria-label="手工新建任务" title="手工新建任务" onClick={() => { setCreateOpen(true); setActiveId(null); setError(''); }}>＋</button></div>
+                <div className="rt-title-row"><h2>{model.name}</h2></div>
                 <p>已完成事项 · {completedItems.length} 件</p>
               </div>
             </div>
@@ -211,43 +272,25 @@ export function WorkbenchOverview({ id, name, onBack }: { id: string; name: stri
             ) : <div className="rt-col-empty" style={{ padding: 30 }}>还没有已完成的事项。</div>}
           </div>
         ) : activeItems.length ? (
+          fullPage ? <CurrentMod items={visibleItems} stages={stages} theme={modTheme} fontScale={modFont} memberNames={memberNames} onOpen={setActiveId} page={pageInfo} /> : (
           <div className="rt-board">
             <div className="rt-board-hd rt-board-title">
               <div>
                 <span className="eyebrow">{model.position}</span>
-                <div className="rt-title-row"><h2>{model.name}</h2><button className="rt-add" type="button" aria-label="手工新建任务" title="手工新建任务" onClick={() => { setCreateOpen(true); setActiveId(null); setError(''); }}>＋</button><button className="rt-flow" type="button" aria-label="查看流程步骤" title="查看流程步骤" onClick={() => setFlowOpen(true)}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="6" rx="1" /><rect x="14" y="15" width="7" height="6" rx="1" /><path d="M6.5 9v3.5A2.5 2.5 0 0 0 9 15h5" /><path d="m12 12 2 3-2 3" /></svg></button></div>
+                <div className="rt-title-row"><h2>{model.name}</h2></div>
                 <p>{`v${model.version} · ${model.assignees?.length ?? 0} 人 · 按流程运行`}</p>
               </div>
             </div>
-            <div className="rt-board-sub"><h3>流程看板</h3><span>{view === 'all' ? '按当前阶段分组' : `当前筛选：${view === 'self' ? '轮到我' : view === 'external' ? '等对方' : '助手在办'}`}</span></div>
-            <div className="cols rt-cols" style={{ gridTemplateColumns: `repeat(${Math.max(1, stages.length)}, minmax(190px, 1fr))` }}>
-              {stages.map(stage => {
-                const list = visibleItems.filter(item => item.stageId === stage.id);
-                return (
-                  <div className="col" key={stage.id}>
-                    <div className="chd"><span>{stage.name}</span><span className="num">{list.length}</span></div>
-                    {list.map(item => (
-                      <button className="card rt-card" key={item.id} onClick={() => setActiveId(item.id)}>
-                        <div className="t">{item.title}</div>
-                        <div className="s">{item.source}</div>
-                        <div className="rt-card-ft">
-                          <span className={`rt-pill ${item.pending.kind}`}>{pendingLabel(item.pending)}</span>
-                          <span>{item.events.at(-1)?.text ?? '已进入流程'}</span>
-                        </div>
-                      </button>
-                    ))}
-                    {!list.length ? <div className="rt-col-empty">暂无事项</div> : null}
-                  </div>
-                );
-              })}
-            </div>
+            <div className="rt-board-sub"><h3>{currentMod.name}</h3><span>{view === 'all' ? currentMod.description : `当前筛选：${view === 'self' ? '轮到我' : view === 'external' ? '等对方' : '助手在办'}`}</span></div>
+            <CurrentMod items={visibleItems} stages={stages} theme={modTheme} fontScale={modFont} memberNames={memberNames} onOpen={setActiveId} />
           </div>
+          )
         ) : runtime.isPending ? <div className="empty" style={{ padding: 30 }}>正在读取运行事项…</div> : (
           <div className="rt-board">
             <div className="rt-board-hd rt-board-title">
               <div>
                 <span className="eyebrow">{model.position}</span>
-                <div className="rt-title-row"><h2>{model.name}</h2><button className="rt-add" type="button" aria-label="手工新建任务" title="手工新建任务" onClick={() => { setCreateOpen(true); setActiveId(null); setError(''); }}>＋</button><button className="rt-flow" type="button" aria-label="查看流程步骤" title="查看流程步骤" onClick={() => setFlowOpen(true)}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="6" rx="1" /><rect x="14" y="15" width="7" height="6" rx="1" /><path d="M6.5 9v3.5A2.5 2.5 0 0 0 9 15h5" /><path d="m12 12 2 3-2 3" /></svg></button></div>
+                <div className="rt-title-row"><h2>{model.name}</h2></div>
                 <p>{`v${model.version} · ${model.assignees?.length ?? 0} 人 · 按流程运行`}</p>
               </div>
             </div>
@@ -351,6 +394,7 @@ export function WorkbenchOverview({ id, name, onBack }: { id: string; name: stri
           </div>
           <div className="sub">{active.source} · {active.stageName}</div>
           {active.content ? <div className="rt-content">{active.content}</div> : null}
+
 
           {active.attention ? (
             <AttentionWizard

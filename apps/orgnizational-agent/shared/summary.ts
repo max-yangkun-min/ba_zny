@@ -6,7 +6,7 @@ export interface BlueprintSummary {
   members: number;
   status: '已发布' | '草稿';
   draftChanges: boolean;
-  visibility: 'private' | 'organization';
+  visibility: 'private' | 'team' | 'organization';
   autonomy: number;
   updatedAt: string;
   summary: string;

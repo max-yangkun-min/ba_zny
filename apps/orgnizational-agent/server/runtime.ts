@@ -53,6 +53,13 @@ export interface RuntimeItem {
   status: 'active' | 'completed';
   completedAt: string | null;
   attention: RuntimeAttention | null;
+  issueKey: string;
+  itemType: string;
+  assigneeId: string | null;
+  reporterId: string;
+  priority: string | null;
+  dueAt: string | null;
+  labels: string[];
   stageId: string;
   stageName: string;
   pending: RuntimePending;
@@ -67,7 +74,14 @@ interface ItemRow {
   source: string;
   stage_id: string;
   completed_at: string | null;
+  issue_key: string | null;
+  item_type: string;
+  assignee_id: string | null;
+  priority: string | null;
+  due_at: string | null;
+  labels: string;
   payload: string;
+  created_by: string;
   created_at: string;
   updated_at: string;
 }
@@ -85,6 +99,12 @@ export class RuntimeService {
         source TEXT NOT NULL DEFAULT '',
         stage_id TEXT NOT NULL,
         completed_at TEXT,
+        issue_key TEXT,
+        item_type TEXT NOT NULL DEFAULT '事项',
+        assignee_id TEXT,
+        priority TEXT,
+        due_at TEXT,
+        labels TEXT NOT NULL DEFAULT '[]',
         payload TEXT NOT NULL DEFAULT '{}',
         created_by TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
@@ -113,6 +133,19 @@ export class RuntimeService {
     `);
     const columns = this.store.db.prepare('PRAGMA table_info(work_items)').all() as unknown as { name: string }[];
     if (!columns.some(column => column.name === 'completed_at')) this.store.db.exec('ALTER TABLE work_items ADD COLUMN completed_at TEXT');
+    if (!columns.some(column => column.name === 'issue_key')) this.store.db.exec('ALTER TABLE work_items ADD COLUMN issue_key TEXT');
+    if (!columns.some(column => column.name === 'item_type')) this.store.db.exec("ALTER TABLE work_items ADD COLUMN item_type TEXT NOT NULL DEFAULT '事项'");
+    if (!columns.some(column => column.name === 'assignee_id')) this.store.db.exec('ALTER TABLE work_items ADD COLUMN assignee_id TEXT');
+    if (!columns.some(column => column.name === 'priority')) this.store.db.exec('ALTER TABLE work_items ADD COLUMN priority TEXT');
+    if (!columns.some(column => column.name === 'due_at')) this.store.db.exec('ALTER TABLE work_items ADD COLUMN due_at TEXT');
+    if (!columns.some(column => column.name === 'labels')) this.store.db.exec("ALTER TABLE work_items ADD COLUMN labels TEXT NOT NULL DEFAULT '[]'");
+    // 旧事项补一个工作台内唯一的轻量 issue key。
+    for (const row of this.store.all<{ id: string; workbench_id: string }>('SELECT id,workbench_id FROM work_items WHERE issue_key IS NULL ORDER BY created_at')) {
+      this.store.run('UPDATE work_items SET issue_key=? WHERE id=?', this.nextIssueKey(row.workbench_id), row.id);
+    }
+    this.store.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS work_items_issue_key ON work_items(workbench_id, issue_key)');
+    this.backfillAssignees();
+
     const attentionColumns = this.store.db.prepare('PRAGMA table_info(work_item_attention)').all() as unknown as { name: string }[];
     if (!attentionColumns.some(column => column.name === 'tool_call_id')) this.store.db.exec('ALTER TABLE work_item_attention ADD COLUMN tool_call_id TEXT');
     if (!attentionColumns.some(column => column.name === 'questions')) this.store.db.exec("ALTER TABLE work_item_attention ADD COLUMN questions TEXT NOT NULL DEFAULT '[]'");
@@ -154,15 +187,15 @@ export class RuntimeService {
     if (!stages.length) throw new Error('流程还没有阶段');
     const typeName = blueprint.capability.itemTypes[0]?.name ?? '事项';
     const now = new Date().toISOString();
-    const create = this.store.db.prepare(`INSERT INTO work_items(id,workbench_id,title,source,stage_id,payload,created_by,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,?,?,?)`);
+    const create = this.store.db.prepare(`INSERT INTO work_items(id,workbench_id,title,source,stage_id,issue_key,item_type,assignee_id,priority,due_at,labels,payload,created_by,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     const event = this.store.db.prepare('INSERT INTO work_item_events(id,workbench_id,item_id,type,text,created_at) VALUES(?,?,?,?,?,?)');
     this.store.transaction(() => {
       for (let index = 0; index < Math.min(4, stages.length + 1); index += 1) {
         const id = `item-${randomUUID()}`;
         const stage = stages[Math.min(index, stages.length - 1)]!;
         const title = `${typeName} · ${stage.name} ${index + 1}`;
-        create.run(id, workbenchId, title, '示例数据', stage.id, JSON.stringify({}), actor, now, now);
+        create.run(id, workbenchId, title, '示例数据', stage.id, this.nextIssueKey(workbenchId), typeName, actor, null, null, '[]', JSON.stringify({}), actor, now, now);
         event.run(`evt-${randomUUID()}`, workbenchId, id, 'created', '事项进入流程', now);
       }
     });
@@ -177,8 +210,9 @@ export class RuntimeService {
     if (!stage) throw new Error('流程还没有阶段');
     const id = `item-${randomUUID()}`;
     const now = new Date().toISOString();
-    this.store.run(`INSERT INTO work_items(id,workbench_id,title,source,stage_id,payload,created_by,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,?,?,?)`, id, workbenchId, title ?? `${blueprint.capability.itemTypes[0]?.name ?? '事项'} · 外部数据`, source, stage.id, JSON.stringify(payload ?? {}), actor, now, now);
+    const itemType = blueprint.capability.itemTypes[0]?.name ?? '事项';
+    this.store.run(`INSERT INTO work_items(id,workbench_id,title,source,stage_id,issue_key,item_type,assignee_id,priority,due_at,labels,payload,created_by,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, workbenchId, title ?? `${itemType} · 外部数据`, source, stage.id, this.nextIssueKey(workbenchId), itemType, actor === 'webhook' ? this.defaultAssignee(workbenchId) : actor, null, null, '[]', JSON.stringify(payload ?? {}), actor, now, now);
     this.store.run('INSERT INTO work_item_events(id,workbench_id,item_id,type,text,created_at) VALUES(?,?,?,?,?,?)', `evt-${randomUUID()}`, workbenchId, id, 'created', eventText, now);
     return this.view(blueprint, this.store.get<ItemRow>('SELECT * FROM work_items WHERE id=?', id)!);
   }
@@ -197,6 +231,26 @@ export class RuntimeService {
 
   clearAttention(itemId: string) {
     this.store.run('DELETE FROM work_item_attention WHERE item_id=?', itemId);
+  }
+
+  updateItem(workbenchId: string, itemId: string, actor: string, input: { itemType?: string; assigneeId?: string | null; priority?: string | null; dueAt?: string | null; labels?: string[] }): RuntimeItem {
+    const blueprint = this.blueprints.get(workbenchId);
+    if (!blueprint) throw new Error('工作台不存在');
+    const row = this.store.get<ItemRow>('SELECT * FROM work_items WHERE id=? AND workbench_id=?', itemId, workbenchId);
+    if (!row) throw new Error('事项不存在');
+    const updates: string[] = [];
+    const values: (string | null)[] = [];
+    if (input.itemType !== undefined) { updates.push('item_type=?'); values.push(input.itemType); }
+    if (input.assigneeId !== undefined) { updates.push('assignee_id=?'); values.push(input.assigneeId); }
+    if (input.priority !== undefined) { updates.push('priority=?'); values.push(input.priority); }
+    if (input.dueAt !== undefined) { updates.push('due_at=?'); values.push(input.dueAt); }
+    if (input.labels !== undefined) { updates.push('labels=?'); values.push(JSON.stringify(input.labels)); }
+    if (!updates.length) return this.view(blueprint, row);
+    updates.push('updated_at=?');
+    values.push(new Date().toISOString());
+    this.store.run(`UPDATE work_items SET ${updates.join(',')} WHERE id=?`, ...values, itemId);
+    this.store.run('INSERT INTO work_item_events(id,workbench_id,item_id,type,text,created_at) VALUES(?,?,?,?,?,?)', `evt-${randomUUID()}`, workbenchId, itemId, 'updated', `${actor} 更新了事项字段`, new Date().toISOString());
+    return this.view(blueprint, this.store.get<ItemRow>('SELECT * FROM work_items WHERE id=?', itemId)!);
   }
 
   /** 完成事项：当前步骤不能有未完成的本人/外部确认。 */
@@ -287,6 +341,26 @@ export class RuntimeService {
     return this.view(blueprint, this.store.get<ItemRow>('SELECT * FROM work_items WHERE id=?', itemId)!);
   }
 
+  /** 新事项默认承接人：手工创建归创建人，外部任务归工作台负责人。 */
+  private defaultAssignee(workbenchId: string): string | null {
+    const row = this.store.get<{ member_id: string }>("SELECT member_id FROM workbench_members WHERE workbench_id=? ORDER BY CASE WHEN role='负责人' THEN 0 ELSE 1 END, added_at LIMIT 1", workbenchId);
+    return row?.member_id ?? null;
+  }
+
+  /** 旧事项没有负责人时补默认承接人，避免历史数据全部显示未分配。 */
+  private backfillAssignees(): void {
+    const rows = this.store.all<{ id: string; workbench_id: string; created_by: string }>('SELECT id,workbench_id,created_by FROM work_items WHERE assignee_id IS NULL');
+    for (const row of rows) {
+      const assignee = row.created_by && row.created_by !== 'webhook' ? row.created_by : this.defaultAssignee(row.workbench_id);
+      if (assignee) this.store.run('UPDATE work_items SET assignee_id=? WHERE id=?', assignee, row.id);
+    }
+  }
+
+  private nextIssueKey(workbenchId: string): string {
+    const row = this.store.get<{ n: number }>("SELECT COALESCE(MAX(CAST(substr(issue_key, 4) AS INTEGER)), 0) AS n FROM work_items WHERE workbench_id=? AND issue_key LIKE 'OA-%'", workbenchId);
+    return `OA-${(row?.n ?? 0) + 1}`;
+  }
+
   private nextStage(blueprint: Blueprint, stage: Stage): Stage | undefined {
     if (stage.exitTo) return blueprint.flow.stages.find(item => item.id === stage.exitTo);
     return [...blueprint.flow.stages].sort((a, b) => a.order - b.order).find(item => item.order > stage.order);
@@ -314,6 +388,8 @@ export class RuntimeService {
     let agent: { ba_session_id: string | null; status: string } | undefined;
     try { agent = this.store.get<{ ba_session_id: string | null; status: string }>('SELECT ba_session_id,status FROM workbench_task_agents WHERE item_id=?', row.id); } catch { agent = undefined; }
     const agentSessionId = agent?.ba_session_id ?? null;
+    let labels: string[] = [];
+    try { labels = JSON.parse(row.labels) as string[]; } catch { labels = []; }
     return {
       id: row.id,
       title: row.title,
@@ -325,6 +401,13 @@ export class RuntimeService {
       status: row.completed_at ? 'completed' : 'active',
       completedAt: row.completed_at,
       attention: attention ? { id: row.id, question: attention.question, toolCallId: attention.tool_call_id, questions: JSON.parse(attention.questions) as RuntimeAttentionQuestion[], createdAt: attention.created_at } : null,
+      issueKey: row.issue_key ?? '',
+      itemType: row.item_type,
+      assigneeId: row.assignee_id,
+      reporterId: row.created_by,
+      priority: row.priority,
+      dueAt: row.due_at,
+      labels: Array.isArray(labels) ? labels : [],
       stageId: row.stage_id,
       stageName: stage?.name ?? '未知阶段',
       pending,

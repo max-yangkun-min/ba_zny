@@ -12,7 +12,7 @@ interface Row {
   members: number;
   autonomy: number;
   summary: string;
-  visibility: 'private' | 'organization';
+  visibility: 'private' | 'team' | 'organization';
   dirty: number;
   definition: string;
   created_by: string;
@@ -199,7 +199,14 @@ export class BlueprintRepo {
   }
 
   listFor(memberId: string): BlueprintSummary[] {
-    const rows = this.db.prepare("SELECT id,name,position,version,status,members,autonomy,summary,visibility,dirty,updated_at FROM blueprints WHERE visibility='organization' OR created_by=? ORDER BY updated_at DESC").all(memberId) as unknown as Row[];
+    const rows = this.db.prepare(`
+      SELECT id,name,position,version,status,members,autonomy,summary,visibility,dirty,updated_at
+      FROM blueprints
+      WHERE visibility='organization'
+        OR created_by=?
+        OR (visibility='team' AND id IN (SELECT workbench_id FROM workbench_members WHERE member_id=?))
+      ORDER BY updated_at DESC
+    `).all(memberId, memberId) as unknown as Row[];
     return rows.map(row => this.summary(row));
   }
 
@@ -209,9 +216,10 @@ export class BlueprintRepo {
   }
 
   get(id: string): Blueprint | undefined {
-    const row = this.db.prepare('SELECT definition, dirty FROM blueprints WHERE id=?').get(id) as { definition: string; dirty: number } | undefined;
+    const row = this.db.prepare('SELECT definition, dirty, visibility FROM blueprints WHERE id=?').get(id) as { definition: string; dirty: number; visibility: 'private' | 'team' | 'organization' } | undefined;
     if (!row) return undefined;
     const blueprint = JSON.parse(row.definition) as Blueprint;
+    blueprint.visibility = row.visibility;
     blueprint.draftChanges = Boolean(row.dirty);
     blueprint.flow.confirmations = deriveConfirmations(blueprint);
     return blueprint;
@@ -238,8 +246,8 @@ export class BlueprintRepo {
     const now = new Date().toISOString();
     if (Array.isArray(next.assignees)) this.replaceMembers(id, next.assignees, actor);
     const members = this.members(id).length;
-    this.db.prepare(`UPDATE blueprints SET name=?, position=?, version=?, status='published', visibility='organization', members=?, definition=?, dirty=0, updated_at=? WHERE id=?`)
-      .run(next.name, next.position, next.version, members, JSON.stringify(next), now, id);
+    this.db.prepare(`UPDATE blueprints SET name=?, position=?, version=?, status='published', visibility=?, members=?, definition=?, dirty=0, updated_at=? WHERE id=?`)
+      .run(next.name, next.position, next.version, row.visibility ?? 'organization', members, JSON.stringify(next), now, id);
     this.notify();
     return this.summary({ ...row, name: next.name, position: next.position, version: next.version, status: 'published', dirty: 0, definition: JSON.stringify(next), updated_at: now } as Row);
   }
@@ -308,6 +316,27 @@ export class BlueprintRepo {
       ORDER BY updated_at DESC
     `).all(memberId, memberId) as unknown as (Row & { role: string })[];
     return rows.map(row => ({ ...this.summary(row), role: row.role }));
+  }
+
+  shared(memberId: string): BlueprintSummary[] {
+    const rows = this.db.prepare(`
+      SELECT id,name,position,version,status,members,autonomy,summary,visibility,dirty,updated_at
+      FROM blueprints
+      WHERE status='published' AND visibility='organization' AND created_by!=?
+        AND id NOT IN (SELECT workbench_id FROM workbench_members WHERE member_id=?)
+      ORDER BY updated_at DESC
+    `).all(memberId, memberId) as unknown as Row[];
+    return rows.map(row => this.summary(row));
+  }
+
+  setVisibility(workbenchId: string, visibility: 'private' | 'team' | 'organization'): BlueprintSummary {
+    const row = this.db.prepare('SELECT * FROM blueprints WHERE id=?').get(workbenchId) as unknown as Row | undefined;
+    if (!row) throw new Error('工作台不存在');
+    const definition = JSON.parse(row.definition) as Blueprint;
+    definition.visibility = visibility;
+    this.db.prepare('UPDATE blueprints SET visibility=?, definition=?, updated_at=? WHERE id=?').run(visibility, JSON.stringify(definition), new Date().toISOString(), workbenchId);
+    this.notify();
+    return this.summary(this.db.prepare('SELECT * FROM blueprints WHERE id=?').get(workbenchId) as unknown as Row);
   }
 
   rename(workbenchId: string, title: string): BlueprintSummary {
