@@ -1,7 +1,7 @@
 import { type ActiveRightTab, useUiStore } from "@/agent"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { FileAreaTab } from "../FileAreaTabBar"
-import { buildPlainFileAreaTabs, resolveActivePlainFileAreaTab } from "./tab-resolution"
+import { buildPlainFileAreaTabs, isStickyStoreTab, resolveActivePlainFileAreaTab } from "./tab-resolution"
 
 export function usePlainFileAreaTab({
   activeSessionId,
@@ -74,11 +74,10 @@ export function usePlainFileAreaTab({
       if (next === "browser" || next === "phone") {
         clearRightPanelTabUnread(next)
         setStoreTab(next, activeSessionId)
-      } else if (
-        useUiStore.getState().activeRightTab === "browser" ||
-        useUiStore.getState().activeRightTab === "phone" ||
-        useUiStore.getState().activeRightTab === "vibe-board"
-      ) {
+      } else if (next === "outline") {
+        clearRightPanelTabUnread(next)
+        setStoreTab(next)
+      } else if (isStickyStoreTab(useUiStore.getState().activeRightTab)) {
         // 离开浏览器页签：把 store tab 切走，否则 activePlainTab 仍由
         // storeTab 拉回镜像页签。按目标页签映射：规划→situation，预览/代码→preview。
         // 不能一律切 preview——否则下面 plainActivationRef 那个 effect 会因

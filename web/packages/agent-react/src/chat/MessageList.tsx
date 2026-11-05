@@ -35,7 +35,9 @@ import { ContextGroupCard } from "../components/ContextCard"
 import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
 import { HistoricalResultFeedback } from "./ResultFeedback"
 import { RenderErrorBoundary } from "./RenderErrorBoundary"
-import { TurnNavRail, type TurnNavItem } from "./TurnNavRail"
+import { TurnNavRail } from "./TurnNavRail"
+import { turnLocateChannel, useTurnLocateRequest } from "./turn-locate-channel"
+import type { TurnNavItem } from "../hooks/use-turn-navigation"
 import {
   ErrorMessageBlock,
   UserMessageBubble,
@@ -478,6 +480,65 @@ function MessageListBody({
       stickContextRef.current?.stopScroll()
     },
   })
+
+  // 右侧脉络面板点击某条发言：通过 turnLocateChannel 发信令，由这里的完整
+  // 定位（含虚拟列表 revealEntry）执行。seq 变化即视为一条新请求。
+  const outlineLocateRequest = useTurnLocateRequest(isSharedSession ? null : sessionId)
+  const consumedLocateSeq = useRef(0)
+  const outlineLocateRef = useRef<{ seq: number; entryId: string } | null>(null)
+  // effect 里的闭包读不到最新值，用 ref 让 rAF 回调能看到当前 loading 态。
+  const navLoadingEntryIdRef = useRef(navLoadingEntryId)
+  navLoadingEntryIdRef.current = navLoadingEntryId
+  useEffect(() => {
+    if (!outlineLocateRequest) return
+    if (outlineLocateRequest.seq <= consumedLocateSeq.current) return
+    consumedLocateSeq.current = outlineLocateRequest.seq
+    const { seq } = outlineLocateRequest
+    outlineLocateRef.current = { seq, entryId: outlineLocateRequest.entryId }
+    selectNavEntry(outlineLocateRequest.entryId)
+    turnLocateChannel.consume(sessionId, seq)
+    // 目标已在当前窗口时 selectNavEntry 同步滚完，navLoadingEntryId/navError 从头到尾
+    // 都是 null，下面那个 effect 不会重跑；这里补一发，等它异步分支稳定后再收尾。
+    const frame = window.requestAnimationFrame(() => {
+      if (outlineLocateRef.current?.seq !== seq) return
+      if (navLoadingEntryIdRef.current !== null) return
+      turnLocateChannel.clearStatus(sessionId, seq)
+      outlineLocateRef.current = null
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [outlineLocateRequest, selectNavEntry, sessionId])
+
+  // 把定位结果回传面板：面板自己那份 useTurnNavigation 从不执行定位，
+  // 不回传就永远显示不出「正在定位」/失败提示。
+  // selectEntry 是同步起步、异步加载的，紧接着的那次渲染里 loading/error 还都是
+  // 初始值，所以延一帧再读，避免把「刚开始」当成「已完成」。
+  useEffect(() => {
+    const pending = outlineLocateRef.current
+    if (!pending) return
+    if (navError) {
+      turnLocateChannel.report(sessionId, pending.seq, "failed")
+      outlineLocateRef.current = null
+      return
+    }
+    const frame = window.requestAnimationFrame(() => {
+      if (outlineLocateRef.current?.seq !== pending.seq) return
+      if (navLoadingEntryId !== null) return
+      turnLocateChannel.clearStatus(sessionId, pending.seq)
+      outlineLocateRef.current = null
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [navError, navLoadingEntryId, sessionId])
+
+  // 列表卸载/切渲染模式时，在途的定位结果没人再回传：把状态清掉，
+  // 否则面板会对这个会话一直转圈（信令已被 consume，重挂载也没法续上）。
+  useEffect(() => {
+    return () => {
+      const pending = outlineLocateRef.current
+      if (!pending) return
+      turnLocateChannel.clearStatus(sessionId, pending.seq)
+      outlineLocateRef.current = null
+    }
+  }, [sessionId])
 
   const activeViewportEntryId = useMemo(() => {
     if (!activeTurnId) return null

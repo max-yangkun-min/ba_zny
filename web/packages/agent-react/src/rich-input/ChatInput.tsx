@@ -25,6 +25,7 @@ import {
   FlaskConical,
   Import,
   ListPlus,
+  ListTree,
   Loader2,
   Mic,
   Music,
@@ -2233,6 +2234,19 @@ export function ChatInput({
                       >
                         <ListPlus size={14} />
                         创建后台任务
+                      </button>
+                    ) : null}
+                    {onCommand && !lite ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionMenuOpen(false)
+                          void onCommand("open_message_outline")
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                      >
+                        <ListTree size={14} />
+                        消息脉络
                       </button>
                     ) : null}
                     {onDoubleEscape ? (

@@ -95,3 +95,45 @@ func TestHistoryReducerOrdinaryAppendWorkIsConstant(t *testing.T) {
 func recordsToBlocks(content string) []ContentBlock {
 	return []ContentBlock{{Type: ContentText, Content: content}}
 }
+
+// 批量重建时所有 entries 先处理完，多条 post_chat_followup 必须按
+// assistant_entry_id 各自挂回自己那一轮，不能只看 latestRootMessage——那会让
+// 除最后一轮以外的小结全部丢掉。
+func TestHistoryReducerKeepsEveryFollowupOnBatchRebuild(t *testing.T) {
+	records := []string{
+		`{"kind":"message","id":"u1","message":{"role":"user","content":"first"}}`,
+		`{"kind":"message","id":"a1","parent_id":"u1","message":{"role":"assistant","content":"first done"}}`,
+		`{"kind":"post_chat_followup","data":{"assistant_entry_id":"a1","recaption":"first summary"}}`,
+		`{"kind":"message","id":"u2","parent_id":"a1","message":{"role":"user","content":"second"}}`,
+		`{"kind":"message","id":"a2","parent_id":"u2","message":{"role":"assistant","content":"second done"}}`,
+		`{"kind":"post_chat_followup","data":{"assistant_entry_id":"a2","recaption":"second summary"}}`,
+	}
+	nodes, annotations := []map[string]any{}, []map[string]any{}
+	for _, raw := range records {
+		var record map[string]any
+		if err := decodeUseNumber([]byte(raw), &record); err != nil {
+			t.Fatal(err)
+		}
+		if asString(record["kind"]) == "post_chat_followup" {
+			annotations = append(annotations, record)
+		} else {
+			nodes = append(nodes, record)
+		}
+	}
+	turns, err := NewBuilder(BuilderOptions{}).buildTurnsFromEntries(nodes, annotations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summaryByTurn := map[string]string{}
+	for _, turn := range turns {
+		if turn.PostChatFollowup != nil {
+			summaryByTurn[turn.TurnID] = turn.PostChatFollowup.Recaption
+		}
+	}
+	if summaryByTurn["a1"] != "first summary" {
+		t.Fatalf("a1 followup lost on batch rebuild: %v", summaryByTurn)
+	}
+	if summaryByTurn["a2"] != "second summary" {
+		t.Fatalf("a2 followup missing: %v", summaryByTurn)
+	}
+}

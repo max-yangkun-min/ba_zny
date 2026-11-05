@@ -558,11 +558,15 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			}
 			r.touch(index).FirstTokenDeliveryMS = &duration
 		case "post_chat_followup":
-			if r.latestRootMessage < 0 || r.latestRootMessage >= len(r.projections) {
+			// 按 assistant_entry_id 精确定位到它所属的那条 assistant 轮，不能只看
+			// latestRootMessage：批量重建时所有 entries 先处理完，latestRootMessage 已经
+			// 指向会话最后一条 assistant，前面各轮的小结会被整批丢掉。
+			index, ok := r.aliases[asString(data["assistant_entry_id"])]
+			if !ok || index < 0 || index >= len(r.projections) {
 				continue
 			}
-			latest := r.touch(r.latestRootMessage)
-			if latest.Role != RoleAssistant || latest.TurnID != asString(data["assistant_entry_id"]) {
+			latest := r.touch(index)
+			if latest.Role != RoleAssistant {
 				continue
 			}
 			latest.PostChatFollowup = NormalizePostChatFollowup(data, latest.TurnID)

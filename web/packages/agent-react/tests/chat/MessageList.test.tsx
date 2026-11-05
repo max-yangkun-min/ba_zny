@@ -146,6 +146,7 @@ vi.mock("../../src/chat/plan/PlanSummaryCard", () => ({
 }))
 
 import { MessageList, isReasoningRevealingForMessage } from "../../src/chat/MessageList"
+import { turnLocateChannel } from "../../src/chat/turn-locate-channel"
 import type { ChatVirtualizer, ChatVirtualizerOptions } from "../../src/chat/runtime/environment"
 import {
   type FakeSession,
@@ -1705,5 +1706,37 @@ describe("MessageList 刻度轨跨页定位", () => {
       "user-2",
       "user-3",
     ])
+  })
+
+  // 右侧「脉络」面板在另一棵组件树里，靠 turnLocateChannel 发信令；
+  // 这里验证它落到与刻度轨完全相同的定位/高亮。
+  it("脉络面板发出的定位信令滚动并高亮对应发言", async () => {
+    const messages = completeTurns(3)
+    turnIndexSource.items = turnIndexFrom(messages)
+    const view = renderMessageList(messages)
+    mountedRoots.push(view)
+    await flushAsyncWork()
+
+    act(() => turnLocateChannel.request("message-list-test", "user-2"))
+    await flushAsyncWork()
+
+    const row = view.container.querySelector("[data-entry-id='user-2']") as HTMLElement
+    expect(row).not.toBeNull()
+    expect(row.classList.contains("blade-turn-nav-flash")).toBe(true)
+    expect(vi.mocked(HTMLElement.prototype.scrollIntoView).mock.contexts).toContain(row)
+  })
+
+  it("脉络面板定位窗口外的发言会发定位请求", async () => {
+    turnIndexSource.items = turnIndexFrom(completeTurns(10))
+    locateHistoryWindow.mockImplementation(() => new Promise<boolean>(() => {}))
+    const view = renderMessageList(completeTurns(3))
+    mountedRoots.push(view)
+    await flushAsyncWork()
+
+    act(() => turnLocateChannel.request("message-list-test", "user-9"))
+    await flushAsyncWork()
+
+    expect(locateHistoryWindow).toHaveBeenCalledTimes(1)
+    expect(locateHistoryWindow).toHaveBeenCalledWith("message-list-test", "user-9")
   })
 })

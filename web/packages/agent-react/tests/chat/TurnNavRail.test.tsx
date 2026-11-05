@@ -3,7 +3,8 @@
 import { StrictMode, act, createElement, type ReactElement } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { TurnNavRail, type TurnNavItem } from "../../src/chat/TurnNavRail"
+import { TurnNavRail } from "../../src/chat/TurnNavRail"
+import type { TurnNavItem } from "../../src/hooks/use-turn-navigation"
 
 /** jsdom 没有布局：把刻度轨和活动刻度的高宽按真实形状喂进去，才看得到居中的那次滚动。 */
 function stubLayout(rail: HTMLElement, activeTop: number) {

@@ -79,6 +79,15 @@ export function useWorkspacePanels({
     }))
   }, [setRightPanelOpen])
 
+  /** 打开「脉络」页签（软件工厂没有读 uiStore 的 setActiveRightTab，必须走本地面板状态）。 */
+  const openOutline = useCallback(() => {
+    setRightPanelOpen(true)
+    setWorkspaceTabRequest((current) => ({
+      tab: "outline",
+      activationId: current.activationId + 1,
+    }))
+  }, [setRightPanelOpen])
+
   const previewSessionQuery = useQuery({
     queryKey: queryKeys.appDev.previewSession(activeSessionId),
     queryFn: ({ signal }) => sessionsApi.getSession(activeSessionId as string, { signal }),
@@ -124,5 +133,6 @@ export function useWorkspacePanels({
     workspaceDefaultTab,
     handleRightPanelTabChange,
     openTaskBoard,
+    openOutline,
   }
 }

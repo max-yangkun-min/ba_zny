@@ -46,6 +46,27 @@ type HighlightTimer = ReturnType<typeof setTimeout>
 export interface TurnNavItem {
   id: string
   title: string
+  /** 这一段的小结（post_chat_followup.recaption）；空时表示这一段没有小结。 */
+  recaption?: string
+  /** 这一段交付的产物（final_artifacts），脉络卡片上直接列出来。 */
+  artifacts?: TurnNavArtifact[]
+  /** 这一段里的每一次用户发言（脉络展开后逐条列出）。 */
+  entries?: TurnNavEntry[]
+}
+
+/** 分段里的一次用户发言。 */
+export interface TurnNavEntry {
+  id: string
+  title: string
+  /** AskUserQuestion 的应答：消息列表里没有独立行，点它定位不到。 */
+  answer?: boolean
+}
+
+/** 这一段交付的产物（文件 / 链接）。 */
+export interface TurnNavArtifact {
+  kind: "file" | "link"
+  target: string
+  label: string
 }
 
 export interface TurnNavigationSource {
@@ -278,7 +299,17 @@ export function useTurnNavigation({
     load()
       .then((items) => {
         if (seq !== indexSeq.current) return
-        const navItems = items.map((item) => ({ id: item.entryId, title: item.preview }))
+        const navItems = items.map((item) => ({
+          id: item.entryId,
+          title: item.preview,
+          recaption: item.recaption,
+          artifacts: item.artifacts,
+          entries: item.entries?.map((entry) => ({
+            id: entry.entryId,
+            title: entry.preview,
+            answer: entry.answer,
+          })),
+        }))
         indexRef.current = { sessionId, items: navItems }
         setIndex({ sessionId, items: navItems })
       })

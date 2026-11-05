@@ -1,10 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { cn } from "../lib/utils"
-
-export interface TurnNavItem {
-  id: string
-  title: string
-}
+import type { TurnNavItem } from "../hooks/use-turn-navigation"
 
 interface TurnNavRailProps {
   items: TurnNavItem[]

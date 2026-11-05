@@ -4,13 +4,17 @@ import {
   Code2,
   Database,
   Globe,
+  History,
   Kanban,
   ListChecks,
+  ListTree,
   MonitorPlay,
   Package,
   PieChart,
   Settings,
   Smartphone,
+  UserCheck,
+  Users,
 } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 
@@ -21,6 +25,7 @@ export type FileAreaTab =
   | "browser"
   | "phone"
   | "board"
+  | "outline"
   | "dashboard"
   | "database"
   | "storage"
@@ -33,10 +38,29 @@ const TAB_META: Record<FileAreaTab, { label: string; icon: LucideIcon }> = {
   browser: { label: "浏览器", icon: Globe },
   phone: { label: "手机", icon: Smartphone },
   board: { label: "任务进度", icon: Kanban },
+  outline: { label: "脉络", icon: ListTree },
   dashboard: { label: "仪表盘", icon: PieChart },
   database: { label: "数据库", icon: Database },
   storage: { label: "文件存储", icon: Package },
   settings: { label: "设置", icon: Settings },
+}
+
+/**
+ * 软件工厂的侧栏页签用同一套图标：它比普通聊天多几个 id（版本记录/我的任务/
+ * 成员/应用预览），其余（预览、文件、脉络、浏览器、任务进度）必须和聊天一致——
+ * 两套 tab bar 各维护一份图标，就会同一个页签在两边长得不一样。
+ */
+const WORKSPACE_ONLY_TAB_META: Record<string, { label: string; icon: LucideIcon }> = {
+  "vibe-preview": { label: "预览", icon: MonitorPlay },
+  "my-tasks": { label: "我的任务", icon: UserCheck },
+  git: { label: "版本记录", icon: History },
+  members: { label: "成员", icon: Users },
+}
+
+/** 按页签 id 取图标与文案；两个 tab bar 共用，保证同一页签图标一致。 */
+export function resolveTabMeta(id: string): { label: string; icon: LucideIcon } | null {
+  if (id in TAB_META) return TAB_META[id as FileAreaTab]
+  return WORKSPACE_ONLY_TAB_META[id] ?? null
 }
 
 export function FileAreaTabBar({

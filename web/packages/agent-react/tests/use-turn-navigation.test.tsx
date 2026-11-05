@@ -47,6 +47,49 @@ afterEach(() => {
 })
 
 describe("useTurnNavigation", () => {
+  it("透传目录的 recaption、产物和段内发言", async () => {
+    const { result } = renderHook(() =>
+      useTurnNavigation(
+        options({
+          loadTurnIndex: async () => [
+            {
+              entryId: "entry-1",
+              preview: "用户发言",
+              recaption: "生成了报表",
+              artifacts: [{ kind: "file" as const, target: "report.xlsx", label: "报表" }],
+              createdAt: null,
+              entries: [
+                { entryId: "entry-1", preview: "用户发言", createdAt: null },
+                { entryId: "entry-2", preview: "继续", createdAt: null },
+              ],
+            },
+            { entryId: "entry-3", preview: "另一条", createdAt: null },
+          ],
+        }),
+      ),
+    )
+    await waitFor(() => expect(result.current.items).toHaveLength(2))
+    expect(result.current.items[0]).toMatchObject({
+      id: "entry-1",
+      title: "用户发言",
+      recaption: "生成了报表",
+    })
+    expect(result.current.items[0].artifacts).toEqual([
+      { kind: "file", target: "report.xlsx", label: "报表" },
+    ])
+    expect(result.current.items[0].entries).toEqual([
+      { id: "entry-1", title: "用户发言" },
+      { id: "entry-2", title: "继续" },
+    ])
+    expect(result.current.items[1]).toMatchObject({
+      id: "entry-3",
+      title: "另一条",
+    })
+    expect(result.current.items[1].recaption).toBeUndefined()
+    expect(result.current.items[1].artifacts).toBeUndefined()
+    expect(result.current.items[1].entries).toBeUndefined()
+  })
+
   it("点击已加载的发言直接滚动并高亮，不发定位请求", async () => {
     const row = makeRow("entry-1")
     const locateEntry = vi.fn(async () => true)

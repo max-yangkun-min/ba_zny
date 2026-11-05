@@ -1,16 +1,8 @@
 import { cn } from "@/lib/utils"
 import { Tabs, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
-import { FileText, Globe, History, Kanban, Monitor, UserCheck, Users } from "lucide-react"
+import { FileText } from "lucide-react"
 import type { ComponentType, ReactNode } from "react"
-
-const WORKSPACE_TAB_ICONS: Record<string, ComponentType<{ size?: number }>> = {
-  "vibe-preview": Monitor,
-  board: Kanban,
-  "my-tasks": UserCheck,
-  git: History,
-  browser: Globe,
-  members: Users,
-}
+import { resolveTabMeta } from "../FileAreaTabBar"
 
 export function WorkspaceTabBar({
   tabs,
@@ -35,7 +27,9 @@ export function WorkspaceTabBar({
     >
       <TabsList className="flex min-w-0 items-center gap-1 overflow-x-auto">
         {tabs.map(([id, label]) => {
-          const Icon = id === "files" ? FileIcon : WORKSPACE_TAB_ICONS[id] ?? FileText
+          // 图标与普通聊天的 tab bar 共用同一份定义（resolveTabMeta）：
+          // 同一页签两边必须长得一样。files 例外，按调用方给的代码/文件图标。
+          const Icon = id === "files" ? FileIcon : (resolveTabMeta(id)?.icon ?? FileText)
           const active = tab === id
           return (
             <TabsTrigger

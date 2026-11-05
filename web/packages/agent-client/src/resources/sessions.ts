@@ -338,11 +338,32 @@ export function isEntryGoneError(error: unknown): boolean {
   return status === 404 || status === 409
 }
 
-/** 侧栏「消息历史」的一条：只有 id、标题和时间，没有消息体。 */
-export interface SessionTurnIndexItem {
+/** 分段里的一次用户发言（脉络展开后的一项）。 */
+export interface SessionTurnIndexEntry {
   entryId: string
   preview: string
   createdAt: string | null
+  /** AskUserQuestion 的应答：消息列表里没有独立行，点它定位不到。 */
+  answer?: boolean
+}
+
+/** 这一段交付的产物（文件 / 链接），与 post_chat_followup.final_artifacts 同形。 */
+export interface SessionTurnIndexArtifact {
+  kind: "file" | "link"
+  target: string
+  label: string
+}
+
+/** 侧栏「消息历史」的一条：一个小结分段的头。 */
+export interface SessionTurnIndexItem {
+  entryId: string
+  preview: string
+  recaption?: string
+  /** 这一段交付的产物，脉络卡片上直接列出来。 */
+  artifacts?: SessionTurnIndexArtifact[]
+  createdAt: string | null
+  /** 这一段（从上一个小结之后到本小结）里的每一次用户发言。 */
+  entries?: SessionTurnIndexEntry[]
 }
 
 export interface SessionTurnIndex {
@@ -930,14 +951,33 @@ export class SessionsResource {
   async getSessionTurnIndex(sessionId: string): Promise<SessionTurnIndex> {
     const index = await this.client.json<{
       session_id: string
-      items: Array<{ entry_id: string; preview: string; created_at: string | null }>
+      items: Array<{
+        entry_id: string
+        preview: string
+        recaption?: string
+        artifacts?: Array<{ kind: string; target: string; label: string }>
+        created_at: string | null
+        entries?: Array<{ entry_id: string; preview: string; created_at: string | null; answer?: boolean }>
+      }>
     }>("GET", `/api/sessions/${encodeURIComponent(sessionId)}/turn-index`)
     return {
       sessionId: index.session_id,
       items: index.items.map((item) => ({
         entryId: item.entry_id,
         preview: item.preview,
+        recaption: item.recaption,
+        artifacts: item.artifacts?.map((artifact) => ({
+          kind: artifact.kind === "link" ? ("link" as const) : ("file" as const),
+          target: artifact.target,
+          label: artifact.label,
+        })),
         createdAt: item.created_at,
+        entries: item.entries?.map((entry) => ({
+          entryId: entry.entry_id,
+          preview: entry.preview,
+          createdAt: entry.created_at,
+          answer: entry.answer,
+        })),
       })),
     }
   }

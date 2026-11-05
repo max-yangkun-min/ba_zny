@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import type { FileAreaTab } from "@/components/layout/FileAreaTabBar"
 import {
   buildPlainFileAreaTabs,
+  isStickyStoreTab,
   resolveActivePlainFileAreaTab,
 } from "@/components/layout/right-panel/tab-resolution"
 
@@ -24,7 +25,7 @@ describe("手机页签", () => {
       hasPhonePreview: true,
       hasTaskBoard: true,
     })
-    expect(tabs).toEqual<FileAreaTab[]>(["preview", "code", "browser", "phone", "board"])
+    expect(tabs).toEqual<FileAreaTab[]>(["outline", "preview", "code", "browser", "phone", "board"])
   })
 
   it("手机页签只在用户真的切过去之后才保留选中", () => {
@@ -70,5 +71,37 @@ describe("手机页签", () => {
         filePreviewMode: "preview",
       }),
     ).toBe("preview")
+  })
+})
+
+describe("脉络页签", () => {
+  it("出现在页签列表里，且在文件之前", () => {
+    const tabs = buildPlainFileAreaTabs({ hasPlan: false, hasBrowserMirror: false })
+    expect(tabs).toEqual<FileAreaTab[]>(["outline", "preview", "code"])
+  })
+
+  it("store 记着 outline 时落在脉络", () => {
+    expect(
+      resolveActivePlainFileAreaTab({
+        storeTab: "outline",
+        hasBrowserMirror: false,
+        browserSelectedInSession: false,
+        hasPlan: false,
+        planTabActive: false,
+        filePreviewMode: "preview",
+      }),
+    ).toBe("outline")
+  })
+
+  // 回归：outline 的选中态由 store 决定，离开它时必须把 storeTab 切走，
+  // 否则点「文件/预览」回不去（storeTab 仍是 outline，又被拉回来）。
+  it("outline 属于由 store 决定选中态的页签", () => {
+    expect(isStickyStoreTab("outline")).toBe(true)
+    expect(isStickyStoreTab("browser")).toBe(true)
+    expect(isStickyStoreTab("phone")).toBe(true)
+    expect(isStickyStoreTab("vibe-board")).toBe(true)
+    expect(isStickyStoreTab("preview")).toBe(false)
+    expect(isStickyStoreTab("code")).toBe(false)
+    expect(isStickyStoreTab("plan")).toBe(false)
   })
 })

@@ -177,6 +177,7 @@ export function ProjectWorkspace({
     workspaceDefaultTab,
     handleRightPanelTabChange,
     openTaskBoard,
+    openOutline,
   } = useWorkspacePanels({
     workspaceInitialTab,
     activeSessionId: activeSession?.session_id ?? null,
@@ -197,6 +198,19 @@ export function ProjectWorkspace({
     revealRightPanel,
     Boolean(activeSession) && !projectHome && projectView === null,
   )
+  // 软件工厂的右侧面板由本地状态控制（不读 uiStore.setActiveRightTab），
+  // 所以「＋ → 消息脉络」经事件通道在这里落到「脉络」页签。
+  useEffect(() => {
+    const onAction = (event: Event) => {
+      const detail = (event as CustomEvent<{ commandId?: string; sessionId?: string }>).detail
+      if (detail?.commandId !== "open_message_outline") return
+      const current = activeSession?.session_id ?? null
+      if (detail.sessionId && current && detail.sessionId !== current) return
+      openOutline()
+    }
+    window.addEventListener("blade:session-action", onAction)
+    return () => window.removeEventListener("blade:session-action", onAction)
+  }, [activeSession?.session_id, openOutline])
   useEffect(() => {
     if (mobileOpeningSessionId && activeSession?.session_id === mobileOpeningSessionId) {
       setMobileOpeningSessionId(null)

@@ -18,6 +18,9 @@ export type {
   TurnNavigationOptions,
   TurnNavigationResult,
   TurnNavigationSource,
+  TurnNavArtifact,
+  TurnNavEntry,
+  TurnNavItem,
 } from "./hooks/use-turn-navigation"
 export type { UseLlmChatResult } from "./hooks/use-llm-chat"
 

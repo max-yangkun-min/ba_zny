@@ -113,6 +113,7 @@ export type ActiveRightTab =
   | "vibe-preview"
   | "solution-editor"
   | "vibe-board"
+  | "outline"
 
 const RIGHT_TAB_STORAGE_KEY = "blade-right-tab"
 

@@ -32,6 +32,7 @@ export function buildPlainFileAreaTabs({
 }): FileAreaTab[] {
   return [
     ...(hasPlan ? (["plan"] as FileAreaTab[]) : []),
+    "outline",
     "preview",
     "code",
     ...(hasBrowserMirror ? (["browser"] as FileAreaTab[]) : []),
@@ -39,6 +40,15 @@ export function buildPlainFileAreaTabs({
     ...(hasPhonePreview ? (["phone"] as FileAreaTab[]) : []),
     ...(hasTaskBoard ? (["board"] as FileAreaTab[]) : []),
   ]
+}
+
+/**
+ * 这些页签的选中态由 store 的 `activeRightTab` 决定（不是 filePreviewMode）。
+ * 用户改点别的页签时必须把 storeTab 切走，否则 `resolveActivePlainFileAreaTab`
+ * 会一直把它们拉回来——表现就是「进了这个页签就回不去了」。
+ */
+export function isStickyStoreTab(storeTab: string): boolean {
+  return storeTab === "browser" || storeTab === "phone" || storeTab === "vibe-board" || storeTab === "outline"
 }
 
 export function resolveActivePlainFileAreaTab({
@@ -63,6 +73,7 @@ export function resolveActivePlainFileAreaTab({
   hasTaskBoard?: boolean
 }): FileAreaTab {
   if ((storeTab === "board" || storeTab === "vibe-board") && hasTaskBoard) return "board"
+  if (storeTab === "outline") return "outline"
   if (storeTab === "browser" && hasBrowserMirror && browserSelectedInSession) return "browser"
   if (storeTab === "phone" && hasPhonePreview && phoneSelectedInSession) return "phone"
   if (hasPlan && planTabActive) return "plan"

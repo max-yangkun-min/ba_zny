@@ -5,6 +5,7 @@ import {
   useSessionDetail,
   useSessionState,
   useSessionStore,
+  useUiStore,
   type MessageContent,
 } from "@/agent"
 import { ChatView } from "@/agent/chat-host/ChatView"
@@ -149,6 +150,19 @@ export function CenterPanel({
               return
             }
             void handleCompact()
+            return
+          }
+          if (commandId === "open_message_outline") {
+            // 两条路径：普通聊天读 uiStore；软件工厂（/p/...）的右侧面板由自己的
+            // useWorkspacePanels 本地状态控制，不读这个 store，靠同一事件打开。
+            const ui = useUiStore.getState()
+            ui.setRightPanelCollapsed(false)
+            ui.setActiveRightTab("outline", activeSessionId)
+            window.dispatchEvent(
+              new CustomEvent("blade:session-action", {
+                detail: { commandId, sessionId: activeSessionId },
+              }),
+            )
             return
           }
           window.dispatchEvent(

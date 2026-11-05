@@ -32,7 +32,7 @@ import { extractToolFilePath, extractToolFilePaths, formatToolName, getToolDescr
 import { ToolFilePreviewAction, ToolPreviewAction } from "@blade-hq/agent-react/internal"
 import { PostChatFollowupBlock } from "@blade-hq/agent-react/internal"
 import { CompactionCard } from "@blade-hq/agent-react/internal"
-import { TurnNavRail, type TurnNavItem } from "@blade-hq/agent-react/internal"
+import { TurnNavRail, turnLocateChannel, useTurnLocateRequest, type TurnNavItem } from "@blade-hq/agent-react/internal"
 import { contentPreview } from "../../lib/chat"
 import { MANUAL_SCROLL_TOLERANCE_PX } from "@blade-hq/agent-react/internal"
 import {
@@ -392,6 +392,13 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
     if (!turns.length || !scrollRef.current || !followBottom.current) return
     scrollRef.current.scrollTop = scrollRef.current.scrollHeight
   }, [turns])
+  /** 外部定位（脉络/轨道）滚到某一条前先脱离自动吸底，否则下一次 turns 变化会把位置拽回底部。 */
+  const stopFollow = useCallback(() => {
+    followBottom.current = false
+    pinnedAnchorIdRef.current = null
+    pinDriftHeldRef.current = false
+    pinnedScrollTopRef.current = null
+  }, [])
   const onScroll = () => {
     if (isBusy) {
       // 但"只信顶置自己的判断"不代表要把用户的手动滚动也吞掉——上面纠正
@@ -415,7 +422,7 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
     if (!element) return
     followBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120
   }
-  return { scrollRef, onScroll }
+  return { scrollRef, onScroll, stopFollow }
 }
 
 function buildDeveloperRows(rootTurns: TurnProjection[]): DeveloperRow[] {
@@ -964,7 +971,7 @@ export function DeveloperMessageList({
     childTurnsByToolCallId.set(parentToolCallId, existing)
   }
   const citationsByTurn = developerCitationsByTurn(rootTurns, childTurnsByToolCallId)
-  const { scrollRef, onScroll } = useDeveloperScroll(revealedRootTurns, Boolean(isStreaming) || isRevealingAny)
+  const { scrollRef, onScroll, stopFollow } = useDeveloperScroll(revealedRootTurns, Boolean(isStreaming) || isRevealingAny)
   const loadingOlderRef = useRef(false)
   useEffect(() => {
     void historyLoadRevision
@@ -1065,16 +1072,85 @@ export function DeveloperMessageList({
         42,
       ) || "用户提问",
     }))
-  const handleSelectPrompt = (turnId: string) => {
-    if (hasFilter) {
-      setHitRecords(null)
-      requestAnimationFrame(() => {
-        document.getElementById(`developer-entry-${turnId}`)?.scrollIntoView({ behavior: "smooth", block: "start" })
-      })
+  const scrollToDeveloperEntry = useCallback((turnId: string) => {
+    document.getElementById(`developer-entry-${turnId}`)?.scrollIntoView({ behavior: "smooth", block: "start" })
+  }, [])
+
+  /** 逐页往上加载，直到目标行出现（或没有更早的历史）。命中返回 true。 */
+  const loadOlderUntilFound = useCallback(
+    async (turnId: string): Promise<boolean> => {
+      if (!onLoadOlder) return false
+      if (document.getElementById(`developer-entry-${turnId}`)) {
+        scrollToDeveloperEntry(turnId)
+        return true
+      }
+      // 防御：历史异常时避免无限翻页。
+      for (let page = 0; page < 30; page += 1) {
+        const advanced = await onLoadOlder().catch(() => false)
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+        if (document.getElementById(`developer-entry-${turnId}`)) {
+          scrollToDeveloperEntry(turnId)
+          return true
+        }
+        if (!advanced) return false
+      }
+      return false
+    },
+    [onLoadOlder, scrollToDeveloperEntry],
+  )
+
+  const handleSelectPrompt = useCallback(
+    (turnId: string) => {
+      // 供 TurnNavRail 等同步调用方使用；返回的 Promise 只给需要结果的信令路径。
+      // 先脱离自动吸底：否则滚动完，下一次 turns 变化/布局 effect 会把位置拽回底部，
+      // 表现就是「点了完全没反应」（用户手动滚一下之后吸底就退了，才显得正常）。
+      stopFollow()
+      if (hasFilter) {
+        setHitRecords(null)
+        requestAnimationFrame(() => {
+          scrollToDeveloperEntry(turnId)
+          void loadOlderUntilFound(turnId)
+        })
+        return
+      }
+      if (document.getElementById(`developer-entry-${turnId}`)) {
+        scrollToDeveloperEntry(turnId)
+        return
+      }
+      // 脉络目录来自服务端全量索引，目标可能在还没翻出来的更早历史里：逐页往上翻，
+      // 直到行出现或再也翻不动。普通消息列表走 locateEntry 拿「目标到最新」的窗口，
+      // 开发者模式是游标分页，没有等价的单次请求，只能这样补齐。
+      void loadOlderUntilFound(turnId)
+    },
+    [hasFilter, stopFollow, loadOlderUntilFound, scrollToDeveloperEntry],
+  )
+
+  // 右侧「脉络」面板走跨组件信令（与普通消息列表同一个通道）。开发者模式单独
+  // 实现了一套渲染，不接这条信令就会「点了没反应」。
+  const outlineLocateRequest = useTurnLocateRequest(sessionId)
+  const consumedLocateSeqRef = useRef(0)
+  useEffect(() => {
+    if (!outlineLocateRequest) return
+    if (outlineLocateRequest.seq <= consumedLocateSeqRef.current) return
+    consumedLocateSeqRef.current = outlineLocateRequest.seq
+    const { seq, entryId } = outlineLocateRequest
+    handleSelectPrompt(entryId)
+    turnLocateChannel.consume(sessionId, seq)
+    // 回传结果：面板靠它收掉「正在定位」转圈，找不到目标时给出失败提示。
+    if (!hasFilter && document.getElementById(`developer-entry-${entryId}`)) {
+      turnLocateChannel.clearStatus(sessionId, seq)
       return
     }
-    document.getElementById(`developer-entry-${turnId}`)?.scrollIntoView({ behavior: "smooth", block: "start" })
-  }
+    void loadOlderUntilFound(entryId).then((found) => {
+      if (found) turnLocateChannel.clearStatus(sessionId, seq)
+      else turnLocateChannel.report(sessionId, seq, "failed")
+    })
+  }, [outlineLocateRequest, sessionId, handleSelectPrompt, hasFilter, loadOlderUntilFound])
+
+  // 卸载时在途的定位没人再回传，清掉避免面板永久转圈。
+  useEffect(() => {
+    return () => turnLocateChannel.clearStatusForSession(sessionId)
+  }, [sessionId])
   return (
     <div className="relative min-h-0 flex-1">
       <TurnNavRail items={promptNavItems} activeTurnId={null} onSelectTurn={handleSelectPrompt} />

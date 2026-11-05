@@ -27,6 +27,7 @@ import {
 import type { ProjectMessageContext } from "@/lib/project-message-context"
 import { EmptyState, PanelLoading } from "./right-panel/panel-states"
 import { PlanPanel } from "./right-panel/PlanPanel"
+import { MessageOutlinePanel } from "./MessageOutlinePanel"
 
 // 手机画面把 WebRTC 和会话手机列表一起拉进来，体积不小；首屏不该为它付钱。
 const PhoneMirror = lazy(() =>
@@ -103,7 +104,7 @@ export function RightPanel({
   const tab = requestedTab === "browser" && !browserSelectedInSession ? "files" : requestedTab
   const setTabState = useCallback(
     (next: string) => {
-      const knownTabs: string[] = ["situation", "preview", "browser", "skill-test", "vibe-service", "vibe-preview", "vibe-board"]
+      const knownTabs: string[] = ["situation", "preview", "browser", "skill-test", "vibe-service", "vibe-preview", "vibe-board", "outline"]
       if (knownTabs.includes(next)) {
         setLocalTab(null)
         setStoreTab(next as ActiveRightTab, activeSessionIdRef.current)
@@ -197,6 +198,7 @@ export function RightPanel({
     const result: [string, string][] = []
     if (hasPlan) result.push(["situation", "规划"])
     if (activeSessionId) {
+      result.push(["outline", "脉络"])
       result.push(["files", isAppDev ? "代码" : "文件"])
     } else if (!hasExtraTabs) {
       result.push(["preview", "预览"])
@@ -226,7 +228,7 @@ export function RightPanel({
     }
     if (!workspaceMode) return result
     const byId = new Map(result)
-    return ["vibe-preview", "browser", "files", "board", "my-tasks", "git", "members"]
+    return ["vibe-preview", "browser", "outline", "files", "board", "my-tasks", "git", "members"]
       .filter((id) => byId.has(id))
       .map((id) => [id, byId.get(id)!])
   }, [
@@ -304,7 +306,13 @@ export function RightPanel({
           actions={actions}
         />
         <div className="min-h-0 flex-1">
-          {activePlainTab === "plan" ? (
+          {activePlainTab === "outline" ? (
+            <MessageOutlinePanel
+              key={activeSessionId}
+              sessionId={activeSessionId}
+              onLocate={compactLayout ? () => setRightPanelCollapsed(true) : undefined}
+            />
+          ) : activePlainTab === "plan" ? (
             <PlanPanel sessionId={activeSessionId} />
           ) : activePlainTab === "board" ? (
             <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
@@ -354,6 +362,12 @@ export function RightPanel({
             activeIndex={activeIndex}
             compactLayout={compactLayout}
             appDevPreviewSessionId={isAppDev ? activeSessionId ?? undefined : undefined}
+          />
+        ) : effectiveTab === "outline" && activeSessionId ? (
+          <MessageOutlinePanel
+            key={activeSessionId}
+            sessionId={activeSessionId}
+            onLocate={compactLayout ? () => setRightPanelCollapsed(true) : undefined}
           />
         ) : effectiveTab === "vibe-preview" && activeSessionId ? (
           <AppDevPreviewPanel
