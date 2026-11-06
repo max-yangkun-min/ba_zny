@@ -555,6 +555,18 @@ export namespace ProfileChangedPayloadSchema {
 }
 export type ProfileChangedPayload = ProfileChangedPayloadSchema.ProfileChangedPayload
 
+export namespace PackRecordsChangedPayloadSchema {
+  export type Pack = string
+  export type Collection = string
+
+  export interface PackRecordsChangedPayload {
+  pack: Pack
+  collection: Collection
+  [k: string]: unknown
+  }
+}
+export type PackRecordsChangedPayload = PackRecordsChangedPayloadSchema.PackRecordsChangedPayload
+
 export namespace SystemErrorPayloadSchema {
   export type Message = string
   export type ChatRunId = (string | null)
@@ -908,6 +920,7 @@ export interface ServerToClientEvents {
   "workspace:files_changed": (payload: WorkspaceFilesChangedPayload) => void
   "mcp-app:changed": (payload: MCPAppChangedPayload) => void
   "profile:changed": (payload: ProfileChangedPayload) => void
+  "pack:records_changed": (payload: PackRecordsChangedPayload) => void
   "system:error": (payload: SystemErrorPayload) => void
   "system:notification": (payload: SystemNotificationPayload) => void
   "turn:events": (payload: TurnEventsPayload) => void

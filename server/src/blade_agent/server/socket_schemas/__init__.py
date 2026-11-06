@@ -450,6 +450,11 @@ class ProfileChanged(BaseModel):
     version: str
 
 
+class PackRecordsChanged(BaseModel):
+    pack: str
+    collection: str
+
+
 SERVER_TO_CLIENT: dict[str, type[BaseModel] | None] = {
     "chat:start": ChatStart,
     "chat:end": ChatEnd,
@@ -459,6 +464,7 @@ SERVER_TO_CLIENT: dict[str, type[BaseModel] | None] = {
     "workspace:files_changed": WorkspaceFilesChanged,
     "mcp-app:changed": MCPAppChanged,
     "profile:changed": ProfileChanged,
+    "pack:records_changed": PackRecordsChanged,
     "system:error": SystemError,
     "system:notification": SystemNotification,
     "turn:events": TurnEvents,

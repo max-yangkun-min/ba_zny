@@ -1,4 +1,5 @@
 import type { BladeClient } from "../blade-client"
+import { PackRecordsResource } from "./pack-records"
 
 export interface ProfileComponent {
   id: string
@@ -73,7 +74,11 @@ export class ProfileResource {
 }
 
 export class PacksResource {
-  constructor(private readonly client: BladeClient) {}
+  readonly records: PackRecordsResource
+  constructor(private readonly client: BladeClient) { this.records = new PackRecordsResource(client) }
+  sessionByTag(name: string, tag: string, init?: RequestInit): Promise<{ session_id: string }> {
+    return this.client.jsonFromInit(`/api/packs/${encodeURIComponent(name)}/sessions/by-tag?${new URLSearchParams({ tag })}`, init)
+  }
   list(): Promise<{ items: InstalledPack[] }> { return this.client.json("GET", "/api/packs") }
   save(manifest: PackManifest, files: Record<string, string> = {}): Promise<PackProfile> {
     return this.client.json("POST", "/api/packs", { manifest, files })

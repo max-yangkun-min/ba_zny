@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/host/lazytools"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/execution"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
@@ -19,12 +20,13 @@ import (
 )
 
 type pluginDispatchHandler struct {
-	DB         *sql.DB
-	Postgres   bool
-	Dispatcher *sessionmcp.Dispatcher
-	Store      *sessionmcp.Store
-	Identity   consoleIdentity
-	Notify     func()
+	DB          *sql.DB
+	Postgres    bool
+	Dispatcher  *sessionmcp.Dispatcher
+	Store       *sessionmcp.Store
+	Identity    consoleIdentity
+	Notify      func()
+	PackSources func(context.Context, string, bool) ([]lazytools.Source, error)
 }
 type pluginRequest struct {
 	Invocation      sessionmcp.Invocation  `json:"invocation,omitempty"`
@@ -119,12 +121,26 @@ func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 			return
 		}
 		output, err = h.Dispatcher.SearchCatalog(ctx, identity)
+		if err == nil && h.PackSources != nil {
+			var sources []lazytools.Source
+			sources, err = h.PackSources(ctx, identity.UserID, true)
+			if err == nil {
+				output = append(output.([]lazytools.Source), sources...)
+			}
+		}
 	case "catalog-context":
 		if h.Identity != nil {
 			writeJSONError(w, 404, "插件操作不存在")
 			return
 		}
 		output, err = h.Dispatcher.ContextCatalog(ctx, identity)
+		if err == nil && h.PackSources != nil {
+			var sources []lazytools.Source
+			sources, err = h.PackSources(ctx, identity.UserID, false)
+			if err == nil {
+				output = append(output.([]lazytools.Source), sources...)
+			}
+		}
 	case "connector-catalog":
 		if h.Identity != nil {
 			writeJSONError(w, 404, "插件操作不存在")

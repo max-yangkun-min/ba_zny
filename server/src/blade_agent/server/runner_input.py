@@ -31,6 +31,50 @@ class QueueInputLookup(InputPreparationLookup):
     options: PreparedSendOptions = Field(default_factory=PreparedSendOptions)
 
 
+class PackSessionLookup(RunLookup):
+    session_id: str = Field(pattern=r"^pk-[a-f0-9]{24}$")
+    title: str = Field(min_length=1, max_length=512)
+
+
+@router.post("/ensure-pack-session")
+async def ensure_pack_session(lookup: PackSessionLookup) -> dict[str, str]:
+    """Reuse session creation on the cold, first-tag path; never start a run here.
+
+    Go owns routes and queue delivery, but Engine still owns session metadata,
+    workspace provisioning and sandbox bookkeeping. All of that synchronous work
+    stays off the event loop. A shared file lock makes uncertain/repeated creates
+    idempotent across Python workers, including a lost response after creation.
+    """
+    engine = deps.get_engine()
+
+    def create() -> tuple[str, bool]:
+        from blade_agent.host.sessions.mcp_sources import private_file_lock
+        from .session_guards import record_sandbox_session, validate_creation_limits
+
+        with private_file_lock(engine._workspace / ".pack-session-locks", lookup.session_id):
+            existing = engine.get_session(lookup.session_id)
+            if existing is not None:
+                if existing.user_id != lookup.user_id:
+                    raise HTTPException(404, "找不到会话")
+                return lookup.session_id, False
+            validate_creation_limits(engine, lookup.user_id, parent_session_id=None)
+            session_id = engine.create_session(
+                intent=lookup.title, session_id=lookup.session_id, user_id=lookup.user_id,
+                pre_workspace_hook=lambda sid, _workspace: record_sandbox_session(engine, sid, None, 0),
+            )
+            return session_id, True
+
+    from .routes.sessions import _create_off_loop
+    session_id, created = await _create_off_loop(create)
+    if created:
+        from .bridge import broadcast_user_session_created
+
+        # The existing helper builds the list item off-loop and emits only to
+        # this user's room. Existing routes and creation retries stay silent.
+        await broadcast_user_session_created(lookup.user_id, session_id)
+    return {"session_id": session_id}
+
+
 @router.post("/prepare-queue-input")
 async def prepare_queue_input(lookup: QueueInputLookup) -> dict[str, Any]:
     payload = ChatSend(session_id=lookup.session_id, message=lookup.message,

@@ -40,6 +40,12 @@ func AllowedAPI(method, path string) bool {
 			return false
 		}
 	}
+	if len(parts) == 6 && parts[1] == "api" && parts[2] == "packs" && parts[3] != "" && parts[4] == "records" && parts[5] != "" && (method == "GET" || method == "POST") {
+		return true
+	}
+	if len(parts) == 7 && parts[1] == "api" && parts[2] == "packs" && parts[3] != "" && parts[4] == "records" && parts[5] != "" && parts[6] != "" && method == "DELETE" {
+		return true
+	}
 	if method == "GET" && len(parts) >= 6 && parts[1] == "api" && parts[2] == "sessions" && parts[3] != "" && parts[4] == "ls" {
 		return true
 	}

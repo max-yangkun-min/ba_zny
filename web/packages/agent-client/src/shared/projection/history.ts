@@ -9,6 +9,7 @@ import type {
 import { inferToolStatus } from "../../schemas/message"
 import { buildContextTurn } from "./context"
 import { isRecord } from "../type-guards"
+import { packEventNotification } from "../pack-events"
 import { isToolUiCard, resolveToolUiCardContent } from "../tool-ui-card"
 import {
   attachToolEvidence,
@@ -151,6 +152,8 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       if (role === "user" && message._start_reason === "background-completion") {
         blocks.push({ type: "system_notification", content: { notification_type: "bg:wakeup" } })
       }
+      const packEvent = role === "user" ? packEventNotification(message._pack_event) : null
+      if (packEvent) blocks.push(packEvent)
       const turn: FollowupTurn = {
         id,
         sequence: ++sequence,

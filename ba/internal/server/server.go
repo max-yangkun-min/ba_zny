@@ -51,6 +51,10 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 	"github.com/blade-hq/blade-agent/ba/internal/metrics"
 	"github.com/blade-hq/blade-agent/ba/internal/pack"
+	"github.com/blade-hq/blade-agent/ba/internal/packevents"
+	"github.com/blade-hq/blade-agent/ba/internal/packfn"
+	"github.com/blade-hq/blade-agent/ba/internal/packrecords"
+	"github.com/blade-hq/blade-agent/ba/internal/packstate"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	bsspb "github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/execution"
@@ -103,8 +107,13 @@ var routes = []route{
 	{path: packsPath + "/layout", methods: []string{http.MethodPost}},
 	{path: packsPath + "/reset", methods: []string{http.MethodPost}},
 	{path: packsPath + "/import", methods: []string{http.MethodPost}},
-	{path: packActionPath, methods: []string{http.MethodPost}},
 	{path: packFilesPath, methods: []string{http.MethodGet}},
+	{path: packEventsPath, methods: []string{http.MethodPost}},
+	{path: packEventPath, methods: []string{http.MethodGet}},
+	{path: packRecordsPath, methods: []string{http.MethodGet, http.MethodPost}},
+	{path: packRecordPath, methods: []string{http.MethodDelete}},
+	{path: packSessionByTagPath, methods: []string{http.MethodGet}},
+	{path: packActionPath, methods: []string{http.MethodPost}},
 	{path: subaccountsPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: subaccountCredentialPath, methods: []string{http.MethodPost}},
 	{path: browserPath + "health", methods: []string{http.MethodGet}},
@@ -867,6 +876,14 @@ func Run(args []string) error {
 		return err
 	}
 	packHTTP := &packHandler{store: packStore, auth: authClient, admin: consoleHandler}
+	if err = packfn.Warmup(ctx); err != nil {
+		return fmt.Errorf("prepare pack functions: %w", err)
+	}
+	packEventStore := packevents.Store{Store: packstate.Store{DB: database, Postgres: driver == sessions.PostgreSQL}}
+	packEventHTTP := &packEventService{store: packEventStore, auth: authClient}
+	packRecordStore := packrecords.Store{Store: packEventStore.Store}
+	packRecordHTTP := &packRecordHandler{store: packRecordStore, auth: authClient}
+	pluginInternal.PackSources = packRecordStore.Sources
 	extraInfoHandler := NewSessionExtraInfoHandler(database, driver, authClient)
 	userSettingsStore := userprefs.NewStore(database, driver == sessions.PostgreSQL)
 	preferenceHandlers := NewUserPreferenceHandlers(userSettingsStore, authClient)
@@ -1241,6 +1258,10 @@ func Run(args []string) error {
 			activeRoutes[i].handler = exportHandler.PublicShareHandler()
 		case profilePath, packsPath, packsPath + "/layout", packsPath + "/reset", packsPath + "/import", packActionPath, packFilesPath:
 			activeRoutes[i].handler = packHTTP
+		case packEventsPath, packEventPath, packSessionByTagPath:
+			activeRoutes[i].handler = packEventHTTP
+		case packRecordsPath, packRecordPath:
+			activeRoutes[i].handler = packRecordHTTP
 		case userPreferencesPath:
 			activeRoutes[i].handler = preferenceHandlers.PreferencesHandler()
 		case userPreferencePath:
@@ -1305,6 +1326,7 @@ func Run(args []string) error {
 	defer runnerQueue.Client.Close()
 	defer socketGateway.Close()
 	packHTTP.notify = socketGateway.EmitRoom
+	packRecordHTTP.notify = socketGateway.EmitRoom
 	consoleService, consoleErr := sessionconsole.New(database, configuration.Workspace, nodeID, consoleSampler, runnerQueue)
 	if consoleErr == nil {
 		consoleCtx, cancelConsole := context.WithCancel(ctx)
@@ -1396,10 +1418,13 @@ func Run(args []string) error {
 	registerRunnerSessionAccess(runnerMux, database, driver == sessions.PostgreSQL)
 	registerRunnerSessionLimit(runnerMux, userSettingsStore)
 	dispatcher := &queueDispatcher{business: queueBusiness, history: readRoot, prepare: runnerQuery.PrepareQueueInput, queue: runnerQueue, key: serviceKey, ready: maintenanceDriver.ready}
+	dispatcher.packSource = packEventStore.SourceForRequest
+	packEventHTTP.queue, packEventHTTP.history, packEventHTTP.create, packEventHTTP.notify = queueBusiness.store, readRoot, runnerQuery.EnsurePackSession, queueBusiness.notify
+	maintenanceDriver.packEvents = packEventHTTP.run
 	maintenanceDriver.dispatch = dispatcher.run
 	maintenanceDriver.Start(ctx)
 	registerRunnerStateHandler(runnerMux, configuration.Workspace, readRoot, database, driver == sessions.PostgreSQL)
-	pythonQueries, err := registerRunnerPythonQueries(runnerMux, runnerQuery, retainedWorker, packStore)
+	pythonQueries, err := registerRunnerPythonQueries(runnerMux, runnerQuery, retainedWorker, readRoot, packStore)
 	if err != nil {
 		return err
 	}

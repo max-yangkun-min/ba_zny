@@ -25,18 +25,19 @@ const (
 )
 
 type Item struct {
-	ID          string  `json:"id"`
-	SessionID   string  `json:"-"`
-	Content     string  `json:"content"`
-	Position    int64   `json:"position"`
-	Version     int64   `json:"version"`
-	Status      string  `json:"status"`
-	RequestID   *string `json:"-"`
-	RunID       *string `json:"target_run_id,omitempty"`
-	ExecutionID *string `json:"-"`
-	Error       *string `json:"error,omitempty"`
-	CreatedAt   string  `json:"created_at"`
-	UpdatedAt   string  `json:"updated_at"`
+	NextTurnOnly bool    `json:"next_turn_only,omitempty"`
+	ID           string  `json:"id"`
+	SessionID    string  `json:"-"`
+	Content      string  `json:"content"`
+	Position     int64   `json:"position"`
+	Version      int64   `json:"version"`
+	Status       string  `json:"status"`
+	RequestID    *string `json:"-"`
+	RunID        *string `json:"target_run_id,omitempty"`
+	ExecutionID  *string `json:"-"`
+	Error        *string `json:"error,omitempty"`
+	CreatedAt    string  `json:"created_at"`
+	UpdatedAt    string  `json:"updated_at"`
 }
 
 type Snapshot struct {
@@ -73,7 +74,7 @@ type queryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-const columns = "id,session_id,content,position,version,status,client_request_id,target_run_id,execution_id,error,created_at,updated_at"
+const columns = "id,session_id,content,position,version,status,client_request_id,target_run_id,execution_id,error,created_at,updated_at,(SELECT payload FROM prepared_chat_requests p WHERE p.session_id=queued_chat_messages.session_id AND p.client_request_id=queued_chat_messages.client_request_id)"
 
 func (s Store) query(raw string) string {
 	if !s.Postgres {
@@ -101,7 +102,17 @@ func id(prefix string) (string, error) {
 func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 func scanItem(row interface{ Scan(...any) error }) (Item, error) {
 	var i Item
-	e := row.Scan(&i.ID, &i.SessionID, &i.Content, &i.Position, &i.Version, &i.Status, &i.RequestID, &i.RunID, &i.ExecutionID, &i.Error, &i.CreatedAt, &i.UpdatedAt)
+	var payload sql.NullString
+	e := row.Scan(&i.ID, &i.SessionID, &i.Content, &i.Position, &i.Version, &i.Status, &i.RequestID, &i.RunID, &i.ExecutionID, &i.Error, &i.CreatedAt, &i.UpdatedAt, &payload)
+	if e == nil && payload.Valid {
+		var prepared struct {
+			Options struct {
+				NextTurnOnly bool `json:"next_turn_only"`
+			} `json:"options"`
+		}
+		e = json.Unmarshal([]byte(payload.String), &prepared)
+		i.NextTurnOnly = prepared.Options.NextTurnOnly
+	}
 	return i, e
 }
 func (s Store) snapshot(ctx context.Context, q queryer, sid string) (Snapshot, error) {

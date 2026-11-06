@@ -7,6 +7,18 @@ import { MessageList } from "../src/chat/MessageList"
 const render = (ui: Parameters<typeof rtlRender>[0]) => rtlRender(ui, { wrapper: ChatTestProviders })
 
 describe("SDK MessageList 常规模式可见性", () => {
+  it("实时与历史消息都显示百变包来源和事件正文", () => {
+    const message: ChatMessage = { role: "user", content: "法院传票", entry_id: "pack-1", blocks: [
+      { type: "text", content: "法院传票" },
+      { type: "system_notification", content: { notification_type: "pack:event", title: "来自『案件台』的事件" } },
+    ] }
+    const { container, rerender } = render(<MessageList messages={[message]} isStreaming sessionId="s1" />)
+    expect(container.querySelectorAll("[data-pack-event]")).toHaveLength(1)
+    expect(screen.getByText("来自『案件台』的事件")).toBeTruthy()
+    expect(screen.getByText("法院传票")).toBeTruthy()
+    rerender(<MessageList messages={[{ ...message }]} isStreaming={false} sessionId="s1" />)
+    expect(container.querySelectorAll("[data-pack-event]")).toHaveLength(1)
+  })
   it("压缩过程和历史记录都不生成卡片或原文", () => {
     const messages: ChatMessage[] = [{
       role: "user", content: "internal-compaction-summary",

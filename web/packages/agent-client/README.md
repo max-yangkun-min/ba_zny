@@ -1,5 +1,7 @@
 # @blade-hq/agent-client
 
+百变包的记录 API 与隔离页面桥见 [Pack pages](docs/pack-pages.md)。
+
 Blade Agent 的框架无关客户端。浏览器和 Node.js 都能用；用 Vue、Svelte 或自建 UI 的团队直接用这个包，React 团队一般用上层的 `@blade-hq/agent-react`。
 
 它做三件事：
@@ -832,6 +834,7 @@ chat.renderers = {
 
 - **客户端与登录**：`BladeClient`、`BladeClientOptions`、`UploadProgress`、`BladeApiError`、`LoginOptions`、`LoginResult`、`TokenStorageMode`、`AuthResource`、`ExchangeCodeParams`、`ExchangeCodeResult`、`ProvidersResponse`、`UserInfo`
 - **SDK 身份**：`SDK_NAME`、`SDK_VERSION`
+- **百变包与共享数据**：`ProfileResource`、`PacksResource`、`PackRecordsResource`、`PackProfile`、`ProfileComponent`、`PackManifest`、`PackLayoutOperation`、`InstalledPack`、`PackRecord`、`PackRecordQuery`；隔离页面宿主使用 `attachPackPageBridge`，协议与生命周期见 [Pack pages](docs/pack-pages.md)。
 - **实时会话**：`AgentSession`、`AgentSessionError`、`AgentSessionEvents`、`AgentSessionEventName`、`SessionState`、`WorkflowRunState`、`WorkflowRunEntry`（`SessionState.workflowRuns` 的形态）、`ConnectionStatus`、`SendOptions`、`AttachAppOptions`、`AskUserAnswerData`、`AgentLoopInfo`、`ActiveCompactionState`、`ReplaySnapshot`
 - **声明式会话**：`SessionDefinition`、`SolutionDefinition`、`SkillDefinition`、`SkillFile`、`SessionConfig`、`TextFile`、`SessionSetupError`、`SessionSetupStage`
 - **会话消息队列**：`SessionQueueSnapshot`、`QueuedMessage`、`QueuedMessageStatus`、`QueueOperationResult`

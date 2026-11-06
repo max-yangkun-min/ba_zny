@@ -228,3 +228,4 @@ export { isLocalConnectorName } from "./resources/connectors"
 
 export type { FileOpenerInstance } from "./resources/sessions"
 export type { PluginFileOpener } from "./resources/plugins"
+export { packEventTitle } from "./shared/pack-events"

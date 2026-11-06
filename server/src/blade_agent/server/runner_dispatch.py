@@ -41,11 +41,12 @@ class ChatInput(BaseModel):
     topic_asset_refs: list[dict[str, str]] = Field(default_factory=list, max_length=20)
     topic_asset_note: dict[str, Any] | None = None
     room_note: str | None = None
+    pack_event: dict[str, str] | None = None
 
     @model_serializer(mode="wrap")
     def _serialize_declared_input(self, serializer: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = serializer(self)
-        for name in ("context_attachments", "refs", "plugin_context", "topic_asset_refs", "topic_asset_note", "command_id", "mode_override", "whatif"):
+        for name in ("context_attachments", "refs", "plugin_context", "topic_asset_refs", "topic_asset_note", "command_id", "mode_override", "whatif", "pack_event"):
             if name not in self.model_fields_set:
                 data.pop(name, None)
         return data

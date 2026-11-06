@@ -189,7 +189,11 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		}
 	}
 	transferred = true
-	return &RunHandle{writer: writer, lease: lease, RunSpec: frozen, ResumeFrom: step, runID: claim.Request.RunID, claimID: claim.ID, Recovering: claim.Request.Kind == "recover"}, nil
+	handle := &RunHandle{writer: writer, lease: lease, RunSpec: frozen, ResumeFrom: step, runID: claim.Request.RunID, claimID: claim.ID, Recovering: claim.Request.Kind == "recover"}
+	if input := claim.Request.Input; input != nil && input.StartReason == "pack-event" {
+		handle.packEvent, handle.requestID = input.PackEvent, input.ClientRequestID
+	}
+	return handle, nil
 }
 
 // ReadResume reads the planned boundary without taking ownership. StartClaim

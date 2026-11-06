@@ -1,4 +1,5 @@
 import { normalizeContextAttachments } from "../../schemas/context-attachments"
+import { packEventNotification } from "../pack-events"
 import { normalizeMessageRefs } from "../../schemas/plugin-refs"
 import { normalizeTopicAssetRefs } from "../../schemas/topic-assets"
 import type { MemoryRef, RunTiming, TurnProjection } from "../../schemas/projection"
@@ -709,6 +710,8 @@ export class ClientProjectionBuilder {
     if (payload.start_reason === "background-completion") {
       turn.blocks.push({ type: "system_notification", content: { notification_type: "bg:wakeup" } })
     }
+    const packEvent = packEventNotification(payload.pack_event)
+    if (packEvent) turn.blocks.push(packEvent)
     this.latestTurns.set("root", turn)
     return [{ kind: "upsert", turn }]
   }

@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 172 个公开声明。
+共 176 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -200,6 +200,12 @@ label: string
 ```ts
 cli: AppCliDefinition | undefined
 getContext: () => Record<string, unknown> | Promise<Record<string, unknown>>
+```
+
+## `attachPackPageBridge` (function)
+
+```ts
+attachPackPageBridge: (options: { client: BladeClient; frame: Window; pack: string; collections: readonly string[]; openSession: (sessionId: string) => void; host?: Window; }) => () => void
 ```
 
 ## `AuthResource` (class)
@@ -1097,6 +1103,32 @@ version: string
 warnings: string[]
 ```
 
+## `PackRecord` (interface)
+
+```ts
+data: Record<string, string | number | boolean>
+id: string
+rev: number
+updated_at: string
+```
+
+## `PackRecordQuery` (interface)
+
+```ts
+filter: Record<string, string | number | boolean> | undefined
+limit: number | undefined
+offset: number | undefined
+```
+
+## `PackRecordsResource` (class)
+
+```ts
+delete: (pack: string, collection: string, id: string) => Promise<{ deleted: boolean; }>
+list: (pack: string, collection: string, query?: PackRecordQuery, init?: RequestInit) => Promise<{ items: PackRecord[]; }>
+onChanged: (pack: string, collection: string, listener: () => void) => () => void
+upsert: (pack: string, collection: string, data: PackRecord["data"], id?: string) => Promise<PackRecord>
+```
+
 ## `PacksResource` (class)
 
 ```ts
@@ -1104,8 +1136,10 @@ disable: (name: string) => Promise<PackProfile>
 enable: (name: string) => Promise<PackProfile>
 file: (name: string, path: string, init?: RequestInit) => Promise<string>
 list: () => Promise<{ items: InstalledPack[]; }>
+records: PackRecordsResource
 reset: () => Promise<PackProfile>
 save: (manifest: PackManifest, files?: Record<string, string>) => Promise<PackProfile>
+sessionByTag: (name: string, tag: string, init?: RequestInit) => Promise<{ session_id: string; }>
 ```
 
 ## `PaginatedSessionsResult` (interface)
@@ -1290,6 +1324,7 @@ content: string
 created_at: string
 error: string | undefined
 id: string
+next_turn_only: boolean | undefined
 position: number
 status: QueuedMessageStatus
 target_run_id: string | undefined

@@ -5,6 +5,7 @@ import { AgentSession, type SessionRuntime } from "../src/session/agent-session"
 import { SessionHub } from "../src/session/hub"
 import {
   parseQueueAck,
+  canDeliverQueuedMessage,
   shouldApplySnapshot,
   type QueuedMessage,
   type SessionQueueSnapshot,
@@ -489,4 +490,11 @@ it("freezes explicit Context revocations and preserves them in stream and histor
   const live = new ClientProjectionBuilder().processBatch([{ type: "user:message", payload: { entry_id: "input", content: "continue", context_attachments: attachments } }])
   expect(historical[0].context_attachments).toEqual(attachments)
   expect(live.filter(update => update.kind === "upsert")[0].turn.context_attachments).toEqual(attachments)
+})
+
+it("preserves next-turn-only input capability and blocks immediate delivery", () => {
+  const parsed = parseQueueAck(okAck(queueSnapshot(1, [{ ...queueItem("pack-event"), next_turn_only: true }])), "s1")
+  const item = parsed.snapshot!.items[0]!
+  expect(canDeliverQueuedMessage(item)).toBe(false)
+  expect(canDeliverQueuedMessage(queueItem("ordinary"))).toBe(true)
 })

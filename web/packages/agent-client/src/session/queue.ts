@@ -22,6 +22,8 @@ export interface QueuedMessage {
   updated_at: string
   /** 立即补充指向的当前运行 id；普通等待条目没有。 */
   target_run_id?: string
+  /** 该输入必须作为下一轮任务处理，不能立即补充。 */
+  next_turn_only?: boolean
   /** 领取或投递失败的原因。 */
   error?: string
 }
@@ -123,6 +125,7 @@ function toQueuedMessage(value: unknown): QueuedMessage | null {
     updated_at: value.updated_at,
   }
   if (typeof value.target_run_id === "string") item.target_run_id = value.target_run_id
+  if (typeof value.next_turn_only === "boolean") item.next_turn_only = value.next_turn_only
   if (typeof value.error === "string") item.error = value.error
   return item
 }
@@ -243,7 +246,7 @@ export function canCancelQueuedMessage(item: QueuedMessage): boolean {
  * 服务端会在没有可接收补充的任务时返回冲突。
  */
 export function canDeliverQueuedMessage(item: QueuedMessage): boolean {
-  return item.status === "pending"
+  return item.status === "pending" && !item.next_turn_only
 }
 
 const QUEUED_MESSAGE_STATUS_LABELS: Record<QueuedMessageStatus, string> = {

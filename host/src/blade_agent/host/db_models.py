@@ -1126,3 +1126,70 @@ class PackInstallRow(Base):
     enabled = sa.Column(sa.Boolean, nullable=False)
     source = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
+
+
+class PackEventRow(Base):
+    __tablename__ = "pack_event"
+    __table_args__ = (
+        sa.UniqueConstraint("user_id", "pack", "dedupe_key"),
+        sa.Index("idx_pack_event_pending", "status", "created_at"),
+    )
+    id = sa.Column(sa.Text, primary_key=True)
+    user_id = sa.Column(sa.Text, nullable=False)
+    pack = sa.Column(sa.Text, nullable=False)
+    version = sa.Column(sa.Text, nullable=False)
+    dedupe_key = sa.Column(sa.Text, nullable=False)
+    type = sa.Column(sa.Text, nullable=False)
+    payload = sa.Column(sa.Text, nullable=False)
+    status = sa.Column(sa.Text, nullable=False)
+    reason = sa.Column(sa.Text, nullable=False)
+    planned = sa.Column(sa.Boolean, nullable=False)
+    created_at = sa.Column(sa.Text, nullable=False)
+
+
+class PackRouteRow(Base):
+    __tablename__ = "pack_route"
+    user_id = sa.Column(sa.Text, primary_key=True)
+    pack = sa.Column(sa.Text, primary_key=True)
+    tag = sa.Column(sa.Text, primary_key=True)
+    session_id = sa.Column(sa.Text, primary_key=True)
+    title = sa.Column(sa.Text, nullable=False)
+    ready = sa.Column(sa.Boolean, nullable=False)
+
+
+class PackDeliveryRow(Base):
+    __tablename__ = "pack_delivery"
+    event_id = sa.Column(sa.Text, sa.ForeignKey("pack_event.id"), primary_key=True)
+    session_id = sa.Column(sa.Text, primary_key=True)
+    request_id = sa.Column(sa.Text, nullable=False)
+    message = sa.Column(sa.Text, nullable=False)
+    status = sa.Column(sa.Text, nullable=False)
+    source = sa.Column(sa.Text, nullable=False)
+
+
+class PackDailyLimitRow(Base):
+    __tablename__ = "pack_daily_limit"
+    user_id = sa.Column(sa.Text, primary_key=True)
+    pack = sa.Column(sa.Text, primary_key=True)
+    day = sa.Column(sa.Text, primary_key=True)
+    wakeups = sa.Column(sa.Integer, nullable=False)
+
+
+class PackTagLimitRow(Base):
+    __tablename__ = "pack_tag_limit"
+    user_id = sa.Column(sa.Text, primary_key=True)
+    pack = sa.Column(sa.Text, primary_key=True)
+    tag = sa.Column(sa.Text, primary_key=True)
+    turns = sa.Column(sa.Integer, nullable=False)
+    user_marks = sa.Column(sa.Text, nullable=False)
+
+
+class PackRecordRow(Base):
+    __tablename__ = "pack_record"
+    user_id = sa.Column(sa.Text, primary_key=True)
+    pack = sa.Column(sa.Text, primary_key=True)
+    collection = sa.Column(sa.Text, primary_key=True)
+    id = sa.Column(sa.Text, primary_key=True)
+    data = sa.Column(sa.Text, nullable=False)
+    rev = sa.Column(sa.Integer, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)

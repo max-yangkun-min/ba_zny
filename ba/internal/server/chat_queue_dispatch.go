@@ -15,6 +15,7 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/packevents"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 )
@@ -22,13 +23,14 @@ import (
 type queueAttemptKey struct{ session, item string }
 
 type queueDispatcher struct {
-	business queueBusiness
-	history  func(context.Context, string) (sessions.History, error)
-	prepare  func(context.Context, any, any) error
-	queue    runner.Redis
-	key      []byte
-	sent     sync.Map
-	ready    func() bool
+	business   queueBusiness
+	history    func(context.Context, string) (sessions.History, error)
+	prepare    func(context.Context, any, any) error
+	queue      runner.Redis
+	key        []byte
+	sent       sync.Map
+	ready      func() bool
+	packSource func(context.Context, string, string, string) (*packevents.Source, error)
 }
 
 func (d *queueDispatcher) scan(ctx context.Context) error {
@@ -237,6 +239,23 @@ func queueAttemptHistory(history sessions.History, id string) (started, ended, r
 func (d *queueDispatcher) publish(ctx context.Context, user string, item chatqueue.Item, state runnerControlState, uncertain bool) error {
 	q := d.business
 	var err error
+	var origin *packevents.Source
+	if item.RequestID != nil && d.packSource != nil {
+		origin, err = d.packSource(ctx, user, item.SessionID, *item.RequestID)
+		if errors.Is(err, packevents.ErrUnavailable) {
+			_, changed, recoveryErr := q.store.RecoverAttempt(ctx, item, "百变包已停用", true)
+			if recoveryErr != nil {
+				return recoveryErr
+			}
+			if changed {
+				_, recoveryErr = q.store.Cancel(ctx, item.SessionID, item.ID, nil)
+			}
+			return recoveryErr
+		}
+		if err != nil {
+			return err
+		}
+	}
 	delivered := false
 	if item.Status == chatqueue.Delivering {
 		payload, payloadErr := q.supplementPayload(ctx, item)
@@ -256,12 +275,29 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 				options = receipt.Options
 			}
 		}
+		// next_turn_only belongs to the durable Go queue, not Python's strict
+		// PreparedSendOptions contract. Keep the stored receipt unchanged.
+		var preparationOptions map[string]json.RawMessage
+		if err = json.Unmarshal(options, &preparationOptions); err != nil {
+			return err
+		}
+		if _, exists := preparationOptions["next_turn_only"]; exists {
+			delete(preparationOptions, "next_turn_only")
+			options, err = json.Marshal(preparationOptions)
+			if err != nil {
+				return err
+			}
+		}
 		var prepared struct {
 			Input runner.ChatInput  `json:"input"`
 			Env   map[string]string `json:"runtime_env"`
 		}
 		err = d.prepare(ctx, map[string]any{"session_id": item.SessionID, "user_id": user, "message": item.Content, "client_request_id": item.RequestID, "command_id": item.ID, "options": options, "admission_log_seq": state.AdmissionLogSeq}, &prepared)
 		if err == nil {
+			if origin != nil {
+				prepared.Input.StartReason = "pack-event"
+				prepared.Input.PackEvent, _ = json.Marshal(origin)
+			}
 			var encrypted string
 			encrypted, err = serviceauth.EncryptRuntimeEnv(d.key, item.SessionID, *item.ExecutionID, prepared.Env)
 			if err == nil {

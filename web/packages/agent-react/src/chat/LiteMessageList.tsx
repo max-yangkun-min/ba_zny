@@ -14,6 +14,8 @@ import type { PostChatFollowup } from "@blade-hq/agent-client/internal"
 import type { ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client/internal"
 import { chatErrorForDisplay, isBackgroundWakeMessage } from "@blade-hq/agent-client/internal"
 import { BackgroundWakeNotice } from "../components/BackgroundWakeNotice"
+import { PackEventNotice } from "../components/PackEventNotice"
+import { packEventTitle } from "@blade-hq/agent-client/internal"
 import { collectMemoryRefs, MemoryRefsHint } from "./AssistantTurnBlock"
 import { useMessagePin } from "../hooks/use-message-pin"
 import { useSessionState } from "./runtime/session-source"
@@ -79,6 +81,7 @@ type ContextDividerRow = { type: "context-divider"; key: string }
 
 type LiteRow =
   | { type: "background-wakeup"; key: string }
+  | { type: "pack-event"; key: string; title: string }
   | TextRow
   | MemoryRefsRow
   | FollowupRow
@@ -133,6 +136,8 @@ export function buildLiteRows({
       followup != null &&
       block.messages.some((message) => message.entry_id === followup.assistant_entry_id)
     if (block.type === "message") {
+      const sourceTitle = packEventTitle(block.message)
+      if (sourceTitle) rows.push({ type: "pack-event", key: `${block.key}:pack-event`, title: sourceTitle })
       if (isBackgroundWakeMessage(block.message)) {
         rows.push({ type: "background-wakeup", key: block.message.render_id ?? block.key })
         continue
@@ -396,7 +401,7 @@ export function LiteMessageList({
             ? `${row.key}:${row.running ? 1 : 0}`
               : row.type === "context-group"
                 ? `${row.key}:${row.contexts.length}:${row.contexts.at(-1)?.context_revision ?? ""}`
-                : row.type === "context-divider" || row.type === "background-wakeup"
+                : row.type === "context-divider" || row.type === "background-wakeup" || row.type === "pack-event"
                   ? row.key
                   : row.type === "historical-feedback"
               ? `${row.key}:${row.feedback.updated_at}`
@@ -509,6 +514,8 @@ export function LiteMessageList({
                   <PlainTextMessage row={row} sessionId={sessionId} />
                 ) : row.type === "background-wakeup" ? (
                   <BackgroundWakeNotice />
+                ) : row.type === "pack-event" ? (
+                  <PackEventNotice title={row.title} />
                 ) : row.type === "memory-refs" ? (
                   <MemoryRefsHint refs={row.refs} />
                 ) : row.type === "question" ? (

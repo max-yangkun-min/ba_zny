@@ -541,3 +541,12 @@ describe("SessionQueuePanel 占位上报", () => {
     expect(calls).toEqual([true])
   })
 })
+
+it("包事件保留下一轮处理，不能点击立刻发送", () => {
+  const item = { ...makeItem(), next_turn_only: true }
+  const props = renderPanel({ snapshot: makeSnapshot([item]), canDeliver: true })
+  const button = screen.getByRole("button", { name: "立刻发送第 1 条" })
+  expect((button as HTMLButtonElement).disabled).toBe(true)
+  fireEvent.click(button)
+  expect(props.onDeliver).not.toHaveBeenCalled()
+})

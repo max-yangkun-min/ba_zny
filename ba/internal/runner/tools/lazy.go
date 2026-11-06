@@ -96,6 +96,12 @@ func (d *Dispatcher) runLazy(ctx context.Context, id string, arguments any, file
 		domain := strings.TrimPrefix(source, "platform:")
 		return d.platformRun(ctx, domain, tool, arguments.(map[string]any))
 	}
+	if strings.HasPrefix(source, "pack:") {
+		if files != nil {
+			return toolError("包数据工具不使用 files")
+		}
+		return d.packRecords(ctx, source, tool, arguments.(map[string]any))
+	}
 	if strings.HasPrefix(source, "skill:") {
 		return d.callSkill(ctx, source, tool, arguments.(map[string]any), program)
 	}

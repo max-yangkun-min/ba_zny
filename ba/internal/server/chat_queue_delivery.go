@@ -33,6 +33,9 @@ func (q queueBusiness) deliver(ctx context.Context, sid, id string, version int6
 	if err != nil {
 		return chatqueue.Snapshot{}, err
 	}
+	if item.NextTurnOnly {
+		return conflict("这条渠道消息需要在下一轮单独处理，不能立即补充")
+	}
 	if item.RequestID != nil {
 		exists, err := queueRequestContextExists(q.workspace, sid, *item.RequestID)
 		if err != nil {
@@ -85,6 +88,9 @@ func (q queueBusiness) deliver(ctx context.Context, sid, id string, version int6
 
 // Build both initial deliveries and retries from the same immutable request.
 func (q queueBusiness) supplementPayload(ctx context.Context, item chatqueue.Item) (json.RawMessage, error) {
+	if item.NextTurnOnly {
+		return nil, errors.New("这条渠道消息需要在下一轮单独处理，不能立即补充")
+	}
 	values := map[string]any{"run_id": *item.RunID, "message": item.Content}
 	if item.RequestID != nil {
 		values["client_request_id"] = *item.RequestID

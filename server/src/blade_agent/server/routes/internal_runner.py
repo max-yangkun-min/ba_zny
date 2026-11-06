@@ -87,7 +87,7 @@ async def heal_browser(
     return outcome._asdict()
 
 
-_RUN_INPUT_FIELDS = {"message", "display_message", "client_request_id", "branch_tip", "start_reason", "context_attachments", "refs", "plugin_context", "topic_asset_refs", "mode_override", "whatif", "command_id"}
+_RUN_INPUT_FIELDS = {"message", "display_message", "client_request_id", "branch_tip", "start_reason", "context_attachments", "refs", "plugin_context", "topic_asset_refs", "mode_override", "whatif", "command_id", "pack_event"}
 
 
 def _branch_run_spec(entries: list[dict[str, Any]], branch_tip: str | None) -> dict[str, Any]:

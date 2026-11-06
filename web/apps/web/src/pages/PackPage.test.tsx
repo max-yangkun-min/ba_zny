@@ -1,0 +1,93 @@
+// @vitest-environment jsdom
+import { act } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { BladeClient } from "@blade-hq/agent-client"
+import { originalProfile } from "@/agent/test/pack-profile-fixture"
+import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
+
+const mocks = vi.hoisted(() => ({ client: null as BladeClient | null, navigate: vi.fn() }))
+vi.mock("@/agent/api/client", () => ({ getClient: () => mocks.client }))
+vi.mock("wouter", () => ({ useParams: () => ({ name: "cases", component: "cases.board" }), useLocation: () => ["/pack/cases/cases.board", mocks.navigate] }))
+vi.mock("@/agent/stores/auth-store", async () => {
+  const { create } = await import("zustand")
+  return { useAuthStore: create(() => ({ user: { id: "alice" } })) }
+})
+import { useAuthStore } from "@/agent/stores/auth-store"
+import { PackPage } from "./PackPage"
+
+let root: Root
+let container: HTMLDivElement
+let fetcher: ReturnType<typeof vi.fn<typeof fetch>>
+beforeEach(() => {
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  mocks.navigate.mockClear()
+  fetcher = vi.fn(async (url) => String(url).includes("/files/") ? new Response("<h1>案件台</h1>") : Response.json({ items: [{ id: "1234" }] }))
+  mocks.client = new BladeClient({ baseUrl: "https://blade.example", token: "alice-token", fetchImpl: fetcher })
+  const profile = originalProfile()
+  profile.regions.nav.push({ id: "cases.board", pack: "cases", entry: "ui/board.html", title: "案件台", regions: ["nav"], kind: "iframe" })
+  profile.agent.collections = [{ pack: "cases", name: "cases", fields: { title: "string" } }]
+  usePackProfileStore.setState({ profile })
+  useAuthStore.setState({ user: { id: "alice" } as never })
+  container = document.createElement("div")
+  document.body.appendChild(container)
+  root = createRoot(container)
+})
+afterEach(() => { act(() => root.unmount()); container.remove() })
+async function mount() { await act(async () => { root.render(<PackPage />) }) }
+async function request(source: Window, method: string, params: unknown) {
+  await act(async () => window.dispatchEvent(new MessageEvent("message", { source, data: { type: "blade:pack:request", id: "1", method, params } })))
+}
+
+it("keeps the iframe opaque, authenticates reads, and revokes the old frame on disable", async () => {
+  await mount()
+  const frame = container.querySelector("iframe")!
+  expect(frame.getAttribute("sandbox")).toBe("allow-scripts")
+  expect(frame.srcdoc).toContain("connect-src 'none'")
+  const source = frame.contentWindow!
+  await request(source, "records.list", { collection: "cases" })
+  const call = fetcher.mock.calls.find(([url]) => String(url).includes("/records/"))!
+  expect(new Headers(call[1]?.headers).get("Authorization")).toBe("Bearer alice-token")
+  await request(source, "records.subscribe", { collection: "cases" })
+  expect(mocks.client!.socket().listeners("pack:records_changed")).toHaveLength(1)
+  await act(async () => usePackProfileStore.setState({ profile: originalProfile() }))
+  expect(container.querySelector("iframe")).toBeNull()
+  expect(mocks.client!.socket().listeners("pack:records_changed")).toHaveLength(0)
+  const count = fetcher.mock.calls.length
+  await request(source, "records.list", { collection: "cases" })
+  expect(fetcher).toHaveBeenCalledTimes(count)
+})
+
+it("aborts in-flight reads and ignores their replies after an identity change", async () => {
+  await mount()
+  const source = container.querySelector("iframe")!.contentWindow!
+  const post = vi.spyOn(source, "postMessage")
+  let resolve!: (response: Response) => void
+  fetcher.mockImplementationOnce(() => new Promise<Response>((done) => { resolve = done }))
+  await request(source, "records.list", { collection: "cases" })
+  const signal = fetcher.mock.calls.at(-1)![1]?.signal
+  await act(async () => useAuthStore.setState({ user: { id: "bob" } as never }))
+  expect(signal?.aborted).toBe(true)
+  const count = post.mock.calls.length
+  await act(async () => resolve(Response.json({ items: [{ id: "private-alice" }] })))
+  expect(post).toHaveBeenCalledTimes(count)
+})
+
+it("keeps the existing frame subscription across an unchanged profile refresh", async () => {
+  await mount()
+  const frame = container.querySelector("iframe")!
+  const source = frame.contentWindow!
+  const post = vi.spyOn(source, "postMessage")
+  await request(source, "records.subscribe", { collection: "cases" })
+  post.mockClear()
+  const profile = structuredClone(usePackProfileStore.getState().profile!)
+  await act(async () => usePackProfileStore.setState({ profile }))
+  expect(container.querySelector("iframe")).toBe(frame)
+  expect(mocks.client!.socket().listeners("pack:records_changed")).toHaveLength(1)
+  await act(async () => {
+    for (const listener of mocks.client!.socket().listeners("pack:records_changed")) {
+      listener({ pack: "cases", collection: "cases" })
+    }
+  })
+  expect(post).toHaveBeenCalledWith({ type: "blade:pack:records_changed", collection: "cases" }, "*")
+})

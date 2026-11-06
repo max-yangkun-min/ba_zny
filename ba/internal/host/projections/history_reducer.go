@@ -402,6 +402,9 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			if message["_start_reason"] == "background-completion" {
 				turn.Blocks = append(turn.Blocks, ContentBlock{Type: ContentSystemNotification, Content: map[string]any{"notification_type": "bg:wakeup"}})
 			}
+			if source := mapValue(message["_pack_event"]); source != nil && asString(source["pack"]) != "" && asString(source["event_id"]) != "" {
+				turn.Blocks = append(turn.Blocks, BuildSystemNotificationBlock("pack:event", "received", "来自『"+asString(source["title"])+"』的事件", nil, source))
+			}
 			r.projections = append(r.projections, turn)
 			r.aliases[entryID] = len(r.projections) - 1
 			if loopID == "root" {

@@ -24,6 +24,8 @@ import type { ChatMessage } from "@blade-hq/agent-client/internal"
 import type { PostChatFollowup } from "@blade-hq/agent-client/internal"
 import type { ResultFeedback } from "@blade-hq/agent-client/internal"
 import { BackgroundWakeNotice } from "../components/BackgroundWakeNotice"
+import { PackEventNotice } from "../components/PackEventNotice"
+import { packEventTitle } from "@blade-hq/agent-client/internal"
 import { turnNavItemsFromMessages, useTurnNavigation } from "../hooks/use-turn-navigation"
 import { useTypewriterReveal } from "../hooks/use-typewriter-reveal"
 import { CurrentChatSessionProvider, useSessionHandle, useSessionState } from "./runtime/session-source"
@@ -1542,12 +1544,14 @@ function MessageListContent({
 
   const RenderBlockView = (block: RenderBlock, globalBlockIndex: number) => {
     if (block.type === "message") {
+      const sourceTitle = packEventTitle(block.message)
       return (
         <div
           id={block.anchorId ?? undefined}
           data-entry-id={block.message.entry_id}
           className="msg-animate scroll-mt-6"
         >
+          {sourceTitle && <PackEventNotice title={sourceTitle} />}
           {isBackgroundWakeMessage(block.message) ? (
             <BackgroundWakeNotice />
           ) : isUserMessage(block.message) ? (

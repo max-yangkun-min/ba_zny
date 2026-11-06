@@ -45,7 +45,7 @@ func TestProductionRunnerQueriesUseSinglePrivateListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	runnerMux := http.NewServeMux()
-	if _, err = registerRunnerPythonQueries(runnerMux, query, worker.URL); err != nil {
+	if _, err = registerRunnerPythonQueries(runnerMux, query, worker.URL, nil); err != nil {
 		t.Fatal(err)
 	}
 	var goCalls atomic.Int32

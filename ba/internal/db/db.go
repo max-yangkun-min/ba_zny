@@ -19,7 +19,7 @@ var errSQLiteSchemaMissing = errors.New("sqlite schema is missing")
 
 // RequiredRevision must equal the head in server/alembic/versions; the test
 // TestRequiredRevisionMatchesAlembicHead keeps this value in sync.
-const RequiredRevision = "f4323a1b2c3d"
+const RequiredRevision = "f4328a1b2c3d"
 
 const postgresMaxConns = 20
 

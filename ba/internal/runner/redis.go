@@ -82,6 +82,7 @@ type ChatInput struct {
 	TopicAssetRefs         json.RawMessage `json:"topic_asset_refs,omitempty"`
 	TopicAssetNote         json.RawMessage `json:"topic_asset_note,omitempty"`
 	RoomNote               string          `json:"room_note,omitempty"`
+	PackEvent              json.RawMessage `json:"pack_event,omitempty"`
 }
 
 // Preserve explicit empty/null overrides when the runner forwards input to
@@ -493,6 +494,8 @@ type RunHandle struct {
 	runID        string
 	claimID      string
 	rewound      bool
+	packEvent    json.RawMessage
+	requestID    string
 }
 
 // Rewound reports whether a rewind moved the conversation during this run.
@@ -521,6 +524,19 @@ func (h *RunHandle) Append(ctx context.Context, entry sessions.Entry) (sessions.
 			entry.Extra = map[string]json.RawMessage{}
 		}
 		entry.Extra["input_run_id"], _ = json.Marshal(h.runID)
+	}
+	if entry.Kind == "message" && entry.LoopName == "root" && len(h.packEvent) > 0 {
+		var request string
+		_ = json.Unmarshal(entry.Extra["client_request_id"], &request)
+		var message map[string]any
+		if request == h.requestID && request != "" && json.Unmarshal(entry.Message, &message) == nil && message["role"] == "user" {
+			message["_start_reason"], message["_pack_event"] = "pack-event", h.packEvent
+			var err error
+			entry.Message, err = json.Marshal(message)
+			if err != nil {
+				return sessions.Entry{}, err
+			}
+		}
 	}
 	return h.writer.AppendImages(ctx, entry)
 }

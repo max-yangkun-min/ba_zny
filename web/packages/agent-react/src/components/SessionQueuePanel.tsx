@@ -404,7 +404,7 @@ export function SessionQueuePanel({
                       <button
                         type="button"
                         aria-label={`立刻发送第 ${position} 条`}
-                        title={deliverable ? "发送引导消息" : "当前没有可接收补充的任务"}
+                        title={item.next_turn_only ? "这条消息会在下一轮单独处理" : deliverable ? "发送引导消息" : "当前没有可接收补充的任务"}
                         disabled={busy || !deliverable}
                         onClick={() => onDeliver(item)}
                         className={LABEL_BUTTON}
