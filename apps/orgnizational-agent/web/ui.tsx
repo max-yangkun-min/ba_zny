@@ -1,19 +1,25 @@
+import { useId } from 'react';
 import type { Baton as BatonValue } from '../shared/blueprint';
 import { batonLabel, batonTone } from '../shared/blueprint';
 
 export function AiMark({ size = 28 }: { size?: number }) {
+  const id = `orga-mark-${useId().replace(/:/g, '')}`;
   return (
-    <i
-      aria-hidden
-      style={{
-        display: 'block',
-        width: size,
-        height: size,
-        borderRadius: '50%',
-        background: 'var(--ai-mk) center / 100% no-repeat',
-        flex: 'none',
-      }}
-    />
+    <svg width={size} height={size} viewBox="0 0 40 40" fill="none" aria-hidden style={{ display: 'block', flex: 'none' }}>
+      <defs>
+        <linearGradient id={id} x1="5" y1="3" x2="36" y2="38" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#2F6BFF" />
+          <stop offset="0.55" stopColor="#1677E8" />
+          <stop offset="1" stopColor="#12B8A6" />
+        </linearGradient>
+      </defs>
+      <rect x="1" y="1" width="38" height="38" rx="11" fill={`url(#${id})`} />
+      <path d="M20 13v12M20 25l-8 5M20 25l8 5" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" opacity=".95" />
+      <circle cx="20" cy="10.5" r="3.6" fill="#fff" />
+      <circle cx="11" cy="31" r="3.2" fill="#fff" fillOpacity=".94" />
+      <circle cx="29" cy="31" r="3.2" fill="#fff" fillOpacity=".94" />
+      <circle cx="20" cy="10.5" r="1.25" fill="#2F6BFF" />
+    </svg>
   );
 }
 
