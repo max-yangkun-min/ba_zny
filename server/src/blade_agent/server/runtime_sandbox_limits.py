@@ -16,6 +16,11 @@ logger = logging.getLogger(__name__)
 # historical data, never interpreted or applied by BA.
 RUNTIME_SANDBOX_LIMITS_KEY = "sandbox.resource_limits"
 
+# The runner parses this value with a 32-bit signed integer, so anything larger
+# would be stored and reported as active while admission silently fell back to the
+# platform limit. Cap both sides at the same bound.
+MAX_ACTIVE_SESSIONS_PER_USER = 2**31 - 1
+
 
 class SandboxLimitsError(ValueError):
     """Invalid session concurrency setting."""
@@ -24,9 +29,11 @@ class SandboxLimitsError(ValueError):
 def validate_limits(limits: SessionConcurrencyLimits) -> SessionConcurrencyLimits:
     if (
         type(limits.max_active_sessions_per_user) is not int
-        or limits.max_active_sessions_per_user < 1
+        or not 1 <= limits.max_active_sessions_per_user <= MAX_ACTIVE_SESSIONS_PER_USER
     ):
-        raise SandboxLimitsError("每用户同时执行的会话上限必须为正整数")
+        raise SandboxLimitsError(
+            f"每用户同时执行的会话上限必须是 1 到 {MAX_ACTIVE_SESSIONS_PER_USER} 之间的整数"
+        )
     return limits
 
 
@@ -95,6 +102,24 @@ class RuntimeSandboxLimitsStore:
             return None
         return parsed
 
+    def list_user_limits(self) -> list[tuple[str, int | None]]:
+        """Return every user holding this preference key.
+
+        A row whose value does not parse yields ``None`` rather than being
+        dropped. The runner treats such a row as unset, so it is not a rule, but
+        it still occupies the key: hiding it from this list while also hiding the
+        user from the picker would leave no way to clear it.
+        """
+        result: list[tuple[str, int | None]] = []
+        for user_id, raw in self._user_db.list_preferences_by_key(
+            RUNTIME_SANDBOX_LIMITS_KEY
+        ):
+            if user_id == PLATFORM_USER_ID:
+                continue
+            result.append((user_id, self._parse_user_row(raw)))
+        result.sort(key=lambda item: item[0])
+        return result
+
     def save_user_limit(self, user_id: str, limit: int | None) -> int | None:
         """Set or clear one user's override.
 
@@ -128,7 +153,13 @@ class RuntimeSandboxLimitsStore:
             if not isinstance(parsed, dict):
                 return None
             value = parsed.get("max_active_sessions_per_user")
-            if type(value) is not int or value < 1:
+            # Out-of-range covers rows written before the API enforced the bound:
+            # the runner rejects them, so reporting one as active would show a
+            # limit that admission ignores.
+            if (
+                type(value) is not int
+                or not 1 <= value <= MAX_ACTIVE_SESSIONS_PER_USER
+            ):
                 return None
             return value
         except (TypeError, ValueError, json.JSONDecodeError):

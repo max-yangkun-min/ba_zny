@@ -10,6 +10,7 @@ from blade_agent.server import deps
 from blade_agent.server.auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from blade_agent.server.routes import admin_sandbox_limits
 from blade_agent.server.runtime_sandbox_limits import (
+    MAX_ACTIVE_SESSIONS_PER_USER,
     RUNTIME_SANDBOX_LIMITS_KEY,
     RuntimeSandboxLimitsStore,
     SandboxLimitsError,
@@ -157,6 +158,8 @@ def test_user_override_takes_precedence_over_platform_value(user_db: UserDB) -> 
         "user_id": "alice",
         "max_active_sessions_per_user": None,
         "effective_max_active_sessions_per_user": 16,
+        "display_name": None,
+        "username": None,
     }
     response = client.put(
         "/api/admin/sandbox-limits/users/alice",
@@ -167,6 +170,8 @@ def test_user_override_takes_precedence_over_platform_value(user_db: UserDB) -> 
         "user_id": "alice",
         "max_active_sessions_per_user": 3,
         "effective_max_active_sessions_per_user": 3,
+        "display_name": None,
+        "username": None,
     }
     # Another user keeps the platform value.
     assert (
@@ -298,3 +303,277 @@ def test_store_rejects_platform_id_directly(user_db: UserDB) -> None:
     with pytest.raises(SandboxLimitsError):
         store.save_user_limit(PLATFORM_USER_ID, 3)
     assert store.load_user_limit(PLATFORM_USER_ID) is None
+
+
+def test_list_user_overrides_shows_rows_that_no_longer_parse(user_db: UserDB) -> None:
+    """A broken row is not a rule, but it still holds the key.
+
+    The picker excludes anyone holding the key, so dropping broken rows from this
+    list would leave no way to clear them.
+    """
+    client, store = _client(user_db)
+    store.save_limits(SessionConcurrencyLimits(max_active_sessions_per_user=16))
+    store.save_user_limit("bob", 5)
+    store.save_user_limit("alice", 2)
+    user_db.set_preference(
+        "broken", RUNTIME_SANDBOX_LIMITS_KEY, '{"max_active_sessions_per_user":0}'
+    )
+
+    assert client.get("/api/admin/sandbox-limits/users").json() == {
+        "items": [
+            {
+                "user_id": "alice",
+                "max_active_sessions_per_user": 2,
+                "effective_max_active_sessions_per_user": 2,
+                "display_name": None,
+                "username": None,
+            },
+            {
+                "user_id": "bob",
+                "max_active_sessions_per_user": 5,
+                "effective_max_active_sessions_per_user": 5,
+                "display_name": None,
+                "username": None,
+            },
+            {
+                # Not a rule, so admission uses the platform value; still listed so
+                # an administrator can clear it.
+                "user_id": "broken",
+                "max_active_sessions_per_user": None,
+                "effective_max_active_sessions_per_user": 16,
+                "display_name": None,
+                "username": None,
+            },
+        ]
+    }
+
+
+def test_list_user_overrides_is_empty_without_rules(user_db: UserDB) -> None:
+    client, store = _client(user_db)
+    store.save_limits(SessionConcurrencyLimits(max_active_sessions_per_user=16))
+    assert client.get("/api/admin/sandbox-limits/users").json() == {"items": []}
+
+
+def test_non_admin_cannot_list_user_overrides(user_db: UserDB) -> None:
+    client, _ = _client(user_db, "someone-else")
+    assert client.get("/api/admin/sandbox-limits/users").status_code == 403
+
+
+def test_user_directory_searches_every_account(user_db: UserDB) -> None:
+    """The session console only knows users with a session on this node, so the
+    directory must come from the account table or new users could never get a
+    limit."""
+    client, _ = _client(user_db)
+    user_db.create_oauth_user("zhangsan", user_id="u1")
+    user_db.create_oauth_user("lisi", user_id="u2")
+
+    items = client.get("/api/admin/sandbox-limits/users/directory").json()["items"]
+    assert {item["user_id"] for item in items} >= {"u1", "u2"}
+
+    matched = client.get(
+        "/api/admin/sandbox-limits/users/directory", params={"q": "zhang"}
+    ).json()["items"]
+    assert [item["user_id"] for item in matched] == ["u1"]
+
+    assert (
+        client.get(
+            "/api/admin/sandbox-limits/users/directory", params={"q": "nobody"}
+        ).json()["items"]
+        == []
+    )
+
+
+def test_user_directory_is_not_shadowed_by_the_user_route(user_db: UserDB) -> None:
+    """ "directory" must not be read as a user id."""
+    client, _ = _client(user_db)
+    response = client.get("/api/admin/sandbox-limits/users/directory")
+    assert response.status_code == 200
+    assert "items" in response.json()
+
+
+def test_non_admin_cannot_search_the_directory(user_db: UserDB) -> None:
+    client, _ = _client(user_db, "someone-else")
+    assert client.get("/api/admin/sandbox-limits/users/directory").status_code == 403
+
+
+def test_rules_resolve_names_for_every_listed_user(user_db: UserDB) -> None:
+    """Names come from the rule ids themselves, so a rule never falls back to a
+    raw id just because the user is outside some directory page."""
+    client, store = _client(user_db)
+    user_db.create_oauth_user("zhangsan", user_id="u1")
+    user_db.create_oauth_user("lisi", user_id="u2")
+    store.save_user_limit("u2", 4)
+    store.save_user_limit("u1", 2)
+
+    items = client.get("/api/admin/sandbox-limits/users").json()["items"]
+    assert [
+        (item["user_id"], item["display_name"], item["username"]) for item in items
+    ] == [("u1", None, "zhangsan"), ("u2", None, "lisi")]
+
+
+def test_directory_searches_by_name_or_account(user_db: UserDB) -> None:
+    client, _ = _client(user_db)
+    user_db.create_oauth_user("zhangsan", user_id="u1")
+    user_db.create_oauth_user("lisi", user_id="u2")
+
+    by_name = client.get(
+        "/api/admin/sandbox-limits/users/directory", params={"q": "zhang"}
+    ).json()["items"]
+    assert [item["user_id"] for item in by_name] == ["u1"]
+
+    # Matching is case-insensitive and works mid-string.
+    assert [
+        item["user_id"]
+        for item in client.get(
+            "/api/admin/sandbox-limits/users/directory", params={"q": "SAN"}
+        ).json()["items"]
+    ] == ["u1"]
+
+
+def test_directory_limit_caps_the_query(user_db: UserDB) -> None:
+    client, _ = _client(user_db)
+    for index in range(6):
+        user_db.create_oauth_user(f"user{index}", user_id=f"u{index}")
+    items = client.get(
+        "/api/admin/sandbox-limits/users/directory", params={"limit": 3}
+    ).json()["items"]
+    assert len(items) == 3
+
+
+def test_directory_skips_users_that_already_have_a_rule(user_db: UserDB) -> None:
+    """Exclusions must apply before the limit.
+
+    Filtering a full page afterwards would report "no match" while eligible
+    accounts still exist beyond it.
+    """
+    client, store = _client(user_db)
+    for index in range(4):
+        user_db.create_oauth_user(f"same{index}", user_id=f"u{index}")
+    # The three newest accounts already have rules and share the search term.
+    for index in (1, 2, 3):
+        store.save_user_limit(f"u{index}", 5)
+
+    items = client.get(
+        "/api/admin/sandbox-limits/users/directory", params={"q": "same", "limit": 3}
+    ).json()["items"]
+    assert [item["user_id"] for item in items] == ["u0"]
+
+
+def test_limits_above_the_runner_integer_range_are_rejected(user_db: UserDB) -> None:
+    """The runner parses this value with a 32-bit integer.
+
+    Accepting more would store and report an override that admission silently
+    ignores.
+    """
+    client, store = _client(user_db)
+    too_big = MAX_ACTIVE_SESSIONS_PER_USER + 1
+
+    global_response = client.put(
+        "/api/admin/sandbox-limits", json={"max_active_sessions_per_user": too_big}
+    )
+    assert global_response.status_code == 422
+    user_response = client.put(
+        "/api/admin/sandbox-limits/users/alice",
+        json={"max_active_sessions_per_user": too_big},
+    )
+    assert user_response.status_code == 422
+    assert store.load_user_limit("alice") is None
+
+    # The boundary itself is accepted.
+    assert (
+        client.put(
+            "/api/admin/sandbox-limits/users/alice",
+            json={"max_active_sessions_per_user": MAX_ACTIVE_SESSIONS_PER_USER},
+        ).status_code
+        == 200
+    )
+
+
+def test_pre_existing_oversized_override_is_treated_as_invalid(user_db: UserDB) -> None:
+    """Rows written before the bound existed must not be reported as active.
+
+    The runner rejects them with a 32-bit parse, so admission already uses the
+    platform value; the list has to agree and offer the clear action instead.
+    """
+    client, store = _client(user_db)
+    store.save_limits(SessionConcurrencyLimits(max_active_sessions_per_user=16))
+    user_db.set_preference(
+        "legacy",
+        RUNTIME_SANDBOX_LIMITS_KEY,
+        json.dumps({"max_active_sessions_per_user": MAX_ACTIVE_SESSIONS_PER_USER + 1}),
+    )
+
+    assert store.load_user_limit("legacy") is None
+    items = client.get("/api/admin/sandbox-limits/users").json()["items"]
+    assert items == [
+        {
+            "user_id": "legacy",
+            "max_active_sessions_per_user": None,
+            "effective_max_active_sessions_per_user": 16,
+            "display_name": None,
+            "username": None,
+        }
+    ]
+
+
+def test_directory_search_treats_like_metacharacters_literally(user_db: UserDB) -> None:
+    """Account names contain ``_`` and ``%``; a search must not treat them as
+    wildcards, or an unrelated account can crowd out the intended one."""
+    client, _ = _client(user_db)
+    user_db.create_oauth_user("alice_1", user_id="u1")
+    user_db.create_oauth_user("alicex1", user_id="u2")
+    user_db.create_oauth_user("50%off", user_id="u3")
+
+    underscore = client.get(
+        "/api/admin/sandbox-limits/users/directory", params={"q": "alice_1"}
+    ).json()["items"]
+    assert [item["user_id"] for item in underscore] == ["u1"]
+
+    percent = client.get(
+        "/api/admin/sandbox-limits/users/directory", params={"q": "50%off"}
+    ).json()["items"]
+    assert [item["user_id"] for item in percent] == ["u3"]
+
+
+def test_directory_reports_when_a_page_is_cut_short(user_db: UserDB) -> None:
+    """The picker has no cursor, so it must say when results were truncated.
+
+    Silently returning a prefix would hide eligible accounts behind a limit the
+    administrator cannot page past.
+    """
+    client, _ = _client(user_db)
+    for index in range(4):
+        user_db.create_oauth_user(f"same{index}", user_id=f"u{index}")
+
+    page = client.get(
+        "/api/admin/sandbox-limits/users/directory", params={"q": "same", "limit": 2}
+    ).json()
+    assert page["truncated"] is True
+    assert len(page["items"]) == 2
+
+    complete = client.get(
+        "/api/admin/sandbox-limits/users/directory", params={"q": "same", "limit": 10}
+    ).json()
+    assert complete["truncated"] is False
+    assert len(complete["items"]) == 4
+
+
+def test_rules_keep_account_names_distinguishable(user_db: UserDB) -> None:
+    """Two accounts can share a display name; the row must still say which one."""
+    client, store = _client(user_db)
+    first = user_db.create_oauth_user("zhangsan01", user_id="u1")
+    second = user_db.create_oauth_user("zhangsan02", user_id="u2")
+    for user, user_id in ((first, "u1"), (second, "u2")):
+        client_put = client.put(
+            f"/api/admin/sandbox-limits/users/{user_id}",
+            json={"max_active_sessions_per_user": 3},
+        )
+        assert client_put.status_code == 200
+    user_db.set_display_name("u1", "张三")
+    user_db.set_display_name("u2", "张三")
+
+    items = client.get("/api/admin/sandbox-limits/users").json()["items"]
+    assert [(item["display_name"], item["username"]) for item in items] == [
+        ("张三", "zhangsan01"),
+        ("张三", "zhangsan02"),
+    ]

@@ -6,6 +6,10 @@ import { Loader2 } from "lucide-react"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 import { InlineLoading } from "./runtime-shared"
+import { UserSessionLimits } from "./UserSessionLimits"
+
+// Matches the server bound; the runner reads the value as a 32-bit integer.
+const MAX_SESSION_LIMIT = 2 ** 31 - 1
 
 interface SandboxLimits {
   max_active_sessions_per_user: number
@@ -45,7 +49,8 @@ export function SandboxLimitsPanel() {
     setDraft((prev) => (prev ? { ...prev, ...patch } : prev))
 
   return (
-    <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+    <div className="space-y-3">
+      <div className="space-y-3 rounded-xl border border-border bg-card p-4">
       <div>
         <div className="flex items-center gap-2">
           <div className="text-xs font-medium text-foreground">会话并发限制</div>
@@ -68,6 +73,7 @@ export function SandboxLimitsPanel() {
             value={String(draft.max_active_sessions_per_user)}
             onChange={(v) => update({ max_active_sessions_per_user: Number(v) || 0 })}
             placeholder="16"
+            max={MAX_SESSION_LIMIT}
             type="number"
           />
 
@@ -78,7 +84,12 @@ export function SandboxLimitsPanel() {
             <Button
               type="button"
               onClick={() => saveMutation.mutate(draft)}
-              disabled={saveMutation.isPending}
+              disabled={
+                saveMutation.isPending ||
+                !Number.isInteger(draft.max_active_sessions_per_user) ||
+                draft.max_active_sessions_per_user < 1 ||
+                draft.max_active_sessions_per_user > MAX_SESSION_LIMIT
+              }
               className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
             >
               {saveMutation.isPending ? <Loader2 size={13} className="animate-spin" /> : null}
@@ -87,6 +98,11 @@ export function SandboxLimitsPanel() {
           </div>
         </>
       )}
+      </div>
+
+      {limitsQuery.data ? (
+        <UserSessionLimits platformLimit={limitsQuery.data.max_active_sessions_per_user} />
+      ) : null}
     </div>
   )
 }
@@ -98,6 +114,7 @@ function LimitField({
   onChange,
   placeholder,
   type = "text",
+  max,
 }: {
   label: string
   hint: string
@@ -105,6 +122,7 @@ function LimitField({
   onChange: (value: string) => void
   placeholder: string
   type?: "text" | "number"
+  max?: number
 }) {
   return (
     <label className="space-y-1">
@@ -112,6 +130,7 @@ function LimitField({
       <input
         type={type}
         value={value}
+        max={max}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
         className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground outline-none focus:border-ring"

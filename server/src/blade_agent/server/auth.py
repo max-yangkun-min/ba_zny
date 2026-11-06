@@ -49,6 +49,23 @@ class UserProvisionBusy(Exception):
 
 
 PLATFORM_USER_ID = "__platform__"
+
+# SQLite and PostgreSQL both accept this as the LIKE escape character.
+LIKE_ESCAPE = "\\"
+
+
+def _escape_like(text: str) -> str:
+    """Make a search term literal for LIKE.
+
+    Account names legitimately contain ``_`` and ``%``; without escaping, a search
+    for ``alice_1`` would also match ``alicex1`` and could push the intended
+    account out of the result page.
+    """
+    for char in (LIKE_ESCAPE, "%", "_"):
+        text = text.replace(char, LIKE_ESCAPE + char)
+    return text
+
+
 _PLATFORM_ADMIN_ROLES = frozenset({"admin", "superadmin"})
 _EXPLICIT_ADMIN_SOURCES = frozenset({"env", "manual"})
 
@@ -107,7 +124,11 @@ def is_platform_admin_claims(claims: Any) -> bool:
             name = item
         elif isinstance(item, dict):
             name = next(
-                (str(item[key]) for key in ("name", "role", "id", "code") if item.get(key)),
+                (
+                    str(item[key])
+                    for key in ("name", "role", "id", "code")
+                    if item.get(key)
+                ),
                 "",
             )
         else:
@@ -184,8 +205,10 @@ class AuthenticatedUser:
 def resolve_display_name(user: User | AuthenticatedUser, claims: Any = None) -> str:
     """One name policy for /me, authorization pages and token responses."""
     for value in (
-        _claim_value(claims, "name"), user.display_name,
-        _claim_value(claims, "preferred_username"), user.username,
+        _claim_value(claims, "name"),
+        user.display_name,
+        _claim_value(claims, "preferred_username"),
+        user.username,
     ):
         if isinstance(value, str) and value.strip():
             return value.strip()
@@ -242,7 +265,6 @@ class UserDB:
             raise ValueError("user transaction budget must be positive")
         self._provision_budget_seconds = seconds
 
-
     def ensure_admin_from_env_or_bootstrap(
         self,
         user_id: str,
@@ -253,9 +275,15 @@ class UserDB:
         admin_user_ids: set[str] | None = None,
         admin_emails: set[str] | None = None,
     ) -> bool:
-        configured_ids = admin_user_ids if admin_user_ids is not None else _env_set("BLADE_ADMIN_USER_IDS")
+        configured_ids = (
+            admin_user_ids
+            if admin_user_ids is not None
+            else _env_set("BLADE_ADMIN_USER_IDS")
+        )
         configured_emails = (
-            admin_emails if admin_emails is not None else _env_set("BLADE_ADMIN_EMAILS", lower=True)
+            admin_emails
+            if admin_emails is not None
+            else _env_set("BLADE_ADMIN_EMAILS", lower=True)
         )
         normalized_email = (email or "").strip().lower()
         if platform_admin:
@@ -263,7 +291,9 @@ class UserDB:
                 self._grant_admin(s, user_id, "oauth")
                 s.commit()
             return True
-        if user_id in configured_ids or (normalized_email and normalized_email in configured_emails):
+        if user_id in configured_ids or (
+            normalized_email and normalized_email in configured_emails
+        ):
             with self._session() as s:
                 self._grant_admin(s, user_id, "env")
                 s.commit()
@@ -328,9 +358,7 @@ class UserDB:
                     UserAdmin.created_at,
                 )
                 .outerjoin(AuthUser, AuthUser.id == UserAdmin.user_id)
-                .order_by(
-                    UserAdmin.created_at.asc()
-                )
+                .order_by(UserAdmin.created_at.asc())
             ).all()
         return [
             {
@@ -345,10 +373,14 @@ class UserDB:
 
     def _grant_admin(self, s: Session, user_id: str, source: str) -> None:
         stmt = db.dialect_insert(s)(UserAdmin).values(
-            user_id=user_id, source=source, created_at=datetime.now(timezone.utc).isoformat()
+            user_id=user_id,
+            source=source,
+            created_at=datetime.now(timezone.utc).isoformat(),
         )
         if source in _EXPLICIT_ADMIN_SOURCES:
-            stmt = stmt.on_conflict_do_update(index_elements=["user_id"], set_={"source": source})
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["user_id"], set_={"source": source}
+            )
         else:
             stmt = stmt.on_conflict_do_nothing(index_elements=["user_id"])
         s.execute(stmt)
@@ -357,10 +389,13 @@ class UserDB:
         return s.get(UserAdmin, user_id) is not None
 
     def _admin_count(self, s: Session) -> int:
-        return int(s.execute(sa.select(sa.func.count()).select_from(UserAdmin)).scalar_one())
+        return int(
+            s.execute(sa.select(sa.func.count()).select_from(UserAdmin)).scalar_one()
+        )
 
-
-    def get_biz_role_whitelist(self, user_id: str, solution_id: str) -> list[str] | None:
+    def get_biz_role_whitelist(
+        self, user_id: str, solution_id: str
+    ) -> list[str] | None:
         with self._session() as s:
             rows = s.execute(
                 sa.select(UserBizRoleWhitelist.biz_role_id)
@@ -372,9 +407,13 @@ class UserDB:
             ).all()
         return None if not rows else [str(r[0]) for r in rows]
 
-    def set_biz_role_whitelist(self, user_id: str, solution_id: str, biz_role_ids: list[str]) -> None:
+    def set_biz_role_whitelist(
+        self, user_id: str, solution_id: str, biz_role_ids: list[str]
+    ) -> None:
         now = datetime.now(timezone.utc).isoformat()
-        unique_ids = sorted({role_id.strip() for role_id in biz_role_ids if role_id.strip()})
+        unique_ids = sorted(
+            {role_id.strip() for role_id in biz_role_ids if role_id.strip()}
+        )
         with self._session() as s:
             s.execute(
                 sa.delete(UserBizRoleWhitelist).where(
@@ -396,7 +435,6 @@ class UserDB:
                     ],
                 )
             s.commit()
-
 
     _PROFILE_CHOICES_PREFIX = "multi:v1:"
 
@@ -533,10 +571,18 @@ class UserDB:
             s.commit()
         return self.get_user_profile(user_id)
 
-    def save_questionnaire_response(self, user_id: str, snapshot: dict[str, Any]) -> UserProfileRecord:
-        values = {"questionnaire_response": json.dumps(snapshot, ensure_ascii=False), "onboarding_handled": True, "updated_at": datetime.now(timezone.utc)}
+    def save_questionnaire_response(
+        self, user_id: str, snapshot: dict[str, Any]
+    ) -> UserProfileRecord:
+        values = {
+            "questionnaire_response": json.dumps(snapshot, ensure_ascii=False),
+            "onboarding_handled": True,
+            "updated_at": datetime.now(timezone.utc),
+        }
         with self._session() as s:
-            self._upsert_user_profile(s, user_id, insert_values=values, update_values=values)
+            self._upsert_user_profile(
+                s, user_id, insert_values=values, update_values=values
+            )
             s.commit()
         return self.get_user_profile(user_id)
 
@@ -595,21 +641,43 @@ class UserDB:
             s.execute(stmt)
             s.commit()
 
+    def list_preferences_by_key(self, key: str) -> list[tuple[str, str]]:
+        """Return every (user_id, value) that stored this key.
+
+        Used by the administrator view that lists per-user overrides; it must not
+        be exposed as a general preference dump.
+        """
+        with self._session() as s:
+            rows = s.execute(
+                sa.select(UserPreference.user_id, UserPreference.value).where(
+                    UserPreference.key == key
+                )
+            ).all()
+        return [(str(row[0]), str(row[1])) for row in rows]
+
     def compare_and_set_preference(
         self, user_id: str, key: str, expected: str | None, value: str
     ) -> bool:
         """Atomically replace one observed value across SQLite/PG workers."""
         with self._session() as s:
             if expected is None:
-                stmt = db.dialect_insert(s)(UserPreference).values(
-                    user_id=user_id, key=key, value=value, updated_at=sa.func.now()
-                ).on_conflict_do_nothing(index_elements=["user_id", "key"])
+                stmt = (
+                    db.dialect_insert(s)(UserPreference)
+                    .values(
+                        user_id=user_id, key=key, value=value, updated_at=sa.func.now()
+                    )
+                    .on_conflict_do_nothing(index_elements=["user_id", "key"])
+                )
             else:
-                stmt = sa.update(UserPreference).where(
-                    UserPreference.user_id == user_id,
-                    UserPreference.key == key,
-                    UserPreference.value == expected,
-                ).values(value=value, updated_at=sa.func.now())
+                stmt = (
+                    sa.update(UserPreference)
+                    .where(
+                        UserPreference.user_id == user_id,
+                        UserPreference.key == key,
+                        UserPreference.value == expected,
+                    )
+                    .values(value=value, updated_at=sa.func.now())
+                )
             changed = db.rowcount(s.execute(stmt)) == 1
             s.commit()
             return changed
@@ -642,10 +710,15 @@ class UserDB:
         return {str(k): str(v) for k, v in parsed.items()}
 
     def set_env_bucket(self, user_id: str, bucket: str, env: dict[str, str]) -> None:
-        env_json = json.dumps({str(k): str(v) for k, v in env.items()}, ensure_ascii=False)
+        env_json = json.dumps(
+            {str(k): str(v) for k, v in env.items()}, ensure_ascii=False
+        )
         with self._session() as s:
             stmt = db.dialect_insert(s)(UserEnvBucket).values(
-                user_id=user_id, bucket=bucket, env_json=env_json, updated_at=sa.func.now()
+                user_id=user_id,
+                bucket=bucket,
+                env_json=env_json,
+                updated_at=sa.func.now(),
             )
             stmt = stmt.on_conflict_do_update(
                 index_elements=["user_id", "bucket"],
@@ -679,7 +752,6 @@ class UserDB:
                 )
             )
             s.commit()
-
 
     def get_by_id(self, user_id: str) -> User | None:
         with self._session() as s:
@@ -715,7 +787,9 @@ class UserDB:
 
     def list_user_ids(self) -> list[str]:
         with self._session() as s:
-            rows = s.execute(sa.select(AuthUser.id).order_by(AuthUser.created_at.asc())).all()
+            rows = s.execute(
+                sa.select(AuthUser.id).order_by(AuthUser.created_at.asc())
+            ).all()
         return [str(r[0]) for r in rows if r and r[0] is not None]
 
     def list_users(self) -> list[User]:
@@ -741,6 +815,71 @@ class UserDB:
             )
             for r in rows
         ]
+
+    def search_users(
+        self,
+        query: str,
+        limit: int,
+        exclude_preference_key: str | None = None,
+    ) -> list[tuple[str, str, str | None]]:
+        """Find accounts by display name or account name, newest first.
+
+        The filter, the exclusion and the limit all run in SQL so an administrator
+        typing into a picker never pulls the whole account table. Exclusions must
+        be applied here rather than by the caller: a caller that filters after the
+        limit would drop a full page and report no matches even though eligible
+        accounts exist beyond it.
+
+        ``exclude_preference_key`` excludes accounts that hold that preference in
+        the same statement, so the cost does not grow with the number of rows and
+        the caller never materializes them just to build an IN list.
+
+        Matching is case-insensitive and covers any position, which SQLite and
+        PostgreSQL both satisfy through lower(), at the cost of not using the name
+        index.
+        """
+        needle = f"%{_escape_like(query.strip().lower())}%"
+        with self._session() as s:
+            stmt = sa.select(AuthUser.id, AuthUser.username, AuthUser.display_name)
+            if query.strip():
+                stmt = stmt.where(
+                    sa.or_(
+                        sa.func.lower(sa.func.coalesce(AuthUser.display_name, "")).like(
+                            needle, escape=LIKE_ESCAPE
+                        ),
+                        sa.func.lower(AuthUser.username).like(
+                            needle, escape=LIKE_ESCAPE
+                        ),
+                    )
+                )
+            if exclude_preference_key:
+                taken = sa.select(UserPreference.user_id).where(
+                    UserPreference.key == exclude_preference_key
+                )
+                stmt = stmt.where(AuthUser.id.notin_(taken))
+            rows = s.execute(
+                stmt.order_by(AuthUser.created_at.desc()).limit(limit)
+            ).all()
+        return [(str(r[0]), str(r[1]), r[2]) for r in rows]
+
+    def user_labels(self, user_ids: list[str]) -> dict[str, tuple[str | None, str]]:
+        """Resolve (display_name, username) for a known set of ids.
+
+        Used where the caller already has the exact ids and only needs labels, so
+        it must not be replaced by a directory page that may not contain them. The
+        account name is returned alongside the display name because two people can
+        share a display name, and a caller acting on one id has to be able to say
+        which account it is.
+        """
+        if not user_ids:
+            return {}
+        with self._session() as s:
+            rows = s.execute(
+                sa.select(AuthUser.id, AuthUser.display_name, AuthUser.username).where(
+                    AuthUser.id.in_(user_ids)
+                )
+            ).all()
+        return {str(r[0]): (r[1], str(r[2])) for r in rows}
 
     def get_by_username(self, username: str) -> User | None:
         with self._session() as s:
@@ -808,7 +947,10 @@ class UserDB:
         )
 
     def set_org_ids(
-        self, org_by_user_id: dict[str, str], *, deadline: float | None = None,
+        self,
+        org_by_user_id: dict[str, str],
+        *,
+        deadline: float | None = None,
         cancelled: threading.Event | None = None,
     ) -> None:
         """Persist org_id for a batch of users (from a bo org sync).
@@ -819,7 +961,9 @@ class UserDB:
         """
         if not org_by_user_id:
             return
-        normalized = {uid: (org_id or "").strip() for uid, org_id in org_by_user_id.items()}
+        normalized = {
+            uid: (org_id or "").strip() for uid, org_id in org_by_user_id.items()
+        }
 
         def changes(s: Session) -> dict[str, str]:
             existing = {
@@ -830,16 +974,23 @@ class UserDB:
                     )
                 ).all()
             }
-            return {uid: value for uid, value in normalized.items()
-                    if uid in existing and existing[uid] != value}
+            return {
+                uid: value
+                for uid, value in normalized.items()
+                if uid in existing and existing[uid] != value
+            }
 
         def write(s: Session) -> None:
             for uid, org_id in changes(s).items():
-                s.execute(sa.update(AuthUser).where(AuthUser.id == uid).values(org_id=org_id))
+                s.execute(
+                    sa.update(AuthUser).where(AuthUser.id == uid).values(org_id=org_id)
+                )
 
         self._bounded_user_transaction(
-            lambda s: _UNSET if changes(s) else None, write,
-            deadline=deadline, cancelled=cancelled,
+            lambda s: _UNSET if changes(s) else None,
+            write,
+            deadline=deadline,
+            cancelled=cancelled,
         )
 
     def create_oauth_user(
@@ -862,10 +1013,16 @@ class UserDB:
 
     @staticmethod
     def _user_id_in_use(s: Session, user_id: str) -> bool:
-        return bool(s.scalar(sa.select(sa.or_(
-            sa.exists().where(AuthUser.id == user_id),
-            sa.exists().where(OAuthAccount.user_id == user_id),
-        ))))
+        return bool(
+            s.scalar(
+                sa.select(
+                    sa.or_(
+                        sa.exists().where(AuthUser.id == user_id),
+                        sa.exists().where(OAuthAccount.user_id == user_id),
+                    )
+                )
+            )
+        )
 
     def _create_oauth_user(
         self,
@@ -912,6 +1069,7 @@ class UserDB:
         budget_seconds: float | None = None,
     ) -> OAuthProvisionResult:
         """Resolve a stable binding; Python and Go use this same transaction protocol."""
+
         def read(s: Session) -> OAuthProvisionResult | object:
             binding = self._oauth_binding(s, provider, info.provider_user_id)
             user = self._get_by_id(s, binding.user_id) if binding else None
@@ -920,12 +1078,18 @@ class UserDB:
             return _UNSET
 
         return self._bounded_user_transaction(
-            read, lambda s: self._provision_transaction(s, provider, info, display_name),
-            deadline=deadline, cancelled=cancelled, budget_seconds=budget_seconds,
+            read,
+            lambda s: self._provision_transaction(s, provider, info, display_name),
+            deadline=deadline,
+            cancelled=cancelled,
+            budget_seconds=budget_seconds,
         )
 
     def _bounded_user_transaction(
-        self, read: Callable[[Session], Any], write: Callable[[Session], Any], *,
+        self,
+        read: Callable[[Session], Any],
+        write: Callable[[Session], Any],
+        *,
         deadline: float | None = None,
         cancelled: threading.Event | None = None,
         budget_seconds: float | None = None,
@@ -935,7 +1099,11 @@ class UserDB:
         read returns _UNSET when a write is necessary. write must recheck in
         its new transaction and must not commit independently.
         """
-        budget = getattr(self, "_provision_budget_seconds", 0.5) if budget_seconds is None else budget_seconds
+        budget = (
+            getattr(self, "_provision_budget_seconds", 0.5)
+            if budget_seconds is None
+            else budget_seconds
+        )
         if budget <= 0:
             raise ValueError("user transaction budget must be positive")
         until = deadline if deadline is not None else float("inf")
@@ -948,7 +1116,9 @@ class UserDB:
             try:
                 return self._user_transaction_attempt(read, write, until, cancelled)
             except PoolTimeout as exc:
-                raise UserProvisionBusy("user database connection pool is busy") from exc
+                raise UserProvisionBusy(
+                    "user database connection pool is busy"
+                ) from exc
             except (DBAPIError, _OAuthBindingRace) as exc:
                 if getattr(getattr(exc, "orig", None), "sqlstate", None) == "57014":
                     raise UserProvisionBusy("user database budget exhausted") from exc
@@ -956,7 +1126,9 @@ class UserDB:
                     raise
                 if attempt == 7 or time.monotonic() >= until:
                     raise UserProvisionBusy("user database is busy") from exc
-                delay = min(0.005 * (2**attempt), 0.064, max(0, until - time.monotonic()))
+                delay = min(
+                    0.005 * (2**attempt), 0.064, max(0, until - time.monotonic())
+                )
                 if cancelled is not None:
                     cancelled.wait(delay)
                 else:
@@ -1125,7 +1297,11 @@ class UserDB:
         return OAuthProvisionResult(result, was_created)
 
     def ensure_casdoor_user(
-        self, casdoor_sub: str, username: str, avatar_url: str | None = None, *,
+        self,
+        casdoor_sub: str,
+        username: str,
+        avatar_url: str | None = None,
+        *,
         display_name: str | None | object = _UNSET,
         deadline: float | None = None,
         cancelled: threading.Event | None = None,
@@ -1196,7 +1372,9 @@ class UserDB:
         existing = self._oauth_binding(s, provider, info.provider_user_id)
         if existing:
             if existing.user_id != user_id:
-                raise _OAuthBindingRace("OAuth identity is already bound to a different user")
+                raise _OAuthBindingRace(
+                    "OAuth identity is already bound to a different user"
+                )
             changes = {
                 key: value
                 for key, value in {

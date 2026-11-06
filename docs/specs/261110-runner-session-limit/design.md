@@ -70,6 +70,13 @@
 
 `activity_lease.py` 与 `session_activity_lease` 表**本 PR 保留**。虽然模块在 host/server 已无生产调用方，但 `tests/test_server_socketio_handlers.py`、`test_server_sessions_routes.py`、`test_agent_board_task_runs.py` 仍用它构造"超限时 409 + 不消费提问"的断言，而这一产品行为在 runner 侧依然需要覆盖。删除它会把该覆盖一并丢掉，属于超出本 PR 范围的清理，且删表是不可逆数据操作。
 
+## 后续修正（同阶段，PR review）
+
+- **未保存配置时的默认值**：初版在两层配置都缺失时返回 `0`，让 runner 退到启动参数；而设置页和 `SessionConcurrencyLimits` 都显示 16，等于管理员不保存一次，展示的配置就不生效。改为返回 `MAX` 语义下的产品默认值 16，`--user-limit` 默认值同步为 16 只作读取失败时的兜底。
+- **查询走 Go 网关**：`SessionLimit` 初版沿用被 `NewGateway` 加了 `/api/internal/runner/python` 前缀的 `baseURL`，实际打不到新路由，每次准入都失败并退回启动值。改为像 `ModelChoice` 一样重定向到 `pluginURL`。
+- **缓存清理**：写入时顺带删除已过期条目，避免条目数随历史用户总数增长。
+- **用户级路径拒绝 `__platform__`**：见上文。
+
 ## 顺带的行为修正
 
 设置页保存后的 toast 由"立即生效"改为"对之后开始的会话生效"，因为 runner 侧缓存最多滞后 10 秒。
@@ -78,12 +85,12 @@
 
 - 不删除 `session_activity_lease` 表及其迁移。
 - 不改 HTTP 请求限流（#2719）。
-- 不改用户级配额的前端界面（先提供接口，界面另开）。
+- 不改用户级配额的前端界面（由下一阶段 `design-admin-ui.md` 承接）。
 - 不删 `activity_lease.py` 及其消费它的超限拒绝测试。
 
 ## 验收证据
 
-- Go `internal/server`：全局值、用户覆盖优先、用户行缺 key 时回落全局、都缺失返回 0、非法值（0/负数/布尔/浮点/带引号字符串）不产生限额、空 user_id 拒绝、store 报错时返回错误而非 0。
+- Go `internal/server`：全局值、用户覆盖优先、用户行缺 key 时回落全局、都缺失返回产品默认值、非法值（0/负数/布尔/浮点/带引号字符串）不产生限额、空 user_id 拒绝、store 报错时返回错误。（后续修正见下文「未保存配置时的默认值」）
 - Go `internal/runner/serverapi`：同用户重复查询命中缓存（一次请求）、不同用户各自一条、复制后的 Client 共享缓存、失败不缓存、空 user 不发请求。
 - Go `internal/runner/loop`：配置值优先、0/负数回落启动值、无 resolver 用启动值。
 - Python：用户覆盖读写、清除回落、用户行只存一个字段、非法值拒绝、非管理员 403、损坏行回落。
@@ -92,3 +99,7 @@
 - Python `test_admin_sandbox_limits`(33)、`test_platform_config_fanout`、`test_sandbox_warmup`、`test_server_socketio_handlers`、`test_server_sessions_routes`、`test_session_activity_lease`、`test_agent_board_task_runs` 全部通过。
 - Ruff 通过。
 - **未验证**：真实 PostgreSQL 上的并发准入、真实 runner 进程连 Python 的端到端、未重新部署 247/线上环境，未重跑全量回归。
+
+## 下一阶段
+
+用户级配额的管理界面见同目录 [design-admin-ui.md](design-admin-ui.md)。本文件保持为 runner 准入与配置读取链路的记录，不再追加界面内容。

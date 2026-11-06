@@ -146,6 +146,10 @@ export const queryKeys = {
     accountComputers: ["account-computers"] as const,
     upgradeStatus: ["computer-upgrade-status"] as const,
     sandboxLimits: ["sandbox-limits"] as const,
+    sandboxUserLimits: ["sandbox-limits", "users"] as const,
+    // Prefix for the picker's search pages; invalidated as a group after any
+    // rule change because the results exclude users that already have a rule.
+    sandboxUserDirectory: ["sandbox-limit-directory"] as const,
   },
   settings: {
     memoryPreference: ["user-preferences", "memory.enabled"] as const,

@@ -6,7 +6,11 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 const api = vi.hoisted(() => vi.fn())
+const users = vi.hoisted(() => vi.fn())
 vi.mock("@/agent", () => ({ apiFetch: api }))
+// The picker reads the console directory; mocking it keeps the panel test from
+// pulling the whole chat SDK into a jsdom environment.
+vi.mock("@/agent/api/sessions", () => ({ listConsoleUsers: users }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 import { SandboxLimitsPanel } from "./SandboxLimitsPanel"
@@ -22,6 +26,7 @@ async function settle() {
 beforeEach(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   vi.clearAllMocks()
+  users.mockResolvedValue({ items: [] })
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   container = document.createElement("div")
   document.body.appendChild(container)
@@ -36,7 +41,8 @@ afterEach(() => {
 
 it("只展示和保存会话并发数，容器资源入口归沙盒管理", async () => {
   // A stale response must never leak retired container settings into the PUT.
-  api.mockResolvedValue({ max_active_sessions_per_user: 3, cpu_limit_max_cores: 8, persistent_mem_limit: "6g" })
+  api.mockImplementation((path: string) =>
+    Promise.resolve(path.endsWith("/users") ? { items: [] } : { max_active_sessions_per_user: 3, cpu_limit_max_cores: 8, persistent_mem_limit: "6g" }))
   await act(async () => {
     root.render(<QueryClientProvider client={queryClient}><SandboxLimitsPanel /></QueryClientProvider>)
   })
@@ -44,8 +50,10 @@ it("只展示和保存会话并发数，容器资源入口归沙盒管理", asyn
   await settle()
   expect(container.textContent).toContain("会话并发限制")
   expect(container.textContent).toContain("云电脑资源由沙盒管理统一设置")
-  expect(container.querySelectorAll("input")).toHaveLength(1)
-  expect(container.querySelector("input")?.value).toBe("3")
+  // The global limit plus the per-user limit field.
+  const inputs = Array.from(container.querySelectorAll("input"))
+  expect(inputs).toHaveLength(2)
+  expect(inputs[0]?.value).toBe("3")
   expect(container.textContent).not.toContain("常驻沙盒内存上限")
   expect(container.textContent).not.toContain("进程数上限")
   const save = Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "保存")
