@@ -77,6 +77,11 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
       newConnection.current = value.activation_pending === true
       if (flow.current) flow.current.enable = newConnection.current || value.enabled !== false
     }
+    // Before registration the robot set only bootstraps the official flow.
+    // SW owns the recommended selection prepared during first activation.
+    if (flow.current && newConnection.current && value.selected_capabilities !== undefined) {
+      flow.current.capabilities = value.selected_capabilities
+    }
     if (!initialized.current) {
       initialized.current = true
       setSelected(value.app_id ? value.selected_capabilities ?? [] : defaultCapabilities(value.capabilities ?? []))
