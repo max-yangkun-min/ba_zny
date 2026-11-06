@@ -1697,3 +1697,5 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .wb-chat-question input { width: 100%; margin-top: 5px; padding: 5px 7px; border: 1px solid var(--mod-border, var(--line)); border-radius: 5px; background: var(--mod-surface, #fff); color: var(--mod-text, var(--ink2)); font: 10px var(--sans); }
 .wb-chat-answer { margin-top: 7px; padding: 5px 10px; border: 0; border-radius: 6px; background: #1e2a35; color: #fff; font-size: 10px; cursor: pointer; }
 .wb-chat-answer:disabled { opacity: .45; cursor: default; }
+
+.ai-mark { display: block; flex: none; object-fit: contain; }
