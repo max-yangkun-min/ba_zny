@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -58,6 +60,13 @@ func subaccountsHandler(client *auth.Client, endpoint string) http.Handler {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		// An OAuth deployment without these endpoints may return its SPA with 200.
+		// Do not relabel that page as a successful account API response.
+		if !json.Valid(body) {
+			log.Printf("subaccounts: invalid OAuth JSON response (status=%d)", response.StatusCode)
+			writeJSONError(w, http.StatusBadGateway, "子账号服务暂不可用，请联系管理员确认账号服务已就绪")
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(response.StatusCode)
 		_, _ = w.Write(body)

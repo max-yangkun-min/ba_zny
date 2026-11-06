@@ -45,3 +45,27 @@ func TestSubaccountsUseVerifiedCallerAndFixedOAuthPath(t *testing.T) {
 		t.Fatalf("unauthenticated request returned %d", w.Code)
 	}
 }
+
+// OAuth deployments without the endpoint can serve the SPA fallback with HTTP 200.
+func TestSubaccountsRejectHTMLSuccessFromOAuth(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html><head><title>Blade Auth</title></head><body>private-upstream-marker</body></html>`))
+	}))
+	defer upstream.Close()
+	client, _ := auth.NewClient(upstream.URL, upstream.Client(), 0)
+	client.UseIdentityResolver(&stubResolver{credential: auth.Credential{Token: "parent-pat", Source: auth.BearerSource}})
+	handler := subaccountsHandler(client, upstream.URL)
+	request := httptest.NewRequest("GET", subaccountsPath, nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadGateway {
+		t.Fatalf("HTML success must not masquerade as account JSON: %d %s", response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), "private-upstream-marker") || strings.Contains(response.Body.String(), "<html>") {
+		t.Fatalf("upstream page leaked: %s", response.Body.String())
+	}
+	if response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("error must not be cached")
+	}
+}

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { BladeClient } from '@blade-hq/agent-client';
+import { BladeApiError, BladeClient } from '@blade-hq/agent-client';
 import { z } from 'zod';
 import type { Engine } from './engine.js';
 import { hash } from './store.js';
@@ -15,11 +15,23 @@ export function registerAccounts(app: FastifyInstance, engine: Engine) {
     const parent = engine.store.loginActor(cookie);
     const owner = engine.store.authenticate(cookie);
     if (!parent || !owner) return reply.code(401).send({ error:'请先登录' });
+    let stage: 'ba'|'local' = 'ba';
+    let step: 'fetch'|'selection'|'profile' = 'fetch';
     try {
-      const { items } = await engine.blade.client(parent).auth.subaccounts();
+      const response = await engine.blade.client(parent).auth.subaccounts();
+      stage = 'local';
+      const { items } = response;
+      step = 'selection';
       const selected = engine.store.get<{oauth_id:string}>('SELECT oauth_id FROM subaccounts WHERE parent=? AND account_id=?',parent,owner)?.oauth_id ?? null;
+      step = 'profile';
       return { main:engine.store.profile(parent), accounts:items, selectedId:selected };
-    } catch { return reply.code(502).send({error:'子账号暂时无法读取，请重试'}); }
+    } catch (error) {
+      // Log only diagnostic metadata, never the SDK error/response, headers or tokens.
+      request.log.error({ stage, step, errorName:error instanceof Error ? error.name : typeof error,
+        ...(error instanceof BladeApiError ? {upstreamStatus:error.status} : {}),
+      }, 'account list failed');
+      return reply.code(stage === 'ba' ? 502 : 500).send({error:stage === 'ba' ? '账号服务暂时不可用，请稍后重试' : '子账号资料暂时无法读取，请重试'});
+    }
   });
   app.post('/api/accounts', async (request,reply) => {
     const parent = engine.store.loginActor(request.cookies.pa_session);

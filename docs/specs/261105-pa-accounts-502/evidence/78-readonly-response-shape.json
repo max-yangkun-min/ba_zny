@@ -1,0 +1,53 @@
+{
+  "observed_at": "2026-11-05",
+  "read_only": true,
+  "deployment": {
+    "PA": "2088e32",
+    "BA": "0a06f21",
+    "OAuth": "beta.6"
+  },
+  "ba_response_shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "requestId": "93b4bec0c6579ad634c968579f38e5bf",
+    "length": 3902,
+    "shape": {
+      "parseError": "SyntaxError",
+      "doctype": true,
+      "title": "Blade Auth"
+    }
+  },
+  "oauth_direct_unauthenticated_shape": {
+    "status": 200,
+    "contentType": "text/html; charset=utf-8",
+    "length": 3902,
+    "doctype": true,
+    "title": "Blade Auth"
+  },
+  "pa_subaccounts_schema": [
+    {
+      "sql": "CREATE TABLE subaccounts(parent TEXT NOT NULL REFERENCES users(id), oauth_id TEXT NOT NULL, account_id TEXT NOT NULL UNIQUE REFERENCES users(id), PRIMARY KEY(parent,oauth_id))"
+    }
+  ],
+  "pa_profile_shape": [
+    {
+      "valid_profile": 1,
+      "profile_type": "object"
+    }
+  ],
+  "root_chain": [
+    "OAuth account API path returns the Blade Auth SPA with HTTP 200",
+    "BA relabels HTML as application/json and preserves 200",
+    "SDK Response.json throws SyntaxError",
+    "PA catches without logging and returns generic 502"
+  ],
+  "red_tests": {
+    "go": "TestSubaccountsRejectHTMLSuccessFromOAuth: expected 502, actual 200 HTML",
+    "pa": {
+      "total": 4,
+      "passed": 1,
+      "failed": 3,
+      "note": "After adding initial diagnostic metadata; missing upstream status and differentiated error responses fail"
+    }
+  }
+}
