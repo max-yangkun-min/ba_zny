@@ -52,7 +52,7 @@ ${body}
   if (button) button.addEventListener('click', async () => {
     button.disabled = true;
     try {
-      const response = await fetch('/api/external/confirm/' + encodeURIComponent(token), { method: 'POST' });
+      const response = await fetch('/api/external/confirm/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
       if (!response.ok) throw new Error('确认失败，请重试');
       location.reload();
     } catch (error) {

@@ -7,9 +7,14 @@ export const api = createTRPCClient<AppRouter>({
 });
 
 export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const method = options.method?.toUpperCase();
+  // Fastify rejects POST without a JSON Content-Type, and an empty JSON body
+  // is also invalid. Empty POSTs are JSON no-op requests here.
+  const requestBody = options.body ?? (method === 'POST' ? '{}' : undefined);
   const response = await fetch(path, {
     ...options,
-    headers: options.body === undefined ? options.headers : { 'Content-Type': 'application/json', ...options.headers },
+    body: requestBody,
+    headers: requestBody === undefined ? options.headers : { 'Content-Type': 'application/json', ...options.headers },
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error((body as { error?: string }).error ?? '请求未完成，请重试');
