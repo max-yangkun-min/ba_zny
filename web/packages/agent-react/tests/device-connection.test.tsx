@@ -579,6 +579,143 @@ it("keeps chat authorization simple while the official QR is being prepared", as
  await screen.findByTitle("飞书授权二维码");
 });
 
+describe("connector management detail", () => {
+  it("shows only rules for a BA host and keeps destructive actions behind confirmation", async () => {
+    const disable = vi.fn(async () => {})
+    const perform = vi.fn(async () => view({ capabilities: [bot], selected_capabilities: [bot.id] }))
+    render(<DeviceConnection read={async () => view({ capabilities: [bot], selected_capabilities: [bot.id] })} act={perform} onChanged={async () => {}} onDisable={disable} detail={{ title: "飞书", rules: <p>规则内容</p> }} />)
+    await screen.findByText("规则内容")
+    expect(screen.queryByRole("tablist")).toBeNull()
+    expect(screen.queryByText("有授权事项需要处理")).toBeNull()
+    fireEvent.keyDown(screen.getByRole("button", { name: "更多操作" }), { key: "ArrowDown" })
+    await screen.findByRole("menuitem", { name: "在此助手中停用" })
+    expect(screen.getByRole("menuitem", { name: "飞书官方推荐权限" }).textContent).toContain("查看全部权限及开通情况")
+    expect(screen.getByRole("menuitem", { name: "移除连接并重新连接" }).textContent).toContain("清除 SW 中的凭据并停止收消息")
+    fireEvent.click(screen.getByRole("menuitem", { name: "在此助手中停用" }))
+    expect(disable).not.toHaveBeenCalled()
+    const dialog = await screen.findByRole("alertdialog")
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }))
+    expect(disable).not.toHaveBeenCalled()
+  })
+  it("does not expose rules before connecting, and keeps the QR flow after opening permissions", async () => {
+    const perform = vi.fn(async () => disconnected({ phase: "app", authorization_url: "https://open.feishu.cn/page/cli?user_code=test" }))
+    render(<DeviceConnection read={async () => disconnected()} act={perform} onChanged={async () => {}} detail={{ title: "飞书", rules: <p>规则内容</p> }} />)
+    await screen.findByRole("button", { name: "连接飞书" })
+    expect(screen.getByText("未连接")).toBeTruthy()
+    fireEvent.keyDown(screen.getByRole("button", { name: "更多操作" }), { key: "ArrowDown" })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "飞书官方推荐权限" }))
+    await open("补充授权")
+    expect(screen.queryByText("规则内容")).toBeNull()
+    expect(await screen.findByTitle("飞书授权二维码")).toBeTruthy()
+  })
+  it("shows PA preferences and push controls without making a second authorization read", async () => {
+    const read = vi.fn(async () => view({ capabilities: [bot], selected_capabilities: [bot.id], subscription_state: "paused" }))
+    const perform = vi.fn(async (action: string) => view({ subscription_state: action === "resume" ? "enabled" : "paused" }))
+    render(<DeviceConnection read={read} act={perform} onChanged={async () => {}} bindDelivery detail={{ title: "飞书", rules: <p>规则内容</p>, preferences: <p>来自原规则的偏好</p> }} />)
+    await screen.findByText("规则内容")
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "消息推送" }), { button: 0, ctrlKey: false })
+    const push = screen.getByRole("switch", { name: "向助手推送" })
+    expect(push.getAttribute("aria-checked")).toBe("false")
+    await act(async () => { fireEvent.click(push) })
+    expect(perform).toHaveBeenCalledWith("resume", {})
+    expect(push.getAttribute("aria-checked")).toBe("true")
+    await act(async () => { fireEvent.click(push) })
+    expect(perform).toHaveBeenLastCalledWith("pause", {})
+    expect(push.getAttribute("aria-checked")).toBe("false")
+    expect(read).toHaveBeenCalledOnce()
+  })
+})
+
+it("管理详情的权限提醒可折叠，明细默认收起，续办授权留在二级页", async () => {
+  const current = view({ capabilities: [{ ...bot, status: "permission_required" }], selected_capabilities: [bot.id], permissions: [{ scope: "im:message", name: "读取消息", identity: "bot", app_status: "missing" }] })
+  render(<DeviceConnection read={async () => current} act={async () => current} onChanged={async () => {}} detail={{ title: "飞书", rules: <p>规则内容</p> }} />)
+  await screen.findByText("有 1 项权限需要管理员在飞书开通")
+  expect(screen.getByText("查看是哪些权限").closest("details")?.open).toBe(false)
+  expect(screen.queryByRole("button", { name: "继续开通未完成的权限" })).toBeNull()
+  expect(screen.getByRole("link", { name: "打开飞书权限管理" }).getAttribute("href")).toContain("/app/app/auth")
+  fireEvent.click(screen.getByRole("button", { name: /^收起$/ }))
+  expect(screen.getByText("1 项权限待管理员开通")).toBeTruthy()
+  expect(screen.queryByRole("link", { name: "打开飞书权限管理" })).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "1 项权限待管理员开通 展开 ›" }))
+  expect(screen.getByRole("button", { name: "我已处理，重新核验" })).toBeTruthy()
+  fireEvent.keyDown(screen.getByRole("button", { name: "更多操作" }), { key: "ArrowDown" })
+  fireEvent.click(await screen.findByRole("menuitem", { name: "飞书官方推荐权限" }))
+  expect(await screen.findByRole("button", { name: "继续开通未完成的权限" })).toBeTruthy()
+})
+
+it("权限提醒刷新后保留收起，顺序变化不展开，同数量的新权限重新展开", async () => {
+  localStorage.clear()
+  const permission = (scope: string) => ({ scope, name: scope, identity: "bot" as const, app_status: "missing" as const })
+  let current = view({ capabilities: [bot], selected_capabilities: [bot.id], permissions: [permission("calendar:read"), permission("calendar:write")] })
+  const props = { read: async () => current, act: async () => current, onChanged: async () => {}, detail: { title: "飞书", rules: <p>规则内容</p> } }
+  const first = render(<DeviceConnection {...props} />)
+  await screen.findByRole("button", { name: "收起" })
+  fireEvent.click(screen.getByRole("button", { name: "收起" }))
+  first.unmount()
+  current = { ...current, permissions: [...current.permissions!].reverse() }
+  render(<DeviceConnection {...props} />)
+  await screen.findByText("规则内容")
+  expect(screen.queryByRole("button", { name: "收起" })).toBeNull()
+  expect(screen.getByRole("button", { name: "2 项权限待管理员开通 展开 ›" })).toBeTruthy()
+  current = { ...current, permissions: [permission("calendar:read"), permission("calendar:delete")] }
+  fireEvent.keyDown(screen.getByRole("button", { name: "更多操作" }), { key: "ArrowDown" })
+  fireEvent.click(await screen.findByRole("menuitem", { name: "重新核验权限" }))
+  expect(await screen.findByRole("button", { name: "收起" })).toBeTruthy()
+  localStorage.clear()
+})
+
+it("权限提醒按连接器名分别记忆", async () => {
+  localStorage.clear()
+  const current = view({ capabilities: [bot], selected_capabilities: [bot.id], permissions: [{ scope: "calendar:read", name: "查看日程", identity: "bot", app_status: "missing" }] })
+  const props = { read: async () => current, act: async () => current, onChanged: async () => {} }
+  const first = render(<DeviceConnection {...props} detail={{ name: "connector.builtin.feishu", title: "飞书" }} />)
+  fireEvent.click(await screen.findByRole("button", { name: "收起" }))
+  first.unmount()
+  render(<DeviceConnection {...props} detail={{ name: "connector.personal.feishu", title: "飞书" }} />)
+  expect(await screen.findByRole("button", { name: "收起" })).toBeTruthy()
+  localStorage.clear()
+})
+
+it("localStorage 读写失败时仍可收起，重新打开时恢复默认展开", async () => {
+  const current = view({ capabilities: [bot], selected_capabilities: [bot.id], permissions: [{ scope: "calendar:read", name: "查看日程", identity: "bot", app_status: "missing" }] })
+  const props = { read: async () => current, act: async () => current, onChanged: async () => {}, detail: { title: "飞书" } }
+  const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("unavailable") })
+  const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("unavailable") })
+  try {
+    const first = render(<DeviceConnection {...props} />)
+    fireEvent.click(await screen.findByRole("button", { name: "收起" }))
+    expect(screen.getByRole("button", { name: "1 项权限待管理员开通 展开 ›" })).toBeTruthy()
+    first.unmount()
+    render(<DeviceConnection {...props} />)
+    expect(await screen.findByRole("button", { name: "收起" })).toBeTruthy()
+  } finally { read.mockRestore(); write.mockRestore(); localStorage.clear() }
+})
+
+it("权限开通后清除折叠记录，再次缺失或更换连接时展开", async () => {
+  localStorage.clear()
+  let current = view({ connection_id: "connection-1", capabilities: [bot], selected_capabilities: [bot.id], permissions: [{ scope: "calendar:read", name: "查看日程", identity: "bot", app_status: "missing" }] })
+  const props = { read: async () => current, act: async () => current, onChanged: async () => {}, detail: { name: "connector.builtin.feishu", title: "飞书" } }
+  const first = render(<DeviceConnection {...props} />)
+  fireEvent.click(await screen.findByRole("button", { name: "收起" }))
+  const check = async () => {
+    fireEvent.keyDown(screen.getByRole("button", { name: "更多操作" }), { key: "ArrowDown" })
+    const item = await screen.findByRole("menuitem", { name: "重新核验权限" })
+    await act(async () => { fireEvent.click(item) })
+  }
+  current = { ...current, permissions: current.permissions!.map(item => ({ ...item, app_status: "granted" })) }
+  await check()
+  await waitFor(() => expect(screen.queryByText("1 项权限待管理员开通")).toBeNull())
+  expect(Object.keys(localStorage).filter(key => key.startsWith("blade-connector-notice:connector.builtin.feishu:"))).toEqual([])
+  current = { ...current, permissions: current.permissions!.map(item => ({ ...item, app_status: "missing" })) }
+  await check()
+  fireEvent.click(await screen.findByRole("button", { name: "收起" }))
+  first.unmount()
+  current = { ...current, connection_id: "connection-2" }
+  render(<DeviceConnection {...props} />)
+  expect(await screen.findByRole("button", { name: "收起" })).toBeTruthy()
+  localStorage.clear()
+})
+
 it.each([false, true])("finishes the initial recommended selection returned by SW instead of the robot bootstrap (%s)", async autoAuthorize => {
   const personal = [
     capability("user_search", "搜索本人消息", { identity: "user" }),

@@ -1,5 +1,5 @@
 import type { AccountConnector, BladeClient } from "@blade-hq/agent-client/internal"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { AccountConnectors } from "../src/components/AccountConnectors"
 
@@ -103,9 +103,10 @@ describe("沙盒与内置连接器共用列表", () => {
   it("独立管理页只允许修改个人连接器，删除前确认并刷新", async () => {
     const list = vi.fn().mockResolvedValueOnce({ connectors: items }).mockResolvedValue({ connectors: [items[0]] })
     const remove = vi.fn().mockResolvedValue({ name: items[1].name })
-    const disconnect = vi.fn().mockResolvedValue({})
+    const disconnect = vi.fn().mockResolvedValue({name:items[0].name,connection:{...items[0].connection,status:"disconnected"},config:{state:"not_required",schema:null,values:{},write_only:[],errors:[],reason:null,revision:null}})
     const edit = vi.fn()
-    const client = { connectors: { list, delete: remove, disconnect } } as unknown as BladeClient
+    const read = vi.fn().mockResolvedValue({ name: items[0].name, connection: items[0].connection, config: { state: "not_required", schema: null, values: {}, write_only: [], errors: [], reason: null, revision: null } })
+    const client = { connectors: { list, delete: remove, disconnect, read } } as unknown as BladeClient
     render(<AccountConnectors client={client} catalog manage onEdit={edit} />)
     fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
     expect(edit).toHaveBeenCalledWith(expect.objectContaining({ name: items[1].name }))
@@ -115,7 +116,11 @@ describe("沙盒与内置连接器共用列表", () => {
     fireEvent.click(screen.getByRole("button", { name: "确认删除" }))
     await waitFor(() => expect(remove).toHaveBeenCalledWith(items[1].name))
     await waitFor(() => expect(screen.queryByText("我的客户系统")).toBeNull())
-    fireEvent.click(screen.getByRole("button", { name: "断开" }))
+    fireEvent.click(screen.getByRole("button", { name: "管理连接" }))
+    fireEvent.keyDown(await screen.findByRole("button", { name: "更多操作" }), { key: "ArrowDown" })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "断开连接" }))
+    expect(disconnect).not.toHaveBeenCalled()
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "断开连接" }))
     await waitFor(() => expect(disconnect).toHaveBeenCalledWith(items[0].name))
   })
 
@@ -143,10 +148,14 @@ it("认证成功后的刷新失败不会重新显示登录表单",async()=>{
  expect(connect).toHaveBeenCalledTimes(1)
 })
 it("过期的内置连接器仍可清除保存的凭据",async()=>{
- const disconnect=vi.fn().mockResolvedValue({})
- const client={connectors:{list:vi.fn().mockResolvedValue({connectors:[{...items[0],connection:{...items[0].connection,status:"auth_required"}}]}),disconnect}} as unknown as BladeClient
+ const disconnect=vi.fn().mockResolvedValue({name:items[0].name,connection:{...items[0].connection,status:"disconnected"},config:{state:"not_required",schema:null,values:{},write_only:[],errors:[],reason:null,revision:null}})
+ const client={connectors:{list:vi.fn().mockResolvedValue({connectors:[{...items[0],connection:{...items[0].connection,status:"auth_required"}}]}),read:vi.fn().mockResolvedValue({name:items[0].name,connection:{...items[0].connection,status:"auth_required"},config:{state:"not_required",schema:null,values:{},write_only:[],errors:[],reason:null,revision:null}}),disconnect}} as unknown as BladeClient
  render(<AccountConnectors client={client} catalog manage />)
- fireEvent.click(await screen.findByRole("button",{name:"断开"}))
+ fireEvent.click(await screen.findByRole("button",{name:"连接"}))
+ fireEvent.keyDown(await screen.findByRole("button",{name:"更多操作"}),{key:"ArrowDown"})
+ fireEvent.click(await screen.findByRole("menuitem",{name:"断开连接"}))
+ expect(disconnect).not.toHaveBeenCalled()
+ fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button",{name:"断开连接"}))
  await waitFor(()=>expect(disconnect).toHaveBeenCalledWith(items[0].name))
 })
 

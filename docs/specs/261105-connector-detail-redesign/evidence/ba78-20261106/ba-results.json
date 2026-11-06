@@ -1,0 +1,306 @@
+[
+  {
+    "id": "ba78-dark-desktop-飞书",
+    "ok": true,
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/connectors",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.feishu/authorization",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.feishu/rules",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.feishu/authorization",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.feishu/rules",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.feishu/diagnostics",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.feishu/rules",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.feishu/rules",
+        "status": 200
+      }
+    ],
+    "mutations": [],
+    "tabs": 0,
+    "collapsed": {
+      "text": "63 项权限待管理员开通\n展开 ›",
+      "height": 28
+    },
+    "focus": [
+      {
+        "action": "在此助手中停用",
+        "inside": false
+      },
+      {
+        "action": "移除连接并重新连接",
+        "inside": false
+      }
+    ],
+    "errors": []
+  },
+  {
+    "id": "ba78-dark-desktop-GitHub",
+    "ok": true,
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/connectors",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.github/rules",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.github/connection",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.github/rules",
+        "status": 200
+      }
+    ],
+    "mutations": [],
+    "tabs": 0,
+    "focus": [
+      {
+        "action": "断开连接",
+        "inside": false
+      },
+      {
+        "action": "更换账号",
+        "inside": false
+      }
+    ],
+    "errors": []
+  },
+  {
+    "id": "ba78-dark-desktop-网易邮箱",
+    "ok": true,
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/connectors",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.netease-mail/authorization",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.netease-mail/rules",
+        "status": 200
+      }
+    ],
+    "mutations": [],
+    "tabs": 0,
+    "errors": [],
+    "note": "诊断崩溃另记真实缺陷"
+  },
+  {
+    "id": "ba78-dark-desktop-QQ 邮箱",
+    "ok": true,
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/connectors",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.qq-mail/authorization",
+        "status": 200
+      }
+    ],
+    "mutations": [],
+    "tabs": 0,
+    "errors": [],
+    "note": "未连接卡片验收；诊断422另记真实缺陷"
+  },
+  {
+    "id": "ba78-light-touch-飞书",
+    "ok": true,
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/connectors",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.feishu/authorization",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.feishu/rules",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.feishu/authorization",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.feishu/rules",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.feishu/diagnostics",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.feishu/rules",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.feishu/rules",
+        "status": 200
+      }
+    ],
+    "mutations": [],
+    "tabs": 0,
+    "collapsed": {
+      "text": "63 项权限待管理员开通\n展开 ›",
+      "height": 28
+    },
+    "focus": [
+      {
+        "action": "在此助手中停用",
+        "inside": false
+      },
+      {
+        "action": "移除连接并重新连接",
+        "inside": false
+      }
+    ],
+    "errors": []
+  },
+  {
+    "id": "ba78-light-touch-GitHub",
+    "ok": true,
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/connectors",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.github/connection",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.github/rules",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.github/rules",
+        "status": 200
+      }
+    ],
+    "mutations": [],
+    "tabs": 0,
+    "focus": [
+      {
+        "action": "断开连接",
+        "inside": false
+      },
+      {
+        "action": "更换账号",
+        "inside": false
+      }
+    ],
+    "errors": []
+  },
+  {
+    "id": "ba78-light-touch-网易邮箱",
+    "ok": true,
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/connectors",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.netease-mail/authorization",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.netease-mail/rules",
+        "status": 200
+      }
+    ],
+    "mutations": [],
+    "tabs": 0,
+    "errors": [],
+    "note": "诊断崩溃另记真实缺陷"
+  },
+  {
+    "id": "ba78-light-touch-QQ 邮箱",
+    "ok": true,
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/connectors",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/connectors/connector.builtin.qq-mail/authorization",
+        "status": 200
+      }
+    ],
+    "mutations": [],
+    "tabs": 0,
+    "errors": [],
+    "note": "未连接卡片验收；诊断422另记真实缺陷"
+  }
+]

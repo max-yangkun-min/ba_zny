@@ -623,7 +623,7 @@ url: string | null | undefined
 ```ts
 audit_events: ConnectorAuditEvent[]
 connection: ConnectorAuthorization
-runtime: ConnectorRuntimeDiagnostics | undefined
+runtime: ConnectorRuntimeDiagnostics | { last_sync_at_ms: number; next_retry_at_ms: number; consecutive_failures: number; } | undefined
 ```
 
 ## `ConnectorDomain` (interface)

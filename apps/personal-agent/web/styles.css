@@ -1,4 +1,9 @@
 @import "tailwindcss";
+@source "../../../web/packages/agent-react/src/components/ConnectorDetail.tsx";
+@source "../../../web/packages/agent-react/src/components/ConfigConnection.tsx";
+@source "../../../web/packages/ui/src/composites/tabs.tsx";
+@source "../../../web/packages/ui/src/composites/dropdown-menu.tsx";
+@source "../../../web/packages/ui/src/composites/dialog.tsx";
 @source "../../../web/packages/agent-react/src/components/ConnectorRulesPanel.tsx";
 @source "../../../web/packages/ui/src/composites/toggle-group.tsx";
 @source "../../../web/packages/ui/src/components/select.tsx";
@@ -62,7 +67,7 @@
   --secondary:220 6% 18%; --secondary-foreground:240 6% 88%;
   --border:225 7% 24%; --muted:220 6% 18%; --muted-foreground:228 6% 65%;
   --popover:220 4% 13%; --popover-foreground:240 6% 88%; --ring:218 52% 80%;
-  --color-muted:hsl(var(--muted)); --destructive:var(--settings-danger, #f0a0a6);
+  --destructive:var(--settings-danger, #f0a0a6);
 }
 @layer components {
   .workspace { @apply relative grid h-dvh; grid-template-rows:minmax(0,1fr); grid-template-columns:var(--rail-width) minmax(0,1fr); --activity-width:clamp(300px,35vw,380px); --rail-width:62px; --chat-width:680px; --composer-width:732px; }

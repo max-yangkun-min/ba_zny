@@ -59,14 +59,14 @@ describe("PA connector-owned push addresses", () => {
 
   it("opens the actual Feishu management page and allows returning to the connector list", async () => {
     await push(); await open("前往连接器管理")
-    await screen.findByRole("heading", { name: "管理飞书连接" })
+    await screen.findByRole("heading", { name: "飞书" })
     expect(calls.connector).toHaveBeenCalledWith({ name: "connector.builtin.feishu" })
-    expect(screen.getByRole("button", { name: "移除连接并重新连接" })).toBeTruthy()
-    expect(screen.getByRole("button", { name: "暂停向助手推送" })).toBeTruthy()
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "消息推送" }), { button: 0, ctrlKey: false })
+    expect(screen.getByRole("switch", { name: "向助手推送" }).getAttribute("aria-checked")).toBe("true")
     expect(calls.authorize).not.toHaveBeenCalled()
     const back = document.querySelector<HTMLButtonElement>(".settings-back")!
     await act(async () => { fireEvent.click(back) })
-    expect(screen.queryByRole("heading", { name: "管理飞书连接" })).toBeNull()
+    expect(screen.queryByRole("tab", { name: "消息推送" })).toBeNull()
     expect(screen.getByRole("button", { name: /飞书 飞书工作能力/ })).toBeTruthy()
   })
 
@@ -107,9 +107,10 @@ it.each([["qq-mail","QQ 邮箱"],["netease-mail","网易邮箱"]])("PA 的 %s �
  render(<SettingsPanelTestHost />);await open("推送接口")
  await screen.findByText(`${label} · 推送中`)
  await open("前往连接器管理")
- await screen.findByRole("button",{name:"重新连接邮箱"})
+ await screen.findByRole("heading",{name:label})
+ fireEvent.mouseDown(screen.getByRole("tab",{name:"新邮件推送"}),{button:0,ctrlKey:false})
  expect(screen.queryByRole("link")).toBeNull()
  expect(calls.authorization).toHaveBeenCalledWith({name})
  expect(calls.authorize).not.toHaveBeenCalled()
- expect(screen.getByText("向助手推送已暂停")).toBeTruthy()
+ expect(screen.getByRole("button",{name:"恢复推送"})).toBeTruthy()
 })

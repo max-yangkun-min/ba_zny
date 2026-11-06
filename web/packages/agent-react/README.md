@@ -510,7 +510,7 @@ Questionnaire 负责必答校验、原生单选/多选、自填和前后分页�
 
 `ConnectorConnection` 通过 `type="device"` 或 `type="managed"` 选择连接方式，并接收对应连接组件的宿主回调。
 
-`DeviceConnection` 接收宿主的 `read`、`act`、`onChanged` 回调及可选 `onDisable`、`diagnostics`。宿主可用 `initialPage="manage"` 在首次挂载时直达管理页；尚未关联应用时仍进入连接入口，不会自动创建应用或授权。初始权限采用飞书平台默认模板及官方 CLI 推荐清单，不以机器人/本人身份或 SW 已实现能力筛选。权限状态按企业侧开通、本人授权分别展示，未知不等于拒绝；工作能力目录另外说明当前能执行的操作。
+`DeviceConnection` 接收宿主的 `read`、`act`、`onChanged` 回调及可选 `onDisable`、`diagnostics`。未传 `detail` 的授权界面可用 `initialPage="manage"` 在首次挂载时直达管理页；尚未关联应用时仍进入连接入口，不会自动创建应用或授权。初始权限采用飞书平台默认模板及官方 CLI 推荐清单，不以机器人/本人身份或 SW 已实现能力筛选。权限状态按企业侧开通、本人授权分别展示，未知不等于拒绝；工作能力目录另外说明当前能执行的操作。
 
 首次关联应用后继续确认官方推荐的本人授权，允许两次扫码。企业审核要求以飞书页面为准；添加能力仍按当前操作核验和补充，核验失败保留连接与错误。统一授权流程按 `authorize` / `poll` 逐步展示当前飞书官方二维码，完成后显式 `finish`；PA 通过 `bindDelivery` 接入机器人消息，接入失败保留授权，可单独重试。完整分类选择在完成时替换启用集合，局部补权保留其他已选项；取消申请保留已有授权。增加能力时保留此助手原有停用状态，按钮显示“授权并保存”，暂停推送也不会被自动恢复。日志、历史步骤和原生错误编号放在连接帮助的高级排查内。
 
@@ -523,6 +523,16 @@ PA 等只需要授权界面的宿主可从 `@blade-hq/agent-react/connectors` �
 
 首次连接默认只申请机器人能力；需要本人能力时按操作补充授权。已有连接的选择和授权不受影响。
 
+### 连接器管理详情
+
+`ConnectorConnection` 的 `detail` 传入名称、图标和 `rules` 内容，使用共享的紧凑头部、更多操作、权限/诊断二级页与确认框。只在 PA 等拥有对应能力的宿主传入 `bindDelivery`、`detail.preferences`、`detail.onOpenPush`；不提供的能力不会生成空标签。停用只改变本地启用意图，移除才会清除托管凭据并停止收推，两者分别确认。
+
+普通 schema / 网页登录连接使用 `ConfigConnection`，宿主提供表单或登录内容、连接状态及已鉴权的动作回调。`ConnectorDetail` 可组合其他连接方式；动作可通过 `description` 提供菜单中的影响说明；动作类型为 `ConnectorDetailAction`，宿主插槽类型为 `ConnectorDetailOptions`，签名见 [公开 API](public-api.md)。切换连接器或认证身份时按身份重建组件，授权轮询只由连接组件持有。
+
+源码集成时扫描新增的 `ConnectorDetail.tsx` / `ConfigConnection.tsx`、使用的 UI composites；Shadow DOM 宿主沿用 `OverlayRootProvider`。生产集成保留浏览器与 schema 表单的按需加载，不为使用详情而加载整套聊天 UI。
+
 ### ConnectorRulesPanel
 
-从 `@blade-hq/agent-react/connectors` 导入 `ConnectorRulesPanel`，传入稳定的 `read` 和 `update` 回调（调用 `client.connectors.rules/updateRules`）。组件展示分组、分类、三档设置与恢复默认；保存成功才替换当前值，失败保留原设置。宿主通过 `className` 与继承主题接入已有样式；`onCountChange` 返回可设置规则组数。
+从 `@blade-hq/agent-react/connectors` 导入 `ConnectorRulesPanel`，传入稳定的 `read` 和 `update` 回调（调用 `client.connectors.rules/updateRules`）。组件展示分组、分类、三档设置与恢复默认；保存成功才替换当前值，失败保留原设置。宿主通过 `className` 与继承主题接入已有样式；`onCountChange` 返回可设置规则组数。详情中的 `compact` 隐藏重复标题，并默认显示第一个业务分类；仍可选择全部及恢复所有分类的默认设置。
+
+连接器宿主可通过 `ConnectorDetailOptions.name` 提供连接器名。飞书待开通权限提醒按连接器名、连接身份与权限集合摘要记忆展开状态；缺失权限归零时清理该连接器的旧记录；直接组合 `ConnectorDetail` 时可用 `noticeStorageKey` 指定本地记忆键。localStorage 不可用时保留内存内交互。

@@ -46,7 +46,7 @@ export function SettingsPanel({ accountId, accountName, onError, onLogout, onRes
       {section === 'assistant'
         ? <AssistantPane accountName={accountName} isAdmin={isAdmin} onReset={onReset} resetBusy={resetBusy} />
         : section === 'devices' ? <Devices />
-        : section === 'connectors' ? <Connectors initialConnectorName={connectorTarget} />
+        : section === 'connectors' ? <Connectors initialConnectorName={connectorTarget} onOpenPush={() => setSection('push')} onOpenRules={() => setSection('rules')} />
         : section === 'email' ? <EmailSettings owner={accountId} isAdmin={isAdmin === true} />
         : section === 'browser' ? <BrowserExtensionPane />
         : section === 'rules'

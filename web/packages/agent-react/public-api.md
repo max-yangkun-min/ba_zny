@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 43 个公开声明。
+共 47 个公开声明。
 
 ## `AskUserQuestionData` (interface)
 
@@ -138,22 +138,59 @@ footer: ReactNode
 header: ReactNode
 ```
 
+## `ConfigConnection` (function)
+
+```ts
+ConfigConnection: ({ detail, status, account, verifiedAt, busy, connection, editDescription, onEdit, onDisconnect, onVerify, diagnostics }: { detail: ConnectorDetailOptions; status: string; account?: string; verifiedAt?: string; busy?: boolean; connection?: ReactNode; editDescription?: string; onEdit: () => unknown; onDisconnect: () => Promise<unknown>; onVerify?: () => Promise<unknown>; diagnostics?: ReactNode; }) => JSX.Element
+```
+
 ## `ConnectorConnection` (function)
 
 ```ts
 ConnectorConnection: ({ type, ...props }: React.ComponentProps<typeof DeviceConnection> & { type: "device" | "managed"; }) => JSX.Element
 ```
 
+## `ConnectorDetail` (function)
+
+```ts
+ConnectorDetail: ({ title, icon, account, status, statusLabel, connected, busy, actions, notice, noticeTitle, noticeCollapsedTitle, noticeStorageKey, connection, tabs, children }: { title: string; icon?: ReactNode; account?: string; status: "connected" | "attention" | "disconnected"; statusLabel?: string; connected: boolean; busy?: boolean; actions?: ConnectorDetailAction[]; notice?: ReactNode; noticeTitle?: string; noticeCollapsedTitle?: string; noticeStorageKey?: string; connection?: ReactNode; tabs?: Array<{ id: string; label: string; content: ReactNode; }>; children?: ReactNode; }) => JSX.Element
+```
+
+## `ConnectorDetailAction` (interface)
+
+```ts
+confirmation: { title: string; description: string; } | undefined
+danger: boolean | undefined
+description: string | undefined
+disabled: boolean | undefined
+id: string
+label: string
+page: ReactNode
+run: (() => unknown) | undefined
+```
+
+## `ConnectorDetailOptions` (interface)
+
+```ts
+actions: ConnectorDetailAction[] | undefined
+icon: ReactNode
+name: string | undefined
+onOpenPush: (() => void) | undefined
+preferences: ReactNode
+rules: ReactNode
+title: string
+```
+
 ## `ConnectorRulesPanel` (function)
 
 ```ts
-ConnectorRulesPanel: ({ read, update, onCountChange, refresh, className }: { read: () => Promise<ConnectorRules>; update: (set: Record<string, ConnectorRuleValue>) => Promise<ConnectorRules>; onCountChange?: (count: number, operations?: number) => void; refresh?: number; className?: string; }) => JSX.Element
+ConnectorRulesPanel: ({ read, update, onCountChange, refresh, className, compact }: { compact?: boolean; read: () => Promise<ConnectorRules>; update: (set: Record<string, ConnectorRuleValue>) => Promise<ConnectorRules>; onCountChange?: (count: number, operations?: number) => void; refresh?: number; className?: string; }) => JSX.Element
 ```
 
 ## `DeviceConnection` (function)
 
 ```ts
-DeviceConnection: ({ read, act, diagnostics, onChanged, bindDelivery, onDisable, initialPage, authorizationCapabilities, autoAuthorize }: { read: () => Promise<ConnectorAuthorization>; act: (action: ConnectorAuthorizationAction, options?: ConnectorAuthorizationOptions) => Promise<ConnectorAuthorization>; plan?: (capabilities: string[]) => Promise<ConnectorAuthorizationPlan>; diagnostics?: () => Promise<ConnectorDiagnostics>; onChanged: () => Promise<unknown>; bindDelivery?: boolean; onDisable?: () => Promise<unknown>; initialPage?: "connection" | "manage"; authorizationCapabilities?: string[]; autoAuthorize?: boolean; }) => JSX.Element
+DeviceConnection: ({ read, act, diagnostics, onChanged, bindDelivery, onDisable, initialPage, authorizationCapabilities, autoAuthorize, detail }: { detail?: ConnectorDetailOptions; read: () => Promise<ConnectorAuthorization>; act: (action: ConnectorAuthorizationAction, options?: ConnectorAuthorizationOptions) => Promise<ConnectorAuthorization>; plan?: (capabilities: string[]) => Promise<ConnectorAuthorizationPlan>; diagnostics?: () => Promise<ConnectorDiagnostics>; onChanged: () => Promise<unknown>; bindDelivery?: boolean; onDisable?: () => Promise<unknown>; initialPage?: "connection" | "manage"; authorizationCapabilities?: string[]; autoAuthorize?: boolean; }) => JSX.Element
 ```
 
 ## `FollowupInteractionEvent` (type)

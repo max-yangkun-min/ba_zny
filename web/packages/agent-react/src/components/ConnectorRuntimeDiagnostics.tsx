@@ -1,4 +1,4 @@
-import type { ConnectorRuntimeDiagnostics as Runtime } from "@blade-hq/agent-client"
+import type { ConnectorDiagnostics } from "@blade-hq/agent-client"
 
 const channelLabels: Record<string, string> = {
   "channel.connecting": "开始连接飞书", "channel.connected": "飞书连接已建立",
@@ -16,7 +16,14 @@ const channelLabel = (value: string) => channelLabels[value] ?? (value ? "尚未
 const deliveryLabel = (value: string) => deliveryLabels[value] ?? "尚未识别的投递状态"
 
 /** These are SW's persisted observations, never an inferred connectivity check. */
-export function ConnectorRuntimeDiagnostics({ runtime }: { runtime: Runtime }) {
+export function ConnectorRuntimeDiagnostics({ runtime }: { runtime: NonNullable<ConnectorDiagnostics["runtime"]> }) {
+  if ("last_sync_at_ms" in runtime) return <section aria-label="邮箱同步记录" className="space-y-3 rounded-lg border p-3 text-xs">
+    <p className="font-medium">邮箱同步记录</p>
+    <p>最近同步时间：{time(runtime.last_sync_at_ms)}</p>
+    <p>连续同步失败次数：{runtime.consecutive_failures}</p>
+    {runtime.next_retry_at_ms > 0 && <p>下次重试时间：{time(runtime.next_retry_at_ms)}</p>}
+    <p>以上是 SuperWork 保存的邮箱同步记录，不能据此确认消息已送达助手。</p>
+  </section>
   return <section aria-label="消息接收与投递记录" className="space-y-3 rounded-lg border p-3 text-xs">
     <p className="font-medium">消息接收与投递记录</p>
     <p>通道最近记录：{channelLabel(runtime.channel_state)}</p>

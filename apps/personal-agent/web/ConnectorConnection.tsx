@@ -6,13 +6,13 @@ import { Modal } from './Modal';
 import './connectors.css';
 import { api } from './api';
 import { BrowserPanel } from './Browser';
-import { ConnectorConnection as SharedConnectorConnection } from '@blade-hq/agent-react/connectors';
+import { ConfigConnection, type ConnectorDetailOptions, ConnectorConnection as SharedConnectorConnection } from '@blade-hq/agent-react/connectors';
 import { connectorForm, fieldType, type Property } from './connector-form';
 
 type View = Awaited<ReturnType<typeof api.connector.query>>;
 const pointer = (key: string) => '/' + key.replace(/~/g, '~0').replace(/\//g, '~1');
 
-export function ConnectorConnection({ name, label, onChanged, request = false, onRequestClose, initialPage, authorizationCapabilities, authorizationMessageId }: { name: string; label: string; request?: boolean; onRequestClose?: () => void; onChanged: () => Promise<unknown>; initialPage?: 'manage'; authorizationCapabilities?: string[]; authorizationMessageId?: string }) {
+export function ConnectorConnection({ name, label, onChanged, request = false, onRequestClose, initialPage, authorizationCapabilities, authorizationMessageId, detail }: { name: string; label: string; detail?: ConnectorDetailOptions; request?: boolean; onRequestClose?: () => void; onChanged: () => Promise<unknown>; initialPage?: 'manage'; authorizationCapabilities?: string[]; authorizationMessageId?: string }) {
   const view = useQuery({ queryKey: ['connector', name], queryFn: () => api.connector.query({ name }), retry: false, staleTime: 0 });
   const [showForm, setShowForm] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
@@ -33,11 +33,17 @@ export function ConnectorConnection({ name, label, onChanged, request = false, o
   }, [request, view.data?.name]);
   const disconnect = useMutation({ mutationFn: () => api.disconnectConnector.mutate({ name }), onSuccess: () => { setConfirmDisconnect(false); setNotice(view.data?.deviceAuthorization ? '已停用 BA 连接，SuperWork 账号和助手消息订阅继续保留。' : '已断开连接'); }, onError: e => setNotice(e.message), onSettled: async () => { await Promise.all([view.refetch(), onChanged()]); } });
   if (view.isPending) return <p className="settings-footnote" role="status">正在读取连接方式…</p>;
-  if (!view.data) return <div className="connector-manage"><p className="error" role="alert">{view.error?.message}</p><button className="secondary-button" onClick={() => { void view.refetch(); }}>重新加载</button></div>;
+  if (!view.data) return <div className={detail ? "connector-detail-connection" : "connector-manage"}><p className="error" role="alert">{view.error?.message}</p><button className="secondary-button" onClick={() => { void view.refetch(); }}>重新加载</button></div>;
   const connected = view.data.connection.status === 'connected';
-  return <div className="connector-manage">
+  if (detail && !view.data.deviceAuthorization && !view.data.managedAuthorization) return <>
+    <ConfigConnection editDescription={view.data.browserAuthorization ? "重新登录业务账号" : undefined} detail={detail} status={view.data.connection.status} account={view.data.connection.account_label} verifiedAt={view.data.connection.verified_at} busy={disconnect.isPending || startAuthorization.isPending} onEdit={() => { if (view.data.browserAuthorization) startAuthorization.mutate(); else setShowForm(true); }} onDisconnect={() => disconnect.mutateAsync()} connection={view.data.browserAuthorization ? <button type="button" className="settings-primary" disabled={startAuthorization.isPending} onClick={() => startAuthorization.mutate()}>连接账号</button> : <ConnectionForm inline name={name} label={label} view={view.data} onClose={() => {}} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => setNotice('已连接')} />} />
+    {notice && <output>{notice}</output>}
+    {authorization && <ConnectionForm key={authorization.authorizationId} name={name} label={label} view={authorization.view} authorization={authorization} onClose={async () => { await api.cancelConnectorAuthorization.mutate({authorizationId:authorization.authorizationId});setAuthorization(null); }} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => setAuthorization(null)} />}
+    {showForm && <ConnectionForm name={name} label={label} view={view.data} onClose={() => setShowForm(false)} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => setShowForm(false)} />}
+  </>;
+  return <div className={detail ? "connector-detail-connection" : "connector-manage"}>
     {notice && <p role="status">{notice}</p>}
-    {(view.data.deviceAuthorization || view.data.managedAuthorization) && <SharedConnectorConnection key={name} type={view.data.managedAuthorization ? "managed" : "device"} autoAuthorize={request} authorizationCapabilities={authorizationCapabilities} initialPage={initialPage} read={() => api.connectorDeviceAuthorization.query({ name })} act={(action, options) => api.authorizeDeviceConnector.mutate({ name, action, ...options, ...(authorizationMessageId ? {messageId:authorizationMessageId} : {}) })} plan={capabilities => api.connectorAuthorizationPlan.mutate({ name, capabilities })} diagnostics={() => api.connectorDiagnostics.query({ name })} onChanged={async () => { await Promise.all([view.refetch(), onChanged()]); }} onDisable={() => api.disconnectConnector.mutate({ name })} bindDelivery />}
+    {(view.data.deviceAuthorization || view.data.managedAuthorization) && <SharedConnectorConnection key={name} detail={detail && { ...detail, name }} type={view.data.managedAuthorization ? "managed" : "device"} autoAuthorize={request} authorizationCapabilities={authorizationCapabilities} initialPage={initialPage} read={() => api.connectorDeviceAuthorization.query({ name })} act={(action, options) => api.authorizeDeviceConnector.mutate({ name, action, ...options, ...(authorizationMessageId ? {messageId:authorizationMessageId} : {}) })} plan={capabilities => api.connectorAuthorizationPlan.mutate({ name, capabilities })} diagnostics={() => api.connectorDiagnostics.query({ name })} onChanged={async () => { await Promise.all([view.refetch(), onChanged()]); }} onDisable={() => api.disconnectConnector.mutate({ name })} bindDelivery />}
     {!connected && !view.data.deviceAuthorization && !view.data.managedAuthorization && <>
       <button className="settings-primary" disabled={startAuthorization.isPending || disconnect.isPending} onClick={() => {
         setNotice('');
@@ -53,7 +59,7 @@ export function ConnectorConnection({ name, label, onChanged, request = false, o
   </div>;
 }
 
-function ConnectionForm({ name, label, view, authorization, onClose, onReload, onConnected }: { authorization?: Awaited<ReturnType<typeof api.startConnectorAuthorization.mutate>>; name: string; label: string; view: View; onClose: () => void | Promise<void>; onReload: () => Promise<void>; onConnected: () => void }) {
+function ConnectionForm({ name, label, view, inline = false, authorization, onClose, onReload, onConnected }: { inline?: boolean; authorization?: Awaited<ReturnType<typeof api.startConnectorAuthorization.mutate>>; name: string; label: string; view: View; onClose: () => void | Promise<void>; onReload: () => Promise<void>; onConnected: () => void }) {
   const control = useRef<{ release: () => Promise<void> } | null>(null);
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
@@ -72,7 +78,7 @@ function ConnectionForm({ name, label, view, authorization, onClose, onReload, o
     return field.enum ? JSON.stringify(value) : ['object', 'array'].includes(fieldType(field) ?? '') ? JSON.stringify(value, null, 2) : String(value);
   };
   const change = (key: string, value: string) => setDraft(old => ({ ...old, [key]: value }));
-  return <Modal title={`连接 ${label}`} className={`connector-form-dialog ${authorization ? 'connector-browser-dialog' : ''}`} dismissible={!connect.isPending} onClose={close}>
+  const content = <>
     {authorization && <><p className="connector-action-note">在浏览器中完成登录或扫码，完成后点击“我已完成登录”。</p><BrowserPanel browser={authorization.browser} controlRef={control} onClose={() => { if (!connect.isPending) void close(); }} /></>}
     {unsupported || view.config.state === 'error' ? <><p role="alert">{view.config.state === 'error' ? '无法读取此连接器的配置，请让助手检查连接器后重试。' : '此连接方式暂不支持在这里填写，请让助手调整连接器配置后重试。'}</p></> : <form onSubmit={async e => {
       e.preventDefault(); setError('');
@@ -101,11 +107,12 @@ function ConnectionForm({ name, label, view, authorization, onClose, onReload, o
         const needed = required.includes(key) && !(field.writeOnly && saved);
         return <div className="connector-form-field" key={key}><label htmlFor={id}>{field.title || key}{needed && <span> *</span>}</label>
           {kind === 'boolean' && !field.enum ? <input id={id} type="checkbox" checked={value === 'true'} disabled={connect.isPending} onChange={e => change(key, String(e.target.checked))} /> : field.enum && !field.writeOnly ? <FormSelect id={id} label={field.title || key} value={value} required={needed} disabled={connect.isPending} onValueChange={next => change(key, next)} options={[{ value: '', label: '请选择' }, ...field.enum.map(option => ({ value: JSON.stringify(option), label: String(option) }))]} /> : kind === 'object' || kind === 'array' ? <textarea id={id} value={value} required={needed} disabled={connect.isPending} placeholder={kind === 'array' ? 'JSON 数组，例如 []' : 'JSON 对象，例如 {}'} onChange={e => change(key, e.target.value)} /> : <input id={id} type={field.writeOnly ? 'password' : kind === 'number' || kind === 'integer' ? 'number' : 'text'} step={kind === 'integer' ? 1 : 'any'} autoComplete={field.writeOnly ? 'new-password' : 'off'} value={value} required={needed} disabled={connect.isPending} placeholder={saved ? '已保存，留空保持不变' : ''} onChange={e => change(key, e.target.value)} />}
-          {field.description && <p>{field.description}</p>}
+          {field.description && <details><summary>如何获取</summary><p>{field.description}</p></details>}
         </div>;
       })}
       {error && <p className="error" role="alert">{error}</p>}
-      <div className="reset-actions"><button type="button" className="secondary-button" disabled={connect.isPending} onClick={() => { void close(); }}>取消</button><button className="settings-primary" disabled={connect.isPending}>{connect.isPending ? '正在连接并验证…' : authorization ? '我已完成登录' : '连接并验证'}</button></div>
+      <div className="reset-actions">{!inline && <button type="button" className="secondary-button" disabled={connect.isPending} onClick={() => { void close(); }}>取消</button>}<button className="settings-primary" disabled={connect.isPending}>{connect.isPending ? '正在连接并验证…' : authorization ? '我已完成登录' : '连接并验证'}</button></div>
     </form>}
-  </Modal>;
+  </>;
+  return inline ? <div className="connector-inline-form">{content}</div> : <Modal title={`${view.connection.status === 'connected' ? '更换账号 · ' : '连接 '}${label}`} className={`connector-form-dialog ${authorization ? 'connector-browser-dialog' : ''}`} dismissible={!connect.isPending} onClose={close}>{view.connection.status === 'connected' && <p className="connector-action-note">保存后旧账号的连接会被替换，使用规则保留。</p>}{content}</Modal>;
 }

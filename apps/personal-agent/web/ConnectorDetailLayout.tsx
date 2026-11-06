@@ -1,3 +1,4 @@
+import { ConnectorDetail, type ConnectorDetailAction } from "@blade-hq/agent-react/connectors";
 import type { PropsWithChildren } from 'react';
 import type { Connector } from '../server/connectors';
 
@@ -18,18 +19,6 @@ export function ConnectorIcon({ connector, large = false }: { connector: Connect
   return <span className={`connector-icon ${large ? 'large' : ''}`} style={{ background: `hsl(${hue} 25% 24%)`, color: `hsl(${hue} 65% 80%)` }} aria-hidden="true">{(connector.display_name || connector.name).slice(0, 1).toUpperCase()}</span>;
 }
 
-export function ConnectorDetailLayout({ connector, children, rulesCount, operationsCount }: PropsWithChildren<{ connector: Connector; rulesCount?: number | null; operationsCount?: number | null }>) {
-  // The managed Feishu surface owns its title, account summary and diagnostics.
-  // A second generic summary would push the authorization controls below the fold.
-  if (connector.name === 'connector.builtin.feishu') return <><div className="connector-detail-heading"><ConnectorIcon connector={connector} large /></div>{children}</>;
-  return <>
-    <div className="connector-detail-heading"><ConnectorIcon connector={connector} large /><h2>{connector.display_name || connector.name}</h2><p>{connector.description || '连接你的应用与服务。'}</p><span className={`connector-status ${connector.connection.status === 'connected' ? 'connected' : ''}`}>{connector.available ? connectorStatusLabel(connector.connection.status) : '暂不可用'}</span></div>
-    <h3 className="settings-group-title">连接信息</h3><div className="settings-surface">
-      <div className="settings-row"><strong>账号</strong><span>{connector.connection.account_label || '暂无账号信息'}</span></div>
-      <div className="settings-row"><strong>来源</strong><span>{connectorSourceLabel(connector.source)}</span></div>
-      <div className="settings-row"><strong>提供的操作</strong><span>{operationsCount ?? connector.operations} 项{rulesCount != null && ` · ${rulesCount} 条规则`}</span></div>
-      {connector.connection.verified_at && <div className="settings-row"><strong>最近验证</strong><span>{Number.isNaN(Date.parse(connector.connection.verified_at)) ? '暂无验证时间' : new Date(connector.connection.verified_at).toLocaleString('zh-CN')}</span></div>}
-    </div>
-    {children}
-  </>;
+export function ConnectorDetailLayout({ connector, children, actions }: PropsWithChildren<{ connector: Connector; actions?: ConnectorDetailAction[] }>) {
+  return <ConnectorDetail title={connector.display_name || connector.name} icon={<ConnectorIcon connector={connector} />} account={connector.connection.account_label} status={connector.available ? connector.connection.status === 'connected' ? 'connected' : connector.connection.status === 'disconnected' ? 'disconnected' : 'attention' : 'attention'} connected={false} actions={actions} connection={children} />;
 }

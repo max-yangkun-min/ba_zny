@@ -213,7 +213,12 @@ export interface ConnectorRuntimeDiagnostics {
 export interface ConnectorDiagnostics {
   connection: ConnectorAuthorization
   audit_events: ConnectorAuditEvent[]
-  runtime?: ConnectorRuntimeDiagnostics
+  runtime?: ConnectorRuntimeDiagnostics | {
+    /** Mailbox polling records use a different contract from Feishu channel events. */
+    last_sync_at_ms: number
+    next_retry_at_ms: number
+    consecutive_failures: number
+  }
 }
 
 export type ConnectorAuthorizationAction = "authorize" | "credentials" | "permissions" | "pause" | "resume" | "app" | "user" | "poll" | "finish" | "bind" | "cancel" | "check" | "remove"

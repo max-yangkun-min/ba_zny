@@ -35,6 +35,7 @@ export interface SessionPluginConfigDraft {
   remove: string[]
 }
 export interface SessionPluginConfigFormProps {
+  collapseHelp?: boolean
   config: SessionPluginConfigState
   submitting: boolean
   errors: SessionPluginConfigError[]
@@ -46,6 +47,7 @@ export interface SessionPluginConfigFormProps {
 }
 
 interface ConfigFormContext {
+  collapseHelp?: boolean
   initial: ConfigValues
   values: ConfigValues
   changeRoot: (values: ConfigValues) => void
@@ -202,7 +204,7 @@ function ConfigSchemaField(inputProps: FieldProps<unknown, RJSFSchema, ConfigFor
             清除已保存的值
           </button>
         ) : null}
-        {schema.description ? <p>{schema.description}</p> : null}
+        {schema.description ? context.collapseHelp ? <details><summary>如何获取</summary><p>{schema.description}</p></details> : <p>{schema.description}</p> : null}
         {context.errors
           .filter((error) => error.path === pointer)
           .map((error) => (
@@ -259,7 +261,7 @@ function ConfigFieldTemplate(props: FieldTemplateProps<unknown, RJSFSchema, Conf
           {props.label}
         </label>
       ) : null}
-      {props.displayLabel ? props.description : null}
+      {props.displayLabel && props.description ? props.registry.formContext.collapseHelp ? <details><summary>如何获取</summary>{props.description}</details> : props.description : null}
       {props.children}
       {props.help}
       {props.registry.formContext.errors
@@ -314,6 +316,7 @@ export function SessionPluginConfigForm({
   onCancel,
   submitLabel = "保存",
   submittingLabel = "保存中…",
+  collapseHelp = false,
 }: SessionPluginConfigFormProps) {
   const [initial] = useState(() => createConfigDraft(config))
   const [values, setValues] = useState(initial.values)
@@ -328,6 +331,7 @@ export function SessionPluginConfigForm({
     }
   }, [config.schema])
   const context = {
+    collapseHelp,
     retained: initial.retained,
     removed,
     errors,

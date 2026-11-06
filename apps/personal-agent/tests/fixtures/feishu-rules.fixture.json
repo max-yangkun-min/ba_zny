@@ -1,0 +1,721 @@
+{
+  "source": "SuperWork internal/feishu/metadata/operations.json @ 9b035abcfc416e202435baa89c804d6633885258; four-domain snapshot; BA feishuRuleGroups reaction split; BA-owned message_send/message_reply aliases from ba/internal/host/feishu/catalog.go",
+  "groups": [
+    {
+      "id": "feishu:calendar:delete",
+      "label": "日历删除",
+      "description": "使用此类飞书操作",
+      "default": "ask",
+      "current": "ask",
+      "category": "calendar",
+      "category_name": "日历",
+      "authorization": "authorized",
+      "tools": [
+        "calendar_calendars_delete",
+        "calendar_events_delete"
+      ],
+      "tool_details": [
+        {
+          "name": "calendar_calendars_delete",
+          "label": "删除日历"
+        },
+        {
+          "name": "calendar_events_delete",
+          "label": "删除日程"
+        }
+      ]
+    },
+    {
+      "id": "feishu:calendar:read",
+      "label": "日历查看",
+      "description": "使用此类飞书操作",
+      "default": "allow",
+      "current": "allow",
+      "category": "calendar",
+      "category_name": "日历",
+      "authorization": "authorized",
+      "tools": [
+        "calendar_calendars_get",
+        "calendar_calendars_list",
+        "calendar_calendars_primary",
+        "calendar_calendars_search",
+        "calendar_event_attendees_list",
+        "calendar_events_get",
+        "calendar_events_instance_view",
+        "calendar_events_search_event",
+        "calendar_events_share_info",
+        "calendar_freebusys_list"
+      ],
+      "tool_details": [
+        {
+          "name": "calendar_calendars_get",
+          "label": "查看日历"
+        },
+        {
+          "name": "calendar_calendars_list",
+          "label": "列出日历"
+        },
+        {
+          "name": "calendar_calendars_primary",
+          "label": "查看主日历日历"
+        },
+        {
+          "name": "calendar_calendars_search",
+          "label": "搜索日历"
+        },
+        {
+          "name": "calendar_event_attendees_list",
+          "label": "列出日程参与人"
+        },
+        {
+          "name": "calendar_events_get",
+          "label": "查看日程"
+        },
+        {
+          "name": "calendar_events_instance_view",
+          "label": "查看时间范围内的日程"
+        },
+        {
+          "name": "calendar_events_search_event",
+          "label": "搜索日程"
+        },
+        {
+          "name": "calendar_events_share_info",
+          "label": "查看分享信息日程"
+        },
+        {
+          "name": "calendar_freebusys_list",
+          "label": "列出忙闲信息"
+        }
+      ]
+    },
+    {
+      "id": "feishu:calendar:write",
+      "label": "日历修改",
+      "description": "使用此类飞书操作",
+      "default": "ask",
+      "current": "ask",
+      "category": "calendar",
+      "category_name": "日历",
+      "authorization": "authorized",
+      "tools": [
+        "calendar_calendars_create",
+        "calendar_calendars_patch",
+        "calendar_event_attendees_batch_delete",
+        "calendar_event_attendees_create",
+        "calendar_events_create",
+        "calendar_events_patch"
+      ],
+      "tool_details": [
+        {
+          "name": "calendar_calendars_create",
+          "label": "创建日历"
+        },
+        {
+          "name": "calendar_calendars_patch",
+          "label": "修改日历"
+        },
+        {
+          "name": "calendar_event_attendees_batch_delete",
+          "label": "批量删除日程参与人"
+        },
+        {
+          "name": "calendar_event_attendees_create",
+          "label": "创建日程参与人"
+        },
+        {
+          "name": "calendar_events_create",
+          "label": "创建日程"
+        },
+        {
+          "name": "calendar_events_patch",
+          "label": "修改日程"
+        }
+      ]
+    },
+    {
+      "id": "feishu:docs:delete",
+      "label": "文档与演示删除",
+      "description": "使用此类飞书操作",
+      "default": "ask",
+      "current": "ask",
+      "category": "docs",
+      "category_name": "文档与演示",
+      "authorization": "authorized",
+      "tools": [
+        "docs_blocks_delete",
+        "slides_xml_presentation_slide_delete"
+      ],
+      "tool_details": [
+        {
+          "name": "docs_blocks_delete",
+          "label": "删除文档内容块"
+        },
+        {
+          "name": "slides_xml_presentation_slide_delete",
+          "label": "删除幻灯片页面"
+        }
+      ]
+    },
+    {
+      "id": "feishu:docs:read",
+      "label": "文档与演示查看",
+      "description": "使用此类飞书操作",
+      "default": "allow",
+      "current": "allow",
+      "category": "docs",
+      "category_name": "文档与演示",
+      "authorization": "authorized",
+      "tools": [
+        "docs_blocks_get",
+        "docs_blocks_list",
+        "docs_documents_get",
+        "docs_documents_text",
+        "docs_search",
+        "mindnotes_nodes_list",
+        "slides_xml_presentation_history_list",
+        "slides_xml_presentation_history_revert_status",
+        "slides_xml_presentation_slide_get",
+        "slides_xml_presentation_slide_image_list",
+        "slides_xml_presentations_get"
+      ],
+      "tool_details": [
+        {
+          "name": "docs_blocks_get",
+          "label": "查看文档内容块"
+        },
+        {
+          "name": "docs_blocks_list",
+          "label": "读取文档结构"
+        },
+        {
+          "name": "docs_documents_get",
+          "label": "查看文档信息"
+        },
+        {
+          "name": "docs_documents_text",
+          "label": "读取文档正文"
+        },
+        {
+          "name": "docs_search",
+          "label": "搜索文档与知识库"
+        },
+        {
+          "name": "mindnotes_nodes_list",
+          "label": "列出思维笔记节点"
+        },
+        {
+          "name": "slides_xml_presentation_history_list",
+          "label": "列出幻灯片历史"
+        },
+        {
+          "name": "slides_xml_presentation_history_revert_status",
+          "label": "查询幻灯片恢复进度"
+        },
+        {
+          "name": "slides_xml_presentation_slide_get",
+          "label": "查看幻灯片页面"
+        },
+        {
+          "name": "slides_xml_presentation_slide_image_list",
+          "label": "列出幻灯片预览图"
+        },
+        {
+          "name": "slides_xml_presentations_get",
+          "label": "查看演示文稿"
+        }
+      ]
+    },
+    {
+      "id": "feishu:docs:write",
+      "label": "文档与演示修改",
+      "description": "使用此类飞书操作",
+      "default": "ask",
+      "current": "ask",
+      "category": "docs",
+      "category_name": "文档与演示",
+      "authorization": "authorized",
+      "tools": [
+        "docs_blocks_create",
+        "docs_blocks_update",
+        "docs_documents_create",
+        "mindnotes_nodes_create",
+        "slides_xml_presentation_history_revert",
+        "slides_xml_presentation_slide_create",
+        "slides_xml_presentation_slide_image_render",
+        "slides_xml_presentation_slide_replace",
+        "slides_xml_presentations_create"
+      ],
+      "tool_details": [
+        {
+          "name": "docs_blocks_create",
+          "label": "添加文档内容块"
+        },
+        {
+          "name": "docs_blocks_update",
+          "label": "批量修改文档内容块"
+        },
+        {
+          "name": "docs_documents_create",
+          "label": "创建飞书文档"
+        },
+        {
+          "name": "mindnotes_nodes_create",
+          "label": "创建思维笔记节点"
+        },
+        {
+          "name": "slides_xml_presentation_history_revert",
+          "label": "恢复幻灯片历史版本"
+        },
+        {
+          "name": "slides_xml_presentation_slide_create",
+          "label": "创建幻灯片页面"
+        },
+        {
+          "name": "slides_xml_presentation_slide_image_render",
+          "label": "生成幻灯片预览图"
+        },
+        {
+          "name": "slides_xml_presentation_slide_replace",
+          "label": "替换幻灯片页面"
+        },
+        {
+          "name": "slides_xml_presentations_create",
+          "label": "创建演示文稿"
+        }
+      ]
+    },
+    {
+      "id": "feishu:im:reactions",
+      "label": "表情回应",
+      "description": "使用此类飞书操作",
+      "default": "ask",
+      "current": "ask",
+      "category": "im",
+      "category_name": "消息与群组",
+      "authorization": "authorized",
+      "tools": [
+        "im_reactions_create",
+        "im_reactions_delete"
+      ],
+      "tool_details": [
+        {
+          "name": "im_reactions_create",
+          "label": "创建表情回应"
+        },
+        {
+          "name": "im_reactions_delete",
+          "label": "删除表情回应"
+        }
+      ]
+    },
+    {
+      "id": "feishu:im:send",
+      "label": "消息发送",
+      "description": "使用此类飞书操作",
+      "default": "ask",
+      "current": "ask",
+      "category": "im",
+      "category_name": "消息",
+      "authorization": "authorized",
+      "tools": [
+        "message_send",
+        "message_reply"
+      ],
+      "tool_details": [
+        {
+          "name": "message_send",
+          "label": "发送消息"
+        },
+        {
+          "name": "message_reply",
+          "label": "回复消息"
+        }
+      ]
+    },
+    {
+      "id": "feishu:messages:delete",
+      "label": "消息与群组删除",
+      "description": "使用此类飞书操作",
+      "default": "ask",
+      "current": "ask",
+      "category": "messages",
+      "category_name": "消息与群组",
+      "authorization": "authorized",
+      "tools": [
+        "im_chat_members_delete",
+        "im_messages_delete",
+        "im_pins_delete"
+      ],
+      "tool_details": [
+        {
+          "name": "im_chat_members_delete",
+          "label": "删除群成员"
+        },
+        {
+          "name": "im_messages_delete",
+          "label": "删除消息"
+        },
+        {
+          "name": "im_pins_delete",
+          "label": "删除置顶消息"
+        }
+      ]
+    },
+    {
+      "id": "feishu:messages:read",
+      "label": "消息与群组查看",
+      "description": "使用此类飞书操作",
+      "default": "allow",
+      "current": "allow",
+      "category": "messages",
+      "category_name": "消息与群组",
+      "authorization": "authorized",
+      "tools": [
+        "im_chat_members_bots",
+        "im_chat_members_get",
+        "im_chat_moderation_get",
+        "im_chats_get",
+        "im_files_folder",
+        "im_pins_list",
+        "im_reactions_batch_query",
+        "im_reactions_list"
+      ],
+      "tool_details": [
+        {
+          "name": "im_chat_members_bots",
+          "label": "列出机器人群成员"
+        },
+        {
+          "name": "im_chat_members_get",
+          "label": "查看群成员"
+        },
+        {
+          "name": "im_chat_moderation_get",
+          "label": "查看群发言权限"
+        },
+        {
+          "name": "im_chats_get",
+          "label": "查看群聊"
+        },
+        {
+          "name": "im_files_folder",
+          "label": "查看所在文件夹文件"
+        },
+        {
+          "name": "im_pins_list",
+          "label": "列出置顶消息"
+        },
+        {
+          "name": "im_reactions_batch_query",
+          "label": "批量查询表情回应"
+        },
+        {
+          "name": "im_reactions_list",
+          "label": "列出表情回应"
+        }
+      ]
+    },
+    {
+      "id": "feishu:messages:write",
+      "label": "消息与群组修改",
+      "description": "使用此类飞书操作",
+      "default": "ask",
+      "current": "ask",
+      "category": "messages",
+      "category_name": "消息与群组",
+      "authorization": "authorized",
+      "tools": [
+        "im_chat_managers_add_managers",
+        "im_chat_managers_delete_managers",
+        "im_chat_members_create",
+        "im_chat_moderation_update",
+        "im_chats_create",
+        "im_chats_link",
+        "im_chats_update",
+        "im_files_upload",
+        "im_images_upload",
+        "im_messages_create",
+        "im_messages_forward",
+        "im_messages_merge_forward",
+        "im_messages_patch",
+        "im_pins_create",
+        "im_threads_forward"
+      ],
+      "tool_details": [
+        {
+          "name": "im_chat_managers_add_managers",
+          "label": "添加管理员群管理员"
+        },
+        {
+          "name": "im_chat_managers_delete_managers",
+          "label": "移除管理员群管理员"
+        },
+        {
+          "name": "im_chat_members_create",
+          "label": "创建群成员"
+        },
+        {
+          "name": "im_chat_moderation_update",
+          "label": "更新群发言权限"
+        },
+        {
+          "name": "im_chats_create",
+          "label": "创建群聊"
+        },
+        {
+          "name": "im_chats_link",
+          "label": "获取链接群聊"
+        },
+        {
+          "name": "im_chats_update",
+          "label": "更新群聊"
+        },
+        {
+          "name": "im_files_upload",
+          "label": "上传机器人消息文件"
+        },
+        {
+          "name": "im_images_upload",
+          "label": "上传机器人图片"
+        },
+        {
+          "name": "im_messages_create",
+          "label": "发送机器人富文本或附件消息"
+        },
+        {
+          "name": "im_messages_forward",
+          "label": "转发消息"
+        },
+        {
+          "name": "im_messages_merge_forward",
+          "label": "合并转发消息"
+        },
+        {
+          "name": "im_messages_patch",
+          "label": "修改消息"
+        },
+        {
+          "name": "im_pins_create",
+          "label": "创建置顶消息"
+        },
+        {
+          "name": "im_threads_forward",
+          "label": "转发话题"
+        }
+      ]
+    },
+    {
+      "id": "feishu:tasks:delete",
+      "label": "任务删除",
+      "description": "使用此类飞书操作",
+      "default": "ask",
+      "current": "ask",
+      "category": "tasks",
+      "category_name": "任务",
+      "authorization": "authorized",
+      "tools": [
+        "task_sections_delete",
+        "task_tasklists_delete",
+        "task_tasks_delete"
+      ],
+      "tool_details": [
+        {
+          "name": "task_sections_delete",
+          "label": "删除任务分组"
+        },
+        {
+          "name": "task_tasklists_delete",
+          "label": "删除任务清单"
+        },
+        {
+          "name": "task_tasks_delete",
+          "label": "删除任务"
+        }
+      ]
+    },
+    {
+      "id": "feishu:tasks:read",
+      "label": "任务查看",
+      "description": "使用此类飞书操作",
+      "default": "allow",
+      "current": "allow",
+      "category": "tasks",
+      "category_name": "任务",
+      "authorization": "authorized",
+      "tools": [
+        "task_custom_fields_get",
+        "task_custom_fields_list",
+        "task_sections_get",
+        "task_sections_list",
+        "task_sections_tasks",
+        "task_subtasks_list",
+        "task_tasklists_get",
+        "task_tasklists_list",
+        "task_tasklists_tasks",
+        "task_tasks_get",
+        "task_tasks_list"
+      ],
+      "tool_details": [
+        {
+          "name": "task_custom_fields_get",
+          "label": "查看任务自定义字段"
+        },
+        {
+          "name": "task_custom_fields_list",
+          "label": "列出任务自定义字段"
+        },
+        {
+          "name": "task_sections_get",
+          "label": "查看任务分组"
+        },
+        {
+          "name": "task_sections_list",
+          "label": "列出任务分组"
+        },
+        {
+          "name": "task_sections_tasks",
+          "label": "列出任务任务分组"
+        },
+        {
+          "name": "task_subtasks_list",
+          "label": "列出子任务"
+        },
+        {
+          "name": "task_tasklists_get",
+          "label": "查看任务清单"
+        },
+        {
+          "name": "task_tasklists_list",
+          "label": "列出任务清单"
+        },
+        {
+          "name": "task_tasklists_tasks",
+          "label": "列出任务任务清单"
+        },
+        {
+          "name": "task_tasks_get",
+          "label": "查看任务"
+        },
+        {
+          "name": "task_tasks_list",
+          "label": "列出任务"
+        }
+      ]
+    },
+    {
+      "id": "feishu:tasks:write",
+      "label": "任务修改",
+      "description": "使用此类飞书操作",
+      "default": "ask",
+      "current": "ask",
+      "category": "tasks",
+      "category_name": "任务",
+      "authorization": "authorized",
+      "tools": [
+        "task_agent_register_agent",
+        "task_agent_task_step_info_append_task_steps",
+        "task_agent_update_agent_profile",
+        "task_custom_field_options_create",
+        "task_custom_field_options_patch",
+        "task_custom_fields_add",
+        "task_custom_fields_create",
+        "task_custom_fields_patch",
+        "task_custom_fields_remove",
+        "task_members_add",
+        "task_members_remove",
+        "task_sections_create",
+        "task_sections_patch",
+        "task_subtasks_create",
+        "task_tasklists_add_members",
+        "task_tasklists_create",
+        "task_tasklists_patch",
+        "task_tasklists_remove_members",
+        "task_tasks_create",
+        "task_tasks_patch"
+      ],
+      "tool_details": [
+        {
+          "name": "task_agent_register_agent",
+          "label": "注册执行助手任务执行助手"
+        },
+        {
+          "name": "task_agent_task_step_info_append_task_steps",
+          "label": "补充执行步骤任务执行步骤"
+        },
+        {
+          "name": "task_agent_update_agent_profile",
+          "label": "更新执行助手资料任务执行助手"
+        },
+        {
+          "name": "task_custom_field_options_create",
+          "label": "创建任务自定义选项"
+        },
+        {
+          "name": "task_custom_field_options_patch",
+          "label": "修改任务自定义选项"
+        },
+        {
+          "name": "task_custom_fields_add",
+          "label": "添加任务自定义字段"
+        },
+        {
+          "name": "task_custom_fields_create",
+          "label": "创建任务自定义字段"
+        },
+        {
+          "name": "task_custom_fields_patch",
+          "label": "修改任务自定义字段"
+        },
+        {
+          "name": "task_custom_fields_remove",
+          "label": "移除任务自定义字段"
+        },
+        {
+          "name": "task_members_add",
+          "label": "添加任务成员"
+        },
+        {
+          "name": "task_members_remove",
+          "label": "移除任务成员"
+        },
+        {
+          "name": "task_sections_create",
+          "label": "创建任务分组"
+        },
+        {
+          "name": "task_sections_patch",
+          "label": "修改任务分组"
+        },
+        {
+          "name": "task_subtasks_create",
+          "label": "创建子任务"
+        },
+        {
+          "name": "task_tasklists_add_members",
+          "label": "添加成员任务清单"
+        },
+        {
+          "name": "task_tasklists_create",
+          "label": "创建任务清单"
+        },
+        {
+          "name": "task_tasklists_patch",
+          "label": "修改任务清单"
+        },
+        {
+          "name": "task_tasklists_remove_members",
+          "label": "移除成员任务清单"
+        },
+        {
+          "name": "task_tasks_create",
+          "label": "创建任务"
+        },
+        {
+          "name": "task_tasks_patch",
+          "label": "修改任务"
+        }
+      ]
+    }
+  ]
+}

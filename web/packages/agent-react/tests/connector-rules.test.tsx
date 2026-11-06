@@ -21,7 +21,7 @@ describe("connector usage rules",() => {
  it("filters by business category and resets the entire connector to defaults",async () => {
   const update=vi.fn().mockResolvedValue(initial)
   render(<ConnectorRulesPanel read={async () => initial} update={update} />)
-  await screen.findByText("未授权 · 用到时扫码")
+  await screen.findByText("用到时授权")
   fireEvent.click(screen.getByRole("button",{name:"日历"}))
   expect(screen.queryByRole("radio",{name:"发送消息：关"})).toBeNull()
   expect(screen.getByRole("radio",{name:"查看日程：关"})).toBeTruthy()
@@ -60,4 +60,46 @@ describe("connector usage rules",() => {
   expect(count).toHaveBeenCalledTimes(calls)
  })
 
+})
+
+it("详情默认显示第一个业务分类，并允许查看全部分类", async () => {
+  render(<ConnectorRulesPanel compact read={async () => initial} update={vi.fn()} />)
+  await screen.findByRole("radio", { name: "发送消息：问我" })
+  expect(screen.queryByRole("radio", { name: "查看日程：关" })).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "全部" }))
+  expect(screen.getByRole("radio", { name: "查看日程：关" })).toBeTruthy()
+})
+
+it("真实目录中的四个业务分类可切换，表情回应归入同名消息分类", async () => {
+  const fixture = await import("../../../../apps/personal-agent/tests/fixtures/feishu-rules.fixture.json")
+  const rules = { groups: fixture.groups } as ConnectorRules
+  render(<ConnectorRulesPanel compact read={async () => rules} update={vi.fn()} />)
+  await screen.findByRole("button", { name: "消息与群组" })
+  expect(screen.getAllByRole("button", { name: "消息与群组" })).toHaveLength(1)
+  for (const [category, label] of [["消息与群组", "表情回应"], ["日历", "查看"], ["文档与演示", "查看"], ["任务", "查看"]]) {
+    fireEvent.click(screen.getByRole("button", { name: category }))
+    expect(screen.getByRole("radio", { name: `${label}：问我` })).toBeTruthy()
+    if (category !== "消息与群组") expect(screen.queryByRole("radio", { name: "表情回应：问我" })).toBeNull()
+  }
+})
+
+it("飞书按效果展示说明，全部分类补充分类名，保存仍使用原规则ID", async () => {
+  const fixture = await import("../../../../apps/personal-agent/tests/fixtures/feishu-rules.fixture.json")
+  const rules = { groups: fixture.groups } as ConnectorRules
+  const update = vi.fn(async () => rules)
+  render(<ConnectorRulesPanel compact read={async () => rules} update={update} />)
+  await screen.findByRole("radio", { name: "查看：放行" })
+  expect(screen.queryByText("日历查看")).toBeNull()
+  expect(screen.queryByText("使用此类飞书操作")).toBeNull()
+  expect(screen.getByText("只读取，不改动任何内容")).toBeTruthy()
+  expect(screen.getByText("新建或修改内容")).toBeTruthy()
+  expect(screen.getByText("删除后可能无法恢复")).toBeTruthy()
+  fireEvent.click(screen.getByRole("radio", { name: "创建和修改：关" }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith({ "feishu:calendar:write": "off" }))
+  fireEvent.click(screen.getByRole("button", { name: "消息与群组" }))
+  expect(screen.getByText("以机器人身份对外发送，发出后无法撤回")).toBeTruthy()
+  expect(screen.getByText("给消息加或撤回表情")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "全部" }))
+  expect(screen.getByRole("radio", { name: "日历 · 查看：放行" })).toBeTruthy()
+  expect(screen.getByRole("radio", { name: "任务 · 创建和修改：问我" })).toBeTruthy()
 })

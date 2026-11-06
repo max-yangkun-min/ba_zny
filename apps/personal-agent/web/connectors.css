@@ -100,3 +100,18 @@
 .pa-connector-rules .connector-rule-modes { background:var(--settings-input); }
 .pa-connector-rules .connector-rule-toggle[data-state="on"] { background:var(--settings-hover); }
 body:has(.mod-workspace[data-theme="light"]) .pa-connector-rules { --color-accent:#3478bf; --settings-success:#2f8f62; --settings-warn:#a8671c; --settings-danger:#c4414b; }
+
+/* Shared details use the existing PA palette and keep the compact heading size. */
+.settings-dialog .connector-detail h2 { margin:0; font-size:17px; font-weight:600; }
+.connector-detail { --settings-warn:#ddb37d; }
+.connector-inline-form .reset-actions { justify-content:flex-start; }
+.connector-inline-form .connector-form-field details { margin-top:8px; font-size:12px; color:var(--color-muted); }
+.connector-inline-form .connector-form-field summary { cursor:pointer; min-height:32px; }
+body:has(.mod-workspace[data-theme="light"]) .connector-detail { --settings-success:#2f8f62; --settings-warn:#a8671c; --settings-danger:#c4414b; }
+
+body:has(.mod-workspace[data-theme="light"]) :is([data-connector-overlay],.managed-mail-connection) {
+  --color-panel:#fff; --color-copy:#202b3b; --color-muted:#657084; --color-line:#dce1e7;
+  --background:0 0% 100%; --foreground:222 25% 16%; --popover:0 0% 100%; --popover-foreground:222 25% 16%;
+  --muted:210 22% 96%; --muted-foreground:215 13% 44%; --border:213 19% 88%; --primary:210 56% 48%; --primary-foreground:0 0% 100%;
+  --settings-success:#2f8f62; --settings-warn:#a8671c; --settings-danger:#c4414b;
+}

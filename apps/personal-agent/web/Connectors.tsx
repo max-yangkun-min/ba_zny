@@ -1,7 +1,7 @@
 import { ConnectorGuideAction } from './ConnectorGuideAction';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Check, ChevronRight, Database, Grid2X2, Link2, LoaderCircle, LogOut, RefreshCw, Search, Settings as SettingsIcon, X } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, ChevronRight, Grid2X2, Link2, LoaderCircle, RefreshCw, Search, X } from 'lucide-react';
 import { api } from './api';
 import './connectors.css';
 import { ConnectorConnection } from './ConnectorConnection';
@@ -9,7 +9,7 @@ import { ConnectorDetailLayout, ConnectorIcon, connectorSourceLabel as sourceLab
 import { ConnectorRulesPanel } from '@blade-hq/agent-react/connectors';
 import type { Connector } from '../server/connectors';
 
-export function Connectors({ initialConnectorName = null }: { initialConnectorName?: string | null } = {}) {
+export function Connectors({ initialConnectorName = null, onOpenPush, onOpenRules }: { initialConnectorName?: string | null; onOpenPush?: () => void; onOpenRules?: () => void } = {}) {
   const cache = useQueryClient();
   const catalog = useQuery({ queryKey: ['connectors'], queryFn: () => api.connectors.query(), retry: false, staleTime: 0 });
   const [query, setQuery] = useState('');
@@ -26,10 +26,7 @@ export function Connectors({ initialConnectorName = null }: { initialConnectorNa
   return <section className="connector-settings">
     {selected ? <>
       <button ref={back} className="settings-back" onClick={() => setSelectedName(null)}><ArrowLeft size={18} />连接器</button>
-      <ConnectorDetails key={selected.name} connector={selected} refresh={rulesRefresh}>
-      {!selected.available ? <p role="status">{selected.source === 'personal' ? '此连接器暂不可用，可以删除后重新创建。' : '此连接器暂不可用，请联系管理员检查。'}</p> : <ConnectorConnection key={selected.name} name={selected.name} label={selected.display_name || selected.name} initialPage={selected.name === initialConnectorName ? 'manage' : undefined} onChanged={async () => {await catalog.refetch();setRulesRefresh(value => value+1)}} />}
-      {selected.source === 'personal' && <DeleteConnector key={selected.name} connector={selected} onDeleted={async () => { cache.removeQueries({ queryKey: ['connector', selected.name], exact: true }); setSelectedName(null); await catalog.refetch(); }} />}
-      </ConnectorDetails>
+      <ConnectorDetails key={selected.name} connector={selected} refresh={rulesRefresh} onOpenPush={onOpenPush} onOpenRules={onOpenRules} onChanged={async () => { await catalog.refetch(); setRulesRefresh(value => value + 1); }} onDeleted={async () => { cache.removeQueries({ queryKey: ['connector', selected.name], exact: true }); setSelectedName(null); await catalog.refetch(); }} />
     </> : <>
       <p className="settings-hint">连接你使用的应用与服务。</p>
       <div className="connector-toolbar"><label className="connector-search"><Search size={19} /><input aria-label="搜索连接器" placeholder="搜索连接器" value={query} onChange={e => setQuery(e.target.value)} />{query && <button aria-label="清除搜索" onClick={() => setQuery('')}><X size={16} /></button>}</label><button className="connector-refresh" aria-label="刷新连接器" disabled={catalog.isFetching} onClick={() => { void catalog.refetch(); }}><RefreshCw size={18} className={catalog.isFetching ? 'spin' : ''} /></button></div>
@@ -43,29 +40,24 @@ export function Connectors({ initialConnectorName = null }: { initialConnectorNa
   </section>;
 }
 
-function DeleteConnector({ connector, onDeleted }: { connector: Connector; onDeleted: () => Promise<unknown> }) {
-  const [confirm, setConfirm] = useState(false);
-  const removable = connector.connection.status === 'disconnected';
-  const deletion = useMutation({ mutationFn: () => api.deleteConnector.mutate({ name: connector.name }), onSuccess: onDeleted });
-  return <div className="connector-manage">
-    {deletion.error && <p className="error" role="alert">{deletion.error.message}</p>}
-    {confirm ? <div className="connector-disconnect-confirm"><p>删除“{connector.display_name || connector.name}”？删除后它将从你的连接器列表移除，需要重新创建才能使用。</p><div>
-      <button className="secondary-button" disabled={deletion.isPending} onClick={() => { setConfirm(false); deletion.reset(); }}>取消</button>
-      <button className="settings-danger" disabled={!removable || deletion.isPending} onClick={() => deletion.mutate()}>{deletion.isPending ? '正在删除…' : '确认删除'}</button>
-    </div></div> : <><button className="settings-danger" disabled={!removable} onClick={() => { deletion.reset(); setConfirm(true); }}>删除连接器</button>{!removable && <p className="connector-action-note">请先断开连接，再删除连接器。</p>}</>}
-  </div>;
-}
-
-function ConnectorDetails({connector,children,refresh}: React.PropsWithChildren<{connector:Connector;refresh:number}>) {
- const [count,setCount]=useState<number | null>(null);
- const [operations,setOperations]=useState<number | null>(null);
- const counts=useCallback((groups:number,tools?:number) => {setCount(groups);setOperations(tools ?? null);},[]);
+function ConnectorDetails({connector,refresh,onOpenPush,onOpenRules,onChanged,onDeleted}: {connector:Connector;refresh:number;onOpenPush?:()=>void;onOpenRules?:()=>void;onChanged:()=>Promise<void>;onDeleted:()=>Promise<void>}) {
  const read=useCallback(() => api.connectorRules.query({name:connector.name}),[connector.name]);
  const update=useCallback((set: Parameters<typeof api.updateConnectorRules.mutate>[0]['set']) => api.updateConnectorRules.mutate({name:connector.name,set}),[connector.name]);
- return <ConnectorDetailLayout connector={connector} rulesCount={count} operationsCount={operations}>
-   {children}
-   {connector.name === 'connector.builtin.feishu' && <div className="rules-source-heading"><span>助手偏好</span><ConnectorGuideAction name={connector.name} /></div>}
-   {connector.name==='connector.builtin.feishu' && count!=null && <p className="settings-footnote">提供的操作 {operations ?? connector.operations} 项 · {count} 条规则</p>}
-   {connector.available && <ConnectorRulesPanel key={connector.name} read={read} update={update} onCountChange={counts} refresh={refresh} className="pa-connector-rules" />}
- </ConnectorDetailLayout>;
+ const actions=connector.source==='personal' ? [{id:'delete',description:'从连接器列表中移除，需要时重新创建',label:'删除连接器',danger:true,disabled:connector.available && connector.connection.status!=='disconnected',confirmation:{title:`删除${connector.display_name || connector.name}？`,description:'删除后将从连接器列表中移除，需要重新创建才能使用。请先断开连接。'},run:async()=>{await api.deleteConnector.mutate({name:connector.name});await onDeleted();}}] : [];
+ if (!connector.available) return <ConnectorDetailLayout connector={connector} actions={actions}><p>此连接器暂不可用，请联系管理员检查；个人连接器可以删除后重新创建。</p></ConnectorDetailLayout>;
+ return <ConnectorConnection name={connector.name} label={connector.display_name || connector.name} onChanged={onChanged} detail={{ title: connector.display_name || connector.name, icon: <ConnectorIcon connector={connector} />, rules: <ConnectorRulesPanel compact key={connector.name} read={read} update={update} refresh={refresh} className="pa-connector-rules" />, preferences: connector.name==='connector.builtin.feishu' ? <ConnectorPreferences name={connector.name} onOpenRules={onOpenRules} /> : undefined, onOpenPush, actions }} />;
+}
+
+function ConnectorPreferences({name,onOpenRules}: {name:string;onOpenRules?:()=>void}) {
+ const rules=useQuery({queryKey:['rules'],queryFn:()=>api.rules.query()});
+ const items=rules.data?.rules.filter(rule=>rule.source===name) ?? [];
+ return <div className="space-y-4">
+  {rules.isPending ? <p role="status">正在读取助手偏好…</p> : rules.error ? <p role="alert">偏好暂时无法读取。<button type="button" onClick={()=>void rules.refetch()}>重试</button></p> : items.length ? <div className="settings-surface">{items.map(rule => {
+   const separator = rule.text.search(/[:：]/);
+   return <div key={rule.id} className="border-t border-[var(--settings-line)] py-4 first:border-t-0 first:pt-0 last:pb-0">{separator < 0 ? <p className="m-0 break-words leading-6">{rule.text}</p> : <dl className="m-0 grid grid-cols-[96px_minmax(0,1fr)] gap-4"><dt className="break-words text-xs leading-6 text-[var(--color-muted)]">{rule.text.slice(0, separator).trim()}</dt><dd className="m-0 break-words leading-6">{rule.text.slice(separator + 1).trim()}</dd></dl>}</div>;
+  })}</div> : <p className="settings-hint">还没有飞书偏好，可以跟助手一起设置。</p>}
+  <p className="settings-hint">这些是规则，可以在「规则」页修改或删除；也可以跟助手重新设置。</p>
+  {rules.data?.guideError && <p role="alert">{rules.data.guideError}</p>}
+  <div className="flex flex-wrap items-center gap-4"><ConnectorGuideAction name={name} />{onOpenRules && <button type="button" className="settings-link" onClick={onOpenRules}>在「规则」里查看全部</button>}</div>
+ </div>;
 }
