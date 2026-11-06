@@ -50,9 +50,20 @@ func managedConnectorRules(broker *managedconnectors.Broker) func(context.Contex
 		return nil
 	}
 	return func(ctx context.Context, org, user string) ([]sessionmcp.ConnectorRule, error) {
-		_, state, err := broker.Read(ctx, pluginconfig.Identity{OrgID: org, UserID: user})
+		id := pluginconfig.Identity{OrgID: org, UserID: user}
+		_, state, err := broker.Read(ctx, id)
 		if err != nil {
 			return nil, err
+		}
+		// Existing bindings can have capability routing without the newer rule
+		// directory. Refresh it once through the normal persisted SW view.
+		if len(state.OperationRoutes) == 0 && state.ConnectionID != "" {
+			if _, err := broker.View(ctx, id, ""); err != nil {
+				return nil, err
+			}
+			if _, state, err = broker.Read(ctx, id); err != nil {
+				return nil, err
+			}
 		}
 		return feishuRuleGroups(state.OperationRoutes)
 	}

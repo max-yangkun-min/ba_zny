@@ -45,7 +45,7 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	var calls, revision atomic.Int32
+	var calls, revision, viewCalls atomic.Int32
 	revision.Store(1)
 	remoteMCP := mcp.NewServer(&mcp.Implementation{Name: "SW", Version: "1"}, nil)
 	add := func(name string) {
@@ -74,6 +74,7 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 			mcpHTTP.ServeHTTP(w, r)
 			return
 		}
+		viewCalls.Add(1)
 		operations := []any{map[string]any{"id": "docs_get", "tool_name": "docs_get", "capability_id": "docs_get", "category": "docs", "category_name": "文档", "effect": "read", "name": "读取文档"}, map[string]any{"id": "message_send", "tool_name": "message_send", "capability_id": "bot_send", "category": "im", "category_name": "消息", "effect": "send"}}
 		if revision.Load() > 1 {
 			operations = append(operations, map[string]any{"id": "docs_search", "tool_name": "docs_search", "capability_id": "docs_search", "category": "docs", "category_name": "文档", "effect": "read"})
@@ -93,6 +94,17 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 			t.Fatal(err)
 		}
 	}
+	// Existing deployed bindings predate the rule-routing directory, while their
+	// selected capabilities and operation -> capability mapping are already saved.
+	connectionBefore, legacy, err := broker.Read(ctx, id)
+	if err != nil || len(legacy.OperationCapabilities) == 0 {
+		t.Fatal("invalid legacy fixture", legacy, err)
+	}
+	legacy.OperationRoutes = nil
+	if err := broker.Save(ctx, id, connectionBefore, legacy, legacy.AccountLabel); err != nil {
+		t.Fatal(err)
+	}
+	beforeRefresh := viewCalls.Load()
 	d := sessionmcp.NewDispatcher(store, sessionmcp.HTTPConnector)
 	defer d.Close()
 	identity := sessionmcp.Identity{UserID: "alice", SessionID: "one"}
@@ -100,6 +112,16 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 	admitted, err := store.Admit(ctx, identity, source, sessionmcp.AgentPurpose)
 	if err != nil || !admitted.ExpandedToolCatalog {
 		t.Fatal("managed catalog budget not bound by trusted admission", admitted, err)
+	}
+	_, refreshed, err := broker.Read(ctx, id)
+	if err != nil || len(refreshed.OperationRoutes) == 0 || viewCalls.Load() != beforeRefresh+1 {
+		t.Fatal("legacy directory was not fetched and persisted once", refreshed, viewCalls.Load(), err)
+	}
+	if !slices.Equal(refreshed.Capabilities, legacy.Capabilities) || refreshed.Enabled != legacy.Enabled {
+		t.Fatal("directory repair changed execution selection", refreshed)
+	}
+	if _, err := store.Admit(ctx, identity, source, sessionmcp.AgentPurpose); err != nil || viewCalls.Load() != beforeRefresh+1 {
+		t.Fatal("complete directory should not need another SW request", err, viewCalls.Load())
 	}
 	direct, err := store.SessionTools(ctx, identity)
 	if err != nil || len(direct.Tools) != 0 || len(direct.ToolNames) != 0 {
