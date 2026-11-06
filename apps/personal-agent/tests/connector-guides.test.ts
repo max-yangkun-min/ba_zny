@@ -130,7 +130,8 @@ for(const reaction of ['yes','no','skip',undefined] as const) test(`完成工具
     const main=s.store.main('alice');s.store.run('UPDATE conversations SET ba_id=? WHERE id=?','ba-main',main.id);
     const conversation=s.store.conversation(main.id)!;
     const writes:unknown[]=[];let fail=true;
-    engine.blade.client=()=>({connectors:{updateRules:async(name:string,set:unknown)=>{assert.equal(name,FEISHU);if(fail)throw new Error('暂时不可用');writes.push(set);return {groups:[]};}}} as unknown as BladeClient);
+    const token=s.store.ensureManagedPushToken('alice','guide-sw',FEISHU,'feishu');s.store.markManagedPushBound('alice','guide-sw',token.id);let ack=reaction==='no';
+    engine.blade.client=()=>({connectors:{updateRules:async()=>{throw new Error('must not change reaction tool rules')},authorization:async()=>({phase:'ready',connection_id:'guide-sw',connected:true,delivery_bound:true,subscription_state:'enabled'}),pushSettings:async()=>({available:true,connection_id:'guide-sw',items:[],ack_reaction:ack,ack_reaction_available:false}),setPushSettings:async(name:string,set:any)=>{assert.equal(name,FEISHU);if(fail)throw new Error('暂时不可用');writes.push(set);ack=set.ack_reaction;return {available:true,connection_id:'guide-sw',items:[],ack_reaction:ack,ack_reaction_available:false};}}} as unknown as BladeClient);
     const tools=new Map(conversationTools(engine,conversation).map(tool=>[tool.name,tool]));
     const source=toolSource(s.store,main.id);
     const call=(name:string,input:Record<string,unknown>)=>tools.get(name)!.handler(input as never,{sessionId:'ba-main',...source,signal:new AbortController().signal} as never);
@@ -146,7 +147,7 @@ for(const reaction of ['yes','no','skip',undefined] as const) test(`完成工具
     const result=await call('complete_connector_guide',input);assert.ok(!result.isError,JSON.stringify(result));
     assert.equal(connectorGuide(s.store,'alice')?.pending_id,null);
     assert.deepEqual(await call('complete_connector_guide',input),result);
-    assert.deepEqual(writes,reaction==='yes'?[{'feishu:im:reactions':'allow'}]:reaction==='no'?[{'feishu:im:reactions':'ask'}]:[]);
+    assert.deepEqual(writes,reaction==='yes'?[{ack_reaction:true}]:reaction==='no'?[{ack_reaction:false}]:[]);
     guide=restartConnectorGuide(s.store,'alice',FEISHU);
     assert.notEqual(guide.pending_id,input.guideId);
     const updated=await call('update_rule',{requestId:'update-feishu-rule',ruleId:rule.id,text:'正式回复'});assert.ok(!updated.isError);

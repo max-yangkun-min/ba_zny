@@ -235,6 +235,28 @@ export interface ConnectorArtifact {
   download_path: string
 }
 
+/** SW owns the available presets and deadlines; a deadline does not confirm delivery. */
+export interface ConnectorPushSettings {
+  connection_id: string
+  items: ConnectorPushSetting[]
+  /** Feishu bot messages only. Saved preference; SW reacts as the bot before forwarding. */
+  ack_reaction?: boolean
+  /** Read-only bot reaction capability; false does not prevent saving the preference. */
+  ack_reaction_available?: boolean
+}
+/** Unavailable is a normal deployment/binding capability result, not a service failure. */
+export type ConnectorPushSettingsResult =
+  | (ConnectorPushSettings & { available: true })
+  | { available: false; reason: string }
+
+export interface ConnectorPushSetting {
+  id: string
+  description: string
+  default: string
+  value: string
+  options: { value: string; label: string; interval_seconds?: number }[]
+  next_push_at: number | null
+}
 export type ConnectorRuleValue = "allow" | "ask" | "off"
 export interface ConnectorRuleGroup {
  id: string
@@ -277,6 +299,17 @@ export class ConnectorsResource {
   /** Fetch a private artifact through BA authentication; no SW PAT or public URL is exposed. */
   downloadFile(name: string, artifactId: string): Promise<Blob> {
     return this.client.blob("GET", `/api/connectors/${encodeURIComponent(name)}/files/${encodeURIComponent(artifactId)}`)
+  }
+
+  pushSettings(name: string, init?: RequestInit): Promise<ConnectorPushSettingsResult> {
+    return this.client.jsonFromInit(`/api/connectors/${encodeURIComponent(name)}/push-settings`, { ...init, method: "GET" })
+  }
+
+  setPushSettings(name: string, changes: Record<string, string | boolean>, init?: RequestInit & { expectedConnectionId?: string }): Promise<ConnectorPushSettingsResult> {
+    const query = init?.expectedConnectionId ? `?expected_connection_id=${encodeURIComponent(init.expectedConnectionId)}` : ""
+    return this.client.jsonFromInit(`/api/connectors/${encodeURIComponent(name)}/push-settings${query}`, {
+      ...init, method: "PUT", body: JSON.stringify(changes),
+    })
   }
 
   authorization(name: string, init?: RequestInit): Promise<ConnectorAuthorization> {

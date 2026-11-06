@@ -611,9 +611,10 @@ describe("connector management detail", () => {
   it("shows PA preferences and push controls without making a second authorization read", async () => {
     const read = vi.fn(async () => view({ capabilities: [bot], selected_capabilities: [bot.id], subscription_state: "paused" }))
     const perform = vi.fn(async (action: string) => view({ subscription_state: action === "resume" ? "enabled" : "paused" }))
-    render(<DeviceConnection read={read} act={perform} onChanged={async () => {}} bindDelivery detail={{ title: "飞书", rules: <p>规则内容</p>, preferences: <p>来自原规则的偏好</p> }} />)
+    render(<DeviceConnection read={read} act={perform} onChanged={async () => {}} bindDelivery detail={{ title: "飞书", rules: <p>规则内容</p>, preferences: <p>来自原规则的偏好</p>, pushFrequency: <p>宿主提供的推送频率</p> }} />)
     await screen.findByText("规则内容")
     fireEvent.mouseDown(screen.getByRole("tab", { name: "消息推送" }), { button: 0, ctrlKey: false })
+    expect(screen.getByText("宿主提供的推送频率")).toBeTruthy()
     const push = screen.getByRole("switch", { name: "向助手推送" })
     expect(push.getAttribute("aria-checked")).toBe("false")
     await act(async () => { fireEvent.click(push) })

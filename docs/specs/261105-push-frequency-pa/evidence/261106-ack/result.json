@@ -1,0 +1,68 @@
+{
+  "result": "passed",
+  "scope": "production UI + local PA HTTP/storage/tool, simulated BA/SW; no real runner/SW acceptance",
+  "writes": 9,
+  "presets": {
+    "connector.builtin.feishu": {
+      "personal": [
+        "realtime",
+        "5m",
+        "30m"
+      ],
+      "group_digest": [
+        "30m",
+        "1h",
+        "1d",
+        "off"
+      ]
+    },
+    "connector.builtin.qq-mail": {
+      "new_mail": [
+        "realtime",
+        "15m",
+        "1h"
+      ],
+      "bulk_digest": [
+        "5m",
+        "1h",
+        "1d",
+        "off"
+      ]
+    },
+    "connector.builtin.netease-mail": {
+      "new_mail": [
+        "realtime",
+        "15m",
+        "1h"
+      ],
+      "bulk_digest": [
+        "5m",
+        "1h",
+        "1d",
+        "off"
+      ]
+    }
+  },
+  "checks": [
+    "gateway ack switch only for Feishu",
+    "ack preference saves without grant",
+    "ack refresh and failed rollback",
+    "visible switch styling",
+    "three managed connectors",
+    "complete SW contract presets including mail 1h",
+    "server-supplied options",
+    "realtime has no digest deadline",
+    "save/readback",
+    "saving disables controls",
+    "refresh",
+    "main tool and SSE",
+    "failure retains old value",
+    "keyboard",
+    "off",
+    "paused",
+    "mobile",
+    "unavailable hides frequency"
+  ],
+  "browserErrors": [],
+  "externalRequests": []
+}

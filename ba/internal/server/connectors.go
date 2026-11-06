@@ -103,6 +103,14 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
+	if strings.HasSuffix(r.URL.Path, "/push-settings") {
+		subject := ""
+		if claims != nil {
+			subject = claims.Sub
+		}
+		h.pushSettings(w, r, id, subject)
+		return
+	}
 	if strings.HasSuffix(r.URL.Path, "/rules") {
 		h.rules(w, r, id, name)
 		return

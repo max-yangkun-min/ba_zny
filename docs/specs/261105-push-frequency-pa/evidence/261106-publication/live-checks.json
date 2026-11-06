@@ -1,0 +1,152 @@
+[
+  {
+    "scope": "local isolated PA real HTTP/SQLite and live 78 BA/runner; original main untouched",
+    "results": [
+      {
+        "requestId": "faa052db-d735-4bdc-bbc1-fe167e29217e",
+        "input": "31加12是多少？",
+        "sessionId": "2026-1106-0659-qe8bdyyb",
+        "commandId": "0f38641f-da77-4dfc-8697-b1f48db521c7",
+        "run": {
+          "command_id": "0f38641f-da77-4dfc-8697-b1f48db521c7",
+          "request_id": "4d0ea763-8e94-4ff6-ac94-69e2e7194a13",
+          "execution_id": "ex_2bb3d7714652",
+          "status": "completed",
+          "output": "31 + 12 = **43**"
+        },
+        "publication_count": 1,
+        "tools": [
+          {
+            "log_seq": 26,
+            "name": "mcp_personal-assistant__record_activity"
+          },
+          {
+            "log_seq": 31,
+            "name": "mcp_personal-assistant__send_user_message"
+          }
+        ]
+      },
+      {
+        "requestId": "0e4183c0-e42c-4c26-898d-47d75d8b6016",
+        "input": "另外，7加8是多少？",
+        "sessionId": "2026-1106-0659-qe8bdyyb",
+        "commandId": "9eda06ac-ccd4-4a8e-89c5-3c5db2420f23",
+        "run": {
+          "command_id": "9eda06ac-ccd4-4a8e-89c5-3c5db2420f23",
+          "request_id": "d228e238-3998-40ce-9bcc-80382515256f",
+          "execution_id": "ex_2b889c386440",
+          "status": "completed",
+          "output": "7 + 8 = **15**"
+        },
+        "publication_count": 1,
+        "tools": [
+          {
+            "log_seq": 46,
+            "name": "mcp_personal-assistant__record_activity"
+          },
+          {
+            "log_seq": 51,
+            "name": "mcp_personal-assistant__send_user_message"
+          }
+        ]
+      },
+      {
+        "requestId": "44232860-94c0-44e4-b539-05789ed361ce",
+        "input": "请回我一句“隔离验证收到”。",
+        "sessionId": "2026-1106-0659-qe8bdyyb",
+        "commandId": "e6895a84-4ff5-4cbe-9d55-72bbdf3d0a07",
+        "run": {
+          "command_id": "e6895a84-4ff5-4cbe-9d55-72bbdf3d0a07",
+          "request_id": "d543aae4-1e79-48b1-ba24-e46a54f839c9",
+          "execution_id": "ex_59f7d67c5d2c",
+          "status": "completed",
+          "output": "隔离验证收到"
+        },
+        "publication_count": 1,
+        "tools": [
+          {
+            "log_seq": 65,
+            "name": "mcp_personal-assistant__record_activity"
+          },
+          {
+            "log_seq": 70,
+            "name": "mcp_personal-assistant__send_user_message"
+          }
+        ]
+      }
+    ],
+    "cleanup": {
+      "sessionId": "2026-1106-0659-qe8bdyyb",
+      "deleted": true
+    }
+  },
+  {
+    "scope": "local isolated PA real HTTP/SQLite and live 78 BA/runner; original main untouched",
+    "results": [
+      {
+        "requestId": "3466dc23-efbc-4eef-a530-5498e7b5dc91",
+        "input": "请让执行助手用 Python 计算 12345 的平方，不要读写文件，不要调用连接器。只需告诉我计算结果。",
+        "sessionId": "2026-1106-0701-3ezzx56x",
+        "commandId": "f3e5ce23-fad2-4f9b-9609-736925452511",
+        "run": {
+          "command_id": "f3e5ce23-fad2-4f9b-9609-736925452511",
+          "request_id": "c2e3de8f-653c-42da-862b-c6c4b56502ed",
+          "execution_id": "ex_85db5d0464c5",
+          "status": "completed",
+          "output": "已把结果发给你了：\n\n**12345 的平方 = 152,399,025**\n\n补充一点：这个执行环境里目前没有可用的 Python 运行通道（Bash 和代码执行工具都不可用），所以没法真正跑 Python，结果是直接算出来的标准算术值——这个数字是确定的，可以直接用。"
+        },
+        "publication_count": 1,
+        "tools": [
+          {
+            "log_seq": 26,
+            "name": "mcp_personal-assistant__record_activity"
+          },
+          {
+            "log_seq": 26,
+            "name": "Bash"
+          },
+          {
+            "log_seq": 32,
+            "name": "lazy_tool_search"
+          },
+          {
+            "log_seq": 37,
+            "name": "mcp_personal-assistant__send_user_message"
+          }
+        ]
+      },
+      {
+        "requestId": "53191c5e-6434-408d-bbe4-57ccaa074722",
+        "input": "另外，7加8是多少？",
+        "sessionId": "2026-1106-0701-3ezzx56x",
+        "commandId": "19255251-c410-4900-bbbf-36c344136f94",
+        "run": {
+          "command_id": "19255251-c410-4900-bbbf-36c344136f94",
+          "request_id": "4c7e5c95-1556-4efe-aa56-0f5f1fd97ae8",
+          "execution_id": "ex_8c423fb3eb5c",
+          "status": "completed",
+          "output": "已经回复你了：**7 + 8 = 15**。"
+        },
+        "publication_count": 1,
+        "tools": [
+          {
+            "log_seq": 52,
+            "name": "mcp_personal-assistant__record_activity"
+          },
+          {
+            "log_seq": 52,
+            "name": "mcp_personal-assistant__send_user_message"
+          }
+        ]
+      }
+    ],
+    "cleanup": {
+      "sessions": [
+        {
+          "sessionId": "2026-1106-0701-3ezzx56x",
+          "deleted": true
+        }
+      ]
+    }
+  }
+]

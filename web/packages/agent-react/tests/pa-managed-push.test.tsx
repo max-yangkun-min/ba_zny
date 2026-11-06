@@ -28,7 +28,7 @@ const open = async (name: string) => {
   const button = await screen.findByRole("button", { name })
   await act(async () => { fireEvent.click(button) })
 }
-const push = async () => { render(<SettingsPanelTestHost />); await open("推送接口"); await screen.findByText("飞书机器人") }
+const push = async (title = "飞书") => { render(<SettingsPanelTestHost />); await open("推送接口"); await screen.findByText(title, { selector: ".push-row-text strong" }) }
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -48,7 +48,7 @@ describe("PA connector-owned push addresses", () => {
     calls.tokens.mockResolvedValue({ tokens: [{ ...token, managed_state: state }] })
     await push()
     expect(screen.getByText(`飞书连接器 · ${label}`)).toBeTruthy()
-    const row = screen.getByText("飞书机器人").closest(".push-row-group") as HTMLElement
+    const row = screen.getByText("飞书", { selector: ".push-row-text strong" }).closest(".push-row-group") as HTMLElement
     expect(within(row).getAllByRole("button").map(button => button.textContent)).toEqual(["前往连接器管理"])
     expect(row.textContent).not.toContain("private-managed-token")
     expect(within(row).queryByRole("button", { name: "查看" })).toBeNull()
@@ -80,7 +80,7 @@ describe("PA connector-owned push addresses", () => {
 
   it("preserves reveal, test, toggle, rotate and delete for a user-created address with the same label", async () => {
     calls.tokens.mockResolvedValue({ tokens: [{ ...token, id: "manual-token", managed: false, source: "user", connector_name: undefined, managed_state: undefined, url: "https://pa.example/api/push/manual-token" }] })
-    await push()
+    await push("飞书机器人")
     expect(screen.queryByText(/飞书连接器/)).toBeNull()
     expect(screen.queryByRole("button", { name: "前往连接器管理" })).toBeNull()
     await open("查看")

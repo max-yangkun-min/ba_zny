@@ -177,6 +177,7 @@ icon: ReactNode
 name: string | undefined
 onOpenPush: (() => void) | undefined
 preferences: ReactNode
+pushFrequency: ReactNode
 rules: ReactNode
 title: string
 ```

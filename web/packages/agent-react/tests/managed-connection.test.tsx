@@ -165,3 +165,10 @@ it("管理详情中，停用与移除分别确认，停用不调用 remove", asy
   expect(perform).not.toHaveBeenCalled()
   await screen.findByText("已停用")
 })
+
+it("消息推送标签显示宿主提供的频率设置", async () => {
+  render(<ConnectorConnection type="managed" read={async () => view({ connected: true, enabled: true, connection_id: "mail-1", delivery_bound: true })} act={async () => view()} onChanged={async () => {}} bindDelivery detail={{ title: "QQ 邮箱", rules: <p>规则内容</p>, pushFrequency: <p>邮箱频率设置</p> }} />)
+  await screen.findByText("规则内容")
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "新邮件推送" }), { button: 0, ctrlKey: false })
+  expect(screen.getByText("邮箱频率设置")).toBeTruthy()
+})

@@ -1,0 +1,11 @@
+{
+  "tag": [
+    "super-work:feat-push-frequency-40dbe1e-bot-ack"
+  ],
+  "remoteId": "sha256:45add9ee3b53ba2243c954dcbd397f23ee3fd833fc3ea60050ee7cc140f3d0e6",
+  "configDigest": "sha256:d1df14c4100c80b0fdd3d29b6f6ed2f05f9257eed7ed30a3db4011c47007324b",
+  "architecture": "amd64",
+  "revision": "40dbe1ed5dc6f33d86a1f1e5708a8388dc3f6c63",
+  "allDiffIdsEqual": true,
+  "runtimeConfigEqual": true
+}

@@ -1,0 +1,18 @@
+{
+  "ece4c85de": {
+    "apps/personal-agent/server/ledger.ts": "ef405c4e2ad88f0939ade0cb653a171b886333e3f75077c3cb2f6672dc8f89ed",
+    "apps/personal-agent/server/engine.ts": "ead8823fcb05cc07efc74738a805d8437fba4994765bfb89d0c68daa4221b2ce",
+    "apps/personal-agent/solution/roles/main/AGENTS.md.j2": "264ee96eb6ee562026c512be1ab3c82ccd7eb4c9014f08a16d254ae3eac3beef"
+  },
+  "origin/main": {
+    "apps/personal-agent/server/ledger.ts": "ef405c4e2ad88f0939ade0cb653a171b886333e3f75077c3cb2f6672dc8f89ed",
+    "apps/personal-agent/server/engine.ts": "ead8823fcb05cc07efc74738a805d8437fba4994765bfb89d0c68daa4221b2ce",
+    "apps/personal-agent/solution/roles/main/AGENTS.md.j2": "264ee96eb6ee562026c512be1ab3c82ccd7eb4c9014f08a16d254ae3eac3beef"
+  },
+  "b815adbc2": {
+    "apps/personal-agent/server/ledger.ts": "ef405c4e2ad88f0939ade0cb653a171b886333e3f75077c3cb2f6672dc8f89ed",
+    "apps/personal-agent/server/engine.ts": "fcc6567023e8a4a2f66ab3082d3626758cd8a2e92690258d9122d614ad3504bf",
+    "apps/personal-agent/solution/roles/main/AGENTS.md.j2": "aa292dcc1345dd30b2df7e81d5ec323a7774bac3bc1453710c7f16e9752ee283"
+  },
+  "main_sha": "a55e696ee96cf94743c76a38417d1b9ee8b2f51e"
+}

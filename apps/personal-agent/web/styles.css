@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source "../../../web/packages/ui/src/components/switch.tsx";
 @source "../../../web/packages/agent-react/src/components/ConnectorDetail.tsx";
 @source "../../../web/packages/agent-react/src/components/ConfigConnection.tsx";
 @source "../../../web/packages/ui/src/composites/tabs.tsx";

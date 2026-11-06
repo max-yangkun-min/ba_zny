@@ -1,0 +1,120 @@
+{
+  "scope": "real local BA without SW + PA HTTP/SQLite/UI; direct handlers, no LLM/runner execution",
+  "capabilities": [
+    {
+      "slug": "feishu",
+      "method": "GET",
+      "status": 200,
+      "body": {
+        "available": false,
+        "reason": "当前无法设置此连接的推送频率"
+      }
+    },
+    {
+      "slug": "feishu",
+      "method": "PUT",
+      "status": 200,
+      "body": {
+        "available": false,
+        "reason": "当前无法设置此连接的推送频率"
+      }
+    },
+    {
+      "slug": "qq-mail",
+      "method": "GET",
+      "status": 200,
+      "body": {
+        "available": false,
+        "reason": "当前无法设置此连接的推送频率"
+      }
+    },
+    {
+      "slug": "qq-mail",
+      "method": "PUT",
+      "status": 200,
+      "body": {
+        "available": false,
+        "reason": "当前无法设置此连接的推送频率"
+      }
+    },
+    {
+      "slug": "netease-mail",
+      "method": "GET",
+      "status": 200,
+      "body": {
+        "available": false,
+        "reason": "当前无法设置此连接的推送频率"
+      }
+    },
+    {
+      "slug": "netease-mail",
+      "method": "PUT",
+      "status": 200,
+      "body": {
+        "available": false,
+        "reason": "当前无法设置此连接的推送频率"
+      }
+    },
+    {
+      "slug": "github",
+      "method": "GET",
+      "status": 200,
+      "body": {
+        "available": false,
+        "reason": "当前无法设置此连接的推送频率"
+      }
+    },
+    {
+      "slug": "github",
+      "method": "PUT",
+      "status": 200,
+      "body": {
+        "available": false,
+        "reason": "当前无法设置此连接的推送频率"
+      }
+    }
+  ],
+  "tools": [
+    {
+      "name": "list_push_endpoints",
+      "duration_ms": 1,
+      "isError": false,
+      "result": {
+        "endpoint_count": 1
+      }
+    },
+    {
+      "name": "set_push_frequency",
+      "duration_ms": 1,
+      "isError": false,
+      "result": {
+        "available": false,
+        "reason": "当前无法设置此连接的推送频率，请先在连接器中接入助手消息"
+      }
+    },
+    {
+      "name": "send_user_message",
+      "duration_ms": 1,
+      "isError": false,
+      "result": {
+        "messageId": "fa22e9e7-931c-490b-adcc-2cf6e5fd8060",
+        "messageIds": [
+          "fa22e9e7-931c-490b-adcc-2cf6e5fd8060"
+        ]
+      }
+    }
+  ],
+  "cleanup": {
+    "baSessionCreated": false,
+    "localDataDeleted": true
+  },
+  "browserErrors": [],
+  "result": "passed",
+  "environment": {
+    "SW": "BLADE_SERVICE_SUPERWORK_URL is empty",
+    "BA": "real local Go gateway + Python service + Redis + runner process",
+    "auth": "configured mock login and local license HTTP fixture",
+    "sandbox": "not provided; local BSS address placeholder was not used by successful cases",
+    "model": "not invoked"
+  }
+}

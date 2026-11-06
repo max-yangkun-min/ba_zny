@@ -23,6 +23,7 @@ export interface ConnectorDetailOptions {
   icon?: ReactNode
   rules?: ReactNode
   preferences?: ReactNode
+  pushFrequency?: ReactNode
   onOpenPush?: () => void
   actions?: ConnectorDetailAction[]
 }

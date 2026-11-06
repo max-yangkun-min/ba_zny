@@ -121,6 +121,7 @@ var routes = []route{
 	{path: connectorAuthorizationPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: connectorFilesPath, methods: []string{http.MethodPost}},
 	{path: connectorFilePath, methods: []string{http.MethodGet}},
+	{path: connectorPushSettingsPath, methods: []string{http.MethodGet, http.MethodPut}},
 	{path: connectorDiagnosticsPath, methods: []string{http.MethodGet}},
 	{path: connectorActivationPath, methods: []string{http.MethodPost}},
 	{path: pluginConfigPath, methods: []string{http.MethodGet, http.MethodPut}},
@@ -1134,7 +1135,7 @@ func Run(args []string) error {
 			activeRoutes[i].handler = auth.RequireOwnedSession(authClient, database, browserHandler)
 		case browserPath + "stream":
 			activeRoutes[i].handler = auth.RequireOwnedSessionWithQueryToken(authClient, database, browserHandler)
-		case connectorRulesPath, connectorGuidePath, connectorFilesPath, connectorFilePath, connectorAuthorizationPath, connectorDiagnosticsPath, connectorPackageValidationPath, connectorListPath, connectorItemPath, connectorConnectionPath, connectorVerifyPath, connectorActivationPath:
+		case connectorRulesPath, connectorGuidePath, connectorPushSettingsPath, connectorFilesPath, connectorFilePath, connectorAuthorizationPath, connectorDiagnosticsPath, connectorPackageValidationPath, connectorListPath, connectorItemPath, connectorConnectionPath, connectorVerifyPath, connectorActivationPath:
 			activeRoutes[i].handler = connectorHTTP
 		case "/api/sandbox/execute":
 			activeRoutes[i].handler = auth.RequireAuthenticated(authClient, SandboxExecuteHandler(func(ctx context.Context, user string) (string, error) {

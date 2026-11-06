@@ -31,6 +31,13 @@ func (s *SuperWorkClient) endpoint() (string, error) {
 	}
 	return strings.TrimRight(s.URL, "/"), nil
 }
+
+// Configured allows unavailable deployment features to stop before resolving credentials.
+func (s *SuperWorkClient) Configured() bool {
+	_, err := s.endpoint()
+	return err == nil
+}
+
 func (s *SuperWorkClient) Request(ctx context.Context, method, path, token string, body any) (int, map[string]any, error) {
 	endpoint, e := s.endpoint()
 	if e != nil {
@@ -66,6 +73,9 @@ func (s *SuperWorkClient) Request(ctx context.Context, method, path, token strin
 		}
 		if resp.StatusCode == 404 {
 			message = "SW 中的连接已不存在，请重新连接"
+		}
+		if method == "PUT" && strings.HasSuffix(path, "/push-settings") && resp.StatusCode == 400 {
+			message = "推送频率设置无效，请从当前可选项中重新选择"
 		}
 		// 邮箱凭据错误仅使用已知业务码，绝不拼接上游 body 或原始协议错误。
 		if method == "PUT" && strings.HasSuffix(path, "/credentials") && resp.StatusCode == 400 {

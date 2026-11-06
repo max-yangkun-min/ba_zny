@@ -1078,3 +1078,9 @@ BA 默认提供内置定时任务。应用自行管理定时安排时，可在�
 `client.connectors.rules(name)` 返回 `ConnectorRules`，其中 `groups` 为 `ConnectorRuleGroup[]`；`ConnectorRuleValue` 为 `"allow" | "ask" | "off"`。使用 `client.connectors.updateRules(name, {send: "off"})` 按组部分更新，返回最新完整视图；恢复默认时提交该组的 `default`。设置按当前用户跨会话保存，不改变服务授权。
 
 关闭后调用立即被拒绝，本轮搜索缓存允许保留，下一轮执行反映新设置。“问我”由工具描述提示先征得用户同意，不产生平台审批暂停。未知组或无效值会拒绝整个更新。
+
+### 连接器推送设置
+
+`client.connectors.pushSettings(name)` 返回 `ConnectorPushSettingsResult`：`available:false` 是未配置服务或未绑定托管连接等正常能力缺失；`available:true` 包含 `ConnectorPushSettings`。其中每条 `ConnectorPushSetting` 的 `options` 由服务提供，界面按返回值展示；`next_push_at` 只是预计汇总窗口截止，不保证送达，实时档不展示汇总时间。
+
+`client.connectors.setPushSettings(name, {group_digest: "1h"}, {expectedConnectionId})` 部分更新频率；飞书也可独立提交 `{ack_reaction:true}`，省略字段保持原值。`ack_reaction_available` 只读，表示机器人回应表情的能力，false仍可保存偏好。开关只适用于私聊机器人/群@机器人，由网关以机器人身份先回表情，不改用户授权或工具规则。凭据由BA保存，宿主通过BladeClient调用。

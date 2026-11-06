@@ -12,7 +12,8 @@ import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { Engine } from './engine.js';
 import { pushUrl } from './router.js';
-import { managedPushEndpoints } from './managed-push.js';
+import { managedPushEndpoints, setPushFrequency, PushFrequencyUnavailable } from './managed-push.js';
+import { pushSettingsForTool } from './push-frequency-time.js';
 import type { Attachment } from '../shared/types.js';
 import type { ConversationRow } from './store.js';
 
@@ -442,13 +443,13 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     registerTool('stop_task', { description: '停止指定任务并取消其尚未执行的输入；taskId 使用目录的 taskIds 或委派返回的任务 id。', inputSchema: { requestId, taskId: z.uuid() } }, (input, signal) => result(() => execute('stop_task', input, signal, () => () => ({ task: engine.delegation.stop(conversation.owner, input.taskId) }))))
 
     registerTool('complete_connector_guide', {
-      description: '结束当前连接引导。先取得用户对摘要的确认、保存同源规则，再调用。reaction=yes 将先回表情设为放行；no 恢复默认问我（摘要须写明）；skip 或省略保留已有设置。失败时不要报完成，重试复用 requestId。最后用 send_user_message 发布实际结果。',
+      description: '结束当前连接引导。先取得用户对摘要的确认、保存同源规则，再调用。reaction=yes 开启飞书网关以机器人身份先回表情（仅私聊机器人或群里 @ 机器人）；no 关闭；skip 或省略保留已有设置。不要为先回表情保存普通规则或修改表情工具组，智能体不用执行表情回应。失败时不要报完成，重试复用 requestId。最后用 send_user_message 发布实际结果。',
       inputSchema: { requestId, guideId: z.uuid().describe('当前方案中的本次引导标识'), reaction: z.enum(['yes','no','skip']).optional() },
     }, (input, signal) => result(() => execute('complete_connector_guide', input, signal, async () => {
       const guide = connectorGuide(engine.store, conversation.owner);
       if (!guide?.available || guide.pending_id !== input.guideId) throw new Error('当前没有可完成的连接引导，请重新检查连接');
       if (input.reaction === 'yes' || input.reaction === 'no') {
-        await engine.blade.client(conversation.owner).connectors.updateRules(FEISHU, { 'feishu:im:reactions': input.reaction === 'yes' ? 'allow' : 'ask' });
+        await setPushFrequency(engine,conversation.owner,{connector:FEISHU,ack_reaction:input.reaction==='yes'},signal);
       }
       return () => { finishConnectorGuide(engine.store, conversation.owner, input.guideId); return { completed: true, reaction: input.reaction ?? 'skip' }; };
     })));
@@ -479,15 +480,31 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       return { deleted: true };
     })))
     registerTool('list_push_endpoints', {
-      description: '查看用户已有的外部推送地址，用于把地址交给外部系统、网页钩子或脚本推送事件。用户没有主动问推送时不要提起这件事。',
+      description: '查看用户已有的外部推送地址，以及飞书、邮箱托管连接的当前推送频率和可选档位；修改频率前先读这里，不猜档位。回复汇总时间时直接引用 next_push_at_text（PA 部署时区），不要自行换算 next_push_at 时间戳；实时档不报告汇总时间。用户没有主动问推送时不要提起这件事。',
       inputSchema: {},
     }, (input, signal) => result(async () => {
       guard(signal);
       const endpoints = (await managedPushEndpoints(engine,conversation.owner)).map(item => ({
         label:item.label,enabled:item.enabled,lastUsedAt:item.lastUsedAt,url:item.url,
-        ...(item.managed ? {managed:true,source:item.source,connector_name:item.connector_name,connection_id:item.connection_id,managed_state:item.managed_state,management_hint:'此专用地址由飞书连接器管理，请前往连接器管理。'} : {}),
+        ...(item.managed ? {managed:true,source:item.source,connector_name:item.connector_name,connection_id:item.connection_id,managed_state:item.managed_state,push_settings:item.push_settings ? pushSettingsForTool(item.push_settings) : undefined,push_settings_error:item.push_settings_error,management_hint:'专用地址由连接器管理；频率可用 set_push_frequency 调整。'} : {}),
       }));
       return { endpoints };
+    }));
+    registerTool('set_push_frequency', {
+      description: '调整飞书或邮箱向助手推送的频率，主会话可直接调用。先从 list_push_endpoints 读取 connector_name、设置项 id 和 options.value，不猜档位。只改指定项，不影响机器人实时事件。飞书还可通过 ack_reaction 开关“有人找机器人时先回个表情”：仅私聊机器人或群里 @ 机器人，由网关以机器人身份先回“敲键盘”表情，再交给助手；此开关不在items/options内，省略item/value可单独修改。ack_reaction_available=false时仍可保存，但应说明机器人当前不具备添加表情的能力；不自动申请授权或修改工具规则，智能体不用再发表情。不推送会继续接收保存，恢复后不补推。available=false 表示当前环境未提供此能力，直接说明原因并继续其他工作，不循环重试或要求用户配置内部服务。成功后用 send_user_message 回复；实时档说明“收到即推送”，不报告汇总时间；汇总档直接引用 next_push_at_text（PA 部署时区），不要自行换算 next_push_at 时间戳；统一称“预计下一次汇总时间”，暂停或已过期时说明状态，不承诺送达。结果未知时先重新读取核对，不自动重复修改。',
+      inputSchema: { requestId, connector: connectorName, item: z.string().min(1).max(100).optional(), value: z.string().min(1).max(100).optional(), ack_reaction: z.boolean().optional().describe('仅飞书：有人找机器人时先回个表情，仅私聊机器人或群里 @ 机器人，true开启/false关闭，省略保留；可与频率同时修改') },
+    }, (input, signal) => result(async () => {
+      try {
+        return await execute('set_push_frequency', input, signal, async () => {
+          const updated = await setPushFrequency(engine, conversation.owner, input, signal);
+          return () => ({...updated, push_settings:pushSettingsForTool(updated.push_settings)});
+        });
+      } catch (error) {
+        if (!(error instanceof PushFrequencyUnavailable)) throw error;
+        guard(signal);
+        // No mutation took place: don't persist an action receipt for missing capability.
+        return {available:false,reason:error.message};
+      }
     }));
     registerTool('create_push_endpoint', {
       description: '新建一个推送地址。只在用户明确要接一个新的外部来源、且已有地址不合适时使用；默认地址已经能接收任何来源。新建前先确认名称，不要让用户回答技术问题。',
@@ -527,7 +544,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
 
 const CONNECTOR_TOOLS = ['list_connectors', 'request_connector_connection'] as const;
 const EMAIL_TOOLS = ['get_email_identity', 'send_email', 'get_email_delivery'] as const;
-const PUSH_TOOLS = ['list_push_endpoints', 'create_push_endpoint'] as const;
+const PUSH_TOOLS = ['list_push_endpoints', 'create_push_endpoint', 'set_push_frequency'] as const;
 // No tool rotates, disables or deletes an address: each of those invalidates a
 // URL an external system is already calling, so those live only in the settings
 // page, where the user sees the consequence firsthand.

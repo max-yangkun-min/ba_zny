@@ -1,4 +1,5 @@
 import { ConnectorGuideAction } from './ConnectorGuideAction';
+import { ConnectorPushFrequency } from './ConnectorPushFrequency';
 import { Button } from '@blade-hq/ui/components/button';
 import { Devices } from './Devices';
 import { AttentionSettings } from './AttentionSettings';
@@ -203,30 +204,45 @@ function PushPane({ onError, onManageConnector }: { onError: (message: string) =
 
   const busy = create.isPending || rotate.isPending || toggle.isPending || remove.isPending;
   const items = tokens.data?.tokens ?? [];
+  const connectorTitles: Record<string, string> = {
+    'connector.builtin.feishu': '飞书',
+    'connector.builtin.qq-mail': 'QQ 邮箱',
+    'connector.builtin.netease-mail': '网易邮箱',
+  };
+  const sections = Object.entries(connectorTitles).flatMap(([name, title]) => {
+    const entries = items.filter(item => item.managed && item.connector_name === name);
+    return entries.length ? [{ id: name, title: `内置 · ${title}`, entries }] : [];
+  });
+  sections.push({ id: 'default', title: '默认推送', entries: items.filter(item => !item.managed) });
 
   return <section className="settings-section push-pane">
     <p className="settings-hint">把外部系统的事件推给助手。每一条推送都会记到「事件」列表里；助手默认不会因此打扰你，只有紧急事态才会通知。</p>
 
-    <div className="push-create">
-      <input aria-label="名称" placeholder="名称（可选，便于区分）" value={label}
-        maxLength={60} onChange={e => setLabel(e.target.value)}
-        onKeyDown={e => { if (e.key === 'Enter' && !busy) create.mutate(); }} />
-      <button className="sheet-primary compact" disabled={busy} onClick={() => create.mutate()}>
-        {create.isPending ? <><LoaderCircle className="spin" size={14} />生成中</> : <><Plus size={15} />生成推送地址</>}
-      </button>
-    </div>
-
-    <h4 className="push-subhead">已有的推送地址</h4>
+    {items.some(item=>item.push_settings) && <p className="settings-hint">也可以直接跟助手说，调整飞书或邮箱的推送频率。</p>}
     {tokens.isPending ? <p className="muted">正在读取…</p>
       : tokens.error ? <p className="error">读取失败，请重试</p>
-      : !items.length ? <p className="muted">还没有推送地址。</p>
-      : <div className="push-list">{items.map(item => {
+      : <div className="push-sections">{sections.map(section => <details className="push-section" key={section.id} open>
+        <summary>{section.title}</summary>
+        <div className="push-section-body">
+          {section.id === 'default' && <>
+            <div className="push-create">
+              <input aria-label="名称" placeholder="名称（可选，便于区分）" value={label}
+                maxLength={60} onChange={e => setLabel(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter' && !busy) create.mutate(); }} />
+              <button className="sheet-primary compact" disabled={busy} onClick={() => create.mutate()}>
+                {create.isPending ? <><LoaderCircle className="spin" size={14} />生成中</> : <><Plus size={15} />生成推送地址</>}
+              </button>
+            </div>
+
+          {!section.entries.length && <p className="muted">还没有推送地址。</p>}
+          </>}
+          <div className="push-list">{section.entries.map(item => {
         const shown = !item.managed && revealed.has(item.id);
         const connectorName = item.connector_name;
         return <div className="push-row-group" key={item.id}>
           <div className="push-row">
             <div className="push-row-text">
-              <strong>{item.label || '未命名'}</strong>
+              <strong>{item.managed ? connectorTitles[connectorName ?? ''] : item.label || '未命名'}</strong>
               <span>{item.managed ? `${({ 'connector.builtin.feishu': '飞书连接器', 'connector.builtin.qq-mail': 'QQ 邮箱', 'connector.builtin.netease-mail': '网易邮箱' }[connectorName ?? ''] ?? '连接器')} · ${managedPushLabels[item.managed_state ?? 'unverified'] ?? '待核验'}` : `${item.enabled ? '已启用' : '已停用'} · ${item.lastUsedAt ? `最近使用 ${time(item.lastUsedAt)}` : '尚未使用'}`}</span>
             </div>
             <div className="push-row-actions">
@@ -241,6 +257,7 @@ function PushPane({ onError, onManageConnector }: { onError: (message: string) =
               </>}
             </div>
           </div>
+          {item.managed && connectorName && <ConnectorPushFrequency connector={connectorName} onError={onError} />}
           {shown && (item.url ? <div className="push-url"><code>{item.url}</code>
             <button className="push-copy" aria-label="复制推送地址" onClick={() => void copy(item.url, item.id)}>
               {copied === item.id ? <Check size={14} /> : <Copy size={14} />}
@@ -249,7 +266,9 @@ function PushPane({ onError, onManageConnector }: { onError: (message: string) =
           {shown && item.url && <pre className="push-curl">{`curl -X POST '${item.url}' \\\n  -H 'Content-Type: application/json' \\\n  -d '{"source":"我的系统","message_id":"001","content":"收到一条新事件"}'`}</pre>}
           {shown && item.url && <TestPush url={item.url} source={item.label} onError={onError} />}
         </div>;
-      })}</div>}
+      })}</div>
+        </div>
+      </details>)}</div>}
   </section>;
 }
 

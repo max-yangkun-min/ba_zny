@@ -1,0 +1,3 @@
+/box-ba running=true restarts=0 health=healthy
+/box-runner-a running=true restarts=0 health=healthy
+{"version":"feat-connector-all-78-integration-49142b2","min_sdk":"1.1.1"}{"ok":true}

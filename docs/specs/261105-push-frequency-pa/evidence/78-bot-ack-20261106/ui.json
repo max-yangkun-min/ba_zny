@@ -1,0 +1,516 @@
+{
+  "scope": "78 bot-only acknowledgement, real PA production UI and authenticated BA/SW; existing normal PA session reused, no login/logout or message sent",
+  "initial": {
+    "available": true,
+    "connection_id": "feishu-72f1a3ae10b1c3db576c42e50d1438ce",
+    "items": [
+      {
+        "id": "personal",
+        "description": "本人授权读取的私聊和@我；不影响机器人实时事件",
+        "default": "realtime",
+        "value": "realtime",
+        "options": [
+          {
+            "value": "realtime",
+            "label": "实时（约20秒）",
+            "interval_seconds": 20
+          },
+          {
+            "value": "5m",
+            "label": "每5分钟汇总",
+            "interval_seconds": 300
+          },
+          {
+            "value": "30m",
+            "label": "每30分钟汇总",
+            "interval_seconds": 1800
+          }
+        ],
+        "next_push_at": 1793957083884
+      },
+      {
+        "id": "group_digest",
+        "description": "其他群消息摘要",
+        "default": "30m",
+        "value": "30m",
+        "options": [
+          {
+            "value": "30m",
+            "label": "每30分钟汇总",
+            "interval_seconds": 1800
+          },
+          {
+            "value": "1h",
+            "label": "每小时汇总",
+            "interval_seconds": 3600
+          },
+          {
+            "value": "1d",
+            "label": "每天汇总",
+            "interval_seconds": 86400
+          },
+          {
+            "value": "off",
+            "label": "不推送（仍接收和存储，恢复不补推）"
+          }
+        ],
+        "next_push_at": 1793958659523
+      }
+    ],
+    "ack_reaction": true,
+    "ack_reaction_available": true
+  },
+  "checks": [
+    {
+      "label": "push-page-on",
+      "view": {
+        "available": true,
+        "connection_id": "feishu-72f1a3ae10b1c3db576c42e50d1438ce",
+        "items": [
+          {
+            "id": "personal",
+            "description": "本人授权读取的私聊和@我；不影响机器人实时事件",
+            "default": "realtime",
+            "value": "realtime",
+            "options": [
+              {
+                "value": "realtime",
+                "label": "实时（约20秒）",
+                "interval_seconds": 20
+              },
+              {
+                "value": "5m",
+                "label": "每5分钟汇总",
+                "interval_seconds": 300
+              },
+              {
+                "value": "30m",
+                "label": "每30分钟汇总",
+                "interval_seconds": 1800
+              }
+            ],
+            "next_push_at": 1793957103892
+          },
+          {
+            "id": "group_digest",
+            "description": "其他群消息摘要",
+            "default": "30m",
+            "value": "30m",
+            "options": [
+              {
+                "value": "30m",
+                "label": "每30分钟汇总",
+                "interval_seconds": 1800
+              },
+              {
+                "value": "1h",
+                "label": "每小时汇总",
+                "interval_seconds": 3600
+              },
+              {
+                "value": "1d",
+                "label": "每天汇总",
+                "interval_seconds": 86400
+              },
+              {
+                "value": "off",
+                "label": "不推送（仍接收和存储，恢复不补推）"
+              }
+            ],
+            "next_push_at": 1793958659523
+          }
+        ],
+        "ack_reaction": true,
+        "ack_reaction_available": true
+      },
+      "at": "2026-11-06T09:24:45.085Z"
+    },
+    {
+      "label": "push-refresh-on",
+      "view": {
+        "available": true,
+        "connection_id": "feishu-72f1a3ae10b1c3db576c42e50d1438ce",
+        "items": [
+          {
+            "id": "personal",
+            "description": "本人授权读取的私聊和@我；不影响机器人实时事件",
+            "default": "realtime",
+            "value": "realtime",
+            "options": [
+              {
+                "value": "realtime",
+                "label": "实时（约20秒）",
+                "interval_seconds": 20
+              },
+              {
+                "value": "5m",
+                "label": "每5分钟汇总",
+                "interval_seconds": 300
+              },
+              {
+                "value": "30m",
+                "label": "每30分钟汇总",
+                "interval_seconds": 1800
+              }
+            ],
+            "next_push_at": 1793957103892
+          },
+          {
+            "id": "group_digest",
+            "description": "其他群消息摘要",
+            "default": "30m",
+            "value": "30m",
+            "options": [
+              {
+                "value": "30m",
+                "label": "每30分钟汇总",
+                "interval_seconds": 1800
+              },
+              {
+                "value": "1h",
+                "label": "每小时汇总",
+                "interval_seconds": 3600
+              },
+              {
+                "value": "1d",
+                "label": "每天汇总",
+                "interval_seconds": 86400
+              },
+              {
+                "value": "off",
+                "label": "不推送（仍接收和存储，恢复不补推）"
+              }
+            ],
+            "next_push_at": 1793958659523
+          }
+        ],
+        "ack_reaction": true,
+        "ack_reaction_available": true
+      },
+      "at": "2026-11-06T09:24:47.129Z"
+    },
+    {
+      "label": "detail-read-on",
+      "view": {
+        "available": true,
+        "connection_id": "feishu-72f1a3ae10b1c3db576c42e50d1438ce",
+        "items": [
+          {
+            "id": "personal",
+            "description": "本人授权读取的私聊和@我；不影响机器人实时事件",
+            "default": "realtime",
+            "value": "realtime",
+            "options": [
+              {
+                "value": "realtime",
+                "label": "实时（约20秒）",
+                "interval_seconds": 20
+              },
+              {
+                "value": "5m",
+                "label": "每5分钟汇总",
+                "interval_seconds": 300
+              },
+              {
+                "value": "30m",
+                "label": "每30分钟汇总",
+                "interval_seconds": 1800
+              }
+            ],
+            "next_push_at": 1793957103892
+          },
+          {
+            "id": "group_digest",
+            "description": "其他群消息摘要",
+            "default": "30m",
+            "value": "30m",
+            "options": [
+              {
+                "value": "30m",
+                "label": "每30分钟汇总",
+                "interval_seconds": 1800
+              },
+              {
+                "value": "1h",
+                "label": "每小时汇总",
+                "interval_seconds": 3600
+              },
+              {
+                "value": "1d",
+                "label": "每天汇总",
+                "interval_seconds": 86400
+              },
+              {
+                "value": "off",
+                "label": "不推送（仍接收和存储，恢复不补推）"
+              }
+            ],
+            "next_push_at": 1793958659523
+          }
+        ],
+        "ack_reaction": true,
+        "ack_reaction_available": true
+      },
+      "at": "2026-11-06T09:24:49.696Z"
+    },
+    {
+      "label": "detail-off",
+      "view": {
+        "available": true,
+        "connection_id": "feishu-72f1a3ae10b1c3db576c42e50d1438ce",
+        "items": [
+          {
+            "id": "personal",
+            "description": "本人授权读取的私聊和@我；不影响机器人实时事件",
+            "default": "realtime",
+            "value": "realtime",
+            "options": [
+              {
+                "value": "realtime",
+                "label": "实时（约20秒）",
+                "interval_seconds": 20
+              },
+              {
+                "value": "5m",
+                "label": "每5分钟汇总",
+                "interval_seconds": 300
+              },
+              {
+                "value": "30m",
+                "label": "每30分钟汇总",
+                "interval_seconds": 1800
+              }
+            ],
+            "next_push_at": 1793957103892
+          },
+          {
+            "id": "group_digest",
+            "description": "其他群消息摘要",
+            "default": "30m",
+            "value": "30m",
+            "options": [
+              {
+                "value": "30m",
+                "label": "每30分钟汇总",
+                "interval_seconds": 1800
+              },
+              {
+                "value": "1h",
+                "label": "每小时汇总",
+                "interval_seconds": 3600
+              },
+              {
+                "value": "1d",
+                "label": "每天汇总",
+                "interval_seconds": 86400
+              },
+              {
+                "value": "off",
+                "label": "不推送（仍接收和存储，恢复不补推）"
+              }
+            ],
+            "next_push_at": 1793958659523
+          }
+        ],
+        "ack_reaction": false,
+        "ack_reaction_available": true
+      },
+      "at": "2026-11-06T09:24:51.773Z"
+    },
+    {
+      "label": "push-read-off",
+      "view": {
+        "available": true,
+        "connection_id": "feishu-72f1a3ae10b1c3db576c42e50d1438ce",
+        "items": [
+          {
+            "id": "personal",
+            "description": "本人授权读取的私聊和@我；不影响机器人实时事件",
+            "default": "realtime",
+            "value": "realtime",
+            "options": [
+              {
+                "value": "realtime",
+                "label": "实时（约20秒）",
+                "interval_seconds": 20
+              },
+              {
+                "value": "5m",
+                "label": "每5分钟汇总",
+                "interval_seconds": 300
+              },
+              {
+                "value": "30m",
+                "label": "每30分钟汇总",
+                "interval_seconds": 1800
+              }
+            ],
+            "next_push_at": 1793957103892
+          },
+          {
+            "id": "group_digest",
+            "description": "其他群消息摘要",
+            "default": "30m",
+            "value": "30m",
+            "options": [
+              {
+                "value": "30m",
+                "label": "每30分钟汇总",
+                "interval_seconds": 1800
+              },
+              {
+                "value": "1h",
+                "label": "每小时汇总",
+                "interval_seconds": 3600
+              },
+              {
+                "value": "1d",
+                "label": "每天汇总",
+                "interval_seconds": 86400
+              },
+              {
+                "value": "off",
+                "label": "不推送（仍接收和存储，恢复不补推）"
+              }
+            ],
+            "next_push_at": 1793958659523
+          }
+        ],
+        "ack_reaction": false,
+        "ack_reaction_available": true
+      },
+      "at": "2026-11-06T09:24:53.076Z"
+    },
+    {
+      "label": "push-final-on",
+      "view": {
+        "available": true,
+        "connection_id": "feishu-72f1a3ae10b1c3db576c42e50d1438ce",
+        "items": [
+          {
+            "id": "personal",
+            "description": "本人授权读取的私聊和@我；不影响机器人实时事件",
+            "default": "realtime",
+            "value": "realtime",
+            "options": [
+              {
+                "value": "realtime",
+                "label": "实时（约20秒）",
+                "interval_seconds": 20
+              },
+              {
+                "value": "5m",
+                "label": "每5分钟汇总",
+                "interval_seconds": 300
+              },
+              {
+                "value": "30m",
+                "label": "每30分钟汇总",
+                "interval_seconds": 1800
+              }
+            ],
+            "next_push_at": 1793957103892
+          },
+          {
+            "id": "group_digest",
+            "description": "其他群消息摘要",
+            "default": "30m",
+            "value": "30m",
+            "options": [
+              {
+                "value": "30m",
+                "label": "每30分钟汇总",
+                "interval_seconds": 1800
+              },
+              {
+                "value": "1h",
+                "label": "每小时汇总",
+                "interval_seconds": 3600
+              },
+              {
+                "value": "1d",
+                "label": "每天汇总",
+                "interval_seconds": 86400
+              },
+              {
+                "value": "off",
+                "label": "不推送（仍接收和存储，恢复不补推）"
+              }
+            ],
+            "next_push_at": 1793958659523
+          }
+        ],
+        "ack_reaction": true,
+        "ack_reaction_available": true
+      },
+      "at": "2026-11-06T09:24:54.976Z"
+    },
+    {
+      "label": "detail-final-on",
+      "view": {
+        "available": true,
+        "connection_id": "feishu-72f1a3ae10b1c3db576c42e50d1438ce",
+        "items": [
+          {
+            "id": "personal",
+            "description": "本人授权读取的私聊和@我；不影响机器人实时事件",
+            "default": "realtime",
+            "value": "realtime",
+            "options": [
+              {
+                "value": "realtime",
+                "label": "实时（约20秒）",
+                "interval_seconds": 20
+              },
+              {
+                "value": "5m",
+                "label": "每5分钟汇总",
+                "interval_seconds": 300
+              },
+              {
+                "value": "30m",
+                "label": "每30分钟汇总",
+                "interval_seconds": 1800
+              }
+            ],
+            "next_push_at": 1793957103892
+          },
+          {
+            "id": "group_digest",
+            "description": "其他群消息摘要",
+            "default": "30m",
+            "value": "30m",
+            "options": [
+              {
+                "value": "30m",
+                "label": "每30分钟汇总",
+                "interval_seconds": 1800
+              },
+              {
+                "value": "1h",
+                "label": "每小时汇总",
+                "interval_seconds": 3600
+              },
+              {
+                "value": "1d",
+                "label": "每天汇总",
+                "interval_seconds": 86400
+              },
+              {
+                "value": "off",
+                "label": "不推送（仍接收和存储，恢复不补推）"
+              }
+            ],
+            "next_push_at": 1793958659523
+          }
+        ],
+        "ack_reaction": true,
+        "ack_reaction_available": true
+      },
+      "at": "2026-11-06T09:24:57.067Z"
+    }
+  ],
+  "pageErrors": [],
+  "secureContext": false,
+  "final": "ack_reaction=true"
+}

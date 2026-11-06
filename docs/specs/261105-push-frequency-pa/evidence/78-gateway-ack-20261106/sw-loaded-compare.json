@@ -1,0 +1,7 @@
+{
+  "local_archive_config_digest": "4c0a3011eb25512032425d4bc411c01691668388d88d40468c9d033779878c92",
+  "remote_image_id": "sha256:28cbce5588ceaf705c4628982975ea1472c6062eed5e493a56bc485e53376bce",
+  "same_filesystem": true,
+  "runtime_config_differences": {},
+  "revision": "43c609d0a9cd9d4cea566f64b89c3986d93aa970"
+}

@@ -19,7 +19,7 @@ import { attentionPreferences, attentionInterval } from './attention-settings.js
 import { ScheduleError } from './schedules.js';
 import { availableModels, REASONING_LEVELS } from './model-settings.js';
 import { QuestionError } from './questions.js';
-import { currentManagedAuthorization, managedPushIdentity, matchesPushIdentity, managedPushEndpoints } from './managed-push.js';
+import { currentManagedAuthorization, managedPushIdentity, matchesPushIdentity, managedPushEndpoints, setPushFrequency } from './managed-push.js';
 import { inputTimeContext, inputTimeZone } from './input-time.js';
 
 const deviceInput = z.object({ hostname: z.string().min(1).max(255), os: z.enum(['windows','darwin','linux']), arch: z.string().min(1).max(32) });
@@ -479,6 +479,7 @@ export function createRouter(engine: Engine) {
       baseUrl: engine.config.publicUrl,
       tokens: await managedPushEndpoints(engine,ctx.owner),
     })),
+    setPushFrequency: authenticated.input(z.object({connector:connectorName,connectionId:z.string().min(1).max(200),item:z.string().min(1).max(100).optional(),value:z.string().min(1).max(100).optional(),ack_reaction:z.boolean().optional()})).mutation(({ctx,input,signal}) => setPushFrequency(engine,ctx.owner,input,signal)),
     /** Mint a new push token and return the secret. This is the only time the
      * secret is readable; it is shown once, alongside the full URL. */
     createPushToken: authenticated.input(z.object({ label: z.string().max(60).default('') })).mutation(({ ctx, input }) => {

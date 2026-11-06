@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 162 个公开声明。
+共 165 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -661,6 +661,34 @@ template: boolean | undefined
 user_status: "unknown" | "granted" | "not_granted" | undefined
 ```
 
+## `ConnectorPushSetting` (interface)
+
+```ts
+default: string
+description: string
+id: string
+next_push_at: number | null
+options: { value: string; label: string; interval_seconds?: number; }[]
+value: string
+```
+
+## `ConnectorPushSettings` (interface)
+
+```ts
+ack_reaction: boolean | undefined
+ack_reaction_available: boolean | undefined
+connection_id: string
+items: ConnectorPushSetting[]
+```
+
+## `ConnectorPushSettingsResult` (type)
+
+```ts
+export type ConnectorPushSettingsResult =
+  | (ConnectorPushSettings & { available: true })
+  | { available: false; reason: string }
+```
+
 ## `ConnectorRuleGroup` (interface)
 
 ```ts
@@ -716,8 +744,10 @@ downloadFile: (name: string, artifactId: string) => Promise<Blob>
 guide: (name: string, section?: "first-connection", init?: RequestInit) => Promise<{ description: string; content: string; }>
 list: (init?: RequestInit) => Promise<{ connectors: AccountConnector[]; }>
 listForSession: (sessionId: string, init?: RequestInit) => Promise<{ connectors: AccountConnector[]; }>
+pushSettings: (name: string, init?: RequestInit) => Promise<ConnectorPushSettingsResult>
 read: (name: string, init?: RequestInit) => Promise<ConnectorConnectionView>
 rules: (name: string) => Promise<ConnectorRules>
+setPushSettings: (name: string, changes: Record<string, string | boolean>, init?: RequestInit & { expectedConnectionId?: string; }) => Promise<ConnectorPushSettingsResult>
 startBrowserAuthorization: (name: string, sessionId?: string) => Promise<{ session_id: string; view: ConnectorConnectionView; }>
 startGeneration: ({ connector, onCreated, initiator }?: { connector?: Pick<AccountConnector, "name" | "display_name">; onCreated?: (created: { session_id: string; intent: string; }) => void | Promise<void>; initiator?: "ui" | "sdk"; }) => Promise<{ session_id: string; sent: boolean; }>
 update: (name: string, draft: ConnectorDraft) => Promise<{ name: string; }>
