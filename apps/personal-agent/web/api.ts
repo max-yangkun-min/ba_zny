@@ -1,3 +1,4 @@
+import { createRequestId } from './request-id';
 import { desktop } from './Desktop';
 import { createTRPCClient, httpBatchLink, httpSubscriptionLink, splitLink } from '@trpc/client';
 import type { AppRouter } from '../server/router';
@@ -6,7 +7,7 @@ let identityGeneration = 0;
 let requestAccount: string | undefined;
 export function setRequestAccount(id: string) { requestAccount = id; }
 export function announceAccountSwitch() {
-  try { localStorage.setItem('pa.account-switch',crypto.randomUUID()); } catch { /* The request identity check also protects documents without shared storage. */ }
+  try { localStorage.setItem('pa.account-switch',createRequestId()); } catch { /* The request identity check also protects documents without shared storage. */ }
   window.location.reload();
 }
 const sessionFetch: typeof fetch = async (input, init) => {

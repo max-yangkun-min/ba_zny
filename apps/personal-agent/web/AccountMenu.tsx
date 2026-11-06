@@ -4,6 +4,7 @@ import { Check, LoaderCircle, Plus } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@blade-hq/ui/components/dropdown-menu';
 import { request, announceAccountSwitch } from './api';
 import { Modal } from './Modal';
+import { createRequestId } from './request-id';
 import type { Profile } from '../shared/types';
 
 type Accounts = { main:Profile; accounts:{id:string;name:string;status:string}[]; selectedId:string|null };
@@ -12,7 +13,7 @@ export function AccountMenu({ user }: {user:Profile}) {
   const [open,setOpen] = useState(false);
   const [creating,setCreating] = useState(false);
   const [name,setName] = useState('');
-  const [requestId,setRequestId] = useState(() => crypto.randomUUID());
+  const [requestId,setRequestId] = useState(() => createRequestId());
   const accounts = useQuery({queryKey:['accounts',user.id],queryFn:()=>request<Accounts>('/api/accounts'),enabled:open});
   const switching = useMutation({mutationFn:async(id:string|null)=>{
     await request('/api/accounts/switch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
@@ -37,7 +38,7 @@ export function AccountMenu({ user }: {user:Profile}) {
         {accounts.isPending && <DropdownMenuLabel><LoaderCircle size={15} className="spin"/>正在读取账号…</DropdownMenuLabel>}
         {accounts.isError && <DropdownMenuItem onSelect={event=>{event.preventDefault();void accounts.refetch();}}>读取失败，点击重试</DropdownMenuItem>}
         <DropdownMenuSeparator/>
-        <DropdownMenuItem disabled={busy} onSelect={()=>{setRequestId(crypto.randomUUID());setName('');create.reset();setCreating(true);}}><Plus size={16}/>创建子账号</DropdownMenuItem>
+        <DropdownMenuItem disabled={busy} onSelect={()=>{setRequestId(createRequestId());setName('');create.reset();setCreating(true);}}><Plus size={16}/>创建子账号</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
     {switching.error && !creating && <Modal title="账号切换未完成" onClose={()=>switching.reset()}><p role="alert">{switching.error.message}</p></Modal>}
