@@ -1,0 +1,246 @@
+{
+  "name": "original",
+  "version": "1",
+  "title": "原版",
+  "regions": {
+    "nav": [
+      "nav.connectors",
+      "nav.store",
+      "nav.skills",
+      "nav.knowledge",
+      "nav.apps",
+      "nav.factory",
+      "nav.group-chat"
+    ],
+    "right": [
+      "right.plan",
+      "right.outline",
+      "right.files",
+      "right.preview",
+      "right.browser",
+      "right.phone",
+      "right.skill-test",
+      "right.vibe-preview",
+      "right.vibe-board",
+      "right.board",
+      "right.my-tasks",
+      "right.git",
+      "right.members"
+    ],
+    "fixed": [
+      "fixed.login",
+      "fixed.questions",
+      "fixed.authorization",
+      "fixed.recovery",
+      "fixed.reset",
+      "fixed.chat",
+      "nav.home",
+      "nav.chats"
+    ]
+  },
+  "components": [
+    {
+      "id": "nav.home",
+      "title": "首页",
+      "regions": [
+        "fixed"
+      ],
+      "reserved": true
+    },
+    {
+      "id": "nav.chats",
+      "title": "对话",
+      "regions": [
+        "fixed"
+      ],
+      "reserved": true
+    },
+    {
+      "id": "nav.connectors",
+      "title": "连接器",
+      "regions": [
+        "nav"
+      ]
+    },
+    {
+      "id": "nav.skills",
+      "title": "技能",
+      "regions": [
+        "nav"
+      ]
+    },
+    {
+      "id": "nav.knowledge",
+      "title": "知识库",
+      "regions": [
+        "nav"
+      ]
+    },
+    {
+      "id": "nav.apps",
+      "title": "应用市场",
+      "regions": [
+        "nav"
+      ]
+    },
+    {
+      "id": "nav.factory",
+      "title": "软件工厂",
+      "regions": [
+        "nav"
+      ]
+    },
+    {
+      "id": "nav.group-chat",
+      "title": "协同",
+      "regions": [
+        "nav"
+      ]
+    },
+    {
+      "id": "nav.store",
+      "title": "商店",
+      "regions": [
+        "nav"
+      ]
+    },
+    {
+      "id": "right.plan",
+      "title": "规划",
+      "regions": [
+        "right"
+      ]
+    },
+    {
+      "id": "right.files",
+      "title": "文件",
+      "regions": [
+        "right"
+      ]
+    },
+    {
+      "id": "right.preview",
+      "title": "预览",
+      "regions": [
+        "right"
+      ]
+    },
+    {
+      "id": "right.browser",
+      "title": "浏览器",
+      "regions": [
+        "right"
+      ]
+    },
+    {
+      "id": "right.phone",
+      "title": "手机",
+      "regions": [
+        "right"
+      ]
+    },
+    {
+      "id": "right.skill-test",
+      "title": "测试 SKILL",
+      "regions": [
+        "right"
+      ]
+    },
+    {
+      "id": "right.vibe-preview",
+      "title": "预览",
+      "regions": [
+        "right"
+      ]
+    },
+    {
+      "id": "right.vibe-board",
+      "title": "看板（任务进度）",
+      "regions": [
+        "right"
+      ]
+    },
+    {
+      "id": "right.board",
+      "title": "看板",
+      "regions": [
+        "right"
+      ]
+    },
+    {
+      "id": "right.my-tasks",
+      "title": "我的任务",
+      "regions": [
+        "right"
+      ]
+    },
+    {
+      "id": "right.git",
+      "title": "版本",
+      "regions": [
+        "right"
+      ]
+    },
+    {
+      "id": "right.members",
+      "title": "成员",
+      "regions": [
+        "right"
+      ]
+    },
+    {
+      "id": "fixed.login",
+      "title": "登录",
+      "reserved": true,
+      "regions": [
+        "fixed"
+      ]
+    },
+    {
+      "id": "fixed.questions",
+      "title": "提问",
+      "reserved": true,
+      "regions": [
+        "fixed"
+      ]
+    },
+    {
+      "id": "fixed.authorization",
+      "title": "授权",
+      "reserved": true,
+      "regions": [
+        "fixed"
+      ]
+    },
+    {
+      "id": "fixed.recovery",
+      "title": "恢复",
+      "reserved": true,
+      "regions": [
+        "fixed"
+      ]
+    },
+    {
+      "id": "fixed.reset",
+      "title": "恢复原版",
+      "reserved": true,
+      "regions": [
+        "fixed"
+      ]
+    },
+    {
+      "id": "fixed.chat",
+      "title": "对话内容",
+      "regions": [
+        "fixed"
+      ]
+    },
+    {
+      "id": "right.outline",
+      "title": "脉络",
+      "regions": [
+        "right"
+      ]
+    }
+  ]
+}

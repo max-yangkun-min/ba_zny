@@ -1084,3 +1084,10 @@ BA 默认提供内置定时任务。应用自行管理定时安排时，可在�
 `client.connectors.pushSettings(name)` 返回 `ConnectorPushSettingsResult`：`available:false` 是未配置服务或未绑定托管连接等正常能力缺失；`available:true` 包含 `ConnectorPushSettings`。其中每条 `ConnectorPushSetting` 的 `options` 由服务提供，界面按返回值展示；`next_push_at` 只是预计汇总窗口截止，不保证送达，实时档不展示汇总时间。
 
 `client.connectors.setPushSettings(name, {group_digest: "1h"}, {expectedConnectionId})` 部分更新频率；飞书也可独立提交 `{ack_reaction:true}`，省略字段保持原值。`ack_reaction_available` 只读，表示机器人回应表情的能力，false仍可保存偏好。开关只适用于私聊机器人/群@机器人，由网关以机器人身份先回表情，不改用户授权或工具规则。凭据由BA保存，宿主通过BladeClient调用。
+
+### 百变包与界面清单
+
+`client.profile.get()` 读取服务端合成的账号清单；宿主按 `regions` 选择自己支持的组件，不在浏览器里重新叠加布局。`client.profile.onChanged(refresh)` 返回取消订阅函数，并在重连后通知宿主刷新。`client.packs.list()`、`enable(name)`、`disable(name)` 和 `reset()` 管理当前账号的百变包，`file(name, path)` 使用同一鉴权身份读取已启用包的页面。包页面由宿主使用隔离 iframe 承载。内置 Web 提供页面与设置入口，扩展和嵌入 SDK 暂不显示包页面。
+
+
+`ProfileResource` 与 `PacksResource` 分别提供上述清单和包操作；`PackProfile`、`ProfileComponent` 描述最终界面，`PackManifest`、`PackLayoutOperation` 和 `InstalledPack` 描述保存/安装的数据形状。完整字段见同目录生成的 `public-api.md` 与 `src/resources/profile.ts`。

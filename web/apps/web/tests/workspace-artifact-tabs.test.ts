@@ -1,3 +1,5 @@
+import { beforeEach as beforeProfileTest } from "vitest"
+import { seedOriginalProfile } from "../src/agent/test/pack-profile-fixture"
 import { revealWorkspaceArtifact } from "../src/agent/lib/artifact-reveal"
 import {
   isUserReadableFile,
@@ -193,3 +195,5 @@ describe("auto-opened file tabs", () => {
     expect(state.activeArtifactIndex).toBe(1)
   })
 })
+
+beforeProfileTest(seedOriginalProfile)

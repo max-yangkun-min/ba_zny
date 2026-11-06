@@ -9,16 +9,12 @@ import {
   useUiStore,
 } from "@/agent"
 import { extractLatestPlanMessages } from "@/agent/components/plan"
-import { BrowserMirror } from "../browser/BrowserMirror"
-import { PreviewPanel } from "../preview/PreviewPanel"
+import { availableRightTabs, canRevealRightTab, rightTabViews } from "@/agent/lib/right-tab-registry"
+import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 import { FileAreaTabBar, type FileAreaTab } from "./FileAreaTabBar"
-import { AppDevBoardPanel } from "./AppDevBoardPanel"
-import { AppDevPreviewPanel } from "./AppDevPreviewPanel"
-import { FilePreviewTab } from "./FilePreviewTab"
-import { SkillTestPanel } from "./SkillTestPanel"
 import { Code, File, PanelRightOpen } from "lucide-react"
 import type { ReactNode } from "react"
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Suspense, useDeferredValue, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import {
   appDevBoardProjectQueryKey,
@@ -26,13 +22,7 @@ import {
 } from "./app-dev-board-project"
 import type { ProjectMessageContext } from "@/lib/project-message-context"
 import { EmptyState, PanelLoading } from "./right-panel/panel-states"
-import { PlanPanel } from "./right-panel/PlanPanel"
-import { MessageOutlinePanel } from "./MessageOutlinePanel"
 
-// 手机画面把 WebRTC 和会话手机列表一起拉进来，体积不小；首屏不该为它付钱。
-const PhoneMirror = lazy(() =>
-  import("../phone/PhoneMirror").then((mod) => ({ default: mod.PhoneMirror })),
-)
 import { RightPanelActions } from "./right-panel/RightPanelActions"
 import { TabBar } from "./right-panel/TabBar"
 import { resolveEffectiveTab } from "./right-panel/tab-resolution"
@@ -48,6 +38,10 @@ export {
   resolveActivePlainFileAreaTab,
   resolveEffectiveTab,
 } from "./right-panel/tab-resolution"
+
+const { browser: BrowserMirror, phone: PhoneMirror, preview: PreviewPanel,
+  "vibe-preview": AppDevPreviewPanel, "vibe-board": AppDevBoardPanel,
+  "skill-test": SkillTestPanel, files: FilePreviewTab, situation: PlanPanel, outline: MessageOutlinePanel } = rightTabViews
 
 export interface ExtraTab {
   id: string
@@ -81,6 +75,8 @@ export function RightPanel({
   boardTaskId?: number | null
   onManualTabChange?: (tabId: string) => void
 } = {}) {
+  const profile = usePackProfileStore((state) => state.profile)
+  const profileError = usePackProfileStore((state) => state.error)
   const globalActiveSessionId = useSessionStore((state) => state.activeSessionId)
   const activeSessionId = sessionId === undefined ? globalActiveSessionId : sessionId
   const solutionId = useSessionDetail(activeSessionId)?.solution_id
@@ -90,7 +86,7 @@ export function RightPanel({
   const rightTabActivationId = useUiStore((state) => state.rightTabActivationId)
   const browserSelectedSessionId = useUiStore((state) => state.browserSelectedSessionId)
   const unreadTabs = useUiStore((state) => state.rightPanelUnreadTabs)
-  const setStoreTab = useUiStore((state) => state.setActiveRightTab)
+  const setStoreTab = useUiStore((state) => state.revealRightTab)
   const clearRightPanelTabUnread = useUiStore((state) => state.clearRightPanelTabUnread)
   const [localTab, setLocalTab] = useState<string | null>(null)
   const activationRef = useRef(rightTabActivationId)
@@ -104,6 +100,7 @@ export function RightPanel({
   const tab = requestedTab === "browser" && !browserSelectedInSession ? "files" : requestedTab
   const setTabState = useCallback(
     (next: string) => {
+      if (!canRevealRightTab(next)) return
       const knownTabs: string[] = ["situation", "preview", "browser", "skill-test", "vibe-service", "vibe-preview", "vibe-board", "outline"]
       if (knownTabs.includes(next)) {
         setLocalTab(null)
@@ -195,62 +192,21 @@ export function RightPanel({
   useAgentBoardFileReveal(appDevBoardProject?.id, appDevBoardTabId)
 
   const tabs = useMemo<[string, string][]>(() => {
-    const result: [string, string][] = []
-    if (hasPlan) result.push(["situation", "规划"])
-    if (activeSessionId) {
-      result.push(["outline", "脉络"])
-      result.push(["files", isAppDev ? "代码" : "文件"])
-    } else if (!hasExtraTabs) {
-      result.push(["preview", "预览"])
-    }
-    if (extraTabs) {
-      for (const t of extraTabs) {
-        result.push([t.id, t.label])
-      }
-    }
-    if (hasSkillTest) result.push(["skill-test", "测试 SKILL"])
-    if (activeSessionId && hasBrowserMirror && !isAppDev) result.push(["browser", "浏览器"])
-    if (activeSessionId && hasPhonePreview && !isAppDev) result.push(["phone", "手机"])
-    if (isAppDev) {
-      result.push(["vibe-preview", "预览"])
-      // 智能体自己在用的那台浏览器：只有它真的开过浏览器才给入口，否则是一个
-      // 点开永远空着的页签。入口存不存在仍然粘住（agentUsedBrowser），但文案改成
-      // 实时的——只有此刻真的在操作时才说「AI 正在使用电脑」，闲置时是中性的
-      // 「浏览器」，不能让用户以为智能体一直在动，其实只是在生成文字。
-      if (activeSessionId && hasBrowserMirror && agentUsedBrowser) {
-        result.push(["browser", agentBrowserActive ? "AI 正在使用电脑" : "浏览器"])
-      }
-      if (showAppDevBoard) {
-        result.push(["vibe-board", "看板（任务进度）"])
-      }
-    } else if (showAppDevBoard && appDevBoardProject) {
-      result.push(["vibe-board", "看板（任务进度）"])
-    }
-    if (!workspaceMode) return result
-    const byId = new Map(result)
-    return ["vibe-preview", "browser", "outline", "files", "board", "my-tasks", "git", "members"]
-      .filter((id) => byId.has(id))
-      .map((id) => [id, byId.get(id)!])
-  }, [
-    hasPlan,
-    hasSkillTest,
-    isAppDev,
-    showAppDevBoard,
-    extraTabs,
-    activeSessionId,
-    hasExtraTabs,
-    hasBrowserMirror,
-    hasPhonePreview,
-    agentUsedBrowser,
-    agentBrowserActive,
-    workspaceMode,
-    appDevBoardProject,
-  ])
+    const result = availableRightTabs({ sessionId: activeSessionId, isAppDev, hasPlan, hasSkillTest,
+      hasExtraTabs, hasBrowserMirror, hasPhonePreview, agentUsedBrowser, agentBrowserActive,
+      showBoard: Boolean(showAppDevBoard && activeSessionId && (isAppDev || appDevBoardProject)),
+    }, extraTabs, profile)
+    return workspaceMode ? result.filter(([id]) => ["vibe-preview", "browser", "outline", "files", "board", "my-tasks", "git", "members"].includes(id)) : result
+  }, [profile, workspaceMode, hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId,
+    hasExtraTabs, hasBrowserMirror, hasPhonePreview, agentUsedBrowser, agentBrowserActive, appDevBoardProject])
 
   const effectiveTab = useMemo(
     () => resolveEffectiveTab(tab, tabs.map(([id]) => id), workspaceDefaultTab),
     [tab, tabs, workspaceDefaultTab],
   )
+
+  const deferredTab = useDeferredValue(effectiveTab)
+  const displayedTab = tabs.some(([id]) => id === deferredTab) ? deferredTab : effectiveTab
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: activation id intentionally retriggers the requested tab
   useEffect(() => {
@@ -273,14 +229,17 @@ export function RightPanel({
     rightTabActivationId,
     browserSelectedInSession,
     phoneSelectedInSession,
-    hasPlan,
-    hasBrowserMirror,
-    hasPhonePreview,
-    hasTaskBoard: Boolean(appDevBoardProject),
+    hasPlan: hasPlan && canRevealRightTab("situation"),
+    hasBrowserMirror: hasBrowserMirror && canRevealRightTab("browser"),
+    hasPhonePreview: hasPhonePreview && canRevealRightTab("phone"),
+    hasTaskBoard: Boolean(appDevBoardProject) && canRevealRightTab("vibe-board"),
     onManualTabChange,
     setStoreTab,
     clearRightPanelTabUnread,
   })
+
+  const deferredPlainTab = useDeferredValue(activePlainTab)
+  const displayedPlainTab = plainTabs.includes(deferredPlainTab) ? deferredPlainTab : activePlainTab
 
   const actions = (
     <RightPanelActions
@@ -290,6 +249,11 @@ export function RightPanel({
       workspaceMode={workspaceMode}
     />
   )
+
+  if (!profile) return profileError
+    ? <EmptyState icon={PanelRightOpen} title="界面设置暂时无法加载" description="请稍后重试，也可以在设置中恢复原版。" />
+    : <PanelLoading label="加载界面设置..." />
+  if (tabs.length === 0 && !isPlainChat) return <div className="h-full" />
 
   if (isPlainChat && activeSessionId) {
     return (
@@ -305,20 +269,16 @@ export function RightPanel({
           ]}
           actions={actions}
         />
-        <div className="min-h-0 flex-1">
-          {activePlainTab === "outline" ? (
-            <MessageOutlinePanel
-              key={activeSessionId}
-              sessionId={activeSessionId}
-              onLocate={compactLayout ? () => setRightPanelCollapsed(true) : undefined}
-            />
-          ) : activePlainTab === "plan" ? (
+        <Suspense key={activeSessionId} fallback={<PanelLoading label="加载中..." />}><div className="min-h-0 flex-1">
+          {plainTabs.length === 0 ? null : displayedPlainTab === "outline" ? (
+            <MessageOutlinePanel key={activeSessionId} sessionId={activeSessionId} onLocate={compactLayout ? () => setRightPanelCollapsed(true) : undefined} />
+          ) : displayedPlainTab === "plan" ? (
             <PlanPanel sessionId={activeSessionId} />
-          ) : activePlainTab === "board" ? (
+          ) : displayedPlainTab === "board" ? (
             <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
-          ) : activePlainTab === "browser" ? (
+          ) : displayedPlainTab === "browser" ? (
             <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
-          ) : activePlainTab === "phone" && activeSessionId ? (
+          ) : displayedPlainTab === "phone" && activeSessionId ? (
             <Suspense fallback={<PanelLoading label="加载手机画面..." />}>
               <PhoneMirror key={activeSessionId} sessionId={activeSessionId} />
             </Suspense>
@@ -329,7 +289,7 @@ export function RightPanel({
               modeControlledByTabBar
             />
           )}
-        </div>
+        </div></Suspense>
       </div>
     )
   }
@@ -354,8 +314,8 @@ export function RightPanel({
           actions={actions}
         />
       )}
-      <div className="min-h-0 flex-1">
-        {effectiveTab === "preview" ? (
+      <Suspense key={activeSessionId} fallback={<PanelLoading label="加载中..." />}><div className="min-h-0 flex-1">
+        {displayedTab === "preview" ? (
           <PreviewPanel
             sessionId={activeSessionId ?? undefined}
             artifacts={artifacts}
@@ -363,36 +323,32 @@ export function RightPanel({
             compactLayout={compactLayout}
             appDevPreviewSessionId={isAppDev ? activeSessionId ?? undefined : undefined}
           />
-        ) : effectiveTab === "outline" && activeSessionId ? (
-          <MessageOutlinePanel
-            key={activeSessionId}
-            sessionId={activeSessionId}
-            onLocate={compactLayout ? () => setRightPanelCollapsed(true) : undefined}
-          />
-        ) : effectiveTab === "vibe-preview" && activeSessionId ? (
+        ) : displayedTab === "outline" && activeSessionId ? (
+          <MessageOutlinePanel key={activeSessionId} sessionId={activeSessionId} onLocate={compactLayout ? () => setRightPanelCollapsed(true) : undefined} />
+        ) : displayedTab === "vibe-preview" && activeSessionId ? (
           <AppDevPreviewPanel
             sessionId={activeSessionId}
             projectContext={projectMessageContext}
           />
-        ) : effectiveTab === "skill-test" ? (
+        ) : displayedTab === "skill-test" ? (
           <SkillTestPanel />
-        ) : effectiveTab === "vibe-board" && showAppDevBoard && activeSessionId ? (
+        ) : displayedTab === "vibe-board" && showAppDevBoard && activeSessionId ? (
           <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
-        ) : effectiveTab === "files" && activeSessionId ? (
+        ) : displayedTab === "files" && activeSessionId ? (
           <FilePreviewTab
             sessionId={activeSessionId}
             compactLayout={compactLayout}
             appDevPreviewSessionId={isAppDev ? activeSessionId : undefined}
           />
-        ) : effectiveTab === "browser" && activeSessionId ? (
+        ) : displayedTab === "browser" && activeSessionId ? (
           <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
-        ) : effectiveTab === "phone" && activeSessionId ? (
+        ) : displayedTab === "phone" && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载手机画面..." />}>
             <PhoneMirror key={activeSessionId} sessionId={activeSessionId} />
           </Suspense>
-        ) : extraTabs?.find((t) => t.id === effectiveTab) ? (
+        ) : extraTabs?.find((t) => t.id === displayedTab) ? (
           <Suspense fallback={<PanelLoading label="加载中..." />}>
-            {extraTabs.find((t) => t.id === effectiveTab)!.render()}
+            {extraTabs.find((t) => t.id === displayedTab)!.render()}
           </Suspense>
         ) : activeSessionId ? (
           <PlanPanel sessionId={activeSessionId} />
@@ -403,7 +359,7 @@ export function RightPanel({
             description="右侧会显示规划进度和文件预览。"
           />
         )}
-      </div>
+      </div></Suspense>
     </div>
   )
 }

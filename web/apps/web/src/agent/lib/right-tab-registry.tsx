@@ -1,0 +1,66 @@
+import type { PackProfile } from "@blade-hq/agent-client"
+import { lazy, type ComponentType } from "react"
+import { usePackProfileStore } from "../stores/pack-profile-store"
+
+export interface RightTabContext {
+  sessionId?: string | null
+  isAppDev: boolean
+  hasPlan: boolean
+  hasSkillTest: boolean
+  hasExtraTabs: boolean
+  hasBrowserMirror: boolean
+  hasPhonePreview: boolean
+  agentUsedBrowser: boolean
+  agentBrowserActive: boolean
+  showBoard: boolean
+}
+// Definitions keep imports lazy, including browser and file preview renderers.
+export const rightTabRegistry = [
+  { id: "right.plan", tab: "situation", title: "规划", available: (c: RightTabContext) => c.hasPlan,
+    load: () => import("@/components/layout/right-panel/PlanPanel").then((m) => ({ default: m.PlanPanel })) },
+  { id: "right.outline", tab: "outline", title: "脉络", available: (c: RightTabContext) => Boolean(c.sessionId),
+    load: () => import("@/components/layout/MessageOutlinePanel").then((m) => ({ default: m.MessageOutlinePanel })) },
+  { id: "right.files", tab: "files", title: "文件", available: (c: RightTabContext) => Boolean(c.sessionId),
+    load: () => import("@/components/layout/FilePreviewTab").then((m) => ({ default: m.FilePreviewTab })) },
+  { id: "right.preview", tab: "preview", title: "预览", available: (c: RightTabContext) => !c.sessionId && !c.hasExtraTabs,
+    load: () => import("@/components/preview/PreviewPanel").then((m) => ({ default: m.PreviewPanel })) },
+  { id: "right.browser", tab: "browser", title: "浏览器", available: (c: RightTabContext) => Boolean(c.sessionId) && c.hasBrowserMirror && (!c.isAppDev || c.agentUsedBrowser),
+    load: () => import("@/components/browser/BrowserMirror").then((m) => ({ default: m.BrowserMirror })) },
+  { id: "right.phone", tab: "phone", title: "手机", available: (c: RightTabContext) => Boolean(c.sessionId) && c.hasPhonePreview && !c.isAppDev,
+    load: () => import("@/components/phone/PhoneMirror").then((m) => ({ default: m.PhoneMirror })) },
+  { id: "right.skill-test", tab: "skill-test", title: "测试 SKILL", available: (c: RightTabContext) => c.hasSkillTest,
+    load: () => import("@/components/layout/SkillTestPanel").then((m) => ({ default: m.SkillTestPanel })) },
+  { id: "right.vibe-preview", tab: "vibe-preview", title: "预览", available: (c: RightTabContext) => c.isAppDev,
+    load: () => import("@/components/layout/AppDevPreviewPanel").then((m) => ({ default: m.AppDevPreviewPanel })) },
+  { id: "right.vibe-board", tab: "vibe-board", title: "看板（任务进度）", available: (c: RightTabContext) => c.showBoard,
+    load: () => import("@/components/layout/AppDevBoardPanel").then((m) => ({ default: m.AppDevBoardPanel })) },
+]
+export const rightTabViews = Object.fromEntries(rightTabRegistry.map((entry) => [entry.tab,
+  // Renderers have different props; the shell supplies each renderer's own props.
+  lazy(entry.load as () => Promise<{ default: ComponentType<Record<string, unknown>> }>),
+]))
+export function rightComponentId(tab: string): string {
+  if (tab === "plan") return "right.plan"
+  if (tab === "code") return "right.files"
+  return rightTabRegistry.find((entry) => entry.tab === tab)?.id ?? `right.${tab}`
+}
+export function canRevealRightTab(tab: string): boolean {
+  // Editor-local tabs belong to fixed workbenches, outside composable regions.
+  if (["text-editor", "visualization", "structure", "resource", "graph", "solution-test", "solution-editor"].includes(tab)) return true
+  const profile = usePackProfileStore.getState().profile
+  const id = rightComponentId(tab)
+  // preview is the shared store signal for files in a session.
+  return Boolean(profile?.regions.right?.some((c) => c.id === id || tab === "preview" && c.id === "right.files"))
+}
+export function availableRightTabs(context: RightTabContext, extra: { id: string; label: string }[] = [], profile: PackProfile | null = usePackProfileStore.getState().profile): [string, string][] {
+  return (profile?.regions.right ?? []).flatMap((component): [string, string][] => {
+    const def = rightTabRegistry.find((entry) => entry.id === component.id)
+    if (def?.available(context)) {
+      const title = def.tab === "files" && context.isAppDev ? "代码"
+        : def.tab === "browser" && context.isAppDev && context.agentBrowserActive ? "AI 正在使用电脑" : component.title
+      return [[def.tab, title]]
+    }
+    const host = extra.find((entry) => rightComponentId(entry.id) === component.id)
+    return host ? [[host.id, host.label]] : []
+  })
+}

@@ -1,3 +1,5 @@
+import { canRevealRightTab, rightComponentId } from "@/agent/lib/right-tab-registry"
+import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 import { type ActiveRightTab, useUiStore } from "@/agent"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { FileAreaTab } from "../FileAreaTabBar"
@@ -30,6 +32,7 @@ export function usePlainFileAreaTab({
   setStoreTab: (tab: ActiveRightTab, sessionId?: string | null) => void
   clearRightPanelTabUnread: (tab: string) => void
 }) {
+  const profile = usePackProfileStore((state) => state.profile)
   const [planTabActive, setPlanTabActive] = useState(false)
   const filePreviewMode = useUiStore((state) => state.filePreviewMode)
   const setFilePreviewMode = useUiStore((state) => state.setFilePreviewMode)
@@ -40,14 +43,18 @@ export function usePlainFileAreaTab({
         hasBrowserMirror,
         hasPhonePreview,
         hasTaskBoard,
+      }).filter((id) => canRevealRightTab(id === "board" ? "vibe-board" : id === "preview" ? "files" : id))
+      .sort((a,b) => {
+        const order = (id: string) => profile?.regions.right?.findIndex((c) => c.id === rightComponentId(id === "board" ? "vibe-board" : id === "preview" ? "files" : id)) ?? -1
+        return order(a)-order(b)
       }),
-    [hasPlan, hasBrowserMirror, hasPhonePreview, hasTaskBoard],
+    [profile, hasPlan, hasBrowserMirror, hasPhonePreview, hasTaskBoard],
   )
   // 「浏览器」页签选中态直接由 store 的 activeRightTab 驱动：
   // event-bridge 检测到 agent 操作浏览器会 setActiveRightTab 触发自动跳转，
   // 普通聊天路径据此切过去（否则 store 信号到不了本地 plain tab 态，自动跳转对
   // 普通聊天会话失效）。
-  const activePlainTab = resolveActivePlainFileAreaTab({
+  const requestedPlainTab = resolveActivePlainFileAreaTab({
     storeTab,
     hasBrowserMirror,
     browserSelectedInSession,
@@ -58,8 +65,10 @@ export function usePlainFileAreaTab({
     planTabActive,
     filePreviewMode,
   })
+  const activePlainTab = plainTabs.includes(requestedPlainTab) ? requestedPlainTab : plainTabs[0] ?? "preview"
   const handlePlainTabSelect = useCallback(
     (next: FileAreaTab) => {
+      if (!canRevealRightTab(next === "board" ? "vibe-board" : next === "preview" ? "files" : next)) return
       setPlanTabActive(next === "plan")
       onManualTabChange?.(next)
       if (next === "board") {

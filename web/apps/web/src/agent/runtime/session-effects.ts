@@ -1,3 +1,4 @@
+import { canRevealRightTab } from "../lib/right-tab-registry"
 import type { AgentSession, AgentSessionEvents, TurnProjection } from "@blade-hq/agent-client/internal"
 import { isPlanUpdateTool, parsePlanUpdate } from "@blade-hq/agent-react/internal"
 import { isAgentBrowserShutdownToolCall, isAgentBrowserToolCall } from "../lib/agent-browser-command"
@@ -331,7 +332,7 @@ export function installSessionEffects(session: AgentSession): () => void {
         invalidate(["app-dev-preview-session", sessionId])
         invalidate(["app-dev-access-urls", sessionId])
         invalidate(["app-dev-port-inventory", sessionId])
-        if (isActiveSession(sessionId)) useUiStore.getState().markRightPanelTabUnread("vibe-preview")
+        if (isActiveSession(sessionId)) useUiStore.getState().markRightTabUnread("vibe-preview")
         continue
       }
       if (!isActiveSession(sessionId)) continue
@@ -373,7 +374,7 @@ export function installSessionEffects(session: AgentSession): () => void {
     if (!isAgentBrowserToolCall(toolCall.arguments)) return
     if (isAgentBrowserShutdownToolCall(toolCall.arguments)) return
     browserRevealed.add(toolCall.id)
-    useUiStore.getState().markRightPanelTabUnread("browser")
+    useUiStore.getState().markRightTabUnread("browser")
   }
 
   const offs = [
@@ -416,9 +417,9 @@ export function installSessionEffects(session: AgentSession): () => void {
       if (mode === lastMode) return
       lastMode = mode
       useSessionStore.getState().clearModeOverride(sessionId)
-      if (mode === "planning" && isActiveSession(sessionId)) {
+      if (mode === "planning" && isActiveSession(sessionId) && canRevealRightTab("situation")) {
         const ui = useUiStore.getState()
-        ui.setActiveRightTab("situation")
+        ui.revealRightTab("situation")
         ui.setRightPanelCollapsed(false)
       }
     }),

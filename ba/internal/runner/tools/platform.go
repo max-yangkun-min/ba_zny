@@ -67,6 +67,18 @@ func (d *Dispatcher) platformRun(ctx context.Context, domain, tool string, args 
 	if err != nil {
 		return toolError(err.Error())
 	}
+	if domain == "pack" && tool == "pack_profile_read" {
+		var p struct {
+			Version  string                      `json:"version"`
+			Regions  map[string][]map[string]any `json:"regions"`
+			Hidden   []string                    `json:"hidden"`
+			Warnings []string                    `json:"warnings"`
+		}
+		if err := json.Unmarshal(value, &p); err != nil {
+			return toolError("当前界面清单暂时无法读取")
+		}
+		return jsonResult(map[string]any{"version": p.Version, "regions": p.Regions, "hidden": p.Hidden, "warnings": p.Warnings, "description": "这里只调整界面，助手使用工具的能力不变。登录、提问、授权、恢复和恢复原版入口始终保留。"})
+	}
 	if domain == "project" {
 		// The runner owns this session's history: it appends the workspace_change
 		// record with its own branch tip and commits it. The server must not write
@@ -141,6 +153,18 @@ func (d *Dispatcher) runPlatform(ctx context.Context, domain, tool string, args 
 	var body any
 	q := url.Values{}
 	switch domain {
+	case "pack":
+		switch tool {
+		case "pack_profile_read":
+			endpoint = "/api/profile"
+		case "pack_layout_apply":
+			method = "POST"
+			endpoint = "/api/packs/layout"
+			body = args
+		case "pack_reset":
+			method = "POST"
+			endpoint = "/api/packs/reset"
+		}
 	case "schedule":
 		endpoint = "/api/scheduled-tasks"
 		if tool != "list" && tool != "create" {

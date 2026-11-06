@@ -87,7 +87,7 @@ export function useAgentBoardFileReveal(
       if (event.project_id !== projectId) return
       const uiStore = useUiStore.getState()
       const boardTabId = appDevBoardTabId ?? "vibe-board"
-      uiStore.markRightPanelTabUnread(boardTabId)
+      uiStore.markRightTabUnread(boardTabId)
     })
     const offFileOp = socket.onAgentBoardFileOp((event) => {
       if (event.project_id !== projectId) return

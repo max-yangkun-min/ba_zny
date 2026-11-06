@@ -51,7 +51,7 @@ function TabBar(
 export function SkillCreatorPanel() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const tab = useUiStore((state) => state.activeRightTab)
-  const setTab = useUiStore((state) => state.setActiveRightTab)
+  const setTab = useUiStore((state) => state.revealRightTab)
   const selectedResource = useSkillCreatorStore((state) => state.selectedResource)
   const detailPanelOpen = useSkillCreatorStore((state) => state.detailPanelOpen)
   const setSelectedResource = useSkillCreatorStore((state) => state.setSelectedResource)

@@ -1,0 +1,344 @@
+// Package pack owns account pack composition shared by the shell and runner.
+package pack
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"path"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+)
+
+const MaxPackageBytes = 2 << 20
+
+var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+var safeMatcher = regexp.MustCompile(`^[A-Za-z0-9_.:\-|*^$ ]*$`)
+
+type Operation struct {
+	Op        string `json:"op"`
+	Target    string `json:"target,omitempty"`
+	Region    string `json:"region,omitempty"`
+	Component string `json:"component,omitempty"`
+	After     string `json:"after,omitempty"`
+}
+type Component struct {
+	ID       string   `json:"id"`
+	Title    string   `json:"title"`
+	Kind     string   `json:"kind,omitempty"`
+	Entry    string   `json:"entry,omitempty"`
+	Regions  []string `json:"regions"`
+	Reserved bool     `json:"reserved,omitempty"`
+	Pack     string   `json:"pack,omitempty"`
+}
+type HookEntry struct {
+	Type    string  `json:"type,omitempty"`
+	Command string  `json:"command,omitempty"`
+	Module  string  `json:"module,omitempty"`
+	Timeout float64 `json:"timeout,omitempty"`
+}
+type HookRule struct {
+	Matcher string      `json:"matcher,omitempty"`
+	Hooks   []HookEntry `json:"hooks"`
+}
+type Collection struct {
+	Name   string            `json:"name"`
+	Title  string            `json:"title,omitempty"`
+	Fields map[string]string `json:"fields"`
+	Pack   string            `json:"pack,omitempty"`
+}
+type Trigger struct {
+	ID       string          `json:"id"`
+	On       string          `json:"on"`
+	Function string          `json:"function"`
+	Deliver  json.RawMessage `json:"deliver"`
+}
+type Limits struct {
+	DailyWakeups          int `json:"daily_wakeups"`
+	ConsecutiveEventTurns int `json:"consecutive_event_turns"`
+}
+type Manifest struct {
+	Name        string                `json:"name"`
+	Version     string                `json:"version"`
+	Title       string                `json:"title"`
+	Layout      []Operation           `json:"layout,omitempty"`
+	Components  []Component           `json:"components,omitempty"`
+	Regions     map[string][]string   `json:"regions,omitempty"`
+	Persona     string                `json:"persona,omitempty"`
+	Hooks       map[string][]HookRule `json:"hooks,omitempty"`
+	Collections []Collection          `json:"collections,omitempty"`
+	Triggers    []Trigger             `json:"triggers,omitempty"`
+	Limits      *Limits               `json:"limits,omitempty"`
+	Warnings    []string              `json:"-"`
+}
+type Package struct {
+	Manifest Manifest          `json:"manifest"`
+	Files    map[string]string `json:"files"`
+	Source   string            `json:"source"`
+	Enabled  bool              `json:"enabled"`
+	Digest   string            `json:"digest"`
+}
+type Summary struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Title   string `json:"title"`
+}
+type Persona struct {
+	Pack string `json:"pack"`
+	Text string `json:"text"`
+}
+type HookConfig struct {
+	Pack  string                `json:"pack"`
+	Hooks map[string][]HookRule `json:"hooks"`
+}
+type Agent struct {
+	Hooks       []HookConfig `json:"hooks"`
+	Persona     []Persona    `json:"persona"`
+	Collections []Collection `json:"collections"`
+}
+type Profile struct {
+	Version  string                 `json:"version"`
+	Regions  map[string][]Component `json:"regions"`
+	Hidden   []string               `json:"hidden"`
+	Packs    []Summary              `json:"packs"`
+	Agent    Agent                  `json:"agent"`
+	Warnings []string               `json:"warnings"`
+}
+
+func FilePath(p string) bool {
+	return p != "" && p != "." && !strings.HasPrefix(p, "/") && path.Clean(p) == p && p != ".." && !strings.HasPrefix(p, "../") && !strings.ContainsAny(p, "\\\x00")
+}
+func Parse(raw []byte, files map[string]string, builtin bool) (Manifest, error) {
+	var m Manifest
+	if len(raw) > MaxPackageBytes {
+		return m, fmt.Errorf("百变包超过 2 MiB")
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return m, fmt.Errorf("百变包清单格式错误: %w", err)
+	}
+	if !namePattern.MatchString(m.Name) || strings.TrimSpace(m.Version) == "" || len(m.Version) > 100 || m.Title == "" {
+		return m, fmt.Errorf("请填写有效的包名称、版本和标题")
+	}
+	if !builtin && (m.Name == "original" || len(m.Regions) > 0) {
+		return m, fmt.Errorf("只有原版可以声明基础区域")
+	}
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &fields)
+	known := map[string]bool{}
+	for _, k := range []string{"name", "version", "title", "layout", "components", "regions", "persona", "hooks", "collections", "triggers", "limits"} {
+		known[k] = true
+	}
+	for k := range fields {
+		if !known[k] {
+			m.Warnings = append(m.Warnings, "未知字段已忽略: "+k)
+		}
+	}
+	sort.Strings(m.Warnings)
+	size := len(raw)
+	for p, v := range files {
+		if !FilePath(p) {
+			return m, fmt.Errorf("无效的包文件路径: %s", p)
+		}
+		size += len(v)
+	}
+	if size > MaxPackageBytes {
+		return m, fmt.Errorf("百变包超过 2 MiB")
+	}
+	need := func(p string) bool { _, ok := files[p]; return FilePath(p) && ok }
+	if m.Persona != "" && !need(m.Persona) {
+		return m, fmt.Errorf("找不到角色说明文件")
+	}
+	ids := map[string]bool{}
+	for _, c := range m.Components {
+		if c.ID == "" || ids[c.ID] {
+			return m, fmt.Errorf("组件名称为空或重复")
+		}
+		ids[c.ID] = true
+		if !builtin && (c.Reserved || !strings.HasPrefix(c.ID, m.Name+".") || c.Kind != "iframe" || !need(c.Entry) || len(c.Regions) != 1 || c.Regions[0] != "nav") {
+			return m, fmt.Errorf("包组件须使用包名前缀，并提供导航页面文件")
+		}
+	}
+	for _, op := range m.Layout {
+		if !slices.Contains([]string{"hide", "show", "add", "move"}, op.Op) {
+			return m, fmt.Errorf("不支持的布局操作: %s", op.Op)
+		}
+		if (op.Op == "hide" || op.Op == "show") && op.Target == "" {
+			return m, fmt.Errorf("请指定要调整的组件")
+		}
+		if (op.Op == "add" || op.Op == "move") && (op.Region == "" || (op.Component == "" && op.Target == "")) {
+			return m, fmt.Errorf("请指定组件及区域")
+		}
+	}
+	count := 0
+	for _, rules := range m.Hooks {
+		for _, r := range rules {
+			if !safeMatcher.MatchString(r.Matcher) || strings.Count(r.Matcher, "*") > 2 {
+				return m, fmt.Errorf("hook 匹配条件无效")
+			}
+			if _, e := regexp.Compile(r.Matcher); e != nil {
+				return m, fmt.Errorf("hook 匹配条件无效")
+			}
+			for _, h := range r.Hooks {
+				count++
+				if h.Timeout < 0 {
+					return m, fmt.Errorf("hook 超时必须大于零")
+				}
+				if h.Type != "" && h.Type != "command" {
+					return m, fmt.Errorf("包 hook 只支持沙盒命令")
+				}
+			}
+		}
+	}
+	if count > 32 {
+		return m, fmt.Errorf("包 hook 最多 32 条")
+	}
+	for _, t := range m.Triggers {
+		if !need(t.Function) {
+			return m, fmt.Errorf("找不到触发器函数: %s", t.Function)
+		}
+	}
+	return m, nil
+}
+
+func Resolve(original Manifest, packages []Package) Profile {
+	return resolve(original, packages, nil)
+}
+
+func resolve(original Manifest, packages []Package, operationWarning func(Package, int, string)) Profile {
+	p := Profile{Regions: map[string][]Component{}, Hidden: []string{}, Packs: []Summary{}, Agent: Agent{Hooks: []HookConfig{}, Persona: []Persona{}, Collections: []Collection{}}, Warnings: []string{}}
+	catalog := map[string]Component{}
+	for _, c := range original.Components {
+		catalog[c.ID] = c
+	}
+	for r, ids := range original.Regions {
+		p.Regions[r] = []Component{}
+		for _, id := range ids {
+			p.Regions[r] = append(p.Regions[r], catalog[id])
+		}
+	}
+	packages = slices.Clone(packages)
+	order := map[string]int{"builtin": 0, "fixture": 1, "user": 2}
+	sort.Slice(packages, func(i, j int) bool {
+		a, b := packages[i], packages[j]
+		// Account adjustments always run after every other user package.
+		aLast, bLast := a.Source == "user" && a.Manifest.Name == "my-layout", b.Source == "user" && b.Manifest.Name == "my-layout"
+		if aLast != bLast {
+			return !aLast
+		}
+		if order[a.Source] != order[b.Source] {
+			return order[a.Source] < order[b.Source]
+		}
+		return a.Manifest.Name < b.Manifest.Name
+	})
+	hidden := map[string]bool{}
+	for _, pkg := range packages {
+		if !pkg.Enabled {
+			continue
+		}
+		m := pkg.Manifest
+		p.Packs = append(p.Packs, Summary{m.Name, m.Version, m.Title})
+		p.Warnings = append(p.Warnings, m.Warnings...)
+		for _, c := range m.Components {
+			if _, exists := catalog[c.ID]; exists {
+				p.Warnings = append(p.Warnings, m.Name+": 组件名称已存在，已跳过 ("+c.ID+")")
+				continue
+			}
+			c.Pack = m.Name
+			catalog[c.ID] = c
+		}
+		for index, op := range m.Layout {
+			id := op.Target
+			if id == "" {
+				id = op.Component
+			}
+			c, ok := catalog[id]
+			warn := func(s string) {
+				message := m.Name + ": " + s + " (" + id + ")"
+				p.Warnings = append(p.Warnings, message)
+				if operationWarning != nil {
+					operationWarning(pkg, index, message)
+				}
+			}
+			if !ok {
+				warn("未知组件，已跳过")
+				continue
+			}
+			if c.Reserved {
+				warn("保留入口不可调整")
+				continue
+			}
+			region := op.Region
+			if region == "" {
+				for r, cs := range p.Regions {
+					for _, v := range cs {
+						if v.ID == id {
+							region = r
+						}
+					}
+				}
+				if region == "" && len(c.Regions) > 0 {
+					region = c.Regions[0]
+				}
+			}
+			if region != "nav" && region != "right" {
+				warn("此区域暂不支持调整")
+				continue
+			}
+			if !slices.Contains(c.Regions, region) {
+				warn("组件不支持此区域")
+				continue
+			}
+			if op.After != "" {
+				found := false
+				for _, v := range p.Regions[region] {
+					if v.ID == op.After && v.ID != id {
+						found = true
+					}
+				}
+				if !found {
+					warn("排列参照组件不存在")
+					continue
+				}
+			}
+			for r, cs := range p.Regions {
+				p.Regions[r] = slices.DeleteFunc(cs, func(v Component) bool { return v.ID == id })
+			}
+			if op.Op == "hide" {
+				hidden[id] = true
+				continue
+			}
+			delete(hidden, id)
+			cs := p.Regions[region]
+			at := len(cs)
+			if op.After != "" {
+				for i, v := range cs {
+					if v.ID == op.After {
+						at = i + 1
+					}
+				}
+			}
+			p.Regions[region] = slices.Insert(cs, at, c)
+		}
+		if len(m.Hooks) > 0 {
+			p.Agent.Hooks = append(p.Agent.Hooks, HookConfig{m.Name, m.Hooks})
+		}
+		if m.Persona != "" {
+			p.Agent.Persona = append(p.Agent.Persona, Persona{m.Name, pkg.Files[m.Persona]})
+		}
+		for _, c := range m.Collections {
+			c.Pack = m.Name
+			p.Agent.Collections = append(p.Agent.Collections, c)
+		}
+	}
+	for id := range hidden {
+		p.Hidden = append(p.Hidden, id)
+	}
+	sort.Strings(p.Hidden)
+	raw, _ := json.Marshal(p)
+	sum := sha256.Sum256(raw)
+	p.Version = hex.EncodeToString(sum[:])[:12]
+	return p
+}

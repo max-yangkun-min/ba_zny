@@ -77,6 +77,11 @@ var scheduleFields = map[string]any{
 }
 
 var Catalog = []Domain{
+	{"pack", "Customize the user's BA interface without changing agent capabilities; read current profile, adjust layout or restore the original", []Tool{
+		tool("pack_profile_read", "Read the account interface profile and available component IDs. Hiding a view does not disable the agent's tools.", map[string]any{}),
+		tool("pack_layout_apply", "Apply a layout patch to the account's my-layout pack. Invalid operations fail without writing any change. This changes only the interface, not tool capabilities.", map[string]any{"ops": map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"op": choice("hide", "show", "add", "move"), "target": str("Component ID from profile"), "component": str("Component ID to place"), "region": choice("right", "nav"), "after": str("Place after this component ID")}, "required": []string{"op"}}}}, "ops"),
+		tool("pack_reset", "Restore the original interface by disabling user and fixture packs; keep their data.", map[string]any{}),
+	}},
 	{"schedule", "Arrange scheduled sandbox work, check scripts and wake an agent only when needed; manage all tasks across conversations", []Tool{
 		tool("create", "Create a task for the next 7 days using the current business role and skill snapshot. Return title, first execution, expiry and task ID. Overlapping runs are allowed.", scheduleFields, "title", "prompt", "cron"),
 		tool("list", "List scheduled task summaries, including stopped/expired tasks. Use get for the full script and work instructions", map[string]any{}),

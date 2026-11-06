@@ -1100,3 +1100,29 @@ class PluginInstallationRow(Base):
     plugin_id = sa.Column(sa.Text, primary_key=True)
     digest = sa.Column(sa.Text, nullable=False)
     package_root = sa.Column(sa.Text, nullable=True)
+
+
+class PackVersionRow(Base):
+    """Immutable account pack releases; Go owns validation and composition."""
+
+    __tablename__ = "pack_version"
+    name = sa.Column(sa.Text, primary_key=True)
+    version = sa.Column(sa.Text, primary_key=True)
+    manifest = sa.Column(sa.Text, nullable=False)
+    files = sa.Column(sa.Text, nullable=False)
+    digest = sa.Column(sa.Text, nullable=False)
+    author_user_id = sa.Column(sa.Text, nullable=False)
+    created_at = sa.Column(sa.Text, nullable=False)
+
+
+class PackInstallRow(Base):
+    __tablename__ = "pack_install"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["name", "version"], ["pack_version.name", "pack_version.version"]),
+    )
+    user_id = sa.Column(sa.Text, primary_key=True)
+    name = sa.Column(sa.Text, primary_key=True)
+    version = sa.Column(sa.Text, nullable=False)
+    enabled = sa.Column(sa.Boolean, nullable=False)
+    source = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)

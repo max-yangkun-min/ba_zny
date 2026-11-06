@@ -293,7 +293,7 @@ export function PreviewPanel({ sessionId, artifacts, activeIndex, modeControlled
 
   const openApplicationPreview = useCallback(() => {
     if (!appDevPreviewSessionId) return
-    useUiStore.getState().setActiveRightTab("vibe-preview", appDevPreviewSessionId)
+    useUiStore.getState().revealRightTab("vibe-preview", appDevPreviewSessionId)
   }, [appDevPreviewSessionId])
 
   useEffect(() => {

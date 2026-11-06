@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { beforeEach as beforeProfileTest } from "vitest"
+import { seedOriginalProfile } from "../../agent/test/pack-profile-fixture"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
@@ -67,6 +69,8 @@ vi.mock("../browser/BrowserMirror", () => ({
   BrowserMirror: ({ sessionId }: { sessionId: string }) => <div data-testid="browser-mirror">{sessionId}</div>,
 }))
 
+vi.mock("./MessageOutlinePanel", () => ({ MessageOutlinePanel: () => <div data-testid="message-outline">脉络</div> }))
+
 const { AgentSession } = await import("@blade-hq/agent-client")
 const { sessionRegistry } = await import("@/agent/runtime/session-registry")
 const { useSessionStore } = await import("@/agent/stores/session-store")
@@ -117,10 +121,14 @@ async function renderPanel(workspace = false, workspaceInitialTab: string | null
   )
   await act(async () => {
     root.render(content)
-    await Promise.resolve()
+    // Await the real lazy renderers within act; cold module transformation
+    // must not consume vi.waitFor's one-second UI assertion budget.
+    await Promise.all([import("./FilePreviewTab"), import("../preview/PreviewPanel")])
   })
-  await settle()
-  await settle()
+  await vi.waitFor(async () => {
+    await settle()
+    expect(container.textContent).not.toContain("加载中...")
+  })
 }
 
 async function settle() {
@@ -233,4 +241,40 @@ describe("文件自动打开偏好", () => {
     await act(async () => toggle()!.click())
     expect(useUiStore.getState().rightPanelAutoJump).toBe(!enabled)
   })
+})
+
+beforeProfileTest(seedOriginalProfile)
+
+it("隐藏浏览器后立即移除页签、拒绝后续自动跳转与未读", async () => {
+  seedSession("hidden-browser")
+  vi.mocked(apiFetch).mockImplementation(async (path: unknown) => {
+    if (typeof path === "string" && path.includes("/browser/health")) return { data: { alive: true } }
+    throw new Error("not mocked")
+  })
+  await renderPanel()
+  const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
+  const profile = usePackProfileStore.getState().profile!
+  await act(async () => {
+    usePackProfileStore.setState({ profile: { ...profile, version: "hidden-browser", regions: { ...profile.regions, right: profile.regions.right.filter((c) => c.id !== "right.browser") }, hidden: ["right.browser"] } })
+    useUiStore.getState().revealRightTab("browser", "hidden-browser")
+    useUiStore.getState().markRightTabUnread("browser")
+  })
+  expect(container.querySelector('[aria-label="浏览器"]')).toBeNull()
+  expect(container.querySelector('[data-testid="browser-mirror"]')).toBeNull()
+  expect(useUiStore.getState().activeRightTab).not.toBe("browser")
+  expect(useUiStore.getState().rightPanelUnreadTabs).not.toContain("browser")
+})
+
+it("保留 main 的消息脉络页签，并按最终清单控制显示", async () => {
+  seedSession("outline-session")
+  await renderPanel()
+  await act(async () => selectTab(container.querySelector('[aria-label="脉络"]')))
+  await vi.waitFor(() => expect(container.querySelector('[data-testid="message-outline"]')).not.toBeNull())
+  const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
+  const profile = usePackProfileStore.getState().profile!
+  await act(async () => {
+    usePackProfileStore.setState({ profile: { ...profile, regions: { ...profile.regions, right: profile.regions.right.filter((c) => c.id !== "right.outline") } } })
+  })
+  expect(container.querySelector('[aria-label="脉络"]')).toBeNull()
+  expect(container.querySelector('[data-testid="message-outline"]')).toBeNull()
 })

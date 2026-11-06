@@ -9,7 +9,7 @@ export async function openInSandboxBrowser(sessionId: string, url: string): Prom
     await openInSessionSandboxBrowser(getClient(), sessionId, url)
     const uiStore = useUiStore.getState()
     uiStore.clearRightPanelTabUnread("browser")
-    uiStore.setActiveRightTab("browser", sessionId)
+    uiStore.revealRightTab("browser", sessionId)
   } catch (error) {
     console.warn("open in sandbox browser failed", error)
   }

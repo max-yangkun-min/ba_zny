@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { groupNavEntries, NAV_TABS, resolveNavTabs, type NavStoreGroup } from "./nav-tabs"
+import { originalProfile } from "../agent/test/pack-profile-fixture"
+import { groupNavEntries, NAV_TABS, resolveNavTabs, resolveNavEntries, type NavStoreGroup } from "./nav-tabs"
 
 describe("resolveNavTabs", () => {
   it("空配置回落到注册表默认：默认展示的页签按注册表顺序出现、用默认名", () => {
@@ -148,5 +149,59 @@ describe("groupNavEntries", () => {
       "factory",
     ])
     expect(entries[2]).toMatchObject({ kind: "store", name: "商店" })
+  })
+})
+
+
+describe("profile navigation", () => {
+  const profileWithOrder = (ids: string[]) => {
+    const profile = originalProfile()
+    const catalog = profile.regions.nav
+    profile.regions.nav = ids.map((id) => catalog.find((component) => component.id === id) ?? { id, title: id, regions: ["nav"], reserved: true })
+    return profile
+  }
+  it("keeps the original defaults with grouping on and off", () => {
+    const tabs = resolveNavTabs([])
+    for (const grouped of [true, false]) {
+      expect(resolveNavEntries(tabs, originalProfile(), grouped)).toEqual(groupNavEntries(tabs, grouped))
+    }
+  })
+  it("does not recreate a hidden store and follows the profile store position", () => {
+    const tabs = resolveNavTabs([])
+    const hidden = originalProfile()
+    hidden.regions.nav = hidden.regions.nav.filter((component) => component.id !== "nav.store")
+    expect(resolveNavEntries(tabs, hidden, true)).toEqual(tabs)
+    const moved = originalProfile()
+    const store = moved.regions.nav.find((component) => component.id === "nav.store")!
+    moved.regions.nav = [...moved.regions.nav.filter((component) => component.id !== "nav.store"), store]
+    expect(resolveNavEntries(tabs, moved, true).map((entry) => entry.id)).toEqual(["connectors", "factory", "store"])
+    expect(resolveNavEntries(tabs, moved, false)).toEqual(tabs)
+  })
+  it("preserves administrator ordering, links, names and group member order", () => {
+    const tabs = resolveNavTabs([
+      { id: "group-chat", visible: true }, { id: "apps" },
+      { id: "portal", name: "Portal", url: "https://example.com/" },
+      { id: "connectors" }, { id: "skills", name: "工具箱" }, { id: "knowledge" }, { id: "factory" },
+    ])
+    const profile = profileWithOrder(["nav.group-chat", "nav.store", "nav.apps", "admin-link.portal", "nav.connectors", "nav.skills", "nav.knowledge", "nav.factory"])
+    for (const grouped of [true, false]) {
+      expect(resolveNavEntries(tabs, profile, grouped)).toEqual(groupNavEntries(tabs, grouped))
+    }
+    const group = resolveNavEntries(tabs, profile, true).find((entry) => entry.kind === "store") as NavStoreGroup
+    expect(group.tabs.map((tab) => tab.name)).toEqual(["应用市场", "工具箱", "知识库"])
+  })
+  it("keeps capability checks and renders pack pages at their profile position", () => {
+    const tabs = resolveNavTabs([], { hubEnabled: false })
+    const profile = originalProfile()
+    profile.regions.nav.splice(1, 0, { id: "case-desk.page", title: "案件台", regions: ["nav"], pack: "case-desk", kind: "iframe" })
+    const entries = resolveNavEntries(tabs, profile, true)
+    expect(entries.map((entry) => entry.id)).toEqual(["connectors", "case-desk.page", "apps", "factory"])
+    expect(entries[1]).toMatchObject({ href: "/pack/case-desk/case-desk.page" })
+    expect(resolveNavEntries(tabs, null, true)).toEqual([])
+  })
+  it("leaves the store key to a configured administrator link", () => {
+    const tabs = resolveNavTabs([{ id: "store", name: "内部商城", url: "https://example.com" }])
+    const profile = profileWithOrder(["admin-link.store", ...originalProfile().regions.nav.map((component) => component.id)])
+    expect(resolveNavEntries(tabs, profile, true).map((entry) => entry.id)).toEqual(["store", "connectors", "store-group", "factory"])
   })
 })

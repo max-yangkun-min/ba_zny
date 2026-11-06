@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>百变BA · 一句话改造</title>
+<style>
+:root{--bg:hsl(0 0% 97%);--card:hsl(0 0% 99%);--muted:hsl(60 3% 94%);--fg:hsl(43 7% 19%);--mfg:hsl(45 2% 41%);--border:hsl(60 2% 91%);--strong:hsl(60 1% 84%);--sb:hsl(0 0% 94%);--hover:hsl(60 2% 91%);--active:hsl(0 0% 90%);--primary:hsl(43 7% 19%);--ok:hsl(129 67% 28%);--okS:hsla(129,67%,28%,.1);--warn:hsl(41 99% 27%);--warnS:hsla(41,99%,27%,.12);--bad:hsl(358 68% 46%);--badS:hsla(358,68%,50%,.1);--link:hsl(208 100% 38%);--brand:hsl(223 100% 54%);--capF:#57606a;--capA:#1d4ed8;--capR:#a15c07}
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--fg);background:var(--bg)}
+button{font:inherit}
+.app{display:grid;grid-template-columns:232px 1fr;height:100vh}
+.sb{background:var(--sb);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:12px 10px;gap:2px;overflow:auto}
+.logo{display:flex;align-items:center;gap:8px;font-weight:600;padding:4px 8px 12px}
+.logo i{width:22px;height:22px;border-radius:6px;background:var(--brand)}
+.nav{padding:6px 10px;border-radius:8px;cursor:pointer;display:flex;align-items:center;gap:8px}
+.nav:hover{background:var(--hover)}.nav.on{background:var(--active);font-weight:500}
+.nav .n{margin-left:auto;font-size:12px;color:var(--mfg)}
+.nav .tag{margin-left:auto;font-size:11px;color:var(--mfg);border:1px solid var(--strong);border-radius:4px;padding:0 4px}
+.sec{font-size:12px;color:var(--mfg);padding:14px 10px 4px}
+.sub{padding-left:22px;font-size:13px;color:var(--mfg)}
+.main{display:flex;flex-direction:column;min-width:0;overflow:hidden}
+.top{height:48px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--border)}
+.pkg{display:flex;align-items:center;gap:6px;border:1px solid var(--strong);border-radius:999px;padding:2px 12px;font-size:13px}
+.sp{flex:1}.meta{color:var(--mfg);font-size:12px}
+.btn{border:1px solid var(--strong);background:transparent;border-radius:8px;padding:4px 10px;font-size:13px;cursor:pointer;color:var(--fg)}
+.btn:hover{background:var(--muted)}.btn:disabled{opacity:.45;cursor:default}
+.btn.pri{background:var(--primary);color:#fff;border-color:var(--primary)}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px}
+.tgl{font-size:13px;display:flex;gap:4px;align-items:center;cursor:pointer}
+.cap{display:none;align-items:center;gap:4px;font-size:11px;line-height:1.45;padding:2px 7px;border-radius:6px;border:1px dashed;margin:4px 0;font-weight:500;width:fit-content}
+body.caps .cap{display:inline-flex}
+.cap.f,.lg.f{color:var(--capF);border-color:var(--capF);background:#f4f5f6}
+.cap.a,.lg.a{color:var(--capA);border-color:var(--capA);background:#eff4ff}
+.cap.r,.lg.r{color:var(--capR);border-color:var(--capR);background:#fff8e6}
+.lg{display:inline-block;font-size:11px;padding:1px 7px;border-radius:6px;border:1px dashed;margin-right:4px}
+.script{position:fixed;right:16px;bottom:16px;width:290px;padding:12px 14px;z-index:50;box-shadow:0 10px 30px rgba(0,0,0,.12);display:flex;flex-direction:column;gap:8px}
+.script .btn{text-align:left}.script>b{cursor:pointer}.script.min>:not(b){display:none}
+#toasts{position:fixed;top:60px;right:16px;display:flex;flex-direction:column;gap:8px;z-index:90}
+.toast{background:var(--primary);color:#fff;border-radius:10px;padding:8px 14px;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,.18);animation:in .25s}
+@keyframes in{from{opacity:0;transform:translateY(-6px)}}
+.stock{position:fixed;inset:0;z-index:80;display:grid;grid-template-columns:232px 1fr;background:var(--bg)}.stock[hidden]{display:none}
+.stock-home{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px}
+.stock-home h1{font-size:26px;font-weight:600;margin:0}
+.note{max-width:660px;font-size:13px;border:1px solid var(--border);background:var(--card);border-radius:12px;padding:12px 14px;display:flex;gap:12px;align-items:center}
+.composer{border:1px solid var(--strong);border-radius:14px;padding:10px 12px;box-shadow:0 0 0 3px hsla(208,100%,47%,.08);background:#fff}
+.composer textarea{width:100%;border:0;outline:0;resize:none;font:inherit;background:transparent}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{font-size:12px;border:1px solid var(--border);background:var(--muted);border-radius:6px;padding:1px 8px}
+.qa{font-size:12px;border:1px solid var(--strong);border-radius:999px;padding:1px 10px;cursor:pointer;background:transparent}
+.msgs{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
+.msg{max-width:94%;animation:in .25s}
+.msg.u{align-self:flex-end;background:var(--muted);border:1px solid var(--border);border-radius:12px;padding:8px 12px}
+.msg.a{align-self:flex-start}
+.tool{border:1px solid var(--border);border-radius:10px;padding:8px 10px;font-size:13px;background:var(--bg);margin-top:6px}
+.hook{border:1px solid var(--warn);background:var(--warnS);border-radius:10px;padding:10px;font-size:13px;margin-top:6px}
+.ok{color:var(--ok)}
+/* page */
+.convo{flex:1;display:flex;flex-direction:column;min-height:0;max-width:820px;width:100%;margin:0 auto}
+.convo .msgs{padding:24px 20px 160px}
+.convo .composer{margin:0 20px 20px}
+.pv{border:1px solid var(--strong);border-radius:12px;background:#fff;padding:12px 14px;margin-top:8px}
+.pv h4{margin:0 0 8px;font-size:15px}
+.pv dl{display:grid;grid-template-columns:80px 1fr;gap:6px 10px;margin:0;font-size:13px}
+.pv dt{color:var(--mfg)}.pv dd{margin:0}
+details{margin-top:10px;font-size:12px}summary{cursor:pointer;color:var(--mfg)}
+pre{background:var(--muted);border-radius:8px;padding:10px;font-size:12px;line-height:1.5;overflow:auto;margin:6px 0 0}
+.file{display:inline-flex;align-items:center;gap:10px;border:1px solid var(--border);background:#fff;border-radius:10px;padding:10px 12px;position:relative;min-width:300px}
+.file .ic{width:32px;height:38px;border-radius:4px;background:hsl(214 70% 92%);display:grid;place-items:center;font-size:11px;color:hsl(214 60% 35%);font-weight:600}
+.badge{position:absolute;top:-10px;right:-10px;font-size:12px;border-radius:999px;padding:1px 9px;border:1px solid var(--strong);background:#fff;cursor:pointer;white-space:nowrap}
+.badge.load{color:var(--mfg)}.badge.warn{border-color:var(--warn);color:var(--warn);background:#fffaf0}.badge.ok{border-color:var(--ok);color:var(--ok);background:#f4fbf5}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:400px;background:#fff;border-left:1px solid var(--border);box-shadow:-10px 0 30px rgba(0,0,0,.1);z-index:70;padding:18px;display:flex;flex-direction:column;gap:12px;overflow:auto;animation:in .25s}
+.drawer[hidden]{display:none}
+.kv{display:grid;grid-template-columns:90px 1fr;gap:6px 10px;font-size:13px}.kv span:nth-child(odd){color:var(--mfg)}
+.risk{color:var(--warn);font-weight:500}
+.pk{border:1px solid var(--border);border-radius:10px;padding:10px 12px;display:flex;gap:10px;align-items:center}
+.ver{font-size:12px;display:flex;gap:6px;align-items:center;margin-top:6px}
+</style>
+</head>
+<body class="caps">
+<div class="app">
+  <aside class="sb">
+    <div class="logo"><i></i>Blade Agent</div>
+    <div class="nav">首页</div>
+    <div class="nav on">对话</div>
+    <div class="nav">知识库</div>
+    <div class="nav">连接器</div>
+    <div class="sec">最近对话</div>
+    <div class="nav">供应商合同审核</div>
+    <div class="nav">报销制度问答</div>
+    <div class="sec">我的百变</div>
+    <div id="mine"><div class="meta" style="padding:0 10px">还没有。对 BA 说一句话就能加。</div></div>
+  </aside>
+
+  <main class="main">
+    <div class="top">
+      <b>供应商合同审核</b>
+      <span id="pill"></span>
+      <span class="sp"></span>
+      <label class="tgl"><input type="checkbox" checked onchange="caps(this.checked)">能力标注</label>
+      <button class="btn" onclick="$('#mgr').hidden=false">我的百变</button>
+    </div>
+    <div class="convo">
+      <div class="msgs" id="msgs">
+        <div class="msg a meta">这是一个普通的 BA 对话，没有装任何百变包。</div>
+      </div>
+      <div class="composer"><textarea rows="2" id="ta" placeholder="输入任务…"></textarea></div>
+    </div>
+  </main>
+</div>
+
+<div class="drawer" id="det" hidden>
+  <div style="display:flex;align-items:center"><b style="font-size:16px">对方主体速查</b><span class="sp"></span><button class="btn" onclick="$('#det').hidden=true">关闭</button></div>
+  <div class="meta">来自「采购合同-蓝鲸物流.docx」· 乙方 · 刚刚查询</div>
+  <div class="kv">
+    <span>名称</span><span>蓝鲸物流（上海）有限公司</span>
+    <span>状态</span><span>存续</span>
+    <span>注册资本</span><span>5,000 万元（实缴 1,200 万）</span>
+    <span>法定代表人</span><span>周某</span>
+    <span>被执行</span><span class="risk">1 条 · 2026-06 · 32.4 万元</span>
+    <span>涉诉</span><span>近 1 年 4 起（买卖合同 3、劳动 1）</span>
+    <span>失信</span><span>无</span>
+  </div>
+  <div class="tool">⚠ 需注意：有 1 条被执行记录尚未结案。合同第 7 条约定预付 30%，建议改为货到验收后付款，或要求对方提供履约保函。</div>
+  <span class="cap a">智能体层 · 包里的技能「合同主体速查」+ 依赖的「企业信息查询」连接器</span>
+  <button class="btn" onclick="toast('已把查询结果引用到当前对话')">在对话里继续问</button>
+</div>
+
+<div class="drawer" id="mgr" hidden>
+  <div style="display:flex;align-items:center"><b style="font-size:16px">我的百变</b><span class="sp"></span><button class="btn" onclick="$('#mgr').hidden=true">关闭</button></div>
+  <div id="mgrlist" style="display:flex;flex-direction:column;gap:8px"><div class="meta">还没有百变包。</div></div>
+  <div class="meta" style="margin-top:6px">也可以从技能商店安装别人做好的：</div>
+  <div class="pk">⚖️ <div><b>案件台</b><div class="meta">律所 / 法务 · 1.2k 人在用</div></div><span class="sp"></span><button class="btn">安装</button></div>
+  <div class="pk">📊 <div><b>月结驾驶舱</b><div class="meta">财务部发布 · 组织内共享</div></div><span class="sp"></span><button class="btn">安装</button></div>
+  <div class="pk">📡 <div><b>值班室</b><div class="meta">舆情 / 客服 · 340 人在用</div></div><span class="sp"></span><button class="btn">安装</button></div>
+  <div style="border-top:1px solid var(--border);padding-top:12px"><button class="btn" onclick="allOff()">全部停用，回到原版 BA</button><div class="meta" style="margin-top:4px">停用后，包注册的触发器、显示位置、规则全部撤销；数据保留。</div></div>
+</div>
+
+<div class="card script">
+  <b onclick="this.parentElement.classList.toggle('min')">演示剧本 <span class="meta">· 点此收起/展开</span></b>
+  <div class="meta">一句话让 BA 改造自己：</div>
+  <button class="btn" onclick="s1(this)">① 说一句需求</button>
+  <button class="btn" onclick="s2(this)">② 启用</button>
+  <button class="btn" onclick="s3(this)">③ 上传一份合同</button>
+  <button class="btn" onclick="s4(this)">④ 再说一句：改改它</button>
+  <button class="btn" onclick="$('#mgr').hidden=false">⑤ 打开「我的百变」</button>
+  <div><span class="lg f">前台</span><span class="lg a">智能体层</span><span class="lg r">运转层</span></div>
+</div>
+<div id="toasts"></div>
+<div id="stock" hidden></div>
+
+<script>
+const $=s=>document.querySelector(s);
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+function toast(t){const e=document.createElement('div');e.className='toast';e.innerHTML=t;$('#toasts').appendChild(e);setTimeout(()=>e.remove(),4000)}
+function caps(on){document.body.classList.toggle('caps',on)}
+function add(cls,html){const d=document.createElement('div');d.className='msg '+cls;d.innerHTML=html;$('#msgs').appendChild(d);$('#msgs').scrollTop=1e9;return d}
+let on=false,ver=1;
+
+async function type(t){const ta=$('#ta');ta.value='';for(const ch of t){ta.value+=ch;await wait(25)}await wait(300);ta.value='';add('u',t)}
+
+async function s1(b){
+  b.disabled=true;
+  await type('以后我上传合同，都先帮我查一下对方主体，结果放在合同旁边。');
+  await wait(900);
+  add('a',`可以。我给你的 BA 加一个小功能，先看看是不是你要的：
+  <div class="pv"><h4>🧩 合同主体速查 <span class="meta">· 草稿 v1</span></h4>
+  <dl>
+    <dt>什么时候</dt><dd>你在任何对话里上传合同（Word / PDF，正文里有甲方、乙方）</dd>
+    <dt>做什么</dt><dd>查对方主体：存续状态、注册资本、被执行、失信、近 1 年涉诉</dd>
+    <dt>放在哪</dt><dd>合同文件卡片右上角的小标签，点开看详情</dd>
+    <dt>不会做</dt><dd>不打断当前对话，不改合同，不发送任何东西</dd>
+    <dt>需要</dt><dd>「企业信息查询」连接器（你已连接 ✓）</dd>
+  </dl>
+  <details><summary>给开发者看：包清单（示意）</summary><pre>name: contract-party-check
+triggers:
+  - on: file.uploaded            # 任何对话
+    match: { ext: [docx, pdf], text_has: [甲方, 乙方] }
+    wake: background             # 后台跑，不进当前对话
+skills: [合同主体速查]
+uses:   [企业信息查询]            # 依赖的服务；缺了就不生效并提示
+slots:
+  file-card.badge: party-badge   # 显示位置
+  file-card.panel: party-detail</pre></details>
+  <div class="chips" style="margin-top:10px"><button class="btn pri" onclick="s2(this)">启用</button><button class="btn">先在这份合同上试一下</button><button class="btn">调整</button></div>
+  </div>
+  <span class="cap a">智能体层 · BA 自己就是包的作者：用户只描述效果</span>
+  <span class="cap r">运转层 · 生成的是触发器 + 技能 + 显示位置，不是一段聊天回复</span>`);
+}
+
+function s2(b){
+  if(on)return;
+  if(!document.querySelector('.pv')){toast('先点 ①');return}
+  on=true;
+  document.querySelectorAll('.pv .chips').forEach(c=>c.innerHTML='<span class="ok">✓ 已启用</span>');
+  toast('🧩 已启用「合同主体速查」· 随时可以在「我的百变」里关掉');
+  $('#mine').innerHTML='<div class="nav">🧩 合同主体速查<span class="n" id="vtag">v1</span></div>';
+  $('#pill').innerHTML='<span class="pkg">🧩 已启用 1 个百变包</span>';
+  renderMgr();
+}
+function renderMgr(){
+  $('#mgrlist').innerHTML=on?`<div class="pk">🧩 <div><b>合同主体速查</b><div class="meta">你自己做的 · v${ver}${ver>1?' · 只在有风险时显示':''}</div>
+  ${ver>1?'<div class="ver"><span class="meta">版本：</span><button class="btn" onclick="rollback()">回到 v1</button></div>':''}</div><span class="sp"></span><label class="tgl"><input type="checkbox" checked onchange="toast(this.checked?\'已启用\':\'已停用：触发器和显示位置已撤销\')">启用</label></div>`:'<div class="meta">还没有百变包。</div>';
+}
+
+async function s3(b){
+  if(!on){toast('先点 ② 启用');return}
+  b.disabled=true;
+  add('u',`帮我看看这份合同的付款条款<br><div class="file" style="margin-top:6px"><span class="ic">DOC</span><div><b>采购合同-蓝鲸物流.docx</b><div class="meta">86 KB</div></div><span class="badge load" id="bd">查对方主体中…</span></div>`);
+  await wait(900);
+  add('a','付款条款在第 7 条：签约后 3 日内预付 30%，到货验收后 60 日内付清余款…');
+  await wait(1200);
+  const bd=$('#bd');bd.className='badge warn';bd.textContent='⚠ 对方主体：1 项需注意';bd.onclick=()=>$('#det').hidden=false;
+  bd.parentElement.insertAdjacentHTML('afterend','<div class="cap r">运转层 · 文件上传触发器在后台跑完，结果写到显示位置</div>');
+  toast('合同旁边多了一个标签，点它看详情');
+}
+
+async function s4(b){
+  if(!on){toast('先点 ② 启用');return}
+  b.disabled=true;
+  await type('这个标签挺好，不过没问题的就别显示了，只在有风险时提醒我。');
+  await wait(900);
+  ver=2;$('#vtag').textContent='v2';renderMgr();
+  add('a',`改好了，「合同主体速查」升级到 v2：
+  <div class="pv"><dl><dt>改了什么</dt><dd>对方主体没有风险时不显示标签；有被执行、失信或近 1 年涉诉 ≥ 3 起时才显示</dd><dt>没改</dt><dd>什么时候查、查什么都不变</dd></dl>
+  <div class="ver"><span class="meta">v1 → v2 · 不满意可以</span><button class="btn" onclick="rollback()">回到 v1</button></div></div>
+  <span class="cap r">运转层 · 每次修改都有版本，出错可一键回退</span>`);
+}
+function rollback(){ver=1;$('#vtag').textContent='v1';renderMgr();toast('已回到 v1')}
+function allOff(){on=false;$('#mine').innerHTML='<div class="meta" style="padding:0 10px">已全部停用。</div>';$('#pill').innerHTML='';renderMgr();$('#mgr').hidden=true;toast('已回到原版 BA：触发器和显示位置已撤销，查询记录保留')}
+</script>
+</body>
+</html>

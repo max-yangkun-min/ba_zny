@@ -35,7 +35,7 @@ export function revealWorkspaceArtifact(
     uiStore.upsertArtifact(target, { reveal: false, activate: true })
   } else {
     uiStore.upsertArtifact(target, { reveal: false, activate: false })
-    uiStore.markRightPanelTabUnread("files")
+    uiStore.markRightTabUnread("files")
     uiStore.markPreviewArtifactUnread(artifactKey)
   }
 }

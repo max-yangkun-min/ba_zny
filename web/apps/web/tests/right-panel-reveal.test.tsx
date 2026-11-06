@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { beforeEach as beforeProfileTest } from "vitest"
+import { seedOriginalProfile } from "../src/agent/test/pack-profile-fixture"
 // @vitest-environment-options { "url": "http://localhost/" }
 
 import { act, useCallback, useState } from "react"
@@ -77,3 +79,5 @@ describe("right panel reveal", () => {
     expect(container.firstElementChild?.getAttribute("data-open")).toBe("false")
   })
 })
+
+beforeProfileTest(seedOriginalProfile)

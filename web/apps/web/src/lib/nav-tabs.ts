@@ -1,4 +1,6 @@
+import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 import { useMemo } from "react"
+import type { PackProfile } from "@blade-hq/agent-client"
 import type { LucideIcon } from "lucide-react"
 import {
   BookOpen,
@@ -137,9 +139,21 @@ export function groupNavEntries(
   tabs: ResolvedNavTab[],
   groupIntoStore: boolean,
 ): NavEntry[] {
-  if (!groupIntoStore) return tabs
-  const members = tabs.filter((tab) => NAV_STORE_GROUP_TAB_IDS.includes(tab.id))
-  if (members.length < 2) return tabs
+  const group = createStoreGroup(tabs, groupIntoStore)
+  if (!group) return tabs
+  const entries: NavEntry[] = []
+  let placed = false
+  for (const tab of tabs) {
+    if (!group.tabs.includes(tab)) { entries.push(tab); continue }
+    if (!placed) { entries.push(group); placed = true }
+  }
+  return entries
+}
+
+function createStoreGroup(tabs: ResolvedNavTab[], enabled: boolean): NavStoreGroup | null {
+  if (!enabled) return null
+  const members = tabs.filter((tab) => tab.kind === "builtin" && NAV_STORE_GROUP_TAB_IDS.includes(tab.id))
+  if (members.length < 2) return null
 
   // id 在这里只当 React key（三个渲染入口都拿它当 key），所以必须和列表里已有的
   // 页签 id 都不同。管理员自定义链接页签的 id 是任意的（面板生成 `link-xxx`，但
@@ -148,25 +162,13 @@ export function groupNavEntries(
   let groupId = NAV_STORE_GROUP_ID
   while (tabs.some((tab) => tab.id === groupId)) groupId = `${groupId}-group`
 
-  const group: NavStoreGroup = {
+  return {
     kind: "store",
     id: groupId,
     name: NAV_STORE_GROUP_NAME,
     Icon: Store,
     tabs: members,
   }
-  const entries: NavEntry[] = []
-  let placed = false
-  for (const tab of tabs) {
-    if (!members.includes(tab)) {
-      entries.push(tab)
-      continue
-    }
-    if (placed) continue
-    entries.push(group)
-    placed = true
-  }
-  return entries
 }
 
 export const MAX_NAV_TABS = 32
@@ -280,11 +282,32 @@ function useNavTabs(): ResolvedNavTab[] {
   )
 }
 
+/** The profile supplies ordering, including fixed administrator links and the
+ * optional store slot. Renderer availability and labels still come from tabs. */
+export function resolveNavEntries(tabs: ResolvedNavTab[], profile: PackProfile | null, groupIntoStore: boolean): NavEntry[] {
+  const components = profile?.regions.nav ?? []
+  const byId = new Map<string, ResolvedNavTab>()
+  for (const component of components) {
+    if (component.pack && component.kind === "iframe") {
+      const href = `/pack/${encodeURIComponent(component.pack)}/${encodeURIComponent(component.id)}`
+      byId.set(component.id, { id: component.id, name: component.title, Icon: LayoutGrid, href, matchPaths: [href], openMode: "panel", kind: "builtin" })
+    } else {
+      const tab = tabs.find((tab) => `${tab.kind === "link" ? "admin-link" : "nav"}.${tab.id}` === component.id)
+      if (tab) byId.set(component.id, tab)
+    }
+  }
+  const group = createStoreGroup([...byId.values()], groupIntoStore && components.some((component) => component.id === "nav.store"))
+  return components.flatMap((component): NavEntry[] => {
+    if (component.id === "nav.store") return group ? [group] : []
+    const tab = byId.get(component.id)
+    if (!tab || group?.tabs.includes(tab)) return []
+    return [tab]
+  })
+}
+
 export function useNavEntries(): NavEntry[] {
   const tabs = useNavTabs()
+  const profile = usePackProfileStore((state) => state.profile)
   const { data: groupIntoStore = false } = useNavStoreGroupPreference()
-  return useMemo(
-    () => groupNavEntries(tabs, groupIntoStore),
-    [tabs, groupIntoStore],
-  )
+  return useMemo(() => resolveNavEntries(tabs, profile, groupIntoStore), [tabs, profile, groupIntoStore])
 }

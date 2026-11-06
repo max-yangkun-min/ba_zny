@@ -261,3 +261,5 @@ export const knowledgeBasesPageRoute = createRouteLoader(["/knowledge"], () => i
 
 export const knowledgeBaseDetailPageRoute = createRouteLoader(["/knowledge/:id"], () => import("@/pages/KnowledgeBaseDetailPage"), "KnowledgeBaseDetailPage",
 )
+
+export const packPageRoute = createRouteLoader(["/pack/:name/:component"], () => import("@/pages/PackPage"), "PackPage")

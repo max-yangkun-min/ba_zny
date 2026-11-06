@@ -1,3 +1,4 @@
+import { canRevealRightTab } from "../lib/right-tab-registry"
 import { create } from "zustand"
 import { createClientActions, type ClientAwareState } from "./client-aware"
 
@@ -175,6 +176,7 @@ interface UiState extends ClientAwareState {
   setRightPanelCollapsed: (collapsed: boolean) => void
   toggleLeftPanel: () => void
   toggleRightPanel: () => void
+  revealRightTab: (tab: ActiveRightTab, sessionId?: string | null) => void
   setActiveRightTab: (tab: ActiveRightTab, sessionId?: string | null) => void
   clearBrowserSelection: () => void
   setRightPanelAutoJump: (enabled: boolean) => void
@@ -182,6 +184,7 @@ interface UiState extends ClientAwareState {
   setDesktopSidebarExpandedSize: (size: number) => void
   forceAutoJumpOffForCollapse: () => void
   restoreAutoJumpIfForcedOff: () => void
+  markRightTabUnread: (tab: string) => void
   markRightPanelTabUnread: (tab: string) => void
   clearRightPanelTabUnread: (tab: string) => void
   markPreviewArtifactUnread: (key: string) => void
@@ -290,7 +293,7 @@ function upsertArtifactState(state: UiState, target: PreviewTarget, options?: Up
                 : state.rightPanelUnreadTabs,
           }
         : {}),
-      ...(reveal
+      ...(reveal && canRevealRightTab("files")
         ? {
             rightPanelCollapsed: false,
             activeRightTab: "preview" as const,
@@ -317,7 +320,7 @@ function upsertArtifactState(state: UiState, target: PreviewTarget, options?: Up
   })
 }
 
-export const useUiStore = create<UiState>()((set) => ({
+export const useUiStore = create<UiState>()((set, get) => ({
   ...createClientActions(set),
   leftPanelSize: 20,
   rightPanelSize: 25,
@@ -348,13 +351,14 @@ export const useUiStore = create<UiState>()((set) => ({
   setRightPanelCollapsed: (collapsed) => set({ rightPanelCollapsed: collapsed }),
   toggleLeftPanel: () => set((s) => ({ leftPanelCollapsed: !s.leftPanelCollapsed })),
   toggleRightPanel: () => set((s) => ({ rightPanelCollapsed: !s.rightPanelCollapsed })),
-  setActiveRightTab: (tab, sessionId) =>
-    set((state) => ({
+  setActiveRightTab: (tab, sessionId) => get().revealRightTab(tab, sessionId),
+  revealRightTab: (tab, sessionId) =>
+    set((state) => canRevealRightTab(tab) ? ({
       activeRightTab: tab,
       rightTabActivationId: state.rightTabActivationId + 1,
       ...(tab === "browser" && sessionId ? { browserSelectedSessionId: sessionId } : {}),
       ...(tab === "phone" && sessionId ? { phoneSelectedSessionId: sessionId } : {}),
-    })),
+    }) : {}),
   clearBrowserSelection: () => set({ browserSelectedSessionId: null }),
   setRightPanelAutoJump: (enabled) => set({ rightPanelAutoJump: enabled, autoJumpForcedOff: false }),
   setDesktopSidebarMode: (mode) =>
@@ -369,8 +373,9 @@ export const useUiStore = create<UiState>()((set) => ({
     }),
   forceAutoJumpOffForCollapse: () => set((state) => forceAutoJumpOffState(state)),
   restoreAutoJumpIfForcedOff: () => set((state) => restoreAutoJumpIfForcedOffState(state)),
-  markRightPanelTabUnread: (tab) =>
-    set((state) => ({ rightPanelUnreadTabs: addUnique(state.rightPanelUnreadTabs, tab) })),
+  markRightPanelTabUnread: (tab) => get().markRightTabUnread(tab),
+  markRightTabUnread: (tab) =>
+    set((state) => canRevealRightTab(tab) ? ({ rightPanelUnreadTabs: addUnique(state.rightPanelUnreadTabs, tab) }) : {}),
   clearRightPanelTabUnread: (tab) =>
     set((state) => ({
       rightPanelUnreadTabs: state.rightPanelUnreadTabs.filter((item) => item !== tab),
@@ -455,8 +460,7 @@ export const useUiStore = create<UiState>()((set) => ({
       return {
         artifacts: [target],
         activeArtifactIndex: 0,
-        rightPanelCollapsed: false,
-        activeRightTab: "preview",
+        ...(canRevealRightTab("files") ? { rightPanelCollapsed: false, activeRightTab: "preview" as const } : {}),
         rightTabActivationId: state.rightTabActivationId + 1,
       }
     }),

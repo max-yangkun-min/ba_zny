@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { beforeEach as beforeProfileTest } from "vitest"
+import { seedOriginalProfile } from "../../agent/test/pack-profile-fixture"
 import { describe, expect, it, vi } from "vitest"
 
 // 这个 jsdom 版本给的 localStorage 只有壳、没有可用方法，而 ui-store 在模块顶层就要读它，
@@ -71,3 +73,5 @@ describe("右侧页签记忆", () => {
     expect(readStoredRightTab()).toBe("files")
   })
 })
+
+beforeProfileTest(seedOriginalProfile)

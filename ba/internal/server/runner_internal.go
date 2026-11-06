@@ -10,6 +10,7 @@ import (
 	"os"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/pack"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 )
@@ -25,10 +26,13 @@ func runnerServiceAuth(key []byte, next http.Handler) http.Handler {
 	})
 }
 
-func registerRunnerPythonQueries(mux *http.ServeMux, query *serverapi.Client, retainedWorker string) (http.Handler, error) {
+func registerRunnerPythonQueries(mux *http.ServeMux, query *serverapi.Client, retainedWorker string, packs ...*pack.Store) (http.Handler, error) {
 	handler, err := query.PythonHandler(retainedWorker)
 	if err != nil {
 		return nil, err
+	}
+	if len(packs) > 0 {
+		handler = packPrepareHandler(handler, packs[0])
 	}
 	mux.Handle(serverapi.GatewayPythonPrefix+"/", http.StripPrefix(serverapi.GatewayPythonPrefix, handler))
 	return handler, nil

@@ -446,6 +446,10 @@ CLIENT_TO_SERVER: dict[str, type[BaseModel] | None] = {
 }
 
 
+class ProfileChanged(BaseModel):
+    version: str
+
+
 SERVER_TO_CLIENT: dict[str, type[BaseModel] | None] = {
     "chat:start": ChatStart,
     "chat:end": ChatEnd,
@@ -454,6 +458,7 @@ SERVER_TO_CLIENT: dict[str, type[BaseModel] | None] = {
     "session:updated": SessionUpdated,
     "workspace:files_changed": WorkspaceFilesChanged,
     "mcp-app:changed": MCPAppChanged,
+    "profile:changed": ProfileChanged,
     "system:error": SystemError,
     "system:notification": SystemNotification,
     "turn:events": TurnEvents,

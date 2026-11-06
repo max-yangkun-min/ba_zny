@@ -9,6 +9,7 @@ interface ShellRoute {
 }
 
 const SHELL_ROUTES: readonly ShellRoute[] = [
+  { path: "/pack/:name/:component" },
   { path: "/chat", desktopOnly: true },
   { path: "/chat/groups/:groupId" },
   { path: "/chat/:sessionId", desktopOnly: true },

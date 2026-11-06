@@ -1,3 +1,5 @@
+import { beforeEach as beforeProfileTest } from "vitest"
+import { seedOriginalProfile } from "../test/pack-profile-fixture"
 import { readFileSync } from "node:fs"
 import { BladeClient, SessionHub, type AgentSession, type TurnProjection } from "@blade-hq/agent-client/internal"
 import { QueryClient } from "@tanstack/react-query"
@@ -471,3 +473,5 @@ describe("生成速度只在请求完成后刷新", () => {
     }
   })
 })
+
+beforeProfileTest(seedOriginalProfile)

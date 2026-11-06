@@ -16,7 +16,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { useRenderModeStore } from "@/stores/render-mode-store"
@@ -39,6 +39,8 @@ import {
 import { GeneralPanel } from "./SettingsGeneralPanel"
 import { UserProfileSettingsPanel } from "./UserProfileSettingsPanel"
 
+const PackSettingsPanel = lazy(() => import("./PackSettingsPanel").then((m) => ({ default: m.PackSettingsPanel })))
+
 type PreferenceField = "memory" | "hideTodo" | "storeGroup" | "taskNotify" | "systemNotify"
 
 interface PreferenceFieldState {
@@ -57,6 +59,7 @@ function freshPreferenceState(): Record<PreferenceField, PreferenceFieldState> {
 }
 
 export type SettingsTab =
+  | "packs"
   | "general"
   | "profile"
   | "runtime"
@@ -65,6 +68,7 @@ export type SettingsTab =
   | "advanced"
 
 const SETTINGS_TABS: ReadonlyArray<{ value: SettingsTab; label: string; icon: LucideIcon }> = [
+  { value: "packs", label: "我的百变", icon: Settings },
   { value: "general", label: "偏好", icon: Settings },
   { value: "profile", label: "我的资料", icon: UserRound },
   { value: "runtime", label: "设备与连接", icon: Monitor },
@@ -310,6 +314,9 @@ export function SettingsDialog({
             ))}
           </TabsList>
 
+          <TabsContent value="packs" className={TAB_CONTENT_CLASS}>
+            <Suspense fallback={<p className="p-5">正在加载...</p>}>{tab === "packs" ? <PackSettingsPanel /> : null}</Suspense>
+          </TabsContent>
           <TabsContent value="general" className={TAB_CONTENT_CLASS}>
             <GeneralPanel
               browserUrlDraft={browserUrlDraft}

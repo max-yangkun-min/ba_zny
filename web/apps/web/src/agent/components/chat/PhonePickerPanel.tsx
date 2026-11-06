@@ -162,7 +162,7 @@ export function PhonePickerPanel({
                   // 按钮在 label 里，不拦下来的话点击会连带切一次复选框。
                   event.preventDefault()
                   event.stopPropagation()
-                  useUiStore.getState().setActiveRightTab("phone", sessionId)
+                  useUiStore.getState().revealRightTab("phone", sessionId)
                 }}
                 className="flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
               >

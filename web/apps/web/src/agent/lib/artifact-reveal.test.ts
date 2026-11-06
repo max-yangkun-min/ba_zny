@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { beforeEach as beforeProfileTest } from "vitest"
+import { seedOriginalProfile } from "../test/pack-profile-fixture"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 // ui-store 在模块顶层就要读 localStorage，jsdom 给的壳没有可用方法，先垫一个最小实现。
@@ -172,3 +174,5 @@ describe("文件预览模式不会沿用其他文件的源码选择", () => {
     expect(useUiStore.getState().filePreviewMode).toBe("preview")
   })
 })
+
+beforeProfileTest(seedOriginalProfile)

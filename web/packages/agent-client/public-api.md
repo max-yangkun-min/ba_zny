@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 165 个公开声明。
+共 172 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -268,8 +268,10 @@ logoutToken: () => void
 models: ModelsResource
 onSocketReplaced: (listener: () => void) => () => void
 options: BladeClientOptions
+packs: PacksResource
 phones: PhonesResource
 plugins: PluginsResource
+profile: ProfileResource
 requestCommand: (event: string, payload: Record<string, unknown>, timeoutMs: number) => Promise<Record<string, unknown>>
 responseFromInit: (path: string, init?: RequestInit) => Promise<Response>
 sandbox: SandboxResource
@@ -918,6 +920,16 @@ image_url: { url: string; source_path?: string; width?: number; height?: number;
 type: "image_url"
 ```
 
+## `InstalledPack` (interface)
+
+```ts
+digest: string
+enabled: boolean
+files: Record<string, string>
+manifest: PackManifest
+source: "builtin" | "user" | "fixture"
+```
+
 ## `LlmResource` (class)
 
 ```ts
@@ -1049,6 +1061,53 @@ normalizePluginRefs: (value: unknown) => PluginRef[]
 normalizeTopicAssetRefs: (value: unknown) => TopicAssetRef[]
 ```
 
+## `PackLayoutOperation` (interface)
+
+```ts
+after: string | undefined
+component: string | undefined
+op: "hide" | "show" | "add" | "move"
+region: string | undefined
+target: string | undefined
+```
+
+## `PackManifest` (interface)
+
+```ts
+collections: { name: string; title?: string; fields: Record<string, string>; }[] | undefined
+components: ProfileComponent[] | undefined
+hooks: Record<string, unknown[]> | undefined
+layout: PackLayoutOperation[] | undefined
+limits: { daily_wakeups: number; consecutive_event_turns: number; } | undefined
+name: string
+persona: string | undefined
+title: string
+triggers: { id: string; on: string; function: string; deliver: Record<string, unknown>; }[] | undefined
+version: string
+```
+
+## `PackProfile` (interface)
+
+```ts
+agent: { hooks: { pack: string; hooks: Record<string, unknown[]>; }[]; persona: { pack: string; text: string; }[]; collections: { pack: string; name: string; title?: string; fields: Record<string, string>; }[]; }
+hidden: string[]
+packs: { name: string; version: string; title: string; }[]
+regions: Record<string, ProfileComponent[]>
+version: string
+warnings: string[]
+```
+
+## `PacksResource` (class)
+
+```ts
+disable: (name: string) => Promise<PackProfile>
+enable: (name: string) => Promise<PackProfile>
+file: (name: string, path: string, init?: RequestInit) => Promise<string>
+list: () => Promise<{ items: InstalledPack[]; }>
+reset: () => Promise<PackProfile>
+save: (manifest: PackManifest, files?: Record<string, string>) => Promise<PackProfile>
+```
+
 ## `PaginatedSessionsResult` (interface)
 
 ```ts
@@ -1177,6 +1236,25 @@ model: string | undefined
 queueWhenRunning: boolean | undefined
 reasoningLevel: "max" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | undefined
 thinkingOverride: boolean | undefined
+```
+
+## `ProfileComponent` (interface)
+
+```ts
+entry: string | undefined
+id: string
+kind: "iframe" | undefined
+pack: string | undefined
+regions: string[]
+reserved: boolean | undefined
+title: string
+```
+
+## `ProfileResource` (class)
+
+```ts
+get: (init?: RequestInit) => Promise<PackProfile>
+onChanged: (listener: () => void) => () => void
 ```
 
 ## `ProvidersResponse` (interface)

@@ -60,7 +60,7 @@ export function SolutionGeneratePanel({
   const pinnedEditorId = useRef(routeSessionId ?? activeSessionId)
   const editorSessionId = routeSessionId ?? pinnedEditorId.current
   const tab = useUiStore((state) => state.activeRightTab)
-  const setTab = useUiStore((state) => state.setActiveRightTab)
+  const setTab = useUiStore((state) => state.revealRightTab)
   const { exists: hasSolutionTest } = useCheckSolutionFile(editorSessionId)
 
   const messages = useSessionState(editorSessionId, (state) => state.messages)

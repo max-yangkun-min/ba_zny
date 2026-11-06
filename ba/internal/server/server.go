@@ -50,6 +50,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/userprefs"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 	"github.com/blade-hq/blade-agent/ba/internal/metrics"
+	"github.com/blade-hq/blade-agent/ba/internal/pack"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	bsspb "github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/execution"
@@ -97,6 +98,13 @@ const (
 )
 
 var routes = []route{
+	{path: profilePath, methods: []string{http.MethodGet}},
+	{path: packsPath, methods: []string{http.MethodGet, http.MethodPost}},
+	{path: packsPath + "/layout", methods: []string{http.MethodPost}},
+	{path: packsPath + "/reset", methods: []string{http.MethodPost}},
+	{path: packsPath + "/import", methods: []string{http.MethodPost}},
+	{path: packActionPath, methods: []string{http.MethodPost}},
+	{path: packFilesPath, methods: []string{http.MethodGet}},
 	{path: subaccountsPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: subaccountCredentialPath, methods: []string{http.MethodPost}},
 	{path: browserPath + "health", methods: []string{http.MethodGet}},
@@ -854,6 +862,11 @@ func Run(args []string) error {
 	defer pluginDispatcher.Close()
 	pluginHTTP := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Identity: consoleAuth, Notify: hostGateway.notify}
 	pluginInternal := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Notify: hostGateway.notify}
+	packStore, err := pack.New(database, driver == sessions.PostgreSQL, configuration.RepoRoot)
+	if err != nil {
+		return err
+	}
+	packHTTP := &packHandler{store: packStore, auth: authClient, admin: consoleHandler}
 	extraInfoHandler := NewSessionExtraInfoHandler(database, driver, authClient)
 	userSettingsStore := userprefs.NewStore(database, driver == sessions.PostgreSQL)
 	preferenceHandlers := NewUserPreferenceHandlers(userSettingsStore, authClient)
@@ -1226,6 +1239,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = exportHandler.PublicImagesHandler(configuration.Workspace)
 		case "/api/share/{token}":
 			activeRoutes[i].handler = exportHandler.PublicShareHandler()
+		case profilePath, packsPath, packsPath + "/layout", packsPath + "/reset", packsPath + "/import", packActionPath, packFilesPath:
+			activeRoutes[i].handler = packHTTP
 		case userPreferencesPath:
 			activeRoutes[i].handler = preferenceHandlers.PreferencesHandler()
 		case userPreferencePath:
@@ -1289,6 +1304,7 @@ func Run(args []string) error {
 	runnerQueue := runner.NewRedisClient(*redisOptions)
 	defer runnerQueue.Client.Close()
 	defer socketGateway.Close()
+	packHTTP.notify = socketGateway.EmitRoom
 	consoleService, consoleErr := sessionconsole.New(database, configuration.Workspace, nodeID, consoleSampler, runnerQueue)
 	if consoleErr == nil {
 		consoleCtx, cancelConsole := context.WithCancel(ctx)
@@ -1383,7 +1399,7 @@ func Run(args []string) error {
 	maintenanceDriver.dispatch = dispatcher.run
 	maintenanceDriver.Start(ctx)
 	registerRunnerStateHandler(runnerMux, configuration.Workspace, readRoot, database, driver == sessions.PostgreSQL)
-	pythonQueries, err := registerRunnerPythonQueries(runnerMux, runnerQuery, retainedWorker)
+	pythonQueries, err := registerRunnerPythonQueries(runnerMux, runnerQuery, retainedWorker, packStore)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>百变BA · 值班室</title>
+<style>
+:root{--bg:hsl(0 0% 97%);--card:hsl(0 0% 99%);--muted:hsl(60 3% 94%);--fg:hsl(43 7% 19%);--mfg:hsl(45 2% 41%);--border:hsl(60 2% 91%);--strong:hsl(60 1% 84%);--sb:hsl(0 0% 94%);--hover:hsl(60 2% 91%);--active:hsl(0 0% 90%);--primary:hsl(43 7% 19%);--ok:hsl(129 67% 28%);--okS:hsla(129,67%,28%,.1);--warn:hsl(41 99% 27%);--warnS:hsla(41,99%,27%,.12);--bad:hsl(358 68% 46%);--badS:hsla(358,68%,50%,.1);--link:hsl(208 100% 38%);--brand:hsl(223 100% 54%);--capF:#57606a;--capA:#1d4ed8;--capR:#a15c07}
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--fg);background:var(--bg)}
+button{font:inherit}
+.app{display:grid;grid-template-columns:232px 1fr;height:100vh}
+.sb{background:var(--sb);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:12px 10px;gap:2px;overflow:auto}
+.logo{display:flex;align-items:center;gap:8px;font-weight:600;padding:4px 8px 12px}
+.logo i{width:22px;height:22px;border-radius:6px;background:var(--brand)}
+.nav{padding:6px 10px;border-radius:8px;cursor:pointer;display:flex;align-items:center;gap:8px}
+.nav:hover{background:var(--hover)}.nav.on{background:var(--active);font-weight:500}
+.nav .n{margin-left:auto;font-size:12px;color:var(--mfg)}
+.nav .tag{margin-left:auto;font-size:11px;color:var(--mfg);border:1px solid var(--strong);border-radius:4px;padding:0 4px}
+.sec{font-size:12px;color:var(--mfg);padding:14px 10px 4px}
+.sub{padding-left:22px;font-size:13px;color:var(--mfg)}
+.main{display:flex;flex-direction:column;min-width:0;overflow:hidden}
+.top{height:48px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--border)}
+.pkg{display:flex;align-items:center;gap:6px;border:1px solid var(--strong);border-radius:999px;padding:2px 12px;font-size:13px}
+.sp{flex:1}.meta{color:var(--mfg);font-size:12px}
+.btn{border:1px solid var(--strong);background:transparent;border-radius:8px;padding:4px 10px;font-size:13px;cursor:pointer;color:var(--fg)}
+.btn:hover{background:var(--muted)}.btn:disabled{opacity:.45;cursor:default}
+.btn.pri{background:var(--primary);color:#fff;border-color:var(--primary)}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px}
+.tgl{font-size:13px;display:flex;gap:4px;align-items:center;cursor:pointer}
+.cap{display:none;align-items:center;gap:4px;font-size:11px;line-height:1.45;padding:2px 7px;border-radius:6px;border:1px dashed;margin:4px 0;font-weight:500;width:fit-content}
+body.caps .cap{display:inline-flex}
+.cap.f,.lg.f{color:var(--capF);border-color:var(--capF);background:#f4f5f6}
+.cap.a,.lg.a{color:var(--capA);border-color:var(--capA);background:#eff4ff}
+.cap.r,.lg.r{color:var(--capR);border-color:var(--capR);background:#fff8e6}
+.lg{display:inline-block;font-size:11px;padding:1px 7px;border-radius:6px;border:1px dashed;margin-right:4px}
+.script{position:fixed;right:16px;bottom:16px;width:290px;padding:12px 14px;z-index:50;box-shadow:0 10px 30px rgba(0,0,0,.12);display:flex;flex-direction:column;gap:8px}
+.script .btn{text-align:left}.script>b{cursor:pointer}.script.min>:not(b){display:none}
+#toasts{position:fixed;top:60px;right:16px;display:flex;flex-direction:column;gap:8px;z-index:90}
+.toast{background:var(--primary);color:#fff;border-radius:10px;padding:8px 14px;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,.18);animation:in .25s}
+@keyframes in{from{opacity:0;transform:translateY(-6px)}}
+.stock{position:fixed;inset:0;z-index:80;display:grid;grid-template-columns:232px 1fr;background:var(--bg)}.stock[hidden]{display:none}
+.stock-home{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px}
+.stock-home h1{font-size:26px;font-weight:600;margin:0}
+.note{max-width:660px;font-size:13px;border:1px solid var(--border);background:var(--card);border-radius:12px;padding:12px 14px;display:flex;gap:12px;align-items:center}
+.composer{border:1px solid var(--strong);border-radius:14px;padding:10px 12px;box-shadow:0 0 0 3px hsla(208,100%,47%,.08);background:#fff}
+.composer textarea{width:100%;border:0;outline:0;resize:none;font:inherit;background:transparent}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{font-size:12px;border:1px solid var(--border);background:var(--muted);border-radius:6px;padding:1px 8px}
+.qa{font-size:12px;border:1px solid var(--strong);border-radius:999px;padding:1px 10px;cursor:pointer;background:transparent}
+.msgs{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
+.msg{max-width:94%;animation:in .25s}
+.msg.u{align-self:flex-end;background:var(--muted);border:1px solid var(--border);border-radius:12px;padding:8px 12px}
+.msg.a{align-self:flex-start}
+.tool{border:1px solid var(--border);border-radius:10px;padding:8px 10px;font-size:13px;background:var(--bg);margin-top:6px}
+.hook{border:1px solid var(--warn);background:var(--warnS);border-radius:10px;padding:10px;font-size:13px;margin-top:6px}
+.ok{color:var(--ok)}
+/* page */
+.wrap{flex:1;display:grid;grid-template-columns:minmax(480px,1fr) 430px;min-height:0}
+.center{display:flex;flex-direction:column;min-height:0;padding:16px 20px 0}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.stat{padding:10px 14px}.stat b{display:block;font-size:22px;font-variant-numeric:tabular-nums;font-weight:600}
+.topics{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.topic{border:1px solid var(--border);background:var(--card);border-radius:8px;padding:3px 10px;font-size:13px}
+.topic.hot{border-color:var(--bad);color:var(--bad);background:var(--badS)}
+.feed{flex:1;overflow:auto;display:flex;flex-direction:column;gap:6px;padding-bottom:150px}
+.sig{padding:8px 12px;display:grid;grid-template-columns:70px 1fr auto;gap:10px;align-items:center;font-size:13px;cursor:grab;animation:in .3s}
+.sig .src{font-size:12px;color:var(--mfg)}
+.act{font-size:12px;color:var(--mfg);white-space:nowrap}
+.act.esc{color:var(--bad);font-weight:600}
+.sig.esc{border-color:var(--bad)}
+.side{border-left:1px solid var(--border);background:var(--card);display:flex;flex-direction:column;min-height:0}
+.sh{padding:12px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px}
+.dec{border:1px solid var(--strong);border-radius:12px;padding:10px 12px;background:#fff;font-size:13px}
+.dec.hot{border-color:var(--bad)}
+.drop{outline:2px dashed var(--link);outline-offset:2px}
+.rhythm{display:flex;border:1px solid var(--strong);border-radius:999px;overflow:hidden;font-size:12px}
+.rhythm span{padding:2px 10px}.rhythm .on{background:var(--primary);color:#fff}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:380px;background:#fff;border-left:1px solid var(--border);box-shadow:-10px 0 30px rgba(0,0,0,.1);z-index:70;padding:18px;display:flex;flex-direction:column;gap:14px;animation:in .25s}
+.drawer[hidden]{display:none}
+.field label{display:block;font-weight:500;margin-bottom:4px}
+.field input[type=range]{width:100%}
+</style>
+</head>
+<body class="caps">
+<div class="app">
+  <aside class="sb">
+    <div class="logo"><i></i>Blade Agent</div>
+    <div class="nav">首页</div>
+    <div class="nav on">📡 值班室<span class="tag">百变</span></div>
+    <div class="nav">对话</div>
+    <div class="nav">连接器</div>
+    <div class="sec">信号来源</div>
+    <div class="nav sub">微博 · 小红书 · 抖音</div>
+    <div class="nav sub">客服工单</div>
+    <div class="nav sub">应用商店评论</div>
+    <span class="cap r" style="margin-left:8px">运转层 · 触发器：连接器 / Webhook 持续推送</span>
+    <div class="sec">我的百变</div>
+    <div class="nav">🧩 值班室<span class="n">已启用</span></div>
+  </aside>
+
+  <main class="main">
+    <div class="top">
+      <span class="pkg">🧩 百变包：<b>值班室</b><span class="meta">v0.9 · 市场部</span></span>
+      <div class="rhythm" title="原版 BA 是对话驱动"><span>对话驱动</span><span class="on">事件驱动</span></div>
+      <span class="cap r">运转层 · 包改变的是交互节奏</span>
+      <span class="sp"></span>
+      <button class="btn" onclick="$('#drawer').hidden=false">值班规则</button>
+      <label class="tgl"><input type="checkbox" checked onchange="caps(this.checked)">能力标注</label>
+      <button class="btn" onclick="stock(true)">回到原版 BA</button>
+    </div>
+    <div class="wrap">
+      <section class="center">
+        <div class="stats">
+          <div class="card stat"><span class="meta">今日信号</span><b id="n1">1,284</b></div>
+          <div class="card stat"><span class="meta">助手已处理</span><b id="n2">1,251</b></div>
+          <div class="card stat"><span class="meta">待你拍板</span><b id="n3">1</b></div>
+          <div class="card stat"><span class="meta">平均响应</span><b>40 秒</b></div>
+        </div>
+        <div class="topics" id="topics">
+          <span class="topic">物流延迟 <b id="t1">38</b> ↑</span>
+          <span class="topic">新版界面 <b id="t2">12</b></span>
+          <span class="topic">价格不一致 <b>7</b></span>
+          <span class="topic">好评 <b>212</b></span>
+        </div>
+        <span class="cap a">智能体层 · 分诊技能 + 话题记忆：同类信号合并成话题，跨天累积</span>
+        <div class="feed" id="feed"></div>
+      </section>
+
+      <section class="side">
+        <div class="sh"><b>需要你拍板</b><span class="meta" id="deccnt">1 件</span></div>
+        <div class="msgs" id="msgs">
+          <div class="dec">
+            <b>「物流延迟」2 小时内新增 38 条</b><br>集中在华东仓发出的订单。建议在店铺首页挂一条发货说明，草稿已备好。
+            <div class="chips" style="margin-top:6px"><button class="btn pri" onclick="this.parentElement.innerHTML='<span class=ok>✓ 已挂公告</span>'">挂上公告</button><button class="btn">先看草稿</button></div>
+          </div>
+          <span class="cap a">只有助手判断需要人决策的才冒泡到这里，其余在后台处理完</span>
+        </div>
+        <div class="composer" id="drop" style="margin:12px">
+          <div class="chips" id="refs" style="margin-bottom:4px"></div>
+          <textarea rows="2" placeholder="把左边的信号拖进来，或直接吩咐值班助手…"></textarea>
+          <span class="cap a">智能体层 · 拖入的信号作为 Context 交给助手</span>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<div class="drawer" id="drawer" hidden>
+  <div style="display:flex;align-items:center"><b style="font-size:16px">值班规则</b><span class="sp"></span><button class="btn" onclick="$('#drawer').hidden=true">关闭</button></div>
+  <span class="cap f">前台 · 这个设置页是由包的配置定义自动生成的，包作者不用写界面</span>
+  <div class="field"><label>账号粉丝超过 <b id="fv">10</b> 万时打扰我</label><input type="range" min="1" max="100" value="10" oninput="$('#fv').textContent=this.value" onchange="rule()"></div>
+  <div class="field"><label>负面信号聚集：30 分钟内超过</label><select class="btn" onchange="rule()"><option>10 条</option><option selected>20 条</option><option>50 条</option></select></div>
+  <div class="field"><label>免打扰时段</label><select class="btn" onchange="rule()"><option selected>22:00 – 08:00（紧急除外）</option><option>不设置</option></select></div>
+  <div class="field"><label><input type="checkbox" checked onchange="rule()"> 对外发布 / 回复大号前需要我确认</label></div>
+  <span class="cap r">运转层 · 改了规则：分诊阈值写进助手 Context，发布确认写进 Hook</span>
+</div>
+
+<div class="card script">
+  <b onclick="this.parentElement.classList.toggle('min')">演示剧本 <span class="meta">· 点此收起/展开</span></b>
+  <div class="meta">信号一直在自动流入。按顺序点：</div>
+  <button class="btn" onclick="s1(this)">① 突发：大号发帖称过敏</button>
+  <button class="btn" onclick="s2(this)">② 把一条信号拖进对话</button>
+  <button class="btn" onclick="$('#drawer').hidden=false">③ 改值班规则</button>
+  <div><span class="lg f">前台</span><span class="lg a">智能体层</span><span class="lg r">运转层</span></div>
+</div>
+<div id="toasts"></div>
+
+<div id="stock" class="stock" hidden>
+  <aside class="sb"><div class="logo"><i></i>Blade Agent</div><div class="nav on">首页</div><div class="nav">对话</div><div class="nav">知识库</div><div class="nav">连接器</div></aside>
+  <section class="stock-home">
+    <div class="note"><div>这是<b>原版 BA</b>：你问，它答。「值班室」已停用，信号推送、后台分诊、发布确认已全部撤销；已归档的话题和记录都还在。</div><button class="btn pri" onclick="stock(false)">恢复</button></div>
+    <h1>下午好，有什么可以帮你？</h1>
+    <div class="composer" style="width:min(680px,90%)"><textarea rows="3" placeholder="输入任务…"></textarea></div>
+  </section>
+</div>
+
+<script>
+const $=s=>document.querySelector(s);
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+function toast(t){const e=document.createElement('div');e.className='toast';e.innerHTML=t;$('#toasts').appendChild(e);setTimeout(()=>e.remove(),4000)}
+function caps(on){document.body.classList.toggle('caps',on)}
+function stock(on){$('#stock').hidden=!on}
+function add(cls,html){const d=document.createElement('div');d.className='msg '+cls;d.innerHTML=html;$('#msgs').appendChild(d);$('#msgs').scrollTop=1e9;return d}
+const fmt=n=>n.toLocaleString('en-US');
+let N1=1284,N2=1251;
+
+const pool=[
+ ['小红书','快递三天了还没到，客服说在路上','已合并到「物流延迟」','t1'],
+ ['应用商店','新版界面找不到导出按钮了','已合并到「新版界面」','t2'],
+ ['客服工单','#88231 要求开专票，抬头变更','已按流程处理并回复'],
+ ['微博','这家的保温杯真的好用，第三个了','已归档 · 好评'],
+ ['抖音','直播间价格和店铺不一样？','已回复（价格说明）'],
+ ['客服工单','#88240 收到的杯盖有裂痕','已发起换货，通知仓库'],
+ ['知乎','有人对比过这家和竞品吗','已归档 · 竞品讨论'],
+ ['微博','物流也太慢了吧','已合并到「物流延迟」','t1'],
+];
+let pi=0;
+function push(src,text,act,opts={}){
+  const d=document.createElement('div');
+  d.className='card sig'+(opts.esc?' esc':'');d.draggable=true;
+  d.innerHTML=`<span class="src">${src}</span><span>${text}</span><span class="act">分诊中…</span>`;
+  d.ondragstart=e=>e.dataTransfer.setData('text/plain',src+'：'+text);
+  $('#feed').prepend(d);
+  N1++;$('#n1').textContent=fmt(N1);
+  setTimeout(()=>{const a=d.querySelector('.act');a.textContent=act;if(opts.esc)a.classList.add('esc');
+    if(!opts.esc){N2++;$('#n2').textContent=fmt(N2)}
+    if(opts.t){const t=$('#'+opts.t);t.textContent=+t.textContent+1}},opts.delay||900);
+  if($('#feed').children.length>40)$('#feed').lastChild.remove();
+}
+function tick(){const [s,t,a,k]=pool[pi++%pool.length];push(s,t,a,{t:k})}
+for(let i=0;i<6;i++)tick();
+setInterval(tick,1800);
+
+const dz=$('#drop');
+dz.ondragover=e=>{e.preventDefault();dz.classList.add('drop')};
+dz.ondragleave=()=>dz.classList.remove('drop');
+dz.ondrop=e=>{e.preventDefault();dz.classList.remove('drop');ref(e.dataTransfer.getData('text/plain'))};
+function ref(t){
+  $('#refs').insertAdjacentHTML('beforeend',`<span class="chip">已引用：${t.slice(0,22)}…</span>`);
+  setTimeout(()=>add('a',`收到这条信号。同类问题本周共 <b>${$('#t1').textContent}</b> 条，80% 来自华东仓 10-31 之后发出的订单。要我拉一份受影响订单清单，并给这些客户发一条致歉 + 优惠券吗？`),900);
+}
+
+let hot=false;
+async function s1(b){
+  b.disabled=true;
+  push('微博','@生活家小夏（58 万粉）：用了两周手上起红疹，是不是材质有问题？','⚑ 升级给你',{esc:true,delay:1200});
+  await wait(1500);
+  $('#topics').insertAdjacentHTML('afterbegin','<span class="topic hot" id="hotT">疑似过敏 <b id="t3">1</b> ↑↑</span>');
+  for(let i=0;i<6;i++){await wait(500);push('微博','转发：我也是，以为是自己的问题…','已合并到「疑似过敏」',{t:'t3',delay:500})}
+  $('#n3').textContent='2';$('#deccnt').textContent='2 件';
+  const d=add('',`<div class="dec hot"><b>⚑ 「疑似过敏」30 分钟内 7 条，起点是 58 万粉账号</b><br>
+  已核对：该批次杯身为 304 不锈钢，硅胶圈有 SGS 报告；客服记录里近 3 个月无同类投诉。<br>建议 30 分钟内回应：
+  <br>A. 公开回复 + 私信邀请寄回检测，附检测报告
+  <br>B. 只私信，暂不公开
+  <div class="chips" style="margin-top:8px"><button class="btn pri" onclick="planA(this)">用方案 A</button><button class="btn">我来改</button><button class="btn">先不回应</button></div></div>
+  <span class="cap a">智能体层 · 助手自己查了批次、检测报告和历史工单，再来找你</span>`);
+  toast('⚑ 有一件事需要你拍板');
+}
+async function planA(b){
+  const box=b.parentElement;box.innerHTML='<span class="meta">已选方案 A</span>';
+  await wait(700);
+  add('a',`公开回复草稿：<div class="tool">「小夏你好，非常抱歉给你带来困扰。这款杯子的材质检测报告在这里…我们已私信你，安排免费寄回检测和换新。」</div>`);
+  await wait(1100);
+  add('a',`<div class="hook">✋ <b>对外发布确认</b>（值班规则：回复大号前需要你确认）<br>将以官方微博身份公开回复 @生活家小夏。</div>
+  <div class="chips" style="margin-top:6px"><button class="btn pri" onclick="this.parentElement.innerHTML='<div class=\\'tool ok\\'>✓ 已发布 · 已私信 · 话题「疑似过敏」进入跟踪</div>';$('#n3').textContent='1';$('#deccnt').textContent='1 件'">发布</button><button class="btn">再改改</button></div>
+  <span class="cap r">运转层 · Hook PreToolUse(对外发布)：用户自己设的护栏</span>`);
+}
+function s2(b){toast('可以直接把左边任意一条拖到右下输入框；这次帮你拖一条');ref('小红书：快递三天了还没到，客服说在路上')}
+function rule(){toast('已更新值班规则：助手从下一条信号开始按新规则分诊')}
+</script>
+</body>
+</html>

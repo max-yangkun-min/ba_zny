@@ -545,6 +545,16 @@ export namespace MCPAppChangedPayloadSchema {
 }
 export type MCPAppChangedPayload = MCPAppChangedPayloadSchema.MCPAppChangedPayload
 
+export namespace ProfileChangedPayloadSchema {
+  export type Version = string
+
+  export interface ProfileChangedPayload {
+  version: Version
+  [k: string]: unknown
+  }
+}
+export type ProfileChangedPayload = ProfileChangedPayloadSchema.ProfileChangedPayload
+
 export namespace SystemErrorPayloadSchema {
   export type Message = string
   export type ChatRunId = (string | null)
@@ -897,6 +907,7 @@ export interface ServerToClientEvents {
   "session:updated": (payload: SessionUpdatedPayload) => void
   "workspace:files_changed": (payload: WorkspaceFilesChangedPayload) => void
   "mcp-app:changed": (payload: MCPAppChangedPayload) => void
+  "profile:changed": (payload: ProfileChangedPayload) => void
   "system:error": (payload: SystemErrorPayload) => void
   "system:notification": (payload: SystemNotificationPayload) => void
   "turn:events": (payload: TurnEventsPayload) => void

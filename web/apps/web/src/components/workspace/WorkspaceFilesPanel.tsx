@@ -35,7 +35,7 @@ export function WorkspaceFilesPanel({
           : enableEditor
             ? async (path: string) => {
                 const { openFile, setFileLoading, syncFileContent } = useEditorStore.getState()
-                useUiStore.getState().setActiveRightTab("text-editor" as ActiveRightTab)
+                useUiStore.getState().revealRightTab("text-editor" as ActiveRightTab)
                 openFile(sessionId, path, "", true)
                 try {
                   const content = await apiFetchText(

@@ -1,3 +1,4 @@
+import { usePackProfileSync } from "./agent/hooks/use-pack-profile-sync"
 import { useSceneBranding } from "@/hooks/use-scene-branding"
 import { usePageViewTracking } from "@/hooks/use-page-view-tracking"
 import { useSettingsDialogStore } from "@/components/settings/settings-dialog-store"
@@ -24,6 +25,7 @@ import { getSolutionSessionRoute } from "./components/session/session-list-utils
 import { SettingsDialogHost } from "./components/settings/SettingsDialogHost"
 import { NetworkStatusBanner } from "./components/layout/NetworkStatusBanner"
 import {
+  packPageRoute,
   adminPageRoute,
   anonymousSessionPageRoute,
   agentBoardProjectPageRoute,
@@ -95,6 +97,7 @@ const SHELL_PAGE_ROUTES = [
 ]
 
 const MAIN_PAGE_ROUTES = [
+  packPageRoute,
   connectorAuthorizationPageRoute,
   connectorsPageRoute,
   sessionsConsolePageRoute,
@@ -144,6 +147,7 @@ export function App() {
   )
   const search = useSearch()
   const appReady = useAppReady()
+  usePackProfileSync(appReady)
   const user = useAuthStore((s) => s.user)
 
   const gateMainRoutes = Boolean(user) && !isEmbed

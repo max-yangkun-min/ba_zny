@@ -1,3 +1,4 @@
+import { canRevealRightTab } from "../lib/right-tab-registry"
 import type { BladeClient } from "@blade-hq/agent-client"
 import {
   BladeProvider,
@@ -36,16 +37,17 @@ const staticEnvironment: Omit<ChatEnvironment, "renderMode"> = {
   openToolPreview: ({ sessionId, toolCall, card, title }) => {
     const isAppDev = findCachedSession(sessionId)?.solution_id === "app-dev"
     if (isAppDevApplicationPreview(card, isAppDev)) {
-      useUiStore.getState().setActiveRightTab("vibe-preview")
+      useUiStore.getState().revealRightTab("vibe-preview")
       return
     }
     const target = buildToolUiPreviewTarget({ ...card, title }, toolCall.id, sessionId)
     if (target) useUiStore.getState().pushArtifact(target, "user")
   },
   openPlanPanel: () => {
+    if (!canRevealRightTab("situation")) return
     const uiStore = useUiStore.getState()
     uiStore.setRightPanelCollapsed(false)
-    uiStore.setActiveRightTab("situation")
+    uiStore.revealRightTab("situation")
   },
   appendToComposer: (sessionId, text, separate) => {
     useUiBridgeStore.getState().addDraftAppend(sessionId, text, separate)

@@ -1,0 +1,43 @@
+import { describe, expect, it, vi } from "vitest"
+import { BladeClient } from "../src/blade-client"
+
+describe("account pack profile", () => {
+  it("uses the authenticated client for profile, lifecycle, and package files", async () => {
+    const calls: { path: string; init?: RequestInit }[] = []
+    const client = new BladeClient({ baseUrl: "https://blade.example", token: "alice-token", fetchImpl: async (url, init) => {
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer alice-token")
+      calls.push({ path: new URL(String(url)).pathname, init })
+      return String(url).includes("/files/") ? new Response("<h1>案件台</h1>") : Response.json({ version: "123", items: [] })
+    } })
+    await client.profile.get()
+    await client.packs.list()
+    await client.packs.save({ name: "clean", title: "清爽", version: "1" })
+    await client.packs.enable("clean")
+    await client.packs.disable("clean")
+    await client.packs.reset()
+    expect(await client.packs.file("cases", "ui/board.html")).toBe("<h1>案件台</h1>")
+    expect(calls.map((c) => [c.init?.method, c.path])).toEqual([
+      ["GET", "/api/profile"], ["GET", "/api/packs"], ["POST", "/api/packs"],
+      ["POST", "/api/packs/clean/enable"], ["POST", "/api/packs/clean/disable"],
+      ["POST", "/api/packs/reset"], ["GET", "/api/packs/cases/files/ui/board.html"],
+    ])
+  })
+  it("refreshes on changes/reconnect, rebinds a replaced socket, and cleans up", () => {
+    const client = new BladeClient({ baseUrl: "https://blade.example", token: "test" })
+    const old = client.socket()
+    const refresh = vi.fn()
+    const off = client.profile.onChanged(refresh)
+    old.listeners("profile:changed")[0]({ version: "first" })
+    old.listeners("connect")[0]()
+    expect(refresh).toHaveBeenCalledTimes(2)
+    client.setBaseUrl("https://other.example")
+    const next = client.socket()
+    expect(refresh).toHaveBeenCalledTimes(3)
+    expect(old.listeners("profile:changed")).toHaveLength(0)
+    next.listeners("profile:changed")[0]({ version: "second" })
+    expect(refresh).toHaveBeenCalledTimes(4)
+    off()
+    expect(next.listeners("profile:changed")).toHaveLength(0)
+    expect(next.listeners("connect")).toHaveLength(0)
+  })
+})

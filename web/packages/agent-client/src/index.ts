@@ -135,3 +135,6 @@ export type { LlmResource, ChatCompletionRequest, ChatCompletion } from "./resou
 
 export type { FileOpenerInstance } from "./resources/sessions"
 export type { PluginFileOpener } from "./resources/plugins"
+
+export { ProfileResource, PacksResource } from "./resources/profile"
+export type { PackProfile, ProfileComponent, PackManifest, PackLayoutOperation, InstalledPack } from "./resources/profile"
