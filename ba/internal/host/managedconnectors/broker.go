@@ -25,7 +25,18 @@ type Broker struct {
 }
 
 // State contains BA's binding, never a Feishu app secret or platform token.
+type OperationRoute struct {
+	ID           string `json:"id"`
+	ToolName     string `json:"tool_name"`
+	CapabilityID string `json:"capability_id"`
+	Category     string `json:"category"`
+	CategoryName string `json:"category_name,omitempty"`
+	Effect       string `json:"effect"`
+	Name         string `json:"name,omitempty"`
+}
+
 type State struct {
+	OperationRoutes       []OperationRoute  `json:"operation_routes,omitempty"`
 	ConnectionID          string            `json:"connection_id"`
 	AppID                 string            `json:"app_id,omitempty"`
 	AccountLabel          string            `json:"account_label,omitempty"`

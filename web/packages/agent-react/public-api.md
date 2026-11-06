@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 42 个公开声明。
+共 43 个公开声明。
 
 ## `AskUserQuestionData` (interface)
 
@@ -142,6 +142,12 @@ header: ReactNode
 
 ```ts
 ConnectorConnection: ({ type, ...props }: React.ComponentProps<typeof DeviceConnection> & { type: "device" | "managed"; }) => JSX.Element
+```
+
+## `ConnectorRulesPanel` (function)
+
+```ts
+ConnectorRulesPanel: ({ read, update, onCountChange, refresh, className }: { read: () => Promise<ConnectorRules>; update: (set: Record<string, ConnectorRuleValue>) => Promise<ConnectorRules>; onCountChange?: (count: number, operations?: number) => void; refresh?: number; className?: string; }) => JSX.Element
 ```
 
 ## `DeviceConnection` (function)

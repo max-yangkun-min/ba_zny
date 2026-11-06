@@ -1,4 +1,6 @@
 @import "tailwindcss";
+@source "../../../web/packages/agent-react/src/components/ConnectorRulesPanel.tsx";
+@source "../../../web/packages/ui/src/composites/toggle-group.tsx";
 @source "../../../web/packages/ui/src/components/select.tsx";
 @source "../../../web/packages/agent-react/src/components/DeviceConnection.tsx";
 @source "../../../web/packages/agent-react/src/components/ManagedConnection.tsx";

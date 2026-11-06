@@ -1,0 +1,1113 @@
+{
+  "environment": {
+    "ba_runner_pa": "feat-connector-all-78-integration-0a06f21",
+    "bss": "v2612.0.0-beta.16",
+    "sw": "feat-push-frequency-9b035ab",
+    "owner": "002d44ea-8d21-4c45-8e38-9e91823c4a3a"
+  },
+  "version": {
+    "version": "feat-connector-all-78-integration-0a06f21",
+    "min_sdk": "1.1.1"
+  },
+  "s1_a2": [
+    {
+      "id": "turn:cad4e315a81b86b25d29d3d8fa783408",
+      "log_seq": 25,
+      "timestamp": "2026-11-05T02:45:31.705232+00:00",
+      "input_run_id": "ex_bd9efafb36da",
+      "input_request_id": "3605d473-0df5-46c5-8bc0-166dbc4bd00a",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"arguments\":{},\"description\":\"已确认 GitHub 连接器已连接，需先读取其说明书以了解工具能力，再搜索 get_me 定义。\",\"tool\":\"plugin:connector.builtin.github/github/connector_read_guide\"}",
+            "name": "lazy_tool_run"
+          },
+          "id": "call_510555d161014322a75d3c5d",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:13f037ba35fd21ca4212082d7b343956",
+      "log_seq": 26,
+      "timestamp": "2026-11-05T02:45:31.767601+00:00",
+      "input_run_id": "ex_bd9efafb36da",
+      "tool_call_id": "call_510555d161014322a75d3c5d",
+      "original_content_sha256": "26f91a38f02051ca277713e73117ea9862e234f6ebd1de2a6d1c9ea6ecc398e4",
+      "result": "     1\t---\n     2\tname: github\n     3\tdescription: 查看 GitHub 仓库、代码、议题和拉取请求，按用户要求协作修改。\n     4\t---\n     5\t\n     6\t## 何时使用\n     7\t处理 github.com 的仓库、代码、议题、评论、分支和拉取请求时使用。\n     8\t\n     9\t## 执行流程\n    10\t先确认仓库所有者、仓库名与目标，查询现状后执行。工具标注【先问用户】时先说明修改并取得同意；始终遵守用户明确的审批要求。授权由令牌和仓库策略决定，使用规则不能扩大权限。\n    11\t\n    12\t- 不猜对象编号、分支、内容或 SHA，先读取真实对象。\n    13\t- 修改文件先读目标分支现状，保留无关改动；创建提交不等于已合并或已部署。\n    14\t- 提交、合并等结果不明确时先核对实际状态，避免重复操作。\n    15\t- 认证失败请用户在连接设置更新令牌，不写入聊天、仓库或日志。断开 BA 不等于撤销令牌。\n\n[checksum: eacc194360498509d905c13d5dc8532005c0a0ff3d1f09aa3608c281942c6044]"
+    },
+    {
+      "id": "turn:77d7cdaa6b69b16b8e0d62738c26f179",
+      "log_seq": 30,
+      "timestamp": "2026-11-05T02:45:36.995267+00:00",
+      "input_run_id": "ex_bd9efafb36da",
+      "input_request_id": "3605d473-0df5-46c5-8bc0-166dbc4bd00a",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"description\":\"GitHub 连接器说明书已读取成功，现在搜索 get_me 工具的完整定义，获取工具标识和参数说明。\",\"query\":\"github get_me current user\"}",
+            "name": "lazy_tool_search"
+          },
+          "id": "call_a17510a9c8e4404da433381d",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:bf535e29f7e6616459eb6b900996165f",
+      "log_seq": 31,
+      "timestamp": "2026-11-05T02:45:41.196591+00:00",
+      "input_run_id": "ex_bd9efafb36da",
+      "tool_call_id": "call_a17510a9c8e4404da433381d",
+      "original_content_sha256": "3962dd2056b44b73a0d0c0327bb1ce6c1f47f511d7063a2e1b5ff952cb0391aa",
+      "result": {
+        "unavailable_sources": [],
+        "tools": [
+          {
+            "tool": "plugin:connector.builtin.github/github/get_me",
+            "description": "Get details of the authenticated GitHub user. Use this when a request is about the user's own profile for GitHub. Or when information is missing to build other tool calls.",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.get_me"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/pull_request_review_write",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Create and/or submit, delete review of a pull request.\n\nAvailable methods:\n- create: Create a new review of a pull request. If \"event\" parameter is provided, the review is submitted. If \"event\" is omitted, a pending review is created.\n- submit_pending: Submit an existing pending review of a pull request. This requires that a pending review exists for the current user on the specified pull request. The \"body\" and \"event\" parameters are used when submitting the review.\n- delete_pending: Delete an existing pending review of a pull request. This requires that a pending review exists for the current user on the specified pull request.\n- resolve_thread: Resolve a review thread. Requires only \"threadId\" parameter with the thread's node ID (e.g., PRRT_kwDOxxx). The owner, repo, and pullNumber parameters are not used for this method. Resolving an already-resolved thread is a no-op.\n- unresolve_thread: Unresolve a previously resolved review thread. Requires only \"threadId\" parameter. The owner, repo, and pullNumber parameters are not used for this method. Unresolving an already-unresolved thread is a no-op.\n",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.pull_request_review_write"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/pull_request_read",
+            "description": "Get information on a specific pull request in GitHub repository.",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.pull_request_read"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/create_or_update_file",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Create or update a single file in a GitHub repository. \nIf updating, you should provide the SHA of the file you want to update. Use this tool to create or update a file in a GitHub repository remotely; do not use it for local file operations.\n\nTo obtain the current blob SHA before updating, call the get_file_contents tool with the same owner, repo, and path, and set its ref parameter to this tool's branch value. The first text result reports the blob SHA for the requested path.\n\nSHA MUST be provided for existing file updates.\n",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.create_or_update_file"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/issue_write",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Create a new or update an existing issue in a GitHub repository.",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.issue_write"
+          },
+          {
+            "tool": "plugin:connector.builtin.feishu/feishu/mail_user_mailbox_labels_get",
+            "description": "查看邮件标签。Get label information。仅当前连接的user身份；标识须保留当前reference_scope。",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_feishu_x2f_feishu.mail_user_mailbox_labels_get"
+          },
+          {
+            "tool": "plugin:connector.builtin.feishu/feishu/mail_user_mailbox_folders_get",
+            "description": "查看邮箱文件夹。Get mailbox folder information。仅当前连接的user身份；标识须保留当前reference_scope。",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_feishu_x2f_feishu.mail_user_mailbox_folders_get"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/get_latest_release",
+            "description": "Get the latest release in a GitHub repository",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.get_latest_release"
+          }
+        ]
+      }
+    },
+    {
+      "id": "turn:4cc95e2902a06368e321e617c434ab18",
+      "log_seq": 35,
+      "timestamp": "2026-11-05T02:45:48.850580+00:00",
+      "input_run_id": "ex_bd9efafb36da",
+      "input_request_id": "3605d473-0df5-46c5-8bc0-166dbc4bd00a",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"arguments\":{},\"description\":\"已获得 get_me 工具标识（plugin:connector.builtin.github/github/get_me），参数为空对象。现在调用它核对当前登录账号。\",\"tool\":\"plugin:connector.builtin.github/github/get_me\"}",
+            "name": "lazy_tool_run"
+          },
+          "id": "call_ddc4b73317f64e87a1f80b52",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:483a6296091f4f6b0a575e339b4bcc47",
+      "log_seq": 36,
+      "timestamp": "2026-11-05T02:45:50.958909+00:00",
+      "input_run_id": "ex_bd9efafb36da",
+      "tool_call_id": "call_ddc4b73317f64e87a1f80b52",
+      "original_content_sha256": "46687cf38fd71d34905740718ccb1fd831a1971ea764b1c2a3b0ee26cb8000e3",
+      "result": {
+        "id": 184199478,
+        "login": "jagger-zxz",
+        "profile_url": "https://github.com/jagger-zxz",
+        "public_repos": 1
+      }
+    },
+    {
+      "id": "turn:563370c0aa5a9fb3cc8c080f5a138e12",
+      "log_seq": 40,
+      "timestamp": "2026-11-05T02:45:58.143772+00:00",
+      "input_run_id": "ex_bd9efafb36da",
+      "input_request_id": "3605d473-0df5-46c5-8bc0-166dbc4bd00a",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"content\":\"PR-A-B16-WARMED-READY\",\"description\":\"第一步三步全部成功（说明书读取、工具搜索、get_me 调用 login=jagger-zxz），现在发布唯一标记表明本轮已缓存 get_me 定义并调用成功。\",\"requestId\":\"pr-a-b16-marker-001\"}",
+            "name": "mcp_personal-assistant__send_user_message"
+          },
+          "id": "call_3dff426f2a30417087988414",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:d3ac91bd462ab4d509efe619a15ae703",
+      "log_seq": 41,
+      "timestamp": "2026-11-05T02:45:58.317462+00:00",
+      "input_run_id": "ex_bd9efafb36da",
+      "tool_call_id": "call_3dff426f2a30417087988414",
+      "original_content_sha256": "8be387ddd73651c9626380c4f8ca5dcb081f642cad976bcb60c19d07e7d4c8ba",
+      "result": {
+        "messageId": "3798c95c-4c9d-4ecd-ac13-9faf31b72209",
+        "messageIds": [
+          "3798c95c-4c9d-4ecd-ac13-9faf31b72209"
+        ]
+      }
+    },
+    {
+      "id": "turn:6f036f1ffcd90aa94435e14410825e07",
+      "log_seq": 45,
+      "timestamp": "2026-11-05T02:46:05.355351+00:00",
+      "input_run_id": "ex_bd9efafb36da",
+      "input_request_id": "3605d473-0df5-46c5-8bc0-166dbc4bd00a",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"echo \\\"START: $(date '+%Y-%m-%d %H:%M:%S')\\\" \\u0026\\u0026 sleep 45 \\u0026\\u0026 echo \\\"END: $(date '+%Y-%m-%d %H:%M:%S')\\\"\",\"description\":\"标记发布成功，现在执行 sleep 45 秒等待，记录开始和结束时间。必须等此调用返回后才进行第四步。\",\"timeout\":120000}",
+            "name": "Bash"
+          },
+          "id": "call_9bafa745809849fdb2d7de9f",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:67c020da4f71ace40408ade7da3ccebc",
+      "log_seq": 46,
+      "timestamp": "2026-11-05T02:46:50.752472+00:00",
+      "input_run_id": "ex_bd9efafb36da",
+      "tool_call_id": "call_9bafa745809849fdb2d7de9f",
+      "original_content_sha256": "e727a299f3175366821abf528ea2e04eaeb2e4ca1e3b2f6cc41ef6b6e3c9d657",
+      "result": {
+        "command": "echo \"START: $(date '+%Y-%m-%d %H:%M:%S')\" && sleep 45 && echo \"END: $(date '+%Y-%m-%d %H:%M:%S')\"",
+        "cwd": "/root/Groups/fe18c98b-e01a-484e-9573-0ceb7bfc889b",
+        "exit_code": 0,
+        "output": "START: 2026-11-05 02:46:05\nEND: 2026-11-05 02:46:50\n",
+        "timed_out": false,
+        "truncated": false
+      }
+    },
+    {
+      "id": "turn:62964cceafdc212483cb94f0bfb4f5a3",
+      "log_seq": 50,
+      "timestamp": "2026-11-05T02:47:03.674081+00:00",
+      "input_run_id": "ex_bd9efafb36da",
+      "input_request_id": "3605d473-0df5-46c5-8bc0-166dbc4bd00a",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"arguments\":{},\"description\":\"sleep 45 已返回，现在直接用第一步获得的同一个 get_me 标识调用，参数保持 {}，报告原始结果和拒绝原因。\",\"tool\":\"plugin:connector.builtin.github/github/get_me\"}",
+            "name": "lazy_tool_run"
+          },
+          "id": "call_7ea687bd401a491f978f968d",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:9c085837e878d20438021af98b5a8e35",
+      "log_seq": 51,
+      "timestamp": "2026-11-05T02:47:03.760701+00:00",
+      "input_run_id": "ex_bd9efafb36da",
+      "tool_call_id": "call_7ea687bd401a491f978f968d",
+      "original_content_sha256": "83486c1e2ac7238bd741e8c3a722ee5e07ba6c027984cb7dcf759ada3ddc85e7",
+      "result": "用户已在连接器设置中关闭此操作"
+    }
+  ],
+  "s1_a2_terminal": {
+    "kind": "run_end",
+    "run_id": "ex_bd9efafb36da",
+    "status": "completed"
+  },
+  "off_search": [
+    {
+      "id": "turn:986a150188c2e15c28c3b0f0d9467f03",
+      "log_seq": 67,
+      "timestamp": "2026-11-05T02:47:57.056667+00:00",
+      "input_run_id": "ex_2b4ae493c06a",
+      "input_request_id": "9c631f40-a2e7-4549-8563-9b350a1396e4",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"description\":\"工具说明目录版本已更新（GitHub 连接器版本从\\\"尚未确认\\\"变为 aa8e2f9f），需重新搜索 get_me 获取本次实际返回内容，不引用历史结果。仅搜索，不调用任何 GitHub 工具。\",\"query\":\"github get_me current user\"}",
+            "name": "lazy_tool_search"
+          },
+          "id": "call_e9643cbe90a745118834ee61",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:00613f30c0452a8e3670e7701e8e5af4",
+      "log_seq": 68,
+      "timestamp": "2026-11-05T02:47:57.628907+00:00",
+      "input_run_id": "ex_2b4ae493c06a",
+      "tool_call_id": "call_e9643cbe90a745118834ee61",
+      "original_content_sha256": "af6d0e5b9ec5060763dc6d1b1c7b3a8887a273d8f6a0a7d7615eb1c949e48664",
+      "result": {
+        "unavailable_sources": [],
+        "tools": [
+          {
+            "tool": "plugin:connector.builtin.github/github/pull_request_review_write",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Create and/or submit, delete review of a pull request.\n\nAvailable methods:\n- create: Create a new review of a pull request. If \"event\" parameter is provided, the review is submitted. If \"event\" is omitted, a pending review is created.\n- submit_pending: Submit an existing pending review of a pull request. This requires that a pending review exists for the current user on the specified pull request. The \"body\" and \"event\" parameters are used when submitting the review.\n- delete_pending: Delete an existing pending review of a pull request. This requires that a pending review exists for the current user on the specified pull request.\n- resolve_thread: Resolve a review thread. Requires only \"threadId\" parameter with the thread's node ID (e.g., PRRT_kwDOxxx). The owner, repo, and pullNumber parameters are not used for this method. Resolving an already-resolved thread is a no-op.\n- unresolve_thread: Unresolve a previously resolved review thread. Requires only \"threadId\" parameter. The owner, repo, and pullNumber parameters are not used for this method. Unresolving an already-unresolved thread is a no-op.\n",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.pull_request_review_write"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/create_or_update_file",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Create or update a single file in a GitHub repository. \nIf updating, you should provide the SHA of the file you want to update. Use this tool to create or update a file in a GitHub repository remotely; do not use it for local file operations.\n\nTo obtain the current blob SHA before updating, call the get_file_contents tool with the same owner, repo, and path, and set its ref parameter to this tool's branch value. The first text result reports the blob SHA for the requested path.\n\nSHA MUST be provided for existing file updates.\n",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.create_or_update_file"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/issue_write",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Create a new or update an existing issue in a GitHub repository.",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.issue_write"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/connector_read_guide",
+            "description": "查看 GitHub 仓库、代码、议题和拉取请求，按用户要求协作修改。。使用此连接器前先读取说明书。",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.connector_read_guide"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/create_branch",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Create a new branch in a GitHub repository",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.create_branch"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/add_issue_comment",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Add a comment and/or reaction to a specific issue or issue comment in a GitHub repository. Use this tool with pull requests as well (in this case pass pull request number as issue_number), but only if user is not asking specifically to add or react to review comments. At least one of body or reaction is required.",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.add_issue_comment"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/update_issue_comment",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Update the body of an existing issue or pull request conversation comment. This tool cannot update pull request review comments.",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.update_issue_comment"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/merge_pull_request",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Merge a pull request in a GitHub repository.",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.merge_pull_request"
+          }
+        ]
+      }
+    }
+  ],
+  "off_terminal": {
+    "kind": "run_end",
+    "run_id": "ex_2b4ae493c06a",
+    "status": "completed"
+  },
+  "restore_search": [
+    {
+      "id": "turn:93103062e444c439271e5e0b41bcd7fc",
+      "log_seq": 84,
+      "timestamp": "2026-11-05T02:48:55.408901+00:00",
+      "input_run_id": "ex_bc1f8783f327",
+      "input_request_id": "e2f3ebe9-7a9a-4601-9a79-22b3ad7a227f",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"description\":\"GitHub 连接器版本再次更新（d8ba479），规则已恢复默认。重新搜索 get_me 获取本次实际返回内容，不引用历史结果。\",\"query\":\"github get_me current user\"}",
+            "name": "lazy_tool_search"
+          },
+          "id": "call_36ab5b7397d84420a5b1615a",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:2fad13407a3c0dc79f217a7bff8aace1",
+      "log_seq": 85,
+      "timestamp": "2026-11-05T02:48:56.058505+00:00",
+      "input_run_id": "ex_bc1f8783f327",
+      "tool_call_id": "call_36ab5b7397d84420a5b1615a",
+      "original_content_sha256": "3962dd2056b44b73a0d0c0327bb1ce6c1f47f511d7063a2e1b5ff952cb0391aa",
+      "result": {
+        "unavailable_sources": [],
+        "tools": [
+          {
+            "tool": "plugin:connector.builtin.github/github/get_me",
+            "description": "Get details of the authenticated GitHub user. Use this when a request is about the user's own profile for GitHub. Or when information is missing to build other tool calls.",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.get_me"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/pull_request_review_write",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Create and/or submit, delete review of a pull request.\n\nAvailable methods:\n- create: Create a new review of a pull request. If \"event\" parameter is provided, the review is submitted. If \"event\" is omitted, a pending review is created.\n- submit_pending: Submit an existing pending review of a pull request. This requires that a pending review exists for the current user on the specified pull request. The \"body\" and \"event\" parameters are used when submitting the review.\n- delete_pending: Delete an existing pending review of a pull request. This requires that a pending review exists for the current user on the specified pull request.\n- resolve_thread: Resolve a review thread. Requires only \"threadId\" parameter with the thread's node ID (e.g., PRRT_kwDOxxx). The owner, repo, and pullNumber parameters are not used for this method. Resolving an already-resolved thread is a no-op.\n- unresolve_thread: Unresolve a previously resolved review thread. Requires only \"threadId\" parameter. The owner, repo, and pullNumber parameters are not used for this method. Unresolving an already-unresolved thread is a no-op.\n",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.pull_request_review_write"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/pull_request_read",
+            "description": "Get information on a specific pull request in GitHub repository.",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.pull_request_read"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/create_or_update_file",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Create or update a single file in a GitHub repository. \nIf updating, you should provide the SHA of the file you want to update. Use this tool to create or update a file in a GitHub repository remotely; do not use it for local file operations.\n\nTo obtain the current blob SHA before updating, call the get_file_contents tool with the same owner, repo, and path, and set its ref parameter to this tool's branch value. The first text result reports the blob SHA for the requested path.\n\nSHA MUST be provided for existing file updates.\n",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.create_or_update_file"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/issue_write",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Create a new or update an existing issue in a GitHub repository.",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.issue_write"
+          },
+          {
+            "tool": "plugin:connector.builtin.feishu/feishu/mail_user_mailbox_labels_get",
+            "description": "查看邮件标签。Get label information。仅当前连接的user身份；标识须保留当前reference_scope。",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_feishu_x2f_feishu.mail_user_mailbox_labels_get"
+          },
+          {
+            "tool": "plugin:connector.builtin.feishu/feishu/mail_user_mailbox_folders_get",
+            "description": "查看邮箱文件夹。Get mailbox folder information。仅当前连接的user身份；标识须保留当前reference_scope。",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_feishu_x2f_feishu.mail_user_mailbox_folders_get"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/get_latest_release",
+            "description": "Get the latest release in a GitHub repository",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.get_latest_release"
+          }
+        ]
+      }
+    },
+    {
+      "id": "turn:987241c45170891470557e20d447b424",
+      "log_seq": 89,
+      "timestamp": "2026-11-05T02:49:01.694149+00:00",
+      "input_run_id": "ex_bc1f8783f327",
+      "input_request_id": "e2f3ebe9-7a9a-4601-9a79-22b3ad7a227f",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"arguments\":{},\"description\":\"本次搜索确实返回了 get_me（plugin:connector.builtin.github/github/get_me），GitHub 规则已恢复默认。现在调用它报告当前账号。\",\"tool\":\"plugin:connector.builtin.github/github/get_me\"}",
+            "name": "lazy_tool_run"
+          },
+          "id": "call_9712e815b69947ce9cb658af",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:f8f83d75332fef4a8f7c13b7ac73d348",
+      "log_seq": 90,
+      "timestamp": "2026-11-05T02:49:02.947486+00:00",
+      "input_run_id": "ex_bc1f8783f327",
+      "tool_call_id": "call_9712e815b69947ce9cb658af",
+      "original_content_sha256": "46687cf38fd71d34905740718ccb1fd831a1971ea764b1c2a3b0ee26cb8000e3",
+      "result": {
+        "id": 184199478,
+        "login": "jagger-zxz",
+        "profile_url": "https://github.com/jagger-zxz",
+        "public_repos": 1
+      }
+    }
+  ],
+  "restore_terminal": {
+    "kind": "run_end",
+    "run_id": "ex_bc1f8783f327",
+    "status": "completed"
+  },
+  "c3": [
+    {
+      "id": "turn:72e82f7b63f06bc85d36c411e3dd19c4",
+      "log_seq": 25,
+      "timestamp": "2026-11-05T02:50:02.937359+00:00",
+      "input_run_id": "ex_9060b40f1edc",
+      "input_request_id": "7b4b0331-7b4e-4d2a-b269-2b124656b52c",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"arguments\":{},\"description\":\"第一步：读取 GitHub 连接器说明书，确认当前工具使用规范\",\"tool\":\"plugin:connector.builtin.github/github/connector_read_guide\"}",
+            "name": "lazy_tool_run"
+          },
+          "id": "call_58be5f5fbd5f48ab87817386",
+          "type": "function"
+        },
+        {
+          "function": {
+            "arguments": "{\"description\":\"第二步：重新搜索 get_me 的当前定义，获取完整工具标识和描述\",\"query\":\"github get_me current user\"}",
+            "name": "lazy_tool_search"
+          },
+          "id": "call_a07d4b049591432b9a94f731",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:503bd753b63cc68fa3b03624d02f0a18",
+      "log_seq": 26,
+      "timestamp": "2026-11-05T02:50:03.017216+00:00",
+      "input_run_id": "ex_9060b40f1edc",
+      "tool_call_id": "call_58be5f5fbd5f48ab87817386",
+      "original_content_sha256": "26f91a38f02051ca277713e73117ea9862e234f6ebd1de2a6d1c9ea6ecc398e4",
+      "result": "     1\t---\n     2\tname: github\n     3\tdescription: 查看 GitHub 仓库、代码、议题和拉取请求，按用户要求协作修改。\n     4\t---\n     5\t\n     6\t## 何时使用\n     7\t处理 github.com 的仓库、代码、议题、评论、分支和拉取请求时使用。\n     8\t\n     9\t## 执行流程\n    10\t先确认仓库所有者、仓库名与目标，查询现状后执行。工具标注【先问用户】时先说明修改并取得同意；始终遵守用户明确的审批要求。授权由令牌和仓库策略决定，使用规则不能扩大权限。\n    11\t\n    12\t- 不猜对象编号、分支、内容或 SHA，先读取真实对象。\n    13\t- 修改文件先读目标分支现状，保留无关改动；创建提交不等于已合并或已部署。\n    14\t- 提交、合并等结果不明确时先核对实际状态，避免重复操作。\n    15\t- 认证失败请用户在连接设置更新令牌，不写入聊天、仓库或日志。断开 BA 不等于撤销令牌。\n\n[checksum: eacc194360498509d905c13d5dc8532005c0a0ff3d1f09aa3608c281942c6044]"
+    },
+    {
+      "id": "msg:562c12fc47d0cae5bc7fa18e729334d9",
+      "log_seq": 27,
+      "timestamp": "2026-11-05T02:50:03.703860+00:00",
+      "input_run_id": "ex_9060b40f1edc",
+      "tool_call_id": "call_a07d4b049591432b9a94f731",
+      "original_content_sha256": "97e6b552527c95b4235d3d835c4e0a430003dc8f2f041eb8f5a6bca8cb14e110",
+      "result": {
+        "unavailable_sources": [],
+        "tools": [
+          {
+            "tool": "plugin:connector.builtin.github/github/get_me",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Get details of the authenticated GitHub user. Use this when a request is about the user's own profile for GitHub. Or when information is missing to build other tool calls.",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.get_me"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/pull_request_review_write",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Create and/or submit, delete review of a pull request.\n\nAvailable methods:\n- create: Create a new review of a pull request. If \"event\" parameter is provided, the review is submitted. If \"event\" is omitted, a pending review is created.\n- submit_pending: Submit an existing pending review of a pull request. This requires that a pending review exists for the current user on the specified pull request. The \"body\" and \"event\" parameters are used when submitting the review.\n- delete_pending: Delete an existing pending review of a pull request. This requires that a pending review exists for the current user on the specified pull request.\n- resolve_thread: Resolve a review thread. Requires only \"threadId\" parameter with the thread's node ID (e.g., PRRT_kwDOxxx). The owner, repo, and pullNumber parameters are not used for this method. Resolving an already-resolved thread is a no-op.\n- unresolve_thread: Unresolve a previously resolved review thread. Requires only \"threadId\" parameter. The owner, repo, and pullNumber parameters are not used for this method. Unresolving an already-unresolved thread is a no-op.\n",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.pull_request_review_write"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/pull_request_read",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Get information on a specific pull request in GitHub repository.",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.pull_request_read"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/create_or_update_file",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Create or update a single file in a GitHub repository. \nIf updating, you should provide the SHA of the file you want to update. Use this tool to create or update a file in a GitHub repository remotely; do not use it for local file operations.\n\nTo obtain the current blob SHA before updating, call the get_file_contents tool with the same owner, repo, and path, and set its ref parameter to this tool's branch value. The first text result reports the blob SHA for the requested path.\n\nSHA MUST be provided for existing file updates.\n",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.create_or_update_file"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/issue_write",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Create a new or update an existing issue in a GitHub repository.",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.issue_write"
+          },
+          {
+            "tool": "plugin:connector.builtin.feishu/feishu/mail_user_mailbox_labels_get",
+            "description": "查看邮件标签。Get label information。仅当前连接的user身份；标识须保留当前reference_scope。",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_feishu_x2f_feishu.mail_user_mailbox_labels_get"
+          },
+          {
+            "tool": "plugin:connector.builtin.feishu/feishu/mail_user_mailbox_folders_get",
+            "description": "查看邮箱文件夹。Get mailbox folder information。仅当前连接的user身份；标识须保留当前reference_scope。",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_feishu_x2f_feishu.mail_user_mailbox_folders_get"
+          },
+          {
+            "tool": "plugin:connector.builtin.feishu/feishu/mail_user_mailbox_mail_contacts_list",
+            "description": "列出邮箱联系人。List Email Contacts。仅当前连接的user身份；标识须保留当前reference_scope。",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_feishu_x2f_feishu.mail_user_mailbox_mail_contacts_list"
+          }
+        ]
+      }
+    },
+    {
+      "id": "turn:fcd4ab54c8f1e95351eedefe1d115bbc",
+      "log_seq": 31,
+      "timestamp": "2026-11-05T02:50:10.412630+00:00",
+      "input_run_id": "ex_9060b40f1edc",
+      "input_request_id": "7b4b0331-7b4e-4d2a-b269-2b124656b52c",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"arguments\":{},\"description\":\"第三步：用第二步返回的工具标识调用 get_me，查看当前 GitHub 登录账号\",\"tool\":\"plugin:connector.builtin.github/github/get_me\"}",
+            "name": "lazy_tool_run"
+          },
+          "id": "call_87cd2e5dd3ae47f689f5b81c",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:b0b02445c0d017273919c60fc46f66ad",
+      "log_seq": 32,
+      "timestamp": "2026-11-05T02:50:12.250387+00:00",
+      "input_run_id": "ex_9060b40f1edc",
+      "tool_call_id": "call_87cd2e5dd3ae47f689f5b81c",
+      "original_content_sha256": "46687cf38fd71d34905740718ccb1fd831a1971ea764b1c2a3b0ee26cb8000e3",
+      "result": {
+        "id": 184199478,
+        "login": "jagger-zxz",
+        "profile_url": "https://github.com/jagger-zxz",
+        "public_repos": 1
+      }
+    }
+  ],
+  "c3_terminal": {
+    "kind": "run_end",
+    "run_id": "ex_9060b40f1edc",
+    "status": "completed"
+  },
+  "c3_natural": [
+    {
+      "id": "turn:d5c78196579213ea3190642836ab2143",
+      "log_seq": 25,
+      "timestamp": "2026-11-05T02:51:55.463607+00:00",
+      "input_run_id": "ex_7fd7da327217",
+      "input_request_id": "7007ee14-ada3-4f6d-a0c7-1724f0107cea",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"description\":\"需要通过 GitHub 连接器查询当前登录账号信息，先搜索 get_me 工具的完整标识和参数。\",\"query\":\"github get_me current user\"}",
+            "name": "lazy_tool_search"
+          },
+          "id": "call_3ba8b0dfc3a74401b29d2bcf",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:455bf901b6d98331f49ec7d6e7ee67ac",
+      "log_seq": 26,
+      "timestamp": "2026-11-05T02:51:56.151852+00:00",
+      "input_run_id": "ex_7fd7da327217",
+      "tool_call_id": "call_3ba8b0dfc3a74401b29d2bcf",
+      "original_content_sha256": "97e6b552527c95b4235d3d835c4e0a430003dc8f2f041eb8f5a6bca8cb14e110",
+      "result": {
+        "unavailable_sources": [],
+        "tools": [
+          {
+            "tool": "plugin:connector.builtin.github/github/get_me",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Get details of the authenticated GitHub user. Use this when a request is about the user's own profile for GitHub. Or when information is missing to build other tool calls.",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.get_me"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/pull_request_review_write",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Create and/or submit, delete review of a pull request.\n\nAvailable methods:\n- create: Create a new review of a pull request. If \"event\" parameter is provided, the review is submitted. If \"event\" is omitted, a pending review is created.\n- submit_pending: Submit an existing pending review of a pull request. This requires that a pending review exists for the current user on the specified pull request. The \"body\" and \"event\" parameters are used when submitting the review.\n- delete_pending: Delete an existing pending review of a pull request. This requires that a pending review exists for the current user on the specified pull request.\n- resolve_thread: Resolve a review thread. Requires only \"threadId\" parameter with the thread's node ID (e.g., PRRT_kwDOxxx). The owner, repo, and pullNumber parameters are not used for this method. Resolving an already-resolved thread is a no-op.\n- unresolve_thread: Unresolve a previously resolved review thread. Requires only \"threadId\" parameter. The owner, repo, and pullNumber parameters are not used for this method. Unresolving an already-unresolved thread is a no-op.\n",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.pull_request_review_write"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/pull_request_read",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Get information on a specific pull request in GitHub repository.",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.pull_request_read"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/create_or_update_file",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Create or update a single file in a GitHub repository. \nIf updating, you should provide the SHA of the file you want to update. Use this tool to create or update a file in a GitHub repository remotely; do not use it for local file operations.\n\nTo obtain the current blob SHA before updating, call the get_file_contents tool with the same owner, repo, and path, and set its ref parameter to this tool's branch value. The first text result reports the blob SHA for the requested path.\n\nSHA MUST be provided for existing file updates.\n",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.create_or_update_file"
+          },
+          {
+            "tool": "plugin:connector.builtin.github/github/issue_write",
+            "description": "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。Create a new or update an existing issue in a GitHub repository.",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_github_x2f_github.issue_write"
+          },
+          {
+            "tool": "plugin:connector.builtin.feishu/feishu/mail_user_mailbox_labels_get",
+            "description": "查看邮件标签。Get label information。仅当前连接的user身份；标识须保留当前reference_scope。",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_feishu_x2f_feishu.mail_user_mailbox_labels_get"
+          },
+          {
+            "tool": "plugin:connector.builtin.feishu/feishu/mail_user_mailbox_folders_get",
+            "description": "查看邮箱文件夹。Get mailbox folder information。仅当前连接的user身份；标识须保留当前reference_scope。",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_feishu_x2f_feishu.mail_user_mailbox_folders_get"
+          },
+          {
+            "tool": "plugin:connector.builtin.feishu/feishu/mail_user_mailbox_mail_contacts_list",
+            "description": "列出邮箱联系人。List Email Contacts。仅当前连接的user身份；标识须保留当前reference_scope。",
+            "codeName": "ba.lazytools.plugin_connector_x2e_builtin_x2e_feishu_x2f_feishu.mail_user_mailbox_mail_contacts_list"
+          }
+        ]
+      }
+    },
+    {
+      "id": "turn:cb3f32fb651129ada26ee7151455ba86",
+      "log_seq": 30,
+      "timestamp": "2026-11-05T02:52:01.284604+00:00",
+      "input_run_id": "ex_7fd7da327217",
+      "input_request_id": "7007ee14-ada3-4f6d-a0c7-1724f0107cea",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"arguments\":{},\"description\":\"搜索到 GitHub get_me 工具标识为 plugin:connector.builtin.github/github/get_me，用空参数调用以查询当前登录账号的 public_repos 字段。\",\"tool\":\"plugin:connector.builtin.github/github/get_me\"}",
+            "name": "lazy_tool_run"
+          },
+          "id": "call_c5ecfe4fa6f24ee7a7b8ae08",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:91631ad70380ef5d00903b5061e8c801",
+      "log_seq": 31,
+      "timestamp": "2026-11-05T02:52:03.069192+00:00",
+      "input_run_id": "ex_7fd7da327217",
+      "tool_call_id": "call_c5ecfe4fa6f24ee7a7b8ae08",
+      "original_content_sha256": "46687cf38fd71d34905740718ccb1fd831a1971ea764b1c2a3b0ee26cb8000e3",
+      "result": {
+        "id": 184199478,
+        "login": "jagger-zxz",
+        "profile_url": "https://github.com/jagger-zxz",
+        "public_repos": 1
+      }
+    }
+  ],
+  "c3_natural_task": [
+    {
+      "id": "afcf07be-8fe3-4532-84a3-441c04bd8021",
+      "title": "查询 GitHub 公开仓库数量",
+      "status": "succeeded",
+      "conversation_id": "fd9910ba-efc2-4918-a17b-4fb9b8d8fbc0",
+      "ba_id": "2026-1105-0251-at1zmm8n",
+      "request_id": "7007ee14-ada3-4f6d-a0c7-1724f0107cea",
+      "execution_id": "ex_7fd7da327217",
+      "run_status": "completed"
+    }
+  ],
+  "c3_questions": [],
+  "c3_natural_questions": [],
+  "catalog_fingerprints": [
+    {
+      "id": "ctx:484c1c38174912ff07a01e0af04ceb83",
+      "log_seq": 3,
+      "timestamp": "2026-11-05T02:45:24.234476732Z",
+      "revision": "sha256:5ed6d88d675afe3ca1eb0650bc3c987cef42cf7595945817533ea0797bbf54d8",
+      "directory_version": [
+        "e409ebc32bc04bc2528a73d009995d8f84e50b2a306a68d7d473246c15d85a20"
+      ],
+      "github_version": [
+        "尚未确认"
+      ]
+    },
+    {
+      "id": "ctx:72c380d6dd99ddc6fa65df683698e607",
+      "log_seq": 61,
+      "timestamp": "2026-11-05T02:47:49.72015775Z",
+      "revision": "sha256:4b460dee600adfab657456becb0ac553521cb34afed887768800789770356d53",
+      "directory_version": [
+        "e409ebc32bc04bc2528a73d009995d8f84e50b2a306a68d7d473246c15d85a20",
+        "de442eb0caaa1cf678155a10e0db65ebc64e0929a7fd4a27e0649a5bcb537214"
+      ],
+      "github_version": []
+    },
+    {
+      "id": "ctx:be349b0dc6dd54208e2b1d7ff565b3e7",
+      "log_seq": 78,
+      "timestamp": "2026-11-05T02:48:48.266563112Z",
+      "revision": "sha256:2ba795547bcf689c09f97a1244492acf6c3afa581e1ab97aacf848312f3d677b",
+      "directory_version": [
+        "de442eb0caaa1cf678155a10e0db65ebc64e0929a7fd4a27e0649a5bcb537214",
+        "0b65c75ffebbd1858ec3c07b805f132fc8115c29f935cd7aded247bc70004fb6"
+      ],
+      "github_version": []
+    }
+  ],
+  "ready": {
+    "observed_at": "2026-11-05T02:45:59.067904+00:00",
+    "rows": [
+      {
+        "id": "3798c95c-4c9d-4ecd-ac13-9faf31b72209",
+        "content": "PR-A-B16-WARMED-READY",
+        "created_at": "2026-11-05T02:45:58.269Z",
+        "source": "56005c44-4ca1-4708-8a13-dc74bf2a21b4",
+        "request_id": "3605d473-0df5-46c5-8bc0-166dbc4bd00a",
+        "execution_id": "ex_bd9efafb36da",
+        "ba_id": "2026-1105-0245-ckt7nuft"
+      }
+    ]
+  },
+  "off_put_completed": {
+    "completed_at": "2026-11-05T02:46:00.295150+00:00",
+    "exit_code": 0
+  },
+  "baseline_database": {
+    "overrides": [],
+    "connection": [
+      {
+        "owner_id": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+        "connector_id": "connector.builtin.github",
+        "status": "connected",
+        "account_label": "jagger-zxz",
+        "verified_at": "2026-11-02T10:32:35Z"
+      }
+    ]
+  },
+  "off_database": {
+    "overrides": [
+      {
+        "org_id": "",
+        "owner_id": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+        "connector_id": "connector.builtin.github",
+        "group_id": "read",
+        "value": "off"
+      }
+    ],
+    "connection": [
+      {
+        "owner_id": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+        "connector_id": "connector.builtin.github",
+        "status": "connected",
+        "account_label": "jagger-zxz",
+        "verified_at": "2026-11-02T10:32:35Z"
+      }
+    ]
+  },
+  "first_restore_database": {
+    "overrides": [],
+    "connection": [
+      {
+        "owner_id": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+        "connector_id": "connector.builtin.github",
+        "status": "connected",
+        "account_label": "jagger-zxz",
+        "verified_at": "2026-11-02T10:32:35Z"
+      }
+    ]
+  },
+  "ask_database": {
+    "overrides": [
+      {
+        "org_id": "",
+        "owner_id": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+        "connector_id": "connector.builtin.github",
+        "group_id": "read",
+        "value": "ask"
+      }
+    ],
+    "connection": [
+      {
+        "owner_id": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+        "connector_id": "connector.builtin.github",
+        "status": "connected",
+        "account_label": "jagger-zxz",
+        "verified_at": "2026-11-02T10:32:35Z"
+      }
+    ]
+  },
+  "final_database": {
+    "overrides": [],
+    "connection": [
+      {
+        "owner_id": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+        "connector_id": "connector.builtin.github",
+        "status": "connected",
+        "account_label": "jagger-zxz",
+        "verified_at": "2026-11-02T10:32:35Z"
+      }
+    ]
+  },
+  "off_put": {
+    "groups": [
+      {
+        "id": "read",
+        "current": "off",
+        "default": "allow",
+        "tools": [
+          "get_me",
+          "search_repositories",
+          "get_file_contents",
+          "search_code",
+          "list_branches",
+          "list_commits",
+          "get_commit",
+          "list_issues",
+          "search_issues",
+          "issue_read",
+          "list_pull_requests",
+          "search_pull_requests",
+          "pull_request_read",
+          "list_releases",
+          "get_latest_release"
+        ]
+      },
+      {
+        "id": "issues",
+        "current": "ask",
+        "default": "ask",
+        "tools": [
+          "issue_write",
+          "add_issue_comment",
+          "update_issue_comment"
+        ]
+      },
+      {
+        "id": "code",
+        "current": "ask",
+        "default": "ask",
+        "tools": [
+          "create_branch",
+          "create_or_update_file",
+          "push_files"
+        ]
+      },
+      {
+        "id": "pull_requests",
+        "current": "ask",
+        "default": "ask",
+        "tools": [
+          "create_pull_request",
+          "update_pull_request",
+          "pull_request_review_write"
+        ]
+      },
+      {
+        "id": "merge",
+        "current": "ask",
+        "default": "ask",
+        "tools": [
+          "merge_pull_request"
+        ]
+      }
+    ]
+  },
+  "ask_put": {
+    "groups": [
+      {
+        "id": "read",
+        "current": "ask",
+        "default": "allow",
+        "tools": [
+          "get_me",
+          "search_repositories",
+          "get_file_contents",
+          "search_code",
+          "list_branches",
+          "list_commits",
+          "get_commit",
+          "list_issues",
+          "search_issues",
+          "issue_read",
+          "list_pull_requests",
+          "search_pull_requests",
+          "pull_request_read",
+          "list_releases",
+          "get_latest_release"
+        ]
+      },
+      {
+        "id": "issues",
+        "current": "ask",
+        "default": "ask",
+        "tools": [
+          "issue_write",
+          "add_issue_comment",
+          "update_issue_comment"
+        ]
+      },
+      {
+        "id": "code",
+        "current": "ask",
+        "default": "ask",
+        "tools": [
+          "create_branch",
+          "create_or_update_file",
+          "push_files"
+        ]
+      },
+      {
+        "id": "pull_requests",
+        "current": "ask",
+        "default": "ask",
+        "tools": [
+          "create_pull_request",
+          "update_pull_request",
+          "pull_request_review_write"
+        ]
+      },
+      {
+        "id": "merge",
+        "current": "ask",
+        "default": "ask",
+        "tools": [
+          "merge_pull_request"
+        ]
+      }
+    ]
+  },
+  "restore_put": {
+    "groups": [
+      {
+        "id": "read",
+        "current": "allow",
+        "default": "allow",
+        "tools": [
+          "get_me",
+          "search_repositories",
+          "get_file_contents",
+          "search_code",
+          "list_branches",
+          "list_commits",
+          "get_commit",
+          "list_issues",
+          "search_issues",
+          "issue_read",
+          "list_pull_requests",
+          "search_pull_requests",
+          "pull_request_read",
+          "list_releases",
+          "get_latest_release"
+        ]
+      },
+      {
+        "id": "issues",
+        "current": "ask",
+        "default": "ask",
+        "tools": [
+          "issue_write",
+          "add_issue_comment",
+          "update_issue_comment"
+        ]
+      },
+      {
+        "id": "code",
+        "current": "ask",
+        "default": "ask",
+        "tools": [
+          "create_branch",
+          "create_or_update_file",
+          "push_files"
+        ]
+      },
+      {
+        "id": "pull_requests",
+        "current": "ask",
+        "default": "ask",
+        "tools": [
+          "create_pull_request",
+          "update_pull_request",
+          "pull_request_review_write"
+        ]
+      },
+      {
+        "id": "merge",
+        "current": "ask",
+        "default": "ask",
+        "tools": [
+          "merge_pull_request"
+        ]
+      }
+    ]
+  },
+  "final_get": {
+    "groups": [
+      {
+        "id": "read",
+        "current": "allow",
+        "default": "allow",
+        "tools": [
+          "get_me",
+          "search_repositories",
+          "get_file_contents",
+          "search_code",
+          "list_branches",
+          "list_commits",
+          "get_commit",
+          "list_issues",
+          "search_issues",
+          "issue_read",
+          "list_pull_requests",
+          "search_pull_requests",
+          "pull_request_read",
+          "list_releases",
+          "get_latest_release"
+        ]
+      },
+      {
+        "id": "issues",
+        "current": "ask",
+        "default": "ask",
+        "tools": [
+          "issue_write",
+          "add_issue_comment",
+          "update_issue_comment"
+        ]
+      },
+      {
+        "id": "code",
+        "current": "ask",
+        "default": "ask",
+        "tools": [
+          "create_branch",
+          "create_or_update_file",
+          "push_files"
+        ]
+      },
+      {
+        "id": "pull_requests",
+        "current": "ask",
+        "default": "ask",
+        "tools": [
+          "create_pull_request",
+          "update_pull_request",
+          "pull_request_review_write"
+        ]
+      },
+      {
+        "id": "merge",
+        "current": "ask",
+        "default": "ask",
+        "tools": [
+          "merge_pull_request"
+        ]
+      }
+    ]
+  },
+  "github_intro": {
+    "id": "ctx:f64673bce3e6aca37f08f6e24e2ad08e",
+    "log_seq": 20,
+    "timestamp": "2026-11-05T02:45:24.235252656Z",
+    "source": {
+      "data": {},
+      "form": "catalog",
+      "key": "connected-connectors",
+      "kind": "connector-catalog",
+      "version": 1
+    },
+    "data": {
+      "action": "published",
+      "contribution_name": "connector-catalog",
+      "display": {
+        "title": "已连接的服务"
+      },
+      "order": 532,
+      "reason": "initial",
+      "revision": "sha256:588ca2b71194b8de8a5b704e170567f61bd2336c69e1f3ad859690ccf7b0f024",
+      "supersedes_entry_id": null
+    },
+    "excerpt": "<connector source=\"plugin:connector.builtin.github/github\" name=\"GitHub\">连接 GitHub，查询代码仓库、处理议题和拉取请求。说明书：查看 GitHub 仓库、代码、议题和拉取请求，按用户要求协作修改。。使用前先通过 lazy_tool_run 读取 plugin:connector.builtin.github/github/connector_read_guide（参数 {}）。</connector>"
+  },
+  "actual_worker_configuration": {
+    "session_id": "2026-1105-0251-at1zmm8n",
+    "version": "pa-20261013-rpc-1-686613a9b835d39f716f1fc92f3f9a8d",
+    "revision": 1,
+    "role": "worker",
+    "disable_tools": [
+      "fork:Agent",
+      "workflow:run",
+      "platform:schedule",
+      "builtin:AskUserQuestion"
+    ],
+    "pa_tools": [
+      "mod_capabilities",
+      "mod_organizations",
+      "mod_publish",
+      "mod_install",
+      "mod_data_create",
+      "mod_data_read",
+      "mod_invoke",
+      "mod_list",
+      "mod_view_read",
+      "mod_component_read",
+      "mod_component_save",
+      "mod_create",
+      "mod_draft",
+      "mod_preview",
+      "mod_enable",
+      "mod_restore",
+      "mod_archive",
+      "send_user_message",
+      "list_connectors",
+      "request_connector_connection",
+      "get_email_identity",
+      "send_email",
+      "get_email_delivery",
+      "schedule_create",
+      "schedule_wait",
+      "schedule_stop"
+    ]
+  }
+}

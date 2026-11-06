@@ -69,10 +69,14 @@ func (s *Store) connectedConnectors(ctx context.Context, id Identity, org string
 			continue // Missing/changed packages are no longer usable.
 		}
 		for _, source := range sources {
-			if source.Connector != nil && source.Status == "可用" && len(source.IncludeTools) > 0 {
+			if source.Connector != nil && source.Status == "可用" {
 				// Entity mentions keep their existing explicit-selection semantics.
 				entities := slices.Contains(selected, name) && source.Mentions != nil && source.Context != nil && source.Mentions.Server == source.Server && source.Context.Server == source.Server
-				entries = append(entries, Entry{ID: source.ID, Description: source.Description, DisplayName: source.DisplayName, Status: source.Status, Entities: entities, PublicBinding: source.PublicBinding, IsolateDiscoveryFailure: source.IsolateDiscoveryFailure})
+				description := ""
+				if source.Guide != nil {
+					description = source.Guide.Description
+				}
+				entries = append(entries, Entry{GuideDescription: description, ID: source.ID, Description: source.Description, DisplayName: source.DisplayName, Status: source.Status, Entities: entities, PublicBinding: source.PublicBinding, IsolateDiscoveryFailure: source.IsolateDiscoveryFailure})
 			}
 		}
 	}

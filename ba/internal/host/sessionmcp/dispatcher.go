@@ -60,6 +60,9 @@ type Admission struct {
 	Evidence            []EntityTool
 	DisplayName, Icon   string
 	Sensitive           []string
+	RuleValues          map[string]string
+	RulesFingerprint    string
+	Guide               *ConnectorGuide
 	Connector           *ConnectorDefinition
 	ConnectionState     map[string]any
 	ConnectionDigest    string
@@ -84,6 +87,7 @@ type PublicBinding struct {
 }
 
 type Entry struct {
+	GuideDescription string `json:"guide_description,omitempty"`
 	// Internal admission policy, never supplied by a public source descriptor.
 	IsolateDiscoveryFailure bool           `json:"-"`
 	PublicBinding           *PublicBinding `json:"public_binding,omitempty"`
@@ -340,13 +344,13 @@ func (d *Dispatcher) inspectAdmitted(ctx context.Context, identity Identity, adm
 				describeArtifactFiles(tool)
 			}
 			redactToolDefinition(tool, admitted.Sensitive)
-			visible = append(visible, tool)
+			visible = append(visible, describeConnectorRule(tool, admitted))
 		}
 	}
 	if purpose == AgentPurpose {
 		d.catalogs.observe(identity, admitted, visible)
 	}
-	return visible, nil
+	return withGuideTool(visible, admitted), nil
 }
 
 // AdmitAndDispatch is the sole execution admission boundary for agents, web
@@ -383,6 +387,9 @@ func (d *Dispatcher) acquireForPurpose(ctx context.Context, identity Identity, a
 }
 
 func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted Admission, name string, arguments map[string]any, purpose Purpose) (*mcp.CallToolResult, error) {
+	if name == ConnectorGuideTool && admitted.Guide != nil {
+		return readGuideResult(admitted, arguments)
+	}
 	if admitted.Connector != nil {
 		if locker, ok := d.authority.(interface {
 			LockConnectorDispatch(context.Context, Identity, string) (func(), error)
@@ -408,6 +415,9 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 		if !declared {
 			return nil, domainError("此工具未声明条目用途")
 		}
+	}
+	if admitted.RuleValues[name] == "off" {
+		return nil, domainError("用户已在连接器设置中关闭此操作")
 	}
 	if name == "" || !visibleTool(admitted, name) {
 		return nil, errors.New("工具未对当前会话开放")
@@ -592,6 +602,16 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 }
 
 func (d *Dispatcher) ReadResource(ctx context.Context, identity Identity, id, uri string) (*mcp.ReadResourceResult, error) {
+	if uri == ConnectorGuideURI {
+		admitted, err := d.admitted(ctx, identity, id, AgentPurpose)
+		if err != nil {
+			return nil, err
+		}
+		if admitted.Guide == nil || admitted.Status != "可用" {
+			return nil, domainError("连接器说明书不可用，请先连接账号")
+		}
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: uri, MIMEType: "text/markdown", Text: admitted.Guide.Content}}}, nil
+	}
 	admitted, err := d.admitted(ctx, identity, id, ResourcePurpose)
 	if err != nil {
 		return nil, err

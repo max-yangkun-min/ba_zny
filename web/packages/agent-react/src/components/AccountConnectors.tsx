@@ -3,6 +3,7 @@ import type { AccountConnector, BladeClient, ConnectorConnectionView } from "@bl
 import { Check, Pencil, Plug, RefreshCw, Trash2, Unplug } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { SessionPluginIcon } from "./SessionPluginIcon"
+import { AccountConnectorRules } from "./AccountConnectorRules"
 import { ConnectorConnection } from "./ConnectorConnection"
 import { BrowserConnectionDialog } from "./BrowserConnectionDialog"
 import { SessionPluginConfigForm } from "./SessionPluginConfigForm"
@@ -26,10 +27,12 @@ async function failureMessage(error: unknown): Promise<string> {
 function DeviceDialog({ client, connector, onChanged, onClose }: {
   client: BladeClient; connector: AccountConnector; onChanged: () => Promise<unknown>; onClose: () => void
 }) {
+  const [rulesRefresh,setRulesRefresh]=useState(0)
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => { const element = dialog.current; element?.showModal(); return () => element?.close() }, [])
   return <dialog ref={dialog} aria-label={`连接 ${connector.display_name || connector.name}`} onCancel={(event) => { event.preventDefault(); onClose() }} className="fixed inset-0 m-auto max-h-[85vh] w-[min(640px,90vw)] overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 text-[hsl(var(--foreground))] backdrop:bg-black/40">
-    <ConnectorConnection type={connector.authorization?.type === "managed" ? "managed" : "device"} read={() => client.connectors.authorization(connector.name)} act={(action, options) => client.connectors.authorize(connector.name, action, undefined, options)} plan={capabilities => client.connectors.authorizationPlan(connector.name, capabilities)} diagnostics={() => client.connectors.diagnostics(connector.name)} onChanged={onChanged} onDisable={() => client.connectors.disconnect(connector.name)} />
+    <ConnectorConnection type={connector.authorization?.type === "managed" ? "managed" : "device"} read={() => client.connectors.authorization(connector.name)} act={(action, options) => client.connectors.authorize(connector.name, action, undefined, options)} plan={capabilities => client.connectors.authorizationPlan(connector.name, capabilities)} diagnostics={() => client.connectors.diagnostics(connector.name)} onChanged={async () => {await onChanged();setRulesRefresh(value => value+1)}} onDisable={() => client.connectors.disconnect(connector.name)} />
+    <AccountConnectorRules client={client} name={connector.name} refresh={rulesRefresh} />
     <button type="button" className={actionClass} onClick={onClose}>返回连接器</button>
   </dialog>
 }
@@ -101,6 +104,7 @@ function ConnectionDialog({ client, connector, onConnected, onClose }: {
             }}
           />
         ) : null}
+        <AccountConnectorRules client={client} name={connector.name} />
         {connected ? <output className="block text-sm">{failure || "账号已连接。"}</output> : null}
         {!view || connected ? <button type="button" className={`${actionClass} mt-3`} onClick={onClose}>关闭</button> : null}
       </div>
@@ -178,7 +182,7 @@ export function AccountConnectors({ client, query = "", sessionId = null, pendin
         const ConnectIcon = connected ? RefreshCw : Plug
         const connectionClass = `${actionClass} ${!connected ? "border-transparent bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] hover:bg-[hsl(var(--primary)/0.9)]" : ""}`
         const connectAction = (
-          <button type="button" disabled={busy || item.available === false} className={connectionClass} onClick={() => { setFailure(null); setEditing(item) }}><ConnectIcon size={14} aria-hidden="true" />{["device", "managed"].includes(item.authorization?.type ?? "") ? "管理授权" : connected ? "重新连接" : "连接"}</button>
+          <button type="button" disabled={busy || item.available === false} className={connectionClass} onClick={() => { setFailure(null); setEditing(item) }}><ConnectIcon size={14} aria-hidden="true" />{["device", "managed"].includes(item.authorization?.type ?? "") ? "管理授权" : connected ? "管理连接" : "连接"}</button>
         )
         const useAction = onUse && (item.active || connected && item.operations > 0) ? (
           <button type="button" disabled={busy || Boolean(disabledReason)} title={disabledReason ?? undefined} className={actionClass} onClick={async () => {

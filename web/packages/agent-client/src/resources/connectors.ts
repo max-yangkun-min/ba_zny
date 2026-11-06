@@ -230,8 +230,35 @@ export interface ConnectorArtifact {
   download_path: string
 }
 
+export type ConnectorRuleValue = "allow" | "ask" | "off"
+export interface ConnectorRuleGroup {
+ id: string
+ label: string
+ description: string
+ default: ConnectorRuleValue
+ current: ConnectorRuleValue
+ tools: string[]
+ tool_details: Array<{name: string; label: string}>
+ category?: string
+ category_name?: string
+ authorization?: "authorized" | "required" | "unknown"
+}
+export interface ConnectorRules {groups: ConnectorRuleGroup[]}
+
 export class ConnectorsResource {
   constructor(private client: BladeClient) {}
+
+  rules(name: string): Promise<ConnectorRules> {
+    return this.client.json("GET", `/api/connectors/${encodeURIComponent(name)}/rules`)
+  }
+
+  updateRules(name: string, set: Record<string, ConnectorRuleValue>): Promise<ConnectorRules> {
+    return this.client.json("PUT", `/api/connectors/${encodeURIComponent(name)}/rules`, {set})
+  }
+
+  guide(name: string, section?: "first-connection", init?: RequestInit): Promise<{description: string; content: string}> {
+    return this.client.jsonFromInit(`/api/connectors/${encodeURIComponent(name)}/guide${section ? `?section=${encodeURIComponent(section)}` : ""}`, init)
+  }
 
   /** Stage an explicit attachment in the current user's SW connection. Reuse requestId on retry. */
   async uploadFile(name: string, file: Blob, fileName: string, requestId: string): Promise<ConnectorArtifact> {

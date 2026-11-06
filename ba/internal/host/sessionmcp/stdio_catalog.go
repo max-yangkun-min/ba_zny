@@ -59,9 +59,10 @@ func (s *Store) CachedTools(ctx context.Context, id Identity, source string) ([]
 	visible := []*mcp.Tool{}
 	for _, tool := range tools {
 		if tool != nil && visibleTool(admitted, tool.Name) && toolVisibleTo(tool, AgentPurpose) {
-			visible = append(visible, tool)
+			visible = append(visible, describeConnectorRule(tool, admitted))
 		}
 	}
+	visible = withGuideTool(visible, admitted)
 	return visible, true, nil
 }
 

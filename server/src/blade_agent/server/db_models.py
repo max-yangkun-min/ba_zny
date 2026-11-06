@@ -440,6 +440,19 @@ class PluginConfigurationRow(Base):
     status = sa.Column(sa.Text, nullable=False)
 
 
+class ConnectorRuleSettingRow(Base):
+    """User overrides only; Go owns rule evaluation and writes."""
+
+    __tablename__ = "connector_rule_setting"
+    __table_args__ = (sa.CheckConstraint("value IN ('allow', 'ask', 'off')"),)
+
+    org_id = sa.Column(sa.Text, primary_key=True)
+    owner_id = sa.Column(sa.Text, primary_key=True)
+    connector_id = sa.Column(sa.Text, primary_key=True)
+    group_id = sa.Column(sa.Text, primary_key=True)
+    value = sa.Column(sa.Text, nullable=False)
+
+
 class ConnectorConnectionRow(Base):
     """One account connection per user and connector; Go owns the values."""
 

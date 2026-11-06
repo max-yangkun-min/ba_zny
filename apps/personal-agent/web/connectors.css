@@ -92,3 +92,11 @@
 
 .connector-settings .connector-brand-icon { background:#fff; }
 .connector-settings .connector-brand-icon img { width:72%; height:72%; object-fit:contain; }
+
+/* Match the approved rules preview while inheriting the PA settings palette. */
+.pa-connector-rules { --settings-warn:#ddb37d; }
+.settings-dialog .pa-connector-rules .connector-rules-surface { padding:0 21px; border-radius:19px; background:var(--settings-surface); }
+.pa-connector-rules .connector-rule-row { border-color:var(--settings-line); }
+.pa-connector-rules .connector-rule-modes { background:var(--settings-input); }
+.pa-connector-rules .connector-rule-toggle[data-state="on"] { background:var(--settings-hover); }
+body:has(.mod-workspace[data-theme="light"]) .pa-connector-rules { --color-accent:#3478bf; --settings-success:#2f8f62; --settings-warn:#a8671c; --settings-danger:#c4414b; }

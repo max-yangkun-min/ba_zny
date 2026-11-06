@@ -39,8 +39,8 @@ func TestBuiltinMailConnectorsUseManagedBusinessOperations(t *testing.T) {
 			t.Fatalf("邮箱不应在 BA 收集凭据: %+v", contract)
 		}
 		entries, err := os.ReadDir(item.Root)
-		if err != nil || len(entries) != 2 {
-			t.Fatal("品牌包只保留两个 JSON", entries, err)
+		if err != nil || len(entries) != 3 || pkg.Guide == nil {
+			t.Fatal("品牌包只保留声明与说明书", entries, err)
 		}
 
 	}

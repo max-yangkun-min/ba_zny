@@ -167,6 +167,9 @@ func (s *Store) List(ctx context.Context, id Identity) ([]Entry, error) {
 	return entries, nil
 }
 func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose Purpose) (Admission, error) {
+	// Reuse verified package bytes only within this admission. Account state is
+	// queried freshly; no availability or authority is cached across invocations.
+	ctx = context.WithValue(ctx, connectorResolutionKey{}, map[connectorResolutionID]LocalConnector{})
 	org, selected, err := s.owner(ctx, id)
 	if err != nil {
 		return Admission{}, err
@@ -232,17 +235,24 @@ func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose P
 	if !enabled && !automaticConnector && !(purpose == ConnectionPurpose && IsLocalConnector(plugin)) {
 		return Admission{}, domainError("此插件尚未启用")
 	}
-	if automaticConnector && purpose == CatalogPurpose && id.SessionID != "user:"+id.UserID {
-		if err := s.connectedCatalog(ctx, id, plugin, org); err != nil {
+	guideAvailable := true
+	if automaticConnector && purpose == CatalogPurpose {
+		err := s.connectedCatalog(ctx, id, plugin, org)
+		guideAvailable = err == nil
+		if err != nil && id.SessionID != "user:"+id.UserID {
 			return Admission{}, err
 		}
 	}
+
 	sources, err := s.pluginSources(ctx, id, plugin, org, purpose)
 	if err != nil {
 		return Admission{}, err
 	}
 	for _, item := range sources {
 		if item.ID == source {
+			if !guideAvailable {
+				item.Guide = nil
+			}
 			if purpose == ConnectionPurpose {
 				if item.Connector == nil {
 					return Admission{}, domainError("此插件没有连接器认证声明")
@@ -392,6 +402,9 @@ func (s *Store) pluginSourcesFromPackage(ctx context.Context, id Identity, plugi
 		admitted.RemoteNetworkPolicy = networkPolicy
 		if pkg.Connector != nil {
 			admitted.Connector = pkg.Connector
+			if server == pkg.Connector.Lifecycle.Connect.Server {
+				admitted.Guide = pkg.Guide
+			}
 			admitted.IncludeTools = pkg.Connector.tools(server, AgentPurpose)
 		}
 		if connection != nil {
@@ -417,6 +430,9 @@ func (s *Store) pluginSourcesFromPackage(ctx context.Context, id Identity, plugi
 				return nil, err
 			}
 		}
+		if err := s.applyConnectorRules(ctx, id, org, &admitted, pkg, purpose); err != nil {
+			return nil, err
+		}
 		sources = append(sources, admitted)
 	}
 	for server, reason := range pkg.Errors {
@@ -432,7 +448,15 @@ func (s *Store) PackageFor(ctx context.Context, user, org, name string) (string,
 		if s.Local == nil {
 			return "", "", nil, domainError("连接器目录暂时不可用")
 		}
+		key := connectorResolutionID{User: user, Name: name}
+		memo, _ := ctx.Value(connectorResolutionKey{}).(map[connectorResolutionID]LocalConnector)
+		if item, ok := memo[key]; ok {
+			return item.Root, item.Digest, item.Package, nil
+		}
 		item, err := s.Local.Resolve(ctx, user, name)
+		if err == nil && memo != nil {
+			memo[key] = item
+		}
 		return item.Root, item.Digest, item.Package, err
 	}
 	var digest string
@@ -689,3 +713,6 @@ func (s *Store) withBuiltinKnowledge(selected []string) []string {
 	}
 	return append(selected, "knowledge-library")
 }
+
+type connectorResolutionKey struct{}
+type connectorResolutionID struct{ User, Name string }

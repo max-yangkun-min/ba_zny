@@ -47,6 +47,7 @@ export interface Rule {
   id: string;
   owner: string;
   text: string;
+  source: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -272,6 +273,12 @@ export class Store {
     `);
     const loginColumns = this.db.prepare('PRAGMA table_info(logins)').all() as {name:string}[];
     if (!loginColumns.some(c => c.name === 'actor')) this.db.exec('ALTER TABLE logins ADD COLUMN actor TEXT REFERENCES users(id)');
+    const ruleColumns = this.db.prepare('PRAGMA table_info(rules)').all() as {name:string}[];
+    if (!ruleColumns.some(c => c.name === 'source')) this.db.exec('ALTER TABLE rules ADD COLUMN source TEXT');
+    this.db.exec(`CREATE TABLE IF NOT EXISTS connector_guides(
+      owner TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL, available INTEGER NOT NULL,
+      pending_id TEXT, command_id TEXT, revision INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(owner,name));`);
     const recoveryColumns=this.db.prepare('PRAGMA table_info(connector_card_requirements)').all() as {name:string}[];
     if(!recoveryColumns.some(c=>c.name==='details')) this.db.exec("ALTER TABLE connector_card_requirements ADD COLUMN details TEXT NOT NULL DEFAULT '{}'");
     const previewColumns = this.db.prepare('PRAGMA table_info(browser_cards)').all() as { name: string }[];
@@ -738,25 +745,25 @@ export class Store {
   }
   touchPushToken(tokenId: string) { this.run('UPDATE push_tokens SET last_used_at=? WHERE id=?', now(), tokenId); }
 
-  addRule(owner: string, text: string): Rule {
-    const rule: Rule = { id: id(), owner, text: text.trim(), createdAt: now(), updatedAt: now() };
+  addRule(owner: string, text: string, source?: string): Rule {
+    const rule: Rule = { id: id(), owner, text: text.trim(), source: source ?? null, createdAt: now(), updatedAt: now() };
     checkRulesSize([...this.rules(owner), rule]);
-    this.run('INSERT INTO rules(id,owner,text,created_at,updated_at) VALUES(?,?,?,?,?)',
-      rule.id, rule.owner, rule.text, rule.createdAt, rule.updatedAt);
+    this.run('INSERT INTO rules(id,owner,text,source,created_at,updated_at) VALUES(?,?,?,?,?,?)',
+      rule.id, rule.owner, rule.text, rule.source, rule.createdAt, rule.updatedAt);
     this.event(owner, 'rules');
     return rule;
   }
   rules(owner: string): Rule[] {
-    return this.all<any>('SELECT id,owner,text,created_at,updated_at FROM rules WHERE owner=? ORDER BY created_at', owner)
-      .map(r => ({ id: r.id as string, owner: r.owner as string, text: r.text as string,
+    return this.all<any>('SELECT id,owner,text,source,created_at,updated_at FROM rules WHERE owner=? ORDER BY created_at', owner)
+      .map(r => ({ id: r.id as string, owner: r.owner as string, text: r.text as string, source: r.source as string | null,
         createdAt: r.created_at as string, updatedAt: r.updated_at as string }));
   }
-  updateRule(owner: string, ruleId: string, text: string): Rule | undefined {
+  updateRule(owner: string, ruleId: string, text: string, source?: string): Rule | undefined {
     const rules = this.rules(owner);
     if (!rules.some(rule => rule.id === ruleId)) return undefined;
     checkRulesSize(rules.map(rule => rule.id === ruleId ? { text: text.trim() } : rule));
-    const changed = this.run('UPDATE rules SET text=?,updated_at=? WHERE id=? AND owner=?',
-      text.trim(), now(), ruleId, owner);
+    const changed = this.run('UPDATE rules SET text=?,source=coalesce(?,source),updated_at=? WHERE id=? AND owner=?',
+      text.trim(), source ?? null, now(), ruleId, owner);
     if (!Number(changed.changes)) return undefined;
     this.event(owner, 'rules');
     return this.rules(owner).find(rule => rule.id === ruleId);

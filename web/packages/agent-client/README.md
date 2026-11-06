@@ -1070,3 +1070,11 @@ session.prepareSend("继续处理", {
 （`update_format: "snapshot"` 或 `"diff"`）。可靠请求重试应复用原 `requestId`，不能换 ID 重发。
 
 BA 默认提供内置定时任务。应用自行管理定时安排时，可在声明式会话的 `config.disableTools`（或 SDK profile 的 `disableTools`）传入 `["platform:schedule"]`；底层创建与配置更新请求使用 `disable_tools: ["platform:schedule"]`。该配置隐藏 BA 定时工具并阻止调用，不影响应用自己的定时安排，也不会停止已有 BA 任务。
+
+### 连接器说明书与使用规则
+
+`client.connectors.guide(name)` 读取当前可用连接器的说明书；传第二参数 `"first-connection"` 读取首次引导小节。可传第三参数 `{signal}` 取消读取。断开后不可读。
+
+`client.connectors.rules(name)` 返回 `ConnectorRules`，其中 `groups` 为 `ConnectorRuleGroup[]`；`ConnectorRuleValue` 为 `"allow" | "ask" | "off"`。使用 `client.connectors.updateRules(name, {send: "off"})` 按组部分更新，返回最新完整视图；恢复默认时提交该组的 `default`。设置按当前用户跨会话保存，不改变服务授权。
+
+关闭后调用立即被拒绝，本轮搜索缓存允许保留，下一轮执行反映新设置。“问我”由工具描述提示先征得用户同意，不产生平台审批暂停。未知组或无效值会拒绝整个更新。

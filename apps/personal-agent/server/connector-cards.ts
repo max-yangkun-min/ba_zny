@@ -1,3 +1,4 @@
+import { observeConnector } from './connector-guides.js';
 import { cardRequirement, recoveryRequirement } from './connector-recovery.js';
 import { TRPCError } from '@trpc/server';
 import type { Engine } from './engine.js';
@@ -10,7 +11,7 @@ function ownedCard(engine: Engine, owner: string, messageId: string): Card {
   return card;
 }
 async function connection(engine: Engine, owner: string, name: string) {
-  try { return projectConnection(await engine.blade.client(owner).json<unknown>('GET', connectionPath(name))); }
+  try { const view = projectConnection(await engine.blade.client(owner).json<unknown>('GET', connectionPath(name))); observeConnector(engine.store, owner, name, view.connection.status === 'connected'); engine.wake(); return view; }
   catch { throw new TRPCError({ code: 'BAD_GATEWAY', message: '无法读取连接状态，连接器可能已移除，请刷新或重新创建。' }); }
 }
 function source(engine: Engine, owner: string, card: Card) {

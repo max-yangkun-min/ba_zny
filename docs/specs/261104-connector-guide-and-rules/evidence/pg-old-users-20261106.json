@@ -1,0 +1,536 @@
+{
+  "source_commit": "8dac6314f87783339b20a5a1f4c98f6ba625b574",
+  "result": "passed after real rules-page entry fix",
+  "postgres": {
+    "image": "postgres:16-alpine",
+    "port": "127.0.0.1:55005",
+    "migration": "4a7d0e3f6b91",
+    "migration_test": "1 passed; --run-e2e enabled",
+    "go_rules_test": "TestRuleStorePostgres passed",
+    "db_guard": "./internal/db passed",
+    "schema": " version_num  \n--------------\n 4a7d0e3f6b91\n(1 row)\n\n        Table \"public.connector_rule_setting\"\n    Column    | Type | Collation | Nullable | Default \n--------------+------+-----------+----------+---------\n org_id       | text |           | not null | \n owner_id     | text |           | not null | \n connector_id | text |           | not null | \n group_id     | text |           | not null | \n value        | text |           | not null | \nIndexes:\n    \"connector_rule_setting_pkey\" PRIMARY KEY, btree (org_id, owner_id, connector_id, group_id)\nCheck constraints:\n    \"connector_rule_setting_value_check\" CHECK (value = ANY (ARRAY['allow'::text, 'ask'::text, 'off'::text]))\n\n",
+    "parallel_database_startup": [
+      {
+        "case": "fresh",
+        "workers": 5,
+        "rows": [
+          {
+            "owner_id": "fresh-0",
+            "group_id": "read",
+            "value": "off"
+          },
+          {
+            "owner_id": "fresh-1",
+            "group_id": "read",
+            "value": "off"
+          },
+          {
+            "owner_id": "fresh-2",
+            "group_id": "read",
+            "value": "off"
+          },
+          {
+            "owner_id": "fresh-3",
+            "group_id": "read",
+            "value": "off"
+          },
+          {
+            "owner_id": "fresh-4",
+            "group_id": "read",
+            "value": "off"
+          }
+        ],
+        "success": true
+      },
+      {
+        "case": "upgrade",
+        "workers": 5,
+        "rows": [
+          {
+            "owner_id": "upgrade-0",
+            "group_id": "read",
+            "value": "off"
+          },
+          {
+            "owner_id": "upgrade-1",
+            "group_id": "read",
+            "value": "off"
+          },
+          {
+            "owner_id": "upgrade-2",
+            "group_id": "read",
+            "value": "off"
+          },
+          {
+            "owner_id": "upgrade-3",
+            "group_id": "read",
+            "value": "off"
+          },
+          {
+            "owner_id": "upgrade-4",
+            "group_id": "read",
+            "value": "off"
+          }
+        ],
+        "success": true
+      }
+    ],
+    "process_receipts": [
+      {
+        "pid": 31268,
+        "owner": "fresh-0",
+        "head": "4a7d0e3f6b91",
+        "value": "off",
+        "elapsed_seconds": 1.514
+      },
+      {
+        "pid": 31269,
+        "owner": "fresh-1",
+        "head": "4a7d0e3f6b91",
+        "value": "off",
+        "elapsed_seconds": 1.419
+      },
+      {
+        "pid": 31271,
+        "owner": "fresh-2",
+        "head": "4a7d0e3f6b91",
+        "value": "off",
+        "elapsed_seconds": 1.583
+      },
+      {
+        "pid": 31272,
+        "owner": "fresh-3",
+        "head": "4a7d0e3f6b91",
+        "value": "off",
+        "elapsed_seconds": 1.271
+      },
+      {
+        "pid": 31273,
+        "owner": "fresh-4",
+        "head": "4a7d0e3f6b91",
+        "value": "off",
+        "elapsed_seconds": 1.347
+      },
+      {
+        "pid": 31302,
+        "owner": "upgrade-0",
+        "head": "4a7d0e3f6b91",
+        "value": "off",
+        "elapsed_seconds": 0.324
+      },
+      {
+        "pid": 31303,
+        "owner": "upgrade-1",
+        "head": "4a7d0e3f6b91",
+        "value": "off",
+        "elapsed_seconds": 0.255
+      },
+      {
+        "pid": 31304,
+        "owner": "upgrade-2",
+        "head": "4a7d0e3f6b91",
+        "value": "off",
+        "elapsed_seconds": 0.403
+      },
+      {
+        "pid": 31305,
+        "owner": "upgrade-3",
+        "head": "4a7d0e3f6b91",
+        "value": "off",
+        "elapsed_seconds": 0.435
+      },
+      {
+        "pid": 31306,
+        "owner": "upgrade-4",
+        "head": "4a7d0e3f6b91",
+        "value": "off",
+        "elapsed_seconds": 0.507
+      }
+    ],
+    "deadlock_detected": false,
+    "intentional_check_violation": "Migration test deliberately inserts invalid value, so the PostgreSQL log contains one expected check constraint ERROR."
+  },
+  "pa_source_storage": "node:sqlite / assistant.sqlite, not PostgreSQL",
+  "pa_api": {
+    "before": {
+      "rules": [
+        {
+          "id": "ba948dd5-4e76-4824-bab7-ecac82cdd938",
+          "owner": "legacy",
+          "text": "回复风格：简洁友好，偶尔加表情",
+          "source": null
+        },
+        {
+          "id": "c33b7bed-8f6c-405f-ade5-4707e5245175",
+          "owner": "other",
+          "text": "回复风格：正式，不加表情",
+          "source": null
+        }
+      ],
+      "guides": [],
+      "commands": [],
+      "messages": []
+    },
+    "baselined": {
+      "rules": [
+        {
+          "id": "ba948dd5-4e76-4824-bab7-ecac82cdd938",
+          "owner": "legacy",
+          "text": "回复风格：简洁友好，偶尔加表情",
+          "source": null
+        },
+        {
+          "id": "c33b7bed-8f6c-405f-ade5-4707e5245175",
+          "owner": "other",
+          "text": "回复风格：正式，不加表情",
+          "source": null
+        }
+      ],
+      "guides": [
+        {
+          "owner": "legacy",
+          "name": "connector.builtin.feishu",
+          "available": 1,
+          "pending_id": null,
+          "command_id": null,
+          "revision": 0
+        },
+        {
+          "owner": "other",
+          "name": "connector.builtin.feishu",
+          "available": 1,
+          "pending_id": null,
+          "command_id": null,
+          "revision": 0
+        }
+      ],
+      "commands": [],
+      "messages": []
+    },
+    "after": {
+      "rules": [
+        {
+          "id": "26c3a8e9-472a-4d6c-8afc-4d7fe217f553",
+          "owner": "legacy",
+          "text": "收到消息：不自动回表情",
+          "source": "connector.builtin.feishu"
+        },
+        {
+          "id": "ba948dd5-4e76-4824-bab7-ecac82cdd938",
+          "owner": "legacy",
+          "text": "回复风格：正式，不加表情",
+          "source": null
+        },
+        {
+          "id": "c33b7bed-8f6c-405f-ade5-4707e5245175",
+          "owner": "other",
+          "text": "回复风格：正式，不加表情",
+          "source": null
+        }
+      ],
+      "guides": [
+        {
+          "owner": "legacy",
+          "name": "connector.builtin.feishu",
+          "available": 1,
+          "pending_id": null,
+          "command_id": null,
+          "revision": 0
+        },
+        {
+          "owner": "other",
+          "name": "connector.builtin.feishu",
+          "available": 1,
+          "pending_id": null,
+          "command_id": null,
+          "revision": 0
+        }
+      ],
+      "commands": [],
+      "messages": []
+    },
+    "addedRuleId": "26c3a8e9-472a-4d6c-8afc-4d7fe217f553",
+    "checks": [
+      "source column migration",
+      "legacy source null",
+      "connected without guide baselines only",
+      "zero automatic commands/messages",
+      "normal API source add and update preservation",
+      "cross-owner update denied"
+    ]
+  },
+  "pa_browser": {
+    "result": "passed",
+    "scope": "real PA HTTP/SQLite + production UI; connected BA fixture; model dispatch suppressed",
+    "serverPid": 33071,
+    "before": {
+      "guides": [
+        {
+          "owner": "legacy",
+          "name": "connector.builtin.feishu",
+          "available": 1,
+          "pending_id": null,
+          "command_id": null,
+          "revision": 0
+        },
+        {
+          "owner": "other",
+          "name": "connector.builtin.feishu",
+          "available": 1,
+          "pending_id": null,
+          "command_id": null,
+          "revision": 0
+        }
+      ],
+      "commands": [],
+      "rules": [
+        {
+          "id": "26c3a8e9-472a-4d6c-8afc-4d7fe217f553",
+          "owner": "legacy",
+          "text": "收到消息：不自动回表情",
+          "source": "connector.builtin.feishu"
+        },
+        {
+          "id": "ba948dd5-4e76-4824-bab7-ecac82cdd938",
+          "owner": "legacy",
+          "text": "回复风格：正式，不加表情",
+          "source": null
+        },
+        {
+          "id": "c33b7bed-8f6c-405f-ade5-4707e5245175",
+          "owner": "other",
+          "text": "回复风格：正式，不加表情",
+          "source": null
+        }
+      ]
+    },
+    "actions": [
+      {
+        "owner": "legacy",
+        "entry": "规则",
+        "guide": {
+          "owner": "legacy",
+          "name": "connector.builtin.feishu",
+          "available": 1,
+          "pending_id": "2a3d266c-0c0e-40bf-b2c4-e100a87a9ba9",
+          "command_id": "2a3d266c-0c0e-40bf-b2c4-e100a87a9ba9",
+          "revision": 1
+        },
+        "command": [
+          {
+            "id": "2a3d266c-0c0e-40bf-b2c4-e100a87a9ba9",
+            "owner": "legacy",
+            "kind": "instruction",
+            "status": "pending",
+            "guide": "connector.builtin.feishu"
+          }
+        ]
+      },
+      {
+        "owner": "other",
+        "entry": "连接器",
+        "guide": {
+          "owner": "other",
+          "name": "connector.builtin.feishu",
+          "available": 1,
+          "pending_id": "1ca6784f-64e1-4ad4-b6a8-913fb8e9b00b",
+          "command_id": "1ca6784f-64e1-4ad4-b6a8-913fb8e9b00b",
+          "revision": 1
+        },
+        "command": [
+          {
+            "id": "1ca6784f-64e1-4ad4-b6a8-913fb8e9b00b",
+            "owner": "other",
+            "kind": "instruction",
+            "status": "pending",
+            "guide": "connector.builtin.feishu"
+          }
+        ]
+      }
+    ],
+    "browserErrors": [],
+    "externalRequests": []
+  },
+  "pa_db": {
+    "guides": [
+      {
+        "owner": "legacy",
+        "name": "connector.builtin.feishu",
+        "available": 1,
+        "pending_id": "2a3d266c-0c0e-40bf-b2c4-e100a87a9ba9",
+        "command_id": "2a3d266c-0c0e-40bf-b2c4-e100a87a9ba9",
+        "revision": 1
+      },
+      {
+        "owner": "other",
+        "name": "connector.builtin.feishu",
+        "available": 1,
+        "pending_id": "1ca6784f-64e1-4ad4-b6a8-913fb8e9b00b",
+        "command_id": "1ca6784f-64e1-4ad4-b6a8-913fb8e9b00b",
+        "revision": 1
+      }
+    ],
+    "commands": [
+      {
+        "id": "2a3d266c-0c0e-40bf-b2c4-e100a87a9ba9",
+        "owner": "legacy",
+        "conversation_id": "fc7bacef-4fec-4da3-8747-13f39f60a7ab",
+        "kind": "instruction",
+        "status": "pending",
+        "guide": "connector.builtin.feishu"
+      },
+      {
+        "id": "1ca6784f-64e1-4ad4-b6a8-913fb8e9b00b",
+        "owner": "other",
+        "conversation_id": "9d8018d5-6af5-4e41-9d76-a79d2d0addd3",
+        "kind": "instruction",
+        "status": "pending",
+        "guide": "connector.builtin.feishu"
+      }
+    ],
+    "ledger": [
+      {
+        "command_id": "2a3d266c-0c0e-40bf-b2c4-e100a87a9ba9",
+        "owner": "legacy",
+        "conversation_id": "fc7bacef-4fec-4da3-8747-13f39f60a7ab",
+        "request_id": null,
+        "execution_id": null,
+        "status": "pending"
+      },
+      {
+        "command_id": "1ca6784f-64e1-4ad4-b6a8-913fb8e9b00b",
+        "owner": "other",
+        "conversation_id": "9d8018d5-6af5-4e41-9d76-a79d2d0addd3",
+        "request_id": null,
+        "execution_id": null,
+        "status": "pending"
+      }
+    ],
+    "rules": [
+      {
+        "id": "26c3a8e9-472a-4d6c-8afc-4d7fe217f553",
+        "owner": "legacy",
+        "text": "收到消息：不自动回表情",
+        "source": "connector.builtin.feishu"
+      },
+      {
+        "id": "ba948dd5-4e76-4824-bab7-ecac82cdd938",
+        "owner": "legacy",
+        "text": "回复风格：正式，不加表情",
+        "source": null
+      },
+      {
+        "id": "c33b7bed-8f6c-405f-ade5-4707e5245175",
+        "owner": "other",
+        "text": "回复风格：正式，不加表情",
+        "source": null
+      }
+    ],
+    "messages": []
+  },
+  "no_source_rules_regression": {
+    "guide": {
+      "owner": "legacy",
+      "name": "connector.builtin.feishu",
+      "available": 1,
+      "pending_id": "d0c05185-cc3f-4f6a-8ae1-99bd15674522",
+      "command_id": "d0c05185-cc3f-4f6a-8ae1-99bd15674522",
+      "revision": 1
+    },
+    "commands": [
+      {
+        "id": "d0c05185-cc3f-4f6a-8ae1-99bd15674522",
+        "owner": "legacy",
+        "kind": "instruction",
+        "status": "pending"
+      }
+    ]
+  },
+  "checks": {
+    "PA_tests": {
+      "passed": 433,
+      "failed": 0,
+      "skipped": 0
+    },
+    "shared_PA_UI_tests": {
+      "passed": 15,
+      "failed": 0
+    },
+    "typecheck_and_production_build": "passed"
+  },
+  "screenshots": [
+    "/private/tmp/pr-a-validation-20261106/legacy-before-restart-action.png",
+    "/private/tmp/pr-a-validation-20261106/legacy-after-restart-action.png",
+    "/private/tmp/pr-a-validation-20261106/other-before-restart-action.png",
+    "/private/tmp/pr-a-validation-20261106/other-after-restart-action.png",
+    "/private/tmp/pr-a-validation-20261106/rules-no-source-red.png",
+    "/private/tmp/pr-a-validation-20261106/rules-no-source-green.png",
+    "/private/tmp/pr-a-validation-20261106/rules-no-source-green-after.png"
+  ],
+  "logs": [
+    {
+      "path": "/private/tmp/pr-a-validation-20261106/alembic-upgrade-head.log",
+      "sha256": "e313115310c5c6a5f875a77bddae4e14e9f736e9c051bfdc89fb372d11d63bce"
+    },
+    {
+      "path": "/private/tmp/pr-a-validation-20261106/pg-migration-test.log",
+      "sha256": "a6433d219fdb8932dcc291982377d62897a701e6969b9d738d3c10e5a489d7dc"
+    },
+    {
+      "path": "/private/tmp/pr-a-validation-20261106/pg-go-rules.log",
+      "sha256": "04ad885e958ec0757fca1f2547ce23f8abf3b7f45f71953b8f3390618370978a"
+    },
+    {
+      "path": "/private/tmp/pr-a-validation-20261106/pg-workers.log",
+      "sha256": "c52415cee1b24108a422c79a5eda36771beacb08d633133a3f32dd9f2bbf21fd"
+    },
+    {
+      "path": "/private/tmp/pr-a-validation-20261106/go-db.log",
+      "sha256": "b297451a3f17a08bb9dffd11e86d253036ed2a305c71e9f8f5795b63c60c882c"
+    },
+    {
+      "path": "/private/tmp/pr-a-validation-20261106/pa-api.log",
+      "sha256": "5ae71c772d6364f20210368a25d76a17ec4c4d3f6129666ccc22ed98c677c9c4"
+    },
+    {
+      "path": "/private/tmp/pr-a-validation-20261106/pa-browser.log",
+      "sha256": "1d4ebfac4dc0696caf52abcf1b27ae51328cd553b1fa7969ed675723b395778a"
+    },
+    {
+      "path": "/private/tmp/pr-a-validation-20261106/rules-no-source-red.log",
+      "sha256": "5d26de5132fd1b4a93c60b66a0327d89d43aa9c21e3e531746e8f7df327ddb46"
+    },
+    {
+      "path": "/private/tmp/pr-a-validation-20261106/rules-no-source-green.log",
+      "sha256": "d87770359a077b2d1bdd215c1487d25167fb5ad8200b78356f8e55262b0dc2e1"
+    },
+    {
+      "path": "/private/tmp/pr-a-validation-20261106/rules-entry-unit-green.log",
+      "sha256": "d91ecda95de533a152b3cbc1b33c6446f2b9efe8fd4b90167919536bfde5dd99"
+    },
+    {
+      "path": "/private/tmp/pr-a-validation-20261106/pa-tests-fixed.log",
+      "sha256": "02f17ca421d0d0d51724b846e638d3cda69994e6e13e4403c76f55229f8454a0"
+    },
+    {
+      "path": "/private/tmp/pr-a-validation-20261106/react-pa-tests-fixed.log",
+      "sha256": "25e67c2d91da4798d64d9fcc07d0cfc9fafbac3c6c4b50a23c4a757e964a7873"
+    },
+    {
+      "path": "/private/tmp/pr-a-validation-20261106/pa-build-fixed.log",
+      "sha256": "486c3bd634527c1c2e86765538ed6c0105902576a17f7f0076818ffef85e023a"
+    }
+  ],
+  "cleanup": {
+    "temporary_postgres_container_removed": true,
+    "pa_fixture_data_removed": true,
+    "pa_fixture_cookies_removed": true,
+    "host78_contacted": false
+  },
+  "limits": [
+    "PostgreSQL concurrency covers real database startup get_engine -> Alembic with five independent processes, not full ASGI/sandbox/service startup.",
+    "PA uses actual HTTP/router/SQLite and production Chrome UI; connected BA is a fixture and engine dispatch is suppressed.",
+    "No model/runner execution, native question generation, live/history result projection, real Feishu authorization or messages tested.",
+    "78 was not contacted or modified."
+  ]
+}

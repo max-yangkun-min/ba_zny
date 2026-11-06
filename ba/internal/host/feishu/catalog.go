@@ -21,11 +21,7 @@ func (b *policy) UpdateCatalog(s *managedconnectors.State, view map[string]any) 
 	if err != nil {
 		return false
 	}
-	var operations []struct {
-		ID           string `json:"id"`
-		ToolName     string `json:"tool_name"`
-		CapabilityID string `json:"capability_id"`
-	}
+	var operations []managedconnectors.OperationRoute
 	if json.Unmarshal(encoded, &operations) != nil {
 		return false
 	}
@@ -44,8 +40,9 @@ func (b *policy) UpdateCatalog(s *managedconnectors.State, view map[string]any) 
 		}
 	}
 	revision, _ := view["catalog_revision"].(string)
-	changed := !reflect.DeepEqual(next, s.OperationCapabilities) || revision != s.CatalogRevision
+	changed := !reflect.DeepEqual(operations, s.OperationRoutes) || !reflect.DeepEqual(next, s.OperationCapabilities) || revision != s.CatalogRevision
 	s.OperationCapabilities, s.CatalogRevision = next, revision
+	s.OperationRoutes = operations
 	return changed
 }
 
@@ -80,7 +77,31 @@ func (b *policy) Tools(ctx context.Context, id pluginconfig.Identity) ([]string,
 	return tools, nil
 }
 
-var legacyTools = []string{"message_send", "message_reply", "messages_search", "messages_get", "messages_list", "message_resource_download", "messages_read_status", "contacts_search", "connections_get_capabilities", "operations_get"}
+// BA-owned aliases have explicit stable business groups even when SW omits
+// them from its modern operation directory. These are routing facts, not grants.
+var legacyOperationRoutes = []managedconnectors.OperationRoute{
+	{ToolName: "message_send", Category: "im", CategoryName: "消息", Effect: "send", Name: "发送消息"},
+	{ToolName: "message_reply", Category: "im", CategoryName: "消息", Effect: "send", Name: "回复消息"},
+	{ToolName: "messages_search", Category: "im", CategoryName: "消息", Effect: "read", Name: "搜索消息"},
+	{ToolName: "messages_get", Category: "im", CategoryName: "消息", Effect: "read", Name: "读取消息"},
+	{ToolName: "messages_list", Category: "im", CategoryName: "消息", Effect: "read", Name: "列出消息"},
+	{ToolName: "message_resource_download", Category: "im", CategoryName: "消息", Effect: "read", Name: "下载消息附件"},
+	{ToolName: "messages_read_status", Category: "im", CategoryName: "消息", Effect: "read", Name: "查看消息已读状态"},
+	{ToolName: "contacts_search", Category: "contacts", CategoryName: "通讯录", Effect: "read", Name: "搜索联系人"},
+	{ToolName: "operations_get", Category: "connection", CategoryName: "连接信息", Effect: "read", Name: "查看操作说明"},
+	{ToolName: "connections_get_capabilities", Category: "connection", CategoryName: "连接信息", Effect: "read", Name: "查看已开通能力"},
+}
+var legacyTools = func() []string {
+	tools := make([]string, 0, len(legacyOperationRoutes))
+	for _, op := range legacyOperationRoutes {
+		tools = append(tools, op.ToolName)
+	}
+	return tools
+}()
+
+func LegacyOperationRoutes() []managedconnectors.OperationRoute {
+	return append([]managedconnectors.OperationRoute(nil), legacyOperationRoutes...)
+}
 
 func legacyTool(name string) bool {
 	for _, tool := range legacyTools {

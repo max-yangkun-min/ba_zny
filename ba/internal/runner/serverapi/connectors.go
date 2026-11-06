@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/lazytools"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 )
 
@@ -44,6 +45,9 @@ func (c *Client) connectorAtom(ctx context.Context, lookup Lookup) Atom {
 			if binding.AppID == "" {
 				identity += "应用身份尚未刷新；不可推测归属，可从当前查询结果的 reference_scope 确认。"
 			}
+		}
+		if entry.GuideDescription != "" {
+			identity += "说明书：" + text.Replace(entry.GuideDescription) + "。使用前先通过 lazy_tool_run 读取 " + text.Replace(lazytools.ID(entry.ID, sessionmcp.ConnectorGuideTool)) + "（参数 {}）。"
 		}
 		lines = append(lines, fmt.Sprintf(`  <connector source="%s" name="%s">%s%s</connector>`, attribute.Replace(entry.ID), attribute.Replace(name), text.Replace(entry.Description), identity))
 	}

@@ -62,7 +62,8 @@
             "server": "feishu",
             "tool": "operations_get"
           }
-        ]
+        ],
+        "guide": "CONNECTOR.md"
       }
     }
   }

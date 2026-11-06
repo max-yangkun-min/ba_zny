@@ -70,7 +70,45 @@
         "authorization": {
           "type": "managed",
           "url": ""
-        }
+        },
+        "guide": "CONNECTOR.md",
+        "rules": [
+          {
+            "id": "read",
+            "label": "查看邮件",
+            "description": "搜索、阅读及下载附件",
+            "default": "allow",
+            "tools": [
+              "folders_list",
+              "messages_search",
+              "message_get",
+              "attachment_download",
+              "operations_get"
+            ]
+          },
+          {
+            "id": "organize",
+            "label": "整理邮件",
+            "description": "调整已读状态、移动邮件和准备附件",
+            "default": "allow",
+            "tools": [
+              "message_mark_read",
+              "message_move",
+              "attachment_upload"
+            ]
+          },
+          {
+            "id": "send",
+            "label": "发送邮件",
+            "description": "发送、回复和转发邮件",
+            "default": "ask",
+            "tools": [
+              "message_send",
+              "message_reply",
+              "message_forward"
+            ]
+          }
+        ]
       }
     }
   }

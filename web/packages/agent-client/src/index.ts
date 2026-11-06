@@ -2,7 +2,7 @@ export { BladeApplicationClient } from "./application-client"
 
 export { BladeClient } from "./blade-client"
 export { ConnectorsResource } from "./resources/connectors"
-export type { ConnectorArtifact, ConnectorApprovalStatus, ConnectorDomain, ConnectorAuthorization, ConnectorAuthorizationAction, ConnectorAuthorizationOptions, ConnectorAuthorizationPlan, ConnectorCapability, ConnectorPermission, ConnectorAuthorizationFailure, ConnectorAuthorizationStep, ConnectorDiagnostics, ConnectorRuntimeDiagnostics, ConnectorAuditEvent, AccountConnector, ConnectorDraft, ConnectorConnection, ConnectorConnectionView } from "./resources/connectors"
+export type { ConnectorRuleValue, ConnectorRuleGroup, ConnectorRules, ConnectorArtifact, ConnectorApprovalStatus, ConnectorDomain, ConnectorAuthorization, ConnectorAuthorizationAction, ConnectorAuthorizationOptions, ConnectorAuthorizationPlan, ConnectorCapability, ConnectorPermission, ConnectorAuthorizationFailure, ConnectorAuthorizationStep, ConnectorDiagnostics, ConnectorRuntimeDiagnostics, ConnectorAuditEvent, AccountConnector, ConnectorDraft, ConnectorConnection, ConnectorConnectionView } from "./resources/connectors"
 export type { BladeClientOptions, UploadProgress } from "./blade-client"
 export { BladeApiError } from "./rest"
 export type { LoginOptions, LoginResult, TokenStorageMode } from "./auth-login"

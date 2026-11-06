@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 )
 
 const localConnectorPrefix = "connector."
@@ -44,6 +45,8 @@ func (c LocalConnector) Icon() string {
 // LocalConnectors discovers declarations without executing user code. Snapshot
 // bytes are server-owned; only the existing sandbox MCP channel executes them.
 type LocalConnectors struct {
+	packageMu              sync.Mutex
+	packages               map[packageKey]*Package
 	BuiltinRoot, CacheRoot string
 	UserHome               func(context.Context, string) (string, error)
 }
@@ -203,7 +206,7 @@ func (c *LocalConnectors) snapshotDirectoryWithBudget(ctx context.Context, paren
 	base := filepath.Join(c.CacheRoot, hex.EncodeToString(owner[:]), name)
 	cached := filepath.Join(base, value)
 	if info, statErr := os.Stat(cached); statErr == nil && info.IsDir() {
-		pkg, err := loadConnectorPackage(cached, slug, source)
+		pkg, err := c.loadSnapshotPackage(cached, value, slug, source)
 		if err != nil {
 			return LocalConnector{}, err
 		}
@@ -238,6 +241,7 @@ func (c *LocalConnectors) snapshotDirectoryWithBudget(ctx context.Context, paren
 			return LocalConnector{}, err
 		}
 	}
+	c.rememberPackage(destination, value, slug, pkg)
 	return LocalConnector{Name: name, Source: source, Root: destination, Digest: value, Package: pkg}, nil
 }
 
@@ -439,4 +443,35 @@ func (c *LocalConnectors) ValidateStaged(ctx context.Context, user, directory, s
 	}
 	defer root.Close()
 	return c.snapshotDirectory(ctx, root, user, "personal", directory, slug)
+}
+
+// Snapshot roots are private and content-addressed. Mutable source bytes are
+// still fingerprinted by Resolve; only parsing immutable snapshots is cached.
+func (c *LocalConnectors) loadSnapshotPackage(root, digest, slug, source string) (*Package, error) {
+	key := packageKey{root, digest, slug}
+	c.packageMu.Lock()
+	defer c.packageMu.Unlock()
+	if pkg := c.packages[key]; pkg != nil {
+		return pkg, nil
+	}
+	pkg, err := loadConnectorPackage(root, slug, source)
+	if err != nil {
+		return nil, err
+	}
+	c.cachePackage(key, pkg)
+	return pkg, nil
+}
+func (c *LocalConnectors) rememberPackage(root, digest, slug string, pkg *Package) {
+	c.packageMu.Lock()
+	defer c.packageMu.Unlock()
+	c.cachePackage(packageKey{root, digest, slug}, pkg)
+}
+func (c *LocalConnectors) cachePackage(key packageKey, pkg *Package) {
+	if len(c.packages) >= 256 {
+		c.packages = nil
+	}
+	if c.packages == nil {
+		c.packages = map[packageKey]*Package{}
+	}
+	c.packages[key] = pkg
 }

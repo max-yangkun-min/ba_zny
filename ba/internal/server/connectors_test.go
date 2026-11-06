@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
@@ -34,6 +35,7 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 		`CREATE TABLE sessions(id TEXT,user_id TEXT,plugin_selection TEXT)`,
 		`CREATE TABLE plugin_installation(org_id TEXT,owner_id TEXT,plugin_id TEXT,digest TEXT,package_root TEXT)`,
 		`CREATE TABLE plugin_configuration(org_id TEXT,owner_id TEXT,plugin_id TEXT,scope TEXT,ciphertext TEXT,revision BIGINT,status TEXT,PRIMARY KEY(org_id,owner_id,plugin_id,scope))`,
+		sessionmcp.ConnectorRulesSchema,
 		`CREATE TABLE connector_connection(owner_id TEXT,connector_id TEXT,org_id TEXT,package_digest TEXT,config_revision BIGINT,revision BIGINT,status TEXT,state_ciphertext TEXT,account_label TEXT,verified_at TEXT,PRIMARY KEY(owner_id,connector_id))`,
 		`INSERT INTO users VALUES('alice','company'),('bob','company')`,
 		`INSERT INTO sessions VALUES('one','alice','[]'),('two','alice','[]'),('foreign','bob','[]')`,
@@ -58,6 +60,11 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	}
 	personalExtension := personalPackage["extensions"].(map[string]any)["cn.com.bladeai.agent"].(map[string]any)
 	personalExtension["icon"] = "icon.png"
+	personalExtension["connector"].(map[string]any)["guide"] = "CONNECTOR.md"
+	personalExtension["connector"].(map[string]any)["rules"] = []any{map[string]any{"id": "read", "label": "查看采购", "default": "allow", "tools": []string{"purchase_orders_list"}}, map[string]any{"id": "write", "label": "创建待办", "default": "allow", "tools": []string{"todo_create"}}}
+	if err := os.WriteFile(filepath.Join(home, ".blade/connectors/erpnext/CONNECTOR.md"), []byte("---\nname: erp\ndescription: 采购说明\n---\n\n## 首次连接引导\n设置采购偏好。\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	iconRaw, err := os.ReadFile("../../../builtin/connectors/github/icon.png")
 	if err != nil {
 		t.Fatal(err)
@@ -75,8 +82,12 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	if err := os.CopyFS(filepath.Join(builtin, "erpnext"), os.DirFS(fixture)); err != nil {
 		t.Fatal(err)
 	}
+	var sourceScans atomic.Int32
 	store := &sessionmcp.Store{DB: db, Workspace: base, Config: pluginConfigurationProvider{config}, Connections: config,
-		Local: &sessionmcp.LocalConnectors{BuiltinRoot: builtin, CacheRoot: filepath.Join(base, "cache"), UserHome: func(_ context.Context, user string) (string, error) { return filepath.Join(base, "users", user), nil }},
+		Local: &sessionmcp.LocalConnectors{BuiltinRoot: builtin, CacheRoot: filepath.Join(base, "cache"), UserHome: func(_ context.Context, user string) (string, error) {
+			sourceScans.Add(1)
+			return filepath.Join(base, "users", user), nil
+		}},
 	}
 	connections := 0
 	logouts := 0
@@ -173,6 +184,37 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 		t.Fatal("unconnected connector visible", entries, err)
 	}
 	call("PUT", "/connection", name, "", `{"set":[{"path":"/base_url","value":"https://erp.example"},{"path":"/username","value":"alice"},{"path":"/password","value":"private-test-value"}],"remove":[]}`, 200)
+	rulesResponse := call("PUT", "/rules", name, "", `{"set":{"write":"off"}}`, 200)
+	if !strings.Contains(rulesResponse.Body.String(), `"current":"off"`) {
+		t.Fatal("rule write missing", rulesResponse.Body.String())
+	}
+	if _, err := dispatcher.RunProgram(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+name+"/erp", "todo_create", map[string]any{}); err == nil || !strings.Contains(err.Error(), "用户已") {
+		t.Fatal("code-mode ignored off", err)
+	}
+	call("PUT", "/rules", name, "", `{"set":{"write":"allow"}}`, 200)
+	call("GET", "/rules", name, "", "", 200)
+	// A cached Context catalog must not perform another full source resolution
+	// merely to append the guide. One source scan verifies current mutable bytes;
+	// CatalogPurpose and connectedCatalog share that immutable snapshot.
+	beforeScans := sourceScans.Load()
+	if _, _, err := store.CachedTools(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+name+"/erp"); err != nil {
+		t.Fatal(err)
+	}
+	if got := sourceScans.Load() - beforeScans; got != 1 {
+		t.Fatalf("guide cache added source rescans: got %d, want 1 current-byte check", got)
+	}
+	beforeGuide := connections
+	guideResponse := call("GET", "/guide?section=first-connection", name, "", "", 200)
+	if !strings.Contains(guideResponse.Body.String(), "设置采购偏好") || connections != beforeGuide {
+		t.Fatal("guide required MCP or lost section", guideResponse.Body.String())
+	}
+	guideResult, guideErr := dispatcher.Run(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+name+"/erp", sessionmcp.ConnectorGuideTool, map[string]any{}, sessionmcp.AgentPurpose, base)
+	if guideErr != nil || !strings.Contains(guideResult.Output, "采购说明") || connections != beforeGuide {
+		t.Fatal("guide did not use host resource", guideResult, guideErr)
+	}
+	if _, err := store.ReadConnectorGuide(ctx, sessionmcp.Identity{UserID: "bob", SessionID: "user:bob"}, name, ""); err == nil {
+		t.Fatal("cross-owner guide read")
+	}
 	for _, session := range []string{"one", "two"} {
 		var selection string
 		if err := db.QueryRow(`SELECT plugin_selection FROM sessions WHERE id=?`, session).Scan(&selection); err != nil || selection != "[]" {
@@ -184,7 +226,7 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 		}
 		before := connections
 		catalog, err := dispatcher.SearchCatalog(ctx, sessionmcp.Identity{UserID: "alice", SessionID: session})
-		if err != nil || len(catalog) != 1 || len(catalog[0].Tools) != 2 || connections != before {
+		if err != nil || len(catalog) != 1 || len(catalog[0].Tools) != 3 || connections != before {
 			t.Fatalf("lazy search must use cached business tools without starting stdio: %+v %v", catalog, err)
 		}
 		for _, tool := range catalog[0].Tools {
@@ -325,7 +367,7 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 		t.Fatal("code edit removed context", entries, err)
 	}
 	catalogAfterEdit, err := dispatcher.SearchCatalog(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"})
-	if err != nil || len(catalogAfterEdit) != 1 || len(catalogAfterEdit[0].Tools) != 2 {
+	if err != nil || len(catalogAfterEdit) != 1 || len(catalogAfterEdit[0].Tools) != 3 {
 		t.Fatal("code edit lost tool catalog", catalogAfterEdit, err)
 	}
 	beforeSearch := connections
@@ -364,6 +406,10 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	}
 	call("PUT", "/connection", name, "", `{"set":[],"remove":[]}`, 200)
 	cleared := call("DELETE", "/connection", name, "", "", 200)
+	call("GET", "/guide", name, "", "", 422)
+	if _, err := dispatcher.Run(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+name+"/erp", sessionmcp.ConnectorGuideTool, map[string]any{}, sessionmcp.AgentPurpose, base); err == nil {
+		t.Fatal("cached guide still readable after disconnect")
+	}
 	if logouts != 1 || !strings.Contains(cleared.Body.String(), `"status":"disconnected"`) {
 		t.Fatal("logout did not preserve local revocation", logouts)
 	}

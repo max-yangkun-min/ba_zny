@@ -9,7 +9,8 @@ export function mergeBackgroundInputs(store: Store, conversationId: string) {
         (SELECT COUNT(*) FROM activity_runs prior WHERE prior.owner=r.owner AND prior.activity_id=r.activity_id)=1 THEN 1 ELSE 0 END AS fresh
       FROM commands c JOIN activity_runs r ON r.command_id=c.id JOIN activity_threads a ON a.id=r.activity_id
       WHERE c.conversation_id=? AND c.kind IN ('instruction','result')
-      AND c.status='pending' AND json_type(c.payload,'$.prepared') IS NULL ORDER BY c.rowid`, conversationId);
+      AND c.status='pending' AND json_type(c.payload,'$.prepared') IS NULL
+      AND json_type(c.payload,'$.connectorGuide') IS NULL ORDER BY c.rowid`, conversationId);
     if (rows.length < 2) return;
     // Existing work keeps its activity. Only new background wakeups with no prior work
     // may share a batch activity; same-activity receipts can still be combined.

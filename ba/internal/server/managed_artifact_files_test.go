@@ -62,6 +62,7 @@ func managedFiles(t *testing.T) *managedFilesFixture {
 		`CREATE TABLE sessions(id TEXT,user_id TEXT,plugin_selection TEXT)`, `INSERT INTO sessions VALUES('alice-one','alice','[]'),('bob-one','bob','[]')`,
 		`CREATE TABLE plugin_installation(org_id TEXT,owner_id TEXT,plugin_id TEXT,digest TEXT,package_root TEXT)`,
 		`CREATE TABLE plugin_configuration(org_id TEXT,owner_id TEXT,plugin_id TEXT,scope TEXT,ciphertext TEXT,revision BIGINT,status TEXT,PRIMARY KEY(org_id,owner_id,plugin_id,scope))`,
+		sessionmcp.ConnectorRulesSchema,
 		`CREATE TABLE connector_connection(owner_id TEXT,connector_id TEXT,org_id TEXT,package_digest TEXT,config_revision BIGINT,revision BIGINT,status TEXT,state_ciphertext TEXT,account_label TEXT,verified_at TEXT,PRIMARY KEY(owner_id,connector_id))`,
 	} {
 		if _, err = db.Exec(q); err != nil {

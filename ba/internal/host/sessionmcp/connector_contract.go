@@ -8,6 +8,8 @@ import (
 )
 
 type ConnectorDefinition struct {
+	Rules         []ConnectorRule       `json:"rules,omitempty"`
+	Guide         string                `json:"guide,omitempty"`
 	Authorization *BrowserAuthorization `json:"authorization,omitempty"`
 	Lifecycle     struct {
 		Connect    EntityTool  `json:"connect"`
@@ -47,6 +49,9 @@ func (c *ConnectorDefinition) validate(servers map[string]ServerDefinition) erro
 			return errors.New("连接器登录页面必须使用有效的 HTTP 或 HTTPS 地址")
 		}
 	}
+	if err := c.validateRules(); err != nil {
+		return err
+	}
 	seen := map[EntityTool]bool{}
 	refs := []EntityTool{c.Lifecycle.Connect, c.Lifecycle.Verify}
 	if c.Lifecycle.Disconnect != nil {
@@ -54,6 +59,9 @@ func (c *ConnectorDefinition) validate(servers map[string]ServerDefinition) erro
 	}
 	refs = append(refs, c.Operations...)
 	for _, ref := range refs {
+		if c.Guide != "" && ref.Tool == ConnectorGuideTool {
+			return errors.New("连接器工具名称与说明书读取入口冲突")
+		}
 		if ref.Server == "" || ref.Tool == "" || seen[ref] {
 			return errors.New("连接器工具引用缺失或重复")
 		}

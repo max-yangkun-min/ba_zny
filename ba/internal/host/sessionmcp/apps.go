@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -31,7 +32,30 @@ type RunOptions struct{ AppOnly bool }
 // Run retains only gateway-derived identity and an archived, same-source App.
 // Result metadata is never interpreted as credentials or a dispatch target.
 func (d *Dispatcher) Run(ctx context.Context, identity Identity, source, name string, args map[string]any, purpose Purpose, workspace string, options ...RunOptions) (Result, error) {
-	tools, err := d.Inspect(ctx, identity, source, purpose)
+	if name == ConnectorGuideTool {
+		admitted, err := d.admitted(ctx, identity, source, purpose)
+		if err != nil {
+			return Result{}, err
+		}
+		if admitted.Guide != nil {
+			remote, err := readGuideResult(admitted, args)
+			if err != nil {
+				return Result{}, err
+			}
+			// Host-owned guide text is bounded in Unicode characters. Generic MCP
+			// normalization uses bytes and would truncate valid Chinese guides.
+			return Result{Output: remote.Content[0].(*mcp.TextContent).Text}, nil
+		}
+	}
+
+	admitted, err := d.admitted(ctx, identity, source, purpose)
+	if err != nil {
+		return Result{}, err
+	}
+	if admitted.RuleValues[name] == "off" {
+		return Result{}, domainError("用户已在连接器设置中关闭此操作")
+	}
+	tools, err := d.inspectAdmitted(ctx, identity, admitted, purpose, 20*time.Second)
 	if err != nil {
 		return Result{}, err
 	}

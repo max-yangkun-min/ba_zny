@@ -109,7 +109,7 @@ export class Engine {
     });
     this.attention = new AttentionSettings(store);
     this.questions = new QuestionBridge(this);
-    this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), c => conversationTools(this, c));
+    this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), c => conversationTools(this, c), () => this.wake());
     this.modelSettings = new ModelSettingsService(store, this.blade);
     this.profiles = new ProfileService(store, this.blade);
     this.email = new EmailService(store, fetch, Date.now, owner => this.profiles.refresh(owner));
@@ -252,7 +252,18 @@ export class Engine {
     const configurationReady = canSteer() || await this.blade.ensureConfiguration(conversation);
     this.questions.sync(conversation, session);
     if (conversation.role === 'main' && !userInput) mergeBackgroundInputs(this.store, conversation.id);
-    const commands = this.store.all<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain') ORDER BY CASE WHEN kind='user' THEN 0 WHEN kind='answer' THEN 1 WHEN kind='instruction' THEN 2 ELSE 3 END,created_at,rowid", conversation.id);
+    const queued = this.store.all<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain') ORDER BY CASE WHEN kind='user' THEN 0 WHEN kind='answer' THEN 1 WHEN kind='instruction' THEN 2 ELSE 3 END,created_at,rowid", conversation.id);
+    const commands: CommandRow[] = [];
+    for (const command of queued) {
+      const payload = JSON.parse(command.payload);
+      // An unavailable guide must not release a native wait or hold up other inputs.
+      // Frozen deliveries retain their original identity and configuration semantics.
+      if (payload.connectorGuide && !payload.prepared) {
+        void this.blade.prepareConnectorGuide(conversation);
+        if (!this.blade.connectorGuideReady(conversation)) continue;
+      }
+      commands.push(command);
+    }
     const retry = commands.find(c => c.kind !== 'answer' && (!userInput || c.kind === 'user') && (!mainInput || c.kind === 'user' || c.kind === 'instruction') && JSON.parse(c.payload).prepared);
     // A native question pauses computation, not the main's event inbox. Keep an
     // explicit answer ahead of background work; otherwise release the native wait
@@ -291,7 +302,7 @@ export class Engine {
       }
       const waitingForUser = () => !((conversation.role === 'main') && ['user', 'instruction'].includes(command.kind)) && session.getState().status === 'waiting_for_input';
       if (waitingForUser()) continue;
-      const payload = JSON.parse(command.payload) as { content: string; contextAttachments?: ContextAttachment[]; uiEventsThrough?: number; messageId?: string; attachments?: string[]; replyTo?: string; prepared?: PreparedSend };
+      const payload = JSON.parse(command.payload) as { content: string; connectorGuide?: string; contextAttachments?: ContextAttachment[]; uiEventsThrough?: number; messageId?: string; attachments?: string[]; replyTo?: string; prepared?: PreparedSend };
       if (!configurationReady) break;
       if (payload.prepared) {
         await this.deliverPrepared(command, session, payload.prepared);

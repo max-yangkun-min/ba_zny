@@ -87,7 +87,7 @@ func TestManagedDiscoveryFailurePreservesOtherSourcesAndPlatformSearch(t *testin
 			recovered := false
 			for _, source := range sources {
 				if source.ID == "plugin:"+feishu.Name+"/feishu" {
-					recovered = source.Status == "可用" && len(source.Tools) == 2
+					recovered = source.Status == "可用" && len(source.Tools) == 3
 				}
 			}
 			if !recovered {

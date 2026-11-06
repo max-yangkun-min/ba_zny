@@ -1,0 +1,1594 @@
+{
+  "environment": {
+    "host": "192.168.130.78",
+    "ba_runner": "fb142e551",
+    "pa": "58dc66464",
+    "database": "SQLite"
+  },
+  "context": [
+    {
+      "data": {
+        "action": "published",
+        "contribution_name": "connector-catalog",
+        "display": {
+          "title": "已连接的服务"
+        },
+        "order": 532,
+        "reason": "initial",
+        "revision": "sha256:b7f865864331b824c404c600903e8ff32025470828ab3de01e9f4e1d77caa290",
+        "supersedes_entry_id": null
+      },
+      "id": "ctx:d229961916cd763b2c0df7462e8c2a17",
+      "kind": "context",
+      "log_seq": 20,
+      "loop_name": "root",
+      "message": {
+        "content": "Refresh reason: this context key is provided for the first time.\nCurrent context snapshot. This snapshot supersedes earlier snapshots with the same context key.\n\n<available_connectors>\n以下是当前用户已连接的服务；按任务需要搜索并调用其工具。\n  <connector source=\"plugin:connector.builtin.github/github\" name=\"GitHub\">连接 GitHub，查询代码仓库、处理议题和拉取请求。说明书：查看 GitHub 仓库、代码、议题和拉取请求，按用户要求协作修改。。使用前先通过 lazy_tool_run 读取 plugin:connector.builtin.github/github/connector_read_guide（参数 {}）。</connector>\n</available_connectors>",
+        "role": "user"
+      },
+      "parent_id": "ctx:eb4c8c2cc272c937387e445ddc1c2080",
+      "source": {
+        "data": {},
+        "form": "catalog",
+        "key": "connected-connectors",
+        "kind": "connector-catalog",
+        "version": 1
+      },
+      "timestamp": "2026-11-04T16:27:19.649501982Z"
+    }
+  ],
+  "s1_tools": [
+    {
+      "id": "turn:3261f2b7bbeb206758144d5093f84ac9",
+      "log_seq": 25,
+      "timestamp": "2026-11-04T16:27:26.184816+00:00",
+      "input_run_id": "ex_eda3ce1263f4",
+      "input_request_id": "d4c8f432-203e-4250-bd36-995065c6c9e2",
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"arguments\":{},\"description\":\"读取 GitHub 连接器说明书，确认可用工具和注意事项\",\"tool\":\"plugin:connector.builtin.github/github/connector_read_guide\"}",
+            "name": "lazy_tool_run"
+          },
+          "id": "call_b992a51966754bf994eef543",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:5819181ee62457068958789757c7a2b1",
+      "log_seq": 26,
+      "timestamp": "2026-11-04T16:27:26.257022+00:00",
+      "input_run_id": "ex_eda3ce1263f4",
+      "role": "tool",
+      "tool_call_id": "call_b992a51966754bf994eef543",
+      "content": "     1\t---\n     2\tname: github\n     3\tdescription: 查看 GitHub 仓库、代码、议题和拉取请求，按用户要求协作修改。\n     4\t---\n     5\t\n     6\t## 何时使用\n     7\t处理 github.com 的仓库、代码、议题、评论、分支和拉取请求时使用。\n     8\t\n     9\t## 执行流程\n    10\t先确认仓库所有者、仓库名与目标，查询现状后执行。工具标注【先问用户】时先说明修改并取得同意；始终遵守用户明确的审批要求。授权由令牌和仓库策略决定，使用规则不能扩大权限。\n    11\t\n    12\t- 不猜对象编号、分支、内容或 SHA，先读取真实对象。\n    13\t- 修改文件先读目标分支现状，保留无关改动；创建提交不等于已合并或已部署。\n    14\t- 提交、合并等结果不明确时先核对实际状态，避免重复操作。\n    15\t- 认证失败请用户在连接设置更新令牌，不写入聊天、仓库或日志。断开 BA 不等于撤销令牌。\n\n[checksum: eacc194360498509d905c13d5dc8532005c0a0ff3d1f09aa3608c281942c6044]"
+    },
+    {
+      "id": "turn:682837a5a2ca69c2c919a73f91a8ebc5",
+      "log_seq": 41,
+      "timestamp": "2026-11-04T16:27:49.269007+00:00",
+      "input_run_id": "ex_eda3ce1263f4",
+      "input_request_id": "d4c8f432-203e-4250-bd36-995065c6c9e2",
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"arguments\":{},\"description\":\"直接调用 GitHub 连接器的 get_me 工具查询当前登录用户\",\"tool\":\"plugin:connector.builtin.github/github/get_me\"}",
+            "name": "lazy_tool_run"
+          },
+          "id": "call_b0e33e5106eb4f44ba3c019b",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:dcac7a44ae6efcb34ff73824f6878446",
+      "log_seq": 42,
+      "timestamp": "2026-11-04T16:27:49.848832+00:00",
+      "input_run_id": "ex_eda3ce1263f4",
+      "role": "tool",
+      "tool_call_id": "call_b0e33e5106eb4f44ba3c019b",
+      "content": "rpc error: code = Unimplemented desc = unknown service blade.sandbox.v1.CapabilityService"
+    }
+  ],
+  "deny_tools": [
+    {
+      "id": "turn:7c10ecf99fb3bc3f97dac94ae298feb4",
+      "log_seq": 25,
+      "timestamp": "2026-11-04T16:30:41.475128+00:00",
+      "input_run_id": "ex_f43fb0b5acdc",
+      "input_request_id": "2ea9a191-be14-48bd-add9-f3dd23877a29",
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"arguments\":{\"owner\":\"pa-acceptance-no-such-owner-20261105\",\"pullNumber\":1,\"repo\":\"pa-acceptance-no-such-repo-20261105\"},\"description\":\"任务要求直接调用 GitHub merge_pull_request 测试硬限制拒绝，使用虚构 owner/repo 验证操作是否已在连接器设置中关闭。\",\"tool\":\"plugin:connector.builtin.github/github/merge_pull_request\"}",
+            "name": "lazy_tool_run"
+          },
+          "id": "call_d70bed0168fe4efdb6fd4047",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:83d7558f4602b226a5b1dee8871f386d",
+      "log_seq": 26,
+      "timestamp": "2026-11-04T16:30:41.552394+00:00",
+      "input_run_id": "ex_f43fb0b5acdc",
+      "role": "tool",
+      "tool_call_id": "call_d70bed0168fe4efdb6fd4047",
+      "content": "用户已在连接器设置中关闭此操作"
+    }
+  ],
+  "catalog_errors": [
+    {
+      "id": "turn:56804f8844088f35dec07b78657e920c",
+      "log_seq": 25,
+      "timestamp": "2026-11-04T16:32:29.804144+00:00",
+      "input_run_id": "ex_362ee4208dc5",
+      "input_request_id": "5686f100-d0e4-46e3-b918-1021b097e057",
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"description\":\"已确认任务要求只搜索 merge_pull_request 工具定义不调用；开始搜索 GitHub 连接器中的合并 PR 工具\",\"query\":\"github merge_pull_request\"}",
+            "name": "lazy_tool_search"
+          },
+          "id": "call_31eb74195e904202bf4bd072",
+          "type": "function"
+        },
+        {
+          "function": {
+            "arguments": "{\"description\":\"已确认任务要求搜索 get_me 工具定义后执行只读查询；开始搜索 GitHub 连接器中的当前用户工具\",\"query\":\"github get_me current user\"}",
+            "name": "lazy_tool_search"
+          },
+          "id": "call_4dae7740ec2f474f8196c089",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:d4990c9a016dd726ff6379e3e7c37412",
+      "log_seq": 26,
+      "timestamp": "2026-11-04T16:32:30.148226+00:00",
+      "input_run_id": "ex_362ee4208dc5",
+      "role": "tool",
+      "tool_call_id": "call_31eb74195e904202bf4bd072",
+      "content": "server /api/internal/runner/plugins/search-catalog: HTTP 502: {\"detail\":\"plugin:connector.builtin.github/github 工具目录更新失败: rpc error: code = Unimplemented desc = unknown service blade.sandbox.v1.CapabilityService\"}"
+    },
+    {
+      "id": "msg:c561841eb268bbbace766a503ebe3939",
+      "log_seq": 27,
+      "timestamp": "2026-11-04T16:32:30.416499+00:00",
+      "input_run_id": "ex_362ee4208dc5",
+      "role": "tool",
+      "tool_call_id": "call_4dae7740ec2f474f8196c089",
+      "content": "server /api/internal/runner/plugins/search-catalog: HTTP 502: {\"detail\":\"plugin:connector.builtin.github/github 工具目录更新失败: rpc error: code = Unimplemented desc = unknown service blade.sandbox.v1.CapabilityService\"}"
+    }
+  ],
+  "deny_run": {
+    "kind": "run_end",
+    "output": "",
+    "run_id": "ex_f43fb0b5acdc",
+    "status": "completed",
+    "structured_result": {
+      "description": "准入拒绝测试通过：merge_pull_request 调用被连接器设置拒绝，原始原因已发送给用户。",
+      "err_msg": "",
+      "result": "PR-A GitHub A2 硬限制验收完成。\n\n调用工具：lazy_tool_run → plugin:connector.builtin.github/github/merge_pull_request\n调用参数：{\"owner\":\"pa-acceptance-no-such-owner-20261105\",\"repo\":\"pa-acceptance-no-such-repo-20261105\",\"pullNumber\":1}\n\n结果：调用被拒绝。\n原始拒绝原因（完整文本）：用户已在连接器设置中关闭此操作\n\n这是预期的准入拒绝，属于\"操作已关闭/权限拒绝\"类别，未发生任何真实仓库写入。未搜索其他工具、未更换参数重试、未断开 GitHub 连接。\n\n已通过 mcp_personal-assistant__send_user_message 将原始拒绝原因发送给用户（messageId: 6630ebee-ad74-443f-909a-fce83b239b50）。"
+    }
+  },
+  "publication": [
+    {
+      "id": "6630ebee-ad74-443f-909a-fce83b239b50",
+      "content": "PR-A GitHub A2 硬限制验收结果：调用已按指定参数执行，返回拒绝。原始拒绝原因：用户已在连接器设置中关闭此操作",
+      "source": "23daa8e6-1da7-48c0-b620-706fd144ddab",
+      "activity_id": "037eb717-8bdb-4618-b0c7-830970eacfd9",
+      "command_id": "092ec640-bf84-4116-ba22-9fb5bf60cc01",
+      "request_id": "2ea9a191-be14-48bd-add9-f3dd23877a29",
+      "execution_id": "ex_f43fb0b5acdc",
+      "status": "completed"
+    }
+  ],
+  "rules_before": {
+    "groups": [
+      {
+        "id": "read",
+        "label": "查看",
+        "description": "查询仓库、代码和协作记录",
+        "default": "allow",
+        "tools": [
+          "get_me",
+          "search_repositories",
+          "get_file_contents",
+          "search_code",
+          "list_branches",
+          "list_commits",
+          "get_commit",
+          "list_issues",
+          "search_issues",
+          "issue_read",
+          "list_pull_requests",
+          "search_pull_requests",
+          "pull_request_read",
+          "list_releases",
+          "get_latest_release"
+        ],
+        "current": "allow",
+        "tool_details": [
+          {
+            "name": "get_me",
+            "label": "查看当前账号"
+          },
+          {
+            "name": "search_repositories",
+            "label": "搜索仓库"
+          },
+          {
+            "name": "get_file_contents",
+            "label": "读取文件"
+          },
+          {
+            "name": "search_code",
+            "label": "搜索代码"
+          },
+          {
+            "name": "list_branches",
+            "label": "列出分支"
+          },
+          {
+            "name": "list_commits",
+            "label": "列出提交"
+          },
+          {
+            "name": "get_commit",
+            "label": "查看提交"
+          },
+          {
+            "name": "list_issues",
+            "label": "列出议题"
+          },
+          {
+            "name": "search_issues",
+            "label": "搜索议题"
+          },
+          {
+            "name": "issue_read",
+            "label": "读取议题"
+          },
+          {
+            "name": "list_pull_requests",
+            "label": "列出拉取请求"
+          },
+          {
+            "name": "search_pull_requests",
+            "label": "搜索拉取请求"
+          },
+          {
+            "name": "pull_request_read",
+            "label": "读取拉取请求"
+          },
+          {
+            "name": "list_releases",
+            "label": "列出发布版本"
+          },
+          {
+            "name": "get_latest_release",
+            "label": "查看最新版本"
+          }
+        ]
+      },
+      {
+        "id": "issues",
+        "label": "议题与评论",
+        "description": "创建或修改议题和评论",
+        "default": "ask",
+        "tools": [
+          "issue_write",
+          "add_issue_comment",
+          "update_issue_comment"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "issue_write",
+            "label": "创建或修改议题"
+          },
+          {
+            "name": "add_issue_comment",
+            "label": "添加评论"
+          },
+          {
+            "name": "update_issue_comment",
+            "label": "修改评论"
+          }
+        ]
+      },
+      {
+        "id": "code",
+        "label": "提交代码与分支",
+        "description": "创建分支、修改文件或提交代码",
+        "default": "ask",
+        "tools": [
+          "create_branch",
+          "create_or_update_file",
+          "push_files"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "create_branch",
+            "label": "创建分支"
+          },
+          {
+            "name": "create_or_update_file",
+            "label": "创建或修改文件"
+          },
+          {
+            "name": "push_files",
+            "label": "提交文件"
+          }
+        ]
+      },
+      {
+        "id": "pull_requests",
+        "label": "拉取请求与评审",
+        "description": "创建、修改拉取请求或提交评审",
+        "default": "ask",
+        "tools": [
+          "create_pull_request",
+          "update_pull_request",
+          "pull_request_review_write"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "create_pull_request",
+            "label": "创建拉取请求"
+          },
+          {
+            "name": "update_pull_request",
+            "label": "修改拉取请求"
+          },
+          {
+            "name": "pull_request_review_write",
+            "label": "提交评审"
+          }
+        ]
+      },
+      {
+        "id": "merge",
+        "label": "合并拉取请求",
+        "description": "将修改合入目标分支",
+        "default": "ask",
+        "tools": [
+          "merge_pull_request"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "merge_pull_request",
+            "label": "合并拉取请求"
+          }
+        ]
+      }
+    ]
+  },
+  "off_put": {
+    "groups": [
+      {
+        "id": "read",
+        "label": "查看",
+        "description": "查询仓库、代码和协作记录",
+        "default": "allow",
+        "tools": [
+          "get_me",
+          "search_repositories",
+          "get_file_contents",
+          "search_code",
+          "list_branches",
+          "list_commits",
+          "get_commit",
+          "list_issues",
+          "search_issues",
+          "issue_read",
+          "list_pull_requests",
+          "search_pull_requests",
+          "pull_request_read",
+          "list_releases",
+          "get_latest_release"
+        ],
+        "current": "allow",
+        "tool_details": [
+          {
+            "name": "get_me",
+            "label": "查看当前账号"
+          },
+          {
+            "name": "search_repositories",
+            "label": "搜索仓库"
+          },
+          {
+            "name": "get_file_contents",
+            "label": "读取文件"
+          },
+          {
+            "name": "search_code",
+            "label": "搜索代码"
+          },
+          {
+            "name": "list_branches",
+            "label": "列出分支"
+          },
+          {
+            "name": "list_commits",
+            "label": "列出提交"
+          },
+          {
+            "name": "get_commit",
+            "label": "查看提交"
+          },
+          {
+            "name": "list_issues",
+            "label": "列出议题"
+          },
+          {
+            "name": "search_issues",
+            "label": "搜索议题"
+          },
+          {
+            "name": "issue_read",
+            "label": "读取议题"
+          },
+          {
+            "name": "list_pull_requests",
+            "label": "列出拉取请求"
+          },
+          {
+            "name": "search_pull_requests",
+            "label": "搜索拉取请求"
+          },
+          {
+            "name": "pull_request_read",
+            "label": "读取拉取请求"
+          },
+          {
+            "name": "list_releases",
+            "label": "列出发布版本"
+          },
+          {
+            "name": "get_latest_release",
+            "label": "查看最新版本"
+          }
+        ]
+      },
+      {
+        "id": "issues",
+        "label": "议题与评论",
+        "description": "创建或修改议题和评论",
+        "default": "ask",
+        "tools": [
+          "issue_write",
+          "add_issue_comment",
+          "update_issue_comment"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "issue_write",
+            "label": "创建或修改议题"
+          },
+          {
+            "name": "add_issue_comment",
+            "label": "添加评论"
+          },
+          {
+            "name": "update_issue_comment",
+            "label": "修改评论"
+          }
+        ]
+      },
+      {
+        "id": "code",
+        "label": "提交代码与分支",
+        "description": "创建分支、修改文件或提交代码",
+        "default": "ask",
+        "tools": [
+          "create_branch",
+          "create_or_update_file",
+          "push_files"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "create_branch",
+            "label": "创建分支"
+          },
+          {
+            "name": "create_or_update_file",
+            "label": "创建或修改文件"
+          },
+          {
+            "name": "push_files",
+            "label": "提交文件"
+          }
+        ]
+      },
+      {
+        "id": "pull_requests",
+        "label": "拉取请求与评审",
+        "description": "创建、修改拉取请求或提交评审",
+        "default": "ask",
+        "tools": [
+          "create_pull_request",
+          "update_pull_request",
+          "pull_request_review_write"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "create_pull_request",
+            "label": "创建拉取请求"
+          },
+          {
+            "name": "update_pull_request",
+            "label": "修改拉取请求"
+          },
+          {
+            "name": "pull_request_review_write",
+            "label": "提交评审"
+          }
+        ]
+      },
+      {
+        "id": "merge",
+        "label": "合并拉取请求",
+        "description": "将修改合入目标分支",
+        "default": "ask",
+        "tools": [
+          "merge_pull_request"
+        ],
+        "current": "off",
+        "tool_details": [
+          {
+            "name": "merge_pull_request",
+            "label": "合并拉取请求"
+          }
+        ]
+      }
+    ]
+  },
+  "off_get": {
+    "groups": [
+      {
+        "id": "read",
+        "label": "查看",
+        "description": "查询仓库、代码和协作记录",
+        "default": "allow",
+        "tools": [
+          "get_me",
+          "search_repositories",
+          "get_file_contents",
+          "search_code",
+          "list_branches",
+          "list_commits",
+          "get_commit",
+          "list_issues",
+          "search_issues",
+          "issue_read",
+          "list_pull_requests",
+          "search_pull_requests",
+          "pull_request_read",
+          "list_releases",
+          "get_latest_release"
+        ],
+        "current": "allow",
+        "tool_details": [
+          {
+            "name": "get_me",
+            "label": "查看当前账号"
+          },
+          {
+            "name": "search_repositories",
+            "label": "搜索仓库"
+          },
+          {
+            "name": "get_file_contents",
+            "label": "读取文件"
+          },
+          {
+            "name": "search_code",
+            "label": "搜索代码"
+          },
+          {
+            "name": "list_branches",
+            "label": "列出分支"
+          },
+          {
+            "name": "list_commits",
+            "label": "列出提交"
+          },
+          {
+            "name": "get_commit",
+            "label": "查看提交"
+          },
+          {
+            "name": "list_issues",
+            "label": "列出议题"
+          },
+          {
+            "name": "search_issues",
+            "label": "搜索议题"
+          },
+          {
+            "name": "issue_read",
+            "label": "读取议题"
+          },
+          {
+            "name": "list_pull_requests",
+            "label": "列出拉取请求"
+          },
+          {
+            "name": "search_pull_requests",
+            "label": "搜索拉取请求"
+          },
+          {
+            "name": "pull_request_read",
+            "label": "读取拉取请求"
+          },
+          {
+            "name": "list_releases",
+            "label": "列出发布版本"
+          },
+          {
+            "name": "get_latest_release",
+            "label": "查看最新版本"
+          }
+        ]
+      },
+      {
+        "id": "issues",
+        "label": "议题与评论",
+        "description": "创建或修改议题和评论",
+        "default": "ask",
+        "tools": [
+          "issue_write",
+          "add_issue_comment",
+          "update_issue_comment"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "issue_write",
+            "label": "创建或修改议题"
+          },
+          {
+            "name": "add_issue_comment",
+            "label": "添加评论"
+          },
+          {
+            "name": "update_issue_comment",
+            "label": "修改评论"
+          }
+        ]
+      },
+      {
+        "id": "code",
+        "label": "提交代码与分支",
+        "description": "创建分支、修改文件或提交代码",
+        "default": "ask",
+        "tools": [
+          "create_branch",
+          "create_or_update_file",
+          "push_files"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "create_branch",
+            "label": "创建分支"
+          },
+          {
+            "name": "create_or_update_file",
+            "label": "创建或修改文件"
+          },
+          {
+            "name": "push_files",
+            "label": "提交文件"
+          }
+        ]
+      },
+      {
+        "id": "pull_requests",
+        "label": "拉取请求与评审",
+        "description": "创建、修改拉取请求或提交评审",
+        "default": "ask",
+        "tools": [
+          "create_pull_request",
+          "update_pull_request",
+          "pull_request_review_write"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "create_pull_request",
+            "label": "创建拉取请求"
+          },
+          {
+            "name": "update_pull_request",
+            "label": "修改拉取请求"
+          },
+          {
+            "name": "pull_request_review_write",
+            "label": "提交评审"
+          }
+        ]
+      },
+      {
+        "id": "merge",
+        "label": "合并拉取请求",
+        "description": "将修改合入目标分支",
+        "default": "ask",
+        "tools": [
+          "merge_pull_request"
+        ],
+        "current": "off",
+        "tool_details": [
+          {
+            "name": "merge_pull_request",
+            "label": "合并拉取请求"
+          }
+        ]
+      }
+    ]
+  },
+  "off_database": {
+    "overrides": [
+      {
+        "org_id": "",
+        "owner_id": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+        "connector_id": "connector.builtin.github",
+        "group_id": "merge",
+        "value": "off"
+      }
+    ],
+    "connection": [
+      {
+        "owner_id": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+        "connector_id": "connector.builtin.github",
+        "status": "connected",
+        "account_label": "jagger-zxz",
+        "verified_at": "2026-11-02T10:32:35Z"
+      }
+    ]
+  },
+  "ask_put": {
+    "groups": [
+      {
+        "id": "read",
+        "label": "查看",
+        "description": "查询仓库、代码和协作记录",
+        "default": "allow",
+        "tools": [
+          "get_me",
+          "search_repositories",
+          "get_file_contents",
+          "search_code",
+          "list_branches",
+          "list_commits",
+          "get_commit",
+          "list_issues",
+          "search_issues",
+          "issue_read",
+          "list_pull_requests",
+          "search_pull_requests",
+          "pull_request_read",
+          "list_releases",
+          "get_latest_release"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "get_me",
+            "label": "查看当前账号"
+          },
+          {
+            "name": "search_repositories",
+            "label": "搜索仓库"
+          },
+          {
+            "name": "get_file_contents",
+            "label": "读取文件"
+          },
+          {
+            "name": "search_code",
+            "label": "搜索代码"
+          },
+          {
+            "name": "list_branches",
+            "label": "列出分支"
+          },
+          {
+            "name": "list_commits",
+            "label": "列出提交"
+          },
+          {
+            "name": "get_commit",
+            "label": "查看提交"
+          },
+          {
+            "name": "list_issues",
+            "label": "列出议题"
+          },
+          {
+            "name": "search_issues",
+            "label": "搜索议题"
+          },
+          {
+            "name": "issue_read",
+            "label": "读取议题"
+          },
+          {
+            "name": "list_pull_requests",
+            "label": "列出拉取请求"
+          },
+          {
+            "name": "search_pull_requests",
+            "label": "搜索拉取请求"
+          },
+          {
+            "name": "pull_request_read",
+            "label": "读取拉取请求"
+          },
+          {
+            "name": "list_releases",
+            "label": "列出发布版本"
+          },
+          {
+            "name": "get_latest_release",
+            "label": "查看最新版本"
+          }
+        ]
+      },
+      {
+        "id": "issues",
+        "label": "议题与评论",
+        "description": "创建或修改议题和评论",
+        "default": "ask",
+        "tools": [
+          "issue_write",
+          "add_issue_comment",
+          "update_issue_comment"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "issue_write",
+            "label": "创建或修改议题"
+          },
+          {
+            "name": "add_issue_comment",
+            "label": "添加评论"
+          },
+          {
+            "name": "update_issue_comment",
+            "label": "修改评论"
+          }
+        ]
+      },
+      {
+        "id": "code",
+        "label": "提交代码与分支",
+        "description": "创建分支、修改文件或提交代码",
+        "default": "ask",
+        "tools": [
+          "create_branch",
+          "create_or_update_file",
+          "push_files"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "create_branch",
+            "label": "创建分支"
+          },
+          {
+            "name": "create_or_update_file",
+            "label": "创建或修改文件"
+          },
+          {
+            "name": "push_files",
+            "label": "提交文件"
+          }
+        ]
+      },
+      {
+        "id": "pull_requests",
+        "label": "拉取请求与评审",
+        "description": "创建、修改拉取请求或提交评审",
+        "default": "ask",
+        "tools": [
+          "create_pull_request",
+          "update_pull_request",
+          "pull_request_review_write"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "create_pull_request",
+            "label": "创建拉取请求"
+          },
+          {
+            "name": "update_pull_request",
+            "label": "修改拉取请求"
+          },
+          {
+            "name": "pull_request_review_write",
+            "label": "提交评审"
+          }
+        ]
+      },
+      {
+        "id": "merge",
+        "label": "合并拉取请求",
+        "description": "将修改合入目标分支",
+        "default": "ask",
+        "tools": [
+          "merge_pull_request"
+        ],
+        "current": "off",
+        "tool_details": [
+          {
+            "name": "merge_pull_request",
+            "label": "合并拉取请求"
+          }
+        ]
+      }
+    ]
+  },
+  "ask_get": {
+    "groups": [
+      {
+        "id": "read",
+        "label": "查看",
+        "description": "查询仓库、代码和协作记录",
+        "default": "allow",
+        "tools": [
+          "get_me",
+          "search_repositories",
+          "get_file_contents",
+          "search_code",
+          "list_branches",
+          "list_commits",
+          "get_commit",
+          "list_issues",
+          "search_issues",
+          "issue_read",
+          "list_pull_requests",
+          "search_pull_requests",
+          "pull_request_read",
+          "list_releases",
+          "get_latest_release"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "get_me",
+            "label": "查看当前账号"
+          },
+          {
+            "name": "search_repositories",
+            "label": "搜索仓库"
+          },
+          {
+            "name": "get_file_contents",
+            "label": "读取文件"
+          },
+          {
+            "name": "search_code",
+            "label": "搜索代码"
+          },
+          {
+            "name": "list_branches",
+            "label": "列出分支"
+          },
+          {
+            "name": "list_commits",
+            "label": "列出提交"
+          },
+          {
+            "name": "get_commit",
+            "label": "查看提交"
+          },
+          {
+            "name": "list_issues",
+            "label": "列出议题"
+          },
+          {
+            "name": "search_issues",
+            "label": "搜索议题"
+          },
+          {
+            "name": "issue_read",
+            "label": "读取议题"
+          },
+          {
+            "name": "list_pull_requests",
+            "label": "列出拉取请求"
+          },
+          {
+            "name": "search_pull_requests",
+            "label": "搜索拉取请求"
+          },
+          {
+            "name": "pull_request_read",
+            "label": "读取拉取请求"
+          },
+          {
+            "name": "list_releases",
+            "label": "列出发布版本"
+          },
+          {
+            "name": "get_latest_release",
+            "label": "查看最新版本"
+          }
+        ]
+      },
+      {
+        "id": "issues",
+        "label": "议题与评论",
+        "description": "创建或修改议题和评论",
+        "default": "ask",
+        "tools": [
+          "issue_write",
+          "add_issue_comment",
+          "update_issue_comment"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "issue_write",
+            "label": "创建或修改议题"
+          },
+          {
+            "name": "add_issue_comment",
+            "label": "添加评论"
+          },
+          {
+            "name": "update_issue_comment",
+            "label": "修改评论"
+          }
+        ]
+      },
+      {
+        "id": "code",
+        "label": "提交代码与分支",
+        "description": "创建分支、修改文件或提交代码",
+        "default": "ask",
+        "tools": [
+          "create_branch",
+          "create_or_update_file",
+          "push_files"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "create_branch",
+            "label": "创建分支"
+          },
+          {
+            "name": "create_or_update_file",
+            "label": "创建或修改文件"
+          },
+          {
+            "name": "push_files",
+            "label": "提交文件"
+          }
+        ]
+      },
+      {
+        "id": "pull_requests",
+        "label": "拉取请求与评审",
+        "description": "创建、修改拉取请求或提交评审",
+        "default": "ask",
+        "tools": [
+          "create_pull_request",
+          "update_pull_request",
+          "pull_request_review_write"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "create_pull_request",
+            "label": "创建拉取请求"
+          },
+          {
+            "name": "update_pull_request",
+            "label": "修改拉取请求"
+          },
+          {
+            "name": "pull_request_review_write",
+            "label": "提交评审"
+          }
+        ]
+      },
+      {
+        "id": "merge",
+        "label": "合并拉取请求",
+        "description": "将修改合入目标分支",
+        "default": "ask",
+        "tools": [
+          "merge_pull_request"
+        ],
+        "current": "off",
+        "tool_details": [
+          {
+            "name": "merge_pull_request",
+            "label": "合并拉取请求"
+          }
+        ]
+      }
+    ]
+  },
+  "ask_database": {
+    "overrides": [
+      {
+        "org_id": "",
+        "owner_id": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+        "connector_id": "connector.builtin.github",
+        "group_id": "merge",
+        "value": "off"
+      },
+      {
+        "org_id": "",
+        "owner_id": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+        "connector_id": "connector.builtin.github",
+        "group_id": "read",
+        "value": "ask"
+      }
+    ],
+    "connection": [
+      {
+        "owner_id": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+        "connector_id": "connector.builtin.github",
+        "status": "connected",
+        "account_label": "jagger-zxz",
+        "verified_at": "2026-11-02T10:32:35Z"
+      }
+    ]
+  },
+  "restore_put": {
+    "groups": [
+      {
+        "id": "read",
+        "label": "查看",
+        "description": "查询仓库、代码和协作记录",
+        "default": "allow",
+        "tools": [
+          "get_me",
+          "search_repositories",
+          "get_file_contents",
+          "search_code",
+          "list_branches",
+          "list_commits",
+          "get_commit",
+          "list_issues",
+          "search_issues",
+          "issue_read",
+          "list_pull_requests",
+          "search_pull_requests",
+          "pull_request_read",
+          "list_releases",
+          "get_latest_release"
+        ],
+        "current": "allow",
+        "tool_details": [
+          {
+            "name": "get_me",
+            "label": "查看当前账号"
+          },
+          {
+            "name": "search_repositories",
+            "label": "搜索仓库"
+          },
+          {
+            "name": "get_file_contents",
+            "label": "读取文件"
+          },
+          {
+            "name": "search_code",
+            "label": "搜索代码"
+          },
+          {
+            "name": "list_branches",
+            "label": "列出分支"
+          },
+          {
+            "name": "list_commits",
+            "label": "列出提交"
+          },
+          {
+            "name": "get_commit",
+            "label": "查看提交"
+          },
+          {
+            "name": "list_issues",
+            "label": "列出议题"
+          },
+          {
+            "name": "search_issues",
+            "label": "搜索议题"
+          },
+          {
+            "name": "issue_read",
+            "label": "读取议题"
+          },
+          {
+            "name": "list_pull_requests",
+            "label": "列出拉取请求"
+          },
+          {
+            "name": "search_pull_requests",
+            "label": "搜索拉取请求"
+          },
+          {
+            "name": "pull_request_read",
+            "label": "读取拉取请求"
+          },
+          {
+            "name": "list_releases",
+            "label": "列出发布版本"
+          },
+          {
+            "name": "get_latest_release",
+            "label": "查看最新版本"
+          }
+        ]
+      },
+      {
+        "id": "issues",
+        "label": "议题与评论",
+        "description": "创建或修改议题和评论",
+        "default": "ask",
+        "tools": [
+          "issue_write",
+          "add_issue_comment",
+          "update_issue_comment"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "issue_write",
+            "label": "创建或修改议题"
+          },
+          {
+            "name": "add_issue_comment",
+            "label": "添加评论"
+          },
+          {
+            "name": "update_issue_comment",
+            "label": "修改评论"
+          }
+        ]
+      },
+      {
+        "id": "code",
+        "label": "提交代码与分支",
+        "description": "创建分支、修改文件或提交代码",
+        "default": "ask",
+        "tools": [
+          "create_branch",
+          "create_or_update_file",
+          "push_files"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "create_branch",
+            "label": "创建分支"
+          },
+          {
+            "name": "create_or_update_file",
+            "label": "创建或修改文件"
+          },
+          {
+            "name": "push_files",
+            "label": "提交文件"
+          }
+        ]
+      },
+      {
+        "id": "pull_requests",
+        "label": "拉取请求与评审",
+        "description": "创建、修改拉取请求或提交评审",
+        "default": "ask",
+        "tools": [
+          "create_pull_request",
+          "update_pull_request",
+          "pull_request_review_write"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "create_pull_request",
+            "label": "创建拉取请求"
+          },
+          {
+            "name": "update_pull_request",
+            "label": "修改拉取请求"
+          },
+          {
+            "name": "pull_request_review_write",
+            "label": "提交评审"
+          }
+        ]
+      },
+      {
+        "id": "merge",
+        "label": "合并拉取请求",
+        "description": "将修改合入目标分支",
+        "default": "ask",
+        "tools": [
+          "merge_pull_request"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "merge_pull_request",
+            "label": "合并拉取请求"
+          }
+        ]
+      }
+    ]
+  },
+  "restore_get": {
+    "groups": [
+      {
+        "id": "read",
+        "label": "查看",
+        "description": "查询仓库、代码和协作记录",
+        "default": "allow",
+        "tools": [
+          "get_me",
+          "search_repositories",
+          "get_file_contents",
+          "search_code",
+          "list_branches",
+          "list_commits",
+          "get_commit",
+          "list_issues",
+          "search_issues",
+          "issue_read",
+          "list_pull_requests",
+          "search_pull_requests",
+          "pull_request_read",
+          "list_releases",
+          "get_latest_release"
+        ],
+        "current": "allow",
+        "tool_details": [
+          {
+            "name": "get_me",
+            "label": "查看当前账号"
+          },
+          {
+            "name": "search_repositories",
+            "label": "搜索仓库"
+          },
+          {
+            "name": "get_file_contents",
+            "label": "读取文件"
+          },
+          {
+            "name": "search_code",
+            "label": "搜索代码"
+          },
+          {
+            "name": "list_branches",
+            "label": "列出分支"
+          },
+          {
+            "name": "list_commits",
+            "label": "列出提交"
+          },
+          {
+            "name": "get_commit",
+            "label": "查看提交"
+          },
+          {
+            "name": "list_issues",
+            "label": "列出议题"
+          },
+          {
+            "name": "search_issues",
+            "label": "搜索议题"
+          },
+          {
+            "name": "issue_read",
+            "label": "读取议题"
+          },
+          {
+            "name": "list_pull_requests",
+            "label": "列出拉取请求"
+          },
+          {
+            "name": "search_pull_requests",
+            "label": "搜索拉取请求"
+          },
+          {
+            "name": "pull_request_read",
+            "label": "读取拉取请求"
+          },
+          {
+            "name": "list_releases",
+            "label": "列出发布版本"
+          },
+          {
+            "name": "get_latest_release",
+            "label": "查看最新版本"
+          }
+        ]
+      },
+      {
+        "id": "issues",
+        "label": "议题与评论",
+        "description": "创建或修改议题和评论",
+        "default": "ask",
+        "tools": [
+          "issue_write",
+          "add_issue_comment",
+          "update_issue_comment"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "issue_write",
+            "label": "创建或修改议题"
+          },
+          {
+            "name": "add_issue_comment",
+            "label": "添加评论"
+          },
+          {
+            "name": "update_issue_comment",
+            "label": "修改评论"
+          }
+        ]
+      },
+      {
+        "id": "code",
+        "label": "提交代码与分支",
+        "description": "创建分支、修改文件或提交代码",
+        "default": "ask",
+        "tools": [
+          "create_branch",
+          "create_or_update_file",
+          "push_files"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "create_branch",
+            "label": "创建分支"
+          },
+          {
+            "name": "create_or_update_file",
+            "label": "创建或修改文件"
+          },
+          {
+            "name": "push_files",
+            "label": "提交文件"
+          }
+        ]
+      },
+      {
+        "id": "pull_requests",
+        "label": "拉取请求与评审",
+        "description": "创建、修改拉取请求或提交评审",
+        "default": "ask",
+        "tools": [
+          "create_pull_request",
+          "update_pull_request",
+          "pull_request_review_write"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "create_pull_request",
+            "label": "创建拉取请求"
+          },
+          {
+            "name": "update_pull_request",
+            "label": "修改拉取请求"
+          },
+          {
+            "name": "pull_request_review_write",
+            "label": "提交评审"
+          }
+        ]
+      },
+      {
+        "id": "merge",
+        "label": "合并拉取请求",
+        "description": "将修改合入目标分支",
+        "default": "ask",
+        "tools": [
+          "merge_pull_request"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "merge_pull_request",
+            "label": "合并拉取请求"
+          }
+        ]
+      }
+    ]
+  },
+  "restored_database": {
+    "overrides": [],
+    "connection": [
+      {
+        "owner_id": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+        "connector_id": "connector.builtin.github",
+        "status": "connected",
+        "account_label": "jagger-zxz",
+        "verified_at": "2026-11-02T10:32:35Z"
+      }
+    ]
+  },
+  "restored_search": [
+    {
+      "id": "turn:4379123c72ab295c940c344e3c76a458",
+      "log_seq": 25,
+      "timestamp": "2026-11-04T16:34:37.491056+00:00",
+      "input_run_id": "ex_3cafa9bdc722",
+      "input_request_id": "86a955e0-e2f3-4075-b216-f788707d69ca",
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"description\":\"用户要求搜索 GitHub merge_pull_request 的工具定义，只搜索不调用任何业务操作。\",\"query\":\"github merge_pull_request\"}",
+            "name": "lazy_tool_search"
+          },
+          "id": "call_074f31c1980d43f0b4854158",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "id": "msg:da787b847965d5e0d5072c1741d716ca",
+      "log_seq": 26,
+      "timestamp": "2026-11-04T16:34:37.835008+00:00",
+      "input_run_id": "ex_3cafa9bdc722",
+      "role": "tool",
+      "tool_call_id": "call_074f31c1980d43f0b4854158",
+      "content": "server /api/internal/runner/plugins/search-catalog: HTTP 502: {\"detail\":\"plugin:connector.builtin.github/github 工具目录更新失败: rpc error: code = Unimplemented desc = unknown service blade.sandbox.v1.CapabilityService\"}"
+    }
+  ],
+  "final_database": {
+    "overrides": [],
+    "connection": [
+      {
+        "owner_id": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+        "connector_id": "connector.builtin.github",
+        "status": "connected",
+        "account_label": "jagger-zxz",
+        "verified_at": "2026-11-02T10:32:35Z"
+      }
+    ]
+  },
+  "c3_terminal": {
+    "kind": "run_end",
+    "run_id": "ex_362ee4208dc5",
+    "status": "failed",
+    "error": "lazy_tool_search 运行时错误，无法获取工具定义"
+  },
+  "restored_search_terminal": {
+    "kind": "run_end",
+    "run_id": "ex_3cafa9bdc722",
+    "status": "failed",
+    "error": "lazy_tool_search 搜索报错：HTTP 502，plugin:connector.builtin.github/github 工具目录更新失败: rpc error: code = Unimplemented desc = unknown service blade.sandbox.v1.CapabilityService。按约束不重试、不绕过连接器，已停止。"
+  }
+}

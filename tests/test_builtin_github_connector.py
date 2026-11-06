@@ -32,7 +32,7 @@ def test_reviewed_tools_match_operations():
     listed = github.dispatch({"method": "tools/list"})["tools"]
     assert len(listed) == 28
     for tool in listed[:25]:
-        assert tool["description"].startswith(github.CONFIRM) == (tool["name"] in github.WRITE_TOOLS)
+        assert not tool["description"].startswith("执行前请先向用户说明将做什么，并取得确认。")
 
 
 def test_unknown_tool_and_missing_token_do_not_call_remote(monkeypatch):

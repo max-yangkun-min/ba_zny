@@ -47,6 +47,7 @@ type Package struct {
 	Evidence            []EntityTool
 	Servers             map[string]ServerDefinition
 	Errors              map[string]string
+	Guide               *ConnectorGuide
 	Connector           *ConnectorDefinition
 	RemoteEndpoint      string
 	AuthorizationDigest string
@@ -225,6 +226,12 @@ func loadPackage(path, expected string, connector bool) (*Package, error) {
 	}
 	out.FileOpeners = parseFileOpeners(blade["file_openers"], out.Servers)
 	if out.Connector != nil {
+		if out.Connector.Guide != "" {
+			out.Guide, err = loadConnectorGuide(root, out.Connector.Guide)
+			if err != nil {
+				return nil, err
+			}
+		}
 		if err := out.Connector.validate(out.Servers); err != nil {
 			return nil, err
 		}

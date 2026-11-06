@@ -15,7 +15,6 @@ WRITE_TOOLS = frozenset((
     "create_or_update_file", "push_files", "create_pull_request", "update_pull_request",
     "pull_request_review_write", "merge_pull_request",
 ))
-CONFIRM = "执行前请先向用户说明将做什么，并取得确认。"
 EMPTY = {"type": "object", "properties": {}, "additionalProperties": False}
 
 
@@ -65,10 +64,7 @@ def snapshot():
 
 def build_tools():
     items = SNAPSHOT
-    return [
-        {**tool, "description": CONFIRM + tool["description"]} if tool["name"] in WRITE_TOOLS else tool
-        for tool in items
-    ] + [
+    return list(items) + [
         {"name": f"connection_{action}", "description": description, "inputSchema": EMPTY}
         for action, description in (("connect", "连接并验证 GitHub 账号"), ("verify", "验证 GitHub 账号"), ("disconnect", "断开 GitHub 连接"))
     ]

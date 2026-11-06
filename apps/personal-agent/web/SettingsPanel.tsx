@@ -1,3 +1,4 @@
+import { ConnectorGuideAction } from './ConnectorGuideAction';
 import { Button } from '@blade-hq/ui/components/button';
 import { Devices } from './Devices';
 import { AttentionSettings } from './AttentionSettings';
@@ -83,6 +84,7 @@ function RulesPane({ onError }: { onError: (message: string) => void }) {
   const [text, setText] = useState('');
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const rules = useQuery({ queryKey: ['rules'], queryFn: () => api.rules.query() });
+  const connectors = useQuery({ queryKey: ['connectors'], queryFn: () => api.connectors.query(), retry: false });
 
   const refresh = () => client.invalidateQueries({ queryKey: ['rules'] });
   const add = useMutation({
@@ -103,10 +105,14 @@ function RulesPane({ onError }: { onError: (message: string) => void }) {
 
   const busy = add.isPending || update.isPending || remove.isPending;
   const items = rules.data?.rules ?? [];
+  const feishuConnected = connectors.data?.connectors.some(connector => connector.name === 'connector.builtin.feishu' && connector.available && connector.connection.status === 'connected');
+  // Existing connected users have no guide or source rules until they opt in.
+  const sources = [...new Set([...items.map(rule => rule.source), ...(feishuConnected ? ['connector.builtin.feishu'] : [])])].sort((a,b) => a === null ? -1 : b === null ? 1 : a.localeCompare(b));
 
   return <section className="settings-section rules-pane">
     <p className="settings-hint">你希望助手长期遵守的事情。在对话里直接说“以后遇到……就……”也会记在这里，无需手动填写。</p>
 
+    {rules.data?.guideError && <p className="error" role="alert">{rules.data.guideError}</p>}
     <div className="rules-create">
       <input aria-label="新规则" placeholder="例如：领导来了消息就通知我" value={text}
         maxLength={500} disabled={busy} onChange={e => setText(e.target.value)}
@@ -118,8 +124,10 @@ function RulesPane({ onError }: { onError: (message: string) => void }) {
 
     {rules.isPending ? <p className="muted">正在读取…</p>
       : rules.error ? <p className="error">读取失败，请重试</p>
-      : !items.length ? <div className="settings-empty"><ListChecks size={32} aria-hidden="true" /><p>还没有规则。告诉助手你的习惯，它会记下来。</p></div>
-      : <ul className="rules-list">{items.map(rule => <li key={rule.id}>
+      : !sources.length ? <div className="settings-empty"><ListChecks size={32} aria-hidden="true" /><p>还没有规则。告诉助手你的习惯，它会记下来。</p></div>
+      : <>{sources.map(source => <section key={source ?? 'mine'} className="rules-source-group">
+        <div className="rules-source-heading"><h3 className="settings-group-title">{source === null ? '我的规则' : source === 'connector.builtin.feishu' ? '飞书' : '连接器规则'}</h3>{source === 'connector.builtin.feishu' && <ConnectorGuideAction name={source} />}</div>
+        <ul className="rules-list">{items.filter(rule => rule.source === source).map(rule => <li key={rule.id}>
         {editing?.id === rule.id
           ? <>
             <input aria-label="修改规则" value={editing.text} maxLength={500} disabled={busy}
@@ -140,7 +148,7 @@ function RulesPane({ onError }: { onError: (message: string) => void }) {
               <button disabled={busy} aria-label={`删除规则：${rule.text}`} onClick={() => remove.mutate(rule.id)}><Trash2 size={13} /></button>
             </div>
           </>}
-      </li>)}</ul>}
+      </li>)}</ul></section>)}</>}
   </section>;
 }
 

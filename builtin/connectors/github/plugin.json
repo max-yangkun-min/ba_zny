@@ -131,6 +131,74 @@
             "server": "github",
             "tool": "merge_pull_request"
           }
+        ],
+        "guide": "CONNECTOR.md",
+        "rules": [
+          {
+            "id": "read",
+            "label": "查看",
+            "description": "查询仓库、代码和协作记录",
+            "default": "allow",
+            "tools": [
+              "get_me",
+              "search_repositories",
+              "get_file_contents",
+              "search_code",
+              "list_branches",
+              "list_commits",
+              "get_commit",
+              "list_issues",
+              "search_issues",
+              "issue_read",
+              "list_pull_requests",
+              "search_pull_requests",
+              "pull_request_read",
+              "list_releases",
+              "get_latest_release"
+            ]
+          },
+          {
+            "id": "issues",
+            "label": "议题与评论",
+            "description": "创建或修改议题和评论",
+            "default": "ask",
+            "tools": [
+              "issue_write",
+              "add_issue_comment",
+              "update_issue_comment"
+            ]
+          },
+          {
+            "id": "code",
+            "label": "提交代码与分支",
+            "description": "创建分支、修改文件或提交代码",
+            "default": "ask",
+            "tools": [
+              "create_branch",
+              "create_or_update_file",
+              "push_files"
+            ]
+          },
+          {
+            "id": "pull_requests",
+            "label": "拉取请求与评审",
+            "description": "创建、修改拉取请求或提交评审",
+            "default": "ask",
+            "tools": [
+              "create_pull_request",
+              "update_pull_request",
+              "pull_request_review_write"
+            ]
+          },
+          {
+            "id": "merge",
+            "label": "合并拉取请求",
+            "description": "将修改合入目标分支",
+            "default": "ask",
+            "tools": [
+              "merge_pull_request"
+            ]
+          }
         ]
       },
       "icon": "icon.png"

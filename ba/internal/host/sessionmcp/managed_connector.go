@@ -6,6 +6,7 @@ import (
 )
 
 type ManagedConnector struct {
+	Rules     func(context.Context, string, string) ([]ConnectorRule, error)
 	Admission func(context.Context, pluginconfig.Identity, Admission, Purpose) (Admission, error)
 	CheckTool func(context.Context, pluginconfig.Identity, string, map[string]any) error
 }

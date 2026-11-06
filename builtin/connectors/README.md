@@ -33,4 +33,8 @@ ERPNext 不再作为内置连接器预装。原示例包仅保留为 [测试夹�
 
 令牌只在连接卡片填写，由 BA 加密保存并在调用时注入，不进入聊天，也不写入沙盒 gh/git 配置。令牌过期或权限变化后在连接卡片重新连接。断开连接不会撤销 GitHub 上的令牌，需要撤销时请到 GitHub 设置中操作。
 
-工具定义保存在包内 `github/tools.json`，列举工具不需要令牌。维护者可运行 `GITHUB_TOKEN=$(gh auth token) python3 builtin/connectors/github/scripts/refresh_tools.py` 从官方刷新，仅保留声明的 25 项；缺项会失败且不覆盖快照。提交前审核定义差异；写入确认提示由代理统一添加，不改动官方快照。
+工具定义保存在包内 `github/tools.json`，列举工具不需要令牌。维护者可运行 `GITHUB_TOKEN=$(gh auth token) python3 builtin/connectors/github/scripts/refresh_tools.py` 从官方刷新，仅保留声明的 25 项；缺项会失败且不覆盖快照。提交前审核定义差异；写入确认提示由 BA 使用规则统一添加，不改动官方快照。
+
+## 给智能体的说明书
+
+connector.guide 可声明包内 CONNECTOR.md（含 name/description 的 YAML frontmatter）。连接可用时简介进入 Context，智能体通过该来源的 connector_read_guide 读取。全文在 BA 读取，不复制沙盒；断开后拒绝读取，后续轮次撤下简介。包含行号和 checksum 的输出不超过 20000 Unicode 字符，超限拒绝包。PA 用 SDK connectors.guide(name, "first-connection") 读取「首次连接引导」小节。

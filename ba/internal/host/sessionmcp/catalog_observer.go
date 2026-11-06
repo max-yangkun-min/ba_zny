@@ -48,6 +48,7 @@ func catalogKey(identity Identity, admitted Admission) string {
 		"endpoint": admitted.URL, "transport": admitted.Transport, "identity": identity,
 		"bearer": admitted.BearerToken, "headers": admitted.Headers, "meta": invocationMeta(identity, admitted),
 		"versions": []string{admitted.Digest, admitted.Revision, admitted.CredentialRevision, admitted.Generation, admitted.ConnectionDigest},
+		"rules":    admitted.RulesFingerprint,
 		"include":  admitted.IncludeTools, "disabled": admitted.DisabledTools, "fixed": admitted.FixedArguments,
 		"sensitive": admitted.Sensitive, "expanded": admitted.ExpandedToolCatalog,
 		"deployment": admitted.DeploymentEndpoint, "artifacts": admitted.ManagedArtifactFiles,

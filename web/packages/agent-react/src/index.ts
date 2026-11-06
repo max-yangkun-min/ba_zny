@@ -39,3 +39,5 @@ export type { TopicAssetSubmitDialogProps } from "./components/TopicAssetSubmitD
 export { DeviceConnection } from "./components/DeviceConnection"
 
 export { ConnectorConnection } from "./components/ConnectorConnection"
+
+export { ConnectorRulesPanel } from "./components/ConnectorRulesPanel"

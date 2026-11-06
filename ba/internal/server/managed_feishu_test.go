@@ -30,6 +30,7 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 	db.SetMaxOpenConns(1)
 	defer db.Close()
 	for _, q := range []string{
+		sessionmcp.ConnectorRulesSchema,
 		`CREATE TABLE users(id TEXT,org_id TEXT)`, `INSERT INTO users VALUES('alice','org'),('bob','org')`,
 		`CREATE TABLE sessions(id TEXT,user_id TEXT,plugin_selection TEXT)`, `INSERT INTO sessions VALUES('one','alice','[]'),('foreign','bob','[]')`,
 		`CREATE TABLE plugin_installation(org_id TEXT,owner_id TEXT,plugin_id TEXT,digest TEXT,package_root TEXT)`,
@@ -61,6 +62,7 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 		})
 	}
 	add("docs_get")
+	add("message_reply")
 	add("connection_connect")
 	add("connection_verify")
 	mcpHTTP := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return remoteMCP }, &mcp.StreamableHTTPOptions{JSONResponse: true})
@@ -72,15 +74,15 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 			mcpHTTP.ServeHTTP(w, r)
 			return
 		}
-		operations := []any{map[string]any{"id": "docs_get", "tool_name": "docs_get", "capability_id": "docs_get"}, map[string]any{"id": "message_send", "tool_name": "message_send", "capability_id": "bot_send"}}
+		operations := []any{map[string]any{"id": "docs_get", "tool_name": "docs_get", "capability_id": "docs_get", "category": "docs", "category_name": "文档", "effect": "read", "name": "读取文档"}, map[string]any{"id": "message_send", "tool_name": "message_send", "capability_id": "bot_send", "category": "im", "category_name": "消息", "effect": "send"}}
 		if revision.Load() > 1 {
-			operations = append(operations, map[string]any{"id": "docs_search", "tool_name": "docs_search", "capability_id": "docs_search"})
+			operations = append(operations, map[string]any{"id": "docs_search", "tool_name": "docs_search", "capability_id": "docs_search", "category": "docs", "category_name": "文档", "effect": "read"})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"connection_id": "sw-alice", "app_id": "app-current", "connected": true, "phase": "ready", "catalog_revision": "work-v1", "operations": operations, "selected_capabilities": []string{"bot_send"}})
 	}))
 	defer sw.Close()
 	broker := feishu.NewBroker(config, managedconnectors.NewSuperWorkClient(sw.URL))
-	store := &sessionmcp.Store{DB: db, Workspace: base, Config: pluginConfigurationProvider{config}, Connections: config, ManagedConnectors: map[string]sessionmcp.ManagedConnector{feishu.Name: {Admission: managedConnectorAdmission(broker), CheckTool: broker.CheckTool}}, Local: &sessionmcp.LocalConnectors{BuiltinRoot: "../../../builtin/connectors", CacheRoot: filepath.Join(base, "cache")}}
+	store := &sessionmcp.Store{DB: db, Workspace: base, Config: pluginConfigurationProvider{config}, Connections: config, ManagedConnectors: map[string]sessionmcp.ManagedConnector{feishu.Name: {Admission: managedConnectorAdmission(broker), CheckTool: broker.CheckTool, Rules: managedConnectorRules(broker)}}, Local: &sessionmcp.LocalConnectors{BuiltinRoot: "../../../builtin/connectors", CacheRoot: filepath.Join(base, "cache")}}
 	_, _, pkg, err := store.PackageFor(ctx, "alice", "org", feishu.Name)
 	if err != nil {
 		t.Fatal(err)
@@ -107,8 +109,22 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 	if err != nil || len(catalog) != 1 {
 		t.Fatal(catalog, err)
 	}
-	if len(catalog[0].Tools) != 1 || !strings.HasSuffix(catalog[0].Tools[0].Tool, "/docs_get") {
+	if len(catalog[0].Tools) != 3 || !strings.HasSuffix(catalog[0].Tools[0].Tool, "/docs_get") {
 		t.Fatal("SW domain schema missing or lifecycle visible", catalog)
+	}
+	// Managed expansion must happen before rule filtering.
+	if _, err := store.ConnectorRules(ctx, identity, feishu.Name, map[string]string{"feishu:docs:read": "off"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.AdmitAndDispatch(ctx, identity, source, "docs_get", map[string]any{}, sessionmcp.AgentPurpose); err == nil || !strings.Contains(err.Error(), "用户已") {
+		t.Fatal("managed expansion bypassed off", err)
+	}
+	filtered, err := d.SearchCatalog(ctx, identity)
+	if err != nil || len(filtered[0].Tools) != 2 {
+		t.Fatal("next execution still discovers disabled operation", filtered, err)
+	}
+	if _, err := store.ConnectorRules(ctx, identity, feishu.Name, map[string]string{"feishu:docs:read": "allow"}); err != nil {
+		t.Fatal(err)
 	}
 	schema := catalog[0].Tools[0].InputSchema.(map[string]any)
 	if _, exists := schema["properties"].(map[string]any)["connection_id"]; exists {
@@ -140,7 +156,7 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 		t.Fatal(err)
 	}
 	catalog, err = d.SearchCatalog(ctx, identity)
-	if err != nil || len(catalog[0].Tools) != 2 {
+	if err != nil || len(catalog[0].Tools) != 4 {
 		t.Fatal("new directory schema not refreshed", catalog, err)
 	}
 	tools, err := broker.Tools(ctx, id)
@@ -154,10 +170,78 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 	if _, err = d.AdmitAndDispatch(ctx, sessionmcp.Identity{UserID: "bob", SessionID: "one"}, source, "docs_get", args, sessionmcp.AgentPurpose); err == nil {
 		t.Fatal("foreign user admitted")
 	}
+	t.Run("all rules off reject legacy reply in normal and code mode", func(t *testing.T) {
+		view, err := store.ConnectorRules(ctx, identity, feishu.Name, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		off := map[string]string{}
+		for _, g := range view.Groups {
+			off[g.ID] = "off"
+		}
+		if _, err = store.ConnectorRules(ctx, identity, feishu.Name, off); err != nil {
+			t.Fatal(err)
+		}
+		current, err := d.SearchCatalog(ctx, identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range current[0].Tools {
+			if !strings.HasSuffix(tool.Tool, "/"+sessionmcp.ConnectorGuideTool) {
+				t.Errorf("all-off still lists business operation: %s", tool.Tool)
+			}
+		}
+		before := calls.Load()
+		if _, err = d.Run(ctx, identity, source, "message_reply", args, sessionmcp.AgentPurpose, base); err == nil {
+			t.Error("all-off normal call reached legacy reply")
+		}
+		if _, err = d.RunProgram(ctx, identity, source, "message_reply", args); err == nil {
+			t.Error("all-off code-mode call reached legacy reply")
+		}
+		if calls.Load() != before {
+			t.Error("all-off reached external MCP")
+		}
+	})
 	if err = broker.Disconnect(ctx, id); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = d.AdmitAndDispatch(ctx, identity, source, "docs_get", args, sessionmcp.AgentPurpose); err == nil || calls.Load() != 1 {
 		t.Fatal("disabled binding reused pooled transport", err)
+	}
+}
+
+func TestFeishuRuleGroupsKeepIDsAcrossCatalogRefresh(t *testing.T) {
+	operations := []managedconnectors.OperationRoute{
+		{ToolName: "calendar_delete", Category: "calendar", CategoryName: "日历", Effect: "delete"},
+		{ToolName: "im_reactions_create", Category: "im", CategoryName: "消息", Effect: "write"},
+		{ToolName: "im_reactions_delete", Category: "im", CategoryName: "消息", Effect: "delete"},
+		{ToolName: "im_get", Category: "im", CategoryName: "消息", Effect: "read"},
+	}
+	groups, err := feishuRuleGroups(operations)
+	if err != nil || len(groups) != 6 {
+		t.Fatal(groups, err)
+	}
+	before := map[string]sessionmcp.ConnectorRule{}
+	for _, g := range groups {
+		before[g.ID] = g
+	}
+	if g := before["feishu:im:reactions"]; len(g.Tools) != 2 || g.Default != "ask" {
+		t.Fatal(g)
+	}
+	if before["feishu:im:read"].Default != "allow" || before["feishu:calendar:delete"].Default != "ask" {
+		t.Fatal(groups)
+	}
+	slices.Reverse(operations)
+	for i := range operations {
+		operations[i].CategoryName = "改名后"
+	}
+	groups, err = feishuRuleGroups(operations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range groups {
+		if _, ok := before[g.ID]; !ok {
+			t.Fatal("display rename changed stable id", g)
+		}
 	}
 }

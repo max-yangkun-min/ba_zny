@@ -1,3 +1,4 @@
+import { connectorGuide, finishConnectorGuide, observeConnector, FEISHU } from './connector-guides.js';
 import { subscriptionInput } from './event-subscriptions.js';
 import { isMemoryTool } from './memory.js';
 import { componentDefinition, modConfig, modBinding, modActionInput } from '../shared/mod.js';
@@ -296,6 +297,8 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   }, (_input, signal) => result(async () => {
     guard(signal);
     const catalog = connectorCatalog.parse(await engine.blade.client(conversation.owner).connectors.list({ signal }));
+    for (const item of catalog.connectors) observeConnector(engine.store, conversation.owner, item.name, item.available && item.connection.status === 'connected');
+    engine.wake();
     return { connectors: catalog.connectors.map(({ name, display_name, description, available, connection }) => ({ name, display_name, description, available, status: connection.status })) };
   }));
   registerTool('request_connector_connection', {
@@ -303,6 +306,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     inputSchema: { requestId, name: connectorName },
   }, (input, signal) => result(() => execute('request_connector_connection', input, signal, async () => {
     const catalog = connectorCatalog.parse(await engine.blade.client(conversation.owner).connectors.list({ signal }));
+    for (const item of catalog.connectors) observeConnector(engine.store, conversation.owner, item.name, item.available && item.connection.status === 'connected');
     const connector = catalog.connectors.find(item => item.name === input.name && item.available);
     if (!connector) throw new Error('连接器尚未保存或已不可用，请先创建并确认发现。');
     const binding = connector.name === 'connector.builtin.feishu' ? await engine.blade.client(conversation.owner).connectors.authorization(connector.name) : undefined;
@@ -358,7 +362,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     description: '查看当前用户长期助手的固定发件地址与邮件服务是否启用。地址暂不接收回复。发件身份由 PA 维护，不接受自定义 From。', inputSchema: {},
   }, () => result(async () => ({ ...await engine.email.identity(conversation.owner), enabled: engine.email.configuration().enabled })));
   registerTool('send_email', {
-    description: '通过用户的固定助手身份发送邮件。发送前阅读 email Skill：用户明确要求或已授权该类发送才执行，其余先用 mcp_personal-assistant__send_user_message 展示草稿并确认。支持正文与附件，平台自动追加邮件声明。accepted 只表示服务商接受；用 get_email_delivery 查询投递。网络不确定时必须保留 requestId 和参数，不能新建 ID 重发。',
+    description: '通过用户的固定助手身份发送邮件。发送前阅读 email Skill：用户明确要求或已授权该类发送才执行，其余先准备草稿并取得确认；任务会话通过 submit_result 交回待确认事项，由主会话询问并追加用户已同意的范围后再发送。支持正文与附件，平台自动追加邮件声明。accepted 只表示服务商接受；用 get_email_delivery 查询投递。网络不确定时必须保留 requestId 和参数，不能新建 ID 重发。',
     inputSchema: { requestId, to: z.array(z.email()).min(1).max(10), subject: z.string().trim().min(1).max(500).regex(/^[^\r\n]+$/),
       body: z.string().min(1).max(64000), html: z.string().min(1).max(128000).optional(), attachments: z.array(attachment).max(10).default([]) },
   }, (input, signal, current) => result(() => engine.email.send(conversation.owner, input, async () => {
@@ -424,35 +428,46 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       if (run && run.schedule_id!==input.id) throw new Error('执行记录不属于该定时任务');
       return run ? {run} : {runs:engine.schedules.runs(conversation.owner,input.id,input.offset)};
     }));
-    registerTool('delegate_task', { description: '委派给与你同等聪明的新执行对话，立即返回 taskId。instruction 带相关用户原话并区分推断，说明目标、必要上下文、授权边界、验收标准及任务轻重和速度预期。保留用户要求的方法与适用约束，其余方法由 worker 决定，不扩大范围或预设步骤。安排后结束本轮，结果会自动回到本会话，再依据回执验收。目标行动须带内部请求中的 actionId，真实结果自动写回目标。执行对话也可直接给用户发布消息。', inputSchema: { requestId, actionId: actionId.optional(), title: z.string().min(1).max(120), instruction: z.string().min(1).max(64000), goalId: z.uuid().optional(), attachments: forwardedFiles } }, (input, signal) => result(() => execute('delegate_task', input, signal, () => () => {
+    registerTool('delegate_task', { description: '委派给与你同等聪明的新执行对话，立即返回 taskId。instruction 带相关用户原话并区分推断，说明目标、必要上下文、授权边界、验收标准及任务轻重和速度预期。已知需要确认的操作先向用户问清，带上用户已同意的范围；委派本身不是确认，执行中发现未覆盖的操作时先返回待确认事项。保留用户要求的方法与适用约束，其余方法由 worker 决定，不扩大范围或预设步骤。安排后结束本轮，结果会自动回到本会话，再依据回执验收。目标行动须带内部请求中的 actionId，真实结果自动写回目标。执行对话也可直接给用户发布消息。', inputSchema: { requestId, actionId: actionId.optional(), title: z.string().min(1).max(120), instruction: z.string().min(1).max(64000), goalId: z.uuid().optional(), attachments: forwardedFiles } }, (input, signal) => result(() => execute('delegate_task', input, signal, () => () => {
       const goalId = input.goalId ?? (input.actionId ? engine.goals.action(conversation.owner, input.actionId).goal_id : undefined);
       const action = input.actionId ?? (goalId ? engine.goals.requestAction(conversation.owner, goalId, input.instruction).id : undefined);
       const task = engine.delegation.delegate(conversation.owner, { ...input, requesterConversationId: conversation.id, goalId });
       return { task, ...(action ? engine.goals.bindAction(conversation.owner, action, task.id, conversation.id) : {}) };
     })))
-    registerTool('append_task', { description: '为已有任务追加指令，复用其执行对话。instruction 遵循委派要求，带相关用户原话并区分推断，说明本次目标、边界、验收标准及任务轻重和速度预期，不扩大范围或预设步骤。taskId 使用目录的 taskIds 或委派返回的任务 id。目标行动须显式带 actionId，不从旧任务猜测。允许给已完成或失败的任务追加，已停止任务不能追加。', inputSchema: { requestId, actionId: actionId.optional(), taskId: z.uuid(), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('append_task', input, signal, () => () => {
+    registerTool('append_task', { description: '为已有任务追加指令，复用其执行对话。instruction 遵循委派要求，带相关用户原话并区分推断，说明本次目标、边界、验收标准及任务轻重和速度预期，不扩大范围或预设步骤。承接待确认事项时带用户真实答复及已同意范围，只继续尚未执行且已获同意的部分；拒绝或未回复不追加执行。taskId 使用目录的 taskIds 或委派返回的任务 id。目标行动须显式带 actionId，不从旧任务猜测。允许给已完成或失败的任务追加，已停止任务不能追加。', inputSchema: { requestId, actionId: actionId.optional(), taskId: z.uuid(), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('append_task', input, signal, () => () => {
       const action = input.actionId;
       const task = engine.delegation.append(conversation.owner, input.taskId, input.instruction, input.attachments);
       return { task, ...(action ? engine.goals.bindAction(conversation.owner, action, task.id, conversation.id) : {}) };
     })))
     registerTool('stop_task', { description: '停止指定任务并取消其尚未执行的输入；taskId 使用目录的 taskIds 或委派返回的任务 id。', inputSchema: { requestId, taskId: z.uuid() } }, (input, signal) => result(() => execute('stop_task', input, signal, () => () => ({ task: engine.delegation.stop(conversation.owner, input.taskId) }))))
 
+    registerTool('complete_connector_guide', {
+      description: '结束当前连接引导。先取得用户对摘要的确认、保存同源规则，再调用。reaction=yes 将先回表情设为放行；no 恢复默认问我（摘要须写明）；skip 或省略保留已有设置。失败时不要报完成，重试复用 requestId。最后用 send_user_message 发布实际结果。',
+      inputSchema: { requestId, guideId: z.uuid().describe('当前方案中的本次引导标识'), reaction: z.enum(['yes','no','skip']).optional() },
+    }, (input, signal) => result(() => execute('complete_connector_guide', input, signal, async () => {
+      const guide = connectorGuide(engine.store, conversation.owner);
+      if (!guide?.available || guide.pending_id !== input.guideId) throw new Error('当前没有可完成的连接引导，请重新检查连接');
+      if (input.reaction === 'yes' || input.reaction === 'no') {
+        await engine.blade.client(conversation.owner).connectors.updateRules(FEISHU, { 'feishu:im:reactions': input.reaction === 'yes' ? 'allow' : 'ask' });
+      }
+      return () => { finishConnectorGuide(engine.store, conversation.owner, input.guideId); return { completed: true, reaction: input.reaction ?? 'skip' }; };
+    })));
     registerTool('list_rules', {
       description: '列出用户已设置的长期规则。用户提到“我之前说过”“按老规矩”之类时先查看；记录新规则前也要先查看，判断能否并入已有规则。',
       inputSchema: { requestId },
     }, (_input, signal) => result(async () => { guard(signal); return { rules: engine.store.rules(conversation.owner) }; }));
     registerTool('add_rule', {
       description: '新增一条长期规则。规则条目很宝贵：调用前先用 list_rules 检查，能用 update_rule 改写、合并已有规则表达的，就不要新增——同一个主题永远只保留一条。只有当用户说的是一个独立的新主题时才用本工具。用户表达“以后遇到……就……”这类跨会话生效的要求时使用；一次性任务不要记录。写入前必须先让用户确认规则内容，得到同意后再调用；用户没同意就不要记。',
-      inputSchema: { requestId, text: z.string().min(1).max(500).describe('一句话描述规则本身，用用户的原意，不要加执行方案') },
+      inputSchema: { requestId, source: connectorName.optional().describe('连接引导生成的规则填写连接器名；用户自己的规则省略'), text: z.string().min(1).max(500).describe('一句话描述规则本身，用用户的原意，不要加执行方案') },
     }, (input, signal) => result(() => execute('add_rule', input, signal, () => () => ({
-      rule: engine.store.addRule(conversation.owner, input.text),
+      rule: engine.store.addRule(conversation.owner, input.text, input.source),
       notice: '已记录，下次收到相关事件时会按这条规则处理。',
     }))));
     registerTool('update_rule', {
       description: '修改一条已记录的规则。用户补充、纠正或收紧之前的要求时优先用本工具，而不是新增：同一个主题只保留一条规则，例如已有“刘洋给我发消息就通知我”，用户说“鸡哥的消息别告诉我”时，应把它改成“只通知刘洋的消息”。先用 list_rules 找到那一条。修改前必须先把改后的说法发给用户确认，得到同意后再调用。',
-      inputSchema: { requestId, ruleId: z.uuid().describe('规则 ID，来自 list_rules'), text: z.string().min(1).max(500) },
+      inputSchema: { requestId, ruleId: z.uuid().describe('规则 ID，来自 list_rules'), text: z.string().min(1).max(500), source: connectorName.optional().describe('省略时保留原来源') },
     }, (input, signal) => result(() => execute('update_rule', input, signal, () => () => {
-      const rule = engine.store.updateRule(conversation.owner, input.ruleId, input.text);
+      const rule = engine.store.updateRule(conversation.owner, input.ruleId, input.text, input.source);
       if (!rule) throw new Error('规则不存在');
       return { rule };
     })))
@@ -518,5 +533,5 @@ const PUSH_TOOLS = ['list_push_endpoints', 'create_push_endpoint'] as const;
 // page, where the user sees the consequence firsthand.
 const MOD_TOOLS = ['mod_capabilities', 'mod_organizations','mod_publish','mod_install','mod_data_create','mod_data_read','mod_invoke','mod_list','mod_view_read','mod_component_read','mod_component_save','mod_create','mod_draft','mod_preview','mod_enable','mod_restore','mod_archive'] as const;
 const MANAGED_MOD_TOOLS = ['mod_list', 'mod_restore', 'mod_archive'] as const;
-export const MAIN_TOOLS = [ 'record_activity', 'record_reflection', 'subscription_list', 'subscription_save', 'subscription_samples', 'memory_read', 'memory_replace', ...MANAGED_MOD_TOOLS, 'query_work_records', 'goal_create', 'goal_update', 'goal_check', 'goal_actions', 'goal_action_resolve', 'send_user_message', ...CONNECTOR_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_wait', 'schedule_create', 'schedule_update', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
+export const MAIN_TOOLS = [ 'record_activity', 'record_reflection', 'subscription_list', 'subscription_save', 'subscription_samples', 'memory_read', 'memory_replace', ...MANAGED_MOD_TOOLS, 'query_work_records', 'goal_create', 'goal_update', 'goal_check', 'goal_actions', 'goal_action_resolve', 'send_user_message', ...CONNECTOR_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_wait', 'schedule_create', 'schedule_update', 'complete_connector_guide', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
 export const WORKER_TOOLS = [...MOD_TOOLS, 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'schedule_create', 'schedule_wait', 'schedule_stop'] as const;

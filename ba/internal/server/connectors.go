@@ -18,6 +18,10 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 )
 
+const connectorRulesPath = "/api/connectors/{name}/rules"
+
+const connectorGuidePath = "/api/connectors/{name}/guide"
+
 const connectorListPath = "/api/connectors"
 const connectorConnectionPath = "/api/connectors/{name}/connection"
 const connectorVerifyPath = "/api/connectors/{name}/connection:verify"
@@ -99,6 +103,20 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
+	if strings.HasSuffix(r.URL.Path, "/rules") {
+		h.rules(w, r, id, name)
+		return
+	}
+
+	if strings.HasSuffix(r.URL.Path, "/guide") {
+		guide, err := h.store.ReadConnectorGuide(r.Context(), sessionmcp.Identity{UserID: user, SessionID: "user:" + user}, name, r.URL.Query().Get("section"))
+		if err != nil {
+			writeJSONError(w, 422, err.Error())
+			return
+		}
+		writeJSON(w, 200, guide)
+		return
+	}
 	if strings.HasSuffix(r.URL.Path, "/diagnostics") && h.managed[name] == nil {
 		writeJSONError(w, http.StatusNotFound, "此连接器暂不提供排查记录")
 		return

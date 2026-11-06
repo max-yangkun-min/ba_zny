@@ -157,3 +157,28 @@ it("托管邮箱沿用鉴权连接通道，公开身份不要求飞书应用", a
  expect(String(fetchImpl.mock.calls[0][0])).toBe(`https://blade.example/api/connectors/${name}/authorization`)
  expect(String(fetchImpl.mock.calls[1][0])).toBe(`https://blade.example/api/connectors/${name}/authorization`)
 })
+
+it("reads a guide section through the authenticated account resource", async () => {
+ const fetchImpl=vi.fn(async (_input: RequestInfo|URL, init?: RequestInit) => {
+  expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-only")
+  return Response.json({description:"飞书",content:"引导"})
+ })
+ const client=new BladeClient({baseUrl:"https://blade.example",token:"test-only",fetchImpl})
+ const controller=new AbortController()
+ expect(await client.connectors.guide("connector.builtin.feishu","first-connection",{signal:controller.signal})).toEqual({description:"飞书",content:"引导"})
+ expect(String(fetchImpl.mock.calls[0][0])).toContain("/connectors/connector.builtin.feishu/guide?section=first-connection")
+ expect(fetchImpl.mock.calls[0][1]?.signal).toBe(controller.signal)
+})
+
+it("reads and patches account-wide connector rules with bearer identity", async () => {
+ const fetchImpl=vi.fn(async (_input: RequestInfo|URL, init?: RequestInit) => {
+  expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-only")
+  return Response.json({groups:[]})
+ })
+ const client=new BladeClient({baseUrl:"https://blade.example",token:"test-only",fetchImpl})
+ await client.connectors.rules("connector.builtin.github")
+ await client.connectors.updateRules("connector.builtin.github",{merge:"off"})
+ expect(String(fetchImpl.mock.calls[0][0])).toContain("/connectors/connector.builtin.github/rules")
+ expect(fetchImpl.mock.calls[1][1]?.method).toBe("PUT")
+ expect(JSON.parse(String(fetchImpl.mock.calls[1][1]?.body))).toEqual({set:{merge:"off"}})
+})
