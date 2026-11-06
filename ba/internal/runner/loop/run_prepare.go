@@ -79,6 +79,7 @@ func (r *runState) prepareSpec() (bool, error) {
 	if err != nil {
 		return true, &PreclaimError{Err: err}
 	}
+	r.sessionLimit = e.sessionLimit(r.claim.Request.UserID)
 	r.resuming = r.claim.Request.Kind == "resume"
 	if r.resuming {
 		frozen, boundary, readErr := runner.ReadResume(e.Workspace, r.claim)
@@ -86,7 +87,7 @@ func (r *runState) prepareSpec() (bool, error) {
 			return true, readErr
 		}
 		if boundary == nil || r.claim.Reclaimed {
-			_, err = e.Redis.StartClaim(r.ctx, e.Workspace, e.RunnerID, e.UserLimit, r.claim, nil)
+			_, err = e.Redis.StartClaim(r.ctx, e.Workspace, e.RunnerID, r.sessionLimit, r.claim, nil)
 			return true, err
 		}
 		if err = json.Unmarshal(frozen, &r.spec); err != nil {
@@ -183,7 +184,7 @@ func (r *runState) prepareSpec() (bool, error) {
 func (r *runState) admit() error {
 	e := r.e
 	var err error
-	r.handle, err = e.Redis.StartClaim(r.ctx, e.Workspace, e.RunnerID, e.UserLimit, r.claim, r.spec.Raw, func(prepareCtx context.Context, lockedEntries []sessions.Entry) error {
+	r.handle, err = e.Redis.StartClaim(r.ctx, e.Workspace, e.RunnerID, r.sessionLimit, r.claim, r.spec.Raw, func(prepareCtx context.Context, lockedEntries []sessions.Entry) error {
 		if !r.resuming {
 			stamp, readErr := sessions.ReadConfigurationStamp(e.Workspace, r.lookup.SessionID)
 			if readErr != nil {

@@ -209,11 +209,12 @@ def _reload_model_config() -> None:
 
 
 def _reload_sandbox_limits() -> None:
-    from . import deps
+    """Nothing to apply in-process.
 
-    deps.get_engine().apply_session_concurrency_limits(
-        deps.get_runtime_sandbox_limits_store().load_limits()
-    )
+    The admission limit is consumed by the Go runner, which rereads it from the
+    preference store on each run start. Python keeps no copy, so a reload has no
+    state to refresh; the broadcast stays so the kind keeps its meaning.
+    """
 
 
 def _reload_web_access() -> None:

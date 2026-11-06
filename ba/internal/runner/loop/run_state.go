@@ -66,7 +66,7 @@ type runState struct {
 	chatInput                                                                      *runner.ChatInput
 	hookRunner                                                                     *hooks.Runner
 	prompt, lastOutput, lastTurnID                                                 string
-	maxTurns, firstIndex, noToolRetries                                            int
+	maxTurns, firstIndex, noToolRetries, sessionLimit                              int
 	compactedThisRun                                                               bool
 	toolCallLog                                                                    []string
 	imageCache                                                                     map[string]string

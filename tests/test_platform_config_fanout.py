@@ -397,9 +397,6 @@ def test_sandbox_limits_save_notifies_the_other_workers(
     app.include_router(admin_sandbox_limits.router)
     app.dependency_overrides[deps.get_current_auth] = lambda: _auth("admin")
     app.dependency_overrides[deps.get_user_db] = lambda: user_db
-    app.dependency_overrides[deps.get_engine] = lambda: SimpleNamespace(
-        apply_session_concurrency_limits=lambda _limits: None
-    )
     app.dependency_overrides[deps.get_runtime_sandbox_limits_store] = (
         lambda: RuntimeSandboxLimitsStore(user_db)
     )

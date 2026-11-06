@@ -41,7 +41,11 @@ func run() error {
 	flag.String("server-url", "", "deprecated; Python workers are resolved by the Go internal gateway")
 	listen := flag.String("listen", "127.0.0.1:18122", "internal metrics and health address")
 	pprofListen := flag.String("pprof-listen", "127.0.0.1:18123", "internal pprof address")
-	userLimit := flag.Int("user-limit", 4, "maximum concurrent sessions per user")
+	// The start-up value is only a fallback for a failed configuration read; the
+	// enforced limit comes from the administrator setting. Keep the default in
+	// step with platformSessionLimitDefault so a failed read matches a fresh
+	// deployment.
+	userLimit := flag.Int("user-limit", 16, "fallback concurrent sessions per user when the configured limit cannot be read")
 	flag.Parse()
 	if *workspace == "" {
 		cfg, err := config.Load()
@@ -90,6 +94,16 @@ func run() error {
 	model.Observe = api.RecordLLMAttempt
 	engine := &loop.Engine{Redis: queue, Server: api, Model: model, Workspace: *workspace,
 		ServiceKey: key, RunnerID: id, UserLimit: *userLimit, Logger: logger, Tracing: tracing,
+		UserLimitFor: func(userID string) int {
+			// A failed read keeps the start-up limit: configuration must never be
+			// able to block admission, and a stale value self-corrects on the next read.
+			limit, err := api.SessionLimit(context.Background(), userID)
+			if err != nil {
+				logger.Warn("session limit lookup failed", "user_id", userID, "error", err)
+				return 0
+			}
+			return limit
+		},
 		NewTools: func(ctx context.Context, spec serverapi.RunSpec, credential serverapi.Credential, env map[string]string) (loop.Tool, error) {
 			return tools.New(ctx, spec, credential, env, api, key, *workspace)
 		},

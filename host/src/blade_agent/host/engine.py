@@ -45,7 +45,6 @@ from ._engine_helpers import (
     prepare_builtin_skill_mount,
 )
 from .network_env import NetworkEnvMonitor
-from .sandbox import SessionConcurrencyLimits
 from .worker_roles import prepare_once, sources_fingerprint
 from ._engine_memory import EngineMemoryMixin
 from ._engine_model_config import EngineModelConfigMixin
@@ -162,7 +161,6 @@ class Engine(
         self._user_profile_provider = user_profile_provider
         self._project_title_callbacks = project_title_callbacks
         self._user_profile_subject_resolver: Callable[[str], str | None] | None = None
-        self._session_concurrency_limits = SessionConcurrencyLimits()
         self._event_handler = event_handler
         self._default_model_resolver: Callable[[str], str | None] | None = None
         self._session_model_resolver: Callable[[str, str | None], str] | None = None
@@ -504,14 +502,6 @@ class Engine(
     @property
     def model(self) -> str:
         return self._config.model
-
-    @property
-    def session_concurrency_limits(self) -> SessionConcurrencyLimits:
-        return self._session_concurrency_limits
-
-    def apply_session_concurrency_limits(self, limits: SessionConcurrencyLimits) -> None:
-        """Apply BA session admission limits without changing running sandboxes."""
-        self._session_concurrency_limits = limits
 
     async def run_self_test(self) -> dict[str, Any]:
         from .self_test import run_engine_self_test

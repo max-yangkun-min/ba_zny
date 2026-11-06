@@ -67,7 +67,8 @@ func (r *runState) finishControlRecovery() (finished bool, resultErr error) {
 	// StartClaim checks the current run and log sequence again under the file
 	// lock. An already ended delivery is acknowledged without opening execution.
 	claim.Request.Kind = "recover"
-	owned, err := r.e.Redis.StartClaim(r.ctx, r.e.Workspace, r.e.RunnerID, r.e.UserLimit, claim, nil)
+	r.sessionLimit = r.e.sessionLimit(claim.Request.UserID)
+	owned, err := r.e.Redis.StartClaim(r.ctx, r.e.Workspace, r.e.RunnerID, r.sessionLimit, claim, nil)
 	if err != nil {
 		return true, &PreclaimError{Err: err}
 	}

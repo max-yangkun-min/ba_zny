@@ -54,7 +54,6 @@ func (r *runState) startWatchers() {
 }
 
 func (r *runState) startRenewal() {
-	e := r.e
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	var stopOnce sync.Once
@@ -72,8 +71,8 @@ func (r *runState) startRenewal() {
 			case <-stop:
 				return
 			case <-ticker.C:
-				_ = e.Redis.Heartbeat(r.ctx, e.RunnerID)
-				_ = r.activeHandle.Renew(r.ctx, e.UserLimit)
+				_ = r.e.Redis.Heartbeat(r.ctx, r.e.RunnerID)
+				_ = r.activeHandle.Renew(r.ctx, r.sessionLimit)
 			}
 		}
 	}()

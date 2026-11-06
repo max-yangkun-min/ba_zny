@@ -219,18 +219,35 @@ func commitToolRecords(ctx context.Context, handle *runner.RunHandle, tool Tool,
 }
 
 type Engine struct {
-	Redis         runner.Redis
-	Server        Server
-	Model         Model
-	NewTools      ToolFactory
-	Workspace     string
-	RunnerID      string
-	UserLimit     int
+	Redis     runner.Redis
+	Server    Server
+	Model     Model
+	NewTools  ToolFactory
+	Workspace string
+	RunnerID  string
+	UserLimit int
+	// UserLimitFor overrides UserLimit per user. It returns zero when the user has
+	// no configured limit, in which case UserLimit stays in effect. A read failure
+	// is reported as zero so admission degrades to the start-up value instead of
+	// blocking runs.
+	UserLimitFor  func(userID string) int
 	ToolStopGrace time.Duration
 	Logger        *slog.Logger
 	Tracing       *observability.Tracing
 	ServiceKey    []byte
 	draining      atomic.Bool
+}
+
+// sessionLimit resolves the concurrent-session limit for one user once, before
+// the lease is claimed. Callers keep the result for later renewals so that a
+// configuration change cannot revoke admission from a run that already started.
+func (e *Engine) sessionLimit(userID string) int {
+	if e.UserLimitFor != nil {
+		if limit := e.UserLimitFor(userID); limit > 0 {
+			return limit
+		}
+	}
+	return e.UserLimit
 }
 
 // PreclaimError leaves the Redis delivery pending without taking ownership.

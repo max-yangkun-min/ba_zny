@@ -754,10 +754,6 @@ def init_deps(
     )
     _runtime_model_config_store = runtime_model_config_store
     _runtime_sandbox_limits_store = RuntimeSandboxLimitsStore(user_db)
-    engine.apply_session_concurrency_limits(_runtime_sandbox_limits_store.load_limits())
-    engine._session_capacity_reader = lambda: (
-        get_runtime_sandbox_limits_store().load_limits().max_active_sessions_per_user
-    )
     _web_access_store = WebAccessSettingsStore(user_db)
     engine.apply_web_access_config(_web_access_store.load())
     _model_catalog_service = model_catalog_service

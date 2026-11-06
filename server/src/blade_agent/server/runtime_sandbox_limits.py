@@ -84,3 +84,52 @@ class RuntimeSandboxLimitsStore:
             ):
                 return validated
         raise SandboxLimitsError("会话并发设置正被其他管理员更新，请重新保存")
+
+    def load_user_limit(self, user_id: str) -> int | None:
+        """Read one user's override; None means the platform value applies."""
+        if user_id == PLATFORM_USER_ID:
+            return None
+        raw = self._user_db.get_preference(user_id, RUNTIME_SANDBOX_LIMITS_KEY)
+        parsed = self._parse_user_row(raw)
+        if parsed is None:
+            return None
+        return parsed
+
+    def save_user_limit(self, user_id: str, limit: int | None) -> int | None:
+        """Set or clear one user's override.
+
+        The stored row keeps only the session limit: retired container fields
+        are platform-wide policy and must not reappear under a user key.
+        """
+        if user_id == PLATFORM_USER_ID:
+            # The platform row shares this key; a per-user write would replace the
+            # administrator setting and drop its retired fields. Global changes go
+            # through save_limits.
+            raise SandboxLimitsError("平台配置请使用全局会话并发设置")
+        if limit is None:
+            self._user_db.delete_preference(user_id, RUNTIME_SANDBOX_LIMITS_KEY)
+            return None
+        validated = validate_limits(
+            SessionConcurrencyLimits(max_active_sessions_per_user=limit)
+        )
+        value = json.dumps(
+            {"max_active_sessions_per_user": validated.max_active_sessions_per_user},
+            ensure_ascii=False,
+        )
+        self._user_db.set_preference(user_id, RUNTIME_SANDBOX_LIMITS_KEY, value)
+        return validated.max_active_sessions_per_user
+
+    @staticmethod
+    def _parse_user_row(raw: str | None) -> int | None:
+        if raw is None:
+            return None
+        try:
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict):
+                return None
+            value = parsed.get("max_active_sessions_per_user")
+            if type(value) is not int or value < 1:
+                return None
+            return value
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None

@@ -24,6 +24,7 @@ type Client struct {
 	key       []byte
 	http      *http.Client
 	pool      *workerPool
+	limits    *sessionLimits
 }
 
 type StatusError struct {
@@ -42,7 +43,7 @@ func New(baseURL string, key []byte) (*Client, error) {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	return &Client{baseURL: strings.TrimRight(baseURL, "/"), key: append([]byte(nil), key...),
+	return &Client{baseURL: strings.TrimRight(baseURL, "/"), key: append([]byte(nil), key...), limits: &sessionLimits{},
 		http: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}}}, nil

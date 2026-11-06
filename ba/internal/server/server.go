@@ -1375,6 +1375,7 @@ func Run(args []string) error {
 	runtime.registerInternal(runnerMux)
 	registerRunnerModelChoice(runnerMux, database, driver == sessions.PostgreSQL)
 	registerRunnerSessionAccess(runnerMux, database, driver == sessions.PostgreSQL)
+	registerRunnerSessionLimit(runnerMux, userSettingsStore)
 	dispatcher := &queueDispatcher{business: queueBusiness, history: readRoot, prepare: runnerQuery.PrepareQueueInput, queue: runnerQueue, key: serviceKey, ready: maintenanceDriver.ready}
 	maintenanceDriver.dispatch = dispatcher.run
 	maintenanceDriver.Start(ctx)

@@ -36,7 +36,7 @@ export function SandboxLimitsPanel() {
     onSuccess: (data) => {
       setDraft({ max_active_sessions_per_user: data.max_active_sessions_per_user })
       void queryClient.invalidateQueries({ queryKey: queryKeys.computers.sandboxLimits })
-      toast.success("已保存，会话上限对后续启动立即生效")
+      toast.success("已保存，新上限对之后开始的会话生效")
     },
     onError: (error: Error) => toast.error(error.message || "保存失败"),
   })
