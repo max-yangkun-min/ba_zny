@@ -20,6 +20,7 @@ import { ConnectorsDirectory } from './connectors.js';
 import { PositionBlueprintRepo } from './position-blueprints.js';
 import { RuntimeService } from './runtime.js';
 import { WorkbenchAgents } from './workbench-agents.js';
+import { WorkbenchChat } from './workbench-chat.js';
 import { TeamsDirectory } from './teams.js';
 import { renderConfirmationPage, renderPointConfirmationPage } from './external-page.js';
 
@@ -44,6 +45,7 @@ export async function createApp(config = loadConfig()) {
   positions.init();
   const runtime = new RuntimeService(store, blueprints, config.baUrl);
   const agents = new WorkbenchAgents(store, config, blueprints, runtime);
+  const workbenchChat = new WorkbenchChat(store, config, blueprints, runtime, (itemId, text) => agents.notify(itemId, text));
   const teams = new TeamsDirectory(store, config);
   void agents.resumeActive().then(count => { if (count) console.log('[workbench] resumed task agents', count); }).catch(error => console.error('[workbench] resume agents failed', error));
   const patrolTimer = setInterval(() => {
@@ -163,7 +165,7 @@ export async function createApp(config = loadConfig()) {
   await app.register(fastifyTRPCPlugin, {
     prefix: '/api/trpc',
     trpcOptions: {
-      router: createRouter(store, blueprints, builder, external, org, skills, integrations, knowledge, connectors, positions, runtime, agents, teams),
+      router: createRouter(store, blueprints, builder, external, org, skills, integrations, knowledge, connectors, positions, runtime, agents, workbenchChat, teams),
       createContext: ({ req }: CreateFastifyContextOptions) => ({
         store,
         blueprints,
@@ -171,7 +173,13 @@ export async function createApp(config = loadConfig()) {
         external,
         org,
         integrations,
-        skills,
+        knowledge,
+        connectors,
+        positions,
+        runtime,
+        agents,
+        chat: workbenchChat,
+        teams,
         memberId: store.authenticate(req.cookies.oa_session),
       }),
       onError: ({ error }: { error: { code: string; message: string } }) => {

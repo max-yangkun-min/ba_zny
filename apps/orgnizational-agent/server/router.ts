@@ -12,6 +12,7 @@ import type { ConnectorsDirectory } from './connectors.js';
 import type { PositionBlueprintRepo } from './position-blueprints.js';
 import type { RuntimeService } from './runtime.js';
 import type { WorkbenchAgents } from './workbench-agents.js';
+import type { WorkbenchChat } from './workbench-chat.js';
 import type { TeamsDirectory } from './teams.js';
 import type { Blueprint } from '../shared/blueprint.js';
 
@@ -28,6 +29,7 @@ export interface Context {
   positions: PositionBlueprintRepo;
   runtime: RuntimeService;
   agents: WorkbenchAgents;
+  chat: WorkbenchChat;
   teams: TeamsDirectory;
   memberId?: string;
 }
@@ -94,7 +96,7 @@ const positionInput = z.object({
   memberTags: z.array(z.object({ memberId: z.string().min(1), tags: z.array(z.string().trim().min(1).max(40)).max(20) })).max(500).default([]),
 });
 
-export function createRouter(store: Store, blueprints: BlueprintRepo, builder: BuilderService, external: ExternalConfirmations, org: OrgDirectory, skills: SkillsDirectory, integrations: WorkbenchIntegrations, knowledge: KnowledgeDirectory, connectors: ConnectorsDirectory, positions: PositionBlueprintRepo, runtime: RuntimeService, agents: WorkbenchAgents, teams: TeamsDirectory) {
+export function createRouter(store: Store, blueprints: BlueprintRepo, builder: BuilderService, external: ExternalConfirmations, org: OrgDirectory, skills: SkillsDirectory, integrations: WorkbenchIntegrations, knowledge: KnowledgeDirectory, connectors: ConnectorsDirectory, positions: PositionBlueprintRepo, runtime: RuntimeService, agents: WorkbenchAgents, chat: WorkbenchChat, teams: TeamsDirectory) {
   return t.router({
     me: t.procedure.query(({ ctx }) => (ctx.memberId ? store.member(ctx.memberId) ?? null : null)),
     member: authed.query(({ ctx }) => store.member(ctx.memberId!)),
@@ -288,6 +290,27 @@ export function createRouter(store: Store, blueprints: BlueprintRepo, builder: B
         blueprint.assignees = input.assignees;
         blueprint.memberCount = input.assignees.length;
         return blueprints.publish(input.id, blueprint, ctx.memberId!);
+      }),
+      chat: t.router({
+        history: authed.input(z.object({ workbenchId: z.string().min(1) })).query(({ ctx, input }) => {
+          assertCanView(ctx, input.workbenchId);
+          return chat.history(input.workbenchId, ctx.memberId);
+        }),
+        send: authed.input(z.object({ workbenchId: z.string().min(1), content: z.string().trim().min(1).max(4000) })).mutation(({ ctx, input }) => {
+          assertCanView(ctx, input.workbenchId);
+          return chat.send(input.workbenchId, ctx.memberId, input.content);
+        }),
+        answer: authed.input(z.object({
+          workbenchId: z.string().min(1),
+          toolCallId: z.string().min(1),
+          selections: z.record(z.string(), z.array(z.number().int().min(0)).max(20)),
+          custom: z.record(z.string(), z.string().max(4000)),
+        })).mutation(({ ctx, input }) => {
+          assertCanView(ctx, input.workbenchId);
+          const selections = Object.fromEntries(Object.entries(input.selections).map(([key, value]) => [Number(key), value]));
+          const custom = Object.fromEntries(Object.entries(input.custom).map(([key, value]) => [Number(key), value]));
+          return chat.answer(input.workbenchId, ctx.memberId, input.toolCallId, { selections, custom });
+        }),
       }),
     }),
     builder: t.router({

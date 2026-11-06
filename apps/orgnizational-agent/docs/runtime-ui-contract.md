@@ -229,6 +229,19 @@ Mod 只读 `props`，通过 `onOpen` 打开事项详情；不要在 Mod 内直�
 
 所有有事项的运行页默认使用 `fullPage`：Mod 通过 `ModPageHeader` 渲染标题、统计和页面头部，主题覆盖整个内容区。页面头部有 `board/list/jira/text/icons/simple/matrix/calendar/andon` 等版式，标题字号和统计形态按 Mod 区分。页面右上角的视图切换、新建任务、查看流程由 WorkbenchOverview 统一浮层提供。Mod 变体通过独立 id 注册，例如 `text` 与 `text-2`。
 
+## 5.1 工作台对话
+
+运行页底部有一个工作台级 BA 对话输入框。它使用当前登录成员自己的 BA token，工具通过 `blade-rpc://workbench-chat-<workbenchId>-<memberId>` 暴露：
+
+- `workbench_overview`：工作台阶段和未完成事项；
+- `workbench_list_tasks`：按关键词/卡点筛选；
+- `workbench_read_task`：读取单条任务、卡点和产物元数据；
+- `workbench_update_task`：只改优先级、截止时间、标签；
+- `workbench_confirm_own_task`：只确认 `pending.kind=self` 且分配给当前成员的事项；
+- `workbench_set_view`：返回 UI 切换动作，由前端切到对应 Mod。
+
+工具不暴露阶段推进、外部确认、负责人修改或结构编辑。外部确认点会直接拒绝，不能通过对话绕过。
+
 ## 6. 主题与字号契约
 
 主题只负责**配色**，结构与布局由 Mod 自己负责。字号独立于主题，用户可以单独调整。

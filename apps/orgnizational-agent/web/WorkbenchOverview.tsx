@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api';
 import { MOD_FONT_SCALES, MOD_THEMES, WORKBENCH_MODS, modSurfaceStyle } from './mods';
@@ -59,11 +61,52 @@ function AttentionWizard({ attention, pending, onAnswer }: {
   );
 }
 
+interface ChatQuestionData { questions: { question: string; options: { label: string; description?: string }[]; multiSelect?: boolean }[] }
+
+function ChatQuestionCard({ question, pending, onAnswer }: { question: { toolCallId: string; data: ChatQuestionData }; pending: boolean; onAnswer: (toolCallId: string, selections: Record<number, number[]>, custom: Record<number, string>) => void }) {
+  const [selections, setSelections] = useState<Record<number, number[]>>({});
+  const [custom, setCustom] = useState<Record<number, string>>({});
+  const complete = question.data.questions.every((_, index) => (selections[index] ?? []).length > 0 || Boolean(custom[index]?.trim()));
+  return (
+    <div className="wb-chat-question">
+      {question.data.questions.map((item, index) => (
+        <div className="wb-chat-question-item" key={index}>
+          <p>{item.question}</p>
+          <div className="wb-chat-options">
+            {item.options.map((option, optionIndex) => {
+              const picked = (selections[index] ?? []).includes(optionIndex);
+              return <button type="button" className={picked ? 'picked' : ''} key={optionIndex} onClick={() => setSelections(state => {
+                const selected = state[index] ?? [];
+                return { ...state, [index]: item.multiSelect ? (selected.includes(optionIndex) ? selected.filter(value => value !== optionIndex) : [...selected, optionIndex]) : [optionIndex] };
+              })}><b>{option.label}</b>{option.description ? <span>{option.description}</span> : null}</button>;
+            })}
+          </div>
+          <input value={custom[index] ?? ''} onChange={event => setCustom(state => ({ ...state, [index]: event.target.value }))} placeholder="补充说明（可选）" />
+        </div>
+      ))}
+      <button className="wb-chat-answer" type="button" disabled={!complete || pending} onClick={() => onAnswer(question.toolCallId, selections, custom)}>{pending ? '提交中…' : '提交回答'}</button>
+    </div>
+  );
+}
+
 export function WorkbenchOverview({ id, name, onBack }: { id: string; name: string; onBack: () => void }) {
   const queryClient = useQueryClient();
   const workbench = useQuery({ queryKey: ['workbench', 'mine', id], queryFn: () => api.workbench.getMine.query({ id }) });
   const runtime = useQuery({ queryKey: ['runtime', id], queryFn: () => api.runtime.list.query({ workbenchId: id }), refetchInterval: 2500 });
-  const org = useQuery({ queryKey: ['org', 'members'], queryFn: () => api.org.members.query({}) });
+  const org = useQuery({ queryKey: ['org', 'members'], queryFn: () => api.org.members.query({}) });  const chat = useQuery({ queryKey: ['workbench-chat', id], queryFn: () => api.workbench.chat.history.query({ workbenchId: id }), refetchInterval: 2000, retry: false });
+  const [chatInput, setChatInput] = useState('');
+  const [chatOpen, setChatOpen] = useState(false);
+  const sendChat = useMutation({
+    mutationFn: (content: string) => api.workbench.chat.send.mutate({ workbenchId: id, content }),
+    onSuccess: () => { setChatInput(''); setChatOpen(true); void queryClient.invalidateQueries({ queryKey: ['workbench-chat', id] }); },
+    onError: (reason: unknown) => setError(reason instanceof Error ? reason.message : '助手消息发送失败'),
+  });
+  const answerChat = useMutation({
+    mutationFn: (input: { toolCallId: string; selections: Record<number, number[]>; custom: Record<number, string> }) => api.workbench.chat.answer.mutate({ workbenchId: id, ...input }),
+    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['workbench-chat', id] }); },
+    onError: (reason: unknown) => setError(reason instanceof Error ? reason.message : '回答提交失败'),
+  });
+
   const [activeId, setActiveId] = useState<string | null>(null);
   const artifacts = useQuery({ queryKey: ['runtime', 'artifacts', id, activeId], queryFn: () => api.runtime.artifacts.query({ workbenchId: id, itemId: activeId! }), enabled: Boolean(activeId) });
   const [view, setView] = useState<'all' | 'self' | 'agent' | 'external' | 'completed'>('all');
@@ -110,6 +153,12 @@ export function WorkbenchOverview({ id, name, onBack }: { id: string; name: stri
     localStorage.setItem(`oa-theme:${id}`, nextTheme);
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   };
+  useEffect(() => {
+    const action = chat.data?.action;
+    if (!action || action.type !== 'set_view') return;
+    chooseMod(action.viewId);
+    queryClient.setQueryData(['workbench-chat', id], (previous: typeof chat.data) => previous ? { ...previous, action: null } : previous);
+  }, [chat.data?.action, id, queryClient]);
   const picker = (
     <div className="mod-picker">
       <button type="button" className="mod-picker-trigger" aria-haspopup="menu" title={`视图：${currentMod.name}${availableThemes.length ? ` · ${MOD_THEMES.find(theme => theme.id === modTheme)?.name ?? ''}` : ''}`}>
@@ -452,6 +501,24 @@ export function WorkbenchOverview({ id, name, onBack }: { id: string; name: stri
           </div>
         </div>
       ) : null}
+
+      <div className={`wb-chat-dock${chatOpen ? ' open' : ''}`}>
+        {chatOpen ? (
+          <div className="wb-chat-panel">
+            <div className="wb-chat-head"><b>工作台助手</b><button type="button" onClick={() => setChatOpen(false)} aria-label="收起">×</button></div>
+            <div className="wb-chat-messages">
+              {chat.data?.messages.length ? chat.data.messages.slice(-8).map((message, index) => <div className={`wb-chat-message ${message.role}`} key={index}>{message.role === 'assistant' ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown> : message.content}</div>) : <div className="wb-chat-empty">可以直接问：本周有哪些任务卡住？帮我把今天到期的任务列出来。也可以说“切到协同矩阵”。</div>}
+              {sendChat.isPending ? <div className="wb-chat-message assistant pending">助手正在处理…</div> : null}
+              {chat.data?.question ? <ChatQuestionCard key={chat.data.question.toolCallId} question={{ toolCallId: chat.data.question.toolCallId, data: chat.data.question.data as ChatQuestionData }} pending={answerChat.isPending} onAnswer={(toolCallId, selections, custom) => answerChat.mutate({ toolCallId, selections, custom })} /> : null}
+            </div>
+          </div>
+        ) : null}
+        <form className="wb-composer" onSubmit={event => { event.preventDefault(); const content = chatInput.trim(); if (content && !sendChat.isPending) sendChat.mutate(content); }}>
+          <span className="wb-composer-icon">✦</span>
+          <input value={chatInput} onChange={event => setChatInput(event.target.value)} onFocus={() => setChatOpen(true)} placeholder="交给助手一件事，或问问工作台…" aria-label="工作台助手输入" />
+          <button type="submit" disabled={!chatInput.trim() || sendChat.isPending}>{sendChat.isPending ? '处理中…' : '交给助手'}</button>
+        </form>
+      </div>
       </main>
     </div>
   );
