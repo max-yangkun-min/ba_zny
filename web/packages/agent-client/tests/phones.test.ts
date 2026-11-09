@@ -5,10 +5,9 @@ function phone(overrides: Partial<PhoneDevice> = {}): PhoneDevice {
   return {
     id: "pmd_1",
     label: "Pixel 8",
-    serial: "SN-1",
+    machine_id: "SN-1",
     created_at: "2026-10-23T12:00:00+00:00",
     online: true,
-    adb_online: true,
     enabled: false,
     ...overrides,
   }

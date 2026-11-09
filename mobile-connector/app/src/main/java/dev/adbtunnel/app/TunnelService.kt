@@ -12,6 +12,9 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
+import dev.adbtunnel.app.adb.AdbExecutor
+import dev.adbtunnel.app.adb.CommandBridge
+import dev.adbtunnel.app.daemon.DaemonBridge
 
 /**
  * Foreground service that keeps the Go tunnel alive.
@@ -46,7 +49,6 @@ class TunnelService : android.app.Service() {
         private const val EXTRA_SERIAL = "serial"
         private const val EXTRA_MODEL = "model"
         private const val EXTRA_ANDROID = "android_version"
-        private const val EXTRA_PORT = "port"
 
         fun start(
             ctx: Context,
@@ -55,7 +57,6 @@ class TunnelService : android.app.Service() {
             serial: String,
             model: String,
             androidVersion: String,
-            port: Int,
         ) {
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putString(EXTRA_HUB, hubUrl)
@@ -63,7 +64,6 @@ class TunnelService : android.app.Service() {
                 .putString(EXTRA_SERIAL, serial)
                 .putString(EXTRA_MODEL, model)
                 .putString(EXTRA_ANDROID, androidVersion)
-                .putInt(EXTRA_PORT, port)
                 .putBoolean("enabled", true)
                 .apply()
 
@@ -73,7 +73,6 @@ class TunnelService : android.app.Service() {
                 putExtra(EXTRA_SERIAL, serial)
                 putExtra(EXTRA_MODEL, model)
                 putExtra(EXTRA_ANDROID, androidVersion)
-                putExtra(EXTRA_PORT, port)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(i)
@@ -115,6 +114,9 @@ class TunnelService : android.app.Service() {
     private var ticker: Runnable? = null
     private var lastNotified = ""
 
+    /** 命令执行器：进程级单例，启动隧道前注入 Go 侧。 */
+    private var adbExecutor: AdbExecutor? = null
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         val hubUrl = intent?.getStringExtra(EXTRA_HUB)
@@ -132,23 +134,25 @@ class TunnelService : android.app.Service() {
         val androidVersion = intent?.getStringExtra(EXTRA_ANDROID)
             ?: prefs.getString(EXTRA_ANDROID, Build.VERSION.RELEASE)
             ?: Build.VERSION.RELEASE
-        val port = intent?.getIntExtra(EXTRA_PORT, 0)?.takeIf { it > 0 }
-            ?: prefs.getInt(EXTRA_PORT, 5555)
 
         createChannel()
         startForeground(NOTIF_ID, buildNotification("连接中 · ${hostOf(hubUrl)}"))
-
-        // A restart after the process was killed arrives with a null intent and
-        // a fresh (not running) Go state, so this must always be attempted.
-        if (mobile.Mobile.running()) {
-            this@TunnelService.startWatching()
-            return START_STICKY
-        }
         try {
-            mobile.Mobile.start(hubUrl, secret, serial, model, model, androidVersion, port.toLong())
+            // 手机 = daemon 节点：注入执行器（命令走 PRoot，文件走 rootfs），连 /ws/daemon。
+            // 不再走 remote-adb 的 adb/无线调试通道。
+            mobile.Mobile.setDaemonExecutor(DaemonBridge(applicationContext))
+            val daemonBackend = daemonOriginOf(hubUrl)
+            if (daemonBackend != null) {
+                mobile.Mobile.startDaemon(daemonBackend, secret, serial, model ?: Build.MODEL)
+            }
         } catch (e: Exception) {
-            // "already running" is benign; anything else means the tunnel is
-            // down and the user needs to see it.
+            // 服务重启/重复启动时 daemon 已在跑（重连循环活跃），StartDaemon 会抛
+            // "already running"——那是良性状态，不是错误，不能走到 stopSelf 把健康
+            // 的 daemon 一并停掉。只有真正的启动失败才停服务。
+            if (e.message?.contains("already running") == true) {
+                this@TunnelService.startWatching()
+                return START_STICKY
+            }
             notify("启动失败: ${e.message}")
             stopSelf()
             return START_NOT_STICKY
@@ -173,8 +177,8 @@ class TunnelService : android.app.Service() {
         if (ticker != null) return
         val r = object : Runnable {
             override fun run() {
-                val up = mobile.Mobile.connected()
-                val text = if (up) "隧道已连接" else "正在重连…"
+                val up = mobile.Mobile.daemonConnected()
+                val text = if (up) "已连接" else "正在重连…"
                 if (text != lastNotified) {
                     lastNotified = text
                     notify(text)
@@ -191,6 +195,24 @@ class TunnelService : android.app.Service() {
         .removePrefix("wss://")
         .removePrefix("ws://")
         .substringBefore("/")
+
+    /** 把隧道 hub URL（.../api/mobile/hub）归一成 daemon 的 backend origin（scheme://host）。 */
+    private fun daemonOriginOf(url: String): String? {
+        val t = url.trim().trimEnd('/')
+        if (t.isEmpty()) return null
+        val schemeEnd = t.indexOf("://")
+        if (schemeEnd < 0) return null
+        val scheme = when {
+            t.startsWith("https://") -> "wss"
+            t.startsWith("http://") -> "ws"
+            t.startsWith("wss://") -> "wss"
+            t.startsWith("ws://") -> "ws"
+            else -> return null
+        }
+        val rest = t.substring(schemeEnd + 3)
+        val host = rest.substringBefore('/')
+        return "$scheme://$host"
+    }
 
     private fun notify(text: String) {
         val nm = getSystemService(NotificationManager::class.java)
@@ -229,6 +251,7 @@ class TunnelService : android.app.Service() {
         ticker?.let { handler.removeCallbacks(it) }
         ticker = null
         mobile.Mobile.stop()
+        mobile.Mobile.stopDaemon()
         super.onDestroy()
     }
 }

@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>设计文档：remote-mobile（手机作为 blade 远程执行端点）</title>
+<style>
+  :root {
+    --bg: #1e1f24;
+    --panel: #282a31;
+    --border: #3a3d46;
+    --text: #e6e7ea;
+    --muted: #9aa0ab;
+    --accent: #6cb2eb;
+    --ok: #5cb87a;
+    --warn: #e6a23c;
+    --err: #e06c6c;
+    --mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.7 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  .wrap { max-width: 920px; margin: 0 auto; padding: 40px 24px 80px; }
+  header { border-bottom: 1px solid var(--border); padding-bottom: 24px; margin-bottom: 32px; }
+  h1 { font-size: 28px; margin: 0 0 8px; }
+  .subtitle { color: var(--muted); font-size: 15px; }
+  .badge {
+    display: inline-block; font-size: 12px; padding: 2px 10px; border-radius: 12px;
+    border: 1px solid var(--border); color: var(--muted); margin-right: 8px;
+  }
+  .badge.deprecated { color: var(--err); border-color: var(--err); }
+  .badge.new { color: var(--accent); border-color: var(--accent); }
+  h2 {
+    font-size: 20px; margin: 40px 0 16px; padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  h3 { font-size: 16px; margin: 28px 0 10px; color: var(--accent); }
+  p { margin: 8px 0; }
+  .callout {
+    border-left: 3px solid var(--warn); background: #2a2c22;
+    padding: 12px 16px; border-radius: 0 6px 6px 0; margin: 16px 0;
+  }
+  .callout.info { border-color: var(--accent); background: #222a33; }
+  .callout.danger { border-color: var(--err); background: #332328; }
+  code {
+    font-family: var(--mono); background: #202229; padding: 2px 6px;
+    border-radius: 4px; font-size: 13px; color: #d7bde2;
+  }
+  pre {
+    background: #17181d; border: 1px solid var(--border); border-radius: 8px;
+    padding: 16px; overflow-x: auto; font-family: var(--mono); font-size: 13px;
+    line-height: 1.5;
+  }
+  pre code { background: none; padding: 0; color: #c5c8d0; }
+  table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 14px; }
+  th, td { border: 1px solid var(--border); padding: 10px 12px; text-align: left; vertical-align: top; }
+  th { background: #22242b; color: var(--muted); font-weight: 600; }
+  td code { white-space: nowrap; }
+  .ok { color: var(--ok); }
+  .warn { color: var(--warn); }
+  .err { color: var(--err); }
+  ul, ol { margin: 8px 0; padding-left: 24px; }
+  li { margin: 4px 0; }
+  .arch {
+    background: #17181d; border: 1px solid var(--border); border-radius: 8px;
+    padding: 20px; font-family: var(--mono); font-size: 13px; line-height: 1.6;
+    overflow-x: auto;
+  }
+  .muted { color: var(--muted); }
+  .foot { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <span class="badge deprecated">废弃旧方案</span>
+  <span class="badge new">新方案</span>
+  <h1>设计文档：remote-mobile</h1>
+  <div class="subtitle">手机作为 blade 远程执行端点 —— 取代旧的 remote-adb / adb 透传方案</div>
+</header>
+
+<div class="callout danger">
+  <strong>本文档取代</strong> <code>docs/specs/261104-remote-adb/</code>（手机 App 翻译 adb 动词 + mDNS/TLS 配对）。
+  旧方案在「想要标准 adb 命令」和「不想配对」之间自相矛盾，并引入了 mobiled 注入这一整层复杂度，已废弃。
+</div>
+
+<h2>1. 背景与问题</h2>
+<p>目标：让<b>云端沙盒里的 AI</b> 通过命令方式操作<b>用户的手机</b>——安装 App、跑命令、看日志、传文件。</p>
+<p>此前尝试的路线及其问题：</p>
+<table>
+  <tr><th>方案</th><th>问题</th></tr>
+  <tr><td>透传 adbd（沙盒直连手机 adb 设备）</td><td>依赖无线调试 + TLS 配对，配对码易过期；还需注入 mobiled 二进制到沙盒</td></tr>
+  <tr><td>手机 App 翻译 adb 动词（remote-adb）</td><td>既要标准 adb 又要免配对，自相矛盾；mDNS/配对链路复杂易碎</td></tr>
+</table>
+<p>本方案改为：<b>把手机当成「又一台 blade ln 设备」</b>，命令 <code>exec</code> 到手机侧的 Linux 环境执行，
+需要系统权限时才按用户选择的模式（Shizuku / 真 adbd）执行。</p>
+
+<h2>2. 总体架构</h2>
+<div class="arch">
+沙盒 AI<br>
+&nbsp;&nbsp;│&nbsp;&nbsp;blade remote-mobile exec &lt;手机&gt; -- &lt;shell 命令&gt;<br>
+&nbsp;&nbsp;▼<br>
+Blade 后端（复用 daemon 路由，等同 blade ln）<br>
+&nbsp;&nbsp;│&nbsp;&nbsp;daemonrpc 协议（execute_command / read_file / list_dir / write）<br>
+&nbsp;&nbsp;▼<br>
+手机 App 内置 daemon（主动连出，serial 为槽键）<br>
+&nbsp;&nbsp;│&nbsp;&nbsp;exec shell 命令<br>
+&nbsp;&nbsp;├─ 简单 Linux 命令 → PRoot 直接执行（零 adb / 零 Shizuku）<br>
+&nbsp;&nbsp;├─ Shizuku 模式&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;→ shell uid 执行系统命令（pm/am/logcat）<br>
+&nbsp;&nbsp;└─ 真 adbd 模式&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;→ libadb 连 adbd 执行系统命令
+</div>
+
+<div class="callout info">
+  <strong>关键：</strong>「手机是否连上」=「daemon 是否连上」，与 adbd 状态<b>彻底解耦</b>，和 blade ln 完全一致。
+</div>
+
+<h2>3. 手机侧 daemon</h2>
+<h3>3.1 复用 daemonrpc 协议（等价 blade ln 电脑 daemon）</h3>
+<table>
+  <tr><th>方法</th><th>用途</th></tr>
+  <tr><td><code>execute_command</code></td><td>exec shell 命令，回 stdout/stderr/退出码</td></tr>
+  <tr><td><code>read_file</code> / <code>list_dir</code> / <code>path_info</code></td><td>文件读 / 目录 / 元信息</td></tr>
+  <tr><td><code>begin/write_file_chunk/commit/abort</code></td><td>文件写（分块）</td></tr>
+  <tr><td><code>prepare_execution</code> / <code>cancel_execution</code></td><td>执行生命周期</td></tr>
+</table>
+
+<h3>3.2 PRoot 执行环境（核心新增）</h3>
+<p>手机 App 内置一个 PRoot Linux rootfs，作为「统一执行环境」：</p>
+<ul>
+  <li><b>简单 Linux 命令</b>（ls/cat/grep/脚本/编译）：直接在 PRoot 里 <code>exec</code>，结果回传。<span class="ok">不碰 adb/Shizuku</span>。</li>
+  <li><b>文件读写</b>：PRoot 文件系统即沙盒可见的文件视野，<code>read_file</code>/<code>list_dir</code>/<code>write</code> 直接落 PRoot。</li>
+  <li>PRoot 里可装 adb 客户端（普通 Linux 程序），但那是给「真 adbd 模式」用的，不是必须。</li>
+</ul>
+
+<div class="callout danger">
+  <strong>边界（必须认清）：</strong>PRoot 是用户态 Linux，<b>不能直接操控 Android 系统</b>（装 App、截屏、注入输入都需要系统权限）。
+  所以：简单 Linux 命令 → PRoot 直接做；需要系统权限 → 走下面 3.3 的双通道。
+</div>
+
+<h3>3.3 双通道执行系统级命令</h3>
+<table>
+  <tr><th>模式</th><th>执行方式</th><th>配对负担</th></tr>
+  <tr><td>Shizuku（默认）</td><td>Shizuku 拉起 shell uid 服务，<code>Runtime.exec(shellCmd)</code></td><td class="ok">免配对，一次授权</td></tr>
+  <tr><td>真 adbd</td><td>libadb 连本机 adbd，<code>openStream("shell:&lt;cmd&gt;")</code></td><td class="warn">需先开无线调试 + 配对</td></tr>
+</table>
+<p>两条通道对上层暴露同一契约：<code>exec(shellCmd) → (stdout, stderr, exit_code)</code>。</p>
+
+<div class="callout info">
+  <strong>模式策略：</strong>默认走 Shizuku（免配对，覆盖绝大多数用户）；真 adbd 作为「高级用户可选」通道保留，
+  但配对体验也要做顺（见下方 3.4）。
+</div>
+
+<h3>3.4 配对体验设计（真 adbd 通道）</h3>
+<p>真 adbd 模式下「配对」绕不开，体验的核心矛盾是：<b>配对码是临时的（一离开设置页就过期），用户必须同时「看码 + 输码」</b>。
+解法对标 dsh-Go，让用户<b>全程不离开系统无线调试页</b>。</p>
+
+<div class="arch">
+用户点「连接」<br>
+&nbsp;&nbsp;→ 自动 mDNS 发现配对端口（1-2 秒，无感，不手抄端口）<br>
+&nbsp;&nbsp;→ 发一条悬浮通知：<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;标题「无线调试配对」<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;内容「请到 设置→开发者选项→无线调试→使用配对码配对设备 拿到 6 位码」<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;按钮1「输入配对码」（RemoteInput：下拉通知直接输码）<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;按钮2「去开启无线调试」（跳转设置页，万一还没开）<br>
+&nbsp;&nbsp;→ 用户停留在无线调试页，看到 6 位码<br>
+&nbsp;&nbsp;→ 下拉通知 → 输码 → 确定<br>
+&nbsp;&nbsp;→ App 后台自动 pair() → 结果通知「配对成功，正在连接…」→ 自动连隧道<br>
+&nbsp;&nbsp;→ 后续永远免配（AdbKeyStore 持久化 key）
+</div>
+
+<table>
+  <tr><th>体验点</th><th>做法</th><th>解决的问题</th></tr>
+  <tr><td>端口自动发现</td><td>mDNS 监听 <code>_adb-tls-pairing</code> / <code>_adb-tls-connect</code></td><td>不用手抄随机端口</td></tr>
+  <tr><td>输码在通知栏</td><td><code>RemoteInput</code>，不在 App 内弹框</td><td>不切 App，配对码不过期</td></tr>
+  <tr><td>key 持久化</td><td><code>AdbKeyStore</code> 存 RSA key + 证书</td><td>配一次，以后免配</td></tr>
+  <tr><td>结果通知反馈</td><td>配对结果用通知展示，附「回到 App」入口</td><td>不用切回 App 看结果</td></tr>
+</table>
+
+<p><b>为何不用 App 内弹框：</b>App 内弹框输码会让用户切回 App，临时配对码已经过期 → 配对失败。
+通知栏输码则让用户留在无线调试页看码，下拉通知输码，码保持有效。</p>
+
+<h2>4. 沙盒侧命令</h2>
+<h3>4.1 <code>blade remote-mobile</code> CLI（对齐 remote-computer）</h3>
+<pre><code>blade remote-mobile list                     # 有哪些手机、哪台在线
+blade remote-mobile exec &lt;手机&gt; -- &lt;命令&gt;      # 执行 shell 命令
+blade remote-mobile ls &lt;手机&gt; [路径]
+blade remote-mobile cat &lt;手机&gt; &lt;路径&gt;
+blade remote-mobile write &lt;手机&gt; &lt;路径&gt;
+blade remote-mobile push &lt;手机&gt; &lt;本地&gt; &lt;远端&gt;
+blade remote-mobile pull &lt;手机&gt; &lt;远端&gt; &lt;本地&gt;</code></pre>
+<p>命令是 shell，所以「开发测试 App」用：</p>
+<pre><code>blade remote-mobile exec -- pm install xxx.apk
+blade remote-mobile exec -- logcat
+blade remote-mobile exec -- am start -n com.example/.MainActivity</code></pre>
+
+<h3>4.2 后端路由</h3>
+<p>复用 blade ln 的 daemon 路由（按 serial 找到对应 daemon 连接，转发 daemonrpc）。手机 daemon 连上后就是「又一台 ln 设备」，后端无需区分手机/电脑。</p>
+
+<h2>5. 命令对照表（shell 命令 vs 曾经的 adb）</h2>
+<table>
+  <tr><th>需求</th><th>shell 命令（本方案）</th><th>等价 adb 命令（已放弃）</th></tr>
+  <tr><td>安装 App</td><td><code>pm install xxx.apk</code></td><td><code>adb install xxx.apk</code></td></tr>
+  <tr><td>卸载 App</td><td><code>pm uninstall pkg</code></td><td><code>adb uninstall pkg</code></td></tr>
+  <tr><td>启动 App</td><td><code>am start -n ...</code></td><td><code>adb shell am start ...</code></td></tr>
+  <tr><td>看日志</td><td><code>logcat</code></td><td><code>adb logcat</code></td></tr>
+  <tr><td>传文件</td><td><code>cp</code> / <code>push/pull</code>（daemon）</td><td><code>adb push/pull</code></td></tr>
+  <tr><td>跑 shell</td><td><code>ls</code>/<code>cat</code>/<code>脚本</code>（PRoot）</td><td><code>adb shell</code></td></tr>
+</table>
+
+<h2>6. 移除 mobiled</h2>
+<ul>
+  <li>不再注入 <code>blade-mobiled</code> 二进制到沙盒。</li>
+  <li>手机能力完全由手机 App daemon + PRoot 承载。</li>
+  <li>沙盒侧仅保留 <code>blade remote-mobile</code> CLI + daemon 路由。</li>
+</ul>
+
+<h2>7. 关键决策与取舍</h2>
+<table>
+  <tr><th>决策</th><th>理由</th></tr>
+  <tr><td>放弃标准 adb 协议</td><td>shell 命令（pm/am/logcat）全覆盖需求，且让 Shizuku 免配对成为主路径</td></tr>
+  <tr><td>PRoot 做统一执行环境</td><td>「简单 Linux 操作」走零权限路径，只有真需要系统权限才走 Shizuku/adbd</td></tr>
+  <tr><td>手机连上 = daemon 连上</td><td>消除 adbd touch 状态，「在线」判断与 blade ln 一致</td></tr>
+  <tr><td>复用 blade ln 全套</td><td>daemon 协议、CLI、后端路由、文件 push/pull 照搬，不新造</td></tr>
+</table>
+
+<h2>8. 任务拆解</h2>
+<h3>阶段 0：PRoot rootfs 与执行环境</h3>
+<ul>
+  <li>T0.1 确定 PRoot rootfs 来源（Termux / 自建最小）/ 拉起方式</li>
+  <li>T0.2 App 内集成 PRoot，能 exec 简单命令（ls/cat）回传</li>
+  <li>T0.3 PRoot 内文件读写映射到 daemon 文件视野</li>
+</ul>
+<h3>阶段 1：手机 daemon 接入（对齐 blade ln）</h3>
+<ul>
+  <li>T1.1 手机 daemon 复用 daemonrpc，主动连后端并注册（serial 槽键）</li>
+  <li>T1.2 execute_command 落到 PRoot exec，文件读写落到 PRoot 文件</li>
+  <li>T1.3 「连上」= daemon 连接，与 adbd 解耦</li>
+</ul>
+<h3>阶段 2：双通道执行系统级命令</h3>
+<ul>
+  <li>T2.1 Shizuku 模式：shell uid exec 系统命令（pm/am/logcat）</li>
+  <li>T2.2 真 adbd 模式：libadb openStream("shell:...")</li>
+  <li>T2.3 统一契约 exec(shellCmd)</li>
+  <li>T2.4 UI 提供 Shizuku/真 adbd 模式选择</li>
+</ul>
+<h3>阶段 3：沙盒侧 CLI 与后端路由</h3>
+<ul>
+  <li>T3.1 blade remote-mobile CLI</li>
+  <li>T3.2 后端复用 daemon 路由</li>
+  <li>T3.3 移除 mobiled 注入</li>
+</ul>
+<h3>阶段 4：联调与验收</h3>
+<ul>
+  <li>T4.1 exec -- ls（PRoot 直接，无 adb）</li>
+  <li>T4.2 Shizuku 模式 exec -- pm install / logcat</li>
+  <li>T4.3 真 adbd 模式 exec -- pm install</li>
+  <li>T4.4 文件 push/pull 往返</li>
+</ul>
+
+<h2>9. 非目标（明确不做）</h2>
+<ul>
+  <li>不做标准 adb 协议透传（<code>adb install</code> 原样不可用，改用 <code>pm install</code>）。</li>
+  <li>不做 dsh-Go 式屏幕操控引擎（虚拟屏/控件树/输入注入）。</li>
+  <li>第一版不做画面推流/截屏（后续按需再议）。</li>
+  <li>不做 mobiled 注入、不做 mDNS/TLS 配对那一套旧 remote-adb 逻辑。</li>
+</ul>
+
+<div class="foot">
+  设计文档 · remote-mobile · 取代旧 remote-adb 方案<br>
+  对应 markdown：<code>docs/specs/261104-remote-mobile/{requirements,design,tasks}.md</code>
+</div>
+
+</div>
+</body>
+</html>

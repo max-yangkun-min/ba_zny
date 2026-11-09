@@ -20,11 +20,8 @@ from ._builtin_skill_push import (
     push_builtin_skills_if_needed,
 )
 from .browser_state import BrowserdDormant, BrowserdEndpoint
-from .mobiled import MobiledDormant, MobiledEndpoint
-from .component_assets import resolve_mobiled_binary  # noqa: F401  (phone tests patch this resolver)
-from .blocking_io import sandbox_support_to_thread
 from .component_assets import normalize_port_bindings
-from ._grpc_mobiled import GrpcMobiledController
+from .blocking_io import sandbox_support_to_thread
 from ._grpc_background import GrpcBackgroundController
 from ._grpc_cli_assets import ensure_sandbox_cli_assets
 from ._grpc_assets import prepare_optional
@@ -40,16 +37,6 @@ _SANDBOX_ROOT = "/root"
 # POSIX 环境变量名规则。校验后交给 Docker Exec 的原生 Env 参数，避免把令牌
 # 拼进 shell 命令文本并暴露在进程参数中。
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-
-
-def _mobiled_host_port_of(resp: object) -> int:
-    """Read ``mobiled_host_port`` off the BSS response.
-
-    The field is owned by blade-sandbox-service and may not be present in the
-    generated bindings yet; reading it defensively lets this side ship before the
-    service rolls out, with phone preview unavailable rather than broken.
-    """
-    return int(getattr(resp, "mobiled_host_port", 0) or 0)
 
 
 def _capability_transport_of(resp: object) -> str:
@@ -80,7 +67,6 @@ class SandboxServiceProvider:
         user_id: str,
         sandbox_user_id: str | None = None,
         port_bindings_resolver: Callable[[], Sequence[object]] | None = None,
-        adb_keypair_resolver: Callable[[], tuple[str, str] | None] | None = None,
         image_tag: str = "",
         sandbox_type: str = "",
         temporary_task_id: str = "",
@@ -116,9 +102,6 @@ class SandboxServiceProvider:
         self._workspace_ready_path: str | None = None
         self._ensure_lock = asyncio.Lock()
         self._runtime_architecture: str | None = None
-        self._mobiled_host_port: int = 0
-        self._adb_keypair_resolver = adb_keypair_resolver
-        self._mobiled = GrpcMobiledController(self)
         self._deps = GrpcDepsController(self)
         self._background = GrpcBackgroundController(self)
 
@@ -145,25 +128,6 @@ class SandboxServiceProvider:
     @property
     def id(self) -> str:
         return self._container_id or f"blade-sandbox-pending-{self._user_id}"
-
-    @property
-    def mobiled_host_port(self) -> int:
-        return self._mobiled_host_port
-
-    def _adb_keypair(self) -> tuple[str, str] | None:
-        """沙盒 adb 对手机认证用的密钥对，由调用方（engine）注入。
-
-        沙盒是实现不了这件事的：它不知道是哪个用户，也就不该自己攒一把 key。
-        没注入就返回 None，_grpc_mobiled 会跳过下发、让 adb 自己生成临时的一把。
-        """
-        resolved = getattr(self, "_adb_keypair_resolver", None)
-        if resolved is None:
-            return None
-        try:
-            return resolved()
-        except Exception:  # noqa: BLE001 - 拿不到 key 不该阻断沙盒启动
-            logger.warning("读取 adb 密钥对失败，跳过下发", exc_info=True)
-            return None
 
     @property
     def root(self) -> Path:
@@ -257,31 +221,23 @@ class SandboxServiceProvider:
             changed = container_id != previous_id or force
             if not changed:
                 await self._ensure_workspace(container_id)
-                if target_type == "default":
-                    await self._mobiled.ensure_alive(
-                        container_id, sandbox_type=target_type, force=force
-                    )
                 self._container_ids[target_type] = container_id
                 if target_type == "default":
                     self._container_id = container_id
-                    self._mobiled_host_port = _mobiled_host_port_of(resp)
                 return container_id
             try:
                 self._workspace_ready_path = None
                 await self._ensure_workspace(container_id)
                 await prepare_optional("business CLIs", lambda: ensure_sandbox_cli_assets(self, container_id))
-                await self._mobiled.ensure(container_id, sandbox_type=target_type)
             except Exception:
                 self._container_ids.pop(target_type, None)
                 if target_type == "default":
                     self._container_id = None
-                    self._mobiled_host_port = 0
                 self._workspace_ready_path = None
                 raise
             self._container_ids[target_type] = container_id
             if target_type == "default":
                 self._container_id = container_id
-                self._mobiled_host_port = _mobiled_host_port_of(resp)
             return container_id
 
     async def publish_assets(self) -> None:
@@ -337,18 +293,6 @@ class SandboxServiceProvider:
             raise BrowserdDormant()
         _capability_transport_of(state)
         return BrowserdEndpoint(container_id=state.container_id)
-
-    async def resolve_mobiled_endpoint(self) -> MobiledEndpoint | None:
-        """Resolve the phone tunnel service of a running sandbox, without waking it."""
-        state = await self._lookup_container()
-        if state is None or state.status != "running":
-            raise MobiledDormant()
-        # 端口从 lookup 的返回值取，跟 browserd 一样。self._mobiled_host_port 只在
-        # EnsureRunning 发现容器换代时才更新，复用已有容器的路径上永远是 0——
-        # 用它会让"沙盒一直在跑"变成"手机隧道端口未发布"。
-        return await self._mobiled.resolve_endpoint(
-            state.container_id, _mobiled_host_port_of(state)
-        )
 
     async def probe_existing_container(
         self,

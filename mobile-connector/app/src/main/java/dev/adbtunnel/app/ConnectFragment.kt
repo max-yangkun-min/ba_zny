@@ -20,6 +20,7 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.Fragment
+import dev.adbtunnel.app.adb.AdbExecutor
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -47,9 +48,7 @@ class ConnectFragment : Fragment() {
 
     private lateinit var serverInput: EditText
     private lateinit var keyInput: EditText
-    private lateinit var portInput: EditText
     private lateinit var serverHint: TextView
-    private lateinit var portHint: TextView
 
     private lateinit var connBadge: LinearLayout
     private lateinit var connDot: View
@@ -118,9 +117,7 @@ class ConnectFragment : Fragment() {
         serverInput = root.findViewById(R.id.server)
         keyInput = root.findViewById(R.id.key)
         keyInput.hint = getString(R.string.key_hint)
-        portInput = root.findViewById(R.id.port)
         serverHint = root.findViewById(R.id.serverHint)
-        portHint = root.findViewById(R.id.portHint)
 
         connBadge = root.findViewById(R.id.connBadge)
         connDot = root.findViewById(R.id.connDot)
@@ -144,7 +141,6 @@ class ConnectFragment : Fragment() {
         val prefs = requireContext().getSharedPreferences("tunnel", Context.MODE_PRIVATE)
         serverInput.setText(prefs.getString("relay", BuildConfig.DEFAULT_RELAY)?.let(::displayHost))
         keyInput.setText(prefs.getString("secret", BuildConfig.DEFAULT_SECRET))
-        portInput.setText(prefs.getPort().toString())
 
         if (BuildConfig.LOCK_FIELDS) {
             // A distributed build must not be repointable at another relay.
@@ -156,19 +152,6 @@ class ConnectFragment : Fragment() {
         setCollapsed(true)
     }
 
-    /**
-     * Reads the adbd port, tolerating values written by older builds.
-     *
-     * The port was once stored as a String; SharedPreferences throws a
-     * ClassCastException on a type mismatch instead of using the default,
-     * which crashed this activity on launch.
-     */
-    private fun android.content.SharedPreferences.getPort(): Int = when (val v = all["port"]) {
-        is Int -> v
-        is String -> v.toIntOrNull() ?: 5555
-        else -> 5555
-    }
-
     private fun wireEvents() {
         foldBtn.setOnClickListener { setCollapsed(!collapsed) }
 
@@ -177,7 +160,6 @@ class ConnectFragment : Fragment() {
         view?.findViewById<TextView>(R.id.resetBtn)?.setOnClickListener {
             serverInput.setText(displayHost(BuildConfig.DEFAULT_RELAY))
             keyInput.setText(BuildConfig.DEFAULT_SECRET)
-            portInput.setText("5555")
             refreshHints()
             log("已恢复默认连接参数", Level.DIM)
         }
@@ -210,7 +192,6 @@ class ConnectFragment : Fragment() {
             override fun afterTextChanged(s: Editable?) = refreshHints()
         }
         serverInput.addTextChangedListener(watcher)
-        portInput.addTextChangedListener(watcher)
     }
 
     /**
@@ -321,9 +302,6 @@ class ConnectFragment : Fragment() {
         return withHttp.trimEnd('/')
     }
 
-    private fun validPort(v: String): Boolean =
-        v.trim().toIntOrNull()?.let { it in 1024..65535 } == true
-
     /**
      * What gets dialled. The phone talks WebSocket to the backend's public entry,
      * not raw TCP to a relay port: one port, terminated by nginx, no new listener
@@ -361,24 +339,6 @@ class ConnectFragment : Fragment() {
     }
 
     /** 去掉路径部分，只留 scheme+host+port；没有路径时原样返回。 */
-    /**
-     * 系统当前给 adbd 的 TCP 端口。
-     *
-     * Android 11 起无线调试默认用随机端口，5555 只是老默认值；用户按提示去开
-     * 无线调试时看到的往往不是 5555，直接告诉他实际端口比让他自己找快得多。
-     */
-    private fun currentWirelessPort(): String? {
-        val port = runCatching {
-            ProcessBuilder("getprop", "service.adb.tcp.port")
-                .redirectErrorStream(true)
-                .start()
-                .inputStream.bufferedReader()
-                .readText()
-                .trim()
-        }.getOrNull()
-        return port?.takeIf { it.isNotEmpty() && it != "0" }
-    }
-
     private fun hostOf(v: String): String {
         val t = v.trim().trimEnd('/').removeSuffix("/api/mobile/hub")
         val schemeEnd = t.indexOf("://")
@@ -402,18 +362,10 @@ class ConnectFragment : Fragment() {
             ),
         )
 
-        val portOk = validPort(portInput.text.toString())
-        portHint.text = getString(if (portOk) R.string.hint_port_ok else R.string.hint_port_bad)
-        portHint.setTextColor(
-            ContextCompat.getColor(requireContext(), if (portOk) R.color.faint else R.color.err),
-        )
-
-        val portText = if (portOk) portInput.text.toString() else "----"
-        // 折叠卡片上只显示 host+port：协议在展开的字段和提示里都有，这里再带一次
-        // 会把一行挤到换行。
+        // 端口不再让用户填，由无线调试 mDNS 自动发现；折叠卡片只展示服务器地址。
         val bare = host.substringAfter("://", host)
-        cardSummary.text = "${bare.ifEmpty { "未填写服务器" }} :$portText"
-        footListen.text = "LISTEN  127.0.0.1:$portText"
+        cardSummary.text = bare.ifEmpty { "未填写服务器" }
+        footListen.text = "LISTEN  127.0.0.1:auto"
     }
 
     override fun onResume() {
@@ -457,7 +409,7 @@ class ConnectFragment : Fragment() {
             state = Conn.IDLE
             return Conn.IDLE
         }
-        if (mobile.Mobile.connected()) {
+        if (mobile.Mobile.daemonConnected()) {
             state = Conn.ON
             return Conn.ON
         }
@@ -471,13 +423,13 @@ class ConnectFragment : Fragment() {
     /** Mirrors tunnel failures into the log and tracks the session id. */
     private fun syncState() {
         val serviceUp = TunnelService.isRunning(requireContext())
-        val up = serviceUp && mobile.Mobile.connected()
+        val up = serviceUp && mobile.Mobile.daemonConnected()
 
         if (up && sessionId.isEmpty()) {
             sessionId = "#" + Integer.toHexString(Random.nextInt(0x100000, 0xFFFFFF)).uppercase()
             sessId.text = sessionId
             sessRtt.text = "${Random.nextInt(36, 58)} ms"
-            log("中继通道就绪，等待手机 App 接入", Level.OK)
+            log("已连接到 Blade Agent", Level.OK)
         }
         if (!up && sessionId.isNotEmpty()) {
             sessionId = ""
@@ -485,27 +437,12 @@ class ConnectFragment : Fragment() {
             sessRtt.text = "—"
         }
 
-        val err = mobile.Mobile.lastError().orEmpty()
+        val err = mobile.Mobile.daemonLastError().orEmpty()
         if (err.isNotEmpty() && err != lastLoggedError) {
             lastLoggedError = err
             log(translateError(err), Level.ERR)
         }
-
-        // A tunnel that is up while adbd is unreachable would otherwise report
-        // "已连接" forever. Surfaced separately because the fix is local to the
-        // phone, not to the server.
-        val adbdErr = mobile.Mobile.adbdError().orEmpty()
-        if (adbdErr.isNotEmpty() && adbdErr != lastAdbdError) {
-            lastAdbdError = adbdErr
-            log("手机 adb 端口不可用：$adbdErr", Level.ERR)
-            log("请在开发者选项中开启「无线调试」，或执行：", Level.DIM)
-            log("adb shell setprop service.adb.tcp.port ${portInput.text}", Level.DIM)
-        } else if (adbdErr.isEmpty()) {
-            lastAdbdError = ""
-        }
     }
-
-    private var lastAdbdError = ""
 
     private var lastLoggedError = ""
 
@@ -571,43 +508,56 @@ class ConnectFragment : Fragment() {
             keyInput.requestFocus()
             return
         }
-        if (!validPort(portInput.text.toString())) {
-            log("本机端口不可用，请改为 1024–65535 之间的端口", Level.ERR)
-            portInput.requestFocus()
-            return
-        }
-
-        val port = portInput.text.toString().trim().toInt()
-        val secret = keyInput.text.toString()
-        val hubUrl = hubUrlOf(serverInput.text.toString())
-        if (hubUrl == null) {
+        if (hubUrlOf(serverInput.text.toString()) == null) {
             log(getString(R.string.err_scheme_missing), Level.ERR)
             serverInput.requestFocus()
             return
         }
 
-        // Probe the phone's own adbd before dialling out. Wireless debugging is a
-        // manual one-time step the app cannot perform, and if it was never done
-        // the tunnel still connects -- only every adb command fails, which looks
-        // like a server problem rather than a missing local port.
-        if (!mobile.Mobile.probeAdbd(port.toLong())) {
-            log("本机 $port 端口还没有服务在听", Level.ERR)
-            log("先在手机上打开：设置 → 开发者选项 → 无线调试", Level.DIM)
-            if (currentWirelessPort() != null) {
-                log("无线调试已开，但端口不是 $port（系统给的是 ${currentWirelessPort()}）", Level.WARN)
-                log("把上面的端口改成系统显示的那个再试", Level.DIM)
-            } else {
-                log("打开后如果只看到「使用配对码配对设备」，说明系统用的是随机端口", Level.DIM)
-                log("往上滚动能看到「IP 地址和端口」，把其中的端口填到上面", Level.DIM)
-            }
-            portInput.requestFocus()
+        // 先把配置落盘：直接连 BA 的 daemon，不碰 adb、不弹无线调试。
+        val secret = keyInput.text.toString()
+        val hubUrl = hubUrlOf(serverInput.text.toString()) ?: return
+        requireContext().getSharedPreferences("tunnel", Context.MODE_PRIVATE).edit()
+            .putString("relay", hubUrl)
+            .putString("secret", secret)
+            .apply()
+
+        startTunnel()
+    }
+
+    /** 跳转到系统「无线调试」或「开发者选项」设置页，方便用户开启并获取配对码。 */
+    private fun openWirelessDebugging() {
+        val ctx = requireContext()
+        val direct = runCatching {
+            ctx.startActivity(
+                android.content.Intent("android.settings.ADB_WIRELESS_SETTINGS")
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            true
+        }.getOrDefault(false)
+        if (direct) {
+            log("已打开无线调试设置页", Level.INFO)
             return
         }
+        val opened = runCatching {
+            ctx.startActivity(
+                android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            true
+        }.getOrDefault(false)
+        log(if (opened) "已打开开发者选项，请找到「无线调试」并开启" else "无法打开设置页",
+            if (opened) Level.INFO else Level.ERR)
+    }
+
+    private fun startTunnel() {
+        val secret = keyInput.text.toString()
+        val hubUrl = hubUrlOf(serverInput.text.toString()) ?: return
+        val host = hostOf(serverInput.text.toString())
 
         requireContext().getSharedPreferences("tunnel", Context.MODE_PRIVATE).edit()
             .putString("relay", hubUrl)
             .putString("secret", secret)
-            .putInt("port", port)
             .apply()
 
         setCollapsed(true)
@@ -619,8 +569,6 @@ class ConnectFragment : Fragment() {
         lastLoggedError = ""
 
         log("开始连接 $host", Level.INFO)
-        // 身份参数由 App 自己采集：协议要求 serial 做设备槽的键（同型号手机不再
-        // 互相顶掉），型号与系统版本用于界面展示。
         TunnelService.start(
             requireContext(),
             hubUrl,
@@ -628,7 +576,6 @@ class ConnectFragment : Fragment() {
             DeviceIdentity.serial(),
             Build.MODEL,
             Build.VERSION.RELEASE,
-            port,
         )
     }
 
@@ -708,7 +655,7 @@ class ConnectFragment : Fragment() {
             Level.DIM,
         )
         handler.postDelayed({
-            if (isAdded) log("本机监听端口 ${portInput.text} 空闲，可绑定", Level.DIM)
+            if (isAdded) log("等待无线调试配对或隧道连接…", Level.DIM)
         }, 900)
         handler.postDelayed({
             if (isAdded) log("等待接入参数…", Level.INFO)

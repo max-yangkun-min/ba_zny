@@ -1,7 +1,6 @@
 go 1.26.0
 
 use (
-	./mobiled
 	./ba
 	./browserd
 	./builtin/clis/blade-cli

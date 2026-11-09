@@ -23,7 +23,6 @@ class BootReceiver : BroadcastReceiver() {
         // nothing to restore.
         val hubUrl = prefs.getString("relay", null) ?: return
         val secret = prefs.getString("secret", "") ?: ""
-        val port = prefs.getInt("port", 5555)
 
         TunnelService.start(
             ctx,
@@ -32,7 +31,6 @@ class BootReceiver : BroadcastReceiver() {
             DeviceIdentity.serial(),
             android.os.Build.MODEL,
             android.os.Build.VERSION.RELEASE,
-            port,
         )
     }
 }

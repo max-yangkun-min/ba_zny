@@ -158,19 +158,6 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
 
 
 class EngineRuntimeMixin:
-    #: 由 server 层注入：user_id -> (私钥 PEM, 公钥 base64)。None 表示不提供。
-    _adb_keypair_provider: Callable[[str], tuple[str, str] | None] | None = None
-
-    def set_adb_keypair_provider(
-        self, provider: Callable[[str], tuple[str, str] | None]
-    ) -> None:
-        """注入 adb 密钥对的来源。
-
-        host 层只负责把它写进沙盒；密钥属于用户、存在 server 的偏好表里，
-        所以由 server 在启动时注入，而不是 host 反向依赖 server。
-        """
-        self._adb_keypair_provider = provider
-
     def set_sandbox_subject_resolver(
         self, resolver: Callable[[str], str | None]
     ) -> None:
@@ -333,20 +320,6 @@ class EngineRuntimeMixin:
                 "用户主目录挂载方式已变化，请重新获取沙盒后重试"
             )
 
-    def _adb_keypair_resolver(self, user_id: str):
-        """给沙盒下发 adb 密钥用的取数器。
-
-        实现由 server 层通过 ``set_adb_keypair_provider`` 注入：host 不认识
-        ``phone_devices`` 那张表，直接 import server 会把两层颠倒过来。
-
-        延迟到真正需要时才取：沙盒路径上绝大多数请求跟手机无关，没必要为一次
-        EnsureRunning 去查偏好表。
-        """
-        provider = self._adb_keypair_provider
-        if provider is None:
-            return None
-        return lambda: provider(user_id)
-
     def _build_sandbox_service_provider(
         self, user_id: str, *, image: str | None = None,
         session_id: str = "",
@@ -385,7 +358,6 @@ class EngineRuntimeMixin:
             client, user_id=user_id, route=route,
             sandbox_user_id=sandbox_user_id,
             port_bindings_resolver=self._sandbox_port_bindings_resolver(user_id),
-            adb_keypair_resolver=self._adb_keypair_resolver(user_id),
             image_tag=image or "",
             session_id=session_id,
             user_home_host_path=(

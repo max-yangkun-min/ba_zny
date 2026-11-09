@@ -96,13 +96,13 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("%s: 5 秒内没有发生", what)
 }
 
-func TestTunnelCarriesHelloAndAdbdStreams(t *testing.T) {
+func TestTunnelCarriesHello(t *testing.T) {
 	tunnel := &fakeTunnel{hellos: make(chan string, 1), verdict: `{"ok":true}`}
 	server := httptest.NewServer(tunnel)
 	defer server.Close()
 
 	hubURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/mobile/hub"
-	if err := Start(hubURL, "phone-secret", "SN-1", "Pixel 8", "Pixel 8", "15", 5555); err != nil {
+	if err := Start(hubURL, "phone-secret", "SN-1", "Pixel 8", "Pixel 8", "15"); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	defer Stop()
@@ -129,7 +129,7 @@ func TestRejectedTunnelSurfacesTheReason(t *testing.T) {
 	defer server.Close()
 
 	hubURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/mobile/hub"
-	if err := Start(hubURL, "wrong", "SN-1", "Pixel", "Pixel", "15", 5555); err != nil {
+	if err := Start(hubURL, "wrong", "SN-1", "Pixel", "Pixel", "15"); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	defer Stop()

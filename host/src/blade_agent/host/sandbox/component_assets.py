@@ -34,23 +34,6 @@ def normalize_port_bindings(
     return tuple(sorted(normalized, key=lambda item: (item[1], item[0])))
 
 
-def default_mobiled_binary_path(*, build_if_missing: bool = False) -> Path | None:
-    """定位手机隧道服务二进制（mobiled/dist/blade-mobiled），过期或缺失时按需构建。
-
-    源码在仓库 mobiled/，产物通过 BSS 文件接口发布到沙盒。
-    """
-    for parent in Path(__file__).resolve().parents:
-        mobiled_dir = parent / "mobiled"
-        candidate = mobiled_dir / "dist" / "blade-mobiled"
-        if candidate.is_file() and is_linux_elf_for_current_arch(candidate):
-            if build_if_missing and blade_cli_binary_is_stale(candidate, mobiled_dir):
-                return build_default_go_binary(mobiled_dir, candidate) or candidate
-            return candidate
-        if build_if_missing and (mobiled_dir / "go.mod").is_file():
-            return build_default_go_binary(mobiled_dir, candidate)
-    return None
-
-
 def default_chrome_cli_script_path() -> Path | None:
     """定位 chrome CLI 脚本（builtin/clis/chrome-cli/chrome，Python 单文件，无需构建）。
 
@@ -58,19 +41,6 @@ def default_chrome_cli_script_path() -> Path | None:
     """
     for parent in Path(__file__).resolve().parents:
         candidate = parent / "builtin" / "clis" / "chrome-cli" / "chrome"
-        if candidate.is_file():
-            return candidate
-    return None
-
-
-def default_phone_cli_script_path() -> Path | None:
-    """定位手机设备清单脚本（builtin/clis/phone-cli/phone-devices，纯 shell）。
-
-    它是给智能体的平台自述：哪台手机属于用户、序列号是多少。真正的操作仍由
-    智能体直接 `adb -s <序列号>` 完成，这个脚本不包装 adb。
-    """
-    for parent in Path(__file__).resolve().parents:
-        candidate = parent / "builtin" / "clis" / "phone-cli" / "phone-devices"
         if candidate.is_file():
             return candidate
     return None
@@ -178,11 +148,3 @@ def is_linux_elf_for_current_arch(path: Path) -> bool:
     arch = platform.machine().lower()
     expected_machine = 183 if arch in {"aarch64", "arm64"} else 62
     return machine == expected_machine
-
-
-def resolve_mobiled_binary() -> Path | None:
-    return default_mobiled_binary_path(build_if_missing=True)
-
-
-def resolve_phone_cli_script() -> Path | None:
-    return default_phone_cli_script_path()

@@ -1,7 +1,11 @@
 package dev.adbtunnel.app
 
+import android.content.Intent
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
+import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -23,6 +27,29 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         applySystemBars()
+        // 临时调试入口：浮动按钮进入 proot 终端（验证 PRoot 底座用）。
+        addTerminalButton()
+    }
+
+    private fun addTerminalButton() {
+        val btn = TextView(this).apply {
+            text = "Proot 终端"
+            gravity = Gravity.CENTER
+            setTextColor(0xFF1E1F24.toInt())
+            setBackgroundColor(0xFF5CB87A.toInt())
+            setPadding(32, 20, 32, 20)
+        }
+        val lp = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.END,
+        ).apply {
+            setMargins(0, 0, 32, 64)
+        }
+        btn.setOnClickListener {
+            startActivity(Intent(this, ProotTerminalActivity::class.java))
+        }
+        (findViewById<View>(R.id.tabRoot) as? FrameLayout)?.addView(btn, lp)
     }
 
     /**

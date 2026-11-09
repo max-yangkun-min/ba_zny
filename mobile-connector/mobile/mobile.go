@@ -53,12 +53,22 @@ var (
 	// is closed, and only the second one needs the user to open wireless
 	// debugging.
 	adbdErr string
+	// deviceSerial 是 ro.serialno，由 Kotlin 层经 SetDeviceInfo 注入，供 devices 命令回显。
+	deviceSerial string
 	logs    []string
 )
 
 // Stringer lets Kotlin read the state line without a custom type.
 type Stringer interface {
 	String() string
+}
+
+// SetDeviceInfo 由 Kotlin 层在启动隧道前调用，注入 ro.serialno 与显示名。
+// 手机侧命令分发器的 devices 命令用这里的 serial。
+func SetDeviceInfo(serial, name string) {
+	mu.Lock()
+	deviceSerial = serial
+	mu.Unlock()
 }
 
 // Start dials the relay and keeps the tunnel alive until Stop is called.
@@ -75,7 +85,6 @@ func Start(
 	name string,
 	model string,
 	androidVersion string,
-	adbdPort int,
 ) error {
 	mu.Lock()
 	if running {
@@ -101,7 +110,7 @@ func Start(
 			Name:           name,
 			Model:          model,
 			AndroidVersion: androidVersion,
-		}, fmt.Sprintf("127.0.0.1:%d", adbdPort))
+		})
 	}()
 	return nil
 }
@@ -220,12 +229,12 @@ func appendLog(s string) {
 }
 
 // runLoop reconnects forever, mirroring relay-tunnel/agent.go.
-func runLoop(ctx context.Context, hubURL string, h hello, target string) {
+func runLoop(ctx context.Context, hubURL string, h hello) {
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := dialOnce(ctx, hubURL, h, target); err != nil {
+		if err := dialOnce(ctx, hubURL, h); err != nil {
 			setConnected(false)
 			setLastErr(err.Error())
 			appendLog("dial failed: " + err.Error())
@@ -238,7 +247,7 @@ func runLoop(ctx context.Context, hubURL string, h hello, target string) {
 	}
 }
 
-func dialOnce(ctx context.Context, hubURL string, h hello, target string) error {
+func dialOnce(ctx context.Context, hubURL string, h hello) error {
 	// The tunnel entry is the backend's public WebSocket, not a raw relay port:
 	// one entry terminated by nginx, nothing new to publish.
 	conn, err := dialWebSocket(ctx, hubURL, h.Secret)
@@ -269,12 +278,26 @@ func dialOnce(ctx context.Context, hubURL string, h hello, target string) error 
 	defer sess.Close()
 
 	var loopback net.Dialer
+	_ = loopback // adbd 透传已废弃，loopback 仅保留占位
 	for {
-		adbStream, err := sess.AcceptStream()
+		stream, err := sess.AcceptStream()
 		if err != nil {
 			return fmt.Errorf("accept stream: %w", err)
 		}
-		go serveStream(ctx, adbStream, target, loopback)
+		isCommand, rest, perr := peekCommandType(stream)
+		if perr != nil {
+			_ = stream.Close()
+			continue
+		}
+		if isCommand {
+			go func(reader io.Reader) {
+				defer stream.Close()
+				dispatchCommand(reader, stream)
+			}(rest)
+			continue
+		}
+		// adbd 透传已废弃：非命令流直接关闭，不再桥接 adbd。
+		_ = stream.Close()
 	}
 }
 
@@ -282,8 +305,15 @@ func dialOnce(ctx context.Context, hubURL string, h hello, target string) error 
 //
 // A new dial per stream is required: adb treats each TCP connection to adbd as
 // a separate transport, and sharing one would merge unrelated adb sessions.
-func serveStream(ctx context.Context, stream *smux.Stream, target string, d net.Dialer) {
+// [prefix] is any byte already read off the stream during command-vs-adbd
+// discrimination (nil for a fresh stream); it is replayed before the stream bytes.
+func serveStream(ctx context.Context, stream *smux.Stream, prefix io.Reader, target string, d net.Dialer) {
 	defer stream.Close()
+
+	var src io.Reader = stream
+	if prefix != nil {
+		src = io.MultiReader(prefix, stream)
+	}
 
 	local, err := d.DialContext(ctx, "tcp", target)
 	if err != nil {
@@ -297,7 +327,7 @@ func serveStream(ctx context.Context, stream *smux.Stream, target string, d net.
 	defer local.Close()
 
 	done := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(local, stream); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(local, src); done <- struct{}{} }()
 	go func() { _, _ = io.Copy(stream, local); done <- struct{}{} }()
 	<-done
 }

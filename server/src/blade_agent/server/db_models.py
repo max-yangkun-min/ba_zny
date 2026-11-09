@@ -76,41 +76,6 @@ class SessionComputerRow(Base):
     updated_at = sa.Column(sa.Text, nullable=False)
 
 
-class PhoneDeviceRow(Base):
-    """用户接进来的手机。
-
-    ``serial`` 是设备身份（``ro.serialno``），不是显示名：原型按机型认设备，
-    两台同型号手机接入时后一台会把前一台顶掉。``label`` 只给人看，同名时追加
-    序号，允许重复。
-
-    ``session_id`` 直接挂在设备上而不是另起关联表：一台手机同一时刻只服务一个
-    会话（adb 是容器里同一个设备，画面也只有一个当前设备），多对多只会造出
-    「同一台手机被两个会话抢」这种无意义状态。
-
-    接入密钥是**用户级**的（``user_preferences`` 的 ``phone.key``），不在这里：
-    作废一次密钥不需要遍历设备，设备也不会因为换钥匙而失去身份。
-    """
-
-    __tablename__ = "phone_devices"
-    __table_args__ = (
-        sa.UniqueConstraint("user_id", "serial", name="uq_phone_devices_user_serial"),
-        sa.Index("idx_phone_devices_user", "user_id"),
-        sa.Index("idx_phone_devices_session", "session_id"),
-    )
-
-    id = sa.Column(sa.Text, primary_key=True)
-    user_id = sa.Column(sa.Text, nullable=False)
-    serial = sa.Column(sa.Text, nullable=False)
-    label = sa.Column(sa.Text, nullable=False)
-    model = sa.Column(sa.Text, nullable=True)
-    android_version = sa.Column(sa.Text, nullable=True)
-    #: 已启用它的会话；NULL 表示当前没有被任何会话使用。
-    session_id = sa.Column(sa.Text, nullable=True)
-    enabled_at = sa.Column(sa.Text, nullable=True)
-    created_at = sa.Column(sa.Text, nullable=False)
-    last_seen_at = sa.Column(sa.Text, nullable=True)
-
-
 class OAuthAccount(Base):
     __tablename__ = "oauth_accounts"
     __table_args__ = (

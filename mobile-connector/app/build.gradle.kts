@@ -58,6 +58,14 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
 
+    packaging {
+        // proot 的 .so 必须解压到 nativeLibraryDir 才能真正作为可执行 elf 跑；
+        // 默认的 APK 内打包（extractNativeLibs=false）会让 libproot.so 以载体形式存在，无法直接 exec。
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -81,4 +89,12 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.3.4")
     implementation("androidx.camera:camera-view:1.3.4")
     implementation("com.google.mlkit:barcode-scanning:17.2.0")
+
+    // remote-adb：ADB 配对与客户端（真 adb 执行通道）。与 dsh-Go 同一套依赖。
+    implementation("com.github.MuntashirAkon:libadb-android:3.1.1") // Apache-2.0 选项；拉入 spake2-android (LGPL-3.0)
+    implementation("org.conscrypt:conscrypt-android:2.8.0")         // Apache-2.0：libadb TLS/配对
+    implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")         // MIT：自签名 adb 客户端证书
+
+    // rootfs tar.gz 解压（ProotInstaller）。
+    implementation("org.apache.commons:commons-compress:1.26.2")
 }

@@ -83,6 +83,47 @@ func (c *wsConn) write(kind byte, payload []byte) error {
 	return err
 }
 
+// writeText sends one text frame carrying a UTF-8 JSON payload.
+//
+// The daemon protocol (/ws/daemon) is text-message based (server receive_text /
+// send_json), unlike the smux tunnel which is binary. This is the only reason
+// text frames exist in this file.
+func (c *wsConn) writeText(payload []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	header := make([]byte, 0, 14)
+	header = append(header, 0x81) // FIN + text
+
+	length := len(payload)
+	switch {
+	case length < 126:
+		header = append(header, byte(length)|0x80)
+	case length < 1<<16:
+		header = append(header, 126|0x80, byte(length>>8), byte(length))
+	default:
+		header = append(header, 127|0x80)
+		var size [8]byte
+		binary.BigEndian.PutUint64(size[:], uint64(length))
+		header = append(header, size[:]...)
+	}
+
+	var mask [4]byte
+	if _, err := readRandom(mask[:]); err != nil {
+		return err
+	}
+	header = append(header, mask[:]...)
+
+	frame := make([]byte, 0, len(header)+length)
+	frame = append(frame, header...)
+	frame = append(frame, payload...)
+	for i := len(header); i < len(frame); i++ {
+		frame[i] ^= mask[(i-len(header))%4]
+	}
+	_, err := c.writer.Write(frame)
+	return err
+}
+
 // read returns the next binary message's kind and payload.
 //
 // Text and control frames are handled inline: a tunnel that stopped working
@@ -108,6 +149,30 @@ func (c *wsConn) read() (byte, []byte, error) {
 			_ = c.writeControl(0x0A, payload) // pong
 		default:
 			// text / pong / continuation: nothing the tunnel needs.
+			continue
+		}
+	}
+}
+
+// readText returns the next text message's payload (the JSON daemon messages).
+//
+// The daemon protocol sends text frames only (server send_json); ping/pong are
+// handled inline, and an unexpected binary frame is skipped.
+func (c *wsConn) readText() ([]byte, error) {
+	for {
+		opcode, payload, err := c.readFrame()
+		if err != nil {
+			return nil, err
+		}
+		switch opcode {
+		case 0x1: // text
+			return payload, nil
+		case 0x8: // close
+			return nil, closeError(payload)
+		case 0x9: // ping
+			_ = c.writeControl(0x0A, payload) // pong
+		default:
+			// binary / pong / continuation: not a daemon message.
 			continue
 		}
 	}

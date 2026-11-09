@@ -271,10 +271,8 @@ function PhoneRow({
       <span className="min-w-0 flex-1 truncate text-xs" title={phone.label}>
         {phone.label}
       </span>
-      {/* 两个灯各说一件事，坏的原因不同：一个是手机没连上，一个是沙盒里
-          用不了。合成一个"离线"会让人去查网络，而问题在另一边。 */}
-      <Lamp on={phone.online} onLabel="手机已连接" offLabel="手机未连接" text="手机" />
-      <Lamp on={phone.adb_online} onLabel="沙盒 adb 可用" offLabel="沙盒 adb 不可用" text="adb" />
+      {/* 手机只有一个连接状态：daemon 连着就是在线。不再有 adb 概念。 */}
+      <Lamp on={phone.online} onLabel="手机已连接" offLabel="手机未连接" text="在线" />
       {state === "enabled" ? (
         <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
           本次对话在用

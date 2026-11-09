@@ -26,14 +26,11 @@
 
     <string name="label_server">服务器地址</string>
     <string name="label_key">接入密钥</string>
-    <string name="label_port">本机端口</string>
 
     <string name="hint_server_empty">需要填写服务器地址，含协议（http:// 或 https://）</string>
     <string name="err_scheme_missing">服务器地址要以 http:// 或 https:// 开头</string>
     <string name="hint_server">将连接 %1$s</string>
     <string name="hint_key">密钥保存在本机，不会上传。</string>
-    <string name="hint_port_ok">端口可用 · 局域网监听已开启</string>
-    <string name="hint_port_bad">端口需在 1024–65535 之间</string>
 
     <string name="btn_connect">连接</string>
     <string name="btn_cancel">取消</string>

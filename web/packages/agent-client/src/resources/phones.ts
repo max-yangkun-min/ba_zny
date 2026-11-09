@@ -1,29 +1,26 @@
 import type { BladeClient } from "../blade-client"
 
-/** 用户接进来的一台手机。 */
+/** 用户接进来的一台手机（= os=android 的 daemon 设备）。 */
 export interface PhoneDevice {
   id: string
   /** 展示名，重名时后台会追加序号；用户可以认这个。 */
   label: string
-  /** `ro.serialno`，设备身份。智能体用它指定 `adb -s`。 */
-  serial: string
-  model?: string | null
-  android_version?: string | null
+  /** daemon machine_id，即设备身份（ro.serialno）。 */
+  machine_id?: string
+  os?: string | null
+  arch?: string | null
+  hostname?: string | null
+  daemon_version?: string | null
   created_at: string
   last_seen_at?: string | null
-  /** 此刻隧道连着后台。由隧道服务实时判定，不读心跳时间。 */
+  /** 此刻 daemon 连着后端。手机只有一个连接状态，不再有 adb 概念。 */
   online: boolean
-  /**
-   * 沙盒里的 adb 此刻能不能对这台手机执行命令。
-   *
-   * 与 `online` 分开：手机连着但沙盒里没装 adb、或者 adb 认证没过，用户执行
-   * `adb shell` 照样失败，而 `online` 仍然是 true。
-   */
-  adb_online: boolean
-  /** 本次会话已启用它。与 `online` 互相独立。 */
-  enabled: boolean
-  /** 当前绑定到哪个会话；`null` 表示没有被任何会话使用。 */
+  /** 会话级兼容字段：本次会话是否启用它（账号级列表无此概念）。 */
+  enabled?: boolean
+  serial?: string
   session_id?: string | null
+  model?: string | null
+  android_version?: string | null
 }
 
 export interface PhoneList {
@@ -91,9 +88,9 @@ export function sortPhones(phones: PhoneDevice[]): PhoneDevice[] {
   })
 }
 
-/** 手机的 adb 序列号，展示时用不会太长的那一截。 */
+/** 手机的设备标识，展示时用不会太长的那一截。 */
 export function phoneSerialLabel(phone: PhoneDevice): string {
-  return phone.serial.trim()
+  return (phone.serial ?? phone.machine_id ?? phone.id ?? "").trim()
 }
 
 export class PhonesResource {

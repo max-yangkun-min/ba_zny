@@ -243,10 +243,15 @@ async def list_instances(
 ) -> DaemonListResponse:
     key = await asyncio.to_thread(store.get_key, user_id)
     instances = await asyncio.to_thread(store.list_instances, user_id)
-    online = await registry.online_ids_async([inst.id for inst in instances])
+    # 电脑列表排除手机：手机（os=android）单独走 /api/phone/devices，这里只留电脑。
+    computers = [
+        inst for inst in instances
+        if not str(inst.os or "").lower().startswith("android")
+    ]
+    online = await registry.online_ids_async([inst.id for inst in computers])
     responses = [
         await _to_response(inst, registry, online=online.get(inst.id, False))
-        for inst in instances
+        for inst in computers
     ]
     return DaemonListResponse(
         key=key if key else None,
