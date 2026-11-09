@@ -439,6 +439,46 @@ test('消息接口不含 run_end，持久结果仍能在重启及新执行期间
 });
 
 
+test('已绑定执行在连接失败或压缩期间仍按持久终态结算，不把空闲或其他执行当作完成', async () => {
+  for (const connection of ['disconnected', 'compacting']) {
+    const s = setup(); try {
+      const a = s.input('AirPods 自动连接问题');
+      s.store.run("UPDATE commands SET status='sent',payload=? WHERE id=?", JSON.stringify({ prepared: { requestId: a.requestId } }), a.commandId);
+      const pending = s.store.command('alice', s.main.id, 'instruction', { content: '后续工作' });
+      let result: LedgerEntry | null = null;
+      s.engine.blade.client = () => ({
+        sessions: { getRunResult: async (_session: string, runId: string) => {
+          assert.equal(runId, a.executionId);
+          return result;
+        } }, json: async () => [],
+      }) as unknown as BladeClient;
+      s.engine.blade.connect = async () => {
+        if (connection === 'disconnected') throw new Error('会话连接超时');
+        return {
+          getState: () => ({ status: 'completed', isStreaming: false, activeCompaction: { status: 'streaming' } }),
+          getDelivery: () => { throw new Error('已有执行身份不应再依赖投递回执'); },
+        } as unknown as AgentSession;
+      };
+      const process = async () => {
+        const work = (s.engine as unknown as { process(conversation: ConversationRow): Promise<void> }).process(s.store.conversation(s.main.id)!);
+        if (connection === 'disconnected') await assert.rejects(work, /会话连接超时/);
+        else await work;
+      };
+      await process();
+      assert.equal(s.store.ledger.activity('alice', a.activityId)!.status, 'running');
+      result = { kind: 'run_end', run_id: 'another-execution', status: 'completed' };
+      await process();
+      assert.equal(s.store.ledger.activity('alice', a.activityId)!.status, 'running');
+      result = { kind: 'run_end', run_id: a.executionId, status: 'completed', output: '回答已发布' };
+      await process(); await process();
+      assert.equal(s.store.ledger.activity('alice', a.activityId)!.status, 'succeeded');
+      assert.equal(s.store.ledger.activity('alice', a.activityId)!.markdown, '回答已发布');
+      assert.equal(s.store.ledger.run(pending)!.status, 'pending');
+      assert.equal(s.store.get<{ n: number }>('SELECT count(*) n FROM commands')!.n, 2, '结算不重发输入');
+    } finally { s.close(); }
+  }
+});
+
 test('已消费回执缺失执行身份时按持久用户输入恢复，未知归属不结算也不重发', async () => {
   const s = setup(); try {
     const commandId = s.store.command('alice', s.main.id, 'instruction', { content: '组织事件', prepared: { requestId: 'event-request' } });
@@ -502,18 +542,20 @@ test('同 run 的两次输入按请求绑定活动，晚返回的旧工具、wor
 });
 
 test('没有工具回调时先恢复所有消费关系，最终输出只结算给最后输入', async () => {
-  const s = setup(); try {
-    const a = s.input('原输入');
-    const b = s.store.command('alice', s.main.id, 'user', { content: '补充要求' });
-    s.store.ledger.prepare(b, 'last-input');
-    for (const [id, requestId] of [[a.commandId, a.requestId], [b, 'last-input']]) s.store.run("UPDATE commands SET status='sent',payload=? WHERE id=?", JSON.stringify({ prepared: { requestId } }), id);
-    s.engine.blade.client = () => ({ sessions: { getRunResult: async () => ({ kind: 'run_end', run_id: a.executionId, status: 'completed', output: '最终回复' }) }, json: async () => [] }) as any;
-    const session = { getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: a.executionId }) };
-    await (s.engine as any).settleLedger(s.store.conversation(s.main.id), session);
-    assert.equal(s.store.ledger.run(a.commandId)!.status, 'interrupted');
-    assert.equal(s.store.ledger.run(a.commandId)!.output, '');
-    assert.equal(s.store.ledger.run(b)!.output, '最终回复');
-  } finally { s.close(); }
+  for (const connected of [true, false]) {
+    const s = setup(); try {
+      const a = s.input('原输入');
+      const b = s.store.command('alice', s.main.id, 'user', { content: '补充要求' });
+      s.store.ledger.prepare(b, 'last-input');
+      for (const [id, requestId] of [[a.commandId, a.requestId], [b, 'last-input']]) s.store.run("UPDATE commands SET status='sent',payload=? WHERE id=?", JSON.stringify({ prepared: { requestId } }), id);
+      s.engine.blade.client = () => ({ sessions: { getRunResult: async () => ({ kind: 'run_end', run_id: a.executionId, status: 'completed', output: '最终回复' }) }, json: async () => [{ kind: 'message', client_request_id: 'last-input', input_run_id: a.executionId, message: { role: 'user' } }] }) as unknown as BladeClient;
+      const session = { getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: a.executionId }) };
+      await (s.engine as unknown as { settleLedger(conversation: ConversationRow, session?: unknown): Promise<void> }).settleLedger(s.store.conversation(s.main.id)!, connected ? session : undefined);
+      assert.equal(s.store.ledger.run(a.commandId)!.status, 'interrupted');
+      assert.equal(s.store.ledger.run(a.commandId)!.output, '');
+      assert.equal(s.store.ledger.run(b)!.output, '最终回复');
+    } finally { s.close(); }
+  }
 });
 
 

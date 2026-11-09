@@ -228,9 +228,12 @@ export class Engine {
       this.store.debug(conversation.owner, conversation.id, 'stopped', { taskId: task.id }); return;
     }
     if (task?.status === 'stopped') { this.questions.closeConversation(conversation.id); this.blade.releaseProvider(conversation.id); return; }
-    const session = await this.blade.connect(conversation.id);
     const directInput = (conversation.role === 'main') || !!conversation.task_id;
     let mainInput = directInput && !!this.store.get("SELECT id FROM commands WHERE conversation_id=? AND (kind='user' OR (kind='instruction' AND ?='worker')) AND status IN ('pending','uncertain') LIMIT 1", conversation.id, conversation.role);
+    // A durable execution can finish while the live connection or compaction
+    // observer is unavailable. Keep new input ahead of old result lookups.
+    if (!mainInput) await this.settleLedger(conversation);
+    const session = await this.blade.connect(conversation.id);
     // An ACK during compaction may leave a user input queued behind the restored native wait.
     if (!mainInput && conversation.role === 'main' && session.getState().status === 'waiting_for_input') {
       const accepted = this.store.get<{ payload: string }>(`SELECT c.payload FROM commands c JOIN activity_runs r ON r.command_id=c.id
@@ -244,7 +247,6 @@ export class Engine {
     if (!mainInput && (session.getState().activeCompaction || session.getState().compactionPending)) return;
     const userInput = (conversation.role === 'main') && !!this.store.get("SELECT id FROM commands WHERE conversation_id=? AND kind='user' AND status IN ('pending','uncertain') LIMIT 1", conversation.id);
     const canSteer = () => mainInput && (session.getState().isStreaming || ['running', 'waiting_for_input'].includes(session.getState().status ?? '') || !!session.getState().activeCompaction || session.getState().compactionPending);
-    if (!mainInput) await this.settleLedger(conversation, session);
     if (conversation.task_id) await this.reconcile(conversation, session, false);
     const current = this.store.conversation(conversation.id); if (!current) return;
     conversation = current;
@@ -553,16 +555,16 @@ export class Engine {
     }
     return true;
   }
-  private async settleLedger(conversation: ConversationRow, session: AgentSession) {
+  private async settleLedger(conversation: ConversationRow, session?: AgentSession) {
     if (!['main', 'worker'].includes(conversation.role) || !conversation.ba_id) return;
-    const commands = this.store.all<CommandRow>(`SELECT c.* FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE c.conversation_id=? AND c.status='sent' AND r.status IN ('pending','running','waiting_for_input','steered')`, conversation.id);
+    const commands = this.store.all<CommandRow & { execution_id: string | null }>(`SELECT c.*,r.execution_id FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE c.conversation_id=? AND c.status='sent' AND r.status IN ('pending','running','waiting_for_input','steered')`, conversation.id);
     let entries: LedgerEntry[] | undefined;
     const consumed: { command: CommandRow; executionId: string }[] = [];
     for (const command of commands) {
       const payload = JSON.parse(command.payload);
-      const delivery = payload.prepared ? await session.getDelivery(payload.prepared.requestId) : undefined;
-      let executionId = command.kind === 'answer' ? await this.questions.executionId(command) : delivery?.executionId;
-      if (!executionId && delivery?.status === 'accepted' && delivery.queueStatus === 'consumed') {
+      const delivery = !command.execution_id && payload.prepared && session ? await session.getDelivery(payload.prepared.requestId) : undefined;
+      let executionId = command.execution_id ?? (command.kind === 'answer' ? await this.questions.executionId(command) : delivery?.executionId);
+      if (!executionId && payload.prepared && (!session || delivery?.status === 'accepted' && delivery.queueStatus === 'consumed')) {
         // A late queue receipt can lose its run link after terminal release.
         // Recover only from this request's durable user input, never session idle.
         entries ??= await this.blade.client(conversation.owner).json<LedgerEntry[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id)}/messages`);
