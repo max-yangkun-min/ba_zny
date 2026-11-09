@@ -7,3 +7,4 @@ layout_type: default
 roles:
   - main
   - worker
+  - assistant

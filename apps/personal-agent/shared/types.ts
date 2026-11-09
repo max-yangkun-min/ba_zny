@@ -40,7 +40,7 @@ export interface Task {
 }
 export interface DebugEntry { id: number; conversationId: string; kind: string; data?: unknown; createdAt: string }
 export interface AssistantActivity { phase: 'idle' | 'working' | 'waiting' | 'reconnecting'; description: string; detail?: string; animation?: 'thinking' | 'working'; updatedAt: number }
-export interface Conversation { role?: 'main' | 'worker' | 'display' | 'title'; browserPreviewRevision?: number; activeExecutionId?: string | null; lastToolDescription?: string; lastToolSequence?: number; configurationError?: string; activity?: AssistantActivity; baUrl: string | null; id: string; taskId: string | null; title: string; status: string; error: string | null }
+export interface Conversation { role?: 'main' | 'worker' | 'display' | 'title' | 'assistant'; browserPreviewRevision?: number; activeExecutionId?: string | null; lastToolDescription?: string; lastToolSequence?: number; configurationError?: string; activity?: AssistantActivity; baUrl: string | null; id: string; taskId: string | null; title: string; status: string; error: string | null }
 export interface Profile { id: string; name: string; avatar: string | null; isAdmin?: boolean }
 export interface ModelSettings { model: string; reasoningLevel: NonNullable<PreparedSendOptions['reasoningLevel']> | null; thinking: boolean }
 export interface Snapshot { messages: UserMessage[]; tasks: Task[]; conversations: Conversation[]; works: WorkSummary[]; cursor: number }

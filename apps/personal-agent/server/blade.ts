@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { MANAGEMENT_DISABLED_TOOLS, DISABLED_TOOLS, type Config } from './config.js';
 import { Store, hash, type ConversationRow } from './store.js';
-import { MAIN_TOOLS, WORKER_TOOLS } from './tools.js';
+import { MAIN_TOOLS, WORKER_TOOLS, ASSISTANT_TOOLS } from './tools.js';
 
 export class BladeRuntime {
   private application: BladeApplicationClient;
@@ -82,7 +82,7 @@ export class BladeRuntime {
     let conversation = this.store.conversation(conversationId)!;
     const client = this.client(conversation.owner);
     if (!conversation.ba_id) {
-      const groupId = await this.group(conversation.owner);
+      const groupId = conversation.role === 'assistant' ? undefined : await this.group(conversation.owner);
       void this.prepareConnectorGuide(conversation);
       const created = await client.sessions.createSessionWithRequest({
         intent: `personal-agent:${conversation.id} ${conversation.title}`,
@@ -172,7 +172,7 @@ export class BladeRuntime {
     return pending;
   }
   private rulesState(conversation: ConversationRow) {
-    if (conversation.role === 'worker') return undefined;
+    if (['worker', 'assistant'].includes(conversation.role)) return undefined;
     const guide = connectorGuide(this.store, conversation.owner);
     const cached = this.guideContents.get(conversation.owner);
     const guidance = conversation.role === 'main' && guide?.available && guide.pending_id && cached?.key === this.guideKey(guide)
@@ -198,8 +198,8 @@ export class BladeRuntime {
     return files;
   }
   private settings(conversation: ConversationRow) {
-    const tools = conversation.task_id ? [...WORKER_TOOLS] : [...MAIN_TOOLS];
-    const disabledTools = (conversation.role === 'main') ? [...DISABLED_TOOLS, ...MANAGEMENT_DISABLED_TOOLS] : [...DISABLED_TOOLS, 'builtin:AskUserQuestion'];
+    const tools = conversation.role === 'assistant' ? [...ASSISTANT_TOOLS] : conversation.task_id ? [...WORKER_TOOLS] : [...MAIN_TOOLS];
+    const disabledTools = conversation.role === 'assistant' ? [...DISABLED_TOOLS] : (conversation.role === 'main') ? [...DISABLED_TOOLS, ...MANAGEMENT_DISABLED_TOOLS] : [...DISABLED_TOOLS, 'builtin:AskUserQuestion'];
     return {
       biz_role_id: conversation.role,
       memory_enabled: false,

@@ -12,12 +12,12 @@ import {createRouter} from '../server/router.js';
 import {conversationTools} from '../server/tools.js';
 import {testConfig,TEST_BA_URL,toolSource} from './support.js';
 
-function setup(){
+function setup(role: 'main'|'assistant' = 'main'){
  const directory=mkdtempSync(join(tmpdir(),'pa-feishu-recovery-'));
  const store=new Store(directory,{baUrl:TEST_BA_URL});
  for(const owner of ['alice','bob'])store.saveUser({id:owner,name:owner,avatar:null},'private-token');
  const engine=new Engine(store,testConfig({dataDir:directory}));engine.wake=()=>{};
- const conversation=store.main('alice');store.run('UPDATE conversations SET ba_id=? WHERE id=?','ba-original',conversation.id);
+ const conversation=role==='assistant'?store.createConversation('alice','小 P',null,'assistant'):store.main('alice');store.run('UPDATE conversations SET ba_id=? WHERE id=?','ba-original',conversation.id);
  const source=store.conversation(conversation.id)!;
  let view:ConnectorAuthorization={phase:'ready',connection_id:'connection',app_id:'app',enabled:true,user_authorized:false,delivery_bound:false,selected_capabilities:['docs_documents_get'],capabilities:[{id:'docs_documents_get',name:'查看文档',identity:'user',status:'user_auth_required',scopes:['docx:document:readonly'],description:'',limitations:[]}]};
  const calls:unknown[][]=[];
@@ -299,5 +299,20 @@ test('同一次组合调用相同操作和身份的不同权限要求不能覆�
   const rows=s.store.all<{capabilities:string;details:string}>('SELECT capabilities,details FROM connector_card_requirements');
   assert.equal(rows.length,2);
   for(const row of rows) assert.deepEqual(JSON.parse(row.capabilities),JSON.parse(row.details).capabilities);
+ }finally{await s.close();}
+});
+
+
+test('独立助理缺权时卡片只进入自身时间线，授权后沿原活动继续且保留连接工具',async()=>{
+ const s=setup('assistant');try{
+  const names=conversationTools(s.engine,s.source).map(t=>t.name);
+  assert.ok(names.includes('request_connector_connection'));assert.ok(names.includes('list_connectors'));
+  captureConnectorRecovery(s.engine,s.source,s.tool);
+  const messages=s.store.messages('alice',undefined,100,s.source.id);
+  assert.equal(messages.length,1);assert.equal(s.store.messages('alice').length,0);
+  s.view={...s.view,user_authorized:true,capabilities:s.view.capabilities!.map(cap=>({...cap,status:'available'}))};
+  await completeConnectorCard(s.engine,'alice',messages[0].id);
+  const command=s.store.get<{conversation_id:string;payload:string}>('SELECT * FROM commands ORDER BY rowid DESC LIMIT 1')!;
+  assert.equal(command.conversation_id,s.source.id);assert.match(command.payload,/docs_documents_get/);
  }finally{await s.close();}
 });

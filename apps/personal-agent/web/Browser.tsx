@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Globe2, X, Maximize2, Minimize2, LoaderCircle, RefreshCw, Check } from 'lucide-react';
 import type { BrowserCard as BrowserCardData } from '../shared/types';
 import { createRequestId } from './request-id';
@@ -34,7 +34,7 @@ type Tab = { id: string; title: string; url: string };
 function host(url: string) { try { return new URL(url).hostname; } catch { return '网页'; } }
 
 /** The card and panel refer to the same PA conversation and BA browser, never a new login session. */
-export function BrowserPanel({ browser, onClose, controlRef }: { browser: BrowserCardData; onClose: () => void; controlRef?: { current: { release: () => Promise<void> } | null } }) {
+export function BrowserPanel({ browser, onClose, controlRef, toolbar }: { browser: BrowserCardData; onClose: () => void; controlRef?: { current: { release: () => Promise<void> } | null }; toolbar?: ReactNode }) {
   const base = `/api/browser/${browser.conversationId}`;
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [target, setTarget] = useState(browser.tabId);
@@ -162,7 +162,7 @@ export function BrowserPanel({ browser, onClose, controlRef }: { browser: Browse
   };
   const current = tabs.find(t => t.id === target);
   return <aside className={`browser-panel ${expanded ? 'browser-expanded' : ''}`} aria-label="浏览器预览">
-    <header className="browser-panel-header"><div><strong>{browser.title}</strong><p>{manual ? '正在由你控制' : '浏览器预览'} · {current ? host(current.url) : browser.host}</p></div><button className={`browser-control ${manual ? 'controlled' : ''}`} disabled={changing || !ready} onClick={() => { void toggleControl(); }}>{changing ? <LoaderCircle size={15} className="spin" /> : manual ? <Check size={15} /> : null}{manual ? '结束控制' : '控制浏览器'}</button><button aria-label={expanded ? '还原浏览器' : '展开浏览器'} className="icon-button" onClick={() => setExpanded(!expanded)}>{expanded ? <Minimize2 size={18} /> : <Maximize2 size={18} />}</button><button className="icon-button" aria-label="关闭浏览器预览" onClick={onClose}><X size={19} /></button></header>
+    <header className="browser-panel-header"><div><strong>{browser.title}</strong><p>{manual ? '正在由你控制' : '浏览器预览'} · {current ? host(current.url) : browser.host}</p></div><button className={`browser-control ${manual ? 'controlled' : ''}`} disabled={changing || !ready} onClick={() => { void toggleControl(); }}>{changing ? <LoaderCircle size={15} className="spin" /> : manual ? <Check size={15} /> : null}{manual ? '结束控制' : '控制浏览器'}</button>{toolbar&&<div className="surface-controls">{toolbar}</div>}<button aria-label={expanded ? '还原浏览器' : '展开浏览器'} className="icon-button" onClick={() => setExpanded(!expanded)}>{expanded ? <Minimize2 size={18} /> : <Maximize2 size={18} />}</button><button className="icon-button" aria-label="关闭浏览器预览" onClick={onClose}><X size={19} /></button></header>
     <nav className="browser-tabs" aria-label="浏览器标签">{tabs.map(tab => <button key={tab.id} className={tab.id === target ? 'selected' : ''} onClick={() => { if (manualRef.current) void request(`${base}/tabs/${encodeURIComponent(tab.id)}/activate`, { method: 'POST' }).then(() => setTarget(tab.id)).catch(() => setError('标签页切换未确认，请重试')); else setTarget(tab.id); }} title={tab.title}>{host(tab.url)}</button>)}</nav>
     <div className="browser-stage" ref={stage} onPointerDown={e => pointer('down', e)} onPointerUp={e => pointer('up', e)} onPointerMove={e => { if (e.buttons) pointer('move', e); }} onPointerCancel={e => pointer('up', e)} onContextMenu={e => e.preventDefault()} onWheel={e => { if (!manualRef.current || !hasFrame) return; input({ type: 'wheel', ...point(e), deltaX: e.deltaX, deltaY: e.deltaY, modifiers: mods(e) }); }}>
       <img ref={image} alt="实时浏览器画面" draggable={false} style={{ visibility: hasFrame ? 'visible' : 'hidden' }} />

@@ -1,3 +1,4 @@
+import { Assistants } from './Assistants';
 import { AccountMenu } from './AccountMenu';
 import { EventSubscriptions } from './EventSubscriptions';
 import { ModSwitcher, ModSwitchProvider } from './ModSwitcher';
@@ -25,7 +26,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useTransition, type React
 const ModPreview = lazy(() => import('./ModPreview'));
 const ModWorkspace = lazy(() => import('./ModWorkspace'));
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { MessageCircle, Settings, ArrowUp, Plus, X, FileText, ArrowUpRight, Download, Check, Clock3, ChevronDown, LoaderCircle, Reply, Copy, PanelRight, CircleDot, Shapes, Monitor } from 'lucide-react';
+import { MessageCircle, Menu, Settings, ArrowUp, Plus, X, FileText, ArrowUpRight, Download, Check, Clock3, ChevronDown, LoaderCircle, Reply, Copy, PanelRight, CircleDot, Shapes, Monitor } from 'lucide-react';
 import { Markdown } from './Markdown';
 import { SettingsPanel } from './SettingsPanel'
 import { api, login, request, setRequestAccount } from './api';
@@ -42,7 +43,7 @@ const Artifacts = lazy(() => import('./Artifacts'));
 const AskUserQuestionCard = lazy(() => import('./AskUserQuestionCard'));
 
 type PendingSend = { id:string; payload:string; draft:Omit<SendDraft,'requestId'> };
-type SendDraft = { goalId?: string; mod?: import('../shared/mod').ModSelection; requestId: string; content: string; attachments: Attachment[]; quote: UserMessage | null };
+type SendDraft = { conversationId?:string; goalId?: string; mod?: import('../shared/mod').ModSelection; requestId: string; content: string; attachments: Attachment[]; quote: UserMessage | null };
 
 const motion = (): ScrollBehavior => window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
 function useMedia(query: string) {
@@ -82,10 +83,18 @@ function AuthenticatedApp() {
   if (profile.isPending) return <div className="loading-screen"><LoaderCircle className="spin" /><span>正在连接</span></div>;
   if (profile.error && !profile.data) return <div className="loading-screen" role="alert"><span>连接未完成，请重试</span><button className="secondary-button" disabled={profile.isFetching} onClick={() => { void profile.refetch(); }}>{profile.isFetching ? '正在连接…' : '重新连接'}</button></div>;
   if (!user) return <div className="login-screen"><div className="login-panel"><Avatar /><div className="login-eyebrow">你的个人助手</div><h1>交代一件事，<br />接着做你的事。</h1><p>消息、任务进展和文件，都会留在这里。</p><button className="login-button" disabled={logging.isPending} onClick={() => logging.mutate()}>{logging.isPending ? <LoaderCircle className="spin" size={17} /> : <ArrowUpRight size={17} />}{logging.isPending ? '等待登录' : '登录并开始'}</button>{logging.isPending && desktop && <button onClick={() => void desktop?.cancelLogin()}>取消登录</button>}{(loginError || profile.error) && <p className="error" role="alert">{loginError || '连接未完成，请刷新重试'}</p>}<small>使用 Blade 账号登录</small></div></div>;
-  return <>{offline && <div className="offline-banner" role="status">网络已断开，输入已保留。恢复网络后会重新连接。</div>}<Workspace key={user.id} user={user} /></>;
+  return <>{offline && <div className="offline-banner" role="status">网络已断开，输入已保留。恢复网络后会重新连接。</div>}<AssistantWorkspace key={user.id} user={user} /></>;
 }
 
-function Workspace({ user }: { user: Profile }) {
+function AssistantWorkspace({user}:{user:Profile}) {
+  const [assistantId,setAssistantId]=useState(()=>new URLSearchParams(location.search).get('assistant')||undefined);
+  const select=(id?:string)=>{
+    const url=new URL(location.href); if(id)url.searchParams.set('assistant',id);else url.searchParams.delete('assistant');
+    url.searchParams.delete('modPreview');history.replaceState(null,'',url.pathname+url.search+url.hash);setAssistantId(id);
+  };
+  return <Workspace key={`${user.id}:${assistantId??'main'}`} user={user} assistantId={assistantId} onSelectAssistant={select}/>;
+}
+function Workspace({ user, assistantId, onSelectAssistant }: { user: Profile; assistantId?:string; onSelectAssistant:(id?:string)=>void }) {
   setRequestAccount(user.id);
   useEffect(() => { releaseReloadedBrowserControls(); }, []);
   const client = useQueryClient();
@@ -94,8 +103,8 @@ function Workspace({ user }: { user: Profile }) {
   // HTTP API remains healthy. Poll the conversation snapshot as a fallback so
   // a completed assistant turn is still rendered without requiring a reload.
   const snapshot = useQuery({
-    queryKey: ['snapshot'],
-    queryFn: () => api.snapshot.query(),
+    queryKey: ['snapshot',assistantId??'main'],
+    queryFn: () => api.snapshot.query(assistantId?{conversationId:assistantId}:undefined),
     refetchInterval: connection === 'pending' ? false : 5000,
     refetchIntervalInBackground: Boolean(desktop?.isWindows),
   });
@@ -144,6 +153,7 @@ function Workspace({ user }: { user: Profile }) {
   const channelEvents = useQuery({ queryKey: ['channelEvents'], queryFn: () => api.channelEvents.query(), enabled: mode === 'events' });
   const [optimistic, setOptimistic] = useState<UserMessage | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [assistantsOpen,setAssistantsOpen]=useState(false);
 
   const [showSchedules,setShowSchedules] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -159,8 +169,8 @@ function Workspace({ user }: { user: Profile }) {
     };
     void scan(); return () => { cancelled = true; clearTimeout(timer); };
   }, [client]);
-  const mod = useModState(user.id);
-  const modsOpen = !!mod.selection;
+  const mod = useModState(user.id, !!assistantId);
+  const modsOpen = !assistantId && !!mod.selection;
   const modEntryRequested = modsOpen || new URLSearchParams(location.search).has('modPreview') || new URLSearchParams(location.hash.slice(1)).has('organizationInvite');
   const [fullArtifact, setFullArtifact] = useState<Attachment | null>(null);
   const modDefinitions=useQuery<Mod[]>({queryKey:['mods'],enabled:false});
@@ -224,7 +234,7 @@ function Workspace({ user }: { user: Profile }) {
   const [goalTarget, setGoalTarget] = useState<string | undefined>();
   const [files, setFiles] = useState<Attachment[]>([]);
   const [error, setError] = useState('');
-  const draftKey = `pa.modDrafts.${user.id}`;
+  const draftKey = `pa.modDrafts.${user.id}${assistantId?`:${assistantId}`:''}`;
   const drafts = useRef<Record<string, { text: string; files: Attachment[]; quote: UserMessage | null }>>({});
   const draftsLoaded = useRef(false);
   if (!draftsLoaded.current) {
@@ -290,7 +300,7 @@ function Workspace({ user }: { user: Profile }) {
   const scroll = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
   const lastSequence = useRef(0);
-  const requestKey=`pa.modRequests.${user.id}`;
+  const requestKey=`pa.modRequests.${user.id}${assistantId?`:${assistantId}`:''}`;
   const modRequests = useRef(new Map<string,PendingSend>());
   const requestsLoaded=useRef(false);
   if(!requestsLoaded.current){requestsLoaded.current=true;try{modRequests.current=new Map(JSON.parse(sessionStorage.getItem(requestKey)??localStorage.getItem(requestKey)??'[]'));}catch{/* A broken local snapshot must not block the main input. */}}
@@ -339,7 +349,7 @@ function Workspace({ user }: { user: Profile }) {
   }, [text]);
   useEffect(() => () => { viewVersion.current++; uploadController.current?.abort(); }, []);
   useEffect(() => { if (optimistic && data?.messages.some(m => m.id === optimistic.id)) setOptimistic(null); }, [data, optimistic]);
-  const selectedConversation = conversationId || data?.conversations.find(c => c.role === 'main' || !c.role && !c.taskId)?.id || '';
+  const selectedConversation = conversationId || assistantId || data?.conversations.find(c => c.role === 'main' || !c.role && !c.taskId)?.id || '';
   const selectedConversationRef = useRef(selectedConversation); selectedConversationRef.current = selectedConversation;
   const viewKey = mode === 'debug' ? `debug:${selectedConversation}` : mode;
   useLayoutEffect(() => {
@@ -385,7 +395,7 @@ function Workspace({ user }: { user: Profile }) {
         if (event.data.kind === 'rules') invalidate('rules');
         if (event.data.kind === 'push') invalidate('pushTokens');
         if (event.data.kind === 'channel') invalidate('channelEvents');
-        if (event.data.kind === 'state') { invalidate('snapshot'); invalidate('question'); invalidate('artifacts'); invalidate('workDetail'); invalidate('workDebugEntries'); invalidate('workToolDetail'); }
+        if (event.data.kind === 'state') { invalidate('assistants'); invalidate('snapshot'); invalidate('question'); invalidate('artifacts'); invalidate('workDetail'); invalidate('workDebugEntries'); invalidate('workToolDetail'); }
         if (event.data.kind === 'debug') { invalidate('debug'); invalidate('taskProgress'); invalidate('snapshot'); invalidate('workDetail'); invalidate('workDebugEntries'); invalidate('workToolDetail'); }
       },
       onConnectionStateChange: state => setConnection(state.state),
@@ -425,7 +435,7 @@ function Workspace({ user }: { user: Profile }) {
   }, [data?.messages, older, optimistic, mode, panelOpen]);
   useEffect(() => { setDebugOlder([]); setHasDebugOlder(true); setLoadingDebugOlder(false); }, [selectedConversation]);
   const send = useMutation({
-    mutationFn: async (draft: SendDraft) => api.send.mutate({ goalId: draft.goalId, mod: draft.mod, requestId: draft.requestId, content: draft.content, attachments: draft.attachments.map(file => file.id), replyTo: draft.quote?.id, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, device: await messageDevice(localDesktop.data?.device) }),
+    mutationFn: async (draft: SendDraft) => api.send.mutate({ conversationId:draft.conversationId, goalId: draft.goalId, mod: draft.mod, requestId: draft.requestId, content: draft.content, attachments: draft.attachments.map(file => file.id), replyTo: draft.quote?.id, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, device: await messageDevice(localDesktop.data?.device) }),
     onSuccess: async (_, draft) => {
       setGoalTarget(undefined);
       modRequests.current.delete(modViewKey(draft.mod)); persistRequests();
@@ -458,7 +468,7 @@ function Workspace({ user }: { user: Profile }) {
       for (const [index, file] of batch.entries()) {
         setUploadLabel(`正在上传 ${index + 1}/${batch.length} · ${file.name}`);
         const body = new FormData(); body.append('file', file);
-        const uploaded = await request<Attachment>('/api/files', { method: 'POST', body, signal: controller.signal });
+        const uploaded = await request<Attachment>(`/api/files${assistantId?`?conversationId=${encodeURIComponent(assistantId)}`:''}`, { method: 'POST', body, signal: controller.signal });
         if (version !== viewVersion.current || controller.signal.aborted) return;
         setFiles(previous => [...previous, uploaded]);
       }
@@ -467,14 +477,14 @@ function Workspace({ user }: { user: Profile }) {
   }
   function submit() {
     if (!snapshot.data || reset.isPending || send.isPending || uploading || (!text.trim() && !files.length)) return;
-    const value = { goalId: goalTarget, mod: mod.current.current, content: text, attachments: files.map(f => f.id), replyTo: quote?.id };
+    const value = { conversationId:assistantId, goalId: goalTarget, mod: assistantId?undefined:mod.current.current, content: text, attachments: files.map(f => f.id), replyTo: quote?.id };
     if (sendRequest.current) {
       const previous = JSON.parse(sendRequest.current.payload) as typeof value;
       if (modViewKey(previous.mod) === modViewKey(value.mod) && JSON.stringify({ ...previous, mod: undefined }) === JSON.stringify({ ...value, mod: undefined })) value.mod = previous.mod;
     }
     const serialized = JSON.stringify(value);
     try {
-      if (sendRequest.current?.payload !== serialized) sendRequest.current = { id: createRequestId(), payload: serialized, draft:{goalId:goalTarget,content:text,attachments:files,quote,mod:value.mod} };
+      if (sendRequest.current?.payload !== serialized) sendRequest.current = { id: createRequestId(), payload: serialized, draft:{conversationId:assistantId,goalId:goalTarget,content:text,attachments:files,quote,mod:value.mod} };
     } catch { setError('无法准备消息，请刷新页面后重试。'); return; }
     nearBottom.current = true; setMode('normal');
     setOptimistic({ id: sendRequest.current!.id, sequence: (data?.messages.at(-1)?.sequence ?? 0) + 1, role: 'user', content: text, attachments: files, replyTo: quote?.id ?? null, createdAt: new Date().toISOString(), delivery: 'pending' });
@@ -482,7 +492,7 @@ function Workspace({ user }: { user: Profile }) {
     setText(''); setFiles([]); setQuote(null); setError('');
     textarea.current?.focus();
     modRequests.current.set(modViewKey(value.mod),sendRequest.current!);persistRequests();
-    send.mutate({ goalId: sendRequest.current!.draft.goalId, requestId: sendRequest.current!.id, content: text, attachments: files, quote, mod: value.mod });
+    send.mutate({ conversationId:sendRequest.current!.draft.conversationId, goalId: sendRequest.current!.draft.goalId, requestId: sendRequest.current!.id, content: text, attachments: files, quote, mod: value.mod });
   }
   function openTask(task: Task) { setSelectedTask(task); }
   async function loadOlder() {
@@ -490,7 +500,7 @@ function Workspace({ user }: { user: Profile }) {
     const version = viewVersion.current; const anchor = scroll.current?.querySelector('.message-group'); const top = anchor?.getBoundingClientRect().top ?? 0;
     setLoadingOlder(true); setError('');
     try {
-      const page = await api.history.query({ before }); if (version !== viewVersion.current) return;
+      const page = await api.history.query({ before,conversationId:assistantId }); if (version !== viewVersion.current) return;
       setOlder(existing => [...page, ...existing]); setHasOlder(page.length === 100);
       requestAnimationFrame(() => { if (version === viewVersion.current && anchor?.isConnected && scroll.current) scroll.current.scrollTop += anchor.getBoundingClientRect().top - top; });
     } catch (e) { if (version === viewVersion.current) setError((e as Error).message); }
@@ -528,7 +538,7 @@ function Workspace({ user }: { user: Profile }) {
   const groups = new Map<string, (Task & { work?: WorkSummary })[]>();
   for (const task of activityItems) { const label = date(task.updatedAt); groups.set(label, [...(groups.get(label) ?? []), task]); }
   const activeTasks = data?.tasks.filter(t => ['queued', 'running', 'waiting'].includes(t.status)) ?? [];
-  const main = data?.conversations.find(c => c.role === 'main' || !c.role && !c.taskId);
+  const main = data?.conversations.find(c => assistantId ? c.id===assistantId : c.role === 'main' || !c.role && !c.taskId);
   const lastMessage = messages.at(-1);
   const showThinking = lastMessage?.role === 'user' && (
     lastMessage.delivery === 'pending' ||
@@ -580,11 +590,15 @@ function Workspace({ user }: { user: Profile }) {
   const computerReady = !computers.error && !localDesktop.error && localDesktop.data?.state === 'connected' && currentComputer?.online === true;
   const computerStatus = computerReady ? '已连接' : localDesktop.isPending ? '正在识别' : localDesktop.data?.state === 'connecting' ? '正在连接' : localDesktop.data?.state === 'connected' ? '正在确认连接' : '未连接';
   const customLayout=modsOpen&&!!mod.selection&&page==='chat'&&(!fullArtifact||previewInLayout);
+  const panelToolbar = !!fullArtifact&&!previewInLayout&&(!narrow||chatCollapsed) || browserOpen;
+  const drawerTrigger = <button type="button" className={`chat-drawer-trigger ${customLayout?'inline':''}`} aria-label="聊天列表" aria-expanded={assistantsOpen} onClick={()=>setAssistantsOpen(true)}><Menu size={18}/><span>聊天</span></button>;
+  const controls = <>{page === 'chat' && (!fullArtifact || !chatCollapsed || previewInLayout) && <div className="header-actions">{fullArtifact && narrow && <button type="button" aria-label="返回产物" onClick={() => setChatCollapsed(true)}><PanelRight size={19} /></button>}<ChatMenu mode={mode} onModeChange={setMode} pendingEvents={pendingEvents} baUrl={main?.baUrl} /><button className="mobile-activity" aria-expanded={showRight} aria-controls="activity-panel" aria-label="查看活动" onClick={() => setShowRight(v => !v)}><PanelRight size={19} /></button></div>}{!assistantId&&<ModSwitcher inline/>}</>;
   return <ModSwitchProvider currentId={mod.selection?.id} select={chooseMod}><LayoutProvider enabled={!!customLayout}><Suspense fallback={<div className="loading-screen" role="status">正在加载…</div>}><>
-    <div className={`platform-controls ${customLayout ? 'mod-header' : ''}`} data-theme={customLayout ? selectedMod?.config.theme : undefined}>{customLayout && <><LayoutMount name="mod-toolbar"/><LayoutMount name="mod-zoom"/></>}{page === 'chat' && (!fullArtifact || !chatCollapsed || previewInLayout) && <div className="header-actions">{fullArtifact && narrow && <button type="button" aria-label="返回产物" onClick={() => setChatCollapsed(true)}><PanelRight size={19} /></button>}<ChatMenu mode={mode} onModeChange={setMode} pendingEvents={pendingEvents} baUrl={main?.baUrl} /><button className="mobile-activity" aria-expanded={showRight} aria-controls="activity-panel" aria-label="查看活动" onClick={() => setShowRight(v => !v)}><PanelRight size={19} /></button></div>}<ModSwitcher /></div>
+    {!panelToolbar && <div className={`platform-controls ${customLayout ? 'mod-header' : ''}`} data-theme={customLayout ? selectedMod?.config.theme : undefined}>{customLayout && <>{drawerTrigger}<LayoutMount name="mod-toolbar"/><LayoutMount name="mod-zoom"/></>}{controls}</div>}
     <div className={`workspace ${browserOpen ? 'browser-open' : panelOpen ? 'panel-open' : 'panel-closed'} ${page === 'chat' && data && !messages.length ? 'empty-chat' : ''} ${fullArtifact&&!previewInLayout ? 'artifact-open' : ''} ${modsOpen && page === 'chat' ? 'mods-open' : ''} ${customLayout?'custom-layout':''}`}>
+    {page==='chat'&&!customLayout&&!browserOpen&&(!fullArtifact||!chatCollapsed)&&drawerTrigger}
     {page === 'chat' && (!fullArtifact||previewInLayout) && <LayoutSource name="status"><div className={`assistant-profile ${showRight ? 'docked' : 'floating'}`}><button className="assistant-profile-trigger" ref={activityToggle} aria-expanded={showRight} aria-label={showRight ? '收起活动面板' : '展开活动面板'} onClick={() => setShowRight(v => !v)}>
-      <Avatar state={avatarState} /><h2>我的助手</h2><div className="connection-label" role="status">{working ? <WorkingDots /> : <span className={reconnecting ? 'offline-dot' : 'online-dot'} />}<span className="assistant-action" title={statusText}>{showRight ? statusText : reconnecting ? '正在重新连接' : focused?.activity?.description || statusText}</span></div>
+      <Avatar state={avatarState} /><h2>{main?.title||'我的助手'}</h2><div className="connection-label" role="status">{working ? <WorkingDots /> : <span className={reconnecting ? 'offline-dot' : 'online-dot'} />}<span className="assistant-action" title={statusText}>{showRight ? statusText : reconnecting ? '正在重新连接' : focused?.activity?.description || statusText}</span></div>
       {otherCount > 0 && <small>另有 {otherCount} 项任务进行中</small>}
       </button>{desktop && <span className={`computer-context ${computerReady ? 'ready' : 'not-ready'}`} title={localDesktop.data?.detail || '这是当前客户端所在的电脑；可在消息中说明要操作哪台已连接电脑'}><Monitor size={12} />当前电脑：{currentComputer?.label || localDevice?.hostname || '正在识别'} · {computerStatus}{!computerReady && <button type="button" onClick={() => { void desktop!.openSettings().catch(e => setError(e.message)); }}>连接设置</button>}</span>}
     </div></LayoutSource>}
@@ -593,7 +607,7 @@ function Workspace({ user }: { user: Profile }) {
       <div className="rail-main">
         <IconButton title="聊天" active={navActive('chat')} onClick={openChat}><MessageCircle size={22} /></IconButton>
         <IconButton title="生成内容" active={navActive('artifacts')} onClick={openArtifacts}><Shapes size={22} /></IconButton>
-        <IconButton title={goalsPending ? '正在加载目标' : '目标'} active={navActive('goals')} onClick={openGoals}>{goalsPending ? <LoaderCircle className="spin" size={22} /> : <CircleDot size={22} />}</IconButton>
+        {!assistantId&&<IconButton title={goalsPending ? '正在加载目标' : '目标'} active={navActive('goals')} onClick={openGoals}>{goalsPending ? <LoaderCircle className="spin" size={22} /> : <CircleDot size={22} />}</IconButton>}
         <IconButton title="定时任务" active={navActive('schedules')} onClick={openSchedules}><Clock3 size={22} /></IconButton>
         {!!recentArtifacts.data?.items.length && <div className="rail-recent" role="group" aria-label="最近生成内容">{recentArtifacts.data.items.map(file => <RecentArtifact key={file.id} file={file} active={activeNav === 'preview' && fullArtifact?.id === file.id} onOpen={() => openArtifact(file)} />)}</div>}
         {recentArtifacts.isError && <button className="icon-button" title="重新加载最近生成内容" aria-label="重新加载最近生成内容" onClick={() => { void recentArtifacts.refetch(); }}><FileText size={20} /></button>}
@@ -604,7 +618,7 @@ function Workspace({ user }: { user: Profile }) {
       {mobileNavigation && <AccountMenu user={user} />}
       <button type="button" className={navActive('chat') ? 'active' : ''} aria-current={navActive('chat') ? 'page' : undefined} onClick={openChat}><MessageCircle aria-hidden="true" /><span>聊天</span></button>
       <button type="button" className={navActive('artifacts') ? 'active' : ''} aria-current={navActive('artifacts') ? 'page' : undefined} onClick={openArtifacts}><Shapes aria-hidden="true" /><span>生成内容</span></button>
-      <button type="button" className={navActive('goals') ? 'active' : ''} aria-current={navActive('goals') ? 'page' : undefined} onClick={openGoals}>{goalsPending ? <LoaderCircle className="spin" aria-hidden="true" /> : <CircleDot aria-hidden="true" />}<span>目标</span></button>
+      {!assistantId&&<button type="button" className={navActive('goals') ? 'active' : ''} aria-current={navActive('goals') ? 'page' : undefined} onClick={openGoals}>{goalsPending ? <LoaderCircle className="spin" aria-hidden="true" /> : <CircleDot aria-hidden="true" />}<span>目标</span></button>}
       <button type="button" className={navActive('schedules') ? 'active' : ''} aria-current={navActive('schedules') ? 'page' : undefined} onClick={openSchedules}><Clock3 aria-hidden="true" /><span>定时任务</span></button>
       <button type="button" className={navActive('settings') ? 'active' : ''} aria-current={navActive('settings') ? 'page' : undefined} onClick={openSettings}><Settings aria-hidden="true" /><span>设置</span></button>
     </nav>
@@ -651,7 +665,7 @@ function Workspace({ user }: { user: Profile }) {
       </div>
       <div className="message-jump-dock">{unread > 0 && mode === 'normal' && <button className="unread" aria-label={`下方还有 ${unread} 条消息，跳到最新消息`} onClick={() => { nearBottom.current = true; scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: motion() }); }}>{unread}条消息 <ChevronDown size={14} /></button>}</div>
       </LayoutSource><LayoutSource name="input"><div className="composer-wrap">{error && mode === 'normal' && <p className="composer-error error" role="alert">{error}</p>}{!!files.length && <div className="pending-files">{files.map(file => <div key={file.id} className={file.mime.startsWith('image/') ? 'pending-image-card' : 'pending-file-card'}>{file.mime.startsWith('image/') ? <button type="button" className="pending-image" aria-label={`预览 ${file.name}`} onClick={() => setPreview(file)}><AttachmentImage file={file} /></button> : <FileText size={14} />}{!file.mime.startsWith('image/') && <span title={file.name}>{file.name}</span>}<button type="button" className="pending-remove" aria-label={`移除 ${file.name}`} title="移除附件" onClick={() => { setFiles(previous => previous.filter(f => f.id !== file.id)); textarea.current?.focus(); }} disabled={send.isPending}><X size={13} /></button></div>)}</div>}
-        <div className="composer">{goalTarget && <div className="composer-quote"><span>关于这个目标</span><button aria-label="取消目标关联" disabled={send.isPending} onClick={() => setGoalTarget(undefined)}><X size={16} /></button></div>}{quote && <div className="composer-quote"><div><span className="quote-author">正在回复我的助手</span><p>{quote.askUserQuestion?.questions[0]?.question || quote.content || quote.confirmation?.title || '附件消息'}</p></div><button aria-label="取消引用" title="取消引用" disabled={send.isPending} onClick={() => { setQuote(null); textarea.current?.focus(); }}><X size={16} /></button></div>}<input type="file" ref={inputFile} multiple hidden onChange={e => { void upload(e.target.files); }} /><button className="attach-button" aria-label="添加附件" disabled={!data || reset.isPending || uploading || send.isPending} onClick={() => inputFile.current?.click()}>{uploading ? <LoaderCircle className="spin" size={20} /> : <Plus size={22} />}</button><textarea ref={textarea} value={text} rows={1} maxLength={64000} enterKeyHint={touch ? 'enter' : 'send'} disabled={!data || reset.isPending} readOnly={send.isPending} aria-busy={send.isPending} placeholder={quote?.askUserQuestion ? '回复这个问题，也可以选择上方选项' : '消息'} aria-label="给助手发消息" onPaste={e => {
+        <div className="composer">{goalTarget && <div className="composer-quote"><span>关于这个目标</span><button aria-label="取消目标关联" disabled={send.isPending} onClick={() => setGoalTarget(undefined)}><X size={16} /></button></div>}{quote && <div className="composer-quote"><div><span className="quote-author">正在回复我的助手</span><p>{quote.askUserQuestion?.questions[0]?.question || quote.content || quote.confirmation?.title || '附件消息'}</p></div><button aria-label="取消引用" title="取消引用" disabled={send.isPending} onClick={() => { setQuote(null); textarea.current?.focus(); }}><X size={16} /></button></div>}<input type="file" ref={inputFile} multiple hidden onChange={e => { void upload(e.target.files); }} /><button className="attach-button" aria-label="添加附件" disabled={!data || reset.isPending || uploading || send.isPending} onClick={() => inputFile.current?.click()}>{uploading ? <LoaderCircle className="spin" size={20} /> : <Plus size={22} />}</button><textarea ref={textarea} value={text} rows={1} maxLength={64000} enterKeyHint={touch ? 'enter' : 'send'} disabled={!data || reset.isPending} readOnly={send.isPending} aria-busy={send.isPending} placeholder={quote?.askUserQuestion ? '回复这个问题，也可以选择上方选项' : assistantId?`发消息给${main?.title||'助理'}`:'消息'} aria-label="给助手发消息" onPaste={e => {
           const images = Array.from(e.clipboardData.items).filter(item => item.kind === 'file' && item.type.startsWith('image/')).map(item => item.getAsFile()).filter((file): file is File => file !== null);
           if (!images.length) return;
           if (send.isPending || reset.isPending || !data) { e.preventDefault(); return; }
@@ -659,28 +673,29 @@ function Workspace({ user }: { user: Profile }) {
           if (!e.clipboardData.getData('text/plain')) e.preventDefault();
           void upload(images);
         }} onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Escape' && quote && !send.isPending) { e.preventDefault(); setQuote(null); } if (e.key === 'Enter' && !touch && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) { e.preventDefault(); submit(); } }} /><button className="send-button" aria-label="发送" disabled={!data || reset.isPending || send.isPending || uploading || (!text.trim() && !files.length)} onClick={submit}>{send.isPending ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={19} />}</button></div>
-        <div className="composer-note" role="status" title={uploadLabel}>{uploading ? uploadLabel : connection === 'connecting' ? '正在连接…' : connection === 'error' ? '连接中断，正在重连…' : mode === 'debug' ? '输入仍发送给主助手' : ''}</div>
+        <div className="composer-note" role="status" title={uploadLabel}>{uploading ? uploadLabel : connection === 'connecting' ? '正在连接…' : connection === 'error' ? '连接中断，正在重连…' : mode === 'debug' ? `输入仍发送给${assistantId ? main?.title || '助理' : '主助手'}` : ''}</div>
       </div></LayoutSource>
     </main>
     </ResizablePanel>
     <ResizableSeparator className="artifact-split-handle" aria-label="调整对话与产物宽度" hidden={!fullArtifact || chatCollapsed || narrow||previewInLayout} onDraggingChange={setResizingArtifact} />
     <ResizablePanel id="artifact" panelRef={artifactPanel} defaultSize="62%" minSize={narrow ? '0%' : '320px'} collapsible collapsedSize="0%">
-      {fullArtifact&&!previewInLayout && <FilePreview key={fullArtifact.id} file={fullArtifact} side chatCollapsed={chatCollapsed} onToggleChat={() => setChatCollapsed(value => !value)} onClose={closeArtifact} />}
+      {fullArtifact&&!previewInLayout && <FilePreview key={fullArtifact.id} file={fullArtifact} side toolbar={panelToolbar ? controls : undefined} chatCollapsed={chatCollapsed} onToggleChat={() => setChatCollapsed(value => !value)} onClose={closeArtifact} />}
     </ResizablePanel>
     </ResizablePanelGroup>
     {page === 'artifacts' && <Suspense fallback={<div className="empty"><LoaderCircle className="spin" size={24} /><p>正在加载生成内容</p></div>}><Artifacts hidden={!!fullArtifact} onOpen={openArtifact} /></Suspense>}
-    {(panelOpen||customLayout) && <LayoutSource name="activity"><aside id="activity-panel" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); closeActivity(); } }} aria-label="活动" className="right-panel open"><button ref={activityClose} className="panel-close" aria-label="关闭活动面板" onClick={closeActivity}><X size={18} /></button><div className="activity-list"><div className="activity-heading">活动<span>{activityItems.filter(t => ['queued','running','waiting'].includes(t.status)).length} 项进行中</span></div>{data?.conversations.some(c => c.status === 'running' && c.activity?.detail) && <section className="activity-live" aria-label="进行中"><h3 className="activity-day">进行中</h3>{data.conversations.filter(c => c.status === 'running' && c.activity?.detail).map(c => <div className="activity-row" key={c.id}><div className="activity-icon" aria-label="进行中"><WorkingDots /></div><div><strong>{c.taskId ? c.title : '主助手'}</strong><p title={c.activity!.detail}>{c.taskId ? '子智能体 · ' : ''}{c.activity!.detail}</p></div></div>)}</section>}{!activityItems.length && <div className="activity-empty">任务进展会留在这里。</div>}{[...groups].map(([day, tasks]) => <section key={day}><h3 className="activity-day">{day}</h3>{tasks.map(task => {
+    {(panelOpen||customLayout) && <LayoutSource name="activity"><aside id="activity-panel" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); closeActivity(); } }} aria-label="活动" className="right-panel open"><button ref={activityClose} className="panel-close" aria-label="关闭活动面板" onClick={closeActivity}><X size={18} /></button><div className="activity-list"><div className="activity-heading">活动<span>{activityItems.filter(t => ['queued','running','waiting'].includes(t.status)).length} 项进行中</span></div>{data?.conversations.some(c => c.status === 'running' && c.activity?.detail) && <section className="activity-live" aria-label="进行中"><h3 className="activity-day">进行中</h3>{data.conversations.filter(c => c.status === 'running' && c.activity?.detail).map(c => <div className="activity-row" key={c.id}><div className="activity-icon" aria-label="进行中"><WorkingDots /></div><div><strong>{c.taskId || c.role === 'assistant' ? c.title : '主助手'}</strong><p title={c.activity!.detail}>{c.taskId ? '子智能体 · ' : ''}{c.activity!.detail}</p></div></div>)}</section>}{!activityItems.length && <div className="activity-empty">任务进展会留在这里。</div>}{[...groups].map(([day, tasks]) => <section key={day}><h3 className="activity-day">{day}</h3>{tasks.map(task => {
       const conversation = activityConversation(task, data?.conversations ?? []);
       const activity = conversation?.activity;
       const description = conversation?.lastToolDescription || TASK_LABELS[task.status];
       const running = task.status === 'running' && !reconnecting && activity?.phase !== 'reconnecting';
       return <button className={`activity activity-row ${selectedTask?.id === task.id || selectedWork?.id === task.id ? 'selected' : ''}`} key={task.id} onClick={() => task.work ? setSelectedWork(task.work) : openTask(task)}><div className="activity-icon" aria-label={TASK_LABELS[task.status]} title={TASK_LABELS[task.status]}>{running ? <WorkingDots /> : task.status === 'succeeded' ? <Check size={17} /> : ['stopped', 'failed'].includes(task.status) ? <CircleDot size={16} /> : <Clock3 size={17} />}</div><div><strong className={task.work?.titlePending ? 'activity-title-pending' : undefined} title={task.work?.titlePending ? '正在整理标题' : task.title} aria-label={task.work?.titlePending ? `${task.title}，正在整理标题` : undefined}>{task.title}</strong><p title={description}>{description}</p>{task.work?.sourceMod && <p>来自 {task.work.sourceMod.name}</p>}{!!task.work?.taskIds.length && <p>已委派 {task.work.taskIds.length} 项任务</p>}<time dateTime={task.updatedAt} title={new Date(task.updatedAt).toLocaleString('zh-CN')}>{time(task.updatedAt)}</time></div></button>;
     })}</section>)}<div className="right-footer">一个会话，持续跟进。</div></div></aside></LayoutSource>}
-    {browserOpen && <BrowserPanel key={browser!.conversationId} browser={browser!} onClose={() => setBrowser(null)} />}
+    {browserOpen && <BrowserPanel key={browser!.conversationId} browser={browser!} toolbar={controls} onClose={() => setBrowser(null)} />}
     {page === 'goals' && !fullArtifact && <Goals onTask={openTask} onPreview={openArtifact} onArrange={(text, goalId) => { setGoalTarget(goalId); openChat(); setText(text); requestAnimationFrame(() => textarea.current?.focus()); }} />}
     {showSchedules && <Modal title="定时任务" wide onClose={()=>setShowSchedules(false)}><Schedules onArrange={text=>{setShowSchedules(false);setText(text);}} /></Modal>}
-    {showSettings && <Modal title="设置" wide className="settings-dialog" onClose={() => setShowSettings(false)}><SettingsPanel accountId={user.id} accountName={user.name} onError={setError} onReset={() => { setShowSettings(false); setResetError(''); setConfirmReset(true); }} onLogout={() => loggingOut.mutate()} logoutBusy={loggingOut.isPending} logoutError={loggingOut.error?.message} isAdmin={user.isAdmin} resetBusy={loggingOut.isPending || send.isPending || uploading || !main} /></Modal>}
-    {confirmReset && <Modal title="重置助手？" dismissible={!reset.isPending} onClose={() => { if (!reset.isPending) setConfirmReset(false); }}><p className="reset-description">将清空消息、附件、目标、任务、定时安排及全部执行记录，停止当前任务和后续定时触发，并重新开始对话。此操作无法撤销。</p>{resetError && <p className="error" role="alert">{resetError}</p>}<div className="reset-actions"><button className="secondary-button" data-autofocus disabled={reset.isPending} onClick={() => setConfirmReset(false)}>取消</button><button className="danger-button" disabled={reset.isPending} onClick={() => reset.mutate()}>{reset.isPending ? <><LoaderCircle className="spin" size={14} />正在重置</> : '确认重置'}</button></div></Modal>}
+    <Assistants userId={user.id} currentId={assistantId} onSelect={onSelectAssistant} open={assistantsOpen} onClose={()=>setAssistantsOpen(false)}/>
+    {showSettings && <Modal title="设置" wide className="settings-dialog" onClose={() => setShowSettings(false)}><SettingsPanel accountId={user.id} accountName={user.name} onError={setError} onReset={() => { setShowSettings(false); setResetError(''); setConfirmReset(true); }} onLogout={() => loggingOut.mutate()} logoutBusy={loggingOut.isPending} logoutError={loggingOut.error?.message} isAdmin={user.isAdmin} resetBusy={!!assistantId || loggingOut.isPending || send.isPending || uploading || !main} /></Modal>}
+    {confirmReset && <Modal title="重置助手？" dismissible={!reset.isPending} onClose={() => { if (!reset.isPending) setConfirmReset(false); }}><p className="reset-description">将清空主会话与所有助理的消息、附件、目标、任务、定时安排及全部执行记录，停止当前任务和后续定时触发，并重新开始对话。此操作无法撤销。</p>{resetError && <p className="error" role="alert">{resetError}</p>}<div className="reset-actions"><button className="secondary-button" data-autofocus disabled={reset.isPending} onClick={() => setConfirmReset(false)}>取消</button><button className="danger-button" disabled={reset.isPending} onClick={() => reset.mutate()}>{reset.isPending ? <><LoaderCircle className="spin" size={14} />正在重置</> : '确认重置'}</button></div></Modal>}
     {preview && <FilePreview key={preview.id} file={preview} onClose={() => setPreview(null)} />}
     {selectedWork && <WorkProgress key={selectedWork.id} conversations={data?.conversations ?? []} work={data?.works.find(w => w.id === selectedWork.id) ?? selectedWork} onClose={() => setSelectedWork(null)} onPreview={openArtifact} />}
     {selectedTask && <TaskProgress task={data?.tasks.find(t => t.id === selectedTask.id) ?? selectedTask} baUrl={data?.conversations.find(c => c.taskId === selectedTask.id)?.baUrl} onClose={() => setSelectedTask(null)} />}
@@ -700,7 +715,7 @@ function WorkProgress({ work, conversations, onClose, onPreview }: { work: WorkS
   return <Modal title={work.title} onClose={onClose} className="work-progress-modal" titleAction={<span className="task-progress-status">{TASK_LABELS[detail.data?.status ?? work.status]}</span>}>
     {work.sourceMod && <button type="button" className="message-mod-source" onClick={() => { onClose(); window.dispatchEvent(new CustomEvent('pa:open-mod',{detail:work.sourceMod})); }}>返回来源：{work.sourceMod.name}</button>}
     {detail.isPending ? <p role="status" className="muted">正在加载…</p> : detail.error ? <div className="empty"><p>活动详情加载失败</p><button onClick={() => void detail.refetch()}>重试</button></div> : detail.data && <div className="work-progress-grid">
-      <section className="work-steps" aria-label="工作步骤"><p className="muted">主助手</p>{steps(null)}
+      <section className="work-steps" aria-label="工作步骤"><p className="muted">{conversations.find(c => c.role === 'assistant')?.title || '主助手'}</p>{steps(null)}
         {detail.data.tasks.map((task, index) => <section key={task.id} className="work-subagent"><h4>子智能体 {String(index + 1).padStart(2, '0')}</h4><strong>{task.title}</strong><output className="work-subagent-progress">{activityConversation(task, conversations)?.lastToolDescription || TASK_LABELS[task.status]}</output><button type="button" className="work-step-button work-task-button" aria-pressed={selected?.kind === 'task' && selected.task.id === task.id} onClick={() => setSelected({ kind: 'task', task })}>查看任务</button>{steps(task.id)}</section>)}
       </section>
       <section className="work-result" aria-label="工作详情">{selected ? <><button type="button" className="work-source" onClick={() => setSelected(null)}>← 返回成果与说明</button>{selected.kind === 'task' ? <><h3>{selected.task.title}</h3><section className="markdown"><Markdown>{selected.task.instruction}</Markdown></section></> : <WorkToolDetails key={selected.step.id} activityId={work.id} step={selected.step} />}</> : <><h3>成果与说明</h3>{detail.data.files.length > 0 && <div className="work-files">{detail.data.files.map(file => <button key={file.id} onClick={() => onPreview(file)}><FileText size={22} /><span><strong>{file.name}</strong><small>{formatSize(file.size)} · 点击预览</small></span><ArrowUpRight size={15} /></button>)}</div>}<div className="markdown"><Markdown>{detail.data.markdown || '结果会在本次执行结束后显示。'}</Markdown></div></>}</section>

@@ -39,6 +39,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   if (!inFlight) { inFlight = new Map(); executions.set(engine, inFlight); }
   const tools: ProviderTool[] = [];
   function registerTool<T extends z.ZodRawShape>(name: string, definition: { description: string; inputSchema: T; annotations?: ProviderTool['annotations'] }, handler: (input: z.output<z.ZodObject<T>>, signal: AbortSignal, current: ConversationRow, context: Parameters<ProviderTool['handler']>[1]) => Promise<ProviderToolResult>) {
+    if (conversation.role === 'assistant' && !(ASSISTANT_TOOLS as readonly string[]).includes(name)) return;
     if ((conversation.role === 'main') && !(MAIN_TOOLS as readonly string[]).includes(name)) return;
     const schema = z.object(definition.inputSchema);
     tools.push({ name, description: definition.description, annotations: definition.annotations,
@@ -535,7 +536,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   // A tool registered but not named here exists, is never listed by BA, and
   // therefore fails silently — exactly how the rule tools once shipped
   // invisible. Fail loudly at request time instead of hiding the tool.
-  const allowed: readonly string[] = conversation.task_id ? WORKER_TOOLS : MAIN_TOOLS;
+  const allowed: readonly string[] = conversation.role === 'assistant' ? ASSISTANT_TOOLS : conversation.task_id ? WORKER_TOOLS : MAIN_TOOLS;
   for (const tool of tools) {
     if (!allowed.includes(tool.name)) throw new Error(`工具 ${tool.name} 未列入 ${conversation.task_id ? 'worker' : 'main'} 的 MCP 白名单`);
   }
@@ -550,5 +551,6 @@ const PUSH_TOOLS = ['list_push_endpoints', 'create_push_endpoint', 'set_push_fre
 // page, where the user sees the consequence firsthand.
 const MOD_TOOLS = ['mod_capabilities', 'mod_organizations','mod_publish','mod_install','mod_data_create','mod_data_read','mod_invoke','mod_list','mod_view_read','mod_component_read','mod_component_save','mod_create','mod_draft','mod_preview','mod_enable','mod_restore','mod_archive'] as const;
 const MANAGED_MOD_TOOLS = ['mod_list', 'mod_restore', 'mod_archive'] as const;
+export const ASSISTANT_TOOLS = ['send_user_message', ...CONNECTOR_TOOLS] as const;
 export const MAIN_TOOLS = [ 'record_activity', 'record_reflection', 'subscription_list', 'subscription_save', 'subscription_samples', 'memory_read', 'memory_replace', ...MANAGED_MOD_TOOLS, 'query_work_records', 'goal_create', 'goal_update', 'goal_check', 'goal_actions', 'goal_action_resolve', 'send_user_message', ...CONNECTOR_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_wait', 'schedule_create', 'schedule_update', 'complete_connector_guide', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
 export const WORKER_TOOLS = [...MOD_TOOLS, 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'schedule_create', 'schedule_wait', 'schedule_stop'] as const;

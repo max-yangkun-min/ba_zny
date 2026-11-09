@@ -1,0 +1,6 @@
+id: assistant
+name: 独立助理
+version: 0.1.0
+description: 在独立对话和工作目录中处理用户交代的事情
+layout_type: default
+initial_mode: executing

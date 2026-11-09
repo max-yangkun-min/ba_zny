@@ -735,9 +735,9 @@ body:has(.mod-workspace[data-theme="light"]) .modal[data-slot="dialog-content"] 
 .mod-current-name{font-size:14px;font-weight:600;color:#25374b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:600px){.mod-switch-trigger{right:10px;top:max(10px,env(safe-area-inset-top));font-size:12px;padding:7px 10px}.mod-bar{gap:8px}.mod-bar-actions{gap:4px}.mod-bar-actions button{font-size:11px;padding:6px}.mod-current-name{font-size:12px}}
 
-/* The platform owns one row; custom canvases never need to guess corner padding. */
+/* Floating corner controls do not reserve a row; the visible Mod toolbar below does. */
 :root{--pa-controls-height:max(52px,calc(env(safe-area-inset-top) + 46px))}
-.workspace{padding-top:calc(var(--window-titlebar-height,0px) + var(--pa-controls-height))}
+.workspace{padding-top:var(--window-titlebar-height,0px)}
 .mod-switch-fixed,.layout-zoom-exit{top:calc(var(--window-titlebar-height,0px) + max(10px,env(safe-area-inset-top)));app-region:no-drag;-webkit-app-region:no-drag}
 .right-panel{position:relative}
 .workspace:has(.mod-workspace[data-theme="light"]){background:#fff}
@@ -748,7 +748,7 @@ body:has(.modal,.layout-dialog) .mod-switch-fixed,body:has(.modal,.layout-dialog
 .platform-controls{position:fixed;right:18px;top:calc(var(--window-titlebar-height,0px) + max(10px,env(safe-area-inset-top)));z-index:2147483647;display:flex;align-items:center;gap:12px;app-region:no-drag;-webkit-app-region:no-drag}
 .platform-controls .mod-switch-fixed{position:static;box-shadow:none;white-space:nowrap}
 .mod-switch-trigger:hover{background:#ffffff09;color:#eeeef0}
-body:has(.modal,.layout-dialog) .platform-controls{visibility:hidden}
+body:has(.modal,.layout-dialog,.assistant-drawer) .platform-controls{visibility:hidden}
 body:has(.layout-zoom-exit) .platform-controls .header-actions{display:none}
 @media(max-width:600px){.platform-controls{right:10px;gap:8px}}
 
@@ -772,3 +772,18 @@ body:has(.layout-zoom-exit) .platform-controls .header-actions{display:none}
 .account-create input{padding:10px 12px;border:1px solid var(--border,#dce1e8);border-radius:8px;background:transparent;color:inherit}
 .account-create p{font-size:13px;color:var(--text-muted,#687386)}
 .account-switching{position:fixed;inset:0;z-index:1000;background:var(--surface,#fff)}
+/* Page titles share the floating control corner without reserving an empty row. */
+@media(max-width:640px) {
+  body:has(.platform-controls .mod-switch-trigger) .workspace:not(.custom-layout) :is(.goals-heading,.artifact-library h1) { padding-inline-end:128px; }
+}
+
+/* Side surfaces own their header controls, so they share its normal layout flow. */
+.surface-controls { display:flex; align-items:center; gap:8px; flex:none; }
+.artifact-side > header,.browser-panel-header { flex-wrap:wrap; }
+.browser-panel-header > .surface-controls { flex:none; }
+.surface-controls .mod-switch-trigger { z-index:auto; }
+@media(max-width:640px) {
+  .artifact-side > header > .file-preview-actions,.surface-controls { order:1; }
+}
+
+.artifact-side:fullscreen .header-actions { display:none; }

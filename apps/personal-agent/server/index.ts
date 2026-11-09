@@ -52,7 +52,9 @@ export async function createApp(config = loadConfig()) {
   app.post('/api/files', async (request, reply) => {
     const owner = store.authenticate(request.cookies.pa_session); if (!owner) return reply.code(401).send({ error: '请先登录' });
     if (engine.isResetting(owner)) return reply.code(409).send({ error: '助手正在重置，请稍后上传附件' });
-    const conversationId = store.main(owner).id;
+    let conversationId: string;
+    try { conversationId=store.interactive(owner,(request.query as {conversationId?:string}).conversationId).id; }
+    catch { return reply.code(404).send({error:'找不到此对话'}); }
     const file = await request.file(); if (!file) return reply.code(400).send({ error: '请选择文件' });
     const bytes = await file.toBuffer();
     const name = file.filename.replace(/[/\\\r\n\x00]/g, '_').slice(0, 200) || '附件';

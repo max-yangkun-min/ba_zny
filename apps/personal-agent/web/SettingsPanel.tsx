@@ -75,7 +75,7 @@ function AssistantPane({ accountName, isAdmin, onReset, resetBusy }: {
     </div>
     <section className="settings-reset-section" aria-label="重置助手">
       <Button type="button" variant="ghost" className="settings-surface settings-reset" disabled={resetBusy} onClick={onReset} aria-describedby="reset-data-description">重置助手</Button>
-      <p id="reset-data-description" className="settings-hint reset-data-description">清空消息、附件、目标、任务、定时安排及全部执行记录，停止当前任务和后续定时触发，并重新开始对话。此操作无法撤销。</p>
+      <p id="reset-data-description" className="settings-hint reset-data-description">清空主会话及所有助理的消息、附件、目标、任务、定时安排及全部执行记录，停止当前任务和后续定时触发，并重新开始对话。此操作无法撤销。</p>
     </section>
   </section>;
 }

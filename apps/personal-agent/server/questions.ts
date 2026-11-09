@@ -1,3 +1,4 @@
+import { assistantIdentity } from './assistant-identity.js';
 import { interfaceContext } from './interface-context.js';
 import { prepareContextAttachments } from './context-summary.js';
 import type { ModSelection } from '../shared/mod.js';
@@ -73,7 +74,7 @@ export class QuestionBridge {
     const card = this.store.question(owner, messageId);
     if (!card) return card;
     const row = this.row(owner, messageId); const conversation = row && this.store.conversation(row.conversation_id);
-    if (conversation && !['main', 'worker'].includes(conversation.role)) return { ...card, status: 'closed' as const };
+    if (conversation && !['main', 'worker', 'assistant'].includes(conversation.role)) return { ...card, status: 'closed' as const };
     if (this.store.mods.messageSource(owner, messageId)) return card;
     if (!row || !conversation?.ba_id) return card;
     const hasMod = this.store.get("SELECT 1 FROM commands c,json_each(c.payload,'$.contextAttachments') a WHERE c.owner=? AND c.conversation_id=? AND json_extract(a.value,'$.id')='pa-mod' AND json_type(a.value,'$.data.mod')='object' LIMIT 1",owner,conversation.id);
@@ -87,7 +88,7 @@ export class QuestionBridge {
     } catch { return card; }
   }
   sync(conversation: ConversationRow, session: AgentSession) {
-    if (!['main', 'worker'].includes(conversation.role) || !this.store.conversation(conversation.id)) return;
+    if (!['main', 'worker', 'assistant'].includes(conversation.role) || !this.store.conversation(conversation.id)) return;
     const state = session.getState();
     const previous = this.observed.get(session);
     if (previous?.messages === state.messages && previous.answers === state.askAnswers && previous.status === state.status) return;
@@ -103,7 +104,7 @@ export class QuestionBridge {
         // Internal loop names are routing data, never a second assistant identity in PA.
         const definition = { questions: parsed.questions };
         // Main questions remain user-facing choices after an unrelated input ends the native pause.
-        const closed = !(conversation.role === 'main') && (tool.status === 'cancelled' || tool.status === 'error' || state.status === 'interrupted' || state.status === 'failed');
+        const closed = !['main', 'assistant'].includes(conversation.role) && (tool.status === 'cancelled' || tool.status === 'error' || state.status === 'interrupted' || state.status === 'failed');
         const status: AskUserQuestionCard['status'] = answer ? 'answered' : closed ? 'closed' : existing?.status ?? 'waiting';
         const serialized = answer ? JSON.stringify(answer) : existing?.answer ?? null;
         let messageId = existing?.message_id;
@@ -120,14 +121,14 @@ export class QuestionBridge {
         if (answer) {
           let replyId = existing?.reply_message_id;
           if (!replyId) {
-            replyId = this.store.insertMessage(conversation.owner, 'user', formatAskUserAnswer(definition, answer), [], { replyTo: messageId });
+            replyId = this.store.insertMessage(conversation.owner, 'user', formatAskUserAnswer(definition, answer), [], { replyTo: messageId, ...(conversation.role === 'assistant' ? {source:conversation.id} : {}) });
             this.store.run('UPDATE ask_user_questions SET reply_message_id=? WHERE message_id=?', replyId, messageId);
             changed = true;
           }
           this.store.run("UPDATE messages SET delivery='sent' WHERE id=? AND delivery!='sent'", replyId);
         }
       }
-      if (!(conversation.role === 'main') && (state.status === 'interrupted' || state.status === 'failed')) changed = this.closeConversation(conversation.id, false) || changed;
+      if (!['main', 'assistant'].includes(conversation.role) && (state.status === 'interrupted' || state.status === 'failed')) changed = this.closeConversation(conversation.id, false) || changed;
       if (changed) this.store.event(conversation.owner);
     });
     this.observed.set(session, { messages: state.messages, answers: state.askAnswers, status: state.status });
@@ -148,7 +149,7 @@ export class QuestionBridge {
     if (!row || !card) throw new QuestionError('NOT_FOUND', '找不到需要回答的问题');
     const conversation = this.store.conversation(row.conversation_id);
     const task = conversation?.task_id ? this.store.task(owner, conversation.task_id) : undefined;
-    if (!conversation || !['main', 'worker'].includes(conversation.role) || conversation.owner !== owner || card.status === 'closed' || task?.status === 'stopping' || task?.status === 'stopped') throw new QuestionError('CONFLICT', '这个问题已结束，请查看助手的新消息');
+    if (!conversation || !['main', 'worker', 'assistant'].includes(conversation.role) || conversation.owner !== owner || card.status === 'closed' || task?.status === 'stopping' || task?.status === 'stopped') throw new QuestionError('CONFLICT', '这个问题已结束，请查看助手的新消息');
     const answer = normalizeAnswer(card, input);
     if (card.status === 'answered' || card.status === 'submitting') {
       if (JSON.stringify(normalizeAnswer(card, card.answer!)) !== JSON.stringify(answer) || !row.reply_message_id) throw new QuestionError('CONFLICT', '这个问题已提交回答，请等待助手继续');
@@ -158,6 +159,7 @@ export class QuestionBridge {
     const currentTask = conversation.task_id ? this.store.task(owner, conversation.task_id) : undefined;
     if (currentTask?.status === 'stopping' || currentTask?.status === 'stopped') throw new QuestionError('CONFLICT', '这个问题已结束，请查看助手的新消息');
     const contexts = [...(options.context ? [options.context] : []), ...(options.inputTime ? [options.inputTime] : [])];
+    if(conversation.role==='assistant') contexts.push(assistantIdentity(conversation));
     if (conversation.role === 'main') {
       try { contexts.push(this.store.memory.context(owner)); }
       catch (error) { this.store.debug(owner, conversation.id, 'memory_failed', { message: this.engine.safeError(error) }); }
@@ -168,12 +170,12 @@ export class QuestionBridge {
     const replyId = options.requestId ?? id();
     const content = options.content ?? formatAskUserAnswer(card, answer);
     const attachments = options.attachments ?? [];
-    const modContext = conversation.role === 'main' ? this.store.mods.context(owner, options.mod, replyId) : this.store.mods.activityContext(owner, origin);
+    const modContext = conversation.role === 'assistant' ? undefined : conversation.role === 'main' ? this.store.mods.context(owner, options.mod, replyId) : this.store.mods.activityContext(owner, origin);
     if (conversation.role === 'main') contexts.push(interfaceContext(this.store, owner, { goalId: options.goalId, replyTo: messageId, modContext }));
     this.store.transaction(() => {
       // Bind before sending: queued follow-up instructions may be delivered before an answer ACK is recovered.
       const instruction = task ? this.store.get<{ id: string }>("SELECT id FROM commands WHERE conversation_id=? AND kind='instruction' AND (status='sent' OR json_type(payload,'$.prepared')='object') ORDER BY rowid DESC LIMIT 1", row.conversation_id) : undefined;
-      this.store.insertMessage(owner, 'user', content, attachments, { messageId: replyId, replyTo: messageId, modContext, operationTarget: options.context?.data?.operationTarget as MessageOperationTarget | undefined });
+      this.store.insertMessage(owner, 'user', content, attachments, { messageId: replyId, replyTo: messageId, ...(conversation.role === 'assistant' ? {source:conversation.id} : {}), modContext, operationTarget: options.context?.data?.operationTarget as MessageOperationTarget | undefined });
       this.store.command(owner, row.conversation_id, 'answer', { goalId: options.goalId ?? null, modSource: options.mod ?? null, content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origin, instructionId: instruction?.id, attachments: attachments.map(file => file.id), contextAttachments: [...contexts, ...(conversation.role !== 'main' && modContext ? [modContext] : [])] });
       this.store.run("UPDATE ask_user_questions SET status='submitting',answer=?,reply_message_id=? WHERE message_id=?", JSON.stringify(answer), replyId, messageId);
       this.store.event(owner);
@@ -199,7 +201,7 @@ export class QuestionBridge {
       return;
     }
     const pending = session.getState().messages.some(message => message.tool_calls?.some(tool => tool.id === payload.toolCallId && tool.status === 'awaiting_answer'));
-    if ((conversation.role === 'main') && (!pending || session.getState().status !== 'waiting_for_input')) {
+    if (['main','assistant'].includes(conversation.role) && (!pending || session.getState().status !== 'waiting_for_input')) {
       // The old execution cannot be resumed. Deliver this explicit answer as a
       // quoted follow-up in the same conversation, using the normal durable send path.
       this.store.run("UPDATE commands SET kind='user',payload=? WHERE id=?", JSON.stringify({ ...payload, questionReply: payload.replyTo }), command.id);

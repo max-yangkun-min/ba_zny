@@ -20,7 +20,7 @@ export interface CardRequirement {
 }
 
 export function captureConnectorRecovery(engine: Engine, conversation: ConversationRow, tool: ToolCallInfo) {
-  if (!['main', 'worker'].includes(conversation.role) || !conversation.ba_id || !tool.result) return;
+  if (!['main', 'worker', 'assistant'].includes(conversation.role) || !conversation.ba_id || !tool.result) return;
   // Only BA's real tool transport may publish a requirement, not document text
   // or the output of a different connector. code_mode attaches trusted inner
   // call requirements outside the program's explicitly printed outputs.

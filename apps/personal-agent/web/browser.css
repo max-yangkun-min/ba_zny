@@ -32,10 +32,10 @@
 .browser-warning { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:12px; padding:10px; font-size:12px; color:#e2ba7e; }
 .browser-warning button { display:flex; align-items:center; gap:5px; text-decoration:underline; }
 .browser-manual-note { color:#9cafcb; padding:0 16px 12px; font-size:12px; }
-.browser-panel.browser-expanded { position:fixed; inset:var(--window-titlebar-height) 0 0; z-index:60; }
+.browser-panel.browser-expanded { position:fixed; inset:var(--window-titlebar-height) 0 0; z-index:40; }
 @media(max-width:960px) {
   .workspace.browser-open { grid-template-columns:var(--rail-width) minmax(0,1fr); }
-  .browser-panel { position:fixed; inset:var(--window-titlebar-height) 0 0; z-index:60; }
+  .browser-panel { position:fixed; inset:var(--window-titlebar-height) 0 0; z-index:40; }
   .browser-panel-header { padding-inline:10px; }
 }
 

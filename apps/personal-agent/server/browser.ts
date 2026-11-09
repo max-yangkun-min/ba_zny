@@ -53,7 +53,7 @@ export async function registerBrowser(app: FastifyInstance, engine: Engine, conf
               const existing = engine.store.get('SELECT 1 FROM browser_cards WHERE conversation_id=?', c.id);
               if (existing) continue;
               engine.store.transaction(() => {
-                const messageId = engine.store.insertMessage(owner, 'assistant', '', [], { source: `browser:${c.id}`, dedupe: 'browser-card' });
+                const messageId = engine.store.insertMessage(owner, 'assistant', '', [], { source: c.role==='assistant'?c.id:`browser:${c.id}`, dedupe: 'browser-card' });
                 engine.store.run('INSERT INTO browser_cards(conversation_id,message_id,tab_id,title,host) VALUES(?,?,?,?,?)', c.id, messageId, tab.id, c.title, new URL(tab.url).hostname);
                 engine.store.event(owner);
               });

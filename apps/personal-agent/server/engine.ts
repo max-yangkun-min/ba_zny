@@ -1,4 +1,5 @@
 import { interfaceContext, INTERFACE_CONTEXT_ID } from './interface-context.js';
+import { assistantIdentity } from './assistant-identity.js';
 import { prepareContextAttachments } from './context-summary.js';
 import { MOD_CONTEXT_ID } from '../shared/mod.js';
 import { inputTimeContext, INPUT_TIME_CONTEXT_ID } from './input-time.js';
@@ -48,8 +49,8 @@ export class Engine {
   private activities = new Map<string, AssistantActivity>();
   // Bridge accepted main input to its first authoritative execution snapshot.
   private startingInputs = new Map<string, string>();
-  snapshot(owner: string) {
-    const snapshot = this.store.snapshot(owner);
+  snapshot(owner: string, conversationId?: string) {
+    const snapshot = this.store.snapshot(owner, conversationId);
     snapshot.conversations = snapshot.conversations.map(c => ({ ...c, activity: this.activities.get(c.id), configurationError: this.blade.configurationError(c.id) }));
     return snapshot;
   }
@@ -141,9 +142,9 @@ export class Engine {
       UNION SELECT c.* FROM tasks t JOIN conversations c ON c.task_id=t.id WHERE t.status IN ('running','waiting','stopping')
       UNION SELECT c.* FROM commands q JOIN conversations c ON c.id=q.conversation_id WHERE c.role='title' AND q.status='sent'
       UNION SELECT c.* FROM activity_runs r JOIN conversations c ON c.id=r.conversation_id JOIN commands q ON q.id=r.command_id WHERE q.status NOT IN ('cancelled','failed') AND (r.status IN ('pending','running','waiting_for_input','steered') OR (r.task_id IS NOT NULL AND r.reported=0)))
-      WHERE role IN ('main','worker','title','display')`);
+      WHERE archived=0 AND role IN ('main','worker','title','display','assistant')`);
     const selected = new Set(conversations.map(c => c.id));
-    for (const main of this.store.all<ConversationRow>("SELECT * FROM conversations WHERE role='main' AND ba_id IS NOT NULL")) {
+    for (const main of this.store.all<ConversationRow>("SELECT * FROM conversations WHERE role IN ('main','assistant') AND archived=0 AND ba_id IS NOT NULL")) {
       if ((checkCompaction || this.blade.needsConfigurationSync(main.id)) && !selected.has(main.id)) conversations.push(main);
     }
     for (const conversation of conversations) if (!this.resetting.has(conversation.owner) && !this.busy.has(conversation.id)) {
@@ -228,14 +229,15 @@ export class Engine {
       this.store.debug(conversation.owner, conversation.id, 'stopped', { taskId: task.id }); return;
     }
     if (task?.status === 'stopped') { this.questions.closeConversation(conversation.id); this.blade.releaseProvider(conversation.id); return; }
-    const directInput = (conversation.role === 'main') || !!conversation.task_id;
+    const interactive = ['main','assistant'].includes(conversation.role);
+    const directInput = interactive || !!conversation.task_id;
     let mainInput = directInput && !!this.store.get("SELECT id FROM commands WHERE conversation_id=? AND (kind='user' OR (kind='instruction' AND ?='worker')) AND status IN ('pending','uncertain') LIMIT 1", conversation.id, conversation.role);
     // A durable execution can finish while the live connection or compaction
     // observer is unavailable. Keep new input ahead of old result lookups.
     if (!mainInput) await this.settleLedger(conversation);
     const session = await this.blade.connect(conversation.id);
     // An ACK during compaction may leave a user input queued behind the restored native wait.
-    if (!mainInput && conversation.role === 'main' && session.getState().status === 'waiting_for_input') {
+    if (!mainInput && interactive && session.getState().status === 'waiting_for_input') {
       const accepted = this.store.get<{ payload: string }>(`SELECT c.payload FROM commands c JOIN activity_runs r ON r.command_id=c.id
         WHERE c.conversation_id=? AND c.kind='user' AND c.status='sent' AND r.status='pending' AND r.execution_id IS NULL ORDER BY c.rowid DESC LIMIT 1`, conversation.id);
       if (accepted) {
@@ -270,7 +272,7 @@ export class Engine {
     // A native question pauses computation, not the main's event inbox. Keep an
     // explicit answer ahead of background work; otherwise release the native wait
     // and retain its card for a later quoted answer, just as for a new user input.
-    const backgroundInput = conversation.role === 'main' && !commands.some(c => c.kind === 'answer') && commands.some(c => ['instruction', 'result'].includes(c.kind));
+    const backgroundInput = interactive && !commands.some(c => c.kind === 'answer') && commands.some(c => ['instruction', 'result'].includes(c.kind));
     if ((mainInput || backgroundInput) && !session.getState().isStreaming && session.getState().status === 'waiting_for_input' && this.store.get("SELECT message_id FROM ask_user_questions WHERE conversation_id=? AND status IN ('waiting','submitting') LIMIT 1", conversation.id)) {
       let active = this.store.get<{ execution_id: string }>("SELECT execution_id FROM activity_runs WHERE conversation_id=? AND execution_id IS NOT NULL AND status IN ('pending','running','waiting_for_input') ORDER BY rowid DESC LIMIT 1", conversation.id);
       if (!active) {
@@ -302,13 +304,13 @@ export class Engine {
         // A sent input may not have reached the observer yet. Resolve it before opening another run.
         if (this.store.get("SELECT command_id FROM activity_runs WHERE conversation_id=? AND status IN ('pending','running') AND command_id IN (SELECT id FROM commands WHERE status IN ('sent','uncertain')) LIMIT 1", conversation.id)) break;
       }
-      const waitingForUser = () => !((conversation.role === 'main') && ['user', 'instruction'].includes(command.kind)) && session.getState().status === 'waiting_for_input';
+      const waitingForUser = () => !(interactive && ['user', 'instruction'].includes(command.kind)) && session.getState().status === 'waiting_for_input';
       if (waitingForUser()) continue;
       const payload = JSON.parse(command.payload) as { content: string; connectorGuide?: string; contextAttachments?: ContextAttachment[]; uiEventsThrough?: number; messageId?: string; attachments?: string[]; replyTo?: string; prepared?: PreparedSend };
       if (!configurationReady) break;
       if (payload.prepared) {
         await this.deliverPrepared(command, session, payload.prepared);
-        if ((conversation.role === 'main') || conversation.task_id) break;
+        if (directInput) break;
         continue;
       }
       const paths: { fileId: string; name: string; path: string }[] = [];
@@ -322,6 +324,9 @@ export class Engine {
       if (task?.status === 'stopping' || task?.status === 'stopped') break;
       if (!(['user', 'instruction'].includes(command.kind) && canSteer()) && !await this.blade.ensureConfiguration(conversation)) break;
       if (waitingForUser()) continue;
+      if (conversation.role === 'assistant') {
+        payload.contextAttachments = [...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:assistant-identity'), assistantIdentity(this.store.conversation(conversation.id)!)];
+      }
       if (conversation.role === 'main') {
         if (!payload.contextAttachments?.some(item => item.id === INPUT_TIME_CONTEXT_ID)) payload.contextAttachments = [...(payload.contextAttachments ?? []), inputTimeContext('Asia/Shanghai', command.created_at)];
         try { payload.contextAttachments = [...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:user-memory'), this.store.memory.context(conversation.owner)]; }
@@ -347,14 +352,14 @@ export class Engine {
       this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
       this.store.ledger.prepare(command.id, payload.prepared.requestId);
       await this.deliverPrepared(command, session, payload.prepared);
-      if ((conversation.role === 'main') || conversation.task_id) break;
+      if (directInput) break;
     }
     await this.settleLedger(conversation, session);
     await this.reconcile(conversation, session);
     if (checkCompaction) await this.compactIdleMain(conversation, session);
   }
   private async compactIdleMain(conversation: ConversationRow, session: AgentSession) {
-    if (!(conversation.role === 'main') || !conversation.ba_id) return;
+    if (!['main','assistant'].includes(conversation.role) || !conversation.ba_id) return;
     const idle = () => {
       const state = session.getState();
       return !this.closed && !this.resetting.has(conversation.owner) &&
@@ -395,7 +400,7 @@ export class Engine {
     }
     const conversation = this.store.conversation(command.conversation_id)!;
     const state = session.getState();
-    if ((conversation.role === 'main') && !state.isStreaming && state.status !== 'running' &&
+    if (['main','assistant'].includes(conversation.role) && !state.isStreaming && state.status !== 'running' &&
         !state.messages.some(message => message.client_request_id === request.requestId)) {
       this.startingInputs.set(conversation.id, request.requestId);
     }
@@ -556,7 +561,7 @@ export class Engine {
     return true;
   }
   private async settleLedger(conversation: ConversationRow, session?: AgentSession) {
-    if (!['main', 'worker'].includes(conversation.role) || !conversation.ba_id) return;
+    if (!['main', 'worker', 'assistant'].includes(conversation.role) || !conversation.ba_id) return;
     const commands = this.store.all<CommandRow & { execution_id: string | null }>(`SELECT c.*,r.execution_id FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE c.conversation_id=? AND c.status='sent' AND r.status IN ('pending','running','waiting_for_input','steered')`, conversation.id);
     let entries: LedgerEntry[] | undefined;
     const consumed: { command: CommandRow; executionId: string }[] = [];

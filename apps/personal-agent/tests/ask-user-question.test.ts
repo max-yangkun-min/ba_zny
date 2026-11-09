@@ -89,12 +89,12 @@ function setup() {
   const cards = (owner = 'alice') => store.messages(owner).filter(message => message.askUserQuestion);
   return {
     get store() { return store!; }, get engine() { return engine!; }, caller, cards,
-    async source(role: 'main' | 'worker' = 'main', owner = 'alice', toolCallId: string = randomUUID(), data = question) {
+    async source(role: 'main' | 'worker' | 'assistant' = 'main', owner = 'alice', toolCallId: string = randomUUID(), data = question) {
       // Existing worker sessions may still have a pending native question; new workers run headless.
       const task = role === 'worker' ? engine.delegation.delegate(owner, { title: '发送工作总结', instruction: '起草后请用户确认' }) : null;
       const conversation = task
         ? store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', task.id)!
-        : store.main(owner);
+        : role === 'assistant' ? store.createConversation(owner, '小 P', null, 'assistant') : store.main(owner);
       store.run("UPDATE commands SET status='sent' WHERE conversation_id=?", conversation.id);
       store.run("UPDATE conversations SET ba_id=?,status='waiting_for_input' WHERE id=?", `ba-${conversation.id}`, conversation.id);
       if (task) store.setTask(owner, task.id, 'waiting');
@@ -752,4 +752,39 @@ test('压缩期间已 ACK 但未消费的用户输入，恢复原生等待后仍
   assert.equal(s.store.ledger.run(command)?.execution_id,'next-run');
   assert.deepEqual(JSON.parse(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?',command)!.payload).prepared,prepared);
  }finally{s.close();}
+});
+
+
+test('独立助理的原生提问在重启后回到原会话，答案携带当前名字且不进入主时间线', async () => {
+  const s=setup();
+  try {
+    const main=await s.source('main','alice','same-tool-call');
+    const helper=await s.source('assistant','alice','same-tool-call');
+    const card=s.store.messages('alice',undefined,100,helper.conversation.id)[0];
+    assert.equal(s.cards().length,1);
+    s.store.run('UPDATE conversations SET title=? WHERE id=?','小 P 新名字',helper.conversation.id);
+    s.restart();
+    const reply=await s.caller().answerQuestion({messageId:card.id,answer:confirm});
+    await s.process(helper);
+    assert.equal(main.calls.length,0);assert.equal(helper.calls.length,1);
+    const contexts=helper.calls[0].options.contextAttachments!;
+    assert.match(contexts.find(c=>c.id==='pa:assistant-identity')!.content,/小 P 新名字/);
+    assert.equal(contexts.some(c=>c.id==='pa:user-memory'||c.id==='pa:current-matters'),false);
+    assert.equal(s.store.message('alice',reply.messageId).source,helper.conversation.id);
+    assert.equal(s.store.messages('alice').some(m=>m.id===reply.messageId),false);
+    assert.equal((await s.caller().question({messageId:card.id}))?.status,'answered');
+  }finally{s.close();}
+});
+
+
+test('独立助理补授权后的继续指令先释放原生提问等待，保留卡片并等待持久终态',async()=>{
+  const s=setup();
+  try{
+    const helper=await s.source('assistant');
+    const command=s.store.command('alice',helper.conversation.id,'instruction',{content:'用户已完成补充授权，继续原工作'});
+    await s.process(helper);
+    assert.deepEqual(helper.stops,[helper.state.sessionId]);
+    assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',command)?.status,'pending');
+    assert.equal(s.store.messages('alice',undefined,100,helper.conversation.id)[0].askUserQuestion?.status,'waiting');
+  }finally{s.close();}
 });

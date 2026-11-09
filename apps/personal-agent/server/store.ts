@@ -40,7 +40,8 @@ function checkRulesSize(rules: Pick<Rule, 'text'>[]) {
 export const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 export interface ConversationRow {
   id: string; owner: string; task_id: string | null; title: string; ba_id: string | null;
-  role: 'main' | 'worker' | 'display' | 'title';
+  role: 'main' | 'worker' | 'display' | 'title' | 'assistant';
+  archived?: number;
   status: string; error: string | null; capability_hash: string; capability: string; created_at: string;
 }
 export interface Rule {
@@ -285,6 +286,7 @@ export class Store {
     if (!previewColumns.some(c => c.name === 'preview_status')) this.db.exec('ALTER TABLE browser_cards ADD COLUMN preview_status TEXT');
     if (!previewColumns.some(c => c.name === 'preview_revision')) this.db.exec('ALTER TABLE browser_cards ADD COLUMN preview_revision INTEGER NOT NULL DEFAULT 0');
     const columns = this.db.prepare('PRAGMA table_info(conversations)').all() as { name: string }[];
+    if (!columns.some(c => c.name === 'archived')) this.db.exec('ALTER TABLE conversations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0');
     if (!columns.some(c => c.name === 'role')) {
       this.db.exec("ALTER TABLE conversations ADD COLUMN role TEXT NOT NULL DEFAULT 'main'; UPDATE conversations SET role='worker' WHERE task_id IS NOT NULL;");
     }
@@ -419,15 +421,25 @@ export class Store {
     }));
     return main;
   }
-  conversation(conversationId: string) { return this.get<ConversationRow>('SELECT * FROM conversations WHERE id=?', conversationId); }
+  conversation(conversationId: string) { return this.get<ConversationRow>('SELECT * FROM conversations WHERE id=? AND archived=0', conversationId); }
+  assistants(owner: string) {
+    return this.all<Pick<ConversationRow, 'id' | 'title' | 'status'>>(
+      "SELECT id,title,status FROM conversations WHERE owner=? AND role='assistant' AND archived=0 ORDER BY created_at,id", owner);
+  }
+  interactive(owner: string, conversationId?: string) {
+    const conversation = conversationId ? this.conversation(conversationId) : this.main(owner);
+    if (!conversation || conversation.owner !== owner || !['main','assistant'].includes(conversation.role)) throw new Error('找不到此对话');
+    return conversation;
+  }
   capability(token: string) { return this.get<ConversationRow>('SELECT * FROM conversations WHERE capability_hash=?', hash(token)); }
   event(owner: string, kind = 'state') {
     const sequence = Number(this.run('INSERT INTO events(owner,kind) VALUES(?,?)', owner, kind).lastInsertRowid);
     this.changes.emit(owner); return sequence;
   }
   cursor(owner: string) { return this.get<{ n: number }>('SELECT coalesce(max(sequence),0) n FROM events WHERE owner=?', owner)!.n; }
-  messages(owner: string, before?: number, limit = 100): UserMessage[] {
-    const rows = this.all<any>('SELECT m.*,ms.source mod_source,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status,b.preview_revision,k.name connector_name,k.label connector_label,k.completed connector_completed,t.target operation_target,q.definition confirmation_definition,q.response confirmation_response,a.definition question_definition,a.tool_call_id,a.status question_status,a.answer question_answer FROM messages m LEFT JOIN mod_message_sources ms ON ms.message_id=m.id LEFT JOIN message_operation_targets t ON t.message_id=m.id LEFT JOIN connector_cards k ON k.message_id=m.id LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id LEFT JOIN confirmation_cards q ON q.message_id=m.id LEFT JOIN ask_user_questions a ON a.message_id=m.id WHERE m.owner=? AND m.sequence<? ORDER BY m.sequence DESC LIMIT ?', owner, before ?? Number.MAX_SAFE_INTEGER, limit);
+  messages(owner: string, before?: number, limit = 100, conversationId?: string): UserMessage[] {
+    const scope = conversationId ? "m.source=?" : "NOT EXISTS(SELECT 1 FROM conversations a WHERE a.id=m.source AND a.role='assistant')";
+    const rows = this.all<any>(`SELECT m.*,ms.source mod_source,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status,b.preview_revision,k.name connector_name,k.label connector_label,k.completed connector_completed,t.target operation_target,q.definition confirmation_definition,q.response confirmation_response,a.definition question_definition,a.tool_call_id,a.status question_status,a.answer question_answer FROM messages m LEFT JOIN mod_message_sources ms ON ms.message_id=m.id LEFT JOIN message_operation_targets t ON t.message_id=m.id LEFT JOIN connector_cards k ON k.message_id=m.id LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id LEFT JOIN confirmation_cards q ON q.message_id=m.id LEFT JOIN ask_user_questions a ON a.message_id=m.id WHERE m.owner=? AND ${scope} AND m.sequence<? ORDER BY m.sequence DESC LIMIT ?`, owner, ...(conversationId ? [conversationId] : []), before ?? Number.MAX_SAFE_INTEGER, limit);
     return rows.reverse().map(r => ({ id: r.id, sequence: r.sequence, role: r.role, ...(r.mod_source && r.mod_source !== 'null' ? { sourceMod: JSON.parse(r.mod_source) } : {}), content: r.content, attachments: JSON.parse(r.attachments), ...(r.operation_target ? { operationTarget: JSON.parse(r.operation_target) } : {}), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.connector_name ? { connector: { name: r.connector_name, label: r.connector_label, completed: !!r.connector_completed } } : {}), ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status, previewRevision: r.preview_revision } } : {}), ...(r.confirmation_definition ? { confirmation: { ...JSON.parse(r.confirmation_definition), response: r.confirmation_response ? JSON.parse(r.confirmation_response) : null } } : {}), ...(r.question_definition ? { askUserQuestion: { ...JSON.parse(r.question_definition), toolCallId: r.tool_call_id, status: r.question_status, answer: r.question_answer ? JSON.parse(r.question_answer) : null } } : {}) }));
   }
   messageOperationTarget(owner: string, messageId: string): MessageOperationTarget | undefined {
@@ -436,14 +448,14 @@ export class Store {
   }
   browserCandidates(owner: string): ConversationRow[] {
     // Backfill old persisted tool records once, never scrape all history on each poll.
-    const unseen = this.all<{ id: string }>("SELECT c.id FROM conversations c LEFT JOIN browser_eligibility b ON b.conversation_id=c.id WHERE c.owner=? AND c.role IN ('main','worker') AND c.ba_id IS NOT NULL AND b.conversation_id IS NULL", owner);
+    const unseen = this.all<{ id: string }>("SELECT c.id FROM conversations c LEFT JOIN browser_eligibility b ON b.conversation_id=c.id WHERE c.owner=? AND c.role IN ('main','worker','assistant') AND c.archived=0 AND c.ba_id IS NOT NULL AND b.conversation_id IS NULL", owner);
     this.transaction(() => {
       for (const c of unseen) {
         const used = this.all<{ data: string }>('SELECT data FROM debug WHERE conversation_id=?', c.id).some(row => hasBrowserToolUse(JSON.parse(row.data)));
         this.run('INSERT OR IGNORE INTO browser_eligibility(conversation_id,used) VALUES(?,?)', c.id, Number(used));
       }
     });
-    return this.all<ConversationRow>("SELECT c.* FROM conversations c JOIN browser_eligibility e ON e.conversation_id=c.id AND e.used=1 WHERE c.owner=? AND c.role IN ('main','worker') AND c.ba_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM browser_cards b WHERE b.conversation_id=c.id) ORDER BY c.created_at DESC", owner);
+    return this.all<ConversationRow>("SELECT c.* FROM conversations c JOIN browser_eligibility e ON e.conversation_id=c.id AND e.used=1 WHERE c.owner=? AND c.role IN ('main','worker','assistant') AND c.archived=0 AND c.ba_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM browser_cards b WHERE b.conversation_id=c.id) ORDER BY c.created_at DESC", owner);
   }
   message(owner: string, messageId: string) { return this.get<any>('SELECT * FROM messages WHERE owner=? AND id=?', owner, messageId); }
   messageText(owner: string, messageId: string): string | undefined {
@@ -461,7 +473,8 @@ export class Store {
   insertMessage(owner: string, role: 'user' | 'assistant', content: string, attachments: Attachment[], options: { messageId?: string; source?: string; dedupe?: string; replyTo?: string; confirmation?: ConfirmationDefinition; askUserQuestion?: AskUserQuestionCard; operationTarget?: MessageOperationTarget; modContext?: ContextAttachment } = {}) {
     const messageId = options.messageId ?? id();
     this.run('INSERT INTO messages(id,owner,role,content,attachments,created_at,reply_to,source,dedupe,delivery) VALUES(?,?,?,?,?,?,?,?,?,?)', messageId, owner, role, content, JSON.stringify(attachments), now(), options.replyTo ?? null, options.source ?? null, options.dedupe ?? null, role === 'user' ? 'pending' : 'sent');
-    const modContext = options.modContext ?? inputModContext(this.inputContexts(owner));
+    const independent = options.source ? this.conversation(options.source)?.role === 'assistant' : false;
+    const modContext = options.modContext ?? (independent ? undefined : inputModContext(this.inputContexts(owner)));
     if (modContext) this.mods.recordMessageSource(owner, messageId, modContext);
     else if (options.replyTo) this.run('INSERT OR IGNORE INTO mod_message_sources(message_id,source) SELECT ?,source FROM mod_message_sources WHERE message_id=?', messageId, options.replyTo);
     if (options.operationTarget) this.run('INSERT INTO message_operation_targets(message_id,target) VALUES(?,?)', messageId, JSON.stringify(options.operationTarget));
@@ -473,7 +486,7 @@ export class Store {
     }
     const published = this.message(owner, messageId);
     this.ledger.publish(owner, messageId);
-    this.work.record(owner, `message:${messageId}`, 'message', { sequence: published.sequence, role, content: messageText({ content, confirmation: options.confirmation, askUserQuestion: options.askUserQuestion }), attachments, ...(options.replyTo ? { replyTo: this.message(owner, options.replyTo)?.sequence } : {}) }, published.created_at);
+    if (!independent) this.work.record(owner, `message:${messageId}`, 'message', { sequence: published.sequence, role, content: messageText({ content, confirmation: options.confirmation, askUserQuestion: options.askUserQuestion }), attachments, ...(options.replyTo ? { replyTo: this.message(owner, options.replyTo)?.sequence } : {}) }, published.created_at);
     return messageId;
   }
   command(owner: string, conversationId: string, kind: CommandRow['kind'], payload: unknown): string {
@@ -564,7 +577,7 @@ export class Store {
   debugEntries(owner: string, conversationId: string, before = Number.MAX_SAFE_INTEGER): DebugEntry[] {
     return this.all<any>('SELECT * FROM debug WHERE owner=? AND conversation_id=? AND id<? ORDER BY id DESC LIMIT 100', owner, conversationId, before).reverse().map(r => ({ id: r.id, conversationId: r.conversation_id, kind: r.kind, data: JSON.parse(r.data), createdAt: r.created_at }));
   }
-  snapshot(owner: string): Snapshot {
+  snapshot(owner: string, conversationId?: string): Snapshot {
     // Read only the last useful tool intent through the conversation index, including finished tasks.
     const toolArgs = `CASE WHEN json_valid(json_extract(tool.value,'$.arguments'))
       THEN json_extract(tool.value,'$.arguments') ELSE '{}' END`;
@@ -575,7 +588,7 @@ export class Store {
          AND tool.type='object' AND json_type(${toolArgs},'$.description')='text'
          AND length(trim(json_extract(${toolArgs},'$.description')))>0
        ORDER BY d.id DESC,tool.key DESC LIMIT 1) AS last_tool_intent
-      FROM conversations c LEFT JOIN browser_cards b ON b.conversation_id=c.id WHERE c.owner=? AND c.role IN ('main','worker') ORDER BY c.created_at`, owner)
+      FROM conversations c LEFT JOIN browser_cards b ON b.conversation_id=c.id WHERE c.owner=? AND c.role IN ('main','worker','assistant') AND c.archived=0 ORDER BY c.created_at`, owner)
       .map<Conversation>(r => {
         const intent = r.last_tool_intent ? JSON.parse(r.last_tool_intent) : {};
         return { role: r.role, id: r.id, taskId: r.task_id, title: r.title, status: r.status, error: r.error,
@@ -584,7 +597,7 @@ export class Store {
           ...intent, lastToolDescription: intent.lastToolDescription?.trim() || undefined,
           baUrl: r.ba_id ? `${this.config.baUrl}/chat/${encodeURIComponent(r.ba_id)}` : null };
       });
-    return { messages: this.messages(owner), tasks: this.tasks(owner), works: [...this.ledger.summaries(owner), ...this.work.summaries(owner)], conversations, cursor: this.cursor(owner) };
+    return { messages: this.messages(owner, undefined, 100, conversationId), tasks: conversationId ? [] : this.tasks(owner), works: conversationId ? this.ledger.summaries(owner, 0, 100, '', conversationId) : [...this.ledger.summaries(owner), ...this.work.summaries(owner)], conversations: conversations.filter(c => conversationId ? c.id === conversationId : c.role !== 'assistant'), cursor: this.cursor(owner) };
   }
   close() { this.statements.clear(); this.db.close(); }
 

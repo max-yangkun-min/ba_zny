@@ -55,7 +55,43 @@ export function createRouter(engine: Engine) {
     engine.store.uiEvents.record(owner, `用户在工作界面${verb}「${mod.config.name}」（${mod.id}），版本 ${mod.revision}，${mod.archived ? '已归档' : '使用中'}`);
     return result;
   });
+  const chat = (owner: string, conversationId?: string) => {
+    try { return engine.store.interactive(owner, conversationId); }
+    catch { throw new TRPCError({code:'NOT_FOUND',message:'找不到此对话'}); }
+  };
+  const assistant = (owner: string, conversationId: string) => {
+    const conversation=chat(owner,conversationId);
+    if(conversation.role!=='assistant') throw new TRPCError({code:'NOT_FOUND',message:'找不到此助理'});
+    return conversation;
+  };
+  const messageScope = (owner: string, messageId: string) => {
+    const row=engine.store.get<{source:string|null}>('SELECT source FROM messages WHERE owner=? AND id=?',owner,messageId);
+    return row?.source && engine.store.get("SELECT id FROM conversations WHERE id=? AND role='assistant'",row.source) ? row.source : undefined;
+  };
   return t.router({
+    assistants: authenticated.query(({ctx})=>engine.store.assistants(ctx.owner)),
+    createAssistant: authenticated.input(z.object({name:z.string().trim().min(1).max(80)})).mutation(({ctx,input})=>{
+      const conversation=engine.store.createConversation(ctx.owner,input.name,null,'assistant');
+      engine.store.event(ctx.owner); return {id:conversation.id,title:conversation.title};
+    }),
+    renameAssistant: authenticated.input(z.object({id:z.uuid(),name:z.string().trim().min(1).max(80)})).mutation(({ctx,input})=>{
+      assistant(ctx.owner,input.id);
+      engine.store.run('UPDATE conversations SET title=? WHERE id=?',input.name,input.id);
+      engine.store.event(ctx.owner);return {ok:true};
+    }),
+    deleteAssistant: authenticated.input(z.object({id:z.uuid()})).mutation(async({ctx,input})=>{
+      const conversation=assistant(ctx.owner,input.id);
+      await engine.blade.retire(conversation);
+      engine.questions.closeConversation(conversation.id);
+      engine.blade.releaseProvider(conversation.id);
+      engine.store.transaction(()=>{
+        engine.store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND status IN ('pending','uncertain','sent')",conversation.id);
+        engine.store.run("UPDATE activity_runs SET status='interrupted',reported=1 WHERE conversation_id=? AND status IN ('pending','running','waiting_for_input','steered')",conversation.id);
+        engine.store.run("UPDATE conversations SET archived=1,status='interrupted' WHERE id=?",conversation.id);
+        engine.store.event(ctx.owner);
+      });
+      return {ok:true};
+    }),
     subscriptions: authenticated.query(({ ctx }) => engine.events.list(ctx.owner)),
     saveSubscription: authenticated.input(subscriptionInput.extend({ id: z.uuid().optional(), revision: z.number().int().nonnegative().default(0) })).mutation(({ ctx, input }) => engine.store.uiEvents.change(ctx.owner, (result) => `用户在事件页${input.enabled ? '启用或修改' : '停用'}订阅（${result.id}），来源「${input.sourceRef}」；条件：${JSON.stringify(input.condition)}；关联：${JSON.stringify(input.workRefs)}`, () => engine.events.save(ctx.owner, input, input.id, input.revision))),
     subscriptionSamples: authenticated.input(z.object({ id: z.uuid().optional() })).query(({ ctx, input }) => ({ events: engine.store.channelEvents(ctx.owner, 20), decisions: engine.events.decisions(ctx.owner, input.id) })),
@@ -315,7 +351,7 @@ export function createRouter(engine: Engine) {
         catch (error) { throw new TRPCError({ code: 'BAD_REQUEST', message: engine.safeError(error) }); }
       }),
     }),
-    snapshot: authenticated.query(({ ctx }) => { engine.prepareMain(ctx.owner); return engine.snapshot(ctx.owner); }),
+    snapshot: authenticated.input(z.object({conversationId:z.uuid().optional()}).optional()).query(({ ctx,input }) => { const conversation=chat(ctx.owner,input?.conversationId); if(conversation.role==='main') engine.prepareMain(ctx.owner); return engine.snapshot(ctx.owner,conversation.role==='assistant'?conversation.id:undefined); }),
     retryConfiguration: authenticated.input(z.object({ conversationId: z.uuid() })).mutation(({ ctx, input }) => {
       const conversation = engine.store.conversation(input.conversationId);
       if (!conversation || conversation.owner !== ctx.owner) throw new TRPCError({ code: 'NOT_FOUND', message: '找不到对话' });
@@ -324,7 +360,7 @@ export function createRouter(engine: Engine) {
       return { ok: true };
     }),
     artifacts: authenticated.input(z.object({ limit: z.number().int().min(1).max(100).default(40), cursor: z.object({ createdAt: z.iso.datetime(), sequence: z.number().int().positive(), id: z.uuid() }).optional() })).query(({ ctx, input }) => engine.store.artifacts(ctx.owner, input.limit, input.cursor)),
-    history: authenticated.input(z.object({ before: z.number().int().positive() })).query(({ ctx, input }) => engine.store.messages(ctx.owner, input.before)),
+    history: authenticated.input(z.object({ before: z.number().int().positive(),conversationId:z.uuid().optional() })).query(({ ctx, input }) => {const conversation=chat(ctx.owner,input.conversationId);return engine.store.messages(ctx.owner,input.before,100,conversation.role==='assistant'?conversation.id:undefined);}),
     reset: authenticated.input(z.object({ conversationId: z.uuid() })).mutation(async ({ ctx, input }) => {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
       if (engine.store.main(ctx.owner).id !== input.conversationId) throw new TRPCError({ code: 'CONFLICT', message: '助手已重置，请刷新页面' });
@@ -343,13 +379,18 @@ export function createRouter(engine: Engine) {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
       return questionResult(() => engine.questions.queueAnswer(ctx.owner, input.messageId, input.answer, { context, inputTime, goalId: input.goalId, mod: input.mod }));
     }),
-    send: authenticated.input(z.object({ goalId: z.uuid().optional(), mod: modSelection.optional(), requestId: z.uuid(), content: z.string().max(64000), attachments: z.array(z.uuid()).max(10).default([]), replyTo: z.uuid().optional(), timeZone: inputTimeZone.optional(), operationTarget: z.discriminatedUnion('kind', [z.object({ kind: z.literal('sandbox') }), z.object({ kind: z.literal('local') }), z.object({ kind: z.literal('computer'), computerId: z.string().min(1).max(255) })]).optional(), device: deviceInput.optional() })).mutation(async ({ ctx, input }) => {
+    send: authenticated.input(z.object({ conversationId:z.uuid().optional(), goalId: z.uuid().optional(), mod: modSelection.optional(), requestId: z.uuid(), content: z.string().max(64000), attachments: z.array(z.uuid()).max(10).default([]), replyTo: z.uuid().optional(), timeZone: inputTimeZone.optional(), operationTarget: z.discriminatedUnion('kind', [z.object({ kind: z.literal('sandbox') }), z.object({ kind: z.literal('local') }), z.object({ kind: z.literal('computer'), computerId: z.string().min(1).max(255) })]).optional(), device: deviceInput.optional() })).mutation(async ({ ctx, input }) => {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
       const store = engine.store;
+      const target=chat(ctx.owner,input.conversationId);
+      const scope=target.role==='assistant'?target.id:undefined;
+      if(scope && (input.goalId||input.mod)) throw new TRPCError({code:'BAD_REQUEST',message:'助理对话不关联主会话的目标或界面'});
       const checkOperationTarget = (messageId: string) => {
+        if(messageScope(ctx.owner,messageId)!==scope) throw new TRPCError({code:'CONFLICT',message:'同一发送请求不能改投其他对话'});
         const source = store.get<{ payload: string }>("SELECT payload FROM commands WHERE owner=? AND kind='user' AND json_extract(payload,'$.messageId')=?", ctx.owner, messageId);
         if (source && JSON.stringify(JSON.parse(source.payload).modSource ?? null) !== JSON.stringify(input.mod ?? null)) throw new TRPCError({ code: 'CONFLICT', message: '同一发送请求不能变更 Mod 来源' });
         if (source && (JSON.parse(source.payload).goalId ?? null) !== (input.goalId ?? null)) throw new TRPCError({ code: 'CONFLICT', message: '同一请求不能更改目标' });
+        if (source && store.get<{conversation_id:string}>('SELECT conversation_id FROM commands WHERE owner=? AND kind=\'user\' AND json_extract(payload,\'$.messageId\')=?',ctx.owner,messageId)?.conversation_id!==target.id) throw new TRPCError({code:'CONFLICT',message:'同一发送请求不能改投其他对话'});
         const previous = store.messageOperationTarget(ctx.owner, messageId);
         const selected = input.operationTarget;
         if (previous && selected && (previous.kind !== selected.kind || selected.kind === 'computer' && previous.computerId !== selected.computerId)) {
@@ -363,16 +404,13 @@ export function createRouter(engine: Engine) {
         return { messageId: existing.id };
       }
       if (!input.content.trim() && !input.attachments.length) throw new TRPCError({ code: 'BAD_REQUEST', message: '请输入消息或选择附件' });
+      if (input.replyTo && messageScope(ctx.owner,input.replyTo)!==scope) throw new TRPCError({code:'BAD_REQUEST',message:'请引用当前对话中的消息'});
       if (input.replyTo && !store.message(ctx.owner, input.replyTo)) throw new TRPCError({ code: 'NOT_FOUND', message: '引用的消息不存在' });
       const attachments = input.attachments.map(fileId => { const file = store.file(ctx.owner, fileId); if (!file) throw new TRPCError({ code: 'NOT_FOUND', message: '附件不存在' }); return file; });
-      const quoted = input.replyTo ? store.message(ctx.owner, input.replyTo) : undefined;
-      const publisher = quoted?.source ? store.conversation(quoted.source) : undefined;
-      const requester = publisher?.task_id ? store.task(ctx.owner, publisher.task_id)?.requesterConversationId : publisher?.id;
-      const recipient = requester ? store.conversation(requester) : undefined;
-      const main = store.main(ctx.owner);
+      const main = target;
       if (input.goalId) engine.goals.get(ctx.owner, input.goalId);
       let modContext;
-      try { modContext = store.mods.context(ctx.owner, input.mod, input.requestId); }
+      try { modContext = scope ? undefined : store.mods.context(ctx.owner, input.mod, input.requestId); }
       catch(error){if(error instanceof ModError)throw new TRPCError({code:error.code,message:error.message});throw error;}
       const inputTime = inputTimeContext(input.timeZone);
       const context = await deviceContext(engine.blade.client(ctx.owner), input.device, input.operationTarget);
@@ -387,15 +425,15 @@ export function createRouter(engine: Engine) {
       const questionId = engine.questions.textTarget(ctx.owner, input.replyTo);
       if (questionId) return questionResult(() => engine.questions.queueAnswer(ctx.owner, questionId, { selections: {}, custom: { 0: input.content.trim() || '请参考我附上的文件。' } }, { requestId: input.requestId, content: input.content, attachments, context, inputTime, goalId: input.goalId, mod: input.mod }));
       store.transaction(() => {
-        store.insertMessage(ctx.owner, 'user', input.content, attachments, { messageId: input.requestId, replyTo: input.replyTo, modContext, operationTarget: context.data?.operationTarget as import('../shared/device.js').MessageOperationTarget | undefined });
-        store.command(ctx.owner, main.id, 'user', { goalId: input.goalId ?? null, content: input.content, attachments: input.attachments, messageId: input.requestId, replyTo: input.replyTo, modSource: input.mod ?? null, contextAttachments: [context, inputTime, interfaceContext(store, ctx.owner, { goalId: input.goalId, replyTo: input.replyTo, modContext })] });
+        store.insertMessage(ctx.owner, 'user', input.content, attachments, { messageId: input.requestId, source:scope, replyTo: input.replyTo, modContext, operationTarget: context.data?.operationTarget as import('../shared/device.js').MessageOperationTarget | undefined });
+        store.command(ctx.owner, main.id, 'user', { goalId: input.goalId ?? null, content: input.content, attachments: input.attachments, messageId: input.requestId, replyTo: input.replyTo, modSource: input.mod ?? null, contextAttachments: [context, inputTime, ...(scope ? [] : [interfaceContext(store, ctx.owner, { goalId: input.goalId, replyTo: input.replyTo, modContext })])] });
         store.event(ctx.owner);
       });
       engine.wake(); return { messageId: input.requestId };
     }),
     stopAssistant: authenticated.input(z.object({ conversationId: z.uuid(), executionId: z.string().min(1).max(200) })).mutation(async ({ ctx, input }) => {
       const conversation = engine.store.conversation(input.conversationId);
-      if (!conversation || conversation.owner !== ctx.owner || conversation.role !== 'main') throw new TRPCError({ code: 'NOT_FOUND', message: '操作不存在' });
+      if (!conversation || conversation.owner !== ctx.owner || !['main','assistant'].includes(conversation.role)) throw new TRPCError({ code: 'NOT_FOUND', message: '操作不存在' });
       const active = () => engine.store.get<{ execution_id: string }>("SELECT execution_id FROM activity_runs WHERE owner=? AND conversation_id=? AND task_id IS NULL AND execution_id IS NOT NULL AND status IN ('pending','running','waiting_for_input') ORDER BY rowid DESC LIMIT 1", ctx.owner, conversation.id)?.execution_id;
       if (active() !== input.executionId) throw new TRPCError({ code: 'CONFLICT', message: '当前操作已变化，请刷新后重试' });
       const session = await engine.blade.connect(conversation.id);

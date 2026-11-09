@@ -34,8 +34,11 @@ test('主助手、worker 与 display 新建时共用用户分组，并发创建�
     const display = store.createConversation('alice', 'display', null, 'display');
     await Promise.all([runtime.connect(main.id), runtime.connect(worker.id), runtime.connect(display.id)]);
     assert.equal(groups.length, 1); assert.equal(created[0].groupId, created[1].groupId); assert.equal(created[0].groupId, created[2].groupId);
+    const helper = store.createConversation('alice', '小 P', null, 'assistant');
+    await runtime.connect(helper.id);
+    assert.equal(created[3].groupId, undefined); assert.equal(groups.length, 1);
     const bob = store.createConversation('bob', 'main');
     await runtime.connect(bob.id);
-    assert.equal(groups.length, 2); assert.notEqual(created[0].groupId, created[3].groupId);
+    assert.equal(groups.length, 2); assert.notEqual(created[0].groupId, created[4].groupId);
   } finally { runtime.dispose(); store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
