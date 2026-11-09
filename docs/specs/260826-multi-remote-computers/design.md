@@ -202,6 +202,13 @@ label 撞名不自动选一台——静默选错机器正是那种「不报错�
 | exec 输出 | 沿用 daemon 现有行为 | — | 不变 |
 | push/pull 文件数 | 500 | CLI 侧常量 | 开始前拒绝 |
 
+> **写方向的上限不适用于会话工作区上传。** 上表的 32 MB 描述的是远程电脑
+> `fs/write` 把整块 base64 塞进一条 RPC 的情形。#4335 之后，`POST /api/sessions/{id}/upload/`
+> 对所有会话统一使用 1 GiB 单文件上限（`ba/internal/server/workspace_write.go` 的
+> `maxUploadPerFile`），daemon 与本地会话一致：上传先 spool 到临时文件，再分块流式
+> 转给 BSS，不再套用这条 32 MB 边界。daemon-backed 会话曾被这条边界误伤，导致
+> 32 MiB 以上文件返回无说明的 413。
+
 **为什么读比写小。** daemon → server 的 WebSocket 消息受 uvicorn `ws_max_size` 限制，默认
 **16 MiB**，四个启动入口没有一个设过它（`docker/runtime/entrypoint.sh:76`、`start_server.sh:26`、
 `scripts/run_server_in_linux_container.sh:112`、`server/cli.py:29`）。`read_file` 回的是整块

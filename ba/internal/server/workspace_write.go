@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"mime/quotedprintable"
@@ -80,6 +81,11 @@ const (
 	maxUploadMultipartField       = 16 << 20
 	maxUploadMultipartFiles       = 10_000
 	maxUploadMultipartBytes int64 = 2 << 30
+	// maxUploadPerFile is the single per-file limit for workspace uploads. It
+	// applies to local and daemon-backed sessions alike: the daemon path streams
+	// the body in chunks, so a smaller daemon-only limit is not a transport
+	// constraint and only produced an unexplained 413.
+	maxUploadPerFile int64 = 1024 << 20
 )
 
 var (
@@ -90,6 +96,25 @@ var (
 )
 
 const maxInt64 = int64(^uint64(0) >> 1)
+
+// humanBytes renders a byte limit the way the upload error message needs it.
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	value := float64(n)
+	for _, suffix := range []string{"KiB", "MiB", "GiB"} {
+		value /= unit
+		if value < unit {
+			if value == float64(int64(value)) {
+				return fmt.Sprintf("%d %s", int64(value), suffix)
+			}
+			return fmt.Sprintf("%.1f %s", value, suffix)
+		}
+	}
+	return fmt.Sprintf("%d B", n)
+}
 
 type multipartCountingReader struct {
 	source io.Reader
@@ -722,20 +747,17 @@ func (h *WorkspaceWriteHandlers) share(w http.ResponseWriter, r *http.Request) {
 }
 func (h *WorkspaceWriteHandlers) upload(w http.ResponseWriter, r *http.Request) {
 	sid, path := writePath(r, "workspace_path")
-	const maxUpload = 1000 * 1024 * 1024
 	delegate, daemon, err := h.daemonMutation(r.Context(), sid)
 	if err != nil {
 		writeWorkspaceError(w, err, false)
 		return
 	}
-	perFileLimit := int64(maxUpload)
-	if daemon {
-		perFileLimit = 32 * 1024 * 1024
-	}
-	files, uploadPaths, pathsProvided, err := readUploadMultipart(r, perFileLimit)
+	files, uploadPaths, pathsProvided, err := readUploadMultipart(r, maxUploadPerFile)
 	if err != nil {
 		if errors.Is(err, errUploadMultipartLimit) || errors.Is(err, errUploadFileTooLarge) {
-			writeDetailError(w, http.StatusRequestEntityTooLarge, "Upload exceeds request limits")
+			writeDetailError(w, http.StatusRequestEntityTooLarge,
+				fmt.Sprintf("Upload exceeds request limits: at most %d files, %s per file, and %s in total",
+					maxUploadMultipartFiles, humanBytes(maxUploadPerFile), humanBytes(maxUploadMultipartBytes)))
 			return
 		}
 		writeDetailError(w, 400, "Invalid upload")
@@ -819,7 +841,6 @@ func (h *WorkspaceWriteHandlers) upload(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *WorkspaceWriteHandlers) uploadToDaemon(w http.ResponseWriter, r *http.Request, delegate DaemonMutationDelegate, path string, files []*uploadPart, uploadPaths []string) {
-	const maxDaemonUpload = 32 * 1024 * 1024
 	failed := make([]string, 0)
 	uploaded := make([]string, 0)
 	results := make([]uploadFileResult, 0, len(files))
@@ -831,7 +852,7 @@ func (h *WorkspaceWriteHandlers) uploadToDaemon(w http.ResponseWriter, r *http.R
 			results = append(results, uploadFileResult{Index: i, Error: "invalid_path"})
 			continue
 		}
-		if header.Oversized || header.Size > maxDaemonUpload {
+		if header.Oversized || header.Size > maxUploadPerFile {
 			hasOversized = true
 			failed = append(failed, name)
 			results = append(results, uploadFileResult{Index: i, Error: "too_large"})

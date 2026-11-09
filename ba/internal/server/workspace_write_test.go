@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 )
 
@@ -418,5 +419,80 @@ func TestWriteFileDefaultsMissingContentToEmpty(t *testing.T) {
 	handlers.writeFile(recorder, request)
 	if recorder.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid content status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+// recordingUploadDelegate records the size of every body handed to the daemon so
+// a test can assert the upload path did not truncate before forwarding.
+type recordingUploadDelegate struct {
+	ownerProbeDaemonDelegate
+	DaemonMutationDelegate
+	sizes chan int64
+}
+
+func (d *recordingUploadDelegate) Upload(_ context.Context, _ string, files []DaemonUpload) (DaemonUploadResult, error) {
+	for _, file := range files {
+		n, err := io.Copy(io.Discard, file.Content)
+		if err != nil {
+			return DaemonUploadResult{}, err
+		}
+		d.sizes <- n
+	}
+	return DaemonUploadResult{Uploaded: []string{"archive.zip"}}, nil
+}
+
+// TestDaemonUploadAcceptsBodyAboveTheFormerDaemonLimit pins the fix for the
+// unexplained 413: a daemon-backed session must accept the same per-file size as
+// a local session instead of a separate 32 MiB ceiling.
+func TestDaemonUploadAcceptsBodyAboveTheFormerDaemonLimit(t *testing.T) {
+	const formerDaemonLimit = int64(32 << 20)
+	body := bytes.Repeat([]byte("x"), int(formerDaemonLimit)+1)
+
+	var encoded bytes.Buffer
+	writer := multipart.NewWriter(&encoded)
+	part, err := writer.CreateFormFile("files", "archive.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	sizes := make(chan int64, 1)
+	handlers := &WorkspaceWriteHandlers{
+		DaemonSession: func(context.Context, string, string) (DaemonFileDelegate, bool, error) {
+			return &recordingUploadDelegate{sizes: sizes}, true, nil
+		},
+	}
+	request := httptest.NewRequest(http.MethodPost, "/sessions/s1/upload/.", &encoded)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	request = request.WithContext(auth.WithUserIdentityForTest(request.Context(), "u1", "u1"))
+	recorder := httptest.NewRecorder()
+	handlers.upload(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		Uploaded []string           `json:"uploaded"`
+		Failed   []string           `json:"failed"`
+		Results  []uploadFileResult `json:"results"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Uploaded) != 1 || len(response.Failed) != 0 {
+		t.Fatalf("uploaded=%v failed=%v", response.Uploaded, response.Failed)
+	}
+	select {
+	case got := <-sizes:
+		if got != int64(len(body)) {
+			t.Fatalf("delegate received %d bytes, want %d", got, len(body))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("delegate never received the upload body")
 	}
 }
