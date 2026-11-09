@@ -133,18 +133,6 @@ RUN GOOS=linux GOARCH="${TARGETARCH}" \
     GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /out/linux-arm64/blade-browserd .
 
 
-FROM ${GOLANG_IMAGE} AS mobiled-build
-
-ARG TARGETARCH
-ENV CGO_ENABLED=0
-WORKDIR /app/mobiled
-COPY mobiled/go.mod mobiled/go.sum ./
-RUN go mod download
-COPY mobiled ./
-RUN GOOS=linux GOARCH="${TARGETARCH}" \
-    go build -trimpath -ldflags "-s -w" -o "/out/blade-mobiled" .
-
-
 FROM python-base AS python-build
 
 ARG TARGETARCH
@@ -259,7 +247,6 @@ COPY --from=blade-cli-build /out/ /app/builtin/clis/blade-cli/dist/
 COPY --from=ba-build /out/ba /usr/local/bin/ba
 COPY --from=ba-build /out/plugin-hostd /usr/local/bin/plugin-hostd
 COPY --from=browserd-build /out/ /app/browserd/dist/
-COPY --from=mobiled-build /out/ /app/mobiled/dist/
 COPY builtin/clis/chrome-cli/chrome /app/builtin/clis/chrome-cli/chrome
 COPY web/apps/web/dist /app/web/apps/web/dist
 COPY web/apps/web/dist-legacy /app/web/apps/web/dist-legacy
