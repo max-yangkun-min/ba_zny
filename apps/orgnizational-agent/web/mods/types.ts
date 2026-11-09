@@ -28,6 +28,8 @@ export interface RuntimeItemView {
   content: string;
   stageId: string;
   stageName: string;
+  /** 当前阶段没有下一节点时为 true；本人确认/完成它会直接结单。 */
+  isLastStage: boolean;
   pending: RuntimePendingView;
   assigneeId: string | null;
   reporterId: string;

@@ -5,6 +5,7 @@ import type { Config } from './config.js';
 import type { Store } from './store.js';
 import type { BlueprintRepo } from './blueprints.js';
 import type { RuntimeService } from './runtime.js';
+import { approvalNotice } from './runtime.js';
 
 interface ChatRow {
   workbench_id: string;
@@ -202,7 +203,7 @@ export class WorkbenchChat {
           if (item.assigneeId !== memberId) throw new Error('这条事项没有分配给你，不能确认');
           if (item.attention) throw new Error('助手正在等待本人回答，请先在界面回答助手提问');
           const moved = this.runtime.approve(workbenchId, itemId, memberId);
-          await this.notifyTask?.(moved.id, '本人已通过工作台对话确认当前步骤，已进入下一步。请调用 workbench_task_read 查看状态并按需继续。').catch(error => console.error('[workbench-chat] task notify failed', { itemId, error: String(error) }));
+          await this.notifyTask?.(moved.id, approvalNotice(moved)).catch(error => console.error('[workbench-chat] task notify failed', { itemId, error: String(error) }));
           return text({ ok: true, item: { id: moved.id, key: moved.issueKey, stage: moved.stageName, pending: moved.pending } });
         },
       },

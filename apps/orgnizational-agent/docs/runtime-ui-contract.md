@@ -97,6 +97,8 @@ interface RuntimeItemView {
 
   stageId: string
   stageName: string
+  /** 当前阶段没有下一节点时为 true；本人确认/完成它会直接结单。按 exitTo 优先判定，不要用 order 自己推。 */
+  isLastStage: boolean
   pending: {
     kind: 'self' | 'external' | 'agent'
     actor: string

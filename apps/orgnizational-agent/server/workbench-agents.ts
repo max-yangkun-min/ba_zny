@@ -197,7 +197,9 @@ export class WorkbenchAgents {
     let moved: RuntimeItem | null = null;
     try { moved = this.runtime.confirmExternal(workbenchId, itemId, pointId, '外部确认'); }
     catch (error) { console.error('[workbench] external state advance failed', { workbenchId, itemId, error: String(error) }); }
-    const ok = await this.notify(itemId, `外部确认点「${point.label}」已完成${moved ? `，事项已推进到「${moved.stageName}」` : ''}。payload：${JSON.stringify(raw)}\n请调用 workbench_task_read 查看当前状态，并继续下一步。`).catch(() => false);
+    const terminal = moved?.status === 'completed';
+    const progress = !moved ? '' : terminal ? `，已推进到「${moved.stageName}」并结单` : `，事项已推进到「${moved.stageName}」`;
+    const ok = await this.notify(itemId, `外部确认点「${point.label}」已完成${progress}。payload：${JSON.stringify(raw)}\n${terminal ? '事项已结单完成，请不要再推进或补充执行，只需按需向用户简述结果。' : '请调用 workbench_task_read 查看当前状态，并继续下一步。'}`).catch(() => false);
     return ok ? 1 : 0;
   }
 

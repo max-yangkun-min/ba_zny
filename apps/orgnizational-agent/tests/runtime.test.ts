@@ -63,6 +63,57 @@ test('external confirmation advances the item before notifying the BA session', 
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('approving the last human stage completes the item', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'oa-runtime-last-human-'));
+  try {
+    const store = new Store(directory);
+    const repo = new BlueprintRepo(store.db);
+    repo.init();
+    const draft = repo.createDraft({ name: '末步确认测试', author: 'u1' });
+    const blueprint = repo.get(draft.id)!;
+    blueprint.flow.stages = [
+      { id: 'a', name: '助手准备', order: 1, board: 'pipeline', agent: { actions: ['准备'], doneWhen: '完成' }, exitTo: 'b' },
+      { id: 'b', name: '本人确认并结单', order: 2, board: 'pipeline', agent: { actions: ['发送'], doneWhen: '完成' }, human: { gate: 'gate-b' } },
+    ];
+    blueprint.flow.triggerStageId = 'a';
+    repo.saveDraft(draft.id, blueprint);
+    const runtime = new RuntimeService(store, repo);
+    const item = runtime.createFromStart(draft.id, 'webhook', {});
+    runtime.advance(draft.id, item.id, 'ai');
+    const completed = runtime.approve(draft.id, item.id, 'u1');
+    assert.equal(completed.status, 'completed');
+    assert.ok(completed.completedAt);
+    assert.equal(completed.events.some(event => event.type === 'completed'), true);
+    store.close();
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('isLastStage follows exitTo before stage order', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'oa-runtime-last-stage-'));
+  try {
+    const store = new Store(directory);
+    const repo = new BlueprintRepo(store.db);
+    repo.init();
+    const draft = repo.createDraft({ name: '末步判定测试', author: 'u1' });
+    const blueprint = repo.get(draft.id)!;
+    // 末步通过 exitTo 回到更靠前的阶段，所以它本身不是末节点。
+    blueprint.flow.stages = [
+      { id: 'a', name: '回收', order: 1, board: 'pipeline', agent: { actions: ['处理'], doneWhen: '完成' }, human: { gate: 'gate-a' } },
+      { id: 'b', name: '末步回环', order: 2, board: 'pipeline', agent: { actions: ['处理'], doneWhen: '完成' }, human: { gate: 'gate-b' }, exitTo: 'a' },
+    ];
+    blueprint.flow.triggerStageId = 'b';
+    repo.saveDraft(draft.id, blueprint);
+    const runtime = new RuntimeService(store, repo);
+    const item = runtime.createFromStart(draft.id, 'webhook', {});
+    assert.equal(item.stageId, 'b');
+    assert.equal(item.isLastStage, false);
+    const moved = runtime.approve(draft.id, item.id, 'u1');
+    assert.equal(moved.status, 'active');
+    assert.equal(moved.stageId, 'a');
+    store.close();
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
 test('runtime items get issue keys and editable issue fields', () => {
   const directory = mkdtempSync(join(tmpdir(), 'oa-runtime-fields-'));
   try {

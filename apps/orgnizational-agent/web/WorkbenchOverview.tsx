@@ -447,10 +447,10 @@ export function WorkbenchOverview({ id, name, memberId, onBack }: { id: string; 
             <div className="hand external"><div className="why">已完成</div><div className="ask">这个事项已经结束</div><p className="rt-why">完成于 {active.completedAt ? new Date(active.completedAt).toLocaleString('zh-CN') : '—'}，不再参与流程推进。</p></div>
           ) : active.pending.kind === 'self' ? (
             <div className="hand">
-              <div className="why">要你确认 · 这一步通过后继续推进</div>
-              <div className="ask">{activeRule?.ask ?? '确认当前步骤的结果，继续下一步。'}</div>
+              <div className="why">{active.isLastStage ? '要你确认 · 确认后本单完成' : '要你确认 · 这一步通过后继续推进'}</div>
+              <div className="ask">{activeRule?.ask ?? (active.isLastStage ? '确认当前步骤的结果，本单完成。' : '确认当前步骤的结果，继续下一步。')}</div>
               {activeRule?.why ? <p className="rt-why">{activeRule.why}</p> : null}
-              <button className="btn pri" disabled={approve.isPending} onClick={() => approve.mutate(active.id)}>{approve.isPending ? '确认中…' : '确认并继续'}</button>
+              <button className="btn pri" disabled={approve.isPending} onClick={() => approve.mutate(active.id)}>{approve.isPending ? '确认中…' : active.isLastStage ? '确认并完成' : '确认并继续'}</button>
             </div>
           ) : active.pending.kind === 'external' ? (
             <div className="hand external rt-hand">

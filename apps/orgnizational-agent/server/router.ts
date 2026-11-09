@@ -11,6 +11,7 @@ import type { KnowledgeDirectory } from './knowledge.js';
 import type { ConnectorsDirectory } from './connectors.js';
 import type { PositionBlueprintRepo } from './position-blueprints.js';
 import type { RuntimeService } from './runtime.js';
+import { approvalNotice } from './runtime.js';
 import type { WorkbenchAgents } from './workbench-agents.js';
 import type { WorkbenchChat } from './workbench-chat.js';
 import type { TeamsDirectory } from './teams.js';
@@ -181,7 +182,7 @@ export function createRouter(store: Store, blueprints: BlueprintRepo, builder: B
       approve: authed.input(z.object({ workbenchId: z.string().min(1), itemId: z.string().min(1) })).mutation(({ ctx, input }) => {
         assertCanView(ctx, input.workbenchId);
         const item = runtime.approve(input.workbenchId, input.itemId, ctx.memberId!);
-        void agents.notify(item.id, '本人已确认当前步骤，已进入下一步。请调用 workbench_task_read 查看状态并按需继续。').catch(error => console.error('[workbench] agent notify failed', { itemId: item.id, error: String(error) }));
+        void agents.notify(item.id, approvalNotice(item)).catch(error => console.error('[workbench] agent notify failed', { itemId: item.id, error: String(error) }));
         return item;
       }),
       advance: authed.input(z.object({ workbenchId: z.string().min(1), itemId: z.string().min(1) })).mutation(({ ctx, input }) => {

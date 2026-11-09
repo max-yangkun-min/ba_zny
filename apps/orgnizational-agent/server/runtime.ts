@@ -62,6 +62,8 @@ export interface RuntimeItem {
   labels: string[];
   stageId: string;
   stageName: string;
+  /** 当前阶段是否没有下一节点（按 exitTo 优先规则判断），确认/完成它会直接结单。 */
+  isLastStage: boolean;
   pending: RuntimePending;
   createdAt: string;
   updatedAt: string;
@@ -84,6 +86,12 @@ interface ItemRow {
   created_by: string;
   created_at: string;
   updated_at: string;
+}
+
+/** 本人确认后唤醒助手用的提示：已结单时告诉它结束，不要再说“进入下一步”。 */
+export function approvalNotice(item: RuntimeItem): string {
+  if (item.status === 'completed') return '本人已确认最后一步，事项已结单完成。请不要再推进或补充执行，只需按需向用户简述结果。';
+  return '本人已确认当前步骤，已进入下一步。请调用 workbench_task_read 查看状态并按需继续。';
 }
 
 interface EventRow { id: string; type: string; text: string; created_at: string }
@@ -352,8 +360,14 @@ export class RuntimeService {
     if (!stage?.human) throw new Error('当前步骤不是自己确认');
     const next = this.nextStage(blueprint, stage);
     const now = new Date().toISOString();
-    this.store.run('UPDATE work_items SET stage_id=?, updated_at=? WHERE id=?', next?.id ?? stage.id, now, itemId);
     this.store.run('INSERT INTO work_item_events(id,workbench_id,item_id,type,text,created_at) VALUES(?,?,?,?,?,?)', `evt-${randomUUID()}`, workbenchId, itemId, 'confirmed', `${actor} 确认：${stage.human.gate}`, now);
+    // 最后一步的本人确认本身就是完成动作：没有下一节点时直接结单，否则事项会永远停在这个确认点。
+    if (!next) {
+      this.store.run('UPDATE work_items SET completed_at=?, updated_at=? WHERE id=?', now, now, itemId);
+      this.store.run('INSERT INTO work_item_events(id,workbench_id,item_id,type,text,created_at) VALUES(?,?,?,?,?,?)', `evt-${randomUUID()}`, workbenchId, itemId, 'completed', `${actor} 标记完成`, now);
+      return this.view(blueprint, this.store.get<ItemRow>('SELECT * FROM work_items WHERE id=?', itemId)!);
+    }
+    this.store.run('UPDATE work_items SET stage_id=?, updated_at=? WHERE id=?', next.id, now, itemId);
     return this.view(blueprint, this.store.get<ItemRow>('SELECT * FROM work_items WHERE id=?', itemId)!);
   }
 
@@ -441,6 +455,7 @@ export class RuntimeService {
       labels: Array.isArray(labels) ? labels : [],
       stageId: row.stage_id,
       stageName: stage?.name ?? '未知阶段',
+      isLastStage: Boolean(stage) && !this.nextStage(blueprint, stage!),
       pending,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
