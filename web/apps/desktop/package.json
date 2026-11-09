@@ -1,6 +1,6 @@
 {
   "name": "@agent/desktop",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "description": "Blade Windows \u684c\u9762\u5ba2\u6237\u7aef\uff08Electron \u58f3 + \u5185\u7f6e daemon\uff09",
   "main": "dist/main/index.js",
