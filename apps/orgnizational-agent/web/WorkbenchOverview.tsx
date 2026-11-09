@@ -89,7 +89,7 @@ function ChatQuestionCard({ question, pending, onAnswer }: { question: { toolCal
   );
 }
 
-export function WorkbenchOverview({ id, name, onBack }: { id: string; name: string; onBack: () => void }) {
+export function WorkbenchOverview({ id, name, memberId, onBack }: { id: string; name: string; memberId: string; onBack: () => void }) {
   const queryClient = useQueryClient();
   const workbench = useQuery({ queryKey: ['workbench', 'mine', id], queryFn: () => api.workbench.getMine.query({ id }) });
   const runtime = useQuery({ queryKey: ['runtime', id], queryFn: () => api.runtime.list.query({ workbenchId: id }), refetchInterval: 2500 });
@@ -119,6 +119,7 @@ export function WorkbenchOverview({ id, name, onBack }: { id: string; name: stri
   const [artifactDetail, setArtifactDetail] = useState<{ name: string; mime: string; content: string } | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [newContent, setNewContent] = useState('');
+  const [newAssigneeId, setNewAssigneeId] = useState(memberId);
   const [error, setError] = useState('');
   const model = workbench.data;
   const items = (runtime.data?.items ?? []) as RuntimeItem[];
@@ -199,11 +200,12 @@ export function WorkbenchOverview({ id, name, onBack }: { id: string; name: stri
   const activeRule = active?.pending.ruleId && model ? model.capability.rules.find(rule => rule.id === active.pending.ruleId) : undefined;
 
   const createItem = useMutation({
-    mutationFn: () => api.runtime.create.mutate({ workbenchId: id, title: newTitle.trim(), content: newContent.trim() }),
+    mutationFn: () => api.runtime.create.mutate({ workbenchId: id, title: newTitle.trim(), content: newContent.trim(), assigneeId: newAssigneeId }),
     onSuccess: () => {
       setCreateOpen(false);
       setNewTitle('');
       setNewContent('');
+      setNewAssigneeId(memberId);
       setView('all');
       setActiveId(null);
       setError('');
@@ -403,6 +405,7 @@ export function WorkbenchOverview({ id, name, onBack }: { id: string; name: stri
           <div className="sub">添加后会通过任务源进入流程，并出现在第一列。</div>
           <div className="cfg-form" style={{ padding: '4px 0' }}>
             <label>任务标题<input className="rt-form-input" autoFocus value={newTitle} onChange={event => setNewTitle(event.target.value)} placeholder="例如：苏州启明 10 月报账单" /></label>
+            <label>负责人<select value={newAssigneeId} onChange={event => setNewAssigneeId(event.target.value)}>{(model?.assignees ?? []).map(assignee => <option key={assignee.memberId} value={assignee.memberId}>{memberNames[assignee.memberId] ?? assignee.memberId}</option>)}</select></label>
             <label>内容<textarea className="rt-form-textarea" value={newContent} onChange={event => setNewContent(event.target.value)} placeholder="补充这次任务的内容、来源或备注" /></label>
             {error ? <div className="login-error">{error}</div> : null}
           </div>

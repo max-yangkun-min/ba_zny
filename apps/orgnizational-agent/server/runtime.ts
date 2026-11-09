@@ -202,7 +202,7 @@ export class RuntimeService {
     return this.list(workbenchId).items;
   }
 
-  createFromStart(workbenchId: string, actor: string, payload: unknown, title?: string, source = '外部 Webhook', eventText = '由任务源 Webhook 发起'): RuntimeItem {
+  createFromStart(workbenchId: string, actor: string, payload: unknown, title?: string, source = '外部 Webhook', eventText = '由任务源 Webhook 发起', assigneeId?: string | null): RuntimeItem {
     const blueprint = this.blueprints.get(workbenchId);
     if (!blueprint) throw new Error('工作台不存在');
     const stage = blueprint.flow.stages.find(item => item.id === blueprint.flow.triggerStageId)
@@ -212,7 +212,7 @@ export class RuntimeService {
     const now = new Date().toISOString();
     const itemType = blueprint.capability.itemTypes[0]?.name ?? '事项';
     this.store.run(`INSERT INTO work_items(id,workbench_id,title,source,stage_id,issue_key,item_type,assignee_id,priority,due_at,labels,payload,created_by,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, workbenchId, title ?? `${itemType} · 外部数据`, source, stage.id, this.nextIssueKey(workbenchId), itemType, actor === 'webhook' ? this.defaultAssignee(workbenchId) : actor, null, null, '[]', JSON.stringify(payload ?? {}), actor, now, now);
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, workbenchId, title ?? `${itemType} · 外部数据`, source, stage.id, this.nextIssueKey(workbenchId), itemType, assigneeId !== undefined ? assigneeId : actor === 'webhook' ? this.defaultAssignee(workbenchId) : actor, null, null, '[]', JSON.stringify(payload ?? {}), actor, now, now);
     this.store.run('INSERT INTO work_item_events(id,workbench_id,item_id,type,text,created_at) VALUES(?,?,?,?,?,?)', `evt-${randomUUID()}`, workbenchId, id, 'created', eventText, now);
     return this.view(blueprint, this.store.get<ItemRow>('SELECT * FROM work_items WHERE id=?', id)!);
   }
@@ -292,8 +292,9 @@ export class RuntimeService {
     return this.view(blueprint, this.store.get<ItemRow>('SELECT * FROM work_items WHERE id=?', itemId)!);
   }
 
-  createManual(workbenchId: string, actor: string, title: string, content: string): RuntimeItem {
-    return this.createFromStart(workbenchId, actor, { title, content }, title, '手工创建', '手工创建事项');
+  createManual(workbenchId: string, actor: string, title: string, content: string, assigneeId?: string): RuntimeItem {
+    if (assigneeId && !this.blueprints.isMember(workbenchId, assigneeId)) throw new Error('负责人必须是工作台成员');
+    return this.createFromStart(workbenchId, actor, { title, content }, title, '手工创建', '手工创建事项', assigneeId);
   }
 
   /** 外部确认 Webhook 验证通过后推进；只接受该阶段对应的确认点。 */

@@ -117,9 +117,9 @@ export function createRouter(store: Store, blueprints: BlueprintRepo, builder: B
         assertCanView(ctx, input.workbenchId);
         return runtime.list(input.workbenchId);
       }),
-      create: authed.input(z.object({ workbenchId: z.string().min(1), title: z.string().trim().min(1).max(120), content: z.string().trim().max(8000).default('') })).mutation(({ ctx, input }) => {
+      create: authed.input(z.object({ workbenchId: z.string().min(1), title: z.string().trim().min(1).max(120), content: z.string().trim().max(8000).default(''), assigneeId: z.string().min(1).optional() })).mutation(({ ctx, input }) => {
         assertCanView(ctx, input.workbenchId);
-        const item = runtime.createManual(input.workbenchId, ctx.memberId!, input.title, input.content);
+        const item = runtime.createManual(input.workbenchId, ctx.memberId!, input.title, input.content, input.assigneeId);
         void agents.start(item.id).catch(error => console.error('[workbench] task agent start failed', { itemId: item.id, error: String(error) }));
         return item;
       }),
