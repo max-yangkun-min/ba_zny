@@ -13,7 +13,7 @@ import { deriveBaton, ruleOf } from '../shared/blueprint';
 
 type Mode = 'home' | 'workbench' | 'studio';
 
-const STUDIO_GLOBAL_PANES = new Set(['list', 'new', 'teams', 'skills', 'knowledge', 'connectors', 'members', 'audit', 'feedback']);
+const STUDIO_GLOBAL_PANES = new Set(['list', 'new', 'teams', 'skills', 'knowledge', 'connectors', 'members', 'running', 'audit', 'feedback']);
 
 function routeFromHash(): { mode: Mode; id?: string; pane?: string } {
   const hash = window.location.hash;

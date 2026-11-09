@@ -42,8 +42,12 @@ export interface ItemConfirmation {
   confirmed: boolean;
 }
 
+export interface IntegrationMember { id: string; name: string; role: string }
+
 export interface WorkbenchIntegrationInfo {
   startUrl: string | null;
+  membersUrl: string | null;
+  members: IntegrationMember[];
   confirmations: ConfirmationWebhook[];
   hasToken: boolean;
   hint: string | null;
@@ -121,10 +125,20 @@ export class WorkbenchIntegrations {
     const base = this.config.publicUrl.replace(/\/$/, '');
     return {
       startUrl: token ? `${base}/api/workbench/${encodeURIComponent(workbenchId)}/start/${encodeURIComponent(token)}` : null,
+      membersUrl: token ? `${base}/api/workbench/${encodeURIComponent(workbenchId)}/members/${encodeURIComponent(token)}` : null,
+      members: this.members(workbenchId),
       confirmations: this.confirmationWebhooks(workbenchId),
       hasToken: Boolean(token),
       hint: row?.hint ?? null,
     };
+  }
+
+  members(workbenchId: string): IntegrationMember[] {
+    return this.blueprints.members(workbenchId).map(member => ({
+      id: member.member_id,
+      name: this.store.member(member.member_id)?.display_name ?? member.member_id,
+      role: member.role,
+    }));
   }
 
   rotate(workbenchId: string): { token: string; info: WorkbenchIntegrationInfo } {

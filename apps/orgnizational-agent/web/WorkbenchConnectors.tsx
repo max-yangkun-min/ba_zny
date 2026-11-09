@@ -56,6 +56,32 @@ export function WorkbenchConnectors({ blueprint }: { blueprint: Blueprint }) {
     setError('');
     try { await available.refetch(); } catch (reason) { setError(reason instanceof Error ? reason.message : '刷新失败'); }
   };
+  const aiText = integration.data?.startUrl ? [
+    `# ${blueprint.name} · 对外接口`,
+    '',
+    '## 发起任务',
+    `POST ${integration.data.startUrl}`,
+    'Content-Type: application/json',
+    '',
+    'Body:',
+    '{',
+    '  "title": "任务标题",',
+    '  "content": "任务内容或备注",',
+    '  "assigneeId": "可选，工作台成员 ID；不传则从工作台成员中随机分配"',
+    '}',
+    '',
+    '## 工作台成员 ID',
+    `GET ${integration.data.membersUrl ?? ''}`,
+    '返回 JSON：{ "members": [{ "id": "...", "name": "...", "role": "..." }] }',
+    '',
+    ...(integration.data.members ?? []).map(member => `- ${member.name}（${member.role}）：${member.id}`),
+    '',
+    '## 确认点',
+    '外部系统 GET 下面的索引 URL，拿到当前任务确认 Webhook 后逐条 POST。',
+    ...(integration.data.confirmations ?? []).map(point => `- ${point.label}（${point.kind === 'self' ? '自己确认' : '他人确认'}）：${point.indexUrl}`),
+    '',
+    '注意：assigneeId 必须是本工作台成员；外部确认点不能代替本人确认。',
+  ].join('\n') : '';
 
   return (
     <div className="spane on">
@@ -99,7 +125,25 @@ export function WorkbenchConnectors({ blueprint }: { blueprint: Blueprint }) {
               {integration.data?.startUrl ? (
                 <div className="int-url"><input readOnly value={integration.data.startUrl} onFocus={event => event.currentTarget.select()} /><button className="btn sm" onClick={() => void copy(integration.data!.startUrl!, 'start')}>{copied === 'start' ? '已复制' : '复制'}</button></div>
               ) : <p className="int-empty">还没有生成发起 Webhook。</p>}
+              {integration.data?.startUrl ? (
+                <div className="int-webhook-doc">
+                  <p>发起任务时可在 JSON body 里传 <code>assigneeId</code> 指定负责人；不传时从下方工作台成员中随机分配。</p>
+                  <div className="int-head" style={{ marginTop: 4 }}><b>工作台成员 ID</b><span>用于 Webhook 的 assigneeId 参数，也可通过下面接口实时查询</span></div>
+                  <div className="int-url"><input readOnly value={integration.data.membersUrl ?? ''} onFocus={event => event.currentTarget.select()} /><button className="btn sm" onClick={() => void copy(integration.data!.membersUrl!, 'members')}>{copied === 'members' ? '已复制' : '复制'}</button></div>
+                  <div className="int-member-list">
+                    {(integration.data.members ?? []).map(member => <div key={member.id}><b>{member.name}</b><span>{member.role}</span><code>{member.id}</code></div>)}
+                    {!integration.data.members?.length ? <p className="int-empty">这个工作台还没有成员。</p> : null}
+                  </div>
+                </div>
+              ) : null}
             </div>
+            {aiText ? (
+              <div className="int-ai-box">
+                <div className="int-head"><b>接入说明</b><span>可直接复制给 AI 或外部系统；包含发起、成员 ID 和确认点说明</span></div>
+                <textarea readOnly value={aiText} onFocus={event => event.currentTarget.select()} rows={10} />
+                <div className="int-ai-actions"><button className="btn sm" onClick={() => void copy(aiText, 'ai')}>{copied === 'ai' ? '已复制' : '复制给 AI'}</button></div>
+              </div>
+            ) : null}
             <div className="int-head" style={{ marginTop: 8 }}><b>确认点</b><span>这个 URL 返回当前阶段所有任务的确认 Webhook；外部系统 GET 后逐条 POST 即可</span></div>
             {(integration.data?.confirmations ?? []).length ? (integration.data!.confirmations).map(point => (
               <div className="confirmation-webhook" key={point.id}>

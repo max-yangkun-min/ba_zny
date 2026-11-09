@@ -76,7 +76,7 @@ curl -i http://agent.ba.test/api/version
 
 ## 对外接口
 
-- 发起工作：`POST {OA_PUBLIC_URL}/api/workbench/<id>/start/<token>`，JSON 作为输入；token 在「系统连接 → 对外接口」里生成/刷新，旧 URL 立即失效。
+- 发起工作：`POST {OA_PUBLIC_URL}/api/workbench/<id>/start/<token>`，JSON 作为输入；可传 `assigneeId` 指定负责人，不传则从此工作台成员中随机分配。成员 ID 列表可通过同 token 的 `GET /api/workbench/<id>/members/<token>` 获取；token 在「系统连接 → 对外接口」里生成/刷新，旧 URL 立即失效。
 - 外部确认 Webhook：`POST {OA_PUBLIC_URL}/api/workbench/<id>/confirm/<token>`；token 在事项抽屉生成，页面链接是 `/external/confirm/<token>`。
 - 创建工作台时自动生成一套接口 token；Webhook URL/token 只在登录后的系统连接界面展示和刷新，不暴露给 AI。
 

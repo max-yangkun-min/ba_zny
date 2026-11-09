@@ -107,17 +107,29 @@ export async function createApp(config = loadConfig()) {
     catch (error) { return reply.code(409).send({ error: error instanceof Error ? error.message : '不能完成' }); }
   });
 
+  app.get('/api/workbench/:id/members/:token', async (request, reply) => {
+    const { id, token } = request.params as { id: string; token: string };
+    if (!integrations.verify(id, token)) return reply.code(401).send({ error: '工作台接口 Token 无效' });
+    return { members: integrations.members(id) };
+  });
+
   app.post('/api/workbench/:id/start/:token', async (request, reply) => {
     const { id, token } = request.params as { id: string; token: string };
     if (!integrations.verify(id, token)) return reply.code(401).send({ error: '工作台接口 Token 无效' });
     const body = request.body && typeof request.body === 'object' ? request.body as Record<string, unknown> : {};
     const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 120) : undefined;
     const content = typeof body.content === 'string' ? body.content : typeof body.description === 'string' ? body.description : '';
+    const requestedAssignee = typeof body.assigneeId === 'string' ? body.assigneeId.trim() : typeof body.assignee_id === 'string' ? body.assignee_id.trim() : '';
     const payload = { ...body, ...(title ? { title } : {}), ...(content ? { content } : {}) };
     const run = integrations.start(id, payload);
-    const item = runtime.createFromStart(id, 'webhook', payload, title);
+    let item;
+    try {
+      item = runtime.createFromStart(id, 'webhook', payload, title, undefined, undefined, requestedAssignee || undefined);
+    } catch (error) {
+      return reply.code(400).send({ error: error instanceof Error ? error.message : '发起任务失败' });
+    }
     void agents.start(item.id).catch(error => console.error('[workbench] task agent start failed', { itemId: item.id, error: String(error) }));
-    return { ...run, workbenchId: id, itemId: item.id, stageId: item.stageId };
+    return { ...run, workbenchId: id, itemId: item.id, stageId: item.stageId, assigneeId: item.assigneeId };
   });
 
   app.get('/api/external/confirm/:token', async (request, reply) => {

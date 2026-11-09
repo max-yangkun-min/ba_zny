@@ -300,7 +300,8 @@ tRPC（`/api/trpc`）：
 
 对外 HTTP 接口：
 
-- `POST /api/workbench/:id/start/:token`：发起一次工作，JSON 作为输入，落到 `flow.triggerStageId` 关联的入口步骤，并创建运行事项；
+- `POST /api/workbench/:id/start/:token`：发起一次工作，JSON 作为输入，落到 `flow.triggerStageId` 关联的入口步骤，并创建运行事项；支持 `assigneeId` 指定负责人，不传则从工作台成员中随机分配；
+- `GET /api/workbench/:id/members/:token`：用同一个发起 token 查询工作台成员 ID、姓名和角色，供外部系统填写 `assigneeId`；
 - `POST /api/workbench/:id/runtime/:itemId/advance/:token`：AI/外部编排推进事项；仅当当前步骤没有本人/他人确认时允许，否则返回 409。
 - `POST /api/workbench/:id/confirm/:token`：外部确认 Webhook；
 - `POST /api/workbench/:id/confirmations/:pointId/:token`：流程确认点 Webhook；只接受流程里实际存在的确认点。

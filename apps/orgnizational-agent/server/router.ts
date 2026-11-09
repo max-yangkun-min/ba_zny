@@ -225,6 +225,14 @@ export function createRouter(store: Store, blueprints: BlueprintRepo, builder: B
       owned: authed.query(({ ctx }) => blueprints.owned(ctx.memberId!)),
       mine: authed.query(({ ctx }) => blueprints.mine(ctx.memberId!)),
       shared: authed.query(({ ctx }) => blueprints.shared(ctx.memberId!)),
+      running: authed.query(({ ctx }) => {
+        const visible = new Set([
+          ...blueprints.listFor(ctx.memberId).map(item => item.id),
+          ...blueprints.mine(ctx.memberId).map(item => item.id),
+          ...blueprints.owned(ctx.memberId).map(item => item.id),
+        ]);
+        return runtime.running().filter(item => visible.has(item.workbenchId));
+      }),
       getMine: authed.input(z.object({ id: z.string().min(1) })).query(({ ctx, input }) => assertCanView(ctx, input.id)),
       members: authed.input(z.object({ id: z.string().min(1) })).query(({ ctx, input }) => { assertCanEdit(ctx, input.id); return blueprints.members(input.id); }),
       rename: authed.input(z.object({ id: z.string().min(1), title: z.string().trim().min(1).max(80) })).mutation(({ ctx, input }) => { assertCanEdit(ctx, input.id); return blueprints.rename(input.id, input.title); }),

@@ -178,6 +178,21 @@ export class RuntimeService {
     return { items: rows.map(row => this.view(blueprint, row)) };
   }
 
+  /** 所有工作台当前在运行的事项，供工坊的运行看板使用。 */
+  running(): (RuntimeItem & { workbenchId: string; workbenchName: string; workbenchPosition: string })[] {
+    const rows = this.store.all<{ workbench_id: string }>('SELECT DISTINCT workbench_id FROM work_items WHERE completed_at IS NULL');
+    const result: (RuntimeItem & { workbenchId: string; workbenchName: string; workbenchPosition: string })[] = [];
+    for (const row of rows) {
+      const blueprint = this.blueprints.get(row.workbench_id);
+      if (!blueprint) continue;
+      for (const item of this.list(row.workbench_id).items) {
+        if (item.status === 'completed') continue;
+        result.push({ ...item, workbenchId: row.workbench_id, workbenchName: blueprint.name, workbenchPosition: blueprint.position });
+      }
+    }
+    return result.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
   seed(workbenchId: string, actor: string): RuntimeItem[] {
     const blueprint = this.blueprints.get(workbenchId);
     if (!blueprint) throw new Error('工作台不存在');
@@ -212,7 +227,7 @@ export class RuntimeService {
     const now = new Date().toISOString();
     const itemType = blueprint.capability.itemTypes[0]?.name ?? '事项';
     this.store.run(`INSERT INTO work_items(id,workbench_id,title,source,stage_id,issue_key,item_type,assignee_id,priority,due_at,labels,payload,created_by,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, workbenchId, title ?? `${itemType} · 外部数据`, source, stage.id, this.nextIssueKey(workbenchId), itemType, assigneeId !== undefined ? assigneeId : actor === 'webhook' ? this.defaultAssignee(workbenchId) : actor, null, null, '[]', JSON.stringify(payload ?? {}), actor, now, now);
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, workbenchId, title ?? `${itemType} · 外部数据`, source, stage.id, this.nextIssueKey(workbenchId), itemType, this.resolveAssignee(workbenchId, actor, assigneeId), null, null, '[]', JSON.stringify(payload ?? {}), actor, now, now);
     this.store.run('INSERT INTO work_item_events(id,workbench_id,item_id,type,text,created_at) VALUES(?,?,?,?,?,?)', `evt-${randomUUID()}`, workbenchId, id, 'created', eventText, now);
     return this.view(blueprint, this.store.get<ItemRow>('SELECT * FROM work_items WHERE id=?', id)!);
   }
@@ -340,6 +355,21 @@ export class RuntimeService {
     this.store.run('UPDATE work_items SET stage_id=?, updated_at=? WHERE id=?', next?.id ?? stage.id, now, itemId);
     this.store.run('INSERT INTO work_item_events(id,workbench_id,item_id,type,text,created_at) VALUES(?,?,?,?,?,?)', `evt-${randomUUID()}`, workbenchId, itemId, 'confirmed', `${actor} 确认：${stage.human.gate}`, now);
     return this.view(blueprint, this.store.get<ItemRow>('SELECT * FROM work_items WHERE id=?', itemId)!);
+  }
+
+  /** 显式负责人必须属于工作台；外部任务未指定时随机分给一名工作台成员。 */
+  private resolveAssignee(workbenchId: string, actor: string, assigneeId?: string | null): string | null {
+    if (assigneeId !== undefined && assigneeId !== null) {
+      if (!this.blueprints.isMember(workbenchId, assigneeId)) throw new Error('负责人必须是工作台成员');
+      return assigneeId;
+    }
+    if (actor !== 'webhook') return actor;
+    return this.randomAssignee(workbenchId);
+  }
+
+  private randomAssignee(workbenchId: string): string | null {
+    const rows = this.store.all<{ member_id: string }>('SELECT member_id FROM workbench_members WHERE workbench_id=?', workbenchId);
+    return rows.length ? rows[Math.floor(Math.random() * rows.length)]!.member_id : null;
   }
 
   /** 新事项默认承接人：手工创建归创建人，外部任务归工作台负责人。 */

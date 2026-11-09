@@ -11,12 +11,13 @@ import { GlobalConnectors } from './GlobalConnectors';
 import { GlobalKnowledge } from './GlobalKnowledge';
 import { Teams } from './Teams';
 import { BuilderGuide } from './BuilderGuide';
+import { RunningWorkbenches } from './RunningWorkbenches';
 import type { BlueprintSummary } from '../shared/summary';
 
-type Pane = 'list' | 'guide' | 'builder' | 'blueprints' | 'feedback' | 'skills' | 'connectors' | 'knowledge' | 'audit' | 'members' | 'workbench-skills' | 'workbench-rules' | 'workbench-knowledge';
+type Pane = 'list' | 'guide' | 'builder' | 'blueprints' | 'feedback' | 'skills' | 'connectors' | 'knowledge' | 'audit' | 'members' | 'running' | 'workbench-skills' | 'workbench-rules' | 'workbench-knowledge';
 
 const PANE_TO_ROUTE: Record<Pane, string> = {
-  list: 'list', guide: 'new', builder: 'builder', blueprints: 'teams', feedback: 'feedback', skills: 'skills', connectors: 'connectors', knowledge: 'knowledge', audit: 'audit', members: 'members',
+  list: 'list', guide: 'new', builder: 'builder', blueprints: 'teams', feedback: 'feedback', skills: 'skills', connectors: 'connectors', knowledge: 'knowledge', audit: 'audit', members: 'members', running: 'running',
   'workbench-skills': 'skills', 'workbench-rules': 'rules', 'workbench-knowledge': 'knowledge',
 };
 
@@ -25,11 +26,11 @@ function routePane(pane: string | undefined, workbenchId: string | undefined): P
     if (pane === 'skills') return 'workbench-skills';
     if (pane === 'rules') return 'workbench-rules';
     if (pane === 'knowledge') return 'workbench-knowledge';
-    if (pane === 'members' || pane === 'connectors' || pane === 'builder') return pane;
+    if (pane === 'members' || pane === 'connectors' || pane === 'builder' || pane === 'running') return pane;
     return 'builder';
   }
   if (pane === 'list' || pane === 'teams' || pane === 'new') return pane === 'teams' ? 'blueprints' : pane === 'new' ? 'guide' : 'list';
-  if (pane === 'skills' || pane === 'knowledge' || pane === 'connectors' || pane === 'members' || pane === 'feedback') return pane;
+  if (pane === 'skills' || pane === 'knowledge' || pane === 'connectors' || pane === 'members' || pane === 'feedback' || pane === 'running') return pane;
   if (pane === 'audit') return 'list';
   return 'list';
 }
@@ -173,23 +174,39 @@ export function Studio({ initialWorkbenchId, initialPane, admin, memberId }: { i
                 <span>v{active.version} · {active.position}</span>
               </div>
               <div>
-                <div className="grp-h">这份工作台</div>
+                <div className="grp-h">搭建</div>
                 <div className="rnav">
                   <div className={pane === 'guide' || pane === 'builder' ? 'on' : ''} onClick={openGuide}>对话搭建</div>
+                </div>
+              </div>
+              <div>
+                <div className="grp-h">能力</div>
+                <div className="rnav">
                   <div className={pane === 'workbench-skills' ? 'on' : ''} onClick={() => go('workbench-skills')}>
                     技能库 <span className="cnt agent num">{blueprint?.capability.skills.length ?? 0}</span>
-                  </div>
-                  <div className={pane === 'workbench-rules' ? 'on' : ''} onClick={() => go('workbench-rules')}>
-                    规则与权限 <span className="cnt agent num">{blueprint?.capability.rules.length ?? 0}</span>
-                  </div>
-                  <div className={pane === 'members' ? 'on' : ''} onClick={() => go('members')}>
-                    成员与岗位 <span className="cnt agent num">{blueprint?.assignees?.length ?? active.members}</span>
                   </div>
                   <div className={pane === 'workbench-knowledge' ? 'on' : ''} onClick={() => go('workbench-knowledge')}>
                     知识与资料 <span className="cnt agent num">{blueprint?.capability.knowledge?.length ?? 0}</span>
                   </div>
+                  <div className={pane === 'workbench-rules' ? 'on' : ''} onClick={() => go('workbench-rules')}>
+                    规则与权限 <span className="cnt agent num">{blueprint?.capability.rules.length ?? 0}</span>
+                  </div>
                   <div className={pane === 'connectors' ? 'on' : ''} onClick={() => go('connectors')}>
                     系统连接 <span className="cnt agent num">{blueprint?.capability.connectors.length ?? 0}</span>
+                  </div>
+                </div>
+              </div>
+              <div>
+                <div className="grp-h">运行</div>
+                <div className="rnav">
+                  <div className={pane === 'running' ? 'on' : ''} onClick={() => go('running')}>运行中的工作台</div>
+                </div>
+              </div>
+              <div>
+                <div className="grp-h">组织</div>
+                <div className="rnav">
+                  <div className={pane === 'members' ? 'on' : ''} onClick={() => go('members')}>
+                    成员与岗位 <span className="cnt agent num">{blueprint?.assignees?.length ?? active.members}</span>
                   </div>
                 </div>
               </div>
@@ -221,15 +238,13 @@ export function Studio({ initialWorkbenchId, initialPane, admin, memberId }: { i
             <div className="rnav">
               <div className={pane === 'skills' ? 'on' : ''} onClick={() => go('skills')}>技能库 <span className="cnt agent num">{globalSkills.data?.total ?? '—'}</span></div>
               <div className={pane === 'knowledge' ? 'on' : ''} onClick={() => go('knowledge')}>知识与资料 <span className="cnt agent num">{globalKnowledge.data?.knowledgeBases.length ?? '—'}</span></div>
-              <div onClick={() => showToast('规则与权限将在下一版接入')}>规则与权限 <span className="cnt agent num">21</span></div>
             </div>
           </div>
 
           <div>
             <div className="grp-h">运行</div>
             <div className="rnav">
-              <div onClick={() => showToast('运行中的助手将在下一版接入')}>运行中的助手</div>
-              <div onClick={() => showToast('用量与成本将在下一版接入')}>用量与成本</div>
+              <div className={pane === 'running' ? 'on' : ''} onClick={() => go('running')}>运行中的工作台</div>
             </div>
           </div>
 
@@ -237,7 +252,6 @@ export function Studio({ initialWorkbenchId, initialPane, admin, memberId }: { i
             <div className="grp-h">组织</div>
             <div className="rnav">
               <div className={pane === 'members' ? 'on' : ''} onClick={() => go('members')}>成员与岗位</div>
-              <div onClick={() => showToast('部署与安全将在下一版接入')}>部署与安全</div>
             </div>
           </div>
 
@@ -261,6 +275,7 @@ export function Studio({ initialWorkbenchId, initialPane, admin, memberId }: { i
         {pane === 'workbench-knowledge' && blueprint ? <WorkbenchKnowledge blueprint={blueprint} /> : null}
         {pane === 'members' ? <Members workbench={active ? { id: active.id, name: active.name } : null} /> : null}
         {pane === 'connectors' && blueprint ? <WorkbenchConnectors blueprint={blueprint} /> : null}
+        {pane === 'running' ? <RunningWorkbenches workbenchId={active?.id} /> : null}
 
         {pane === 'list' ? (
           <WorkbenchList
