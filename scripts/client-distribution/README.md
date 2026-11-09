@@ -58,3 +58,7 @@ python3 scripts/client-distribution/release.py prepare \
 ```
 
 上传后仍走同一 `publish` 命令。HTML 与 nginx 的 `macos-arm64` 路由同步部署；页面不提供尚未发布的虚假安装包。下载页、分发边界与部署顺序见[设计说明](../../docs/specs/261027-client-download-page/design.md)。定向验证为 `python3 scripts/client-distribution/test_release.py` 与 `node scripts/client-distribution/test_download_page.cjs`。
+
+## Blade CRM Android
+
+下载页另提供 Blade CRM Android 与 [CRM 网页版](https://crm.bladeai.com.cn)。APK 由 `blade-hq/apps` 的 `crm-android` 流水线签名构建，发布至 `downloads/crm/android/`，先核对安装包身份、签名、大小和 SHA-256，再原子更新 `api/crm/android/latest.json`。清单沿用 Android 渠道字段；该产品不由本仓库发布器构建或发布。下载站 nginx 的 API 和下载路径须允许 `crm`。

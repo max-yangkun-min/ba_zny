@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#f7f9ff">
-  <meta name="description" content="下载个人助手、Blade Agent、一路长红与交易顾问客户端。选择你的设备，查看最新版本与更新说明。">
+  <meta name="description" content="下载个人助手、Blade Agent、Blade CRM、一路长红与交易顾问客户端。选择你的设备，查看最新版本与更新说明。">
   <title>下载 Blade · 让 AI 真正动手</title>
   <style>
     :root{color-scheme:light;--ink:#17213b;--muted:#65718a;--blue:#315bf4;--line:#e5eaf3;--paper:#f7f9ff;--teal:#167c79}
@@ -92,6 +92,10 @@
           <div class="product-top"><div class="product-identity"><div class="product-icon"><svg aria-hidden="true"><use href="#blade"/></svg></div><div><h3 id="ba-title">Blade Agent</h3><small>你的 AI 工作台</small></div></div><p class="product-desc">把文件、资料和想法带进对话，让 AI 帮你分析、创作，推进手头的工作。</p><div class="product-tags"><span>文件处理</span><span>内容创作</span><span>数据分析</span></div></div>
           <div class="releases" data-product="ba"></div>
         </article>
+        <article class="product" aria-labelledby="crm-title">
+          <div class="product-top"><div class="product-identity"><div class="product-icon"><svg aria-hidden="true"><use href="#blade"/></svg></div><div><h3 id="crm-title">Blade CRM</h3><small>客户与商机，随时跟进</small></div><span class="platform-pill">Android</span></div><p class="product-desc">在手机上查看客户、跟进商机，继续手头的业务。<a href="https://crm.bladeai.com.cn">打开网页版 ↗</a></p></div>
+          <div class="releases" data-product="crm"></div>
+        </article>
       </div>
       <p class="signing-note"><svg aria-hidden="true"><use href="#shield"/></svg>Windows 为未签名内部试用包；macOS 仅支持 M 系列，已签名、未公证。各客户端独立更新。</p>
     </section>
@@ -145,7 +149,7 @@
     platforms.sort((a, b) => Number(b[0] === matchedPlatform) - Number(a[0] === matchedPlatform));
     for (const container of document.querySelectorAll('[data-product]')) {
       const product = container.dataset.product;
-      const name = {ba: 'Blade Agent', pa: '个人助手', allthewayup: '一路长红', trade: '交易顾问'}[product];
+      const name = {ba: 'Blade Agent', pa: '个人助手', crm: 'Blade CRM', allthewayup: '一路长红', trade: '交易顾问'}[product];
       for (const [platform, label, icon, extension] of platforms.filter(p => ['ba', 'pa'].includes(product) || p[0] === 'android')) {
         const section = document.createElement('section');
         section.className = platform === matchedPlatform ? 'release recommended' : 'release';
