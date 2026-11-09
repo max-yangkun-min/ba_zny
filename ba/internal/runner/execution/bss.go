@@ -3,7 +3,6 @@ package execution
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -401,8 +400,9 @@ func (s *sandboxServiceEnvironment) ReadFileStream(ctx context.Context, name str
 	if err != nil {
 		return nil, err
 	}
-	return openFileStream(ctx, path.Clean(name), func(ctx context.Context, params daemonrpc.FileChunkParams) (json.RawMessage, error) {
-		return client.Call(ctx, "read-chunk-"+newID(), daemonrpc.MethodReadFileChunk, params, nil)
+	return openFileStream(ctx, path.Clean(name), func(ctx context.Context, params daemonrpc.FileChunkParams) (*bsspb.RuntimeReadChunkResult, error) {
+		result, err := client.Call(ctx, "read-chunk-"+newID(), daemonrpc.MethodReadFileChunk, params, nil)
+		return result.GetReadFileChunk(), err
 	}, client.Close)
 }
 

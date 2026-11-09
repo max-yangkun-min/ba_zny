@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/blade-hq/blade-agent/daemonrpc"
 	"testing"
 	"time"
 )
@@ -25,8 +26,8 @@ func TestBSSRuntimeCallAndStopConfirmation(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			result, err := client.Call(context.Background(), "one", "read_file", map[string]string{"path": "a"}, nil)
-			if err != nil || string(result) != `{"content_base64":"aGk="}` {
+			result, err := client.Call(context.Background(), "one", "read_file", daemonrpc.ReadFileParams{Path: "a"}, nil)
+			if err != nil || result.GetReadFile() == nil || string(result.GetReadFile().Data) != "hi" {
 				t.Fatalf("result=%s err=%v", result, err)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)

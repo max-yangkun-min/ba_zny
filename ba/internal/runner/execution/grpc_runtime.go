@@ -2,10 +2,8 @@ package execution
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -17,7 +15,7 @@ import (
 )
 
 const runtimeMaxParams = 1 << 20
-const runtimeFragmentSize = 64 << 10
+const runtimeOutputChunkSize = 64 << 10
 
 // RuntimeBinding stays inside the transport boundary; it is not serialized into
 // RunSpec/history and contains no sandbox address or component credentials.
@@ -39,16 +37,6 @@ type grpcRuntimeWire struct {
 	stream  grpc.BidiStreamingClient[bsspb.RuntimeRequest, bsspb.RuntimeEvent]
 	cancel  context.CancelFunc
 }
-
-var runtimeMethodsByName = func() map[string]bsspb.RuntimeMethod {
-	methods := make(map[string]bsspb.RuntimeMethod)
-	for name, value := range bsspb.RuntimeMethod_value {
-		if value > 0 {
-			methods[strings.ToLower(strings.TrimPrefix(name, "RUNTIME_METHOD_"))] = bsspb.RuntimeMethod(value)
-		}
-	}
-	return methods
-}()
 
 // DialBSSRuntime prepares a scoped stream on the existing per-node connection.
 // ctx bounds setup; after Ready, Close owns the stream lifetime just as it did
@@ -77,7 +65,7 @@ func DialBSSRuntime(ctx context.Context, binding RuntimeBinding) (*Client, error
 			cancel()
 		}
 	}()
-	stream, err := bsspb.NewCapabilityServiceClient(conn).OpenRuntime(lifetime, grpc.MaxCallRecvMsgSize(128<<10), grpc.MaxCallSendMsgSize(runtimeMaxParams+4096))
+	stream, err := bsspb.NewCapabilityServiceClient(conn).OpenRuntime(lifetime, grpc.MaxCallRecvMsgSize(maxFrame+4096), grpc.MaxCallSendMsgSize(runtimeMaxParams+4096))
 	if err != nil {
 		return nil, err
 	}
@@ -131,41 +119,45 @@ func (w *grpcRuntimeWire) pendingLimit(method string) int {
 }
 func (w *grpcRuntimeWire) close() error { w.cancel(); return nil }
 func (w *grpcRuntimeWire) send(id, method string, params any) error {
-	value, ok := runtimeMethodsByName[method]
-	if !ok || id == "" || len(id) > 128 {
-		return runtimeCallRejected{message: "runtime method or request budget rejected"}
-	}
-	payload, err := json.Marshal(params)
+	call, err := runtimeRequest(id, method, params)
 	if err != nil {
-		return runtimeCallRejected{message: err.Error(), cause: err}
-	}
-	if len(payload) > runtimeMaxParams {
-		return runtimeCallRejected{message: "runtime parameter budget exceeded"}
+		return err
 	}
 	w.writeMu.Lock()
 	defer w.writeMu.Unlock()
 	timer := time.AfterFunc(30*time.Second, w.cancel)
 	defer timer.Stop()
-	return w.stream.Send(&bsspb.RuntimeRequest{Message: &bsspb.RuntimeRequest_Call{Call: &bsspb.RuntimeCall{RequestId: id, Method: value, ParamsJson: payload}}})
+	return w.stream.Send(&bsspb.RuntimeRequest{Message: &bsspb.RuntimeRequest_Call{Call: call}})
 }
 
-func (w *grpcRuntimeWire) recv() ([]byte, error) {
-	var frame []byte
-	for {
-		event, err := w.stream.Recv()
-		if err != nil {
-			return nil, err
-		}
-		fragment := event.GetFragment()
-		if fragment == nil || len(fragment.Data) == 0 || len(fragment.Data) > runtimeFragmentSize || len(fragment.Data) > maxFrame-len(frame) {
-			return nil, errors.New("invalid runtime response fragment")
-		}
-		frame = append(frame, fragment.Data...)
-		if fragment.End {
-			return frame, nil
-		}
-		if len(frame) == maxFrame {
-			return nil, errors.New("runtime response exceeds frame budget")
-		}
+func (w *grpcRuntimeWire) recv() (*bsspb.RuntimeReply, error) {
+	event, err := w.stream.Recv()
+	if err != nil {
+		return nil, err
 	}
+	reply := event.GetReply()
+	if reply == nil || reply.RequestId == "" || len(reply.RequestId) > 128 || proto.Size(reply) > maxFrame {
+		return nil, errors.New("invalid typed runtime reply")
+	}
+	switch v := reply.Payload.(type) {
+	case *bsspb.RuntimeReply_Result:
+		if runtimeResultMethod(v.Result) == "" {
+			return nil, errors.New("missing typed runtime result")
+		}
+	case *bsspb.RuntimeReply_Failure:
+		if v.Failure == nil {
+			return nil, errors.New("missing runtime failure")
+		}
+	case *bsspb.RuntimeReply_Output:
+		if v.Output == nil || len(v.Output.Data) > runtimeOutputChunkSize {
+			return nil, errors.New("invalid runtime output")
+		}
+	case *bsspb.RuntimeReply_McpReady:
+		if v.McpReady == nil {
+			return nil, errors.New("invalid MCP ready")
+		}
+	default:
+		return nil, errors.New("unknown runtime event")
+	}
+	return reply, nil
 }

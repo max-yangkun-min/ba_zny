@@ -3,14 +3,13 @@ package execution
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"hash"
 	"io"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
@@ -24,9 +23,9 @@ type FileStream struct {
 	SHA256 string
 }
 
-type fileChunkReply = daemonrpc.FileChunkResult
+type fileChunkReply = bsspb.RuntimeReadChunkResult
 
-type fileChunkCall func(context.Context, daemonrpc.FileChunkParams) (json.RawMessage, error)
+type fileChunkCall func(context.Context, daemonrpc.FileChunkParams) (*bsspb.RuntimeReadChunkResult, error)
 
 type fileStreamReader struct {
 	ctx         context.Context
@@ -70,23 +69,23 @@ func (r *fileStreamReader) next() error {
 	if err != nil {
 		return err
 	}
-	var reply fileChunkReply
-	if json.Unmarshal(raw, &reply) != nil || reply.Offset == nil || reply.TotalSize == nil || reply.Content == nil ||
-		*reply.Offset != r.offset || *reply.TotalSize < r.offset || reply.ModifiedNS == "" ||
-		len(*reply.Content) > base64.StdEncoding.EncodedLen(fileChunkBytes) {
+	reply := raw
+	if reply == nil || reply.Offset == nil || reply.TotalSize == nil || reply.Data == nil ||
+		*reply.Offset != r.offset || *reply.TotalSize < r.offset || reply.ModifiedNs == "" ||
+		len(reply.Data) > fileChunkBytes {
 		return errors.New("invalid file chunk response")
 	}
 	if r.offset == 0 {
-		digest, err := hex.DecodeString(reply.SHA256)
+		digest, err := hex.DecodeString(reply.Sha256)
 		if err != nil || len(digest) != sha256.Size {
 			return errors.New("missing file checksum")
 		}
-		r.size, r.modified, r.checksum = *reply.TotalSize, reply.ModifiedNS, hex.EncodeToString(digest)
-	} else if *reply.TotalSize != r.size || reply.ModifiedNS != r.modified {
+		r.size, r.modified, r.checksum = *reply.TotalSize, reply.ModifiedNs, hex.EncodeToString(digest)
+	} else if *reply.TotalSize != r.size || reply.ModifiedNs != r.modified {
 		return errors.New("file changed during read")
 	}
-	data, err := base64.StdEncoding.Strict().DecodeString(*reply.Content)
-	if err != nil || int64(len(data)) != min(int64(fileChunkBytes), r.size-r.offset) {
+	data := reply.Data
+	if int64(len(data)) != min(int64(fileChunkBytes), r.size-r.offset) {
 		return errors.New("invalid or incomplete file chunk")
 	}
 	r.offset += int64(len(data))

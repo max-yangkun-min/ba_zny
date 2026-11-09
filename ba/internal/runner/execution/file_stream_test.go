@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/daemonrpc"
 )
@@ -153,8 +154,15 @@ func TestFileStreamCancellationStopsPendingRead(t *testing.T) {
 	}
 }
 
-func openTestFileStream(ctx context.Context, path string, call fileChunkCall) (*FileStream, error) {
-	return openFileStream(ctx, path, call, nil)
+func openTestFileStream(ctx context.Context, path string, call func(context.Context, daemonrpc.FileChunkParams) (json.RawMessage, error)) (*FileStream, error) {
+	return openFileStream(ctx, path, func(ctx context.Context, p daemonrpc.FileChunkParams) (*bsspb.RuntimeReadChunkResult, error) {
+		raw, err := call(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		result, err := fixtureResult("read_file_chunk", raw)
+		return result.GetReadFileChunk(), err
+	}, nil)
 }
 
 func TestBSSFileStreamUsesBoundRuntimeWithoutSpooling(t *testing.T) {

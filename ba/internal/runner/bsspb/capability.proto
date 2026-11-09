@@ -1,5 +1,3 @@
-// Contract source: blade-sandbox-service/api/services/capability/v1/capability.proto.
-// This copy changes only go_package for the BA client.
 syntax = "proto3";
 package blade.sandbox.v1;
 option go_package = "github.com/blade-hq/blade-agent/ba/internal/runner/bsspb;bsspb";
@@ -26,51 +24,123 @@ message RuntimeOpen {
   string task_id = 7;
 }
 
-enum RuntimeMethod {
-  RUNTIME_METHOD_UNSPECIFIED = 0;
-  RUNTIME_METHOD_PING = 1;
-  RUNTIME_METHOD_PREPARE_EXECUTION = 2;
-  RUNTIME_METHOD_EXECUTE_COMMAND = 3;
-  RUNTIME_METHOD_CANCEL_EXECUTION = 4;
-  RUNTIME_METHOD_READ_FILE = 5;
-  RUNTIME_METHOD_READ_TEXT = 6;
-  RUNTIME_METHOD_READ_FILE_CHUNK = 7;
-  RUNTIME_METHOD_LIST_DIR = 8;
-  RUNTIME_METHOD_PATH_INFO = 9;
-  RUNTIME_METHOD_BEGIN_FILE_WRITE = 10;
-  RUNTIME_METHOD_WRITE_FILE_CHUNK = 11;
-  RUNTIME_METHOD_COMMIT_FILE_WRITE = 12;
-  RUNTIME_METHOD_ABORT_FILE_WRITE = 13;
-  RUNTIME_METHOD_MCP_STDIO_OPEN = 14;
-  RUNTIME_METHOD_MCP_STDIO_WRITE = 15;
-  RUNTIME_METHOD_MCP_STDIO_CLOSE = 16;
-}
-
+// Each business operation has a schema. Retired opaque envelope tags are never reused.
 message RuntimeCall {
   string request_id = 1;
-  RuntimeMethod method = 2;
-  bytes params_json = 3; // Max 1 MiB; chunk package/file uploads with existing methods.
+  reserved 2, 3;
+  reserved "method", "params_json";
+  oneof operation {
+    RuntimePingRequest ping = 10;
+    RuntimeExecutionRequest prepare_execution = 11;
+    RuntimeExecuteRequest execute_command = 12;
+    RuntimeExecutionRequest cancel_execution = 13;
+    RuntimeReadFileRequest read_file = 14;
+    RuntimeReadTextRequest read_text = 15;
+    RuntimeReadChunkRequest read_file_chunk = 16;
+    RuntimePathRequest list_dir = 17;
+    RuntimePathRequest path_info = 18;
+    RuntimeBeginWriteRequest begin_file_write = 19;
+    RuntimeWriteChunkRequest write_file_chunk = 20;
+    RuntimeWriteIDRequest commit_file_write = 21;
+    RuntimeWriteIDRequest abort_file_write = 22;
+    RuntimeMCPOpenRequest mcp_stdio_open = 23;
+    RuntimeMCPWriteRequest mcp_stdio_write = 24;
+    RuntimeMCPIDRequest mcp_stdio_close = 25;
+  }
 }
+message RuntimePingRequest {}
+message RuntimeExecutionRequest { string execution_id = 1; bool prepare_pending = 2; }
+message RuntimeExecuteRequest {
+  bool agent_access = 1;
+  string command = 2;
+  string cwd = 3;
+  map<string, string> env = 4;
+  string execution_id = 5;
+  int32 max_output_bytes = 6;
+  double timeout_sec = 7;
+}
+message RuntimePathRequest { bool agent_access = 1; string path = 2; string root = 3; }
+message RuntimeReadFileRequest { bool agent_access = 1; int64 max_bytes = 2; string path = 3; string root = 4; }
+message RuntimeReadTextRequest { bool agent_access = 1; int64 limit = 2; int64 offset = 3; string path = 4; string root = 5; }
+message RuntimeReadChunkRequest {
+  bool agent_access = 1;
+  int64 length = 2;
+  string modified_ns = 3;
+  optional int64 offset = 4;
+  string path = 5;
+  string root = 6;
+  optional int64 total_size = 7;
+}
+message RuntimeBeginWriteRequest {
+  bool agent_access = 1; string path = 2; string root = 3;
+  string sha256 = 4; optional int64 size = 5; repeated string tags = 6;
+}
+message RuntimeWriteChunkRequest { bytes data = 1; optional int64 offset = 2; string write_id = 3; }
+message RuntimeWriteIDRequest { string write_id = 1; }
+message RuntimeMCPOpenRequest {
+  string archive = 1; string package_root = 2; string id = 3; string command = 4;
+  repeated string args = 5; string data_dir = 6; string cwd = 7; map<string, string> env = 8;
+}
+message RuntimeMCPWriteRequest { string id = 1; bytes data = 2; }
+message RuntimeMCPIDRequest { string id = 1; }
 
+message RuntimeResult {
+  oneof operation {
+    RuntimePingResult ping = 10;
+    RuntimePreparedResult prepare_execution = 11;
+    RuntimeCommandResult execute_command = 12;
+    RuntimeStoppedResult cancel_execution = 13;
+    RuntimeReadFileResult read_file = 14;
+    RuntimeReadTextResult read_text = 15;
+    RuntimeReadChunkResult read_file_chunk = 16;
+    RuntimeListDirResult list_dir = 17;
+    RuntimePathResult path_info = 18;
+    RuntimeBeginWriteResult begin_file_write = 19;
+    RuntimeWriteChunkResult write_file_chunk = 20;
+    RuntimeWrittenResult commit_file_write = 21;
+    RuntimeAbortedResult abort_file_write = 22;
+    RuntimeClosedResult mcp_stdio_open = 23;
+    RuntimeWrittenResult mcp_stdio_write = 24;
+    RuntimeClosedResult mcp_stdio_close = 25;
+  }
+}
+message RuntimePingResult { string status = 1; }
+message RuntimePreparedResult { bool prepared = 1; }
+message RuntimeStoppedResult { bool stopped = 1; }
+message RuntimeCommandResult { optional int32 exit_code = 1; string output = 2; bool timed_out = 3; bool truncated = 4; }
+message RuntimeReadFileResult { bytes data = 1; }
+message RuntimeReadTextResult { string content = 1; int64 content_chars = 2; int64 total_lines = 3; string checksum = 4; }
+message RuntimeReadChunkResult {
+  optional int64 offset = 1; optional int64 total_size = 2; string modified_ns = 3;
+  optional bytes data = 4; string sha256 = 5;
+}
+message RuntimeFileEntry { string name = 1; bool is_dir = 2; int64 size = 3; double created_at = 4; }
+message RuntimeListDirResult { repeated RuntimeFileEntry entries = 1; }
+message RuntimePathResult { string canonical_path = 1; bool exists = 2; bool is_dir = 3; optional int64 size = 4; }
+message RuntimeBeginWriteResult { string write_id = 1; }
+message RuntimeWriteChunkResult { optional int64 next_offset = 1; }
+message RuntimeWrittenResult { bool written = 1; }
+message RuntimeAbortedResult { bool aborted = 1; }
+message RuntimeClosedResult { bool closed = 1; }
+message RuntimeFailure { string code = 1; string message = 2; }
+// Raw process output and MCP stdio are content streams, never business envelopes.
+message RuntimeOutput { bytes data = 1; }
+message RuntimeMCPReady {}
+message RuntimeReply {
+  string request_id = 1;
+  oneof payload {
+    RuntimeResult result = 2;
+    RuntimeFailure failure = 3;
+    RuntimeOutput output = 4;
+    RuntimeMCPReady mcp_ready = 5;
+  }
+}
 message RuntimeRequest {
-  oneof message {
-    RuntimeOpen open = 1; // Exactly the first message.
-    RuntimeCall call = 2;
-  }
+  oneof message { RuntimeOpen open = 1; RuntimeCall call = 2; }
 }
-
-message RuntimeReady {
-  RuntimeOpen binding = 1; // Confirmed binding; no private component credentials.
-}
-
-message RuntimeFragment {
-  bytes data = 1; // <=64 KiB; reconstruct at most one 8 MiB framed JSON response.
-  bool end = 2;
-}
-
+message RuntimeReady { RuntimeOpen binding = 1; }
 message RuntimeEvent {
-  oneof message {
-    RuntimeReady ready = 1;
-    RuntimeFragment fragment = 2;
-  }
+  reserved 2;
+  reserved "fragment";
+  oneof message { RuntimeReady ready = 1; RuntimeReply reply = 3; }
 }

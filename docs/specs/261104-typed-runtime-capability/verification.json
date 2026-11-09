@@ -1,0 +1,41 @@
+{
+  "date": "2026-11-04",
+  "base_commit": "382c238c1acb59a3d0196a1151ef29e8213070de",
+  "validation_host": "192.168.130.247",
+  "isolated_directory": "/opt/typed-runtime-qa-20261104.0wmbG3",
+  "toolchain": "go1.26.8 linux/amd64",
+  "limits": {
+    "cpus": 4,
+    "memory_gib": 8
+  },
+  "code_files_verified": 1075,
+  "code_manifest_sha256": "94380ca0b40745f01233ee493b8f195b612a0dff3dc6acdd8dc3198f17118f8d",
+  "checks": {
+    "bss_full_race": "passed",
+    "bss_vet": "passed",
+    "ba_affected_race": "passed",
+    "ba_all_packages_compile": "passed",
+    "ba_affected_vet": "passed",
+    "module_verification": "passed",
+    "generated_files_byte_identical": true,
+    "matching_protobuf_schema_except_go_package": true
+  },
+  "native_chain": {
+    "path": "real BA client -> real BSS gRPC adapter -> real CLI process",
+    "method_count": 16,
+    "raw_binary_bytes": 5242880,
+    "command_cancellation": "stopped acknowledgement verified",
+    "mcp": "package upload and real process stdio roundtrip",
+    "docker_instance_inspection": "isolated fixture, no production containers"
+  },
+  "retained_known_failure": {
+    "first_attempt": "TestSingleRenewalLoopKeepsStreamThroughOutageAndThreeRenewals: placement grant expired",
+    "cluster_source_modified": false,
+    "main_repetitions": 5,
+    "main_result": "passed",
+    "branch_full_rerun": "passed",
+    "root_cause": "not determined; rerun does not prove a fix"
+  },
+  "production_changes": false,
+  "pressure_test_claimed": false
+}

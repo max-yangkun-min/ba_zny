@@ -19,6 +19,7 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
+	"github.com/blade-hq/blade-agent/daemonrpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -28,12 +29,12 @@ import (
 
 type runtimeAdapterServer struct {
 	bsspb.UnimplementedCapabilityServiceServer
-	handler      func(map[string]any) []Frame
-	fragmentSize atomic.Int32
-	wrongReady   atomic.Bool
-	active       atomic.Int32
-	opened       atomic.Int32
-	calls        atomic.Int32
+	handler     func(map[string]any) []Frame
+	wrongReady  atomic.Bool
+	wrongResult atomic.Bool
+	active      atomic.Int32
+	opened      atomic.Int32
+	calls       atomic.Int32
 }
 
 func (s *runtimeAdapterServer) OpenRuntime(stream grpc.BidiStreamingServer[bsspb.RuntimeRequest, bsspb.RuntimeEvent]) error {
@@ -59,6 +60,7 @@ func (s *runtimeAdapterServer) OpenRuntime(stream grpc.BidiStreamingServer[bsspb
 	if err := stream.Send(&bsspb.RuntimeEvent{Message: &bsspb.RuntimeEvent_Ready{Ready: &bsspb.RuntimeReady{Binding: open}}}); err != nil {
 		return err
 	}
+	methods := make(map[string]string)
 	for {
 		request, err := stream.Recv()
 		if err != nil {
@@ -69,37 +71,46 @@ func (s *runtimeAdapterServer) OpenRuntime(stream grpc.BidiStreamingServer[bsspb
 			return status.Error(codes.InvalidArgument, "call required")
 		}
 		s.calls.Add(1)
-		params := any(nil)
-		if err := json.Unmarshal(call.ParamsJson, &params); err != nil {
+		method, params, err := fixtureParams(call)
+		if err != nil {
 			return err
 		}
-		method := strings.ToLower(strings.TrimPrefix(call.Method.String(), "RUNTIME_METHOD_"))
+		methods[call.RequestId] = method
 		ok := true
 		frames := []Frame{{ID: call.RequestId, Type: "result", OK: &ok, Result: json.RawMessage(`"ok"`)}}
 		if s.handler != nil {
 			frames = s.handler(map[string]any{"id": call.RequestId, "method": method, "params": params})
 		}
 		for _, frame := range frames {
-			data, err := json.Marshal(frame)
-			if err != nil {
-				return err
-			}
-			for offset := 0; offset < len(data); {
-				size := int(s.fragmentSize.Load())
-				if size == 0 {
-					size = runtimeFragmentSize
-				}
-				end := offset + size
-				if end > len(data) {
-					end = len(data)
-				}
-				if err := stream.Send(&bsspb.RuntimeEvent{Message: &bsspb.RuntimeEvent_Fragment{Fragment: &bsspb.RuntimeFragment{Data: data[offset:end], End: end == len(data)}}}); err != nil {
+			reply := &bsspb.RuntimeReply{RequestId: frame.ID}
+			switch {
+			case frame.Type == "output":
+				data, err := base64.StdEncoding.Strict().DecodeString(frame.Data)
+				if err != nil {
 					return err
 				}
-				offset = end
+				if len(data) == 0 && methods[frame.ID] == "mcp_stdio_open" {
+					reply.Payload = &bsspb.RuntimeReply_McpReady{McpReady: &bsspb.RuntimeMCPReady{}}
+				} else {
+					reply.Payload = &bsspb.RuntimeReply_Output{Output: &bsspb.RuntimeOutput{Data: data}}
+				}
+			case frame.Type == "result" && frame.OK != nil && !*frame.OK:
+				reply.Payload = &bsspb.RuntimeReply_Failure{Failure: &bsspb.RuntimeFailure{Code: frame.Code, Message: frame.Error}}
+			case frame.Type == "result" && frame.OK != nil:
+				result, err := fixtureResult(methods[frame.ID], frame.Result)
+				if err == nil {
+					reply.Payload = &bsspb.RuntimeReply_Result{Result: result}
+				}
+			}
+			if s.wrongResult.Load() {
+				reply.Payload = &bsspb.RuntimeReply_Result{Result: &bsspb.RuntimeResult{Operation: &bsspb.RuntimeResult_CancelExecution{CancelExecution: &bsspb.RuntimeStoppedResult{Stopped: true}}}}
+			}
+			if err := stream.Send(&bsspb.RuntimeEvent{Message: &bsspb.RuntimeEvent_Reply{Reply: reply}}); err != nil {
+				return err
 			}
 		}
 	}
+
 }
 
 func fakeRuntimeBinding(t *testing.T, handler func(map[string]any) []Frame) (RuntimeBinding, *runtimeAdapterServer) {
@@ -202,64 +213,24 @@ func TestBSSRuntimeLargeResultAndStreamingOutput(t *testing.T) {
 	}
 	defer client.Close()
 	var output string
-	raw, err := client.Call(ctx, "large", "execute_command", nil, func(value string) { output += value })
+	raw, err := client.Call(ctx, "large", "execute_command", daemonrpc.ExecuteCommandParams{}, func(value []byte) { output += string(value) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	var actual string
-	if json.Unmarshal(raw, &actual) != nil || actual != large || output != "eA==" {
-		t.Fatal("fragmented runtime result or output corrupted")
+	if raw.GetExecuteCommand() == nil || string(raw.GetExecuteCommand().Output) != large || output != "x" {
+		t.Fatal("typed runtime result or raw output corrupted")
 	}
-}
-
-// Fragment boundaries are transport choices, never JSON or method boundaries.
-func TestBSSRuntimeFragmentSizes(t *testing.T) {
-	for _, size := range []int{1, 17, 8192, runtimeFragmentSize} {
-		t.Run(fmt.Sprint(size), func(t *testing.T) {
-			binding, service := fakeRuntimeBinding(t, nil)
-			service.fragmentSize.Store(int32(size))
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			client, err := DialBSSRuntime(ctx, binding)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer client.Close()
-			for _, id := range []string{"first", "second"} {
-				raw, err := client.Call(ctx, id, "ping", nil, nil)
-				if err != nil || string(raw) != `"ok"` {
-					t.Fatalf("response %s: %s %v", id, raw, err)
-				}
-			}
-			if service.opened.Load() != 1 || service.calls.Load() != 2 {
-				t.Fatal("fragment size changed connection or replayed calls")
-			}
-		})
-	}
-	t.Run("oversized_fragment", func(t *testing.T) {
-		ok := true
-		binding, service := fakeRuntimeBinding(t, func(request map[string]any) []Frame {
-			raw, _ := json.Marshal(strings.Repeat("x", runtimeFragmentSize*2))
-			return []Frame{{ID: request["id"].(string), Type: "result", OK: &ok, Result: raw}}
-		})
-		service.fragmentSize.Store(runtimeFragmentSize + 1)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		client, err := DialBSSRuntime(ctx, binding)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer client.Close()
-		if _, err := client.Call(ctx, "oversized", "ping", nil, nil); err == nil {
-			t.Fatal("oversized fragment accepted")
-		}
-	})
 }
 
 func TestBSSRuntimeMethodCoverage(t *testing.T) {
-	for _, name := range []string{"ping", "prepare_execution", "execute_command", "cancel_execution", "read_file", "read_text", "read_file_chunk", "list_dir", "path_info", "begin_file_write", "write_file_chunk", "commit_file_write", "abort_file_write", "mcp_stdio_open", "mcp_stdio_write", "mcp_stdio_close"} {
-		if _, ok := runtimeMethodsByName[name]; !ok {
-			t.Fatalf("runtime consumer method missing: %s", name)
+	d := (&bsspb.RuntimeCall{}).ProtoReflect().Descriptor().Oneofs().ByName("operation")
+	if d.Fields().Len() != 16 {
+		t.Fatalf("methods=%d", d.Fields().Len())
+	}
+	for i := 0; i < d.Fields().Len(); i++ {
+		field := d.Fields().Get(i)
+		if (&bsspb.RuntimeResult{}).ProtoReflect().Descriptor().Fields().ByName(field.Name()) == nil {
+			t.Fatalf("missing typed result for %s", field.Name())
 		}
 	}
 }
@@ -280,7 +251,7 @@ func TestBSSRuntimeReservesCapacityForCancellation(t *testing.T) {
 	}
 	defer client.Close()
 	for i := 0; i < 64; i++ {
-		if _, err := client.start(fmt.Sprintf("hold-%d", i), "execute_command", nil); err != nil {
+		if _, err := client.start(fmt.Sprintf("hold-%d", i), "execute_command", daemonrpc.ExecuteCommandParams{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -330,7 +301,7 @@ func TestBSSStdioPackageUploadAndRoundTrip(t *testing.T) {
 		case "mcp_stdio_write":
 			return []Frame{{ID: id, Type: "result", OK: &ok, Result: json.RawMessage(`{"written":true}`)}, {ID: openID, Type: "output", Data: base64.StdEncoding.EncodeToString(reply)}}
 		case "mcp_stdio_close":
-			return []Frame{{ID: id, Type: "result", OK: &ok, Result: json.RawMessage(`{}`)}, {ID: openID, Type: "result", OK: &ok, Result: json.RawMessage(`{}`)}}
+			return []Frame{{ID: id, Type: "result", OK: &ok, Result: json.RawMessage(`{"closed":true}`)}, {ID: openID, Type: "result", OK: &ok, Result: json.RawMessage(`{"closed":true}`)}}
 		default:
 			t.Errorf("unexpected runtime method %v", request["method"])
 		}
@@ -367,5 +338,27 @@ func TestBSSStdioPackageUploadAndRoundTrip(t *testing.T) {
 	case <-pipe.(*stdioPipe).done:
 	case <-ctx.Done():
 		t.Fatal("MCP open call retained after close")
+	}
+}
+
+func TestBSSRuntimeRejectsResultForAnotherMethod(t *testing.T) {
+	binding, service := fakeRuntimeBinding(t, nil)
+	service.wrongResult.Store(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	client, err := DialBSSRuntime(ctx, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err = client.Call(ctx, "mismatch", "ping", nil, nil); !errors.Is(err, ErrResultUnknown) {
+		t.Fatalf("wrong result accepted: %v", err)
+	}
+	service.wrongResult.Store(false)
+	if _, err = client.Call(ctx, "next", "ping", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if service.calls.Load() != 2 {
+		t.Fatal("mismatched result replayed a request")
 	}
 }

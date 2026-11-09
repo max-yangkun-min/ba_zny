@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
@@ -77,7 +78,7 @@ func TestFileWriteRejectsMalformedRepliesAndAborts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var methods []string
-			err := writeFileChunks(context.Background(), daemonrpc.BeginFileWriteParams{Path: "a"}, []byte("test"), func(_ context.Context, method string, _ any) (json.RawMessage, error) {
+			err := writeLegacyFileChunks(context.Background(), daemonrpc.BeginFileWriteParams{Path: "a"}, []byte("test"), func(_ context.Context, method string, _ any) (json.RawMessage, error) {
 				methods = append(methods, method)
 				if method == tc.method {
 					return json.RawMessage(tc.reply), nil
@@ -117,7 +118,7 @@ func TestFileWriteCancellationAndErrorsKeepCleanupBounded(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				var methods []string
-				err := writeFileChunks(ctx, daemonrpc.BeginFileWriteParams{Path: "a"}, []byte("test"), func(callCtx context.Context, method string, _ any) (json.RawMessage, error) {
+				err := writeLegacyFileChunks(ctx, daemonrpc.BeginFileWriteParams{Path: "a"}, []byte("test"), func(callCtx context.Context, method string, _ any) (json.RawMessage, error) {
 					methods = append(methods, method)
 					if method == failedMethod {
 						if cause == context.Canceled || cause == context.DeadlineExceeded {
@@ -157,7 +158,7 @@ func TestFileWriteCancellationAndErrorsKeepCleanupBounded(t *testing.T) {
 		}
 	}
 	for _, reply := range []string{`{}`, `{"aborted":false}`, `{"aborted":`, `{"aborted":"true"}`} {
-		err := writeFileChunks(context.Background(), daemonrpc.BeginFileWriteParams{}, []byte("test"), func(_ context.Context, method string, _ any) (json.RawMessage, error) {
+		err := writeLegacyFileChunks(context.Background(), daemonrpc.BeginFileWriteParams{}, []byte("test"), func(_ context.Context, method string, _ any) (json.RawMessage, error) {
 			if method == "write_file_chunk" {
 				return nil, failure
 			}
@@ -166,7 +167,7 @@ func TestFileWriteCancellationAndErrorsKeepCleanupBounded(t *testing.T) {
 			}
 			return validWriteReply(method), nil
 		})
-		if !errors.Is(err, failure) || !strings.Contains(err.Error(), "invalid abort") {
+		if !errors.Is(err, failure) || !strings.Contains(err.Error(), "abort file write") {
 			t.Fatalf("cleanup reply=%s err=%v", reply, err)
 		}
 	}
@@ -181,7 +182,7 @@ func TestFileWriteStopsBeforeNextMutationOnCancellation(t *testing.T) {
 				cancel()
 			}
 			var methods []string
-			err := writeFileChunks(ctx, daemonrpc.BeginFileWriteParams{}, []byte("test"), func(_ context.Context, method string, _ any) (json.RawMessage, error) {
+			err := writeLegacyFileChunks(ctx, daemonrpc.BeginFileWriteParams{}, []byte("test"), func(_ context.Context, method string, _ any) (json.RawMessage, error) {
 				methods = append(methods, method)
 				if method == cancelAfter {
 					cancel()
@@ -240,6 +241,9 @@ func TestSandboxWriteCommitEnvelopeUncertainty(t *testing.T) {
 				t.Fatalf("err=%v unknown=%v", err, tc.unknown)
 			}
 			want := []string{"begin_file_write", "write_file_chunk", "commit_file_write", "abort_file_write"}
+			if tc.name == "wrong-frame-type" || tc.name == "missing-ok" {
+				want = want[:3]
+			} // Invalid protobuf events close the stream; it cannot carry cleanup.
 			if !reflect.DeepEqual(methods, want) {
 				t.Fatalf("methods=%v", methods)
 			}
@@ -297,7 +301,7 @@ func TestSandboxCommitCancellationAfterAdmissionIsUnknown(t *testing.T) {
 }
 
 func writeRuntimeFixtureFile(ctx context.Context, client *Client, params daemonrpc.BeginFileWriteParams, data []byte) error {
-	return writeFileChunks(ctx, params, data, func(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	return writeFileChunks(ctx, params, data, func(ctx context.Context, method string, params any) (*bsspb.RuntimeResult, error) {
 		return client.Call(ctx, newID(), method, params, nil)
 	})
 }

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
@@ -18,7 +17,7 @@ import (
 	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
-func writeFileChunks(ctx context.Context, params daemonrpc.BeginFileWriteParams, content []byte, call func(context.Context, string, any) (json.RawMessage, error)) (err error) {
+func writeFileChunks(ctx context.Context, params daemonrpc.BeginFileWriteParams, content []byte, call func(context.Context, string, any) (*bsspb.RuntimeResult, error)) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -33,8 +32,8 @@ func writeFileChunks(ctx context.Context, params daemonrpc.BeginFileWriteParams,
 	if err != nil {
 		return err
 	}
-	var begin daemonrpc.BeginFileWriteResult
-	if json.Unmarshal(raw, &begin) != nil || begin.WriteID == "" {
+	begin := raw.GetBeginFileWrite()
+	if begin == nil || begin.WriteId == "" {
 		return errors.New("invalid begin file write result")
 	}
 	defer func() {
@@ -43,9 +42,9 @@ func writeFileChunks(ctx context.Context, params daemonrpc.BeginFileWriteParams,
 		}
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		raw, cleanupErr := call(cleanupCtx, daemonrpc.MethodAbortFileWrite, daemonrpc.WriteIDParams(begin))
-		var reply daemonrpc.AbortFileWriteResult
-		if cleanupErr == nil && (json.Unmarshal(raw, &reply) != nil || !reply.Aborted) {
+		raw, cleanupErr := call(cleanupCtx, daemonrpc.MethodAbortFileWrite, daemonrpc.WriteIDParams{WriteID: begin.WriteId})
+		reply := raw.GetAbortFileWrite()
+		if cleanupErr == nil && (reply == nil || !reply.Aborted) {
 			cleanupErr = errors.New("invalid abort file write result")
 		}
 		if cleanupErr != nil {
@@ -58,12 +57,12 @@ func writeFileChunks(ctx context.Context, params daemonrpc.BeginFileWriteParams,
 		}
 		end := offset + min(fileChunkBytes, len(content)-offset)
 		position := int64(offset)
-		raw, err := call(ctx, daemonrpc.MethodWriteFileChunk, daemonrpc.FileWriteChunkParams{WriteID: begin.WriteID, Offset: &position, ContentBase64: base64.StdEncoding.EncodeToString(content[offset:end])})
+		raw, err := call(ctx, daemonrpc.MethodWriteFileChunk, daemonrpc.FileWriteChunkParams{WriteID: begin.WriteId, Offset: &position, ContentBase64: base64.StdEncoding.EncodeToString(content[offset:end])})
 		if err != nil {
 			return err
 		}
-		var reply daemonrpc.WriteChunkResult
-		if json.Unmarshal(raw, &reply) != nil || reply.NextOffset == nil || *reply.NextOffset != int64(end) {
+		reply := raw.GetWriteFileChunk()
+		if reply == nil || reply.NextOffset == nil || *reply.NextOffset != int64(end) {
 			return errors.New("invalid file write chunk offset")
 		}
 		offset = end
@@ -71,15 +70,15 @@ func writeFileChunks(ctx context.Context, params daemonrpc.BeginFileWriteParams,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	raw, err = call(ctx, daemonrpc.MethodCommitFileWrite, daemonrpc.WriteIDParams(begin))
+	raw, err = call(ctx, daemonrpc.MethodCommitFileWrite, daemonrpc.WriteIDParams{WriteID: begin.WriteId})
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return resultUnknown{err}
 		}
 		return err
 	}
-	var reply daemonrpc.CommitFileWriteResult
-	if json.Unmarshal(raw, &reply) != nil || !reply.Written {
+	reply := raw.GetCommitFileWrite()
+	if reply == nil || !reply.Written {
 		return resultUnknown{errors.New("invalid commit file write result")}
 	}
 	return nil

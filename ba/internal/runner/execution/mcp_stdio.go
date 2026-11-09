@@ -80,7 +80,10 @@ func (p *stdioPipe) Write(data []byte) (int, error) {
 		if end > len(data) {
 			end = len(data)
 		}
-		_, err := p.client.Call(ctx, "mcp-write-"+newID(), daemonrpc.MethodMCPWrite, daemonrpc.MCPWriteParams{ID: p.id, Data: base64.StdEncoding.EncodeToString(data[offset:end])}, nil)
+		reply, err := p.client.Call(ctx, "mcp-write-"+newID(), daemonrpc.MethodMCPWrite, daemonrpc.MCPWriteParams{ID: p.id, Data: base64.StdEncoding.EncodeToString(data[offset:end])}, nil)
+		if err == nil && !reply.GetMcpStdioWrite().GetWritten() {
+			err = errors.New("插件未确认输入")
+		}
 		if err != nil {
 			p.Close()
 			return offset, err
@@ -108,7 +111,11 @@ func (p *stdioPipe) Close() error {
 			_ = p.client.Close()
 			return
 		}
-		_, p.closeErr = p.client.Call(ctx, "mcp-close-"+newID(), daemonrpc.MethodMCPClose, daemonrpc.MCPWriteParams{ID: p.id}, nil)
+		reply, err := p.client.Call(ctx, "mcp-close-"+newID(), daemonrpc.MethodMCPClose, daemonrpc.MCPWriteParams{ID: p.id}, nil)
+		p.closeErr = err
+		if err == nil && !reply.GetMcpStdioClose().GetClosed() {
+			p.closeErr = errors.New("插件进程未确认停止")
+		}
 		_ = p.client.Close()
 	})
 	return p.closeErr
@@ -137,16 +144,16 @@ func OpenSandboxStdio(ctx context.Context, binding MCPBinding, command StdioComm
 	go func() {
 		defer close(pipe.done)
 		var readyOnce sync.Once
-		_, err := client.Call(context.Background(), "mcp-open-"+pipe.id, daemonrpc.MethodMCPOpen, daemonrpc.MCPOpenParams{Archive: archive, PackageRoot: command.PackageRoot, ID: pipe.id, Command: command.Command, Args: command.Args, CWD: command.CWD, DataDir: command.DataDir, Env: command.Env}, func(encoded string) {
-			if encoded == "" {
+		reply, err := client.Call(context.Background(), "mcp-open-"+pipe.id, daemonrpc.MethodMCPOpen, daemonrpc.MCPOpenParams{Archive: archive, PackageRoot: command.PackageRoot, ID: pipe.id, Command: command.Command, Args: command.Args, CWD: command.CWD, DataDir: command.DataDir, Env: command.Env}, func(data []byte) {
+			if data == nil {
 				readyOnce.Do(func() { close(pipe.ready) })
 				return
 			}
-			data, err := base64.StdEncoding.DecodeString(encoded)
-			if err == nil {
-				_, _ = writer.Write(data)
-			}
+			_, _ = writer.Write(data)
 		})
+		if err == nil && !reply.GetMcpStdioOpen().GetClosed() {
+			err = errors.New("插件进程未确认停止")
+		}
 		pipe.openErr = err
 		if err == nil {
 			err = io.EOF

@@ -4,13 +4,13 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 
+	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
@@ -70,7 +70,7 @@ func prepareMCPPackage(ctx context.Context, client *Client, source, destination 
 		return "", err
 	}
 	archivePath := destination + "-" + newID() + ".tar"
-	err = writeFileChunks(ctx, daemonrpc.BeginFileWriteParams{Path: archivePath, AgentAccess: true}, archive.Bytes(), func(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	err = writeFileChunks(ctx, daemonrpc.BeginFileWriteParams{Path: archivePath, AgentAccess: true}, archive.Bytes(), func(ctx context.Context, method string, params any) (*bsspb.RuntimeResult, error) {
 		return client.Call(ctx, "mcp-package-"+newID(), method, params, nil)
 	})
 	return archivePath, err

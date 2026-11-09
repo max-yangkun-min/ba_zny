@@ -2,27 +2,25 @@ package execution
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
 
+	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 const maxFrame = 8 << 20
 
-type Frame = daemonrpc.TCPFrame[json.RawMessage]
-
 type Client struct {
 	wire    *grpcRuntimeWire
 	mu      sync.Mutex
-	pending map[string]chan Frame
+	pending map[string]chan *bsspb.RuntimeReply
 	closed  bool
 }
 
 func newRuntimeClient(wire *grpcRuntimeWire) *Client {
-	client := &Client{wire: wire, pending: make(map[string]chan Frame)}
+	client := &Client{wire: wire, pending: make(map[string]chan *bsspb.RuntimeReply)}
 	go client.read()
 	return client
 }
@@ -47,21 +45,15 @@ func (c *Client) failPending() {
 
 func (c *Client) read() {
 	for {
-		data, err := c.wire.recv()
+		frame, err := c.wire.recv()
 		if err != nil {
 			c.failPending()
 			_ = c.wire.close()
 			return
 		}
-		var frame Frame
-		if err := json.Unmarshal(data, &frame); err != nil {
-			c.failPending()
-			_ = c.wire.close()
-			return
-		}
 		c.mu.Lock()
-		channel := c.pending[frame.ID]
-		if channel != nil {
+		channel, known := c.pending[frame.RequestId]
+		if known {
 			select {
 			case channel <- frame:
 			default:
@@ -75,11 +67,11 @@ func (c *Client) read() {
 	}
 }
 
-func (c *Client) start(id, method string, params any) (<-chan Frame, error) {
+func (c *Client) start(id, method string, params any) (<-chan *bsspb.RuntimeReply, error) {
 	if id == "" || method == "" {
 		return nil, errors.New("call ID and method are required")
 	}
-	channel := make(chan Frame, 256)
+	channel := make(chan *bsspb.RuntimeReply, 256)
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -115,9 +107,9 @@ func (c *Client) remove(id string) {
 	c.mu.Unlock()
 }
 
-// Call returns the raw daemon result and any streamed output. A context
+// Call returns the method-specific protobuf result and raw process output. A context
 // deadline leaves the request in flight so the caller can send cancel_execution.
-func (c *Client) Call(ctx context.Context, id, method string, params any, onOutput func(string)) (json.RawMessage, error) {
+func (c *Client) Call(ctx context.Context, id, method string, params any, onOutput func([]byte)) (*bsspb.RuntimeResult, error) {
 	channel, err := c.start(id, method, params)
 	if err != nil {
 		return nil, err
@@ -129,21 +121,34 @@ func (c *Client) Call(ctx context.Context, id, method string, params any, onOutp
 			return nil, ctx.Err()
 		case frame, ok := <-channel:
 			if !ok {
-				return nil, ErrDisconnected
+				return nil, resultUnknown{ErrDisconnected}
 			}
-			if frame.Type == daemonrpc.FrameOutput {
+			if output := frame.GetOutput(); output != nil {
+				if method != "execute_command" && method != "mcp_stdio_open" {
+					return nil, resultUnknown{errors.New("unexpected runtime output")}
+				}
 				if onOutput != nil {
-					onOutput(frame.Data)
+					onOutput(output.Data)
 				}
 				continue
 			}
-			if frame.Type != daemonrpc.FrameResult || frame.OK == nil {
-				return nil, resultUnknown{errors.New("invalid daemon frame")}
+			if frame.GetMcpReady() != nil {
+				if method != "mcp_stdio_open" {
+					return nil, resultUnknown{errors.New("unexpected MCP ready")}
+				}
+				if onOutput != nil {
+					onOutput(nil)
+				}
+				continue
 			}
-			if !*frame.OK {
-				return nil, fmt.Errorf("daemon %s: %s", frame.Code, frame.Error)
+			if failure := frame.GetFailure(); failure != nil {
+				return nil, fmt.Errorf("daemon %s: %s", failure.Code, failure.Message)
 			}
-			return frame.Result, nil
+			result := frame.GetResult()
+			if runtimeResultMethod(result) != method {
+				return nil, resultUnknown{errors.New("mismatched runtime result method")}
+			}
+			return result, nil
 		}
 	}
 }
@@ -155,8 +160,7 @@ func (c *Client) Cancel(ctx context.Context, id, executionID string) error {
 	if err != nil {
 		return errors.Join(ErrStopUnconfirmed, err)
 	}
-	var value daemonrpc.CancelStopResult
-	if json.Unmarshal(result, &value) != nil || !value.Stopped {
+	if result.GetCancelExecution() == nil || !result.GetCancelExecution().Stopped {
 		return ErrStopUnconfirmed
 	}
 	return nil
