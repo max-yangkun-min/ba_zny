@@ -399,7 +399,7 @@ export function createRouter(engine: Engine) {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
       return questionResult(() => engine.questions.queueAnswer(ctx.owner, input.messageId, input.answer, { context, inputTime, goalId: input.goalId, mod: input.mod }));
     }),
-    send: authenticated.input(z.object({ conversationId:z.uuid().optional(), goalId: z.uuid().optional(), mod: modSelection.optional(), requestId: z.uuid(), content: z.string().max(64000), attachments: z.array(z.uuid()).max(10).default([]), replyTo: z.uuid().optional(), timeZone: inputTimeZone.optional(), operationTarget: z.discriminatedUnion('kind', [z.object({ kind: z.literal('sandbox') }), z.object({ kind: z.literal('local') }), z.object({ kind: z.literal('computer'), computerId: z.string().min(1).max(255) })]).optional(), device: deviceInput.optional() })).mutation(async ({ ctx, input }) => {
+    send: authenticated.input(z.object({ page:z.enum(['chat','artifacts','goals']).optional(), conversationId:z.uuid().optional(), goalId: z.uuid().optional(), mod: modSelection.optional(), requestId: z.uuid(), content: z.string().max(64000), attachments: z.array(z.uuid()).max(10).default([]), replyTo: z.uuid().optional(), timeZone: inputTimeZone.optional(), operationTarget: z.discriminatedUnion('kind', [z.object({ kind: z.literal('sandbox') }), z.object({ kind: z.literal('local') }), z.object({ kind: z.literal('computer'), computerId: z.string().min(1).max(255) })]).optional(), device: deviceInput.optional() })).mutation(async ({ ctx, input }) => {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
       const store = engine.store;
       const target=chat(ctx.owner,input.conversationId);
@@ -447,7 +447,7 @@ export function createRouter(engine: Engine) {
       queueUserInput(store, main, { messageId: input.requestId, content: input.content, attachments, replyTo: input.replyTo,
         goalId: input.goalId, modSource: input.mod, modContext,
         operationTarget: context.data?.operationTarget as import('../shared/device.js').MessageOperationTarget | undefined,
-        contextAttachments: [context, inputTime, ...(scope ? [] : [interfaceContext(store, ctx.owner, { goalId: input.goalId, replyTo: input.replyTo, modContext })])],
+        contextAttachments: [context, inputTime, ...(scope ? [] : [interfaceContext(store, ctx.owner, { goalId: input.goalId, replyTo: input.replyTo, modContext, page: input.page })])],
       });
       engine.wake(); return { messageId: input.requestId };
     }),

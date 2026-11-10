@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { execFileSync } from "node:child_process"
@@ -35,6 +35,9 @@ const packages = {}
 const packageNames = ["agent-client", "agent-react"]
 if (existsSync(join(webRoot, "packages", "agent-vue"))) packageNames.push("agent-vue")
 if (existsSync(join(webRoot, "packages", "app-preview"))) packageNames.push("app-preview")
+for (const name of ['agent-context', 'agent-context-react']) {
+  if (existsSync(join(webRoot, 'packages', name, 'package.json'))) packageNames.push(name)
+}
 for (const pkgName of packageNames) {
   const publishDir = join(webRoot, "packages", pkgName, "publish")
   const output = execFileSync("npm", ["pack", "--pack-destination", outputDir], {
@@ -44,7 +47,7 @@ for (const pkgName of packageNames) {
   const filename = output.trim().split(/\r?\n/).at(-1).split(/[\\/]/).at(-1)
   const stableFilename = `${pkgName}.tgz`
   copyFileSync(join(outputDir, filename), join(outputDir, stableFilename))
-  packages[`@blade-hq/${pkgName}`] = { version: packageVersion, file: filename, stable_file: stableFilename }
+  packages[`@blade-hq/${pkgName}`] = { version: JSON.parse(readFileSync(join(publishDir, 'package.json'), 'utf8')).version, file: filename, stable_file: stableFilename }
 }
 
 writeFileSync(

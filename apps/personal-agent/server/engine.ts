@@ -322,7 +322,7 @@ export class Engine {
       }
       const waitingForUser = () => !(interactive && ['user', 'instruction'].includes(command.kind)) && session.getState().status === 'waiting_for_input';
       if (waitingForUser()) continue;
-      const payload = JSON.parse(command.payload) as { content: string; connectorGuide?: string; contextAttachments?: ContextAttachment[]; uiEventsThrough?: number; messageId?: string; attachments?: string[]; replyTo?: string; prepared?: PreparedSend };
+      const payload = JSON.parse(command.payload) as { content: string; connectorGuide?: string; contextAttachments?: ContextAttachment[]; environmentBatch?: import('@blade-hq/agent-context').ContextBatch<number>; messageId?: string; attachments?: string[]; replyTo?: string; prepared?: PreparedSend };
       if (!configurationReady) break;
       if (payload.prepared) {
         await this.deliverPrepared(command, session, payload.prepared);
@@ -343,19 +343,19 @@ export class Engine {
       if (conversation.role === 'assistant') {
         payload.contextAttachments = [...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:assistant-identity'), assistantIdentity(this.store.conversation(conversation.id)!)];
       }
-      if (conversation.role === 'main') {
+      if (conversation.role === 'main' && payload.environmentBatch === undefined) {
         if (!payload.contextAttachments?.some(item => item.id === INPUT_TIME_CONTEXT_ID)) payload.contextAttachments = [...(payload.contextAttachments ?? []), inputTimeContext('Asia/Shanghai', command.created_at)];
         try { payload.contextAttachments = [...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:user-memory'), this.store.memory.context(conversation.owner)]; }
         catch (error) { this.store.debug(conversation.owner, conversation.id, 'memory_failed', { message: this.safeError(error) }); }
       }
-      if (conversation.role === 'main') {
+      if (conversation.role === 'main' && payload.environmentBatch === undefined) {
         const contexts = payload.contextAttachments ?? [];
         const current = contexts.find(item => item.id === INTERFACE_CONTEXT_ID) ?? interfaceContext(this.store, command.owner, { modContext: contexts.find(item => item.id === MOD_CONTEXT_ID) });
         payload.contextAttachments = [...contexts.filter(item => item.id !== MOD_CONTEXT_ID && item.id !== INTERFACE_CONTEXT_ID), current];
       }
-      if (conversation.role === 'main') payload.contextAttachments = [...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:current-matters'), this.goals.context(conversation.owner)];
-      if (conversation.role === 'main') this.store.uiEvents.attach(command, payload);
-      payload.contextAttachments = prepareContextAttachments(payload.contextAttachments, payload.uiEventsThrough);
+      if (conversation.role === 'main' && payload.environmentBatch === undefined) payload.contextAttachments = [...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:current-matters'), this.goals.context(conversation.owner)];
+      if (conversation.role === 'main' && payload.environmentBatch === undefined) await this.store.uiEvents.attach(command, payload);
+      payload.contextAttachments = prepareContextAttachments(payload.contextAttachments, payload.environmentBatch?.changes?.through);
       try {
         payload.prepared = session.prepareSend(content, { mode: 'executing', queueWhenRunning: !directInput || !(command.kind === 'user' || conversation.task_id && command.kind === 'instruction'), ...(conversation.task_id ? { headless: true } : {}), ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
       } catch (error) {

@@ -15,13 +15,15 @@ const result = spawnSync('pnpm', ['--filter', '@agent/personal-agent', '--prod',
 if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);
 
-const sdkRoot = realpathSync(join(output, 'node_modules/@blade-hq/agent-client'));
-if (!sdkRoot.startsWith(output + sep)) throw new Error('SDK deployment must be isolated from the source workspace');
-const manifestPath = join(sdkRoot, 'package.json');
-const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-manifest.exports = manifest.publishConfig.exports;
-for (const entry of Object.values(manifest.exports)) {
-  if (!existsSync(join(sdkRoot, entry.import))) throw new Error('Build agent-client before preparing production');
+for (const name of ['agent-client', 'agent-context']) {
+  const sdkRoot = realpathSync(join(output, `node_modules/@blade-hq/${name}`));
+  if (!sdkRoot.startsWith(output + sep)) throw new Error('SDK deployment must be isolated from the source workspace');
+  const manifestPath = join(sdkRoot, 'package.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  manifest.exports = manifest.publishConfig.exports;
+  for (const entry of Object.values(manifest.exports)) {
+    if (!existsSync(join(sdkRoot, entry.import))) throw new Error('Build workspace dependencies before preparing production');
+  }
+  writeFileSync(`${manifestPath}.tmp`, `${JSON.stringify(manifest, null, 2)}\n`);
+  renameSync(`${manifestPath}.tmp`, manifestPath);
 }
-writeFileSync(`${manifestPath}.tmp`, `${JSON.stringify(manifest, null, 2)}\n`);
-renameSync(`${manifestPath}.tmp`, manifestPath);

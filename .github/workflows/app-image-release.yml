@@ -259,6 +259,9 @@ jobs:
           if [ "${HAS_JS_SDK}" = "true" ]; then
             pnpm --filter @blade-hq/agent-client build
             pnpm --filter @blade-hq/agent-react build
+            for pkg in agent-context agent-context-react; do
+              if [ -d "packages/${pkg}" ]; then pnpm --filter "@blade-hq/${pkg}" build; fi
+            done
             # agent-vue 从 #3061 起才有；更早的维护线没有这个包
             if [ -d packages/agent-vue ]; then
               pnpm --filter @blade-hq/agent-vue build
@@ -322,6 +325,8 @@ jobs:
           path: |
             web/packages/agent-client/dist
             web/packages/agent-react/dist
+            web/packages/agent-context/dist
+            web/packages/agent-context-react/dist
             web/packages/agent-vue/dist
             web/packages/app-preview/dist
           retention-days: 1
@@ -787,10 +792,12 @@ jobs:
           # app-preview 是主应用的内部离线包，只随镜像提供 tgz，不发布到公共 npm。
           # agent-vue 暂不发公共 npm：OIDC 可信发布要求包已在 npm 上存在并配好可信发布者，
           # 新包首发需要组织管理员手动建包（#3123）。在那之前它只随镜像的离线 tgz 提供。
-          for pkg in agent-client agent-react; do
+          for pkg in agent-client agent-react agent-context agent-context-react; do
+            [ -d "packages/${pkg}/publish" ] || continue
             name="@blade-hq/${pkg}"
-            if npm view "${name}@${PACKAGE_VERSION}" version >/dev/null 2>&1; then
-              echo "${name}@${PACKAGE_VERSION} already exists; skipping npm publish."
+            pkg_version="$(node -p "require('./packages/${pkg}/publish/package.json').version")"
+            if npm view "${name}@${pkg_version}" version >/dev/null 2>&1; then
+              echo "${name}@${pkg_version} already exists; skipping npm publish."
               continue
             fi
             (cd "packages/${pkg}/publish" && npm publish --access public --tag "${NPM_DIST_TAG}")
@@ -904,6 +911,12 @@ jobs:
           package_details="$(
             for pkg in ${npm_packages}; do
               echo "- NPM: @blade-hq/${pkg}@${RELEASE_TAG#v}"
+            done
+            for pkg in agent-context agent-context-react; do
+              if [ -f "web/packages/${pkg}/package.json" ]; then
+                pkg_version="$(node -p "require('./web/packages/${pkg}/package.json').version")"
+                echo "- NPM: @blade-hq/${pkg}@${pkg_version}"
+              fi
             done
             echo "- PyPI: blade-agent-kit==${RELEASE_TAG#v}"
           )"

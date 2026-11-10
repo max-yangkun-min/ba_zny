@@ -4,6 +4,8 @@ WORKDIR /repo/web
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 COPY web/scripts/install-git-hooks.cjs ./scripts/install-git-hooks.cjs
 COPY web/tsconfig.base.json ./tsconfig.base.json
+COPY web/packages/agent-context ./packages/agent-context
+COPY web/packages/agent-context-react ./packages/agent-context-react
 COPY web/packages/agent-client ./packages/agent-client
 COPY web/packages/agent-react ./packages/agent-react
 COPY web/packages/ui ./packages/ui

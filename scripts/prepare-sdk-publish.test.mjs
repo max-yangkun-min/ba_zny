@@ -81,3 +81,28 @@ test("source-owned packed gate retains declared types and rejects undeclared typ
   assert.notEqual(mutated.status, 0)
   assert.match(mutated.stderr, /发布声明直接引用未声明依赖 @blade-hq\/ui/)
 })
+
+test('environment packages keep independent versions and one explicit core dependency', t => {
+  const source = fixture(t, false)
+  for (const name of ['agent-context', 'agent-context-react']) {
+    const dir = join(source, 'web/packages', name)
+    mkdirSync(join(dir, 'dist'), { recursive: true })
+    writeFileSync(join(dir, 'README.md'), 'fixture\n')
+    writeFileSync(join(dir, 'dist/index.js'), 'export {};\n')
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: `@blade-hq/${name}`, version: '0.1.0', type: 'module',
+      publishConfig: {exports: {'.': {import: './dist/index.js'}}},
+      dependencies: name === 'agent-context-react' ? {'@blade-hq/agent-context':'workspace:*'} : {},
+      peerDependencies: name === 'agent-context-react' ? {react:'^18 || ^19'} : {},
+    }))
+  }
+  const result = run(source)
+  assert.equal(result.status, 0, result.stderr)
+  const core = JSON.parse(readFileSync(join(source, 'web/packages/agent-context/publish/package.json'), 'utf8'))
+  const react = JSON.parse(readFileSync(join(source, 'web/packages/agent-context-react/publish/package.json'), 'utf8'))
+  assert.equal(core.version, '0.1.0')
+  assert.deepEqual(core.dependencies, {})
+  assert.equal(react.version, '0.1.0')
+  assert.deepEqual(react.dependencies, {'@blade-hq/agent-context':'0.1.0'})
+  assert.deepEqual(react.bundledDependencies, [])
+})

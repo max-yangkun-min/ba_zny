@@ -321,7 +321,7 @@ export class Goals {
     const origin = source.actor === 'user' ? 'user' : source.actor === 'main' ? source.origin : 'ai';
     const result = this.store.run('INSERT INTO goal_events(owner,goal_id,kind,origin,actor,conversation_id,summary,before_snapshot,after_snapshot,refs,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', owner, goalId, kind, origin, source.actor, source.conversationId, text, before ? JSON.stringify(before) : null, after ? JSON.stringify(after) : null, JSON.stringify(references), now());
     const sequence = Number(result.lastInsertRowid);
-    if (kind === 'change' && source.actor === 'user') this.store.uiEvents.record(owner, null, { goalEvent: sequence });
+    if (kind === 'change') this.store.uiEvents.record(owner, null, { goalEvent: sequence });
     if (kind === 'change') this.store.work.record(owner, `goal:${goalId}`, 'goal', { goalId, title: after!.title, status: after!.status, origin, summary: text, before, after, eventSequence: sequence });
     this.store.event(owner, 'goals');
     return { sequence };

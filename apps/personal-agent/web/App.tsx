@@ -1,3 +1,5 @@
+import { ContextRegistry } from '@blade-hq/agent-context';
+import { ContextProvider, useContextRegistry, useContextSource } from '@blade-hq/agent-context-react';
 import { Assistants } from './Assistants';
 import { AccountMenu } from './AccountMenu';
 import { EventSubscriptions } from './EventSubscriptions';
@@ -43,7 +45,7 @@ const Artifacts = lazy(() => import('./Artifacts'));
 const AskUserQuestionCard = lazy(() => import('./AskUserQuestionCard'));
 
 type PendingSend = { id:string; payload:string; draft:Omit<SendDraft,'requestId'> };
-type SendDraft = { conversationId?:string; goalId?: string; mod?: import('../shared/mod').ModSelection; requestId: string; content: string; attachments: Attachment[]; quote: UserMessage | null };
+type SendDraft = { page?: 'chat' | 'artifacts' | 'goals'; conversationId?:string; goalId?: string; mod?: import('../shared/mod').ModSelection; requestId: string; content: string; attachments: Attachment[]; quote: UserMessage | null };
 
 const motion = (): ScrollBehavior => window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
 function useMedia(query: string) {
@@ -94,7 +96,13 @@ function AssistantWorkspace({user}:{user:Profile}) {
   };
   return <Workspace key={`${user.id}:${assistantId??'main'}`} user={user} assistantId={assistantId} onSelectAssistant={select}/>;
 }
-function Workspace({ user, assistantId, onSelectAssistant }: { user: Profile; assistantId?:string; onSelectAssistant:(id?:string)=>void }) {
+type WorkspaceProps = { user: Profile; assistantId?:string; onSelectAssistant:(id?:string)=>void };
+function Workspace(props: WorkspaceProps) {
+  const [registry] = useState(() => new ContextRegistry(`pa:${props.user.id}:${props.assistantId ?? 'main'}`));
+  return <ContextProvider registry={registry}><WorkspaceContent {...props}/></ContextProvider>;
+}
+function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspaceProps) {
+  const environment = useContextRegistry();
   setRequestAccount(user.id);
   useEffect(() => { releaseReloadedBrowserControls(); }, []);
   const client = useQueryClient();
@@ -126,6 +134,7 @@ function Workspace({ user, assistantId, onSelectAssistant }: { user: Profile; as
   const narrow = useMedia(desktop?.isWindows ? '(max-width:960px)' : '(max-width:700px), (pointer: coarse) and (orientation: landscape) and (max-height:600px)');
   const mobileNavigation = useMedia('(max-width:700px), (pointer: coarse) and (orientation: landscape) and (max-height:600px)');
   const [page, setPage] = useState<'chat' | 'artifacts' | 'goals'>('chat');
+  useContextSource(assistantId ? null : { id: 'pa:page', label: '当前页面', content: ({chat:'对话',artifacts:'文件',goals:'目标'})[page], data: { page }, updateFormat: 'diff' });
   const [goalsPending, startGoalTransition] = useTransition();
   const recentArtifacts = useQuery({ queryKey: ['artifacts', 'recent'], queryFn: () => api.artifacts.query({ limit: 6 }) });
   const [mode, setMode] = useState<ChatMode>('normal');
@@ -435,7 +444,7 @@ function Workspace({ user, assistantId, onSelectAssistant }: { user: Profile; as
   }, [data?.messages, older, optimistic, mode, panelOpen]);
   useEffect(() => { setDebugOlder([]); setHasDebugOlder(true); setLoadingDebugOlder(false); }, [selectedConversation]);
   const send = useMutation({
-    mutationFn: async (draft: SendDraft) => api.send.mutate({ conversationId:draft.conversationId, goalId: draft.goalId, mod: draft.mod, requestId: draft.requestId, content: draft.content, attachments: draft.attachments.map(file => file.id), replyTo: draft.quote?.id, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, device: await messageDevice(localDesktop.data?.device) }),
+    mutationFn: async (draft: SendDraft) => api.send.mutate({ page: draft.page, conversationId:draft.conversationId, goalId: draft.goalId, mod: draft.mod, requestId: draft.requestId, content: draft.content, attachments: draft.attachments.map(file => file.id), replyTo: draft.quote?.id, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, device: await messageDevice(localDesktop.data?.device) }),
     onSuccess: async (_, draft) => {
       setGoalTarget(undefined);
       modRequests.current.delete(modViewKey(draft.mod)); persistRequests();
@@ -484,7 +493,7 @@ function Workspace({ user, assistantId, onSelectAssistant }: { user: Profile; as
     }
     const serialized = JSON.stringify(value);
     try {
-      if (sendRequest.current?.payload !== serialized) sendRequest.current = { id: createRequestId(), payload: serialized, draft:{conversationId:assistantId,goalId:goalTarget,content:text,attachments:files,quote,mod:value.mod} };
+      if (sendRequest.current?.payload !== serialized) sendRequest.current = { id: createRequestId(), payload: serialized, draft:{page:environment.getSnapshot().find(source=>source.id==='pa:page'&&source.action!=='remove')?.data?.page as SendDraft['page'],conversationId:assistantId,goalId:goalTarget,content:text,attachments:files,quote,mod:value.mod} };
     } catch { setError('无法准备消息，请刷新页面后重试。'); return; }
     nearBottom.current = true; setMode('normal');
     setOptimistic({ id: sendRequest.current!.id, sequence: (data?.messages.at(-1)?.sequence ?? 0) + 1, role: 'user', content: text, attachments: files, replyTo: quote?.id ?? null, createdAt: new Date().toISOString(), delivery: 'pending' });
@@ -492,7 +501,7 @@ function Workspace({ user, assistantId, onSelectAssistant }: { user: Profile; as
     setText(''); setFiles([]); setQuote(null); setError('');
     textarea.current?.focus();
     modRequests.current.set(modViewKey(value.mod),sendRequest.current!);persistRequests();
-    send.mutate({ conversationId:sendRequest.current!.draft.conversationId, goalId: sendRequest.current!.draft.goalId, requestId: sendRequest.current!.id, content: text, attachments: files, quote, mod: value.mod });
+    send.mutate({ page:sendRequest.current!.draft.page, conversationId:sendRequest.current!.draft.conversationId, goalId: sendRequest.current!.draft.goalId, requestId: sendRequest.current!.id, content: text, attachments: files, quote, mod: value.mod });
   }
   function openTask(task: Task) { setSelectedTask(task); }
   async function loadOlder() {

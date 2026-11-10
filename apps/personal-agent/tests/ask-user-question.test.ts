@@ -702,12 +702,11 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
       const context = JSON.parse(command.payload).contextAttachments;
       assert.equal(context[0].data.computer.id, 'new-pc');
       assert.equal(context.find((item: ContextAttachment) => item.id === 'pa:input-time').data.timeZone, 'Asia/Shanghai');
-      assert.equal(context.find((item:ContextAttachment)=>item.id==='pa:input-interface').data.goalId,goal.id);
-      assert.equal(context.find((item:ContextAttachment)=>item.id==='pa:input-interface').update_format,'diff');
+      assert.equal(context.some((item:ContextAttachment)=>['pa:input-interface','pa:current-matters','pa:user-memory','pa:ui-events'].includes(item.id)),false,'原生答案不重采环境；旧卡片成为新输入后才收集');
       assert.equal(command.conversation_id, source.conversation.id);
       const delegated = s.store.ledger.source.run({ activityId: s.store.ledger.run(command.id)!.activity_id, commandId: command.id }, () => s.engine.delegation.delegate('alice', { title: '操作', instruction: '执行' }));
       const worker = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', delegated.id)!;
-      assert.deepEqual(new Map(JSON.parse(s.store.get<CommandRow>('SELECT * FROM commands WHERE conversation_id=?', worker.id)!.payload).contextAttachments.map((item: ContextAttachment) => [item.id,item])), new Map([...context.filter((item: ContextAttachment) => item.id !== 'pa:user-memory' && item.id !== 'pa:current-matters' && item.id !== 'pa:input-interface'), inputModContext(context)!].map((item: ContextAttachment) => [item.id,item])));
+      assert.deepEqual(new Map(JSON.parse(s.store.get<CommandRow>('SELECT * FROM commands WHERE conversation_id=?', worker.id)!.payload).contextAttachments.map((item: ContextAttachment) => [item.id,item])), new Map([...context.filter((item: ContextAttachment) => item.id !== 'pa:user-memory' && item.id !== 'pa:current-matters' && item.id !== 'pa:input-interface'), ...(inputModContext(context) ? [inputModContext(context)!] : [])].map((item: ContextAttachment) => [item.id,item])));
       let sentContext: ContextAttachment[] | undefined;
       if (!native) {
         source.session.getDelivery = async requestId => ({ status: 'unknown', requestId });
@@ -715,8 +714,8 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
         source.session.sendPrepared = async request => { sentContext = request.options.contextAttachments; source.state.status = 'running'; source.state.isStreaming = true; return { status: 'accepted', requestId: request.requestId }; };
       }
       await s.process(source);
-      if (native) assert.deepEqual(source.calls[0].options.contextAttachments?.filter((c:ContextAttachment)=>c.id!=='pa:ui-events'), [...context, { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }]);
-      else { await s.process(source); assert.deepEqual(sentContext?.filter(c=>c.id!=='pa:current-matters' && c.id!=='pa:ui-events'), [...context.filter((c:ContextAttachment)=>c.id!=='pa:current-matters'), { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }]); assert.match(sentContext!.find(c=>c.id==='pa:current-matters')!.content,new RegExp(delegated.id)); }
+      if (native) assert.deepEqual(source.calls[0].options.contextAttachments?.filter((c:ContextAttachment)=>c.id!=='pa:ui-events'), context);
+      else { await s.process(source); for(const item of context) assert.ok(sentContext?.some(next=>JSON.stringify(item)===JSON.stringify(next))); assert.equal(sentContext!.find(c=>c.id==='pa:input-interface')!.data!.goalId,goal.id); assert.match(sentContext!.find(c=>c.id==='pa:current-matters')!.content,new RegExp(delegated.id)); }
       assert.equal(s.store.message('alice', reply.messageId).reply_to, card.id);
       assert.equal((await s.caller().question({ messageId: card.id }))?.status, 'answered');
     } finally { s.close(); }
@@ -755,7 +754,7 @@ test('压缩期间已 ACK 但未消费的用户输入，恢复原生等待后仍
 });
 
 
-test('独立助理的原生提问在重启后回到原会话，答案携带当前名字且不进入主时间线', async () => {
+test('独立助理的原生提问在重启后回到原会话，答案不重采名字且不进入主时间线', async () => {
   const s=setup();
   try {
     const main=await s.source('main','alice','same-tool-call');
@@ -768,7 +767,7 @@ test('独立助理的原生提问在重启后回到原会话，答案携带当�
     await s.process(helper);
     assert.equal(main.calls.length,0);assert.equal(helper.calls.length,1);
     const contexts=helper.calls[0].options.contextAttachments!;
-    assert.match(contexts.find(c=>c.id==='pa:assistant-identity')!.content,/小 P 新名字/);
+    assert.equal(contexts.some(c=>c.id==='pa:assistant-identity'),false,'名称由原执行已冻结的Context保留');
     assert.equal(contexts.some(c=>c.id==='pa:user-memory'||c.id==='pa:current-matters'),false);
     assert.equal(s.store.message('alice',reply.messageId).source,helper.conversation.id);
     assert.equal(s.store.messages('alice').some(m=>m.id===reply.messageId),false);

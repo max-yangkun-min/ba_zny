@@ -94,9 +94,9 @@ test('界面完成决定进入事件而非状态快照，读取保留操作者�
     assert.ok(!context.content.includes('用户在目标页'), '界面事件不混入状态快照');
     const commandId = s.store.command('alice', s.store.main('alice').id, 'user', { content: '我的目标呢' });
     const payload: {contextAttachments?: import('@blade-hq/agent-client').ContextAttachment[]} = {};
-    s.store.uiEvents.attach(s.store.get('SELECT * FROM commands WHERE id=?', commandId)!, payload);
+    await s.store.uiEvents.attach(s.store.get('SELECT * FROM commands WHERE id=?', commandId)!, payload);
     assert.ok(payload.contextAttachments?.some(item => item.content.includes(s.goal.id) && item.content.includes('用户在目标页')));
-    assert.ok(payload.contextAttachments?.every(item => !item.content.includes('目前在等票据')), '只改状态的操作不重新投影未改变的旧计划');
+    assert.ok(!payload.contextAttachments?.find(item => item.id === 'pa:ui-events')?.content.split('\n').findLast(line => line.includes('用户在目标页'))?.includes('目前在等票据'), '只改状态的操作不把未改变的旧计划作为新修改');
 
     assert.ok(!context.content.includes('票据尚未收到'), '非活跃目标不把旧结论继续投影为当前事项');
     assert.ok(!context.content.includes(other.id));

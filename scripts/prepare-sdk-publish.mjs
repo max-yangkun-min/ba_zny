@@ -115,6 +115,17 @@ if (existsSync(join(repoRoot, "web", "packages", "app-preview"))) {
   packageNames.push("app-preview")
 }
 
+// Environment packages have their own release cadence; never stamp them with a BA image version.
+const independentPackages = new Set(['agent-context', 'agent-context-react'])
+for (const name of independentPackages) {
+  if (existsSync(join(repoRoot, 'web', 'packages', name, 'package.json'))) packageNames.push(name)
+}
+function packageVersion(name) {
+  return independentPackages.has(name)
+    ? JSON.parse(readFileSync(join(repoRoot, 'web', 'packages', name, 'package.json'), 'utf8')).version
+    : version
+}
+
 for (const pkgName of packageNames) {
   const pkgDir = join(repoRoot, "web", "packages", pkgName)
   const publishDir = join(pkgDir, "publish")
@@ -147,12 +158,12 @@ for (const pkgName of packageNames) {
   const declaredDependencies = Object.fromEntries(
     Object.entries(pkg.dependencies ?? {})
       .filter(([name]) => !buildBundledDependencies.has(name) || typeDependencies.has(name))
-      .map(([name, range]) => [name, range === "workspace:*" ? version : range]),
+      .map(([name, range]) => [name, range === "workspace:*" ? packageVersion(name.replace("@blade-hq/", "")) : range]),
   )
   // 离线 tgz 必须携带公网运行时依赖。agent-react 仍把 agent-client 保持为
-  // 两个 Blade 包之间的显式依赖，避免页面里出现两份 AgentSession 实现。
+  // 公共 Blade 包之间的显式依赖，避免页面里出现重复的会话或 registry 类型。
   const bundleRoots = Object.keys(declaredDependencies).filter(
-    (name) => name !== "@blade-hq/agent-client",
+    (name) => !["@blade-hq/agent-client", "@blade-hq/agent-context"].includes(name),
   )
   const collectedDependencies = new Map()
   for (const name of bundleRoots) {
@@ -179,7 +190,7 @@ for (const pkgName of packageNames) {
 
   const packageJson = {
     name: pkg.name,
-    version,
+    version: packageVersion(pkgName),
     description: pkg.description,
     repository: pkg.repository,
     type: pkg.type,

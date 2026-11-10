@@ -1,6 +1,4 @@
-import { assistantIdentity } from './assistant-identity.js';
 import { interfaceContext } from './interface-context.js';
-import { prepareContextAttachments } from './context-summary.js';
 import type { ModSelection } from '../shared/mod.js';
 import { formatAskUserAnswer, parseAskUserQuestion, type ContextAttachment, type AgentSession, type AskUserAnswerData, type SessionState } from '@blade-hq/agent-client';
 import type { MessageOperationTarget } from '../shared/device.js';
@@ -162,24 +160,19 @@ export class QuestionBridge {
     const currentTask = conversation.task_id ? this.store.task(owner, conversation.task_id) : undefined;
     if (currentTask?.status === 'stopping' || currentTask?.status === 'stopped') throw new QuestionError('CONFLICT', '这个问题已结束，请查看助手的新消息');
     const contexts = [...(options.context ? [options.context] : []), ...(options.inputTime ? [options.inputTime] : [])];
-    if(conversation.role==='assistant') contexts.push(assistantIdentity(conversation));
-    if (conversation.role === 'main') {
-      try { contexts.push(this.store.memory.context(owner)); }
-      catch (error) { this.store.debug(owner, conversation.id, 'memory_failed', { message: this.engine.safeError(error) }); }
-      contexts.push(this.engine.goals.context(owner));
-    }
+    // Answers resume an already admitted execution. Its environment remains frozen;
+    // answer-owned device/time and explicit files are still delivered normally.
     // Another window can answer while the provenance request is in flight.
     if (this.store.question(owner, messageId)?.status !== 'waiting') return this.queueAnswer(owner, messageId, input, options);
     const replyId = options.requestId ?? id();
     const content = options.content ?? formatAskUserAnswer(card, answer);
     const attachments = options.attachments ?? [];
-    const modContext = conversation.role === 'assistant' ? undefined : conversation.role === 'main' ? this.store.mods.context(owner, options.mod, replyId) : this.store.mods.activityContext(owner, origin);
-    if (conversation.role === 'main') contexts.push(interfaceContext(this.store, owner, { goalId: options.goalId, replyTo: messageId, modContext }));
+    const modContext = conversation.role === 'assistant' ? undefined : this.store.mods.activityContext(owner, origin);
     this.store.transaction(() => {
       // Bind before sending: queued follow-up instructions may be delivered before an answer ACK is recovered.
       const instruction = task ? this.store.get<{ id: string }>("SELECT id FROM commands WHERE conversation_id=? AND kind='instruction' AND (status='sent' OR json_type(payload,'$.prepared')='object') ORDER BY rowid DESC LIMIT 1", row.conversation_id) : undefined;
       this.store.insertMessage(owner, 'user', content, attachments, { messageId: replyId, replyTo: messageId, ...(conversation.role === 'assistant' ? {source:conversation.id} : {}), modContext, operationTarget: options.context?.data?.operationTarget as MessageOperationTarget | undefined });
-      this.store.command(owner, row.conversation_id, 'answer', { goalId: options.goalId ?? null, modSource: options.mod ?? null, content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origin, instructionId: instruction?.id, attachments: attachments.map(file => file.id), contextAttachments: [...contexts, ...(conversation.role !== 'main' && modContext ? [modContext] : [])] });
+      this.store.command(owner, row.conversation_id, 'answer', { goalId: options.goalId ?? null, modSource: options.mod ?? null, content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origin, instructionId: instruction?.id, attachments: attachments.map(file => file.id), contextAttachments: [...contexts, ...(modContext ? [modContext] : [])] });
       this.store.run("UPDATE ask_user_questions SET status='submitting',answer=?,reply_message_id=? WHERE message_id=?", JSON.stringify(answer), replyId, messageId);
       this.store.event(owner);
     });
@@ -193,7 +186,7 @@ export class QuestionBridge {
   }
 
   async deliver(command: CommandRow, session: AgentSession) {
-    const payload = JSON.parse(command.payload) as { content: string; messageId: string; replyTo: string; toolCallId: string; answer: AskUserAnswerData; attachments?: string[]; contextAttachments?: ContextAttachment[]; uiEventsThrough?: number };
+    const payload = JSON.parse(command.payload) as { goalId?: string; content: string; messageId: string; replyTo: string; toolCallId: string; answer: AskUserAnswerData; attachments?: string[]; contextAttachments?: ContextAttachment[] };
     const conversation = this.store.conversation(command.conversation_id);
     if (!conversation) return;
     this.sync(conversation, session);
@@ -207,7 +200,12 @@ export class QuestionBridge {
     if (['main','assistant'].includes(conversation.role) && (!pending || session.getState().status !== 'waiting_for_input')) {
       // The old execution cannot be resumed. Deliver this explicit answer as a
       // quoted follow-up in the same conversation, using the normal durable send path.
-      this.store.run("UPDATE commands SET kind='user',payload=? WHERE id=?", JSON.stringify({ ...payload, questionReply: payload.replyTo }), command.id);
+      const contexts = [...(payload.contextAttachments ?? [])];
+      if (conversation.role === 'main') contexts.push(interfaceContext(this.store, command.owner, {
+        goalId: payload.goalId, replyTo: payload.replyTo,
+        modContext: this.store.mods.activityContext(command.owner, this.store.ledger.run(command.id)!.activity_id),
+      }));
+      this.store.run("UPDATE commands SET kind='user',payload=? WHERE id=?", JSON.stringify({ ...payload, contextAttachments: contexts, questionReply: payload.replyTo }), command.id);
       this.engine.wake();
       return;
     }
@@ -229,8 +227,6 @@ export class QuestionBridge {
     }
     const key = `${conversation.id}:${payload.toolCallId}`;
     // SDK askAnswers is optimistic until send resolves. Do not persist it as an accepted answer mid-request.
-    if (conversation.role === 'main') this.store.uiEvents.attach(command, payload);
-    payload.contextAttachments = prepareContextAttachments(payload.contextAttachments, payload.uiEventsThrough);
     this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
     this.sending.add(key);
     this.store.run("UPDATE commands SET status='uncertain',error=NULL WHERE id=?", command.id);

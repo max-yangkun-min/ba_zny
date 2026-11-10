@@ -22,7 +22,7 @@ for (const old of readdirSync(vendorDir).filter((f) => f.endsWith(".tgz"))) {
 
 if (!process.argv.includes("--skip-build")) {
   console.log("\n=== 构建 SDK 包 ===")
-  const buildPackages = ["agent-client", "agent-react", "agent-vue", "app-preview"]
+  const buildPackages = ["agent-client", "agent-react", "agent-vue", "app-preview", "agent-context", "agent-context-react"]
     .filter((name) => existsSync(join(webDir, "packages", name, "package.json")))
   execSync(`pnpm ${buildPackages.map((name) => `--filter @blade-hq/${name}`).join(" ")} build`, {
     cwd: webDir,

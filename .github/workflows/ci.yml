@@ -469,9 +469,9 @@ jobs:
           if [ "$PREVIEW" = true ]; then select_package @blade-hq/app-preview; fi
           if [ "$WEB_HOST" = true ]; then select_package @agent/web; fi
           if [ "$EXTENSION" = true ]; then build_filters+=(--filter @blade/browser-extension...); fi
-          # 打包检查消费四个 SDK dist；在这里各构建一次，pack 不再重复构建。
+          # 打包准备消费全部 SDK dist；在这里各构建一次，pack 不再重复构建。
           if [ "$CLIENT" = true ] || [ "$REACT" = true ] || [ "$VUE" = true ] || [ "$PREVIEW" = true ]; then
-            build_filters+=(--filter @blade-hq/agent-client... --filter @blade-hq/agent-react... --filter @blade-hq/agent-vue... --filter @blade-hq/app-preview...)
+            build_filters+=(--filter @blade-hq/agent-client... --filter @blade-hq/agent-react... --filter @blade-hq/agent-vue... --filter @blade-hq/app-preview... --filter @blade-hq/agent-context... --filter @blade-hq/agent-context-react...)
           fi
           if [ "${#build_filters[@]}" = 0 ]; then
             if [ "$LINT_ONLY" != true ]; then

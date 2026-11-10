@@ -90,7 +90,7 @@ export class ModData {
       : JSON.parse(this.store.get<{config: string}>('SELECT config FROM mod_versions WHERE mod_id=? AND revision=?', mod.id, operation.binding.revision)!.config) as typeof mod.config;
     const panel = config.instances.find(item => item.id === operation.binding.instanceId);
     const result = this.store.run('INSERT INTO mod_operations(dataset,namespace,body) VALUES(?,?,?)',dataset,namespace,JSON.stringify({ ...operation, modName: config.name, panelTitle: panel?.title ?? '业务面板', dataset, namespace, source: fromUI ? 'ui' : 'agent' }));
-    if (fromUI && operation.status === 'succeeded') this.store.uiEvents.record(operation.actor, null, { modOperation: Number(result.lastInsertRowid) });
+    if (operation.status === 'succeeded') this.store.uiEvents.record(operation.actor, null, { modOperation: Number(result.lastInsertRowid) });
     this.changed(operation.actor,dataset,namespace);
   }
   private receipt(owner: string, input: ModActionInput, digest: string) {
