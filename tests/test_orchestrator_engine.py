@@ -1616,3 +1616,103 @@ async def test_followup_records_final_workspace_path(monkeypatch, tmp_path, reco
     monkeypatch.setattr(finalization, "generate_conversation_followup", AsyncMock(return_value={"recaption": "done"}))
     result = await finalization.generate_finalization(engine, source)
     assert result["records"][0]["data"]["console_cwd"] == expected
+
+
+@pytest.mark.asyncio
+async def test_engine_capability_binding_survives_query_services_and_reprojects_skills(tmp_path):
+    from blade_agent.host.prompting.context_projector import ContextProjector
+    from blade_agent.host.prompting.types import Present
+    from blade_agent.host.skills import SkillMeta
+    from blade_agent.host.sessions.context import ContextBuilder
+
+    engine = _new_engine(tmp_path, runtime=_FileOnlyRuntime())
+    sid = engine.create_session("browser capability changes", user_id="owner", memory_enabled=False)
+    engine._builtin_skills = [
+        SkillMeta(skill_id=name, description=name, md_path=str(tmp_path / name / "SKILL.md"))
+        for name in ("sandbox-browser", "ordinary-files")
+    ]
+    state = {"status": "known", "capabilities": ["browser.use"]}
+    seen = []
+
+    def resolve(user_id):
+        seen.append(user_id)
+        if state.get("fail"):
+            raise RuntimeError("authority unavailable")
+        return state
+
+    # The property deliberately builds a new query service each time.
+    assert engine.runtime_services is not engine.runtime_services
+    engine.set_platform_capabilities_resolver(resolve)
+    history = engine.session_manager.history_store(sid)
+    projector = ContextProjector()
+
+    async def project():
+        service = engine.runtime_services
+        prompt = service._build_prompt(
+            message="continue", solution=None, session_id=sid,
+            mode=EXECUTING_MODE, session_user_id="owner",
+            session_dir=engine.session_manager.user_workspace(sid), tools=[],
+            registry_allowed=False, builtin_skills=engine._builtin_skills,
+        )
+        assembly = await service._complete_prompt_assembly(prompt)
+        catalog = next(item for item in assembly.contexts if item.name == "skill-catalog")
+        assert isinstance(catalog.result, Present)
+        assert 'id="ordinary-files"' in catalog.result.value.content
+        projection = projector.project(
+            session_id=sid, context_builder=ContextBuilder(history), branch_tip=None,
+            expected=(catalog,),
+        )
+        for entry in projection.history_entries:
+            entry["id"] = history.append(entry)
+        return catalog.result.value.content, projection.history_entries
+
+    allowed, initial = await project()
+    assert 'id="sandbox-browser"' in allowed
+    assert len(initial) == 1
+    assert (await project())[1] == ()
+    state["capabilities"] = []
+    denied, changed = await project()
+    assert 'id="sandbox-browser"' not in denied
+    assert len(changed) == 1
+    assert changed[0]["data"]["reason"] == "changed"
+    assert changed[0]["data"]["supersedes_entry_id"] == initial[0]["id"]
+    state["status"] = "unknown"
+    assert (await project())[1] == ()
+    state["fail"] = True
+    assert 'id="sandbox-browser"' not in (await project())[0]
+    state.update(status="known", capabilities=["browser.use"], fail=False)
+    restored, changed_back = await project()
+    assert 'id="sandbox-browser"' in restored
+    assert len(changed_back) == 1
+    assert changed_back[0]["data"]["supersedes_entry_id"] == changed[0]["id"]
+    assert seen and set(seen) == {"owner"}
+    # Host callers without a configured authority keep their existing skill semantics.
+    state["capabilities"] = []
+    engine.set_platform_capabilities_resolver(None)
+    assert 'id="sandbox-browser"' in (await project())[0]
+
+
+@pytest.mark.asyncio
+async def test_child_prompt_capability_failure_stays_off_event_loop_and_hides_only_browser(monkeypatch, tmp_path):
+    from blade_agent.host.skills import SkillMeta
+
+    engine = _new_engine(tmp_path, runtime=_FileOnlyRuntime())
+    sid = engine.create_session("browser authority failure", user_id="owner", memory_enabled=False)
+    engine._builtin_skills = [
+        SkillMeta(skill_id=name, description=name, md_path=str(tmp_path / name / "SKILL.md"))
+        for name in ("sandbox-browser", "ordinary-files")
+    ]
+    event_loop_thread = threading.get_ident()
+    threads = []
+
+    def unavailable(user_id):
+        assert user_id == "owner"
+        threads.append(threading.get_ident())
+        raise RuntimeError("authority unavailable")
+
+    engine.set_platform_capabilities_resolver(unavailable)
+    result = await _child_spec(engine, sid, monkeypatch)
+    catalog = next(atom for atom in result["context_atoms"] if atom["name"] == "skill-catalog")
+    assert 'id="sandbox-browser"' not in catalog["value"]["content"]
+    assert 'id="ordinary-files"' in catalog["value"]["content"]
+    assert threads and all(thread != event_loop_thread for thread in threads)

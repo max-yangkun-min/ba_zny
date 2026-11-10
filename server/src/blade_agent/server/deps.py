@@ -746,7 +746,7 @@ def init_deps(
     engine.set_default_model_resolver(_resolve_new_session_model)
     engine.set_session_model_resolver(resolve_session_model)
     from .capabilities import user_capabilities
-    engine.runtime_services._platform_capabilities_resolver = user_capabilities
+    engine.set_platform_capabilities_resolver(user_capabilities)
 
     def todo_preference_resolver(user_id: str) -> bool:
         return user_db.get_preference(user_id, "ui.hide_todo") == "true"

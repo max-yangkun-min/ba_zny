@@ -155,6 +155,7 @@ class RuntimeQueryServices:
         memory_service: MemoryService | None = None,
         session_access_host_resolver: Callable[[str], str | None] | None = None,
         builtin_skills: Sequence[SkillMeta] = (),
+        platform_capabilities_resolver: Callable[[str], dict[str, Any]] | None = None,
     ) -> None:
         self.config = config
         self._session_manager = session_manager
@@ -178,6 +179,7 @@ class RuntimeQueryServices:
         self._memory_store = memory_store
         self._memory_service = memory_service
         self._session_access_host_resolver = session_access_host_resolver
+        self._platform_capabilities_resolver = platform_capabilities_resolver
         self._builtin_skills = builtin_skills
 
         self._session_skill_root_resolver = session_manager.sandbox_skill_root
@@ -517,10 +519,17 @@ class RuntimeQueryServices:
             session_skills = list(builtin_skills) + [
                 m for m in session_skills if m.skill_id not in seen_ids
             ]
-        capability_resolver = getattr(self, "_platform_capabilities_resolver", None)
-        if callable(capability_resolver):
-            capability = capability_resolver(session_user_id or "")
-            if capability.get("status") != "known" or "browser.use" not in capability.get("capabilities", []):
+        if self._platform_capabilities_resolver is not None:
+            try:
+                capability = self._platform_capabilities_resolver(session_user_id or "")
+                browser_allowed = (
+                    capability.get("status") == "known"
+                    and "browser.use" in capability.get("capabilities", [])
+                )
+            except Exception:
+                logger.warning("platform capability lookup failed; hiding browser skill")
+                browser_allowed = False
+            if not browser_allowed:
                 session_skills = [m for m in session_skills if m.skill_id != "sandbox-browser"]
         workspace_context = self._workspace_context(session_id)
         pending = (

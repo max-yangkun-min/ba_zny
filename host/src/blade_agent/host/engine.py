@@ -162,6 +162,7 @@ class Engine(
         self._event_handler = event_handler
         self._default_model_resolver: Callable[[str], str | None] | None = None
         self._session_model_resolver: Callable[[str, str | None], str] | None = None
+        self._platform_capabilities_resolver: Callable[[str], dict[str, Any]] | None = None
         self._workspace.mkdir(parents=True, exist_ok=True)
         self._session_asset_store = SessionAssetStore(
             self._workspace / "session-assets" / "solutions"
@@ -476,6 +477,7 @@ class Engine(
             memory_service=self._memory_service,
             session_access_host_resolver=self._resolve_session_access_host,
             builtin_skills=self._builtin_skills,
+            platform_capabilities_resolver=self._platform_capabilities_resolver,
 
         )
 
@@ -534,6 +536,11 @@ class Engine(
     ) -> None:
         """Resolve a user's saved Hub token for session creation without a request."""
         self._solution_import_token_resolver = resolver
+
+    def set_platform_capabilities_resolver(
+        self, resolver: Callable[[str], dict[str, Any]] | None
+    ) -> None:
+        self._platform_capabilities_resolver = resolver
 
     def set_connected_phones_resolver(
         self, resolver: Callable[[str], str | None] | None
