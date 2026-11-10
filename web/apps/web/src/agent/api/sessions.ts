@@ -50,12 +50,6 @@ export interface HistoryNode {
   loop_name: string
 }
 
-export interface TokenizeResult {
-  model: string
-  prompt_tokens: number
-  prompt: string
-}
-
 export interface SkillDevSession {
   session: SessionInfo
   skill_id: string
@@ -121,12 +115,6 @@ export const getSessionTurnsPage = (...args: Parameters<SessionsResource["getSes
 export const getSessionTurnIndex = (...args: Parameters<SessionsResource["getSessionTurnIndex"]>) => r().getSessionTurnIndex(...args)
 export const getSessionContextStats = (...args: Parameters<SessionsResource["getSessionContextStats"]>) => r().getSessionContextStats(...args)
 export const getSessionHistory = (...args: Parameters<SessionsResource["getSessionHistory"]>) => r().getSessionHistory(...args)
-export const tokenizePrompt = (
-  ...args: Parameters<SessionsResource["tokenizePrompt"]>
-): Promise<TokenizeResult> => r().tokenizePrompt(...args)
-export const tokenizeMessages = (
-  ...args: Parameters<SessionsResource["tokenizeMessages"]>
-): Promise<TokenizeResult> => r().tokenizeMessages(...args)
 export const getSessionCheckpoints = (
   ...args: Parameters<SessionsResource["getSessionCheckpoints"]>
 ): Promise<{ nodes: CheckpointNode[]; leaf_id: string | null }> => r().getSessionCheckpoints(...args)

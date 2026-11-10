@@ -49,33 +49,6 @@ RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache
     find .venv -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
 
 
-FROM python-base AS tokenizer-data
-
-ARG TARGETARCH
-
-COPY host/src/blade_agent/host/tokenize host/src/blade_agent/host/tokenize
-
-ARG SOURCE_DATE_EPOCH=1704067200
-
-RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
-    PYTHONPATH=/app/host/src .venv/bin/python - <<'PY'
-from blade_agent.host.tokenize.client import TokenizerClient, TokenizerClientConfig
-
-models = ("qwen3.5", "glm4.5", "glm5", "minimax-m2", "deepseek-v4")
-for model in models:
-    client = TokenizerClient(TokenizerClientConfig(model=model, download_missing=True))
-    print(f"tokenizer ready: model={model} resolved_dir={client.model_dir}")
-PY
-
-RUN for model in qwen3.5 glm4.5 glm5 minimax-m2 deepseek-v4; do \
-      mkdir -p "/app/host/src/blade_agent/host/tokenize/data/$model" && \
-      cp "/root/.cache/blade-agent/tokenizers/$model/tokenizer.json" \
-        "/app/host/src/blade_agent/host/tokenize/data/$model/tokenizer.json"; \
-    done
-
-RUN find /app/host/src/blade_agent/host/tokenize/data -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
-
-
 FROM ${GOLANG_IMAGE} AS blade-cli-build
 
 ARG TARGETARCH
@@ -145,8 +118,6 @@ COPY server ./server
 COPY docs/specs/260901-operations-analytics/analyst-prompt.txt ./docs/specs/260901-operations-analytics/analyst-prompt.txt
 COPY scripts/build_native_extensions.py ./scripts/build_native_extensions.py
 RUN rm -f server/src/blade_agent/services/dev_license_unlock.py
-COPY --from=tokenizer-data /app/host/src/blade_agent/host/tokenize/data \
-    /app/host/src/blade_agent/host/tokenize/data
 
 RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-dev
@@ -166,11 +137,6 @@ RUN if [ "$ENCRYPT" = "true" ]; then \
     fi && \
     rm -f scripts/build_native_extensions.py && \
     find core host server -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
-
-
-FROM python-final AS python-final-slim
-
-RUN rm -rf /app/host/src/blade_agent/host/tokenize/data
 
 
 FROM ${DOCKER_CLI_IMAGE} AS docker-cli
@@ -220,12 +186,6 @@ RUN --mount=from=docker-cli,source=/usr/local/bin/docker,target=/mnt/docker,read
     for d in /usr/local /usr/local/bin /usr/local/libexec /mnt /etc; do \
         touch -d "@${SOURCE_DATE_EPOCH}" "$d" 2>/dev/null || true; done
 
-RUN --mount=from=tokenizer-data,source=/app/host/src/blade_agent/host/tokenize/data,target=/mnt/tok-data,readonly \
-    mkdir -p /app/host/src/blade_agent/host/tokenize && \
-    cp -a /mnt/tok-data /app/host/src/blade_agent/host/tokenize/data && \
-    find /app/host -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} + && \
-    for d in /app /mnt /etc; do touch -d "@${SOURCE_DATE_EPOCH}" "$d" 2>/dev/null || true; done
-
 RUN MAIN_SP=$(PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -c "import site; print(site.getsitepackages()[0])") && \
     printf '%s\n' /app/core/src /app/host/src /app/server/src \
         > "$MAIN_SP/blade-agent.pth" && \
@@ -240,9 +200,9 @@ RUN MAIN_SP=$(PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -c "import site; print(
 
 COPY --from=python-final /app/builtin /app/builtin
 COPY --from=python-final /app/pyproject.toml /app/uv.lock /app/
-COPY --from=python-final-slim /app/core /app/core
-COPY --from=python-final-slim /app/host /app/host
-COPY --from=python-final-slim /app/server /app/server
+COPY --from=python-final /app/core /app/core
+COPY --from=python-final /app/host /app/host
+COPY --from=python-final /app/server /app/server
 COPY --from=blade-cli-build /out/ /app/builtin/clis/blade-cli/dist/
 COPY --from=ba-build /out/ba /usr/local/bin/ba
 COPY --from=ba-build /out/plugin-hostd /usr/local/bin/plugin-hostd
@@ -272,20 +232,6 @@ RUN --mount=from=python-final,source=/app/docs/specs/260901-operations-analytics
 RUN /app/.venv/bin/python -c "import blade_agent.services.license_client" && \
     test ! -e /app/server/src/blade_agent/services/dev_license_unlock.py && \
     ! /app/.venv/bin/python -c "import blade_agent.services.dev_license_unlock" 2>/dev/null
-
-RUN PYTHONDONTWRITEBYTECODE=1 /app/.venv/bin/python - <<'PY'
-from pathlib import Path
-from blade_agent.host.tokenize.client import TokenizerClient, TokenizerClientConfig
-
-root = Path("/app/host/src/blade_agent/host/tokenize/data")
-for model in ("qwen3.5", "glm4.5", "glm5", "minimax-m2", "deepseek-v4"):
-    path = root / model / "tokenizer.json"
-    assert path.is_file(), model
-    TokenizerClient._validate_tokenizer_file(
-        path, TokenizerClient._EXPECTED_TOKENIZER_SHA256[model]
-    )
-    TokenizerClient(TokenizerClientConfig(model=model, download_missing=False))
-PY
 
 COPY configs/oauth_config.mock.yaml /app/oauth_config.yaml
 

@@ -5,7 +5,6 @@ import binascii
 import io
 import json
 import math
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
@@ -61,56 +60,6 @@ class RoughMessageTokenCounter:
         )
 
 
-class TokenizerMessageTokenCounter:
-    def __init__(
-        self,
-        *,
-        tokenizer: Any,
-        fallback: MessageTokenCounter,
-        model: str | None = None,
-        enable_thinking: bool | None = None,
-        prepare_messages: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
-        count_tool_call_reasoning: bool = False,
-    ) -> None:
-        self._tokenizer = tokenizer
-        self._fallback = fallback
-        self._model = model
-        self._enable_thinking = enable_thinking
-        self._prepare_messages = prepare_messages
-        self._count_tool_call_reasoning = count_tool_call_reasoning
-
-    def count_messages(self, messages: list[dict[str, Any]]) -> TokenCountResult:
-        if not messages:
-            return TokenCountResult(tokens=0, method="exact", model=self._model)
-        try:
-            prepared_messages = (
-                self._prepare_messages(messages)
-                if self._prepare_messages is not None
-                else messages
-            )
-            count_messages = sanitize_messages_for_token_count(prepared_messages)
-            text_count_messages, image_tokens = _strip_images_and_estimate_tokens(count_messages)
-            tokens = int(
-                self._tokenizer.count_tokens_from_messages(
-                    text_count_messages,
-                    add_generation_prompt=True,
-                    enable_thinking=self._enable_thinking,
-                )
-            )
-            tokens += image_tokens
-            if self._count_tool_call_reasoning:
-                tokens += _count_tool_call_reasoning_tokens(self._tokenizer, text_count_messages)
-        except Exception as exc:
-            fallback = self._fallback.count_messages(messages)
-            return TokenCountResult(
-                tokens=fallback.tokens,
-                method=fallback.method,
-                model=fallback.model,
-                reason=f"exact token count failed: {exc}",
-            )
-        return TokenCountResult(tokens=tokens, method="exact", model=self._model)
-
-
 def rough_estimate(messages: list[dict[str, Any]], *, supports_vision: bool = True) -> int:
     if not messages:
         return 0
@@ -164,47 +113,6 @@ def _sanitize_count_content(content: Any) -> Any:
             }
         )
     return sanitized
-
-
-def _count_tool_call_reasoning_tokens(
-    tokenizer: Any,
-    messages: list[dict[str, Any]],
-) -> int:
-    tokens = 0
-    last_user_index = _find_last_user_or_developer_index(messages)
-    for index, message in enumerate(messages):
-        if index >= last_user_index:
-            continue
-        text = _tool_call_reasoning_text(message)
-        if text:
-            tokens += int(tokenizer.count_tokens_from_prompt(text))
-    return tokens
-
-
-def _find_last_user_or_developer_index(messages: list[dict[str, Any]]) -> int:
-    for index in range(len(messages) - 1, -1, -1):
-        if messages[index].get("role") in {"user", "developer"}:
-            return index
-    return -1
-
-
-def _tool_call_reasoning_text(message: dict[str, Any]) -> str:
-    if message.get("role") != "assistant" or not message.get("tool_calls"):
-        return ""
-    for key in ("reasoning_content", "reasoning"):
-        value = message.get(key)
-        if isinstance(value, str) and value:
-            return value
-    details = message.get("reasoning_details")
-    if isinstance(details, list):
-        parts: list[str] = []
-        for item in details:
-            if isinstance(item, dict) and isinstance(item.get("text"), str):
-                parts.append(item["text"])
-            elif isinstance(item, str):
-                parts.append(item)
-        return "".join(parts)
-    return ""
 
 
 def estimate_qwen_image_tokens(width: int, height: int) -> int:

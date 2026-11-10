@@ -243,12 +243,6 @@ export interface SessionHistory {
   tokenizer_model?: string | null
 }
 
-export interface TokenizeResult {
-  model: string
-  prompt_tokens: number
-  prompt: string
-}
-
 export interface PaginatedSessionsResult {
   items: SessionInfo[]
   total: number
@@ -1029,28 +1023,6 @@ export class SessionsResource {
 
   getSessionHistory(sessionId: string, init?: RequestInit): Promise<SessionHistory> {
     return this.client.jsonFromInit(`/api/sessions/${sessionId}/history`, init)
-  }
-
-  tokenizePrompt(prompt: string, model?: string): Promise<TokenizeResult> {
-    return this.client.json("POST", "/api/sessions/tokenize/prompt", { prompt, model })
-  }
-
-  tokenizeMessages(
-    messages: Array<Record<string, unknown>>,
-    options?: {
-      model?: string
-      add_generation_prompt?: boolean
-      enable_thinking?: boolean | null
-      tools?: Array<Record<string, unknown>>
-    },
-  ): Promise<TokenizeResult> {
-    return this.client.json("POST", "/api/sessions/tokenize/messages", {
-      messages,
-      model: options?.model,
-      add_generation_prompt: options?.add_generation_prompt ?? true,
-      enable_thinking: options?.enable_thinking ?? null,
-      tools: options?.tools ?? null,
-    })
   }
 
   getSessionCheckpoints(

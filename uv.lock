@@ -308,7 +308,6 @@ dependencies = [
     { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "pyyaml" },
     { name = "sqlalchemy" },
-    { name = "tokenizers" },
     { name = "uvicorn" },
 ]
 
@@ -340,7 +339,6 @@ requires-dist = [
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=308" },
     { name = "pyyaml", specifier = ">=6.0.2" },
     { name = "sqlalchemy", specifier = ">=2.0" },
-    { name = "tokenizers", specifier = ">=0.20.0" },
     { name = "uvicorn", specifier = ">=0.34.0" },
 ]
 

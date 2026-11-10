@@ -1169,16 +1169,20 @@ key: string
 ## `PhoneDevice` (interface)
 
 ```ts
-adb_online: boolean
 android_version: string | null | undefined
+arch: string | null | undefined
 created_at: string
-enabled: boolean
+daemon_version: string | null | undefined
+enabled: boolean | undefined
+hostname: string | null | undefined
 id: string
 label: string
 last_seen_at: string | null | undefined
+machine_id: string | undefined
 model: string | null | undefined
 online: boolean
-serial: string
+os: string | null | undefined
+serial: string | undefined
 session_id: string | null | undefined
 ```
 
@@ -1689,8 +1693,6 @@ shareFile: (sessionId: string, sourcePath: string, linkName?: string, shareFolde
 startReplaySession: (sourceSessionId: string, speed?: ReplaySpeed) => Promise<{ session_id: string; }>
 stopBackgroundTask: (sessionId: string, taskId: string) => Promise<BackgroundTaskStopResult>
 switchBranch: (sessionId: string, checkpointId: string) => Promise<{ id: string; leaf_id: string; }>
-tokenizeMessages: (messages: Array<Record<string, unknown>>, options?: { model?: string; add_generation_prompt?: boolean; enable_thinking?: boolean | null; tools?: Array<Record<string, unknown>>; }) => Promise<TokenizeResult>
-tokenizePrompt: (prompt: string, model?: string) => Promise<TokenizeResult>
 updateMcpAppContext: (sessionId: string, sourceId: string, body: McpAppContextUpdate, init?: RequestInit) => Promise<{ status: "accepted"; revision: string; }>
 updateReplaySession: (sessionId: string, payload: { speed?: ReplaySpeed; status?: "autonomous"; }) => Promise<{ replay_state: SessionInfo["replay_state"]; }>
 updateSession: (sessionId: string, payload: { intent?: string; chat_group_id?: string | null; }) => Promise<SessionDetail>

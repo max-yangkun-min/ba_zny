@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import importlib.util
-import os
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -44,11 +41,6 @@ native_build = _load_build_module()
             "host/src/blade_agent/host/solutions/builtin/smart_bid/"
             "skills/bid_generate/tools.py",
             "builtin Skill",
-        ),
-        (
-            "host/src/blade_agent/host/tokenize/data/deepseek-v4/"
-            "encoding/encoding_dsv4.py",
-            "tokenizer",
         ),
         (
             "server/src/blade_agent/server/scripts/gen_socket_types.py",
@@ -100,56 +92,6 @@ def test_discovery_covers_all_three_source_roots() -> None:
     assert "host/src/blade_agent/host/engine.py" in protected_paths
     assert "server/src/blade_agent/server/app.py" in protected_paths
     assert "server/src/blade_agent/services/license_client.py" in protected_paths
-
-
-def test_host_initializer_does_not_require_core_for_tokenizer_stage(
-    tmp_path: Path,
-) -> None:
-    isolated_host = tmp_path / "blade_agent" / "host"
-    isolated_host.mkdir(parents=True)
-    shutil.copy2(
-        REPO_ROOT / "host/src/blade_agent/host/__init__.py",
-        isolated_host / "__init__.py",
-    )
-    isolated_tokenize = isolated_host / "tokenize"
-    isolated_tokenize.mkdir()
-    shutil.copy2(
-        REPO_ROOT / "host/src/blade_agent/host/tokenize/client.py",
-        isolated_tokenize / "client.py",
-    )
-
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import os, sys\n"
-                "from pathlib import Path\n"
-                "repo = Path(os.environ['BLADE_TEST_REPO_ROOT']).resolve()\n"
-                "workspace_paths = {\n"
-                "    str((repo / component / 'src').resolve())\n"
-                "    for component in ('core', 'host', 'server')\n"
-                "}\n"
-                "sys.path[:] = [\n"
-                "    item for item in sys.path\n"
-                "    if not item or str(Path(item).resolve()) not in workspace_paths\n"
-                "]\n"
-                "from blade_agent.host.tokenize.client import TokenizerClientConfig\n"
-                "assert TokenizerClientConfig().model == 'qwen3.5'\n"
-            ),
-        ],
-        cwd=tmp_path,
-        env={
-            **os.environ,
-            "BLADE_TEST_REPO_ROOT": str(REPO_ROOT),
-            "PYTHONPATH": str(tmp_path),
-        },
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.returncode == 0, result.stderr
 
 
 def test_verify_protected_passes_when_only_excluded_sources_remain(

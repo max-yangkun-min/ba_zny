@@ -29,7 +29,6 @@ def offline_app_runtime(monkeypatch, offline_model_http):
 
     monkeypatch.setattr(NetworkEnvMonitor, "start", offline_network_start)
     monkeypatch.setattr(Engine, "reap_sandbox_orphans", AsyncMock())
-    monkeypatch.setattr(Engine, "warmup_tokenizer_assets", lambda self: {"model": "unit-fixture"})
     original_init = app_module.init_deps
 
     def init_route_services(*args, **kwargs):

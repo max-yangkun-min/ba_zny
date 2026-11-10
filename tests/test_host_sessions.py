@@ -65,6 +65,25 @@ def _make_engine(tmp_path: Path) -> Engine:
     )
 
 
+def _session_system_prompt(engine: Engine, session_id: str) -> str:
+    manager = engine.session_manager
+    session = engine.get_session(session_id)
+    assert session is not None
+    runtime = engine.runtime_services
+    # Snapshot/default prompt checks do not read instruction files from a sandbox.
+    runtime._instruction_runtime_resolver = None
+    return runtime._build_prompt(
+        message=None,
+        solution=engine.get_session_solution(session_id),
+        session_id=session_id,
+        biz_role_id=session.biz_role_id,
+        mode=manager.mode_manager.get_spec(manager.get_mode(session_id)),
+        session_user_id=session.user_id,
+        session_dir=manager.user_workspace(session_id),
+        tools=[],
+    ).system_prompt
+
+
 def test_engine_create_session_persists_enable_thinking(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
 
@@ -1080,9 +1099,7 @@ def test_engine_refreshes_nonbuiltin_solution_for_every_new_session(
             "title": "Remote Preview",
         }
         assert restored.ui_config == {"branding": {"name": "Remote App"}}
-        system_prompt, _model, _thinking = engine._build_session_prompt_context(
-            session_id
-        )
+        system_prompt = _session_system_prompt(engine, session_id)
         assert isinstance(system_prompt, str)
 
 
@@ -1642,7 +1659,7 @@ def test_engine_default_session_uses_general_chat_solution(tmp_path: Path) -> No
         engine.session_manager.blade_meta_dir(session_id) / "session-solution"
     ).exists()
     assert snapshot["prompt_source"] == ""
-    system_prompt, _model, _thinking = engine._build_session_prompt_context(session_id)
+    system_prompt = _session_system_prompt(engine, session_id)
     assert "## 行为约束" in system_prompt
     assert DEFAULT_BASE_PROMPT_COMMON in system_prompt
 

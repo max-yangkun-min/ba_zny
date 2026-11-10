@@ -669,22 +669,6 @@ def create_app(
         mark_lifespan_stage("sandbox_preflight")
 
         try:
-            warmup = get_engine().warmup_tokenizer_assets()
-            logger.info("tokenizer warmup finished: model_dir=%s", warmup.get("model"))
-        except Exception:
-            logger.warning("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
-            logger.warning("TOKENIZER WARMUP FAILED AT STARTUP")
-            logger.warning("Service will continue to start (non-fatal).")
-            logger.warning(
-                "Token counting may fail until tokenizer.json is downloaded successfully."
-            )
-            logger.warning(
-                "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
-                exc_info=True,
-            )
-        mark_lifespan_stage("tokenizer_warmup")
-
-        try:
             await asyncio.to_thread(prod_agent_roles.prepare_builtin_solutions)
         except Exception:
             logger.warning(

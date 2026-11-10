@@ -329,19 +329,6 @@ class UpdateReplaySessionRequest(BaseModel):
     status: Literal["autonomous"] | None = None
 
 
-class TokenizePromptRequest(BaseModel):
-    prompt: str
-    model: str | None = None
-
-
-class TokenizeMessagesRequest(BaseModel):
-    messages: list[dict[str, Any]]
-    model: str | None = None
-    add_generation_prompt: bool = True
-    enable_thinking: bool | None = None
-    tools: list[dict[str, Any]] | None = None
-
-
 class SharingRequest(BaseModel):
     shared: bool
 
@@ -2202,34 +2189,6 @@ def get_session_stats(session_id: str, user_id: str = Depends(get_current_user_i
     engine = get_engine()
     _get_readable_session(engine, session_id, user_id)
     return engine.get_session_stats(session_id)
-
-
-@router.post("/tokenize/prompt")
-def tokenize_prompt(
-    body: TokenizePromptRequest,
-):
-    engine = get_engine()
-    try:
-        return engine.tokenize_prompt(body.prompt, model=body.model)
-    except Exception as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-
-@router.post("/tokenize/messages")
-def tokenize_messages(
-    body: TokenizeMessagesRequest,
-):
-    engine = get_engine()
-    try:
-        return engine.tokenize_messages_detail(
-            body.messages,
-            model=body.model,
-            add_generation_prompt=body.add_generation_prompt,
-            enable_thinking=body.enable_thinking,
-            tools=body.tools,
-        )
-    except Exception as exc:
-        raise HTTPException(400, str(exc)) from exc
 
 
 @router.post("/{session_id}/rewind")

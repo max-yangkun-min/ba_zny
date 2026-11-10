@@ -155,27 +155,6 @@ RUN rm -f server/src/blade_agent/services/dev_license_unlock.py
 RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-dev
 
-RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
-    .venv/bin/python - <<'PY'
-from blade_agent.host.tokenize.client import TokenizerClient, TokenizerClientConfig
-
-models = ("qwen3.5", "glm4.5", "glm5", "minimax-m2", "deepseek-v4")
-for model in models:
-    client = TokenizerClient(TokenizerClientConfig(model=model, download_missing=True))
-    print(f"tokenizer ready: model={model} resolved_dir={client.model_dir}")
-PY
-RUN for model in qwen3.5 glm4.5 glm5 minimax-m2 deepseek-v4; do \
-      mkdir -p "/app/host/src/blade_agent/host/tokenize/data/$model" && \
-      cp "/root/.cache/blade-agent/tokenizers/$model/tokenizer.json" \
-        "/app/host/src/blade_agent/host/tokenize/data/$model/tokenizer.json"; \
-    done && \
-    PYTHONDONTWRITEBYTECODE=1 .venv/bin/python - <<'PY'
-from blade_agent.host.tokenize.client import TokenizerClient, TokenizerClientConfig
-
-for model in ("qwen3.5", "glm4.5", "glm5", "minimax-m2", "deepseek-v4"):
-    TokenizerClient(TokenizerClientConfig(model=model, download_missing=False))
-PY
-
 
 FROM python-build AS python-final
 
@@ -236,20 +215,6 @@ RUN apt-get update && \
 RUN /app/.venv/bin/python -c "import blade_agent.services.license_client" && \
     test ! -e /app/server/src/blade_agent/services/dev_license_unlock.py && \
     ! /app/.venv/bin/python -c "import blade_agent.services.dev_license_unlock" 2>/dev/null
-
-RUN PYTHONDONTWRITEBYTECODE=1 /app/.venv/bin/python - <<'PY'
-from pathlib import Path
-from blade_agent.host.tokenize.client import TokenizerClient, TokenizerClientConfig
-
-root = Path("/app/host/src/blade_agent/host/tokenize/data")
-for model in ("qwen3.5", "glm4.5", "glm5", "minimax-m2", "deepseek-v4"):
-    path = root / model / "tokenizer.json"
-    assert path.is_file(), model
-    TokenizerClient._validate_tokenizer_file(
-        path, TokenizerClient._EXPECTED_TOKENIZER_SHA256[model]
-    )
-    TokenizerClient(TokenizerClientConfig(model=model, download_missing=False))
-PY
 
 COPY configs/oauth_config.mock.yaml /app/oauth_config.yaml
 

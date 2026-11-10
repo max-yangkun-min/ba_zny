@@ -61,8 +61,6 @@ def source_exclusion_reason(repo_relative: Path) -> str | None:
         and "/skills/" in relative
     ):
         return "builtin Skill source is parsed and dynamically imported"
-    if relative.startswith("host/src/blade_agent/host/tokenize/data/"):
-        return "tokenizer implementation is loaded from a fixed source path"
     if relative.startswith("server/src/blade_agent/server/scripts/"):
         return "development code generator must remain runnable with python -m"
     if relative == "server/src/blade_agent/services/dev_license_unlock.py":

@@ -1,7 +1,7 @@
 """Resolved server profiles are exercised through the real Go compaction HTTP wire.
 
 P9-R1 explicitly replaces the old model-tokenizer factory/cache with provider
-usage plus rough estimates. The standalone tokenizer API remains tested here.
+usage plus rough estimates.
 """
 from __future__ import annotations
 
@@ -17,16 +17,7 @@ import pytest
 from blade_agent.host.llm import LLMProfile
 from blade_agent.host.orchestrator.runtime_services import RuntimeQueryConfig
 from blade_agent.host.sessions.modes import ToolFilter
-from blade_agent.host.tokenize.client import TokenizerClient
 from blade_agent.server.routes import internal_runner
-
-
-def test_deepseek_model_ids_resolve_to_expected_tokenizer() -> None:
-    assert TokenizerClient._resolve_model_dir("deepseek/deepseek-v4-pro") == "deepseek-v4"
-    assert TokenizerClient._resolve_model_dir("DeepSeek-R1") == "qwen3.5"
-    assert TokenizerClient.supports_model("deepseek/deepseek-v4-pro") is True
-    assert TokenizerClient.supports_model("DeepSeek-R1") is False
-    assert TokenizerClient.supports_model("openai/gpt-4o") is False
 
 
 @pytest.fixture(scope="module")

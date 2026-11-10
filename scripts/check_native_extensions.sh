@@ -64,7 +64,6 @@ PY
     .venv/bin/python -m pytest -q \
       tests/test_langchain_runner.py \
       tests/test_legacy_skill_mcp_adapter.py \
-      tests/test_tokenizer_client.py \
       tests/test_license_client.py \
       tests/test_solution_graph.py \
       tests/test_server_health.py::test_health_endpoint_returns_ok \

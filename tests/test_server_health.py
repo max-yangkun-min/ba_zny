@@ -33,7 +33,6 @@ def offline_runner_boundary(monkeypatch):
         monitor._startup_env = NetworkEnv.CHINA
 
     monkeypatch.setattr(NetworkEnvMonitor, "start", offline_network_start)
-    monkeypatch.setattr(Engine, "warmup_tokenizer_assets", lambda self: {"model": "offline"})
     transport = SimpleNamespace(aclose=AsyncMock())
     client = SimpleNamespace(close=AsyncMock())
     adapter = SimpleNamespace(client=client)
@@ -133,11 +132,10 @@ def test_lifespan_does_not_wait_for_search_reconciliation_and_cleans_it_up(
     runtime = BlockingSearchIndexRuntime()
     monkeypatch.setattr(app_module, "get_search_index_runtime", lambda: runtime)
 
-    with patch.object(Engine, "warmup_tokenizer_assets", return_value={"model": "test"}):
-        with _make_client(tmp_path) as client:
-            assert reconciliation_started.wait(timeout=1.0)
-            response = client.get("/api/health")
-            assert response.status_code == 200
+    with _make_client(tmp_path) as client:
+        assert reconciliation_started.wait(timeout=1.0)
+        response = client.get("/api/health")
+        assert response.status_code == 200
 
     assert reconciliation_cancelled.is_set()
     assert runtime_stopped.is_set()
@@ -160,11 +158,10 @@ def test_lifespan_initializes_network_before_agent_board_recovery(
     monkeypatch.setattr(NetworkEnvMonitor, "start", fake_network_start)
     monkeypatch.setattr(app_module, "_run_startup_agent_board_recovery", fake_recovery)
 
-    with patch.object(Engine, "warmup_tokenizer_assets", return_value={"model": "test"}):
-        with _make_client(tmp_path):
-            deadline = time.monotonic() + 1.0
-            while "recovery" not in order and time.monotonic() < deadline:
-                time.sleep(0.01)
+    with _make_client(tmp_path):
+        deadline = time.monotonic() + 1.0
+        while "recovery" not in order and time.monotonic() < deadline:
+            time.sleep(0.01)
 
     assert order[:2] == ["network", "recovery"]
 
@@ -189,13 +186,10 @@ def test_lifespan_preserves_runner_owned_chats_across_server_restart(
     monkeypatch.setenv("BLADE_AGENT_SERVICE_URL", "http://ba-1:8020")
 
     app = create_app(workspace=workspace)
-    with patch.object(
-        Engine, "warmup_tokenizer_assets", return_value={"model": "test"}
-    ):
-        with TestClient(app):
-            assert index.get("local-running").status is SessionStatus.RUNNING  # type: ignore[union-attr]
-            assert index.get("remote-running").status is SessionStatus.RUNNING  # type: ignore[union-attr]
-            assert index.get("local-waiting").status is SessionStatus.WAITING_FOR_INPUT  # type: ignore[union-attr]
+    with TestClient(app):
+        assert index.get("local-running").status is SessionStatus.RUNNING  # type: ignore[union-attr]
+        assert index.get("remote-running").status is SessionStatus.RUNNING  # type: ignore[union-attr]
+        assert index.get("local-waiting").status is SessionStatus.WAITING_FOR_INPUT  # type: ignore[union-attr]
 
 
 def test_lifespan_waits_for_observer_shutdown_without_stopping_run(
@@ -222,9 +216,8 @@ def test_lifespan_waits_for_observer_shutdown_without_stopping_run(
 
     monkeypatch.setattr(app_module, "get_background_sessions", lambda: observers)
     monkeypatch.setattr(app_module, "_shutdown_active_chats", shutdown)
-    with patch.object(Engine, "warmup_tokenizer_assets", return_value={"model": "test"}):
-        with _make_client(tmp_path):
-            offline_runner_boundary.prepare.assert_awaited_once()
+    with _make_client(tmp_path):
+        offline_runner_boundary.prepare.assert_awaited_once()
 
     assert cancelled.is_set() and cleanup_finished.is_set()
     stop.assert_not_awaited()
