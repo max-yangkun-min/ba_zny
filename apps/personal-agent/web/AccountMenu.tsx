@@ -45,7 +45,7 @@ export function AccountMenu({ user }: {user:Profile}) {
     {creating && <Modal title="创建子账号" dismissible={!busy} onClose={()=>setCreating(false)}><form className="account-create" onSubmit={event=>{event.preventDefault();create.mutate();}}>
       <label htmlFor="subaccount-name">账号名称</label>
       <input id="subaccount-name" data-autofocus value={name} maxLength={80} disabled={busy} placeholder="例如：客户跟进" onChange={event=>setName(event.target.value)}/>
-      <p>无需额外登录。每个子账号保留自己的记忆和工作，使用主账号的余额。</p>
+      <p>子账号是全新的独立账号，保留自己的记忆和工作，使用主账号的余额。连接飞书等办公应用时，需要重新授权；不会复用主账号的授权。</p>
       {create.error && <p className="error" role="alert">{create.error.message}</p>}
       <button type="submit" className="primary-button" disabled={busy || !name.trim()}>{busy?'正在创建并打开…':'创建并打开'}</button>
     </form></Modal>}

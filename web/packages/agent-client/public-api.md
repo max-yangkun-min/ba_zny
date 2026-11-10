@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 178 个公开声明。
+共 204 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -261,6 +261,7 @@ chatGroups: ChatGroupsResource
 computers: ComputersResource
 connectors: ConnectorsResource
 connectToolProvider: (options: ToolProviderOptions) => ToolProvider
+feishuBots: FeishuBotsResource
 fetch: (method: HttpMethod, path: string, init?: BladeFetchInit, isRetry?: boolean) => Promise<Response>
 forAnonymousSession: (sessionId: string) => BladeClient
 formData: (method: HttpMethod, path: string, form: FormData, options?: { expectOk?: boolean; onUploadProgress?: (progress: UploadProgress) => void; }) => Promise<Response>
@@ -865,6 +866,297 @@ state: string
 access_token: string
 token_type: string
 user: { id: string; username: string; display_name: string; avatar_url: string | null; }
+```
+
+## `FeishuBotArtifact` (interface)
+
+```ts
+artifact_id: string
+content_type: string
+download_path: string
+expires_at: number | undefined
+name: string
+reference_scope: FeishuBotReferenceScope
+sha256: string
+size: number
+```
+
+## `FeishuBotAuthorizationAction` (type)
+
+```ts
+export type FeishuBotAuthorizationAction = "app" | "poll" | "cancel" | "check" | "finish" | "permissions" | "authorize"
+```
+
+## `FeishuBotAuthorizationOptions` (interface)
+
+```ts
+attempt_id: string | undefined
+capabilities: string[] | undefined
+```
+
+## `FeishuBotConnection` (interface)
+
+```ts
+activation_pending: boolean | undefined
+app_id: string | undefined
+attempt_id: string | undefined
+authorization_result: { status: "waiting" | "complete" | "partial" | "incomplete"; mode: "automatic" | "manual"; capabilities: string[]; missing_permissions: { scope: string; identity: "bot" | "user"; status: string; }[]; next_action: string; manual_url?: string; } | undefined
+authorization_url: string | undefined
+capabilities: ConnectorCapability[] | undefined
+catalog_revision: string | undefined
+catalog_unavailable: boolean | undefined
+connected: boolean | undefined
+connection_id: string
+current_step: ConnectorAuthorizationStep | undefined
+delivery_bound: boolean
+domains: ConnectorDomain[] | undefined
+enabled: boolean | undefined
+error: ConnectorAuthorizationFailure | undefined
+expires_at: number | undefined
+label: string | undefined
+operations: ConnectorCapability[] | undefined
+permission_template: { id: string; name: string; source: string; } | undefined
+permissions: ConnectorPermission[] | undefined
+phase: "user" | "disconnected" | "authorization_required" | "connected" | "app" | "app_ready" | "permissions" | "expired" | "ready"
+provider: "feishu"
+purpose: "bot"
+push_identity: { platform: "feishu" | "email"; connection_id: string; app_id?: string; } | undefined
+reference_scope: { connection_id: string; app_id?: string; }
+revision: number | undefined
+selected_capabilities: string[] | undefined
+steps: ConnectorAuthorizationStep[] | undefined
+subscription_state: "paused" | "not_bound" | "enabled" | "missing" | undefined
+trace_id: string | undefined
+user_authorized: boolean
+```
+
+## `FeishuBotCreateMessageRequest` (interface)
+
+```ts
+data: { receive_id: string; msg_type: "text" | "post" | "image" | "file" | "audio" | "media" | "interactive" | "share_chat" | "share_user" | "sticker"; content: string; }
+params: { receive_id_type: "open_id" | "chat_id"; }
+reference_scope: FeishuBotReferenceScope
+request_id: string
+```
+
+## `FeishuBotHistoryRequest` (interface)
+
+```ts
+chat_id: string
+chat_type: "p2p" | "group"
+page_token: string | undefined
+reference_scope: FeishuBotReferenceScope
+```
+
+## `FeishuBotMember` (interface)
+
+```ts
+member_id: string
+member_id_type: string | undefined
+name: string | undefined
+```
+
+## `FeishuBotMessagePage` (interface)
+
+```ts
+has_more: boolean | undefined
+items: FeishuBotRawMessage[]
+page_token: string | undefined
+```
+
+## `FeishuBotMessageRequest` (interface)
+
+```ts
+chat_id: string
+chat_type: "p2p" | "group"
+message_id: string
+reference_scope: FeishuBotReferenceScope
+```
+
+## `FeishuBotNames` (interface)
+
+```ts
+chats: Record<string, string>
+senders: Record<string, string>
+```
+
+## `FeishuBotOperationResult` (interface)
+
+```ts
+data: T | undefined
+error: ConnectorAuthorizationFailure | undefined
+ok: boolean
+outcome: "failed" | "unknown" | "partial" | "success"
+reference_scope: FeishuBotReferenceScope
+trace_id: string
+warning: ConnectorAuthorizationFailure | undefined
+```
+
+## `FeishuBotPlatformResult` (interface)
+
+```ts
+code: number
+data: T
+msg: string | undefined
+```
+
+## `FeishuBotRawMessage` (interface)
+
+```ts
+body: { content: string; } | undefined
+chat_id: string | undefined
+create_time: string | undefined
+deleted: boolean | undefined
+mentions: { key: string; id: string; id_type: string; name: string; tenant_key?: string; }[] | undefined
+message_id: string
+msg_type: string | undefined
+parent_id: string | undefined
+root_id: string | undefined
+sender: { id: string; id_type: string; sender_type: string; tenant_key?: string; } | undefined
+thread_id: string | undefined
+update_time: string | undefined
+updated: boolean | undefined
+upper_message_id: string | undefined
+```
+
+## `FeishuBotReceipt` (interface)
+
+```ts
+chat_id: string | undefined
+error: ConnectorAuthorizationFailure | undefined
+identity: "bot" | undefined
+message_id: string | undefined
+operation_id: string
+record_reason: string | undefined
+record_status: "failed" | "stored" | "unavailable" | undefined
+result: FeishuBotPlatformResult<T> | undefined
+status: "succeeded" | "unknown" | "rejected" | "retryable_rejected"
+```
+
+## `FeishuBotReceiptQuery` (type)
+
+```ts
+export type FeishuBotReceiptQuery = FeishuBotScopedRequest & (
+  { operation_id: string; idempotency_key?: never; request_id?: never } |
+  { operation_id?: never; idempotency_key: string; request_id?: never } |
+  { operation_id?: never; idempotency_key?: never; request_id: string }
+)
+```
+
+## `FeishuBotReferenceScope` (interface)
+
+```ts
+app_id: string
+connection_id: string
+```
+
+## `FeishuBotReplyRequest` (interface)
+
+```ts
+idempotency_key: string
+message_id: string
+reference_scope: FeishuBotReferenceScope
+text: string
+```
+
+## `FeishuBotReplyTypedMessageRequest` (interface)
+
+```ts
+data: Pick<{ receive_id: string; msg_type: "text" | "post" | "image" | "file" | "audio" | "media" | "interactive" | "share_chat" | "share_user" | "sticker"; content: string; }, "msg_type" | "content"> & { reply_in_thread?: boolean; }
+params: { message_id: string; }
+reference_scope: FeishuBotReferenceScope
+request_id: string
+```
+
+## `FeishuBotResourceRequest` (interface)
+
+```ts
+chat_id: string | undefined
+chat_type: "p2p" | "group" | undefined
+file_key: string
+message_id: string
+reference_scope: FeishuBotReferenceScope
+type: "image" | "file"
+```
+
+## `FeishuBotScopedRequest` (interface)
+
+```ts
+reference_scope: FeishuBotReferenceScope
+```
+
+## `FeishuBotSendRequest` (interface)
+
+```ts
+chat_id: string
+idempotency_key: string
+reference_scope: FeishuBotReferenceScope
+text: string
+```
+
+## `FeishuBotsResource` (class)
+
+```ts
+authorize: (id: string, action: FeishuBotAuthorizationAction, options?: FeishuBotAuthorizationOptions, init?: RequestInit) => Promise<FeishuBotConnection>
+bind: (id: string, pushUrl: string, init?: RequestInit) => Promise<FeishuBotConnection>
+create: (requestId: string, init?: RequestInit) => Promise<FeishuBotConnection>
+createMessage: (id: string, request: FeishuBotCreateMessageRequest, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotReceipt>>
+disconnect: (id: string, init?: RequestInit) => Promise<{ disconnected: boolean; }>
+downloadArtifact: (id: string, artifactId: string, init?: RequestInit) => Promise<Response>
+downloadResource: (id: string, request: FeishuBotResourceRequest, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotArtifact>>
+get: (id: string, init?: RequestInit) => Promise<FeishuBotConnection>
+getChatInfo: (id: string, request: FeishuBotScopedRequest & { chat_id: string; }, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotPlatformResult<{ chat_id?: string; name?: string; description?: string; }>>>
+getDocument: (id: string, request: FeishuBotScopedRequest & { document_id: string; }, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotPlatformResult<{ document: { document_id: string; title: string; revision_id?: number; }; }>>>
+getDocumentMetadata: (id: string, request: FeishuBotScopedRequest & { type: FeishuDocumentType; token: string; }, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotPlatformResult<FeishuDocumentMetadata>>>
+getForwardedMessages: (id: string, request: FeishuBotMessageRequest, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotPlatformResult<FeishuBotMessagePage>>>
+getHistory: (id: string, request: FeishuBotHistoryRequest, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotPlatformResult<FeishuBotMessagePage>>>
+getMessage: (id: string, request: FeishuBotMessageRequest, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotPlatformResult<FeishuBotMessagePage>>>
+getReceipt: <T = FeishuBotRawMessage>(id: string, request: FeishuBotReceiptQuery, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotReceipt<T>>>
+getUserInfo: (id: string, request: FeishuBotScopedRequest & { user_id: string; }, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotPlatformResult<{ user: FeishuBotUser; }>>>
+list: (init?: RequestInit) => Promise<{ items: FeishuBotConnection[]; }>
+listChatBots: (id: string, request: FeishuBotScopedRequest & { chat_id: string; }, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotPlatformResult<{ items?: Array<{ app_id: string; name?: string; }>; }>>>
+listChatMembers: (id: string, request: FeishuBotScopedRequest & { chat_id: string; page_token?: string; page_size?: number; }, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotPlatformResult<{ items: FeishuBotMember[]; has_more?: boolean; page_token?: string; }>>>
+pause: (id: string, init?: RequestInit) => Promise<FeishuBotConnection>
+replyMessage: (id: string, request: FeishuBotReplyRequest, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotReceipt>>
+replyTypedMessage: (id: string, request: FeishuBotReplyTypedMessageRequest, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotReceipt>>
+resolveNames: (id: string, request: FeishuBotScopedRequest & { message_ids: string[]; chat_ids: string[]; }, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotNames>>
+resume: (id: string, init?: RequestInit) => Promise<FeishuBotConnection>
+sendMessage: (id: string, request: FeishuBotSendRequest, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotReceipt>>
+uploadArtifact: (id: string, file: Blob, filename: string, requestId: string, init?: RequestInit) => Promise<FeishuBotArtifact>
+uploadFile: (id: string, request: FeishuBotUploadFileRequest, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotReceipt<{ file_key: string; }>>>
+uploadImage: (id: string, request: FeishuBotScopedRequest & { request_id: string; data: { artifact_id: string; image_type: "message"; }; }, init?: RequestInit) => Promise<FeishuBotOperationResult<FeishuBotReceipt<{ image_key: string; }>>>
+```
+
+## `FeishuBotUploadFileRequest` (interface)
+
+```ts
+data: { artifact_id: string; file_type: "opus" | "mp4" | "pdf" | "doc" | "xls" | "ppt" | "stream"; duration?: number; }
+reference_scope: FeishuBotReferenceScope
+request_id: string
+```
+
+## `FeishuBotUser` (interface)
+
+```ts
+en_name: string | undefined
+name: string | undefined
+open_id: string | undefined
+union_id: string | undefined
+user_id: string | undefined
+```
+
+## `FeishuDocumentMetadata` (interface)
+
+```ts
+failed_list: { token: string; code: number; }[] | undefined
+metas: { doc_token: string; doc_type: string; title: string; }[] | undefined
+node: { node_token: string; obj_token: string; obj_type: string; title: string; } | undefined
+```
+
+## `FeishuDocumentType` (type)
+
+```ts
+export type FeishuDocumentType = "doc" | "docx" | "sheet" | "bitable" | "file" | "slides" | "mindnote" | "wiki"
 ```
 
 ## `FileContentPart` (interface)

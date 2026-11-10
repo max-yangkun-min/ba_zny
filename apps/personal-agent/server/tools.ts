@@ -61,6 +61,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
             }
           } catch (error) {
             if (name !== 'send_user_message') throw error;
+            if (engine.feishuBots.binding(current.owner, current.id)) throw error;
             engine.store.debug(current.owner, current.id, 'activity_link_failed', { executionId: context.executionId, requestId: context.requestId, message: engine.safeError(error) });
             return await engine.store.ledger.source.exit(() => handler(schema.parse(input), context.signal, current, context));
           }

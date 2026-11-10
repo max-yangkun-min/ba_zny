@@ -26,6 +26,10 @@ async def test_pa_context_revocation_real_path(tmp_path, replay_public_binary): 
     await run_pa_path(tmp_path, replay_public_binary, 'pa-context-revocation-real-path.ts', seed_board=True)
 
 
+async def test_pa_feishu_bot_real_path(tmp_path, replay_public_binary):  # noqa: F811
+    await run_pa_path(tmp_path, replay_public_binary, 'pa-feishu-real-path.ts')
+
+
 async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False):
     root = Path(__file__).parents[1]
     manager = SessionManager(tmp_path / 'workspace')

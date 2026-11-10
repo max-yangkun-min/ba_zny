@@ -130,6 +130,14 @@ var routes = []route{
 	{path: "/api/plugins/catalog", methods: []string{http.MethodGet}},
 	{path: connectorPackageValidationPath, methods: []string{http.MethodPost}},
 	{path: connectorListPath, methods: []string{http.MethodGet, http.MethodPost}},
+	{path: feishuBotsPath, methods: []string{http.MethodGet, http.MethodPost}},
+	{path: feishuBotPath, methods: []string{http.MethodGet}},
+	{path: feishuBotActionsPath, methods: []string{http.MethodPost}},
+	{path: feishuBotSubscriptionPath, methods: []string{http.MethodPost, http.MethodPatch}},
+	{path: feishuBotDisconnectPath, methods: []string{http.MethodPost}},
+	{path: feishuBotOperationPath, methods: []string{http.MethodPost}},
+	{path: feishuBotFilesPath, methods: []string{http.MethodPost}},
+	{path: feishuBotFilePath, methods: []string{http.MethodGet}},
 	{path: connectorItemPath, methods: []string{http.MethodPatch, http.MethodDelete}},
 	{path: connectorRulesPath, methods: []string{http.MethodGet, http.MethodPut}},
 	{path: connectorGuidePath, methods: []string{http.MethodGet}},
@@ -1165,7 +1173,7 @@ func Run(args []string) error {
 			activeRoutes[i].handler = auth.RequireOwnedSession(authClient, database, browserHandler)
 		case browserPath + "stream":
 			activeRoutes[i].handler = auth.RequireOwnedSessionWithQueryToken(authClient, database, browserHandler)
-		case connectorRulesPath, connectorGuidePath, connectorPushSettingsPath, connectorFilesPath, connectorFilePath, connectorAuthorizationPath, connectorDiagnosticsPath, connectorPackageValidationPath, connectorListPath, connectorItemPath, connectorConnectionPath, connectorVerifyPath, connectorActivationPath:
+		case feishuBotsPath, feishuBotPath, feishuBotActionsPath, feishuBotSubscriptionPath, feishuBotDisconnectPath, feishuBotOperationPath, feishuBotFilesPath, feishuBotFilePath, connectorRulesPath, connectorGuidePath, connectorPushSettingsPath, connectorFilesPath, connectorFilePath, connectorAuthorizationPath, connectorDiagnosticsPath, connectorPackageValidationPath, connectorListPath, connectorItemPath, connectorConnectionPath, connectorVerifyPath, connectorActivationPath:
 			activeRoutes[i].handler = connectorHTTP
 		case "/api/sandbox/execute":
 			activeRoutes[i].handler = auth.RequireAuthenticated(authClient, SandboxExecuteHandler(func(ctx context.Context, user string) (string, error) {

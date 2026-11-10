@@ -2,6 +2,7 @@ export { BladeApplicationClient } from "./application-client"
 
 export { BladeClient } from "./blade-client"
 export { ConnectorsResource } from "./resources/connectors"
+export * from "./resources/feishu-bots"
 export type { ConnectorRuleValue, ConnectorRuleGroup, ConnectorRules, ConnectorPushSettingsResult, ConnectorPushSettings, ConnectorPushSetting, ConnectorArtifact, ConnectorApprovalStatus, ConnectorDomain, ConnectorAuthorization, ConnectorAuthorizationAction, ConnectorAuthorizationOptions, ConnectorAuthorizationPlan, ConnectorCapability, ConnectorPermission, ConnectorAuthorizationFailure, ConnectorAuthorizationStep, ConnectorDiagnostics, ConnectorRuntimeDiagnostics, ConnectorAuditEvent, AccountConnector, ConnectorDraft, ConnectorConnection, ConnectorConnectionView } from "./resources/connectors"
 export type { BladeClientOptions, UploadProgress } from "./blade-client"
 export { BladeApiError } from "./rest"

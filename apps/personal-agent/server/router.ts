@@ -21,6 +21,8 @@ import { availableModels, REASONING_LEVELS } from './model-settings.js';
 import { QuestionError } from './questions.js';
 import { currentManagedAuthorization, managedPushIdentity, matchesPushIdentity, managedPushEndpoints, setPushFrequency } from './managed-push.js';
 import { inputTimeContext, inputTimeZone } from './input-time.js';
+import { FeishuBotError } from './feishu-bots.js';
+import { queueUserInput } from './user-input.js';
 
 const deviceInput = z.object({ hostname: z.string().min(1).max(255), os: z.enum(['windows','darwin','linux']), arch: z.string().min(1).max(32) });
 
@@ -48,6 +50,14 @@ async function questionResult<T>(action: () => T): Promise<Awaited<T>> {
     throw error;
   }
 }
+async function botResult<T>(action: () => T): Promise<Awaited<T>> {
+  try { return await action(); }
+  catch (error) {
+    if (error instanceof FeishuBotError) throw new TRPCError({ code: error.code, message: error.message });
+    throw error;
+  }
+}
+const botAssistant = z.object({ assistantId: z.uuid() });
 export function createRouter(engine: Engine) {
   const modChange = <T>(owner: string, verb: string, work: () => T, modId?: string) => engine.store.transaction(() => {
     const result = work();
@@ -69,6 +79,15 @@ export function createRouter(engine: Engine) {
     return row?.source && engine.store.get("SELECT id FROM conversations WHERE id=? AND role='assistant'",row.source) ? row.source : undefined;
   };
   return t.router({
+    feishuBot: authenticated.input(botAssistant).query(({ ctx, input }) => botResult(() => engine.feishuBots.read(ctx.owner, input.assistantId))),
+    createFeishuBot: authenticated.input(botAssistant.extend({ requestId: z.uuid(), timeZone: inputTimeZone.default('UTC') })).mutation(({ ctx, input }) => botResult(() => engine.feishuBots.create(ctx.owner, input.assistantId, input.requestId, input.timeZone))),
+    authorizeFeishuBot: authenticated.input(botAssistant.extend({
+      action: z.enum(['app', 'authorize', 'permissions', 'poll', 'cancel', 'check', 'finish']),
+      options: z.object({ attempt_id: z.string().min(1).max(200).optional(), expected_connection_id: z.string().min(1).max(200).optional(), capabilities: z.array(z.string()).optional(), enable: z.boolean().optional() }).optional(),
+    })).mutation(({ ctx, input }) => botResult(() => engine.feishuBots.authorize(ctx.owner, input.assistantId, input.action, input.options))),
+    pauseFeishuBot: authenticated.input(botAssistant).mutation(({ ctx, input }) => botResult(() => engine.feishuBots.lifecycle(ctx.owner, input.assistantId, 'pause'))),
+    resumeFeishuBot: authenticated.input(botAssistant).mutation(({ ctx, input }) => botResult(() => engine.feishuBots.lifecycle(ctx.owner, input.assistantId, 'resume'))),
+    disconnectFeishuBot: authenticated.input(botAssistant).mutation(({ ctx, input }) => botResult(() => engine.feishuBots.lifecycle(ctx.owner, input.assistantId, 'disconnect'))),
     assistants: authenticated.query(({ctx})=>engine.store.assistants(ctx.owner)),
     createAssistant: authenticated.input(z.object({name:z.string().trim().min(1).max(80)})).mutation(({ctx,input})=>{
       const conversation=engine.store.createConversation(ctx.owner,input.name,null,'assistant');
@@ -81,6 +100,7 @@ export function createRouter(engine: Engine) {
     }),
     deleteAssistant: authenticated.input(z.object({id:z.uuid()})).mutation(async({ctx,input})=>{
       const conversation=assistant(ctx.owner,input.id);
+      engine.feishuBots.stop(ctx.owner, conversation.id);
       await engine.blade.retire(conversation);
       engine.questions.closeConversation(conversation.id);
       engine.blade.releaseProvider(conversation.id);
@@ -360,7 +380,7 @@ export function createRouter(engine: Engine) {
       return { ok: true };
     }),
     artifacts: authenticated.input(z.object({ limit: z.number().int().min(1).max(100).default(40), cursor: z.object({ createdAt: z.iso.datetime(), sequence: z.number().int().positive(), id: z.uuid() }).optional() })).query(({ ctx, input }) => engine.store.artifacts(ctx.owner, input.limit, input.cursor)),
-    history: authenticated.input(z.object({ before: z.number().int().positive(),conversationId:z.uuid().optional() })).query(({ ctx, input }) => {const conversation=chat(ctx.owner,input.conversationId);return engine.store.messages(ctx.owner,input.before,100,conversation.role==='assistant'?conversation.id:undefined);}),
+    history: authenticated.input(z.object({ before: z.number().int().positive(),conversationId:z.uuid().optional() })).query(({ ctx, input }) => {const conversation=chat(ctx.owner,input.conversationId);return engine.feishuBots.projectMessages(ctx.owner,engine.store.messages(ctx.owner,input.before,100,conversation.role==='assistant'?conversation.id:undefined));}),
     reset: authenticated.input(z.object({ conversationId: z.uuid() })).mutation(async ({ ctx, input }) => {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
       if (engine.store.main(ctx.owner).id !== input.conversationId) throw new TRPCError({ code: 'CONFLICT', message: '助手已重置，请刷新页面' });
@@ -424,10 +444,10 @@ export function createRouter(engine: Engine) {
       if (engine.isResetting(ctx.owner) || !store.conversation(main.id)) throw new TRPCError({ code: 'CONFLICT', message: '助手状态已变化，请重试' });
       const questionId = engine.questions.textTarget(ctx.owner, input.replyTo);
       if (questionId) return questionResult(() => engine.questions.queueAnswer(ctx.owner, questionId, { selections: {}, custom: { 0: input.content.trim() || '请参考我附上的文件。' } }, { requestId: input.requestId, content: input.content, attachments, context, inputTime, goalId: input.goalId, mod: input.mod }));
-      store.transaction(() => {
-        store.insertMessage(ctx.owner, 'user', input.content, attachments, { messageId: input.requestId, source:scope, replyTo: input.replyTo, modContext, operationTarget: context.data?.operationTarget as import('../shared/device.js').MessageOperationTarget | undefined });
-        store.command(ctx.owner, main.id, 'user', { goalId: input.goalId ?? null, content: input.content, attachments: input.attachments, messageId: input.requestId, replyTo: input.replyTo, modSource: input.mod ?? null, contextAttachments: [context, inputTime, ...(scope ? [] : [interfaceContext(store, ctx.owner, { goalId: input.goalId, replyTo: input.replyTo, modContext })])] });
-        store.event(ctx.owner);
+      queueUserInput(store, main, { messageId: input.requestId, content: input.content, attachments, replyTo: input.replyTo,
+        goalId: input.goalId, modSource: input.mod, modContext,
+        operationTarget: context.data?.operationTarget as import('../shared/device.js').MessageOperationTarget | undefined,
+        contextAttachments: [context, inputTime, ...(scope ? [] : [interfaceContext(store, ctx.owner, { goalId: input.goalId, replyTo: input.replyTo, modContext })])],
       });
       engine.wake(); return { messageId: input.requestId };
     }),

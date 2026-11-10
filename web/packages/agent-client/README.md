@@ -822,6 +822,22 @@ chat.renderers = {
 
 相关类型：`ConnectorsResource`、`AccountConnector`、`ConnectorConnection`、`ConnectorConnectionView`。
 
+### 独立飞书机器人
+
+`BladeClient.feishuBots`（`FeishuBotsResource`）按当前用户访问独立机器人，不更新 `connectors` 的默认办公绑定。`list()` 仅列出 purpose 为 bot 的实例；`create(requestId)` 使用持久请求编号，重试复用原值。`get(id)`、`authorize(id, action, options?)`、`bind(id, pushUrl)`、`pause(id)`、`resume(id)` 返回 `FeishuBotConnection`，`disconnect(id)` 返回 `{disconnected:true}`。扫码步骤用 `FeishuBotAuthorizationAction` 和 `FeishuBotAuthorizationOptions`，只展示 SW 返回的授权链接。扫码成功不代表订阅已启用，应检查 `subscription_state`。
+
+`getMessage`、`getHistory`、`resolveNames`、`getChatInfo`、`listChatMembers`、`listChatBots` 与 `downloadResource` 都要求原始 `FeishuBotReferenceScope`。`getDocument` 用调用方明确提供的 owner 办公连接及其来源，机器人不能借用本人的文档授权。接口保留 SW 的 `FeishuBotOperationResult<T>`，消息查询的 `data` 是 `FeishuBotPlatformResult<FeishuBotMessagePage>`，其中包含原生 `FeishuBotRawMessage`；名字查询是 `FeishuBotNames`，群成员是 `FeishuBotMember`。请求类型分别为 `FeishuBotScopedRequest`、`FeishuBotMessageRequest`、`FeishuBotHistoryRequest`、`FeishuBotResourceRequest`，不提供任意 URL 或 operation 调用。
+
+`sendMessage(id, FeishuBotSendRequest)` 和 `replyMessage(id, FeishuBotReplyRequest)` 要求固定 `idempotency_key`（最多 50 字节）。保存 `FeishuBotReceipt.operation_id`；`unknown` 表示结果未知，应使用 `getReceipt(id, {operation_id, reference_scope})` 查询，不能改编号再发送。文件发送先用 `uploadArtifact(id, blob, filename, requestId)` 暂存，再用 `uploadFile(id, FeishuBotUploadFileRequest)` 或 `uploadImage` 上传平台，最后 `createMessage(id, FeishuBotCreateMessageRequest)`。上传和创建均保留各自原 `request_id`，平台文件标识在回执的 `result.data` 中。
+
+`FeishuBotArtifact` 含临时产物的大小、摘要、来源与下载路径。`downloadArtifact(id, artifactId)` 返回鉴权后的 `Response`，BA 在返回字节前验证大小和 SHA256。路径只用于 BA 同源下载，不是可分享 URL，也不是沙盒内路径；宿主须将字节登记到自己的持久附件链路后供沙盒使用。
+
+`getUserInfo` 返回当前机器人可见的 `FeishuBotUser`。`getForwardedMessages` 保留平台消息列表和 `upper_message_id`，由宿主转换库处理合并转发。`getDocumentMetadata` 使用明确指定的办公连接，按 `FeishuDocumentType` 查询 `FeishuDocumentMetadata`；机器人名称直接用连接的 `label`。`getReceipt` 的 `FeishuBotReceiptQuery` 允许三种原身份之一：`operation_id`、文本发送的 `idempotency_key`、文件上传/创建的 `request_id`。HTTP 断连后可用原 key 查回执，无需先取得 operation_id；查询不自动重发。
+
+`replyTypedMessage(id, FeishuBotReplyTypedMessageRequest)` 用固定 `request_id` 回复原消息，参数为 `{params:{message_id},data:{msg_type,content},reference_scope,request_id}`，支持图片、文件等与 `createMessage` 相同的消息类型。文件 key 放在 JSON 编码的 `content` 中；响应丢失后仍通过原 `request_id` 查询回执。
+
+回执查询仅在 HTTP 200 且 `ok:false`、`error.code:"NOT_FOUND"` 并保留原 `reference_scope` 时表示该连接没有持久回执，可以复用原 key 重试。网络错误、数据库错误及 `unknown` 均不代表未执行。`replyTypedMessage` 还支持 `data.reply_in_thread` 指定在线程内回复。
+
 ## 第一方内部入口
 
 `@blade-hq/agent-client/internal` 是内置 Web、浏览器插件与 `@blade-hq/agent-react` 共用的内部件（状态机细节、判定逻辑、低层通道）。它随包发布，但**不属于公开面**：不写进本文档与 `public-api.md`，版本之间可以随时改动或删除。接入方只用主入口。

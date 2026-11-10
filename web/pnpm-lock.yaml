@@ -76,9 +76,15 @@ importers:
       fastify:
         specifier: ^5.12.5
         version: 5.12.5
+      feishu-message-for-llm:
+        specifier: github:so2liu/feishu-message-for-llm#0a2806be449290074ea5a55ca1bbce5ab1d66869
+        version: https://codeload.github.com/so2liu/feishu-message-for-llm/tar.gz/0a2806be449290074ea5a55ca1bbce5ab1d66869
       lucide-react:
         specifier: ^1.54.0
         version: 1.55.0(@types/react@19.2.14)(react@19.3.0)
+      qrcode.react:
+        specifier: 4.2.0
+        version: 4.2.0(react@19.3.0)
       quickjs-emscripten:
         specifier: ^0.32.0
         version: 0.32.0
@@ -5774,6 +5780,11 @@ packages:
     peerDependenciesMeta:
       picomatch:
         optional: true
+
+  feishu-message-for-llm@https://codeload.github.com/so2liu/feishu-message-for-llm/tar.gz/0a2806be449290074ea5a55ca1bbce5ab1d66869:
+    resolution: {tarball: https://codeload.github.com/so2liu/feishu-message-for-llm/tar.gz/0a2806be449290074ea5a55ca1bbce5ab1d66869}
+    version: 0.2.1
+    engines: {node: '>=18'}
 
   fflate@0.3.11:
     resolution: {integrity: sha512-Rr5QlUeGN1mbOHlaqcSYMKVpPbgLy0AWT/W0EHxA6NGI12yO1jpoui2zBBvU2G824ltM6Ut8BFgfHSBGfkmS0A==}
@@ -15061,6 +15072,8 @@ snapshots:
     optionalDependencies:
       picomatch: 4.0.5
 
+  feishu-message-for-llm@https://codeload.github.com/so2liu/feishu-message-for-llm/tar.gz/0a2806be449290074ea5a55ca1bbce5ab1d66869: {}
+
   fflate@0.3.11: {}
 
   figures@6.1.0:
@@ -17315,6 +17328,10 @@ snapshots:
   qrcode.react@4.2.0(react@19.2.4):
     dependencies:
       react: 19.2.4
+
+  qrcode.react@4.2.0(react@19.3.0):
+    dependencies:
+      react: 19.3.0
 
   qrcode@1.5.4:
     dependencies:

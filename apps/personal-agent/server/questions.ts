@@ -51,7 +51,7 @@ export class QuestionBridge {
     return this.store.get<QuestionRow>('SELECT q.* FROM ask_user_questions q JOIN messages m ON m.id=q.message_id WHERE m.owner=? AND m.id=?', owner, messageId);
   }
 
-  private async origin(owner: string, conversation: ConversationRow, toolCallId: string): Promise<string> {
+  async publicationSource(owner: string, conversation: ConversationRow, toolCallId: string) {
     // Raw producer metadata identifies the input that created this question,
     // including earlier inputs within the same physical execution.
     const entries = await this.engine.blade.client(owner).json<{
@@ -61,14 +61,17 @@ export class QuestionBridge {
     const source = entries.find(entry => entry.message?.tool_calls?.some(tool => tool.id === toolCallId));
     const resumed = source?.input_run_id ? entries.find(entry => entry.kind === 'ask_user_answer' && entry.run_id === source.input_run_id) : undefined;
     const origins = source?.input_request_id
-      ? this.store.all<{ activity_id: string }>('SELECT activity_id FROM activity_runs WHERE owner=? AND conversation_id=? AND request_id=?', owner, conversation.id, source.input_request_id)
+      ? this.store.all<{ activity_id: string; command_id: string }>('SELECT activity_id,command_id FROM activity_runs WHERE owner=? AND conversation_id=? AND request_id=?', owner, conversation.id, source.input_request_id)
       : resumed?.data?.tool_call_id
-        ? this.store.all<{ activity_id: string }>("SELECT r.activity_id FROM activity_runs r JOIN commands c ON c.id=r.command_id WHERE r.owner=? AND r.conversation_id=? AND c.kind='answer' AND json_extract(c.payload,'$.toolCallId')=?", owner, conversation.id, resumed.data.tool_call_id)
+        ? this.store.all<{ activity_id: string; command_id: string }>("SELECT r.activity_id,r.command_id FROM activity_runs r JOIN commands c ON c.id=r.command_id WHERE r.owner=? AND r.conversation_id=? AND c.kind='answer' AND json_extract(c.payload,'$.toolCallId')=?", owner, conversation.id, resumed.data.tool_call_id)
         : source?.input_run_id
-          ? this.store.all<{ activity_id: string }>('SELECT DISTINCT activity_id FROM activity_runs WHERE owner=? AND conversation_id=? AND execution_id=?', owner, conversation.id, source.input_run_id)
+          ? this.store.all<{ activity_id: string; command_id: string }>('SELECT activity_id,command_id FROM activity_runs WHERE owner=? AND conversation_id=? AND execution_id=?', owner, conversation.id, source.input_run_id)
           : [];
     if (origins.length !== 1) throw new QuestionError('CONFLICT', '暂时无法确认问题所属活动，请稍后重试');
-    return origins[0].activity_id;
+    return { activityId: origins[0].activity_id, commandId: origins[0].command_id };
+  }
+  private async origin(owner: string, conversation: ConversationRow, toolCallId: string): Promise<string> {
+    return (await this.publicationSource(owner, conversation, toolCallId)).activityId;
   }
   async read(owner: string, messageId: string) {
     const card = this.store.question(owner, messageId);

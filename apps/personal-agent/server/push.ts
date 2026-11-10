@@ -5,8 +5,18 @@ import { InvalidTextError } from './store.js';
 import { PUSH_CONTEXT_DATA_BYTES, pushDataBytes, pushEventData } from './push-delivery.js';
 import { toInboundEvent } from './event-payload.js';
 import { currentManagedAuthorization, managedPushState, managedPushIdentity, matchesPushIdentity } from './managed-push.js';
+import { FeishuBotError } from './feishu-bots.js';
 
 export function registerPush(app: FastifyInstance, engine: Engine) {
+  app.post<{ Params: { token: string } }>('/api/push/feishu-bot/:token', async (request, reply) => {
+    try { return await engine.feishuBots.receive(request.params.token, request.body); }
+    catch (error) {
+      if (error instanceof FeishuBotError) return reply.code(error.code === 'NOT_FOUND' ? 401 : error.code === 'BAD_REQUEST' ? 400 : 503).send({ error: error.message });
+      if (error instanceof z.ZodError || error instanceof InvalidTextError) return reply.code(400).send({ error: '机器人消息格式不正确' });
+      request.log.error({ message: engine.safeError(error) }, 'bot push storage failed');
+      return reply.code(503).send({ error: '机器人消息暂未保存，请重试' });
+    }
+  });
   app.post<{ Params: { token: string } }>('/api/push/:token', async (request, reply) => {
     const parsed = eventPayload.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: '事件格式不正确' });

@@ -10,7 +10,7 @@ export function Modal({ title, children, onClose, wide, className = '', titleAct
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
   const content = useRef<HTMLDivElement>(null);
   return <Dialog open onOpenChange={open => { if (!open && dismissible) void onClose(); }}>
-    <DialogContent ref={content} className={`modal ring-0 ${wide ? 'wide' : ''} ${className}`} showCloseButton={false} aria-describedby={undefined}
+    <DialogContent ref={content} className={`modal ring-0 ${wide ? 'wide' : ''} ${className}`} showCloseButton={false} aria-modal="true" aria-describedby={undefined}
       onInteractOutside={event => { if (!dismissible) event.preventDefault(); }}
       onEscapeKeyDown={event => { if (!dismissible) event.preventDefault(); }}
       onOpenAutoFocus={event => {

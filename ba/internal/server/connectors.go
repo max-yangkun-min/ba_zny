@@ -76,6 +76,14 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
 	defer cancel()
 	r = r.WithContext(ctx)
+	if r.URL.Path == feishuBotsPath || strings.HasPrefix(r.URL.Path, feishuBotsPath+"/") {
+		subject := ""
+		if claims != nil {
+			subject = claims.Sub
+		}
+		h.feishuBots(w, r, id, subject)
+		return
+	}
 	if strings.HasSuffix(r.URL.Path, "/files") || r.PathValue("artifact_id") != "" {
 		subject := ""
 		if claims != nil {

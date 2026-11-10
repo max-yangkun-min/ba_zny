@@ -24,6 +24,7 @@ import { ModelSettingsService } from './model-settings.js';
 import { ProfileService } from './profile.js';
 import { EmailService } from './email.js';
 import { QuestionBridge } from './questions.js';
+import { FeishuBots } from './feishu-bots.js';
 import { z } from 'zod';
 import { redactPushUrls } from './tool-results.js';
 
@@ -35,6 +36,7 @@ const IDLE_COMPACTION_MARGIN = 16_000;
 export { redactPushUrls } from './tool-results.js';
 
 export class Engine {
+  readonly feishuBots: FeishuBots;
   readonly watchdog: Watchdog;
   readonly events: EventSubscriptions;
   readonly questions: QuestionBridge;
@@ -51,6 +53,7 @@ export class Engine {
   private startingInputs = new Map<string, string>();
   snapshot(owner: string, conversationId?: string) {
     const snapshot = this.store.snapshot(owner, conversationId);
+    snapshot.messages = this.feishuBots.projectMessages(owner, snapshot.messages);
     snapshot.conversations = snapshot.conversations.map(c => ({ ...c, activity: this.activities.get(c.id), configurationError: this.blade.configurationError(c.id) }));
     return snapshot;
   }
@@ -75,6 +78,7 @@ export class Engine {
     const conversations = this.store.all<ConversationRow>('SELECT * FROM conversations WHERE owner=?', owner);
     let cleared = false;
     try {
+      this.feishuBots.stop(owner);
       const main = await this.store.reset(owner);
       cleared = true;
       for (const conversation of conversations) {
@@ -93,6 +97,7 @@ export class Engine {
     } finally { this.resetting.delete(owner); this.store.event(owner, cleared ? 'reset' : 'state'); this.wake(); }
   }
   private recoveryRunning = false;
+  private botWork?: Promise<void>;
   private nextRecovery = 0;
   private nextCompactionCheck = Date.now() + COMPACTION_CHECK_INTERVAL;
   private timer?: NodeJS.Timeout;
@@ -115,6 +120,7 @@ export class Engine {
     this.attention = new AttentionSettings(store);
     this.questions = new QuestionBridge(this);
     this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), c => conversationTools(this, c), () => this.wake());
+    this.feishuBots = new FeishuBots(this);
     this.modelSettings = new ModelSettingsService(store, this.blade);
     this.profiles = new ProfileService(store, this.blade);
     this.email = new EmailService(store, fetch, Date.now, owner => this.profiles.refresh(owner));
@@ -125,6 +131,12 @@ export class Engine {
   wake() { this.store.ledger.source.exit(() => this.dispatch()); }
   private dispatch() {
     if (this.closed) return;
+    if (!this.botWork) {
+      const work = this.feishuBots.tick().catch(error => console.error('PA bot delivery failed:', this.safeError(error))).finally(() => {
+        this.botWork = undefined; this.inFlight.delete(work);
+      });
+      this.botWork = work; this.inFlight.add(work);
+    }
     this.watchdog.inspect();
     this.schedules.recoverChecks();
     const checkCompaction = Date.now() >= this.nextCompactionCheck;

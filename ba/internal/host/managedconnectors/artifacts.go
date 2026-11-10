@@ -89,25 +89,29 @@ func (b *Broker) UploadArtifact(ctx context.Context, id pluginconfig.Identity, p
 	if err != nil {
 		return nil, err
 	}
+	return b.SuperWork.UploadConnectionArtifact(ctx, connection, token, name, requestID, file, size, b.UploadLimit(), b.RequireApp())
+}
+
+func (s *SuperWorkClient) UploadConnectionArtifact(ctx context.Context, connection, token, name, requestID string, file io.Reader, size, limit int64, requireApp bool) (map[string]any, error) {
 	name = artifactName(name)
-	if name == "" || requestID == "" || len(requestID) > 100 || strings.ContainsFunc(requestID, unicode.IsControl) || size < 0 || size > b.UploadLimit() {
+	if name == "" || requestID == "" || len(requestID) > 100 || strings.ContainsFunc(requestID, unicode.IsControl) || size < 0 || size > limit {
 		return nil, errors.New("文件名、请求编号无效或文件超过上传限额")
 	}
 	var envelope bytes.Buffer
 	writer := multipart.NewWriter(&envelope)
-	if err = writer.WriteField("request_id", requestID); err != nil {
+	if err := writer.WriteField("request_id", requestID); err != nil {
 		return nil, err
 	}
-	if _, err = writer.CreateFormFile("file", name); err != nil {
+	if _, err := writer.CreateFormFile("file", name); err != nil {
 		return nil, err
 	}
 	prefix := bytes.Clone(envelope.Bytes())
-	if err = writer.Close(); err != nil {
+	if err := writer.Close(); err != nil {
 		return nil, err
 	}
 	suffix := bytes.Clone(envelope.Bytes()[len(prefix):])
 	body := io.MultiReader(bytes.NewReader(prefix), io.LimitReader(file, size), bytes.NewReader(suffix))
-	response, err := b.SuperWork.artifactRequest(ctx, http.MethodPost, "/v1/connections/"+url.PathEscape(connection)+"/files", token, writer.FormDataContentType(), body, int64(len(prefix)+len(suffix))+size)
+	response, err := s.artifactRequest(ctx, http.MethodPost, "/v1/connections/"+url.PathEscape(connection)+"/files", token, writer.FormDataContentType(), body, int64(len(prefix)+len(suffix))+size)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +125,7 @@ func (b *Broker) UploadArtifact(ctx context.Context, id pluginconfig.Identity, p
 		return nil, errors.New("SW 未返回有效的文件标识")
 	}
 	scope, _ := artifact["reference_scope"].(map[string]any)
-	if scope["connection_id"] != connection || (b.RequireApp() && textValue(scope["app_id"]) == "") || (!b.RequireApp() && scope["app_id"] != nil) {
+	if scope["connection_id"] != connection || (requireApp && textValue(scope["app_id"]) == "") || (!requireApp && scope["app_id"] != nil) {
 		return nil, errors.New("SW文件来源与当前连接不一致")
 	}
 	public := map[string]any{}
@@ -131,7 +135,7 @@ func (b *Broker) UploadArtifact(ctx context.Context, id pluginconfig.Identity, p
 		}
 	}
 	public["reference_scope"] = map[string]any{"connection_id": connection}
-	if b.RequireApp() {
+	if requireApp {
 		public["reference_scope"].(map[string]any)["app_id"] = scope["app_id"]
 	}
 	public["download_path"] = "/v1/connections/" + url.PathEscape(connection) + "/files/" + url.PathEscape(textValue(artifact["artifact_id"]))
@@ -154,10 +158,14 @@ func (b *Broker) DownloadArtifact(ctx context.Context, id pluginconfig.Identity,
 	if err != nil {
 		return nil, err
 	}
+	return b.SuperWork.DownloadConnectionArtifact(ctx, connection, token, artifact, b.DownloadLimit())
+}
+
+func (s *SuperWorkClient) DownloadConnectionArtifact(ctx context.Context, connection, token, artifact string, limit int64) (*ArtifactDownload, error) {
 	if !artifactID(artifact) {
 		return nil, errors.New("文件标识无效")
 	}
-	response, err := b.SuperWork.artifactRequest(ctx, http.MethodGet, "/v1/connections/"+url.PathEscape(connection)+"/files/"+url.PathEscape(artifact), token, "", nil, 0)
+	response, err := s.artifactRequest(ctx, http.MethodGet, "/v1/connections/"+url.PathEscape(connection)+"/files/"+url.PathEscape(artifact), token, "", nil, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +174,7 @@ func (b *Broker) DownloadArtifact(ctx context.Context, id pluginconfig.Identity,
 		response.Body.Close()
 		return nil, errors.New("SW文件校验信息缺失或无效")
 	}
-	if response.ContentLength > b.DownloadLimit() {
+	if response.ContentLength > limit {
 		response.Body.Close()
 		return nil, errors.New("文件超过下载限额")
 	}

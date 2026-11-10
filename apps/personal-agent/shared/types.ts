@@ -18,6 +18,7 @@ export interface AskUserQuestionCard extends AskUserQuestionData {
   answer: AskUserAnswerData | null;
 }
 export interface UserMessage {
+  feishuSource?: { chatId: string; chatName: string; senderId: string; senderName: string; messageId: string };
   sourceMod?: import('./mod').ModSource | null;
   operationTarget?: import('./device').MessageOperationTarget;
   connector?: ConnectorCard;

@@ -10,6 +10,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/managedconnectors"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 )
 
@@ -67,6 +68,10 @@ func (h *connectorHandler) managedConnectorFiles(w http.ResponseWriter, r *http.
 		managedFailure(w, err)
 		return
 	}
+	serveManagedArtifact(w, r, file, broker.DownloadLimit())
+}
+
+func serveManagedArtifact(w http.ResponseWriter, r *http.Request, file *managedconnectors.ArtifactDownload, limit int64) {
 	defer file.Body.Close()
 	temporary, err := os.CreateTemp("", "ba-sw-artifact-*")
 	if err != nil {
@@ -74,7 +79,7 @@ func (h *connectorHandler) managedConnectorFiles(w http.ResponseWriter, r *http.
 		return
 	}
 	defer func() { _ = temporary.Close(); _ = os.Remove(temporary.Name()) }()
-	bounded := &boundedPluginReader{reader: file.Body, ctx: r.Context(), remaining: broker.DownloadLimit()}
+	bounded := &boundedPluginReader{reader: file.Body, ctx: r.Context(), remaining: limit}
 	verified := &artifactVerifyReader{reader: bounded, digest: sha256.New(), expected: file.SHA256, expectedSize: file.Size}
 	if _, err = io.Copy(temporary, verified); err != nil {
 		writeJSONError(w, 502, "文件传输或内容校验未完成，请重试")
