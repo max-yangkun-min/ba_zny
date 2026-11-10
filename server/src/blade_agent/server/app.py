@@ -273,20 +273,17 @@ def _configure_server_file_logging(log_path: Path | None = None) -> Path:
     if root_logger.level == logging.NOTSET or root_logger.level > logging.INFO:
         root_logger.setLevel(logging.INFO)
 
-    if not _logger_has_file_handler(root_logger, resolved_log_path):
-        file_handler = logging.FileHandler(resolved_log_path, encoding="utf-8")
-        file_handler.setLevel(logging.INFO)
-        file_handler.setFormatter(formatter)
-        root_logger.addHandler(file_handler)
-    _apply_formatter_to_stream_handlers(root_logger, formatter)
+    from .file_logging import ServerFileHandler
 
-    for logger_name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+    # Only attach at propagation roots. Uvicorn access has its own root;
+    # uvicorn.error inherits uvicorn's handlers.
+    for logger_name in ("", "uvicorn", "uvicorn.error", "uvicorn.access"):
         target_logger = logging.getLogger(logger_name)
-        if not _logger_has_file_handler(target_logger, resolved_log_path):
-            file_handler = logging.FileHandler(resolved_log_path, encoding="utf-8")
-            file_handler.setLevel(logging.INFO)
-            file_handler.setFormatter(formatter)
-            target_logger.addHandler(file_handler)
+        if not target_logger.propagate or not logger_name:
+            if not _logger_has_file_handler(target_logger, resolved_log_path):
+                file_handler = ServerFileHandler(resolved_log_path)
+                file_handler.setLevel(logging.INFO)
+                target_logger.addHandler(file_handler)
         _apply_formatter_to_stream_handlers(target_logger, formatter)
 
     logging.getLogger("blade_agent").setLevel(logging.INFO)

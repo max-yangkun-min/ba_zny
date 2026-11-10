@@ -95,7 +95,7 @@ func TestPostgresConcurrentConsumeAndFinalization(t *testing.T) {
 	wg.Wait()
 	close(failures)
 	for err := range failures {
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrFinalizationDeferred) {
 			t.Fatal(err)
 		}
 	}

@@ -231,3 +231,23 @@ Grafana 告警 / 慢请求列表
 ```
 
 注意：Tempo / Jaeger 只能定位慢阶段；具体慢函数和高 CPU 函数必须依赖 Pyroscope 或 `py-spy` 的 profiling 结果。
+
+## 文件日志与收尾失败排查
+
+Python 文件日志由 [file_logging.py](../server/src/blade_agent/server/file_logging.py)
+后台写入，共享文件的轮转使用跨进程锁；每个 worker 独立创建后台线程。
+默认文件位置及 `SERVER_LOG_PATH` 解析见 [app.py](../server/src/blade_agent/server/app.py)。
+容量与保留份数以 handler 的默认参数为准。超过阈值时保留当前文件和编号备份，
+单条记录可以使文件略超阈值；已有超大文件在下一次写入时轮转，最迟经过保留份数次轮转淘汰。
+文件队列有界，磁盘持续跟不上时溢出由标准 `QueueHandler` 错误路径报告到 stderr，
+不会阻塞事件循环等待文件锁；正常退出会排空队列，强制杀进程可能丢失尚未写入的记录。
+Uvicorn 和 Blade 原有控制台输出保留。Docker 的 stdout/stderr 日志限制与这些文件独立，
+两者都要保留容量治理；不应再让外部轮转器同时重命名同一个应用日志文件。
+
+收尾生成的退避由 Go 持久化，策略见
+[finalization_retry.go](../ba/internal/runner/consumer/finalization_retry.go)。
+`session_finalization_retry` 保存任务身份、失败次数、规范化错误类别及下次时间（Unix 毫秒），
+可与 `session_pending_finalization` 联查。正在生成时该时间表示崩溃恢复租约；
+已有持久生成结果的任务不需要重新调用模型。模型配置或鉴权修复后，原任务会在下次到期时自动恢复，
+无需修改历史、冻结输入或删除 pending。手动 finalize 与周期扫描使用同一约束，手动调用成功不代表
+仍在等待退避的任务已经完成。正常等待记忆审核条件不计为失败。

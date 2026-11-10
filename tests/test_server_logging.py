@@ -77,3 +77,70 @@ def test_create_app_logs_document_reader_config(
     finally:
         clear_document_reader_config_cache()
         _remove_file_handlers(log_path)
+
+
+@pytest.mark.parametrize("configure_uvicorn", [False, True])
+def test_uvicorn_records_written_once_after_reconfiguration(tmp_path: Path, configure_uvicorn) -> None:
+    import uvicorn
+
+    log_path = tmp_path / "server.log"
+    names = ("", "blade_agent", "uvicorn", "uvicorn.error", "uvicorn.access")
+    saved = {name: (list(logging.getLogger(name).handlers),
+                    logging.getLogger(name).propagate, logging.getLogger(name).level)
+             for name in names}
+    try:
+        for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+            logging.getLogger(name).handlers = []
+            logging.getLogger(name).propagate = True
+        if configure_uvicorn:
+            uvicorn.Config("unused:app").configure_logging()
+        app_module._configure_server_file_logging(log_path)
+        app_module._configure_server_file_logging(log_path)
+        for name in names:
+            logging.getLogger(name).warning("ONCE_%s_END", name or "root")
+        for name in names:
+            for handler in logging.getLogger(name).handlers:
+                handler.flush()
+        content = log_path.read_text()
+        for name in names:
+            assert content.count(f"ONCE_{name or 'root'}_END") == 1
+    finally:
+        _remove_file_handlers(log_path)
+        for name, (handlers, propagate, level) in saved.items():
+            target = logging.getLogger(name)
+            target.handlers, target.propagate, target.level = handlers, propagate, level
+
+
+def _write_rotating_logs(path: str, worker: int, count: int) -> None:
+    from blade_agent.server.file_logging import ServerFileHandler
+
+    handler = ServerFileHandler(Path(path), max_bytes=2048, backups=3)
+    try:
+        for index in range(count):
+            handler.handle(logging.LogRecord("worker", logging.INFO, __file__, 0,
+                                            f"worker={worker} record={index} " + "x" * 100,
+                                            (), None))
+    finally:
+        handler.close()
+
+
+@pytest.mark.process
+def test_shared_rotation_and_restart(tmp_path: Path) -> None:
+    import multiprocessing
+
+    path = tmp_path / "server.log"
+    ctx = multiprocessing.get_context("spawn")
+    for _ in range(2):  # fresh workers reopen the same logs after rotation
+        workers = [ctx.Process(target=_write_rotating_logs, args=(str(path), i, 150))
+                   for i in range(4)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=20)
+            assert worker.exitcode == 0
+        assert path.is_file()
+        files = list(tmp_path.glob("server.log*"))
+        assert len(files) <= 4
+        assert sum(file.stat().st_size for file in files) < 4 * 2400
+    _write_rotating_logs(str(path), 99, 1)
+    assert "worker=99" in path.read_text()

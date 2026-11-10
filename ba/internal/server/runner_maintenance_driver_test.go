@@ -9,6 +9,8 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/consumer"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -108,5 +110,46 @@ func TestConsumerContinuesAfterActivationHTTPReturns(t *testing.T) {
 			t.Fatal("consumer stopped with the activation HTTP request")
 		case <-poll.C:
 		}
+	}
+}
+
+// Opt-in wall-clock fault probe: normal regression tests use an injected clock.
+func TestFinalizationMaintenanceFaultProbe(t *testing.T) {
+	if os.Getenv("BLADE_FINALIZATION_FAULT_PROBE") != "1" {
+		t.Skip("opt-in 62 second maintenance probe")
+	}
+	c, writes := finalizationFixture(t)
+	for _, id := range []string{"bad", "healthy"} {
+		payload, _ := json.Marshal(consumer.Finalization{SessionID: "s1", RunID: id, Task: "memory"})
+		if _, err := c.DB.Exec(`INSERT INTO session_pending_finalization(session_id,run_id,payload) VALUES('s1',?,?)`, id, string(payload)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var bad, healthy atomic.Int32
+	f := &consumer.Finalizer{Consumer: c, Writes: writes, Generate: func(_ context.Context, job consumer.Finalization) (consumer.FinalizationResult, error) {
+		if job.RunID == "bad" {
+			bad.Add(1)
+			return consumer.FinalizationResult{}, &consumer.FinalizationFailure{Category: "model_not_found"}
+		}
+		healthy.Add(1)
+		return consumer.FinalizationResult{}, nil
+	}, ApplyTx: func(context.Context, *sql.Tx, consumer.Finalization, consumer.FinalizationResult) error { return nil }}
+	for range 2 { // restart the maintenance driver and Finalizer halfway through
+		driver := &RunnerMaintenanceDriver{activated: make(chan struct{}), ready: func() bool { return true }, consume: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }, tick: func(context.Context) error { return nil }, finalize: f.Drain}
+		driver.Start(context.Background())
+		driver.Activate()
+		<-time.After(31 * time.Second)
+		driver.Close()
+		f = &consumer.Finalizer{Consumer: c, Writes: writes, Generate: f.Generate, ApplyTx: f.ApplyTx}
+	}
+	var attempts int
+	var next int64
+	var category string
+	if err := c.DB.QueryRow(`SELECT attempts,next_attempt_at,error_category FROM session_finalization_retry WHERE run_id='bad'`).Scan(&attempts, &next, &category); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("62s real maintenance incl restart: bad_calls=%d healthy_calls=%d attempts=%d category=%s next_attempt_at=%d", bad.Load(), healthy.Load(), attempts, category, next)
+	if bad.Load() != 1 || healthy.Load() != 1 || attempts != 1 || next <= time.Now().UnixMilli() {
+		t.Fatal("maintenance bypassed backoff or blocked healthy task")
 	}
 }

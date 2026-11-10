@@ -499,6 +499,9 @@ func TestFinalizerRotatesPastCancelledSessionsOnNextSweep(t *testing.T) {
 	}
 	firstPass = false
 	started = 0
+	// Cancelled generation attempts also retain backoff across sweeps.
+	now := time.Now().Add(time.Minute)
+	f.Now = func() time.Time { return now }
 	retry, stop := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stop()
 	if err := f.Drain(retry); err != nil {

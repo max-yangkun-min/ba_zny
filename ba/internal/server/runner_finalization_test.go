@@ -19,6 +19,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/consumer"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/redis/go-redis/v9"
 	_ "modernc.org/sqlite"
 )
@@ -690,6 +691,31 @@ func TestPostgresRecoveryOrdersSharedMemoryAcrossRuns(t *testing.T) {
 		var count int
 		if err := c.DB.QueryRow(`SELECT hit_count FROM memories WHERE id=$1`, id).Scan(&count); err != nil || count != 2 {
 			t.Fatalf("memory %d count=%d err=%v", id, count, err)
+		}
+	}
+}
+
+type failingFinalizationQuery struct{ err error }
+
+func (q failingFinalizationQuery) GenerateFinalization(context.Context, any, any) error { return q.err }
+
+func TestFinalizationQueryErrorClassification(t *testing.T) {
+	c, writes := finalizationFixture(t)
+	for _, tc := range []struct {
+		code      int
+		body      string
+		category  string
+		retryable bool
+	}{
+		{503, `{"detail":{"category":"model_not_found","retryable":false}}`, "model_not_found", false},
+		{503, `{"detail":{"category":"rate_limit","retryable":true}}`, "rate_limit", true},
+		{503, `{"detail":{"category":"upstream_unavailable","retryable":true}}`, "upstream_unavailable", true},
+	} {
+		f := NewRunnerFinalizerWithQuery(c, writes, failingFinalizationQuery{&serverapi.StatusError{Code: tc.code, Body: tc.body}})
+		_, err := f.Generate(context.Background(), consumer.Finalization{SessionID: "s1"})
+		var classified *consumer.FinalizationFailure
+		if !errors.As(err, &classified) || classified.Category != tc.category || classified.Retryable != tc.retryable {
+			t.Fatalf("classification=%v", err)
 		}
 	}
 }

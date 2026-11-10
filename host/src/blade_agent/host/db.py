@@ -236,6 +236,7 @@ def prepare_sqlite_schema(db_path: Path) -> None:
 _GO_TABLES = {
     "session_event_progress",
     "session_pending_finalization",
+    "session_finalization_retry",
     "session_memory_index_pending",
     "session_run_waiters",
     "session_event_scan",

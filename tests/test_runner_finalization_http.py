@@ -53,3 +53,34 @@ async def test_finished_finalization_releases_http_capacity(failed):
             assert response.status_code == (500 if failed else 200)
             assert budgets.active["finalization"] == 0
             assert budgets.active.get("ordinary", 0) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("category,retryable", [
+    ("model_not_found", False), ("authentication", False),
+    ("rate_limit", True), ("upstream_unavailable", True),
+])
+async def test_provider_failure_is_a_controlled_response(monkeypatch, category, retryable):
+    from fastapi import FastAPI
+    from blade_agent.server import runner_finalization, deps, service_auth
+    from blade_agent.host.llm.errors import ProviderLLMError
+
+    async def fail(*args):
+        raise ProviderLLMError(category, "private upstream message", retryable=retryable)
+
+    async def run_without_disconnect(request, generation):
+        return await generation
+
+    monkeypatch.setattr(deps, "get_engine", lambda: object())
+    monkeypatch.setattr(runner_finalization, "generate_finalization", fail)
+    monkeypatch.setattr(runner_finalization, "_until_disconnect", run_without_disconnect)
+    app = FastAPI()
+    app.dependency_overrides[service_auth.require_service_auth] = lambda: None
+    app.include_router(runner_finalization.create_finalization_router())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/internal/runner/finalization/generate", json={
+            "session_id": "s", "run_id": "r", "run_end": {"run_id": "r"}, "task": "memory",
+        })
+    assert response.status_code == 503
+    assert response.json() == {"detail": {"category": category, "retryable": retryable}}
+    assert "private" not in response.text

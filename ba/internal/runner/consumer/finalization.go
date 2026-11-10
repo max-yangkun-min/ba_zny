@@ -174,6 +174,7 @@ type Finalizer struct {
 	applyMu     sync.Mutex
 	memoryMu    sync.Mutex
 	Consumer
+	Now          func() time.Time
 	Writes       runner.HistoryWrites
 	Generate     func(context.Context, Finalization) (FinalizationResult, error)
 	ApplyTx      func(context.Context, *sql.Tx, Finalization, FinalizationResult) error
@@ -335,9 +336,15 @@ func (f *Finalizer) generateResult(ctx context.Context, job Finalization, payloa
 	if ready {
 		return nil
 	}
-	output, err := f.Generate(ctx, job)
+	attempts, lease, err := f.claimGeneration(ctx, job, payload)
 	if err != nil {
 		return err
+	}
+	generationCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	output, err := f.Generate(generationCtx, job)
+	if err != nil {
+		return errors.Join(err, f.recordGenerationFailure(job, attempts, lease, err))
 	}
 	data, err := json.Marshal(output)
 	if err != nil {

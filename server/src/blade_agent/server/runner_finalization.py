@@ -12,6 +12,7 @@ from typing import Any, cast
 
 from fastapi import Request
 
+from blade_agent.host.llm.errors import ProviderLLMError
 from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.core.protocols.history import HistoryStore
 from blade_agent.core.runtime.types import LLMRequestConfig
@@ -339,6 +340,10 @@ def create_finalization_router() -> Any:
             raise HTTPException(422, "Invalid finalization source")
         try:
             return await _until_disconnect(request, generate_finalization(deps.get_engine(), payload))
+        except ProviderLLMError as error:
+            # A controlled response avoids an ASGI traceback on every attempt.
+            raise HTTPException(503, {"category": error.category,
+                                      "retryable": error.retryable}) from error
         except MemoryReviewNotReady as error:
             raise HTTPException(409, str(error)) from error
     return router

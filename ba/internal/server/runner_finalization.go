@@ -383,8 +383,19 @@ func NewRunnerFinalizerWithQuery(c consumer.Consumer, writes runner.HistoryWrite
 		var result consumer.FinalizationResult
 		err := query.GenerateFinalization(ctx, job, &result)
 		var status *serverapi.StatusError
-		if errors.As(err, &status) && status.Code == 409 {
-			return result, ErrMemoryNotReady
+		if errors.As(err, &status) {
+			if status.Code == 409 {
+				return result, ErrMemoryNotReady
+			}
+			var body struct {
+				Detail struct {
+					Category  string `json:"category"`
+					Retryable bool   `json:"retryable"`
+				} `json:"detail"`
+			}
+			if json.Unmarshal([]byte(status.Body), &body) == nil && body.Detail.Category != "" {
+				return result, &consumer.FinalizationFailure{Category: body.Detail.Category, Retryable: body.Detail.Retryable}
+			}
 		}
 		return result, err
 	})

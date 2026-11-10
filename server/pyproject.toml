@@ -32,6 +32,7 @@ dependencies = [
     "prometheus-client>=0.25.0",
     "pyroscope-io>=1.1.0; sys_platform != 'win32'",
     "py-spy>=0.4.2",
+    "concurrent-log-handler>=0.9.31,<1",
 ]
 
 [build-system]
