@@ -57,7 +57,11 @@ export class Engine {
   prepareMain(owner: string) {
     if (this.closed || this.resetting.has(owner)) return;
     const main = this.store.main(owner);
-    const work = this.blade.connect(main.id).catch(error => {
+    const work = this.blade.connect(main.id).then(() => {
+      // Reusing a connected session need not emit a new SDK event. Refresh the
+      // activity cache when opening the UI, including already settled inputs.
+      this.observations.get(main.id)?.flush();
+    }).catch(error => {
       console.error('PA main preparation failed:', this.safeError(error));
     }).finally(() => { this.inFlight.delete(work); });
     this.inFlight.add(work);
@@ -436,7 +440,9 @@ export class Engine {
       if (connection !== state.connection) { connection = state.connection; this.watchdog.connection(conversation, connection === 'connected'); }
       const startingInput = this.startingInputs.get(conversation.id);
       if (startingInput && (state.isStreaming || state.status === 'running' ||
-          state.messages.some(message => message.client_request_id === startingInput))) {
+          state.messages.some(message => message.client_request_id === startingInput) ||
+          this.store.get("SELECT command_id FROM activity_runs WHERE conversation_id=? AND request_id=? AND status IN ('completed','failed','interrupted') LIMIT 1", conversation.id, startingInput))) {
+        // Recovery can settle this exact input without a live chatEnd or a retained message.
         this.startingInputs.delete(conversation.id);
       }
       const starting = this.startingInputs.has(conversation.id);
@@ -588,6 +594,7 @@ export class Engine {
       if (!result) continue;
       entries ??= await this.blade.client(conversation.owner).json<LedgerEntry[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id)}/messages`);
       this.store.ledger.finish(command.id, executionId, [...entries, result]);
+      this.observations.get(conversation.id)?.flush();
       this.store.event(conversation.owner);
       if (conversation.role === 'main' && ['instruction', 'result'].includes(command.kind) && this.store.ledger.run(command.id)?.status === 'interrupted') {
         const { prepared: _, ...retry } = payload;

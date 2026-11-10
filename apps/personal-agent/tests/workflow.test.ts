@@ -15,6 +15,7 @@ import { BladeClient, type AgentSession } from '@blade-hq/agent-client';
 import { MAIN_TOOLS, WORKER_TOOLS, conversationTools } from '../server/tools.js';
 import { Store, type ConversationRow } from '../server/store.js';
 import { Engine } from '../server/engine.js';
+import type { LedgerEntry } from '../server/ledger.js';
 import { testConfig, TEST_BA_URL } from './support.js';
 import { cleanupExpiredAuthorizations } from '../server/connector-authorization.js';
 
@@ -1070,6 +1071,82 @@ test('主会话接收确认到执行快照之间保持处理指示，权威状�
   } finally { await s.close(); }
 });
 
+
+test('持久执行终态清除精确请求的准备提示，不依赖实时事件或保留历史消息', async () => {
+  const s = await setup();
+  try {
+    const runtime = s.engine as unknown as {
+      observe(conversation: ConversationRow, session: AgentSession): void;
+      observations: Map<string, { flush(): void }>;
+      startingInputs: Map<string, string>;
+      settleLedger(conversation: ConversationRow): Promise<void>;
+    };
+    let main = s.store.main('alice');
+    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'ba-main', main.id);
+    main = s.store.conversation(main.id)!;
+    const state = { status: 'completed', connection: 'connected', isStreaming: false, errorMessage: null,
+      queue: { paused: false, items: [] }, messages: [] };
+    const session = { getState: () => state, subscribe: () => () => {}, on: () => () => {} };
+    runtime.observe(main, session as unknown as AgentSession);
+    const flush = () => runtime.observations.get(main.id)!.flush();
+    const phase = () => s.engine.snapshot('alice').conversations.find(c => c.id === main.id)!.activity?.phase;
+    const results = new Map<string, LedgerEntry>();
+    s.engine.blade.client = (() => ({
+      sessions: { getRunResult: async (_id: string, runId: string) => results.get(runId) ?? null },
+      json: async () => [],
+    })) as unknown as typeof s.engine.blade.client;
+    for (const status of ['completed', 'failed', 'interrupted']) {
+      const requestId = crypto.randomUUID(), executionId = crypto.randomUUID();
+      const commandId = s.store.command('alice', main.id, 'user', { content: '快速处理', prepared: { requestId } });
+      s.store.ledger.prepare(commandId, requestId);
+      s.store.ledger.consume(commandId, executionId);
+      s.store.run("UPDATE commands SET status='sent' WHERE id=?", commandId);
+      runtime.startingInputs.set(main.id, requestId);
+      flush();
+      assert.equal(phase(), 'working'); // Previous requests' terminal results cannot settle this one.
+      await runtime.settleLedger(main);
+      assert.equal(phase(), 'working'); // Session idle alone proves nothing about this request.
+      results.set(executionId, { kind: 'run_end', run_id: executionId, status });
+      await runtime.settleLedger(main);
+      assert.equal(s.store.ledger.run(commandId)!.status, status);
+      assert.equal(phase(), 'idle'); // No chatEnd, running snapshot or history message was observed.
+      // A delayed send ACK can install the bridge after the ledger has already settled.
+      runtime.startingInputs.set(main.id, requestId);
+      flush();
+      assert.equal(phase(), 'idle');
+    }
+  } finally { await s.close(); }
+});
+
+test('打开主会话时从现有 SDK 快照刷新活动缓存，不等待下一次实时通知', async () => {
+  const s = await setup();
+  try {
+    const main = s.store.main('alice');
+    const state = { status: 'completed', connection: 'connected', isStreaming: false, errorMessage: null,
+      queue: { paused: false, items: [{ status: 'pending' }] }, messages: [] };
+    const session = { getState: () => state, subscribe: () => () => {}, on: () => () => {} };
+    const runtime = s.engine as unknown as {
+      observe(conversation: ConversationRow, session: AgentSession): void;
+      observations: Map<string, { flush(): void }>;
+      inFlight: Set<Promise<unknown>>;
+    };
+    runtime.observe(main, session as unknown as AgentSession);
+    runtime.observations.get(main.id)!.flush();
+    const phase = () => s.engine.snapshot('alice').conversations.find(c => c.id === main.id)!.activity?.phase;
+    assert.equal(phase(), 'working');
+    state.queue.items = [];
+    s.engine.blade.connect = async () => session as unknown as AgentSession;
+    s.engine.prepareMain('alice');
+    await Promise.all([...runtime.inFlight]);
+    assert.equal(phase(), 'idle');
+    // Preparing again does not publish another change for an unchanged snapshot.
+    let events = 0;
+    s.store.changes.on('alice', () => events++);
+    s.engine.prepareMain('alice');
+    await Promise.all([...runtime.inFlight]);
+    assert.equal(events, 0);
+  } finally { await s.close(); }
+});
 
 test('连续用户输入不丢弃尚未准备的目标页请求，各自保留目标来源', async () => {
   const s = await setup();
