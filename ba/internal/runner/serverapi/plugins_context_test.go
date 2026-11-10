@@ -18,6 +18,10 @@ import (
 func TestCatalogContextUpdateSurvivesHistoryReload(t *testing.T) {
 	var changed atomic.Bool
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/runner/capabilities" {
+			w.Write([]byte(`{"status":"known","capabilities":[],"expires_at":"2099-01-01T00:00:00Z"}`))
+			return
+		}
 		switch r.URL.Path {
 		case "/internal/runner/prepare":
 			_, _ = w.Write([]byte(`{"spec":{"session_id":"s1","user_id":"alice","mode":"executing","tools":[],"tool_names":{}},"atoms":[]}`))

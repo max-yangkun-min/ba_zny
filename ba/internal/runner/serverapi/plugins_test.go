@@ -11,6 +11,10 @@ import (
 
 func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/runner/capabilities" {
+			w.Write([]byte(`{"status":"known","capabilities":[],"expires_at":"2099-01-01T00:00:00Z"}`))
+			return
+		}
 		var lookup map[string]any
 		json.NewDecoder(r.Body).Decode(&lookup)
 		path := r.URL.Path
@@ -32,6 +36,10 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	toolsVersion := "first-definition"
 	unavailable := false
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/runner/capabilities" {
+			w.Write([]byte(`{"status":"known","capabilities":[],"expires_at":"2099-01-01T00:00:00Z"}`))
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer "+strings.Repeat("00", 32) {
 			t.Error("gateway authentication lost")
 		}
@@ -214,6 +222,21 @@ func TestDisabledScheduleIsAbsentFromCatalogAndSearch(t *testing.T) {
 		}
 		if len(filtered) != len(sources)-1 {
 			t.Fatal("unrelated platform domains changed")
+		}
+	}
+}
+
+func TestMediaRecoveryRemainsDiscoverableWithoutNewGenerationAccess(t *testing.T) {
+	for _, state := range []string{"known", "unknown"} {
+		sources := capabilityPlatformSources(platformSources(true), CapabilitySnapshot{Status: state})
+		names := map[string]bool{}
+		for _, source := range sources {
+			for _, tool := range source.Tools {
+				names[tool.Tool] = true
+			}
+		}
+		if !names["platform:media/image_query"] || !names["platform:media/video_query"] || names["platform:media/image_generate"] || names["platform:media/video_submit"] {
+			t.Fatalf("recovery or generation policy lost: %v", names)
 		}
 	}
 }

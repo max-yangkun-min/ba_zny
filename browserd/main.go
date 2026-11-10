@@ -125,7 +125,9 @@ func main() {
 	defer listener.Close()
 	log.Printf("blade-browserd 监听 %s（CDP: %s）", listener.Addr(), CDPBase)
 	// 非 loopback 请求（宿主代理/潜在的跨沙盒直连）一律要求 token，见 auth.go。
-	if err := http.Serve(listener, requireAuth(loadOrCreateToken(), withHomeConfig(mux, reloadHomeTabs))); err != nil {
+	token := loadOrCreateToken()
+	handler := requireBrowserCapability(os.Getenv("BROWSERD_SOCKET_PATH"), token, withHomeConfig(mux, reloadHomeTabs))
+	if err := http.Serve(listener, requireAuth(token, handler)); err != nil {
 		log.Fatal(err)
 	}
 }

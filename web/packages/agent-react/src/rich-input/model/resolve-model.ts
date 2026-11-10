@@ -52,8 +52,6 @@ export function resolveModelChoice({
   defaultModel,
   models,
   isLoading,
-  unavailableProviderIds = [],
-  unavailableModelIds = [],
 }: {
   activeSessionModel?: string | null
   preferredModel?: string | null
@@ -77,34 +75,14 @@ export function resolveModelChoice({
     !!id && ids.includes(id)
 
   if (activeSessionModel) {
-    const provider = activeSessionModel.includes("::") ? activeSessionModel.split("::", 1)[0] : "default"
-    if (
-      models.length === 0 &&
-      (unavailableProviderIds.length > 0 || unavailableModelIds.length > 0)
-    ) {
-      return { resolvedModel: activeSessionModel, hasAvailableModel: true, isLoading }
-    }
-    if (inList(activeSessionModel)) {
-      return {
-        resolvedModel: activeSessionModel,
-        hasAvailableModel: true,
-        isLoading,
-      }
-    }
-    if (unavailableProviderIds.includes(provider) && !unavailableModelIds.includes(activeSessionModel)) {
-      return { resolvedModel: activeSessionModel, hasAvailableModel: true, isLoading }
-    }
-    if (inList(defaultModel)) {
-      return { resolvedModel: defaultModel, hasAvailableModel: true, isLoading }
-    }
-    return {
-      resolvedModel: "",
-      hasAvailableModel: false,
-      isLoading,
-    }
+    return { resolvedModel: activeSessionModel, hasAvailableModel: inList(activeSessionModel), isLoading }
   }
+
   if (inList(preferredModel)) {
     return { resolvedModel: preferredModel, hasAvailableModel: true, isLoading }
+  }
+  if (preferredModel) {
+    return { resolvedModel: preferredModel, hasAvailableModel: false, isLoading }
   }
   if (inList(defaultModel)) {
     return { resolvedModel: defaultModel, hasAvailableModel: true, isLoading }
@@ -147,8 +125,10 @@ export function useResolvedModel(activeSessionModel?: string | null): {
   const selectedModel = models.find((model) => model.id === resolved.resolvedModel)
   const modelAvailabilityMessage = resolved.hasAvailableModel
     ? ""
-    : activeSessionModel && models.length > 0
-      ? "当前会话模型不可用，请重新选择模型"
+    : (unavailableProviderIds?.length || unavailableModelIds?.length)
+      ? "模型服务暂时不可用，请稍后重试或重新选择模型"
+      : activeSessionModel || preferredModel
+      ? "已选模型当前不可用，请重新选择模型"
       : "没有可用于文本对话的模型，请检查模型服务配置"
   return {
     ...resolved,

@@ -15,6 +15,10 @@ func TestConnectorContextUsesGoForRootAndChild(t *testing.T) {
 	failed := false
 	calls := 0
 	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/runner/capabilities" {
+			w.Write([]byte(`{"status":"known","capabilities":[],"expires_at":"2099-01-01T00:00:00Z"}`))
+			return
+		}
 		switch r.URL.Path {
 		case "/internal/runner/prepare":
 			w.Write([]byte(`{"spec":{"session_id":"s1","user_id":"u","mode":"executing"},"atoms":[]}`))
@@ -27,6 +31,10 @@ func TestConnectorContextUsesGoForRootAndChild(t *testing.T) {
 	}))
 	defer python.Close()
 	goServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/runner/capabilities" {
+			w.Write([]byte(`{"status":"known","capabilities":[],"expires_at":"2099-01-01T00:00:00Z"}`))
+			return
+		}
 		switch r.URL.Path {
 		case "/api/internal/runner/plugins/connector-catalog":
 			calls++
@@ -133,6 +141,10 @@ func TestFrozenConnectorContextDoesNotReloadOrDuplicateEmptySet(t *testing.T) {
 				frozen = append(frozen, Atom{Name: "connector-catalog", Order: 532, Status: "present", Value: &ContextValue{Content: "frozen connector", Source: map[string]any{"kind": "connector-catalog", "form": "catalog", "key": "connected-connectors"}}})
 			}
 			python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/internal/runner/capabilities" {
+					w.Write([]byte(`{"status":"known","capabilities":[],"expires_at":"2099-01-01T00:00:00Z"}`))
+					return
+				}
 				if r.URL.Path != "/internal/runner/prepare" {
 					t.Errorf("unexpected Python call: %s", r.URL.Path)
 					http.Error(w, "unexpected", 500)
@@ -142,6 +154,10 @@ func TestFrozenConnectorContextDoesNotReloadOrDuplicateEmptySet(t *testing.T) {
 			}))
 			defer python.Close()
 			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/internal/runner/capabilities" {
+					w.Write([]byte(`{"status":"known","capabilities":[],"expires_at":"2099-01-01T00:00:00Z"}`))
+					return
+				}
 				switch r.URL.Path {
 				case "/api/internal/runner/plugins/session-tools":
 					w.Write([]byte(`{"tools":[],"tool_names":{}}`))

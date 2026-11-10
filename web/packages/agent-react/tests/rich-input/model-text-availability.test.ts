@@ -83,7 +83,7 @@ describe("model text availability", () => {
     })
   })
 
-  it("falls back to the default model when the session model is unavailable", () => {
+  it("requires a new choice instead of replacing an unavailable session model", () => {
     expect(
       resolveModelChoice({
         activeSessionModel: "localds/deepseek-v4-flash-0731",
@@ -96,8 +96,8 @@ describe("model text availability", () => {
         isLoading: false,
       }),
     ).toEqual({
-      resolvedModel: "default-model",
-      hasAvailableModel: true,
+      resolvedModel: "localds/deepseek-v4-flash-0731",
+      hasAvailableModel: false,
       isLoading: false,
     })
   })
@@ -112,7 +112,7 @@ describe("model text availability", () => {
         isLoading: false,
       }),
     ).toEqual({
-      resolvedModel: "",
+      resolvedModel: "unavailable-model",
       hasAvailableModel: false,
       isLoading: false,
     })
@@ -128,7 +128,7 @@ describe("model text availability", () => {
         isLoading: false,
       }),
     ).toEqual({
-      resolvedModel: "",
+      resolvedModel: "image-only",
       hasAvailableModel: false,
       isLoading: false,
     })

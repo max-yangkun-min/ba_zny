@@ -517,6 +517,11 @@ class RuntimeQueryServices:
             session_skills = list(builtin_skills) + [
                 m for m in session_skills if m.skill_id not in seen_ids
             ]
+        capability_resolver = getattr(self, "_platform_capabilities_resolver", None)
+        if callable(capability_resolver):
+            capability = capability_resolver(session_user_id or "")
+            if capability.get("status") != "known" or "browser.use" not in capability.get("capabilities", []):
+                session_skills = [m for m in session_skills if m.skill_id != "sandbox-browser"]
         workspace_context = self._workspace_context(session_id)
         pending = (
             self._pending_plugin_config_resolver(session_id)

@@ -284,7 +284,7 @@ def extract_model_capabilities(payload: Any) -> ExtractedModels | None:
                 tokenizer_family = get_tokenizer_family(item)
                 if tokenizer_family is not None:
                     tokenizer_family_by_id[model_id] = tokenizer_family
-            if model_id and str(item.get("kind", "")).strip().lower() == "asr":
+            if model_id and str(item.get("kind", "")).strip().lower() in {"asr", "image", "video"}:
                 asr_ids.add(model_id)
                 continue
         elif isinstance(item, str):

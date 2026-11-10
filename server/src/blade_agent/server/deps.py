@@ -419,7 +419,11 @@ def _resolve_engine_default_model(
     user_id: str,
 ) -> str | None:
     settings = settings_store.load_settings(startup_config)
-    catalog = catalog_service.get(settings)
+    model_user = model_user_id(user_id)
+    pat = get_user_model_pat(model_user) if model_user else None
+    catalog = catalog_service.get(
+        settings, user_auth=(pat, {"X-User-ID": model_user}) if pat else None
+    )
     engine.apply_discovered_model_capabilities(catalog.as_extracted_models())
     return resolve_new_session_model(
         settings,
@@ -741,6 +745,8 @@ def init_deps(
 
     engine.set_default_model_resolver(_resolve_new_session_model)
     engine.set_session_model_resolver(resolve_session_model)
+    from .capabilities import user_capabilities
+    engine.runtime_services._platform_capabilities_resolver = user_capabilities
 
     def todo_preference_resolver(user_id: str) -> bool:
         return user_db.get_preference(user_id, "ui.hide_todo") == "true"
@@ -872,7 +878,7 @@ def validate_model_selection(model_id: str, user_id: str | None = None) -> str:
 
 
 def resolve_session_model(model_id: str, user_id: str | None = None) -> str:
-    """Keep an available session model or fall back to the platform default."""
+    """Preserve the user selection; never silently switch a removed model."""
     selected = model_id.strip()
     settings, catalog = _get_effective_model_catalog(user_id)
     selected_item = catalog.get(selected)
@@ -884,11 +890,12 @@ def resolve_session_model(model_id: str, user_id: str | None = None) -> str:
         and selected_item is None
         and provider_id in catalog.unavailable_provider_ids
     ):
-        get_engine().apply_discovered_model_capabilities(catalog.as_extracted_models())
-        return selected
+        raise ValueError("模型服务暂时不可用，请稍后重试或重新选择模型")
     if selected and selected_item is not None and selected_item.chat_available:
         resolved = selected
     else:
+        if selected:
+            raise ValueError(f"模型“{selected}”当前不可用，请重新选择")
         resolved, _ = resolve_platform_default(settings, catalog)
         if not resolved:
             raise ValueError("没有可用于文本对话的模型，请检查模型服务配置")

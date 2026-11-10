@@ -77,6 +77,13 @@ var scheduleFields = map[string]any{
 }
 
 var Catalog = []Domain{
+	{"media", "平台图片与视频生成；模型以当前用户目录为准。提交只执行一次，视频由智能体自主查询并交付持久附件", []Tool{
+		tool("models", "Read the current user's available image/video models. Never guess model IDs or substitute a different model.", map[string]any{}),
+		tool("image_generate", "Generate one image and save it in the current sandbox as a persistent attachment. Do not retry automatically after a timeout; the request may have been accepted.", map[string]any{"model": str("Exact image model ID from models"), "prompt": str("Image description"), "size": str("Size supported by selected model"), "watermark": boolean("Include watermark")}, "model", "prompt"),
+		tool("image_query", "Recover an existing image request by request_id, including after access was revoked or saving failed. Never resubmit generation to recover an accepted request.", map[string]any{"request_id": str("Original Gateway image request_id from history")}, "request_id"),
+		tool("video_submit", "Submit a video once. Return a durable task reference; later call video_query yourself using that task_id. No background polling or automatic resubmission.", map[string]any{"model": str("Exact video model ID from models"), "prompt": str("Video description"), "duration": num("Seconds", 1), "ratio": str("Aspect ratio"), "resolution": str("Resolution"), "watermark": boolean("Include watermark")}, "model", "prompt"),
+		tool("video_query", "Query an existing task as its owner, including after new-generation access was revoked. Pending/failed queries must never cause resubmission. A successful result is saved as a persistent sandbox attachment; publish it using the host's message/attachment tool.", map[string]any{"task_id": str("Original Gateway task ID from video_submit/history")}, "task_id"),
+	}},
 	{"pack", "Customize the user's BA interface without changing agent capabilities; read current profile, adjust layout or restore the original", []Tool{
 		tool("pack_profile_read", "Read the account interface profile and available component IDs. Hiding a view does not disable the agent's tools.", map[string]any{}),
 		tool("pack_layout_apply", "Apply a layout patch to the account's my-layout pack. Invalid operations fail without writing any change. This changes only the interface, not tool capabilities.", map[string]any{"ops": map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"op": choice("hide", "show", "add", "move"), "target": str("Component ID from profile"), "component": str("Component ID to place"), "region": choice("right", "nav"), "after": str("Place after this component ID")}, "required": []string{"op"}}}}, "ops"),

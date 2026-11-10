@@ -51,6 +51,8 @@ func providerErrorCategory(status int, body string) string {
 		return ""
 	case status == http.StatusUnauthorized || strings.Contains(code, "authentication") || strings.Contains(message, "unauthorized"):
 		return "authentication"
+	case status == http.StatusForbidden && (code == "capability_required" || code == "permission_denied"):
+		return "capability_required"
 	case status == http.StatusPaymentRequired || strings.Contains(message, "insufficient balance") || strings.Contains(message, "quota") && strings.Contains(message, "exceed"):
 		return "billing"
 	case status == http.StatusNotFound || strings.Contains(code, "model_not_found") || strings.Contains(message, "model not found"):
@@ -84,6 +86,8 @@ func SafeProviderErrorMessage(err error) string {
 			return "模型服务身份验证失败，请联系管理员检查模型密钥和服务状态。"
 		}
 		return "模型服务身份验证失败，请稍后重试；若持续失败，请联系管理员检查服务。"
+	case "capability_required":
+		return "当前账号未开通此模型，请重新选择可用模型或联系管理员开通。"
 	case "billing":
 		return "当前模型服务余额不足，请联系管理员补充余额或切换其他模型。"
 	case "model_not_found":

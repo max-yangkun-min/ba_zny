@@ -1313,6 +1313,33 @@ DEEP_HTML_JS = """(root) => {
 VERBS_SAFE_DURING_TAKEOVER = READ_ONLY_PICK_VERBS | {"tabs"}
 
 
+def require_platform_browser():
+    """Ask the node-owned broker even when a daemon already has a CDP connection."""
+    if not BROWSERD_SOCKET:
+        return  # Standalone CLI; BSS always injects its existing socket path.
+    import http.client
+    connection = http.client.HTTPConnection("browser-authority", timeout=30)
+    connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    connection.sock.settimeout(30)
+    try:
+        connection.sock.connect(os.path.join(os.path.dirname(BROWSERD_SOCKET), "browser-auth.sock"))
+        connection.request("GET", "/prepare", headers={"X-Browserd-Token": _browserd_token()})
+        response = connection.getresponse()
+        if response.status == 403:
+            raise ChromeError("当前账号未开通平台浏览器，请联系管理员开通。普通命令和文件仍可使用。")
+        if response.status != 200:
+            raise ChromeError("平台浏览器资格暂时无法确认，请稍后重试；无需重建沙盒。")
+        from datetime import datetime, timezone
+        snapshot = json.loads(response.read(4096))
+        expiry = datetime.fromisoformat(snapshot["expires_at"].replace("Z", "+00:00"))
+        if expiry.tzinfo is None or expiry <= datetime.now(timezone.utc):
+            raise ValueError("expired browser capability")
+    except (OSError, ValueError, KeyError, http.client.HTTPException) as exc:
+        raise ChromeError("平台浏览器资格暂时无法确认，请稍后重试；无需重建沙盒。") from exc
+    finally:
+        connection.close()
+
+
 def execute_verb(browser, verb, flags, pos, timeout_ms):
     """对共享 Chrome 执行一条动词。tabs 列表每次现取（daemon 下页面会变），
     且只含本会话的 tab（--tab 序号、--url 匹配都在会话视图内寻址）。"""
@@ -2187,6 +2214,8 @@ class Session:
         ).start()
 
     def browser_for(self, cdp: str):
+        if cdp == CDP_DEFAULT:
+            require_platform_browser()
         if self._pw is None:
             from playwright.sync_api import sync_playwright
 

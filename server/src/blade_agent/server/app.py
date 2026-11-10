@@ -1028,6 +1028,8 @@ def create_app(
     from .routes import llm
     app.include_router(llm.router)
     app.include_router(config.router)
+    from .routes import media
+    app.include_router(media.router)
     app.include_router(endpoints.router)
     app.include_router(health.router)
     app.include_router(internal_auth.router)

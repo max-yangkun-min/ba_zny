@@ -39,6 +39,7 @@ func TestSafeProviderGuidanceNeverCopiesErrorText(t *testing.T) {
 		err      error
 		guidance string
 	}{
+		{&providerHTTPError{status: 403, message: `{"error":{"code":"capability_required","message":"private-marker"}}`}, "未开通此模型"},
 		{&providerHTTPError{status: 401, message: "private-marker"}, "模型服务身份验证失败"},
 		{&providerHTTPError{status: 429, message: "private-marker"}, "请求过于频繁"},
 		{&providerHTTPError{status: 503, message: "private-marker"}, "模型服务暂时不可用"},

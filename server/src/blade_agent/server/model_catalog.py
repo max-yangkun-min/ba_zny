@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 import time
 from dataclasses import dataclass, field
@@ -139,10 +140,12 @@ class ModelCatalogService:
                 item.provider_id == provider.id for item in settings.model_overrides
             ):
                 continue
-            key = f"{provider.id}|{config.base_url.rstrip('/')}"
+            key = f"{provider.id}|{config.base_url.rstrip('/')}|" + hashlib.sha256(
+                json.dumps([provider.auth_mode, config.api_key, provider.headers], sort_keys=True).encode()
+            ).hexdigest()
             if provider.auth_mode == "current_user":
                 fingerprint = (
-                    hashlib.sha256(user_auth[0].encode("utf-8")).hexdigest()[:16]
+                    hashlib.sha256(json.dumps(user_auth, sort_keys=True).encode()).hexdigest()
                     if user_auth
                     else "anonymous"
                 )
@@ -169,16 +172,21 @@ class ModelCatalogService:
                     api_key = config.api_key
                 elif provider.auth_mode == "current_user" and user_auth is not None:
                     api_key, auth_headers = user_auth
+                provider_headers = dict(provider.headers)
+                if provider.auth_mode == "current_user":
+                    provider_headers = {k: v for k, v in provider_headers.items() if k.lower() not in {"authorization", "x-user-id"}}
                 fetched = fetch_model_capabilities(
                     base_url=config.base_url,
                     api_key=api_key,
-                    extra_headers={**provider.headers, **auth_headers},
-                    force_refresh=force_refresh,
+                    extra_headers={**provider_headers, **auth_headers},
+                    force_refresh=True,
                 )
                 if fetched is not None:
                     cached = (fetched, now, False)
                 else:
-                    previous = cached[0] if cached is not None else None
+                    previous = (
+                        cached[0] if cached is not None and provider.auth_mode != "current_user" else None
+                    )
                     cached = (previous, now, previous is not None)
                 with self._lock:
                     self._snapshots[key] = cached
@@ -208,7 +216,9 @@ class ModelCatalogService:
             if base_url is None:
                 self._snapshots.clear()
             else:
-                self._snapshots.pop(base_url.rstrip("/"), None)
+                for key in list(self._snapshots):
+                    if key.split("|")[1] == base_url.rstrip("/"):
+                        self._snapshots.pop(key, None)
 
 
 def build_effective_catalog(
@@ -248,9 +258,9 @@ def _build_provider_catalog(
     candidate_ids = gateway_ids | {
         item.model_id
         for item in settings.model_overrides
-        if item.provider_id == provider.id and item.custom
+        if item.provider_id == provider.id and item.custom and provider.auth_mode != "current_user"
     }
-    if capabilities is None:
+    if capabilities is None and provider.auth_mode != "current_user":
         candidate_ids.update(overrides)
         default_override = settings.get_override(settings.admin_default_model_id or "")
         if default_override is not None and default_override.provider_id == provider.id:
@@ -405,7 +415,9 @@ def resolve_new_session_model(
     preferred_item = catalog.get(preferred)
     if preferred and preferred_item is not None and preferred_item.chat_available:
         return preferred
-    if preferred and not catalog.incomplete:
-        preferences.delete_preference(user_id, "preferred_model")
+    if preferred:
+        if catalog.incomplete:
+            raise ValueError("模型服务暂时不可用，请稍后重试或重新选择模型")
+        raise ValueError(f"模型“{preferred}”当前不可用，请重新选择")
     resolved, _ = resolve_platform_default(settings, catalog)
     return resolved or None

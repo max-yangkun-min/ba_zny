@@ -134,6 +134,14 @@ func (h *sessionBrowser) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if response.status == 403 && strings.Contains(string(response.body), "browser_use_denied") {
+		h.probe(w, 403, "当前账号未开通平台浏览器，请联系管理员开通")
+		return
+	}
+	if response.status == 503 && (strings.Contains(string(response.body), "browser_authorization_unavailable") || strings.Contains(string(response.body), "browser_runtime_binding_unavailable")) {
+		h.probe(w, 503, "平台浏览器资格暂时无法确认，请稍后重试；无需重建沙盒")
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", response.media)
 	w.WriteHeader(response.status)

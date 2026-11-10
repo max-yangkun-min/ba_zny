@@ -160,9 +160,10 @@ async def get_models_config_route(request: Request) -> ModelsConfig:
     try:
         auth = await deps.get_current_auth(request)
         authenticated = True
-        api_key = deps.get_user_model_pat(auth.user_id) or ""
+        model_user = await asyncio.to_thread(deps.model_user_id, auth.user_id)
+        api_key = await asyncio.to_thread(deps.get_user_model_pat, model_user) or ""
         if api_key:
-            user_auth = (api_key, {"X-User-ID": auth.user_id})
+            user_auth = (api_key, {"X-User-ID": model_user})
     except HTTPException:
         user_auth = None
     config = await asyncio.to_thread(get_models_config, user_auth=user_auth)
@@ -610,3 +611,10 @@ def _apply_profile_options(
             )
         )
     return resolved
+
+
+@router.get("/capabilities")
+async def get_capabilities_route(request: Request) -> dict:
+    from blade_agent.server.capabilities import get_user_capabilities
+    auth = await deps.get_current_auth(request)
+    return await get_user_capabilities(auth.user_id)

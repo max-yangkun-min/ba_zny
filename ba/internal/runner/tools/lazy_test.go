@@ -20,6 +20,10 @@ func TestLazyPluginAndSessionRoutingPreservesResults(t *testing.T) {
 			count := 0
 			files := map[string]any{"read": []any{"in.txt"}, "write": "out.txt"}
 			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/internal/runner/capabilities" {
+					w.Write([]byte(`{"status":"known","capabilities":[],"expires_at":"2099-01-01T00:00:00Z"}`))
+					return
+				}
 				count++
 				var args map[string]any
 				if json.NewDecoder(r.Body).Decode(&args) != nil || args["source"] != source || args["session_id"] != "s1" {
@@ -52,6 +56,10 @@ func TestLazySearchReturnsGlobalMatchesAndPropagatesDiscoveryFailure(t *testing.
 	var failed atomic.Bool
 	var requests atomic.Int32
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/runner/capabilities" {
+			w.Write([]byte(`{"status":"known","capabilities":[],"expires_at":"2099-01-01T00:00:00Z"}`))
+			return
+		}
 		requests.Add(1)
 		if r.URL.Path != "/api/internal/runner/plugins/search-catalog" {
 			t.Errorf("unexpected operation: %s", r.URL.Path)
@@ -124,6 +132,10 @@ func TestEagerAndLazyInvocationAreExclusive(t *testing.T) {
 		t.Run(tool, func(t *testing.T) {
 			var calls atomic.Int32
 			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/internal/runner/capabilities" {
+					w.Write([]byte(`{"status":"known","capabilities":[],"expires_at":"2099-01-01T00:00:00Z"}`))
+					return
+				}
 				if r.URL.Path != "/api/internal/runner/plugins/run" {
 					t.Errorf("unexpected operation: %s", r.URL.Path)
 				}

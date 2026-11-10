@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 176 个公开声明。
+共 178 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -256,6 +256,7 @@ userMessage: MountRenderer<{ message: ChatMessage; }> | undefined
 auth: AuthResource
 blob: (method: HttpMethod, path: string) => Promise<Blob>
 buildAuthedUrl: (path: string) => string
+capabilities: CapabilitiesResource
 chatGroups: ChatGroupsResource
 computers: ComputersResource
 connectors: ConnectorsResource
@@ -303,6 +304,20 @@ onRefreshSuccess: (() => void | Promise<void>) | undefined
 socketToken: string | (() => string | null | undefined) | undefined
 token: string | (() => string | null | undefined) | undefined
 tokenStorage: TokenStorageMode | undefined
+```
+
+## `CapabilitiesResource` (class)
+
+```ts
+get: (options?: { signal?: AbortSignal; }) => Promise<CapabilitySnapshot>
+```
+
+## `CapabilitySnapshot` (interface)
+
+```ts
+capabilities: string[]
+expires_at: string
+status: "unknown" | "known"
 ```
 
 ## `ChatCompletion` (interface)

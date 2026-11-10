@@ -103,6 +103,10 @@ async def _self_heal_browserd(session_id: str, user_id: str) -> _HealOutcome:
     BA 不读取组件令牌、不注入或重启 browserd。force 仅跳过平台 warmup
     缓存；超时允许已有准备工作收尾，避免重复执行用户操作。
     """
+    from blade_agent.server.capabilities import get_user_capabilities
+    capability = await get_user_capabilities(user_id)
+    if capability["status"] != "known" or "browser.use" not in capability["capabilities"]:
+        return _HealOutcome(healed=False, timed_out=False)
     if not user_id:
         return _HealOutcome(healed=False, timed_out=False)
     try:
@@ -163,6 +167,12 @@ async def wake_browser(
     engine = get_engine()
     await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
 
+    from blade_agent.server.capabilities import get_user_capabilities
+    capability = await get_user_capabilities(user_id)
+    if capability["status"] != "known":
+        return ProbeError(503, "平台浏览器资格暂时无法确认，请稍后重试；无需重建沙盒").to_response()
+    if "browser.use" not in capability["capabilities"]:
+        return ProbeError(403, "当前账号未开通平台浏览器，请联系管理员开通").to_response()
     heal = await _self_heal_browserd(session_id, user_id)
     if heal.timed_out:
         return ProbeError(503, "浏览器正在恢复，请稍后重试").to_response()

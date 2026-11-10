@@ -28,6 +28,7 @@ export function useModelConfig(): {
     queryKey: MODEL_CONFIG_QUERY_KEY,
     queryFn: () => getModelsConfig(),
     staleTime: 0,
+    refetchInterval: 30_000,
   })
 
   return {

@@ -488,7 +488,7 @@ func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prom
 		if atomErr != nil {
 			return spec, atomErr
 		}
-		spec.ContextAtoms = append(spec.ContextAtoms, atom)
+		spec.ContextAtoms = append(spec.ContextAtoms, atom, c.capabilityAtom(ctx, lookup))
 	}
 	if err == nil {
 		spec.ToolIntentOnly, err = installToolDescriptions(spec.Tools, spec.ToolNames, spec.ToolIntentOnly)
@@ -525,7 +525,7 @@ func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom,
 		if err != nil {
 			return nil, err
 		}
-		atoms = append(atoms, atom)
+		atoms = append(atoms, atom, c.capabilityAtom(ctx, lookup))
 		if !frozen {
 			atoms = append(atoms, c.connectorAtom(ctx, lookup))
 		}

@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 47 个公开声明。
+共 48 个公开声明。
 
 ## `AskUserQuestionData` (interface)
 
@@ -428,6 +428,12 @@ state: SessionState | null
 
 ```ts
 useBladeClient: () => BladeClient
+```
+
+## `useCapabilities` (function)
+
+```ts
+useCapabilities: (client: BladeClient) => CapabilitySnapshot | null
 ```
 
 ## `useReplay` (function)

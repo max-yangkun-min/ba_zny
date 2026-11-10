@@ -886,15 +886,16 @@ async def create_session(
     staged_solution: Solution | None = None
     solution_scope = ExitStack()
     try:
-        default_resolver = getattr(engine, "resolve_default_model", None)
-        selected_model = (
-            await asyncio.to_thread(cast(Callable[[str], str | None], default_resolver), creator_id)
-            if callable(default_resolver)
-            else None
-        )
         if isinstance(body.model, str) and body.model.strip():
             selected_model = await asyncio.to_thread(
                 validate_model_selection, body.model, creator_id
+            )
+        else:
+            default_resolver = getattr(engine, "resolve_default_model", None)
+            selected_model = (
+                await asyncio.to_thread(cast(Callable[[str], str | None], default_resolver), creator_id)
+                if callable(default_resolver)
+                else None
             )
         if anonymous_id:
             await _prepare_anonymous_model(engine, selected_model, auth)

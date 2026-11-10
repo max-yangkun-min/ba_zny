@@ -1217,3 +1217,14 @@ async def model_config(
         effective = lookup.model_copy(update={"input": input.model_copy(update={"model_override": selected})})
         return {"selection": selected, "provider": _runner_provider(profile), "credential": _read_get_credential(effective, engine)}
     return await asyncio.to_thread(resolve)
+
+
+@router.post("/capabilities")
+async def capabilities_for_run(
+    lookup: RunLookup,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict:
+    from blade_agent.server.capabilities import get_user_capabilities
+    await asyncio.to_thread(_owned_session, engine, lookup)
+    return await get_user_capabilities(lookup.user_id)

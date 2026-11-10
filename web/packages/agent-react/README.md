@@ -536,3 +536,7 @@ PA 等只需要授权界面的宿主可从 `@blade-hq/agent-react/connectors` �
 从 `@blade-hq/agent-react/connectors` 导入 `ConnectorRulesPanel`，传入稳定的 `read` 和 `update` 回调（调用 `client.connectors.rules/updateRules`）。组件展示分组、分类、三档设置与恢复默认；保存成功才替换当前值，失败保留原设置。宿主通过 `className` 与继承主题接入已有样式；`onCountChange` 返回可设置规则组数。详情中的 `compact` 隐藏重复标题，并默认显示第一个业务分类；仍可选择全部及恢复所有分类的默认设置。
 
 连接器宿主可通过 `ConnectorDetailOptions.name` 提供连接器名。飞书待开通权限提醒按连接器名、连接身份与权限集合摘要记忆展开状态；缺失权限归零时清理该连接器的旧记录；直接组合 `ConnectorDetail` 时可用 `noticeStorageKey` 指定本地记忆键。localStorage 不可用时保留内存内交互。
+
+### 平台能力展示
+
+`useCapabilities(client)` 消费共享 SDK 的能力快照，在有效期届满时刷新，失败不保留过期的 allow。返回 `null` 或 `status: "unknown"` 时表示暂时无法确认，known 且缺少对应 key 才表示未开通。内置 Web 的平台浏览器入口使用同一 hook；外部宿主可据此提供自己的入口，实际调用仍由资源服务鉴权。

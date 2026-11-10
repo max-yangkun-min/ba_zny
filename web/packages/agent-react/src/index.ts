@@ -46,3 +46,5 @@ export { ConnectorDetail } from "./components/ConnectorDetail"
 export type { ConnectorDetailOptions, ConnectorDetailAction } from "./components/ConnectorDetail"
 
 export { ConfigConnection } from "./components/ConfigConnection"
+
+export { useCapabilities } from "./hooks/use-capabilities"

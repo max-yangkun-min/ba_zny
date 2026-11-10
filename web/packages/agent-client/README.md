@@ -1094,3 +1094,7 @@ BA 默认提供内置定时任务。应用自行管理定时安排时，可在�
 
 
 `ProfileResource` 与 `PacksResource` 分别提供上述清单和包操作；`PackProfile`、`ProfileComponent` 描述最终界面，`PackManifest`、`PackLayoutOperation` 和 `InstalledPack` 描述保存/安装的数据形状。完整字段见同目录生成的 `public-api.md` 与 `src/resources/profile.ts`。
+
+### 平台能力快照
+
+`client.capabilities` 是 `CapabilitiesResource`。`await client.capabilities.get({ signal })` 返回 `CapabilitySnapshot`：`status` 为 `known` 或 `unknown`，`capabilities` 为能力 key 列表，`expires_at` 为绝对有效期。空的 known 列表表示未开通，unknown 表示暂时无法确认；不能把过期的 allow 当作当前授权。资源服务在实际调用时仍会校验资格。

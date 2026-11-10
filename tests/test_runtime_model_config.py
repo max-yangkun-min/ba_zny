@@ -597,7 +597,7 @@ def test_settings_reject_model_with_unknown_provider() -> None:
 def test_catalog_keeps_all_non_asr_models_and_merges_sparse_overrides() -> None:
     settings = RuntimeModelSettings(
         service_config=EngineConfig(model="missing"),
-        auth_mode="current_user",
+        auth_mode="fixed_key",
         model_overrides=(
             RuntimeModelOverride(
                 "gateway/vision",
@@ -841,7 +841,7 @@ def test_catalog_context_window_priority_is_default_then_gateway_then_explicit()
     assert user_overridden.context_window == 64000
 
 
-def test_default_priority_and_stale_user_preference_cleanup() -> None:
+def test_default_priority_and_unavailable_preference_requires_selection() -> None:
     settings = RuntimeModelSettings(
         service_config=EngineConfig(model="gateway/b"),
         auth_mode="current_user",
@@ -868,16 +868,9 @@ def test_default_priority_and_stale_user_preference_cleanup() -> None:
     )
 
     assert resolve_platform_default(settings, catalog) == ("gateway/c", "admin")
-    assert (
-        resolve_new_session_model(
-            settings,
-            catalog,
-            user_id="u1",
-            preferences=preferences,
-        )
-        == "gateway/c"
-    )
-    assert preferences.deleted == [("u1", "preferred_model")]
+    with pytest.raises(ValueError, match="当前不可用"):
+        resolve_new_session_model(settings, catalog, user_id="u1", preferences=preferences)
+    assert preferences.deleted == []
 
     preferences.value = "gateway/a"
     assert (
@@ -905,14 +898,8 @@ def test_incomplete_catalog_preserves_user_preference() -> None:
         ),
     )
 
-    resolved = resolve_new_session_model(
-        settings,
-        catalog,
-        user_id="u1",
-        preferences=preferences,
-    )
-
-    assert resolved == "gateway/fallback"
+    with pytest.raises(ValueError, match="暂时不可用"):
+        resolve_new_session_model(settings, catalog, user_id="u1", preferences=preferences)
     assert preferences.deleted == []
 
 
@@ -923,7 +910,7 @@ def test_catalog_stays_stale_until_refresh_succeeds(
         service_config=EngineConfig(
             model="auto", base_url="https://gateway.example/v1"
         ),
-        auth_mode="current_user",
+        auth_mode="fixed_key",
     )
     responses = iter(
         [
@@ -955,7 +942,7 @@ def test_catalog_backs_off_after_failed_refresh(
         service_config=EngineConfig(
             model="auto", base_url="https://gateway.example/v1"
         ),
-        auth_mode="current_user",
+        auth_mode="fixed_key",
     )
     responses = iter([ExtractedModels(ids=["gateway/a"]), None])
     attempts = []
@@ -986,7 +973,7 @@ def test_catalog_backs_off_after_failed_refresh(
 def test_catalog_backs_off_after_first_failed_probe(monkeypatch, refresh: str) -> None:
     settings = RuntimeModelSettings(
         service_config=EngineConfig(model="auto", base_url="https://gateway.example/v1"),
-        auth_mode="current_user",
+        auth_mode="fixed_key",
     )
     clock = [0.0]
     attempts = []
@@ -1041,7 +1028,8 @@ def test_validate_model_selection_uses_effective_catalog(
 
     assert deps.validate_model_selection(" gateway/chat ") == "gateway/chat"
     assert deps.resolve_session_model("gateway/chat") == "gateway/chat"
-    assert deps.resolve_session_model("gateway/removed") == "gateway/chat"
+    with pytest.raises(ValueError, match="重新选择"):
+        deps.resolve_session_model("gateway/removed")
     with pytest.raises(ValueError, match="当前不可用"):
         deps.validate_model_selection("anthropic/claude-opus-4.6:batch")
     with pytest.raises(ValueError, match="当前不可用"):
@@ -1064,7 +1052,7 @@ def test_validate_model_selection_uses_effective_catalog(
         deps.validate_model_selection("gateway/chat")
     with pytest.raises(ValueError) as exc_info:
         deps.resolve_session_model("gateway/chat")
-    assert str(exc_info.value) == "没有可用于文本对话的模型，请检查模型服务配置"
+    assert "重新选择" in str(exc_info.value)
 
 
 def test_validate_model_selection_applies_current_user_catalog_capabilities(
@@ -1636,7 +1624,7 @@ def test_new_session_refresh_applies_catalog_to_engine(user_db: UserDB) -> None:
     resolved = deps._resolve_engine_default_model(
         engine=engine,
         settings_store=SimpleNamespace(load_settings=lambda _startup: settings),
-        catalog_service=SimpleNamespace(get=lambda _settings: catalog),
+        catalog_service=SimpleNamespace(get=lambda _settings, **_kwargs: catalog),
         startup_config=EngineConfig(model="auto"),
         user_db=user_db,
         user_id="u1",
@@ -2382,3 +2370,29 @@ def test_engine_baseline_refreshes_on_apply_model_configs(
         EngineConfig(model="startup-default", supports_vision=False)
     )
     assert engine.resolve_model_profile("unknown-model").supports_vision is False
+
+
+def test_user_catalog_cannot_restore_revoked_models_from_overrides_or_stale_cache(monkeypatch):
+    settings = RuntimeModelSettings(
+        service_config=EngineConfig(model="premium", base_url="https://gateway.example/v1"),
+        auth_mode="current_user",
+        model_overrides=(RuntimeModelOverride("premium", custom=True),),
+    )
+    replies = {"alice": ExtractedModels(ids=["premium"]), "bob": ExtractedModels(ids=[])}
+    seen = []
+    def fetch(**kwargs):
+        seen.append(kwargs)
+        return replies[kwargs["api_key"]]
+    monkeypatch.setattr("blade_agent.server.model_catalog.fetch_model_capabilities", fetch)
+    service = ModelCatalogService()
+    assert service.get(settings, user_auth=("alice", {"X-User-ID": "alice"})).ids == ("premium",)
+    assert service.get(settings, user_auth=("bob", {"X-User-ID": "bob"})).ids == ()
+    replies["alice"] = None
+    failed = service.get(settings, user_auth=("alice", {"X-User-ID": "alice"}), force_refresh=True)
+    assert failed.ids == ()
+    assert failed.incomplete
+    replies["alice"] = ExtractedModels(ids=[])
+    revoked = service.get(settings, user_auth=("alice", {"X-User-ID": "alice"}), force_refresh=True)
+    assert revoked.ids == ()
+    assert not revoked.incomplete
+    assert all(item["force_refresh"] for item in seen)

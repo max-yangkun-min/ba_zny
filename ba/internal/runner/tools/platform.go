@@ -32,6 +32,9 @@ func (d *Dispatcher) platformRun(ctx context.Context, domain, tool string, args 
 	if err := platformtools.Validate(domain, tool, args); err != nil {
 		return toolError("平台工具参数无效: " + err.Error())
 	}
+	if domain == "media" {
+		return d.platformMedia(ctx, tool, args)
+	}
 	if domain == "code" {
 		return d.attachSkill(ctx, textArg(args, "skill_path"))
 	}

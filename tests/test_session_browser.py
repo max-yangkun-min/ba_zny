@@ -19,7 +19,10 @@ from blade_agent.host.sandbox.browser_state import (
 
 @pytest.fixture(autouse=True)
 def _offline_customization(monkeypatch):
-    from blade_agent.server import deps
+    from blade_agent.server import deps, capabilities
+    async def allowed(_user):
+        return {"status": "known", "capabilities": ["browser.use"]}
+    monkeypatch.setattr(capabilities, "get_user_capabilities", allowed)
     monkeypatch.setattr(deps, "get_customization_source", lambda: SimpleNamespace(values=lambda: {}))
 
 
@@ -743,3 +746,19 @@ async def test_internal_heal_checks_owner_before_reusing_warmup(monkeypatch):
     with pytest.raises(HTTPException):
         await internal_runner.heal_browser(lookup.model_copy(update={"user_id": "bob"}), engine=object())
     assert calls == [("s1", "alice"), "warmup", ("s1", "bob")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,code", [("known", 403), ("unknown", 503)])
+async def test_wake_denial_never_repairs_or_recreates_sandbox(monkeypatch, status, code):
+    from blade_agent.server import capabilities
+    from blade_agent.server.routes import session_browser as mod
+    async def snapshot(_user):
+        return {"status": status, "capabilities": []}
+    async def should_not_heal(*args):
+        pytest.fail("denied browser operation must not warm up the sandbox")
+    monkeypatch.setattr(capabilities, "get_user_capabilities", snapshot)
+    monkeypatch.setattr(mod, "get_engine", lambda: object())
+    monkeypatch.setattr(mod, "_get_owned_session", lambda *args: object())
+    monkeypatch.setattr(mod, "_self_heal_browserd", should_not_heal)
+    assert (await mod.wake_browser("owned", "user")).status_code == code

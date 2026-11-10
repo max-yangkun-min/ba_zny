@@ -159,3 +159,45 @@ def test_legacy_browserd_uses_existing_http_adapter(monkeypatch):
     sentinel = object()
     monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: sentinel)
     assert module._browserd_open(f"{module.BROWSERD}/health", timeout=1) is sentinel
+
+
+def test_platform_browser_reuse_rechecks_node_broker(unix_browserd):
+    """An existing Playwright/CDP connection cannot preserve a revoked allow."""
+    from datetime import datetime, timezone, timedelta
+    module, _, _, _, _ = unix_browserd
+    mode = [200]
+    calls = []
+
+    class Broker(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            calls.append((self.path, self.headers.get("X-Browserd-Token")))
+            self.send_response(mode[0])
+            self.end_headers()
+            self.wfile.write(json.dumps({"expires_at": (datetime.now(timezone.utc) + timedelta(seconds=20)).isoformat()}).encode())
+        def log_message(self, *args):
+            pass
+
+    address = str(Path(module.BROWSERD_SOCKET).with_name("browser-auth.sock"))
+    server = socketserver.UnixStreamServer(address, Broker)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    session = module.Session()
+    browser = SimpleNamespace(is_connected=lambda: True)
+    session._pw = object()
+    session._browser = browser
+    session._browser_endpoint = module.CDP_DEFAULT
+    try:
+        assert session.browser_for(module.CDP_DEFAULT) is browser
+        mode[0] = 403
+        with pytest.raises(module.ChromeError, match="未开通"):
+            session.browser_for(module.CDP_DEFAULT)
+        mode[0] = 503
+        with pytest.raises(module.ChromeError, match="暂时无法确认"):
+            session.browser_for(module.CDP_DEFAULT)
+        mode[0] = 200
+        assert session.browser_for(module.CDP_DEFAULT) is browser
+        assert calls == [("/prepare", "first-token")] * 4
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

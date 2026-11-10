@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -44,6 +46,11 @@ func (h *sessionBrowser) stream(w http.ResponseWriter, r *http.Request, lookup s
 	target, err := h.resolve(r.Context(), lookup.UserID)
 	upgrader := websocket.Upgrader{HandshakeTimeout: 10 * time.Second, CheckOrigin: func(*http.Request) bool { return true }}
 	if err != nil {
+		var probe *browserProbeError
+		if errors.As(err, &probe) && probe.status != 410 {
+			h.resolveFailure(w, err)
+			return
+		}
 		outcome := h.recover(r.Context(), lookup)
 		if !outcome.Healed {
 			if outcome.TimedOut {
@@ -69,13 +76,27 @@ func (h *sessionBrowser) stream(w http.ResponseWriter, r *http.Request, lookup s
 	connect := func(target browserTarget) (*websocket.Conn, error) {
 		address := browserStreamURL(target.base, r.URL) + url.Values{"session": {lookup.SessionID}}.Encode()
 		upstream, response, err := h.dialer.DialContext(r.Context(), address, target.headers)
+		var rejection []byte
 		if response != nil && response.Body != nil {
+			rejection, _ = io.ReadAll(io.LimitReader(response.Body, 4096))
 			response.Body.Close()
+		}
+		if response != nil && (strings.Contains(string(rejection), "browser_use_denied") || strings.Contains(string(rejection), "browser_authorization_unavailable") || strings.Contains(string(rejection), "browser_runtime_binding_unavailable")) {
+			return nil, &browserProbeError{response.StatusCode, "平台浏览器未开通或资格暂时无法确认，请稍后重试；无需重建沙盒"}
 		}
 		return upstream, err
 	}
 	upstream, err := connect(target)
 	if err != nil {
+		var probe *browserProbeError
+		if errors.As(err, &probe) {
+			code := 1013
+			if probe.status == 403 {
+				code = 1008
+			}
+			closeBrowserStream(client, code, probe.detail)
+			return
+		}
 		outcome := h.recover(r.Context(), lookup)
 		if outcome.TimedOut {
 			closeBrowserStream(client, 1013, browserHealPending)

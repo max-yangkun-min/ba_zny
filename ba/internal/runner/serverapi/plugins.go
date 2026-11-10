@@ -68,7 +68,11 @@ func (c *Client) installSessionTools(ctx context.Context, lookup Lookup, mode st
 func (c *Client) LazySources(ctx context.Context, lookup Lookup) ([]lazytools.Source, error) {
 	var sources []lazytools.Source
 	err := c.plugin(ctx, lookup, "catalog-context", "", "", nil, &sources)
-	return append(sources, platformSources(false)...), err
+	platform := capabilityPlatformSources(platformSources(true), c.capabilities(ctx, lookup))
+	for i := range platform {
+		platform[i].Tools = nil
+	}
+	return append(sources, platform...), err
 }
 
 func platformSources(schemas bool) []lazytools.Source {
@@ -91,7 +95,7 @@ func (c *Client) LazyTools(ctx context.Context, lookup Lookup, active map[string
 	if err := c.plugin(ctx, lookup, "search-catalog", "", "", nil, &sources); err != nil {
 		return nil, err
 	}
-	sources = append(sources, platformSources(true)...)
+	sources = append(sources, capabilityPlatformSources(platformSources(true), c.capabilities(ctx, lookup))...)
 	eager := lazytools.EagerNames(active)
 	for i := range sources {
 		for j := range sources[i].Tools {
@@ -210,4 +214,37 @@ func FilterPlatformSources(sources []lazytools.Source, disabled []string) []lazy
 		}
 	}
 	return out
+}
+
+func capabilityPlatformSources(sources []lazytools.Source, snapshot CapabilitySnapshot) []lazytools.Source {
+	has := func(key string) bool {
+		for _, value := range snapshot.Capabilities {
+			if value == key && snapshot.Status == "known" {
+				return true
+			}
+		}
+		return false
+	}
+	for i := range sources {
+		if sources[i].ID != "platform:media" {
+			continue
+		}
+		var tools []lazytools.Tool
+		for _, tool := range sources[i].Tools {
+			if tool.Tool == "platform:media/image_generate" && !has("image.generate") {
+				continue
+			}
+			if tool.Tool == "platform:media/video_submit" && !has("video.generate") {
+				continue
+			}
+			tools = append(tools, tool)
+		}
+		sources[i].Tools = tools
+		sources[i].Description += "。已有视频任务始终可由原owner查询；新生成须当前资格。"
+		if snapshot.Status != "known" {
+			sources[i].Description = "生成资格暂时无法确认；可查询原owner的已有图片/视频任务。" + sources[i].Description
+		}
+		sources[i].ToolsVersion = lazytools.DefinitionVersion(tools)
+	}
+	return sources
 }

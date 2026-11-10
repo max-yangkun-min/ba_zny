@@ -2,6 +2,7 @@
  * 模型目录与用户的模型偏好（默认模型、各模型的推理强度）。默认实现直接用 BladeClient 请求；
  * 内置 Web 用自己的 React Query 缓存覆盖（与设置页、启动期偏好共用一份），见 `RichInputServices`。
  */
+import { useEffect } from "react"
 import type { BladeClient } from "@blade-hq/agent-client"
 import { useBladeClient } from "../../context"
 import {
@@ -36,6 +37,10 @@ export function useClientModelCatalog(): InputModelCatalog {
     (client) => client.json("GET", "/api/config/models"),
     { staleMs: 0 },
   )
+  useEffect(() => {
+    const timer = setInterval(() => { void refetch() }, 30_000)
+    return () => clearInterval(timer)
+  }, [refetch])
   return {
     models: data?.models ?? EMPTY_MODELS,
     defaultModel: data?.default ?? "",
