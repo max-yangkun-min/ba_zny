@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import quote, urlencode
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from fastapi import File as FormFile
+from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
 from blade_agent.server.auth import AuthenticatedUser
@@ -18,6 +19,7 @@ router = APIRouter(tags=["registry"])
 
 _TIMEOUT_SECONDS = 10
 _UPLOAD_TIMEOUT_SECONDS = 120
+_A2A_TIMEOUT_SECONDS = 28
 
 
 async def _registry_token(auth: AuthenticatedUser) -> str | None:
@@ -30,13 +32,16 @@ async def _registry_token(auth: AuthenticatedUser) -> str | None:
     )
 
 
-async def _proxy(target: str, *, registry_token: str | None = None) -> Any:
+async def _proxy(
+    target: str, *, registry_token: str | None = None, body: dict[str, Any] | None = None,
+    timeout_seconds: int = _TIMEOUT_SECONDS,
+) -> Any:
     registry_url = normalized_registry_url()
     if not registry_enabled(registry_url):
         raise HTTPException(503, "skill registry disabled")
 
     upstream_url = f"{registry_url}/api/{target}"
-    timeout = httpx.Timeout(_TIMEOUT_SECONDS)
+    timeout = httpx.Timeout(timeout_seconds)
 
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
@@ -45,7 +50,10 @@ async def _proxy(target: str, *, registry_token: str | None = None) -> Any:
                 if registry_token
                 else None
             )
-            resp = await client.get(upstream_url, headers=headers)
+            if body is None:
+                resp = await client.get(upstream_url, headers=headers)
+            else:
+                resp = await client.post(upstream_url, headers=headers, json=body)
             try:
                 resp.raise_for_status()
             except httpx.HTTPStatusError as exc:
@@ -126,6 +134,26 @@ async def list_skill_orgs(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     return await _proxy("skills/orgs", registry_token=await _registry_token(auth))
+
+
+class A2AMessageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
+
+
+@router.post("/api/registry/resources/{resource_id}/a2a/message")
+async def send_a2a_message(
+    resource_id: int,
+    request: A2AMessageRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    return await _proxy(
+        f"resources/{resource_id}/a2a/message",
+        registry_token=await _registry_token(auth),
+        body=request.model_dump(),
+        timeout_seconds=_A2A_TIMEOUT_SECONDS,
+    )
 
 
 @router.post("/api-registry/solutions/{org}/{solution_name}")

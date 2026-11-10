@@ -42,9 +42,11 @@ blade resource list --type datasource          # 肉眼好挑
 
 > **`--type` 取值**：`datasource | tool | agent`
 
-### 第 2 步：取明文配置
+### 第 2 步：查看资源类型
 
-拿到 id 后，**用 `--reveal --json`** 拉完整 config：
+先用 `blade resource get <id> --json` 查看 `type/subtype/driver`。对 `agent/a2a`，使用内置 `call-a2a-agent` Skill，凭证由 BH 使用。
+
+其他资源按对应命令的需要读取配置。需要凭证时用 `--reveal --json`：
 
 ```bash
 blade resource get <id> --reveal --json
@@ -79,6 +81,7 @@ blade resource get <id> --reveal --json --jq '.config.password' # 密字段才 -
 | `datasource` | `mq` | `rabbitmq` | `rabbitmq.md` |
 | `datasource` | `mq` | `rocketmq` | `rocketmq.md` |
 | `agent` | `dify` | — | `dify-agent.md` |
+| `agent` | `a2a` | — | `../call-a2a-agent/SKILL.md` |
 | `tool` | `http` | — | 直接执行（见下方 "Tool 类直接执行"） |
 | `tool` | `mcp` | — | 直接执行（见下方 "Tool 类直接执行"） |
 

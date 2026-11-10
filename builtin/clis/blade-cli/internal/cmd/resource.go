@@ -60,7 +60,7 @@ func isSecretKey(k string) bool { return secretKeyRegex.MatchString(k) }
 func newResourceCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "resource",
-		Short: "用户资源：列举、获取（datasource / tool / agent）",
+		Short: "用户资源：列举、获取及调用 A2A 智能体",
 		Long: `查询用户在 skill_registry 上配置好的资源（数据源、工具、agent 等）。
 
 典型用法：
@@ -68,13 +68,57 @@ func newResourceCmd() *cobra.Command {
   blade resource list --type datasource           # 只看数据源
   blade resource get 12                           # 取详情，secrets 默认遮显
   blade resource get 12 --reveal                  # 显示 secret 明文
-  blade resource get 12 --json --jq '.config'     # 进 agent context 只塞 config`,
+  blade resource get 12 --json --jq '.config'     # 进 agent context 只塞 config
+  blade resource invoke 12 --message '请检查这段通知' # 调用已保存的 A2A 智能体`,
 	}
 	c.AddCommand(newResourceListCmd())
 	c.AddCommand(newResourceGetCmd())
+	c.AddCommand(newResourceInvokeCmd())
 	return c
 }
 
+type resourceInvokeResult struct {
+	OK      bool   `json:"ok"`
+	Level   string `json:"level"`
+	Message string `json:"message"`
+	Reply   string `json:"reply"`
+}
+
+func newResourceInvokeCmd() *cobra.Command {
+	var message string
+	c := &cobra.Command{
+		Use:   "invoke <id>",
+		Short: "向已保存的 A2A 智能体发送消息",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := strconv.ParseInt(args[0], 10, 64)
+			if err != nil || id <= 0 {
+				return fmt.Errorf("resource id must be a positive integer")
+			}
+			message := strings.TrimSpace(message)
+			if message == "" {
+				return fmt.Errorf("--message cannot be empty")
+			}
+			cli, err := newClient()
+			if err != nil {
+				return err
+			}
+			var result resourceInvokeResult
+			path := fmt.Sprintf("/api/registry/resources/%d/a2a/message", id)
+			if err := cli.Post(path, map[string]string{"message": message}, &result); err != nil {
+				return err
+			}
+			return format.Render(cmd.OutOrStdout(), currentFormatOptions(), result, func(_ any) string {
+				if result.Reply == "" {
+					return result.Message + "\n"
+				}
+				return result.Message + "\n\n" + result.Reply + "\n"
+			})
+		},
+	}
+	c.Flags().StringVar(&message, "message", "", "发送给智能体的文本任务")
+	return c
+}
 
 func newResourceListCmd() *cobra.Command {
 	var (
@@ -129,7 +173,6 @@ func newResourceListCmd() *cobra.Command {
 	c.Flags().BoolVar(&reveal, "reveal", false, "返回 secret 明文（默认 mask，--json / --jq 输出也不含 secret）")
 	return c
 }
-
 
 func newResourceGetCmd() *cobra.Command {
 	var reveal bool
@@ -217,7 +260,6 @@ func maskSecretsInValue(v any) {
 		}
 	}
 }
-
 
 func renderResourceList(data any) string {
 	resp, ok := data.(resourceListResp)
