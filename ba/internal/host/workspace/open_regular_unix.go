@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/fsopen"
 	"golang.org/x/sys/unix"
 )
 
@@ -52,11 +53,13 @@ func openRegularNoFollow(root, path string, pins ...*PinnedRoot) (*os.File, erro
 			_ = current.Close()
 			return nil, err
 		}
-		componentFlags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK
+		var next int
+		var openErr error
 		if i < len(parts)-1 {
-			componentFlags |= unix.O_DIRECTORY
+			next, openErr = unix.Openat(int(current.Fd()), part, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_DIRECTORY, 0)
+		} else {
+			next, openErr = fsopen.OpenatRegular(int(current.Fd()), part)
 		}
-		next, openErr := unix.Openat(int(current.Fd()), part, componentFlags, 0)
 		_ = current.Close()
 		if openErr != nil {
 			return nil, mapOpenError(openErr)

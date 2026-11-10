@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/fsopen"
 	"golang.org/x/sys/unix"
 )
 
@@ -22,13 +23,13 @@ func openHistoryNoFollow(root, relative string) (*os.File, error) {
 	}
 	parts := strings.Split(clean, string(filepath.Separator))
 	for i, part := range parts {
-		flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+		var next int
+		var openErr error
 		if i < len(parts)-1 {
-			flags |= unix.O_DIRECTORY
+			next, openErr = unix.Openat(fd, part, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_DIRECTORY, 0)
 		} else {
-			flags |= unix.O_NONBLOCK
+			next, openErr = fsopen.OpenatRegular(fd, part)
 		}
-		next, openErr := unix.Openat(fd, part, flags, 0)
 		_ = unix.Close(fd)
 		if openErr != nil {
 			if errors.Is(openErr, unix.ELOOP) {

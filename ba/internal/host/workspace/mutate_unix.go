@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/fsopen"
 	"golang.org/x/sys/unix"
 )
 
@@ -948,7 +949,7 @@ func copyMutationEntry(sourceParent *os.File, sourceName string, destinationPare
 	if typeID != uint32(unix.S_IFREG) {
 		return ErrUnsupported
 	}
-	sourceFD, err := unix.Openat(int(sourceParent.Fd()), sourceName, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	sourceFD, err := fsopen.OpenatRegular(int(sourceParent.Fd()), sourceName)
 	if err != nil {
 		return mapMutationOpenError(err, false)
 	}
