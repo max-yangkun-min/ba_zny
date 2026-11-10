@@ -68,6 +68,74 @@ func pendingQueueRuns(t *testing.T, q runner.Redis) []runner.RunRequest {
 	return runs
 }
 
+func TestPausedQueueDispatchDoesNotDecodePendingPayloads(t *testing.T) {
+	d, _ := dispatchFixture(t)
+	ctx := context.Background()
+	request := "pending-request"
+	if _, err := d.business.store.Enqueue(ctx, "s1", "pending", &request, json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.business.store.Pause(ctx, "s1", true, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	// A poison payload makes an accidental full snapshot observable without
+	// timing assertions or a huge fixture. Public snapshots still decode it.
+	if _, err := d.business.store.DB.Exec(`UPDATE prepared_chat_requests SET payload='invalid-json'`); err != nil {
+		t.Fatal(err)
+	}
+	d.business.broadcast = func(context.Context, string, string, any) error {
+		t.Fatal("unchanged paused queue was broadcast")
+		return nil
+	}
+	var active sync.Map
+	if err := d.dispatch(ctx, "s1", &active); err != nil {
+		t.Fatal(err)
+	}
+	if len(pendingQueueRuns(t, d.queue)) != 0 {
+		t.Fatal("paused queue started a run")
+	}
+	if _, err := d.business.store.Snapshot(ctx, "s1"); err == nil {
+		t.Fatal("public snapshot stopped decoding pending payloads")
+	}
+}
+
+func TestPausedQueueDispatchStillSettlesCompletedClaim(t *testing.T) {
+	d, _ := dispatchFixture(t)
+	ctx := context.Background()
+	if _, err := d.business.store.Enqueue(ctx, "s1", "claimed", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := d.business.store.Claim(ctx, "s1")
+	if err != nil || claim == nil {
+		t.Fatalf("claim: %+v %v", claim, err)
+	}
+	if _, err := d.business.store.Enqueue(ctx, "s1", "next", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.business.store.Pause(ctx, "s1", true, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	end, err := sessions.RunEndEntry(*claim.ExecutionID, sessions.RunOutcome{Status: "completed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.history = func(context.Context, string) (sessions.History, error) {
+		return sessions.HistoryFromEntries([]sessions.Entry{end}), nil
+	}
+	var active sync.Map
+	if err := d.dispatch(ctx, "s1", &active); err != nil {
+		t.Fatal(err)
+	}
+	item, err := d.business.store.Item(ctx, "s1", claim.ID)
+	if err != nil || item.Status != chatqueue.Consumed {
+		t.Fatalf("paused claim was not settled: %+v %v", item, err)
+	}
+	snapshot, err := d.business.store.Snapshot(ctx, "s1")
+	if err != nil || !snapshot.Paused || len(snapshot.Items) != 1 || len(pendingQueueRuns(t, d.queue)) != 0 {
+		t.Fatalf("paused queue advanced: %+v %v", snapshot, err)
+	}
+}
+
 func TestQueueDispatchRestartReusesRunAndReceiptUntilTerminal(t *testing.T) {
 	d, writes := dispatchFixture(t)
 	ctx := context.Background()

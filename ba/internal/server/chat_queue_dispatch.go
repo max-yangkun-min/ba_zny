@@ -88,13 +88,20 @@ func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync
 	if err != nil {
 		return err
 	}
-	snapshot, err := q.store.Snapshot(ctx, sid)
+	snapshot, err := q.store.State(ctx, sid)
 	if err != nil {
 		return err
 	}
 	initialRevision := snapshot.Revision
 	if !snapshot.Paused && state.Status == "running" && state.Source == "runner" && state.RunID != "" {
-		for _, item := range snapshot.Items {
+		pending, err := q.store.Snapshot(ctx, sid)
+		if err != nil {
+			return err
+		}
+		for _, item := range pending.Items {
+			if pending.Paused {
+				break
+			}
 			if item.Status != chatqueue.Pending || item.RequestID == nil {
 				continue
 			}
@@ -185,7 +192,7 @@ func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync
 		}
 		d.sent.Store(key, item.Version)
 	}
-	snapshot, err = q.store.Snapshot(ctx, sid)
+	snapshot, err = q.store.State(ctx, sid)
 	if err != nil {
 		return err
 	}
@@ -201,7 +208,7 @@ func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync
 	}
 	key := queueAttemptKey{sid, item.ID}
 	active.Store(key, true)
-	latest, err := q.store.Snapshot(ctx, sid)
+	latest, err := q.store.State(ctx, sid)
 	if err != nil {
 		return err
 	}
@@ -367,12 +374,12 @@ func (d *queueDispatcher) run(ctx context.Context) error {
 }
 
 func (d *queueDispatcher) broadcastAfter(ctx context.Context, sid string, revision int64) error {
-	snapshot, err := d.business.store.Snapshot(ctx, sid)
+	snapshot, err := d.business.store.State(ctx, sid)
 	if err != nil {
 		return err
 	}
 	if snapshot.Revision != revision && d.business.broadcast != nil {
-		return d.business.broadcast(ctx, "chat:queue:updated", sid, snapshot)
+		return d.broadcast(ctx, sid)
 	}
 	return nil
 }

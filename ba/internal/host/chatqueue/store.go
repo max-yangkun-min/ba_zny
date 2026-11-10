@@ -48,6 +48,23 @@ type Snapshot struct {
 	Items       []Item  `json:"items"`
 }
 
+// State is the queue header used by background scheduling. Reading it must
+// not decode every pending message just to check whether the queue changed.
+type State struct {
+	Revision    int64
+	Paused      bool
+	PauseReason *string
+}
+
+func (s Store) State(ctx context.Context, sid string) (State, error) {
+	var state State
+	err := s.DB.QueryRowContext(ctx, s.query("SELECT revision,paused,pause_reason FROM session_message_queues WHERE session_id=?"), sid).Scan(&state.Revision, &state.Paused, &state.PauseReason)
+	if errors.Is(err, sql.ErrNoRows) {
+		return state, nil
+	}
+	return state, err
+}
+
 type Receipt struct {
 	Status      string          `json:"status"`
 	RequestID   string          `json:"request_id"`
