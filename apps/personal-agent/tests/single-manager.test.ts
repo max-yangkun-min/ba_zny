@@ -132,3 +132,57 @@ test('不同既有活动的后台回执不合并，后续发布和委派保留�
     }
   } finally { s.close(); }
 });
+
+
+test('同活动合并回执不覆盖实际执行终态，列表详情及重新读取一致', () => {
+  const s = setup();
+  try {
+    const main = s.store.main('alice');
+    const user = s.store.command('alice', main.id, 'user', { content: '运行中追加后的工作' });
+    const activityId = s.store.ledger.run(user)!.activity_id;
+    s.store.run("UPDATE activity_runs SET status='completed',execution_id='user-execution' WHERE command_id=?", user);
+    const receipt = s.store.command('alice', main.id, 'result', { activityId, content: '计算完成' });
+    const duplicate = s.store.command('alice', main.id, 'result', { activityId, content: '文件读取完成' });
+    mergeBackgroundInputs(s.store, main.id);
+    assert.equal(s.store.ledger.run(duplicate)!.status, 'merged');
+    const check = (status: string) => {
+      assert.equal(s.store.ledger.activity('alice', activityId)!.status, status);
+      assert.equal(s.store.ledger.summaries('alice').find(item => item.id === activityId)!.status, status);
+      assert.equal(s.store.ledger.directory('alice').items.find(item => item.id === activityId)!.status, status);
+      const reopened = new Store(s.dir, s.config);
+      try { assert.equal(reopened.ledger.activity('alice', activityId)!.status, status); }
+      finally { reopened.close(); }
+    };
+    check('running'); // A queued surviving receipt is not a successful result yet.
+    s.store.ledger.prepare(receipt, 'receipt-request');
+    s.store.ledger.consume(receipt, 'receipt-execution');
+    for (const [runtimeStatus, workStatus] of [['completed', 'succeeded'], ['failed', 'failed'], ['interrupted', 'stopped']] as const) {
+      s.store.ledger.finish(receipt, 'receipt-execution', [{ kind: 'run_end', run_id: 'receipt-execution', status: runtimeStatus }]);
+      check(workStatus);
+    }
+    s.store.run("UPDATE activity_runs SET status='merged' WHERE activity_id=?", activityId);
+    check('stopped'); // A batch placeholder alone cannot manufacture a successful execution.
+  } finally { s.close(); }
+});
+
+
+test('合并的执行指令不覆盖任务详情中已完成的实际指令', () => {
+  const s = setup();
+  try {
+    const main = s.store.main('alice');
+    const user = s.store.command('alice', main.id, 'user', { content: '读取原文件' });
+    const activityId = s.store.ledger.run(user)!.activity_id;
+    const task = s.store.ledger.source.run({ activityId, commandId: user }, () =>
+      s.engine.delegation.delegate('alice', { title: '读取文件', instruction: '读取原文件' }));
+    const worker = s.store.all<{ id: string }>('SELECT id FROM conversations WHERE task_id=?', task.id)[0];
+    const first = s.store.get<{ id: string }>("SELECT id FROM commands WHERE conversation_id=? AND kind='instruction'", worker.id)!;
+    const merged = s.store.command('alice', worker.id, 'instruction', { activityId, content: '核对文件大小' });
+    mergeBackgroundInputs(s.store, worker.id);
+    assert.equal(s.store.ledger.run(merged)!.status, 'merged');
+    assert.equal(s.store.ledger.tasks('alice', activityId)[0].status, 'running');
+    s.store.ledger.prepare(first.id, 'worker-request');
+    s.store.ledger.consume(first.id, 'worker-execution');
+    s.store.ledger.finish(first.id, 'worker-execution', [{ kind: 'run_end', run_id: 'worker-execution', status: 'completed' }]);
+    assert.equal(s.store.ledger.tasks('alice', activityId)[0].status, 'succeeded');
+  } finally { s.close(); }
+});

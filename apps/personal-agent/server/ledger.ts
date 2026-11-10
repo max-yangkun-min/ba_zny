@@ -123,9 +123,14 @@ export class Ledger {
   private runs(owner: string, activityId: string) {
     return this.store.all<Run & { delivery_status: string }>('SELECT r.*,c.status AS delivery_status FROM activity_runs r LEFT JOIN commands c ON c.id=r.command_id WHERE r.owner=? AND r.activity_id=? ORDER BY r.rowid', owner, activityId).map(r => ['cancelled','failed'].includes(r.delivery_status) ? { ...r, status: r.delivery_status === 'failed' ? 'failed' : 'interrupted', reported: 1 } : r);
   }
+  private lastRun(runs: Run[]) {
+    // Merged commands have no execution: their result is settled by the surviving input.
+    const executed = runs.filter(r => r.status !== 'merged');
+    return executed.filter(r => !r.task_id).at(-1) ?? executed.at(-1);
+  }
   private status(runs: Run[]): TaskStatus {
     if (runs.some(r => active.has(r.status) || r.status === 'waiting_for_input' || !!r.task_id && !r.reported)) return runs.some(r => r.status === 'waiting_for_input') ? 'waiting' : 'running';
-    const last = runs.filter(r => !r.task_id).at(-1) ?? runs.at(-1);
+    const last = this.lastRun(runs);
     return last?.status === 'completed' ? 'succeeded' : last?.status === 'failed' ? 'failed' : 'stopped';
   }
   activity(owner: string, id: string): WorkActivity | undefined {
@@ -141,8 +146,8 @@ export class Ledger {
     return activity.taskIds.flatMap(taskId => {
       const task = this.store.task(owner, taskId); if (!task) return [];
       const runs = this.store.all<Run & { payload: string }>('SELECT r.*,c.payload FROM activity_runs r JOIN commands c ON c.id=r.command_id WHERE r.owner=? AND r.activity_id=? AND r.task_id=? ORDER BY r.rowid', owner, activityId, taskId);
-      const last = runs.at(-1)!;
-      const status: TaskStatus = runs.some(r => active.has(r.status)) ? 'running' : last.status === 'waiting_for_input' ? 'waiting' : last.status === 'completed' ? 'succeeded' : last.status === 'failed' ? 'failed' : 'stopped';
+      const last = this.lastRun(runs);
+      const status: TaskStatus = runs.some(r => active.has(r.status)) ? 'running' : last?.status === 'waiting_for_input' ? 'waiting' : last?.status === 'completed' ? 'succeeded' : last?.status === 'failed' ? 'failed' : 'stopped';
       return [{ ...task, status, instruction: runs.map(r => String(JSON.parse(r.payload).content ?? '')).join('\n\n') }];
     });
   }
