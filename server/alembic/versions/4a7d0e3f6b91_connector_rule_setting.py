@@ -9,6 +9,12 @@ depends_on = None
 
 
 def upgrade() -> None:
+    connection = op.get_bind()
+    # Unversioned SQLite is normalized with current ORM metadata before it is
+    # stamped at the legacy baseline. Preserve the table (and rule values) that
+    # bootstrap already created; versioned PostgreSQL still creates it normally.
+    if connection.dialect.name == "sqlite" and sa.inspect(connection).has_table("connector_rule_setting"):
+        return
     op.create_table(
         "connector_rule_setting",
         sa.Column("org_id", sa.Text(), nullable=False),

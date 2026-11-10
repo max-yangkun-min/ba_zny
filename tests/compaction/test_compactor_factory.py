@@ -84,7 +84,7 @@ def _wire(binary, provider, *, reject=False):
 def test_compaction_wire_preserves_resolved_thinking_and_profile(query_provider, wire_binary, dialect, enabled, expected, token_field):
     profile = LLMProfile(model="target-model", enable_thinking=True, reasoning_level="low",
                          thinking_request_format=dialect, model_capabilities_resolved=True,
-                         context_window=64, context_window_source="configured", max_tokens=321,
+                         context_window=128000, context_window_source="configured", max_tokens=321,
                          temperature=0.4, top_p=0.8)
     provider = query_provider(profile, enabled)
     result = _wire(wire_binary, provider)

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
@@ -105,8 +106,18 @@ func TestManualPublicStopFixture(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	// Public stop reads claimed queue inputs before the active maintenance run.
+	if _, err = c.DB.Exec(`CREATE TABLE queued_chat_messages(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,client_request_id TEXT,position INTEGER NOT NULL,content TEXT NOT NULL,version INTEGER NOT NULL,status TEXT NOT NULL,target_run_id TEXT,execution_id TEXT,error TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,UNIQUE(session_id,client_request_id))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.DB.Exec(`CREATE TABLE prepared_chat_requests(session_id TEXT NOT NULL,client_request_id TEXT NOT NULL,item_id TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(session_id,client_request_id))`); err != nil {
+		t.Fatal(err)
+	}
 	mux := http.NewServeMux()
 	registerRunnerStateHandler(mux, c.Workspace, testRootMetadataReader(c.Workspace), c.DB, false)
+	(&chatRuntime{business: queueBusiness{store: chatqueue.Store{DB: c.DB}, workspace: c.Workspace, control: func(ctx context.Context, sid string) (runnerControlState, error) {
+		return readRunnerControlState(ctx, c.Workspace, testRootMetadataReader(c.Workspace), c.DB, false, runnerStateRequest{SessionID: sid})
+	}}, queue: writes.Queue}).registerInternal(mux)
 	api := httptest.NewServer(runnerServiceAuth([]byte("kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"), mux))
 	defer api.Close()
 	data, _ := json.Marshal(map[string]string{"url": api.URL, "redis": writes.Queue.Client.(*redis.Client).Options().Addr})
@@ -126,14 +137,27 @@ func TestManualPublicStopFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	aborted, ended := 0, 0
-	for _, record := range records {
-		if record["kind"] == "run_end" {
-			ended++
-			if record["status"] != "interrupted" || record["compaction_run"] != true {
-				t.Fatalf("end=%v", record)
-			}
+	// Stream records own notifications; terminal fields belong to durable history.
+	history, err := sessions.ReadRootMetadataAt(c.Workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := 0
+	for _, entry := range history.Entries {
+		if entry.Kind != "run_end" {
+			continue
 		}
+		ended++
+		var status string
+		var compactionRun bool
+		_ = json.Unmarshal(entry.Extra["status"], &status)
+		_ = json.Unmarshal(entry.Extra["compaction_run"], &compactionRun)
+		if status != "interrupted" || !compactionRun {
+			t.Fatalf("end=%v", entry)
+		}
+	}
+	aborted := 0
+	for _, record := range records {
 		for _, event := range record["events"].([]map[string]any) {
 			if event["type"] == "chat:start" || event["type"] == "chat:end" {
 				t.Fatal("manual stop changed business lifecycle")

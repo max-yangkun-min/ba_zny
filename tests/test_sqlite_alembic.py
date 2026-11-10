@@ -474,3 +474,35 @@ def test_percent_encoded_database_url_survives_both_config_paths(monkeypatch):
     other_url = "dm+dmPython://user:p%25ss@localhost/db"
     db._run_alembic_upgrade(other_url)
     assert captured == [other_url]
+
+
+@pytest.mark.parametrize("existing_rules", [False, True], ids=["missing-rules", "saved-rules"])
+def test_single_process_legacy_upgrade_preserves_connector_rules_and_payloads(tmp_path, existing_rules):
+    path = tmp_path / "legacy-rules.db"
+    _legacy(path)
+    with sqlite3.connect(path) as connection:
+        if existing_rules:
+            connection.execute(
+                "INSERT INTO connector_rule_setting VALUES('org','user','connector','group','ask')"
+            )
+        else:
+            connection.execute("DROP TABLE connector_rule_setting")
+    db.get_sessionmaker(path)
+    _assert_no_drift(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == (db.sqlite_target_revision(),)
+        assert connection.execute("SELECT comment FROM payload_annotations").fetchall() == [("user note",)]
+        assert connection.execute("SELECT id FROM llm_payloads").fetchall() == [("p1",)]
+        assert connection.execute("SELECT value FROM connector_rule_setting").fetchall() == ([("ask",)] if existing_rules else [])
+        assert [(row[1], row[5]) for row in connection.execute("PRAGMA table_info(connector_rule_setting)") if row[5]] == [
+            ("org_id", 1), ("owner_id", 2), ("connector_id", 3), ("group_id", 4),
+        ]
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute("INSERT INTO connector_rule_setting VALUES('org','user','connector','invalid','invalid')")
+        if existing_rules:
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute("INSERT INTO connector_rule_setting VALUES('org','user','connector','group','off')")
+    before = _snapshot(path)
+    db.dispose_all()
+    db.get_sessionmaker(path)
+    assert _snapshot(path) == before, "reopening an upgraded database preserves rows and schema"
