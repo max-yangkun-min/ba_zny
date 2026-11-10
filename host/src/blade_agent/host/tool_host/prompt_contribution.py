@@ -37,7 +37,7 @@ def build_tool_guidance(tools: Sequence[ToolSpec | dict[str, Any]]) -> str:
     llm_visible_names: set[str] = set()
     lines = [
         "<tool-guidance>",
-        "- 只在真正需要信息或执行动作时调用工具",
+        "- 按需调用工具，避免无关查询；按角色约定发布用户可见消息也是必要动作，不因答案已知而省略",
         "- 如果一个工具足够，就不要连续试探多个等价工具",
         (
             "- 对用于表达调用意图的 `description` 字段"
