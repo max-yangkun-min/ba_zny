@@ -594,12 +594,44 @@ func newSnapshotProjectionStore(snapshot HistorySnapshot, includeContext bool) (
 			snapshot.Subagents[key][i] = displayHistoryEntry(entry)
 		}
 	}
-	raw := snapshot.NewProjectionStore().WithContextAccess(includeContext)
-	primary, err := raw.Entries(&snapshot.ActiveBranch)
+	raw := ProjectionStore{snapshot: snapshot, includeContext: includeContext}
+	// Decode a root node once for both the selected branch and the complete
+	// history. The store methods still clone maps before handing them to a
+	// builder, so request-local reuse never grants a reducer shared ownership.
+	type decodedEntry struct {
+		entry sessions.Entry
+		value map[string]any
+	}
+	decoded := make(map[string]decodedEntry, len(snapshot.Entries))
+	decode := func(entries []sessions.Entry) ([]map[string]any, error) {
+		values := make([]map[string]any, 0, len(entries))
+		for _, entry := range entries {
+			cached, ok := decoded[entry.ID]
+			if !ok || entry.ID == "" || !reflect.DeepEqual(cached.entry, entry) {
+				value, err := entryMap(entry)
+				if err != nil {
+					return nil, err
+				}
+				redactContext(value, includeContext)
+				cached = decodedEntry{entry: entry, value: value}
+				if entry.ID != "" {
+					decoded[entry.ID] = cached
+				}
+			}
+			values = append(values, cached.value)
+		}
+		return values, nil
+	}
+	if _, err := branchEntries(snapshot.Entries, snapshot.ActiveBranch); err != nil {
+		return snapshotProjectionInput{}, err
+	}
+	history := sessions.HistoryFromEntries(snapshot.Entries)
+	history.ActiveBranch = snapshot.ActiveBranch
+	primary, err := decode(sessions.AnswerBranchEntries(history))
 	if err != nil {
 		return snapshotProjectionInput{}, err
 	}
-	all, err := raw.AllEntries()
+	all, err := decode(snapshot.allNodeEntries())
 	if err != nil {
 		return snapshotProjectionInput{}, err
 	}

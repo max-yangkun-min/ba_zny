@@ -30,7 +30,7 @@ type RunnerLogReader struct {
 	trailingChildren bool
 }
 
-// Read returns complete durable records, with one group of derived events per
+// Read returns durable replay envelopes, with one group of derived events per
 // log_seq. The incremental file reader detects atomic replacement and never
 // migrates images or modifies the log. Full projections use the REST reducer;
 // unchanged polls only read bytes appended since the previous poll.
@@ -109,10 +109,20 @@ func (r *RunnerLogReader) Refresh() (bool, error) {
 type readerScope struct{ context, status bool }
 type durableProjection struct {
 	reducer                     *projections.HistoryReducer
-	records                     []map[string]any
+	records                     []durableRecord
 	processed                   int
 	manualRuns, manualTerminals map[string]bool
 	activeManualRun             string
+}
+
+// A replay envelope owns only cursor metadata and derived events. The stream
+// actor never delivers raw message/tool bodies; those remain in r.entries for
+// branch rebuilds and recovery instead of being retained again in each scope.
+type durableRecord struct {
+	kind   string
+	epoch  any
+	logSeq uint64
+	events []map[string]any
 }
 
 func (r *RunnerLogReader) ReadCached(ctx context.Context, after uint64) ([]map[string]any, error) {
@@ -133,17 +143,17 @@ func (r *RunnerLogReader) ReadCached(ctx context.Context, after uint64) ([]map[s
 		delete(r.projections, scope)
 		return nil, err
 	}
-	first := sort.Search(len(p.records), func(i int) bool { return p.records[i]["log_seq"].(uint64) > after })
+	first := sort.Search(len(p.records), func(i int) bool { return p.records[i].logSeq > after })
 	pending := make([]map[string]any, 0, len(p.records)-first)
 	snapshots := map[string]projections.TurnProjection{}
 	snapshotRecord := map[string]int{}
 	for _, record := range p.records[first:] {
-		copy := make(map[string]any, len(record))
-		for k, v := range record {
-			copy[k] = v
+		copy := map[string]any{"kind": record.kind, "log_seq": record.logSeq}
+		if record.kind == "truncate" {
+			copy["epoch"] = record.epoch
 		}
 		events := []map[string]any{}
-		for _, event := range record["events"].([]map[string]any) {
+		for _, event := range record.events {
 			if event["type"] == "turn:snapshot" {
 				turn := event["payload"].(map[string]any)["turn"].(projections.TurnProjection)
 				snapshots[turn.TurnID] = turn
@@ -221,7 +231,7 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 	notification := func(kind string, payload map[string]any) map[string]any {
 		return map[string]any{"type": "log:notification", "payload": map[string]any{"event": map[string]any{"type": kind, "payload": payload}}}
 	}
-	records := []map[string]any{}
+	records := []durableRecord{}
 	nodes, annotations := []map[string]any{}, []map[string]any{}
 	visibleIDs := map[string]bool{}
 	initial := p.processed == 0
@@ -266,6 +276,12 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		}
 	}
 	for _, entry := range entries {
+		// Status subscribers advance through messages without displaying their
+		// bodies or message-derived workspace/artifact notifications.
+		if r.StatusOnly && entry.Kind == "message" {
+			records = append(records, durableRecord{kind: entry.Kind, logSeq: entry.LogSeq})
+			continue
+		}
 		raw, err := displayHistoryEntry(entry).MarshalJSON()
 		if err != nil {
 			return err
@@ -275,10 +291,12 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 			return err
 		}
 		var reducerRecord map[string]any
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		decoder.UseNumber()
-		if err = decoder.Decode(&reducerRecord); err != nil {
-			return err
+		if !initial && !r.StatusOnly {
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.UseNumber()
+			if err = decoder.Decode(&reducerRecord); err != nil {
+				return err
+			}
 		}
 		record["log_seq"] = entry.LogSeq
 		var control map[string]any
@@ -364,10 +382,15 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		if control != nil {
 			events = append(events, control)
 		}
-		record["events"] = events
-		redactContext(record, r.IncludeContext)
 		redactContext(reducerRecord, r.IncludeContext)
-		records = append(records, record)
+		envelope := durableRecord{kind: entry.Kind, logSeq: entry.LogSeq, events: events}
+		if entry.Kind == "truncate" {
+			envelope.epoch = record["epoch"]
+		}
+		records = append(records, envelope)
+		if reducerRecord == nil {
+			continue
+		}
 		if sessions.IsDetachedAnnotation(entry.Kind) {
 			annotations = append(annotations, reducerRecord)
 		} else {
@@ -391,8 +414,8 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 			// starts from log_seq 0 and receives every record, so no record
 			// is skipped on the way.
 			byID := make(map[string]int, len(records))
-			for i, record := range records {
-				if id, _ := record["id"].(string); id != "" {
+			for i, entry := range entries {
+				if id := entry.ID; id != "" {
 					byID[id] = i
 				}
 			}
@@ -406,14 +429,14 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 				attached[index] = append(attached[index], event)
 			}
 			for index, events := range attached {
-				records[index]["events"] = append(events, records[index]["events"].([]map[string]any)...)
+				records[index].events = append(events, records[index].events...)
 			}
 		} else {
 			// A live batch may hold both a turn and the tool result that
 			// changes it. Ride on the last record so a client resuming
 			// anywhere inside the batch still receives the final state.
-			last := records[len(records)-1]
-			last["events"] = append(events, last["events"].([]map[string]any)...)
+			last := &records[len(records)-1]
+			last.events = append(events, last.events...)
 		}
 	}
 	p.records = append(p.records, records...)
