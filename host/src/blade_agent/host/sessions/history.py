@@ -83,6 +83,39 @@ def history_content_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def read_session_header(path: Path) -> dict[str, Any] | None:
+    """Read config without retaining history or waiting for the history writer.
+
+    Keep one open file across replacements and bound reads to its initial size,
+    so concurrent appends cannot extend a header-less scan indefinitely.
+    """
+    try:
+        with path.open("rb") as handle:
+            remaining = os.fstat(handle.fileno()).st_size
+            while remaining:
+                line = handle.readline(remaining)
+                if not line:
+                    break
+                remaining -= len(line)
+                try:
+                    text = line.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    if remaining == 0 and exc.reason == "unexpected end of data":
+                        break  # A writer has not finished its final UTF-8 character.
+                    raise
+                if not text.strip():
+                    continue
+                try:
+                    raw = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(raw, dict) and raw.get("kind") == "session_header":
+                    return raw
+    except FileNotFoundError:
+        pass
+    return None
+
+
 def _generate_id(existing: set[str]) -> str:
     while True:
         eid = os.urandom(4).hex()

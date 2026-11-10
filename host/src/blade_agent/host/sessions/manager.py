@@ -32,6 +32,7 @@ from .history import (
     JsonlHistoryStore,
     history_content_digest,
     history_stat_signature,
+    read_session_header,
 )
 from .history_writes import HistoryWrite
 from .index import SessionIndex, SessionInfo
@@ -1164,7 +1165,7 @@ class SessionManager:
 
     @runner_read
     def get_session_config(self, session_id: str) -> SessionConfig:
-        header = self.history_store(session_id).session_header() or {}
+        header = read_session_header(self.history_dir(session_id) / "session.jsonl") or {}
         index_info = self._index.get(session_id)
         index_model = getattr(index_info, "model", None) if index_info else None
         header_model = header.get("model")
