@@ -7,7 +7,7 @@ import { redactPushUrls } from './tool-results.js';
 
 interface Source { activityId: string; commandId: string }
 interface Run { command_id: string; activity_id: string; conversation_id: string; task_id: string | null; request_id: string | null; execution_id: string | null; status: string; output: string; reported: number; result: string }
-export interface LedgerEntry { kind: string; input_run_id?: string; input_request_id?: string; client_request_id?: string; run_id?: string; timestamp?: string; status?: string; output?: string; error?: string; structured_result?: { result?: string; err_msg?: string }; result?: unknown; data?: { status?: string; output?: string }; message?: { role?: string; content?: unknown; tool_calls?: { id: string; function?: { name?: string; arguments?: string } }[]; tool_call_id?: string; _error?: boolean } }
+export interface LedgerEntry { id?: string; kind: string; input_run_id?: string; input_request_id?: string; client_request_id?: string; run_id?: string; timestamp?: string; status?: string; output?: string; error?: string; structured_result?: { result?: string; err_msg?: string }; result?: unknown; data?: { status?: string; output?: string }; message?: { role?: string; content?: unknown; tool_calls?: { id: string; function?: { name?: string; arguments?: string } }[]; tool_call_id?: string; _error?: boolean } }
 const active = new Set(['pending', 'running', 'waiting']);
 
 /** Associations are written with the command, never inferred from titles or the latest session. */

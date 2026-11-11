@@ -44,7 +44,7 @@ function setup(context: TestContext) {
   } as unknown as AgentSession;
   let beforeStatsReturn = () => {};
   engine.blade.connect = async () => session;
-  engine.blade.client = () => ({ sessions: { getSessionContextStats: async () => {
+  engine.blade.client = () => ({ json: async () => [], jsonFromInit: async () => [], sessions: { getSessionContextStats: async () => {
     statsRead++; beforeStatsReturn(); return { tokens_used: tokens, context_window: 512_000, compaction_ratio: 0.75 };
   } } }) as unknown as BladeClient;
   engine.modelSettings.sendOptions = async () => ({});

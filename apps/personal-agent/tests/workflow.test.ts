@@ -554,7 +554,7 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
     const session = {
       getState: () => ({ messages: [], askAnswers: {}, queue: { paused: false, items: [] } }),
       prepareSend: (content: string, options: object) => { prepareCount++; return { sessionId: 'ba-main', requestId: crypto.randomUUID(), content, options }; },
-      getDelivery: async () => ({ status: 'unknown' }),
+      getDelivery: async () => ({ status: 'not_found' }),
       sendPrepared: async (request: any) => {
         const saved = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', commandId)!.payload);
         assert.deepEqual(saved.prepared, request);
@@ -575,6 +575,8 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
     restarted.blade.connect = (async () => session) as any;
     restarted.blade.ensureProvider = async () => {};
     restarted.blade.ensureConfiguration = async () => true;
+    restarted.blade.client = (() => ({ jsonFromInit: async () => [], sessions: { getSessionHistory: async () => ({ nodes: [] }) } })) as any;
+    restarted.deliveries.retry(main.id);
     await (restarted as any).process(main);
     assert.equal(prepareCount, 1);
     assert.deepEqual(requests[0], requests[1]);
@@ -646,7 +648,7 @@ test('超限内部回执明确失败并保留完整快照，不无限重试或�
       assert.equal(row.payload, snapshots[index]);
     });
     assert.equal(s.store.messages('alice').length, messageCount);
-    assert.equal(s.store.all("SELECT * FROM debug WHERE conversation_id=? AND kind='error'", main.id).length, 2);
+    assert.equal(s.store.all("SELECT * FROM debug WHERE conversation_id=? AND kind='delivery_failed'", main.id).length, 2);
   } finally { await s.close(); }
 });
 
@@ -1093,7 +1095,7 @@ test('持久执行终态清除精确请求的准备提示，不依赖实时事�
     const results = new Map<string, LedgerEntry>();
     s.engine.blade.client = (() => ({
       sessions: { getRunResult: async (_id: string, runId: string) => results.get(runId) ?? null },
-      json: async () => [],
+      json: async () => [], jsonFromInit: async () => [],
     })) as unknown as typeof s.engine.blade.client;
     for (const status of ['completed', 'failed', 'interrupted']) {
       const requestId = crypto.randomUUID(), executionId = crypto.randomUUID();

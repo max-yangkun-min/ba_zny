@@ -82,6 +82,9 @@ function setup() {
       assert.ok(source, `不得连接其他来源会话：${conversationId}`);
       return source.session;
     };
+    (engine as unknown as { readDeliveryHistory(owner: string, sessionId: string): Promise<unknown> }).readDeliveryHistory =
+      (owner, sessionId) => engine.blade.client(owner).json('GET', `/api/sessions/${encodeURIComponent(sessionId)}/messages`);
+    (engine as unknown as { assertDeliveryHistoryComplete(): Promise<void> }).assertDeliveryHistoryComplete = async () => {};
   };
   open();
   for (const owner of ['alice', 'bob']) store!.saveUser({ id: owner, name: owner, avatar: null }, 'test-token');
@@ -99,7 +102,7 @@ function setup() {
       store.run("UPDATE conversations SET ba_id=?,status='waiting_for_input' WHERE id=?", `ba-${conversation.id}`, conversation.id);
       if (task) store.setTask(owner, task.id, 'waiting');
       const origin = store.get<{ id: string }>('SELECT id FROM commands WHERE conversation_id=? ORDER BY rowid LIMIT 1', conversation.id)?.id
-        ?? store.command(owner, conversation.id, 'instruction', { content: 'source question' });
+        ?? store.command(owner, conversation.id, role === 'worker' ? 'instruction' : 'user', { content: 'source question' });
       const sourceRequestId = randomUUID();
       store.run("UPDATE commands SET status='sent' WHERE id=?", origin);
       store.run("UPDATE activity_runs SET request_id=?,execution_id='source-run',status='waiting_for_input' WHERE command_id=?", sourceRequestId, origin);
@@ -342,7 +345,7 @@ test('显式文字引用使用原生答案并回到提问来源，重复发送�
     assert.deepEqual(worker.calls[0].options.askUserAnswer, { tool_call_id: worker.toolCallId, selections: {}, custom: { 0: second.content } });
     assert.equal((await s.caller().question({ messageId: workerCard.id }))?.status, 'answered');
     assert.equal(s.commands().length, 2);
-    assert.equal(s.store.all<CommandRow>("SELECT * FROM commands WHERE kind='user'").length, 0);
+    assert.equal(s.store.all<CommandRow>("SELECT * FROM commands WHERE kind='user' AND json_extract(payload,'$.content')!='source question'").length, 0);
   } finally { s.close(); }
 });
 
@@ -474,7 +477,7 @@ test('普通消息不自动回答任何问题，不添加引用，发送重试�
     assert.equal(s.store.message('alice', reply.messageId).reply_to, null);
     assert.equal(s.commands().length, 0);
     assert.ok(s.cards().every(card => card.askUserQuestion?.status === 'waiting'));
-    assert.equal(s.store.all<CommandRow>("SELECT * FROM commands WHERE kind='user'").length, 1);
+    assert.equal(s.store.all<CommandRow>("SELECT * FROM commands WHERE kind='user' AND json_extract(payload,'$.content')!='source question'").length, 1);
   } finally { s.close(); }
 });
 
@@ -610,10 +613,13 @@ test('旧问题回答投递失败后重启复用原请求，只在接收确认�
       return { status: 'accepted', requestId: request.requestId };
     };
     main.session.getDelivery = async requestId => ({ status: 'unknown', requestId });
-    await s.process(main);
-    await assert.rejects(s.process(main), /回执丢失/);
+    await s.process(main); // Convert the old answer into a quoted user input.
+    await assert.rejects(s.process(main), /确认|回执/);
+    assert.equal(requests.length, 1);
     assert.equal((await s.caller().question({ messageId: card.id }))?.status, 'submitting');
     s.restart(); lost = false;
+    main.session.getDelivery = async requestId => ({ status: 'not_found', requestId });
+    s.engine.deliveries.retry(main.conversation.id);
     await s.process(main);
     assert.equal(requests.length, 2);
     assert.equal(requests[0], requests[1]);

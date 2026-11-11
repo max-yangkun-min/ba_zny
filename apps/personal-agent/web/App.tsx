@@ -168,6 +168,8 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetError, setResetError] = useState('');
   const reset = useMutation({ mutationFn: () => api.reset.mutate({ conversationId: snapshot.data!.conversations.find(c => c.role === 'main' || !c.role && !c.taskId)!.id }), onSuccess: () => setConfirmReset(false), onError: e => setResetError(e.message) });
+  const retryDelivery = useMutation({ mutationFn: (conversationId: string) => api.retryDelivery.mutate({ conversationId }), onSuccess: () => { void snapshot.refetch(); } });
+  const cancelPendingDelivery = useMutation({ mutationFn: (input: { conversationId: string; commandId: string }) => api.cancelPendingDelivery.mutate(input), onSuccess: () => { void snapshot.refetch(); } });
   const [preview, setPreview] = useState<Attachment | null>(null);
   const [browser, setBrowser] = useState<BrowserCardData | null>(null);
   useEffect(() => {
@@ -638,6 +640,7 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
       {mod.saveError && <p role="alert" className="error">{mod.saveError}</p>}
       <LayoutSource name="messages"><div className="conversation" ref={scroll} onScroll={() => { const el = scroll.current!; nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 110; positions.current.set(currentView.current, el.scrollTop); }}>
         {data?.conversations.filter(c => c.configurationError).map(c => <div className="error" role="alert" key={c.id}><p>{c.taskId ? `${c.title}：` : ''}{mode === 'debug' ? c.configurationError : '助手无法处理新消息。消息已保留，请联系管理员处理。'}</p></div>)}
+        {data?.conversations.filter(c => c.deliveryError).map(c => <div className="error" role="alert" key={`delivery-${c.id}`}><p>{c.title}：{c.deliveryError}</p><button disabled={retryDelivery.isPending} onClick={() => retryDelivery.mutate(c.id)}>{retryDelivery.isPending ? '正在核对…' : '重新核对'}</button><button disabled={cancelPendingDelivery.isPending} onClick={() => cancelPendingDelivery.mutate({ conversationId: c.id, commandId: c.deliveryCommandId! })}>{cancelPendingDelivery.isPending ? '正在确认取消…' : '取消未开始的输入'}</button>{retryDelivery.isError && <p>{retryDelivery.error.message}</p>}{cancelPendingDelivery.isError && <p>{cancelPendingDelivery.error.message}</p>}</div>)}
         {snapshot.isPending ? <div className="empty"><LoaderCircle className="spin" size={24} /><p>正在加载消息</p></div> : snapshot.error && !data && mode === 'normal' ? <div className="empty"><p>消息加载失败</p><button disabled={snapshot.isFetching} onClick={() => { void snapshot.refetch(); }}>{snapshot.isFetching ? '正在加载…' : '重新加载'}</button></div> : mode === 'normal' ? <div className="message-list">{snapshot.error && <RefreshWarning pending={snapshot.isFetching} onRetry={() => { void snapshot.refetch(); }}>消息暂未更新，已保留当前内容。</RefreshWarning>}
           {!!messages.length && hasOlder && (older.length || (data?.messages.length ?? 0) === 100) && <button className="load-older" disabled={loadingOlder} onClick={() => { void loadOlder(); }}>{loadingOlder ? '加载中' : '查看更早消息'}</button>}
           {!messages.length && <div className="empty conversation-empty"><h2>我能帮你做什么？</h2><p>{desktop?.isWindows ? '可以说“打开计算器”或“查看当前窗口”。想结束操作时，发送“停下”。' : '交代任务、补充想法，或发一份文件。也可以说：“为市场团队做一个活动预算的工作界面。”'}</p></div>}

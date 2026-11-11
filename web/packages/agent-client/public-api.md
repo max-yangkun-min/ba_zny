@@ -1959,7 +1959,7 @@ getDownloadDirUrl: (sessionId: string, dirPath: string) => string
 getMcpApp: (sessionId: string, sourceId: string, init?: RequestInit) => Promise<McpAppArchive>
 getMcpAppContext: (sessionId: string, sourceId: string, init?: RequestInit) => Promise<McpAppContextState>
 getReplayPreview: (sessionId: string) => Promise<ReplayPreview>
-getRunResult: <T = unknown>(sessionId: string, runId: string) => Promise<SessionRunResult<T> | null>
+getRunResult: <T = unknown>(sessionId: string, runId: string, init?: RequestInit) => Promise<SessionRunResult<T> | null>
 getSession: (sessionId: string, init?: RequestInit) => Promise<SessionDetail>
 getSessionCheckpoints: (sessionId: string, init?: RequestInit) => Promise<{ nodes: CheckpointNode[]; leaf_id: string | null; }>
 getSessionConfiguration: (sessionId: string, init?: RequestInit) => Promise<SessionConfiguration>

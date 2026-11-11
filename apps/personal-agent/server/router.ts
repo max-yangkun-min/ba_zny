@@ -451,6 +451,20 @@ export function createRouter(engine: Engine) {
       });
       engine.wake(); return { messageId: input.requestId };
     }),
+    retryDelivery: authenticated.input(z.object({ conversationId: z.uuid() })).mutation(({ ctx, input }) => {
+      const conversation = engine.store.conversation(input.conversationId);
+      if (!conversation || conversation.owner !== ctx.owner) throw new TRPCError({ code: 'NOT_FOUND', message: '操作不存在' });
+      // Only advance the next read. Original request IDs, deadlines and BA
+      // running/queue checks are retained; this does not force a resend.
+      engine.deliveries.retry(conversation.id);
+      engine.wake(); return { requested: true };
+    }),
+    cancelPendingDelivery: authenticated.input(z.object({ conversationId: z.uuid(), commandId: z.uuid() })).mutation(async ({ ctx, input }) => {
+      const conversation = engine.store.conversation(input.conversationId);
+      if (!conversation || conversation.owner !== ctx.owner) throw new TRPCError({ code: 'NOT_FOUND', message: '操作不存在' });
+      await engine.cancelPendingDelivery(conversation, input.commandId);
+      return { requested: true };
+    }),
     stopAssistant: authenticated.input(z.object({ conversationId: z.uuid(), executionId: z.string().min(1).max(200) })).mutation(async ({ ctx, input }) => {
       const conversation = engine.store.conversation(input.conversationId);
       if (!conversation || conversation.owner !== ctx.owner || !['main','assistant'].includes(conversation.role)) throw new TRPCError({ code: 'NOT_FOUND', message: '操作不存在' });

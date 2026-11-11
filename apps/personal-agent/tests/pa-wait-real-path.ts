@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Engine } from '../server/engine.js';
 import { Store } from '../server/store.js';
 import { createRouter } from '../server/router.js';
@@ -35,6 +36,34 @@ async function until(check: () => boolean | Promise<boolean>, label: string) {
 }
 try {
   const session = await engine.blade.connect(main.id);
+  // Recover the complete accepted handoff after losing only PA's ACK. The BA
+  // queue really is paused; recovery must resume it without a manual resume.
+  assert.ok((await fetch(`${baseUrl}/fixture/pause?session_id=pa-wait01`, { method: 'POST' })).ok);
+  const sendBeforeLostAck = session.sendPrepared.bind(session);
+  session.sendPrepared = async request => {
+    const accepted = await sendBeforeLostAck(request);
+    assert.equal(accepted.status, 'accepted');
+    assert.equal(accepted.queueStatus, 'pending');
+    return { requestId: request.requestId, status: 'unknown' };
+  };
+  await caller.send({ requestId: crypto.randomUUID(), content: 'recover-lost-user-ack', attachments: [] });
+  await assert.rejects(processMain(), /未知|确认/);
+  session.sendPrepared = sendBeforeLostAck;
+  const ackCommand = store.get<{ id: string; payload: string }>("SELECT id,payload FROM commands WHERE kind='user' ORDER BY rowid DESC LIMIT 1")!;
+  const ackPrepared = JSON.parse(ackCommand.payload).prepared;
+  engine.deliveries.retry(main.id);
+  await processMain();
+  await until(() => store.messages('u').some(m => m.role === 'assistant' && m.content.includes('recover-lost-user-ack')), 'accepted recovery resumes queue and publishes');
+  await until(async () => {
+    engine.deliveries.retry(main.id); await processMain();
+    return store.ledger.run(ackCommand.id)!.status === 'completed';
+  }, 'lost ACK original execution completes');
+  await until(() => !session.getState().isStreaming && session.getState().status !== 'running', 'lost ACK live state settles');
+  const ackFacts = await (await fetch(`${baseUrl}/fixture/facts?session_id=pa-wait01`)).json();
+  assert.equal(ackFacts.entries.filter((e: any) => e.kind === 'message' && e.message?.role === 'user' && e.client_request_id === ackPrepared.requestId).length, 1);
+  assert.equal((await session.getDelivery(ackPrepared.requestId)).queueStatus, 'consumed');
+  assert.equal(session.getState().queue.paused, false);
+  console.log('REAL_ACK_LOSS_RECOVERED', JSON.stringify({ commandId: ackCommand.id, requestId: ackPrepared.requestId, run: store.ledger.run(ackCommand.id), publications: store.all('SELECT command_id,message_id FROM activity_publications WHERE command_id=?', ackCommand.id) }));
   await caller.send({ requestId: crypto.randomUUID(), content: 'ask', attachments: [] });
   await processMain();
   await until(() => session.getState().status === 'waiting_for_input', 'native question');
@@ -46,7 +75,7 @@ try {
   await until(() => session.getState().status === 'interrupted', 'public stop releases native wait');
   assert.equal(store.question('u', card.id)?.status, 'waiting');
   await processMain();
-  await until(() => store.messages('u').some(m => m.content.includes('organization-event') && m.role === 'assistant'), 'runner -> app RPC -> PA persistent message');
+  await until(async () => { engine.deliveries.retry(main.id); await processMain(); return store.messages('u').some(m => m.content.includes('organization-event') && m.role === 'assistant'); }, 'runner -> app RPC -> PA persistent message');
   const payload = JSON.parse(store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', command)!.payload);
   await until(async () => (await session.getDelivery(payload.prepared.requestId)).queueStatus === 'consumed', 'durable event request consumed');
   const receipt = await session.getDelivery(payload.prepared.requestId);
@@ -66,5 +95,67 @@ try {
   await until(() => store.question('u', card.id)?.status === 'answered', 'old question can still be answered');
   await until(() => store.messages('u').some(m => m.role === 'assistant' && m.content.includes('Continue?') && m.content.includes('Yes')), 'old answer consumed and published');
   await until(() => !session.getState().isStreaming, 'answer execution ends');
-  console.log(JSON.stringify({ eventRequestId: payload.prepared.requestId, receipt, question: store.question('u', card.id), messages: store.messages('u') }));
+  await until(async () => {
+    engine.deliveries.retry(main.id);
+    await processMain();
+    return !store.get("SELECT command_id FROM activity_runs WHERE conversation_id=? AND status IN ('pending','running')", main.id);
+  }, 'previous durable executions settled');
+  // Reproduce the observed durable sent/pending + missing receipt against the
+  // local BA fixture only. This fault injection does not explain preview's loss.
+  assert.ok((await fetch(`${baseUrl}/fixture/pause?session_id=pa-wait01`, { method: 'POST' })).ok);
+  const missing = store.command('u', main.id, 'result', { content: 'recover-original-result' });
+  await processMain();
+  const originalPrepared = JSON.parse(store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', missing)!.payload).prepared;
+  assert.equal(store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', missing)!.status, 'sent');
+  const localBA = new DatabaseSync(join(workspace, '.sessions.db'));
+  try {
+    localBA.prepare('DELETE FROM prepared_chat_requests WHERE session_id=? AND client_request_id=?').run('pa-wait01', originalPrepared.requestId);
+    localBA.prepare('DELETE FROM queued_chat_messages WHERE session_id=? AND client_request_id=?').run('pa-wait01', originalPrepared.requestId);
+  } finally { localBA.close(); }
+  assert.equal((await session.getDelivery(originalPrepared.requestId)).status, 'not_found');
+  engine.deliveries.retry(main.id);
+  await processMain(); // Real HTTP history plus BA receipt restore uncertain.
+  assert.equal(store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', missing)!.status, 'uncertain');
+  await processMain(); // Retry the exact frozen request, still paused in BA.
+  assert.deepEqual(JSON.parse(store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', missing)!.payload).prepared, originalPrepared);
+  assert.equal((await session.getDelivery(originalPrepared.requestId)).queueStatus, 'pending');
+  assert.ok((await session.resumeQueue()).ok);
+  await until(() => store.messages('u').some(m => m.role === 'assistant' && m.content.includes('recover-original-result')), 'recovered original reaches real runner and PA publication');
+  await until(async () => { engine.deliveries.retry(main.id); await processMain(); return store.ledger.run(missing)!.status === 'completed'; }, 'recovered original durable execution ends');
+  await until(() => !session.getState().isStreaming && session.getState().status !== 'running', 'recovered execution live state settles');
+  const recoveredFacts = await (await fetch(`${baseUrl}/fixture/facts?session_id=pa-wait01`)).json();
+  assert.equal(recoveredFacts.entries.filter((e: any) => e.kind === 'message' && e.message?.role === 'user' && e.client_request_id === originalPrepared.requestId).length, 1, 'original request is consumed once');
+  // A genuine BA queue acceptance with a lost PA ACK: cancel only the original
+  // unstarted queue item via the same router used by the UI, then continue.
+  assert.ok((await fetch(`${baseUrl}/fixture/pause?session_id=pa-wait01`, { method: 'POST' })).ok);
+  const originalSend = session.sendPrepared.bind(session);
+  session.sendPrepared = async request => {
+    const accepted = await originalSend(request);
+    assert.equal(accepted.status, 'accepted');
+    assert.equal(accepted.queueStatus, 'pending');
+    return { requestId: request.requestId, status: 'unknown' };
+  };
+  const cancelledCommand = store.command('u', main.id, 'result', { content: 'cancel-unstarted-result' });
+  await assert.rejects(processMain(), /未知|确认/);
+  session.sendPrepared = originalSend;
+  const frozen = JSON.parse(store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', cancelledCommand)!.payload).prepared;
+  const activityId = store.ledger.run(cancelledCommand)!.activity_id;
+  assert.equal(engine.snapshot('u').conversations.find(c => c.id === main.id)!.deliveryCommandId, cancelledCommand);
+  await caller.cancelPendingDelivery({ conversationId: main.id, commandId: cancelledCommand });
+  const cancelledReceipt = await session.getDelivery(frozen.requestId);
+  assert.equal(cancelledReceipt.queueStatus, 'cancelled');
+  assert.equal(store.ledger.run(cancelledCommand)!.activity_id, activityId);
+  assert.match(store.ledger.run(cancelledCommand)!.output, /你已取消/);
+  const reopened = new Store(directory, config);
+  try { assert.equal(reopened.get<{ status: string }>('SELECT status FROM commands WHERE id=?', cancelledCommand)!.status, 'cancelled'); }
+  finally { reopened.close(); }
+  const afterCancel = await (await fetch(`${baseUrl}/fixture/facts?session_id=pa-wait01`)).json();
+  assert.equal(afterCancel.entries.some((e: any) => e.input_request_id === frozen.requestId || e.client_request_id === frozen.requestId), false);
+  await caller.send({ requestId: crypto.randomUUID(), content: 'after-cancel-input', attachments: [] });
+  await processMain(); // The existing user path resumes the real paused BA queue.
+  await until(() => store.messages('u').some(m => m.role === 'assistant' && m.content.includes('after-cancel-input')), 'next input after cancellation is consumed and published');
+  await until(() => !session.getState().isStreaming, 'post cancellation execution ends');
+  await processMain();
+  assert.equal(store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', cancelledCommand)!.status, 'cancelled');
+  console.log(JSON.stringify({ eventRequestId: payload.prepared.requestId, receipt, cancelledCommand, cancelledRequestId: frozen.requestId, cancelledReceipt, activityId, recoveredRequestId: originalPrepared.requestId, recoveredRun: store.ledger.run(missing), published: store.all('SELECT command_id,message_id FROM activity_publications') }));
 } finally { engine.close(); store.close(); }

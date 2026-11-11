@@ -1,3 +1,4 @@
+import { createServer } from "node:http"
 import { afterEach, expect, it, vi } from "vitest"
 import { BladeClient } from "../src/blade-client"
 
@@ -17,4 +18,34 @@ it.each(["auth", "models"] as const)("%s 查询可通过 AbortSignal 终止等�
   await reading
   controller.abort()
   await rejected
+})
+
+// A real HTTP connection must close, rather than just rejecting a wrapper promise.
+it("执行结果读取的 AbortSignal 终止真实 HTTP 请求", async () => {
+  let received!: () => void
+  let closed!: () => void
+  const started = new Promise<void>(resolve => { received = resolve })
+  const disconnected = new Promise<void>(resolve => { closed = resolve })
+  const server = createServer((request, response) => {
+    expect(request.url).toBe("/api/sessions/original-session/runs/original-run")
+    response.on("close", closed)
+    received()
+  })
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("missing HTTP port")
+  const client = new BladeClient({ baseUrl: `http://127.0.0.1:${address.port}`, tokenStorage: "memory" })
+  const controller = new AbortController()
+  try {
+    const result = client.sessions.getRunResult("original-session", "original-run", { signal: controller.signal })
+    const rejected = expect(result).rejects.toMatchObject({ name: "AbortError" })
+    await started
+    controller.abort()
+    await rejected
+    await disconnected
+  } finally {
+    controller.abort()
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
 })

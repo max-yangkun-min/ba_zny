@@ -5,13 +5,14 @@ import { MOD_CONTEXT_ID } from '../shared/mod.js';
 import { inputTimeContext, INPUT_TIME_CONTEXT_ID } from './input-time.js';
 import { mergeBackgroundInputs } from './background-input.js';
 import { Watchdog } from './watchdog.js';
+import { DeliveryRecovery, DELIVERY_READ_TIMEOUT_MS } from './delivery-recovery.js';
 import { EventSubscriptions, eventDecision, type EventRoute } from './event-subscriptions.js';
 import { captureConnectorRecovery, reconcileConnectorRecoveries } from './connector-recovery.js';
 import type { LedgerEntry } from './ledger.js';
 import { AttentionSettings } from './attention-settings.js';
 import { Goals, ACTION_ID_HINT } from './goals.js';
 import { Schedules } from "./schedules.js";
-import type { AgentSession, PreparedSend, ContextAttachment } from '@blade-hq/agent-client';
+import type { AgentSession, PreparedSend, ContextAttachment, DeliveryReceipt } from '@blade-hq/agent-client';
 import { planPushes } from './push-delivery.js';
 import { conversationTools } from './tools.js';
 import { BladeRuntime } from './blade.js';
@@ -39,6 +40,7 @@ export { redactPushUrls } from './tool-results.js';
 export class Engine {
   readonly feishuBots: FeishuBots;
   readonly watchdog: Watchdog;
+  readonly deliveries: DeliveryRecovery;
   readonly events: EventSubscriptions;
   readonly questions: QuestionBridge;
   readonly schedules: Schedules;
@@ -55,7 +57,10 @@ export class Engine {
   snapshot(owner: string, conversationId?: string) {
     const snapshot = this.store.snapshot(owner, conversationId);
     snapshot.messages = this.feishuBots.projectMessages(owner, snapshot.messages);
-    snapshot.conversations = snapshot.conversations.map(c => ({ ...c, activity: this.activities.get(c.id), configurationError: this.blade.configurationError(c.id) }));
+    snapshot.conversations = snapshot.conversations.map(c => {
+      const delivery = this.store.get<{ id: string; error: string }>("SELECT id,error FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain','sent') AND error IS NOT NULL ORDER BY rowid LIMIT 1", c.id);
+      return { ...c, activity: this.activities.get(c.id), configurationError: this.blade.configurationError(c.id), deliveryError: delivery?.error, deliveryCommandId: delivery?.id };
+    });
     return snapshot;
   }
   prepareMain(owner: string) {
@@ -107,6 +112,7 @@ export class Engine {
   private syncTimers = new Map<string, NodeJS.Timeout>();
   constructor(readonly store: Store, readonly config: Config) {
     this.watchdog = new Watchdog(store);
+    this.deliveries = new DeliveryRecovery(store);
     this.goals = new Goals(store);
     this.events = new EventSubscriptions(store, async (owner, condition, event, goal) => {
       const options = await this.modelSettings.sendOptions(owner);
@@ -158,7 +164,7 @@ export class Engine {
       UNION SELECT c.* FROM commands q JOIN conversations c ON c.id=q.conversation_id WHERE q.status IN ('pending','uncertain')
       UNION SELECT c.* FROM tasks t JOIN conversations c ON c.task_id=t.id WHERE t.status IN ('running','waiting','stopping')
       UNION SELECT c.* FROM commands q JOIN conversations c ON c.id=q.conversation_id WHERE c.role='title' AND q.status='sent'
-      UNION SELECT c.* FROM activity_runs r JOIN conversations c ON c.id=r.conversation_id JOIN commands q ON q.id=r.command_id WHERE q.status NOT IN ('cancelled','failed') AND (r.status IN ('pending','running','waiting_for_input','steered') OR (r.task_id IS NOT NULL AND r.reported=0)))
+      UNION SELECT c.* FROM activity_runs r JOIN conversations c ON c.id=r.conversation_id JOIN commands q ON q.id=r.command_id WHERE (q.status NOT IN ('cancelled','failed') AND r.status IN ('pending','running','waiting_for_input','steered')) OR (r.task_id IS NOT NULL AND r.reported=0))
       WHERE archived=0 AND role IN ('main','worker','title','display','assistant')`);
     const selected = new Set(conversations.map(c => c.id));
     for (const main of this.store.all<ConversationRow>("SELECT * FROM conversations WHERE role IN ('main','assistant') AND archived=0 AND ba_id IS NOT NULL")) {
@@ -167,7 +173,11 @@ export class Engine {
     for (const conversation of conversations) if (!this.resetting.has(conversation.owner) && !this.busy.has(conversation.id)) {
       this.busy.add(conversation.id);
       const work = this.process(conversation, checkCompaction).catch(error => {
-        if (this.store.conversation(conversation.id)) this.store.debug(conversation.owner, conversation.id, 'connection_error', { message: this.safeError(error) }, 'connection_error');
+        if (this.store.conversation(conversation.id)) {
+          const message = this.safeError(error);
+          this.store.debug(conversation.owner, conversation.id, 'connection_error', { message }, 'connection_error');
+          for (const command of this.store.all<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain') AND error IS NULL", conversation.id)) this.deliveries.defer(command, `连接暂不可用：${message}。连接恢复后自动核对，也可点击“重新核对”。`, 'connection_unknown');
+        }
       }).finally(() => { this.busy.delete(conversation.id); this.inFlight.delete(work); });
       this.inFlight.add(work);
     }
@@ -302,74 +312,92 @@ export class Engine {
       await session.stop(active?.execution_id);
       return;
     }
-    if (retry && configurationReady) { await this.deliverPrepared(retry, session, JSON.parse(retry.payload).prepared); return; }
+    if (retry && configurationReady) {
+      if (this.deliveries.due(retry)) {
+        try { await this.deliverPrepared(retry, session, JSON.parse(retry.payload).prepared); }
+        catch (error) { this.deliveries.defer(retry, `${this.safeError(error)}。将继续核对原请求。`, 'delivery_unknown'); throw error; }
+      }
+      return;
+    }
     for (const command of commands) {
-      if (!this.store.conversation(conversation.id)) return;
-      task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
-      if (task?.status === 'stopping' || task?.status === 'stopped') break;
-      if (command.kind === 'answer') {
-        await this.questions.deliver(command, session);
-        continue;
-      }
-      // Background events wait for the current reply; a later event must not take over a user's activity.
-      if ((conversation.role === 'main') && command.kind === 'instruction' && (session.getState().isStreaming || session.getState().status === 'running')) break;
-      if (conversation.role === 'main' && ['instruction','result'].includes(command.kind)) {
-        const running = session.getState();
-        if (running.isStreaming || running.status === 'running' || running.status === 'waiting_for_input') {
-          break;
+      try {
+        if (!this.deliveries.due(command)) continue;
+        if (!this.store.conversation(conversation.id)) return;
+        task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
+        if (task?.status === 'stopping' || task?.status === 'stopped') break;
+        if (command.kind === 'answer') {
+          await this.questions.deliver(command, session);
+          continue;
         }
-        // A sent input may not have reached the observer yet. Resolve it before opening another run.
-        if (this.store.get("SELECT command_id FROM activity_runs WHERE conversation_id=? AND status IN ('pending','running') AND command_id IN (SELECT id FROM commands WHERE status IN ('sent','uncertain')) LIMIT 1", conversation.id)) break;
-      }
-      const waitingForUser = () => !(interactive && ['user', 'instruction'].includes(command.kind)) && session.getState().status === 'waiting_for_input';
-      if (waitingForUser()) continue;
-      const payload = JSON.parse(command.payload) as { content: string; connectorGuide?: string; contextAttachments?: ContextAttachment[]; environmentBatch?: import('@blade-hq/agent-context').ContextBatch<number>; messageId?: string; attachments?: string[]; replyTo?: string; prepared?: PreparedSend };
-      if (!configurationReady) break;
-      if (payload.prepared) {
+        // Background events wait for the current reply; a later event must not take over a user's activity.
+        if ((conversation.role === 'main') && command.kind === 'instruction' && (session.getState().isStreaming || session.getState().status === 'running')) break;
+        if (conversation.role === 'main' && ['instruction','result'].includes(command.kind)) {
+          const running = session.getState();
+          if (running.isStreaming || running.status === 'running' || running.status === 'waiting_for_input') {
+            break;
+          }
+          // A sent input may not have reached the observer yet. Resolve it before opening another run.
+          if (this.store.get("SELECT command_id FROM activity_runs WHERE conversation_id=? AND status IN ('pending','running') AND command_id IN (SELECT id FROM commands WHERE status IN ('sent','uncertain')) LIMIT 1", conversation.id)) break;
+        }
+        const waitingForUser = () => !(interactive && ['user', 'instruction'].includes(command.kind)) && session.getState().status === 'waiting_for_input';
+        if (waitingForUser()) continue;
+        const payload = JSON.parse(command.payload) as { content: string; connectorGuide?: string; contextAttachments?: ContextAttachment[]; environmentBatch?: import('@blade-hq/agent-context').ContextBatch<number>; messageId?: string; attachments?: string[]; replyTo?: string; prepared?: PreparedSend };
+        if (!configurationReady) break;
+        if (payload.prepared) {
+          await this.deliverPrepared(command, session, payload.prepared);
+          if (directInput) break;
+          continue;
+        }
+        const paths: { fileId: string; name: string; path: string }[] = [];
+        for (const fileId of payload.attachments ?? []) paths.push({ fileId, name: this.store.file(conversation.owner, fileId)!.name, path: await this.blade.upload(conversation, fileId) });
+        if (!this.store.conversation(conversation.id)) return;
+        const referenced = conversation.role !== 'main' && payload.replyTo ? this.store.messageText(command.owner, payload.replyTo) : undefined;
+        const content = `${payload.content}${referenced !== undefined ? `\n引用的用户时间线消息：\n${referenced}` : ''}${paths.length ? `\n用户附件（委派或追加任务时可用 attachments 转交 fileId）：\n${JSON.stringify(paths)}` : ''}`;
+        const modelOptions = await this.modelSettings.sendOptions(command.owner);
+        if (!this.store.conversation(conversation.id)) return;
+        task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
+        if (task?.status === 'stopping' || task?.status === 'stopped') break;
+        if (!(['user', 'instruction'].includes(command.kind) && canSteer()) && !await this.blade.ensureConfiguration(conversation)) break;
+        if (waitingForUser()) continue;
+        if (conversation.role === 'assistant') {
+          payload.contextAttachments = currentFeishuSource([...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:assistant-identity'), assistantIdentity(this.store.conversation(conversation.id)!)]);
+        }
+        if (conversation.role === 'main' && payload.environmentBatch === undefined) {
+          if (!payload.contextAttachments?.some(item => item.id === INPUT_TIME_CONTEXT_ID)) payload.contextAttachments = [...(payload.contextAttachments ?? []), inputTimeContext('Asia/Shanghai', command.created_at)];
+          try { payload.contextAttachments = [...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:user-memory'), this.store.memory.context(conversation.owner)]; }
+          catch (error) { this.store.debug(conversation.owner, conversation.id, 'memory_failed', { message: this.safeError(error) }); }
+        }
+        if (conversation.role === 'main' && payload.environmentBatch === undefined) {
+          const contexts = payload.contextAttachments ?? [];
+          const current = contexts.find(item => item.id === INTERFACE_CONTEXT_ID) ?? interfaceContext(this.store, command.owner, { modContext: contexts.find(item => item.id === MOD_CONTEXT_ID) });
+          payload.contextAttachments = [...contexts.filter(item => item.id !== MOD_CONTEXT_ID && item.id !== INTERFACE_CONTEXT_ID), current];
+        }
+        if (conversation.role === 'main' && payload.environmentBatch === undefined) payload.contextAttachments = [...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:current-matters'), this.goals.context(conversation.owner)];
+        if (conversation.role === 'main' && payload.environmentBatch === undefined) await this.store.uiEvents.attach(command, payload);
+        payload.contextAttachments = prepareContextAttachments(payload.contextAttachments, payload.environmentBatch?.changes?.through);
+        try {
+          payload.prepared = session.prepareSend(content, { mode: 'executing', queueWhenRunning: !directInput || !(command.kind === 'user' || conversation.task_id && command.kind === 'instruction'), ...(conversation.task_id ? { headless: true } : {}), ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
+        } catch (error) {
+          this.deliveries.fail(command, `${command.kind === 'result' ? '内部回执未发送' : '输入未提交'}：${this.safeError(error)}`);
+          continue;
+        }
+        this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
+        this.store.ledger.prepare(command.id, payload.prepared.requestId);
         await this.deliverPrepared(command, session, payload.prepared);
         if (directInput) break;
-        continue;
-      }
-      const paths: { fileId: string; name: string; path: string }[] = [];
-      for (const fileId of payload.attachments ?? []) paths.push({ fileId, name: this.store.file(conversation.owner, fileId)!.name, path: await this.blade.upload(conversation, fileId) });
-      if (!this.store.conversation(conversation.id)) return;
-      const referenced = conversation.role !== 'main' && payload.replyTo ? this.store.messageText(command.owner, payload.replyTo) : undefined;
-      const content = `${payload.content}${referenced !== undefined ? `\n引用的用户时间线消息：\n${referenced}` : ''}${paths.length ? `\n用户附件（委派或追加任务时可用 attachments 转交 fileId）：\n${JSON.stringify(paths)}` : ''}`;
-      const modelOptions = await this.modelSettings.sendOptions(command.owner);
-      if (!this.store.conversation(conversation.id)) return;
-      task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
-      if (task?.status === 'stopping' || task?.status === 'stopped') break;
-      if (!(['user', 'instruction'].includes(command.kind) && canSteer()) && !await this.blade.ensureConfiguration(conversation)) break;
-      if (waitingForUser()) continue;
-      if (conversation.role === 'assistant') {
-        payload.contextAttachments = currentFeishuSource([...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:assistant-identity'), assistantIdentity(this.store.conversation(conversation.id)!)]);
-      }
-      if (conversation.role === 'main' && payload.environmentBatch === undefined) {
-        if (!payload.contextAttachments?.some(item => item.id === INPUT_TIME_CONTEXT_ID)) payload.contextAttachments = [...(payload.contextAttachments ?? []), inputTimeContext('Asia/Shanghai', command.created_at)];
-        try { payload.contextAttachments = [...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:user-memory'), this.store.memory.context(conversation.owner)]; }
-        catch (error) { this.store.debug(conversation.owner, conversation.id, 'memory_failed', { message: this.safeError(error) }); }
-      }
-      if (conversation.role === 'main' && payload.environmentBatch === undefined) {
-        const contexts = payload.contextAttachments ?? [];
-        const current = contexts.find(item => item.id === INTERFACE_CONTEXT_ID) ?? interfaceContext(this.store, command.owner, { modContext: contexts.find(item => item.id === MOD_CONTEXT_ID) });
-        payload.contextAttachments = [...contexts.filter(item => item.id !== MOD_CONTEXT_ID && item.id !== INTERFACE_CONTEXT_ID), current];
-      }
-      if (conversation.role === 'main' && payload.environmentBatch === undefined) payload.contextAttachments = [...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:current-matters'), this.goals.context(conversation.owner)];
-      if (conversation.role === 'main' && payload.environmentBatch === undefined) await this.store.uiEvents.attach(command, payload);
-      payload.contextAttachments = prepareContextAttachments(payload.contextAttachments, payload.environmentBatch?.changes?.through);
-      try {
-        payload.prepared = session.prepareSend(content, { mode: 'executing', queueWhenRunning: !directInput || !(command.kind === 'user' || conversation.task_id && command.kind === 'instruction'), ...(conversation.task_id ? { headless: true } : {}), ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
       } catch (error) {
-        if (command.kind !== 'result') throw error;
-        const message = `内部回执未发送：${this.safeError(error)}`;
-        this.store.run("UPDATE commands SET status='failed',error=? WHERE id=?", message, command.id);
-        this.store.debug(command.owner, conversation.id, 'error', { message, commandId: command.id });
-        continue;
+        // Native answer admission and rollback belong to QuestionBridge/SDK.
+        if (command.kind === 'answer') throw error;
+        const current = this.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', command.id);
+        if (!current) return;
+        if (JSON.parse(current.payload).prepared) {
+          this.deliveries.defer(current, `${this.safeError(error)}。将先核对原请求，不重复提交。`, 'delivery_unknown');
+          throw error;
+        }
+        // Preparation has not submitted a BA input; this failure can safely
+        // finish on its own command without holding the next ready input.
+        this.deliveries.fail(current, `${command.kind === 'result' ? '内部回执未发送' : '输入未提交'}：${this.safeError(error)}`);
       }
-      this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
-      this.store.ledger.prepare(command.id, payload.prepared.requestId);
-      await this.deliverPrepared(command, session, payload.prepared);
-      if (directInput) break;
     }
     await this.settleLedger(conversation, session);
     await this.reconcile(conversation, session);
@@ -398,9 +426,37 @@ export class Engine {
   private async deliverPrepared(command: CommandRow, session: AgentSession, request: PreparedSend) {
     const source = this.store.conversation(command.conversation_id);
     if (source?.task_id && ['stopping', 'stopped'].includes(this.store.task(command.owner, source.task_id)?.status ?? '')) return;
+    if (command.status === 'uncertain') {
+      if (!this.deliveries.due(command)) return;
+      const delivery = await session.getDelivery(request.requestId);
+      if (delivery.status === 'rejected') { this.deliveries.fail(command, this.safeError(delivery.message ?? '输入被拒绝，未执行')); return; }
+      if (delivery.status === 'accepted') return this.acceptDelivery(command, session, request, delivery);
+      if (delivery.status !== 'not_found') {
+        this.deliveries.defer(command, '接收状态未知，后续后台输入暂时保留；连接恢复后自动核对，也可点击“重新核对”。', 'delivery_unknown');
+        return;
+      }
+      const entries = await this.readDeliveryHistory(command.owner, request.sessionId);
+      const executionId = entries.find(entry => entry.kind === 'message' && entry.message?.role === 'user' && entry.client_request_id === request.requestId && entry.input_run_id)?.input_run_id;
+      if (executionId) { this.store.ledger.consume(command.id, executionId); this.markSent(command); return; }
+      if (entries.some(entry => entry.client_request_id === request.requestId)) {
+        this.deliveries.defer(command, '已有原请求记录，但执行身份尚未恢复，将继续核对。', 'identity_unknown');
+        return;
+      }
+      await this.assertDeliveryHistoryComplete(command.owner, request.sessionId, entries);
+      if (JSON.parse(this.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', command.id)!.payload).deliveryCancelRequested) {
+        this.deliveries.defer(command, '取消结果仍待确认，将核对原请求，不重新提交。', 'cancellation_unknown');
+        return;
+      }
+      if ((this.deliveries.progress(command)?.attempts ?? 0) >= 3) {
+        if (this.deliveries.expired(command)) this.deliveries.fail(command, '输入在两分钟内多次未能提交，已确认没有消费记录。原输入已保留，可重新交代此项工作；后续输入将继续处理。');
+        else this.deliveries.defer(command, '原请求尚无接收或消费记录；已完成三次投递，确认窗口结束前仅核对。', 'delivery_unknown');
+        return;
+      }
+    }
     this.store.ledger.prepare(command.id, request.requestId);
+    this.deliveries.attempt(command);
     this.store.run("UPDATE commands SET status='uncertain',error=NULL WHERE id=?", command.id);
-    const receipt = await session.sendPrepared(request);
+    const receipt: DeliveryReceipt = await session.sendPrepared(request).catch(() => ({ requestId: request.requestId, status: 'unknown' as const, message: '发送确认中断' }));
     if (!this.store.conversation(command.conversation_id)) return;
     // A stop request can arrive while BA is accepting this input. Keep the
     // stop state and let the existing stop path cancel the accepted execution.
@@ -409,13 +465,22 @@ export class Engine {
       this.wake(); return;
     }
     if (receipt.status !== 'accepted') {
-      this.store.run("UPDATE commands SET status='uncertain',error=? WHERE id=?", receipt.message ?? null, command.id);
+      if (receipt.status === 'rejected') { this.deliveries.fail(command, this.safeError(receipt.message ?? '输入被拒绝，未执行')); return; }
+      this.deliveries.defer(command, '接收结果未知，原输入已保留；将先核对原请求，不重复提交。', 'delivery_unknown');
       const payload = JSON.parse(command.payload);
       if (payload.messageId) this.store.run("UPDATE messages SET delivery='uncertain' WHERE id=?", payload.messageId);
       this.store.event(command.owner);
-      throw new Error(receipt.message ?? '消息接收结果待确认，将使用同一请求 ID 重试');
+      throw new Error(receipt.message ?? '接收结果未知，原请求待确认');
     }
-    const conversation = this.store.conversation(command.conversation_id)!;
+    await this.acceptDelivery(command, session, request, receipt);
+  }
+  private async acceptDelivery(command: CommandRow, session: AgentSession, request: PreparedSend, receipt: DeliveryReceipt) {
+    const conversation = this.store.conversation(command.conversation_id);
+    if (!conversation) return;
+    // Receipt recovery must perform the same handoff as the original ACK.
+    if (conversation.task_id && ['stopping', 'stopped'].includes(this.store.task(command.owner, conversation.task_id)?.status ?? '')) {
+      this.markSent(command); this.wake(); return;
+    }
     const state = session.getState();
     if (['main','assistant'].includes(conversation.role) && !state.isStreaming && state.status !== 'running' &&
         !state.messages.some(message => message.client_request_id === request.requestId)) {
@@ -585,46 +650,141 @@ export class Engine {
     let entries: LedgerEntry[] | undefined;
     const consumed: { command: CommandRow; executionId: string }[] = [];
     for (const command of commands) {
-      const payload = JSON.parse(command.payload);
-      const delivery = !command.execution_id && payload.prepared && session ? await session.getDelivery(payload.prepared.requestId) : undefined;
-      let executionId = command.execution_id ?? (command.kind === 'answer' ? await this.questions.executionId(command) : delivery?.executionId);
-      if (!executionId && payload.prepared && (!session || delivery?.status === 'accepted' && delivery.queueStatus === 'consumed')) {
-        // A late queue receipt can lose its run link after terminal release.
-        // Recover only from this request's durable user input, never session idle.
-        entries ??= await this.blade.client(conversation.owner).json<LedgerEntry[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id)}/messages`);
-        executionId = entries.find(entry => entry.kind === 'message' && entry.message?.role === 'user' &&
-          entry.client_request_id === payload.prepared.requestId && entry.input_run_id)?.input_run_id;
+      if (!this.deliveries.due(command)) continue;
+      try {
+        const payload = JSON.parse(command.payload);
+        const delivery = !command.execution_id && payload.prepared && session ? await session.getDelivery(payload.prepared.requestId) : undefined;
+        let executionId = command.execution_id ?? (command.kind === 'answer' ? await this.questions.executionId(command) : delivery?.queueStatus === 'consumed' ? delivery.executionId : undefined);
+        let historyConsumed = false;
+        if (!executionId && payload.prepared && (!session || delivery?.status === 'not_found' || delivery?.status === 'accepted' && ['consumed','cancelled'].includes(delivery.queueStatus ?? ''))) {
+          // A late queue receipt can lose its run link after terminal release.
+          // Recover only from this request's durable user input, never session idle.
+          entries ??= await this.readDeliveryHistory(conversation.owner, conversation.ba_id);
+          executionId = entries.find(entry => entry.kind === 'message' && entry.message?.role === 'user' &&
+            entry.client_request_id === payload.prepared.requestId && entry.input_run_id)?.input_run_id;
+          historyConsumed = !!executionId;
+        }
+        if (!executionId && delivery?.status === 'not_found') {
+          if (entries?.some(entry => entry.client_request_id === payload.prepared.requestId)) {
+            this.deliveries.defer(command, '已有原请求记录，但执行身份尚未恢复，将继续核对。', 'identity_unknown');
+            continue;
+          }
+          await this.assertDeliveryHistoryComplete(command.owner, conversation.ba_id, entries!);
+          if (payload.deliveryCancelRequested) {
+            this.deliveries.defer(command, '取消结果仍待确认，将核对原请求，不重新提交。', 'cancellation_unknown');
+            continue;
+          }
+          // A missing receipt alone is not proof of non-consumption. Only after
+          // checking durable history retry the original frozen request.
+          this.store.transaction(() => {
+            const changed = this.store.run(`UPDATE commands SET status='uncertain',error=NULL WHERE id=? AND status='sent'
+              AND EXISTS (SELECT 1 FROM activity_runs WHERE command_id=? AND execution_id IS NULL AND status='pending')`, command.id, command.id);
+            if (!changed.changes) return;
+            if (payload.messageId) this.store.run("UPDATE messages SET delivery='uncertain' WHERE id=?", payload.messageId);
+            this.store.debug(command.owner, conversation.id, 'delivery_retry', { commandId: command.id, requestId: payload.prepared.requestId, reason: 'receipt_not_found_history_no_match' });
+            this.store.event(command.owner);
+          });
+        }
+        if (!executionId && delivery?.status === 'accepted' && delivery.queueStatus === 'cancelled') {
+          await this.assertDeliveryHistoryComplete(command.owner, conversation.ba_id, entries!);
+          this.deliveries.cancel(command, payload.deliveryCancelRequested ? '你已取消尚未开始的输入，原资料保留在此活动中；后续输入将继续处理。' : 'BA已取消本条未执行输入，原资料已保留；后续输入将继续处理。');
+          continue;
+        }
+        if (!executionId && session && delivery?.status === 'accepted' && delivery.queueStatus === 'pending') {
+          if (payload.deliveryCancelRequested) {
+            this.deliveries.defer(command, '取消尚未确认，原输入仍在排队，可重新尝试取消；若已开始请使用停止。', 'cancellation_unknown');
+            continue;
+          }
+          const waiting = () => {
+            const state = session.getState();
+            return state.isStreaming || ['running','waiting_for_input'].includes(state.status ?? '') || state.activeCompaction || state.compactionPending || state.queue.paused;
+          };
+          if (waiting()) { this.deliveries.clear(command); continue; }
+          // Idle does not prove a stalled runner: capacity and admission leases
+          // belong to BA. Time alone must never cancel legitimate queued work.
+          this.deliveries.defer(command, '输入已接收，仍在等待执行；将继续核对。若不再需要，可取消未开始的输入。', 'queue_pending');
+          continue;
+        }
+        if (!executionId && delivery?.status === 'unknown') this.deliveries.defer(command, '接收状态未知；后续后台输入暂时保留。连接恢复后自动核对，也可点击“重新核对”。', 'delivery_unknown');
+        if (!executionId || delivery && !historyConsumed && delivery.queueStatus !== 'consumed') continue;
+        this.store.ledger.consume(command.id, executionId);
+        consumed.push({ command, executionId });
+      } catch (error) {
+        this.deliveries.defer(command, `核对未完成：${this.safeError(error)}。连接恢复后自动核对，也可点击“重新核对”。`, 'history_unknown');
       }
-      if (!executionId || delivery && delivery.queueStatus !== 'consumed') continue;
-      this.store.ledger.consume(command.id, executionId);
-      consumed.push({ command, executionId });
     }
     // Resolve every input's ownership before assigning a shared run's final result.
     for (const { command, executionId } of consumed) {
-      const payload = JSON.parse(command.payload);
-      // Durable run_end is the completion authority; a stop ACK is only a request.
-      const result = await this.blade.client(conversation.owner).sessions.getRunResult<LedgerEntry['structured_result']>(conversation.ba_id, executionId);
-      if (!result) continue;
-      entries ??= await this.blade.client(conversation.owner).json<LedgerEntry[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id)}/messages`);
-      this.store.ledger.finish(command.id, executionId, [...entries, result]);
-      this.observations.get(conversation.id)?.flush();
-      this.store.event(conversation.owner);
-      if (conversation.role === 'main' && ['instruction', 'result'].includes(command.kind) && this.store.ledger.run(command.id)?.status === 'interrupted') {
-        const { prepared: _, ...retry } = payload;
-        const published = this.store.all('SELECT m.id,m.content FROM activity_publications p JOIN messages m ON m.id=p.message_id WHERE p.command_id=?', command.id);
-        this.store.transaction(() => {
-          const resumed = this.store.command(command.owner, conversation.id, command.kind, { ...retry, resumedFrom: payload.resumedFrom ?? command.id,
-            contextAttachments: [...(retry.contextAttachments ?? []).filter((item: ContextAttachment) => item.id !== 'pa:background-resume'),
-              { id: 'pa:background-resume', label: '后台工作继续', content: '上一轮被用户输入打断。先依据当前账本和已发布内容核对剩余事项，仅继续未完成部分，不重复安排和发布。', data: { commandId: command.id, executionId, published } }],
+      try {
+        const payload = JSON.parse(command.payload);
+        // Durable run_end is the completion authority; a stop ACK is only a request.
+        const result = await this.blade.client(conversation.owner).sessions.getRunResult<LedgerEntry['structured_result']>(conversation.ba_id, executionId, { signal: AbortSignal.timeout(DELIVERY_READ_TIMEOUT_MS) });
+        if (!result) { this.deliveries.clear(command); continue; }
+        entries ??= await this.readDeliveryHistory(conversation.owner, conversation.ba_id);
+        this.store.ledger.finish(command.id, executionId, [...entries, result]);
+        this.deliveries.clear(command);
+        if (this.store.ledger.run(command.id)?.status === 'failed') this.deliveries.fail(command, this.safeError(result.error ?? '执行失败，原输入已保留；后续输入将继续处理。'));
+        this.observations.get(conversation.id)?.flush();
+        this.store.event(conversation.owner);
+        if (conversation.role === 'main' && ['instruction', 'result'].includes(command.kind) && this.store.ledger.run(command.id)?.status === 'interrupted') {
+          // A continuation is a new request; transport recovery and cancellation
+          // belong only to the original frozen request.
+          const { prepared: _, deliveryRecovery: _recovery, deliveryCancelRequested: _cancel, ...retry } = payload;
+          const published = this.store.all('SELECT m.id,m.content FROM activity_publications p JOIN messages m ON m.id=p.message_id WHERE p.command_id=?', command.id);
+          this.store.transaction(() => {
+            const resumed = this.store.command(command.owner, conversation.id, command.kind, { ...retry, resumedFrom: payload.resumedFrom ?? command.id,
+              contextAttachments: [...(retry.contextAttachments ?? []).filter((item: ContextAttachment) => item.id !== 'pa:background-resume'),
+                { id: 'pa:background-resume', label: '后台工作继续', content: '上一轮被用户输入打断。先依据当前账本和已发布内容核对剩余事项，仅继续未完成部分，不重复安排和发布。', data: { commandId: command.id, executionId, published } }],
+            });
+            this.store.run('UPDATE schedule_runs SET command_id=? WHERE command_id=?', resumed, command.id);
+            this.store.run('UPDATE event_decisions SET command_id=? WHERE command_id=?', resumed, command.id);
           });
-          this.store.run('UPDATE schedule_runs SET command_id=? WHERE command_id=?', resumed, command.id);
-          this.store.run('UPDATE event_decisions SET command_id=? WHERE command_id=?', resumed, command.id);
-        });
+        }
+      } catch (error) {
+        this.deliveries.defer(command, `执行结果暂未确认：${this.safeError(error)}。将继续核对原执行。`, 'result_unknown');
       }
     }
   }
+  private readDeliveryHistory(owner: string, sessionId: string, timeoutMs = DELIVERY_READ_TIMEOUT_MS) {
+    return this.blade.client(owner).jsonFromInit<LedgerEntry[]>(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, { signal: AbortSignal.timeout(timeoutMs) });
+  }
+  private async assertDeliveryHistoryComplete(owner: string, sessionId: string, entries: LedgerEntry[]) {
+    // /messages only covers the active branch. A rewind must not hide earlier
+    // consumption and turn a lost receipt into a duplicate execution.
+    const history = await this.blade.client(owner).sessions.getSessionHistory(sessionId, { signal: AbortSignal.timeout(DELIVERY_READ_TIMEOUT_MS) });
+    if (!Array.isArray(history.nodes) || history.nodes.some(node => !node.id || typeof node.kind !== 'string' || typeof node.role !== 'string') ||
+        entries.some(entry => entry.kind === 'message' && entry.message?.role === 'user' && (!entry.id || !entry.client_request_id || !entry.input_run_id))) {
+      throw new Error('历史身份字段不完整，尚不能确认原请求未执行；原输入已保留，请联系管理员核对历史');
+    }
+    const visible = new Set(entries.map(entry => entry.id));
+    if (history.nodes.some(node => node.kind === 'message' && node.role === 'user' && !visible.has(node.id))) {
+      throw new Error('历史包含当前分支以外的输入，尚不能确认原请求未执行；原输入已保留，请联系管理员核对历史');
+    }
+  }
+  async cancelPendingDelivery(conversation: ConversationRow, commandId: string) {
+    const command = this.store.get<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND id=? AND status IN ('sent','uncertain') AND error IS NOT NULL AND json_type(payload,'$.prepared')='object'", conversation.id, commandId);
+    if (!command || !conversation.ba_id) throw new Error('没有待核对的输入，请刷新后重试');
+    const request = JSON.parse(command.payload).prepared as PreparedSend;
+    const session = await this.blade.connect(conversation.id);
+    const receipt = await session.getDelivery(request.requestId);
+    if (receipt.status !== 'accepted' || receipt.queueStatus !== 'pending' || !receipt.itemId) throw new Error('尚不能确认输入仍未执行，请重新核对；已开始的操作请使用停止按钮');
+    const refreshed = await session.refreshQueue();
+    const item = session.getState().queue.items.find(item => item.id === receipt.itemId);
+    if (!refreshed.ok || item?.status !== 'pending') throw new Error('输入状态已变化，请重新核对');
+    const payload = JSON.parse(this.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', command.id)!.payload);
+    payload.deliveryCancelRequested = { at: Date.now(), reason: 'user' };
+    this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
+    const cancelled = await session.cancelQueuedMessage(item.id, item.version);
+    if (!cancelled.ok) throw new Error('取消未确认，输入已保留，请重新核对');
+    const confirmed = await session.getDelivery(request.requestId);
+    const entries = await this.readDeliveryHistory(conversation.owner, conversation.ba_id);
+    if (confirmed.status !== 'accepted' || confirmed.queueStatus !== 'cancelled' || entries.some(entry => entry.client_request_id === request.requestId)) throw new Error('取消结果仍待确认，输入已保留，请重新核对');
+    await this.assertDeliveryHistoryComplete(conversation.owner, conversation.ba_id, entries);
+    this.deliveries.cancel(command, '你已取消尚未开始的输入，原资料保留在此活动中；后续输入将继续处理。');
+    this.wake();
+  }
   safeError(error: unknown) {
-    const message = error instanceof Error ? error.message : '连接失败';
+    const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '连接失败';
     return message.replace(/Bearer\s+\S+|sk-[\w-]+/gi, '[凭据已隐藏]').slice(0, 500);
   }
   close() { this.closed = true; this.schedules.close(); clearInterval(this.timer); for (const observer of this.observations.values()) observer.dispose(); this.blade.dispose(); }

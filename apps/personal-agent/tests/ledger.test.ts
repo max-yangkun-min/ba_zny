@@ -12,6 +12,12 @@ import type { LedgerEntry } from '../server/ledger.js';
 import { createRouter } from '../server/router.js';
 import { testConfig, TEST_BA_URL } from './support.js';
 
+function mockHistory(engine: Engine) {
+  (engine as unknown as { readDeliveryHistory(owner: string, sessionId: string): Promise<LedgerEntry[]> }).readDeliveryHistory =
+    (owner, sessionId) => engine.blade.client(owner).json('GET', `/api/sessions/${encodeURIComponent(sessionId)}/messages`);
+    (engine as unknown as { assertDeliveryHistoryComplete(): Promise<void> }).assertDeliveryHistoryComplete = async () => {};
+}
+
 function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-ledger-'));
   const config = testConfig({ dataDir: directory });
@@ -19,6 +25,7 @@ function setup() {
   store.saveUser({ id: 'alice', name: 'Alice', avatar: null }, 'token');
   store.saveUser({ id: 'bob', name: 'Bob', avatar: null }, 'token');
   const engine = new Engine(store, config); engine.wake = () => {};
+  mockHistory(engine);
   engine.blade.ensureConfiguration = async () => true;
   engine.modelSettings.sendOptions = async () => ({ model: 'test' });
   const main = store.main('alice');
@@ -190,7 +197,7 @@ test('主助手用户输入在原生等待与压缩期间可继续，旧回执�
           prepares++;
           return { sessionId: 'main-ba', requestId: 'event-request', content, options };
         },
-        getDelivery: async () => ({ status: 'unknown' }),
+        getDelivery: async () => ({ status: 'not_found' }),
         sendPrepared: async (request: object) => {
           requests.push(request);
           return { status: requests.length === 1 ? 'unknown' : 'accepted', message: '接收结果未知' };
@@ -207,6 +214,8 @@ test('主助手用户输入在原生等待与压缩期间可继续，旧回执�
       const frozenBoard = frozen.options.contextAttachments.find((item:{id:string})=>item.id==='pa:current-matters').content;
       s.store.run("UPDATE goals SET status='paused' WHERE id=?",boardGoal.id);
       assert.notEqual(s.engine.goals.context('alice').content,frozenBoard);
+      s.engine.blade.client = (() => ({ json: async () => [] })) as unknown as typeof s.engine.blade.client;
+      s.engine.deliveries.retry(s.main.id);
       await process();
       assert.equal(prepares, 1);
       assert.deepEqual(requests, [frozen, frozen]);
@@ -415,6 +424,7 @@ test('消息接口不含 run_end，持久结果仍能在重启及新执行期间
     s.store.run("UPDATE commands SET status='sent',payload=? WHERE id=?", JSON.stringify({ prepared: { requestId: a.requestId } }), a.commandId);
     const reopened = new Store(s.store.directory, s.engine.config);
     const engine = new Engine(reopened, s.engine.config); engine.wake = () => {};
+    mockHistory(engine);
     try {
       let result: LedgerEntry | null = null;
       engine.blade.client = () => ({
@@ -503,6 +513,94 @@ test('已消费回执缺失执行身份时按持久用户输入恢复，未知�
     assert.equal(s.store.ledger.run(commandId)!.status, 'completed');
     assert.equal(s.store.get<{ n: number }>('SELECT count(*) n FROM commands')!.n, 1, '恢复归属不重发已消费指令');
   } finally { s.close(); }
+});
+
+test('重启后 sent/pending 丢失回执不再永久挡住后台队列，重试保持原冻结身份', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pa-missing-receipt-'));
+  const config = testConfig({ dataDir: directory });
+  let store = new Store(directory, config);
+  store.saveUser({ id: 'alice', name: 'Alice', avatar: null }, 'token');
+  const main = store.main('alice');
+  store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'main-ba', main.id);
+  const prepared = { sessionId: 'main-ba', requestId: 'original-request', content: '原后台资料', options: { mode: 'executing', queueWhenRunning: true } };
+  const original = store.command('alice', main.id, 'instruction', { content: prepared.content, prepared });
+  store.ledger.prepare(original, prepared.requestId);
+  store.run("UPDATE commands SET status='sent' WHERE id=?", original);
+  const later = store.command('alice', main.id, 'result', { content: '后续任务回执' });
+  const activityId = store.ledger.run(original)!.activity_id;
+  store.close();
+  store = new Store(directory, config);
+  const engine = new Engine(store, config); engine.wake = () => {};
+  mockHistory(engine);
+  try {
+    const history: LedgerEntry[] = [];
+    const sent: typeof prepared[] = [];
+    const state = { isStreaming: false, status: 'completed', messages: [], askAnswers: {}, queue: { items: [], paused: false } };
+    const session = {
+      getState: () => state,
+      getDelivery: async (requestId: string) => history.some(entry => entry.client_request_id === requestId)
+        ? { status: 'accepted', queueStatus: 'consumed', executionId: `run-${requestId}` } : { status: 'not_found' },
+      prepareSend: (content: string, options: typeof prepared.options) => ({ sessionId: 'main-ba', requestId: 'later-request', content, options }),
+      sendPrepared: async (request: typeof prepared) => {
+        sent.push(request);
+        history.push({ kind: 'message', client_request_id: request.requestId, input_run_id: `run-${request.requestId}`, message: { role: 'user' } });
+        return { status: 'accepted', queueStatus: 'consumed', executionId: `run-${request.requestId}` };
+      },
+    };
+    engine.blade.connect = async () => session as unknown as AgentSession;
+    engine.blade.ensureConfiguration = async () => true;
+    engine.modelSettings.sendOptions = async () => ({ model: 'test' });
+    engine.blade.client = () => ({
+      json: async () => history,
+      sessions: { getRunResult: async (_session: string, runId: string) => ({ kind: 'run_end', run_id: runId, status: 'completed' }) },
+    }) as unknown as BladeClient;
+    const process = () => (engine as unknown as { process(conversation: ConversationRow): Promise<void> }).process(store.conversation(main.id)!);
+    await process();
+    assert.equal(sent.length, 0, '核对历史的本轮只恢复原请求状态');
+    assert.equal(store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', original)!.status, 'uncertain');
+    await process();
+    assert.deepEqual(sent, [prepared], '不重建 request、content 或 options');
+    await process();
+    await process();
+    assert.deepEqual(sent.map(request => request.requestId), ['original-request', 'later-request']);
+    assert.equal(store.ledger.run(original)!.status, 'completed');
+    assert.equal(store.ledger.run(original)!.activity_id, activityId);
+    assert.equal(store.ledger.run(later)!.status, 'completed');
+    assert.equal(store.get<{ n: number }>('SELECT count(*) n FROM commands')!.n, 2);
+    assert.equal(store.get<{ n: number }>('SELECT count(*) n FROM activity_publications')!.n, 0, '恢复投递不自动发布模型文本');
+  } finally { engine.close(); store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('回执缺失先按精确请求核对历史；已消费、未知回执和历史失败均不重新提交', async () => {
+  for (const kind of ['instruction', 'result'] as const) for (const evidence of ['consumed', 'unknown', 'history-failed', 'unconsumed'] as const) {
+    const s = setup(); try {
+      const prepared = { sessionId: 'main-ba', requestId: 'missing-receipt', content: '后台资料', options: { mode: 'executing' } };
+      const command = s.store.command('alice', s.main.id, kind, { content: prepared.content, prepared });
+      s.store.ledger.prepare(command, prepared.requestId);
+      s.store.run("UPDATE commands SET status='sent' WHERE id=?", command);
+      const history: LedgerEntry[] = [
+        { kind: 'message', client_request_id: 'other-request', input_run_id: 'other-run', message: { role: 'user', content: prepared.content } },
+        ...(evidence === 'consumed' ? [{ kind: 'message', client_request_id: prepared.requestId, input_run_id: 'original-run', message: { role: 'user' } }] : []),
+      ];
+      const runs: string[] = [];
+      s.engine.blade.client = () => ({
+        json: async () => { if (evidence === 'history-failed') throw new Error('历史暂不可用'); return history; },
+        sessions: { getRunResult: async (_session: string, runId: string) => {
+          runs.push(runId); return { kind: 'run_end', run_id: runId, status: 'completed' };
+        } },
+      }) as unknown as BladeClient;
+      const session = { getDelivery: async () => ({ status: evidence === 'unknown' ? 'unknown' : 'not_found' }) };
+      const settle = () => (s.engine as unknown as { settleLedger(conversation: ConversationRow, session: unknown): Promise<void> }).settleLedger(s.store.conversation(s.main.id)!, session);
+      await settle();
+      if (evidence === 'history-failed') assert.match(s.store.get<{ error: string }>('SELECT error FROM commands WHERE id=?', command)!.error, /历史暂不可用/);
+      const run = s.store.ledger.run(command)!;
+      assert.equal(run.status, evidence === 'consumed' ? 'completed' : 'pending');
+      assert.equal(run.execution_id, evidence === 'consumed' ? 'original-run' : null);
+      assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)!.status, evidence === 'unconsumed' ? 'uncertain' : 'sent');
+      assert.deepEqual(runs, evidence === 'consumed' ? ['original-run'] : []);
+      assert.deepEqual(JSON.parse(s.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', command)!.payload).prepared, prepared);
+    } finally { s.close(); }
+  }
 });
 
 test('同 run 的两次输入按请求绑定活动，晚返回的旧工具、worker 和最终结果不串归属', () => {

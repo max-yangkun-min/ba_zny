@@ -902,8 +902,8 @@ export class SessionsResource {
   }
 
   /** Durable result for this execution; null until its run_end is committed. Owner only. */
-  getRunResult<T = unknown>(sessionId: string, runId: string): Promise<SessionRunResult<T> | null> {
-    return this.client.json("GET", `/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}`)
+  getRunResult<T = unknown>(sessionId: string, runId: string, init?: RequestInit): Promise<SessionRunResult<T> | null> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}`, init)
   }
 
   async getSessionTurns(sessionId: string): Promise<TurnProjection[]> {
