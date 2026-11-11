@@ -1,4 +1,5 @@
 import { goalHandoff } from './goal-recovery.js';
+import { currentFeishuSource } from './feishu-source.js';
 import { interfaceContext } from './interface-context.js';
 import type { ModSelection } from '../shared/mod.js';
 import { formatAskUserAnswer, parseAskUserQuestion, type ContextAttachment, type AgentSession, type AskUserAnswerData, type SessionState } from '@blade-hq/agent-client';
@@ -161,7 +162,8 @@ export class QuestionBridge {
     const origin = handoff ? JSON.parse(handoff.payload).activityId as string : await this.origin(owner, conversation, row.tool_call_id);
     const currentTask = conversation.task_id ? this.store.task(owner, conversation.task_id) : undefined;
     if (currentTask?.status === 'stopping' || currentTask?.status === 'stopped') throw new QuestionError('CONFLICT', '这个问题已结束，请查看助手的新消息');
-    const contexts = [...(options.context ? [options.context] : []), ...(options.inputTime ? [options.inputTime] : [])];
+    const answerContexts = [...(options.context ? [options.context] : []), ...(options.inputTime ? [options.inputTime] : [])];
+    const contexts = conversation.role === 'assistant' ? currentFeishuSource(answerContexts) : answerContexts;
     // Answers resume an already admitted execution. Its environment remains frozen;
     // answer-owned device/time and explicit files are still delivered normally.
     // Another window can answer while the provenance request is in flight.

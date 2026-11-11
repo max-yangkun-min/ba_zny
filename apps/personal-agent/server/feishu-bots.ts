@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { inputTimeContext } from './input-time.js';
 import { queueUserInput } from './user-input.js';
 import { convertBotInput } from './feishu-message-provider.js';
+import { feishuSourceContext } from './feishu-source.js';
 import type { Attachment, UserMessage } from '../shared/types.js';
 import type { FeishuBotOperationResult, FeishuBotReceipt } from '@blade-hq/agent-client';
 
@@ -91,7 +92,7 @@ export class FeishuBots {
       const payload = JSON.parse(input.payload) as { sender_id: string; sender_name?: string; chat_name?: string };
       const metadata = input.converted ? (JSON.parse(input.converted) as Awaited<ReturnType<typeof convertBotInput>>).metadata : undefined;
       return [input.id, {
-        chatId: input.chat_id, chatName: payload.chat_name || input.chat_id,
+        chatId: input.chat_id, chatName: metadata?.chatName || payload.chat_name || input.chat_id,
         senderId: payload.sender_id, senderName: metadata?.senderName || payload.sender_name || payload.sender_id,
         messageId: input.message_id,
       }] as const;
@@ -174,7 +175,8 @@ export class FeishuBots {
       if (!binding?.connection_id || binding.status === 'disconnected') throw new FeishuBotError('CONFLICT', '请先创建机器人连接');
       if (options.expected_connection_id && options.expected_connection_id !== binding.connection_id) throw new FeishuBotError('CONFLICT', '机器人连接已变化');
       const authorization = await this.engine.blade.client(owner).feishuBots.authorize(binding.connection_id, action,
-        { ...(options.attempt_id ? { attempt_id: options.attempt_id } : {}), capabilities: BOT_CAPABILITIES });
+        { ...(options.attempt_id ? { attempt_id: options.attempt_id } : {}),
+          ...(action === 'permissions' ? { capabilities: [...BOT_CAPABILITIES, ...(options.capabilities?.includes('bot_read_group_history') ? ['bot_read_group_history'] : [])] } : {}) });
       this.assistant(owner, assistantId);
       this.validate(binding, authorization);
       if (action === 'cancel') {
@@ -316,9 +318,7 @@ export class FeishuBots {
         const question = typeof replyTo === 'string' ? this.store.get<{publication_id:string}>(`SELECT o.publication_id FROM feishu_bot_outputs o
           JOIN feishu_bot_inputs i ON i.id=o.input_id JOIN ask_user_questions q ON q.message_id=o.publication_id
           WHERE i.owner=? AND i.connection_id=? AND i.chat_id=? AND o.remote_message_id=? AND q.status='waiting'`, input.owner, input.connection_id, input.chat_id, replyTo) : undefined;
-        const context = { id: 'pa:feishu-source', label: '本条消息的飞书来源', update_format: 'diff' as const,
-          content: JSON.stringify({ connectionId: input.connection_id, appId: input.app_id, chatId: input.chat_id, senderId: event.sender_id, messageId: input.message_id, metadata: converted.metadata, original: event.raw }),
-          data: { feishuInputId: input.id } };
+        const context = feishuSourceContext(input, converted);
         const time = inputTimeContext(input.time_zone, input.received_at);
         if (question) {
           await this.engine.questions.queueAnswer(input.owner, question.publication_id, { selections: {}, custom: { 0: converted.content } },

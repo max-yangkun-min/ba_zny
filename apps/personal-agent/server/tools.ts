@@ -16,6 +16,8 @@ import { managedPushEndpoints, setPushFrequency, PushFrequencyUnavailable } from
 import { pushSettingsForTool } from './push-frequency-time.js';
 import type { Attachment } from '../shared/types.js';
 import type { ConversationRow } from './store.js';
+import type { BotInput } from './feishu-bots.js';
+import { FeishuBotReadError, readBotSourceHistory } from './feishu-message-provider.js';
 
 const requestId = z.string().min(8).max(160).describe('本次动作唯一 ID，重试原动作时复用同一 ID 和参数');
 const MOD_OPEN_GUIDANCE = '从右上角「切换 Mod」选择界面；选择「默认助手」回到默认对话。';
@@ -111,8 +113,20 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   };
   const result = async (fn: () => Promise<Record<string, unknown>>) => {
     try { const value = await fn(); return { content: [{ type: 'text' as const, text: JSON.stringify(value) }], structuredContent: value }; }
-    catch (error) { return { isError: true, content: [{ type: 'text' as const, text: engine.safeError(error) }] }; }
+    catch (error) {
+      if (error instanceof FeishuBotReadError) return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify(error.details) }], structuredContent: error.details };
+      return { isError: true, content: [{ type: 'text' as const, text: engine.safeError(error) }] };
+    }
   };
+  if (conversation.role === 'assistant') registerTool('read_feishu_source_messages', {
+    description: '以收到本条消息的机器人身份，读取本次输入来源群或私聊的一页消息。来源由当前执行的持久请求确定，无需办公飞书连接。返回真实消息时间、来源、hasMore 和 nextPageToken；有更多时可继续分页，不把一页当完整历史。权限错误只说明此机器人本次读取失败，不代表办公未连接，不自动申请授权。附件不下载，引用与转发由消息转换库展开。',
+    inputSchema: { pageToken: z.string().min(1).optional().describe('上次读取此来源返回的 nextPageToken；首次省略') },
+  }, (input, _signal, current) => result(async () => {
+    const commandId = engine.store.ledger.source.getStore()?.commandId;
+    const source = engine.store.get<BotInput>('SELECT * FROM feishu_bot_inputs WHERE command_id=? AND owner=? AND assistant_id=?', commandId ?? '', current.owner, current.id);
+    if (!source) throw new Error('本次执行没有飞书机器人来源消息；不能沿用其他输入的群或连接。');
+    return readBotSourceHistory(engine, source, input.pageToken);
+  }));
   if (conversation.role === 'main') {
     registerTool('record_reflection', { description: '根据真实交付、失败或等待变化记录方法调整。写清适用范围、预期与实际、后续方法，并引用原工作证据。目标结论仍用 goal_check 更新。', inputSchema: { requestId, taskId: z.uuid().optional(), goalId: z.uuid().optional(), commandId: z.uuid(), executionId: z.string().min(1).max(200), problem: z.string().min(1).max(2000), expected: z.string().min(1).max(2000), actual: z.string().min(1).max(4000), adjustment: z.string().min(1).max(2000), scope: z.string().min(1).max(1000) } }, (input, signal) => result(() => execute('record_reflection', input, signal, () => () => {
       if (!engine.store.get('SELECT command_id FROM activity_runs WHERE owner=? AND command_id=? AND execution_id=? AND (? IS NULL OR task_id=?)', conversation.owner, input.commandId, input.executionId, input.taskId ?? null, input.taskId ?? null)) throw new Error('执行证据不存在');
@@ -295,7 +309,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     }
   }
   registerTool('list_connectors', {
-    description: '列出当前用户可用的连接器及连接状态。需要已有应用能力或生成连接器后调用；不返回账号凭据。',
+    description: '列出当前用户可用的办公连接器及连接状态。小 P 接收消息的来源机器人是独立连接，其读取能力用 read_feishu_source_messages 核验，不能从本列表推断来源机器人未连接。需要已有应用能力或生成连接器后调用；不返回账号凭据。',
     inputSchema: {},
   }, (_input, signal) => result(async () => {
     guard(signal);
@@ -552,6 +566,6 @@ const PUSH_TOOLS = ['list_push_endpoints', 'create_push_endpoint', 'set_push_fre
 // page, where the user sees the consequence firsthand.
 const MOD_TOOLS = ['mod_capabilities', 'mod_organizations','mod_publish','mod_install','mod_data_create','mod_data_read','mod_invoke','mod_list','mod_view_read','mod_component_read','mod_component_save','mod_create','mod_draft','mod_preview','mod_enable','mod_restore','mod_archive'] as const;
 const MANAGED_MOD_TOOLS = ['mod_list', 'mod_restore', 'mod_archive'] as const;
-export const ASSISTANT_TOOLS = ['send_user_message', ...CONNECTOR_TOOLS] as const;
+export const ASSISTANT_TOOLS = ['send_user_message', 'read_feishu_source_messages', ...CONNECTOR_TOOLS] as const;
 export const MAIN_TOOLS = [ 'record_activity', 'record_reflection', 'subscription_list', 'subscription_save', 'subscription_samples', 'memory_read', 'memory_replace', ...MANAGED_MOD_TOOLS, 'query_work_records', 'goal_create', 'goal_update', 'goal_check', 'goal_actions', 'goal_action_resolve', 'send_user_message', ...CONNECTOR_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_wait', 'schedule_create', 'schedule_update', 'complete_connector_guide', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
 export const WORKER_TOOLS = [...MOD_TOOLS, 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'schedule_create', 'schedule_wait', 'schedule_stop'] as const;

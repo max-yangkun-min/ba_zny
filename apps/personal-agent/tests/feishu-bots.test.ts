@@ -12,6 +12,8 @@ import type { BotInput } from '../server/feishu-bots.js';
 import { testConfig } from './support.js';
 import Fastify from 'fastify';
 import { registerPush } from '../server/push.js';
+import { conversationTools } from '../server/tools.js';
+import { currentFeishuSource } from '../server/feishu-source.js';
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-feishu-bots-'));
@@ -33,6 +35,10 @@ function fixture() {
   let officeConnected = true;
   const documents: {owner:string;connection:string;scope:FeishuBotReferenceScope;type:string}[] = [];
   let history: unknown[] = [];
+  const reads: { connection: string; chatId: string; scope: FeishuBotReferenceScope; pageToken?: string }[] = [];
+  let readFailure = false;
+  let readRecovery: 'user' | 'bot' | 'otherBot' = 'user';
+  let nameFailure = false;
   function install() {
     engine.wake = () => {};
     engine.blade.retire = async () => {};
@@ -40,6 +46,22 @@ function fixture() {
       json: async () => history,
       connectors: { async authorization() { return officeConnected ? {connection_id:`office-${owner}`,reference_scope:{connection_id:`office-${owner}`,app_id:`office-app-${owner}`},enabled:true} : {}; } },
       feishuBots: {
+        async getChatInfo(_connection: string, request: {reference_scope:FeishuBotReferenceScope;chat_id:string}) {
+          if (nameFailure) throw new Error('群名读取无权限');
+          return {ok:true,outcome:'success',reference_scope:request.reference_scope,data:{code:0,data:{name:`群名 ${request.chat_id}`}}};
+        },
+        async listChatMembers(_connection: string, request: {reference_scope:FeishuBotReferenceScope}) {
+          return {ok:true,outcome:'success',reference_scope:request.reference_scope,data:{code:0,data:{items:[{member_id:'ou_sender',name:'原发送人'}]}}};
+        },
+        async getHistory(connection: string, request: {reference_scope:FeishuBotReferenceScope;chat_id:string;page_token?:string}) {
+          reads.push({connection,chatId:request.chat_id,scope:request.reference_scope,pageToken:request.page_token});
+          if (readFailure) return {ok:false,outcome:'failed',reference_scope:request.reference_scope,error:{code:'APP_PERMISSION_MISSING',retryable:false,message:'机器人无权读取该群历史',platform_code:'99991672',
+            platform_diagnostic:{permission_violations:[{subject:'im:message.history:readonly',type:'action_scope_required'}]},authorization_required:readRecovery === 'user' ? {identity:'user',capabilities:['user_read_group']} : {identity:'bot',connection_id:readRecovery === 'otherBot' ? 'another-connection' : connection,app_id:request.reference_scope.app_id,capabilities:['bot_read_group_history'],required_scopes:['im:message:readonly','im:message.group_msg']}}};
+          return {ok:true,outcome:'success',reference_scope:request.reference_scope,data:{code:0,data:{
+            items:[{message_id:'history-message',chat_id:request.chat_id,msg_type:'text',body:{content:JSON.stringify({text:'历史正文'})},sender:{id:'ou_sender',id_type:'open_id',sender_type:'user'},create_time:'1794268800000',update_time:'1794268800000'}],
+            has_more:!request.page_token,page_token:request.page_token?undefined:'next-page',
+          }}};
+        },
         async getDocumentMetadata(connection: string, request: {reference_scope:FeishuBotReferenceScope;type:string;token:string}) {
           assert.equal(connection, `office-${owner}`);
           assert.deepEqual(request.reference_scope,{connection_id:connection,app_id:`office-app-${owner}`});
@@ -47,6 +69,7 @@ function fixture() {
           return {ok:true,outcome:'success',reference_scope:request.reference_scope,data:{code:0,data:{metas:[{doc_token:request.token,doc_type:request.type,title:'已有办公权限的文档'}]}}};
         },
         async getUserInfo(_connection: string, request: {reference_scope:FeishuBotReferenceScope}) {
+          if (nameFailure) throw new Error('姓名不可见');
           return {ok:true,outcome:'success',reference_scope:request.reference_scope,data:{code:0,data:{user:{name:'原发送人'}}}};
         },
         async getForwardedMessages(_connection: string, request: {reference_scope:FeishuBotReferenceScope}) {
@@ -72,8 +95,9 @@ function fixture() {
           return remote.get(connectionId)!;
         },
         async get(connectionId: string) { return remote.get(connectionId)!; },
-        async authorize(connectionId: string, _action: string, options: {capabilities:string[]}) {
-          assert.deepEqual(options.capabilities, ['bot_receive_p2p', 'bot_receive_at', 'bot_send']);
+        async authorize(connectionId: string, _action: string, options: {capabilities?:string[]}) {
+          if (_action !== 'permissions') assert.equal(options.capabilities, undefined);
+          else assert.deepEqual(options.capabilities?.slice(0, 3), ['bot_receive_p2p', 'bot_receive_at', 'bot_send']);
           const view = remote.get(connectionId)!;
           const ready = { ...view, app_id: `cli_${connectionId}`, reference_scope: {connection_id:connectionId,app_id:`cli_${connectionId}`}, phase: 'ready' as const };
           remote.set(connectionId, ready); return ready;
@@ -149,7 +173,9 @@ function fixture() {
   store.saveUser({id:'child',name:'Child',avatar:null},'child-token');
   const api = (owner = 'alice') => createRouter(engine).createCaller({ owner, engine });
   return {
-    get store() { return store; }, get engine() { return engine; }, api, remote, creates, sends, files, receipts, uploads, documents,
+    get store() { return store; }, get engine() { return engine; }, api, remote, creates, sends, files, receipts, uploads, documents, reads,
+    failRead(value: boolean, recovery: typeof readRecovery = 'user') { readFailure = value; readRecovery = recovery; },
+    failNames(value: boolean) { nameFailure = value; },
     setOfficeConnected(value: boolean) { officeConnected = value; },
     rejectReply(code?: string) { replyRejection = code; }, rejectUpload(code?: string) { uploadRejection = code; },
     loseReply(value: 'before' | 'after') { lostReply = value; }, setLookup(value: typeof lookup) { lookup = value; },
@@ -212,6 +238,142 @@ test('飞书来源按持久输入投影，实时历史与重启一致且隔离 o
       assert.deepEqual(f.engine.feishuBots.projectMessages('alice',[]),[]);
       assert.equal(snapshot[1].id,second.id);
     }
+  } finally { f.close(); }
+});
+
+test('来源名称和关系进入持久 contribution，跨群恢复不串源，网页输入撤销当前来源',async()=>{
+  const f = fixture();
+  try {
+    const bot = await f.bot();
+    const incoming = event(bot.binding.connection_id!,'context-message','group-a');
+    Object.assign(incoming.raw,{parent_id:undefined,root_id:'thread-root',thread_id:'thread'});
+    await f.engine.feishuBots.receive(bot.token,incoming);
+    await f.engine.feishuBots.tick();
+    const row=f.store.get<BotInput>('SELECT * FROM feishu_bot_inputs WHERE message_id=?','context-message')!;
+    const command=f.store.get<{payload:string}>('SELECT payload FROM commands WHERE id=?',row.command_id!)!;
+    const payload=JSON.parse(command.payload);
+    const context=payload.contextAttachments.find((c:{id:string})=>c.id==='pa:feishu-source');
+    const source=JSON.parse(context.content.split('\n\n').at(-1));
+    assert.equal(source.chatName,'群名 group-a');
+    assert.equal(source.senderName,'原发送人');
+    assert.deepEqual(source.reference_scope,{connection_id:bot.binding.connection_id,app_id:bot.binding.app_id});
+    assert.equal(source.rootMessageId,'thread-root');
+    assert.equal(source.threadId,'thread');
+    assert.equal(source.sentAt,incoming.raw.create_time);
+    assert.equal(source.replyTarget.messageId,'context-message');
+    assert.equal(source.recipient.identity,'bot');
+    assert.equal(context.action,'restore');
+    assert.equal(context.update_format,'diff');
+    assert.equal(JSON.parse(row.converted!).metadata.chatName,'群名 group-a');
+    assert.equal(f.engine.snapshot('alice',bot.assistant.id).messages[0].feishuSource?.chatName,'群名 group-a');
+    await input(f,bot,'other-group','group-b'); f.restart();
+    assert.equal(f.store.get<{payload:string}>('SELECT payload FROM commands WHERE id=?',row.command_id!)!.payload,command.payload);
+    assert.equal(f.engine.snapshot('alice',bot.assistant.id).messages[0].feishuSource?.chatName,'群名 group-a');
+    assert.ok(currentFeishuSource([]).some(c=>c.id==='pa:feishu-source'&&c.action==='remove'));
+    assert.equal(currentFeishuSource([context]).filter(c=>c.id==='pa:feishu-source').length,1);
+  } finally { f.close(); }
+});
+
+test('网页原生回答冻结来源撤销，随后飞书输入显式恢复且不改写旧请求',async()=>{
+  const f=fixture();
+  try {
+    const bot=await f.bot();
+    const first=await input(f,bot,'native-question-source','group-a');
+    f.store.run('UPDATE conversations SET ba_id=? WHERE id=?','ba-native-source',bot.assistant.id);
+    f.store.ledger.prepare(first.command_id!,'native-source-request');
+    f.setHistory([{input_request_id:'native-source-request',input_run_id:'native-run',message:{tool_calls:[{id:'native-source-tool'}]}}]);
+    const questionId=f.store.insertMessage('alice','assistant','是否继续？',[],{source:bot.assistant.id,askUserQuestion:{toolCallId:'native-source-tool',questions:[{question:'是否继续？',multiSelect:false,options:[{label:'继续',description:''},{label:'停止',description:''}]}],status:'waiting',answer:null}});
+    const answer=await f.api().answerQuestion({messageId:questionId,answer:{selections:{0:[0]},custom:{}}});
+    const queued=f.store.get<{payload:string}>('SELECT payload FROM commands WHERE kind=? AND json_extract(payload,?)=?','answer','$.messageId',answer.messageId)!;
+    assert.deepEqual(JSON.parse(queued.payload).contextAttachments.find((c:{id:string})=>c.id==='pa:feishu-source'),{id:'pa:feishu-source',label:'本条消息的飞书来源',content:'',action:'remove'});
+    const next=await input(f,bot,'after-native-answer','group-b');
+    const incoming=JSON.parse(f.store.get<{payload:string}>('SELECT payload FROM commands WHERE id=?',next.command_id!)!.payload).contextAttachments.find((c:{id:string})=>c.id==='pa:feishu-source');
+    assert.equal(incoming.action,'restore');
+    assert.equal(incoming.update_format,'diff');
+    assert.equal(JSON.parse(incoming.content.split('\n\n').at(-1)).chatId,'group-b');
+    assert.equal(f.store.get<{payload:string}>('SELECT payload FROM commands WHERE kind=? AND json_extract(payload,?)=?','answer','$.messageId',answer.messageId)!.payload,queued.payload);
+  } finally {f.close();}
+});
+
+test('来源历史工具按实际执行选择原群而非最新输入，分页和权限失败不转办公连接',async()=>{
+  const f=fixture();
+  try {
+    const bot=await f.bot();
+    const first=await input(f,bot,'first','group-a');
+    await input(f,bot,'latest','group-b');
+    f.store.run('UPDATE conversations SET ba_id=? WHERE id=?','ba-source',bot.assistant.id);
+    f.store.ledger.prepare(first.command_id!,'source-request');
+    f.restart();
+    const conversation=f.store.conversation(bot.assistant.id)!;
+    const tool=conversationTools(f.engine,conversation).find(t=>t.name==='read_feishu_source_messages')!;
+    const context={sessionId:'ba-source',executionId:'source-run',requestId:'source-request',signal:new AbortController().signal};
+    for (const pageToken of [undefined,'next-page']) {
+      const response=await tool.handler(pageToken?{pageToken}:{},context);
+      assert.ok(!response.isError,JSON.stringify(response));
+      const data=response.structuredContent as {chatId:string;hasMore:boolean;nextPageToken?:string;messages:{content:string}[]};
+      assert.equal(data.chatId,'group-a');
+      assert.equal(data.hasMore,!pageToken);
+      assert.equal(data.nextPageToken,pageToken?undefined:'next-page');
+      assert.match(data.messages[0].content,/历史正文/);
+    }
+    assert.deepEqual(f.reads.map(r=>[r.connection,r.chatId,r.scope,r.pageToken]),[
+      [bot.binding.connection_id,'group-a',{connection_id:bot.binding.connection_id,app_id:bot.binding.app_id},undefined],
+      [bot.binding.connection_id,'group-a',{connection_id:bot.binding.connection_id,app_id:bot.binding.app_id},'next-page'],
+    ]);
+    f.failRead(true);
+    const denied=await tool.handler({},context);
+    assert.equal(denied.isError,true);
+    assert.match(JSON.stringify(denied),/APP_PERMISSION_MISSING.*机器人无权/);
+    assert.match(JSON.stringify(denied),/99991672/);
+    assert.match(JSON.stringify(denied),/im:message.history:readonly/);
+    assert.match(JSON.stringify(denied),/机器人.*管理员/);
+    assert.doesNotMatch(JSON.stringify(denied),/user_read_group/);
+    assert.doesNotMatch(JSON.stringify(denied),/办公.*未连接/);
+    assert.deepEqual(f.documents,[]);
+    f.failRead(true,'bot');
+    const repaired=await tool.handler({},context);
+    assert.deepEqual((repaired.structuredContent as {authorization_required:{required_scopes:string[]}}).authorization_required.required_scopes,['im:message:readonly','im:message.group_msg']);
+    f.failRead(true,'otherBot');
+    const wrongBot=await tool.handler({},context);
+    assert.equal((wrongBot.structuredContent as {authorization_required?:unknown}).authorization_required,undefined);
+    const readsBeforeWeb=f.reads.length;
+    await f.api().send({conversationId:conversation.id,requestId:crypto.randomUUID(),content:'网页追问'});
+    const web=f.store.get<{id:string}>("SELECT id FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1",conversation.id)!;
+    f.store.ledger.prepare(web.id,'web-request');
+    const unavailable=await tool.handler({},{...context,executionId:'web-run',requestId:'web-request'});
+    assert.equal(unavailable.isError,true);
+    assert.match(JSON.stringify(unavailable),/没有飞书机器人来源/);
+    assert.equal(f.reads.length,readsBeforeWeb,'网页执行不得读取之前的飞书来源');
+  } finally { f.close(); }
+});
+
+test('名称无权限仍保留准确来源并说明未知；私聊和群聊不混用群名',async()=>{
+  const f=fixture();
+  try {
+    const bot=await f.bot();
+    f.failNames(true);
+    await f.engine.feishuBots.receive(bot.token,event(bot.binding.connection_id!,'unknown-name'));
+    await f.engine.feishuBots.tick();
+    const group=f.store.get<BotInput>('SELECT * FROM feishu_bot_inputs WHERE message_id=?','unknown-name')!;
+    assert.equal(group.status,'queued');
+    const metadata=JSON.parse(group.converted!).metadata;
+    assert.equal(metadata.chatName,undefined);
+    assert.match(metadata.chatNameError,/群名读取无权限/);
+    assert.match(metadata.senderNameError,/姓名不可见/);
+    const incoming=event(bot.binding.connection_id!,'private-message','private-chat');
+    Object.assign(incoming,{chat_type:'p2p',mentions_bot:false});
+    Object.assign(incoming.raw,{chat_type:'p2p',mentions:[]});
+    await f.engine.feishuBots.receive(bot.token,incoming); await f.engine.feishuBots.tick();
+    const privateInput=f.store.get<BotInput>('SELECT * FROM feishu_bot_inputs WHERE message_id=?','private-message')!;
+    const payload=JSON.parse(f.store.get<{payload:string}>('SELECT payload FROM commands WHERE id=?',privateInput.command_id!)!.payload);
+    const context=payload.contextAttachments.find((c:{id:string})=>c.id==='pa:feishu-source');
+    const source=JSON.parse(context.content.split('\n\n').at(-1));
+    assert.equal(source.chatType,'p2p');
+    assert.equal(source.chatName,null);
+    assert.equal(source.chatId,'private-chat');
+    assert.equal(source.senderId,'ou_sender');
+    assert.equal(source.mentionsBot,false);
+    assert.equal(source.replyTarget.messageId,'private-message');
   } finally { f.close(); }
 });
 

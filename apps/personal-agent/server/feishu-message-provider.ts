@@ -4,23 +4,45 @@ import type { Engine } from './engine.js';
 import type { BotInput } from './feishu-bots.js';
 import type { Attachment } from '../shared/types.js';
 
-class UnavailableContent extends Error {}
+export class FeishuBotReadError extends Error {
+  constructor(readonly details: Record<string, unknown>) {
+    super(`${details.code ?? 'FEISHU_READ_FAILED'}: ${details.message ?? '飞书操作未完成'}`);
+  }
+}
+class UnavailableContent extends FeishuBotReadError {
+  constructor(details: Record<string, unknown> | string) { super(typeof details === 'string' ? { message: details } : details); }
+}
 
 export function botData<T>(response: FeishuBotOperationResult<T>, scope: FeishuBotReferenceScope): T {
   if (response.reference_scope.connection_id !== scope.connection_id || response.reference_scope.app_id !== scope.app_id) throw new Error('机器人返回了其他连接的数据');
   if (!response.ok || response.outcome !== 'success' || response.data === undefined) {
-    const ErrorType = response.outcome === 'failed' && response.error?.retryable === false ? UnavailableContent : Error;
-    throw new ErrorType(response.error?.message ?? '飞书操作未完成');
+    const ErrorType = response.outcome === 'failed' && response.error?.retryable === false ? UnavailableContent : FeishuBotReadError;
+    const error = response.error as (typeof response.error & { platform_diagnostic?: unknown; authorization_required?: {
+      identity: string; connection_id: string; app_id: string; next_action?: string; [key: string]: unknown;
+    } });
+    const recovery = error?.authorization_required;
+    const botRecovery = recovery?.identity === 'bot' && recovery.connection_id === scope.connection_id && recovery.app_id === scope.app_id ? recovery : undefined;
+    // Report bot platform diagnostics. Office authorization cards belong to the
+    // connector tools; this read path never requests permissions.
+    throw new ErrorType({
+      reference_scope: scope, identity: 'bot', code: error?.code, message: error?.message,
+      retryable: error?.retryable, platform_code: error?.platform_code,
+      platform_diagnostic: error?.platform_diagnostic, platform_request_id: error?.platform_request_id,
+      trace_id: error?.trace_id, authorization_required: botRecovery,
+      next_action: error?.code === 'APP_PERMISSION_MISSING'
+        ? `来源机器人已接收本条消息，但本次读取缺少应用权限。请由该机器人的管理员按飞书原始诊断核验应用 ${scope.app_id} 的机器人（应用身份）权限与版本发布，再重试；可在此助理的飞书机器人设置中补权，群历史需明确选择额外申请并按企业规则审核。本工具未申请权限或发布授权卡片。`
+        : '按此来源机器人的原始错误核对本次操作，未自动申请权限或发布授权卡片。',
+    });
   }
   return response.data;
 }
 function platformData<T>(response: FeishuBotOperationResult<FeishuBotPlatformResult<T>>, scope: FeishuBotReferenceScope) {
   const data = botData(response, scope);
-  if (data.code !== 0) throw new Error(data.msg ?? '飞书查询失败');
+  if (data.code !== 0) throw new FeishuBotReadError({ reference_scope: scope, identity: 'bot', code: data.code, message: data.msg ?? '查询失败' });
   return data.data;
 }
 
-export async function convertBotInput(engine: Engine, input: BotInput) {
+function botConverter(engine: Engine, input: BotInput, downloadResources = true) {
   const sdk = engine.blade.client(input.owner).feishuBots;
   const scope = { connection_id: input.connection_id, app_id: input.app_id };
   const payload = JSON.parse(input.payload);
@@ -29,6 +51,7 @@ export async function convertBotInput(engine: Engine, input: BotInput) {
   let sourceFailure: unknown;
   const unavailable: string[] = [];
   const unavailableSources = new Set<string>();
+  const nameErrors = new Map<string, string>();
   const resourceFailures = new Map<string, boolean>();
   const requiredSource = async <T>(messageId: string, operation: string, read: () => Promise<T>): Promise<T> => {
     try { return await read(); }
@@ -40,8 +63,11 @@ export async function convertBotInput(engine: Engine, input: BotInput) {
   };
   const provider: FeishuDataProvider = {
     async getUserInfo(userId) {
-      const result = platformData(await sdk.getUserInfo(input.connection_id, { reference_scope: scope, user_id: userId }), scope);
-      return { name: result.user.name ?? userId };
+      try {
+        const result = platformData(await sdk.getUserInfo(input.connection_id, { reference_scope: scope, user_id: userId }), scope);
+        if (!result.user.name) nameErrors.set(userId, '平台未返回姓名');
+        return { name: result.user.name ?? userId };
+      } catch (error) { nameErrors.set(userId, engine.safeError(error)); throw error; }
     },
     async getChatInfo(chatId) {
       const chat = platformData(await sdk.getChatInfo(input.connection_id, { reference_scope: scope, chat_id: chatId }), scope);
@@ -102,7 +128,7 @@ export async function convertBotInput(engine: Engine, input: BotInput) {
     },
   };
   const attachments = new Map<string, Attachment>();
-  const converter = new FeishuMessageConverter({ appId: input.app_id, provider, maxFileSize: 20 * 1024 * 1024,
+  const converter = new FeishuMessageConverter({ appId: input.app_id, provider, downloadResources, maxFileSize: 20 * 1024 * 1024,
     resourceResolver: async resource => {
       const key = `${input.connection_id}:${resource.messageId}:${resource.type}:${resource.fileKey}`;
       try {
@@ -128,15 +154,50 @@ export async function convertBotInput(engine: Engine, input: BotInput) {
       }
     },
   });
+  const check = (results: Awaited<ReturnType<FeishuMessageConverter['convert']>>[]) => {
+    if (sourceFailure) throw sourceFailure;
+    if (results.some(result => result.conversionErrors?.some(error => !unavailableSources.has(`${error.messageId}:${error.operation}`)))) throw new Error('飞书引用或转发内容尚未获取完整，已保留原消息等待重试');
+    if (results.some(result => result.resourceErrors?.some(error => error.code !== 'too_large' && resourceFailures.get(`${error.messageId}:${error.fileKey}`) !== true))) throw new Error('飞书附件尚未获取完整，已保留原消息等待重试');
+  };
+  return { converter, provider, attachments, unavailable, check, payload, nameErrors };
+}
+
+export async function convertBotInput(engine: Engine, input: BotInput) {
+  const { converter, provider, attachments, unavailable, check, payload, nameErrors } = botConverter(engine, input);
   const event = payload.raw_event?.event;
   const raw = payload.raw;
   const result = event?.message && event?.sender
     ? await converter.convert(event as FeishuMessageEvent)
     : await converter.convert({ message: raw, sender: { sender_id: { open_id: payload.sender_id, user_id: '', union_id: '' }, sender_type: 'user', tenant_key: '' } } as FeishuMessageEvent);
-  if (sourceFailure) throw sourceFailure;
-  if ('conversionErrors' in result && Array.isArray(result.conversionErrors) && result.conversionErrors.some(error => !unavailableSources.has(`${error.messageId}:${error.operation}`))) throw new Error('飞书引用或转发内容尚未获取完整，已保留原消息等待重试');
-  if (result.resourceErrors?.some(error => error.code !== 'too_large' && resourceFailures.get(`${error.messageId}:${error.fileKey}`) !== true)) throw new Error('飞书附件尚未获取完整，已保留原消息等待重试');
+  check([result]);
   for (const error of result.resourceErrors ?? []) if (error.code === 'too_large') unavailable.push(`${error.fileKey}：附件超过大小限制，未读取此附件`);
   if (!result.markdown.trim() && !attachments.size) throw new Error('飞书消息转换为空');
-  return { content: result.markdown + (unavailable.length ? `\n\n以下内容未能读取，请勿视为已完整接收：\n${unavailable.join('\n')}` : ''), attachments: [...attachments.values()], metadata: { ...result.metadata, unavailable } };
+  // The converter emits sender names, but does not resolve the source chat name.
+  // A name lookup failure must not block delivery or invent a successful lookup.
+  let chatName: string | undefined, chatNameError: string | undefined;
+  if (payload.chat_type === 'group') {
+    try {
+      const name = (await provider.getChatInfo(input.chat_id)).name;
+      if (name === input.chat_id) chatNameError = '平台未返回群名';
+      else chatName = name;
+    }
+    catch (error) { chatNameError = engine.safeError(error); }
+  }
+  return { content: result.markdown + (unavailable.length ? `\n\n以下内容未能读取，请勿视为已完整接收：\n${unavailable.join('\n')}` : ''), attachments: [...attachments.values()], metadata: { ...result.metadata, chatName, chatNameError, senderNameError: nameErrors.get(result.metadata.senderId), unavailable } };
+}
+
+export async function readBotSourceHistory(engine: Engine, input: BotInput, pageToken?: string) {
+  const { converter, unavailable, check, payload } = botConverter(engine, input, false);
+  const page = await converter.fetchChatHistory(input.chat_id, { chatType: payload.chat_type, pageToken });
+  check(page.messages);
+  return {
+    reference_scope: { connection_id: input.connection_id, app_id: input.app_id },
+    sourceInputId: input.id, chatId: input.chat_id, chatType: payload.chat_type,
+    timeZone: input.time_zone, returnedCount: page.messages.length,
+    firstMessageCreateTime: page.messages[0]?.metadata.createTime ?? null,
+    lastMessageCreateTime: page.messages.at(-1)?.metadata.createTime ?? null,
+    messages: page.messages.map(message => ({ content: message.markdown, metadata: message.metadata, conversionErrors: message.conversionErrors ?? [] })),
+    hasMore: page.hasMore, nextPageToken: page.nextPageToken, unavailable,
+    coverage: '仅为本次接口返回的一页，按消息时间升序；不代表完整群历史。附件未下载，未读取的内容不能作为已读正文。继续读取时沿用 nextPageToken。',
+  };
 }

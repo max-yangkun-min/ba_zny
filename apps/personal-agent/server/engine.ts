@@ -25,6 +25,7 @@ import { ProfileService } from './profile.js';
 import { EmailService } from './email.js';
 import { QuestionBridge } from './questions.js';
 import { FeishuBots } from './feishu-bots.js';
+import { currentFeishuSource } from './feishu-source.js';
 import { z } from 'zod';
 import { redactPushUrls } from './tool-results.js';
 
@@ -341,7 +342,7 @@ export class Engine {
       if (!(['user', 'instruction'].includes(command.kind) && canSteer()) && !await this.blade.ensureConfiguration(conversation)) break;
       if (waitingForUser()) continue;
       if (conversation.role === 'assistant') {
-        payload.contextAttachments = [...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:assistant-identity'), assistantIdentity(this.store.conversation(conversation.id)!)];
+        payload.contextAttachments = currentFeishuSource([...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:assistant-identity'), assistantIdentity(this.store.conversation(conversation.id)!)]);
       }
       if (conversation.role === 'main' && payload.environmentBatch === undefined) {
         if (!payload.contextAttachments?.some(item => item.id === INPUT_TIME_CONTEXT_ID)) payload.contextAttachments = [...(payload.contextAttachments ?? []), inputTimeContext('Asia/Shanghai', command.created_at)];
