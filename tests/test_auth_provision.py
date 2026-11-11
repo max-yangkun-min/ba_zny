@@ -3,6 +3,7 @@
 import asyncio
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -15,8 +16,9 @@ from auth_test_utils import get_current_auth_harness
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["cancel", "timeout"])
 async def test_slow_provision_keeps_loop_live_and_slot_until_worker_finishes(
-    user_db, monkeypatch
+    user_db, monkeypatch, finish, caplog
 ):
     provisioner = BladeAgentProvisioner(user_db)
     loop = asyncio.get_running_loop()
@@ -39,9 +41,22 @@ async def test_slow_provision_keeps_loop_live_and_slot_until_worker_finishes(
         await asyncio.wait_for(started.wait(), 2)
         assert len(calls) == 1
         assert calls[0] != threading.get_ident()
-        first.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await first
+        if finish == "cancel":
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+        else:
+            with pytest.raises(HTTPException) as error:
+                await first
+            assert error.value.status_code == 503
+            assert error.value.headers == {"Retry-After": "1"}
+            assert "reason=execution_timeout" in caplog.text
+        with pytest.raises(HTTPException) as error:
+            await provisioner.provision_user(claims)
+        assert error.value.status_code == 503
+        assert error.value.headers == {"Retry-After": "1"}
+        assert "reason=admission_timeout" in caplog.text
+        assert len(calls) == 1
         second = asyncio.create_task(provisioner.provision_user(claims))
         waiting = asyncio.create_task(provisioner.provision_user(claims))
         tasks.extend([second, waiting])
@@ -59,6 +74,94 @@ async def test_slow_provision_keeps_loop_live_and_slot_until_worker_finishes(
     finally:
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await provisioner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_provision_succeeds_while_default_executor_is_saturated(user_db, monkeypatch):
+    loop = asyncio.get_running_loop()
+    pool = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(loop, "_default_executor", pool)
+    release = threading.Event()
+    started = asyncio.Event()
+    provisioner = BladeAgentProvisioner(user_db)
+
+    def occupy_default_pool():
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+
+    occupied = loop.run_in_executor(None, occupy_default_pool)
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        user = await provisioner.provision_user(CasdoorClaims(sub="isolated", name="Alice"))
+        assert user.id == "isolated"
+        assert user_db.get_casdoor_subject_for_user(user.id) == "isolated"
+        assert not occupied.done()
+    finally:
+        release.set()
+        await occupied
+        await provisioner.aclose()
+        pool.shutdown(wait=False)
+
+
+@pytest.mark.asyncio
+async def test_close_auth_drains_worker_without_blocking_loop_or_default_pool(user_db, monkeypatch):
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    provisioner = BladeAgentProvisioner(user_db)
+    ensure = user_db.ensure_casdoor_user_with_result
+    finished = []
+    client_closed = []
+
+    def paused_db(*args, **kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        try:
+            return ensure(*args, **kwargs)
+        finally:
+            finished.append(True)
+
+    async def close_client():
+        assert finished == [True]
+        client_closed.append(True)
+
+    monkeypatch.setattr(user_db, "ensure_casdoor_user_with_result", paused_db)
+    monkeypatch.setattr(auth_setup, "_auth", SimpleNamespace(provisioner=provisioner))
+    monkeypatch.setattr(auth_setup, "_auth_http_client", SimpleNamespace(
+        is_closed=False, aclose=close_client,
+    ))
+    request = asyncio.create_task(provisioner.provision_user(CasdoorClaims(sub="closing", name="Alice")))
+    close = None
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        # Shutdown must not submit its blocking join to the shared executor.
+        def reject_submission(*args, **kwargs):
+            pytest.fail("shutdown submitted executor work")
+        monkeypatch.setattr(loop, "run_in_executor", reject_submission)
+        close = asyncio.create_task(auth_setup.close_auth())
+        tick = asyncio.Event()
+        loop.call_soon(tick.set)
+        await tick.wait()
+        assert provisioner._closed
+        assert not close.done()
+        assert not client_closed
+        with pytest.raises(HTTPException) as error:
+            await provisioner.provision_user(CasdoorClaims(sub="after-close"))
+        assert error.value.status_code == 503
+        release.set()
+        await asyncio.wait_for(close, 1)
+        assert client_closed == [True]
+        assert user_db.list_user_ids() == []
+        # Close remains safe when invoked again.
+        await provisioner.aclose()
+    finally:
+        release.set()
+        await asyncio.gather(request, *([close] if close else []), return_exceptions=True)
+        await provisioner.aclose()
 
 
 @pytest.mark.asyncio
@@ -466,7 +569,7 @@ def test_random_user_id_skips_dangling_binding_reservations(user_db, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_exhausted_user_pool_returns_retryable_503(user_db, monkeypatch):
+async def test_exhausted_user_pool_returns_retryable_503(user_db, monkeypatch, caplog):
     import sqlalchemy as sa
     from sqlalchemy.orm import sessionmaker
     from fastapi import HTTPException
@@ -480,8 +583,10 @@ async def test_exhausted_user_pool_returns_retryable_503(user_db, monkeypatch):
                 await provisioner.provision_user(CasdoorClaims(sub="pool-busy", name="Alice"))
             assert error.value.status_code == 503
             assert error.value.headers == {"Retry-After": "1"}
+            assert "reason=database_busy" in caplog.text
         assert user_db.list_user_ids() == []
     finally:
+        await provisioner.aclose()
         engine.dispose()
 
 

@@ -16,6 +16,7 @@ import threading
 import asyncio
 import math
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
@@ -196,9 +197,14 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
         self._api_key_store = ApiKeyStore(user_db._db_path)
         self._is_mock_mode = is_mock_mode
         self._provision_lock = asyncio.Lock()
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="auth-provision")
+        self._closed = False
+        self._cancelled: threading.Event | None = None
         self.cache = ProvisionCache()
 
     async def provision_user(self, claims: CasdoorClaims) -> User:
+        if self._closed:
+            raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"})
         fingerprint = _provision_fingerprint(claims)
         cached = self.cache.get(fingerprint)
         if cached is not None:
@@ -211,15 +217,25 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
             async with asyncio.timeout(0.5):
                 await self._provision_lock.acquire()
                 acquired = True
+                if self._closed:
+                    raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"})
+                # The lock is held until the actual worker exits, so this pool
+                # has at most one submitted job, including after cancellation.
                 work = asyncio.get_running_loop().run_in_executor(
-                    None, self._provision_user_sync, claims, deadline, cancelled,
+                    self._executor, self._provision_user_sync, claims, deadline, cancelled,
                 )
+                self._cancelled = cancelled
                 work.add_done_callback(self._finish_provision)
                 user = await asyncio.shield(work)
                 self.cache.put(fingerprint, user)
                 return user
         except (TimeoutError, UserProvisionBusy) as exc:
             cancelled.set()
+            reason = (
+                "database_busy" if isinstance(exc, UserProvisionBusy)
+                else "execution_timeout" if acquired else "admission_timeout"
+            )
+            logger.warning("auth provision unavailable reason=%s", reason)
             raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"}) from exc
         except BaseException:
             cancelled.set()
@@ -229,9 +245,20 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
                 self._provision_lock.release()
 
     def _finish_provision(self, work: asyncio.Future[User]) -> None:
+        self._cancelled = None
         self._provision_lock.release()
         if not work.cancelled():
             work.exception()
+
+    async def aclose(self) -> None:
+        """Stop admission and drain the actual DB job before DB disposal."""
+        self._closed = True
+        if self._cancelled is not None:
+            self._cancelled.set()
+        # Acquiring the same lock also waits for a timed-out/cancelled caller's
+        # shielded worker. No default-executor work or blocking join is needed.
+        async with self._provision_lock:
+            self._executor.shutdown(wait=False, cancel_futures=True)
 
     def _provision_user_sync(
         self,
@@ -290,11 +317,14 @@ def init_auth(user_db: UserDB) -> None:
 
 
 async def close_auth() -> None:
-    """关闭 OAuth 共享连接池；由应用 lifespan 在退出时调用。"""
+    """Drain user provisioning and close OAuth before lifespan disposes DBs."""
     global _auth, _auth_http_client
+    auth = _auth
     client = _auth_http_client
     _auth = None
     _auth_http_client = None
+    if auth is not None and isinstance(auth.provisioner, BladeAgentProvisioner):
+        await auth.provisioner.aclose()
     if client is not None and not client.is_closed:
         await client.aclose()
 
