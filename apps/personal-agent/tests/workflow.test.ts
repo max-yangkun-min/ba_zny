@@ -575,7 +575,7 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
     restarted.blade.connect = (async () => session) as any;
     restarted.blade.ensureProvider = async () => {};
     restarted.blade.ensureConfiguration = async () => true;
-    restarted.blade.client = (() => ({ jsonFromInit: async () => [], sessions: { getSessionHistory: async () => ({ nodes: [] }) } })) as any;
+    restarted.blade.client = (() => ({ jsonFromInit: async () => [], sessions: { getRequestEvidence: async (_sessionId: string, requestId: string) => ({ requestId, status: 'not_found' }) } })) as any;
     restarted.deliveries.retry(main.id);
     await (restarted as any).process(main);
     assert.equal(prepareCount, 1);

@@ -1021,6 +1021,17 @@ export class SessionsResource {
     return this.client.jsonFromInit(`/api/sessions/${sessionId}/context-stats`, init)
   }
 
+  /** Owner-only consumption evidence across all retained branches. Throws on an invalid response. */
+  async getRequestEvidence(sessionId: string, requestId: string, init?: RequestInit): Promise<SessionRequestEvidence> {
+    const value = await this.client.jsonFromInit<SessionRequestEvidence>(`/api/sessions/${encodeURIComponent(sessionId)}/history?request_id=${encodeURIComponent(requestId)}`, init)
+    if (!value || value.requestId !== requestId || !["consumed", "not_found", "unknown"].includes(value.status) ||
+        (value.status === "consumed" ? typeof value.executionId !== "string" || !value.executionId.trim() : value.executionId !== undefined) ||
+        (value.status === "unknown" && value.reason !== "request_identity_incomplete_or_conflicting")) {
+      throw new Error("Invalid request history evidence")
+    }
+    return value
+  }
+
   getSessionHistory(sessionId: string, init?: RequestInit): Promise<SessionHistory> {
     return this.client.jsonFromInit(`/api/sessions/${sessionId}/history`, init)
   }
@@ -1396,3 +1407,8 @@ export interface SessionRunResult<T = unknown> {
   error?: string
   structured_result?: T
 }
+
+export type SessionRequestEvidence =
+  | { requestId: string; status: "consumed"; executionId: string }
+  | { requestId: string; status: "not_found"; executionId?: never }
+  | { requestId: string; status: "unknown"; reason: "request_identity_incomplete_or_conflicting"; executionId?: never }

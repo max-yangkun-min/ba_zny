@@ -435,14 +435,12 @@ export class Engine {
         this.deliveries.defer(command, '接收状态未知，后续后台输入暂时保留；连接恢复后自动核对，也可点击“重新核对”。', 'delivery_unknown');
         return;
       }
-      const entries = await this.readDeliveryHistory(command.owner, request.sessionId);
-      const executionId = entries.find(entry => entry.kind === 'message' && entry.message?.role === 'user' && entry.client_request_id === request.requestId && entry.input_run_id)?.input_run_id;
-      if (executionId) { this.store.ledger.consume(command.id, executionId); this.markSent(command); return; }
-      if (entries.some(entry => entry.client_request_id === request.requestId)) {
+      const evidence = await this.readRequestEvidence(command.owner, request.sessionId, request.requestId);
+      if (evidence.status === 'consumed') { this.store.ledger.consume(command.id, evidence.executionId); this.markSent(command); return; }
+      if (evidence.status === 'unknown') {
         this.deliveries.defer(command, '已有原请求记录，但执行身份尚未恢复，将继续核对。', 'identity_unknown');
         return;
       }
-      await this.assertDeliveryHistoryComplete(command.owner, request.sessionId, entries);
       if (JSON.parse(this.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', command.id)!.payload).deliveryCancelRequested) {
         this.deliveries.defer(command, '取消结果仍待确认，将核对原请求，不重新提交。', 'cancellation_unknown');
         return;
@@ -615,7 +613,7 @@ export class Engine {
     if (release && !unsettled && !state.isStreaming && ['completed','failed','interrupted'].includes(state.status ?? '') && !state.queue.items.some(i => ['pending','claimed','delivering'].includes(i.status)) && !this.store.get("SELECT id FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain')", conversation.id)) this.releaseConversation(conversation, session);
   }
   private async captureStoppedRuns(conversation: ConversationRow, session: AgentSession) {
-    const commands = this.store.all<CommandRow>("SELECT c.* FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE c.conversation_id=? AND r.status IN ('pending','running','waiting_for_input') ORDER BY c.rowid", conversation.id);
+    const commands = this.store.all<CommandRow & { execution_id: string | null }>("SELECT c.*,r.execution_id FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE c.conversation_id=? AND r.status IN ('pending','running','waiting_for_input','steered') ORDER BY c.rowid", conversation.id);
     let entries: LedgerEntry[] | undefined;
     const consumed: { command: CommandRow; executionId: string }[] = [];
     for (const command of commands) {
@@ -624,21 +622,30 @@ export class Engine {
         this.store.run("UPDATE commands SET status='cancelled' WHERE id=?", command.id);
         continue;
       }
-      let executionId: string | null | undefined;
-      if (command.kind === 'answer') executionId = await this.questions.executionId(command);
-      else {
+      let executionId: string | null | undefined = command.execution_id;
+      if (!executionId && command.kind === 'answer') executionId = await this.questions.executionId(command);
+      else if (!executionId) {
         const delivery = await session.getDelivery(payload.prepared.requestId);
-        if (delivery.status === 'not_found' || delivery.queueStatus === 'cancelled') {
-          this.store.run("UPDATE commands SET status='cancelled' WHERE id=?", command.id);
-          continue;
+        executionId = delivery.status === 'accepted' && delivery.queueStatus === 'consumed' ? delivery.executionId : undefined;
+        if (!executionId && (delivery.status === 'not_found' || delivery.queueStatus === 'cancelled' || delivery.queueStatus === 'consumed')) {
+          const evidence = await this.readRequestEvidence(command.owner, conversation.ba_id!, payload.prepared.requestId);
+          if (evidence.status === 'unknown') return false;
+          if (evidence.status === 'consumed') executionId = evidence.executionId;
+          else if (delivery.status === 'not_found' || delivery.queueStatus === 'cancelled') {
+            this.store.run("UPDATE commands SET status='cancelled' WHERE id=?", command.id);
+            continue;
+          }
         }
-        if (delivery.status !== 'accepted' || delivery.queueStatus !== 'consumed') return false;
-        executionId = delivery.executionId;
       }
       if (!executionId) return false;
-      const result = await this.blade.client(conversation.owner).sessions.getRunResult<LedgerEntry['structured_result']>(conversation.ba_id!, executionId);
+      this.store.ledger.consume(command.id, executionId);
+      consumed.push({ command, executionId });
+    }
+    // As in settleLedger, bind every input before assigning shared execution results.
+    for (const { command, executionId } of consumed) {
+      const result = await this.blade.client(conversation.owner).sessions.getRunResult<LedgerEntry['structured_result']>(conversation.ba_id!, executionId, { signal: AbortSignal.timeout(DELIVERY_READ_TIMEOUT_MS) });
       if (!result) return false;
-      entries ??= await this.blade.client(conversation.owner).json<LedgerEntry[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id!)}/messages`);
+      entries ??= await this.readDeliveryHistory(conversation.owner, conversation.ba_id!);
       if (!this.store.conversation(conversation.id)) return false;
       this.store.ledger.finish(command.id, executionId, [...entries, result]);
     }
@@ -659,17 +666,14 @@ export class Engine {
         if (!executionId && payload.prepared && (!session || delivery?.status === 'not_found' || delivery?.status === 'accepted' && ['consumed','cancelled'].includes(delivery.queueStatus ?? ''))) {
           // A late queue receipt can lose its run link after terminal release.
           // Recover only from this request's durable user input, never session idle.
-          entries ??= await this.readDeliveryHistory(conversation.owner, conversation.ba_id);
-          executionId = entries.find(entry => entry.kind === 'message' && entry.message?.role === 'user' &&
-            entry.client_request_id === payload.prepared.requestId && entry.input_run_id)?.input_run_id;
-          historyConsumed = !!executionId;
-        }
-        if (!executionId && delivery?.status === 'not_found') {
-          if (entries?.some(entry => entry.client_request_id === payload.prepared.requestId)) {
+          const evidence = await this.readRequestEvidence(command.owner, conversation.ba_id, payload.prepared.requestId);
+          if (evidence.status === 'unknown') {
             this.deliveries.defer(command, '已有原请求记录，但执行身份尚未恢复，将继续核对。', 'identity_unknown');
             continue;
           }
-          await this.assertDeliveryHistoryComplete(command.owner, conversation.ba_id, entries!);
+          if (evidence.status === 'consumed') { executionId = evidence.executionId; historyConsumed = true; }
+        }
+        if (!executionId && delivery?.status === 'not_found') {
           if (payload.deliveryCancelRequested) {
             this.deliveries.defer(command, '取消结果仍待确认，将核对原请求，不重新提交。', 'cancellation_unknown');
             continue;
@@ -686,7 +690,6 @@ export class Engine {
           });
         }
         if (!executionId && delivery?.status === 'accepted' && delivery.queueStatus === 'cancelled') {
-          await this.assertDeliveryHistoryComplete(command.owner, conversation.ba_id, entries!);
           this.deliveries.cancel(command, payload.deliveryCancelRequested ? '你已取消尚未开始的输入，原资料保留在此活动中；后续输入将继续处理。' : 'BA已取消本条未执行输入，原资料已保留；后续输入将继续处理。');
           continue;
         }
@@ -748,18 +751,8 @@ export class Engine {
   private readDeliveryHistory(owner: string, sessionId: string, timeoutMs = DELIVERY_READ_TIMEOUT_MS) {
     return this.blade.client(owner).jsonFromInit<LedgerEntry[]>(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, { signal: AbortSignal.timeout(timeoutMs) });
   }
-  private async assertDeliveryHistoryComplete(owner: string, sessionId: string, entries: LedgerEntry[]) {
-    // /messages only covers the active branch. A rewind must not hide earlier
-    // consumption and turn a lost receipt into a duplicate execution.
-    const history = await this.blade.client(owner).sessions.getSessionHistory(sessionId, { signal: AbortSignal.timeout(DELIVERY_READ_TIMEOUT_MS) });
-    if (!Array.isArray(history.nodes) || history.nodes.some(node => !node.id || typeof node.kind !== 'string' || typeof node.role !== 'string') ||
-        entries.some(entry => entry.kind === 'message' && entry.message?.role === 'user' && (!entry.id || !entry.client_request_id || !entry.input_run_id))) {
-      throw new Error('历史身份字段不完整，尚不能确认原请求未执行；原输入已保留，请联系管理员核对历史');
-    }
-    const visible = new Set(entries.map(entry => entry.id));
-    if (history.nodes.some(node => node.kind === 'message' && node.role === 'user' && !visible.has(node.id))) {
-      throw new Error('历史包含当前分支以外的输入，尚不能确认原请求未执行；原输入已保留，请联系管理员核对历史');
-    }
+  private readRequestEvidence(owner: string, sessionId: string, requestId: string) {
+    return this.blade.client(owner).sessions.getRequestEvidence(sessionId, requestId, { signal: AbortSignal.timeout(DELIVERY_READ_TIMEOUT_MS) });
   }
   async cancelPendingDelivery(conversation: ConversationRow, commandId: string) {
     const command = this.store.get<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND id=? AND status IN ('sent','uncertain') AND error IS NOT NULL AND json_type(payload,'$.prepared')='object'", conversation.id, commandId);
@@ -777,9 +770,8 @@ export class Engine {
     const cancelled = await session.cancelQueuedMessage(item.id, item.version);
     if (!cancelled.ok) throw new Error('取消未确认，输入已保留，请重新核对');
     const confirmed = await session.getDelivery(request.requestId);
-    const entries = await this.readDeliveryHistory(conversation.owner, conversation.ba_id);
-    if (confirmed.status !== 'accepted' || confirmed.queueStatus !== 'cancelled' || entries.some(entry => entry.client_request_id === request.requestId)) throw new Error('取消结果仍待确认，输入已保留，请重新核对');
-    await this.assertDeliveryHistoryComplete(conversation.owner, conversation.ba_id, entries);
+    const evidence = await this.readRequestEvidence(conversation.owner, conversation.ba_id, request.requestId);
+    if (confirmed.status !== 'accepted' || confirmed.queueStatus !== 'cancelled' || evidence.status !== 'not_found') throw new Error('取消结果仍待确认，输入已保留，请重新核对');
     this.deliveries.cancel(command, '你已取消尚未开始的输入，原资料保留在此活动中；后续输入将继续处理。');
     this.wake();
   }

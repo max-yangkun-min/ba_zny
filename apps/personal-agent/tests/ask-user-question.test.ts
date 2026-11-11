@@ -84,7 +84,12 @@ function setup() {
     };
     (engine as unknown as { readDeliveryHistory(owner: string, sessionId: string): Promise<unknown> }).readDeliveryHistory =
       (owner, sessionId) => engine.blade.client(owner).json('GET', `/api/sessions/${encodeURIComponent(sessionId)}/messages`);
-    (engine as unknown as { assertDeliveryHistoryComplete(): Promise<void> }).assertDeliveryHistoryComplete = async () => {};
+    // These tests control messages; the real SDK/BA request projection is covered separately.
+    (engine as unknown as { readRequestEvidence(owner: string, sessionId: string, requestId: string): Promise<unknown> }).readRequestEvidence = async (owner, sessionId, requestId) => {
+      const entries = await (engine as unknown as { readDeliveryHistory(owner: string, sessionId: string): Promise<{ client_request_id?: string; input_run_id?: string; kind: string; message?: { role?: string } }[]> }).readDeliveryHistory(owner, sessionId);
+      const input = entries.find(entry => entry.kind === 'message' && entry.message?.role === 'user' && entry.client_request_id === requestId);
+      return input?.input_run_id ? { requestId, status: 'consumed', executionId: input.input_run_id } : { requestId, status: input ? 'unknown' : 'not_found' };
+    };
   };
   open();
   for (const owner of ['alice', 'bob']) store!.saveUser({ id: owner, name: owner, avatar: null }, 'test-token');

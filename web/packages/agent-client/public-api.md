@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 204 个公开声明。
+共 205 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -1903,6 +1903,15 @@ revision: number
 session_id: string
 ```
 
+## `SessionRequestEvidence` (type)
+
+```ts
+export type SessionRequestEvidence =
+  | { requestId: string; status: "consumed"; executionId: string }
+  | { requestId: string; status: "not_found"; executionId?: never }
+  | { requestId: string; status: "unknown"; reason: "request_identity_incomplete_or_conflicting"; executionId?: never }
+```
+
 ## `SessionRunResult` (interface)
 
 ```ts
@@ -1959,6 +1968,7 @@ getDownloadDirUrl: (sessionId: string, dirPath: string) => string
 getMcpApp: (sessionId: string, sourceId: string, init?: RequestInit) => Promise<McpAppArchive>
 getMcpAppContext: (sessionId: string, sourceId: string, init?: RequestInit) => Promise<McpAppContextState>
 getReplayPreview: (sessionId: string) => Promise<ReplayPreview>
+getRequestEvidence: (sessionId: string, requestId: string, init?: RequestInit) => Promise<SessionRequestEvidence>
 getRunResult: <T = unknown>(sessionId: string, runId: string, init?: RequestInit) => Promise<SessionRunResult<T> | null>
 getSession: (sessionId: string, init?: RequestInit) => Promise<SessionDetail>
 getSessionCheckpoints: (sessionId: string, init?: RequestInit) => Promise<{ nodes: CheckpointNode[]; leaf_id: string | null; }>

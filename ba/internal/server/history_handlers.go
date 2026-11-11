@@ -789,7 +789,13 @@ func (h *HistoryHandler) MessagesHandler() http.Handler {
 }
 
 func (h *HistoryHandler) HistoryHandler() http.Handler {
-	return h.readable(http.HandlerFunc(h.History))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("request_id") && h != nil && h.Auth != nil && h.Database != nil {
+			auth.RequireOwnedSession(h.Auth, h.Database, http.HandlerFunc(h.RequestEvidence)).ServeHTTP(w, r)
+			return
+		}
+		h.readable(http.HandlerFunc(h.History)).ServeHTTP(w, r)
+	})
 }
 
 func (h *HistoryHandler) TurnsHandler() http.Handler {
@@ -943,6 +949,35 @@ func (h *HistoryHandler) TurnCommands(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeHistoryJSON(w, http.StatusOK, commands)
+}
+
+// RequestEvidence reads all retained branches without materializing tool results.
+func (h *HistoryHandler) RequestEvidence(w http.ResponseWriter, r *http.Request) {
+	requestID := r.URL.Query().Get("request_id")
+	if !textWithin(requestID, 1, 128) {
+		writeHistoryJSON(w, http.StatusBadRequest, map[string]string{"detail": "request_id must contain 1 to 128 characters"})
+		return
+	}
+	loader, ok := h.loader.(interface {
+		RequestEvidence(context.Context, string, string) (sessions.RequestEvidence, error)
+	})
+	if !ok {
+		historyError(w, errors.New("request evidence is unavailable"))
+		return
+	}
+	evidence, err := loader.RequestEvidence(r.Context(), sessionIDFromRequest(r), requestID)
+	if err != nil {
+		historyError(w, err)
+		return
+	}
+	writeHistoryJSON(w, http.StatusOK, evidence)
+}
+
+func (l FileHistoryLoader) RequestEvidence(ctx context.Context, sessionID, requestID string) (sessions.RequestEvidence, error) {
+	if err := l.WorkspaceVersion(ctx, sessionID); err != nil {
+		return sessions.RequestEvidence{}, err
+	}
+	return sessions.ReadRequestEvidenceAt(l.Workspace, sessionID, requestID)
 }
 
 // History serves GET /api/sessions/{session_id}/history.

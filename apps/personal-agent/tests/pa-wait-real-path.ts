@@ -1,6 +1,6 @@
 // Driven by tests/test_pa_wait_real_path.py against the real public Go fixture.
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Engine } from '../server/engine.js';
@@ -103,6 +103,9 @@ try {
   // Reproduce the observed durable sent/pending + missing receipt against the
   // local BA fixture only. This fault injection does not explain preview's loss.
   assert.ok((await fetch(`${baseUrl}/fixture/pause?session_id=pa-wait01`, { method: 'POST' })).ok);
+  // Old unrelated input identities must not block reliable absence for this request.
+  const journal = join(workspace, 'pa-wait01', '.blade', 'history', 'session.jsonl');
+  appendFileSync(journal, JSON.stringify({ kind: 'message', id: 'legacy-user-without-run', activate_branch: false, message: { role: 'user', content: 'old unrelated input' } }) + '\n');
   const missing = store.command('u', main.id, 'result', { content: 'recover-original-result' });
   await processMain();
   const originalPrepared = JSON.parse(store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', missing)!.payload).prepared;
@@ -125,6 +128,32 @@ try {
   await until(() => !session.getState().isStreaming && session.getState().status !== 'running', 'recovered execution live state settles');
   const recoveredFacts = await (await fetch(`${baseUrl}/fixture/facts?session_id=pa-wait01`)).json();
   assert.equal(recoveredFacts.entries.filter((e: any) => e.kind === 'message' && e.message?.role === 'user' && e.client_request_id === originalPrepared.requestId).length, 1, 'original request is consumed once');
+  // Hide the consumed original on a rewind branch, remove only its receipt,
+  // and restart PA's durable identity reconciliation. The root journal remains.
+  const originalUser = recoveredFacts.entries.find((e: any) => e.kind === 'message' && e.message?.role === 'user' && e.client_request_id === originalPrepared.requestId);
+  const beforeOriginal = originalUser.parent_id;
+  assert.ok(beforeOriginal);
+  appendFileSync(journal, JSON.stringify({ kind: 'rewind_marker', target_id: beforeOriginal }) + '\n');
+  const receiptDB = new DatabaseSync(join(workspace, '.sessions.db'));
+  try {
+    receiptDB.prepare('DELETE FROM prepared_chat_requests WHERE session_id=? AND client_request_id=?').run('pa-wait01', originalPrepared.requestId);
+    receiptDB.prepare('DELETE FROM queued_chat_messages WHERE session_id=? AND client_request_id=?').run('pa-wait01', originalPrepared.requestId);
+  } finally { receiptDB.close(); }
+  store.run("UPDATE activity_runs SET execution_id=NULL,status='pending' WHERE command_id=?", missing);
+  const activeHistory = await engine.blade.client('u').json<any[]>('GET', '/api/sessions/pa-wait01/messages');
+  assert.equal(activeHistory.some(e => e.client_request_id === originalPrepared.requestId), false);
+  const evidence = await engine.blade.client('u').sessions.getRequestEvidence('pa-wait01', originalPrepared.requestId);
+  assert.equal(evidence.status, 'consumed');
+  let duplicateSends = 0;
+  const priorSend = session.sendPrepared.bind(session);
+  session.sendPrepared = async request => { if (request.requestId === originalPrepared.requestId) duplicateSends++; return priorSend(request); };
+  engine.deliveries.retry(main.id); await processMain();
+  assert.equal(store.ledger.run(missing)!.execution_id, originalUser.input_run_id);
+  assert.equal(store.ledger.run(missing)!.status, 'completed');
+  assert.equal(duplicateSends, 0);
+  assert.ok(store.get('SELECT message_id FROM activity_publications WHERE command_id=?', missing));
+  session.sendPrepared = priorSend;
+  console.log('REAL_REQUEST_EVIDENCE', JSON.stringify({ requestId: originalPrepared.requestId, evidence, duplicateSends, run: store.ledger.run(missing) }));
   // A genuine BA queue acceptance with a lost PA ACK: cancel only the original
   // unstarted queue item via the same router used by the UI, then continue.
   assert.ok((await fetch(`${baseUrl}/fixture/pause?session_id=pa-wait01`, { method: 'POST' })).ok);

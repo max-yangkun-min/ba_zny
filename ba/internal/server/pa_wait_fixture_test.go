@@ -98,7 +98,7 @@ func configurePAWait(t *testing.T, ctx context.Context, db *sql.DB, workspace st
 			http.Error(w, err.Error(), 500)
 			return
 		}
-		json.NewEncoder(w).Encode(h.Entries)
+		json.NewEncoder(w).Encode(h.ActiveBranchEntries())
 	})
 	mux.HandleFunc("GET /api/sessions/{session_id}/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
 		h, err := sessions.ReadRootMetadataAt(workspace, r.PathValue("session_id"))

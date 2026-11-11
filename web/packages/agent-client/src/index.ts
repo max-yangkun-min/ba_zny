@@ -80,6 +80,7 @@ export type {
   UpdateSessionConfigurationRequest,
   SessionConfiguration,
   SessionRunResult,
+  SessionRequestEvidence,
   McpSourceConfig,
   FileEntry,
   PaginatedSessionsResult,
