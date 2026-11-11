@@ -9,8 +9,9 @@ export function useConnectionRecovery() {
     const recover = () => {
       setOffline(!navigator.onLine);
       if (!navigator.onLine || document.visibilityState === 'hidden') return;
-      void client.invalidateQueries({ queryKey: ['profile'] });
-      for (const key of ['snapshot', 'artifacts', 'workDetail', 'taskProgress']) void client.invalidateQueries({ queryKey: [key] });
+      void client.invalidateQueries({ predicate: query =>
+        query.state.status === 'error' || ['profile', 'snapshot', 'artifacts', 'workDetail', 'taskProgress'].includes(String(query.queryKey[0])),
+      });
     };
     const disconnected = () => setOffline(true);
     const unauthorized = () => {

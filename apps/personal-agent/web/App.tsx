@@ -167,7 +167,11 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
   const [showSchedules,setShowSchedules] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetError, setResetError] = useState('');
-  const reset = useMutation({ mutationFn: () => api.reset.mutate({ conversationId: snapshot.data!.conversations.find(c => c.role === 'main' || !c.role && !c.taskId)!.id }), onSuccess: () => setConfirmReset(false), onError: e => setResetError(e.message) });
+  const reset = useMutation({ mutationFn: () => api.reset.mutate({ conversationId: snapshot.data!.conversations.find(c => c.role === 'main' || !c.role && !c.taskId)!.id }), onSuccess: () => setConfirmReset(false), onError: e => setResetError(e.message),
+    // The reset event can be missed while the stream is disconnected. Also
+    // reconcile after a failed response: the data may already have been cleared.
+    onSettled: () => client.resetQueries({ queryKey: ['snapshot'] }),
+  });
   const retryDelivery = useMutation({ mutationFn: (conversationId: string) => api.retryDelivery.mutate({ conversationId }), onSuccess: () => { void snapshot.refetch(); } });
   const cancelPendingDelivery = useMutation({ mutationFn: (input: { conversationId: string; commandId: string }) => api.cancelPendingDelivery.mutate(input), onSuccess: () => { void snapshot.refetch(); } });
   const [preview, setPreview] = useState<Attachment | null>(null);
@@ -370,6 +374,29 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
   }, [viewKey, mode]);
   const currentConversation = data?.conversations.find(c => c.id === selectedConversation);
   const debug = useQuery({ queryKey: ['debug', selectedConversation], queryFn: () => api.debug.query({ conversationId: selectedConversation }), enabled: mode === 'debug' && !!selectedConversation });
+  const mainConversationId = data?.conversations.find(c => c.role === 'main' || !c.role && !c.taskId)?.id;
+  const previousMain = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!mainConversationId) return;
+    const previous = previousMain.current;
+    previousMain.current = mainConversationId;
+    if (!previous || previous === mainConversationId) return;
+    // A new persisted main is the reset boundary, whether learned through SSE,
+    // the mutation response or snapshot polling. Never depend on one event.
+    viewVersion.current++; uploadController.current?.abort(); setUploading(false); setUploadLabel('');
+    if (inputFile.current) inputFile.current.value = '';
+    setLoadingOlder(false); setLoadingDebugOlder(false); positions.current.clear();
+    setConversationId(''); setSelectedTask(null); setSelectedWork(null); setOptimistic(null); setPreview(null); setFullArtifact(null); setBrowser(null); setQuote(null);
+    setOlder([]); setDebugOlder([]); setFiles([]); setText(''); setGoalTarget(undefined); setError(''); setUnread(0);
+    setHasOlder(true); setHasDebugOlder(true); lastSequence.current = 0; notificationSequence.current = undefined; sendRequest.current = null; modRequests.current.clear(); drafts.current = {};
+    try { sessionStorage.removeItem(draftKey); localStorage.removeItem(draftKey); sessionStorage.removeItem(requestKey); localStorage.removeItem(requestKey); } catch { /* The reset remains usable without local storage. */ }
+    client.removeQueries({ queryKey: ['question'] }); client.removeQueries({ queryKey: ['debug'] }); client.removeQueries({ queryKey: ['taskProgress'] }); client.removeQueries({ queryKey: ['workDebugEntries'] }); client.removeQueries({ queryKey: ['workToolDetail'] });
+    client.removeQueries({ queryKey: ['schedules'] }); setShowSchedules(false);
+    client.removeQueries({ queryKey: ['goals'] }); setPage('chat');
+    setConfirmReset(false); setResetError('');
+    for (const key of ['channelEvents', 'artifacts', 'assistants']) void client.invalidateQueries({ queryKey: [key] });
+    void client.invalidateQueries({ predicate: query => query.state.status === 'error' });
+  }, [mainConversationId, client]);
   useEffect(() => {
     if (!data) return;
     const pending = new Set<string>();
@@ -385,18 +412,6 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
     const subscription = api.changes.subscribe({ lastEventId: String(data.cursor) }, {
       onData: event => {
         if (event.data.kind === 'reset') {
-          viewVersion.current++; uploadController.current?.abort(); setUploading(false); setUploadLabel('');
-          if (inputFile.current) inputFile.current.value = '';
-          setLoadingOlder(false); setLoadingDebugOlder(false); positions.current.clear();
-          setConversationId(''); setSelectedTask(null); setSelectedWork(null); setOptimistic(null); setPreview(null); setFullArtifact(null); setBrowser(null); setQuote(null);
-          setOlder([]); setDebugOlder([]); setFiles([]); setText(''); setError(''); setUnread(0);
-          setHasOlder(true); setHasDebugOlder(true); lastSequence.current = 0; notificationSequence.current = undefined; sendRequest.current = null; modRequests.current.clear(); drafts.current = {};
-          try { sessionStorage.removeItem(draftKey); localStorage.removeItem(draftKey); sessionStorage.removeItem(requestKey); localStorage.removeItem(requestKey); } catch { /* The reset remains usable without local storage. */ }
-          invalidate('channelEvents');
-          invalidate('artifacts');
-          client.removeQueries({ queryKey: ['question'] }); client.removeQueries({ queryKey: ['debug'] }); client.removeQueries({ queryKey: ['taskProgress'] }); client.removeQueries({ queryKey: ['workDebugEntries'] }); client.removeQueries({ queryKey: ['workToolDetail'] });
-          client.removeQueries({ queryKey: ['schedules'] }); setShowSchedules(false);
-          client.removeQueries({ queryKey: ['goals'] }); setPage('chat');
           invalidate('snapshot'); return;
         }
         if (event.data.kind === 'organizations') { invalidate('organizations'); invalidate('organizationMembers'); invalidate('modPublications'); invalidate('organizationDatasets'); invalidate('modData'); }
@@ -409,11 +424,14 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
         if (event.data.kind === 'state') { invalidate('assistants'); invalidate('snapshot'); invalidate('question'); invalidate('artifacts'); invalidate('workDetail'); invalidate('workDebugEntries'); invalidate('workToolDetail'); }
         if (event.data.kind === 'debug') { invalidate('debug'); invalidate('taskProgress'); invalidate('snapshot'); invalidate('workDetail'); invalidate('workDebugEntries'); invalidate('workToolDetail'); }
       },
-      onConnectionStateChange: state => setConnection(state.state),
+      onConnectionStateChange: state => {
+        setConnection(state.state);
+        if (state.state === 'pending') void client.invalidateQueries({ predicate: query => query.state.status === 'error' });
+      },
       onError: err => { setConnection('error'); if (err.data?.code === 'UNAUTHORIZED') void client.invalidateQueries({ queryKey: ['profile'] }); },
     });
     return () => { clearTimeout(timer); subscription.unsubscribe(); };
-  }, [!!data, client]);
+  }, [!!data, mainConversationId, client]);
   useEffect(() => {
     if (!data || mode !== 'normal') return;
     const latest = data.messages.at(-1)?.sequence ?? 0;

@@ -38,11 +38,16 @@ async def test_pa_goal_recovery_real_path(tmp_path, replay_public_binary):  # no
     await run_pa_path(tmp_path, replay_public_binary, 'pa-goal-recovery-real-path.ts')
 
 
-async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False):
+async def test_pa_reset_real_path(tmp_path, replay_public_binary):  # noqa: F811
+    await run_pa_path(tmp_path, replay_public_binary, 'pa-reset-real-path.ts', extra_sessions=('pa-reset02',))
+
+
+async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extra_sessions=()):
     root = Path(__file__).parents[1]
     manager = SessionManager(tmp_path / 'workspace')
     bind_offline_history(manager)
-    manager.create_session('pa-wait01', 'PA wait', user_id='u')
+    for session_id in ('pa-wait01', *extra_sessions):
+        manager.create_session(session_id, 'PA wait', user_id='u')
     if seed_board:
         # Existing PA sessions retain a whiteboard snapshot from before its removal.
         manager.history_store('pa-wait01').append({

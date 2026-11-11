@@ -21,7 +21,7 @@ export function ModelSettings() {
   const changed = value.model !== query.data?.settings?.model || value.reasoningLevel !== query.data?.settings?.reasoningLevel;
   const levels = model?.reasoningLevels ?? [];
   if (query.isPending) return <p className="muted">正在加载模型设置…</p>;
-  if (query.error) return <div className="model-settings"><p className="error">{query.error.message}</p><button type="button" className="secondary-button" onClick={() => { void query.refetch(); }}>重新加载</button></div>;
+  if (query.error) return <div className="model-settings"><p className="error" role="alert">{query.error.message === 'Authentication service unavailable' ? '账号验证服务暂时不可用，请稍后重试。' : query.error.message}</p><button type="button" className="secondary-button" disabled={query.isFetching} onClick={() => { void query.refetch(); }}>{query.isFetching ? '正在加载…' : '重新加载'}</button></div>;
   return <section className="model-settings" aria-label="统一模型设置">
     <h3 className="settings-group-title">统一模型设置</h3><p className="settings-hint">仅管理员可修改，所有用户的助手和任务使用同一配置。</p>
     <div className="settings-form-card">
