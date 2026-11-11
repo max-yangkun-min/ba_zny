@@ -745,12 +745,12 @@
 }
 .mod-layout {
   --color-copy: var(--layout-foreground, #223044);
-  --color-muted: var(--layout-muted, #70849b);
+  --color-subtle: var(--layout-muted, #70849b);
   --color-line: var(--layout-border, #dce3ec);
   --color-card: var(--layout-assistant, #f0f4f8);
   --color-panel: var(--layout-panel, #fff);
   --color-canvas: var(--layout-canvas, #edf1f6);
-  --color-accent: var(--layout-accent, #3478bf);
+  --color-brand: var(--layout-accent, #3478bf);
 }
 .mod-layout .conversation {
   padding: 20px;

@@ -4,7 +4,7 @@
   border-radius:12px; background:var(--color-canvas); color:var(--color-copy); font-size:14px; text-align:left;
 }
 .pa-form-select > [data-slot=select-value] { display:block; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.pa-form-select > svg { width:16px; height:16px; flex-shrink:0; color:var(--color-muted); }
+.pa-form-select > svg { width:16px; height:16px; flex-shrink:0; color:var(--color-subtle); }
 .pa-form-select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .pa-form-select:disabled { opacity:.5; }
 .pa-form-select-menu {

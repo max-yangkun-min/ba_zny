@@ -56,7 +56,7 @@ function ConnectorPreferences({name,onOpenRules}: {name:string;onOpenRules?:()=>
  return <div className="space-y-4">
   {rules.isPending ? <p role="status">正在读取助手偏好…</p> : rules.error ? <p role="alert">偏好暂时无法读取。<button type="button" onClick={()=>void rules.refetch()}>重试</button></p> : items.length ? <div className="settings-surface">{items.map(rule => {
    const separator = rule.text.search(/[:：]/);
-   return <div key={rule.id} className="border-t border-[var(--settings-line)] py-4 first:border-t-0 first:pt-0 last:pb-0">{separator < 0 ? <p className="m-0 break-words leading-6">{rule.text}</p> : <dl className="m-0 grid grid-cols-[96px_minmax(0,1fr)] gap-4"><dt className="break-words text-xs leading-6 text-[var(--color-muted)]">{rule.text.slice(0, separator).trim()}</dt><dd className="m-0 break-words leading-6">{rule.text.slice(separator + 1).trim()}</dd></dl>}</div>;
+   return <div key={rule.id} className="border-t border-[var(--settings-line)] py-4 first:border-t-0 first:pt-0 last:pb-0">{separator < 0 ? <p className="m-0 break-words leading-6">{rule.text}</p> : <dl className="m-0 grid grid-cols-[96px_minmax(0,1fr)] gap-4"><dt className="break-words text-xs leading-6 text-[var(--color-subtle)]">{rule.text.slice(0, separator).trim()}</dt><dd className="m-0 break-words leading-6">{rule.text.slice(separator + 1).trim()}</dd></dl>}</div>;
   })}</div> : <p className="settings-hint">还没有飞书偏好，可以跟助手一起设置。</p>}
   <p className="settings-hint">这些是规则，可以在「规则」页修改或删除；也可以跟助手重新设置。</p>
   {rules.data?.guideError && <p role="alert">{rules.data.guideError}</p>}

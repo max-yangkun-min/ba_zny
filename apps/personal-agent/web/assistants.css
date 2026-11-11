@@ -15,7 +15,7 @@
 .assistant-form input { width:100%; border:1px solid #45474e; border-radius:9px; padding:11px 12px; background:#1d1e21; color:#e8e9ec; }
 .assistant-form input:focus-visible { outline:2px solid #9eb7de; outline-offset:2px; }
 .assistant-bot { display:grid; gap:20px; min-width:0; }
-.assistant-bot>p, .assistant-bot-create p, .assistant-bot-guide p { color:var(--color-muted,#a1a3aa); font-size:14px; line-height:1.7; }
+.assistant-bot>p, .assistant-bot-create p, .assistant-bot-guide p { color:var(--color-subtle,#a1a3aa); font-size:14px; line-height:1.7; }
 .assistant-bot-create { display:grid; justify-items:start; gap:14px; }
 .assistant-bot-guide { display:grid; gap:8px; padding:16px; border:1px solid var(--settings-line,#45474e); border-radius:12px; }
 .assistant-bot-qr { display:grid; justify-items:center; gap:12px; width:100%; }
