@@ -120,7 +120,7 @@ export class Goals {
   constructor(private store: Store) {}
   context(owner: string) {
     const tasks = this.store.all<Pick<Task, 'id' | 'title' | 'status' | 'goalId'>>(`SELECT t.id,t.title,t.status,t.goal_id AS goalId FROM tasks t
-      JOIN conversations c ON c.id=t.requester_conversation_id WHERE t.owner=? AND c.owner=t.owner AND c.role='main'
+      JOIN conversations c ON c.id=t.requester_conversation_id WHERE t.owner=? AND c.owner=t.owner AND c.role IN ('main','goal')
       AND t.status IN ('queued','running','waiting','stopping') ORDER BY t.created_at,t.id`, owner);
     const allGoals = this.list(owner, true);
     const goals = allGoals.filter(goal => goal.status === 'active' || tasks.some(task => task.goalId === goal.id));

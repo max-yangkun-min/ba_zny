@@ -1,3 +1,4 @@
+import { recoverGoals } from './goal-recovery.js';
 import { AttentionSettings } from './attention-settings.js';
 import type { Goals } from './goals.js';
 import { CronExpressionParser } from 'cron-parser';
@@ -27,9 +28,9 @@ export class ScheduleError extends Error {
   constructor(readonly code: 'NOT_FOUND' | 'BAD_REQUEST', message: string) { super(message); }
 }
 export function requireWaitRecipient(store: Store, owner: string, scheduleId: string, recipientId: string) {
-  const wait = store.get<{recipientConversationId:string;requester:string|null}>('SELECT s.recipientConversationId,t.requester_conversation_id AS requester FROM schedules s LEFT JOIN conversations c ON c.id=s.recipientConversationId LEFT JOIN tasks t ON t.id=c.task_id WHERE s.owner=? AND s.id=?', owner, scheduleId);
+  const wait = store.get<{recipientConversationId:string;task_id:string|null}>('SELECT s.recipientConversationId,t.id AS task_id FROM schedules s LEFT JOIN conversations c ON c.id=s.recipientConversationId LEFT JOIN tasks t ON t.id=c.task_id WHERE s.owner=? AND s.id=?', owner, scheduleId);
   if (!wait) throw new ScheduleError('NOT_FOUND', '关联等待不存在');
-  if (wait.recipientConversationId !== recipientId && wait.requester !== recipientId) throw new ScheduleError('BAD_REQUEST', '等待与事件接收者不对应');
+  if (wait.recipientConversationId !== recipientId && (!wait.task_id || store.taskRecipient(owner, wait.task_id) !== recipientId)) throw new ScheduleError('BAD_REQUEST', '等待与事件接收者不对应');
 }
 interface Run { id: string; owner: string; schedule_id: string; scheduled_at: string; script: string; output: string; exit_code: number | null; timed_out: number; error: string | null; task_id: string | null; status: string; command_id: string | null }
 
@@ -145,8 +146,13 @@ export class Schedules {
     const run = this.store.get<Run>('SELECT r.*,COALESCE(t.status,a.status,r.status) status FROM schedule_runs r LEFT JOIN tasks t ON t.id=r.task_id LEFT JOIN activity_runs a ON a.command_id=r.command_id WHERE r.owner=? AND r.id=?',owner,runId);
     if (!run) throw new ScheduleError('NOT_FOUND', '执行记录不存在'); return run;
   }
+  private nextGoalRecovery = 0;
   async tick(now = new Date()) {
     if (this.closed) return;
+    if (now.getTime() >= this.nextGoalRecovery) {
+      recoverGoals(this.store, this.goals);
+      this.nextGoalRecovery = now.getTime() + 60_000;
+    }
     const due = dueSchedules(this.store, now).map(row => this.get(row.owner,row.id));
     for (const schedule of due) {
       if (schedule.workRefs.goalId && !this.store.conversation(schedule.recipientConversationId ?? this.store.main(schedule.owner).id)?.task_id) {
@@ -215,7 +221,7 @@ export class Schedules {
             if (!task || ['stopped','stopping'].includes(task.status)) throw new ScheduleError('BAD_REQUEST', '原工作已停止');
             const actionId = this.goals.taskActionId(schedule.owner, task.id);
             const resumed = this.delegation.append(schedule.owner, task.id, schedule.instruction, [], schedule.workRefs.activityId);
-            if (actionId) this.goals.bindAction(schedule.owner, actionId, resumed.id, task.requesterConversationId ?? this.store.main(schedule.owner).id);
+            if (actionId) this.goals.bindAction(schedule.owner, actionId, resumed.id, this.store.taskRecipient(schedule.owner, task.id));
             commandId = this.store.get<{id:string}>('SELECT id FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1', recipient.id)!.id;
             const payload = JSON.parse(this.store.get<{payload:string}>('SELECT payload FROM commands WHERE id=?', commandId)!.payload);
             this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify({...payload,contextAttachments:[...(payload.contextAttachments??[]),...contextAttachments]}), commandId);

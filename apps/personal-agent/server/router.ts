@@ -468,7 +468,7 @@ export function createRouter(engine: Engine) {
       if (!['queued','running','waiting'].includes(task.status)) return { task };
       return engine.store.transaction(() => {
         const stopped = engine.delegation.stop(ctx.owner, input.taskId);
-        const recipient = task.requesterConversationId ?? engine.store.main(ctx.owner).id;
+        const recipient = engine.store.taskRecipient(ctx.owner, task.id);
         engine.store.command(ctx.owner, recipient, 'instruction', { content: `用户已明确停止工作「${task.title}」（taskId: ${task.id}）。保持这项工作停止，不重新创建或继续同一工作；其他工作照常推进。只有用户再次要求时才重开。`, workRefs: { taskId: task.id } });
         return { task: stopped };
       });

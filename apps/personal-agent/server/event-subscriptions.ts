@@ -34,7 +34,7 @@ export class EventSubscriptions {
     if (input.workRefs.goalId && !this.store.get('SELECT id FROM goals WHERE owner=? AND id=?', owner, input.workRefs.goalId)) throw new Error('目标不存在');
     if (input.workRefs.taskId) {
       const task = this.store.task(owner, input.workRefs.taskId);
-      if (!task || task.requesterConversationId && task.requesterConversationId !== recipient.id) throw new Error('工作与接收者不对应');
+      if (!task || this.store.taskRecipient(owner, task.id) !== recipient.id) throw new Error('工作与接收者不对应');
     }
     if (input.workRefs.waitId) requireWaitRecipient(this.store, owner, input.workRefs.waitId, recipient.id);
     if (input.workRefs.actionId && !this.store.get('SELECT id FROM goal_actions WHERE id=? AND owner=?', input.workRefs.actionId, owner)) throw new Error('目标行动不存在');

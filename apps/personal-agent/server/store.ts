@@ -500,6 +500,12 @@ export class Store {
     if (modContext && typeof data.activityId === 'string') this.mods.recordActivitySource(data.activityId,modContext);
     this.run('INSERT INTO commands(id,owner,conversation_id,kind,payload,created_at) VALUES(?,?,?,?,?,?)', commandId, owner, conversationId, kind, JSON.stringify(payload), now()); return commandId;
   }
+  /** Preserve the actual delegator; retired goal conversations deliver to main. */
+  taskRecipient(owner: string, taskId: string) {
+    const source = this.get<{ id: string; role: string }>(`SELECT c.id,c.role FROM tasks t JOIN conversations c ON c.id=t.requester_conversation_id
+      WHERE t.owner=? AND t.id=? AND c.owner=t.owner`, owner, taskId);
+    return !source || source.role === 'goal' ? this.main(owner).id : source.id;
+  }
   task(owner: string, taskId: string): Task | undefined {
     const r = this.get<any>('SELECT * FROM tasks WHERE owner=? AND id=?', owner, taskId);
     return r ? { requesterConversationId: r.requester_conversation_id ?? null, goalId: r.goal_id ?? null, id: r.id, title: r.title, instruction: r.instruction, status: r.status, createdAt: r.created_at, updatedAt: r.updated_at, error: r.error } : undefined;
