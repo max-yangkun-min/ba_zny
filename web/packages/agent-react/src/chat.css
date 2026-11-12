@@ -150,7 +150,25 @@
   }
 }
 
+@keyframes blade-loading-breathe {
+  0%, 100% {
+    transform: scale(0.92);
+    opacity: 0.78;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+}
+
+.blade-loading-pulse {
+  animation: blade-loading-breathe 1.6s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .blade-loading-pulse {
+    animation: none;
+  }
   @keyframes blade-shimmer-sweep {
     from {
       background-position: 0% center;

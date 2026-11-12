@@ -15,29 +15,23 @@ import {
 import { Popover as PopoverPrimitive } from "radix-ui"
 import {
   Archive,
+  ArrowUp,
   ChevronDown,
   File,
   FileCode2,
   FileText,
   Film,
   FolderUp,
-  Download,
-  FlaskConical,
   Import,
   ListPlus,
-  ListTree,
   Loader2,
   Mic,
   Music,
   Paperclip,
   Play,
   Plus,
-  Rocket,
-  RotateCcw,
-  Scissors,
-  Send,
+  SlidersHorizontal,
   Sparkles,
-  Share2,
   Square,
   X,
 } from "lucide-react"
@@ -60,7 +54,7 @@ import {
   useChatSessionDetail,
 } from "../chat/runtime/environment"
 import { composerChannels, useComposerChannels } from "../chat/runtime/composer-channels"
-import { useCurrentChatSessionId, useSessionHandle } from "../chat/runtime/session-source"
+import { useCurrentChatSessionId, useSessionHandle, useSessionState } from "../chat/runtime/session-source"
 import { skillDisplayName } from "../chat/lib/skill-name"
 import { useTiptapVoiceInput } from "./voice/use-tiptap-voice-input"
 import type { VoiceInputError } from "./voice/voice-input-support"
@@ -76,6 +70,7 @@ import { ModelSelector } from "./ModelSelector"
 import { SkillStatusBar } from "./SkillStatusBar"
 import { BackgroundTasksPill } from "./BackgroundTasksPill"
 import { ConnectButton } from "./ConnectButton"
+import { InputActionSubmenu } from "./InputActionSubmenu"
 import { getSlashSuggestions } from "./lib/skill-suggestions"
 import { useVoiceInput } from "./voice/use-voice-input"
 import {
@@ -903,13 +898,13 @@ export function ChatInput({
   onBeforeSend,
   ensureSession,
   onCommand,
-  canShareSession = false,
+  canShareSession: _canShareSession = false,
   slotAboveTextarea,
   slotBeforeSend,
   planPanel,
   externalDraft,
   externalAttachments,
-  maxWidthClassName = "max-w-3xl",
+  maxWidthClassName = "max-w-[var(--blade-chat-width,780px)]",
   mergesWithPanelAbove = false,
   className,
   innerClassName,
@@ -1015,6 +1010,7 @@ export function ChatInput({
   const invalidation = useSessionDataInvalidation()
   const SkillStatusBarComponent = SkillStatusBarOverride ?? SkillStatusBar
   const [actionMenuOpen, setActionMenuOpen] = useState(false)
+  const [bannerModelPickerOpen, setBannerModelPickerOpen] = useState(false)
   // TipTap 的 keydown 处理器挂在 editorProps 里，编辑器实例只创建一次，闭包不会
   // 随每次渲染刷新——用这个 ref 而不是直接读 actionMenuOpen state，确保那里读到
   // 的永远是最新值，不是创建编辑器那一刻的旧值。
@@ -1023,6 +1019,7 @@ export function ChatInput({
     actionMenuOpenRef.current = actionMenuOpen
   }, [actionMenuOpen])
   const [connectMenuOpen, setConnectMenuOpen] = useState(false)
+  const [moreOptionsOpen, setMoreOptionsOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const editorRef = useRef<TiptapEditor | null>(null)
@@ -1083,7 +1080,7 @@ export function ChatInput({
       const skillItems = await getSlashSuggestions(query, {
         client,
         sessionId: getSessionId(),
-        renderMode: environment.renderMode ?? "normal",
+        renderMode: environment.includeBuiltinSkills ? "developer" : (environment.renderMode ?? "normal"),
       }).catch(() => [])
       return skillItems
     },
@@ -1358,7 +1355,7 @@ export function ChatInput({
         "data-testid": "chat-message-input",
         "data-blade-input-label": resolvedInputLabel,
         class:
-          "min-h-[34px] max-h-[240px] overflow-y-auto px-5 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--primary)/0.15)] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--primary))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
+          "min-h-[36px] max-h-[220px] overflow-y-auto px-2 py-1.5 text-[15px] leading-6 text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--primary)/0.15)] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--primary))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
       },
       handleDOMEvents: {
         focus: () => {
@@ -1636,7 +1633,7 @@ export function ChatInput({
     return composerAttachments.length > 0 || collectMessageMentions(json).length > 0 || collectTopicAssetMentions(json).length > 0
   }
 
-  const handleSubmit = async (queueWhenRunning = false) => {
+  const handleSubmit = async (queueWhenRunning = false, overrideText?: string) => {
     if (connectionStatus !== "connected") {
       return
     }
@@ -1656,7 +1653,8 @@ export function ChatInput({
       return
     }
     if (!isStreaming) {
-      const modelGate = gateSendWhileModelLoading(isModelLoading, hasComposerContent)
+      const hasEffectiveContent = hasComposerContent || Boolean(overrideText?.trim())
+      const modelGate = gateSendWhileModelLoading(isModelLoading, hasEffectiveContent)
       if (modelGate.blocked) {
         if (modelGate.hint) notifyChat(environment, "info", modelGate.hint)
         return
@@ -1691,7 +1689,7 @@ export function ChatInput({
         notifyChat(environment, "error", "每条消息最多引用 20 个工作空间资产")
         return
       }
-      const text = rawText
+      const text = overrideText ?? rawText
       const pendingFiles = composerAttachments.filter(
         (a): a is FileComposerAttachment => a.kind === "file" && a.status === "pending" && !!a.file,
       )
@@ -1811,12 +1809,18 @@ export function ChatInput({
       }
 
       const activePendingContexts = pendingContexts ?? []
-      const nextPayload = await buildSubmitPayload(
-        text,
-        updatedAttachments,
-        activePendingContexts,
-        onBeforeSend,
-      )
+      let nextPayload: MessageContent
+      try {
+        nextPayload = await buildSubmitPayload(
+          text,
+          updatedAttachments,
+          activePendingContexts,
+          onBeforeSend,
+        )
+      } catch (error) {
+        notifyChat(environment, "error", error instanceof Error ? error.message : "发送失败，请重试")
+        return
+      }
       if (isMessageContentEmpty(nextPayload)) {
         return
       }
@@ -1841,7 +1845,7 @@ export function ChatInput({
         resetComposer()
         return true
       }
-      const composerWasReset = resetSubmittedComposer()
+      const composerWasReset = overrideText ? false : resetSubmittedComposer()
       let accepted: boolean
       try {
         accepted = await onSend(nextPayload, {
@@ -1878,7 +1882,7 @@ export function ChatInput({
       if (activeSessionId && activePendingContexts.length > 0) {
         composerChannels.consumePendingContexts(activeSessionId)
       }
-      if (text.trim()) {
+      if (!overrideText && text.trim()) {
         inputHistory.addEntry(json)
       }
     } finally {
@@ -1905,7 +1909,7 @@ export function ChatInput({
   const isPlanning = mode === "planning"
   const fullPlaceholder = isPlanning
     ? "规划进行中… 可输入补充需求或等待完成"
-    : (placeholderText ?? "输入 / 调用技能，输入 @ 引用文件…")
+    : (placeholderText ?? "消息")
 
   // 首屏打字机效果（design.html 2.2 节）：只在 typewriterPlaceholder=true 的入口
   // （目前是软件工厂首页）挂载后播放一遍，规划模式切换等后续文案变化直接整句换、不重放。
@@ -1977,6 +1981,27 @@ export function ChatInput({
     hasUploadingFiles ||
     (!input.trim() && !hasValidAttachments && !hasRenderedAttachments && !hasPendingContexts)
 
+  const hasRecoverableLastTurn = useSessionState(activeSessionId ?? "", (state) => {
+    const last = state.messages.at(-1)
+    return Boolean(
+      last &&
+        last.role === "assistant" &&
+        (last.status === "interrupted" || last.status === "failed"),
+    )
+  })
+  const canContinueGeneration =
+    Boolean(activeSessionId) &&
+    hasRecoverableLastTurn &&
+    !isStreaming &&
+    !isCompacting &&
+    !hasComposerContent &&
+    !isRecording &&
+    !isSubmitting &&
+    connectionStatus === "connected" &&
+    !isModelLoading &&
+    hasAvailableModel
+  const hasMoreOptions = !lite
+
   const showQueueShortcut = Boolean(input.trim()) && !isSendDisabled && !isStopping && !isRecording &&
     (!isStreaming || (queueWhileRunning && !hasRunningSendBlockers()))
 
@@ -1984,12 +2009,27 @@ export function ChatInput({
     <>
       <div className={`px-5 pb-3 pt-0 ${className ?? ""}`}>
         <div className={`mx-auto ${maxWidthClassName} ${innerClassName ?? ""}`}>
-          {statusBarAddon ? (
-            <div className="mb-2 flex flex-wrap items-center gap-2">{statusBarAddon}</div>
+          {(statusBarAddon || (!lite && activeSessionId)) ? (
+            <div className="mb-2 flex flex-wrap items-center gap-2 empty:mb-0">
+              {statusBarAddon}
+              {!lite && activeSessionId ? (
+                <BackgroundTasksPill sessionId={activeSessionId} />
+              ) : null}
+            </div>
           ) : null}
-          {!isModelLoading && !hasAvailableModel ? (
-            <div className="mb-2 rounded-lg border border-[hsl(var(--destructive))]/30 bg-[hsl(var(--destructive))]/8 px-3 py-2 text-xs text-[hsl(var(--destructive))]">
-              {modelAvailabilityMessage}
+          {(!isModelLoading || bannerModelPickerOpen) && !hasAvailableModel ? (
+            <div className="mb-2 flex items-center justify-between gap-3 rounded-xl border border-[hsl(var(--destructive))]/30 bg-[hsl(var(--destructive))]/8 px-3 py-1.5 text-xs text-[hsl(var(--destructive))]">
+              <span className="min-w-0 flex-1 leading-5">
+                {modelAvailabilityMessage || "模型服务暂时不可用，请稍后重试或重新选择模型"}
+              </span>
+              <ModelSelector
+                variant="banner"
+                disabled={isModelLoading && !bannerModelPickerOpen}
+                value={selectedModel}
+                onValueChange={model.selectModel}
+                onOpenChange={setBannerModelPickerOpen}
+                placement="top"
+              />
             </div>
           ) : null}
           <div
@@ -2029,8 +2069,8 @@ export function ChatInput({
             }}
           >
             <div
-              className={`overflow-visible border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-300 ${
-                mergesWithPanelAbove ? "rounded-b-[22px]" : "rounded-[22px]"
+              className={`overflow-visible border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-200 ${
+                mergesWithPanelAbove ? "rounded-b-[28px]" : "rounded-[28px]"
               } ${
                 isRecording
                   ? "border-[hsl(var(--swf-success))]!"
@@ -2039,12 +2079,12 @@ export function ChatInput({
                       ? "border-[hsl(var(--swf-warning)/0.6)]"
                       : "border-[hsl(var(--swf-warning)/0.3)]"
                     : dragging || isEditorFocused
-                      ? "border-[hsl(213_94%_60%/0.55)] shadow-[0_0_0_3px_hsl(213_94%_60%/0.16),0_8px_24px_-6px_hsl(213_94%_60%/0.3)]"
-                      : "border-[hsl(213_94%_60%/0.28)] shadow-[0_0_0_2px_hsl(213_94%_60%/0.08),0_4px_14px_-6px_hsl(213_94%_60%/0.16)]"
+                      ? "border-[hsl(var(--primary)/0.45)] shadow-[0_2px_16px_-4px_hsl(var(--foreground)/0.1)]"
+                      : "border-[hsl(var(--border)/0.85)] shadow-xs"
               }`}
             >
             {dragging && (
-              <div className={`pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[hsl(var(--primary)/0.06)] ${mergesWithPanelAbove ? "rounded-b-[22px]" : "rounded-2xl"}`}>
+              <div className={`pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[hsl(var(--primary)/0.06)] ${mergesWithPanelAbove ? "rounded-b-[28px]" : "rounded-[28px]"}`}>
                 <span className="rounded-full bg-[hsl(var(--primary)/0.12)] px-4 py-2 text-sm font-medium text-[hsl(var(--primary))]">
                   松手引用文件
                 </span>
@@ -2141,16 +2181,8 @@ export function ChatInput({
                 {slotAboveTextarea}
               </div>
             ) : null}
-            <div className="relative">
-              {input.length === 0 && (
-                <div className="pointer-events-none absolute left-5 top-3 text-sm leading-relaxed text-[hsl(var(--muted-foreground)/0.6)]">
-                  {placeholder}
-                </div>
-              )}
-              <EditorContent editor={editor} />
-            </div>
-            <div className="flex items-center justify-between px-4 pb-3 pt-1">
-              <div className="flex items-center gap-2">
+            <div className="flex items-end gap-1.5 px-2.5 py-2">
+              <div className="flex shrink-0 items-center self-end">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -2182,7 +2214,10 @@ export function ChatInput({
                   open={actionMenuOpen}
                   onOpenChange={(open) => {
                     setActionMenuOpen(open)
-                    if (open) setConnectMenuOpen(false)
+                    if (!open) {
+                      setConnectMenuOpen(false)
+                      setMoreOptionsOpen(false)
+                    }
                   }}
                 >
                   <PopoverPrimitive.Trigger asChild>
@@ -2190,9 +2225,9 @@ export function ChatInput({
                       type="button"
                       aria-label="添加内容"
                       title="添加内容"
-                      className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                      className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] data-[state=open]:bg-[hsl(var(--accent))] data-[state=open]:text-[hsl(var(--foreground))]"
                     >
-                      <Plus size={14} />
+                      <Plus size={20} strokeWidth={1.85} />
                     </button>
                   </PopoverPrimitive.Trigger>
                   <PopoverPrimitive.Portal>
@@ -2200,16 +2235,16 @@ export function ChatInput({
                     side="top"
                     align="start"
                     sideOffset={8}
-                    className="z-30 w-[min(380px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95">
+                    className="z-30 w-[min(240px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-visible rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-1.5 text-sm text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95">
                     <button
                       type="button"
                       onClick={() => {
                         setActionMenuOpen(false)
                         fileInputRef.current?.click()
                       }}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-[hsl(var(--accent))]"
                     >
-                      <Paperclip size={14} />
+                      <Paperclip size={16} />
                       上传文件
                     </button>
                     <button
@@ -2218,198 +2253,116 @@ export function ChatInput({
                         setActionMenuOpen(false)
                         folderInputRef.current?.click()
                       }}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-[hsl(var(--accent))]"
                     >
-                      <FolderUp size={14} />
+                      <FolderUp size={16} />
                       上传文件夹
                     </button>
-                    {onCommand && canCreateBoardTask && !lite ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActionMenuOpen(false)
-                          void onCommand("create_board_task")
-                        }}
-                        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
-                      >
-                        <ListPlus size={14} />
-                        创建后台任务
-                      </button>
-                    ) : null}
-                    {onCommand && !lite ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActionMenuOpen(false)
-                          void onCommand("open_message_outline")
-                        }}
-                        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
-                      >
-                        <ListTree size={14} />
-                        消息脉络
-                      </button>
-                    ) : null}
-                    {onDoubleEscape ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActionMenuOpen(false)
-                          onDoubleEscape(
-                            editorRef.current?.view.dom.getBoundingClientRect() ?? null,
-                          )
-                        }}
-                        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
-                      >
-                        <RotateCcw size={14} />
-                        回到之前的某一步
-                      </button>
-                    ) : null}
-                    {onCommand && !lite ? (
+                    <ConnectButton
+                      variant="submenu"
+                      sessionId={activeSessionId}
+                      open={connectMenuOpen}
+                      onOpenChange={(open) => {
+                        setConnectMenuOpen(open)
+                        if (open) setMoreOptionsOpen(false)
+                      }}
+                    />
+                    {hasMoreOptions ? (
                       <>
-                        {developer ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActionMenuOpen(false)
-                            void onCommand("compact")
+                        <div className="my-1 h-px bg-[hsl(var(--border)/0.75)]" />
+                        <InputActionSubmenu
+                          label="更多选项"
+                          icon={<SlidersHorizontal size={16} aria-hidden="true" />}
+                          open={moreOptionsOpen}
+                          onOpenChange={(open) => {
+                            setMoreOptionsOpen(open)
+                            if (open) setConnectMenuOpen(false)
                           }}
-                          disabled={isBusy}
-                          className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                          {isCompacting ? (
-                            <Loader2 size={14} className="animate-spin" />
-                          ) : (
-                            <Scissors size={14} />
-                          )}
-                          整理对话
-                        </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActionMenuOpen(false)
-                            void onCommand("download_session")
-                          }}
-                          className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
-                        >
-                          <Download size={14} />
-                          导出会话
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActionMenuOpen(false)
-                            void onCommand("replay_session")
-                          }}
-                          className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
-                        >
-                          <Play size={14} />
-                          回放这个对话
-                        </button>
-                        {canShareSession ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActionMenuOpen(false)
-                              void onCommand("share_session")
-                            }}
-                            className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
-                          >
-                            <Share2 size={14} />
-                            分享会话
-                          </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActionMenuOpen(false)
-                            void onCommand("extract_skill")
-                          }}
-                          className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
-                        >
-                          <FlaskConical size={14} />
-                          提取技能
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActionMenuOpen(false)
-                            void onCommand("generate_app")
-                          }}
-                          className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
-                        >
-                          <Rocket size={14} />
-                          生成应用
-                        </button>
-                      </>
-                    ) : null}
-                    {onToggleMode && !lite ? (
-                      <PlanningToggle
-                        enabled={isPlanning}
-                        onChange={() => {
-                          setActionMenuOpen(false)
-                          onToggleMode()
-                        }}
-                        disabled={isBusy}
-                      />
-                    ) : null}
-                    {!lite && thinkingAvailable && reasoningLevels.length > 0 ? (
-                      <ReasoningModeSelect
-                        level={selectedReasoningLevel}
-                        levels={reasoningLevels}
-                        disabled={isCompacting}
-                        disabledReason={developer ? "对话整理完成后可调整" : "处理完成后可调整"}
-                        onChange={model.setReasoningLevel}
-                      />
-                    ) : null}
-                    {!lite ? (
-                      <div className="flex items-center gap-2 px-3 py-2">
-                        <Sparkles size={14} className="shrink-0" aria-hidden="true" />
-                        <span className="shrink-0">模型</span>
-                        <ModelSelector
-                          disabled={isModelLoading}
-                          value={selectedModel}
-                          onValueChange={model.selectModel}
-                          compact
-                          placement="top"
-                        />
-                      </div>
-                    ) : null}
-                    {!lite && activeSessionId && actionMenuOpen ? (
-                      <div className="border-t border-[hsl(var(--border))] px-3 py-2.5">
-                        <SkillStatusBarComponent
-                          sessionId={activeSessionId}
-                          onOpenSkills={onOpenSkills}
-                          vertical
-                          className={skillStatusBarClassName}
-                          innerClassName={skillStatusBarInnerClassName}
-                        />
-                        {composerHint ? (
-                          <div className="mt-2 border-t border-[hsl(var(--border))] pt-2 text-[hsl(var(--muted-foreground))]">
-                            {composerHint}
+                          <div className="flex flex-col gap-0.5 py-0.5 text-xs">
+                            {onCommand && canCreateBoardTask && !lite ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMoreOptionsOpen(false)
+                                  setActionMenuOpen(false)
+                                  void onCommand("create_board_task")
+                                }}
+                                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors hover:bg-[hsl(var(--accent))]"
+                              >
+                                <ListPlus size={14} className="shrink-0" />
+                                <span>创建后台任务</span>
+                              </button>
+                            ) : null}
+                            {onToggleMode ? (
+                              <PlanningToggle
+                                enabled={isPlanning}
+                                onChange={() => {
+                                  setMoreOptionsOpen(false)
+                                  setActionMenuOpen(false)
+                                  onToggleMode()
+                                }}
+                                disabled={isBusy}
+                              />
+                            ) : null}
+                            {thinkingAvailable && reasoningLevels.length > 0 ? (
+                              <ReasoningModeSelect
+                                level={selectedReasoningLevel}
+                                levels={reasoningLevels}
+                                disabled={isCompacting}
+                                disabledReason={developer ? "对话整理完成后可调整" : "处理完成后可调整"}
+                                onChange={model.setReasoningLevel}
+                              />
+                            ) : null}
+                            <div className="flex items-center gap-2 rounded-lg px-3 py-2">
+                              <Sparkles size={14} className="shrink-0" aria-hidden="true" />
+                              <span className="shrink-0">模型</span>
+                              <ModelSelector
+                                disabled={isModelLoading}
+                                value={selectedModel}
+                                onValueChange={model.selectModel}
+                                compact
+                                placement="top"
+                              />
+                            </div>
+                            {activeSessionId && moreOptionsOpen ? (
+                              <div className="border-t border-[hsl(var(--border))] px-3 py-2.5">
+                                <SkillStatusBarComponent
+                                  sessionId={activeSessionId}
+                                  onOpenSkills={onOpenSkills}
+                                  vertical
+                                  className={skillStatusBarClassName}
+                                  innerClassName={skillStatusBarInnerClassName}
+                                />
+                                {composerHint ? (
+                                  <div className="mt-2 border-t border-[hsl(var(--border))] pt-2 text-[hsl(var(--muted-foreground))]">
+                                    {composerHint}
+                                  </div>
+                                ) : null}
+                              </div>
+                            ) : null}
                           </div>
-                        ) : null}
-                      </div>
+                        </InputActionSubmenu>
+                      </>
                     ) : null}
                   </PopoverPrimitive.Content>
                   </PopoverPrimitive.Portal>
                 </PopoverPrimitive.Root>
-                <ConnectButton
-                  sessionId={activeSessionId}
-                  open={connectMenuOpen}
-                  onOpenChange={(open) => {
-                    setConnectMenuOpen(open)
-                    if (open) {
-                      setActionMenuOpen(false)
-                    }
-                  }}
-                />
-                {!lite && activeSessionId ? (
-                  <BackgroundTasksPill sessionId={activeSessionId} />
-                ) : null}
               </div>
-              <div className="flex min-h-10 items-center gap-1.5">
-                {showQueueShortcut && <span className="mr-1 text-[11px] text-[hsl(var(--muted-foreground))]">{queueShortcutLabel()} · 排队消息</span>}
+              <div className="relative min-w-0 flex-1 self-center">
+                {input.length === 0 && (
+                  <div className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 select-none truncate text-[15px] leading-6 text-[hsl(var(--muted-foreground)/0.65)]">
+                    {placeholder}
+                  </div>
+                )}
+                <EditorContent editor={editor} />
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5 self-end">
+                {showQueueShortcut && (
+                  <span className="mr-1 hidden text-[11px] text-[hsl(var(--muted-foreground))] sm:inline">
+                    {queueShortcutLabel()} · 排队消息
+                  </span>
+                )}
                 {slotBeforeSend}
                 {!isStreaming && !isCompacting && asrEnabled && (isRecording || isVoiceStarting || !hasComposerContent) ? (
                   <button
@@ -2417,49 +2370,49 @@ export function ChatInput({
                     onClick={voice.toggle}
                     aria-label={isRecording || isVoiceStarting ? "停止语音输入" : "开始语音输入"}
                     title={isVoiceStarting ? "正在连接语音输入，点击取消" : isRecording ? "停止语音输入" : "语音输入"}
-                    className={`flex items-center justify-center rounded-full transition-[width,height,background-color,color,box-shadow] duration-300 disabled:opacity-40 ${
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors duration-150 disabled:opacity-40 ${
                       isRecording
-                        ? "h-10 w-10 bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
-                        : "h-10 w-10 bg-[hsl(213_94%_60%/0.10)] text-[hsl(213_94%_45%)] hover:bg-[hsl(213_94%_60%/0.18)]"
+                        ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
+                        : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
                     }`}
                   >
                     {isVoiceStarting ? (
-                      <Loader2 size={20} className="animate-spin" />
+                      <Loader2 size={18} className="animate-spin" />
                     ) : isRecording ? (
-                      <VoiceWaveform level={voiceLevel} size={20} />
+                      <VoiceWaveform level={voiceLevel} size={18} />
                     ) : (
-                      <Mic size={20} />
+                      <Mic size={19} strokeWidth={1.85} />
                     )}
                   </button>
                 ) : null}
                 {isStreaming ? (
                   <>
-                    {submitWhileRunning ? (
+                    {submitWhileRunning && hasComposerContent && !isSendDisabled && !isRecording ? (
                       <button
                         type="button"
                         onClick={() => void handleSubmit()}
                         disabled={isSendDisabled || isRecording}
                         aria-label="发送引导消息"
                         title="发送引导消息"
-                        className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(213_94%_55%)] text-white disabled:opacity-25"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:opacity-30"
                       >
-                        {isSubmitting ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
+                        {isSubmitting ? <Loader2 size={16} className="animate-spin" /> : <ArrowUp size={18} strokeWidth={2.25} />}
                       </button>
                     ) : null}
-                  <button
-                    type="button"
-                    onClick={() => void onStop()}
-                    disabled={isStopping}
-                    aria-label={isStopping ? "正在停止" : "停止生成"}
-                    title={isStopping ? "正在停止" : "停止生成"}
-                    className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--destructive))] text-[hsl(var(--destructive-foreground))] transition-opacity hover:opacity-80 disabled:cursor-wait disabled:opacity-70"
-                  >
-                    {isStopping ? (
-                      <Loader2 size={16} className="animate-spin" />
-                    ) : (
-                      <Square size={16} />
-                    )}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => void onStop()}
+                      disabled={isStopping}
+                      aria-label={isStopping ? "正在停止" : "停止生成"}
+                      title={isStopping ? "正在停止" : "停止生成（或双击 Esc）"}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--destructive)/0.14)] text-[hsl(var(--destructive))] transition-colors hover:bg-[hsl(var(--destructive))] hover:text-[hsl(var(--destructive-foreground))] disabled:cursor-wait disabled:opacity-70"
+                    >
+                      {isStopping ? (
+                        <Loader2 size={15} className="animate-spin" />
+                      ) : (
+                        <Square size={13} fill="currentColor" />
+                      )}
+                    </button>
                   </>
                 ) : isCompacting ? (
                   <button
@@ -2467,15 +2420,27 @@ export function ChatInput({
                     disabled
                     aria-label={developer ? "正在整理对话" : "正在处理"}
                     title={developer ? "正在整理对话" : "正在处理"}
-                    className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] opacity-50"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary)/0.22)] text-[hsl(var(--primary))] opacity-70"
                   >
                     <Loader2 size={16} className="animate-spin" />
                   </button>
-                ) : !isRecording && hasComposerContent ? (
+                ) : canContinueGeneration ? (
+                  <button
+                    type="button"
+                    data-testid="composer-continue-button"
+                    onClick={() => void handleSubmit(false, "请继续完成刚才未完成的回复")}
+                    aria-label="继续生成"
+                    title="继续完成上一轮中断或失败的回复"
+                    className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full bg-[hsl(var(--primary)/0.14)] px-3 text-xs font-medium text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary))] hover:text-[hsl(var(--primary-foreground))]"
+                  >
+                    <Play size={12} fill="currentColor" aria-hidden="true" />
+                    <span>继续</span>
+                  </button>
+                ) : (
                   <button
                     type="button"
                     onClick={() => void handleSubmit()}
-                    disabled={isSendDisabled}
+                    disabled={isSendDisabled || isRecording}
                     aria-label="发送引导消息"
                     title={
                       isModelLoading
@@ -2484,11 +2449,19 @@ export function ChatInput({
                           ? modelAvailabilityMessage
                           : "发送引导消息"
                     }
-                    className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(213_94%_55%)] text-white transition-colors duration-[120ms] ease-out hover:bg-[hsl(213_94%_48%)] disabled:opacity-25"
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors duration-150 ${
+                      isSendDisabled || isRecording
+                        ? "cursor-not-allowed bg-[hsl(var(--primary)/0.2)] text-[hsl(var(--primary)/0.65)]"
+                        : "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] hover:opacity-90"
+                    }`}
                   >
-                    {isSubmitting ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
+                    {isSubmitting ? (
+                      <Loader2 size={16} className="animate-spin" />
+                    ) : (
+                      <ArrowUp size={18} strokeWidth={2.25} />
+                    )}
                   </button>
-                ) : null}
+                )}
               </div>
             </div>
             {slotBelowActions ? (

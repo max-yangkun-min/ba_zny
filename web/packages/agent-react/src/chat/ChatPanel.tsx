@@ -1,5 +1,5 @@
 import { CircleAlert, Eye } from "lucide-react"
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react"
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   chatErrorForDisplay,
   latestPostChatFollowup,
@@ -14,6 +14,12 @@ import { cn } from "../lib/utils"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { ConnectionBanner } from "./ConnectionBanner"
 import { CurrentPlanPanel } from "./CurrentPlanPanel"
+import {
+  ChatColumnResizeRails,
+  clampChatColumnWidth,
+  useChatColumnWidth,
+  useObservedContainerWidth,
+} from "./chat-column-width"
 import {
   ChatCustomizationProvider,
   type ChatSendOptions,
@@ -330,6 +336,15 @@ export function ChatPanel({
   const SkillStatus = components?.SkillStatusBar
   const Composer = components?.Composer ?? environment.Composer ?? LightComposer
   const errorMessage = externalError ?? stateError
+  const messagesAreaRef = useRef<HTMLDivElement>(null)
+  const { width: chatColumnWidth, setWidth: setChatColumnWidth, resetWidth: resetChatColumnWidth } =
+    useChatColumnWidth()
+  const observedContainerWidth = useObservedContainerWidth(messagesAreaRef)
+  const effectiveChatWidth = clampChatColumnWidth(chatColumnWidth, observedContainerWidth)
+  const rootStyle = useMemo(
+    () => ({ "--blade-chat-width": `${effectiveChatWidth}px` }) as CSSProperties,
+    [effectiveChatWidth],
+  )
   const composerProps: ComposerProps = {
     sessionId,
     onSend: sendNewUserMessage,
@@ -348,7 +363,7 @@ export function ChatPanel({
     planPanel: !lite ? (
       <CurrentPlanPanel sessionId={sessionId} className="border-b border-[hsl(var(--border))] px-4" />
     ) : null,
-    maxWidthClassName: cn("max-w-3xl", classNames?.chatInputInner),
+    maxWidthClassName: cn("max-w-[var(--blade-chat-width,780px)]", classNames?.chatInputInner),
     mergesWithPanelAbove: queuePanelVisible && !composerBanner,
     className: classNames?.chatInputRoot,
     innerClassName: classNames?.chatInputInner,
@@ -361,7 +376,7 @@ export function ChatPanel({
     onDoubleEscape,
     composerHint,
     statusBarAddon: composerBanner,
-    slotBelowActions: developer ? renderComposerStats?.(sessionId) : null,
+    slotBelowActions: renderComposerStats ? renderComposerStats(sessionId) : null,
     initialDraft,
     initialDraftKey,
     lite,
@@ -376,6 +391,7 @@ export function ChatPanel({
           <div
             data-theme={theme}
             part="root"
+            style={rootStyle}
             className={cn("blade-chat flex min-h-0 flex-1 flex-col overflow-hidden", classNames?.root)}
           >
             {isViewer && (
@@ -404,72 +420,82 @@ export function ChatPanel({
               </div>
             )}
             {header}
-            {developer && DeveloperMessageList ? (
-              <DeveloperMessageList
-                key={sessionId}
-                sessionId={sessionId}
-                turns={turns}
-                isViewer={isViewer}
-                isLoadingHistory={isLoadingHistory}
-                onLoadOlder={onLoadOlder}
-                isLoadingOlder={historyLoadingOlder}
-                historyLoadRevision={historyLoadRevision}
-                isStreaming={isStreaming}
-                sessionStatus={sessionStatus ?? undefined}
-                postChatFollowup={postChatFollowup}
-                resultFeedbackByEntry={resultFeedbackByEntry}
-                onResultFeedbackSaved={handleResultFeedbackSaved}
-                onAnswer={isViewer ? undefined : (msg, toolCallId, answerData) =>
-                  void send(msg, mode, { tool_call_id: toolCallId, ...answerData })}
-                isStopping={isStopping}
-                onRevealingChange={setIsRevealing}
-                isReplay={isReplay}
-              />
-            ) : lite ? (
-              <LiteMessageList
-                key={sessionId}
-                sessionId={sessionId}
-                messages={messages}
-                followup={postChatFollowup}
-                isViewer={isViewer}
-                isLoadingHistory={isLoadingHistory}
-                onLoadOlder={onLoadOlder}
-                historyLoadRevision={historyLoadRevision}
-                isStreaming={isStreaming}
-                sessionStatus={sessionStatus ?? undefined}
-                resultFeedbackByEntry={resultFeedbackByEntry}
-                onResultFeedbackSaved={handleResultFeedbackSaved}
-                onAnswer={isViewer ? undefined : answerQuestion}
-              />
-            ) : (
-              <FullMessageList
-                key={sessionId}
-                sessionId={sessionId}
-                messages={messages}
-                onAnswer={isViewer ? undefined : answerQuestion}
-                sessionStatus={sessionStatus ?? undefined}
-                onConfirmPlan={isViewer ? undefined : onConfirmPlan}
-                customization={customization}
-                emptyState={emptyState}
-                scrollToStartKey={scrollToStartKey}
-                scrollToEntryKey={scrollToEntryKey}
-                postChatFollowup={postChatFollowup}
-                resultFeedbackByEntry={resultFeedbackByEntry}
-                onResultFeedbackSaved={handleResultFeedbackSaved}
-                isViewer={isViewer}
-                isLoadingHistory={isLoadingHistory}
-                onLoadOlder={onLoadOlder}
-                historyLoadRevision={historyLoadRevision}
-                historyRewriteRevision={historyRewriteRevision}
-                isStopping={isStopping}
-                onRevealingChange={setIsRevealing}
-                isReplay={isReplay}
-              />
-            )}
+            <div ref={messagesAreaRef} className="relative flex min-h-0 flex-1 flex-col">
+              {!developer ? (
+                <ChatColumnResizeRails
+                  containerRef={messagesAreaRef}
+                  effectiveWidth={effectiveChatWidth}
+                  onWidthChange={setChatColumnWidth}
+                  onReset={resetChatColumnWidth}
+                />
+              ) : null}
+              {developer && DeveloperMessageList ? (
+                <DeveloperMessageList
+                  key={sessionId}
+                  sessionId={sessionId}
+                  turns={turns}
+                  isViewer={isViewer}
+                  isLoadingHistory={isLoadingHistory}
+                  onLoadOlder={onLoadOlder}
+                  isLoadingOlder={historyLoadingOlder}
+                  historyLoadRevision={historyLoadRevision}
+                  isStreaming={isStreaming}
+                  sessionStatus={sessionStatus ?? undefined}
+                  postChatFollowup={postChatFollowup}
+                  resultFeedbackByEntry={resultFeedbackByEntry}
+                  onResultFeedbackSaved={handleResultFeedbackSaved}
+                  onAnswer={isViewer ? undefined : (msg, toolCallId, answerData) =>
+                    void send(msg, mode, { tool_call_id: toolCallId, ...answerData })}
+                  isStopping={isStopping}
+                  onRevealingChange={setIsRevealing}
+                  isReplay={isReplay}
+                />
+              ) : lite ? (
+                <LiteMessageList
+                  key={sessionId}
+                  sessionId={sessionId}
+                  messages={messages}
+                  followup={postChatFollowup}
+                  isViewer={isViewer}
+                  isLoadingHistory={isLoadingHistory}
+                  onLoadOlder={onLoadOlder}
+                  historyLoadRevision={historyLoadRevision}
+                  isStreaming={isStreaming}
+                  sessionStatus={sessionStatus ?? undefined}
+                  resultFeedbackByEntry={resultFeedbackByEntry}
+                  onResultFeedbackSaved={handleResultFeedbackSaved}
+                  onAnswer={isViewer ? undefined : answerQuestion}
+                />
+              ) : (
+                <FullMessageList
+                  key={sessionId}
+                  sessionId={sessionId}
+                  messages={messages}
+                  onAnswer={isViewer ? undefined : answerQuestion}
+                  sessionStatus={sessionStatus ?? undefined}
+                  onConfirmPlan={isViewer ? undefined : onConfirmPlan}
+                  customization={customization}
+                  emptyState={emptyState}
+                  scrollToStartKey={scrollToStartKey}
+                  scrollToEntryKey={scrollToEntryKey}
+                  postChatFollowup={postChatFollowup}
+                  resultFeedbackByEntry={resultFeedbackByEntry}
+                  onResultFeedbackSaved={handleResultFeedbackSaved}
+                  isViewer={isViewer}
+                  isLoadingHistory={isLoadingHistory}
+                  onLoadOlder={onLoadOlder}
+                  historyLoadRevision={historyLoadRevision}
+                  historyRewriteRevision={historyRewriteRevision}
+                  isStopping={isStopping}
+                  onRevealingChange={setIsRevealing}
+                  isReplay={isReplay}
+                />
+              )}
+            </div>
             {isViewer && !lite ? (
               <CurrentPlanPanel
                 sessionId={sessionId}
-                className={cn("mx-auto w-full max-w-3xl px-5 pb-3", classNames?.chatInputInner)}
+                className={cn("mx-auto w-full max-w-[var(--blade-chat-width,780px)] px-5 pb-3", classNames?.chatInputInner)}
               />
             ) : null}
             {!isViewer && (
@@ -488,7 +514,7 @@ export function ChatPanel({
                   onReorder={(orderedIds) => void reorderQueuedMessages(queue.revision, orderedIds)}
                   onDeliver={(item) => void deliverQueuedMessage(item.id, item.version)}
                   mergesWithInputBelow={!composerBanner}
-                  contentWidthClassName={cn("max-w-3xl", classNames?.chatInputInner)}
+                  contentWidthClassName={cn("max-w-[var(--blade-chat-width,780px)]", classNames?.chatInputInner)}
                   rootClassName={classNames?.queuePanelRoot}
                   onVisibleChange={setQueuePanelVisible}
                 />

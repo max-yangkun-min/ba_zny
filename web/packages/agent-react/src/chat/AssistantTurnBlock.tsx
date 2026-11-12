@@ -26,6 +26,7 @@ import {
   ReasoningTrigger,
   ThinkingBadge,
 } from "./ai-elements/reasoning"
+import { Shimmer } from "./ai-elements/shimmer"
 import { CardContext, type CardContextValue } from "./card/CardContext"
 import { MarkdownContent } from "./markdown/MarkdownContent"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
@@ -63,6 +64,7 @@ interface Props {
   sessionStatus?: string
   level?: 1 | 2
   forceExpanded?: boolean
+  excludeDeliveredPaths?: ReadonlySet<string>
   customization?: ChatViewCustomization
 }
 
@@ -76,7 +78,7 @@ const EMPTY_AGENT_LOOPS: Record<string, { toolCallId: string; workflowRunId?: st
 // for the lifetime of this page without making it a global preference.
 const turnDisplayModeMemory = new Map<string, TurnDisplayMode>()
 
-const SHOW_FILE_DELIVERY_CARDS = false
+const SHOW_FILE_DELIVERY_CARDS = true
 
 export function defaultTurnDisplayMode({
   forceExpanded,
@@ -334,6 +336,7 @@ function AssistantTurnBlockBase({
   sessionStatus,
   level = 1,
   forceExpanded = false,
+  excludeDeliveredPaths,
   customization,
 }: Props) {
   const isDeveloperMode = useChatRenderMode() === "developer"
@@ -536,12 +539,12 @@ function AssistantTurnBlockBase({
         <MemoryRefsHint refs={memoryRefs} />
       )}
       {hasInterruptedState && (
-        <div className="ml-4 w-fit rounded-full border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-2.5 py-1 text-[10px] font-medium text-[hsl(var(--swf-warning))]">
+        <div className="w-fit rounded-full border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-2.5 py-1 text-[10px] font-medium text-[hsl(var(--swf-warning))]">
           已中断
         </div>
       )}
       {hasFailedWithoutContent && (
-        <div className="ml-4 w-fit rounded-full border border-[hsl(var(--destructive)/0.3)] bg-[hsl(var(--destructive)/0.1)] px-2.5 py-1 text-[10px] font-medium text-[hsl(var(--destructive))]">
+        <div className="w-fit rounded-full border border-[hsl(var(--destructive)/0.3)] bg-[hsl(var(--destructive)/0.1)] px-2.5 py-1 text-[10px] font-medium text-[hsl(var(--destructive))]">
           生成失败
         </div>
       )}
@@ -564,17 +567,29 @@ function AssistantTurnBlockBase({
               aria-expanded={effectiveMode === "detail"}
               aria-label={effectiveMode === "detail" ? "收起执行过程" : "展开执行过程"}
               data-testid="assistant-execution-summary"
-              className="inline-flex min-w-0 max-w-full select-none items-center gap-1 bg-transparent p-0 text-left text-xs leading-[22px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+              className="-ml-2 inline-flex min-w-0 max-w-full select-none items-center gap-1 rounded-lg bg-transparent px-2 py-0.5 text-left text-xs leading-[22px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent)/0.5)] hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
             >
-              <span className="min-w-0 truncate">
-                {executionSummaryLabel({
-                  messages: assistantTurnMessages,
-                  isStreaming,
-                  durationMs: liveExecutionDurationMs,
-                  sessionStatus,
-                  askAnswers,
-                })}
-              </span>
+              {isStreaming ? (
+                <Shimmer as="span" className="min-w-0 truncate font-medium">
+                  {executionSummaryLabel({
+                    messages: assistantTurnMessages,
+                    isStreaming,
+                    durationMs: liveExecutionDurationMs,
+                    sessionStatus,
+                    askAnswers,
+                  })}
+                </Shimmer>
+              ) : (
+                <span className="min-w-0 truncate">
+                  {executionSummaryLabel({
+                    messages: assistantTurnMessages,
+                    isStreaming,
+                    durationMs: liveExecutionDurationMs,
+                    sessionStatus,
+                    askAnswers,
+                  })}
+                </span>
+              )}
               <ChevronRight
                 size={14}
                 style={{
@@ -619,14 +634,14 @@ function AssistantTurnBlockBase({
         </div>
       ) : null}
       {resourceBlocks.some((block) => !compactOrderedToolIds.has(block.toolCallId)) ? (
-        <div className="ml-10 flex flex-col gap-3">
+        <div className="flex flex-col gap-3">
           {resourceBlocks.filter((block) => !compactOrderedToolIds.has(block.toolCallId)).map((block) => (
             <ToolUiCard key={block.key} card={block.card} sessionId={sessionId} />
           ))}
         </div>
       ) : null}
       {previewToolCalls.some(({ toolCall }) => !compactOrderedToolIds.has(toolCall.id)) ? (
-        <div className="ml-10 flex flex-wrap gap-x-3 gap-y-1">
+        <div className="flex flex-wrap gap-x-3 gap-y-1">
           {previewToolCalls.filter(({ toolCall }) => !compactOrderedToolIds.has(toolCall.id)).map(({ key, toolCall, blocks }) => (
             <ToolPreviewAction
               key={key}
@@ -639,7 +654,7 @@ function AssistantTurnBlockBase({
         </div>
       ) : null}
       {isDeveloperMode && fileToolCalls.some((toolCall) => !compactOrderedToolIds.has(toolCall.id)) ? (
-        <div className="ml-10 flex flex-wrap gap-x-3 gap-y-1">
+        <div className="flex flex-wrap gap-x-3 gap-y-1">
           {fileToolCalls.filter((toolCall) => !compactOrderedToolIds.has(toolCall.id)).map((toolCall) => (
             <ToolFilePreviewAction
               key={toolCall.id}
@@ -651,7 +666,7 @@ function AssistantTurnBlockBase({
         </div>
       ) : null}
       {effectiveMode === "compact" && finalMessage && finalOrderedParts.length > 0 ? (
-        <div className="ml-10 flex flex-col gap-3">
+        <div className="flex flex-col gap-3">
           {finalOrderedParts.map((part) => part.type === "text" ? (
               <AssistantMessageContent
                 key={part.key}
@@ -680,7 +695,7 @@ function AssistantTurnBlockBase({
         </div>
       ) : null}
       {finalMessage && finalOrderedParts.length === 0 ? (
-        <div className="ml-10">
+        <div>
           <AssistantMessageContent
             message={finalMessage}
             isStreaming={isStreaming && finalMessage === messages[messages.length - 1]}
@@ -700,14 +715,27 @@ function AssistantTurnBlockBase({
         level={level}
         customization={customization}
       />
-      {SHOW_FILE_DELIVERY_CARDS && level === 1 && (
-        <FileDeliveryCards toolCalls={turnToolCalls} sessionId={sessionId} />
+      {SHOW_FILE_DELIVERY_CARDS && level === 1 && !isStreaming && (
+        <FileDeliveryCards
+          toolCalls={turnToolCalls}
+          sessionId={sessionId}
+          excludePaths={excludeDeliveredPaths}
+        />
       )}
       {level === 1 && !isStreaming && finalMessageText ? (
         <MessageActions content={finalMessageText} className="-mt-1.5" />
       ) : null}
     </div>
   )
+}
+
+function sameStringSet(a?: ReadonlySet<string>, b?: ReadonlySet<string>) {
+  if (a === b) return true
+  if (!a || !b || a.size !== b.size) return false
+  for (const item of a) {
+    if (!b.has(item)) return false
+  }
+  return true
 }
 
 function areAssistantTurnBlockPropsEqual(prev: Props, next: Props) {
@@ -723,6 +751,7 @@ function areAssistantTurnBlockPropsEqual(prev: Props, next: Props) {
     prev.sessionStatus === next.sessionStatus &&
     prev.level === next.level &&
     prev.forceExpanded === next.forceExpanded &&
+    sameStringSet(prev.excludeDeliveredPaths, next.excludeDeliveredPaths) &&
     prev.customization === next.customization
   )
 }

@@ -82,9 +82,9 @@ export function FileAreaTabBar({
     <Tabs
       value={activeTab}
       onValueChange={(value) => onSelect(value as FileAreaTab)}
-      className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-2 py-2"
+      className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border bg-header-bg px-3"
     >
-      <TabsList className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
+      <TabsList className="flex min-w-0 items-center gap-1 overflow-x-auto">
         {tabs.map((tab) => {
           const { label, icon: Icon } = TAB_META[tab]
           const active = tab === activeTab
@@ -98,24 +98,24 @@ export function FileAreaTabBar({
               title={label}
               aria-label={label}
               className={cn(
-                "relative flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-[10px] border text-[13px] font-medium transition-colors",
+                "relative inline-flex h-[30px] shrink-0 items-center justify-center gap-1.5 rounded-[8px] px-2.5 text-[13px] transition-colors",
                 active
-                  ? "border-border bg-background px-3.5 text-foreground"
-                  : "w-9 border-border text-muted-foreground hover:bg-accent hover:text-foreground",
+                  ? "bg-muted font-medium text-foreground"
+                  : "font-normal text-muted-foreground hover:bg-muted/55 hover:text-foreground",
               )}
             >
-              <Icon size={16} aria-hidden="true" />
-              {active ? <span>{label}</span> : null}
+              <Icon size={15} strokeWidth={active ? 2 : 1.75} aria-hidden="true" />
+              <span className="whitespace-nowrap">{label}</span>
               {running ? (
                 <span
-                  className="absolute right-1 top-1 h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.18)]"
+                  className="ml-0.5 relative flex h-2 w-2 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.18)]"
                   aria-label="运行中"
                 >
                   <span className="absolute inset-0 rounded-full bg-emerald-500 opacity-70 animate-ping" />
                 </span>
               ) : unread ? (
                 <span
-                  className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-primary"
+                  className="ml-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
                   aria-hidden="true"
                 />
               ) : null}

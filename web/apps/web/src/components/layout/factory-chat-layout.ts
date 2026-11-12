@@ -1,6 +1,6 @@
 import type { ChatViewClassNames } from "@blade-hq/agent-react/internal"
 
-export const FACTORY_CHAT_CONTENT_WIDTH = "max-w-[748px]!"
+export const FACTORY_CHAT_CONTENT_WIDTH = "max-w-[var(--blade-chat-width,780px)]!"
 
 export function factoryChatClassNames(isMobile: boolean): ChatViewClassNames {
   const sharedWidth: ChatViewClassNames = {

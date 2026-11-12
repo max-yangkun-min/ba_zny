@@ -161,7 +161,9 @@ describe("普通设置的配置归属", () => {
     }
 
     expect(document.body.textContent).toContain("浏览器固定网址")
-    expect(document.body.textContent).toContain("显示模式")
+    expect(document.body.textContent).toContain("在输入框下方显示用量统计")
+    expect(document.body.textContent).toContain("显示系统内置技能")
+    expect(document.body.textContent).not.toContain("显示模式")
     expect(document.body.textContent).toContain("新会话默认使用记忆")
     expect(document.body.textContent).not.toContain("当前会话使用记忆")
     expect(document.body.textContent).not.toContain("Blade Agent 服务地址")

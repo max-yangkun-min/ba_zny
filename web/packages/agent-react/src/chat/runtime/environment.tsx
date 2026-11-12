@@ -72,6 +72,8 @@ export interface DeveloperMessageListProps {
 export interface ChatEnvironment {
   /** 当前渲染模式；不注入时是普通模式。 */
   renderMode?: ChatRenderMode
+  /** 是否在技能列表与 `/` 搜索中显示系统内置技能（与会话是否切到轨迹视图解耦）。 */
+  includeBuiltinSkills?: boolean
   /** 开发者视图；不注入时开发者模式按普通模式显示。 */
   DeveloperMessageList?: ComponentType<DeveloperMessageListProps>
   /** 默认输入框（内置 Web 注入富输入）；不注入时用轻输入。 */

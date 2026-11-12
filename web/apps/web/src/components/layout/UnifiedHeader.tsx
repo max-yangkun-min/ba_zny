@@ -10,6 +10,7 @@ import type { ReactNode } from "react"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 import { SessionSettingsMenu } from "../session/SessionSettingsMenu"
+import { SessionTrajectorySwitcher } from "../session/SessionTrajectorySwitcher"
 import { getConnectionMeta } from "./connection-utils"
 import { SessionActionDialogs } from "./SessionActionDialogs"
 
@@ -93,8 +94,9 @@ export function UnifiedHeader({
           )}
         </div>
 
-        <div className="flex items-center gap-1 text-[13px] text-foreground">
+        <div className="flex items-center gap-1.5 text-[13px] text-foreground">
           {trailingContent}
+          <SessionTrajectorySwitcher sessionId={activeSessionId} />
           {activeSessionId && session && isOwner ? (
             <SessionSettingsMenu session={session} side="bottom" />
           ) : null}

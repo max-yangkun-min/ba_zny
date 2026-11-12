@@ -1,6 +1,6 @@
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
-import { Check, Loader2, Sparkles } from "lucide-react"
-import { useMemo, useState } from "react"
+import { Check, ChevronDown, Loader2, RotateCw, Sparkles } from "lucide-react"
+import { useEffect, useMemo, useState } from "react"
 import type { InputModelOption as ModelOption } from "../chat/runtime/input-services"
 import { useModelCatalog } from "./services"
 
@@ -10,6 +10,8 @@ export type ModelSelectorProps = {
   disabled?: boolean
   compact?: boolean
   placement?: "top" | "bottom"
+  variant?: "default" | "banner"
+  onOpenChange?: (open: boolean) => void
 }
 
 const inputModalityLabels: Record<string, string> = {
@@ -43,22 +45,216 @@ function formatInputModalities(model: ModelOption): string {
     .join("、")
 }
 
-export function ModelSelector({
+function ModelCatalogPopoverBody({
+  value,
+  onSelectModel,
+  refreshOnMount = false,
+}: {
+  value: string
+  onSelectModel: (modelId: string) => void
+  refreshOnMount?: boolean
+}) {
+  const { models, isFetching, refresh } = useModelCatalog()
+  const [query, setQuery] = useState("")
+  const selectedModel = models.find((model) => model.id === value)
+  const selectedUnavailable = !!value.trim() && !selectedModel
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh once when the banner popover opens
+  useEffect(() => {
+    if (refreshOnMount) {
+      void refresh()
+    }
+  }, [])
+
+  const filteredModels = useMemo(() => {
+    const normalized = query.trim().toLowerCase()
+    if (!normalized) return models
+    return models.filter((model) => {
+      const inputLabel = formatInputModalities(model).toLowerCase()
+      return (
+        model.id.toLowerCase().includes(normalized) ||
+        model.label.toLowerCase().includes(normalized) ||
+        inputLabel.includes(normalized)
+      )
+    })
+  }, [models, query])
+
+  return (
+    <>
+      <div className="border-b border-border p-2">
+        <input
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="筛选模型..."
+          className="h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-ring"
+        />
+        {selectedUnavailable ? (
+          <p className="px-1 pt-2 text-[11px] leading-4 text-destructive">
+            当前会话模型不可用。请在下方选择一个模型，选中后会在下次发送时切换。
+          </p>
+        ) : null}
+      </div>
+      <div
+        className="overflow-y-auto p-1"
+        style={{ maxHeight: "min(220px, max(0px, calc(var(--radix-popover-content-available-height) - 49px)))" }}
+      >
+        {isFetching ? (
+          <output className="flex items-center justify-center gap-2 px-3 py-6 text-xs text-muted-foreground">
+            <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+            正在加载候选模型...
+          </output>
+        ) : models.length === 0 ? (
+          <div className="flex items-center justify-between gap-2 px-3 py-3 text-xs text-muted-foreground">
+            <span>当前暂无可用模型</span>
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground transition-colors hover:bg-accent"
+            >
+              <RotateCw size={12} aria-hidden="true" />
+              重新加载
+            </button>
+          </div>
+        ) : filteredModels.length === 0 ? (
+          <div className="px-3 py-2 text-xs text-muted-foreground">
+            没有匹配的模型
+          </div>
+        ) : (
+          filteredModels.map((model) => {
+            const inputLabel = formatInputModalities(model)
+            const title =
+              model.id === model.label
+                ? `${model.id}，支持输入：${inputLabel}`
+                : `${model.label} (${model.id})，支持输入：${inputLabel}`
+
+            return (
+              <button
+                key={model.id}
+                type="button"
+                onClick={() => onSelectModel(model.id)}
+                className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
+                  model.id === value
+                    ? "bg-accent text-foreground"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                }`}
+                title={title}
+              >
+                <span className="min-w-0 truncate">{model.label}</span>
+                <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+                  {inputLabel}
+                  {model.id === value ? (
+                    <Check size={13} aria-label="已选择" />
+                  ) : null}
+                </span>
+              </button>
+            )
+          })
+        )}
+      </div>
+    </>
+  )
+}
+
+function BannerModelSelector({
   value,
   onValueChange,
   disabled = false,
-  compact = false,
-  placement = "bottom",
-}: ModelSelectorProps) {
-  const { models, defaultModel, isLoading, isFetching, refresh } = useModelCatalog()
+  placement = "top",
+  onOpenChange,
+}: Omit<ModelSelectorProps, "variant" | "compact">) {
   const [isOpen, setIsOpen] = useState(false)
-  const [query, setQuery] = useState("")
   const [mobileAnchor, setMobileAnchor] = useState<{
     current: { getBoundingClientRect: () => DOMRect }
   } | null>(null)
 
   function handleOpenChange(open: boolean) {
     setIsOpen(open)
+    onOpenChange?.(open)
+    if (!open) return
+    const isNarrow = window.matchMedia?.("(max-width: 767px)").matches ?? false
+    if (isNarrow) {
+      const rect = new DOMRect(8, window.innerHeight - 8, window.innerWidth - 16, 0)
+      setMobileAnchor({ current: { getBoundingClientRect: () => rect } })
+    } else {
+      setMobileAnchor(null)
+    }
+  }
+
+  return (
+    <div className="relative shrink-0">
+      <Popover open={isOpen} onOpenChange={handleOpenChange}>
+        {mobileAnchor ? <PopoverAnchor virtualRef={mobileAnchor} /> : null}
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            disabled={disabled}
+            aria-label="选择模型"
+            title="选择或切换可用模型"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[hsl(var(--destructive))]/25 bg-[hsl(var(--background))] px-2.5 py-1 text-xs font-medium text-[hsl(var(--foreground))] shadow-2xs transition-colors hover:border-[hsl(var(--destructive))]/45 hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Sparkles size={13} className="shrink-0 text-[hsl(var(--destructive))]" aria-hidden="true" />
+            <span className="whitespace-nowrap">选择模型</span>
+            <ChevronDown size={13} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+          </button>
+        </PopoverTrigger>
+        {isOpen ? (
+          <PopoverContent
+            side={mobileAnchor ? "top" : placement}
+            align={mobileAnchor ? "start" : "end"}
+            sideOffset={mobileAnchor ? 0 : 8}
+            collisionPadding={8}
+            onOpenAutoFocus={(event) => event.preventDefault()}
+            className={`block gap-0 overflow-hidden rounded-xl border border-border bg-popover p-0 text-base text-foreground shadow-[var(--swf-shadow-overlay)] ring-0 ${
+              mobileAnchor ? "w-(--radix-popover-trigger-width)" : "w-[380px]"
+            }`}
+          >
+            <ModelCatalogPopoverBody
+              value={value}
+              refreshOnMount
+              onSelectModel={(modelId) => {
+                onValueChange(modelId)
+                handleOpenChange(false)
+              }}
+            />
+          </PopoverContent>
+        ) : null}
+      </Popover>
+    </div>
+  )
+}
+
+export function ModelSelector(props: ModelSelectorProps) {
+  if (props.variant === "banner") {
+    return (
+      <BannerModelSelector
+        value={props.value}
+        onValueChange={props.onValueChange}
+        disabled={props.disabled}
+        placement={props.placement}
+        onOpenChange={props.onOpenChange}
+      />
+    )
+  }
+  return <StandardModelSelector {...props} />
+}
+
+function StandardModelSelector({
+  value,
+  onValueChange,
+  disabled = false,
+  compact = false,
+  placement = "bottom",
+  onOpenChange,
+}: ModelSelectorProps) {
+  const { models, defaultModel, isLoading, refresh } = useModelCatalog()
+  const [isOpen, setIsOpen] = useState(false)
+  const [mobileAnchor, setMobileAnchor] = useState<{
+    current: { getBoundingClientRect: () => DOMRect }
+  } | null>(null)
+
+  function handleOpenChange(open: boolean) {
+    setIsOpen(open)
+    onOpenChange?.(open)
     if (!open) return
     const isNarrow = window.matchMedia?.("(max-width: 767px)").matches ?? false
     if (isNarrow) {
@@ -69,21 +265,6 @@ export function ModelSelector({
     }
     void refresh()
   }
-
-  const filteredModels = useMemo(() => {
-    const normalized = query.trim().toLowerCase()
-    if (!normalized) return models
-    return models.filter(
-      (model) => {
-        const inputLabel = formatInputModalities(model).toLowerCase()
-        return (
-          model.id.toLowerCase().includes(normalized) ||
-          model.label.toLowerCase().includes(normalized) ||
-          inputLabel.includes(normalized)
-        )
-      },
-    )
-  }, [models, query])
 
   const canSelect = models.length > 0
   const selectedModel = models.find((model) => model.id === value)
@@ -101,6 +282,7 @@ export function ModelSelector({
     : activeInputLabel
       ? `${label}，支持输入：${activeInputLabel}`
       : label
+
   if (!canSelect) {
     return (
       <div
@@ -166,70 +348,13 @@ export function ModelSelector({
             mobileAnchor ? "w-(--radix-popover-trigger-width)" : "w-[380px]"
           }`}
         >
-          <div className="border-b border-border p-2">
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="筛选模型..."
-              className="h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-ring"
-            />
-            {selectedUnavailable ? (
-              <p className="px-1 pt-2 text-[11px] leading-4 text-destructive">
-                当前会话模型不可用。请在下方选择一个模型，选中后会在下次发送时切换。
-              </p>
-            ) : null}
-          </div>
-          <div
-            className="overflow-y-auto p-1"
-            style={{ maxHeight: "min(220px, max(0px, calc(var(--radix-popover-content-available-height) - 49px)))" }}
-          >
-            {isFetching ? (
-              <output
-                className="flex items-center justify-center gap-2 px-3 py-6 text-xs text-muted-foreground"
-              >
-                <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-                正在加载候选模型...
-              </output>
-            ) : filteredModels.length === 0 ? (
-              <div className="px-3 py-2 text-xs text-muted-foreground">
-                没有匹配的模型
-              </div>
-            ) : (
-              filteredModels.map((model) => {
-                const inputLabel = formatInputModalities(model)
-                const title =
-                  model.id === model.label
-                    ? `${model.id}，支持输入：${inputLabel}`
-                    : `${model.label} (${model.id})，支持输入：${inputLabel}`
-
-                return (
-                  <button
-                    key={model.id}
-                    type="button"
-                    onClick={() => {
-                      onValueChange(model.id)
-                      setIsOpen(false)
-                      setQuery("")
-                    }}
-                    className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
-                      model.id === value
-                        ? "bg-accent text-foreground"
-                        : "text-muted-foreground hover:bg-accent hover:text-foreground"
-                    }`}
-                    title={title}
-                  >
-                    <span className="min-w-0 truncate">{model.label}</span>
-                    <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-                      {inputLabel}
-                      {model.id === value ? (
-                        <Check size={13} aria-label="已选择" />
-                      ) : null}
-                    </span>
-                  </button>
-                )
-              })
-            )}
-          </div>
+          <ModelCatalogPopoverBody
+            value={value}
+            onSelectModel={(modelId) => {
+              onValueChange(modelId)
+              handleOpenChange(false)
+            }}
+          />
         </PopoverContent>
       </Popover>
     </div>

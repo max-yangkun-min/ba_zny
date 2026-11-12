@@ -31,7 +31,6 @@ import { setupNativeShell } from "./lib/native-shell"
 import { isDesktopClient, usesCustomTitleBar } from "./agent/lib/desktop-bridge"
 import { initializePlatformEndpoints } from "./lib/platform-endpoints"
 import { queryKeys } from "./lib/query-keys"
-import { useRenderModeStore } from "./stores/render-mode-store"
 
 registerStaleChunkReload()
 
@@ -70,12 +69,7 @@ function ConnectorFrameEntry() {
  if(failure)return <main role="alert" className="p-4">{failure}</main>
  return ready ? <Suspense fallback={<p>正在准备登录页面…</p>}><Router base={getConnectorAuthBasePath(window.location.pathname) ?? ""}><Route path="/connector-auth/:name" component={ConnectorFramePage} /></Router></Suspense> : <p>正在确认登录身份…</p>
 }
-getSocket().setStreamTokens(useRenderModeStore.getState().renderMode !== "lite")
-
-useRenderModeStore.subscribe((state, previous) => {
-  if (state.renderMode === previous.renderMode) return
-  getSocket().setStreamTokens(state.renderMode !== "lite")
-})
+getSocket().setStreamTokens(true)
 
 window.addEventListener("blade:workspace-files-changed", (event) => {
   const { filePath, sessionId, workspacePath } = (

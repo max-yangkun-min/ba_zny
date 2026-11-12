@@ -1,11 +1,8 @@
 import { Button } from "@blade-hq/ui/composites/button"
-import { ToggleGroup, ToggleGroupItem } from "@blade-hq/ui/composites/toggle-group"
 import { Loader2 } from "lucide-react"
 import type { KeyboardEvent } from "react"
 
 import { isSystemNotifySupported } from "@/agent/sockets/task-notification"
-
-type RenderMode = "developer" | "normal" | "lite"
 
 interface GeneralPanelProps {
   browserUrlDraft: string
@@ -21,8 +18,10 @@ interface GeneralPanelProps {
   requestingSystemNotify: boolean
   systemNotifyEnabled: boolean
   onSystemNotifyChange: (checked: boolean) => void
-  renderModeDraft: RenderMode
-  setRenderModeDraft: (value: RenderMode) => void
+  showComposerStatsDraft: boolean
+  setShowComposerStatsDraft: (value: boolean) => void
+  showBuiltinSkillsDraft: boolean
+  setShowBuiltinSkillsDraft: (value: boolean) => void
   isSavingConfig: boolean
   configLoading: boolean
   onSave: () => void
@@ -45,8 +44,10 @@ export function GeneralPanel(props: GeneralPanelProps) {
     requestingSystemNotify,
     systemNotifyEnabled,
     onSystemNotifyChange,
-    renderModeDraft,
-    setRenderModeDraft,
+    showComposerStatsDraft,
+    setShowComposerStatsDraft,
+    showBuiltinSkillsDraft,
+    setShowBuiltinSkillsDraft,
     isSavingConfig,
     configLoading,
     onSave,
@@ -138,8 +139,13 @@ export function GeneralPanel(props: GeneralPanelProps) {
           onSystemNotifyChange={onSystemNotifyChange}
           disabled={configLoading || isSavingConfig}
         />
-        <DisplayModeSettings renderMode={renderModeDraft} setRenderMode={setRenderModeDraft} />
-
+        <AdvancedDisplaySettings
+          showComposerStats={showComposerStatsDraft}
+          setShowComposerStats={setShowComposerStatsDraft}
+          showBuiltinSkills={showBuiltinSkillsDraft}
+          setShowBuiltinSkills={setShowBuiltinSkillsDraft}
+          disabled={configLoading || isSavingConfig}
+        />
       </div>
 
       <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-5 py-3">
@@ -164,69 +170,54 @@ export function GeneralPanel(props: GeneralPanelProps) {
   )
 }
 
-
-function DisplayModeSettings({
-  renderMode,
-  setRenderMode,
+function AdvancedDisplaySettings({
+  showComposerStats,
+  setShowComposerStats,
+  showBuiltinSkills,
+  setShowBuiltinSkills,
+  disabled,
 }: {
-  renderMode: RenderMode
-  setRenderMode: (mode: RenderMode) => void
+  showComposerStats: boolean
+  setShowComposerStats: (value: boolean) => void
+  showBuiltinSkills: boolean
+  setShowBuiltinSkills: (value: boolean) => void
+  disabled: boolean
 }) {
-  const options = [
-    {
-      value: "developer" as const,
-      title: "开发者",
-      description: "按轮次查看实际进入模型的提示词块、上下文、工具调用和结果。",
-    },
-    {
-      value: "normal" as const,
-      title: "常规",
-      description: "显示完整的聊天工作台，包括工具步骤、思考过程、计划和对话细节。",
-    },
-    {
-      value: "lite" as const,
-      title: "精简",
-      description: "只显示消息文字、最终成果和推荐内容，更省电流畅。文件和浏览器仍可查看。",
-    },
-  ]
-
   return (
     <div className="space-y-2">
       <div className="text-[11px] font-medium tracking-wide text-muted-foreground">
-        显示模式
+        高级显示偏好
       </div>
-      <ToggleGroup
-        type="single"
-        value={renderMode}
-        // 单选时再点一次已选项，Radix 会给出空串（取消选中）；显示模式没有「都不选」，忽略它。
-        onValueChange={(value) => {
-          if (value) setRenderMode(value as RenderMode)
-        }}
-        aria-label="显示模式"
-        className="grid gap-2 sm:grid-cols-2"
-      >
-        {options.map((option) => (
-          <ToggleGroupItem
-            key={option.value}
-            value={option.value}
-            className={`rounded-lg border px-3 py-2.5 text-left transition-colors ${
-              renderMode === option.value
-                ? "border-primary bg-primary/8"
-                : "border-border bg-card hover:bg-accent"
-            }`}
-          >
-            <div className="text-sm font-medium text-foreground">
-              {option.title}
-            </div>
-            <div className="mt-1 text-xs leading-5 text-muted-foreground">
-              {option.description}
-            </div>
-          </ToggleGroupItem>
-        ))}
-      </ToggleGroup>
-      <p className="text-[11px] text-muted-foreground">
-        选择会保存在当前浏览器。
-      </p>
+      <label className="flex items-start justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2">
+        <span>
+          <span className="block text-sm text-foreground">在输入框下方显示用量统计</span>
+          <span className="mt-0.5 block text-xs leading-5 text-muted-foreground">
+            开启后，日常对话视图也会展示当前会话的上下文占用与耗时信息。
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          checked={showComposerStats}
+          onChange={(event) => setShowComposerStats(event.target.checked)}
+          disabled={disabled}
+          className="mt-0.5 h-4 w-4 shrink-0 rounded border-border"
+        />
+      </label>
+      <label className="flex items-start justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2">
+        <span>
+          <span className="block text-sm text-foreground">显示系统内置技能</span>
+          <span className="mt-0.5 block text-xs leading-5 text-muted-foreground">
+            开启后，技能列表与输入框「/」候选会一并列出平台内置技能。
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          checked={showBuiltinSkills}
+          onChange={(event) => setShowBuiltinSkills(event.target.checked)}
+          disabled={disabled}
+          className="mt-0.5 h-4 w-4 shrink-0 rounded border-border"
+        />
+      </label>
     </div>
   )
 }

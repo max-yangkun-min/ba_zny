@@ -103,7 +103,12 @@ export type { TopicAssetSubmitDialogProps } from "./components/TopicAssetSubmitD
 
 export { CodeBlockPre } from "./chat/markdown/MarkdownContent"
 
-export { ChatLoadingIndicator, isPreparingReply } from "./chat/ChatLoadingIndicator"
+export {
+  ChatLoadingIndicator,
+  formatLoadingElapsed,
+  isPreparingReply,
+  resolveLoadingStageLabel,
+} from "./chat/ChatLoadingIndicator"
 
 export { BrowserConnectionDialog } from "./components/BrowserConnectionDialog"
 

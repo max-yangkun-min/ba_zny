@@ -14,26 +14,23 @@ export function TabBar({
   actions?: ReactNode
 }) {
   return (
-    <div className="flex items-center justify-between border-b border-border bg-card px-3">
-      <div className="flex min-w-0 overflow-x-auto">
+    <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-border bg-header-bg px-3">
+      <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
         {tabs.map(([id, label]) => (
           <button
             key={id}
             type="button"
             onClick={() => setTab(id)}
-            className={`relative shrink-0 whitespace-nowrap px-3 py-3 text-[13px] font-semibold transition-colors ${
+            className={`relative inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] px-2.5 text-[13px] transition-colors ${
               tab === id
-                ? "text-foreground"
-                : "text-muted-foreground hover:text-foreground"
+                ? "bg-muted font-medium text-foreground"
+                : "font-normal text-muted-foreground hover:bg-muted/55 hover:text-foreground"
             }`}
           >
             {label}
             {unreadTabs?.includes(id) ? (
-              <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-foreground shadow-[0_0_0_3px_hsl(var(--foreground)/0.15)]" />
+              <span className="ml-0.5 h-1.5 w-1.5 rounded-full bg-foreground" />
             ) : null}
-            {tab === id && (
-              <span className="absolute inset-x-2 bottom-0 h-0.5 bg-primary" />
-            )}
           </button>
         ))}
       </div>

@@ -15,7 +15,7 @@ import { toast } from "sonner"
 interface CreateChatGroupDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onCreated: () => Promise<unknown>
+  onCreated: (created: chatGroupsApi.ChatGroup) => Promise<unknown>
 }
 
 export function CreateChatGroupDialog({
@@ -42,7 +42,7 @@ export function CreateChatGroupDialog({
     if (!groupName || creating) return
     setCreating(true)
     try {
-      await chatGroupsApi.createChatGroup({
+      const created = await chatGroupsApi.createChatGroup({
         name: groupName,
         instructions: instructions.trim(),
       })
@@ -50,7 +50,7 @@ export function CreateChatGroupDialog({
       setInstructions("")
       onOpenChange(false)
       try {
-        await onCreated()
+        await onCreated(created)
       } catch (error) {
         console.error("[chat-groups] failed to refresh after creation", error)
       }

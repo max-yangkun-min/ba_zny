@@ -2,6 +2,7 @@ import { ChatLoadingIndicator, isPreparingReply } from "@blade-hq/agent-react/in
 import { buildCitationsFromToolCalls, type CitationEntry, BackgroundWakeNotice } from "@blade-hq/agent-react/internal"
 import { getTextContent, getImageParts, getFileParts, messageContentFromTurn, isBackgroundWakeMessage, parentForkToolCallIdFromTurn } from "@blade-hq/agent-client/internal"
 import {
+  ArrowDown,
   Bot,
   Brain,
   CircleHelp,
@@ -342,6 +343,7 @@ function UserEvent({ turn }: { turn: TurnProjection }) {
 function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const followBottom = useRef(true)
+  const [isAtBottom, setIsAtBottom] = useState(true)
   const lastUserTurnIdRef = useRef<string | null>(null)
   const pinnedAnchorIdRef = useRef<string | null>(null)
   const pinDriftHeldRef = useRef(false)
@@ -382,7 +384,13 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
   }, [isBusy, turns])
   useEffect(() => {
     if (!isBusy) {
-      followBottom.current = true
+      const element = scrollRef.current
+      const nearBottom =
+        !element || element.scrollHeight - element.scrollTop - element.clientHeight < 120
+      if (nearBottom) {
+        followBottom.current = true
+        setIsAtBottom(true)
+      }
       pinnedAnchorIdRef.current = null
       pinDriftHeldRef.current = false
       pinnedScrollTopRef.current = null
@@ -391,6 +399,7 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
   useLayoutEffect(() => {
     if (!turns.length || !scrollRef.current || !followBottom.current) return
     scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+    setIsAtBottom(true)
   }, [turns])
   /** 外部定位（脉络/轨道）滚到某一条前先脱离自动吸底，否则下一次 turns 变化会把位置拽回底部。 */
   const stopFollow = useCallback(() => {
@@ -399,30 +408,49 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
     pinDriftHeldRef.current = false
     pinnedScrollTopRef.current = null
   }, [])
-  const onScroll = () => {
-    if (isBusy) {
-      // 但"只信顶置自己的判断"不代表要把用户的手动滚动也吞掉——上面纠正
-      // effect 只在内容变化时触发（ResizeObserver/turns 变化），拖滚动条、
-      // 键盘翻页这些不改变内容、只改变 scrollTop 的操作，纠正 effect 根本
-      // 不会重新跑一次去发现它。这里用 pinnedScrollTopRef（我们自己最近一次
-      // 纠正成的值）比对：如果当前 scrollTop 跟它对不上，说明这次 scroll
-      // 事件不是我们自己纠正的回声，而是用户在自己滚——当场让位，不用等到
-      // 回复长到填满一屏那个转折点才有退出通道。
-      if (!pinnedAnchorIdRef.current || pinnedScrollTopRef.current == null) return
-      const element = scrollRef.current
-      if (!element) return
-      if (Math.abs(element.scrollTop - pinnedScrollTopRef.current) > MANUAL_SCROLL_TOLERANCE_PX) {
-        pinDriftHeldRef.current = false
-        pinnedAnchorIdRef.current = null
-        pinnedScrollTopRef.current = null
-      }
-      return
+  const scrollToBottom = useCallback(() => {
+    const element = scrollRef.current
+    followBottom.current = true
+    pinnedAnchorIdRef.current = null
+    pinDriftHeldRef.current = false
+    pinnedScrollTopRef.current = null
+    setIsAtBottom(true)
+    if (element) {
+      element.scrollTop = element.scrollHeight
     }
+  }, [])
+  const onScroll = () => {
     const element = scrollRef.current
     if (!element) return
+    const canScroll = element.scrollHeight > element.clientHeight + 4
+    const nearBottom = !canScroll || element.scrollHeight - element.scrollTop - element.clientHeight < 80
+    setIsAtBottom(nearBottom)
+
+    if (isBusy) {
+      if (pinnedAnchorIdRef.current) {
+        if (
+          pinnedScrollTopRef.current != null
+          && Math.abs(element.scrollTop - pinnedScrollTopRef.current) > MANUAL_SCROLL_TOLERANCE_PX
+        ) {
+          pinDriftHeldRef.current = false
+          pinnedAnchorIdRef.current = null
+          pinnedScrollTopRef.current = null
+          followBottom.current = false
+        } else if (pinnedScrollTopRef.current == null && canScroll && !nearBottom) {
+          pinDriftHeldRef.current = false
+          pinnedAnchorIdRef.current = null
+          followBottom.current = false
+        }
+        return
+      }
+      // 流式输出且已无顶置锚点（例如切入轨迹视图时已在生成长回复）：
+      // 用户向上滚看历史时立即解除吸底，只有滚回底部才恢复跟随。
+      followBottom.current = canScroll ? nearBottom : false
+      return
+    }
     followBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120
   }
-  return { scrollRef, onScroll, stopFollow }
+  return { scrollRef, onScroll, stopFollow, isAtBottom, scrollToBottom }
 }
 
 function buildDeveloperRows(rootTurns: TurnProjection[]): DeveloperRow[] {
@@ -971,7 +999,10 @@ export function DeveloperMessageList({
     childTurnsByToolCallId.set(parentToolCallId, existing)
   }
   const citationsByTurn = developerCitationsByTurn(rootTurns, childTurnsByToolCallId)
-  const { scrollRef, onScroll, stopFollow } = useDeveloperScroll(revealedRootTurns, Boolean(isStreaming) || isRevealingAny)
+  const { scrollRef, onScroll, stopFollow, isAtBottom, scrollToBottom } = useDeveloperScroll(
+    revealedRootTurns,
+    Boolean(isStreaming) || isRevealingAny,
+  )
   const loadingOlderRef = useRef(false)
   useEffect(() => {
     void historyLoadRevision
@@ -1155,7 +1186,7 @@ export function DeveloperMessageList({
     <div className="relative min-h-0 flex-1">
       <TurnNavRail items={promptNavItems} activeTurnId={null} onSelectTurn={handleSelectPrompt} />
       <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-y-auto overscroll-contain px-5 py-6">
-      <div className="mx-auto w-full max-w-3xl">
+      <div className="mx-auto w-full max-w-5xl">
         {isLoadingOlder ? (
           <div className="mb-2 flex h-6 items-center justify-center text-xs text-[hsl(var(--muted-foreground))]">
             正在加载更早的记录…
@@ -1237,6 +1268,17 @@ export function DeveloperMessageList({
         ) : null}
       </div>
       </div>
+      {!isAtBottom && rootTurns.length > 0 ? (
+        <button
+          type="button"
+          aria-label="回到底部"
+          onClick={scrollToBottom}
+          className="absolute bottom-4 left-1/2 z-20 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background)/0.92)] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] shadow-md backdrop-blur-sm transition-colors hover:bg-[hsl(var(--accent))]"
+        >
+          <ArrowDown size={13} aria-hidden="true" />
+          回到底部
+        </button>
+      ) : null}
     </div>
   )
 }

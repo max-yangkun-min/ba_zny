@@ -492,7 +492,7 @@ export function LiteMessageList({
         </div>
       ) : (
         <div
-          className="relative mx-auto w-full max-w-3xl"
+          className="relative mx-auto w-full max-w-[var(--blade-chat-width,780px)]"
           style={{
             height:
               totalSize + (isStreaming ? LITE_LOADING_INDICATOR_HEIGHT : 0),

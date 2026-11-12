@@ -17,7 +17,6 @@ import { MobileChatPage } from "../mobile/MobileChatPage"
 import { isGeneralChatSolutionId } from "../session/session-list-utils"
 import { solutionRouteSegment } from "@/lib/solution-route"
 import { markHopNavigation } from "@/lib/site-visits"
-import { useRenderModeStore } from "@/stores/render-mode-store"
 import { useOpenSessionFileQuery } from "../session/use-open-session-file-query"
 
 type ChatRouteBridgeProps = {
@@ -30,7 +29,6 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const connectionStatus = useConnectionStore((state) => state.status)
   const isMobile = useIsMobile()
-  const renderMode = useRenderModeStore((state) => state.renderMode)
   const [isReady, setIsReady] = useState(false)
   const displayedSessionIdRef = useRef<string | null>(null)
   const [location, navigate] = useLocation()
@@ -167,7 +165,6 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
   }, [location, navigate, sessionId])
 
   useEffect(() => {
-    if (renderMode === "lite") return
     if (!isReady || activeSessionId !== sessionId) {
       return
     }
@@ -186,7 +183,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
     return () => {
       window.removeEventListener("keydown", handleDebugShortcut)
     }
-  }, [activeSessionId, renderMode, isReady, sessionId])
+  }, [activeSessionId, isReady, sessionId])
 
   useEffect(() => {
     if (!isReady || activeSessionId !== sessionId) {

@@ -5,11 +5,14 @@ import {
   useUiBridgeStore,
 } from "@/agent"
 import { useResourceIframeBridge } from "@/agent/lib/use-resource-iframe-bridge"
-import { Code, Crosshair, Eye, ExternalLink, X } from "lucide-react"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Code, Crosshair, Eye, ExternalLink, RotateCw, X } from "lucide-react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import { toast } from "sonner"
 import { BRIDGE_SCRIPT_BODY, injectHtmlSelectionBridge } from "./html-selection-script"
 import { isViteAppEntryHtml } from "./html-app-entry"
+import { useManualPreviewRefresh } from "./ManualHtmlPreview"
+import { usePreviewHeaderToolsHost } from "./preview-header-slot"
 
 interface Props {
   content: string
@@ -18,6 +21,7 @@ interface Props {
   filePath?: string
   fileKey?: string
   title?: string
+  modeControlledByTabBar?: boolean
   onOpenApplicationPreview?: () => void
 }
 
@@ -71,7 +75,16 @@ function injectBridgeViaContentWindow(
   }
 }
 
-export function HtmlPreview({ content, revision, bridgeSessionId, filePath, fileKey: explicitFileKey, title, onOpenApplicationPreview }: Props) {
+export function HtmlPreview({
+  content,
+  revision,
+  bridgeSessionId,
+  filePath,
+  fileKey: explicitFileKey,
+  title,
+  modeControlledByTabBar = false,
+  onOpenApplicationPreview,
+}: Props) {
   const [showSource, setShowSource] = useState(false)
   const [selecting, setSelecting] = useState(false)
   const [iframeReady, setIframeReady] = useState(false)
@@ -79,8 +92,12 @@ export function HtmlPreview({ content, revision, bridgeSessionId, filePath, file
   const requestIdRef = useRef<string | null>(null)
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const addPendingContext = useUiBridgeStore((state) => state.addPendingContext)
+  const manualRefresh = useManualPreviewRefresh()
+  const headerToolsHost = usePreviewHeaderToolsHost()
   const fileKey = getFileKey(explicitFileKey ?? filePath, title)
   const requiresVitePreview = Boolean(onOpenApplicationPreview && isViteAppEntryHtml(filePath, content))
+
+  useLayoutEffect(() => manualRefresh?.claim(), [manualRefresh?.claim])
 
   const contentRevision = revision ?? content.length
 
@@ -217,80 +234,213 @@ export function HtmlPreview({ content, revision, bridgeSessionId, filePath, file
     ? "allow-scripts allow-forms allow-same-origin allow-popups"
     : "allow-scripts allow-forms"
 
-  return (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center gap-1 border-b px-2 py-1">
-        <button
-          type="button"
-          onClick={() => setShowSource(false)}
-          className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] transition-colors ${
-            !showSource
-              ? "bg-accent text-foreground"
-              : "text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          <Eye size={12} />
-          渲染
-        </button>
-        <button
-          type="button"
-          onClick={() => setShowSource(true)}
-          className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] transition-colors ${
-            showSource
-              ? "bg-accent text-foreground"
-              : "text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          <Code size={12} />
-          原文
-        </button>
-        {!showSource ? (
-          selecting ? (
-            <button
-              type="button"
-              onClick={cancelSelection}
-              className="flex items-center gap-1 rounded bg-blue-500 px-2 py-1 text-[11px] text-white transition-colors hover:bg-blue-600"
-              style={{ color: "#fff" }}
-            >
-              <X size={12} />
-              取消选择
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={startSelection}
-              disabled={!iframeReady || !activeSessionId}
-              title={
-                !activeSessionId
-                  ? "当前没有可发送的会话"
-                  : iframeReady
-                    ? "点击后在预览中选择要调整的内容"
-                    : "预览加载完成后可选择界面内容"
-              }
-              className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <Crosshair size={12} />
-              选择界面内容
-            </button>
-          )
-        ) : null}
-        {selecting ? (
-          <span className="text-[11px] text-blue-500">点击预览中的内容，按 Esc 取消</span>
-        ) : null}
-        <div className="flex-1" />
-        {!requiresVitePreview ? (
+  const hosted = Boolean(headerToolsHost)
+  const viewingSource = !modeControlledByTabBar && showSource
+  const iconBtnClass =
+    "grid h-7 w-7 place-items-center rounded-[7px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+
+  const hostedTools = (
+    <>
+      {!modeControlledByTabBar ? (
+        <div className="mr-1 inline-flex items-center gap-0.5 rounded-[8px] bg-muted/65 p-0.5">
           <button
             type="button"
-            onClick={openInNewWindow}
-            className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground"
+            onClick={() => setShowSource(false)}
+            className={`inline-flex h-6 items-center gap-1 rounded-[6px] px-2 text-[11.5px] transition-colors ${
+              !showSource
+                ? "bg-background font-medium text-foreground shadow-2xs"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
           >
-            <ExternalLink size={12} />
-            新窗口
+            <Eye size={12} aria-hidden="true" />
+            渲染
           </button>
-        ) : null}
-      </div>
+          <button
+            type="button"
+            onClick={() => setShowSource(true)}
+            className={`inline-flex h-6 items-center gap-1 rounded-[6px] px-2 text-[11.5px] transition-colors ${
+              showSource
+                ? "bg-background font-medium text-foreground shadow-2xs"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Code size={12} aria-hidden="true" />
+            原文
+          </button>
+        </div>
+      ) : null}
+      {!viewingSource && !requiresVitePreview ? (
+        selecting ? (
+          <button
+            type="button"
+            onClick={cancelSelection}
+            title="点击预览中的内容加入上下文，按 Esc 或再次点击取消"
+            aria-label="取消选择"
+            className="inline-flex h-7 items-center gap-1 rounded-[7px] bg-primary/12 px-2 text-xs font-medium text-primary transition-colors hover:bg-primary/18"
+          >
+            <X size={13} aria-hidden="true" />
+            <span>取消选择</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={startSelection}
+            disabled={!iframeReady || !activeSessionId}
+            title={
+              !activeSessionId
+                ? "当前没有可发送的会话"
+                : iframeReady
+                  ? "选择界面内容加入对话上下文"
+                  : "预览加载完成后可选择界面内容"
+            }
+            aria-label="选择界面内容"
+            className={iconBtnClass}
+          >
+            <Crosshair size={14} aria-hidden="true" />
+            <span className="sr-only">选择界面内容</span>
+          </button>
+        )
+      ) : null}
+      {manualRefresh ? (
+        <>
+          {manualRefresh.hasUpdate ? (
+            <output className="inline-flex h-6 items-center rounded-full bg-primary/10 px-2 text-[11px] font-medium text-primary">
+              文件有更新
+            </output>
+          ) : null}
+          <button
+            type="button"
+            onClick={manualRefresh.refresh}
+            title={manualRefresh.hasUpdate ? "文件有更新，点击刷新预览" : "刷新预览"}
+            aria-label="刷新"
+            className={
+              manualRefresh.hasUpdate
+                ? "grid h-7 w-7 place-items-center rounded-[7px] bg-primary/12 text-primary transition-colors hover:bg-primary/18"
+                : iconBtnClass
+            }
+          >
+            <RotateCw size={13.5} aria-hidden="true" />
+            <span className="sr-only">刷新</span>
+          </button>
+        </>
+      ) : null}
+      {!requiresVitePreview ? (
+        <button
+          type="button"
+          onClick={openInNewWindow}
+          title="在新窗口打开"
+          aria-label="新窗口"
+          className={iconBtnClass}
+        >
+          <ExternalLink size={14} aria-hidden="true" />
+          <span className="sr-only">新窗口</span>
+        </button>
+      ) : null}
+    </>
+  )
+
+  return (
+    <div className="flex h-full flex-col">
+      {hosted && headerToolsHost ? (
+        createPortal(hostedTools, headerToolsHost)
+      ) : (
+        <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border/70 px-2.5">
+          {!modeControlledByTabBar ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowSource(false)}
+                className={`inline-flex h-7 items-center gap-1 rounded-[7px] px-2 text-xs transition-colors ${
+                  !showSource
+                    ? "bg-muted font-medium text-foreground"
+                    : "text-muted-foreground hover:bg-muted/55 hover:text-foreground"
+                }`}
+              >
+                <Eye size={12} aria-hidden="true" />
+                渲染
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSource(true)}
+                className={`inline-flex h-7 items-center gap-1 rounded-[7px] px-2 text-xs transition-colors ${
+                  showSource
+                    ? "bg-muted font-medium text-foreground"
+                    : "text-muted-foreground hover:bg-muted/55 hover:text-foreground"
+                }`}
+              >
+                <Code size={12} aria-hidden="true" />
+                原文
+              </button>
+            </>
+          ) : null}
+          {!viewingSource && !requiresVitePreview ? (
+            selecting ? (
+              <button
+                type="button"
+                onClick={cancelSelection}
+                className="inline-flex h-7 items-center gap-1 rounded-[7px] bg-primary/12 px-2 text-xs font-medium text-primary transition-colors hover:bg-primary/18"
+              >
+                <X size={12} aria-hidden="true" />
+                取消选择
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={startSelection}
+                disabled={!iframeReady || !activeSessionId}
+                title={
+                  !activeSessionId
+                    ? "当前没有可发送的会话"
+                    : iframeReady
+                      ? "点击后在预览中选择要调整的内容"
+                      : "预览加载完成后可选择界面内容"
+                }
+                className="inline-flex h-7 items-center gap-1 rounded-[7px] px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Crosshair size={12} aria-hidden="true" />
+                选择界面内容
+              </button>
+            )
+          ) : null}
+          {selecting ? (
+            <span className="text-[11px] text-primary">点击预览中的内容，按 Esc 取消</span>
+          ) : null}
+          <div className="flex-1" />
+          {manualRefresh ? (
+            <>
+              {manualRefresh.hasUpdate ? (
+                <output className="inline-flex h-6 items-center rounded-full bg-primary/10 px-2 text-[11px] font-medium text-primary">
+                  文件有更新
+                </output>
+              ) : null}
+              <button
+                type="button"
+                onClick={manualRefresh.refresh}
+                className={`inline-flex h-7 items-center gap-1 rounded-[7px] px-2 text-xs transition-colors ${
+                  manualRefresh.hasUpdate
+                    ? "bg-primary/12 font-medium text-primary hover:bg-primary/18"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                }`}
+              >
+                <RotateCw size={12} aria-hidden="true" />
+                刷新
+              </button>
+            </>
+          ) : null}
+          {!requiresVitePreview ? (
+            <button
+              type="button"
+              onClick={openInNewWindow}
+              className="inline-flex h-7 items-center gap-1 rounded-[7px] px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <ExternalLink size={12} aria-hidden="true" />
+              新窗口
+            </button>
+          ) : null}
+        </div>
+      )}
       <div className="min-h-0 flex-1">
-        {showSource ? (
+        {viewingSource ? (
           <pre className="h-full overflow-auto p-4 text-xs text-foreground">
             <code>{content}</code>
           </pre>

@@ -135,8 +135,14 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
             .finally(() => setLoading(false))
         }}
       >
-        <button type="button" onClick={onToggle} aria-label={expanded ? `收起工作空间 ${group.name}` : `展开工作空间 ${group.name}`} aria-expanded={expanded} className="grid h-8 w-7 shrink-0 place-items-center rounded-md hover:bg-sidebar-item-active">
-          <ChevronRight size={13} className={cn("transition-transform", expanded && "rotate-90")} />
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-label={expanded ? `收起工作空间 ${group.name}` : `展开工作空间 ${group.name}`}
+          aria-expanded={expanded}
+          className="ml-1 grid h-8 w-7 shrink-0 place-items-center rounded-md text-sidebar-foreground/85 hover:bg-sidebar-item-active hover:text-sidebar-foreground"
+        >
+          {expanded ? <FolderOpen size={15} className="shrink-0" /> : <Folder size={15} className="shrink-0" />}
         </button>
         <button
           type="button"
@@ -145,9 +151,8 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
             void navigate(`/chat/groups/${group.id}`)
           }}
           aria-label={`${expanded ? "收起" : "展开"}工作空间 ${group.name}，并查看工作空间详情`}
-          className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-1 text-left hover:bg-sidebar-item-active"
+          className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md pr-1 pl-0.5 text-left hover:bg-sidebar-item-active"
         >
-          {expanded ? <FolderOpen size={15} className="shrink-0" /> : <Folder size={15} className="shrink-0" />}
           <span className="min-w-0 flex-1 truncate">{group.name}</span>
           <span className="shrink-0 pr-1 text-[11px] text-muted-foreground">{group.member_count} 人</span>
         </button>

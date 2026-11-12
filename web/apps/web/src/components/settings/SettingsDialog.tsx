@@ -97,8 +97,10 @@ export function SettingsDialog({
   const configLoading = useConfigStore((state) => state.loading)
   const userId = useAuthStore((state) => state.user?.id ?? "")
   const [, navigate] = useLocation()
-  const currentRenderMode = useRenderModeStore((state) => state.renderMode)
-  const setRenderMode = useRenderModeStore((state) => state.setRenderMode)
+  const currentShowComposerStats = useRenderModeStore((state) => Boolean(state.showComposerStats))
+  const setShowComposerStats = useRenderModeStore((state) => state.setShowComposerStats)
+  const currentShowBuiltinSkills = useRenderModeStore((state) => Boolean(state.showBuiltinSkills))
+  const setShowBuiltinSkills = useRenderModeStore((state) => state.setShowBuiltinSkills)
 
   const [tab, setTab] = useState<SettingsTab>("general")
   const [browserUrlDraft, setBrowserUrlDraft] = useState("")
@@ -108,7 +110,8 @@ export function SettingsDialog({
   const [taskNotifyEnabled, setTaskNotifyEnabled] = useState(true)
   const [systemNotifyEnabled, setSystemNotifyEnabled] = useState(false)
   const [requestingSystemNotify, setRequestingSystemNotify] = useState(false)
-  const [renderModeDraft, setRenderModeDraft] = useState(currentRenderMode)
+  const [showComposerStatsDraft, setShowComposerStatsDraft] = useState(currentShowComposerStats)
+  const [showBuiltinSkillsDraft, setShowBuiltinSkillsDraft] = useState(currentShowBuiltinSkills)
   const [isSavingConfig, setIsSavingConfig] = useState(false)
   const queryClient = useQueryClient()
   const tabTriggerRefs = useRef<Partial<Record<SettingsTab, HTMLButtonElement | null>>>({})
@@ -148,7 +151,8 @@ export function SettingsDialog({
     }
     const session = preferenceOpenSessionRef.current
     setBrowserUrlDraft(browserUrl)
-    setRenderModeDraft(currentRenderMode)
+    setShowComposerStatsDraft(currentShowComposerStats)
+    setShowBuiltinSkillsDraft(currentShowBuiltinSkills)
 
     const settle = (
       field: PreferenceField,
@@ -186,14 +190,15 @@ export function SettingsDialog({
     settle("systemNotify", startupValue(TASK_NOTIFY_SYSTEM_PREF_KEY), (value) =>
       setSystemNotifyEnabled(value === "true"),
     )
-  }, [open, browserUrl, currentRenderMode, queryClient])
+  }, [open, browserUrl, currentShowComposerStats, currentShowBuiltinSkills, queryClient])
 
   const handleSavePreferences = async () => {
     if (requestingSystemNotify) return
     setIsSavingConfig(true)
     try {
       await saveConfig({ browserUrl: browserUrlDraft.trim() })
-      setRenderMode(renderModeDraft)
+      setShowComposerStats?.(showComposerStatsDraft)
+      setShowBuiltinSkills?.(showBuiltinSkillsDraft)
 
       if (shouldSavePreference("memory")) {
         const memoryValue = memoryDefaultEnabled ? "true" : "false"
@@ -338,8 +343,10 @@ export function SettingsDialog({
               systemNotifyEnabled={systemNotifyEnabled}
               requestingSystemNotify={requestingSystemNotify}
               onSystemNotifyChange={handleSystemNotifyChange}
-              renderModeDraft={renderModeDraft}
-              setRenderModeDraft={setRenderModeDraft}
+              showComposerStatsDraft={showComposerStatsDraft}
+              setShowComposerStatsDraft={setShowComposerStatsDraft}
+              showBuiltinSkillsDraft={showBuiltinSkillsDraft}
+              setShowBuiltinSkillsDraft={setShowBuiltinSkillsDraft}
               isSavingConfig={isSavingConfig}
               configLoading={configLoading}
               onSave={() => void handleSavePreferences()}

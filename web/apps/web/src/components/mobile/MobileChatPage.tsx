@@ -7,16 +7,15 @@ import { FolderClosed } from "lucide-react"
 import { useState } from "react"
 import { useLocation } from "wouter"
 import { SessionSettingsMenu } from "../session/SessionSettingsMenu"
+import { SessionTrajectorySwitcher } from "../session/SessionTrajectorySwitcher"
 import { SessionGroupBreadcrumb } from "../layout/SessionGroupBreadcrumb"
 import { SiteVisitsBadge } from "../layout/SiteVisitsBadge"
 import { showsSiteVisits } from "@/lib/site-visits"
 import { MobileFileDrawer } from "./MobileFileDrawer"
 import { MobileFilePreview } from "./MobileFilePreview"
 import { MobileShell } from "./MobileShell"
-import { useRenderModeStore } from "@/stores/render-mode-store"
 
 export function MobileChatPage() {
-  const renderMode = useRenderModeStore((state) => state.renderMode)
   const [location] = useLocation()
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const session = useSessionDetail(activeSessionId)
@@ -52,6 +51,7 @@ export function MobileChatPage() {
       }
       actions={
         <>
+          <SessionTrajectorySwitcher sessionId={activeSessionId} compact />
           {session && session.viewer_role !== "viewer" ? (
             <SessionSettingsMenu session={session} side="bottom" />
           ) : null}
@@ -69,7 +69,6 @@ export function MobileChatPage() {
       {showsSiteVisits(location) ? <SiteVisitsBadge className="shrink-0 justify-end px-3 pt-1" /> : null}
       <ChatView
         sessionId={activeSessionId}
-        renderMode={renderMode}
         classNames={{
           root: "flex-1 chat-compact",
           messageListViewport: "px-2!",

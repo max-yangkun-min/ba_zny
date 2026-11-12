@@ -22,6 +22,7 @@ import { SessionActionDialogs } from "./SessionActionDialogs"
 import { VersionBadge } from "./VersionBadge"
 import { BrandLogos } from "./BrandLogos"
 import { SessionSettingsMenu } from "../session/SessionSettingsMenu"
+import { SessionTrajectorySwitcher } from "../session/SessionTrajectorySwitcher"
 import { SessionGroupBreadcrumb } from "./SessionGroupBreadcrumb"
 import { AssistantHomeLink } from "./AssistantHomeLink"
 
@@ -220,6 +221,7 @@ export function GlobalHeader() {
               ) : null}
             </div>
           )}
+          <SessionTrajectorySwitcher sessionId={activeSessionId} />
           {activeSessionId && session && isOwner ? (
             <SessionSettingsMenu session={session} side="bottom" />
           ) : null}

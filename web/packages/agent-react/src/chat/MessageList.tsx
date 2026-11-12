@@ -354,6 +354,12 @@ function MessageListBody({
     }
     return null
   }, [renderBlocks])
+  const latestUserStartedAtMs = useMemo(() => {
+    const ts = latestUserBlock?.message.timestamp
+    if (!ts) return null
+    const parsed = Date.parse(ts)
+    return Number.isFinite(parsed) ? parsed : null
+  }, [latestUserBlock])
   const latestUserAnchorId = latestUserBlock?.anchorId ?? null
   const latestUserStableId = latestUserBlock?.message.render_id ?? latestUserAnchorId
   const latestUserIsOptimistic = latestUserBlock?.message.entry_id?.startsWith("local-user-") ?? false
@@ -1442,7 +1448,9 @@ function MessageListBody({
             emptyState={emptyState}
           />
           {isPreparing ? (
-            <div className="mx-auto mt-3 max-w-[748px] px-4"><ChatLoadingIndicator preparing /></div>
+            <div className="mx-auto mt-3 max-w-[var(--blade-chat-width,780px)] px-4">
+              <ChatLoadingIndicator preparing startedAtMs={latestUserStartedAtMs} />
+            </div>
           ) : null}
           <div ref={newTurnSpacerRef} aria-hidden="true" className="pointer-events-none w-full" />
         </StickToBottom.Content>
@@ -1607,6 +1615,15 @@ function MessageListContent({
         .map((message) => message.entry_id && resultFeedbackByEntry.get(message.entry_id))
         .find((feedback): feedback is ResultFeedback => feedback != null)
       const isActiveFollowup = block.anchorId === followupTurnId
+      const finalArtifacts = postChatFollowup?.final_artifacts
+      const excludeDeliveredPaths =
+        isActiveFollowup && finalArtifacts && finalArtifacts.length > 0
+          ? new Set(
+              finalArtifacts
+                .filter((artifact) => artifact.kind === "file")
+                .map((artifact) => artifact.target),
+            )
+          : undefined
       return (
         <div
           ref={getTurnElementRef(block.anchorId)}
@@ -1644,6 +1661,7 @@ function MessageListContent({
                 askAnswers={askAnswers}
                 onAnswer={onAnswer}
                 sessionStatus={sessionStatus}
+                excludeDeliveredPaths={excludeDeliveredPaths}
                 customization={customization}
               />
             )}
@@ -1738,7 +1756,7 @@ function MessageListContent({
   return (
     <div
       part="messages-content"
-      className={`blade-chat-messages-content mx-auto max-w-[748px] ${customization?.classNames?.messageListContent ?? ""}`}
+      className={`blade-chat-messages-content mx-auto max-w-[var(--blade-chat-width,780px)] ${customization?.classNames?.messageListContent ?? ""}`}
     >
       <div className={`min-w-0 flex flex-col gap-9 ${customization?.classNames?.messageListInner ?? ""}`}>
         {renderBlocks.length === 0 && isLoadingHistory ? (

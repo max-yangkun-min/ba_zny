@@ -39,8 +39,14 @@ import {
   serializeEditorContent,
   type EditorJSON,
 } from "@/agent"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@blade-hq/ui/composites/select"
-import Placeholder from "@tiptap/extension-placeholder"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+} from "@blade-hq/ui/composites/select"
 import { EditorContent, type Editor as TiptapEditor, useEditor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"
 import { Popover as PopoverPrimitive } from "radix-ui"
@@ -54,17 +60,17 @@ import {
   Code2,
   FolderUp,
   Folder,
+  Loader2,
   Settings2,
-  Lightbulb,
   Mic,
   Paperclip,
   Plus,
   Sparkles,
   X,
 } from "lucide-react"
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import {
   ComposerAttachmentViewport,
@@ -75,11 +81,12 @@ import {
   useReferenceCandidates,
   useDismissSkillSuggestionsOnModeChange,
 } from "@blade-hq/agent-react/rich-input"
+import { CreateChatGroupDialog } from "../chat-groups/create-chat-group"
 import { CreateAnonymousSessionButton } from "./CreateAnonymousSessionButton"
 import { usePendingConnectorsStore } from "./pending-connectors"
 import type { CreateSessionOutcome } from "./use-create-session"
 import { useLocation, useSearch } from "wouter"
-import { useRenderModeStore } from "../../stores/render-mode-store"
+import { resolveSkillVisibilityMode, useRenderModeStore } from "../../stores/render-mode-store"
 
 interface HomeInputProps {
   onSend: (
@@ -161,8 +168,20 @@ export interface HomeSendExtras {
   chatGroupId?: string
 }
 
-const BASE_PLACEHOLDER = "描述你想完成的任务...  @引用文件或知识库，/调用技能"
-const PLANNING_PLACEHOLDER = "规划模式：先描述你的目标，我会先帮你梳理计划再执行"
+const GUIDING_PLACEHOLDERS = [
+  "今天帮你做些什么？输入 @ 引用文件与知识库，输入 / 调用技能",
+  "把合同、制度或长文档发给我，逐条审阅风险点并生成修改建议…",
+  "上传零散表格或业务数据，自动清洗汇总并输出可视化分析报告…",
+  "告诉我汇报主题与对象，快速起草方案大纲、周报或演示文稿…",
+  "需要定期跟进的日报、竞品动态或数据巡检，交给我定时自动完成…",
+] as const
+
+const LITE_GUIDING_PLACEHOLDERS = [
+  "今天帮你做些什么？输入 @ 引用文件与知识库，或直接把任务交给我",
+  "把合同、制度或长文档发给我，逐条审阅风险点并生成修改建议…",
+  "上传零散表格或业务数据，自动清洗汇总并输出可视化分析报告…",
+  "告诉我汇报主题与对象，快速起草方案大纲、周报或演示文稿…",
+] as const
 
 export function HomeInput({
   onSend,
@@ -180,7 +199,10 @@ export function HomeInput({
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
   const [isPlanningMode, setIsPlanningMode] = useState(false)
   const client = useBladeClient()
+  const queryClient = useQueryClient()
   const [selectedTopicId, setSelectedTopicId] = useState("")
+  const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false)
+  const [bannerModelPickerOpen, setBannerModelPickerOpen] = useState(false)
   const topicId = isAppDevMode ? "" : (fixedTopicId ?? selectedTopicId)
   const topics = useQuery({ queryKey: ["chat-groups"], refetchOnWindowFocus: true, queryFn: () => client.chatGroups.list(), enabled: !isAppDevMode && fixedTopicId === undefined })
   const getTopicSuggestions = useEffectEvent((query: string) => getTopicAssetSuggestionItems(client, topicId, query))
@@ -230,13 +252,16 @@ export function HomeInput({
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
-  const placeholderRef = useRef(BASE_PLACEHOLDER)
   const [actionMenuOpen, setActionMenuOpen] = useState(false)
   const [isEditorFocused, setIsEditorFocused] = useState(false)
+  const [isComposing, setIsComposing] = useState(false)
   const editorRef = useRef<TiptapEditor | null>(null)
   const isControlled = value !== undefined
   const draft = value ?? uncontrolledValue
   const [editorText, setEditorText] = useState(draft)
+  const [isEditorEmpty, setIsEditorEmpty] = useState(() => draft.length === 0)
+  const [promptIndex, setPromptIndex] = useState(0)
+  const [leavingPromptIndex, setLeavingPromptIndex] = useState<number | null>(null)
   const inputHistory = useInputHistory("home", client)
   const syncValue = (nextValue: string) => {
     setEditorText(nextValue)
@@ -300,9 +325,6 @@ export function HomeInput({
         link: false,
         listItem: false,
         orderedList: false,
-      }),
-      Placeholder.configure({
-        placeholder: () => placeholderRef.current,
       }),
       FileMention.configure({
         suggestion: {
@@ -407,7 +429,7 @@ export function HomeInput({
             getSlashSuggestions(query, {
               client,
               sessionId: null,
-              renderMode: useRenderModeStore.getState().renderMode,
+              renderMode: resolveSkillVisibilityMode(useRenderModeStore.getState()),
             }),
           command: ({ editor: suggestionEditor, props, range }) => {
             const item = props as unknown as SkillSuggestionItem
@@ -488,13 +510,18 @@ export function HomeInput({
     content: draft,
     onCreate: ({ editor: editorInstance }) => {
       editorRef.current = editorInstance
+      setIsEditorEmpty(editorInstance.isEmpty)
       syncValue(getEditorText(editorInstance))
     },
     onDestroy: () => {
       editorRef.current = null
     },
     onUpdate: ({ editor: editorInstance }) => {
+      setIsEditorEmpty(editorInstance.isEmpty)
       syncValue(getEditorText(editorInstance))
+    },
+    onTransaction: ({ editor: editorInstance }) => {
+      setIsEditorEmpty(editorInstance.isEmpty)
     },
     onFocus: () => setIsEditorFocused(true),
     onBlur: () => setIsEditorFocused(false),
@@ -502,9 +529,17 @@ export function HomeInput({
       attributes: {
         "aria-label": "输入任务",
         class:
-          "min-h-[48px] max-h-[240px] w-full overflow-y-auto text-[15px] leading-[1.55] text-foreground outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-muted-foreground/60 [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-accent [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-primary [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-muted [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-muted-foreground [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
+          "min-h-[68px] max-h-[220px] w-full overflow-y-auto py-1 text-[15px] leading-[1.55] text-foreground outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-accent [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-primary [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-muted [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-muted-foreground [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
       },
       handleDOMEvents: {
+        compositionstart: () => {
+          setIsComposing(true)
+          return false
+        },
+        compositionend: () => {
+          setIsComposing(false)
+          return false
+        },
         keydown: (_view, event) => {
           const state = getEditorState()
           const editorState = editorRef.current?.view.state
@@ -574,50 +609,6 @@ export function HomeInput({
   }, [editor, topicId])
 
   useDismissSkillSuggestionsOnModeChange(editor)
-
-  // 首屏占位符打字机效果（design.html 2.2 节：Manus 实测输入框占位符是逐字打出的，
-  // 不是一次性闪现）。只在挂载后第一次播放一遍，之后规划模式切换文案仍然直接整句换，
-  // 不重放——这只是"页面刚打开"那一下的入场效果，不是每次占位符变化都要打字。
-  // Placeholder 扩展的装饰是 ProseMirror 插件 state 的纯函数（只认 doc/selection），
-  // 改 ref 不会自己触发重渲染，必须每一步都 dispatch 一次空事务强制它重新算。
-  const typewriterPlayedRef = useRef(false)
-  // 挂载时 placeholderRef 的初值就是完整占位符（供已播放过/reduceMotion 场景直接展示），
-  // 打字机要播放这条分支必须在浏览器画出第一帧之前把它清空并同步 dispatch 一次——
-  // 用 useEffect 会等到首帧画完、下一个 interval tick 才清，导致完整句子先闪一下
-  // 再"坍缩"成一个字符往下打，必须用 useLayoutEffect 抢在首帧绘制前完成。
-  useLayoutEffect(() => {
-    if (!editor) return
-    if (isPlanningMode) {
-      placeholderRef.current = PLANNING_PLACEHOLDER
-      editor.view.dispatch(editor.state.tr)
-      return
-    }
-
-    const reduceMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
-
-    if (typewriterPlayedRef.current || reduceMotion) {
-      placeholderRef.current = BASE_PLACEHOLDER
-      editor.view.dispatch(editor.state.tr)
-      return
-    }
-    typewriterPlayedRef.current = true
-
-    const chars = Array.from(BASE_PLACEHOLDER)
-    let revealed = 0
-    placeholderRef.current = ""
-    editor.view.dispatch(editor.state.tr)
-    const timer = window.setInterval(() => {
-      revealed += 1
-      placeholderRef.current = chars.slice(0, revealed).join("")
-      editor.view.dispatch(editor.state.tr)
-      if (revealed >= chars.length) {
-        window.clearInterval(timer)
-      }
-    }, 28)
-    return () => window.clearInterval(timer)
-  }, [editor, isPlanningMode])
 
   useEffect(() => {
     if (!editor || !isControlled) {
@@ -713,6 +704,39 @@ export function HomeInput({
     useVoiceInput,
   })
   const { isRecording, level: voiceLevel } = voice
+  const guidingPrompts = lite ? LITE_GUIDING_PLACEHOLDERS : GUIDING_PLACEHOLDERS
+  const showGuidingPlaceholder =
+    isEditorEmpty && !isComposing && draft.length === 0 && !isRecording
+
+  useEffect(() => {
+    if (!showGuidingPlaceholder || guidingPrompts.length <= 1) {
+      setLeavingPromptIndex(null)
+      return
+    }
+    const reduceMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    if (reduceMotion) return
+
+    let clearLeaveTimer: number | null = null
+    const interval = window.setInterval(() => {
+      setPromptIndex((current) => {
+        const currentBounded = current % guidingPrompts.length
+        setLeavingPromptIndex(currentBounded)
+        if (clearLeaveTimer !== null) window.clearTimeout(clearLeaveTimer)
+        clearLeaveTimer = window.setTimeout(() => {
+          setLeavingPromptIndex(null)
+        }, 400)
+        return (currentBounded + 1) % guidingPrompts.length
+      })
+    }, 4200)
+
+    return () => {
+      window.clearInterval(interval)
+      if (clearLeaveTimer !== null) window.clearTimeout(clearLeaveTimer)
+    }
+  }, [guidingPrompts.length, showGuidingPlaceholder])
+
   useEffect(() => {
     if (lite) setIsPlanningMode(false)
   }, [lite])
@@ -779,126 +803,216 @@ export function HomeInput({
     }
   }
 
+  const hasReadyPayload = Boolean(editorText.trim()) || attachments.length > 0
+  const hasTopAddon =
+    ((!isModelLoading || bannerModelPickerOpen) && !hasAvailableModel) ||
+    attachments.length > 0 ||
+    (!lite && isAppDevMode)
+  const showWorkspaceTray = !isAppDevMode && fixedTopicId === undefined
+  const visibleTopics = (topics.data ?? []).filter((topic) => topic.initiator !== "sdk")
+  const selectedTopicName = selectedTopicId
+    ? visibleTopics.find((topic) => topic.id === selectedTopicId)?.name
+    : undefined
+  const activePrompt = guidingPrompts[promptIndex % guidingPrompts.length]
+  const leavingPrompt =
+    leavingPromptIndex !== null ? guidingPrompts[leavingPromptIndex % guidingPrompts.length] : null
+
   return (
     <>
-      <div className="flex w-full flex-col gap-3">
+      <div
+        className={
+          showWorkspaceTray
+            ? "home-input-tray flex w-full flex-col rounded-[26px] border border-border/60 bg-muted/50 p-1 shadow-[0_10px_30px_-18px_rgba(15,23,42,0.15)] transition-colors dark:border-border/50 dark:bg-muted/35"
+            : "flex w-full flex-col gap-2"
+        }
+      >
         <div
-          className={`home-input-card flex w-full flex-col gap-3 rounded-[22px] border bg-background px-5 pt-5 pb-0 transition-[box-shadow,border-color] duration-300 ${
+          className={`home-input-card flex w-full flex-col border bg-background px-4 pt-3 pb-2.5 transition-[box-shadow,border-color,background-color] duration-200 ${
+            showWorkspaceTray ? "rounded-[22px]" : "rounded-[24px]"
+          } ${
             isRecording
               ? "border-[hsl(var(--swf-success))]!"
               : isEditorFocused
-                ? "border-[hsl(213_94%_60%/0.55)] shadow-[0_0_0_3px_hsl(213_94%_60%/0.16),0_8px_24px_-6px_hsl(213_94%_60%/0.3)]"
-                : "border-[hsl(213_94%_60%/0.28)] shadow-[0_0_0_2px_hsl(213_94%_60%/0.08),0_4px_14px_-6px_hsl(213_94%_60%/0.16)]"
+                ? "border-ring/55 shadow-[0_6px_20px_-10px_rgba(15,23,42,0.18)]"
+                : "border-border/75 shadow-[0_2px_8px_-4px_rgba(15,23,42,0.08)]"
           }`}
         >
-        {!isModelLoading && !hasAvailableModel ? (
-          <div className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive">
-            {modelAvailabilityMessage}
-          </div>
-        ) : null}
-        {attachments.length > 0 && (
-          <div className="flex flex-col gap-2 border-b border-border pb-3">
-            <ComposerAttachmentViewport>
-              <div className="flex flex-wrap gap-2">
-                {attachments.map((attachment) => (
-                  <div
-                    key={attachment.id}
-                    className="flex max-w-full items-center gap-2 rounded-full border border-border bg-accent px-3 py-1.5 text-xs text-foreground"
-                  >
-                    <span className="truncate">{attachment.name}</span>
-                    <span className="shrink-0 text-muted-foreground">{formatFileSize(attachment.size)}</span>
-                    <button
-                      type="button"
-                      disabled={isSubmitting}
-                      onClick={() =>
-                        setAttachments((current) =>
-                          current.filter((item) => item.id !== attachment.id),
-                        )
-                      }
-                      className="flex h-4 w-4 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-                      aria-label={`移除 ${attachment.name}`}
-                      title="移除"
-                    >
-                      <X size={12} aria-hidden="true" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </ComposerAttachmentViewport>
-            {uploadProgress !== null ? (
-              <output aria-live="polite" className="rounded-md bg-muted/40 px-2 py-1.5">
-                <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                  <span>正在上传附件</span>
-                  <span className="font-mono tabular-nums">{Math.round(uploadProgress * 100)}%</span>
-                </div>
-                <div className="h-1 overflow-hidden rounded-full bg-muted">
-                  <div
-                    className="h-full rounded-full bg-primary transition-[width]"
-                    style={{ width: `${Math.round(uploadProgress * 100)}%` }}
+          {hasTopAddon ? (
+            <div className="mb-2 flex flex-col gap-2 border-b border-border/60 px-1 pb-2">
+              {(!isModelLoading || bannerModelPickerOpen) && !hasAvailableModel ? (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/8 px-3 py-1.5 text-xs text-destructive">
+                  <span className="min-w-0 flex-1 leading-5">
+                    {modelAvailabilityMessage || "模型服务暂时不可用，请稍后重试或重新选择模型"}
+                  </span>
+                  <ModelSelector
+                    variant="banner"
+                    value={selectedModel}
+                    onValueChange={(model) => {
+                      setPreferredModel(model)
+                    }}
+                    onOpenChange={setBannerModelPickerOpen}
+                    disabled={isSubmitting || (isModelLoading && !bannerModelPickerOpen)}
+                    placement="top"
                   />
                 </div>
-              </output>
+              ) : null}
+              {!lite && isAppDevMode ? (
+                <div className="flex items-center">
+                  <div className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground">
+                    <Code2 size={13} aria-hidden="true" />
+                    <span>软件工厂</span>
+                    <button
+                      type="button"
+                      onClick={onClearAppDevMode}
+                      className="ml-0.5 rounded-full transition-colors hover:text-foreground"
+                      aria-label="取消软件工厂模式"
+                      title="取消软件工厂模式"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              {attachments.length > 0 ? (
+                <div className="flex flex-col gap-2">
+                  <ComposerAttachmentViewport>
+                    <div className="flex flex-wrap gap-2">
+                      {attachments.map((attachment) => (
+                        <div
+                          key={attachment.id}
+                          className="flex max-w-full items-center gap-2 rounded-full border border-border bg-accent px-3 py-1 text-xs text-foreground"
+                        >
+                          <span className="truncate">{attachment.name}</span>
+                          <span className="shrink-0 text-muted-foreground">
+                            {formatFileSize(attachment.size)}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() =>
+                              setAttachments((current) =>
+                                current.filter((item) => item.id !== attachment.id),
+                              )
+                            }
+                            className="flex h-4 w-4 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                            aria-label={`移除 ${attachment.name}`}
+                            title="移除"
+                          >
+                            <X size={12} aria-hidden="true" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </ComposerAttachmentViewport>
+                  {uploadProgress !== null ? (
+                    <output aria-live="polite" className="rounded-md bg-muted/40 px-2 py-1.5">
+                      <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                        <span>正在上传附件</span>
+                        <span className="font-mono tabular-nums">
+                          {Math.round(uploadProgress * 100)}%
+                        </span>
+                      </div>
+                      <div className="h-1 overflow-hidden rounded-full bg-muted">
+                        <div
+                          className="h-full rounded-full bg-primary transition-[width]"
+                          style={{ width: `${Math.round(uploadProgress * 100)}%` }}
+                        />
+                      </div>
+                    </output>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="relative min-w-0 cursor-text">
+            {showGuidingPlaceholder ? (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 top-0 overflow-hidden py-1 text-[15px] leading-[1.55] text-muted-foreground/60 select-none"
+              >
+                {leavingPrompt !== null ? (
+                  <div
+                    key={`leave-${leavingPromptIndex}`}
+                    className="ba-placeholder-slide-out absolute inset-x-0 top-1 truncate"
+                  >
+                    {leavingPrompt}
+                  </div>
+                ) : null}
+                <div
+                  key={`enter-${promptIndex}`}
+                  className={leavingPrompt !== null ? "ba-placeholder-slide-in truncate" : "truncate"}
+                >
+                  {activePrompt}
+                </div>
+              </div>
             ) : null}
+            <EditorContent editor={editor} className="w-full bg-transparent" />
           </div>
-        )}
 
-        <EditorContent editor={editor} className="w-full bg-transparent" />
-
-        <div className="flex items-center justify-between gap-4 pb-3">
-          <div className="flex items-center gap-1.5">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="*/*"
-              className="hidden"
-              tabIndex={-1}
-              aria-hidden="true"
-              multiple
-              onChange={(event) => {
-                const files = event.target.files
-                if (files?.length) {
-                  void appendFiles(files)
-                }
-                event.target.value = ""
-              }}
-            />
-            <input
-              ref={folderInputRef}
-              type="file"
-              className="hidden"
-              tabIndex={-1}
-              aria-hidden="true"
-              multiple
-              onChange={(event) => {
-                const files = event.target.files
-                if (files?.length) {
-                  void appendFiles(files)
-                }
-                event.target.value = ""
-              }}
-              // biome-ignore lint/suspicious/noExplicitAny: webkitdirectory is a non-standard HTML attribute
-              {...({ webkitdirectory: "" } as any)}
-            />
-            <PopoverPrimitive.Root open={actionMenuOpen} onOpenChange={(open) => { setActionMenuOpen(open); if (!open) setActionSubmenu(null) }}>
-              <PopoverPrimitive.Trigger asChild>
-                <button
-                  type="button"
-                  aria-label="添加内容"
-                  title="添加内容"
-                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:border-ring hover:text-foreground"
-                >
-                  <Plus size={18} aria-hidden="true" />
-                </button>
-              </PopoverPrimitive.Trigger>
-              <PopoverPrimitive.Portal>
-                <PopoverPrimitive.Content
-                  side="top"
-                  align="start"
-                  sideOffset={8}
-                  onCloseAutoFocus={(event) => { event.preventDefault(); editorRef.current?.commands.focus() }}
-                  className="z-30 w-[min(240px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-visible rounded-lg border border-border bg-popover py-1 text-xs text-popover-foreground shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
-                >
-                  <InputActionSubmenu label="添加文件" icon={<Paperclip size={16} aria-hidden="true" />} open={actionSubmenu === "files"} onOpenChange={(open) => setSubmenuOpen("files", open)} disabled={isSubmitting}>
+          <div className="mt-1.5 flex items-center justify-between gap-2">
+            <div className="flex shrink-0 items-center">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="*/*"
+                className="hidden"
+                tabIndex={-1}
+                aria-hidden="true"
+                multiple
+                onChange={(event) => {
+                  const files = event.target.files
+                  if (files?.length) {
+                    void appendFiles(files)
+                  }
+                  event.target.value = ""
+                }}
+              />
+              <input
+                ref={folderInputRef}
+                type="file"
+                className="hidden"
+                tabIndex={-1}
+                aria-hidden="true"
+                multiple
+                onChange={(event) => {
+                  const files = event.target.files
+                  if (files?.length) {
+                    void appendFiles(files)
+                  }
+                  event.target.value = ""
+                }}
+                // biome-ignore lint/suspicious/noExplicitAny: webkitdirectory is a non-standard HTML attribute
+                {...({ webkitdirectory: "" } as any)}
+              />
+              <PopoverPrimitive.Root
+                open={actionMenuOpen}
+                onOpenChange={(open) => {
+                  setActionMenuOpen(open)
+                  if (!open) setActionSubmenu(null)
+                }}
+              >
+                <PopoverPrimitive.Trigger asChild>
+                  <button
+                    type="button"
+                    aria-label="添加内容"
+                    title="添加内容"
+                    className="-ml-1 flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  >
+                    <Plus size={19} aria-hidden="true" />
+                  </button>
+                </PopoverPrimitive.Trigger>
+                <PopoverPrimitive.Portal>
+                  <PopoverPrimitive.Content
+                    side="top"
+                    align="start"
+                    sideOffset={8}
+                    onCloseAutoFocus={(event) => {
+                      event.preventDefault()
+                      editorRef.current?.commands.focus()
+                    }}
+                    className="z-30 w-[min(240px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-visible rounded-2xl border border-border bg-popover p-1.5 text-sm text-popover-foreground shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
+                  >
                     <button
                       type="button"
                       onClick={() => {
@@ -906,9 +1020,9 @@ export function HomeInput({
                         fileInputRef.current?.click()
                       }}
                       disabled={isSubmitting}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      <Paperclip size={14} aria-hidden="true" />
+                      <Paperclip size={16} aria-hidden="true" className="text-muted-foreground" />
                       上传文件
                     </button>
                     <button
@@ -918,163 +1032,228 @@ export function HomeInput({
                         folderInputRef.current?.click()
                       }}
                       disabled={isSubmitting}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      <FolderUp size={14} aria-hidden="true" />
+                      <FolderUp size={16} aria-hidden="true" className="text-muted-foreground" />
                       上传文件夹
                     </button>
-                  </InputActionSubmenu>
-                  {!lite ? (
-                    <InputActionSubmenu label="模式" icon={<Settings2 size={16} aria-hidden="true" />} open={actionSubmenu === "mode"} onOpenChange={(open) => setSubmenuOpen("mode", open)} disabled={isSubmitting}>
-                      <PlanningToggle
-                        enabled={isPlanningMode}
-                        onChange={(next) => setIsPlanningMode(next)}
+                    <ConnectButton
+                      variant="submenu"
+                      sessionId={null}
+                      open={actionSubmenu === "connectors"}
+                      onOpenChange={(open) => {
+                        setSubmenuOpen("connectors", open)
+                      }}
+                      pendingPlugins={pendingPlugins}
+                      onPendingPluginsChange={setPendingPlugins}
+                      pendingPluginsDisabledReason={
+                        isAppDevMode ? "软件工厂会先启动项目，本次用不了待选插件" : null
+                      }
+                      excludedComputers={excludedComputers}
+                      onExcludedComputersChange={setExcludedComputers}
+                    />
+                    {!lite ? (
+                      <SkillActionMenu
+                        open={actionSubmenu === "skills"}
+                        onOpenChange={(open) => setSubmenuOpen("skills", open)}
+                        renderMode={resolveSkillVisibilityMode(useRenderModeStore.getState())}
                         disabled={isSubmitting}
+                        onManage={() => {
+                          setActionMenuOpen(false)
+                          navigate("/skills")
+                        }}
+                        onSelect={(item) => {
+                          if (item.type !== "skill") return
+                          setActionMenuOpen(false)
+                          editorRef.current
+                            ?.chain()
+                            .insertContent([
+                              {
+                                type: "skillMention",
+                                attrs: {
+                                  skillId: item.skillId,
+                                  displayName: skillDisplayName(item),
+                                  description: item.description,
+                                  local: item.local !== false,
+                                  installed: item.installed !== false,
+                                },
+                              },
+                              { type: "text", text: " " },
+                            ])
+                            .run()
+                        }}
                       />
-                      {thinkingAvailable && reasoningLevels.length > 0 ? (
-                        <ReasoningModeSelect
-                          level={selectedReasoningLevel}
-                          levels={reasoningLevels}
-                          disabled={isSubmitting}
-                          disabledReason="发送完成后可调整"
-                          onChange={setReasoningLevelPreference}
-                        />
-                      ) : null}
-                      <div className="flex items-center gap-2 px-3 py-2">
-                        <Sparkles size={14} className="shrink-0" aria-hidden="true" />
-                        <span className="shrink-0">模型</span>
-                        <ModelSelector
-                          value={selectedModel}
-                          onValueChange={(model) => {
-                            setPreferredModel(model)
-                          }}
-                          disabled={isSubmitting}
-                          compact
-                          placement="top"
-                        />
-                      </div>
-                    </InputActionSubmenu>
-                  ) : null}
-                  {!lite ? <SkillActionMenu open={actionSubmenu === "skills"} onOpenChange={(open) => setSubmenuOpen("skills", open)} renderMode={useRenderModeStore.getState().renderMode} disabled={isSubmitting}
-                    onManage={() => { setActionMenuOpen(false); navigate("/skills") }}
-                    onSelect={(item) => {
-                      if (item.type !== "skill") return
-                      setActionMenuOpen(false)
-                      editorRef.current?.chain().insertContent([
-                        { type: "skillMention", attrs: { skillId: item.skillId, displayName: skillDisplayName(item), description: item.description, local: item.local !== false, installed: item.installed !== false } },
-                        { type: "text", text: " " },
-                      ]).run()
-                    }} /> : null}
-                  <ConnectButton
-                    variant="submenu"
-                    sessionId={null}
-                    open={actionSubmenu === "connectors"}
-                    onOpenChange={(open) => {
-                      setSubmenuOpen("connectors", open)
-                    }}
-                    pendingPlugins={pendingPlugins}
-                    onPendingPluginsChange={setPendingPlugins}
-                    pendingPluginsDisabledReason={
-                      isAppDevMode ? "软件工厂会先启动项目，本次用不了待选插件" : null
-                    }
-                    excludedComputers={excludedComputers}
-                    onExcludedComputersChange={setExcludedComputers}
-                  />
-                  {fixedTopicId === undefined ? <><div className="my-1 border-t border-border" /><CreateAnonymousSessionButton /></> : null}
+                    ) : null}
+                    {!lite ? (
+                      <InputActionSubmenu
+                        label="更多选项"
+                        icon={<Settings2 size={16} aria-hidden="true" />}
+                        open={actionSubmenu === "mode"}
+                        onOpenChange={(open) => setSubmenuOpen("mode", open)}
+                        disabled={isSubmitting}
+                      >
+                        <div className="flex flex-col gap-0.5 py-0.5 text-xs">
+                          <PlanningToggle
+                            enabled={isPlanningMode}
+                            onChange={(next) => setIsPlanningMode(next)}
+                            disabled={isSubmitting}
+                          />
+                          {thinkingAvailable && reasoningLevels.length > 0 ? (
+                            <ReasoningModeSelect
+                              level={selectedReasoningLevel}
+                              levels={reasoningLevels}
+                              disabled={isSubmitting}
+                              disabledReason="发送完成后可调整"
+                              onChange={setReasoningLevelPreference}
+                            />
+                          ) : null}
+                          <div className="flex items-center gap-2 px-3 py-2">
+                            <Sparkles size={14} className="shrink-0" aria-hidden="true" />
+                            <span className="shrink-0">模型</span>
+                            <ModelSelector
+                              value={selectedModel}
+                              onValueChange={(model) => {
+                                setPreferredModel(model)
+                              }}
+                              disabled={isSubmitting}
+                              compact
+                              placement="top"
+                            />
+                          </div>
+                        </div>
+                      </InputActionSubmenu>
+                    ) : null}
+                    {fixedTopicId === undefined ? (
+                      <>
+                        <div className="my-1 border-t border-border" />
+                        <CreateAnonymousSessionButton />
+                      </>
+                    ) : null}
+                  </PopoverPrimitive.Content>
+                </PopoverPrimitive.Portal>
+              </PopoverPrimitive.Root>
+            </div>
 
-                </PopoverPrimitive.Content>
-              </PopoverPrimitive.Portal>
-            </PopoverPrimitive.Root>
-
-
-            {!lite && isPlanningMode && (
-              <div className="home-input-status-chip home-input-mode-chip flex items-center gap-1 rounded-lg bg-[#F97316]/12 px-2.5 text-xs font-medium text-[#c2560f] dark:text-[#f9a24a]">
-                <Lightbulb size={14} aria-hidden="true" />
-                <span className="home-input-mode-label">规划模式</span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {asrEnabled && !isSubmitting ? (
                 <button
                   type="button"
-                  onClick={() => setIsPlanningMode(false)}
-                  className="ml-0.5 rounded transition-colors hover:text-[#F97316]"
-                  aria-label="关闭规划模式"
-                  title="关闭规划模式"
+                  onClick={voice.toggle}
+                  disabled={isSubmitting}
+                  aria-label={isRecording ? "停止语音输入" : "开始语音输入"}
+                  title={isRecording ? "停止语音输入" : "语音输入"}
+                  className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    isRecording
+                      ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                  }`}
                 >
-                  <X size={12} />
+                  {isRecording ? (
+                    <VoiceWaveform level={voiceLevel} size={17} />
+                  ) : (
+                    <Mic size={17} aria-hidden="true" />
+                  )}
                 </button>
-              </div>
-            )}
-
-
-            {!lite && isAppDevMode && (
-              <div className="flex items-center gap-1 rounded-lg bg-muted px-2.5 py-[5px] text-xs font-medium text-muted-foreground">
-                <Code2 size={14} aria-hidden="true" />
-                <span>软件工厂</span>
-                <button
-                  type="button"
-                  onClick={onClearAppDevMode}
-                  className="ml-0.5 rounded transition-colors hover:text-foreground"
-                  aria-label="取消软件工厂模式"
-                  title="取消软件工厂模式"
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            )}
-
-          </div>
-
-          <div className="flex items-center gap-2">
-            {asrEnabled && (isRecording || !(editorText.trim() || attachments.length > 0)) ? (
-              <button
-                type="button"
-                onClick={voice.toggle}
-                disabled={isSubmitting}
-                aria-label={isRecording ? "停止语音输入" : "开始语音输入"}
-                title={isRecording ? "停止语音输入" : "语音输入"}
-                className={`flex items-center justify-center rounded-full transition-[width,height,background-color,color,box-shadow] duration-300 disabled:cursor-not-allowed disabled:opacity-50 ${
-                  isRecording
-                    ? "h-10 w-10 bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
-                    : "h-10 w-10 bg-[hsl(213_94%_60%/0.10)] text-[hsl(213_94%_45%)] hover:bg-[hsl(213_94%_60%/0.18)]"
-                }`}
-              >
-                {isRecording ? (
-                  <VoiceWaveform level={voiceLevel} size={22} />
-                ) : (
-                  <Mic size={18} aria-hidden="true" />
-                )}
-              </button>
-            ) : (
+              ) : null}
               <button
                 type="button"
                 onClick={() => void handleSend()}
                 disabled={
-                  (!editorText.trim() && attachments.length === 0) ||
-                  isSubmitting ||
-                  isModelLoading ||
-                  isRecording
+                  !hasReadyPayload || isSubmitting || isModelLoading || isRecording
                 }
-                title={!isModelLoading && !hasAvailableModel ? modelAvailabilityMessage : "发送"}
-                className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(213_94%_55%)] text-white shadow-[0_8px_18px_-8px_rgba(20,87,255,0.7)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                aria-label={isSubmitting ? "正在发送" : "发送"}
+                title={
+                  !isModelLoading && !hasAvailableModel
+                    ? modelAvailabilityMessage
+                    : isSubmitting
+                      ? "正在发送…"
+                      : "发送"
+                }
+                className={`flex h-8 w-8 items-center justify-center rounded-full transition-[background-color,color,opacity,box-shadow] ${
+                  isSubmitting
+                    ? "bg-primary text-primary-foreground opacity-90"
+                    : hasReadyPayload && !isModelLoading && !isRecording
+                      ? "bg-[hsl(213_94%_55%)] text-white shadow-[0_6px_16px_-6px_rgba(20,87,255,0.65)] hover:opacity-90"
+                      : "bg-[hsl(213_94%_55%/0.22)] text-[hsl(213_94%_55%/0.75)] dark:bg-[hsl(213_94%_45%/0.3)] dark:text-[hsl(213_94%_72%/0.7)]"
+                } disabled:cursor-not-allowed`}
               >
-                <ArrowUp size={18} aria-hidden="true" />
+                {isSubmitting ? (
+                  <Loader2 size={16} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <ArrowUp size={16} aria-hidden="true" />
+                )}
               </button>
-            )}
+            </div>
           </div>
         </div>
-        {!isAppDevMode && fixedTopicId === undefined ? <div className="-mx-5 flex flex-wrap items-center gap-2 rounded-b-[22px] border-t border-border/60 bg-background px-5 py-2.5 text-xs text-muted-foreground">
-          <Folder size={14} aria-hidden="true" /><label htmlFor="home-topic-select">工作空间</label>
-          <Select value={selectedTopicId || "none"} disabled={isSubmitting || topics.isLoading} onValueChange={(value) => setSelectedTopicId(value === "none" ? "" : value)}>
-            <SelectTrigger id="home-topic-select" aria-label="选择工作空间" size="sm" className="max-w-60 border-0 px-1 text-xs shadow-none">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent position="popper" align="start">
-              <SelectItem value="none">不选择工作空间</SelectItem>
-              {topics.data?.map((topic) => <SelectItem key={topic.id} value={topic.id}>{topic.name}</SelectItem>)}
-            </SelectContent>
-          </Select>
-          {topics.isError ? <button type="button" className="underline" onClick={() => void topics.refetch()}>工作空间加载失败，重试</button> : null}
-        </div> : null}
-        </div>
+
+        {showWorkspaceTray ? (
+          <div className="flex min-h-7 flex-wrap items-center gap-2 px-2.5 pt-1 pb-0.5 text-xs text-muted-foreground">
+            <Select
+              value={selectedTopicId || "none"}
+              disabled={isSubmitting || topics.isLoading}
+              onValueChange={(value) => {
+                if (value === "__create_workspace__") {
+                  setCreateWorkspaceOpen(true)
+                  return
+                }
+                setSelectedTopicId(value === "none" ? "" : value)
+              }}
+            >
+              <SelectTrigger
+                id="home-topic-select"
+                aria-label="选择工作空间"
+                size="sm"
+                className={`h-6 max-w-64 gap-1.5 rounded-full border-0 bg-transparent px-2 text-xs shadow-none hover:bg-foreground/[0.06] dark:bg-transparent dark:hover:bg-foreground/[0.08] [&>svg:last-child]:size-3.5 [&>svg:last-child]:opacity-70 ${
+                  selectedTopicId
+                    ? "font-medium text-foreground/90"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Folder className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />
+                <SelectValue>
+                  {selectedTopicId ? (selectedTopicName ?? "工作空间") : "工作空间"}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent position="popper" align="start">
+                <SelectItem value="none">不选择工作空间</SelectItem>
+                {visibleTopics.map((topic) => (
+                  <SelectItem key={topic.id} value={topic.id}>
+                    {topic.name}
+                  </SelectItem>
+                ))}
+                <SelectSeparator />
+                <SelectItem
+                  value="__create_workspace__"
+                  className="font-medium text-primary focus:text-primary"
+                >
+                  <Plus className="size-3.5 text-primary" aria-hidden="true" />
+                  创建工作空间
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            {topics.isError ? (
+              <button
+                type="button"
+                className="underline transition-colors hover:text-foreground"
+                onClick={() => void topics.refetch()}
+              >
+                工作空间加载失败，重试
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
+      <CreateChatGroupDialog
+        open={createWorkspaceOpen}
+        onOpenChange={setCreateWorkspaceOpen}
+        onCreated={async (created) => {
+          await queryClient.invalidateQueries({ queryKey: ["chat-groups"] })
+          if (created?.id) {
+            setSelectedTopicId(created.id)
+          }
+        }}
+      />
       <FileSizeLimitDialog
         open={oversizedFiles.length > 0}
         onOpenChange={(open) => {

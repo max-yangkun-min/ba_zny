@@ -1,31 +1,39 @@
-import { Download, Film, Loader2 } from "lucide-react"
+import { Download, Film, FolderOutput, Loader2 } from "lucide-react"
 import { useMemo, useState } from "react"
-import { useBladeClient, useBladeHost } from "../context"
+import { useBladeHost, useOptionalBladeClient } from "../context"
 import type { ToolCallInfo } from "@blade-hq/agent-client/internal"
 import { extractToolFilePath, formatToolName } from "./display-utils"
 
 const AGENT_WORKSPACE_DIR_NAME = "智能助手工作空间"
 
 const EXT_LABELS: Record<string, string> = {
-  py: "Python",
-  js: "JavaScript",
-  ts: "TypeScript",
-  tsx: "TypeScript",
-  jsx: "JavaScript",
-  md: "Markdown",
+  py: "PY",
+  js: "JS",
+  ts: "TS",
+  tsx: "TSX",
+  jsx: "JSX",
+  md: "MD",
   html: "HTML",
   css: "CSS",
   json: "JSON",
   csv: "CSV",
-  xlsx: "Excel",
-  docx: "Word",
-  pptx: "PPT",
+  xlsx: "XLSX",
+  docx: "DOCX",
+  pptx: "PPTX",
   pdf: "PDF",
-  sh: "Shell",
+  sh: "SH",
   sql: "SQL",
 }
 
-function toWorkspaceRelPath(rawPath: string, sessionId: string): string | null {
+export type DeliveredFileChangeKind = "created" | "modified"
+
+export interface DeliveredFileEntry {
+  relPath: string
+  name: string
+  changeKind: DeliveredFileChangeKind
+}
+
+export function normalizeDeliveredRelPath(rawPath: string, sessionId: string): string | null {
   const sessionRoot = `/root/${AGENT_WORKSPACE_DIR_NAME}/${sessionId}`
   let relPath: string
   if (rawPath.startsWith(`${sessionRoot}/`)) {
@@ -46,8 +54,8 @@ function basename(path: string): string {
 
 function getExtLabel(name: string): string {
   const ext = name.split(".").pop()?.toLowerCase() ?? ""
-  if (!ext || ext === name.toLowerCase()) return "文件"
-  return EXT_LABELS[ext] ?? ext.toUpperCase()
+  if (!ext || ext === name.toLowerCase()) return "FILE"
+  return EXT_LABELS[ext] ?? ext.slice(0, 4).toUpperCase()
 }
 
 const VIDEO_EXTS = new Set(["mp4", "webm", "mov", "mkv", "avi"])
@@ -57,25 +65,31 @@ function isVideoFile(name: string): boolean {
   return VIDEO_EXTS.has(ext)
 }
 
-/** 从该轮工具调用中提取智能体写入的工作区文件（去重、按出现顺序）。 */
+/** 从该轮工具调用中提取智能体写入或修改的工作区文件（去重、按首次出现顺序）。 */
 export function collectDeliveredFiles(
   toolCalls: ToolCallInfo[],
   sessionId: string,
-): Array<{ relPath: string; name: string }> {
-  const seen = new Set<string>()
-  const files: Array<{ relPath: string; name: string }> = []
+  excludePaths?: ReadonlySet<string>,
+): DeliveredFileEntry[] {
+  const byPath = new Map<string, DeliveredFileEntry>()
   for (const toolCall of toolCalls) {
     if (toolCall.status !== "done") continue
     const toolName = formatToolName(toolCall.name)
-    if (toolName !== "Write" && toolName !== "Edit") continue
+    if (toolName !== "Write" && toolName !== "Edit" && toolName !== "MultiEdit") continue
     const rawPath = extractToolFilePath(toolCall)
     if (!rawPath) continue
-    const relPath = toWorkspaceRelPath(rawPath, sessionId)
-    if (!relPath || seen.has(relPath)) continue
-    seen.add(relPath)
-    files.push({ relPath, name: basename(relPath) })
+    const relPath = normalizeDeliveredRelPath(rawPath, sessionId)
+    if (!relPath) continue
+    if (excludePaths?.has(relPath) || excludePaths?.has(rawPath)) continue
+    const changeKind: DeliveredFileChangeKind = toolName === "Write" ? "created" : "modified"
+    const existing = byPath.get(relPath)
+    if (!existing) {
+      byPath.set(relPath, { relPath, name: basename(relPath), changeKind })
+    } else if (existing.changeKind === "modified" && changeKind === "created") {
+      byPath.set(relPath, { ...existing, changeKind: "created" })
+    }
   }
-  return files
+  return [...byPath.values()]
 }
 
 export function DeliveryCard({
@@ -84,6 +98,7 @@ export function DeliveryCard({
   sessionId,
   description,
   displayName,
+  changeKind,
   compact = false,
   onOpen,
   onDownloadStarted,
@@ -94,12 +109,13 @@ export function DeliveryCard({
   sessionId: string
   description?: string
   displayName?: string
+  changeKind?: DeliveredFileChangeKind
   compact?: boolean
   onOpen?: () => void
   onDownloadStarted?: () => void
   onDownloadSucceeded?: () => void
 }) {
-  const client = useBladeClient()
+  const client = useOptionalBladeClient()
   const host = useBladeHost()
   const [opening, setOpening] = useState(false)
   const [downloading, setDownloading] = useState(false)
@@ -120,7 +136,7 @@ export function DeliveryCard({
   }
 
   const handleDownload = async () => {
-    if (downloading) return
+    if (downloading || !client) return
     setDownloading(true)
     onDownloadStarted?.()
     try {
@@ -132,12 +148,14 @@ export function DeliveryCard({
     }
   }
 
+  const badgeText = changeKind === "modified" ? "已更新" : "新建"
+
   return (
     <div
       data-artifact-kind={isVideoFile(name) ? "video" : "file"}
       className={compact
-        ? "file-delivery-card group/delivery relative flex w-full max-w-full items-stretch self-start overflow-hidden rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-sm transition-colors hover:bg-[hsl(var(--accent)/0.45)] focus-within:ring-1 focus-within:ring-[hsl(var(--ring))]"
-        : "file-delivery-card group/delivery relative flex w-[320px] max-w-full items-center self-start rounded-[14px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] transition-colors duration-150 hover:border-[hsl(var(--primary)/0.3)] hover:bg-[hsl(var(--muted)/0.6)] focus-within:ring-1 focus-within:ring-[hsl(var(--ring))]"
+        ? "file-delivery-card group/delivery relative flex w-full max-w-full items-stretch self-start overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-sm transition-colors hover:bg-[hsl(var(--accent)/0.45)] focus-within:ring-1 focus-within:ring-[hsl(var(--ring))]"
+        : "file-delivery-card group/delivery relative flex w-full max-w-full items-center self-start rounded-[12px] border border-[hsl(var(--border)/0.85)] bg-[hsl(var(--background)/0.65)] transition-colors duration-150 hover:border-[hsl(var(--primary)/0.4)] hover:bg-[hsl(var(--accent)/0.4)] focus-within:ring-1 focus-within:ring-[hsl(var(--ring))]"
       }
     >
       <button
@@ -145,38 +163,40 @@ export function DeliveryCard({
         onClick={() => void handleOpen()}
         disabled={opening}
         className={compact
-          ? "flex min-w-0 flex-1 items-center gap-1.5 bg-transparent py-1.5 pl-2 pr-8 text-left text-[hsl(var(--card-foreground))] focus:outline-none disabled:cursor-wait"
-          : "flex min-w-0 flex-1 items-center gap-3 rounded-[14px] px-[15px] py-[13px] text-left focus:outline-none disabled:cursor-wait"
+          ? "flex min-w-0 flex-1 items-center gap-1.5 bg-transparent py-1.5 pl-2.5 pr-8 text-left text-[hsl(var(--card-foreground))] focus:outline-none disabled:cursor-wait"
+          : "flex min-w-0 flex-1 items-center gap-3 rounded-[12px] px-3 py-2.5 pr-11 text-left focus:outline-none disabled:cursor-wait"
         }
         aria-label={`打开文件：${displayName || name}`}
-        title={displayName ? `${displayName}\n${name}` : name}
+        title={displayName ? `${displayName}\n${path}` : path}
       >
         <span className={compact
           ? "flex h-5 w-5 shrink-0 items-center justify-center text-[hsl(var(--primary))]"
-          : "flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-[11px] bg-gradient-to-br from-[hsl(var(--primary))/0.1] to-[hsl(var(--primary))/0.2] text-[hsl(var(--primary))]"
+          : "flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[hsl(var(--primary)/0.12)] font-mono text-[11px] font-bold text-[hsl(var(--primary))]"
         }>
           {opening ? (
-            <Loader2 size={compact ? 15 : 22} className="animate-spin" aria-hidden="true" />
+            <Loader2 size={compact ? 14 : 18} className="animate-spin" aria-hidden="true" />
           ) : isVideoFile(name) ? (
-            <Film size={compact ? 15 : 22} aria-hidden="true" />
-          ) : (
+            <Film size={compact ? 14 : 18} aria-hidden="true" />
+          ) : compact ? (
             <FileGlyph />
+          ) : (
+            getExtLabel(name)
           )}
         </span>
         <span className={compact ? "min-w-0" : "flex min-w-0 flex-1 flex-col gap-0.5"}>
-          <span className={compact ? "block truncate text-xs font-medium leading-5" : "truncate text-[15px] font-semibold text-[hsl(var(--foreground))]"}>{displayName || name}</span>
+          <span className={compact ? "block truncate text-xs font-medium leading-5" : "truncate text-[13px] font-semibold text-[hsl(var(--foreground))]"}>{displayName || name}</span>
           {!compact ? (
-          <span className="flex items-center gap-1.5 truncate text-[12.5px] text-[hsl(var(--muted-foreground))]">
-            {description ? (
-              <span className="truncate">{description}</span>
-            ) : (
-              <>
-                <span className="font-mono">{getExtLabel(name)}</span>
-                <span aria-hidden="true">·</span>
-                <span className="text-[hsl(var(--primary))]">AI 生成</span>
-              </>
-            )}
-          </span>
+            <span className="flex items-center gap-1.5 truncate text-xs text-[hsl(var(--muted-foreground))]">
+              {description ? (
+                <span className="truncate">{description}</span>
+              ) : (
+                <>
+                  <span className="truncate">{path}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="shrink-0 text-[hsl(var(--primary))]">{badgeText}</span>
+                </>
+              )}
+            </span>
           ) : null}
         </span>
       </button>
@@ -189,15 +209,15 @@ export function DeliveryCard({
         }}
         className={compact
           ? "absolute inset-y-0 right-0 flex w-7 items-center justify-center bg-transparent text-[hsl(var(--muted-foreground))] opacity-0 [@media(hover:none)]:opacity-100 transition-[opacity,color] hover:text-[hsl(var(--foreground))] focus:opacity-100 focus:outline-none group-hover/delivery:opacity-100 group-focus-within/delivery:opacity-100"
-          : "absolute right-3 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] opacity-0 [@media(hover:none)]:opacity-100 transition-opacity hover:bg-[hsl(var(--background))] hover:text-[hsl(var(--foreground))] focus:opacity-100 focus:outline-none group-hover/delivery:opacity-100"
+          : "absolute right-2.5 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-[8px] text-[hsl(var(--muted-foreground))] opacity-0 [@media(hover:none)]:opacity-100 transition-opacity hover:bg-[hsl(var(--card))] hover:text-[hsl(var(--foreground))] focus:opacity-100 focus:outline-none group-hover/delivery:opacity-100"
         }
         title="下载文件"
         aria-label={`下载文件：${displayName || name}`}
       >
         {downloading ? (
-          <Loader2 size={compact ? 13 : 16} className="animate-spin" aria-hidden="true" />
+          <Loader2 size={compact ? 13 : 15} className="animate-spin" aria-hidden="true" />
         ) : (
-          <Download size={compact ? 13 : 16} aria-hidden="true" />
+          <Download size={compact ? 13 : 15} aria-hidden="true" />
         )}
       </button>
     </div>
@@ -207,8 +227,8 @@ export function DeliveryCard({
 function FileGlyph() {
   return (
     <svg
-      width="21"
-      height="21"
+      width="15"
+      height="15"
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
@@ -219,28 +239,49 @@ function FileGlyph() {
     >
       <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z" />
       <path d="M14 2v4a2 2 0 0 0 2 2h4" />
-      <path d="m10 13-2 2 2 2" />
-      <path d="m14 17 2-2-2-2" />
     </svg>
   )
 }
 
-/** 文件交付卡片组（需求 10）：助手在本轮写入的工作区文件，以卡片形式内联展示。 */
+/** 回合末交付与改动文件卡（参考 DeepSeek ui-deliverables）：汇总展示本轮写入或更新的工作区文件。 */
 export function FileDeliveryCards({
   toolCalls,
   sessionId,
+  excludePaths,
 }: {
   toolCalls: ToolCallInfo[]
   sessionId: string
+  excludePaths?: ReadonlySet<string>
 }) {
-  const files = useMemo(() => collectDeliveredFiles(toolCalls, sessionId), [toolCalls, sessionId])
+  const files = useMemo(
+    () => collectDeliveredFiles(toolCalls, sessionId, excludePaths),
+    [toolCalls, sessionId, excludePaths],
+  )
   if (files.length === 0) return null
 
   return (
-    <div className="flex flex-col gap-2">
-      {files.map((file) => (
-        <DeliveryCard key={file.relPath} path={file.relPath} name={file.name} sessionId={sessionId} />
-      ))}
+    <div
+      data-testid="turn-deliverables-card"
+      className="ml-10 flex flex-col gap-2 rounded-[16px] border border-[hsl(var(--border)/0.85)] bg-[hsl(var(--card))] p-3 shadow-xs"
+    >
+      <div className="flex items-center justify-between gap-2 px-0.5 text-xs text-[hsl(var(--muted-foreground))]">
+        <span className="inline-flex items-center gap-1.5 font-medium text-[hsl(var(--foreground))]">
+          <FolderOutput size={13} className="text-[hsl(var(--primary))]" aria-hidden="true" />
+          <span>本轮产出与改动文件（{files.length}）</span>
+        </span>
+        <span className="hidden sm:inline">点击查看预览</span>
+      </div>
+      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+        {files.map((file) => (
+          <DeliveryCard
+            key={file.relPath}
+            path={file.relPath}
+            name={file.name}
+            changeKind={file.changeKind}
+            sessionId={sessionId}
+          />
+        ))}
+      </div>
     </div>
   )
 }

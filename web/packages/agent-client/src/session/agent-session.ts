@@ -424,6 +424,11 @@ export class AgentSession {
     else if (request.runId === runId) this.setManualCompactionRequest(null)
   }
   private pendingChatRequestId: string | null = null
+  private pendingLocalSend: {
+    clientRequestId: string
+    cancelled: boolean
+    cancel: () => void
+  } | null = null
   private readonly workflowRunToolCalls = new Map<string, string>()
   private desiredStreamTokens: boolean | null = null
   private joinedStreamTokens: boolean | null = null
@@ -980,32 +985,6 @@ export class AgentSession {
       )
       return false
     }
-    let appContext: Record<string, unknown> | undefined
-    // Active-run input inherits the admitted application snapshot.
-    if (this.getAppContext && !this.state.isStreaming) {
-      try {
-        const rawContext = await this.getAppContext()
-        if (!isRecord(rawContext)) {
-          throw new Error("getContext 必须返回 JSON 对象")
-        }
-        const serialized = JSON.stringify(rawContext)
-        if (serialized === undefined) {
-          throw new Error("getContext 必须返回可序列化的 JSON 对象")
-        }
-        const normalized = JSON.parse(serialized)
-        if (!isRecord(normalized)) {
-          throw new Error("getContext 必须返回 JSON 对象")
-        }
-        appContext = normalized
-      } catch (error) {
-        const message =
-          error instanceof Error && error.message
-            ? `读取应用上下文失败：${error.message}`
-            : "读取应用上下文失败，消息未发送"
-        this.update((s) => addErrorMessage(s, message))
-        return false
-      }
-    }
     const wasStreaming = this.state.isStreaming
     const askUserAnswer = options.askUserAnswer
     let optimisticTurnId: string | null = null
@@ -1028,6 +1007,112 @@ export class AgentSession {
         askAnswers: { ...s.askAnswers, [tool_call_id as string]: optimisticAskAnswer! },
       }))
     }
+    const cancelledSignal = Symbol("local-send-cancelled")
+    let resolveCancelled: (() => void) | null = null
+    const cancelledPromise = new Promise<typeof cancelledSignal>((resolve) => {
+      resolveCancelled = () => resolve(cancelledSignal)
+    })
+    const localSend = !wasStreaming
+      ? {
+          clientRequestId,
+          cancelled: false,
+          cancel: () => {
+            if (localSend!.cancelled) return
+            localSend!.cancelled = true
+            this.discardOptimisticSend(
+              optimisticTurnId,
+              askUserAnswer,
+              optimisticAskAnswer,
+              previousAskAnswer,
+            )
+            this.update((current) => ({ ...current, isStreaming: false }))
+            this.applyDesiredStreamTokens()
+            resolveCancelled?.()
+          },
+        }
+      : null
+    if (localSend) this.pendingLocalSend = localSend
+    let appContext: Record<string, unknown> | undefined
+    // Active-run input inherits the admitted application snapshot.
+    if (this.getAppContext && !wasStreaming) {
+      try {
+        const contextPromise = Promise.resolve().then(() => this.getAppContext!())
+        void contextPromise.catch(() => {})
+        const rawContext = localSend
+          ? await Promise.race([contextPromise, cancelledPromise])
+          : await contextPromise
+        if (rawContext === cancelledSignal || localSend?.cancelled) {
+          if (this.pendingLocalSend === localSend) this.pendingLocalSend = null
+          return false
+        }
+        if (!isRecord(rawContext)) {
+          throw new Error("getContext 必须返回 JSON 对象")
+        }
+        const serialized = JSON.stringify(rawContext)
+        if (serialized === undefined) {
+          throw new Error("getContext 必须返回可序列化的 JSON 对象")
+        }
+        const normalized = JSON.parse(serialized)
+        if (!isRecord(normalized)) {
+          throw new Error("getContext 必须返回 JSON 对象")
+        }
+        appContext = normalized
+      } catch (error) {
+        if (localSend?.cancelled) {
+          if (this.pendingLocalSend === localSend) this.pendingLocalSend = null
+          return false
+        }
+        if (this.pendingLocalSend === localSend) this.pendingLocalSend = null
+        const message =
+          error instanceof Error && error.message
+            ? `读取应用上下文失败：${error.message}`
+            : "读取应用上下文失败，消息未发送"
+        this.discardOptimisticSend(
+          optimisticTurnId,
+          askUserAnswer,
+          optimisticAskAnswer,
+          previousAskAnswer,
+        )
+        this.update((current) =>
+          addErrorMessage(wasStreaming ? current : { ...current, isStreaming: false }, message),
+        )
+        if (!wasStreaming) this.applyDesiredStreamTokens()
+        return false
+      }
+    }
+    try {
+      const joinPromise = this.ensureJoined()
+      void joinPromise.catch(() => {})
+      const joined = localSend
+        ? await Promise.race([joinPromise, cancelledPromise])
+        : await joinPromise
+      if (joined === cancelledSignal || localSend?.cancelled) {
+        if (this.pendingLocalSend === localSend) this.pendingLocalSend = null
+        return false
+      }
+    } catch (error) {
+      if (localSend?.cancelled) {
+        if (this.pendingLocalSend === localSend) this.pendingLocalSend = null
+        return false
+      }
+      if (this.pendingLocalSend === localSend) this.pendingLocalSend = null
+      const failure = describeSessionError(error, "会话订阅失败，消息未发送")
+      this.rollbackOptimisticSend(
+        optimisticTurnId,
+        askUserAnswer,
+        optimisticAskAnswer,
+        previousAskAnswer,
+        wasStreaming,
+        failure.message,
+        failure.code,
+      )
+      return false
+    }
+    if (localSend?.cancelled) {
+      if (this.pendingLocalSend === localSend) this.pendingLocalSend = null
+      return false
+    }
+    if (this.pendingLocalSend === localSend) this.pendingLocalSend = null
     if (!options.replayDecision) {
       this.pendingReplayMessage = content
       this.pendingReplayMode = options.mode
@@ -1059,21 +1144,6 @@ export class AgentSession {
       ...(options.inputKind !== undefined ? { input_kind: options.inputKind } : {}),
       ...(options.receivedAt !== undefined ? { received_at: options.receivedAt } : {}),
       ...(options.timeZone !== undefined ? { time_zone: options.timeZone } : {}),
-    }
-    try {
-      await this.ensureJoined()
-    } catch (error) {
-      const failure = describeSessionError(error, "会话订阅失败，消息未发送")
-      this.rollbackOptimisticSend(
-        optimisticTurnId,
-        askUserAnswer,
-        optimisticAskAnswer,
-        previousAskAnswer,
-        wasStreaming,
-        failure.message,
-        failure.code,
-      )
-      return false
     }
     const waitStartedAt = this.systemErrorGeneration
     try {
@@ -1208,6 +1278,15 @@ export class AgentSession {
 
   /** 停止当前回复。 */
   async stop(executionId?: string): Promise<Record<string, unknown>> {
+    if (this.pendingLocalSend && !executionId) {
+      const localSend = this.pendingLocalSend
+      this.pendingLocalSend = null
+      localSend.cancel()
+      return {
+        status: "stopped",
+        cancelled_client_request_ids: [localSend.clientRequestId],
+      }
+    }
     const request = this.manualCompactionRequest
     if (request && !executionId) {
       const ack = await request.ack
@@ -1320,6 +1399,7 @@ export class AgentSession {
     if (this.disposed) return
     if (!this.runtime.onDispose(this)) return
     this.disposed = true
+    this.pendingLocalSend = null
     this.lifetimeAbort.abort()
     this.invalidateTimeline()
     this.invalidateOlderPaging()

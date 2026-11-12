@@ -2341,6 +2341,14 @@ describe("AgentSession + SessionHub", () => {
     await session.attachApp({ getContext })
     const firstSend = session.send("第一条")
     await vi.waitFor(() => expect(getContext).toHaveBeenCalledTimes(1))
+    // getContext 异步读取期间，第一条消息已立即乐观上屏并进入流式等待态
+    expect(session.getState().isStreaming).toBe(true)
+    expect(
+      session
+        .getState()
+        .messages.filter((message) => message.role === "user")
+        .map((message) => message.content),
+    ).toEqual(["第一条"])
     await session.send("第二条")
     resolveContext({ route: "/books" })
     await firstSend
@@ -2354,6 +2362,43 @@ describe("AgentSession + SessionHub", () => {
         .messages.filter((message) => message.role === "user")
         .map((message) => message.content),
     ).toEqual(["第一条"])
+  })
+
+  it("getContext 读取期间调用 stop 会立即撤回本地发送且后续不会补发 chat:send", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const session = await new SessionHub(client).connect("s-app-stop")
+    let resolveContext!: (context: Record<string, unknown>) => void
+    const pendingContext = new Promise<Record<string, unknown>>((resolve) => {
+      resolveContext = resolve
+    })
+    const getContext = vi.fn(() => pendingContext)
+
+    await session.attachApp({ getContext })
+    const firstSend = session.send("待取消消息")
+    await vi.waitFor(() => expect(getContext).toHaveBeenCalledTimes(1))
+    expect(session.getState().isStreaming).toBe(true)
+
+    const stopResult = await session.stop()
+    expect(stopResult).toMatchObject({ status: "stopped" })
+    await expect(firstSend).resolves.toBe(false)
+    expect(session.getState().isStreaming).toBe(false)
+    expect(
+      session.getState().messages.filter((message) => message.role === "user"),
+    ).toHaveLength(0)
+
+    // 迟到的 getContext 解析不会触发 chat:send，也不会阻碍下一条正常发送
+    resolveContext({ route: "/late" })
+    await sleep(10)
+    expect(socket.emittedEvents("chat:send")).toHaveLength(0)
+
+    await session.attachApp({ getContext: () => ({ route: "/fresh" }) })
+    await expect(session.send("下一条正常消息")).resolves.toBe(true)
+    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
+    expect(socket.emittedEvents("chat:send")[0].data).toMatchObject({
+      message: "下一条正常消息",
+      app_context: { route: "/fresh" },
+    })
   })
 
   it("getContext 不可序列化时阻止发送且不留下用户消息", async () => {

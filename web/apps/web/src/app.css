@@ -1559,6 +1559,43 @@ html[data-panel-resize-active] body::before {
   }
 }
 
+@keyframes ba-placeholder-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ba-placeholder-slide-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+
+.ba-placeholder-slide-in {
+  animation: ba-placeholder-slide-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ba-placeholder-slide-out {
+  animation: ba-placeholder-slide-out 360ms cubic-bezier(0.32, 0, 0.67, 0) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ba-placeholder-slide-in,
+  .ba-placeholder-slide-out {
+    animation: none;
+  }
+}
+
 /* 桌面客户端主窗口是 frame:false，自绘标题栏由 DesktopTitleBar 提供。这里只做
    顶部留白：内容整体下移一条标题栏高度，避免 h-screen/min-h-screen 根容器顶到
    标题栏底下。规则故意不放进 @layer，优先级高于 Tailwind v4 的 layered utility，

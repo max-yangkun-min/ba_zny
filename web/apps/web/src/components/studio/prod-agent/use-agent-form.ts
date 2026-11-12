@@ -1,7 +1,7 @@
 import { useSkillIdFilter } from "@/agent/hooks/use-skills"
 import { visibleSkills } from "@blade-hq/agent-react/internal"
 import { type ProdAgentCatalogSolution, type ProdAgentRecord, skillsApi } from "@/agent"
-import { useRenderModeStore } from "@/stores/render-mode-store"
+import { resolveSkillVisibilityMode, useRenderModeStore } from "@/stores/render-mode-store"
 import { useEffect, useState } from "react"
 import { getSupportedStudioLayoutType } from "./layout-types"
 
@@ -56,7 +56,7 @@ export function useAgentForm(catalogSolutions: ProdAgentCatalogSolution[]) {
   const [selectedSkills, setSelectedSkills] = useState<string[]>([])
   const filterSkillIds = useSkillIdFilter()
   const visibleSelectedSkills = filterSkillIds(selectedSkills)
-  const renderMode = useRenderModeStore((state) => state.renderMode)
+  const renderMode = useRenderModeStore(resolveSkillVisibilityMode)
   const [skillQuery, setSkillQuery] = useState("")
   const [skillSearchLoading, setSkillSearchLoading] = useState(false)
   const [skillOptions, setSkillOptions] = useState<Array<{ skillId: string; displayName: string }>>([])

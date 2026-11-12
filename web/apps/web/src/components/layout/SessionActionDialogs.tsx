@@ -551,15 +551,20 @@ function PublicShareDialog({
   )
 }
 
+import { useRegisterSessionActionDialogs } from "../session/session-surface-registry"
+
 export function SessionActionDialogs({
   sessionId,
   isOwner,
   publicSharingEnabled,
+  variant = "external",
 }: {
   sessionId: string | null | undefined
   isOwner: boolean
   publicSharingEnabled: boolean
+  variant?: "external" | "fallback"
 }) {
+  useRegisterSessionActionDialogs(sessionId, variant === "external")
   const [showExtractSkill, setShowExtractSkill] = useState(false)
   const [showGenerateApp, setShowGenerateApp] = useState(false)
   const [showShareDialog, setShowShareDialog] = useState(false)

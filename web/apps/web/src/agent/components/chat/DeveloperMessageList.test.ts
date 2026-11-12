@@ -350,7 +350,7 @@ describe("开发者模式消息块", () => {
     expect(html).not.toContain(">Read<")
     expect(html).not.toContain("工具结果")
     expect(html.match(/>结果</g)).toHaveLength(1)
-    expect(html).toContain("max-w-3xl")
+    expect(html).toContain("max-w-5xl")
   })
 
   it("用户消息沿用右侧气泡组件", () => {
@@ -1197,6 +1197,98 @@ describe("开发者模式新发言顶置", () => {
       container.remove()
       window.HTMLElement.prototype.scrollIntoView = originalScrollIntoView
       window.HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect
+    }
+  })
+
+  it("在流式回复中途切入轨迹视图并上滚查看历史时，后续流式增量不拽回底部且展示回到底部按钮", () => {
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    try {
+      const userTurn = turn({
+        turn_id: "turn-u1",
+        role: "user",
+        status: "completed",
+        blocks: [{ type: "text", content: "检查流水日志" }],
+      })
+
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-midstream-scroll",
+            turns: [
+              userTurn,
+              turn({
+                turn_id: "turn-a1",
+                id: "turn-a1",
+                sequence: 2,
+                role: "assistant",
+                status: "streaming",
+                blocks: [{ type: "text", content: "第一批长输出" }],
+              }),
+            ],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+
+      const scrollElement = container.querySelector(".overflow-y-auto") as HTMLDivElement | null
+      expect(scrollElement).not.toBeNull()
+      if (!scrollElement) return
+
+      const geometry = defineScrollGeometry(scrollElement, {
+        scrollTop: 1400,
+        scrollHeight: 2000,
+        clientHeight: 600,
+      })
+
+      // 用户向上滚回 300px 查看历史记录
+      act(() => {
+        scrollElement.scrollTop = 300
+        scrollElement.dispatchEvent(new Event("scroll", { bubbles: true }))
+      })
+      expect(container.querySelector('[aria-label="回到底部"]')).not.toBeNull()
+
+      // 流式继续增长，不应强行把 scrollTop 拽回 2400
+      geometry.setScrollHeight(2400)
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-midstream-scroll",
+            turns: [
+              userTurn,
+              turn({
+                turn_id: "turn-a1",
+                id: "turn-a1",
+                sequence: 2,
+                role: "assistant",
+                status: "streaming",
+                blocks: [{ type: "text", content: "第一批长输出\n第二批新增流式输出" }],
+              }),
+            ],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+      expect(scrollElement.scrollTop).toBe(300)
+
+      // 点击「回到底部」恢复跟随底部并收起浮钮
+      const backBtn = container.querySelector<HTMLButtonElement>('[aria-label="回到底部"]')
+      expect(backBtn).not.toBeNull()
+      act(() => {
+        backBtn?.click()
+      })
+      expect(scrollElement.scrollTop).toBe(2400)
+      expect(container.querySelector('[aria-label="回到底部"]')).toBeNull()
+    } finally {
+      act(() => root.unmount())
+      container.remove()
     }
   })
 })

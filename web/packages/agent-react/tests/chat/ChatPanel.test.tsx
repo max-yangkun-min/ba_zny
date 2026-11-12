@@ -258,7 +258,9 @@ describe("ChatPanel 队列面板", () => {
     act(() => renderPanel(<ChatPanel sessionId="queue-session" renderMode="lite" />))
 
     expect(chatWiring.inputProps?.mergesWithPanelAbove).toBe(true)
-    expect(chatWiring.inputProps?.maxWidthClassName).toContain("max-w-3xl")
+    expect(chatWiring.inputProps?.maxWidthClassName).toContain(
+      "max-w-[var(--blade-chat-width,780px)]",
+    )
   })
 
   it("输入框默认发送引导消息", async () => {

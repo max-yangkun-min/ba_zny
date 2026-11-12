@@ -264,6 +264,15 @@ describe("HomeSessionItem", () => {
     expect(container.textContent).toContain("SDK")
   })
 
+  it("操作按钮收敛为单个「更多操作」菜单入口，不再平铺多个图标挤占标题宽度", () => {
+    render(baseSession({ status: "completed", intent: "季度报告" }))
+
+    const actions = container.querySelector(".hover-row-actions")
+    const actionButtons = actions ? Array.from(actions.querySelectorAll("button")) : []
+    expect(actionButtons).toHaveLength(1)
+    expect(actionButtons[0]?.getAttribute("aria-label")).toBe("更多操作")
+  })
+
   it("角色标签不影响状态图标：running 仍转圈", () => {
     render(
       baseSession({

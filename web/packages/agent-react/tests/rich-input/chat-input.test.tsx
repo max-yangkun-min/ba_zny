@@ -186,6 +186,7 @@ describe("富输入模型选择", () => {
       act(() => button.dispatchEvent(new MouseEvent("click", { bubbles: true })))
     }
     clickButton((button) => button.getAttribute("aria-label") === "添加内容")
+    clickButton((button) => button.textContent?.includes("更多选项") === true)
     clickButton((button) => button.textContent?.includes("模型 A") === true)
     clickButton((button) => button.textContent?.includes("模型 B") === true)
     expect(setPreferredModel).toHaveBeenCalledWith("model-b")
@@ -194,6 +195,51 @@ describe("富输入模型选择", () => {
     await pressEnter()
     await vi.waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
     expect(onSend.mock.calls[0]?.[1]).toMatchObject({ model: "model-b" })
+  })
+
+  it("已选模型不可用时，报错提示条右侧可直接切换模型而无需进加号菜单", () => {
+    const setPreferredModel = vi.fn()
+    const services: RichInputServices = {
+      useConnection: connected,
+      useModelCatalog: () => ({
+        models: [
+          { id: "deepseek-v4", label: "DeepSeek V4" },
+          { id: "gpt-5.4", label: "GPT-5.4" },
+        ],
+        defaultModel: "deepseek-v4",
+        thinkingAvailable: false,
+        unavailableProviderIds: ["legacy-provider"],
+        unavailableModelIds: [],
+        isLoading: false,
+        isFetching: false,
+        refresh: async () => {},
+      }),
+      useModelPreferences: () => ({
+        preferredModel: "removed-model",
+        setPreferredModel,
+        reasoningLevels: {},
+        setReasoningLevel: () => {},
+      }),
+    }
+    render(
+      <ChatInput onSend={() => true} onStop={() => {}} isStreaming={false} inputLabel="输入消息" />,
+      services,
+    )
+
+    expect(container.textContent).toContain("模型服务暂时不可用，请稍后重试或重新选择模型")
+    const bannerPickerBtn = container.querySelector<HTMLButtonElement>('button[aria-label="选择模型"]')
+    expect(bannerPickerBtn).not.toBeNull()
+    act(() => {
+      bannerPickerBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    })
+    const option = [...document.body.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("DeepSeek V4"),
+    )
+    expect(option).toBeDefined()
+    act(() => {
+      option?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    })
+    expect(setPreferredModel).toHaveBeenCalledWith("deepseek-v4")
   })
 })
 
@@ -341,5 +387,156 @@ describe("外部预填", () => {
     })
     render(draft("改第二步：", "2"))
     await vi.waitFor(() => expect(editor()).toBe("改第二步："))
+  })
+})
+
+describe("极简胶囊输入栏与加号菜单瘦身", () => {
+  it("外层只保留加号、消息占位、语音与主发送槽位，连接器收进加号内且不含会话级杂项", () => {
+    render(
+      <ChatInput
+        onSend={() => true}
+        onStop={() => {}}
+        onCommand={() => {}}
+        isStreaming={false}
+        inputLabel="输入消息"
+      />,
+      { useConnection: connected, voiceEnabled: true },
+    )
+
+    expect(container.textContent).toContain("消息")
+    expect(container.querySelector('[aria-label="连接器"]')).toBeNull()
+    const sendButton = container.querySelector<HTMLButtonElement>('[aria-label="发送引导消息"]')
+    expect(sendButton).not.toBeNull()
+    expect(sendButton?.disabled).toBe(true)
+
+    const plusBtn = container.querySelector<HTMLButtonElement>('[aria-label="添加内容"]')
+    expect(plusBtn).not.toBeNull()
+    act(() => {
+      plusBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    })
+
+    const bodyText = document.body.textContent ?? ""
+    expect(bodyText).toContain("上传文件")
+    expect(bodyText).toContain("上传文件夹")
+    expect(bodyText).toContain("连接器")
+    expect(bodyText).not.toContain("导出会话")
+    expect(bodyText).not.toContain("消息脉络")
+    expect(bodyText).not.toContain("回放这个对话")
+  })
+
+  it("上一轮回复中断且草稿为空时，主按钮槽位切换为继续生成并经过 onBeforeSend 管线", async () => {
+    const onSend = vi.fn((_message: unknown, _options?: unknown) => true)
+    const onBeforeSend = vi.fn(async (content: unknown) => `[经过钩子] ${String(content)}`)
+    const fake = registerFakeSession("s-interrupted", {
+      messages: [
+        {
+          entry_id: "entry-a1",
+          role: "assistant",
+          content: "写到一半",
+          status: "interrupted",
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    })
+    try {
+      render(
+        <ChatInput
+          sessionId="s-interrupted"
+          onSend={onSend}
+          onBeforeSend={onBeforeSend}
+          onStop={() => {}}
+          isStreaming={false}
+          inputLabel="输入消息"
+        />,
+        {
+          useConnection: connected,
+          useModelCatalog: () => ({
+            models: [{ id: "m1", label: "Model 1" }],
+            defaultModel: "m1",
+            thinkingAvailable: false,
+            unavailableProviderIds: [],
+            unavailableModelIds: [],
+            isLoading: false,
+            isFetching: false,
+            refresh: async () => {},
+          }),
+        },
+      )
+
+      const continueBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-continue-button"]',
+      )
+      expect(continueBtn).not.toBeNull()
+      await act(async () => {
+        continueBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+      })
+      expect(onBeforeSend).toHaveBeenCalledWith("请继续完成刚才未完成的回复")
+      expect(onSend).toHaveBeenCalledTimes(1)
+      expect(onSend.mock.calls[0]?.[0]).toBe("[经过钩子] 请继续完成刚才未完成的回复")
+    } finally {
+      fake.dispose()
+    }
+  })
+
+  it("点击继续生成但 onBeforeSend 校验拒绝时，提示错误且不调用 onSend", async () => {
+    const onSend = vi.fn((_message: unknown, _options?: unknown) => true)
+    const notify = vi.fn()
+    setTestEnvironment({ notify })
+    const onBeforeSend = vi.fn(async () => {
+      throw new Error("当前标签已离开此任务，请在所属任务组内继续")
+    })
+    const fake = registerFakeSession("s-interrupted-reject", {
+      messages: [
+        {
+          entry_id: "entry-a2",
+          role: "assistant",
+          content: "写到一半",
+          status: "failed",
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    })
+    try {
+      render(
+        <ChatInput
+          sessionId="s-interrupted-reject"
+          onSend={onSend}
+          onBeforeSend={onBeforeSend}
+          onStop={() => {}}
+          isStreaming={false}
+          inputLabel="输入消息"
+        />,
+        {
+          useConnection: connected,
+          useModelCatalog: () => ({
+            models: [{ id: "m1", label: "Model 1" }],
+            defaultModel: "m1",
+            thinkingAvailable: false,
+            unavailableProviderIds: [],
+            unavailableModelIds: [],
+            isLoading: false,
+            isFetching: false,
+            refresh: async () => {},
+          }),
+        },
+      )
+
+      const continueBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-continue-button"]',
+      )
+      expect(continueBtn).not.toBeNull()
+      await act(async () => {
+        continueBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+      })
+      expect(onBeforeSend).toHaveBeenCalledTimes(1)
+      expect(onSend).not.toHaveBeenCalled()
+      expect(notify).toHaveBeenCalledWith("error", "当前标签已离开此任务，请在所属任务组内继续", undefined)
+      expect(
+        container.querySelector('[data-testid="composer-continue-button"]'),
+      ).not.toBeNull()
+    } finally {
+      fake.dispose()
+      resetTestEnvironment()
+    }
   })
 })

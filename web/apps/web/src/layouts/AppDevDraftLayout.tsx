@@ -12,6 +12,7 @@ import { CenterPanel } from "@/components/layout/CenterPanel"
 import { factoryChatClassNames } from "@/components/layout/factory-chat-layout"
 import { RightPanel } from "@/components/layout/RightPanel"
 import { SessionSettingsMenu } from "@/components/session/SessionSettingsMenu"
+import { SessionTrajectorySwitcher } from "@/components/session/SessionTrajectorySwitcher"
 import { useRightPanelReveal } from "@/components/layout/use-right-panel-reveal"
 import { MobileFactoryPanelDrawer } from "@/components/mobile/factory/MobileFactoryPanelDrawer"
 import {
@@ -232,6 +233,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
               </button>
             </p>
           </div>
+          <SessionTrajectorySwitcher sessionId={sessionId} />
           {settingsSession && settingsSession.viewer_role !== "viewer" ? (
             <SessionSettingsMenu session={settingsSession} side="bottom" />
           ) : null}

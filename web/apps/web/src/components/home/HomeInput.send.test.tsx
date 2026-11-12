@@ -25,7 +25,11 @@ vi.hoisted(() => {
   })
 })
 
-const modelState = vi.hoisted(() => ({ loading: false }))
+const modelState = vi.hoisted(() => ({
+  loading: false,
+  available: true,
+  availabilityMessage: "",
+}))
 
 vi.mock("@/agent", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("@/agent")
@@ -51,11 +55,11 @@ vi.mock("@/agent", async () => {
     useResolvedModel: () => ({
       resolvedModel: "test-model",
       isLoading: modelState.loading,
-      hasAvailableModel: true,
+      hasAvailableModel: modelState.available,
       thinkingAvailable: false,
       reasoningLevels: [],
       defaultReasoningLevel: "",
-      modelAvailabilityMessage: "",
+      modelAvailabilityMessage: modelState.availabilityMessage,
     }),
   }
 })
@@ -86,6 +90,8 @@ beforeEach(() => {
   })
   window.sessionStorage.clear()
   modelState.loading = false
+  modelState.available = true
+  modelState.availabilityMessage = ""
   vi.spyOn(testClient.chatGroups, "list").mockResolvedValue([{ id: "g1", name: "季度计划", instructions: "", created_at: "", updated_at: "", session_count: 0, member_count: 1, role: "viewer", initiator: "ui", workspace_path: "" }])
   container = document.createElement("div")
   document.body.appendChild(container)
@@ -221,4 +227,14 @@ it("home @ queries the shared fixed sources and retains mixed candidate identiti
     { name: "同名", path: "/root/report.md", is_dir: false, created_at: 0 },
   ])
   expect(getUserHomeSuggestionItems).toHaveBeenLastCalledWith(testClient, "report")
+})
+
+it("模型不可用提示条右侧直接提供「选择模型」按钮", async () => {
+  modelState.available = false
+  modelState.availabilityMessage = "模型服务暂时不可用，请稍后重试或重新选择模型"
+  await renderInput(vi.fn<OnSend>(async () => undefined))
+  expect(container.textContent).toContain("模型服务暂时不可用，请稍后重试或重新选择模型")
+  const pickerButton = container.querySelector<HTMLButtonElement>('button[aria-label="选择模型"]')
+  expect(pickerButton).not.toBeNull()
+  expect(pickerButton?.textContent).toContain("选择模型")
 })

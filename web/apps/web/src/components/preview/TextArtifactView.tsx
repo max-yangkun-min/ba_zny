@@ -8,9 +8,11 @@ import {
 } from "@/agent"
 import { Loader2, MessageSquareQuote, Pencil, Save } from "lucide-react"
 import { Suspense, useEffect, useEffectEvent, useRef } from "react"
+import { createPortal } from "react-dom"
 import { toast } from "sonner"
 import { resolveSessionMarkdownAssetUrl } from "../../agent/lib/markdown-asset-url"
 import { LazyMonacoCodeView } from "./preview-loaders"
+import { usePreviewHeaderToolsHost } from "./preview-header-slot"
 
 export interface TextArtifactDraftState {
   draftContent: string
@@ -73,6 +75,8 @@ export function TextArtifactView({
   const upsertArtifact = useUiStore((uiState) => uiState.upsertArtifact)
   const filePreviewMode = useUiStore((uiState) => uiState.filePreviewMode)
   const setFilePreviewMode = useUiStore((uiState) => uiState.setFilePreviewMode)
+  const headerToolsHost = usePreviewHeaderToolsHost()
+  const portalToPreviewHeader = modeControlledByTabBar && headerToolsHost !== null
   const editorContainerRef = useRef<HTMLDivElement>(null)
   const saveResetTimerRef = useRef<number | null>(null)
   const stateRef = useRef(state)
@@ -260,15 +264,15 @@ export function TextArtifactView({
 
   const headerStatus = (
     <>
-      {state.isDirty ? <span className="text-emerald-400">未保存</span> : null}
+      {state.isDirty ? <span className="px-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">未保存</span> : null}
       {state.saveStatus === "saved" ? (
-        <span className="text-emerald-400">已保存</span>
+        <span className="px-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">已保存</span>
       ) : null}
     </>
   )
 
   const previewActionButtonClass =
-    "grid h-7 w-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+    "grid h-7 w-7 place-items-center rounded-[7px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
 
   const headerActions = (
     <>
@@ -329,6 +333,15 @@ export function TextArtifactView({
 
   return (
     <div ref={editorContainerRef} className="relative flex h-full min-h-0 flex-col bg-background">
+      {portalToPreviewHeader && headerToolsHost
+        ? createPortal(
+            <div className="flex items-center gap-0.5 text-xs">
+              {headerStatus}
+              {headerActions}
+            </div>,
+            headerToolsHost,
+          )
+        : null}
       <CollabEditor
         content={currentContent}
         onChange={handleContentChange}
@@ -349,6 +362,7 @@ export function TextArtifactView({
         renderCodePreview={(input) => <CodeArtifactPreview {...input} compact={compactLayout} />}
         onQuote={handleQuoteSelection}
         onBaselineNormalized={handleBaselineNormalized}
+        hideHeader={portalToPreviewHeader}
         headerStatus={headerStatus}
         headerActions={headerActions}
       />

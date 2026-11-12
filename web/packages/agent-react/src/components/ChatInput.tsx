@@ -122,8 +122,8 @@ export function ChatInput({
       <div
         part="input-inner"
         className={cn(
-          "blade-chat-input-inner mx-auto flex max-w-[748px] items-end gap-2 border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2",
-          mergesWithPanelAbove ? "rounded-b-[22px]" : "rounded-2xl",
+          "blade-chat-input-inner mx-auto flex max-w-[var(--blade-chat-width,780px)] items-end gap-2 border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2",
+          mergesWithPanelAbove ? "rounded-b-[28px]" : "rounded-[28px]",
           innerClassName,
         )}
       >
@@ -167,7 +167,7 @@ export function ChatInput({
           )}
         </div>
       </div>
-      {trimmed && canSend && !hasAttachments && <div className="mx-auto mt-1 max-w-[748px] text-right text-[11px] text-[hsl(var(--muted-foreground))]">{queueShortcutLabel()} · 排队消息</div>}
+      {trimmed && canSend && !hasAttachments && <div className="mx-auto mt-1 max-w-[var(--blade-chat-width,780px)] text-right text-[11px] text-[hsl(var(--muted-foreground))]">{queueShortcutLabel()} · 排队消息</div>}
     </div>
   )
 }

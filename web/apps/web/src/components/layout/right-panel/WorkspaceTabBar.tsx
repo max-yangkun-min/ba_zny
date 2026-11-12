@@ -23,7 +23,7 @@ export function WorkspaceTabBar({
     <Tabs
       value={tab}
       onValueChange={setTab}
-      className="workspace-tab-bar flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-3"
+      className="workspace-tab-bar flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-border bg-header-bg px-3"
     >
       <TabsList className="flex min-w-0 items-center gap-1 overflow-x-auto">
         {tabs.map(([id, label]) => {
@@ -36,18 +36,18 @@ export function WorkspaceTabBar({
               key={id}
               value={id}
               className={cn(
-                "workspace-tab-button relative inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border text-xs transition-colors",
+                "workspace-tab-button relative inline-flex h-[30px] shrink-0 items-center justify-center gap-1.5 rounded-[8px] px-2.5 text-[13px] transition-colors",
                 active
-                  ? "border-border bg-background px-3 font-medium text-foreground"
-                  : "w-9 border-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
+                  ? "bg-muted font-medium text-foreground"
+                  : "font-normal text-muted-foreground hover:bg-muted/55 hover:text-foreground",
               )}
               title={label}
               aria-label={label}
             >
-              <Icon size={16} />
-              {active ? <span className="workspace-tab-label">{label}</span> : null}
+              <Icon size={15} />
+              <span className="workspace-tab-label whitespace-nowrap">{label}</span>
               {unreadTabs?.includes(id) ? (
-                <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-foreground" />
+                <span className="ml-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-foreground" />
               ) : null}
             </TabsTrigger>
           )

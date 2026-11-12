@@ -9,7 +9,21 @@ export type { ChatPanelProps } from "./ChatPanel"
 export { CompactionCard } from "./CompactionCard"
 export { ConnectionBanner } from "./ConnectionBanner"
 export { CurrentPlanPanelContent, CurrentPlanPanel } from "./CurrentPlanPanel"
-export { collectDeliveredFiles, DeliveryCard, FileDeliveryCards } from "./FileDeliveryCards"
+export { collectDeliveredFiles, normalizeDeliveredRelPath, DeliveryCard, FileDeliveryCards } from "./FileDeliveryCards"
+export type { DeliveredFileChangeKind, DeliveredFileEntry } from "./FileDeliveryCards"
+export {
+  CHAT_COLUMN_WIDTH_STORAGE_KEY,
+  DEFAULT_CHAT_COLUMN_WIDTH,
+  MIN_CHAT_COLUMN_WIDTH,
+  MAX_CHAT_COLUMN_WIDTH,
+  clampChatColumnWidth,
+  getChatColumnWidth,
+  setChatColumnWidth,
+  resetChatColumnWidth,
+  useChatColumnWidth,
+  useObservedContainerWidth,
+  ChatColumnResizeRails,
+} from "./chat-column-width"
 export { FinalArtifactCards } from "./FinalArtifactCards"
 export { ImageLightbox } from "./ImageLightbox"
 export { LightComposer } from "./LightComposer"

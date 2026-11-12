@@ -10,7 +10,7 @@ import {
 } from "@/agent"
 import { useQueryClient } from "@tanstack/react-query"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
-import { ChevronDown, ChevronRight, Folder, FolderOpen, Loader2, LogIn, LogOut, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
+import { ChevronDown, Folder, FolderOpen, Loader2, LogIn, LogOut, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
 import { queryKeys } from "@/lib/query-keys"
 import { useNavEntries, type ResolvedNavTab } from "@/lib/nav-tabs"
 import { useEffect, useMemo, useState } from "react"
@@ -289,9 +289,9 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
             ) : chatGroups.length ? chatGroups.map((group) => (
               <div key={group.id}>
               <div className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-accent">
-                <button type="button" aria-label={`${expandedTopics.has(group.id) ? "收起" : "展开"}工作空间 ${group.name}`} aria-expanded={expandedTopics.has(group.id)} className="rounded p-1" onClick={() => setExpandedTopics((current) => { const next = new Set(current); if (next.has(group.id)) next.delete(group.id); else next.add(group.id); return next })}><ChevronRight size={14} className={expandedTopics.has(group.id) ? "rotate-90" : ""} /></button>
+                <button type="button" aria-label={`${expandedTopics.has(group.id) ? "收起" : "展开"}工作空间 ${group.name}`} aria-expanded={expandedTopics.has(group.id)} className="rounded p-1 text-foreground/85" onClick={() => setExpandedTopics((current) => { const next = new Set(current); if (next.has(group.id)) next.delete(group.id); else next.add(group.id); return next })}>{expandedTopics.has(group.id) ? <FolderOpen size={15} className="shrink-0" /> : <Folder size={15} className="shrink-0" />}</button>
                 <button type="button" onClick={() => go(`/chat/groups/${group.id}`)} className="flex min-w-0 flex-1 items-center gap-2 py-3 text-left text-[13px] text-foreground">
-                  {expandedTopics.has(group.id) ? <FolderOpen size={14} className="shrink-0" /> : <Folder size={14} className="shrink-0" />}<span className="min-w-0 flex-1 truncate">{group.name}</span><span className="text-[11px] text-muted-foreground">{group.member_count} 人</span>
+                  <span className="min-w-0 flex-1 truncate">{group.name}</span><span className="text-[11px] text-muted-foreground">{group.member_count} 人</span>
                 </button>
                 <button
                   type="button"

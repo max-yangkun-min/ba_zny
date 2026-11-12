@@ -1,10 +1,11 @@
 import type { PreviewTarget } from "@/agent"
 import { useBladeClient, useUiStore } from "@/agent"
 import { Tabs, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
-import { X } from "lucide-react"
-import { Suspense, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react"
+import { Code2, FileSpreadsheet, FileText, Globe, Image as ImageIcon, type LucideIcon, X } from "lucide-react"
+import { type ReactNode, Suspense, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { cn } from "../../lib/utils"
 import { ChunkErrorBoundary } from "../common/ChunkErrorBoundary"
+import { PreviewHeaderToolsContext } from "./preview-header-slot"
 import { AudioPreview } from "./AudioPreview"
 import { CapturePreview } from "./CapturePreview"
 import { CardPreview } from "./CardPreview"
@@ -36,6 +37,22 @@ function isTextArtifact(target: PreviewTarget) {
 
 function getArtifactId(target: PreviewTarget) {
   return target.key ?? target.title ?? target.type
+}
+
+function resolveArtifactIcon(target: PreviewTarget): LucideIcon {
+  if (target.type === "html" || target.type === "resource-html" || target.type === "url") {
+    return Globe
+  }
+  if (target.type === "image") return ImageIcon
+  if (target.type === "excel" || target.type === "csv") return FileSpreadsheet
+  const ext = fileExtension(target.key ?? target.title ?? "")
+  if (["html", "htm"].includes(ext)) return Globe
+  if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext)) return ImageIcon
+  if (["xlsx", "xls", "csv"].includes(ext)) return FileSpreadsheet
+  if (["ts", "tsx", "js", "jsx", "py", "go", "json", "css", "sh", "sql", "yaml", "yml"].includes(ext)) {
+    return Code2
+  }
+  return FileText
 }
 
 export function getHtmlServePath(target: PreviewTarget) {
@@ -134,6 +151,7 @@ function PreviewContentBody({
             filePath={getHtmlServePath(target)}
             fileKey={target.key}
             title={target.title}
+            modeControlledByTabBar={modeControlledByTabBar}
             onOpenApplicationPreview={onOpenApplicationPreview}
           />
         )
@@ -226,13 +244,15 @@ interface Props {
   compactLayout?: boolean
   /** Enables Vite-entry handoff only when this session is a known app-dev project. */
   appDevPreviewSessionId?: string
+  trailingActions?: ReactNode
 }
 
-export function PreviewPanel({ sessionId, artifacts, activeIndex, modeControlledByTabBar, hideTabBar, compactLayout, appDevPreviewSessionId }: Props) {
+export function PreviewPanel({ sessionId, artifacts, activeIndex, modeControlledByTabBar, hideTabBar, compactLayout, appDevPreviewSessionId, trailingActions }: Props) {
   const setActive = useUiStore((s) => s.setActiveArtifact)
   const unreadArtifactKeys = useUiStore((s) => s.previewUnreadArtifactKeys)
   const closeArtifact = useUiStore((s) => s.closeArtifact)
   const [textArtifactStates, setTextArtifactStates] = useState<Record<string, TextArtifactDraftState>>({})
+  const [headerToolsHost, setHeaderToolsHost] = useState<HTMLDivElement | null>(null)
 
   const client = useBladeClient()
   const catalog = useSyncExternalStore(
@@ -333,72 +353,89 @@ export function PreviewPanel({ sessionId, artifacts, activeIndex, modeControlled
     />
   ) : null
 
+  const singleArtifact = artifacts.length === 1
+
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full flex-col bg-background">
       <Tabs
         value={activeIndex >= 0 ? String(activeIndex) : ""}
         onValueChange={(value) => handleActivateArtifact(Number(value))}
         className={cn(
-          "flex items-center overflow-x-auto border-b border-border bg-[hsl(var(--muted))/0.3] pr-1",
+          "flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background px-2.5",
           hideTabBar && "hidden",
         )}
       >
-        {artifacts.length > 0 ? (
-          <TabsList className="flex">
-            {artifacts.map((art, i) => (
-              <div key={`${art.key ?? art.title ?? "tab"}-${i}`} className="group relative flex shrink-0">
-                <TabsTrigger
-                  value={String(i)}
-                  className={cn(
-                    "preview-doc-tab flex cursor-pointer items-center gap-1.5 whitespace-nowrap py-2 pr-[30px] pl-2.5 text-xs font-medium transition-colors",
-                    i === activeIndex
-                      ? "bg-background text-foreground"
-                      : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                  )}
-                >
-                  <span className="min-w-0 max-w-[130px] truncate">{tabTitles[i]}</span>
-                  {unreadArtifactKeys.includes(getArtifactId(art)) ? (
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-foreground" />
-                  ) : null}
-                  {i === activeIndex ? (
-                    <span className="absolute inset-x-0 bottom-0 h-0.5 bg-primary" />
-                  ) : null}
-                </TabsTrigger>
-                <button
-                  type="button"
-                  onClick={() => closeArtifactWithState(i)}
-                  className="preview-doc-tab-close absolute top-1/2 right-2 flex h-4 w-4 shrink-0 -translate-y-1/2 items-center justify-center rounded text-muted-foreground opacity-0 [@media(hover:none)]:opacity-100 transition-colors hover:bg-muted hover:text-foreground focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100"
-                  aria-label="关闭预览"
-                  title="关闭预览"
-                >
-                  <X size={11} />
-                </button>
-              </div>
-            ))}
-          </TabsList>
-        ) : (
-          <div className="px-2.5 py-2 text-xs text-muted-foreground">暂无预览</div>
-        )}
-      </Tabs>
-      <div className="relative min-h-0 flex-1">
-        <div className="h-full overflow-auto">
-          {active ? (
-            <ChunkErrorBoundary label="预览">
-              <Suspense fallback={preview}>
-                {sessionFile && openingOptions.length ? (
-                  <LazyFileOpenerPreview key={`${sessionFile.sessionId}:${sessionFile.path}`} file={sessionFile} options={openingOptions}>
-                    {preview}
-                  </LazyFileOpenerPreview>
-                ) : preview}
-              </Suspense>
-            </ChunkErrorBoundary>
+        <div className="min-w-0 flex-1 overflow-x-auto">
+          {artifacts.length > 0 ? (
+            <TabsList className="flex items-center gap-1">
+              {artifacts.map((art, i) => {
+                const DocIcon = resolveArtifactIcon(art)
+                const isTabActive = i === activeIndex
+                return (
+                  <div key={`${art.key ?? art.title ?? "tab"}-${i}`} className="group relative flex shrink-0">
+                    <TabsTrigger
+                      value={String(i)}
+                      title={tabTitles[i]}
+                      className={cn(
+                        "preview-doc-tab inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[7px] pr-6 pl-2 text-[12.5px] transition-colors",
+                        singleArtifact
+                          ? "font-medium text-foreground hover:bg-muted/60"
+                          : isTabActive
+                            ? "bg-muted font-medium text-foreground"
+                            : "font-normal text-muted-foreground hover:bg-muted/55 hover:text-foreground",
+                      )}
+                    >
+                      <DocIcon size={13.5} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <span className="min-w-0 max-w-[160px] truncate">{tabTitles[i]}</span>
+                      {unreadArtifactKeys.includes(getArtifactId(art)) ? (
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+                      ) : null}
+                    </TabsTrigger>
+                    <button
+                      type="button"
+                      onClick={() => closeArtifactWithState(i)}
+                      className="preview-doc-tab-close absolute top-1/2 right-1 flex h-[18px] w-[18px] shrink-0 -translate-y-1/2 items-center justify-center rounded-[5px] text-muted-foreground opacity-0 [@media(hover:none)]:opacity-100 transition-colors hover:bg-foreground/10 hover:text-foreground focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100"
+                      aria-label="关闭预览"
+                      title="关闭预览"
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                )
+              })}
+            </TabsList>
           ) : (
-            <div className="flex h-full items-center justify-center px-6 text-sm text-muted-foreground">
-              <p>暂无预览</p>
-            </div>
+            <div className="px-1.5 text-xs text-muted-foreground">暂无预览</div>
           )}
         </div>
-      </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <div ref={setHeaderToolsHost} className="flex shrink-0 items-center gap-0.5 empty:hidden" />
+          {trailingActions ? (
+            <div className="flex shrink-0 items-center gap-0.5">{trailingActions}</div>
+          ) : null}
+        </div>
+      </Tabs>
+      <PreviewHeaderToolsContext.Provider value={hideTabBar ? null : headerToolsHost}>
+        <div className="relative min-h-0 flex-1">
+          <div className="h-full overflow-auto">
+            {active ? (
+              <ChunkErrorBoundary label="预览">
+                <Suspense fallback={preview}>
+                  {sessionFile && openingOptions.length ? (
+                    <LazyFileOpenerPreview key={`${sessionFile.sessionId}:${sessionFile.path}`} file={sessionFile} options={openingOptions}>
+                      {preview}
+                    </LazyFileOpenerPreview>
+                  ) : preview}
+                </Suspense>
+              </ChunkErrorBoundary>
+            ) : (
+              <div className="flex h-full items-center justify-center px-6 text-sm text-muted-foreground">
+                <p>暂无预览</p>
+              </div>
+            )}
+          </div>
+        </div>
+      </PreviewHeaderToolsContext.Provider>
     </div>
   )
 }

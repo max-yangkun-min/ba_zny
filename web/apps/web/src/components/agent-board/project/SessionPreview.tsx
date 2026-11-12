@@ -13,6 +13,7 @@ import type { AgentBoardProject, AgentBoardSession, BoardTask } from "@/componen
 import { CenterPanel } from "@/components/layout/CenterPanel"
 import { SessionActionDialogs } from "@/components/layout/SessionActionDialogs"
 import { SessionSettingsMenu } from "@/components/session/SessionSettingsMenu"
+import { SessionTrajectorySwitcher } from "@/components/session/SessionTrajectorySwitcher"
 import { prependProjectContextToMessage } from "@/lib/project-message-context"
 import { Check, LayoutGrid, Pencil, X } from "lucide-react"
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
@@ -230,7 +231,8 @@ export function SessionPreview({
             </div>
           ) : null}
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
+          <SessionTrajectorySwitcher sessionId={sessionId} />
           {isOwnedByMe && sessionInfo ? (
             <SessionSettingsMenu session={sessionInfo} side="bottom" />
           ) : null}

@@ -23,7 +23,6 @@ import {
 import { useRuntimeFeaturesStore, type NavTabSetting } from "@/agent"
 import { useNavStoreGroupPreference } from "@/agent/hooks/use-nav-store-group"
 import { resolveAppUrl } from "@/lib/published-apps"
-import { useRenderModeStore } from "@/stores/render-mode-store"
 
 export type NavTabOpenMode = "panel" | "window"
 
@@ -275,11 +274,7 @@ export function resolveNavTabs(
 function useNavTabs(): ResolvedNavTab[] {
   const configured = useRuntimeFeaturesStore((state) => state.navTabs)
   const hubEnabled = useRuntimeFeaturesStore((state) => state.hubEnabled)
-  const lite = useRenderModeStore((state) => state.renderMode === "lite")
-  return useMemo(
-    () => (lite ? [] : resolveNavTabs(configured, { hubEnabled })),
-    [configured, hubEnabled, lite],
-  )
+  return useMemo(() => resolveNavTabs(configured, { hubEnabled }), [configured, hubEnabled])
 }
 
 /** The profile supplies ordering, including fixed administrator links and the

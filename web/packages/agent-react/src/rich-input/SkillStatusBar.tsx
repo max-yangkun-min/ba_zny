@@ -1,7 +1,7 @@
 import type { ConnectionStatus } from "@blade-hq/agent-client/internal"
 import { type ReactNode, useMemo } from "react"
 import { skillDisplayName } from "../chat/lib/skill-name"
-import { useChatRenderMode } from "../chat/runtime/environment"
+import { useChatEnvironment, useChatRenderMode } from "../chat/runtime/environment"
 import { cn } from "../lib/utils"
 import { visibleSkills } from "../chat/lib/skill-visibility"
 import { tokenPressureOf } from "./lib/token-pressure"
@@ -106,7 +106,9 @@ export function SkillStatusBar({
 }) {
   const { data: skillStatsData, error, loading } = useSkillStats(sessionId)
   const skillStats = skillStatsData ?? EMPTY_SKILL_STATS
-  const mode = useChatRenderMode()
+  const chatEnvironment = useChatEnvironment()
+  const renderMode = useChatRenderMode()
+  const mode = chatEnvironment.includeBuiltinSkills ? "developer" : renderMode
   const { data: allSessionSkills = NO_SKILLS, loading: skillsLoading, error: skillsFailure } = useSessionSkills(sessionId)
   const skillsError = Boolean(skillsFailure)
   const sessionSkills = visibleSkills(allSessionSkills, mode)

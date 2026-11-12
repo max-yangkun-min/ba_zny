@@ -195,8 +195,11 @@ describe("AssistantTurnBlock AskUserQuestion", () => {
 })
 
 describe("AssistantTurnBlock 文件交付卡片", () => {
-  it("流式生成和历史加载时都不展示文件交付卡片", () => {
+  it("流式生成中不展示文件交付卡片，回合完成后与历史加载一致展示", () => {
     expect(renderFileWrite(true)).not.toContain("file-delivery-card")
-    expect(renderFileWrite(false)).not.toContain("file-delivery-card")
+    const completedHtml = renderFileWrite(false)
+    expect(completedHtml).toContain("file-delivery-card")
+    expect(completedHtml).toContain("report.md")
+    expect(completedHtml).toContain("新建")
   })
 })

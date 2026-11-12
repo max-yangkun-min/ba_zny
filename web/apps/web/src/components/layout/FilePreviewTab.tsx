@@ -1,5 +1,5 @@
 import { useUiStore } from "@/agent"
-import { FolderTree, Monitor, Pin } from "lucide-react"
+import { Folder, FolderOpen, FolderTree, Monitor, Pin } from "lucide-react"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import {
   ResizablePanel,
@@ -97,37 +97,18 @@ export function FilePreviewTab({
     setTreePinned(false)
   }, [])
 
-  const previewPane = (
-    <div className="flex h-full min-h-0 min-w-0 flex-col">
-      {artifacts.length > 0 ? (
-        <PreviewPanel
-          sessionId={sessionId}
-          artifacts={artifacts}
-          activeIndex={activeIndex}
-          modeControlledByTabBar={modeControlledByTabBar}
-          compactLayout={compactLayout}
-          appDevPreviewSessionId={appDevPreviewSessionId}
-        />
-      ) : (
-        <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
-          请选择文件树中的文件以打开文件。
-        </div>
-      )}
-    </div>
-  )
-
   const fileTreePane = (
     <div className="flex h-full min-h-0 flex-col bg-card">
-      <div className="flex shrink-0 items-center justify-between border-b border-[hsl(var(--border-light,var(--border)))] px-3 py-1.5">
-        <div className="file-location-tabs flex min-w-0 flex-1 items-center gap-0.5 rounded-lg bg-muted/60 p-0.5 text-[11px] font-medium">
+      <div className="flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-border/70 px-2.5">
+        <div className="file-location-tabs flex min-w-0 flex-1 items-center gap-0.5 rounded-[8px] bg-muted/65 p-0.5 text-[11.5px] font-medium">
           <button
             type="button"
             onClick={() => setBrowseLocation("workspace")}
             aria-pressed={browseLocation === "workspace"}
-            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border px-2 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+            className={`inline-flex h-6 flex-1 items-center justify-center gap-1.5 rounded-[6px] px-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
               browseLocation === "workspace"
-                ? "border-primary/30 bg-primary/10 font-semibold text-primary"
-                : "border-transparent text-muted-foreground hover:text-foreground"
+                ? "bg-background font-medium text-foreground shadow-2xs"
+                : "text-muted-foreground hover:text-foreground"
             }`}
           >
             <FolderTree size={12} />
@@ -137,10 +118,10 @@ export function FilePreviewTab({
             type="button"
             onClick={() => setBrowseLocation("home")}
             aria-pressed={browseLocation === "home"}
-            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border px-2 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+            className={`inline-flex h-6 flex-1 items-center justify-center gap-1.5 rounded-[6px] px-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
               browseLocation === "home"
-                ? "border-primary/30 bg-primary/10 font-semibold text-primary"
-                : "border-transparent text-muted-foreground hover:text-foreground"
+                ? "bg-background font-medium text-foreground shadow-2xs"
+                : "text-muted-foreground hover:text-foreground"
             }`}
           >
             <Monitor size={12} />
@@ -151,27 +132,27 @@ export function FilePreviewTab({
           <button
             type="button"
             onClick={unpinTree}
-            className="grid h-6 w-6 place-items-center rounded-md text-primary transition-colors hover:bg-primary/10"
+            className="grid h-7 w-7 place-items-center rounded-[7px] text-primary transition-colors hover:bg-primary/10"
             title="已固定，点击改为自动弹出"
             aria-pressed="true"
           >
-            <Pin size={14} className="fill-current" />
+            <Pin size={13.5} className="fill-current" />
           </button>
         ) : (
           <button
             type="button"
             onClick={pinTree}
-            className="grid h-6 w-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="grid h-7 w-7 place-items-center rounded-[7px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             title="固定到右侧"
             aria-pressed="false"
           >
-            <Pin size={14} />
+            <Pin size={13.5} />
           </button>
         )}
       </div>
       <label
         htmlFor={autoOpenSwitchId}
-        className="flex shrink-0 cursor-pointer items-center justify-between gap-2 border-b border-border px-3 py-2 text-[11px] text-muted-foreground"
+        className="flex shrink-0 cursor-pointer items-center justify-between gap-2 border-b border-border/70 px-3 py-1.5 text-[11px] text-muted-foreground"
         title="在文件区内自动打开智能体更新的文件；切到其他页面时仅提示有更新"
       >
         <span>自动打开文件</span>
@@ -193,6 +174,62 @@ export function FilePreviewTab({
         expandedDirs={currentExpandedDirs}
         onExpandedDirsChange={setCurrentExpandedDirs}
       />
+    </div>
+  )
+
+  const navigatorToggle = !treePinned ? (
+    <Popover open={treeOpen} onOpenChange={handleTreeOpenChange}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          onPointerEnter={compactLayout ? undefined : openTree}
+          onPointerLeave={compactLayout ? undefined : scheduleCloseTree}
+          onFocus={compactLayout ? undefined : openTree}
+          className={`grid h-7 w-7 place-items-center rounded-[7px] transition-colors ${
+            treeOpen
+              ? "bg-muted text-foreground"
+              : "text-muted-foreground hover:bg-muted hover:text-foreground"
+          }`}
+          title="打开文件列表"
+          aria-label="打开文件列表"
+          aria-expanded={treeOpen}
+        >
+          {treeOpen ? <FolderOpen size={14.5} aria-hidden="true" /> : <Folder size={14.5} aria-hidden="true" />}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        side="bottom"
+        align="end"
+        sideOffset={6}
+        collisionPadding={12}
+        onPointerEnter={compactLayout ? undefined : openTree}
+        onPointerLeave={compactLayout ? undefined : scheduleCloseTree}
+        onOpenAutoFocus={(event) => event.preventDefault()}
+        onCloseAutoFocus={(event) => event.preventDefault()}
+        className="h-[min(640px,calc(100vh-140px))] w-[340px] max-w-[calc(100vw-48px)] gap-0 overflow-hidden p-0"
+      >
+        {fileTreePane}
+      </PopoverContent>
+    </Popover>
+  ) : null
+
+  const previewPane = (
+    <div className="flex h-full min-h-0 min-w-0 flex-col">
+      {artifacts.length > 0 ? (
+        <PreviewPanel
+          sessionId={sessionId}
+          artifacts={artifacts}
+          activeIndex={activeIndex}
+          modeControlledByTabBar={modeControlledByTabBar}
+          compactLayout={compactLayout}
+          appDevPreviewSessionId={appDevPreviewSessionId}
+          trailingActions={navigatorToggle}
+        />
+      ) : (
+        <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
+          请选择文件树中的文件以打开文件。
+        </div>
+      )}
     </div>
   )
 
@@ -226,49 +263,5 @@ export function FilePreviewTab({
     )
   }
 
-  return (
-    <div className="relative flex h-full min-h-0">
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{previewPane}</div>
-
-      <Popover open={treeOpen} onOpenChange={handleTreeOpenChange}>
-        <div
-          className={`pointer-events-none absolute right-0 top-0 z-[4] flex items-start justify-center bg-transparent ${
-            compactLayout ? "h-10 w-10 p-1" : "bottom-0 w-8"
-          }`}
-        >
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              onPointerEnter={compactLayout ? undefined : openTree}
-              onPointerLeave={compactLayout ? undefined : scheduleCloseTree}
-              onFocus={compactLayout ? undefined : openTree}
-              className={
-                compactLayout
-                  ? "pointer-events-auto grid h-8 w-8 place-items-center rounded-lg border border-border bg-card text-muted-foreground transition-colors hover:text-foreground"
-                  : "pointer-events-auto mt-[68px] flex min-h-[72px] w-8 items-center justify-center rounded-l-lg border border-r-0 border-border bg-card text-[11px] font-medium text-muted-foreground shadow-[-8px_8px_24px_rgba(15,23,42,.08)] transition-colors hover:bg-card hover:text-foreground"
-              }
-              style={compactLayout ? undefined : { writingMode: "vertical-rl", letterSpacing: "0.08em" }}
-              title={compactLayout ? "打开文件列表" : "文件"}
-              aria-label={compactLayout ? "打开文件列表" : undefined}
-            >
-              {compactLayout ? <FolderTree size={14} /> : "文件"}
-            </button>
-          </PopoverTrigger>
-        </div>
-        <PopoverContent
-          side="left"
-          align="start"
-          sideOffset={8}
-          collisionPadding={12}
-          onPointerEnter={compactLayout ? undefined : openTree}
-          onPointerLeave={compactLayout ? undefined : scheduleCloseTree}
-          onOpenAutoFocus={(event) => event.preventDefault()}
-          onCloseAutoFocus={(event) => event.preventDefault()}
-          className="h-[min(640px,calc(100vh-140px))] w-[360px] max-w-[calc(100vw-48px)] gap-0 overflow-hidden p-0"
-        >
-          {fileTreePane}
-        </PopoverContent>
-      </Popover>
-    </div>
-  )
+  return <div className="flex h-full min-h-0 min-w-0 flex-col">{previewPane}</div>
 }

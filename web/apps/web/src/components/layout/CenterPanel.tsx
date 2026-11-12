@@ -11,13 +11,11 @@ import {
 import { ChatView } from "@/agent/chat-host/ChatView"
 import type { ChatViewClassNames } from "@blade-hq/agent-react/internal"
 import { MessageSquare } from "lucide-react"
-import { type ReactNode, useState } from "react"
+import type { ReactNode } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 import type { RenderMode } from "@/stores/render-mode-store"
-import { SessionRewindPopover } from "../session/SessionRewindPopover"
 import { SessionTaskCreateHost } from "./SessionTaskCreateHost"
-import { SessionStatsSlot } from "../chat/SessionStatsSlot"
 
 interface CenterPanelProps {
   renderAttachments?: () => ReactNode
@@ -62,10 +60,6 @@ export function CenterPanel({
   )
   const isStreaming = useSessionState(activeSessionId, (s) => s.isStreaming)
   const [, navigate] = useLocation()
-
-  const [rewind, setRewind] = useState<{ sessionId: string; anchorRect: DOMRect | null } | null>(
-    null,
-  )
   const canRewind =
     !onDoubleEscape && !isSkillEditorSession(activeSession) && activeSession?.viewer_role !== "viewer"
 
@@ -119,7 +113,12 @@ export function CenterPanel({
         onDoubleEscape={
           onDoubleEscape
           ?? (canRewind
-            ? (anchorRect) => setRewind({ sessionId: activeSessionId, anchorRect })
+            ? (anchorRect) =>
+                window.dispatchEvent(
+                  new CustomEvent("blade:session-action", {
+                    detail: { commandId: "rewind_session", sessionId: activeSessionId, anchorRect },
+                  }),
+                )
             : undefined)
         }
         composerHint={composerHint}
@@ -129,11 +128,6 @@ export function CenterPanel({
         initialDraft={initialDraft}
         initialDraftKey={initialDraftKey}
         renderMode={renderMode}
-        renderComposerStats={
-          activeSessionId
-            ? (statsSessionId) => <SessionStatsSlot sessionId={statsSessionId} />
-            : undefined
-        }
         classNames={chatClassNames}
         components={emptyState ? { EmptyState: () => <>{emptyState}</> } : undefined}
         onOpenSkills={() => navigate("/skills")}
@@ -172,13 +166,6 @@ export function CenterPanel({
           )
         }}
       />
-      {rewind?.sessionId === activeSessionId ? (
-        <SessionRewindPopover
-          sessionId={rewind.sessionId}
-          anchorRect={rewind.anchorRect}
-          onClose={() => setRewind(null)}
-        />
-      ) : null}
     </div>
   )
 }

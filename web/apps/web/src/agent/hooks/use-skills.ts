@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react"
-import { useRenderModeStore } from "../../stores/render-mode-store"
+import { resolveSkillVisibilityMode, useRenderModeStore } from "../../stores/render-mode-store"
 import { visibleSkillIds, visibleSkills } from "@blade-hq/agent-react/internal"
 import { useQuery } from "@tanstack/react-query"
 import { listSkills } from "../api/skills"
@@ -8,7 +8,7 @@ import type { SkillSummary } from "../schemas/skill"
 const EMPTY_SKILLS: SkillSummary[] = []
 
 export function useSkills() {
-  const mode = useRenderModeStore((state) => state.renderMode)
+  const mode = useRenderModeStore(resolveSkillVisibilityMode)
   const {
     data = EMPTY_SKILLS,
     isLoading: loading,
@@ -27,7 +27,7 @@ function useSkillCatalog() {
 }
 
 export function useSkillIdFilter() {
-  const mode = useRenderModeStore((state) => state.renderMode)
+  const mode = useRenderModeStore(resolveSkillVisibilityMode)
   const { data } = useSkillCatalog()
   return useCallback((ids: readonly string[]) => visibleSkillIds(ids, data, mode), [data, mode])
 }
