@@ -15,7 +15,6 @@ from fastapi.testclient import TestClient
 
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import (
-    get_background_sessions,
     get_engine,
     get_user_db,
 )
@@ -30,6 +29,23 @@ from auth_test_utils import get_current_auth_harness
 
 
 pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
+@pytest.fixture(autouse=True)
+def idle_runner(monkeypatch):
+    """Report every session as idle unless a test overrides it.
+
+    The app-cli guard now asks the runner whether the session is executing, so
+    these route tests need a runner that answers. Overriding it here keeps each
+    test focused on the app-cli behaviour under test.
+    """
+
+    from blade_agent.host._engine_runtime import EngineRuntimeMixin
+
+    async def idle(_self, _session_id: str) -> bool:
+        return False
+
+    monkeypatch.setattr(EngineRuntimeMixin, "has_running_chat", idle)
 
 
 def _auth(user_id: str = "u1") -> dict[str, str]:
@@ -157,14 +173,15 @@ def test_app_cli_identical_upload_reuses_complete_installation(
         client.post(path, headers=_auth("u2"), data=payload, files=files).status_code
         == 403
     )
-    get_background_sessions()[session_id] = SimpleNamespace(done=lambda: False)
-    try:
-        assert (
-            client.post(path, headers=headers, data=payload, files=files).status_code
-            == 409
-        )
-    finally:
-        get_background_sessions().pop(session_id, None)
+    from blade_agent.host._engine_runtime import EngineRuntimeMixin
+
+    async def busy(_self, _session_id: str) -> bool:
+        return True
+
+    monkeypatch.setattr(EngineRuntimeMixin, "has_running_chat", busy)
+    assert (
+        client.post(path, headers=headers, data=payload, files=files).status_code == 409
+    )
 
 
 @pytest.mark.parametrize("changed", ["asset", "launcher", "source_name"])
@@ -493,30 +510,43 @@ def test_app_cli_pruning_tolerates_malformed_obsolete_generation(
 def test_app_cli_update_rejects_active_chat(
     tmp_path: Path,
     allow_app_cli_command: None,
+    monkeypatch,
 ) -> None:
+    # The chat-running guard reads the runner now; the process-local task map it
+    # used to consult is never written to, so it could not report a live chat.
     client = _make_client(tmp_path)
     session_id, _sandbox = _create_session()
-    active = SimpleNamespace(done=lambda: False)
-    get_background_sessions()[session_id] = active  # type: ignore[assignment]
-    try:
-        response = client.post(
-            f"/api/sessions/{session_id}/app-cli",
-            headers=_auth(),
-            data={"command": "library", "runtime": "python"},
-            files={"file": ("library.py", b"print('no')\n")},
-        )
-    finally:
-        get_background_sessions().pop(session_id, None)
+    engine = app_cli_routes.get_engine()
+
+    async def running(_session_id: str) -> bool:
+        return True
+
+    monkeypatch.setattr(engine, "has_running_chat", running)
+    response = client.post(
+        f"/api/sessions/{session_id}/app-cli",
+        headers=_auth(),
+        data={"command": "library", "runtime": "python"},
+        files={"file": ("library.py", b"print('no')\n")},
+    )
 
     assert response.status_code == 409
     assert "active chat" in response.json()["detail"]
 
 
 @pytest.mark.asyncio
-async def test_app_cli_update_rejects_running_background_command() -> None:
-    get_background_sessions().pop("session", None)
+async def test_app_cli_update_rejects_running_background_command(monkeypatch) -> None:
+    # Background tasks live with the runner, so the check must ask it rather than
+    # the Python-side registry, which the Go runner never populates.
+    class Adapter:
+        async def background(self, operation, payload):
+            assert operation == "list"
+            assert payload == {"session_id": "session", "user_id": "u1"}
+            return {"tasks": [{"id": "bg1", "status": "running"}]}
+
+    monkeypatch.setattr(app_cli_routes, "get_runner_adapter", lambda: Adapter())
     engine = SimpleNamespace(
-        _execution_runtime=SimpleNamespace(has_running_backgrounds=lambda _session_id: True)
+        has_running_chat=_async_false,
+        get_session=lambda _session_id: SimpleNamespace(user_id="u1"),
     )
 
     with pytest.raises(HTTPException, match="background commands") as caught:
@@ -526,17 +556,39 @@ async def test_app_cli_update_rejects_running_background_command() -> None:
 
 
 @pytest.mark.asyncio
-async def test_app_cli_update_rejects_engine_chat_outside_socket_handler() -> None:
-    get_background_sessions().pop("session", None)
+async def test_app_cli_update_allows_finished_background_command(monkeypatch) -> None:
+    class Adapter:
+        async def background(self, _operation, _payload):
+            return {"tasks": [{"id": "bg1", "status": "completed"}]}
+
+    monkeypatch.setattr(app_cli_routes, "get_runner_adapter", lambda: Adapter())
     engine = SimpleNamespace(
-        _has_running_chat=lambda _session_id: True,
-        _execution_runtime=SimpleNamespace(has_running_backgrounds=lambda _session_id: False),
+        has_running_chat=_async_false,
+        get_session=lambda _session_id: SimpleNamespace(user_id="u1"),
     )
+    monkeypatch.setattr(
+        app_cli_routes, "referenced_app_cli_generations", lambda *_args: []
+    )
+
+    await app_cli_routes._ensure_cli_update_is_idle(engine, "session")
+
+
+@pytest.mark.asyncio
+async def test_app_cli_update_rejects_engine_chat_outside_socket_handler() -> None:
+    engine = SimpleNamespace(has_running_chat=_async_true)
 
     with pytest.raises(HTTPException, match="active chat") as caught:
         await app_cli_routes._ensure_cli_update_is_idle(engine, "session")
 
     assert caught.value.status_code == 409
+
+
+async def _async_true(_session_id: str) -> bool:
+    return True
+
+
+async def _async_false(_session_id: str) -> bool:
+    return False
 
 
 def test_app_cli_route_rejects_platform_command(tmp_path: Path) -> None:

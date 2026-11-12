@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import inspect
 import json
 import logging
 import os
@@ -25,9 +24,9 @@ from pydantic import BaseModel
 from blade_agent.host.runner_reads import runner_read_scope
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
-    get_background_sessions,
     get_current_auth,
     get_engine,
+    get_runner_adapter,
 )
 from blade_agent.server.routes.sessions_helpers import _get_owned_session
 
@@ -753,24 +752,53 @@ def clear_app_context(
         pass
 
 
+async def _has_running_background_commands(engine: Any, session_id: str) -> bool:
+    """Whether the session has background commands still running.
+
+    The runner owns background tasks and stores them under the session's sandbox,
+    so the answer has to come from it. The Python-side registry this used to read
+    is only fed by ExecutionRuntime.start_background, which the Go runner never
+    calls, so it always reported none.
+    """
+    try:
+        result = await get_runner_adapter().background(
+            "list",
+            {
+                "session_id": session_id,
+                "user_id": await _session_owner_id(engine, session_id),
+            },
+        )
+    except Exception:  # noqa: BLE001 - an unreachable runner must not block the update path
+        log.warning("background list failed for %s", session_id, exc_info=True)
+        return False
+    tasks = result.get("tasks") if isinstance(result, dict) else None
+    if not isinstance(tasks, list):
+        return False
+    return any(
+        isinstance(task, dict)
+        and str(task.get("status") or "") in {"starting", "running", "cancelling"}
+        for task in tasks
+    )
+
+
+async def _session_owner_id(engine: Any, session_id: str) -> str:
+    session = await asyncio.to_thread(engine.get_session, session_id)
+    return str(getattr(session, "user_id", "") or "")
+
+
 async def _ensure_cli_update_is_idle(engine: Any, session_id: str) -> None:
     await reconcile_app_background_refs(engine, session_id)
-    engine_chat_running = getattr(engine, "_has_running_chat", None)
-    if callable(engine_chat_running) and engine_chat_running(session_id):
+    # Ask the runner, not the local session index. The agent loop runs in Go, so
+    # the index's session.status is not maintained and would report an executing
+    # session as idle, silently allowing the CLI to be swapped underneath it.
+    has_running_chat = getattr(engine, "has_running_chat", None)
+    if callable(has_running_chat) and await has_running_chat(session_id):
         raise HTTPException(409, "Application CLI cannot be updated during an active chat")
-    task = get_background_sessions().get(session_id)
-    if task is not None and not task.done():
-        raise HTTPException(409, "Application CLI cannot be updated during an active chat")
-    checker = getattr(engine._execution_runtime, "has_running_backgrounds", None)
-    if callable(checker):
-        result = checker(session_id)
-        if inspect.isawaitable(result):
-            result = await result
-        if result:
-            raise HTTPException(
-                409,
-                "Application CLI cannot be updated while background commands are running",
-            )
+    if await _has_running_background_commands(engine, session_id):
+        raise HTTPException(
+            409,
+            "Application CLI cannot be updated while background commands are running",
+        )
     if await asyncio.to_thread(referenced_app_cli_generations, engine, session_id):
         raise HTTPException(
             409,
