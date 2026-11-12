@@ -76,7 +76,7 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
   const live = useRef(false)
   const inFlight = useRef(false)
   const initialized = useRef(false)
-  const flow = useRef<{ enable: boolean; capabilities: string[]; focus: string[] } | null>(null)
+  const flow = useRef<{ enable: boolean; capabilities: string[]; focus: string[]; bootstrap?: boolean } | null>(null)
   const linking = useRef(false)
   const newConnection = useRef(false)
 
@@ -96,7 +96,7 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
     }
     // Before registration the robot set only bootstraps the official flow.
     // SW owns the recommended selection prepared during first activation.
-    if (flow.current && newConnection.current && value.selected_capabilities !== undefined) {
+    if (flow.current && (newConnection.current || flow.current.bootstrap) && value.selected_capabilities !== undefined) {
       flow.current.capabilities = value.selected_capabilities
     }
     if (!initialized.current) {
@@ -104,7 +104,7 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
       setSelected(value.app_id ? value.selected_capabilities ?? [] : defaultCapabilities(value.capabilities ?? []))
       if (!activationKnown) newConnection.current = !value.app_id
       linking.current = value.phase === "app"
-      if (["app", "user", "permissions"].includes(value.phase) && value.authorization_url || value.current_step?.state === "verifying" && value.current_step.action === "poll") flow.current = { enable: newConnection.current || value.enabled !== false, capabilities: value.selected_capabilities ?? [], focus: value.selected_capabilities ?? [] }
+      if (["app", "user", "permissions"].includes(value.phase) && value.authorization_url || value.current_step?.state === "verifying" && value.current_step.action === "poll") flow.current = { enable: newConnection.current || value.enabled !== false, capabilities: value.selected_capabilities ?? [], focus: value.selected_capabilities ?? [], bootstrap: !value.app_id || newConnection.current }
       if (!flow.current && matchesRequestedAuthorization(value) && value.app_id && value.authorization_result && value.authorization_result.status!=="complete" && value.authorization_result.capabilities.length) {const focus=value.authorization_result.capabilities;flow.current={enable:newConnection.current || value.enabled!==false,capabilities:[...new Set([...(value.selected_capabilities??[]),...focus])],focus}}
       if (!value.app_id) setPage("select")
     }
@@ -177,7 +177,7 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
     // Complete selections replace the enabled set only at finish. A focused
     // repair preserves every other selected capability, including pending ones.
     const target = [...new Set([...(view?.app_id ? view.selected_capabilities ?? [] : []), ...focus])]
-    if (!view?.app_id) { linking.current = false; flow.current = { enable: true, capabilities: target, focus }; void run("authorize", { capabilities: focus }); return }
+    if (!view?.app_id) { linking.current = false; flow.current = { enable: true, capabilities: target, focus, bootstrap: true }; void run("authorize", { capabilities: focus }); return }
     flow.current = { enable: newConnection.current || view.enabled !== false, capabilities: target, focus: [...focus] }
     void run("authorize", { capabilities: focus })
   }

@@ -750,3 +750,35 @@ it.each([false, true])("finishes the initial recommended selection returned by S
   expect(current.selected_capabilities).toEqual(recommendedIDs)
   expect(current.subscription_state).toBe("enabled")
 })
+
+it("preserves SW's recommended personal capabilities even when an unassociated connection reports activation_pending=false", async () => {
+  const personal = [
+    capability("user_search", "搜索本人消息", { identity: "user" }),
+    capability("user_read_p2p", "读取本人私聊", { identity: "user" }),
+    capability("user_read_group", "读取本人群聊", { identity: "user" }),
+  ]
+  const robotIDs = [bot.id, receive.id]
+  const recommendedIDs = [...robotIDs, ...personal.map(item => item.id)]
+  let current = disconnected({ connection_id: "abandoned-connection", app_id: "", activation_pending: false, capabilities: [bot, receive, ...personal], selected_capabilities: recommendedIDs })
+  const perform = vi.fn(async (action: ConnectorAuthorizationAction, options?: ConnectorAuthorizationOptions) => {
+    if (action === "authorize") current = disconnected({
+      connection_id: "abandoned-connection", app_id: "", phase: "app", activation_pending: false,
+      capabilities: [bot, receive], selected_capabilities: recommendedIDs,
+      authorization_url: "https://open.feishu.cn/page/cli?user_code=abandoned-resume",
+    })
+    if (action === "poll") current = view({
+      connection_id: "abandoned-connection", activation_pending: false, enabled: false,
+      capabilities: [bot, receive, ...personal], selected_capabilities: recommendedIDs, user_authorized: true,
+    })
+    if (action === "finish") current = { ...current, activation_pending: false, enabled: options?.enable, selected_capabilities: options?.capabilities }
+    if (action === "bind") current = { ...current, subscription_state: "enabled" }
+    return current
+  })
+  render(<DeviceConnection read={async () => current} act={perform} onChanged={async () => {}} bindDelivery />)
+  await open("连接飞书")
+  await screen.findByTitle("飞书授权二维码")
+  expect(perform.mock.calls[0]).toEqual(["authorize", { capabilities: robotIDs }])
+  await open("我已完成授权")
+  expect(perform).toHaveBeenCalledWith("finish", { capabilities: recommendedIDs, enable: false })
+  expect(current.selected_capabilities).toEqual(recommendedIDs)
+})

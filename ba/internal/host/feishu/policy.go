@@ -102,6 +102,12 @@ func (b *policy) Authorize(ctx context.Context, id pluginconfig.Identity, digest
 		}
 		return current.LocalView(result), nil
 	}
+	if (a.Action == "app" || a.Action == "authorize") && !s.Enabled && s.AppID == "" {
+		if appID, _ := result["app_id"].(string); appID == "" && result["connected"] != true && result["error"] == nil {
+			// Resuming an abandoned connection_id that has never bound an app is still initial activation.
+			s.ActivationPending = true
+		}
+	}
 	s.UpdatePublicBinding(result)
 	b.UpdateCatalog(s, result)
 	if a.Action == "finish" {

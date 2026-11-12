@@ -224,3 +224,52 @@ func TestNewConnectionReusingAppStillStartsPendingAnd404ClearsIt(t *testing.T) {
 		t.Fatal(state, err)
 	}
 }
+
+func TestResumingAbandonedUnboundConnectionStartsPendingActivation(t *testing.T) {
+	b, id := setup(t)
+	ctx := context.Background()
+	fakeSW(t, b, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"connection_id":"sw-abandoned","app_id":"","connected":false,"phase":"app","authorization_url":"https://open.feishu.cn/page/cli?user_code=first","selected_capabilities":["bot_send","user_search","user_read_group"]}`))
+	})
+	if _, err := b.Authorize(ctx, id, "auth:digest", "sk-blade-v3-alice", Action{Action: "authorize"}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an abandoned pre-activation binding whose pending flag was cleared or absent before app association.
+	connection, state, err := b.Read(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.ActivationPending = false
+	state.Enabled = false
+	state.AppID = ""
+	if err := b.Save(ctx, id, connection, state, ""); err != nil {
+		t.Fatal(err)
+	}
+	view, err := b.Authorize(ctx, id, "auth:digest", "", Action{Action: "authorize", Capabilities: []string{"bot_send"}})
+	if err != nil || view["activation_pending"] != true || view["enabled"] != false {
+		t.Fatal(view, err)
+	}
+	fakeSW(t, b, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"connection_id":"sw-abandoned","app_id":"cli_bound","connected":true,"phase":"ready","selected_capabilities":["bot_send","user_search","user_read_group"]}`))
+	})
+	polled, err := b.Authorize(ctx, id, "auth:digest", "", Action{Action: "poll"})
+	if err != nil || polled["activation_pending"] != true {
+		t.Fatal(polled, err)
+	}
+	finished, err := b.Authorize(ctx, id, "auth:digest", "", Action{Action: "finish"})
+	if err != nil || finished["activation_pending"] != false || finished["enabled"] != true {
+		t.Fatal(finished, err)
+	}
+	_, state, err = b.Read(ctx, id)
+	if err != nil || state.ActivationPending || !state.Enabled || state.AppID != "cli_bound" || len(state.Capabilities) != 3 {
+		t.Fatal(state, err)
+	}
+	// Once bound and disabled, supplementary authorize must not re-arm initial activation.
+	if err := b.Disconnect(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	supplement, err := b.Authorize(ctx, id, "auth:digest", "", Action{Action: "authorize", Capabilities: []string{"user_search"}})
+	if err != nil || supplement["activation_pending"] != false || supplement["enabled"] != false {
+		t.Fatal(supplement, err)
+	}
+}
