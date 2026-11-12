@@ -1114,6 +1114,20 @@ BA 默认提供内置定时任务。应用自行管理定时安排时，可在�
 
 `ProfileResource` 与 `PacksResource` 分别提供上述清单和包操作；`PackProfile`、`ProfileComponent` 描述最终界面，`PackManifest`、`PackLayoutOperation` 和 `InstalledPack` 描述保存/安装的数据形状。完整字段见同目录生成的 `public-api.md` 与 `src/resources/profile.ts`。
 
+
+### 沙盒浏览器能力策略
+
+`BrowserCapability` 区分管理员允许使用浏览器与 Chrome 当前是否运行。`getBrowserCapability(client, sessionId)` 仅读取 BSS 的最终策略，不创建或唤醒沙盒；`enabled=false` 时应隐藏浏览器入口、卸载活动面板并停止健康/标签查询及画面重连。
+
+```ts
+import { getBrowserCapability, BrowserDisabledError, isBrowserDisabledError, BROWSER_DISABLED_CODE } from "@blade-hq/agent-client"
+
+const capability = await getBrowserCapability(client, sessionId)
+if (!capability.enabled) throw new BrowserDisabledError(capability.source)
+```
+
+`BrowserDisabledError.code` 为 `BROWSER_DISABLED_CODE`（`BROWSER_DISABLED`），`retryable=false`。`isBrowserDisabledError(error)` 也识别 BA 透传的终端禁用消息；它不是登录失败，不应触发 token 修复、浏览器唤醒、安装或重复重试。能力重新允许后只恢复入口，实际使用时才启动 Chrome。该策略不限制独立 HTTP 搜索、文件或终端功能。
+
 ### 平台能力快照
 
 `client.capabilities` 是 `CapabilitiesResource`。`await client.capabilities.get({ signal })` 返回 `CapabilitySnapshot`：`status` 为 `known` 或 `unknown`，`capabilities` 为能力 key 列表，`expires_at` 为绝对有效期。空的 known 列表表示未开通，unknown 表示暂时无法确认；不能把过期的 allow 当作当前授权。资源服务在实际调用时仍会校验资格。

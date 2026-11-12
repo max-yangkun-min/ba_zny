@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 import httpx
 from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import JSONResponse
 
 from blade_agent.host.sandbox.browser_state import BrowserdDormant
 from blade_agent.host.sandbox._bss_mirror import mirror_target
@@ -97,6 +98,16 @@ class _HealOutcome(NamedTuple):
     timed_out: bool
 
 
+async def _browser_capability(engine, user_id: str) -> dict[str, object]:
+    from blade_agent.host.sandbox.browser_capability import read_browser_capability
+    subject = await asyncio.to_thread(engine._sandbox_subject_for_user, user_id)
+    return await read_browser_capability(subject)
+
+
+def _disabled_browser_response(source: str) -> JSONResponse:
+    return JSONResponse(status_code=403, content={"detail": "BROWSER_DISABLED: 浏览器已禁用，请联系管理员开启；不要重试或自行启动", "code": "BROWSER_DISABLED", "source": source, "retryable": False}, headers={"Cache-Control": "no-store"})
+
+
 async def _self_heal_browserd(session_id: str, user_id: str) -> _HealOutcome:
     """显式重新准备用户沙盒；组件探活与恢复由所属 BSS 完成。
 
@@ -110,6 +121,9 @@ async def _self_heal_browserd(session_id: str, user_id: str) -> _HealOutcome:
     if not user_id:
         return _HealOutcome(healed=False, timed_out=False)
     try:
+        if not (await _browser_capability(get_engine(), user_id))["enabled"]:
+            return _HealOutcome(healed=False, timed_out=False)
+
         async def _heal() -> None:
             from blade_agent.server.deps import get_sandbox_port_pool
 
@@ -166,6 +180,13 @@ async def wake_browser(
     """
     engine = get_engine()
     await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
+
+    try:
+        policy = await _browser_capability(engine, user_id)
+    except Exception:
+        return ProbeError(503, "浏览器能力信息暂不可用").to_response()
+    if not policy["enabled"]:
+        return _disabled_browser_response(str(policy["source"]))
 
     from blade_agent.server.capabilities import get_user_capabilities
     capability = await get_user_capabilities(user_id)

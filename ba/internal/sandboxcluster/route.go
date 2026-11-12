@@ -87,12 +87,28 @@ func controlUnavailable(err error) bool {
 }
 
 func resolveUncached(ctx context.Context, userID string) (Route, error) {
+	return resolveRequest(ctx, userID, true)
+}
+
+// LookupRoute reads an existing placement without reserving capacity for a
+// capability probe. Ordinary execution continues to use Resolve.
+func LookupRoute(ctx context.Context, userID string) (Route, error) {
+	if !Enabled() {
+		return Resolve(ctx, userID)
+	}
+	if route, ok := cache.get(userID, time.Now()); ok {
+		return route, nil
+	}
+	return resolveRequest(ctx, userID, false)
+}
+
+func resolveRequest(ctx context.Context, userID string, allocate bool) (Route, error) {
 
 	token := strings.TrimSpace(os.Getenv("BLADE_OS_SERVICE_TOKEN"))
 	if token == "" {
 		return Route{}, errors.New("BSS cluster requires OS service token")
 	}
-	body, _ := json.Marshal(map[string]any{"user_id": userID, "allocate": true})
+	body, _ := json.Marshal(map[string]any{"user_id": userID, "allocate": allocate})
 	endpoint := strings.TrimRight(os.Getenv("BLADE_SANDBOX_CLUSTER_URL"), "/") + "/api/v1/sandbox-cluster/resolve"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -117,4 +133,10 @@ func resolveUncached(ctx context.Context, userID string) (Route, error) {
 	}
 	route = cache.put(userID, route, time.Now())
 	return route, nil
+}
+
+// PlacementMissing identifies a read-only lookup's dormant, unassigned state.
+func PlacementMissing(err error) bool {
+	var missing *controlHTTPError
+	return errors.As(err, &missing) && missing.status == http.StatusNotFound
 }

@@ -1,3 +1,5 @@
+import { isBrowserDisabledError } from "./browser-capability"
+
 const DOCS_URL = "https://blade-hq.github.io/public-skills/"
 
 export class BladeApiError extends Error {
@@ -42,6 +44,7 @@ export async function extractErrorDetail(response: Response): Promise<string | u
 /** 401/403 补充"怎么办"的指引，避免初级开发者对着裸状态码发呆。 */
 export function decorateAuthError(error: unknown): unknown {
   if (!(error instanceof BladeApiError)) return error
+  if (isBrowserDisabledError(error)) return error
   if (error.status === 401) {
     error.message =
       `${error.message}（未登录或凭证已失效。浏览器场景调用 client.auth.login() 弹窗登录，` +

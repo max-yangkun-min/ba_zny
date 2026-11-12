@@ -117,6 +117,7 @@ var routes = []route{
 	{path: subaccountsPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: subaccountCredentialPath, methods: []string{http.MethodPost}},
 	{path: browserPath + "health", methods: []string{http.MethodGet}},
+	{path: browserPath + "capability", methods: []string{http.MethodGet}},
 	{path: browserPath + "tabs", methods: []string{http.MethodGet, http.MethodPost}},
 	{path: browserPath + "tabs/{tab_id}", methods: []string{http.MethodDelete}},
 	{path: browserPath + "tabs/{tab_id}/{op}", methods: []string{http.MethodPost}},
@@ -1169,7 +1170,7 @@ func Run(args []string) error {
 		switch activeRoutes[i].path {
 		case backgroundPath, backgroundPath + "/{task_id}", backgroundPath + "/{task_id}/stop":
 			activeRoutes[i].handler = auth.RequireOwnedSession(authClient, database, backgroundHandler)
-		case browserPath + "health", browserPath + "tabs", browserPath + "tabs/{tab_id}", browserPath + "tabs/{tab_id}/{op}", browserPath + "manual-control/{op}":
+		case browserPath + "capability", browserPath + "health", browserPath + "tabs", browserPath + "tabs/{tab_id}", browserPath + "tabs/{tab_id}/{op}", browserPath + "manual-control/{op}":
 			activeRoutes[i].handler = auth.RequireOwnedSession(authClient, database, browserHandler)
 		case browserPath + "stream":
 			activeRoutes[i].handler = auth.RequireOwnedSessionWithQueryToken(authClient, database, browserHandler)

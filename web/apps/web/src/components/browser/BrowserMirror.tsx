@@ -14,6 +14,7 @@ import { useBrowserStream } from "./browser-mirror/use-browser-stream"
 import { useBrowserTabs } from "./browser-mirror/use-browser-tabs"
 import { useManualControl } from "./browser-mirror/use-manual-control"
 import { useStageInput } from "./browser-mirror/use-stage-input"
+import { useBrowserCapability } from "./use-browser-capability"
 
 export {
   BROWSER_TAKEOVER_TAB_SWITCH_MESSAGE,
@@ -22,6 +23,12 @@ export {
 } from "./browser-mirror/browser-mirror-utils"
 
 export function BrowserMirror({ sessionId, initialManual = false, onControlReady }: { sessionId: string; initialManual?: boolean; onControlReady?: (control: { release: () => Promise<void>; resume: () => void }) => void }) {
+  const capability = useBrowserCapability(sessionId)
+  if (capability.data?.enabled !== true) return null
+  return <AvailableBrowserMirror sessionId={sessionId} initialManual={initialManual} onControlReady={onControlReady} />
+}
+
+function AvailableBrowserMirror({ sessionId, initialManual = false, onControlReady }: { sessionId: string; initialManual?: boolean; onControlReady?: (control: { release: () => Promise<void>; resume: () => void }) => void }) {
   const stageRef = useRef<HTMLDivElement>(null)
   const [stage, setStage] = useState({ w: 0, h: 0 })
   const { followPaused, followPausedRef, notifyManualControl, pauseFollow, stopFollow } =

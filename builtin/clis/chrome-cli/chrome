@@ -204,6 +204,26 @@ class ChromeError(Exception):
     """命令执行失败（消息面向调用方，stderr 输出）。"""
 
 
+def _require_browser_policy() -> None:
+    """BSS owns the decision; an absent browser process is not a policy signal."""
+    directory = os.path.dirname(BROWSERD_SOCKET) if BROWSERD_SOCKET else "/var/blade/daemon"
+    if not BROWSERD_SOCKET and not os.path.isdir(directory):
+        return  # Standalone CLI, outside a BSS sandbox.
+    try:
+        with open(os.path.join(directory, "browser.policy"), "rb") as stream:
+            raw = stream.read(4097)
+        policy = json.loads(raw) if len(raw) <= 4096 else None
+        if not isinstance(policy, dict) or type(policy.get("enabled")) is not bool or not policy.get("source"):
+            raise ValueError("invalid policy")
+    except (OSError, ValueError) as exc:
+        raise ChromeError("BROWSER_POLICY_UNAVAILABLE: 浏览器策略暂不可用，请联系管理员；不要自行启动浏览器") from exc
+    if not policy["enabled"]:
+        raise ChromeError(
+            f"BROWSER_DISABLED: 浏览器已禁用（配置来源：{policy['source']}）。"
+            "请联系管理员开启；不要重试、重启或自行安装浏览器。"
+        )
+
+
 def _browserd_token() -> str:
     # 每次连接重读，组件重启轮换令牌时不沿用常驻 CLI 的旧凭据。
     if not os.path.isabs(BROWSERD_SOCKET) or not BROWSERD_TOKEN_FILE:
@@ -637,6 +657,10 @@ def _cdp_heartbeat_loop(session, generation: int, host: str, port: int, path: st
     import socket
 
     while session._heartbeat_generation == generation:
+        try:
+            _require_browser_policy()
+        except ChromeError:
+            return
         sock = None
         try:
             auth = ""
@@ -1190,7 +1214,11 @@ def shared_screenshot(ctx, page, flags, pos, timeout_ms):
 
 def fresh_screenshot(flags, pos, timeout_ms):
     """--fresh：一次性私有 Chrome 截图，不打扰共享实例（批量截图/干净环境用）。"""
+    _require_browser_policy()
+    require_platform_browser(prepare=False)
     from playwright.sync_api import sync_playwright
+    import shlex
+    import tempfile
 
     path = pos[0] if pos else "screenshot.png"
     target = flags.get("goto") or flags.get("open") or flags.get("url") or (pos[1] if len(pos) > 1 else "about:blank")
@@ -1201,11 +1229,21 @@ def fresh_screenshot(flags, pos, timeout_ms):
     exe = chrome_executable()
     if not exe:
         raise ChromeError("找不到 Chrome 可执行文件（沙盒镜像应预装 Playwright Chromium）")
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(
-            executable_path=exe, headless=True,
-            args=["--no-sandbox", "--disable-dev-shm-usage"], timeout=timeout_ms,
-        )
+    # Record only the Chrome this invocation creates. Playwright starts it in
+    # an isolated process group below, so BSS never signals the caller's Bash.
+    with tempfile.TemporaryDirectory(prefix="blade-chrome-fresh-", dir="/tmp") as directory, sync_playwright() as pw:
+        profile = os.path.join(directory, "profile")
+        wrapper = os.path.join(directory, "launch")
+        with open(wrapper, "w", encoding="utf-8") as stream:
+            policy_path = os.path.join(os.path.dirname(BROWSERD_SOCKET), "browser.policy") if BROWSERD_SOCKET else "/var/blade/daemon/browser.policy" if os.path.isdir("/var/blade/daemon") else ""
+            stream.write("#!" + sys.executable + "\nimport os,sys,json\nos.umask(0o077)\n"
+                         + "policy_path=" + repr(policy_path) + "\n"
+                         + "if policy_path and not json.load(open(policy_path)).get('enabled'): raise SystemExit('BROWSER_DISABLED')\n"
+                         + "if os.getpgrp()!=os.getpid(): os.setpgid(0,0)\n"
+                         + "with open(" + repr(os.path.join(directory,"pid")) + ", 'w') as receipt: receipt.write(str(os.getpid()))\n"
+                         + "os.execv(" + repr(exe) + ", [" + repr(exe) + "]+sys.argv[1:])\n")
+        os.chmod(wrapper, 0o700)
+        ctx = None
         try:
             # 自签名 / 内网私有 CA 的 HTTPS 照常截图，与共享 Chrome 对齐（browserd
             # launchArgs 的 --ignore-certificate-errors）。这条私有 Chrome 是另一个入口，
@@ -1217,15 +1255,33 @@ def fresh_screenshot(flags, pos, timeout_ms):
             }
             if device:
                 ctx_args.update(user_agent=device["ua"], is_mobile=True, has_touch=True)
-            page = browser.new_context(**ctx_args).new_page()
+            _require_browser_policy()
+            ctx = pw.chromium.launch_persistent_context(
+                profile, executable_path=wrapper, headless=True,
+                args=["--no-sandbox", "--disable-dev-shm-usage"], timeout=timeout_ms,
+                **ctx_args,
+            )
+            page = ctx.new_page()
             page.goto(str(target), wait_until=str(flags.get("waitUntil") or "domcontentloaded"), timeout=timeout_ms)
             settle = num(flags.get("wait") or flags.get("settle"), 0)
             if settle > 0:
                 page.wait_for_timeout(settle)
             page.screenshot(path=path, full_page=bool(flags.get("full")), type=fmt, quality=quality, timeout=timeout_ms)
             log(path)
+        except Exception:
+            _require_browser_policy()
+            raise
         finally:
-            browser.close()
+            if ctx is not None:
+                failed = sys.exc_info()[0] is not None
+                try:
+                    ctx.close()
+                except Exception:
+                    # Cleanup after a policy stop must not replace the terminal
+                    # BROWSER_DISABLED result with a generic CDP retry error.
+                    if not failed:
+                        _require_browser_policy()
+                        raise
 
 
 def _on_dialog(dialog):
@@ -1313,7 +1369,7 @@ DEEP_HTML_JS = """(root) => {
 VERBS_SAFE_DURING_TAKEOVER = READ_ONLY_PICK_VERBS | {"tabs"}
 
 
-def require_platform_browser():
+def require_platform_browser(*, prepare: bool = True):
     """Ask the node-owned broker even when a daemon already has a CDP connection."""
     if not BROWSERD_SOCKET:
         return  # Standalone CLI; BSS always injects its existing socket path.
@@ -1323,7 +1379,7 @@ def require_platform_browser():
     connection.sock.settimeout(30)
     try:
         connection.sock.connect(os.path.join(os.path.dirname(BROWSERD_SOCKET), "browser-auth.sock"))
-        connection.request("GET", "/prepare", headers={"X-Browserd-Token": _browserd_token()})
+        connection.request("GET", "/prepare" if prepare else "/authorize", headers={"X-Browserd-Token": _browserd_token()})
         response = connection.getresponse()
         if response.status == 403:
             raise ChromeError("当前账号未开通平台浏览器，请联系管理员开通。普通命令和文件仍可使用。")
@@ -2214,6 +2270,7 @@ class Session:
         ).start()
 
     def browser_for(self, cdp: str):
+        _require_browser_policy()
         if cdp == CDP_DEFAULT:
             require_platform_browser()
         if self._pw is None:
@@ -2279,6 +2336,7 @@ class Session:
         return self._browser
 
     def run(self, verb, flags, pos):
+        _require_browser_policy()
         timeout_ms = int(num(flags.get("timeout"), 15000))
         cdp = str(flags.get("cdp") or CDP_DEFAULT)
         browser = self.browser_for(cdp)  # 心跳的起停也在这里面处理，见其注释
@@ -2287,6 +2345,7 @@ class Session:
         except ChromeError:
             raise
         except Exception as e:
+            _require_browser_policy()
             # Chrome 死在命令中途（被回收/重启）：丢弃缓存连接，下条命令干净重连。
             # 页面级错误（选择器超时等）原样报给调用方重试。
             if self._browser is not None and not self._browser.is_connected():
@@ -2329,6 +2388,7 @@ def daemon_request(argv: list[str], timeout_s: float):
     (还没 sendall 过) 永远是 sent_before_failure=False，零副作用，随便重试。
     """
     for attempt in (0, 1):
+        _require_browser_policy()
         try:
             client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             client.settimeout(timeout_s)
@@ -2387,6 +2447,7 @@ def daemon_request_with_retry(argv: list[str], timeout_ms: int, verb: str):
     attempts = 3
     resp = None
     for i in range(attempts):
+        _require_browser_policy()
         resp, sent_before_failure = daemon_request(argv, full_timeout_s if i == 0 else retry_timeout_s)
         last = i == attempts - 1
         if resp is None:
@@ -2523,15 +2584,23 @@ def daemon_main() -> None:
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(SOCK_PATH)
     server.listen(8)
-    server.settimeout(DAEMON_IDLE_SEC)
+    server.settimeout(min(1, DAEMON_IDLE_SEC))
+    idle_deadline = time.monotonic() + DAEMON_IDLE_SEC
     session = Session()
     try:
         while True:
             try:
+                _require_browser_policy()
+            except ChromeError:
+                break
+            try:
                 conn, _ = server.accept()
             except socket.timeout:
-                break  # 空闲自杀：释放 CDP 连接，让 browserd 能回收 Chrome
+                if time.monotonic() >= idle_deadline:
+                    break
+                continue
             _daemon_handle(conn, session)
+            idle_deadline = time.monotonic() + DAEMON_IDLE_SEC
     finally:
         session.close()
         server.close()
@@ -2553,6 +2622,10 @@ def main() -> None:
     if verb in ("-v", "--version"):
         print("chrome (blade sandbox) v0.2.0")
         return
+    try:
+        _require_browser_policy()
+    except ChromeError as exc:
+        die(str(exc))
     if verb == "_daemon":
         daemon_main()
         return

@@ -20,9 +20,13 @@ from blade_agent.host.sandbox.browser_state import (
 @pytest.fixture(autouse=True)
 def _offline_customization(monkeypatch):
     from blade_agent.server import deps, capabilities
-    async def allowed(_user):
+    from blade_agent.server.routes import session_browser
+    async def allowed(_engine, _user):
+        return {"enabled": True, "source": "sandbox"}
+    monkeypatch.setattr(session_browser, "_browser_capability", allowed)
+    async def oauth_allowed(_user):
         return {"status": "known", "capabilities": ["browser.use"]}
-    monkeypatch.setattr(capabilities, "get_user_capabilities", allowed)
+    monkeypatch.setattr(capabilities, "get_user_capabilities", oauth_allowed)
     monkeypatch.setattr(deps, "get_customization_source", lambda: SimpleNamespace(values=lambda: {}))
 
 
@@ -749,16 +753,29 @@ async def test_internal_heal_checks_owner_before_reusing_warmup(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status,code", [("known", 403), ("unknown", 503)])
-async def test_wake_denial_never_repairs_or_recreates_sandbox(monkeypatch, status, code):
-    from blade_agent.server import capabilities
+async def test_disabled_wake_and_internal_heal_never_prepare_sandbox(monkeypatch):
+    import json
     from blade_agent.server.routes import session_browser as mod
-    async def snapshot(_user):
-        return {"status": status, "capabilities": []}
-    async def should_not_heal(*args):
-        pytest.fail("denied browser operation must not warm up the sandbox")
-    monkeypatch.setattr(capabilities, "get_user_capabilities", snapshot)
+    from blade_agent.server import deps, capabilities
+    async def disabled(_engine, _user):
+        return {"enabled": False, "source": "node_prohibited"}
+    monkeypatch.setattr(mod, "_browser_capability", disabled)
     monkeypatch.setattr(mod, "get_engine", lambda: object())
-    monkeypatch.setattr(mod, "_get_owned_session", lambda *args: object())
-    monkeypatch.setattr(mod, "_self_heal_browserd", should_not_heal)
-    assert (await mod.wake_browser("owned", "user")).status_code == code
+    monkeypatch.setattr(mod, "_get_owned_session", lambda *args: None)
+    calls = []
+    class Pool:
+        def ensure_user_block(self, user):
+            calls.append(user)
+            raise AssertionError("disabled browser attempted sandbox preparation")
+    monkeypatch.setattr(deps, "get_sandbox_port_pool", lambda: Pool())
+    response = await mod.wake_browser("owned", user_id="owner")
+    assert response.status_code == 403
+    body = json.loads(response.body)
+    assert body["code"] == "BROWSER_DISABLED" and body["retryable"] is False
+    assert body["source"] == "node_prohibited"
+    outcome = await mod._self_heal_browserd("owned", "owner")
+    assert outcome == mod._HealOutcome(False, False)
+    assert calls == []
+    async def oauth_allowed(_user):
+        return {"status": "known", "capabilities": ["browser.use"]}
+    monkeypatch.setattr(capabilities, "get_user_capabilities", oauth_allowed)

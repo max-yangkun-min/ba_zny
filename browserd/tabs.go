@@ -29,7 +29,6 @@ func reply(w http.ResponseWriter, err error) {
 // Health 报告 Chrome 当前是否可用、CDP 地址、最近一次启动失败原因。
 // 后端代理也用它触发 ensureChrome 预热（?ensure=1）。
 func Health(w http.ResponseWriter, r *http.Request) {
-	touchBusy()
 	if r.URL.Query().Get("ensure") == "1" {
 		_ = ensureChrome(r.Context())
 	}

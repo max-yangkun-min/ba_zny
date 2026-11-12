@@ -637,6 +637,11 @@ def get_board_task_summary(
     _go_owned_route()
 
 
+@browser_router.get("/{session_id}/browser/capability")
+async def browser_capability(session_id: str, user_id: str = Depends(get_current_user_id)) -> Response:
+    _go_owned_route()
+
+
 @browser_router.get("/{session_id}/browser/health")
 async def browser_health(session_id: str, user_id: str = Depends(get_current_user_id)) -> Response:
     _go_owned_route()

@@ -27,6 +27,7 @@ def unix_browserd(tmp_path, monkeypatch):
     token = tmp_path / "browser.token"
     module.BROWSERD_TOKEN_FILE = str(token)
     token.write_text("first-token\n")
+    (tmp_path / "browser.policy").write_text('{"enabled":true,"source":"sandbox"}')
     module.SESSION_ID = "session a/b"
     requests = []
     heartbeat_seen = threading.Event()
@@ -187,6 +188,11 @@ def test_platform_browser_reuse_rechecks_node_broker(unix_browserd):
     session._browser = browser
     session._browser_endpoint = module.CDP_DEFAULT
     try:
+        module.require_platform_browser(prepare=False)
+        mode[0] = 403
+        with pytest.raises(module.ChromeError, match="未开通"):
+            module.fresh_screenshot({}, ["/tmp/unused.png"], 5000)
+        mode[0] = 200
         assert session.browser_for(module.CDP_DEFAULT) is browser
         mode[0] = 403
         with pytest.raises(module.ChromeError, match="未开通"):
@@ -196,7 +202,7 @@ def test_platform_browser_reuse_rechecks_node_broker(unix_browserd):
             session.browser_for(module.CDP_DEFAULT)
         mode[0] = 200
         assert session.browser_for(module.CDP_DEFAULT) is browser
-        assert calls == [("/prepare", "first-token")] * 4
+        assert calls == [("/authorize", "first-token")] * 2 + [("/prepare", "first-token")] * 4
     finally:
         server.shutdown()
         server.server_close()

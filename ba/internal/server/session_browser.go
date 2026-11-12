@@ -32,10 +32,11 @@ type browserProbeError struct {
 func (e *browserProbeError) Error() string { return e.detail }
 
 type sessionBrowser struct {
-	resolve func(context.Context, string) (browserTarget, error)
-	heal    func(context.Context, serverapi.Lookup) (serverapi.BrowserHealResult, error)
-	http    *http.Client
-	dialer  websocket.Dialer
+	capability func(context.Context, string) (browserCapability, error)
+	resolve    func(context.Context, string) (browserTarget, error)
+	heal       func(context.Context, serverapi.Lookup) (serverapi.BrowserHealResult, error)
+	http       *http.Client
+	dialer     websocket.Dialer
 }
 
 // Allow browserd readiness plus the subsequent CDP operation during a cold start.
@@ -47,6 +48,10 @@ func (h *sessionBrowser) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("session_id")
 	user, _ := auth.UserIDFromContext(r.Context())
 	lookup := serverapi.Lookup{SessionID: sid, UserID: user}
+	if strings.HasSuffix(r.URL.Path, "/browser/capability") {
+		h.writeCapability(w, r, user)
+		return
+	}
 	if strings.HasSuffix(r.URL.Path, "/browser/stream") {
 		h.stream(w, r, lookup)
 		return
@@ -115,6 +120,12 @@ func (h *sessionBrowser) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.probe(w, 502, "browserd 不可达")
 		return
 	}
+	if response.status == 403 {
+		if disabled := browserResponseDisabled(response.body); disabled != nil {
+			writeBrowserDisabled(w, disabled)
+			return
+		}
+	}
 	if (response.status == 401 || response.status == 403) && browserTokenRejected(response.body) {
 		outcome := h.recover(r.Context(), lookup)
 		if outcome.TimedOut {
@@ -181,6 +192,12 @@ func browserTokenRejected(body []byte) bool {
 	return !business
 }
 func (h *sessionBrowser) recover(ctx context.Context, lookup serverapi.Lookup) serverapi.BrowserHealResult {
+	if h.capability != nil {
+		policy, err := h.capability(ctx, lookup.UserID)
+		if err != nil || !policy.Enabled {
+			return serverapi.BrowserHealResult{}
+		}
+	}
 	outcome, err := h.heal(ctx, lookup)
 	if errors.Is(err, context.DeadlineExceeded) {
 		outcome.TimedOut = true
@@ -188,6 +205,11 @@ func (h *sessionBrowser) recover(ctx context.Context, lookup serverapi.Lookup) s
 	return outcome
 }
 func (h *sessionBrowser) resolveFailure(w http.ResponseWriter, err error) {
+	var disabled *browserDisabledError
+	if errors.As(err, &disabled) {
+		writeBrowserDisabled(w, disabled)
+		return
+	}
 	var probe *browserProbeError
 	if errors.As(err, &probe) {
 		h.probe(w, probe.status, probe.detail)
@@ -198,4 +220,25 @@ func (h *sessionBrowser) resolveFailure(w http.ResponseWriter, err error) {
 func (h *sessionBrowser) probe(w http.ResponseWriter, status int, detail string) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSONError(w, status, detail)
+}
+
+func browserResponseDisabled(body []byte) *browserDisabledError {
+	var wire struct {
+		Code   string `json:"code"`
+		Source string `json:"source"`
+		Error  struct {
+			Code   string `json:"code"`
+			Source string `json:"source"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &wire) != nil {
+		return nil
+	}
+	if wire.Code == "BROWSER_DISABLED" {
+		return &browserDisabledError{Source: wire.Source}
+	}
+	if wire.Error.Code == "BROWSER_DISABLED" {
+		return &browserDisabledError{Source: wire.Error.Source}
+	}
+	return nil
 }

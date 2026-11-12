@@ -3,6 +3,7 @@ export function isLocalConnectorName(name: string): boolean {
 }
 
 import type { BladeClient } from "../blade-client"
+import { BrowserDisabledError, getBrowserCapability } from "../browser-capability"
 import type { SessionPluginConfigState, SessionPluginConfigUpdate } from "./sessions"
 
 export interface ConnectorConnection {
@@ -416,6 +417,8 @@ export class ConnectorsResource {
       intent: `连接 ${view.display_name || "业务系统"}`, memory_enabled: false,
     })).session_id
     // Existing browser endpoints enforce ownership for both fresh and reused sessions.
+    const capability = await getBrowserCapability(this.client, id)
+    if (!capability.enabled) throw new BrowserDisabledError(capability.source)
     await this.client.json("POST", `/api/sessions/${encodeURIComponent(id)}/browser/wake`, {})
     const tabs = await this.client.json<{ data?: Array<{ url: string }> }>("GET", `/api/sessions/${encodeURIComponent(id)}/browser/tabs`)
     const hasBusinessTab = tabs.data?.some(({ url }) => url && url !== "about:blank" && !/^http:\/\/(?:127\.0\.0\.1|localhost):9223\/home(?:[/?#]|$)/.test(url))

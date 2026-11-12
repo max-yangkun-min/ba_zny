@@ -90,6 +90,7 @@ class ContextServices:
     connected_computers: ContextFetcher | None = None
     connected_phones: ContextFetcher | None = None
     sandbox_agents_md: ContextFetcher | None = None
+    browser_capability: ContextFetcher | None = None
     group_instruction: ContextFetcher | None = None
     group_workspace: ContextFetcher | None = None
     topic_assets: ContextFetcher | None = None

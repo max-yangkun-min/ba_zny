@@ -282,6 +282,11 @@ class SandboxServiceProvider:
                 return None
             raise
 
+    async def browser_capability(self) -> dict[str, object]:
+        from .browser_capability import read_browser_capability
+        binding = self.runner_route
+        return await read_browser_capability(self._sandbox_user_id, binding=binding)
+
     async def resolve_browserd_endpoint(self) -> BrowserdEndpoint | None:
         """Resolve an existing browser without waking a user's cloud computer."""
         if self._temporary_task_id or self._sandbox_type not in ("", "default"):

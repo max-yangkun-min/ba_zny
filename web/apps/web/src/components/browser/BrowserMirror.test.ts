@@ -18,6 +18,7 @@ describe("BrowserMirror stream errors", () => {
     expect(
       isTerminalBrowserStreamError({ type: "error", code: "first_frame_timeout" }),
     ).toBe(true)
+    expect(isTerminalBrowserStreamError({ type: "error", code: "BROWSER_DISABLED" })).toBe(true)
     expect(isTerminalBrowserStreamError({ type: "error" })).toBe(false)
     expect(isTerminalBrowserStreamError({ type: "error", code: "chrome_starting" })).toBe(false)
   })

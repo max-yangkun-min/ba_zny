@@ -197,20 +197,26 @@ func TestGeneratedNginxLocationsHaveNoCatchAll(t *testing.T) {
 }
 
 func renderNginxLocations() (string, error) {
-	var buf strings.Builder
-	stdout := os.Stdout
-	r, w, err := os.Pipe()
+	// Generated routes can exceed a pipe's capacity; a temporary file cannot
+	// block its writer while the test waits to begin reading.
+	file, err := os.CreateTemp("", "ba-nginx-locations-")
 	if err != nil {
 		return "", err
 	}
-	os.Stdout = w
+	defer os.Remove(file.Name())
+	defer file.Close()
+	stdout := os.Stdout
+	os.Stdout = file
 	err = generateNginxLocations()
-	w.Close()
 	os.Stdout = stdout
 	if err != nil {
 		return "", err
 	}
-	if _, err := io.Copy(&buf, r); err != nil {
+	if _, err = file.Seek(0, 0); err != nil {
+		return "", err
+	}
+	var buf strings.Builder
+	if _, err = io.Copy(&buf, file); err != nil {
 		return "", err
 	}
 	return buf.String(), nil

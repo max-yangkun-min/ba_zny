@@ -24,6 +24,7 @@ async function setup() {
   const app = Fastify(); await app.register(cookie);
   const origin = 'http://pa.test'; const session = store.login('alice');
   const calls: { method: string; path: string; body?: string }[] = [];
+  let browserEnabled = true;
   let businessTabs = true;
   let businessUrl = 'https://accounts.douban.com/passport/login';
   let failure = false;
@@ -41,17 +42,18 @@ async function setup() {
     ws.on('message', data => { received.push(data.toString()); ws.send(JSON.stringify({ type: 'echo', data: JSON.parse(data.toString()) })); });
   });
   const engine = { store, blade: { client: () => ({
+    json: async (_method: string, path: string) => { if (!path.endsWith('/capability')) throw new Error('unexpected policy query'); return {enabled: browserEnabled, source: 'sandbox', reason: browserEnabled ? '' : 'BROWSER_DISABLED', revision: 'policy'}; },
     buildAuthedUrl: (path: string) => `http://127.0.0.1:${upstreamAddress.port}${path}&token=server-only-secret`,
     fetch: async (method: string, path: string, init?: RequestInit) => {
       calls.push({ method, path, body: init?.body as string | undefined });
       if (failure) return new Response("temporary unavailable", { status: 503 });
-      return Response.json(path.endsWith('/health') ? { data: { alive: true } } : path.endsWith('/tabs') ? { data: businessTabs ? [{ id: 'tab-1', title: '豆瓣登录', url: businessUrl }] : [] } : { data: { ok: true } });
+      return Response.json(path.endsWith('/capability') ? {enabled: browserEnabled, source: 'sandbox', revision: 'policy'} : path.endsWith('/health') ? { data: { alive: true } } : path.endsWith('/tabs') ? { data: businessTabs ? [{ id: 'tab-1', title: '豆瓣登录', url: businessUrl }] : [] } : { data: { ok: true } });
     },
   }) } } as unknown as Engine;
   await registerBrowser(app, engine, testConfig({ publicUrl: origin, dataDir: directory }));
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   const headers = { cookie: `pa_session=${session}`, origin };
-  return { failFrame: (value: boolean) => { failFrame = value; }, beforeFrame: (action: () => void) => { beforeFrame = action; }, setFrame: (value: Buffer) => { currentFrame = value; }, setBusinessUrl: (value: string) => { businessUrl = value; }, setFailure: (value: boolean) => { failure = value; }, setBusinessTabs: (value: boolean) => { businessTabs = value; }, app, store, calls, received, frame, conversation, foreign, headers, address, close: async () => { for (const ws of upstream.clients) ws.terminate(); await app.close(); await new Promise<void>(resolve => upstream.close(() => resolve())); store.close(); rmSync(directory, { recursive: true, force: true }); } };
+  return { setBrowserEnabled: (value: boolean) => { browserEnabled = value; }, failFrame: (value: boolean) => { failFrame = value; }, beforeFrame: (action: () => void) => { beforeFrame = action; }, setFrame: (value: Buffer) => { currentFrame = value; }, setBusinessUrl: (value: string) => { businessUrl = value; }, setFailure: (value: boolean) => { failure = value; }, setBusinessTabs: (value: boolean) => { businessTabs = value; }, app, store, calls, received, frame, conversation, foreign, headers, address, close: async () => { for (const ws of upstream.clients) ws.terminate(); await app.close(); await new Promise<void>(resolve => upstream.close(() => resolve())); store.close(); rmSync(directory, { recursive: true, force: true }); } };
 }
 
 test('实际浏览器页面生成持久卡片，重复发现不重复发布；缩略图使用同一会话真实帧，刷新和重置正确', async () => {
@@ -270,5 +272,21 @@ test('分页外的浏览器卡片用当前快照更新修订，休眠保留，�
     assert.deepEqual(merge().find(m => m.id === card.id), completed);
     await s.store.reset('alice');
     assert.deepEqual(mergeMessages([], s.store.snapshot('alice')), []);
+  } finally { await s.close(); }
+});
+
+
+test('禁用浏览器不扫描标签、不拉取新预览、不发送唤醒或开启连接器，保留原有消息', async () => {
+  const s = await setup();
+  try {
+    await s.app.inject({ url: '/api/browser/cards', headers: s.headers });
+    const messages = s.store.messages('alice').length;
+    s.setBrowserEnabled(false); s.calls.length=0;
+    assert.equal((await s.app.inject({ url: '/api/browser/cards', headers: s.headers })).json().changed, false);
+    const wake=await s.app.inject({ method:'POST', url:`/api/browser/${s.conversation.id}/wake`, headers:s.headers });
+    assert.equal(wake.statusCode,403); assert.equal(wake.json().code,'BROWSER_DISABLED');
+    const preview=await s.app.inject({ url:`/api/browser/${s.conversation.id}/preview`, headers:s.headers });
+    assert.equal(preview.statusCode,403);
+    assert.equal(s.calls.length,0); assert.equal(s.store.messages('alice').length,messages);
   } finally { await s.close(); }
 });

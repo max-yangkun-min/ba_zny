@@ -22,12 +22,36 @@ import (
 
 func configureSessionBrowser(h *sessionBrowser, db *sql.DB, postgres bool, config *PublicConfigHandler, query *serverapi.Client) {
 	h.heal = query.BrowserHeal
+	h.capability = func(ctx context.Context, user string) (browserCapability, error) {
+		subject, err := resolveBSSSandboxUserID(ctx, db, postgres, user)
+		if err != nil {
+			return browserCapability{}, err
+		}
+		var route sandboxcluster.Route
+		if !sandboxcluster.Enabled() {
+			route, err = lookupBSSPanelRoute(ctx, subject)
+			if err != nil {
+				return browserCapability{}, err
+			}
+		}
+		return nodeBrowserCapability(ctx, h.http, route, subject)
+	}
 	h.resolve = func(ctx context.Context, user string) (browserTarget, error) {
 		subject, err := resolveBSSSandboxUserID(ctx, db, postgres, user)
 		if err != nil {
 			return browserTarget{}, err
 		}
-		route, err := resolveBSSPanelRoute(ctx, subject)
+		policy, err := h.capability(ctx, user)
+		if err != nil {
+			return browserTarget{}, err
+		}
+		if !policy.Enabled {
+			return browserTarget{}, &browserDisabledError{Source: policy.Source}
+		}
+		route, err := lookupBSSPanelRoute(ctx, subject)
+		if sandboxcluster.PlacementMissing(err) {
+			return browserTarget{}, &browserProbeError{410, "浏览器尚未启动"}
+		}
 		if err != nil {
 			return browserTarget{}, err
 		}

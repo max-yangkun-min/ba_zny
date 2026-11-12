@@ -489,6 +489,9 @@ func finishChromeStartup(ctx context.Context) error {
 }
 
 func ensureChrome(parent context.Context) error {
+	if err := requireManagedBrowser(); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(parent, chromeStartupBudget)
 	defer cancel()
 	ready := func() error { setLastErr(""); return syncBrowserAuthBestEffort(true) }

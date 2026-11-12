@@ -15,7 +15,7 @@ export const BROWSER_TAKEOVER_TAB_SWITCH_MESSAGE =
   '当前浏览器由AI操作，请先点右下角的"接管"按钮，中断AI的操作，再切换标签页'
 
 export function isTerminalBrowserStreamError(message: { type?: string; code?: string }): boolean {
-  return message.type === "error" && message.code === "first_frame_timeout"
+  return message.type === "error" && (message.code === "first_frame_timeout" || message.code === "BROWSER_DISABLED")
 }
 
 export function isRetryableBrowserStreamError(message: { type?: string; code?: string }): boolean {

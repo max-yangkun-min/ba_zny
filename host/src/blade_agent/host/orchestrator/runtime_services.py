@@ -151,6 +151,7 @@ class RuntimeQueryServices:
         environment_context_resolver: Callable[[str], Sequence[str]] | None = None,
         env_resolver: EnvResolver | None = None,
         sandbox_agents_md_resolver: Callable[[str], Awaitable[str | None]] | None = None,
+        browser_capability_resolver: Callable[[str], Awaitable[dict[str, object] | None]] | None = None,
         memory_store: MemoryStore | None = None,
         memory_service: MemoryService | None = None,
         session_access_host_resolver: Callable[[str], str | None] | None = None,
@@ -176,6 +177,7 @@ class RuntimeQueryServices:
         self._environment_context_resolver = environment_context_resolver
         self._env_resolver = env_resolver
         self._sandbox_agents_md_resolver = sandbox_agents_md_resolver
+        self._browser_capability_resolver = browser_capability_resolver
         self._memory_store = memory_store
         self._memory_service = memory_service
         self._session_access_host_resolver = session_access_host_resolver
@@ -318,6 +320,11 @@ class RuntimeQueryServices:
                 return await asyncio.to_thread(mcp_app_context, session_id)
 
             services = replace(services, mcp_app_context=load_mcp_app_context)
+        browser_capability = getattr(self, "_browser_capability_resolver", None)
+        if browser_capability is not None:
+            async def load_browser_capability(_ctx: ContextLoadContext) -> dict[str, object] | None:
+                return await browser_capability(session_id)
+            services = replace(services, browser_capability=load_browser_capability)
         agents_md = self._sandbox_agents_md_resolver
         if agents_md is not None:
 

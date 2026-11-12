@@ -3,6 +3,7 @@ import { Globe2, X, Maximize2, Minimize2, LoaderCircle, RefreshCw, Check } from 
 import type { BrowserCard as BrowserCardData } from '../shared/types';
 import { createRequestId } from './request-id';
 import { request } from './api';
+import type { BrowserCapability } from '@blade-hq/agent-client';
 import './browser.css';
 
 export function BrowserCard({ browser, onOpen }: { browser: BrowserCardData; onOpen: () => void }) {
@@ -35,6 +36,25 @@ function host(url: string) { try { return new URL(url).hostname; } catch { retur
 
 /** The card and panel refer to the same PA conversation and BA browser, never a new login session. */
 export function BrowserPanel({ browser, onClose, controlRef, toolbar }: { browser: BrowserCardData; onClose: () => void; controlRef?: { current: { release: () => Promise<void> } | null }; toolbar?: ReactNode }) {
+  const [capability, setCapability] = useState<{ conversationId: string; policy: BrowserCapability } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const value = await request<BrowserCapability>(`/api/browser/${browser.conversationId}/capability`);
+        if (!cancelled) setCapability({ conversationId: browser.conversationId, policy:value });
+      } catch { /* A policy read failure does not grant browser access. */ }
+    };
+    setCapability(null); void refresh();
+    const timer = setInterval(() => { void refresh(); }, 5000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [browser.conversationId]);
+  const policy=capability?.conversationId===browser.conversationId ? capability.policy : null;
+  if (policy?.enabled !== true) return policy ? <section className="browser-message" role="status"><p>浏览器已禁用，请联系管理员开启。</p><button onClick={onClose}>关闭</button></section> : null;
+  return <AvailableBrowserPanel browser={browser} onClose={onClose} controlRef={controlRef} toolbar={toolbar} />;
+}
+
+function AvailableBrowserPanel({ browser, onClose, controlRef, toolbar }: { browser: BrowserCardData; onClose: () => void; controlRef?: { current: { release: () => Promise<void> } | null }; toolbar?: ReactNode }) {
   const base = `/api/browser/${browser.conversationId}`;
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [target, setTarget] = useState(browser.tabId);
@@ -87,6 +107,7 @@ export function BrowserPanel({ browser, onClose, controlRef, toolbar }: { browse
   useEffect(() => {
     let cancelled = false; let retries = 0; let timer: ReturnType<typeof setTimeout>;
     const connect = () => {
+      let disabled = false;
       const url = new URL(`${base}/stream`, window.location.href); url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
       if (target) url.searchParams.set('target', target);
       setHasFrame(false); streamReady.current = false;
@@ -107,12 +128,13 @@ export function BrowserPanel({ browser, onClose, controlRef, toolbar }: { browse
           streamReady.current = true; setReady(true); setError('');
           if (manualRef.current) void control('start').catch(() => { manualRef.current = false; setManual(false); setError('控制连接未确认，请重新接管'); });
         }
-        if (message.type === 'error') setError(message.msg || '浏览器暂时无法连接');
+        if (message.type === 'error') { if (message.code === 'BROWSER_DISABLED') disabled = true; setError(message.msg || '浏览器暂时无法连接'); }
         if (message.type === 'active' && !manualRef.current && message.id) setTarget(message.id);
         if (Array.isArray(message.tabs)) setTabs(message.tabs);
       };
-      ws.onclose = () => {
+      ws.onclose = event => {
         if (cancelled || socket.current !== ws) return;
+        if (disabled || event.code === 1008) { setReady(false); setError('浏览器已禁用，请联系管理员开启。'); return; }
         streamReady.current = false; setReady(false); setError('连接已中断，正在重新连接…');
         if (retries++ < 6) timer = setTimeout(connect, Math.min(1000 * 2 ** retries, 10000));
         else setError('浏览器暂时无法连接，请重新连接');

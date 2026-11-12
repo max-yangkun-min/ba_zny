@@ -25,6 +25,15 @@ func configureBSSPortProxy(p *SandboxPortProxy, database *sql.DB, postgres bool)
 
 func resolveBSSPanelRoute(ctx context.Context, subject string) (sandboxcluster.Route, error) {
 	route, err := sandboxcluster.Resolve(ctx, subject)
+	return completeBSSPanelRoute(route, err)
+}
+
+func lookupBSSPanelRoute(ctx context.Context, subject string) (sandboxcluster.Route, error) {
+	route, err := sandboxcluster.LookupRoute(ctx, subject)
+	return completeBSSPanelRoute(route, err)
+}
+
+func completeBSSPanelRoute(route sandboxcluster.Route, err error) (sandboxcluster.Route, error) {
 	if err != nil {
 		return route, err
 	}

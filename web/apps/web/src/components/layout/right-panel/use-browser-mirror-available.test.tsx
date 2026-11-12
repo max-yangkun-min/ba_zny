@@ -4,10 +4,10 @@ import { createRoot } from "react-dom/client"
 import { expect, it, vi } from "vitest"
 import { useBrowserMirrorAvailable } from "./use-browser-mirror-available"
 
-const fixture = vi.hoisted(() => ({ client: { token: "alice" }, value: null as null | { status: string; capabilities: string[] } }))
-vi.mock("@/agent", () => ({ useBladeClient: () => fixture.client, apiFetch: vi.fn() }))
+const fixture = vi.hoisted(() => ({ client: { token: "alice" }, policy: true, value: null as null | { status: string; capabilities: string[] } }))
+vi.mock("@/agent", () => ({ useBladeClient: () => fixture.client, useUiStore: (selector: (state: { browserSelectedSessionId: null }) => unknown) => selector({browserSelectedSessionId:null}), apiFetch: vi.fn() }))
 vi.mock("@blade-hq/agent-react", () => ({ useCapabilities: () => fixture.value }))
-vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ data: true }) }))
+vi.mock("@/components/browser/use-browser-capability", () => ({ useBrowserCapability: () => ({ data: { enabled: fixture.policy } }) }))
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
 it("keeps the open browser while revalidating but clears it on denial or identity change", () => {
   fixture.value = { status: "known", capabilities: ["browser.use"] }
@@ -20,6 +20,10 @@ it("keeps the open browser while revalidating but clears it on denial or identit
   fixture.value = null
   render()
   expect(container.textContent).toBe("true")
+  fixture.policy = false
+  render()
+  expect(container.textContent).toBe("false")
+  fixture.policy = true
   fixture.value = { status: "known", capabilities: [] }
   render()
   expect(container.textContent).toBe("false")

@@ -470,6 +470,7 @@ class Engine(
             mcp_app_context_resolver=self.render_session_mcp_app_context,
             environment_context_resolver=getattr(self, "_environment_context_resolver", None),
             env_resolver=self._env_resolver,
+            browser_capability_resolver=getattr(self._execution_runtime, "browser_capability_for_session", None),
             sandbox_agents_md_resolver=getattr(
                 self._execution_runtime, "sandbox_agents_md_for_session", None
             ),

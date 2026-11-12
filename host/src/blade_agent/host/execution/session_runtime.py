@@ -272,6 +272,11 @@ class SessionExecutionRuntime(ExecutionRuntime):
             )
             return True
 
+    async def browser_capability_for_session(self, session_id: str) -> dict[str, object] | None:
+        runtime = await asyncio.to_thread(self.runtime_for_session, session_id)
+        reader = getattr(runtime.sandbox.provider, "browser_capability", None)
+        return await reader() if reader is not None else None
+
     async def sandbox_agents_md_for_session(self, session_id: str) -> str | None:
         started = time.monotonic()
         runtime_started = time.monotonic()

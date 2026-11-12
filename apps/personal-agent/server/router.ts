@@ -1,3 +1,4 @@
+import { getBrowserCapability, BrowserDisabledError } from '@blade-hq/agent-client';
 import { connectorGuide, FEISHU, observeConnector, restartConnectorGuide } from './connector-guides.js';
 import { interfaceContext } from './interface-context.js';
 import { subscriptionInput } from './event-subscriptions.js';
@@ -233,6 +234,8 @@ export function createRouter(engine: Engine) {
         engine.store.run('INSERT INTO connector_authorizations(id,owner,name,ba_id,expires) VALUES(?,?,?,?,?)', authorizationId, ctx.owner, input.name, session_id, Date.now() + 15 * 60_000);
         try {
         const { view } = await client.connectors.startBrowserAuthorization(input.name, session_id);
+        const policy = await getBrowserCapability(client, session_id);
+        if (!policy.enabled) throw new BrowserDisabledError(policy.source);
         const tabs = await client.json<{ data?: { id: string; url: string }[] }>('GET', `/api/sessions/${encodeURIComponent(session_id)}/browser/tabs`);
         const tab = tabs.data?.find(tab => tab.url === view.authorization?.url) ?? tabs.data?.find(tab => /^https?:/.test(tab.url));
         if (!tab) throw new Error('browser not ready');

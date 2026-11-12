@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -108,6 +109,10 @@ func TestBrowserBSSUsesReadOnlyLookupAndSamePlacement(t *testing.T) {
 	var placements atomic.Int32
 	grpcTarget := os.Getenv("BLADE_SERVICE_SANDBOX_URL")
 	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && strings.Contains(r.URL.Path, "/browser-policy/") {
+			fmt.Fprint(w, `{"enabled":true,"source":"sandbox","revision":"allowed"}`)
+			return
+		}
 		placements.Add(1)
 		if r.Header.Get("Authorization") != "Bearer os-secret" {
 			t.Error("control credential")

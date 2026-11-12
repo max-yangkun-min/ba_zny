@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 205 个公开声明。
+共 210 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -305,6 +305,33 @@ onRefreshSuccess: (() => void | Promise<void>) | undefined
 socketToken: string | (() => string | null | undefined) | undefined
 token: string | (() => string | null | undefined) | undefined
 tokenStorage: TokenStorageMode | undefined
+```
+
+## `BROWSER_DISABLED_CODE` (const)
+
+```ts
+BROWSER_DISABLED_CODE: "BROWSER_DISABLED"
+```
+
+## `BrowserCapability` (interface)
+
+```ts
+enabled: boolean
+reason: string
+revision: string
+source: string
+```
+
+## `BrowserDisabledError` (class)
+
+```ts
+cause: unknown
+code: "BROWSER_DISABLED"
+message: string
+name: string
+retryable: false
+source: string
+stack: string | undefined
 ```
 
 ## `CapabilitiesResource` (class)
@@ -1194,6 +1221,12 @@ token: string
 formatAskUserAnswer: (data: AskUserQuestionData, answer: AskUserAnswerData) => string
 ```
 
+## `getBrowserCapability` (function)
+
+```ts
+getBrowserCapability: (client: { json<T>(method: string, path: string): Promise<T>; }, sessionId: string) => Promise<BrowserCapability>
+```
+
 ## `getFileParts` (function)
 
 ```ts
@@ -1241,6 +1274,12 @@ enabled: boolean
 files: Record<string, string>
 manifest: PackManifest
 source: "builtin" | "user" | "fixture"
+```
+
+## `isBrowserDisabledError` (function)
+
+```ts
+isBrowserDisabledError: (error: unknown) => boolean
 ```
 
 ## `LlmResource` (class)

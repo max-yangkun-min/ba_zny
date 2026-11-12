@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"os"
@@ -77,11 +78,15 @@ func recordShutdownHook() {
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	s := <-sig
 	log.Printf("收到 %s，封盘进行中的录屏后退出", s)
-	stopAllRecordings("browserd 退出")
+	closeBrowserComponents("browserd 退出")
 	os.Exit(0)
 }
 
 func main() {
+	if err := requireManagedBrowser(); err != nil {
+		log.Print(err)
+		return
+	}
 	touchBusy()
 	makeSubreaper()
 	go reapChildren()
@@ -117,6 +122,7 @@ func main() {
 	go idleReaper()
 	go hibernateIdleTabs()
 	go recordShutdownHook()
+	go watchBrowserPolicy(context.Background())
 
 	listener, err := browserListener(addr, os.Getenv("BROWSERD_SOCKET_PATH"))
 	if err != nil {
@@ -126,7 +132,7 @@ func main() {
 	log.Printf("blade-browserd 监听 %s（CDP: %s）", listener.Addr(), CDPBase)
 	// 非 loopback 请求（宿主代理/潜在的跨沙盒直连）一律要求 token，见 auth.go。
 	token := loadOrCreateToken()
-	handler := requireBrowserCapability(os.Getenv("BROWSERD_SOCKET_PATH"), token, withHomeConfig(mux, reloadHomeTabs))
+	handler := withBrowserPolicy(requireBrowserCapability(os.Getenv("BROWSERD_SOCKET_PATH"), token, withHomeConfig(mux, reloadHomeTabs)))
 	if err := http.Serve(listener, requireAuth(token, handler)); err != nil {
 		log.Fatal(err)
 	}

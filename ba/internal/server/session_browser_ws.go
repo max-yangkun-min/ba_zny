@@ -46,6 +46,11 @@ func (h *sessionBrowser) stream(w http.ResponseWriter, r *http.Request, lookup s
 	target, err := h.resolve(r.Context(), lookup.UserID)
 	upgrader := websocket.Upgrader{HandshakeTimeout: 10 * time.Second, CheckOrigin: func(*http.Request) bool { return true }}
 	if err != nil {
+		var disabled *browserDisabledError
+		if errors.As(err, &disabled) {
+			writeBrowserDisabled(w, disabled)
+			return
+		}
 		var probe *browserProbeError
 		if errors.As(err, &probe) && probe.status != 410 {
 			h.resolveFailure(w, err)

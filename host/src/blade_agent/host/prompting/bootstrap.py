@@ -72,6 +72,8 @@ def build_prompt_registry(
 
     from blade_agent.host.prompting.builtin.scheduled_task import register_prompt_sections as register_scheduled_task
 
+    from blade_agent.host.prompting.builtin.browser_capability import register_prompt_sections as register_browser_capability
+
     registry = PromptRegistry()
     register_platform_sections(
         registry,
@@ -87,6 +89,7 @@ def build_prompt_registry(
     register_topic_assets(registry)
     register_connected_computers_sections(registry)
     register_connected_phones_sections(registry)
+    register_browser_capability(registry)
     register_connector_sections(registry)
     register_sandbox_description_sections(registry)
     register_retired_context_sections(registry)
