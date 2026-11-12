@@ -130,6 +130,7 @@ class EngineReplayMixin:
         user_message: Any,
         *,
         event_handler: EventHandler | None = None,
+        input_metadata: dict[str, Any] | None = None,
     ) -> dict[str, object] | None:
         session = self.get_session(session_id)
         replay_state = dict(session.replay_state or {}) if session is not None else {}
@@ -142,5 +143,6 @@ class EngineReplayMixin:
             user_message=user_message,
             replay_state=replay_state,
             event_handler=event_handler,
+            input_metadata=input_metadata,
             workspace_context=await asyncio.to_thread(self._workspace_context_for_session, session_id),
         )

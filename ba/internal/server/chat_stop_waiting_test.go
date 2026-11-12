@@ -11,16 +11,12 @@ import (
 )
 
 func TestStopWaitingQuestionReleasesQueuedInputWithoutAnswer(t *testing.T) {
-	for _, targeted := range []bool{false, true} {
-		name := "current"
-		if targeted {
-			name = "targeted"
-		}
+	for _, name := range []string{"current", "targeted", "queue-policy"} {
 		t.Run(name, func(t *testing.T) {
 			c, d := chatRuntimeFixture(t)
 			var notified bool
 			c.business.broadcast = func(_ context.Context, event, sid string, payload any) error {
-				data := payload.(map[string]any)
+				data, _ := payload.(map[string]any)
 				if event == "chat:end" && sid == "s1" && data["status"] == "interrupted" && data["chat_run_id"] == "question-run" {
 					notified = true
 				}
@@ -52,10 +48,15 @@ func TestStopWaitingQuestionReleasesQueuedInputWithoutAnswer(t *testing.T) {
 				}
 				return s, e
 			}
+			d.business.broadcast = c.business.broadcast
 			c.business.control = control
 			d.business.control = control
 			request := "ordinary-message"
-			if _, err = d.business.store.Enqueue(ctx, "s1", "change the topic", &request, json.RawMessage(`{}`)); err != nil {
+			options := json.RawMessage(`{}`)
+			if name == "queue-policy" {
+				options = json.RawMessage(`{"queue_when_running":true,"release_native_wait":true}`)
+			}
+			if _, err = d.business.store.Enqueue(ctx, "s1", "change the topic", &request, options); err != nil {
 				t.Fatal(err)
 			}
 			if err = d.scan(ctx); err != nil {
@@ -65,11 +66,13 @@ func TestStopWaitingQuestionReleasesQueuedInputWithoutAnswer(t *testing.T) {
 				t.Fatal("input started during native wait")
 			}
 			target := ""
-			if targeted {
+			if name == "targeted" {
 				target = "question-run"
 			}
-			if _, err = c.stop(ctx, "s1", target); err != nil {
-				t.Fatal(err)
+			if name != "queue-policy" {
+				if _, err = c.stop(ctx, "s1", target); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if !notified {
 				t.Fatal("live SDK did not receive chat:end")

@@ -156,10 +156,13 @@ export class Store {
       CREATE TABLE IF NOT EXISTS commands(
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id),
         kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', error TEXT, created_at TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS commands_pending ON commands(conversation_id) WHERE status IN ('pending','uncertain');
+      CREATE INDEX IF NOT EXISTS commands_pending ON commands(conversation_id) WHERE status IN ('pending');
       CREATE INDEX IF NOT EXISTS commands_conversation_status ON commands(conversation_id,status);
-      CREATE INDEX IF NOT EXISTS commands_active_status ON commands(status,conversation_id) WHERE status IN ('pending','uncertain');
-      CREATE INDEX IF NOT EXISTS commands_delivery_error ON commands(owner,conversation_id) WHERE status IN ('pending','uncertain','sent') AND error IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS commands_active_status ON commands(status,conversation_id) WHERE status IN ('pending');
+      CREATE INDEX IF NOT EXISTS commands_delivery_error ON commands(owner,conversation_id) WHERE status IN ('pending','sent') AND error IS NOT NULL;
+      UPDATE commands SET status='pending' WHERE status='uncertain';
+      UPDATE messages SET delivery='pending' WHERE delivery='uncertain';
+      UPDATE commands SET payload=json_remove(payload,'$.deliveryRecovery') WHERE json_type(payload,'$.deliveryRecovery') IS NOT NULL;
       CREATE INDEX IF NOT EXISTS commands_owner_kind_message ON commands(owner,kind,json_extract(payload,'$.messageId'));
       CREATE INDEX IF NOT EXISTS tasks_active ON tasks(status,id);
       CREATE INDEX IF NOT EXISTS conversations_active ON conversations(id) WHERE ba_id IS NOT NULL AND status IN ('running','waiting_for_input');
@@ -393,7 +396,7 @@ export class Store {
   async reset(owner: string) {
     const files = this.all<{ id: string }>('SELECT id FROM files WHERE owner=?', owner);
     const main = this.transaction(() => {
-      // Pending commands have never attempted delivery; uncertain/sent may have run.
+      // Local pending inputs may already be accepted remotely; reset still retires their original sessions.
       this.run(`UPDATE channel_events SET status='cancelled',reason='助手已重置，旧投递已取消'
         WHERE owner=? AND push_source IS NOT NULL AND (status='pending' OR (status='routed' AND batch_key IN
           (SELECT id FROM commands WHERE owner=? AND status='pending')))`, owner, owner);

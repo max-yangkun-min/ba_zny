@@ -625,6 +625,7 @@ function reconcileUserTurns(
         : undefined
     if (
       exactOptimistic &&
+      !turn.turn_id.startsWith("local-user-") &&
       !claimedOptimisticIds.has(exactOptimistic.turn_id) &&
       isUserConfirmation(turn)
     ) {
@@ -819,6 +820,7 @@ export function addUserMessage(
     sequence: Math.max(0, ...state.turns.map((turn) => turn.sequence)) + 1,
     turn_id: turnId,
     client_render_id: turnId,
+    ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
     ...(refs ? { refs } : {}),
     ...(contextAttachments?.length ? { context_attachments: contextAttachments } : {}),
     ...(topicAssetRefs?.length ? { topic_asset_refs: topicAssetRefs } : {}),

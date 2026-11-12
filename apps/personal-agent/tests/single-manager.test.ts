@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../server/store.js';
 import { Engine } from '../server/engine.js';
-import { mergeBackgroundInputs } from '../server/background-input.js';
 import { testConfig } from './support.js';
 
 function setup() {

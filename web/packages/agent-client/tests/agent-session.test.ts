@@ -7,7 +7,7 @@ import { AgentSession } from "../src/session/agent-session"
 import type { AgentSessionEvents } from "../src/session/events"
 import { SessionHub } from "../src/session/hub"
 import { ClientProjectionBuilder, type RawEvent } from "../src/shared/projection"
-import { makePatch, makeToolCall, makeTurn, textBlock } from "./factories"
+import { makePatch, makeTurn, textBlock } from "./factories"
 import runnerStream from "../../../../ba/internal/runner/testdata/stream_presentation.json"
 
 type AnyHandler = (...args: unknown[]) => void
@@ -26,7 +26,7 @@ class FakeSocket {
   emitted: Array<{ event: string; data: unknown }> = []
   ackResponses: Record<string, Record<string, unknown>> = {
     "session:subscribe": { ok: true, is_running: false },
-    "chat:send": { status: "accepted" },
+    "chat:append": { status: "ok", delivery: { status: "accepted", item_id: "one", queue_status: "pending" } },
     "chat:stop": { status: "idle" },
     "chat:compact": { status: "accepted", run_id: "manual-run-1" },
   }
@@ -928,32 +928,6 @@ describe("AgentSession + SessionHub", () => {
     expect(session.getState().replay?.speed).toBe(1)
   })
 
-  it("回放冲突只交给最先注册的交互处理器", async () => {
-    const socket = new FakeSocket()
-    const session = await new SessionHub(makeClient(socket)).connect("s1")
-    const first = vi.fn(({ respond }: AgentSessionEvents["replayMismatch"]) =>
-      respond("keep_replay"),
-    )
-    const second = vi.fn(({ respond }: AgentSessionEvents["replayMismatch"]) =>
-      respond("continue_replay"),
-    )
-    session.on("replayMismatch", first)
-    session.on("replayMismatch", second)
-
-    socket.fire("replay:input_mismatch", {
-      session_id: "s1",
-      actual_message: "新输入",
-      expected_message: "原输入",
-    })
-
-    expect(first).toHaveBeenCalledOnce()
-    expect(second).not.toHaveBeenCalled()
-    expect(socket.emittedEvents("chat:send").at(-1)?.data).toMatchObject({
-      session_id: "s1",
-      replay_decision: "keep_replay",
-    })
-  })
-
   it("logoutToken 会清空当前身份的会话并断开实时连接", () => {
     const client = new BladeClient({ baseUrl: "https://blade.example.com" })
     client.setToken("old-token")
@@ -1324,12 +1298,8 @@ describe("AgentSession + SessionHub", () => {
     expect(session.getState().isStreaming).toBe(false)
     expect(session.getState().activeCompaction?.status).toBe("streaming")
 
-    await session.send("整理期间不能发送")
-    expect(socket.emittedEvents("chat:send")).toHaveLength(0)
-    expect(session.getState().messages.at(-1)).toMatchObject({
-      role: "error",
-      content: expect.stringContaining("正在整理"),
-    })
+    expect(await session.send("整理期间仍可接收")).toMatchObject({ status: "accepted" })
+    expect(socket.emittedEvents("chat:append")).toHaveLength(1)
 
     socket.fire("turn:events", {
       session_id: "s1",
@@ -1356,7 +1326,7 @@ describe("AgentSession + SessionHub", () => {
     })
   })
 
-  it("手动整理调用会立即占位并拒绝并发发送", async () => {
+  it("手动整理占位期间仍由 BA 接收新输入", async () => {
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")
 
@@ -1365,8 +1335,8 @@ describe("AgentSession + SessionHub", () => {
       status: "streaming",
       trigger: "manual",
     })
-    await session.send("整理期间不能发送")
-    expect(socket.emittedEvents("chat:send")).toHaveLength(0)
+    expect(await session.send("整理期间仍可接收")).toMatchObject({ status: "accepted" })
+    expect(socket.emittedEvents("chat:append")).toHaveLength(1)
 
     await expect(compacting).resolves.toMatchObject({ status: "accepted" })
     expect(session.getState().activeCompaction).toBeNull()
@@ -1377,7 +1347,7 @@ describe("AgentSession + SessionHub", () => {
     })
     expect(session.getState().compactionPending).toBe(false)
     await session.send("整理结束后可以发送")
-    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
+    expect(socket.emittedEvents("chat:append")).toHaveLength(2)
   })
 
   it("durable runner snapshots replace only their temporary turn before chat:end", async () => {
@@ -1735,7 +1705,7 @@ describe("AgentSession + SessionHub", () => {
     expect(session.getState().activeCompaction).toBeNull()
     expect(session.getState().turns.at(-1)?.status).toBe(status)
     await session.send("整理结束后继续")
-    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
+    expect(socket.emittedEvents("chat:append")).toHaveLength(1)
     session.dispose()
   })
 
@@ -1964,7 +1934,7 @@ describe("AgentSession + SessionHub", () => {
     expect(session.getState().activeCompaction).toBeNull()
     expect(session.getState().compactionPending).toBe(false)
     await session.send("拒绝后可以再次发送")
-    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
+    expect(socket.emittedEvents("chat:append")).toHaveLength(1)
   })
 
   it.each(["skipped", "disabled"])("手动整理收到 %s 后允许再次整理", async (status) => {
@@ -2144,582 +2114,82 @@ describe("AgentSession + SessionHub", () => {
     expect(handler).toHaveBeenCalledWith({ rows: 3 }, { toolCallId: "tc1" })
   })
 
-  it("send 正常发送：注入乐观 user 消息并 emit chat:send", async () => {
+  it("send returns the request receipt without fabricating execution or consumption", async () => {
     const socket = new FakeSocket()
-    const client = makeClient(socket)
-    const hub = new SessionHub(client)
-    const session = await hub.connect("s1")
-
-    await session.send("你好", { mode: "executing" })
-
-    expect(session.getState().isStreaming).toBe(true)
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const sending = session.send("你好", { requestId: "user-one", mode: "executing" })
     expect(session.getState().messages.at(-1)).toMatchObject({ role: "user", content: "你好" })
-    const optimisticTurnId = session.getState().turns.at(-1)?.turn_id
-    const sendEvents = socket.emittedEvents("chat:send")
-    expect(sendEvents).toHaveLength(1)
-    expect(sendEvents[0].data).toMatchObject({
-      session_id: "s1",
-      message: "你好",
-      mode: "executing",
-      client_request_id: optimisticTurnId?.slice("local-user-".length),
-    })
-  })
-
-  it("题卡回答也注入乐观 user 消息", async () => {
-    const socket = new FakeSocket()
-    const session = await new SessionHub(makeClient(socket)).connect("s1")
-
-    await session.send("继续", {
-      askUserAnswer: {
-        tool_call_id: "ask-1",
-        selections: { 0: [0] },
-        custom: {},
-      },
-    })
-
-    expect(session.getState().messages.at(-1)).toMatchObject({
-      role: "user",
-      content: "继续",
-      entry_id: expect.stringMatching(/^local-user-/),
-    })
-    expect(session.getState().askAnswers["ask-1"]).toEqual({
-      selections: { 0: [0] },
-      custom: {},
-    })
-  })
-
-  it("服务端确认用户消息时保留乐观消息的渲染 ID", async () => {
-    const socket = new FakeSocket()
-    const session = await new SessionHub(makeClient(socket)).connect("s1")
-
-    await session.send("你好")
-    const optimisticRenderId = session.getState().messages.at(-1)?.entry_id
-    socket.fire("turn:events", {
-      session_id: "s1",
-      events: [
-        {
-          type: "user:message",
-          payload: { entry_id: "server-user-1", display_content: "你好" },
-        },
-      ],
-    })
-
-    expect(session.getState().messages.at(-1)).toMatchObject({
-      role: "user",
-      entry_id: "server-user-1",
-      render_id: optimisticRenderId,
-      status: "completed",
-    })
-
-    socket.fire("turn:events", {
-      session_id: "s1",
-      events: [
-        {
-          type: "loop:turn",
-          payload: { loop_name: "root", turn_id: "assistant-1" },
-        },
-      ],
-    })
-    expect(session.getState().messages[0]).toMatchObject({
-      entry_id: "server-user-1",
-      render_id: optimisticRenderId,
-    })
-  })
-
-  it("服务端未接受发送时回滚乐观用户消息", async () => {
-    const socket = new FakeSocket()
-    socket.ackResponses["chat:send"] = {
-      status: "error",
-      message: "Session is being compacted",
-    }
-    const session = await new SessionHub(makeClient(socket)).connect("s1")
-    socket.beforeAck = (event) => {
-      if (event !== "chat:send") return
-      socket.connected = false
-      socket.fire("disconnect")
-      socket.fire("turn:events", {
-        session_id: "s1",
-        events: [
-          {
-            type: "compaction:start",
-            payload: {
-              loop_name: "root",
-              compaction_id: "cmp-concurrent",
-              trigger: "manual",
-              tokens_before: 12_000,
-            },
-          },
-        ],
-      })
-    }
-
-    await session.send("不能丢失的草稿")
-
     expect(session.getState().isStreaming).toBe(false)
-    expect(session.getState().connection).toBe("disconnected")
-    expect(session.getState().activeCompaction).toMatchObject({
-      compaction_id: "cmp-concurrent",
-      status: "streaming",
-    })
-    expect(session.getState().messages.some((message) => message.role === "user")).toBe(false)
-    expect(session.getState().messages.at(-1)).toMatchObject({
-      role: "error",
-      content: "Session is being compacted",
-    })
+    expect(await sending).toMatchObject({ requestId: "user-one", status: "accepted", queueStatus: "pending" })
+    expect(socket.emittedEvents("chat:append")[0].data).toMatchObject({ session_id: "s1", message: "你好", client_request_id: "user-one", options: { mode: "executing" } })
+    expect(session.getState().messages).toHaveLength(0)
+    socket.fire("turn:events", { session_id: "s1", events: [{ type: "user:message", payload: { entry_id: "durable-one", content: "你好", client_request_id: "user-one" } }] })
+    expect(session.getState().messages.at(-1)).toMatchObject({ entry_id: "durable-one", client_request_id: "user-one" })
   })
 
-  it("宿主接管指令通道时，追问与题卡回答都经宿主发送", async () => {
+  it("native answers stay explicit and pending until the authoritative projection arrives", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const answer = { tool_call_id: "ask-one", selections: { 0: [0] }, custom: {} }
+    expect(await session.send("继续", { askUserAnswer: answer })).toMatchObject({ status: "accepted" })
+    expect(socket.emittedEvents("chat:append")[0].data).toMatchObject({ options: { askuser_answer: answer } })
+    expect(session.getState().askAnswers["ask-one"]).toBeUndefined()
+    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
+  })
+
+  it("host command transport receives the same unified send for messages and answers", async () => {
     const socket = new FakeSocket()
     const client = makeClient(socket)
-    const transport = vi.fn(async () => ({ status: "accepted" }))
+    const transport = vi.fn(async () => ({ status: "ok", delivery: { status: "accepted", item_id: "host-one" } }))
     ;(client.options as { commandTransport?: unknown }).commandTransport = transport
     const hub = new SessionHub(client)
-    for (const answer of [undefined, { tool_call_id: "ask", selections: {}, custom: { "0": "确认" } }]) {
-      const id = answer ? "host-answer" : "host-followup"
-      const session = await hub.connect(id)
-      await expect(session.send("继续", { mode: "executing", askUserAnswer: answer })).resolves.toBe(true)
-      expect(transport).toHaveBeenLastCalledWith(
-        "chat:send",
-        expect.objectContaining({ session_id: id, askuser_answer: answer }),
-        expect.any(Function),
-      )
+    for (const answer of [undefined, { tool_call_id: "ask", answer: "继续" }]) {
+      const session = await hub.connect(answer ? "answer" : "message")
+      expect(await session.send("继续", { askUserAnswer: answer })).toMatchObject({ status: "accepted" })
+      expect(transport).toHaveBeenLastCalledWith("chat:append", expect.objectContaining({ message: "继续", options: expect.objectContaining(answer ? { askuser_answer: answer } : {}) }), expect.any(Function))
     }
-    expect(socket.emittedEvents("chat:send")).toHaveLength(0)
+    expect(socket.emittedEvents("chat:append")).toHaveLength(0)
   })
 
-  it("attachApp 在每次发送前读取一次最新页面上下文", async () => {
+  it.each([false, true])("captures the original page for a new input even while running, queue=%s", async (queueWhenRunning) => {
     const socket = new FakeSocket()
-    const client = makeClient(socket)
-    const session = await new SessionHub(client).connect("s-app")
-    const getContext = vi.fn(() => ({ route: "/books", selectedBookId: "book-42" }))
-
-    await session.attachApp({
-      cli: {
-        command: "library",
-        runtime: "python",
-        source: new Blob(["print('ok')"]),
-      },
-      getContext,
-    })
-    await session.send("这本书借出了吗？")
-
-    expect(client.sessions.attachAppCli).toHaveBeenCalledWith(
-      "s-app",
-      expect.objectContaining({ command: "library", runtime: "python" }),
-    )
-    expect(getContext).toHaveBeenCalledTimes(1)
-    expect(socket.emittedEvents("chat:send")[0].data).toMatchObject({
-      message: "这本书借出了吗？",
-      app_context: { route: "/books", selectedBookId: "book-42" },
-    })
-  })
-
-  it.each([false, true])("attachApp 运行中发送沿用当前上下文，排队=%s", async (queueWhenRunning) => {
-    const socket = new FakeSocket()
-    const client = makeClient(socket)
-    const session = await new SessionHub(client).connect("s-app-active")
-    const getContext = vi.fn(() => ({ route: "/books" }))
+    const session = await new SessionHub(makeClient(socket)).connect("s-app")
+    const getContext = vi.fn(() => ({ route: "/books", selectedBookId: "book-one" }))
     await session.attachApp({ getContext })
-    socket.fire("chat:start", { session_id: "s-app-active" })
-    await expect(session.send("继续分析", { queueWhenRunning })).resolves.toBe(true)
-    expect(getContext).not.toHaveBeenCalled()
-    expect(socket.emittedEvents("chat:send")[0].data).toMatchObject({
-      message: "继续分析", app_context: undefined, queue_when_running: queueWhenRunning,
-    })
-  })
-
-  it("getContext 未完成时拒绝第二次发送", async () => {
-    const socket = new FakeSocket()
-    const client = makeClient(socket)
-    const session = await new SessionHub(client).connect("s-app-pending")
-    let resolveContext!: (context: Record<string, unknown>) => void
-    const pendingContext = new Promise<Record<string, unknown>>((resolve) => {
-      resolveContext = resolve
-    })
-    const getContext = vi.fn(() => pendingContext)
-
-    await session.attachApp({ getContext })
-    const firstSend = session.send("第一条")
-    await vi.waitFor(() => expect(getContext).toHaveBeenCalledTimes(1))
-    // getContext 异步读取期间，第一条消息已立即乐观上屏并进入流式等待态
-    expect(session.getState().isStreaming).toBe(true)
-    expect(
-      session
-        .getState()
-        .messages.filter((message) => message.role === "user")
-        .map((message) => message.content),
-    ).toEqual(["第一条"])
-    await session.send("第二条")
-    resolveContext({ route: "/books" })
-    await firstSend
-
-    expect(getContext).toHaveBeenCalledTimes(1)
-    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
-    expect(socket.emittedEvents("chat:send")[0].data).toMatchObject({ message: "第一条" })
-    expect(
-      session
-        .getState()
-        .messages.filter((message) => message.role === "user")
-        .map((message) => message.content),
-    ).toEqual(["第一条"])
-  })
-
-  it("getContext 读取期间调用 stop 会立即撤回本地发送且后续不会补发 chat:send", async () => {
-    const socket = new FakeSocket()
-    const client = makeClient(socket)
-    const session = await new SessionHub(client).connect("s-app-stop")
-    let resolveContext!: (context: Record<string, unknown>) => void
-    const pendingContext = new Promise<Record<string, unknown>>((resolve) => {
-      resolveContext = resolve
-    })
-    const getContext = vi.fn(() => pendingContext)
-
-    await session.attachApp({ getContext })
-    const firstSend = session.send("待取消消息")
-    await vi.waitFor(() => expect(getContext).toHaveBeenCalledTimes(1))
-    expect(session.getState().isStreaming).toBe(true)
-
-    const stopResult = await session.stop()
-    expect(stopResult).toMatchObject({ status: "stopped" })
-    await expect(firstSend).resolves.toBe(false)
-    expect(session.getState().isStreaming).toBe(false)
-    expect(
-      session.getState().messages.filter((message) => message.role === "user"),
-    ).toHaveLength(0)
-
-    // 迟到的 getContext 解析不会触发 chat:send，也不会阻碍下一条正常发送
-    resolveContext({ route: "/late" })
-    await sleep(10)
-    expect(socket.emittedEvents("chat:send")).toHaveLength(0)
-
-    await session.attachApp({ getContext: () => ({ route: "/fresh" }) })
-    await expect(session.send("下一条正常消息")).resolves.toBe(true)
-    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
-    expect(socket.emittedEvents("chat:send")[0].data).toMatchObject({
-      message: "下一条正常消息",
-      app_context: { route: "/fresh" },
-    })
-  })
-
-  it("getContext 不可序列化时阻止发送且不留下用户消息", async () => {
-    const socket = new FakeSocket()
-    const client = makeClient(socket)
-    const session = await new SessionHub(client).connect("s-app-error")
-    const circular: Record<string, unknown> = {}
-    circular.self = circular
-
-    await session.attachApp({
-      getContext: () => circular,
-    })
-    await session.send("不会发出")
-
-    expect(socket.emittedEvents("chat:send")).toHaveLength(0)
-    expect(session.getState().messages.at(-1)).toMatchObject({
-      role: "error",
-    })
-    expect(session.getState().messages.at(-1)?.content).toContain("读取应用上下文失败")
-
-    await session.attachApp({ getContext: () => ({ route: "/recovered" }) })
-    await session.send("恢复后发出")
-    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
-    expect(socket.emittedEvents("chat:send")[0].data).toMatchObject({
-      message: "恢复后发出",
-      app_context: { route: "/recovered" },
-    })
-  })
-
-  it("运行中提交由服务端改道排队：撤回乐观消息并装上权威快照", async () => {
-    const socket = new FakeSocket()
-    const client = makeClient(socket)
-    const hub = new SessionHub(client)
-    const session = await hub.connect("s1")
-
-    socket.fire("chat:start", { session_id: "s1" })
-    expect(session.getState().isStreaming).toBe(true)
-
-    socket.ackResponses["chat:send"] = {
-      status: "queued",
-      running: true,
-      session_id: "s1",
-      revision: 3,
-      paused: false,
-      pause_reason: null,
-      items: [
-        {
-          id: "qm_1",
-          content: "插不进去的话",
-          position: 0,
-          version: 1,
-          status: "pending",
-          created_at: "2026-09-11T00:00:00Z",
-          updated_at: "2026-09-11T00:00:00Z",
-        },
-      ],
-    }
-
-    const accepted = await session.send("插不进去的话", { queueWhenRunning: true })
-
-    expect(accepted).toBe(true)
-    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
-    expect(socket.emittedEvents("chat:send")[0].data).toMatchObject({
-      message: "插不进去的话",
-      queue_when_running: true,
-    })
-    expect(
-      session.getState().turns.some(
-        (turn) => turn.role === "user" && turn.turn_id.startsWith("local-user-"),
-      ),
-    ).toBe(false)
-    expect(session.getState().queue.items.map((item) => item.content)).toEqual(["插不进去的话"])
+    socket.fire("chat:start", { session_id: "s-app" })
+    expect(await session.send("这本书借出了吗？", { queueWhenRunning })).toMatchObject({ status: "accepted" })
+    expect(getContext).toHaveBeenCalledOnce()
+    expect(socket.emittedEvents("chat:append")[0].data).toMatchObject({ app_context: { route: "/books", selectedBookId: "book-one" }, options: { queue_when_running: queueWhenRunning } })
     expect(session.getState().isStreaming).toBe(true)
   })
 
-  it("改道排队但服务端没有运行（队列暂停）时不留流式标记", async () => {
-    const socket = new FakeSocket()
-    const client = makeClient(socket)
-    const hub = new SessionHub(client)
-    const session = await hub.connect("s1")
-
-    socket.ackResponses["chat:send"] = {
-      status: "queued",
-      running: false,
-      session_id: "s1",
-      revision: 4,
-      paused: true,
-      pause_reason: "user_stop",
-      items: [
-        {
-          id: "qm_2",
-          content: "暂停期间这条",
-          position: 0,
-          version: 1,
-          status: "pending",
-          created_at: "2026-09-11T00:00:00Z",
-          updated_at: "2026-09-11T00:00:00Z",
-        },
-      ],
-    }
-
-    await expect(session.send("暂停期间这条", { queueWhenRunning: true })).resolves.toBe(true)
-
-    expect(session.getState().isStreaming).toBe(false)
-    expect(session.getState().queue.paused).toBe(true)
-    expect(session.getState().queue.items.map((item) => item.content)).toEqual([
-      "暂停期间这条",
-    ])
-  })
-
-  it("默认运行中发送引导消息，并在接收确认后完成乐观消息", async () => {
-    const socket = new FakeSocket()
-    const client = makeClient(socket)
-    const hub = new SessionHub(client)
-    const session = await hub.connect("s1")
-
-    socket.fire("chat:start", { session_id: "s1" })
-    expect(session.getState().isStreaming).toBe(true)
-
-    await expect(session.send("调整方向")).resolves.toBe(true)
-
-    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
-    expect(session.getState().messages.at(-1)).toMatchObject({ role: "user", status: "completed" })
-    expect(session.getState().isStreaming).toBe(true)
-  })
-
-  it.each([
-    ["live", 0], ["live", 3001],
-    ["history", 0], ["history", 3001],
-    ["detail", 0], ["detail", 3001],
-  ] as const)("%s 恢复的追问等待在 %dms 后回答不会自动停止", async (source, delay) => {
-    let now = 100_000
-    vi.spyOn(Date, "now").mockImplementation(() => now)
-    const socket = new FakeSocket()
-    const client = makeClient(socket)
-    const session = await new SessionHub(client).connect("s1")
-    // Exercise restored waiting inside a previous completion's stop window too.
-    socket.fire("chat:end", { session_id: "s1", status: "completed" })
-    await session.reloadHistory()
-    if (source === "live") {
-      socket.fire("chat:end", { session_id: "s1", status: "paused" })
-    } else if (source === "history") {
-      vi.mocked(client.sessions.getSessionTurnsPage).mockResolvedValue(projectedPage([
-        makeTurn({ tool_calls: [makeToolCall({ id: "q1", tool_name: "AskUserQuestion", status: "awaiting_answer" })] }),
-      ]))
-      await session.reloadHistory()
-    } else {
-      vi.mocked(client.sessions.getSession).mockResolvedValue({ status: "waiting_for_input" } as never)
-      socket.fire("disconnect", "transport close")
-      socket.fire("connect")
-      await vi.waitFor(() => expect(session.getState().status).toBe("waiting_for_input"))
-    }
-    expect(session.getState().status).toBe("waiting_for_input")
-    now += delay
-    const askUserAnswer = { tool_call_id: "q1", answer: "继续" }
-    await expect(session.send("继续", { askUserAnswer })).resolves.toBe(true)
-    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
-    expect(socket.emittedEvents("chat:send")[0]?.data).toMatchObject({ askuser_answer: askUserAnswer })
-    session.dispose()
-  })
-
-  it("问题先投影、暂停终态后到时保留回答，等待收尾后才发送", async () => {
+  it("one cancelled context read cannot cancel another request on the shared session", async () => {
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")
-    socket.fire("chat:start", { session_id: "s1" })
-    session._handleTurnEnd(makeTurn({ tool_calls: [makeToolCall({ id: "q1", tool_name: "AskUserQuestion", status: "awaiting_answer" })] }))
-    expect(session.getState()).toMatchObject({ status: "waiting_for_input", isStreaming: true })
-    const answer = { tool_call_id: "q1", answer: "继续" }
-    const sending = session.send("继续", { askUserAnswer: answer })
+    let finish!: (context: Record<string, unknown>) => void
+    await session.attachApp({ getContext: () => new Promise(resolve => { finish = resolve }) })
+    const controller = new AbortController()
+    const first = session.send("first", { requestId: "first", signal: controller.signal })
+    const rejected = expect(first).rejects.toThrow("local timeout")
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function"))
+    controller.abort(new Error("local timeout"))
+    await rejected
+    await session.attachApp({ getContext: () => ({ route: "/second" }) })
+    expect(await session.send("second", { requestId: "second" })).toMatchObject({ status: "accepted" })
+    finish({ route: "/late-first" })
     await Promise.resolve()
-    expect(socket.emittedEvents("chat:send")).toHaveLength(0)
-    socket.fire("chat:end", { session_id: "s1", status: "paused" })
-    await expect(sending).resolves.toBe(true)
-    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
-    expect(socket.emittedEvents("chat:send")[0]?.data).toMatchObject({ askuser_answer: answer })
-    session.dispose()
+    expect(socket.emittedEvents("chat:append")).toHaveLength(1)
+    expect(socket.emittedEvents("chat:append")[0].data).toMatchObject({ client_request_id: "second", app_context: { route: "/second" } })
   })
 
-  it.each([
-    ["disconnect", "connection_lost"], ["dispose", "session_disposed"],
-    ["failed", "question_not_ready"], ["interrupted", "question_not_ready"],
-    ["timeout", "question_not_ready"],
-  ])("等待暂停期间 %s 会明确结束发送且不提交回答", async (boundary, code) => {
+  it("a missing old page cannot hide an explicit intent conflict behind a recovered receipt", async () => {
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")
-    socket.fire("chat:start", { session_id: "s1" })
-    session._handleTurnEnd(makeTurn({ tool_calls: [makeToolCall({ id: "q1", tool_name: "AskUserQuestion", status: "awaiting_answer" })] }))
-    vi.useFakeTimers()
-    try {
-      const sending = session.send("继续", { askUserAnswer: { tool_call_id: "q1", answer: "继续" } })
-      const rejected = expect(sending).rejects.toMatchObject({ code })
-      if (boundary === "disconnect") socket.fire("disconnect", "transport close")
-      else if (boundary === "dispose") session.dispose()
-      else if (boundary === "timeout") await vi.advanceTimersByTimeAsync(30_000)
-      else socket.fire("chat:end", { session_id: "s1", status: boundary })
-      await rejected
-      expect(socket.emittedEvents("chat:send")).toHaveLength(0)
-      expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
-      expect(session.getState().askAnswers.q1).toBeUndefined()
-      // Failure releases sendPending so the persisted answer can be retried.
-      if (boundary !== "dispose") {
-        session._setConnection("connected")
-        socket.fire("chat:end", { session_id: "s1", status: "paused" })
-        await expect(session.send("继续", { askUserAnswer: { tool_call_id: "q1", answer: "继续" } })).resolves.toBe(true)
-      }
-      session.dispose()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it("追问等待时普通文本回答也不自动停止，显式停止仍发送", async () => {
-    const socket = new FakeSocket()
-    const session = await new SessionHub(makeClient(socket)).connect("s1")
-    socket.fire("chat:end", { session_id: "s1", status: "paused" })
-    await expect(session.send("继续")).resolves.toBe(true)
-    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
-    socket.fire("chat:end", { session_id: "s1", status: "paused" })
-    await session.stop()
-    expect(socket.emittedEvents("chat:stop")).toHaveLength(1)
-    session.dispose()
-  })
-
-  it("普通完成后立即发送仍先收尾再发送", async () => {
-    const socket = new FakeSocket()
-    const session = await new SessionHub(makeClient(socket)).connect("s1")
-    socket.fire("chat:end", { session_id: "s1", status: "completed" })
-    await expect(session.send("下一条")).resolves.toBe(true)
-    expect(socket.emitted.filter(({ event }) => event === "chat:stop" || event === "chat:send").map(({ event }) => event))
-      .toEqual(["chat:stop", "chat:send"])
-    session.dispose()
-  })
-
-  it("运行中提交不会触发上一轮收尾的停止逻辑", async () => {
-    const socket = new FakeSocket()
-    const client = makeClient(socket)
-    const hub = new SessionHub(client)
-    const session = await hub.connect("s1")
-
-    socket.fire("chat:start", { session_id: "s1" })
-    socket.fire("chat:end", { session_id: "s1", status: "completed" })
-    socket.fire("chat:start", { session_id: "s1" })
-
-    await expect(session.send("运行中这条", { queueWhenRunning: true })).resolves.toBe(true)
-
-    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
-  })
-
-  it("排队 ack 的 running 不会把已经结束的运行重新置为流式中", async () => {
-    const socket = new FakeSocket()
-    const client = makeClient(socket)
-    const hub = new SessionHub(client)
-    const session = await hub.connect("s1")
-
-    socket.fire("chat:start", { session_id: "s1" })
-    socket.ackResponses["chat:send"] = {
-      status: "queued",
-      running: true,
-      session_id: "s1",
-      revision: 5,
-      paused: true,
-      pause_reason: "user_stop",
-      items: [
-        {
-          id: "qm_9",
-          content: "运行中这条",
-          position: 0,
-          version: 1,
-          status: "pending",
-          created_at: "2026-09-11T00:00:00Z",
-          updated_at: "2026-09-11T00:00:00Z",
-        },
-      ],
-    }
-    socket.deferAcks = true
-    const sending = session.send("运行中这条", { queueWhenRunning: true })
-    await vi.waitFor(() => expect(socket.emittedEvents("chat:send")).toHaveLength(1))
-    socket.fire("chat:end", { session_id: "s1", status: "interrupted" })
-    expect(session.getState().isStreaming).toBe(false)
-
-    socket.flushNextAck()
-    await expect(sending).resolves.toBe(true)
-
-    expect(session.getState().isStreaming).toBe(false)
-    expect(session.getState().queue.paused).toBe(true)
-  })
-
-  it.each([false, true])("追加被拒保留当前运行，期间收到终态=%s", async (ended) => {
-    const socket = new FakeSocket()
-    const session = await new SessionHub(makeClient(socket)).connect("s1")
-    socket.fire("chat:start", { session_id: "s1" })
-    socket.ackResponses["chat:send"] = { status: "error", message: "追加被拒" }
-    socket.deferAcks = true
-    const sending = session.send("追加草稿", { queueWhenRunning: true })
-    await vi.waitFor(() => expect(socket.emittedEvents("chat:send")).toHaveLength(1))
-    if (ended) socket.fire("chat:end", { session_id: "s1", status: "interrupted" })
-    socket.flushNextAck()
-    await expect(sending).resolves.toBe(false)
-    expect(session.getState().isStreaming).toBe(!ended)
-    expect(session.getState().turns.some((turn) => turn.role === "user")).toBe(false)
-    expect(session.getState().messages.at(-1)).toMatchObject({ role: "error", content: "追加被拒" })
-  })
-
-  it("运行中提交被服务端接受时保留乐观消息", async () => {
-    const socket = new FakeSocket()
-    const client = makeClient(socket)
-    const hub = new SessionHub(client)
-    const session = await hub.connect("s1")
-
-    socket.fire("chat:start", { session_id: "s1" })
-
-    const accepted = await session.send("直接执行这条", { queueWhenRunning: true })
-
-    expect(accepted).toBe(true)
-    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
-    expect(
-      session.getState().turns.some(
-        (turn) => turn.role === "user" && turn.turn_id.startsWith("local-user-"),
-      ),
-    ).toBe(true)
-    expect(session.getState().queue.items).toHaveLength(0)
+    await session.attachApp({ getContext: () => { throw new Error("page removed") } })
+    socket.ackResponses["chat:queue:request"] = { status: "accepted", item_id: "original" }
+    socket.ackResponses["chat:append"] = { status: "conflict", message: "same ID changed" }
+    expect(await session.send("changed", { requestId: "original" })).toMatchObject({ status: "rejected" })
+    expect(socket.emittedEvents("chat:append")[0].data).toMatchObject({ message: "changed", client_request_id: "original" })
   })
 
   it("system:error 置为 failed 并注入错误消息、触发 error 事件", async () => {
@@ -2763,104 +2233,13 @@ describe("AgentSession + SessionHub", () => {
     })
   })
 
-  it("chat:send ack 失败时 error 事件带上机器可读原因", async () => {
+  it("business access denial ends local waiting with its exact cause", async () => {
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")
-    const onError = vi.fn()
-    session.on("error", onError)
-    socket.ackResponses["chat:send"] = {
-      status: "error",
-      message: "本次操作超时，请重试。",
-      code: "owner_timeout",
-    }
-
-    await expect(session.send("再试一次")).resolves.toBe(false)
-
-    expect(session.getState().messages.at(-1)).toMatchObject({
-      role: "error",
-      content: "本次操作超时，请重试。",
-    })
-    expect(onError).toHaveBeenCalledWith({
-      message: "本次操作超时，请重试。",
-      code: "owner_timeout",
-    })
-  })
-
-  it("代理失败先发 system:error 再回同一失败 ack 时只投递一次 error", async () => {
-    const socket = new FakeSocket()
-    const session = await new SessionHub(makeClient(socket)).connect("s1")
-    const onError = vi.fn()
-    session.on("error", onError)
-
-    socket.ackResponses["chat:send"] = {
-      status: "error",
-      message: "连接已中断，请重新发送。",
-      code: "route_broken",
-    }
-    socket.beforeAck = (event, data) => {
-      if (event !== "chat:send") return
-      socket.fire("system:error", {
-        message: "连接已中断，请重新发送。",
-        code: "route_broken",
-        session_id: "s1",
-      })
-    }
-    await expect(session.send("再试一次")).resolves.toBe(false)
-
-    expect(onError).toHaveBeenCalledTimes(1)
-    expect(onError).toHaveBeenCalledWith({
-      message: "连接已中断，请重新发送。",
-      code: "route_broken",
-    })
-  })
-
-  it("后续不同原因的 ack 失败仍会投递 error", async () => {
-    const socket = new FakeSocket()
-    const session = await new SessionHub(makeClient(socket)).connect("s1")
-    const onError = vi.fn()
-    session.on("error", onError)
-
-    socket.fire("system:error", {
-      message: "连接已中断，请重新发送。",
-      code: "route_broken",
-      session_id: "s1",
-    })
-    socket.ackResponses["chat:send"] = {
-      status: "error",
-      message: "本次操作超时，请重试。",
-      code: "owner_timeout",
-    }
-    await expect(session.send("再试一次")).resolves.toBe(false)
-
-    expect(onError).toHaveBeenCalledTimes(2)
-    expect(onError).toHaveBeenLastCalledWith({
-      message: "本次操作超时，请重试。",
-      code: "owner_timeout",
-    })
-  })
-
-  it("上一条残留的 system:error 不会静音后续无关的发送失败", async () => {
-    const socket = new FakeSocket()
-    const session = await new SessionHub(makeClient(socket)).connect("s1")
-    const onError = vi.fn()
-    session.on("error", onError)
-
-    socket.fire("system:error", {
-      message: "连接已中断，请重新发送。",
-      code: "route_broken",
-      session_id: "s1",
-    })
-    expect(onError).toHaveBeenCalledTimes(1)
-
-    session._handleChatEnd({ status: "completed" })
-    socket.ackResponses["chat:send"] = {
-      status: "error",
-      message: "连接已中断，请重新发送。",
-      code: "route_broken",
-    }
-    await expect(session.send("再试一次")).resolves.toBe(false)
-
-    expect(onError).toHaveBeenCalledTimes(2)
+    socket.ackResponses["chat:append"] = { status: "error", code: "access_denied", message: "Access denied" }
+    await expect(session.send("preserved", { requestId: "one" })).rejects.toMatchObject({ code: "access_denied" })
+    expect(session.getState().messages).toHaveLength(0)
+    expect(socket.emittedEvents("chat:append")).toHaveLength(1)
   })
 
   it("subscribe 订阅者在状态变化时收到通知，dispose 后不再接收事件", async () => {
@@ -3052,27 +2431,16 @@ describe("topic asset message scope", () => {
     const client = makeClient(socket)
     const session = await new SessionHub(client).connect("s-topic")
     await session.send("@reports/a.md summarize", { topicAssetRefs: refs })
-    expect(socket.emittedEvents("chat:send").at(-1)?.data).toMatchObject({ topic_asset_refs: refs })
-    expect(session.getState().messages.at(-1)?.topic_asset_refs).toEqual(refs)
+    expect(socket.emittedEvents("chat:append").at(-1)?.data).toMatchObject({ options: { topic_asset_refs: refs } })
     socket.fire("turn:events", { session_id: "s-topic", events: [{ type: "user:message", payload: { entry_id: "u-topic", content: "@reports/a.md summarize", topic_asset_refs: refs } }] })
     expect(session.getState().messages.at(-1)?.topic_asset_refs).toEqual(refs)
     socket.fire("chat:end", { session_id: "s-topic", status: "completed" })
     await session.send("next message")
-    expect(socket.emittedEvents("chat:send").at(-1)?.data).toMatchObject({ message: "next message", topic_asset_refs: undefined })
+    expect(socket.emittedEvents("chat:append").at(-1)?.data).toMatchObject({ message: "next message", options: { queue_when_running: false } })
+    expect((socket.emittedEvents("chat:append").at(-1)?.data as { options: object }).options).not.toHaveProperty("topic_asset_refs")
     const historyClient = makeClient(new FakeSocket(), { "s-history": [makeTurn({ turn_id: "u-history", role: "user", blocks: [textBlock("summarize")], topic_asset_refs: refs })] })
     const history = await new SessionHub(historyClient).connect("s-history")
     expect(history.getState().messages[0]?.topic_asset_refs).toEqual(refs)
-  })
-
-  it("resends the original structured refs through replay mismatch decisions", async () => {
-    const socket = new FakeSocket()
-    const session = await new SessionHub(makeClient(socket)).connect("s1")
-    const refs = [{ topic_id: "g1", path: "a.txt" }]
-    session.on("replayMismatch", ({ respond }) => respond("keep_replay"))
-    await session.send("@a.txt inspect", { topicAssetRefs: refs })
-    socket.fire("replay:input_mismatch", { session_id: "s1", actual_message: "@a.txt inspect", expected_message: "old" })
-    await Promise.resolve()
-    expect(socket.emittedEvents("chat:send").at(-1)?.data).toMatchObject({ topic_asset_refs: refs, replay_decision: "keep_replay" })
   })
 
   it.each(['terminal', 'retract', 'failure'])("coalesces terminal replay reads and retains a newer %s during the read", async (invalidation) => {

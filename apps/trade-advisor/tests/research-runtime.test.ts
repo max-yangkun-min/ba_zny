@@ -10,6 +10,7 @@ import {StrategyService} from '../server/strategies/service.js';
 import {ResearchService} from '../server/research/service.js';
 import {MarketService} from '../server/market/service.js';
 import {ResearchRuntime} from '../server/ba/runtime.js';
+import {AgentSession} from '@blade-hq/agent-client';
 import {ControlledBA} from './helpers/research-ba.js';
 async function until(check:()=>boolean){for(let i=0;i<100;i++){if(check())return;await new Promise(r=>setTimeout(r,30));}assert.fail('Background condition not reached');}
 async function setup(limit=20){const directory=await mkdtemp(join(tmpdir(),'research-runtime-')),store=new Store(directory);seedAdmin(store);const admin=(await fixtureLogin(store,'admin')).record,owner=await seedUser(store,'researcher','user',limit);const auth=new V2Store(store,directory);
@@ -115,5 +116,96 @@ test('unconfigured research freezes the live catalog default instead of an obsol
    await assert.rejects(()=>runtime.enqueue(f.owner.id,{...f.input('unavailable-explicit-model'),model:'old/model'}),/无法使用/);
    runtime.cancel(f.owner.id,run.id);
   }finally{await runtime.close();}
+ }finally{await f.close();}
+});
+
+
+// Exercise the actual SDK retry loop while retaining the existing controlled
+// session/tool boundary and the real research journal/SQLite services.
+function offlineDelivery(remote:ControlledBA){
+  const original=remote.client.bind(remote);let attempts=0;
+  let started!:()=>void;const ready=new Promise<void>(resolve=>{started=resolve;});
+  remote.client=()=>{
+    const client=original();
+    const wrap=(session:any)=>{
+      const reliable=new AgentSession(session.sessionId,{
+        ensureConnected:()=>{},onDispose:()=>true,
+        emitWithAck:async()=>{attempts++;started();throw new Error('BA offline after append');},
+      } as unknown as ConstructorParameters<typeof AgentSession>[1],'disconnected');
+      session.send=reliable.send.bind(reliable);
+      const dispose=session.dispose;session.dispose=()=>{reliable.dispose();dispose();};
+      return session;
+    };
+    const create=client.sessions.create.bind(client.sessions),connect=client.hub.connect.bind(client.hub);
+    client.sessions.create=async(...args)=>wrap(await create(...args));
+    client.hub.connect=async(...args)=>wrap(await connect(...args));
+    return client;
+  };
+  return {ready,attempts:()=>attempts};
+}
+
+test('cancel interrupts actual SDK retries while preserving the request and awaiting the BA stop receipt', {timeout:5000},async()=>{
+ const f=await setup();let release!:()=>void;
+ try{
+  const delivery=offlineDelivery(f.remote),runtime=f.runtime(),run=await runtime.enqueue(f.owner.id,f.input('offline-cancel'));
+  runtime.pump();await delivery.ready;
+  const saved=runtime.journal.get(run.id).prepared!,sessionId=f.research.get(f.owner.id,run.id).sessionId!,providerId=runtime.journal.get(run.id).providerId;
+  f.remote.stopGate=new Promise<void>(resolve=>{release=resolve;});runtime.cancel(f.owner.id,run.id);
+  await until(()=>f.remote.stops===1);
+  assert.equal(f.research.get(f.owner.id,run.id).status,'canceled');
+  assert.equal(f.remote.providers.has(providerId),true,'provider remains until BA stop settles');
+  release();await until(()=>!f.remote.providers.has(providerId));
+  assert.equal(delivery.attempts(),1);
+  assert.deepEqual(runtime.journal.get(run.id).prepared,saved);
+  assert.equal(runtime.journal.get(run.id).stop?.confirmed,true);
+  assert.equal(f.research.get(f.owner.id,run.id).sessionId,sessionId);
+  assert.equal(f.remote.stops,1);
+  assert.equal(runtime.journal.get(run.id).receipt,null,'local cancellation is not a delivery receipt');
+ }finally{release?.();await f.close();}
+});
+
+test('offline close releases actual SDK retry waits before drain and retains the same request for restart', {timeout:5000},async()=>{
+ const f=await setup();
+ try{
+  const delivery=offlineDelivery(f.remote),first=f.runtime(),run=await first.enqueue(f.owner.id,f.input('offline-close'));
+  first.pump();await delivery.ready;
+  const saved=first.journal.get(run.id).prepared!,sessionId=f.research.get(f.owner.id,run.id).sessionId!;
+  await first.close();assert.equal(delivery.attempts(),1);
+  assert.equal(f.research.get(f.owner.id,run.id).status,'running');
+  assert.deepEqual(first.journal.get(run.id).prepared,saved);
+  assert.equal(first.journal.get(run.id).lease,null);
+  assert.equal(f.remote.providers.has(first.journal.get(run.id).providerId),false);
+  // The append may have committed before the lost ACK. Restart resolves the
+  // original receipt instead of creating a new session or request identity.
+  f.remote.receipts.set(sessionId+':'+saved.requestId,{requestId:saved.requestId,status:'accepted',executionId:'original-execution'});
+  const recovered=f.runtime();recovered.pump();await until(()=>recovered.journal.get(run.id).receipt?.status==='accepted');
+  assert.deepEqual(recovered.journal.get(run.id).prepared,saved);
+  assert.equal(f.research.get(f.owner.id,run.id).sessionId,sessionId);
+  assert.equal(delivery.attempts(),1);
+  recovered.cancel(f.owner.id,run.id);
+ }finally{await f.close();}
+});
+
+
+for(const reason of ['timeout','authorization'] as const)test(`offline delivery still enforces frozen ${reason} and retains the actual failure cause`,{timeout:5000},async context=>{
+ const f=await setup();
+ try{
+  let heartbeat!:()=>void;const original=setInterval;
+  context.mock.method(globalThis,'setInterval',((fn:()=>void,ms?:number)=>{
+    if(ms===10000)heartbeat=fn;return original(fn,ms);
+  }) as typeof setInterval);
+  const delivery=offlineDelivery(f.remote),runtime=f.runtime(),run=await runtime.enqueue(f.owner.id,f.input('offline-'+reason));
+  runtime.pump();await delivery.ready;const saved=runtime.journal.get(run.id).prepared!;
+  if(reason==='timeout'){
+    const start=Date.parse(f.research.get(f.owner.id,run.id).started!);
+    context.mock.method(Date,'now',()=>start+(runtime.journal.get(run.id).timeout+1)*1000);
+  }else f.auth.db.prepare('UPDATE v2_bindings SET token=? WHERE owner=?').run(f.auth.encrypt('changed-authorization'),f.owner.id);
+  heartbeat(); // Drive the existing heartbeat; no real ten-second sleep.
+  await until(()=>f.research.get(f.owner.id,run.id).status==='failed');
+  const stopped=f.research.get(f.owner.id,run.id);
+  assert.match(stopped.error!,reason==='timeout'?/冻结的运行时限/:/账号授权已变化/);
+  assert.doesNotMatch(stopped.error!,/session_disposed|会话已关闭/);
+  assert.deepEqual(runtime.journal.get(run.id).prepared,saved);
+  assert.equal(delivery.attempts(),1);assert.equal(f.remote.stops,1);
  }finally{await f.close();}
 });

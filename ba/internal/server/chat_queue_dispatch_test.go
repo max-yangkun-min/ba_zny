@@ -178,7 +178,7 @@ func TestQueueDispatchRestartReusesRunAndReceiptUntilTerminal(t *testing.T) {
 	}
 	start, _ := sessions.RunStartEntry(first.RunID, json.RawMessage(`{"mode":"executing","client_request_id":"request-1"}`))
 	writer.Append(ctx, start)
-	writer.Append(ctx, sessions.Entry{ID: "received", Kind: "message", Message: json.RawMessage(`{"role":"user","content":"run once"}`), Extra: map[string]json.RawMessage{"command_id": json.RawMessage(`"` + first.Input.CommandID + `"`)}})
+	writer.Append(ctx, sessions.Entry{ID: "received", Kind: "message", Message: json.RawMessage(`{"role":"user","content":"run once"}`), Extra: map[string]json.RawMessage{"command_id": json.RawMessage(`"` + first.Input.CommandID + `"`), "client_request_id": json.RawMessage(`"` + request + `"`), "input_run_id": json.RawMessage(`"` + first.RunID + `"`)}})
 	end, _ := sessions.RunEndEntry(first.RunID, sessions.RunOutcome{Status: "completed"})
 	writer.Append(ctx, end)
 	writer.Close()
@@ -212,7 +212,7 @@ func TestQueueDispatchRestartReusesRunAndReceiptUntilTerminal(t *testing.T) {
 	}
 }
 
-func TestQueueDispatchUnknownPreparationRetainsAttemptAndReplayIsExcluded(t *testing.T) {
+func TestQueueDispatchUnknownPreparationAndReplayOwnership(t *testing.T) {
 	for _, kind := range []string{"sandbox", "replay"} {
 		t.Run(kind, func(t *testing.T) {
 			d, _ := dispatchFixture(t)
@@ -237,8 +237,9 @@ func TestQueueDispatchUnknownPreparationRetainsAttemptAndReplayIsExcluded(t *tes
 				t.Fatal(err)
 			}
 			if kind == "replay" {
-				if calls != 0 || item.Status != chatqueue.Pending {
-					t.Fatalf("replay crossed runner boundary: %+v", item)
+				runs := pendingQueueRuns(t, d.queue)
+				if calls != 0 || item.Status != chatqueue.Claimed || len(runs) != 1 || runs[0].Input.StartReason != "replay" {
+					t.Fatalf("replay did not use the shared Go owner: %+v %+v", item, runs)
 				}
 				return
 			}
@@ -464,7 +465,7 @@ func TestPreparedSteerDispatchesDuringRunAndRecoversWithSameIdentity(t *testing.
 				return runnerControlState{Status: "running", Source: "runner", RunID: "current"}, nil
 			}
 			request := "request-steer"
-			options, err := normalizePreparedOptions(json.RawMessage(fmt.Sprintf(`{"queue_when_running":%t,"context_attachments":[{"id":"receipt","label":"报告","content":"完整结果"}]}`, !tc.steer)))
+			options, err := normalizeSendOptions(json.RawMessage(fmt.Sprintf(`{"queue_when_running":%t,"context_attachments":[{"id":"receipt","label":"报告","content":"完整结果"}]}`, !tc.steer)))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -38,6 +38,7 @@ class ChatInput(BaseModel):
     compaction_ratio: float | None = None
     start_reason: str = "user"
     app_runtime_note: str | None = None
+    context_sources: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
     context_attachments: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
     refs: list[dict[str, str]] = Field(default_factory=list, max_length=20)
     plugin_context: dict[str, Any] | None = None
@@ -50,7 +51,7 @@ class ChatInput(BaseModel):
     def _serialize_declared_input(self, serializer: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = serializer(self)
         for name in (
-            "context_attachments", "refs", "plugin_context", "topic_asset_refs", "topic_asset_note",
+            "context_sources", "context_attachments", "refs", "plugin_context", "topic_asset_refs", "topic_asset_note",
             "command_id", "input_kind", "received_at", "time_zone", "mode_override", "whatif", "pack_event",
         ):
             if name not in self.model_fields_set:

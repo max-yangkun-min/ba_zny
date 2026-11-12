@@ -179,7 +179,7 @@ const index = await client.sessions.getSessionTurnIndex(id) // SessionTurnIndex
 const first = index.items[0] // SessionTurnIndexItem
 ```
 
-`getRequestEvidence` 仅查询原请求的消费身份，不返回消息正文。`consumed` 带 `executionId`，`not_found` 表示完整根历史中没有该请求；`unknown` 带 `reason`，表示匹配记录的执行身份不完整或冲突。缺文件、损坏、不完整读取和不符合契约的响应均抛错，不能当作未消费。查询覆盖 rewind 前保留的分支；是否重试仍须结合原请求回执并沿用原 `PreparedSend`。
+`getRequestEvidence` 仅查询原请求的消费身份，不返回消息正文。`consumed` 带 `executionId`，`not_found` 表示完整根历史中没有该请求；`unknown` 带 `reason`，表示匹配记录的执行身份不完整或冲突。缺文件、损坏、不完整读取和不符合契约的响应均抛错，不能当作未消费。查询覆盖 rewind 前保留的分支；是否重试仍须结合原请求回执并沿用原业务输入和 requestId。
 
 创建会话时可以绑定 Streamable HTTP MCP 来源，并用可选 `description` 提供用途说明。
 默认 `exposure: "lazy"` 只保存来源配置，创建时不连接 MCP；模型初始只看到来源名称和说明。
@@ -568,9 +568,9 @@ const unsubscribe = chat.subscribe(() => rerender(chat.getState()))
 ### 动作
 
 ```ts
-const accepted = await chat.send("你好")         // 服务端接受后为 true；拒绝时为 false
+const receipt = await chat.send("你好")          // receipt.status 为 accepted 或 rejected
 await chat.send("换个方案", { mode: "planning" }) // 指定模式/模型等选项
-await chat.queueMessage("补充：预算不超过 5 万")   // 运行中入队；返回服务端确认结果与冲突原因
+await chat.send("补充：预算不超过 5 万", { queueWhenRunning: true })   // 运行中入队；返回服务端确认结果与冲突原因
 await chat.stop()                                // 停止当前回复（同时暂停队列，需 resumeQueue 继续）
 await chat.compact()                             // 手动压缩上下文
 if (chat.hasOlderHistory) await chat.loadOlderHistory()
@@ -586,8 +586,8 @@ chat.dispose()                                   // 彻底释放（什么时候�
 队列由服务端持久化：运行中发送、暂停期间发送都进入队尾，按顺序逐条执行；关掉页面不影响已确认的入队，重新打开恢复真实状态。等待消息**不会**提前伪装成聊天记录——它只在队列区域展示，真正被接收后才进入消息流。
 
 ```ts
-const result = await chat.queueMessage("顺便看下这个报错") // 入队（运行中排队 / 暂停期间照常入队）
-// result: { ok, conflict, snapshot, message }
+const receipt = await chat.send("顺便看下这个报错", { queueWhenRunning: true })
+// receipt: { status, requestId, itemId, queueStatus, executionId }
 
 await chat.updateQueuedMessage(item.id, item.version, "改好的正文")
 await chat.reorderQueuedMessages(queue.revision, pendingIdsInNewOrder) // ordered_ids 必须是当前 pending 条目 id 的完整集合
@@ -599,7 +599,7 @@ await chat.refreshQueue()  // 手动拉一份权威快照（首次连接与每�
 
 `chat.getState().queue` 是 `SessionQueueSnapshot`：`{ session_id, revision, paused, pause_reason, items }`。它只会被 revision 更新的快照替换——乱序到达的旧广播不会把新状态顶回去。`items` 只包含 `pending`（待执行）与 `delivering`（等待接收）。
 
-- **冲突处理**：`conflict` 表示乐观并发或状态校验失败，服务端快照已自动刷新到本地，此时保留用户草稿并说明原因即可；`ok=false` 且 `snapshot` 为 null（例如鉴权失败）时不要改动本地队列。`queueMessage` 结果未知（ack 超时）时会用同一个 `client_request_id` 重试一次，不会制造第二条。
+- **冲突处理**：`conflict` 表示乐观并发或状态校验失败，服务端快照已自动刷新到本地，此时保留用户草稿并说明原因即可；`ok=false` 且 `snapshot` 为 null（例如鉴权失败）时不要改动本地队列。`send` 结果未知时持续以同一个 requestId 重试，直到收到明确回执或本地等待被停止。
 
 ### 页面协作：让智能体和你的页面互动
 
@@ -619,7 +619,7 @@ await chat.attachApp({
 })
 ```
 
-`getContext` 在启动新一轮的 `send()` 前执行一次；运行中的引导和排队消息沿用当前运行的应用上下文，不重复采集。上下文适合承载路由、当前选中对象等轻量页面状态，不做响应式依赖追踪。完整业务数据由开发者自己的 CLI 查询。`command` 是智能体在 Bash 中直接执行的命令名，不会套在 `blade` 命令下。
+`getContext` 在每次 `send()` 调用内采集一次；BA 首次接收时冻结这份派生页面快照，同 ID 重试不能覆盖它。快照适合承载本条输入关联的路由、选中对象等轻量状态，不跟踪后来页面导航。实际消费时需要更新的业务数据用已准入的 `contextSources` 或开发者自己的 CLI 读取。`command` 是智能体在 Bash 中直接执行的命令名，不会套在 `blade` 命令下。
 
 `runtime: "python"` 使用沙盒系统 Python 运行单文件脚本；`runtime: "executable"` 接受能在 Linux 沙盒运行的可执行文件。`source` 可传 `Blob`、`File` 或浏览器可读取的 URL。应用 CLI 安装成功后随会话工作区保留；运行时可通过 `BLADE_APP_CONTEXT_FILE` 读取同一份页面上下文 JSON。
 
@@ -941,25 +941,26 @@ await account.sessions.deleteAnonymousSession(retained[0].id)
 
 连接使用 `/api/app-tools/connect`，HTTP 后端对应 ws，HTTPS 对应 wss；不要求应用暴露回调地址。需要支持此入口的 BA，未加入 SDK/Server 版本校验。
 
-### 可恢复的文本发送
+### 可恢复的统一发送
 
-应用需要在回执丢失或进程重启后确认输入时，使用 SDK 准备请求，并在联网前保存：
+所有输入都使用 `send(content, options)`，支持多模态、引用、资料、原生回答、分支、回放与排队参数。SDK 默认生成 requestId；需要跨进程恢复的应用先保存自己的业务输入和 ID：
 
 ```ts
-const request = session.prepareSend("制作报告", { mode: "executing" })
-await savePendingRequest(request) // 应用自己的持久化存储
-const receipt = await session.sendPrepared(request)
-// unknown 时恢复保存的 request 再发送，或查询：
-const delivery = await session.getDelivery(request.requestId)
+const input = { content: "制作报告", options: { requestId: crypto.randomUUID(), mode: "executing" as const } }
+await savePendingRequest(input)
+const receipt = await session.send(input.content, input.options)
+const delivery = await session.getDelivery(input.options.requestId)
 ```
 
-同一保存请求可重试，BA 不重复入队；同 ID 改变正文或参数会拒绝。接收结果 `accepted` 表示输入已持久化，不表示任务完成。`unknown` 表示无法确认，`not_found` 是查询未找到；不得因此生成新 ID。查询可返回队列项、队列状态和执行 ID；记录保留至会话删除。
+`send` 持续重试暂时失败和丢失的 ACK。同 ID 重试只接收一次；显式正文、资料或选项变化会被拒绝。`accepted` 表示 BA 已持久接收，不代表输入已消费或执行已完成；执行归属由 `getDelivery(requestId).executionId` 确认，终态由 `client.sessions.getRunResult(sessionId, executionId)` 读取。
 
-此接口复用后端持久化投递：空闲时自动开始，默认在运行中等待，暂停时保留。设置 `queueWhenRunning: false` 时补充当前运行，PA 使用此模式。可靠请求不能编辑，但可以立即补充、取消、重排和继续。支持普通文本、模式、模型、思考与推理强度；AskUser 作答、多模态、whatif 和 replay 继续使用 `send()`。需要支持 `prepared_options` 及 `chat:queue:request` 的 BA；旧服务的普通队列确认不算可靠请求回执。
+`options.signal` 只停止本次本地等待，不进入序列化参数或幂等摘要。`dispose()` 释放会话并停止本地等待；`access_denied`（包括会话不存在）或 `license_denied` 表示当前无法继续提交。这些结果都不能否定先前未知的接收结果，也不会撤回 BA 输入。应用须保留原输入和 requestId，恢复后继续 `send` 或查询 `getDelivery`，不能换 ID 重发。查询 `unknown` 表示无法确认，`not_found` 表示未找到；回执保留至会话删除。
 
-`PreparedSendOptions.headless: true` 让可靠输入使用 BA 的 `submit_result` 交付契约，运行中追加仍遵循 `queueWhenRunning`。`session.getState().lastRun` 保留最近 BA 执行终态（`runId`、`status`、原始 `result`），实时与重连日志补发一致，不依赖消息分页。调用方应通过 `getDelivery(requestId).executionId` 关联本轮执行，不能把上一轮终态当成本轮结果。
+运行中默认补充当前执行；`queueWhenRunning: true` 等待后续执行。`queuePriority`（-100 至 100，默认 0）按高到低选择，同级保留队列顺序。`releaseNativeWait: true` 允许在没有显式原生答案待处理时结束已暂停执行的提问等待，随后执行这条输入，不会把它伪装为答案。`batchKey` 相同且执行选项兼容的普通输入可共享执行，每条仍有自己的 requestId、实际用户记录和消费证据；结果属于共享 execution，业务归属由调用方保留。带页面 app_context、引用、原生答案或独立分支/结果契约的输入保持单独处理。压缩期间照常接收，实际准入由 BA 决定。已排队输入可通过现有 version 操作编辑正文；原接收意图仍用于同 ID 重试，实际执行内容另有持久消费记录。`headless: true` 使用 BA 的 `submit_result` 契约。
 
-公开类型：`PreparedSend` 是可持久化的请求快照，`PreparedSendOptions` 是普通输入的执行参数，`DeliveryReceipt` 是接受或查询结果。
+页面 `attachApp.getContext` 是首次接收时冻结的派生快照，同 ID 重试不会覆盖。执行时读取的应用业务数据用 `contextSources` 声明已在当前会话注册的来源；provider 的 `getContext(arguments, context)` 通过现有应用 RPC 返回标准资料，由 ContextProjector 去重、生成 diff 并支持压缩恢复。原输入的时间、时区、对象及版本选择保持不变。`context.previous` 只包含该来源已被实际输入消费的资料 data；读取失败或仅写 Context 未消费输入都不推进游标。来源不可用时沿用既有 Unavailable 语义，既有值可能保留；诊断记录来源 ID 与固定错误码，不声称读取到了最新值。
+
+公开类型为 `SendOptions`、`ContextSource`、`ContextAttachment` 和 `DeliveryReceipt`。旧 SDK 的独立准备、发送及入队入口已移除；服务端保留 deprecated `chat:send` 原协议，不提供版本协商。
 
 匿名客户端不能读取 owner-only `configuration`，详情不返回 `env`。持链接者可以在共享沙盒执行代码，因此显式提供的环境变量会对该会话参与者可见；不要用它保存创建者的私人凭据。第一版不支持匿名 `app-dev`（软件工厂），也不提供同源 HTML 应用展示；文件可以下载查看。
 
@@ -967,23 +968,24 @@ const delivery = await session.getDelivery(request.requestId)
 
 ### 消息附加资料
 
-应用可通过 `SendOptions.contextAttachments` 或 `PreparedSendOptions.contextAttachments` 提供消息级资料。`ContextAttachment` 的 `id`、`label`、可读纯文本 `content` 与可选 `data`、`files` 都绑定到该条消息，完整资料通过 Context 提供给模型，正文保持原文。资料不是系统指令。
+应用可通过 `SendOptions.contextAttachments` 提供消息级资料。`ContextAttachment` 的 `id`、`label`、可读纯文本 `content` 与可选 `data`、`files` 都绑定到该条消息，完整资料通过 Context 提供给模型，正文保持原文。资料不是系统指令。
 
 ```ts
-const request = session.prepareSend('任务已完成', {
+const input = { content: '任务已完成', options: {
+  requestId: crypto.randomUUID(),
   mode: 'executing',
   contextAttachments: [{
     id: 'receipt-1', label: '市场周报', content: '状态：已完成\n已验证交付。',
     data: { status: 'succeeded' },
     files: [{ name: '周报.html', session_id: workerSessionId, path: '周报.html' }],
   }],
-})
-// 在网络提交前持久化完整 request，重试时复用同一快照和 requestId。
-await persist(request)
-await session.sendPrepared(request)
+} }
+// 在网络提交前持久化业务输入，重试时复用原参数和 requestId。
+await persist(input)
+await session.send(input.content, input.options)
 ```
 
-每条消息最多 20 份资料，ID 不重复，每份正文最多 64000 个 Unicode 字符，整个资料 JSON 最多 256 KiB，超限拒绝。文件沿用指定会话的鉴权与路径解析，不接受外部 URL；仅有 `name` 的文件显示不可用。带资料的可靠消息支持 `queueWhenRunning: false` 或「立即补充」；正文和资料一起交给当前运行，资料仍通过标准 Context 注入。原生智能体目前不支持此通道。
+每条消息最多 20 份资料，ID 不重复，每份正文最多 64000 个 Unicode 字符，整个资料 JSON 最多 256 KiB，超限拒绝。文件沿用指定会话的鉴权与路径解析，不接受外部 URL；仅有 `name` 的文件显示不可用。带资料的可靠消息支持 `queueWhenRunning: false` 或「立即补充」；正文和资料一起交给当前运行，资料仍通过标准 Context 注入。资料与正文沿同一可靠输入消费。
 
 ## 连接器管理
 
@@ -1011,7 +1013,7 @@ application.dispose()
 
 ### 应用提供的文本 Context
 
-`PreparedSendOptions.contextAttachments` 中的资料可声明 `update_format: "snapshot" | "diff"`。
+`SendOptions.contextAttachments` 中的资料可声明 `update_format: "snapshot" | "diff"`。
 声明后 `id` 是当前会话内稳定的来源标识，`content` 是完整文本状态（推荐 Markdown），
 runner 将其作为独立 Context 投影：内容不变不再注入，`diff` 由 Projector 对完整状态计算，
 可见基线丢失时补完整快照。调用者不要传预先计算的 patch。
@@ -1044,7 +1046,7 @@ await client.auth.exchangeCode({ code, state, clientOrigin, codeVerifier, androi
 
 `parseAskUserQuestion` 解析 `AskUserQuestion` 的工具参数或结果，返回 `AskUserQuestionData`。每个 `AskUserQuestionItem` 包含问题、`AskUserQuestionOption` 选项和可选多选标记。组件和后端共享这些定义，支持历史中的字符串选项与 `multi_select` 字段。
 
-`formatAskUserAnswer` 根据问题及 `AskUserAnswerData` 生成用户可读文本；回答应送回原始会话和工具调用。`getState().askAnswers` 同时从实时事件和历史恢复已回答内容。`sendPrepared` 是普通输入队列，不能代替原生回答。
+`formatAskUserAnswer` 根据问题及 `AskUserAnswerData` 生成用户可读文本；回答应送回原始会话和工具调用。`getState().askAnswers` 同时从实时事件和历史恢复已回答内容。回答也使用同一 `send`，并携带原问题的 tool_call_id。
 
 ```ts
 const question = parseAskUserQuestion(toolCall.arguments)
@@ -1053,7 +1055,7 @@ if (question) {
   const accepted = await session.send(formatAskUserAnswer(question, answer), {
     askUserAnswer: { tool_call_id: toolCall.id, ...answer },
   })
-  // 只有 accepted 为 true，才能把此次投递视为服务端已接收。
+  // 只有 accepted.status === "accepted"，才能视为服务端已接收；消费和终态另行确认。
 }
 ```
 
@@ -1084,7 +1086,7 @@ BA 桌面使用同源 `/api/auth/sdk/desktop-session` 建立自身 cookie 会话
 本轮未提供某个 ID 表示沿用原状态；下线来源时必须显式撤销：
 
 ```ts
-session.prepareSend("继续处理", {
+await session.send("继续处理", {
   contextAttachments: [{ id: "app:board", label: "工作摘要", content: "", action: "remove" }],
 })
 ```

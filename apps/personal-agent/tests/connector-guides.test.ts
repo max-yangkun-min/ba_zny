@@ -10,7 +10,6 @@ import { Engine } from '../server/engine.js';
 import { BladeRuntime } from '../server/blade.js';
 import { conversationTools } from '../server/tools.js';
 import { connectorGuide, observeConnector, restartConnectorGuide, FEISHU } from '../server/connector-guides.js';
-import { mergeBackgroundInputs } from '../server/background-input.js';
 import { TEST_BA_URL, testConfig, toolSource } from './support.js';
 
 function setup() {
@@ -117,7 +116,7 @@ test('引导输入不与其他后台输入合并，持久请求标识保持独�
   try{
     const guide=connected(s.store);
     s.store.command('alice',s.store.main('alice').id,'instruction',{content:'另一个事件'});
-    mergeBackgroundInputs(s.store,s.store.main('alice').id);
+
     assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',guide.command_id)?.status,'pending');
     assert.equal(JSON.parse(s.store.get<{payload:string}>('SELECT payload FROM commands WHERE id=?',guide.command_id)!.payload).connectorGuide,FEISHU);
   }finally{s.close();}
@@ -164,7 +163,7 @@ test('引导读取失败不打断原生等待；后续用户输入照常沿可�
     const conversation=s.store.conversation(main.id)!;
     let status='waiting_for_input',stops=0;let unknown=true;const requests:any[]=[];
     const state=()=>({status,isStreaming:false,queue:{items:[]},messages:[],errorMessage:null});
-    engine.blade.connect=async()=>({getState:state,stop:async()=>{stops++;},getDelivery:async()=>({status:'not_found'}),prepareSend:(content:string,options:object)=>({requestId:'stable-user-request',sessionId:'ba-main',content,options}),sendPrepared:async(request:unknown)=>{requests.push(request);return{status:unknown?'unknown':'accepted'};}} as never);
+    engine.blade.connect=async()=>({getState:state,stop:async()=>{stops++;},getDelivery:async()=>({status:'not_found'}),send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const request = { sessionId: 'main-ba', requestId, content, options: intent }; requests.push(request);return{status:unknown?'unknown':'accepted'}; }} as never);
     engine.blade.client=()=>({sessions:{getRequestEvidence:async()=>({status:'not_found'})}} as unknown as BladeClient);
     engine.blade.ensureConfiguration=async()=>true;
     engine.blade.prepareConnectorGuide=async()=>false;
@@ -180,9 +179,8 @@ test('引导读取失败不打断原生等待；后续用户输入照常沿可�
     const command=s.store.command('alice',main.id,'user',{content:'先处理我现在的问题'});
     await assert.rejects((engine as any).process(conversation),/未知|确认/);
     assert.equal(connectorGuide(s.store,'alice')?.pending_id,guide.pending_id);
-    assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',command)?.status,'uncertain');
+    assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',command)?.status,'pending');
     unknown=false;
-    engine.deliveries.retry(main.id);
     await (engine as any).process(conversation);
     assert.equal(requests.length,2);assert.deepEqual(requests[0],requests[1]);
     assert.equal(requests[0].content,'先处理我现在的问题');
@@ -214,7 +212,7 @@ test('设备完成入口先记录真实旧状态，轮询幂等；只有显式�
   }finally{await engine.drain();engine.close();s.close();}
 });
 
-test('说明书 Promise 仍未返回时，真实 process 已把普通用户输入交给 sendPrepared',async()=>{
+test('说明书 Promise 仍未返回时，真实 process 已把普通用户输入交给唯一 send',async()=>{
   const s=setup();const engine=new Engine(s.store,s.config);engine.wake=()=>{};
   let release!: (value:{content:string;description:string})=>void;
   let started!: ()=>void;
@@ -228,7 +226,7 @@ test('说明书 Promise 仍未返回时，真实 process 已把普通用户输�
     const user=s.store.command('alice',main.id,'user',{content:'先处理我现在的问题'});
     const sent:string[]=[];
     engine.blade.client=()=>({connectors:{guide:()=>{started();return section;}}} as unknown as BladeClient);
-    engine.blade.connect=async()=>({getState:()=>({status:'running',isStreaming:true,messages:[],queue:{items:[]}}),prepareSend:(content:string)=>({sessionId:'ba-main',requestId:'user-during-guide',content}),sendPrepared:async(request:{content:string})=>{sent.push(request.content);return{status:'accepted'};}} as never);
+    engine.blade.connect=async()=>({getState:()=>({status:'running',isStreaming:true,messages:[],queue:{items:[]}}),send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const request = { sessionId: 'main-ba', requestId, content, options: intent }; sent.push(request.content);return{status:'accepted'}; }} as never);
     engine.blade.ensureConfiguration=async()=>true;
     engine.modelSettings.sendOptions=async()=>({});engine.questions.sync=()=>{};
     (engine as any).settleLedger=async()=>{};

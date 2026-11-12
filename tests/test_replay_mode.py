@@ -253,7 +253,8 @@ def test_is_same_replay_input_requires_matching_non_text_parts() -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_replay_slice_writes_actual_user_and_recorded_assistant(tmp_path: Path) -> None:
+@pytest.mark.parametrize("metadata", [None, {"client_request_id": "request-one", "input_run_id": "run-one", "received_at": "2026-11-12T00:00:00Z", "time_zone": "Asia/Shanghai", "refs": [{"plugin_id": "knowledge", "resource_id": "document-one"}]}])
+async def test_run_replay_slice_writes_actual_user_and_recorded_assistant(tmp_path: Path, metadata: dict | None) -> None:
     manager = SessionManager(tmp_path)
     _create_session(manager, "source")
     _create_session(manager, "replay")
@@ -286,6 +287,7 @@ async def test_run_replay_slice_writes_actual_user_and_recorded_assistant(tmp_pa
         user_message="现场提问",
         replay_state=state,
         event_handler=None,
+        input_metadata=metadata,
     )
 
     messages = [
@@ -300,6 +302,15 @@ async def test_run_replay_slice_writes_actual_user_and_recorded_assistant(tmp_pa
     assert next_state["status"] == "autonomous"
     assert next_state["autonomous_reason"] == "completed"
     assert manager.index.get("replay").status == SessionStatus.COMPLETED
+
+    records = [entry for entry in manager.history_store("replay").entries() if entry.get("kind") == "message" and entry.get("message", {}).get("role") == "user"]
+    assert len(records) == 1
+    if metadata:
+        for key in ("client_request_id", "input_run_id", "received_at", "time_zone"):
+            assert records[0][key] == metadata[key]
+        assert records[0]["message"]["refs"] == metadata["refs"]
+    else:
+        assert "client_request_id" not in records[0]
 
 
 @pytest.mark.usefixtures("offline_model_metadata")

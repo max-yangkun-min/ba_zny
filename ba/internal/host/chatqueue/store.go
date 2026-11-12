@@ -79,12 +79,15 @@ func (s Store) IdleAfterRun(ctx context.Context, sid, runID, consumedRequest str
 }
 
 type Receipt struct {
-	Status      string          `json:"status"`
-	RequestID   string          `json:"request_id"`
-	ItemID      string          `json:"item_id,omitempty"`
-	QueueStatus string          `json:"queue_status,omitempty"`
-	ExecutionID *string         `json:"execution_id,omitempty"`
-	Options     json.RawMessage `json:"options,omitempty"`
+	Message          json.RawMessage `json:"-"`
+	AppContext       json.RawMessage `json:"-"`
+	ReplayResolution string          `json:"-"`
+	Status           string          `json:"status"`
+	RequestID        string          `json:"request_id"`
+	ItemID           string          `json:"item_id,omitempty"`
+	QueueStatus      string          `json:"queue_status,omitempty"`
+	ExecutionID      *string         `json:"execution_id,omitempty"`
+	Options          json.RawMessage `json:"options,omitempty"`
 }
 
 type Conflict struct {
@@ -318,20 +321,66 @@ func sameJSONValue(a, b any) bool {
 	}
 }
 
-// Enqueue atomically records the immutable prepared payload and queue item.
-// options == nil retains the existing unprepared-input contract.
+// Enqueue is the internal text adapter used by channel and legacy protocol
+// callers. All new SDK inputs use EnqueueInput and the same transaction below.
 func (s Store) Enqueue(ctx context.Context, sid, content string, request *string, options json.RawMessage) (Snapshot, error) {
+	message, err := json.Marshal(content)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return s.enqueueInput(ctx, sid, content, request, message, options, nil, "")
+}
+
+// EnqueueInput freezes the complete input and its captured application snapshot
+// in the same transaction as its durable receipt. Derived snapshots are first
+// acceptance wins; only explicit content/options define the idempotent intent.
+func (s Store) EnqueueInput(ctx context.Context, sid, request string, message, options, appContext json.RawMessage, resolution string) (Snapshot, error) {
+	content, err := DisplayMessage(message)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if request == "" {
+		return Snapshot{}, errors.New("input requires client_request_id")
+	}
+	if len(options) == 0 {
+		options = json.RawMessage(`{}`)
+	}
+	return s.enqueueInput(ctx, sid, content, &request, message, options, appContext, resolution)
+}
+
+func sameInputIntent(a, b []byte) bool {
+	var left, right map[string]json.RawMessage
+	if json.Unmarshal(a, &left) != nil || json.Unmarshal(b, &right) != nil {
+		return false
+	}
+	delete(left, "app_context")
+	delete(right, "app_context")
+	delete(left, "replay_resolution")
+	delete(right, "replay_resolution")
+	x, _ := json.Marshal(left)
+	y, _ := json.Marshal(right)
+	return sameJSON(x, y)
+}
+
+func (s Store) enqueueInput(ctx context.Context, sid, content string, request *string, message, options, appContext json.RawMessage, resolution string) (Snapshot, error) {
 	if options != nil && (request == nil || *request == "") {
-		return Snapshot{}, errors.New("prepared input requires client_request_id")
+		return Snapshot{}, errors.New("input requires client_request_id")
 	}
 	if options != nil && !json.Valid(options) {
-		return Snapshot{}, errors.New("invalid prepared options")
+		return Snapshot{}, errors.New("invalid input options")
 	}
 	opts := options
 	if opts == nil {
 		opts = json.RawMessage(`null`)
 	}
-	payload, e := json.Marshal(map[string]any{"message": content, "options": opts})
+	value := map[string]any{"message": message, "options": opts}
+	if resolution != "" {
+		value["replay_resolution"] = resolution
+	}
+	if len(appContext) > 0 {
+		value["app_context"] = appContext
+	}
+	payload, e := json.Marshal(value)
 	if e != nil {
 		return Snapshot{}, e
 	}
@@ -345,7 +394,7 @@ func (s Store) Enqueue(ctx context.Context, sid, content string, request *string
 				if e != nil && !errors.Is(e, sql.ErrNoRows) {
 					return e
 				}
-				if (e == nil || options != nil) && (e != nil || !sameJSON([]byte(previous), payload)) {
+				if (e == nil || options != nil) && (e != nil || !sameInputIntent([]byte(previous), payload)) {
 					return s.conflict(ctx, q, sid, "同一请求 ID 不能变更发送内容或参数")
 				}
 				return nil
@@ -381,13 +430,16 @@ func (s Store) Prepared(ctx context.Context, sid, request string) (Receipt, erro
 		return v, e
 	}
 	var raw struct {
-		Options json.RawMessage `json:"options"`
+		Message          json.RawMessage `json:"message"`
+		Options          json.RawMessage `json:"options"`
+		AppContext       json.RawMessage `json:"app_context"`
+		ReplayResolution string          `json:"replay_resolution"`
 	}
 	if e = json.Unmarshal([]byte(payload), &raw); e != nil {
 		return v, e
 	}
 	v.Status = "accepted"
-	v.Options = raw.Options
+	v.Options, v.Message, v.AppContext, v.ReplayResolution = raw.Options, raw.Message, raw.AppContext, raw.ReplayResolution
 	return v, nil
 }
 func (s Store) pending(ctx context.Context, q queryer, sid, item string, version *int64, action string) (Item, error) {
@@ -406,29 +458,11 @@ func (s Store) pending(ctx context.Context, q queryer, sid, item string, version
 	}
 	return v, nil
 }
-func (s Store) immutable(ctx context.Context, q queryer, i Item) (bool, error) {
-	if i.RequestID == nil {
-		return false, nil
-	}
-	var n int
-	e := q.QueryRowContext(ctx, s.query("SELECT 1 FROM prepared_chat_requests WHERE session_id=? AND client_request_id=?"), i.SessionID, *i.RequestID).Scan(&n)
-	if errors.Is(e, sql.ErrNoRows) {
-		return false, nil
-	}
-	return e == nil, e
-}
 func (s Store) Update(ctx context.Context, sid, item, content string, version int64) (Snapshot, error) {
 	return s.mutate(ctx, sid, func(q queryer, at string) error {
-		i, e := s.pending(ctx, q, sid, item, &version, "修改")
+		_, e := s.pending(ctx, q, sid, item, &version, "修改")
 		if e != nil {
 			return e
-		}
-		fixed, e := s.immutable(ctx, q, i)
-		if e != nil {
-			return e
-		}
-		if fixed {
-			return s.conflict(ctx, q, sid, "已保存的发送请求不能修改，请取消后重新发送")
 		}
 		if _, e = q.ExecContext(ctx, s.query("UPDATE queued_chat_messages SET content=?,version=version+1,updated_at=? WHERE id=? AND session_id=?"), content, at, item, sid); e != nil {
 			return e
@@ -508,6 +542,18 @@ func (s Store) Pause(ctx context.Context, sid string, paused bool, reason *strin
 	})
 }
 func (s Store) Claim(ctx context.Context, sid string) (*Item, error) {
+	return s.ClaimItem(ctx, sid, "")
+}
+
+// ClaimItem uses the same queue lock for a currently eligible input, such as an
+// explicit native answer while ordinary inputs wait for the current execution.
+func (s Store) ClaimItem(ctx context.Context, sid, selected string) (*Item, error) {
+	return s.ClaimBatch(ctx, sid, selected, nil)
+}
+
+// ClaimBatch binds explicitly compatible inputs to one execution using the
+// existing claimed/delivering states. Every follower retains its own request.
+func (s Store) ClaimBatch(ctx context.Context, sid, selected string, followers []string) (*Item, error) {
 	var item *Item
 	e := s.write(ctx, sid, func(q queryer) error {
 		var paused bool
@@ -518,7 +564,7 @@ func (s Store) Claim(ctx context.Context, sid string) (*Item, error) {
 		if paused {
 			return nil
 		}
-		i, e := scanItem(q.QueryRowContext(ctx, s.query("SELECT "+columns+" FROM queued_chat_messages WHERE session_id=? AND status='pending' AND NOT EXISTS (SELECT 1 FROM queued_chat_messages claimed WHERE claimed.session_id=? AND claimed.status='claimed') ORDER BY position,created_at,id LIMIT 1"), sid, sid))
+		i, e := scanItem(q.QueryRowContext(ctx, s.query("SELECT "+columns+" FROM queued_chat_messages WHERE session_id=? AND status='pending' AND (?='' OR id=?) AND NOT EXISTS (SELECT 1 FROM queued_chat_messages claimed WHERE claimed.session_id=? AND claimed.status='claimed') ORDER BY position,created_at,id LIMIT 1"), sid, selected, selected, sid))
 		if errors.Is(e, sql.ErrNoRows) {
 			return nil
 		}
@@ -538,6 +584,14 @@ func (s Store) Claim(ctx context.Context, sid string) (*Item, error) {
 		i.Error = nil
 		i.Version++
 		i.UpdatedAt = at
+		for _, follower := range followers {
+			if follower == i.ID {
+				continue
+			}
+			if _, e = q.ExecContext(ctx, s.query("UPDATE queued_chat_messages SET status='delivering',target_run_id=?,error=NULL,version=version+1,updated_at=? WHERE id=? AND session_id=? AND status='pending'"), execution, at, follower, sid); e != nil {
+				return e
+			}
+		}
 		item = &i
 		return s.bump(ctx, q, sid, at)
 	})

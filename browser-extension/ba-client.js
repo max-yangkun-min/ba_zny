@@ -1,3 +1,4 @@
+import { sendBackgroundInput } from "./dist/socket-command.js";
 
 export class TokenProvider {
   constructor({ getToken }) {
@@ -109,18 +110,21 @@ export function createExtensionBaClient({ serverUrl, tokenProvider, fetchImpl = 
           stopped = true;
         };
       },
-      send(sessionId, message, options = {}) {
+      async send(sessionId, message, options = {}) {
         if (socketAdapter) return socketAdapter.send(sessionId, message, options);
-        return request(`/api/browser-extension/sessions/${encodeURIComponent(sessionId)}/send`, {
-          method: "POST",
-          body: JSON.stringify({
-            message,
-            mode: options.mode || "executing",
-            model: options.model || null,
-            browser_safety_context: options.browserSafetyContext || null,
-            resume_browser: Boolean(options.resumeBrowser),
-            askuser_answer: options.askuserAnswer || null,
-          }),
+        const content = options.resumeBrowser ? "继续之前未完成的任务" : options.askuserAnswer && !message ? "回答确认问题" : message;
+        const token = await tokenProvider.accessToken();
+        return sendBackgroundInput(baseUrl, token, sessionId, content, {
+          requestId: options.requestId || crypto.randomUUID(),
+          signal: options.signal,
+          mode: options.askuserAnswer ? undefined : options.mode || "executing",
+          releaseNativeWait: !options.askuserAnswer,
+          model: options.model || undefined,
+          askUserAnswer: options.askuserAnswer || undefined,
+          ...(options.resumeBrowser ? { resumeQueue: true } : {}),
+          contextAttachments: options.browserSafetyContext && !options.askuserAnswer ? [{
+            id: "browser:input-page", label: "本条输入关联网页", content: options.browserSafetyContext,
+          }] : undefined,
         });
       },
       stop(sessionId) {

@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+
 import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi import HTTPException
 
 from blade_agent.core.events import Event
 from blade_agent.host.runner_port import RunResult, RunState
@@ -48,95 +48,19 @@ def make_engine() -> SimpleNamespace:
     )
 
 
-@pytest.fixture
-def extension(monkeypatch):
-    engine, background = make_engine(), {}
-    sio = SimpleNamespace(emit=AsyncMock())
-    queue = SimpleNamespace(resume=AsyncMock(), on_run_finished=AsyncMock(), pause_if_active=AsyncMock())
+@pytest.mark.asyncio
+async def test_extension_stop_targets_actual_runner_ticket_without_owning_observer(monkeypatch):
+    engine = make_engine()
+    queue = SimpleNamespace(pause_if_active=AsyncMock())
     monkeypatch.setattr(extension_chat, "authenticate_request", AsyncMock(return_value=SimpleNamespace(user_id="u", token="bearer")))
     monkeypatch.setattr(extension_chat, "get_engine", lambda: engine)
-    monkeypatch.setattr(extension_chat, "get_background_sessions", lambda: background)
-    monkeypatch.setattr(extension_chat, "get_socketio_server", lambda: sio)
-    monkeypatch.setattr(extension_chat, "get_registry_pat_for_user_async", AsyncMock(return_value="pat"))
     monkeypatch.setattr(extension_chat, "get_session_message_queue", lambda: queue)
-    return engine, background, sio, queue
-
-
-async def extension_send(background, **body):
-    response = await extension_chat.send_extension_chat(
-        "s", extension_chat.ExtensionChatSendRequest(**body), SimpleNamespace(),
-    )
-    pending = background.get("s")
-    if pending is not None:
-        await pending
-    return response
-
-
-@pytest.mark.asyncio
-async def test_extension_observes_result_and_preserves_context(extension):
-    engine, background, sio, queue = extension
-    response = await extension_send(background, message="hello", browser_safety_context="page")
-    assert json.loads(response.body)["status"] == "queued"
-    kwargs = engine.chat.await_args.kwargs
-    assert kwargs["app_runtime_note"] == "page"
-    assert kwargs["display_message"] == "hello"
-    assert kwargs["registry_token"] == "pat"
-    assert "event_handler" not in kwargs
-    queue.on_run_finished.assert_awaited_once_with("s", run_id=kwargs["run_id"], status="completed")
-    assert not sio.emit.await_args_list
-    assert not background
-
-
-@pytest.mark.asyncio
-async def test_extension_browser_resume_and_answer_keep_distinct_context(extension):
-    engine, background, _, queue = extension
-    await extension_send(background, message=None, resume_browser=True, browser_safety_context="page")
-    queue.resume.assert_awaited_once_with("s", dispatch=False)
-    assert engine.chat.await_args.args == ("s", None)
-    answer = {"tool_call_id": "call", "custom": {"0": "yes"}}
-    await extension_send(background, message="", askuser_answer=answer, browser_safety_context="not fresh")
-    assert engine.chat.await_args.kwargs["askuser_answer"] == answer
-    assert engine.chat.await_args.kwargs["app_runtime_note"] is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("cancelled", [False, True])
-async def test_extension_observer_failure_never_fakes_terminal(extension, cancelled):
-    engine, background, sio, queue = extension
-    engine.chat.side_effect = asyncio.CancelledError() if cancelled else OSError("reader lost")
-    if cancelled:
-        with pytest.raises(asyncio.CancelledError):
-            await extension_send(background, message="hello")
-    else:
-        await extension_send(background, message="hello")
-    engine.stop.assert_not_called()
-    engine.runner.stop.assert_not_awaited()
-    engine.release_session_runtime_after_chat.assert_not_awaited()
-    queue.on_run_finished.assert_not_awaited()
-    assert all(call.args[0] != "chat:end" for call in sio.emit.await_args_list)
-    assert not background
-
-
-@pytest.mark.asyncio
-async def test_extension_busy_uses_runner_and_stop_targets_ticket(extension):
-    engine, background, _, queue = extension
     engine.runner.state.return_value = RunState("s", "active-run", "running")
-    with pytest.raises(HTTPException) as rejected:
-        await extension_send(background, message="hello")
-    assert rejected.value.status_code == 409
-    observer = asyncio.create_task(asyncio.Event().wait())
-    background["s"] = observer
-    try:
-        response = await extension_chat.stop_extension_chat("s", SimpleNamespace())
-        assert json.loads(response.body)["stopped"]
-        engine.runner.stop.assert_awaited_once_with(engine.runner.state.return_value.ticket)
-        engine.stop.assert_not_called()
-        assert not observer.cancelling()
-        queue.pause_if_active.assert_awaited_once()
-    finally:
-        observer.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await observer
+    response = await extension_chat.stop_extension_chat("s", SimpleNamespace())
+    assert json.loads(response.body)["stopped"]
+    engine.runner.stop.assert_awaited_once_with(engine.runner.state.return_value.ticket)
+    engine.stop.assert_not_called()
+    queue.pause_if_active.assert_awaited_once()
 
 
 @pytest.fixture

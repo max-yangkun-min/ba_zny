@@ -460,7 +460,7 @@ for (const [name, content, count] of [['ASCII', 'a'.repeat(64000), 16], ['JSON e
         const payload = JSON.parse(command.payload);
         assert.equal(payload.content, '请结合事件来源、订阅条件和关联工作处理新资料；需要读取外部应用或执行实际工作时委派 worker。');
         assert.ok(Buffer.byteLength(JSON.stringify(payload.contextAttachments), 'utf8') <= 256 * 1024);
-        const prepared = AgentSession.prototype.prepareSend.call({ sessionId: 'ba-test' } as AgentSession, payload.content, { contextAttachments: payload.contextAttachments });
+        const prepared = { content:payload.content, options:{contextAttachments:payload.contextAttachments} };
         assert.deepEqual(prepared.options.contextAttachments, payload.contextAttachments);
         assert.ok(Buffer.byteLength(JSON.stringify({ message: prepared.content, prepared_options: { context_attachments: prepared.options.contextAttachments } }), 'utf8') < 1_000_000);
       }

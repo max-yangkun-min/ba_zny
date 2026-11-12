@@ -1,8 +1,8 @@
-import { currentFeishuSource } from './feishu-source.js';
 import { interfaceContext } from './interface-context.js';
+import { currentFeishuSource } from './feishu-source.js';
 import { INPUT_TIME_CONTEXT_ID, resolveInputTime } from './input-time.js';
 import type { ModSelection } from '../shared/mod.js';
-import { formatAskUserAnswer, parseAskUserQuestion, type ContextAttachment, type AgentSession, type AskUserAnswerData, type SessionState } from '@blade-hq/agent-client';
+import { formatAskUserAnswer, parseAskUserQuestion, type ContextAttachment, type AgentSession, type AskUserAnswerData, type SessionState, type SendOptions } from '@blade-hq/agent-client';
 import type { MessageOperationTarget } from '../shared/device.js';
 import type { AskUserQuestionCard, Attachment } from '../shared/types.js';
 import type { Engine } from './engine.js';
@@ -138,7 +138,7 @@ export class QuestionBridge {
   }
 
   closeConversation(conversationId: string, emit = true) {
-    const replies = this.store.run("UPDATE messages SET delivery='failed' WHERE delivery IN ('pending','uncertain') AND id IN (SELECT reply_message_id FROM ask_user_questions WHERE conversation_id=? AND status IN ('waiting','submitting','closed'))", conversationId).changes;
+    const replies = this.store.run("UPDATE messages SET delivery='failed' WHERE delivery='pending' AND id IN (SELECT reply_message_id FROM ask_user_questions WHERE conversation_id=? AND status IN ('waiting','submitting','closed'))", conversationId).changes;
     const questions = this.store.run("UPDATE ask_user_questions SET status='closed' WHERE conversation_id=? AND status IN ('waiting','submitting')", conversationId).changes;
     const changed = replies > 0 || questions > 0;
     const conversation = this.store.conversation(conversationId);
@@ -199,79 +199,50 @@ export class QuestionBridge {
     this.sync(conversation, session);
     const row = this.row(command.owner, payload.replyTo);
     if (!row || row.conversation_id !== conversation.id || row.tool_call_id !== payload.toolCallId) throw new QuestionError('NOT_FOUND', '提问来源已失效');
-    if (session.getState().askAnswers[payload.toolCallId]) {
-      this.accept(command, payload.replyTo, session.getState().askAnswers[payload.toolCallId]);
-      return;
-    }
-    const pending = session.getState().messages.some(message => message.tool_calls?.some(tool => tool.id === payload.toolCallId && tool.status === 'awaiting_answer'));
-    if (['main','assistant'].includes(conversation.role) && (!pending || session.getState().status !== 'waiting_for_input')) {
-      // The old execution cannot be resumed. Deliver this explicit answer as a
-      // quoted follow-up in the same conversation, using the normal durable send path.
-      const contexts = [...(payload.contextAttachments ?? [])];
-      if (conversation.role === 'main') contexts.push(interfaceContext(this.store, command.owner, {
-        replyTo: payload.replyTo,
-        modContext: this.store.mods.activityContext(command.owner, this.store.ledger.run(command.id)!.activity_id),
-      }));
-      this.store.run("UPDATE commands SET kind='user',payload=? WHERE id=?", JSON.stringify({ ...payload, contextAttachments: contexts, questionReply: payload.replyTo }), command.id);
-      this.engine.wake();
-      return;
-    }
-    if (row.status === 'closed' || !pending && ['completed', 'failed', 'interrupted'].includes(session.getState().status ?? '')) {
-      this.store.transaction(() => {
-        this.store.run("UPDATE ask_user_questions SET status='closed' WHERE message_id=?", row.message_id);
-        this.store.run("UPDATE commands SET status='failed',error=? WHERE id=?", '这个问题已结束，回答未执行', command.id);
-        this.store.run("UPDATE messages SET delivery='failed' WHERE id=?", payload.messageId);
-        this.store.event(command.owner);
-      });
-      return;
-    }
-    if (!pending) throw new Error('正在恢复提问，请稍候');
-    let content = payload.content;
-    if (payload.attachments?.length) {
-      const paths = [];
-      for (const fileId of payload.attachments) paths.push({ fileId, name: this.store.file(command.owner, fileId)!.name, path: await this.engine.blade.upload(conversation, fileId) });
-      content += `\n用户附件：\n${JSON.stringify(paths)}`;
+    if (row.status === 'closed') { this.store.run("UPDATE commands SET status='cancelled' WHERE id=?", command.id); return; }
+    const stored = JSON.parse(command.payload) as typeof payload & { prepared?: { content: string; options: SendOptions } };
+    if (!stored.prepared) {
+      let content = payload.content;
+      if (payload.attachments?.length) {
+        const paths = [];
+        for (const fileId of payload.attachments) paths.push({ fileId, name: this.store.file(command.owner, fileId)!.name, path: await this.engine.blade.upload(conversation, fileId) });
+        content += `\n用户附件：\n${JSON.stringify(paths)}`;
+      }
+      const { receivedAt, timeZone } = resolveInputTime(payload, command.created_at);
+      const attachments = payload.contextAttachments?.filter(item => item.id !== INPUT_TIME_CONTEXT_ID);
+      stored.prepared = { content, options: { requestId: command.id, askUserAnswer: { tool_call_id: payload.toolCallId, ...payload.answer },
+        ...(receivedAt ? { receivedAt } : {}), ...(timeZone ? { timeZone } : {}), ...this.engine.inputContext(conversation, command, attachments) } };
+      this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(stored), command.id);
     }
     const key = `${conversation.id}:${payload.toolCallId}`;
-    // SDK askAnswers is optimistic until send resolves. Do not persist it as an accepted answer mid-request.
-    this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
     this.sending.add(key);
-    this.store.run("UPDATE commands SET status='uncertain',error=NULL WHERE id=?", command.id);
-    const { receivedAt, timeZone } = resolveInputTime(payload, command.created_at);
-    const cleanedAttachments = payload.contextAttachments
-      ? [
-          ...payload.contextAttachments.filter(item => item.id !== INPUT_TIME_CONTEXT_ID),
-          ...(payload.contextAttachments.some(item => item.id === INPUT_TIME_CONTEXT_ID)
-            ? [{ id: INPUT_TIME_CONTEXT_ID, label: '本条用户输入的时间', content: '', action: 'remove' as const }]
-            : []),
-        ]
-      : undefined;
-    let accepted: boolean;
     try {
-      accepted = await session.send(content, {
-        askUserAnswer: { tool_call_id: payload.toolCallId, ...payload.answer },
-        ...(receivedAt ? { receivedAt } : {}),
-        ...(timeZone ? { timeZone } : {}),
-        ...(cleanedAttachments ? { contextAttachments: cleanedAttachments } : {}),
-      });
-    } catch (error) {
-      if (this.store.conversation(conversation.id)) {
-        this.store.run("UPDATE messages SET delivery='uncertain' WHERE id=?", payload.messageId);
-        this.store.event(command.owner);
+      const receipt = await this.engine.submitInput(command, session, stored.prepared.content, stored.prepared.options);
+      if (!this.store.conversation(conversation.id)) return;
+      if (receipt.status === 'rejected' && receipt.code === 'no_pending_question' && ['main','assistant'].includes(conversation.role)) {
+        // Only BA can establish that the original native wait has ended. Keep
+        // this persistent answer identity for the explicit quoted follow-up.
+        const { prepared: _, ...original } = stored;
+        this.store.run("UPDATE commands SET kind='user',payload=? WHERE id=?", JSON.stringify({ ...original, questionReply: payload.replyTo, contextAttachments: [...(original.contextAttachments ?? []), ...(conversation.role === 'main' ? [interfaceContext(this.store, command.owner, { replyTo: payload.replyTo, modContext: this.store.mods.activityContext(command.owner, this.store.ledger.run(command.id)!.activity_id) })] : [])] }), command.id);
+        this.engine.wake(); return;
       }
-      throw error;
-    } finally { this.sending.delete(key); }
-    if (!this.store.conversation(conversation.id)) return;
-    if (!accepted) {
-      this.store.run("UPDATE messages SET delivery='uncertain' WHERE id=?", payload.messageId);
+      if (receipt.status === 'rejected') {
+        this.store.run("UPDATE commands SET status='failed',error=? WHERE id=?", receipt.message ?? '回答未被接收', command.id);
+        this.store.run("UPDATE messages SET delivery='failed' WHERE id=?", payload.messageId);
+        this.store.run("UPDATE ask_user_questions SET status='waiting' WHERE message_id=? AND status='submitting'", payload.replyTo);
+      } else if (receipt.status === 'accepted') {
+        this.store.run("UPDATE commands SET status='sent',error=NULL WHERE id=?", command.id);
+        this.store.run("UPDATE messages SET delivery='sent' WHERE id=?", payload.messageId);
+      } else throw new Error('回答接收结果待确认，原输入保留待重试');
       this.store.event(command.owner);
-      throw new Error('回答接收结果待确认，恢复连接后会继续核对');
-    }
-    this.accept(command, payload.replyTo, session.getState().askAnswers[payload.toolCallId] ?? payload.answer);
-    if (conversation.task_id) {
-      const task = this.store.task(command.owner, conversation.task_id);
-      if (task && task.status !== 'stopping' && task.status !== 'stopped') this.store.setTask(command.owner, conversation.task_id, 'running');
-    }
+    } finally { this.sending.delete(key); }
+    this.sync(conversation, session);
+  }
+
+  consumed(command: CommandRow) {
+    const payload = JSON.parse(command.payload);
+    const questionId = payload.questionReply ?? (command.kind === 'answer' ? payload.replyTo : undefined);
+    if (questionId) this.accept(command, questionId, payload.answer);
   }
 
   private accept(command: CommandRow, messageId: string, answer: AskUserAnswerData) {
@@ -286,17 +257,9 @@ export class QuestionBridge {
   }
 
   async executionId(command: CommandRow) {
-    const payload = JSON.parse(command.payload) as { toolCallId: string; executionId?: string };
-    if (payload.executionId) return payload.executionId;
     const conversation = this.store.conversation(command.conversation_id);
     if (!conversation?.ba_id) return null;
-    // Read the durable answer receipt, not the SDK's paged chat window or its optimistic answer.
-    const entries = await this.engine.blade.client(command.owner).json<{
-      kind: string; run_id?: string; data?: { tool_call_id?: string };
-    }[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id)}/messages?tool_call_id=${encodeURIComponent(payload.toolCallId)}`);
-    const executionId = entries.findLast(entry => entry.kind === 'ask_user_answer' && entry.data?.tool_call_id === payload.toolCallId && typeof entry.run_id === 'string' && entry.run_id.length > 0)?.run_id;
-    if (!executionId) return null;
-    this.store.run("UPDATE commands SET payload=? WHERE id=? AND status='sent'", JSON.stringify({ ...payload, executionId }), command.id);
-    return executionId;
+    const evidence = await this.engine.blade.client(command.owner).sessions.getRequestEvidence(conversation.ba_id, command.id);
+    return evidence.status === 'consumed' ? evidence.executionId : null;
   }
 }

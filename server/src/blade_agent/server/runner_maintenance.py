@@ -34,6 +34,23 @@ async def session_maintenance(payload: dict[str, Any], request: Request) -> dict
             await maybe_snapshot_skill_files(session_manager=engine.session_manager, session_id=sid,
                 session_info=session, user_workspace=workspace, key=payload.get("key") or None)
             return {}
+        if operation == "replay-preview":
+            # Retained playback owns matching and the mode decision. Keep the
+            # synchronous history/state reads off the event loop.
+            def preview() -> dict[str, Any]:
+                from blade_agent.host.orchestrator.replay import get_next_replay_slice, extract_message_text
+                session = engine.get_session(sid)
+                state = dict(getattr(session, "replay_state", None) or {})
+                if state.get("status") != "replay":
+                    return {"replay": False}
+                if payload.get("decision") == "continue_replay":
+                    return {"replay": False, "replay_state": engine.update_replay_session(sid, status="autonomous", reason="mismatch") if payload.get("apply") else None}
+                if get_next_replay_slice(engine.session_manager, state) is None:
+                    return {"replay": False, "replay_state": engine.update_replay_session(sid, status="autonomous", reason="completed") if payload.get("apply") else None}
+                message = payload.get("message")
+                mismatch = engine.get_replay_mismatch_payload(sid, extract_message_text(message), user_message=message)
+                return {"replay": True, "mismatch": mismatch if payload.get("decision") != "keep_replay" else None}
+            return await asyncio.to_thread(preview)
         if operation == "replay-stop":
             task = _replay_tasks.get(sid)
             if task is not None:
@@ -43,7 +60,7 @@ async def session_maintenance(payload: dict[str, Any], request: Request) -> dict
         if operation == "replay":
             from .log_subscription import make_replay_event_handler
             observer = make_replay_event_handler(sid)
-            task = asyncio.create_task(engine._run_replay_owned(sid, payload.get("message"), event_handler=observer))
+            task = asyncio.create_task(engine._run_replay_owned(sid, payload.get("message"), event_handler=observer, input_metadata=payload.get("input_metadata")))
             _replay_tasks[sid] = task
             async def disconnect() -> None:
                 while not task.done():

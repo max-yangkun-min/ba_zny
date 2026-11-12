@@ -15,7 +15,7 @@ class FakeSocket {
   emitted: Array<{ event: string; data: unknown }> = []
   ackResponses: Record<string, Record<string, unknown>> = {
     "session:subscribe": { ok: true, is_running: false },
-    "chat:send": { status: "accepted" },
+    "chat:append": { status: "ok", delivery: { status: "accepted", item_id: "one", queue_status: "pending" } },
     "chat:stop": { status: "idle" },
   }
   private handlers = new Map<string, Set<AnyHandler>>()
@@ -126,44 +126,16 @@ describe("原生运行时", () => {
 })
 
 describe("排队中断的 chat:end", () => {
-  it("撤回被取消的乐观发言并结束运行", async () => {
+  it.each(["same-request", "other-request"])("legacy queued end for %s cannot terminate the current execution", async (requestId) => {
     const socket = new FakeSocket()
-    socket.ackResponses["chat:send"] = { status: "accepted" }
     const { client } = makeClient(socket)
     const session = await new SessionHub(client).connect("queued-1")
-    await session.send("第一条")
-    const optimistic = session.getState().turns.find((turn) => turn.turn_id.startsWith("local-user-"))
-    expect(optimistic).toBeDefined()
-    const requestId = optimistic!.turn_id.slice("local-user-".length)
-
-    socket.fire("chat:end", {
-      session_id: "queued-1",
-      status: "interrupted",
-      queued: true,
-      cancelled_client_request_ids: [requestId],
-    })
-
-    expect(session.getState().turns.some((turn) => turn.turn_id.startsWith("local-user-"))).toBe(false)
-    expect(session.getState().isStreaming).toBe(false)
-    expect(session.getState().status).toBe("interrupted")
-  })
-
-  it("在途发送不在取消列表里时，只撤回列表里的发言，不收尾当前运行", async () => {
-    const socket = new FakeSocket()
-    const { client } = makeClient(socket)
-    const session = await new SessionHub(client).connect("queued-2")
-    await session.send("新的一条")
+    socket.fire("chat:start", { session_id: "queued-1" })
+    expect(await session.send("new input", { requestId: "same-request" })).toMatchObject({ status: "accepted" })
+    socket.fire("chat:end", { session_id: "queued-1", status: "interrupted", queued: true, cancelled_client_request_ids: [requestId] })
     expect(session.getState().isStreaming).toBe(true)
-
-    socket.fire("chat:end", {
-      session_id: "queued-2",
-      status: "interrupted",
-      queued: true,
-      cancelled_client_request_ids: ["older-request"],
-    })
-
-    expect(session.getState().isStreaming).toBe(true)
-    expect(session.getState().turns.some((turn) => turn.turn_id.startsWith("local-user-"))).toBe(true)
+    expect(session.getState().status).toBe("running")
+    expect(session.getState().turns.some(turn => turn.turn_id.startsWith("local-user-"))).toBe(false)
   })
 
   it("过期的排队回滚不作为运行结束广播给 Hub 级监听方", async () => {

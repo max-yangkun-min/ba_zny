@@ -275,3 +275,45 @@ func TestApplicationContextRevocationWithoutVisibleBaseline(t *testing.T) {
 		t.Fatalf("restore=%+v err=%v", next, err)
 	}
 }
+
+func TestExecutionTimeContextRefreshDoesNotTreatOriginalRequestIdentityAsSnapshotAge(t *testing.T) {
+	makeAtoms := func(request, content string, dynamic bool) []serverapi.Atom {
+		raw, _ := json.Marshal(map[string]any{"client_request_id": request, "context_attachments": []map[string]any{{"id": "memory", "label": "业务资料", "content": content, "update_format": "diff"}}})
+		atoms := serverapi.ApplicationAttachmentAtoms(raw)
+		if dynamic {
+			for _, atom := range atoms {
+				atom.Value.Source["data"].(map[string]any)["context_source"] = "session:app"
+			}
+		}
+		return atoms
+	}
+	history := sessions.History{}
+	appendAtoms := func(atoms []serverapi.Atom, want int) {
+		t.Helper()
+		records, err := projector.Project(atoms, history)
+		if err != nil || len(records) != want {
+			t.Fatalf("projection: %+v %v, want %d", records, err, want)
+		}
+		for _, record := range records {
+			record.ParentID = history.ActiveBranch
+			history.Entries = append(history.Entries, record)
+			history.ActiveBranch = record.ID
+		}
+	}
+	appendUser := func(id string) {
+		entry := sessions.Entry{Kind: "message", ID: id, ParentID: history.ActiveBranch, Message: json.RawMessage(`{"role":"user","content":"input"}`), Extra: map[string]json.RawMessage{"client_request_id": json.RawMessage(`"` + id + `"`)}}
+		history.Entries = append(history.Entries, entry)
+		history.ActiveBranch = id
+	}
+	appendAtoms(makeAtoms("first", "first snapshot", false), 1)
+	appendUser("first")
+	appendAtoms(makeAtoms("second", "second snapshot", false), 1)
+	appendUser("second")
+	appendAtoms(makeAtoms("first", "first snapshot", false), 0) // A frozen input still cannot restore an older snapshot.
+	appendAtoms(makeAtoms("first", "fresh execution-time value", true), 1)
+	appendAtoms(makeAtoms("first", "fresh execution-time value", true), 0)
+	removed := makeAtoms("first", "", true)
+	removed[0].Status = "absent"
+	appendAtoms(removed, 1)
+	appendAtoms(makeAtoms("first", "fresh but not explicitly restored", true), 0)
+}

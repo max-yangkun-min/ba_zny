@@ -1090,7 +1090,8 @@ async function resumeBrowserControl(tabId) {
     await syncBotOverlaysForTabs(current.tabIds);
     const preSend = JSON.stringify(await client.sessions.getMessages(context.sessionId));
     assertControlAllowed(tabId);
-    await runWithControl(tabId, () => client.chat.send(context.sessionId, null, {
+    await runWithControl(tabId, (signal) => client.chat.send(context.sessionId, null, {
+      signal,
       resumeBrowser: true,
       browserSafetyContext: buildBrowserRuntimeContext(context.sessionId) +
         "\n用户点击了「助手继续」：请根据当前网页继续之前未完成的任务。" +
@@ -1506,7 +1507,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const client = await getBotBaClient();
       let preSend = null;
       try { preSend = JSON.stringify(await client.sessions.getMessages(sessionId)); } catch {}
-      await runWithControl(tab.id, () => client.chat.send(sessionId, task, {
+      await runWithControl(tab.id, (signal) => client.chat.send(sessionId, task, {
+        signal,
         mode: "executing",
         browserSafetyContext: buildBrowserRuntimeContext(sessionId),
       }));
@@ -1525,7 +1527,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const client = await getBotBaClient();
       let preSend = null;
       try { preSend = JSON.stringify(await client.sessions.getMessages(sessionId)); } catch {}
-      await runWithControl(tabId, () => client.chat.send(sessionId, String(msg.answerText || ""), {
+      await runWithControl(tabId, (signal) => client.chat.send(sessionId, String(msg.answerText || ""), {
+        signal,
         mode: "executing",
         askuserAnswer: {
           tool_call_id: toolCallId,
@@ -1543,13 +1546,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!context?.sessionId || context.sessionId !== sessionId) throw new Error("当前页面已不属于此任务");
       const tabId = context.activeTabId;
       const ack = await runWithControl(tabId, async () => {
-        const allowed = ["chat:send", "chat:append", "chat:queue:update", "chat:queue:reorder", "chat:queue:cancel", "chat:queue:deliver", "chat:queue:resume"];
+        const allowed = ["chat:append", "chat:queue:update", "chat:queue:reorder", "chat:queue:cancel", "chat:queue:deliver", "chat:queue:resume"];
         if (!allowed.includes(msg.event)) throw new Error("不支持的聊天操作");
         const client = await getBotBaClient();
         const auth = await refreshAuth(false);
         const config = auth ? { auth } : await getConfig();
         assertControlAllowed(tabId);
-        const payload = msg.event === "chat:send"
+        const payload = msg.event === "chat:append"
           ? { ...msg.payload, app_context: {
               browser_extension: { runtime_context: buildBrowserRuntimeContext(sessionId) },
               application: msg.payload.app_context ?? null,

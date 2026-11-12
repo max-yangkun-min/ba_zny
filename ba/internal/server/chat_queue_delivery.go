@@ -37,6 +37,13 @@ func (q queueBusiness) deliver(ctx context.Context, sid, id string, version int6
 		return conflict("这条渠道消息需要在下一轮单独处理，不能立即补充")
 	}
 	if item.RequestID != nil {
+		receipt, err := q.store.Prepared(ctx, sid, *item.RequestID)
+		if err != nil {
+			return chatqueue.Snapshot{}, err
+		}
+		if len(receipt.AppContext) > 0 {
+			return conflict("这条输入的页面资料需要在下一轮处理")
+		}
 		exists, err := queueRequestContextExists(q.workspace, sid, *item.RequestID)
 		if err != nil {
 			return chatqueue.Snapshot{}, err
@@ -44,6 +51,13 @@ func (q queueBusiness) deliver(ctx context.Context, sid, id string, version int6
 		if exists {
 			return conflict("这条渠道消息需要在下一轮单独处理，不能立即补充")
 		}
+	}
+	// Build and validate before claiming delivery. A deterministic input
+	// restriction must leave the waiting item editable and cancellable.
+	item.RunID = &state.RunID
+	payload, err := q.supplementPayload(ctx, item)
+	if err != nil {
+		return chatqueue.Snapshot{}, err
 	}
 	deliveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -53,10 +67,7 @@ func (q queueBusiness) deliver(ctx context.Context, sid, id string, version int6
 	}
 	item.Status, item.RunID, item.Error = chatqueue.Delivering, &state.RunID, nil
 	item.Version++
-	payload, err := q.supplementPayload(deliveryCtx, item)
-	if err == nil {
-		err = q.command(deliveryCtx, sid, runner.Command{ID: item.ID, Kind: "AppendInput", Payload: payload})
-	}
+	err = q.command(deliveryCtx, sid, runner.Command{ID: item.ID, Kind: "AppendInput", Payload: payload})
 	if err != nil {
 		message, rejected := "暂时无法确认消息是否已送达，正在重试", errors.Is(err, runner.ErrQueueFull)
 		if rejected {
@@ -99,10 +110,28 @@ func (q queueBusiness) supplementPayload(ctx context.Context, item chatqueue.Ite
 		if err != nil {
 			return nil, err
 		}
+		if len(receipt.AppContext) > 0 {
+			return nil, errors.New("这条输入的页面资料需要在下一轮处理")
+		}
+		var intent sendQueueOptions
+		if len(receipt.Options) > 0 && json.Unmarshal(receipt.Options, &intent) != nil {
+			return nil, errors.New("invalid input options")
+		}
+		if intent.Answer != nil || intent.WhatIf != nil || intent.ReplayDecision != nil || len(intent.Refs) > 0 || len(intent.TopicAssetRefs) > 0 || intent.OutputSchema != nil {
+			return nil, errors.New("这条输入需要在下一轮处理")
+		}
+
+		message, err := receipt.CurrentMessage(item.Content)
+		if err != nil {
+			return nil, err
+		}
+		values["message"] = message
+
 		var options struct {
 			InputKind   string          `json:"input_kind"`
 			ReceivedAt  string          `json:"received_at"`
 			TimeZone    string          `json:"time_zone"`
+			Sources     json.RawMessage `json:"context_sources"`
 			Attachments json.RawMessage `json:"context_attachments"`
 		}
 		if len(receipt.Options) > 0 {
@@ -118,6 +147,9 @@ func (q queueBusiness) supplementPayload(ctx context.Context, item chatqueue.Ite
 		}
 		if options.TimeZone != "" {
 			meta.TimeZone = options.TimeZone
+		}
+		if len(options.Sources) > 0 {
+			values["context_sources"] = options.Sources
 		}
 		if len(options.Attachments) > 0 {
 			values["context_attachments"] = options.Attachments

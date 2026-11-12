@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../server/store.js';
 import { Engine } from '../server/engine.js';
-import { mergeBackgroundInputs } from '../server/background-input.js';
 import { testConfig } from './support.js';
 const start=new Date('2026-11-12T02:00:00Z');
 function setup(){const directory=mkdtempSync(join(tmpdir(),'pa-run-timeline-'));const store=new Store(directory,{baUrl:'http://ba.test'});store.saveUser({id:'alice',name:'Alice',avatar:null},'token');const engine=new Engine(store,testConfig({dataDir:directory}));engine.wake=()=>{};return {store,engine,close(){engine.close();store.close();rmSync(directory,{recursive:true,force:true});}};}
@@ -24,15 +23,15 @@ test('三次执行连续合并一行，持久读取原地更新；发布消息�
  }finally{s.close();}
 });
 
-test('不同定时run保持独立命令，普通后台输入仍合并；同活动同任务复用的晚到结果保持旧run归属',async()=>{
+test('不同定时run保持独立命令，普通后台输入同样保留各自命令；同活动同任务复用的晚到结果保持旧run归属',async()=>{
  const s=setup();try{
   const first=s.engine.schedules.create('alice',{title:'核对甲',instruction:'甲',cron:'*/10 * * * *'},start);
   const second=s.engine.schedules.create('alice',{title:'核对乙',instruction:'乙',cron:'*/10 * * * *'},start);
   await s.engine.schedules.tick(new Date(+start+600000));await s.engine.schedules.wait();
   const a=s.engine.schedules.runs('alice',first.id)[0],b=s.engine.schedules.runs('alice',second.id)[0];
-  const main=s.store.main('alice');const background=[1,2].map(i=>s.store.command('alice',main.id,'instruction',{content:`ordinary ${i}`}));mergeBackgroundInputs(s.store,main.id);
+  const main=s.store.main('alice');const background=[1,2].map(i=>s.store.command('alice',main.id,'instruction',{content:`ordinary ${i}`}));
   assert.notEqual(a.command_id,b.command_id);for(const command of [a.command_id,b.command_id])assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',command!)!.status,'pending');
-  assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',background[1])!.status,'merged');
+  assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',background[1])!.status,'pending');
   const origin=s.store.ledger.run(a.command_id!)!;
   const task=s.store.ledger.source.run({commandId:a.command_id!,activityId:origin.activity_id},()=>s.engine.delegation.delegate('alice',{title:'复用任务',instruction:'甲工作'}));
   const worker=s.store.get<{id:string}>('SELECT id FROM conversations WHERE task_id=?',task.id)!;

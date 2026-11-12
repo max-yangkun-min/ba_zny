@@ -48,10 +48,10 @@ class Socket extends EventTarget {
     if (frame.id && frame.method === "socket/event") {
       const payload = eventPayload(frame)
       // The server's ChatSend schema allows absent arrays, but rejects null.
-      const invalid = frame.params!.event === "chat:send" &&
-        ["context_attachments", "refs", "topic_asset_refs"].some(key => key in payload && !Array.isArray(payload[key]))
-      const response = frame.params!.event === "chat:send"
-        ? { status: invalid ? "error" : "accepted" }
+      const invalid = frame.params!.event === "chat:append" &&
+        ["context_attachments", "refs", "topic_asset_refs"].some(key => key in (payload.options as object) && !Array.isArray((payload.options as Record<string, unknown>)[key]))
+      const response = frame.params!.event === "chat:append"
+        ? invalid ? { status: "rejected" } : { status: "ok", delivery: { status: "accepted", item_id: "answer-one" } }
         : { ok: true, is_running: false }
       this.receive({ id: frame.id, user: frame.user, result: {
         value: ["list", [["dict", Object.entries(response).map(([key, value]) => [key, ["value", value]])]]],
@@ -208,15 +208,15 @@ it("sends a native question answer through the application channel without turni
     socket.releaseBind()
     const session = await connecting
     const answer = { tool_call_id: toolCallId, selections: { 0: [1] }, custom: {} }
-    await expect(session.send("取消发送", { askUserAnswer: answer })).resolves.toBe(true)
-    const frame = socket.sent.find(frame => frame.method === "socket/event" && frame.params!.event === "chat:send")!
+    await expect(session.send("取消发送", { askUserAnswer: answer })).resolves.toMatchObject({ status: "accepted" })
+    const frame = socket.sent.find(frame => frame.method === "socket/event" && frame.params!.event === "chat:append")!
     const payload = eventPayload(frame)
-    expect(payload.askuser_answer).toEqual(answer)
+    expect((payload.options as Record<string, unknown>).askuser_answer).toEqual(answer)
     expect(payload.message).toBe("取消发送")
     expect(payload).not.toHaveProperty("context_attachments")
     expect(payload).not.toHaveProperty("refs")
     expect(payload).not.toHaveProperty("topic_asset_refs")
-    expect(session.getState().askAnswers[toolCallId]).toEqual({ selections: { 0: [1] }, custom: {} })
+    expect(session.getState().askAnswers[toolCallId]).toBeUndefined()
   } finally { application.dispose() }
 })
 

@@ -355,6 +355,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
             runtime_services.config.compaction_ratio,
         ),
         "app_runtime_note": input.app_runtime_note,
+        "context_sources": input.context_sources,
         "context_attachments": input.context_attachments,
         "refs": input.refs,
         "plugin_context": input.plugin_context,

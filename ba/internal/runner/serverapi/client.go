@@ -138,6 +138,7 @@ type RunSpec struct {
 	BgHostRoot            string          `json:"bg_host_root"`
 	BgContainerRoot       string          `json:"bg_container_root"`
 	BgWrapperPath         string          `json:"bg_wrapper_path"`
+	ContextSources        json.RawMessage `json:"context_sources,omitempty"`
 	ContextAttachments    json.RawMessage `json:"context_attachments,omitempty"`
 	Refs                  json.RawMessage `json:"refs,omitempty"`
 	PluginContext         json.RawMessage `json:"plugin_context,omitempty"`

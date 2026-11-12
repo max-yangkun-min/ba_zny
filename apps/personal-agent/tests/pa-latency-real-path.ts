@@ -31,7 +31,6 @@ writeFileSync(join(meta, 'mcp-sources.json'), JSON.stringify([{ id: 'pa', url: `
 writeFileSync(join(meta, 'mcp-credentials.json'), JSON.stringify({ pa: store.decrypt(main.capability) }));
 const caller = createRouter(engine).createCaller({ owner: 'u', engine });
 const processMain = async () => {
-  engine.deliveries.retry(main.id);
   try { await (engine as any).process(store.conversation(main.id)!); }
   catch (error) { if (!String(error).includes('原请求待确认')) throw error; }
 };

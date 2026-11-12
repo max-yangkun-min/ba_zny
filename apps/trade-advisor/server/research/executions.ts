@@ -1,10 +1,11 @@
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
-import type {PreparedSend,DeliveryReceipt} from '@blade-hq/agent-client';
+import type {SendOptions,MessageContent,DeliveryReceipt} from '@blade-hq/agent-client';
 import {ApiError,type Store} from '../store.js';
 import type {V2Store} from '../v2-store.js';
 import type {Research} from '../../shared/research.js';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
-export type Execution={researchId:string;owner:string;epoch:string;authorization:string;providerId:string;secret:string;marketSecret:string;phase:'queued'|'creating'|'connected'|'dispatching'|'running'|'ended';prepared:PreparedSend|null;receipt:DeliveryReceipt|null;reuseSessionId?:string;previousProviderId?:string;baselineTurnIds?:string[];baselineSequence?:number;created:string;timeout:number;lease:string|null;leaseUntil:number;stop:Record<string,unknown>|null};
+export type ExecutionInput={requestId:string;content:MessageContent;options:SendOptions};
+export type Execution={researchId:string;owner:string;epoch:string;authorization:string;providerId:string;secret:string;marketSecret:string;phase:'queued'|'creating'|'connected'|'dispatching'|'running'|'ended';prepared:ExecutionInput|null;receipt:DeliveryReceipt|null;reuseSessionId?:string;previousProviderId?:string;baselineTurnIds?:string[];baselineSequence?:number;created:string;timeout:number;lease:string|null;leaseUntil:number;stop:Record<string,unknown>|null};
 /** Private journal. Secrets are encrypted; public readers receive only selected fields. */
 export class Executions {
   constructor(private store:Store,private auth:V2Store){store.db.exec(`CREATE TABLE IF NOT EXISTS research_executions(research_id TEXT PRIMARY KEY REFERENCES research_runs(id) ON DELETE CASCADE,owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,market_hash TEXT NOT NULL UNIQUE,body TEXT NOT NULL);

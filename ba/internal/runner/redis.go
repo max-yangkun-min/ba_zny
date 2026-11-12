@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -91,6 +92,7 @@ type ChatInput struct {
 	CompactionRatio        *float64        `json:"compaction_ratio,omitempty"`
 	StartReason            string          `json:"start_reason,omitempty"`
 	AppRuntimeNote         string          `json:"app_runtime_note,omitempty"`
+	ContextSources         json.RawMessage `json:"context_sources,omitempty"`
 	ContextAttachments     json.RawMessage `json:"context_attachments,omitempty"`
 	Refs                   json.RawMessage `json:"refs,omitempty"`
 	PluginContext          json.RawMessage `json:"plugin_context,omitempty"`
@@ -529,6 +531,7 @@ func (r Redis) ActiveSessions(ctx context.Context, ids []string) (map[string]boo
 type RunHandle struct {
 	// PrepareInput resolves uploaded image markers through the current execution CWD.
 	PrepareInput         func(context.Context, any) (any, error)
+	InputContext         func(context.Context, json.RawMessage) ([]serverapi.Atom, error)
 	Recovering           bool
 	ResumeFrom           *sessions.StepBoundary
 	RunSpec              json.RawMessage

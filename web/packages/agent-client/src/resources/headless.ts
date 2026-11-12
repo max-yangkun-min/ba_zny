@@ -1,13 +1,12 @@
 import type { TopicAssetRef } from "../schemas/topic-assets"
 import type { BladeClient } from "../blade-client"
-import type { ChatEndPayload, ChatSendPayload, ChatStartPayload, SystemErrorPayload, TurnEventsPayload } from "../types/socket-events"
+import { createClientRequestId, type AgentSession, type DeliveryReceipt } from "../session/agent-session"
 import { isRecord } from "../shared/type-guards"
-import { LogCursor } from "../session/log-cursor"
-import { acknowledgeTurnEvents, type RawEvent } from "../shared/projection"
 
 export type JsonSchemaObject = Record<string, unknown>
 
 export interface HeadlessRunOptions {
+  requestId?: string
   schema?: JsonSchemaObject | null
   model?: string | null
   timeoutMs?: number
@@ -32,25 +31,11 @@ export class HeadlessError extends Error {
   }
 }
 
-const SYSTEM_ERROR_CHAT_END_GRACE_MS = 1_000
 const CLEANUP_ACK_TIMEOUT_MS = 35_000
 
-type AckOutcome<T = unknown> = { status: "received"; ack: T }
-  | { status: "unconfirmed"; reason: "ack_timeout" | "disconnected" | "emit_failed"; error?: unknown }
-
-type StopDelivery = {
-  status: "confirmed" | "unconfirmed"
-  phase: "send_ack" | "stop_ack"
-  chat_run_id: string | null
-  reason?: string
-  late?: boolean
-  ack?: unknown
-  error?: unknown
-}
+type StopDelivery = { status: "confirmed" | "unconfirmed"; phase: "send_ack" | "stop_ack"; chat_run_id: string | null; reason?: string; ack?: unknown }
 
 export class HeadlessResource {
-  private readonly subscriptions = new Map<string, Set<LogCursor>>()
-
   constructor(private client: BladeClient) {}
 
   async run<T = unknown>(prompt: string, options: HeadlessRunOptions & { schema: JsonSchemaObject }): Promise<T>
@@ -101,246 +86,138 @@ export class HeadlessResource {
   ): Promise<T | string | HeadlessRunInSessionResult<T>> {
     if ((options.refs?.length ?? 0) > 20) throw new HeadlessError("每条消息最多选择 20 个引用")
     if ((options.topicAssetRefs?.length ?? 0) > 20) throw new HeadlessError("每条消息最多引用 20 个主题资产")
+    const requestId = options.requestId ?? createClientRequestId()
+    const controller = new AbortController()
     const timeoutMs = options.timeoutMs ?? 300_000
-    const session_id = sessionId
-    const socket = this.client.socket()
-    await ensureSocketConnected(socket, timeoutMs, { session_id })
-    const cursor = new LogCursor()
-    const subscriptions = this.subscriptions.get(session_id) ?? new Set<LogCursor>()
-    subscriptions.add(cursor)
-    this.subscriptions.set(session_id, subscriptions)
-
-    return new Promise<T | string | HeadlessRunInSessionResult<T>>((resolve, reject) => {
-      let settled = false
-      let cleanupPromise: Promise<void> | undefined
-      let stopAttempt: Promise<StopDelivery> | undefined
-      let handleLateAck: ((response: unknown) => void) | undefined
-      let acknowledgeSend: (response: unknown) => void = () => undefined
-      const sendAck = new Promise<unknown>((resolveAck) => { acknowledgeSend = resolveAck })
-      let started = false
-      let chatRunId: string | null = null
-      let systemErrorTimeout: ReturnType<typeof setTimeout> | null = null
-      const beforeAck = new Map<string, RawEvent[]>()
-      const timeout = setTimeout(() => {
-        fail(new HeadlessError(`headless run timed out after ${timeoutMs}ms`, { session_id, chat_run_id: chatRunId }))
-      }, timeoutMs)
-
-      const stopOwnedRun = (runId: string, deadline: number): Promise<StopDelivery> => {
-        stopAttempt ??= (async (): Promise<StopDelivery> => {
-          const stopped = await waitForCleanupAck(socket, deadline, (ack) => {
-            socket.emit("chat:stop", { session_id, chat_run_id: runId }, ack)
-          })
-          if (stopped.status !== "received") return { ...stopped, phase: "stop_ack", chat_run_id: runId }
-          const ack = stopped.ack
-          const confirmed = isRecord(ack)
-            && ack.ok !== false
-            && ack.chat_run_id === runId
-            && typeof ack.status === "string"
-            && ["stopping", "stopped", "idle", "done", "interrupted"].includes(ack.status)
-          return {
-            status: confirmed ? "confirmed" : "unconfirmed", phase: "stop_ack", chat_run_id: runId,
-            ...(confirmed ? {} : { reason: "invalid_stop_ack" }), ack,
-          }
-        })().finally(releaseSubscription).catch((error): StopDelivery => ({
-          status: "unconfirmed", phase: "stop_ack", chat_run_id: runId, reason: "cleanup_failed", error,
-        }))
-        return stopAttempt
-      }
-      const cancelRun = async (deadline: number): Promise<StopDelivery> => {
-        if (chatRunId === null) {
-          const sent = await waitForCleanupAck(socket, deadline, (ack) => { void sendAck.then(ack) })
-          if (sent.status !== "received") return { ...sent, phase: "send_ack", chat_run_id: null }
-          const runId = acceptedRunId(sent.ack)
-          if (runId === null) {
-            return { status: "unconfirmed", phase: "send_ack", chat_run_id: null, reason: "no_accepted_run", ack: sent.ack }
-          }
-          chatRunId = runId
-        }
-        const attempt = stopOwnedRun(chatRunId, deadline)
-        const stopped = await waitForCleanupAck<StopDelivery>(socket, deadline, (ack) => { void attempt.then(ack) })
-        return stopped.status === "received" ? stopped.ack : { ...stopped, phase: "stop_ack", chat_run_id: chatRunId }
-      }
-      const releaseSubscription = () => {
-        const current = this.subscriptions.get(session_id)
-        current?.delete(cursor)
-        if (current?.size === 0) {
-          this.subscriptions.delete(session_id)
-          socket.emit("session:unsubscribe", { session_id })
-        }
-      }
-      const reportDelivery = (error: unknown, delivery: StopDelivery) => {
-        let detailUpdated = true
-        try {
+    let session: AgentSession | undefined
+    let executionId: string | null = null
+    let settled = false
+    let checking = false
+    let checkAgain = false
+    let lookupRetry: ReturnType<typeof globalThis.setTimeout> | undefined
+    let lookupFailures = 0
+    let previousConnection: string | undefined
+    let previousRevision = -1
+    const unsubscribers: Array<() => void> = []
+    return new Promise((resolve, reject) => {
+      const timeout = globalThis.setTimeout(() => fail(new HeadlessError(`headless run timed out after ${timeoutMs}ms`, {
+        session_id: sessionId, requestId, chat_run_id: executionId,
+      })), timeoutMs)
+      const release = async (error?: unknown) => {
+        globalThis.clearTimeout(timeout)
+        globalThis.clearTimeout(lookupRetry)
+        controller.abort(error ?? new Error("headless observation complete"))
+        for (const unsubscribe of unsubscribers) unsubscribe()
+        if (error !== undefined && session) {
+          const delivery = await this.stopInput(session, requestId, Date.now() + CLEANUP_ACK_TIMEOUT_MS)
           if (error instanceof HeadlessError && isRecord(error.detail)) error.detail.stop_delivery = delivery
-        } catch {
-          detailUpdated = false
+          if (delivery.status !== "confirmed") console.warn("[agent-client] headless stop delivery unconfirmed", { session_id: sessionId, requestId, ...delivery })
         }
-        if (delivery.status !== "confirmed" || !detailUpdated) {
-          console.warn(delivery.status !== "confirmed"
-            ? "[agent-client] headless stop delivery unconfirmed; the run may still be active"
-            : "[agent-client] late headless stop delivery confirmed; error detail is read-only", { session_id, ...delivery })
-        }
+        session?.dispose() // Return this holder; never dispose the shared hub.
       }
-      const cleanup = (error?: unknown): Promise<void> => {
-        cleanupPromise ??= (async () => {
-          clearTimeout(timeout)
-          if (systemErrorTimeout) clearTimeout(systemErrorTimeout)
-          systemErrorTimeout = null
-          socket.off("chat:start", onChatStart)
-          socket.off("chat:end", onChatEnd)
-          socket.off("system:error", onSystemError)
-          socket.off("turn:events", onTurnEvents)
-          socket.off("connect", subscribe)
-          beforeAck.clear()
-          if (error !== undefined) {
-            const deadline = Date.now() + CLEANUP_ACK_TIMEOUT_MS
-            handleLateAck = (ack) => {
-              const runId = acceptedRunId(ack)
-              if (runId === null || !socket.connected || stopAttempt) return
-              const late = Date.now() >= deadline
-              const current = this.subscriptions.get(session_id) ?? new Set<LogCursor>()
-              current.add(cursor)
-              this.subscriptions.set(session_id, current)
-              void stopOwnedRun(runId, late ? Date.now() + CLEANUP_ACK_TIMEOUT_MS : deadline).then((delivery) => {
-                if (late) reportDelivery(error, { ...delivery, late: true })
-              }).catch((error) => {
-                console.warn("[agent-client] late headless stop cleanup failed", { session_id, chat_run_id: runId, error })
-              })
-            }
-            reportDelivery(error, await cancelRun(deadline))
-          }
-          if (!stopAttempt) releaseSubscription()
-        })()
-        return cleanupPromise
-      }
-
-      const finish = (value: T | string) => {
+      const finish = (result: T | string) => {
         if (settled) return
         settled = true
-        void cleanup().then(() => resolve(returnEnvelope ? { session_id, chat_run_id: chatRunId, result: value } : value), reject)
+        void release().then(() => resolve(returnEnvelope ? { session_id: sessionId, chat_run_id: executionId, result } : result), reject)
       }
-      const rejectRun = (error: unknown, sendStop = false) => {
+      function fail(error: unknown, stop = true) {
         if (settled) return
         settled = true
-        void cleanup(sendStop ? error : undefined).then(() => reject(error), () => reject(error))
+        void release(stop ? error : undefined).then(() => reject(error), () => reject(error))
       }
-      const fail = (error: unknown) => rejectRun(error, true)
-
-      const accept = (event: RawEvent) => {
-        if (settled) return
-        const payload = event.payload
-        if (event.type === "chat:start") {
-          started = true
-          return
-        }
-        if (event.type === "system:error") {
-          const error = new HeadlessError(String(payload.message || "headless run failed"), {
-            session_id, chat_run_id: chatRunId, event: payload,
-          })
-          if (!started) {
-            rejectRun(error)
-          } else {
-            if (systemErrorTimeout) clearTimeout(systemErrorTimeout)
-            systemErrorTimeout = setTimeout(() => fail(error), SYSTEM_ERROR_CHAT_END_GRACE_MS)
-          }
-          return
-        }
-        if (event.type !== "chat:end") return
-        if (payload.status !== "completed") {
-          rejectRun(new HeadlessError(errorMessageFromResult(payload.result) ?? `headless run ${String(payload.status || "failed")}`, {
-            session_id, chat_run_id: chatRunId, event: payload,
-          }))
-          return
-        }
+      const check = async () => {
+        if (settled || !session) return
+        if (checking) { checkAgain = true; return }
+        checking = true
+        globalThis.clearTimeout(lookupRetry)
+        lookupRetry = undefined
         try {
-          finish(normalizeResult<T>(payload.result, Boolean(options.schema)))
-        } catch (error) {
-          rejectRun(error)
-        }
-      }
-      const observe = (type: string, payload: Record<string, unknown>) => {
-        if (settled || (payload.session_id && payload.session_id !== session_id)) return
-        const runId = payload.chat_run_id
-        const event = { type, payload }
-        if (typeof runId !== "string" || !runId) {
-          if (!runId && chatRunId === null && type === "system:error"
-            && payload.session_id === session_id && !beforeAck.has("")) {
-            beforeAck.set("", [event])
-          }
-          return
-        }
-        if (chatRunId === null) {
-          const pending = beforeAck.get(runId) ?? []
-          pending.push(event)
-          beforeAck.set(runId, pending)
-        } else if (runId === chatRunId) {
-          accept(event)
-        }
-      }
-      function onChatStart(payload: ChatStartPayload) { observe("chat:start", payload) }
-      function onChatEnd(payload: ChatEndPayload) { observe("chat:end", payload) }
-      function onSystemError(payload: SystemErrorPayload) { observe("system:error", payload) }
-      function onTurnEvents(data: TurnEventsPayload, acknowledge?: () => void) {
-        acknowledgeTurnEvents(acknowledge)
-        if (data.session_id !== session_id) return
-        for (const event of cursor.consume(data.events.map((event) => ({
-          ...event, log_seq: event.log_seq ?? undefined,
-          step_log_seq: event.step_log_seq ?? undefined, delta_seq: event.delta_seq ?? undefined,
-        }))).events) {
-          if (["chat:start", "chat:end", "system:error"].includes(event.type)) observe(event.type, event.payload)
-        }
-      }
-      function subscribe() {
-        if (settled) return
-        const after = Math.min(...[...subscriptions].map((item) => item.subscription().after_log_seq ?? 0))
-        socket.emit("session:subscribe", {
-          session_id, event_format: "raw", ...(after > 0 ? { after_log_seq: after } : {}),
-        })
-      }
-
-      socket.on("chat:start", onChatStart)
-      socket.on("chat:end", onChatEnd)
-      socket.on("system:error", onSystemError)
-      socket.on("turn:events", onTurnEvents)
-      socket.on("connect", subscribe)
-      subscribe()
-      socket.emit(
-        "chat:send",
-        {
-          session_id,
-          message: prompt as unknown as ChatSendPayload["message"],
-          headless: true,
-          output_schema: options.schema ?? null,
-          model: options.model ?? null,
-          refs: options.refs as ChatSendPayload["refs"],
-          topic_asset_refs: options.topicAssetRefs as ChatSendPayload["topic_asset_refs"],
-        },
-        (response) => {
-          acknowledgeSend(response)
-          if (settled) {
-            handleLateAck?.(response)
-            return
-          }
-          if (response?.status !== "accepted") {
-            const validationError = beforeAck.get("")?.[0]
-            if ((response == null || (isRecord(response) && Object.keys(response).length === 0)) && validationError) {
-              accept(validationError)
+          do {
+            checkAgain = false
+            const receipt = await session.getDelivery(requestId)
+            if (settled || receipt.status !== "accepted") return
+            if (receipt.queueStatus === "cancelled") { fail(new HeadlessError("headless input was cancelled", receipt), false); return }
+            if (!receipt.executionId) continue
+            executionId = receipt.executionId
+            // The owner endpoint reads committed run_end by exact execution,
+            // independently of the latest run, active branch and message window.
+            const ended = await this.client.sessions.getRunResult(sessionId, executionId, { signal: controller.signal })
+            lookupFailures = 0
+            if (settled || !ended) continue
+            if (ended.status !== "completed") {
+              fail(new HeadlessError(ended.error || errorMessageFromResult(ended.structured_result) || `headless run ${ended.status}`, {
+                session_id: sessionId, requestId, chat_run_id: executionId, result: ended,
+              }), false)
               return
             }
-            rejectRun(new HeadlessError(response?.message ?? "headless run was not accepted", response))
-            return
+            finish(normalizeResult<T>(ended.structured_result, Boolean(options.schema)))
+          } while (checkAgain && !settled)
+        } catch (error) {
+          // Retry failed observations within the existing run deadline. A successful
+          // nonterminal response still waits for notifications, without polling.
+          if (!settled) {
+            if (controller.signal.aborted) fail(error)
+            else lookupRetry = globalThis.setTimeout(() => { lookupRetry = undefined; void check() }, Math.min(250 * 2 ** Math.min(lookupFailures++, 3), 2000))
           }
-          if (typeof response.chat_run_id !== "string" || !response.chat_run_id) {
-            rejectRun(new HeadlessError("headless run acknowledgement has no run ID", response))
-            return
+        } finally {
+          checking = false
+          if (checkAgain && !settled) { checkAgain = false; void check() }
+        }
+      }
+      void (async () => {
+        const connected = await this.client.hub.connect(sessionId)
+        if (settled) { connected.dispose(); return }
+        session = connected
+        unsubscribers.push(session.on("chatEnd", () => { void check() }))
+        unsubscribers.push(session.on("message", () => { void check() }))
+        unsubscribers.push(session.subscribe(() => {
+          const state = session!.getState()
+          if (state.connection !== previousConnection || state.queue.revision !== previousRevision) {
+            previousConnection = state.connection
+            previousRevision = state.queue.revision
+            if (state.connection === "connected") void check()
           }
-          chatRunId = response.chat_run_id
-          const pending = beforeAck.get(chatRunId) ?? []
-          beforeAck.clear()
-          for (const event of pending) accept(event)
-        },
-      )
+        }))
+        const receipt = await session.send(prompt, {
+          requestId, signal: controller.signal, headless: true, outputSchema: options.schema ?? undefined,
+          model: options.model ?? undefined, refs: options.refs, topicAssetRefs: options.topicAssetRefs,
+          queueWhenRunning: true,
+        })
+        if (settled) return
+        if (receipt.status !== "accepted") { fail(new HeadlessError(receipt.message || "headless input was rejected", receipt), false); return }
+        executionId = receipt.executionId ?? null
+        await check() // Includes a terminal result committed before the ACK.
+      })().catch(error => { if (!settled) fail(error) })
     })
+  }
+
+  private async stopInput(session: AgentSession, requestId: string, deadline: number): Promise<StopDelivery> {
+    let runId: string | null = null
+    const operation = async (): Promise<StopDelivery> => {
+      let receipt: DeliveryReceipt = await session.getDelivery(requestId)
+      if (receipt.status !== "accepted") return { status: "unconfirmed", phase: "send_ack", chat_run_id: null, reason: "input_receipt_unconfirmed" }
+      if (receipt.queueStatus === "cancelled") return { status: "confirmed", phase: "send_ack", chat_run_id: null, ack: receipt }
+      if (receipt.queueStatus === "pending" && receipt.itemId) {
+        const cancelled = await session.cancelQueuedMessage(receipt.itemId)
+        if (cancelled.ok) return { status: "confirmed", phase: "send_ack", chat_run_id: null, ack: cancelled }
+        // Claiming may win the queue transaction. Resolve the same input again.
+        receipt = await session.getDelivery(requestId)
+      }
+      runId = receipt.executionId ?? null
+      if (receipt.status !== "accepted" || !runId) return { status: "unconfirmed", phase: "send_ack", chat_run_id: null, reason: "execution_identity_unconfirmed" }
+      const ack = await session.stop(runId)
+      const confirmed = ack.ok !== false && ack.chat_run_id === runId && typeof ack.status === "string"
+        && ["stopping", "stopped", "idle", "done", "interrupted"].includes(ack.status)
+      return { status: confirmed ? "confirmed" : "unconfirmed", phase: "stop_ack", chat_run_id: runId, ...(confirmed ? {} : { reason: "invalid_stop_ack" }), ack }
+    }
+    let timer: ReturnType<typeof globalThis.setTimeout> | undefined
+    try {
+      return await Promise.race([
+        operation(),
+        new Promise<StopDelivery>(resolve => { timer = globalThis.setTimeout(() => resolve({ status: "unconfirmed", phase: runId ? "stop_ack" : "send_ack", chat_run_id: runId, reason: "ack_timeout" }), Math.max(0, deadline - Date.now())) }),
+      ])
+    } catch { return { status: "unconfirmed", phase: runId ? "stop_ack" : "send_ack", chat_run_id: runId, reason: "cleanup_failed" } }
+    finally { if (timer !== undefined) globalThis.clearTimeout(timer) }
   }
 }
 
@@ -365,67 +242,4 @@ function errorMessageFromResult(result: unknown): string | null {
     return result.err_msg
   }
   return null
-}
-
-function ensureSocketConnected(
-  socket: ReturnType<BladeClient["socket"]>,
-  timeoutMs: number,
-  detail: Record<string, unknown>,
-): Promise<void> {
-  if (socket.connected) {
-    return Promise.resolve()
-  }
-  return new Promise((resolve, reject) => {
-    let settled = false
-    const timeout = setTimeout(() => {
-      finish(() => reject(new HeadlessError(`socket connection timed out after ${timeoutMs}ms`, detail)))
-    }, timeoutMs)
-    const onConnect = () => finish(resolve)
-    const onConnectError = (error: unknown) => {
-      finish(() => reject(new HeadlessError("socket connection failed", { ...detail, event: error })))
-    }
-    const finish = (callback: () => void) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timeout)
-      socket.off("connect", onConnect)
-      socket.off("connect_error", onConnectError)
-      callback()
-    }
-    socket.on("connect", onConnect)
-    socket.on("connect_error", onConnectError)
-    socket.connect()
-  })
-}
-
-function acceptedRunId(ack: unknown): string | null {
-  return isRecord(ack) && ack.status === "accepted" && typeof ack.chat_run_id === "string" && ack.chat_run_id
-    ? ack.chat_run_id : null
-}
-
-function waitForCleanupAck<T = unknown>(
-  socket: ReturnType<BladeClient["socket"]>,
-  deadline: number,
-  request: (acknowledge: (response: T) => void) => void,
-): Promise<AckOutcome<T>> {
-  if (!socket.connected) return Promise.resolve({ status: "unconfirmed", reason: "disconnected" })
-  if (Date.now() >= deadline) return Promise.resolve({ status: "unconfirmed", reason: "ack_timeout" })
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => finish({ status: "unconfirmed", reason: "ack_timeout" }), Math.max(0, deadline - Date.now()))
-    let finished = false
-    const finish = (outcome: AckOutcome<T>) => {
-      if (finished) return
-      finished = true
-      clearTimeout(timer)
-      socket.off("disconnect", onDisconnect)
-      resolve(outcome)
-    }
-    const onDisconnect = () => finish({ status: "unconfirmed", reason: "disconnected" })
-    socket.on("disconnect", onDisconnect)
-    try {
-      request((ack) => finish({ status: "received", ack }))
-    } catch (error) {
-      finish({ status: "unconfirmed", reason: "emit_failed", error })
-    }
-  })
 }

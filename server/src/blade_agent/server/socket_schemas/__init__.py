@@ -94,51 +94,57 @@ class MessageContext(BaseModel):
 InputKind = Literal["user", "external_event", "system"]
 
 
-class ChatSend(MessageContext):
-    session_id: str = Field(min_length=1)
-    message: Any
-    client_request_id: str | None = Field(None, max_length=128)
-    input_kind: InputKind | None = None
-    received_at: str | None = Field(None, min_length=1, max_length=64)
-    time_zone: str | None = Field(None, min_length=1, max_length=64)
-    mode: Literal["planning", "executing"] | None = None
+class ContextSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: str = Field(min_length=9, max_length=136, pattern=r"^session:")
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class SendOptions(MessageContext):
+    """Complete options for the single durable input protocol."""
+    model_config = ConfigDict(extra="forbid")
+    context_sources: list[ContextSource] = Field(default_factory=list, max_length=20)
     askuser_answer: dict[str, Any] | None = None
+    mode: Literal["planning", "executing"] | None = None
     model: str | None = None
     thinking_override: bool | None = None
     reasoning_level: Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
     headless: bool = False
     output_schema: dict[str, Any] | None = None
     whatif: WhatIfPayload | None = None
+    replay_decision: Literal["keep_replay", "continue_replay"] | None = None
+    refs: list[PluginRef | SkillRef] = Field(default_factory=list, max_length=20)
+    topic_asset_refs: list[TopicAssetRef] = Field(default_factory=list, max_length=20)
+    queue_when_running: bool = False
+    queue_priority: int | None = Field(None, ge=-100, le=100)
+    release_native_wait: bool | None = None
+    batch_key: str | None = Field(None, max_length=128)
+    input_kind: InputKind | None = None
+    received_at: str | None = Field(None, min_length=1, max_length=64)
+    time_zone: str | None = Field(None, min_length=1, max_length=64)
+
+
+class ChatSend(SendOptions):
+    """Deprecated legacy chat:send payload. New clients use AgentSession.send / chat:append."""
+    # Keep the legacy request/response shape for existing 1.0.x clients.
+    model_config = ConfigDict(extra="ignore")
+    session_id: str = Field(min_length=1)
+    message: Any
+    client_request_id: str | None = Field(None, max_length=128)
+    mode: str | None = None
     replay_decision: str | None = None
     runtime_env: dict[str, str] | None = None
     app_context: dict[str, Any] | None = None
     compaction_ratio: float | None = Field(None, ge=0, lt=1)
-    # 用户显式选择的知识库；缺失表示保留既有 Context，空数组表示显式清除。
-    refs: list[PluginRef | SkillRef] = Field(default_factory=list, max_length=20)
-    topic_asset_refs: list[TopicAssetRef] = Field(default_factory=list, max_length=20)
-    # 客户端声明"会话在跑就把这条消息放进等待队列"。是否入队由服务端按运行状态判定：
-    # 纯文本运行时入队，其他情况（等待回答、空闲、暂停）照常直接执行或按队列语义处理。
-    queue_when_running: bool = False
-
-
-class PreparedSendOptions(MessageContext):
-    headless: bool | None = None
-    model_config = ConfigDict(extra="forbid")
-    queue_when_running: bool | None = None
-    input_kind: InputKind | None = None
-    received_at: str | None = Field(None, min_length=1, max_length=64)
-    time_zone: str | None = Field(None, min_length=1, max_length=64)
-    mode: Literal["planning", "executing"] | None = None
-    model: str | None = None
-    thinking_override: bool | None = None
-    reasoning_level: Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
 
 
 class ChatAppend(BaseModel):
     session_id: str = Field(min_length=1)
-    message: str = Field(min_length=1)
-    client_request_id: str | None = Field(None, min_length=1, max_length=128)
-    prepared_options: PreparedSendOptions | None = None
+    message: Any
+    client_request_id: str = Field(min_length=1, max_length=128)
+    options: SendOptions = Field(default_factory=SendOptions)
+    app_context: dict[str, Any] | None = None
+    replay_resolution: Literal["keep_replay", "continue_replay"] | None = None
 
 
 class ChatQueueRequest(BaseModel):

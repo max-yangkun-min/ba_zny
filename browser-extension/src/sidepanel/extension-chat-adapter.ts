@@ -283,7 +283,7 @@ export async function nameTaskGroup(title: string): Promise<void> {
 export async function sendBrowserCommand(event: string, payload: Record<string, unknown>, send: () => Promise<Record<string, unknown>>, scope?: { anonymousSessionId: string }): Promise<Record<string, unknown>> {
   if (scope?.anonymousSessionId) return send()
   if (event === "chat:queue:list" || event === "chat:queue:request") return send()
-  if (event !== "chat:send" && event !== "chat:append" && !event.startsWith("chat:queue:")) return send()
+  if (event !== "chat:append" && !event.startsWith("chat:queue:")) return send()
   const response = await sendToBackground<{ ack: Record<string, unknown> }>({
     type: "sidepanel:command", event, payload, ...await getCurrentPageContext(),
   })

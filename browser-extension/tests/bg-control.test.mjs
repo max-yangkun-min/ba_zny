@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { registerHooks } from 'node:module';
 import { setControlPaused, runWithControl, drainControl, executeScript, assertControlAllowed } from '../src/bg/control.js';
 
 const event = () => ({ listeners: [], addListener(fn) { this.listeners.push(fn); } });
@@ -95,6 +96,18 @@ test('background pause/resume retains session, reloads page and fails closed', a
       if (message.type === 'bind') queueMicrotask(() => this.onmessage({ data: JSON.stringify({ type: 'bound', tab_id: message.tab_id, session_id: message.session_id }) }));
     }
   };
+  globalThis.controlTestSDKSend = async (_base, token, sessionId, message, options) => {
+    assert.equal(token,'test');
+    requests.push({path:'sdk:send',sessionId,body:{message,options}});
+    if(holdSend){sendStarted();await holdSend;}
+    if(options.signal?.aborted) throw options.signal.reason;
+    return {status:'accepted',requestId:options.requestId};
+  };
+  const hooks=registerHooks({load(url,context,next){
+    if(url.endsWith('/dist/socket-command.js')) return {format:'module',shortCircuit:true,source:'export const sendBackgroundInput=(...args)=>globalThis.controlTestSDKSend(...args); export const sendSocketCommand=()=>{throw new Error("unexpected direct socket")}'};
+    return next(url,context);
+  }});
+  t.after(()=>{hooks.deregister();delete globalThis.controlTestSDKSend;});
   await import('../background.js');
   const call = (message, tabId = activeTabId) => new Promise((resolve) => runtime.onMessage.listeners[0]({ tabId, windowId: 1, ...message }, { tab: tab(tabId) }, resolve));
   const execute = (tabId, action = 'scroll') => socket.onmessage({ data: JSON.stringify({ type: 'execute', id: 'cmd', action, tab_id: tabId, args: { y: 300 } }) });
@@ -136,11 +149,11 @@ test('background pause/resume retains session, reloads page and fails closed', a
   assert.equal((await call({ type: 'browser:resumeControl' })).success, true);
   assert.equal(session.data.groupAssistantContexts[7].controlPaused, false);
   assert.equal(session.data.groupAssistantContexts[7].activeTabId, 2);
-  const resume = requests.find((r) => r.path.endsWith('/send'));
-  assert.equal(resume.body.message, null);
-  assert.equal(resume.body.resume_browser, true);
-  assert.equal(resume.path, '/api/browser-extension/sessions/original/send');
-  assert.match(resume.body.browser_safety_context, /用户已把目的地改成上海/);
+  const resume = requests.find((r) => r.path === 'sdk:send');
+  assert.equal(resume.body.message, '继续之前未完成的任务');
+  assert.equal(resume.body.options.resumeQueue, true);
+  assert.equal(resume.sessionId, 'original');
+  assert.match(resume.body.options.contextAttachments[0].content, /用户已把目的地改成上海/);
   assert.equal(requests.some((r) => r.path === '/api/sessions'), false);
   // Taking over while the resume HTTP request is in flight must stop the late send as well.
   await call({ type: 'HUMAN_TAKEOVER' });
@@ -159,7 +172,7 @@ test('background pause/resume retains session, reloads page and fails closed', a
   holdSend = null;
   await call({ type: 'browser:resumeControl' });
   await call({ type: 'HUMAN_TAKEOVER' });
-  assert.equal((await call({ type: 'sidepanel:command', event: 'chat:send', payload: { session_id: 'original', message: 'late' } })).success, false);
+  assert.equal((await call({ type: 'sidepanel:command', event: 'chat:append', payload: { session_id: 'original', message: 'late' } })).success, false);
   holdSend = null;
   await call({ type: 'browser:resumeControl' });
   stopError = true;

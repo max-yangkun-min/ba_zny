@@ -216,7 +216,7 @@ func (s *Session) relay() {
 				s.mu.Unlock()
 				continue
 			}
-			if input.Message.ID == "" || input.Reply != prefix+"reply:"+input.Message.ID || (input.Message.Method != "tools/list" && input.Message.Method != "tools/call") {
+			if input.Message.ID == "" || input.Reply != prefix+"reply:"+input.Message.ID || (input.Message.Method != "tools/list" && input.Message.Method != "tools/call" && input.Message.Method != "context/read") {
 				continue
 			}
 			select {

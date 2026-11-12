@@ -96,13 +96,14 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
       const session = await client.hub.connect(preparedSessionId)
       let accepted: boolean
       try {
-        accepted = await session.send(message, {
+        accepted = (await session.send(message, {
           ...options,
           model: options.model || undefined,
           mode: "executing",
+          releaseNativeWait: true,
           receivedAt: capturedTime.receivedAt,
           timeZone: capturedTime.timeZone,
-        })
+        })).status === "accepted"
       } finally {
         session.dispose()
       }

@@ -182,11 +182,11 @@ describe("AgentSession projected paging", () => {
     const fetch = vi.fn<SessionRuntime["fetchTurnsPage"]>(async () => projectedPage([]))
     const dependencies = runtime(fetch)
     dependencies.emitWithAck = vi.fn(async (event) =>
-      event === "chat:send" ? { status: "accepted" } : { ok: true, is_running: false },
+      event === "chat:append" ? { status: "ok", delivery: { status: "accepted", item_id: "one", queue_status: "pending" } } : { ok: true, is_running: false },
     )
     const session = new AgentSession("s1", dependencies, "connected")
     await session._bootstrap()
-    await expect(session.send("pwd")).resolves.toBe(true)
+    await expect(session.send("pwd")).resolves.toMatchObject({ status: "accepted" })
     session._handleChatEnd({ status: "completed" })
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     expect(fetch).toHaveBeenNthCalledWith(2, "s1", undefined, undefined)
@@ -662,9 +662,9 @@ describe("AgentSession projected paging", () => {
           }),
       )
     const dependencies = runtime(fetch)
+    let finishSend!: (ack: Record<string, unknown>) => void
     dependencies.emitWithAck = vi.fn(async (event) => {
-      if (event === "chat:send") return { status: "accepted" }
-      if (event === "chat:stop") return { status: "stopped" }
+      if (event === "chat:append") return new Promise<Record<string, unknown>>(resolve => { finishSend = resolve })
       return { ok: true, is_running: false }
     })
     const session = new AgentSession("s1", dependencies, "connected")
@@ -672,7 +672,8 @@ describe("AgentSession projected paging", () => {
 
     session._handleChatEnd({ status: "completed" })
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
-    await expect(session.send("next question")).resolves.toBe(true)
+    const sending = session.send("next question")
+    await vi.waitFor(() => expect(finishSend).toBeTypeOf("function"))
     const optimisticId = session.getState().turns.at(-1)?.turn_id
     expect(optimisticId).toMatch(/^local-user-/)
 
@@ -680,6 +681,8 @@ describe("AgentSession projected paging", () => {
     await vi.waitFor(() =>
       expect(session.getState().turns.map((item) => item.turn_id)).toContain(optimisticId),
     )
+    finishSend({ status: "ok", delivery: { status: "accepted", item_id: "one" } })
+    await expect(sending).resolves.toMatchObject({ status: "accepted" })
   })
 
   it("preserves a pending optimistic turn when repair starts after the local write", async () => {
@@ -694,15 +697,16 @@ describe("AgentSession projected paging", () => {
           }),
       )
     const dependencies = runtime(fetch)
+    let finishSend!: (ack: Record<string, unknown>) => void
     dependencies.emitWithAck = vi.fn(async (event) => {
-      if (event === "chat:send") return { status: "accepted" }
-      if (event === "chat:stop") return { status: "stopped" }
+      if (event === "chat:append") return new Promise<Record<string, unknown>>(resolve => { finishSend = resolve })
       return { ok: true, is_running: false }
     })
     const session = new AgentSession("s1", dependencies, "connected")
     await session._bootstrap()
 
-    await expect(session.send("next question")).resolves.toBe(true)
+    const sending = session.send("next question")
+    await vi.waitFor(() => expect(finishSend).toBeTypeOf("function"))
     const optimisticId = session.getState().turns.at(-1)?.turn_id
     session._handleChatEnd({ status: "completed" })
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
@@ -711,6 +715,8 @@ describe("AgentSession projected paging", () => {
     await vi.waitFor(() =>
       expect(session.getState().turns.map((item) => item.turn_id)).toContain(optimisticId),
     )
+    finishSend({ status: "ok", delivery: { status: "accepted", item_id: "one" } })
+    await expect(sending).resolves.toMatchObject({ status: "accepted" })
   })
 
   it("atomically replaces a pending optimistic turn when repair contains its real user turn", async () => {
@@ -725,17 +731,18 @@ describe("AgentSession projected paging", () => {
           }),
       )
     const dependencies = runtime(fetch)
-    dependencies.emitWithAck = vi.fn(async (event) =>
-      event === "chat:send"
-        ? { status: "accepted" }
-        : { ok: true, is_running: false },
-    )
+    let finishSend!: (ack: Record<string, unknown>) => void
+    dependencies.emitWithAck = vi.fn(async (event) => {
+      if (event === "chat:append") return new Promise<Record<string, unknown>>(resolve => { finishSend = resolve })
+      return { ok: true, is_running: false }
+    })
     const session = new AgentSession("s1", dependencies, "connected")
     await session._bootstrap()
 
     session._handleChatEnd({ status: "completed" })
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
-    await expect(session.send("next question")).resolves.toBe(true)
+    const sending = session.send("next question")
+    await vi.waitFor(() => expect(finishSend).toBeTypeOf("function"))
     const optimisticId = session.getState().turns.at(-1)?.turn_id
     const realUser = makeTurn({
       turn_id: "real-user",
@@ -759,6 +766,8 @@ describe("AgentSession projected paging", () => {
     }
     expect(internals.pendingOptimisticTurnIds.has(optimisticId!)).toBe(false)
     expect(internals.liveRevisions.has(optimisticId!)).toBe(false)
+    finishSend({ status: "ok", delivery: { status: "accepted", item_id: "one" } })
+    await expect(sending).resolves.toMatchObject({ status: "accepted" })
   })
 
   it("ignores a stale patch for live freshness so terminal history can still win", async () => {

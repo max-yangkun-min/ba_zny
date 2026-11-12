@@ -17,7 +17,7 @@ it("selects a session model immediately without sending another user message", a
   await session._bootstrap()
   expect(await session.selectModel("new-model")).toBe(true)
   expect(emitWithAck).toHaveBeenCalledWith("chat:model", { session_id: "s1", model: "new-model" }, 30_000)
-  expect(emitWithAck.mock.calls.some(([event]) => event === "chat:send")).toBe(false)
+  expect(emitWithAck.mock.calls.some(([event]) => event === "chat:append")).toBe(false)
   expect(session.getState().turns).toHaveLength(0)
 })
 

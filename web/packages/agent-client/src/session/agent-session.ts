@@ -1,4 +1,4 @@
-import { snapshotContextAttachments, type ContextAttachment } from "../schemas/context-attachments"
+import type { ContextAttachment, ContextSource } from "../schemas/context-attachments"
 import { completedBackgroundTask, type BackgroundTaskEvent } from "./background"
 import { LogCursor } from "./log-cursor"
 import type { TopicAssetRef } from "../schemas/topic-assets"
@@ -41,9 +41,9 @@ import {
 import {
   addErrorMessage,
   addUserMessage,
+  withoutOptimisticUserTurns,
   applyTurnPatch,
   createInitialSessionState,
-  withoutOptimisticUserTurns,
   withWorkflowEvent,
   extractModeFromBlocks,
   markFailed,
@@ -52,7 +52,6 @@ import {
   upsertTurn,
   withQueue,
   withTurns,
-  type AskUserAnswerData,
   type ConnectionStatus,
   type SessionState,
 } from "./state"
@@ -124,11 +123,6 @@ export interface AttachAppOptions {
 
 export type InputKind = "user" | "external_event" | "system"
 
-export interface QueueMessageOptions {
-  inputKind?: InputKind
-  receivedAt?: string
-  timeZone?: string
-}
 
 export function captureClientInputTime(now: Date = new Date()): { receivedAt: string; timeZone?: string } {
   const pad = (value: number) => String(Math.trunc(Math.abs(value))).padStart(2, "0")
@@ -147,6 +141,14 @@ export function captureClientInputTime(now: Date = new Date()): { receivedAt: st
 }
 
 export interface SendOptions {
+  /** Persist this ID with the original business input before sending if process recovery is needed. */
+  requestId?: string
+  /** Stops local waiting only; never serialized or treated as a BA rejection. */
+  signal?: AbortSignal
+  headless?: boolean
+  outputSchema?: Record<string, unknown>
+
+  contextSources?: ContextSource[]
   contextAttachments?: ContextAttachment[]
   /** planning / executing 模式。 */
   mode?: string
@@ -172,34 +174,17 @@ export interface SendOptions {
    * 默认发送引导消息；显式为 true 时等待当前运行结束（等待回答时发送仍作答）。
    */
   queueWhenRunning?: boolean
+  /** Higher values run first; equal priorities retain queue order. */
+  queuePriority?: number
+  /** End an existing native-question wait when no explicit answer is pending. */
+  releaseNativeWait?: boolean
+  /** Explicitly allow compatible inputs with this key to share an execution. */
+  batchKey?: string
   /** 输入来源类别（默认 user）。 */
   inputKind?: InputKind
   /** 首次接收时间（ISO-8601 带时区偏移）。 */
   receivedAt?: string
   /** 客户端或事件来源 IANA 时区。 */
-  timeZone?: string
-}
-
-/** Durable text input with message-scoped application data. Persist this JSON value before calling sendPrepared. */
-export interface PreparedSend {
-  sessionId: string
-  requestId: string
-  content: string
-  options: PreparedSendOptions
-}
-
-export interface PreparedSendOptions {
-  /** Require BA submit_result for this execution. */
-  headless?: boolean
-  /** false 时补充当前运行；省略或 true 时等待下一轮。 */
-  queueWhenRunning?: boolean
-  contextAttachments?: ContextAttachment[]
-  mode?: "planning" | "executing"
-  model?: string
-  thinkingOverride?: boolean
-  reasoningLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
-  inputKind?: InputKind
-  receivedAt?: string
   timeZone?: string
 }
 
@@ -210,14 +195,18 @@ export interface DeliveryReceipt {
   queueStatus?: string
   executionId?: string | null
   message?: string
+  /** Explicit business rejection code; never inferred from display text. */
+  code?: string
 }
 
 const COMMAND_RESTORE_RETRY_BASE_MS = 1_000
 const COMMAND_RESTORE_RETRY_MAX_MS = 30_000
 const QUEUE_ACK_TIMEOUT_MS = 10_000
+const DELIVERY_RETRY_BASE_MS = 1_000
+const DELIVERY_RETRY_MAX_MS = 30_000
 let fallbackRequestCounter = 0
 
-function createClientRequestId(): string {
+export function createClientRequestId(): string {
   if (typeof globalThis.crypto?.randomUUID === "function") {
     return globalThis.crypto.randomUUID()
   }
@@ -389,24 +378,11 @@ export class AgentSession {
   private commandRestoreRetryAttempt = 0
   private commandRestoreRetryHandle: ReturnType<typeof globalThis.setTimeout> | null = null
   private bufferedCommandDeliveries: PendingCommandDelivery[] | null = null
-  private pendingReplayMessage: MessageContent | null = null
-  private pendingReplayMode: string | undefined
-  private pendingReplayRequestId: string | undefined
-  private pendingReplayAttachments: ContextAttachment[] | undefined
-  private pendingReplayRefs: import("../schemas/plugin-refs").MessageRef[] | undefined
-  private pendingReplayTopicAssetRefs: TopicAssetRef[] | undefined
-  private pendingReplayInputKind: InputKind | undefined
-  private pendingReplayReceivedAt: string | undefined
-  private pendingReplayTimeZone: string | undefined
-  private recentChatEndAt = 0
-  private lastDeliveredSystemError: { message: string; code?: string; generation: number } | null =
-    null
-  private systemErrorGeneration = 0
   private subscriptionReplaySource: "bootstrap_replay" | "reconnect_replay" | null = null
   private readonly lifetimeAbort = new AbortController()
   private disposed = false
   private getAppContext: AttachAppOptions["getContext"] | null = null
-  private sendPending = false
+  private readonly submissionWaits = new Set<AbortController>()
   private manualCompactionRequest: ManualCompactionRequest | null = null
   private epochReloadRequested = 0
   private epochReloadDone = 0
@@ -425,12 +401,6 @@ export class AgentSession {
     if (request.runId === null) request.finishedBeforeAck.add(runId)
     else if (request.runId === runId) this.setManualCompactionRequest(null)
   }
-  private pendingChatRequestId: string | null = null
-  private pendingLocalSend: {
-    clientRequestId: string
-    cancelled: boolean
-    cancel: () => void
-  } | null = null
   private readonly workflowRunToolCalls = new Map<string, string>()
   private desiredStreamTokens: boolean | null = null
   private joinedStreamTokens: boolean | null = null
@@ -743,53 +713,128 @@ export class AgentSession {
     }
   }
 
-  /** Prepare a durable text input without sending any network request. */
-  prepareSend(content: string, options: PreparedSendOptions = {}): PreparedSend {
-    if (!content.trim()) throw new Error("消息不能为空")
-    if (Object.keys(options).some(key => !["mode", "model", "thinkingOverride", "reasoningLevel", "contextAttachments", "queueWhenRunning", "headless", "inputKind", "receivedAt", "timeZone"].includes(key))) {
-      throw new Error("可靠文本发送不支持这些参数，请使用 send()")
+  /**
+   * Reliably submit any supported input. Retries freeze one request ID and
+   * explicit intent until BA accepts or rejects it. Local stop/disposal and
+   * access/license failures end waiting without proving non-delivery.
+   */
+  async send(content: MessageContent, options: SendOptions = {}): Promise<DeliveryReceipt> {
+    if (this.disposed) throw new AgentSessionError("会话已关闭，原输入保留待恢复。", "session_disposed")
+    const { signal: callerSignal, ...explicitOptions } = options
+    const saved = JSON.parse(JSON.stringify({ content, options: explicitOptions })) as { content: MessageContent; options: SendOptions }
+    const requestId = saved.options.requestId ?? createClientRequestId()
+    const controller = new AbortController()
+    const onAbort = () => controller.abort(callerSignal?.reason ?? new AgentSessionError("已停止本地等待，请保留原请求。", "send_stopped"))
+    if (callerSignal?.aborted) onAbort()
+    else callerSignal?.addEventListener("abort", onAbort, { once: true })
+    const onDispose = () => controller.abort(new AgentSessionError("会话已关闭，提交结果尚未确认；请保留原请求。", "session_disposed"))
+    this.lifetimeAbort.signal.addEventListener("abort", onDispose, { once: true })
+    this.submissionWaits.add(controller)
+    const optimisticId = `local-user-${requestId}`
+    const showPending = !saved.options.queueWhenRunning && !saved.options.headless && !this.state.turns.some(turn => turn.client_request_id === requestId)
+    if (showPending) {
+      this.update(state => addUserMessage(state, saved.content, requestId, saved.options.topicAssetRefs, saved.options.refs, saved.options.contextAttachments))
+      this.markOptimisticTurnPending(optimisticId)
     }
-    const snapshot = JSON.parse(JSON.stringify(options)) as PreparedSendOptions
-    if (snapshot.contextAttachments) snapshot.contextAttachments = snapshotContextAttachments(snapshot.contextAttachments)
-    return { sessionId: this.sessionId, requestId: createClientRequestId(), content, options: snapshot }
+    try {
+      let captured: Record<string, unknown> | undefined
+      if (this.getAppContext) {
+        try {
+          const raw = await this.awaitSubmission(Promise.resolve().then(() => this.getAppContext!()), controller.signal)
+          if (!isRecord(raw)) throw new Error("getContext 必须返回 JSON 对象")
+          captured = JSON.parse(JSON.stringify(raw)) as Record<string, unknown>
+        } catch (error) {
+          if (controller.signal.aborted) throw error
+          // The first accepted snapshot belongs to BA. A reconstructed SDK may
+          // no longer have that page; it can still recover the original receipt.
+          const previous = await this.awaitSubmission(this.getDelivery(requestId), controller.signal)
+          if (previous.status !== "accepted") throw error
+          // Retry the explicit intent against BA even after recovering the
+          // receipt. A failed page callback must not hide changed attachments
+          // or refs under an already accepted request ID.
+          captured = undefined
+        }
+      }
+      const intent = saved.options
+      const wireOptions = JSON.parse(JSON.stringify({
+        mode: intent.mode, model: intent.model, thinking_override: intent.thinkingOverride,
+        reasoning_level: intent.reasoningLevel, headless: intent.headless, output_schema: intent.outputSchema,
+        askuser_answer: intent.askUserAnswer, whatif: intent.whatif, replay_decision: intent.replayDecision,
+        context_sources: intent.contextSources, context_attachments: intent.contextAttachments, refs: intent.refs, topic_asset_refs: intent.topicAssetRefs,
+        queue_when_running: intent.queueWhenRunning ?? false,
+        queue_priority: intent.queuePriority, release_native_wait: intent.releaseNativeWait, batch_key: intent.batchKey,
+        input_kind: intent.inputKind, received_at: intent.receivedAt, time_zone: intent.timeZone,
+      })) as Record<string, unknown>
+      let attempt = 0
+      let replayResolution: "keep_replay" | "continue_replay" | undefined
+      while (true) {
+        if (controller.signal.aborted) throw controller.signal.reason
+        let response: Record<string, unknown> | undefined
+        try {
+          this.runtime.ensureConnected()
+          response = await this.awaitSubmission(this.runtime.emitWithAck("chat:append", {
+            session_id: this.sessionId, client_request_id: requestId, message: saved.content,
+            options: wireOptions, ...(captured ? { app_context: captured } : {}),
+            ...(replayResolution ? { replay_resolution: replayResolution } : {}),
+          }, QUEUE_ACK_TIMEOUT_MS), controller.signal)
+        } catch (error) {
+          if (controller.signal.aborted) throw controller.signal.reason
+          if (error instanceof AgentSessionError && (error.code === "access_denied" || error.code === "license_denied")) throw error
+        }
+        if (response?.code === "access_denied" || response?.code === "license_denied") {
+          throw new AgentSessionError(typeof response.message === "string" ? response.message : "提交暂时无法继续，请保留原请求。", response.code)
+        }
+        if (response?.status === "decision_required" && isRecord(response.replay_mismatch)) {
+          // No receipt exists yet. Resolve the choice within this submission,
+          // preserving its request identity and all explicit input parameters.
+          const mismatch = response.replay_mismatch
+          replayResolution = await this.awaitSubmission(new Promise<"keep_replay" | "continue_replay">((resolve) => {
+            const handled = this.emitter.emitFirst("replayMismatch", {
+              actualMessage: typeof mismatch.actual_message === "string" ? mismatch.actual_message : undefined,
+              expectedMessage: typeof mismatch.expected_message === "string" ? mismatch.expected_message : undefined,
+              respond: resolve,
+            })
+            if (!handled) resolve("continue_replay")
+          }), controller.signal)
+          continue
+        }
+        const result = parseQueueAck(response, this.sessionId)
+        if (result.snapshot && !this.disposed) this.update(state => withQueue(state, result.snapshot!))
+        if (response?.status === "conflict" || response?.status === "rejected") return { requestId, status: "rejected", message: result.message ?? undefined, ...(result.code ? { code: result.code } : {}) }
+        const delivery = response?.delivery
+        if (isRecord(delivery) && delivery.status === "accepted") return {
+          requestId, status: "accepted", itemId: typeof delivery.item_id === "string" ? delivery.item_id : undefined,
+          queueStatus: typeof delivery.queue_status === "string" ? delivery.queue_status : undefined,
+          executionId: typeof delivery.execution_id === "string" ? delivery.execution_id : null,
+        }
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => { globalThis.clearTimeout(timer); reject(controller.signal.reason) }
+          const timer = globalThis.setTimeout(() => {
+            controller.signal.removeEventListener("abort", abort)
+            resolve()
+          }, Math.min(DELIVERY_RETRY_MAX_MS, DELIVERY_RETRY_BASE_MS * 2 ** Math.min(attempt++, 5)))
+          controller.signal.addEventListener("abort", abort, { once: true })
+        })
+      }
+    } finally {
+      this.lifetimeAbort.signal.removeEventListener("abort", onDispose)
+      callerSignal?.removeEventListener("abort", onAbort)
+      this.submissionWaits.delete(controller)
+      // Pending bubbles are presentation only. Durable user messages arrive via
+      // the same stream/history projection and merge by the original request ID.
+      if (showPending && !this.disposed) this.update(state => withoutOptimisticUserTurns(state, [requestId]))
+      this.pendingOptimisticTurnIds.delete(optimisticId)
+      this.liveRevisions.delete(optimisticId)
+    }
   }
 
-  /** Durably send a text input with its saved delivery intent. Retries must reuse the saved request. */
-  async sendPrepared(request: PreparedSend): Promise<DeliveryReceipt> {
-    if (request.sessionId !== this.sessionId) throw new Error("发送请求不属于当前会话")
-    try {
-      this.runtime.ensureConnected()
-      const response = await this.runtime.emitWithAck("chat:append", {
-        session_id: this.sessionId, client_request_id: request.requestId, message: request.content,
-        prepared_options: {
-          mode: request.options.mode, model: request.options.model,
-          ...(request.options.headless !== undefined ? { headless: request.options.headless } : {}),
-          ...(request.options.queueWhenRunning !== undefined ? { queue_when_running: request.options.queueWhenRunning } : {}),
-          thinking_override: request.options.thinkingOverride, reasoning_level: request.options.reasoningLevel,
-          ...(request.options.contextAttachments ? { context_attachments: request.options.contextAttachments } : {}),
-          ...(request.options.inputKind !== undefined ? { input_kind: request.options.inputKind } : {}),
-          ...(request.options.receivedAt !== undefined ? { received_at: request.options.receivedAt } : {}),
-          ...(request.options.timeZone !== undefined ? { time_zone: request.options.timeZone } : {}),
-        },
-      }, QUEUE_ACK_TIMEOUT_MS)
-      const result = parseQueueAck(response, this.sessionId)
-      if (result.snapshot) this.update((state) => withQueue(state, result.snapshot!))
-      if (!result.ok) return {
-        requestId: request.requestId,
-        status: response?.status === "conflict" ? "rejected" : "unknown",
-        message: result.message ?? undefined,
-      }
-      const delivery = response?.delivery
-      if (!isRecord(delivery) || delivery.status !== "accepted") return { requestId: request.requestId, status: "unknown" }
-      return {
-        requestId: request.requestId, status: "accepted",
-        itemId: typeof delivery.item_id === "string" ? delivery.item_id : undefined,
-        queueStatus: typeof delivery.queue_status === "string" ? delivery.queue_status : undefined,
-        executionId: typeof delivery.execution_id === "string" ? delivery.execution_id : null,
-      }
-    } catch {
-      return { requestId: request.requestId, status: "unknown" }
-    }
+  private awaitSubmission<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+    if (signal.aborted) return Promise.reject(signal.reason)
+    return new Promise<T>((resolve, reject) => {
+      const abort = () => reject(signal.reason)
+      signal.addEventListener("abort", abort, { once: true })
+      operation.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort))
+    })
   }
 
   /** Owner-authorized lookup; receipts remain until the session is deleted. */
@@ -809,57 +854,6 @@ export class AgentSession {
       return { requestId, status: "unknown", message: typeof response?.message === "string" ? response.message : undefined }
     } catch {
       return { requestId, status: "unknown" }
-    }
-  }
-
-  /** 发送一条消息。字符串或多模态内容均可。 */
-  async send(content: MessageContent, options: SendOptions = {}): Promise<boolean> {
-    this.runtime.ensureConnected()
-    if (
-      this.state.activeCompaction ||
-      this.sendPending ||
-      this.manualCompactionRequest
-    ) {
-      this.update((s) =>
-        addErrorMessage(s, "当前回复尚未结束或对话正在整理，请稍后再发送。"),
-      )
-      return false
-    }
-    this.sendPending = true
-    try {
-      return await this.sendUnlocked(content, options)
-    } finally {
-      this.sendPending = false
-    }
-  }
-
-  /**
-   * 入队一条等待消息（运行中排队 / 暂停期间照常入队）。
-   *
-   * ack 超时或传输失败时结果未知：用**同一个** `client_request_id` 重试一次，
-   * 服务端按 `(session_id, client_request_id)` 幂等，不会制造第二条。
-   */
-  async queueMessage(content: string, options?: QueueMessageOptions): Promise<QueueOperationResult> {
-    const text = content.trim()
-    if (!text) {
-      return { ok: false, conflict: false, snapshot: null, message: "消息不能为空" }
-    }
-    const payload = {
-      session_id: this.sessionId,
-      message: text,
-      client_request_id: createClientRequestId(),
-      ...(options?.inputKind !== undefined ? { input_kind: options.inputKind } : {}),
-      ...(options?.receivedAt !== undefined ? { received_at: options.receivedAt } : {}),
-      ...(options?.timeZone !== undefined ? { time_zone: options.timeZone } : {}),
-    }
-    try {
-      return await this.requestQueueAck("chat:append", payload)
-    } catch {
-      try {
-        return await this.requestQueueAck("chat:append", payload)
-      } catch (error) {
-        return queueRequestFailure(error)
-      }
     }
   }
 
@@ -975,320 +969,9 @@ export class AgentSession {
     }
   }
 
-  private async sendUnlocked(content: MessageContent, options: SendOptions): Promise<boolean> {
-    const contextAttachments = options.contextAttachments ? snapshotContextAttachments(options.contextAttachments) : undefined
-    await this.ensureIdleBeforeSend()
-    if (
-      this.state.activeCompaction ||
-      this.manualCompactionRequest
-    ) {
-      this.update((s) =>
-        addErrorMessage(s, "当前回复尚未结束或对话正在整理，请稍后再发送。"),
-      )
-      return false
-    }
-    const wasStreaming = this.state.isStreaming
-    const askUserAnswer = options.askUserAnswer
-    let optimisticTurnId: string | null = null
-    const clientRequestId = createClientRequestId()
-    let optimisticAskAnswer: AskUserAnswerData | undefined
-    let previousAskAnswer: AskUserAnswerData | undefined
-    this.update((state) => {
-      const next = addUserMessage(state, content, clientRequestId, options.topicAssetRefs, options.refs, contextAttachments)
-      optimisticTurnId = next.turns.at(-1)?.turn_id ?? null
-      return next
-    })
-    if (optimisticTurnId) this.markOptimisticTurnPending(optimisticTurnId)
-    this.update((s) => ({ ...s, isStreaming: true }))
-    if (askUserAnswer && typeof askUserAnswer.tool_call_id === "string") {
-      const { tool_call_id, ...rest } = askUserAnswer
-      previousAskAnswer = this.state.askAnswers[tool_call_id]
-      optimisticAskAnswer = rest as unknown as AskUserAnswerData
-      this.update((s) => ({
-        ...s,
-        askAnswers: { ...s.askAnswers, [tool_call_id as string]: optimisticAskAnswer! },
-      }))
-    }
-    const cancelledSignal = Symbol("local-send-cancelled")
-    let resolveCancelled: (() => void) | null = null
-    const cancelledPromise = new Promise<typeof cancelledSignal>((resolve) => {
-      resolveCancelled = () => resolve(cancelledSignal)
-    })
-    const localSend = !wasStreaming
-      ? {
-          clientRequestId,
-          cancelled: false,
-          cancel: () => {
-            if (localSend!.cancelled) return
-            localSend!.cancelled = true
-            this.discardOptimisticSend(
-              optimisticTurnId,
-              askUserAnswer,
-              optimisticAskAnswer,
-              previousAskAnswer,
-            )
-            this.update((current) => ({ ...current, isStreaming: false }))
-            this.applyDesiredStreamTokens()
-            resolveCancelled?.()
-          },
-        }
-      : null
-    if (localSend) this.pendingLocalSend = localSend
-    let appContext: Record<string, unknown> | undefined
-    // Active-run input inherits the admitted application snapshot.
-    if (this.getAppContext && !wasStreaming) {
-      try {
-        const contextPromise = Promise.resolve().then(() => this.getAppContext!())
-        void contextPromise.catch(() => {})
-        const rawContext = localSend
-          ? await Promise.race([contextPromise, cancelledPromise])
-          : await contextPromise
-        if (rawContext === cancelledSignal || localSend?.cancelled) {
-          if (this.pendingLocalSend === localSend) this.pendingLocalSend = null
-          return false
-        }
-        if (!isRecord(rawContext)) {
-          throw new Error("getContext 必须返回 JSON 对象")
-        }
-        const serialized = JSON.stringify(rawContext)
-        if (serialized === undefined) {
-          throw new Error("getContext 必须返回可序列化的 JSON 对象")
-        }
-        const normalized = JSON.parse(serialized)
-        if (!isRecord(normalized)) {
-          throw new Error("getContext 必须返回 JSON 对象")
-        }
-        appContext = normalized
-      } catch (error) {
-        if (localSend?.cancelled) {
-          if (this.pendingLocalSend === localSend) this.pendingLocalSend = null
-          return false
-        }
-        if (this.pendingLocalSend === localSend) this.pendingLocalSend = null
-        const message =
-          error instanceof Error && error.message
-            ? `读取应用上下文失败：${error.message}`
-            : "读取应用上下文失败，消息未发送"
-        this.discardOptimisticSend(
-          optimisticTurnId,
-          askUserAnswer,
-          optimisticAskAnswer,
-          previousAskAnswer,
-        )
-        this.update((current) =>
-          addErrorMessage(wasStreaming ? current : { ...current, isStreaming: false }, message),
-        )
-        if (!wasStreaming) this.applyDesiredStreamTokens()
-        return false
-      }
-    }
-    try {
-      const joinPromise = this.ensureJoined()
-      void joinPromise.catch(() => {})
-      const joined = localSend
-        ? await Promise.race([joinPromise, cancelledPromise])
-        : await joinPromise
-      if (joined === cancelledSignal || localSend?.cancelled) {
-        if (this.pendingLocalSend === localSend) this.pendingLocalSend = null
-        return false
-      }
-    } catch (error) {
-      if (localSend?.cancelled) {
-        if (this.pendingLocalSend === localSend) this.pendingLocalSend = null
-        return false
-      }
-      if (this.pendingLocalSend === localSend) this.pendingLocalSend = null
-      const failure = describeSessionError(error, "会话订阅失败，消息未发送")
-      this.rollbackOptimisticSend(
-        optimisticTurnId,
-        askUserAnswer,
-        optimisticAskAnswer,
-        previousAskAnswer,
-        wasStreaming,
-        failure.message,
-        failure.code,
-      )
-      return false
-    }
-    if (localSend?.cancelled) {
-      if (this.pendingLocalSend === localSend) this.pendingLocalSend = null
-      return false
-    }
-    if (this.pendingLocalSend === localSend) this.pendingLocalSend = null
-    if (!options.replayDecision) {
-      this.pendingReplayMessage = content
-      this.pendingReplayMode = options.mode
-      this.pendingReplayRequestId = clientRequestId
-      this.pendingReplayAttachments = contextAttachments
-      this.pendingReplayRefs = options.refs
-      this.pendingReplayTopicAssetRefs = options.topicAssetRefs
-      this.pendingReplayInputKind = options.inputKind
-      this.pendingReplayReceivedAt = options.receivedAt
-      this.pendingReplayTimeZone = options.timeZone
-    }
-    this.pendingChatRequestId = clientRequestId
-    const payload = {
-      session_id: this.sessionId,
-      message: content,
-      client_request_id: clientRequestId,
-      mode: options.mode,
-      askuser_answer: askUserAnswer,
-      model: options.model,
-      thinking_override: options.thinkingOverride,
-      reasoning_level: options.reasoningLevel,
-      whatif: options.whatif,
-      replay_decision: options.replayDecision,
-      app_context: appContext,
-      context_attachments: contextAttachments,
-      refs: options.refs,
-      topic_asset_refs: options.topicAssetRefs,
-      queue_when_running: options.queueWhenRunning === true,
-      ...(options.inputKind !== undefined ? { input_kind: options.inputKind } : {}),
-      ...(options.receivedAt !== undefined ? { received_at: options.receivedAt } : {}),
-      ...(options.timeZone !== undefined ? { time_zone: options.timeZone } : {}),
-    }
-    const waitStartedAt = this.systemErrorGeneration
-    try {
-      const response = await this.runtime.emitWithAck("chat:send", payload, 30_000)
-      if (response?.status === "queued") {
-        this.discardOptimisticSend(
-          optimisticTurnId,
-          askUserAnswer,
-          optimisticAskAnswer,
-          previousAskAnswer,
-        )
-        const snapshot = parseQueueAck(response, this.sessionId).snapshot
-        const running = response.running === true
-        this.update((current) => {
-          const next = running ? current : { ...current, isStreaming: false }
-          return snapshot ? withQueue(next, snapshot) : next
-        })
-        return true
-      }
-      if (response?.status !== "accepted") {
-        throw new AgentSessionError(
-          typeof response?.message === "string"
-            ? response.message
-            : "消息未被服务端接受",
-          typeof response?.code === "string" ? response.code : undefined,
-        )
-      }
-      if (optimisticTurnId) {
-        this.update((state) => {
-          const next = withTurns(state, state.turns.map((turn) =>
-            turn.turn_id === optimisticTurnId ? { ...turn, status: "completed" } : turn,
-          ))
-          return { ...next, askAnswers: state.askAnswers }
-        })
-      }
-      return true
-    } catch (error) {
-      const failure = describeSessionError(error, "消息发送失败，请重试")
-      this.rollbackOptimisticSend(
-        optimisticTurnId,
-        askUserAnswer,
-        optimisticAskAnswer,
-        previousAskAnswer,
-        wasStreaming,
-        failure.message,
-        failure.code,
-        waitStartedAt,
-      )
-      return false
-    }
-  }
-
-  private rollbackOptimisticSend(
-    optimisticTurnId: string | null,
-    askUserAnswer: Record<string, unknown> | undefined,
-    optimisticAskAnswer: AskUserAnswerData | undefined,
-    previousAskAnswer: AskUserAnswerData | undefined,
-    wasStreaming: boolean,
-    message: string,
-    code?: string,
-    waitStartedAt?: number,
-  ): void {
-    this.discardOptimisticSend(
-      optimisticTurnId,
-      askUserAnswer,
-      optimisticAskAnswer,
-      previousAskAnswer,
-    )
-    this.update((current) =>
-      addErrorMessage(wasStreaming ? current : { ...current, isStreaming: false }, message),
-    )
-    if (!wasStreaming) this.applyDesiredStreamTokens()
-    const delivered = this.lastDeliveredSystemError
-    if (
-      waitStartedAt !== undefined &&
-      delivered &&
-      delivered.generation > waitStartedAt &&
-      delivered.message === message &&
-      delivered.code === code
-    ) {
-      this.lastDeliveredSystemError = null
-      return
-    }
-    this.emitter.emit("error", { message, ...(code ? { code } : {}) })
-  }
-
-  private discardOptimisticSend(
-    optimisticTurnId: string | null,
-    askUserAnswer: Record<string, unknown> | undefined,
-    optimisticAskAnswer: AskUserAnswerData | undefined,
-    previousAskAnswer: AskUserAnswerData | undefined,
-  ): void {
-    if (optimisticTurnId && this.pendingChatRequestId && optimisticTurnId === `local-user-${this.pendingChatRequestId}`) {
-      this.pendingChatRequestId = null
-    }
-    this.pendingReplayMessage = null
-    this.pendingReplayMode = undefined
-    this.pendingReplayRequestId = undefined
-    this.pendingReplayAttachments = undefined
-    this.pendingReplayRefs = undefined
-    this.pendingReplayTopicAssetRefs = undefined
-    this.pendingReplayInputKind = undefined
-    this.pendingReplayReceivedAt = undefined
-    this.pendingReplayTimeZone = undefined
-    this.update((current) => {
-      const filtered = optimisticTurnId
-        ? current.turns.filter((turn) => turn.turn_id !== optimisticTurnId)
-        : current.turns
-      let next = optimisticTurnId
-        ? withTurns({ ...current, turns: filtered }, filtered)
-        : current
-      const toolCallId =
-        askUserAnswer && typeof askUserAnswer.tool_call_id === "string"
-          ? askUserAnswer.tool_call_id
-          : null
-      if (toolCallId && next.askAnswers[toolCallId] === optimisticAskAnswer) {
-        const askAnswers = { ...next.askAnswers }
-        if (previousAskAnswer === undefined) {
-          delete askAnswers[toolCallId]
-        } else {
-          askAnswers[toolCallId] = previousAskAnswer
-        }
-        next = { ...next, askAnswers }
-      }
-      return next
-    })
-    if (optimisticTurnId) {
-      this.pendingOptimisticTurnIds.delete(optimisticTurnId)
-      this.liveRevisions.delete(optimisticTurnId)
-    }
-  }
-
   /** 停止当前回复。 */
   async stop(executionId?: string): Promise<Record<string, unknown>> {
-    if (this.pendingLocalSend && !executionId) {
-      const localSend = this.pendingLocalSend
-      this.pendingLocalSend = null
-      localSend.cancel()
-      return {
-        status: "stopped",
-        cancelled_client_request_ids: [localSend.clientRequestId],
-      }
-    }
+    if (!executionId) for (const pending of this.submissionWaits) pending.abort(new AgentSessionError("已停止本地提交等待；原请求的接收状态仍须核对。", "send_stopped"))
     const request = this.manualCompactionRequest
     if (request && !executionId) {
       const ack = await request.ack
@@ -1300,13 +983,6 @@ export class AgentSession {
       }, 35_000) ?? {}
     }
     const response = await this.runtime.emitWithAck("chat:stop", { session_id: this.sessionId, ...(executionId ? { chat_run_id: executionId } : {}) }, 35_000) ?? {}
-    const cancelled = response.cancelled_client_request_ids
-    if (response.status === "stopped" && Array.isArray(cancelled) &&
-        this.pendingChatRequestId !== null && cancelled.includes(this.pendingChatRequestId)) {
-      this.pendingChatRequestId = null
-      this.update((state) => ({ ...withoutOptimisticUserTurns(state, cancelled), isStreaming: false }))
-      this.applyDesiredStreamTokens()
-    }
     return response
   }
 
@@ -1401,7 +1077,6 @@ export class AgentSession {
     if (this.disposed) return
     if (!this.runtime.onDispose(this)) return
     this.disposed = true
-    this.pendingLocalSend = null
     this.lifetimeAbort.abort()
     this.invalidateTimeline()
     this.invalidateOlderPaging()
@@ -1725,35 +1400,16 @@ export class AgentSession {
 
   _handleChatEnd(payload: ChatEndPayload = {}): boolean {
     const status = payload.status ?? "completed"
-    if (payload.queued === true) {
-      const cancelled = Array.isArray(payload.cancelled_client_request_ids)
-        ? payload.cancelled_client_request_ids.filter((id): id is string => typeof id === "string")
-        : []
-      this.update((state) => withoutOptimisticUserTurns(state, cancelled.length > 0 ? cancelled : undefined))
-      if (
-        cancelled.length > 0 &&
-        this.pendingChatRequestId !== null &&
-        !cancelled.includes(this.pendingChatRequestId)
-      ) {
-        return false
-      }
-    }
+    // Legacy queue acknowledgements are not execution terminal events.
+    if (payload.queued === true) return false
     this.recordRunResult(payload)
-    this.pendingChatRequestId = null
     this.noteLiveStatus()
     this.flushPatches()
-    if (payload.queued === true) {
-      this.finishStreaming(status)
-      this.recentChatEndAt = Date.now()
-      this.emitter.emit("chatEnd", { status })
-      return true
-    }
     this.completeChat(status)
     return true
   }
 
   _handleSystemError(message: string, code?: string): void {
-    this.pendingChatRequestId = null
     this.noteLiveStatus()
     this.flushPatches()
     const finalMessage = userFacingErrorText(message)
@@ -1768,14 +1424,7 @@ export class AgentSession {
         finalMessage,
       ),
     )
-    this.recentChatEndAt = Date.now()
     this.applyDesiredStreamTokens()
-    this.systemErrorGeneration += 1
-    this.lastDeliveredSystemError = {
-      message: finalMessage,
-      ...(code ? { code } : {}),
-      generation: this.systemErrorGeneration,
-    }
     this.emitter.emit("error", {
       message: finalMessage,
       ...(code ? { code } : {}),
@@ -1829,74 +1478,6 @@ export class AgentSession {
     }))
     void this.replaceFromHistory()
     this.emitter.emit("rewind", { checkpointId })
-  }
-
-  _handleReplayMismatch(data: { actual_message?: string; expected_message?: string }): void {
-    const message = this.pendingReplayMessage ?? data.actual_message ?? ""
-    const mode = this.pendingReplayMode
-    const requestId = this.pendingReplayRequestId ?? createClientRequestId()
-    const contextAttachments = this.pendingReplayAttachments
-    const refs = this.pendingReplayRefs
-    const topicAssetRefs = this.pendingReplayTopicAssetRefs
-    const inputKind = this.pendingReplayInputKind
-    const receivedAt = this.pendingReplayReceivedAt
-    const timeZone = this.pendingReplayTimeZone
-    this.pendingReplayMessage = null
-    this.pendingReplayMode = undefined
-    this.pendingReplayRequestId = undefined
-    this.pendingReplayAttachments = undefined
-    this.pendingReplayRefs = undefined
-    this.pendingReplayTopicAssetRefs = undefined
-    this.pendingReplayInputKind = undefined
-    this.pendingReplayReceivedAt = undefined
-    this.pendingReplayTimeZone = undefined
-    const respond = (decision: "keep_replay" | "continue_replay") => {
-      void this.runtime
-        .emitWithAck(
-          "chat:send",
-          {
-            session_id: this.sessionId,
-            message,
-            mode,
-            replay_decision: decision,
-            client_request_id: requestId,
-            refs,
-            topic_asset_refs: topicAssetRefs,
-            context_attachments: contextAttachments,
-            ...(inputKind !== undefined ? { input_kind: inputKind } : {}),
-            ...(receivedAt !== undefined ? { received_at: receivedAt } : {}),
-            ...(timeZone !== undefined ? { time_zone: timeZone } : {}),
-          },
-          30_000,
-        )
-        .then((response) => {
-          if (response?.status === "accepted") return
-          this.update((state) =>
-            addErrorMessage(
-              { ...state, isStreaming: false },
-              typeof response?.message === "string"
-                ? response.message
-                : "消息未被服务端接受",
-            ),
-          )
-        })
-        .catch((error) => {
-          this.update((state) =>
-            addErrorMessage(
-              { ...state, isStreaming: false },
-              error instanceof Error && error.message ? error.message : "消息发送失败，请重试",
-            ),
-          )
-        })
-    }
-    const handled = this.emitter.emitFirst("replayMismatch", {
-      actualMessage: data.actual_message,
-      expectedMessage: data.expected_message,
-      respond,
-    })
-    if (!handled) {
-      respond("continue_replay")
-    }
   }
 
   _handleSystemNotification(loopId: string, notification: Record<string, unknown>): void {
@@ -2027,7 +1608,6 @@ export class AgentSession {
 
   private completeChat(status: string, replayed = false): void {
     this.finishStreaming(status)
-    this.recentChatEndAt = Date.now()
     void this.refreshAuthoritativeHistory({}, replayed)
     this.emitter.emit("chatEnd", { status })
   }
@@ -2559,53 +2139,5 @@ export class AgentSession {
     return join
   }
 
-  private async ensureIdleBeforeSend(): Promise<void> {
-    if (this.disposed) throw new AgentSessionError("会话已关闭，回答未发送。", "session_disposed")
-    // The question projection can arrive before chat:end releases the runner.
-    // Keep the user's answer pending until that existing lifecycle completes.
-    if (this.state.status === "waiting_for_input" && this.state.isStreaming) {
-      await new Promise<void>((resolve, reject) => {
-        const signal = this.lifetimeAbort.signal
-        const finish = (error?: AgentSessionError) => {
-          globalThis.clearTimeout(timeout)
-          unsubscribe()
-          offEnd()
-          offError()
-          signal.removeEventListener("abort", onDispose)
-          if (error) reject(error)
-          else resolve()
-        }
-        const onDispose = () => finish(new AgentSessionError("会话已关闭，回答未发送。", "session_disposed"))
-        const timeout = globalThis.setTimeout(() => {
-          finish(new AgentSessionError("问题还在准备中，回答未发送，请稍后重试。", "question_not_ready"))
-        }, 30_000)
-        const unsubscribe = this.subscribe(() => {
-          if (this.state.connection !== "connected") {
-            finish(new AgentSessionError("连接已断开，回答未发送，请重连后重试。", "connection_lost"))
-          } else if (this.state.status !== "waiting_for_input") {
-            finish(new AgentSessionError("问题状态已改变，回答未发送，请查看当前对话。", "question_not_ready"))
-          }
-        })
-        const offEnd = this.on("chatEnd", ({ status }) => {
-          if (status === "paused") finish()
-          else finish(new AgentSessionError("问题已结束，回答未发送，请查看当前对话。", "question_not_ready"))
-        })
-        const offError = this.on("error", () => {
-          finish(new AgentSessionError("问题执行失败，回答未发送，请查看当前对话。", "question_not_ready"))
-        })
-        signal.addEventListener("abort", onDispose, { once: true })
-      })
-    }
-    // A paused question is ready for an answer, not a run to stop. This status
-    // is shared by live events, history projection and session-detail recovery.
-    if (this.state.isStreaming || this.state.status === "waiting_for_input") return
-    if (Date.now() - this.recentChatEndAt > 3000) return
-    const deadline = Date.now() + 3000
-    while (Date.now() < deadline) {
-      const response = await this.stop()
-      const status = String(response.status ?? "")
-      if (status !== "stopping") return
-      await new Promise((resolve) => globalThis.setTimeout(resolve, 150))
-    }
-  }
+
 }

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/consumer"
@@ -75,80 +74,12 @@ func RegisterRunnerReplayHandlers(mux *http.ServeMux, writes runner.HistoryWrite
 			writeRunnerError(w, err)
 			return
 		}
-		request["operation"] = "replay"
-		ctx := context.WithoutCancel(r.Context())
-		type outcome struct {
-			result map[string]any
-			err    error
+		result, err := runner.ReplayOwned(r.Context(), query, request, func(ctx context.Context) error { return writes.Drain(ctx, sid, writer) })
+		if err != nil {
+			writeRunnerError(w, err)
+			return
 		}
-		done := make(chan outcome, 1)
-		go func() {
-			var result map[string]any
-			err := query.SessionMaintenance(ctx, request, &result)
-			done <- outcome{result, err}
-		}()
-		ticker := time.NewTicker(25 * time.Millisecond)
-		defer ticker.Stop()
-		cancelled := r.Context().Done()
-		var firstErr error
-		var completed *outcome
-		stopRequested, stopping := false, false
-		type stopResult struct {
-			stopped bool
-			err     error
-		}
-		stopResults := make(chan stopResult, 1)
-		stop := func() {
-			if stopping || completed != nil {
-				return
-			}
-			stopping = true
-			go func() {
-				var result struct {
-					Stopped bool `json:"stopped"`
-				}
-				err := query.SessionMaintenance(ctx, map[string]any{"session_id": sid, "operation": "replay-stop"}, &result)
-				stopResults <- stopResult{result.Stopped, err}
-			}()
-		}
-		for {
-			if completed != nil && !stopping {
-				drainErr := writes.Drain(ctx, sid, writer)
-				if err = errors.Join(firstErr, completed.err, drainErr); err != nil {
-					writeRunnerError(w, err)
-					return
-				}
-				writeHistoryJSON(w, http.StatusOK, completed.result)
-				return
-			}
-			select {
-			case result := <-done:
-				completed = &result
-				done = nil
-			case result := <-stopResults:
-				stopping = false
-				if result.err != nil && firstErr == nil {
-					firstErr = result.err
-				}
-				if result.stopped {
-					stopRequested = false
-				}
-			case <-cancelled:
-				cancelled = nil
-				stopRequested = true
-				stop()
-			case <-ticker.C:
-				if err = writes.Drain(ctx, sid, writer); err != nil {
-					if firstErr == nil {
-						firstErr = err
-					}
-					stopRequested = true
-				}
-				if stopRequested {
-					stop()
-				}
-			}
-		}
+		writeHistoryJSON(w, http.StatusOK, result)
 
 	})
 }

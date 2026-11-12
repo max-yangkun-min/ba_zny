@@ -13,7 +13,7 @@ export function buildPendingAskUserAnswer(
   if (!text) return undefined
   for (let turnIndex = state.turns.length - 1; turnIndex >= 0; turnIndex -= 1) {
     const turn = state.turns[turnIndex]
-    if (turn.loop_id === "root" || turn.role !== "assistant") continue
+    if (turn.role !== "assistant") continue
     for (let toolIndex = turn.tool_calls.length - 1; toolIndex >= 0; toolIndex -= 1) {
       const toolCall = turn.tool_calls[toolIndex]
       if (toolCall.status !== "awaiting_answer") continue
@@ -48,6 +48,7 @@ export interface ChatSendExtras {
    * 默认发送引导消息；显式为 true 时，等待当前运行结束后处理。
    */
   queueWhenRunning?: boolean
+  releaseNativeWait?: boolean
   inputKind?: InputKind
   receivedAt?: string
   timeZone?: string
@@ -62,9 +63,10 @@ export function sendToSession(
   extras: ChatSendExtras = {},
 ): Promise<boolean> {
   const captured = captureClientInputTime()
+  const answer = askUserAnswer ?? buildPendingAskUserAnswer(session.getState(), message)
   return session.send(message, {
     mode,
-    askUserAnswer: askUserAnswer ?? buildPendingAskUserAnswer(session.getState(), message),
+    askUserAnswer: answer,
     model: extras.model,
     thinkingOverride: extras.thinkingOverride,
     reasoningLevel: extras.reasoningLevel,
@@ -74,8 +76,9 @@ export function sendToSession(
     whatif: extras.whatif,
     replayDecision: extras.replayDecision,
     queueWhenRunning: extras.queueWhenRunning,
+    releaseNativeWait: extras.releaseNativeWait ?? (!answer && !extras.queueWhenRunning),
     inputKind: extras.inputKind,
     receivedAt: extras.receivedAt ?? captured.receivedAt,
     timeZone: extras.timeZone ?? captured.timeZone,
-  })
+  }).then(receipt => receipt.status === "accepted")
 }

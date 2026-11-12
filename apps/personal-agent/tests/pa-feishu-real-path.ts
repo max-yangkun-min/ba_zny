@@ -15,8 +15,8 @@ const assistant = store.createConversation('u', '群聊小 P', null, 'assistant'
 store.run("UPDATE conversations SET ba_id='pa-wait01' WHERE id=?", assistant.id);
 const meta = join(workspace, '.resource-meta', 'pa-wait01');
 mkdirSync(meta, { recursive: true });
-writeFileSync(join(meta, 'mcp-sources.json'), JSON.stringify([{ id: 'pa', url: `blade-rpc://${assistant.id}`, include_tools: ['send_user_message'] }]));
-writeFileSync(join(meta, 'mcp-credentials.json'), JSON.stringify({ pa: store.decrypt(assistant.capability) }));
+writeFileSync(join(meta, 'mcp-sources.json'), JSON.stringify([{ id: 'personal-assistant', url: `blade-rpc://${assistant.id}`, include_tools: ['send_user_message'] }]));
+writeFileSync(join(meta, 'mcp-credentials.json'), JSON.stringify({ 'personal-assistant': store.decrypt(assistant.capability) }));
 const scope = { connection_id: 'feishu-test-bot', app_id: 'cli_test_bot' };
 const authorization: FeishuBotConnection = {
   ...scope, provider: 'feishu', purpose: 'bot', reference_scope: scope, phase: 'ready',
@@ -50,7 +50,7 @@ function event(chatId: string, messageId: string, text: string) {
 async function until(check: () => boolean | Promise<boolean>, label: string) {
   const deadline = Date.now() + 20000;
   while (!await check()) {
-    assert.ok(Date.now() < deadline, `${label}: ${JSON.stringify(store.all('SELECT status,error FROM feishu_bot_inputs'))}`);
+    if (Date.now() >= deadline) { console.error('REAL_BOT_FACTS', JSON.stringify(await (await fetch(`${baseUrl}/fixture/facts?session_id=pa-wait01`)).json())); assert.fail(`${label}: ${JSON.stringify(store.all('SELECT status,error FROM feishu_bot_inputs'))}`); }
     await new Promise(resolve => setTimeout(resolve, 20));
   }
 }

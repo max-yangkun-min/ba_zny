@@ -67,7 +67,7 @@ test('stale clicks and missing/moved/closed target tabs never fall back to globa
 
 test('new main send, queue and control paths carry the owning window', async () => {
   const f = fixture(10);
-  await f.adapter.sendBrowserCommand('chat:send', { session_id: 'task-a' }, () => assert.fail('must use background'));
+  await f.adapter.sendBrowserCommand('chat:append', { session_id: 'task-a' }, () => assert.fail('must use background'));
   await f.adapter.changeBrowserControl('pauseControl');
   await f.adapter.nameTaskGroup('Task title');
   for (const message of f.messages) {

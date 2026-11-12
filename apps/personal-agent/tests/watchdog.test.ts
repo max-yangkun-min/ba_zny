@@ -9,18 +9,18 @@ import { testConfig } from './support.js';
 
 function setup(){const dir=mkdtempSync(join(tmpdir(),'pa-watchdog-'));const store=new Store(dir,testConfig({dataDir:dir}));store.saveUser({id:'alice',name:'Alice',avatar:null},'token');const engine=new Engine(store,testConfig({dataDir:dir}));engine.wake=()=>{};return {store,engine,close(){engine.close();store.close();rmSync(dir,{recursive:true,force:true});}};}
 
-test('巡检引用原冻结请求、去重并以实际消费作为恢复证据，正常等待不误报',()=>{
+test('巡检不复制SDK投递恢复，原冻结输入与正常等待不误报',()=>{
  const s=setup();try{
   const main=s.store.main('alice');const commandId=s.store.command('alice',main.id,'user',{content:'整理报告',prepared:{requestId:'original-input'}});
-  s.store.ledger.prepare(commandId,'original-input');s.store.run("UPDATE commands SET status='uncertain' WHERE id=?",commandId);
+  s.store.ledger.prepare(commandId,'original-input');s.store.run("UPDATE commands SET status='pending' WHERE id=?",commandId);
   const frozen=s.store.get<{payload:string}>('SELECT payload FROM commands WHERE id=?',commandId)!.payload;
-  assert.equal(s.engine.watchdog.inspect().length,1);s.engine.watchdog.inspect();
-  assert.equal(s.engine.watchdog.records('alice').length,1);
+  assert.equal(s.engine.watchdog.inspect().length,0);s.engine.watchdog.inspect();
+  assert.equal(s.engine.watchdog.records('alice').length,0);
   assert.equal(s.store.get<{payload:string}>('SELECT payload FROM commands WHERE id=?',commandId)!.payload,frozen);
   s.store.run("UPDATE commands SET status='sent' WHERE id=?",commandId);s.engine.watchdog.inspect();
-  assert.equal(s.engine.watchdog.records('alice')[0].data.result,'pending','ACK 不是消费证据');
+  assert.equal(s.engine.watchdog.records('alice').length,0,'ACK 不是新的投递恢复生命周期');
   s.store.ledger.bind(main.id,'original-execution','original-input');
-  s.engine.watchdog.inspect();assert.equal(s.engine.watchdog.records('alice')[0].data.result,'observed');
+  s.engine.watchdog.inspect();assert.equal(s.engine.watchdog.records('alice').length,0);
   s.store.run("UPDATE activity_runs SET status='waiting_for_input' WHERE command_id=?",commandId);
   assert.equal(s.engine.watchdog.inspect().length,0);
   s.engine.watchdog.connection(main,false);s.engine.watchdog.connection(main,true);

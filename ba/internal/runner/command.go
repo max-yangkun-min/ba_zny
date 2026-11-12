@@ -107,6 +107,7 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			TimeZone        string          `json:"time_zone"`
 			Message         json.RawMessage `json:"message"`
 			TopicAssetRefs  json.RawMessage `json:"topic_asset_refs"`
+			ContextSources  json.RawMessage `json:"context_sources"`
 			Attachments     json.RawMessage `json:"context_attachments"`
 		}
 		if err := json.Unmarshal(command.Payload, &payload); err != nil {
@@ -172,6 +173,14 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			}
 			message, _ := json.Marshal(input)
 			atoms := serverapi.ApplicationAttachmentAtoms(message)
+			if len(payload.ContextSources) > 0 && h.InputContext != nil {
+				sourceInput, _ := json.Marshal(map[string]any{"context_sources": payload.ContextSources, "client_request_id": payload.ClientRequestID, "received_at": payload.ReceivedAt, "time_zone": payload.TimeZone})
+				dynamic, err := h.InputContext(ctx, sourceInput)
+				if err != nil {
+					return written, stopped, err
+				}
+				atoms = append(atoms, dynamic...)
+			}
 			if len(atoms) > 0 {
 				history := sessions.HistoryFromEntries(entries)
 				history.ActiveBranch = parentID
@@ -199,6 +208,10 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 		}
 		record.Extra = map[string]json.RawMessage{"command_id": quoted(command.ID), "run_id": quoted(runID)}
 		if command.Kind == "AppendInput" {
+			record.Extra["input_run_id"] = quoted(runID)
+			if len(payload.ContextSources) > 0 {
+				record.Extra["context_sources"] = payload.ContextSources
+			}
 			if payload.ClientRequestID != "" {
 				record.Extra["client_request_id"] = quoted(payload.ClientRequestID)
 			}

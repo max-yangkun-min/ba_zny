@@ -63,7 +63,7 @@ async def lifespan(app):
         while not ready.exists():
             await asyncio.sleep(.01)
         config = json.loads(ready.read_text())
-        redis = Redis.from_url("redis://" + config["redis"], decode_responses=True, protocol=2)
+        redis = Redis.from_url(config["redis"] if "://" in config["redis"] else "redis://" + config["redis"], decode_responses=True, protocol=2)
         client = RunnerInternalClient(config["url"])
         adapter = RunnerAdapter(engine, redis, client, None)
         engine.set_runner(adapter)

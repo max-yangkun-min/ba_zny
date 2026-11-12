@@ -1492,6 +1492,7 @@ func Run(args []string) error {
 		return readRunnerControlState(ctx, configuration.Workspace, readRoot, database, driver == sessions.PostgreSQL, runnerStateRequest{SessionID: sid})
 	}
 	queueBusiness := queueBusiness{
+		replay: maintenanceQuery.SessionMaintenance,
 		store:  chatqueue.Store{DB: database, Postgres: driver == sessions.PostgreSQL},
 		access: runnerStreamAccess(sessionReader), broadcast: socketGateway.EmitRoom, workspace: configuration.Workspace,
 		control: control, reconcile: runnerConsumer.Consume, license: socketBusinessLicense,
@@ -1515,6 +1516,7 @@ func Run(args []string) error {
 	runtime.registerInternal(runnerMux)
 	registerRunnerModelChoice(runnerMux, database, driver == sessions.PostgreSQL)
 	registerRunnerSessionAccess(runnerMux, database, driver == sessions.PostgreSQL)
+	registerRunnerApplicationContext(runnerMux, pluginStore, appTools)
 	registerRunnerSessionLimit(runnerMux, userSettingsStore)
 	dispatcher := &queueDispatcher{business: queueBusiness, history: readRoot, prepare: runnerQuery.PrepareQueueInput, queue: runnerQueue, key: serviceKey, ready: maintenanceDriver.ready}
 	dispatcher.packSource = packEventStore.SourceForRequest

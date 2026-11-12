@@ -256,7 +256,7 @@ func (r *runState) writeTurnInput() (bool, error) {
 		if err != nil {
 			return true, err
 		}
-		r.atoms, r.spec.SystemPrompt = fresh.Atoms, fresh.Spec.SystemPrompt
+		r.atoms, r.spec.SystemPrompt = preserveApplicationContext(fresh.Atoms, r.atoms), fresh.Spec.SystemPrompt
 	}
 	// Recovery starts with the frozen run input. Reapply supplements already
 	// committed by this run before projecting or rehydrating its context.
@@ -388,6 +388,11 @@ func (r *runState) writeTurnInput() (bool, error) {
 				entry.Extra = map[string]json.RawMessage{}
 			}
 			entry.Extra["input_run_id"], _ = json.Marshal(r.claim.Request.RunID)
+			var original map[string]json.RawMessage
+			_ = json.Unmarshal(r.lookup.Input, &original)
+			if sources, present := original["context_sources"]; present {
+				entry.Extra["context_sources"] = sources
+			}
 			receivedAt := input.ReceivedAt
 			if receivedAt == "" {
 				receivedAt = r.spec.ReceivedAt
@@ -487,7 +492,7 @@ func (r *runState) writeTurnInput() (bool, error) {
 			if err != nil {
 				return true, err
 			}
-			r.atoms, r.spec.SystemPrompt = fresh.Atoms, fresh.Spec.SystemPrompt
+			r.atoms, r.spec.SystemPrompt = preserveApplicationContext(fresh.Atoms, r.atoms), fresh.Spec.SystemPrompt
 			if err := r.projectTurnContext(); err != nil {
 				return true, err
 			}

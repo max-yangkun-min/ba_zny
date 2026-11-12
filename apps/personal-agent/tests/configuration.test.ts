@@ -78,7 +78,7 @@ test('运行中等待，409 准入竞态和校验失败不标记成功，结束�
   const s = setup();
   try {
     s.running(true);
-    assert.equal(await s.runtime.ensureConfiguration(s.conversation), false); assert.equal(s.requests.length, 0);
+    assert.equal(await s.runtime.ensureConfiguration(s.conversation), true); assert.equal(s.requests.length, 0);
     s.running(false); s.failure('busy');
     assert.equal(await s.runtime.ensureConfiguration(s.conversation), false);
     s.failure('invalid');
@@ -114,15 +114,15 @@ test('worker 追加复用会话：空闲升级失败时保留输入，运行中�
     engine.delegation.append('alice', task.id, '追加');
     let sent = 0;
     let runtimeBusy = false;
-    const session = { dispose: () => {}, getState: () => ({ status: runtimeBusy ? 'running' : 'completed', isStreaming: runtimeBusy, queue: { items: [] }, messages: [] }), prepareSend: (content: string, options: object) => ({ sessionId: "worker-ba", requestId: crypto.randomUUID(), content, options }), getDelivery: async () => ({ status: 'unknown' }),
-      sendPrepared: async (request: any) => { assert.equal(request.options.headless, true); sent++; return { status: "accepted", requestId: request.requestId }; } };
+    const session = { dispose: () => {}, getState: () => ({ status: runtimeBusy ? 'running' : 'completed', isStreaming: runtimeBusy, queue: { items: [] }, messages: [] }), getDelivery: async () => ({ status: 'unknown' }),
+      send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const request = { sessionId: 'main-ba', requestId, content, options: intent };  assert.equal(request.options.headless, true); sent++; return { status: "accepted", requestId: request.requestId };  } };
     engine.blade.connect = (async () => session) as any;
     engine.blade.client = () => s.client;
     const process = () => (engine as any).process(s.store.conversation(worker.id));
     s.failure('invalid'); await process();
     assert.equal(sent, 0);
     assert.equal(s.store.get<any>("SELECT status FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1", worker.id).status, 'pending');
-    s.failure('none'); s.running(true); await process(); assert.equal(sent, 0);
+    s.failure('none'); s.running(true); await process(); assert.equal(sent, 1);
     s.running(false); runtimeBusy = false; await process(); await process();
     assert.equal(sent, 1);
     assert.equal(s.requests.at(-1).biz_role_id, 'worker');
@@ -150,7 +150,7 @@ test('规则通过方案指令稳定身份同步，未变不重复发布，改�
     const rule = s.store.addRule('alice', '通知我 {{unknown}} {% endraw %}');
     assert.equal(s.runtime.needsConfigurationSync(s.conversation.id), true);
     s.running(true);
-    assert.equal(await s.runtime.ensureConfiguration(s.conversation), false);
+    assert.equal(await s.runtime.ensureConfiguration(s.conversation), true);
     s.running(false);
     await s.runtime.ensureConfiguration(s.conversation);
     assert.match(root(), /通知我/);
@@ -196,9 +196,9 @@ test(`已识别的 ${kind} 错误停止方案重试，手动恢复沿用原 prep
     const command = s.store.command('alice', s.conversation.id, 'user', { content: '保留指令', prepared });
     const delivered: string[] = [];
     engine.blade.connect = (async () => ({
-      getState: () => ({ status: 'completed', isStreaming: false, queue: { items: [] }, messages: [] }),
+      sessionId: 'main-ba', getState: () => ({ status: 'completed', isStreaming: false, queue: { items: [] }, messages: [] }),
       getDelivery: async () => ({ status: 'unknown' }),
-      sendPrepared: async (request: typeof prepared) => { delivered.push(request.requestId); return { status: 'accepted', requestId: request.requestId }; },
+      send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const request = { sessionId: 'main-ba', requestId, content, options: intent };  delivered.push(request.requestId); return { status: 'accepted', requestId: request.requestId };  },
     })) as any;
     const process = () => (engine as any).process(s.conversation);
     await process(); await process(); await process();

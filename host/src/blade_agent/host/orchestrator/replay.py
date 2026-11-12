@@ -166,6 +166,7 @@ async def run_replay_slice(
     replay_state: dict[str, object],
     event_handler: EventHandler | None,
     workspace_context: WorkspaceRuntimeContext | None = None,
+    input_metadata: dict[str, Any] | None = None,
 ) -> dict[str, object] | None:
     replay_slice = await asyncio.to_thread(get_next_replay_slice, session_manager, replay_state)
     if replay_slice is None:
@@ -185,12 +186,14 @@ async def run_replay_slice(
     try:
         await _complete_replay_write(session_manager.index.update_status, session_id, SessionStatus.RUNNING)
         emit(event_handler, "chat:start", session_id, loop_name="root")
+        metadata = dict(input_metadata or {})
+        message = {"role": "user", "content": user_message}
+        for name in ("context_attachments", "refs", "topic_asset_refs"):
+            if metadata.get(name) is not None:
+                message[name] = metadata.pop(name)
         await _complete_replay_write(history.append,
-            {
-                "kind": "message",
-                "loop_name": "root",
-                "message": {"role": "user", "content": user_message},
-            }
+            {"kind": "message", "loop_name": "root", "message": message,
+             **{key: value for key, value in metadata.items() if key in {"client_request_id", "input_run_id", "received_at", "time_zone"} and value}},
         )
 
         tool_results_by_id = _tool_results_by_call_id(replay_slice.following_entries)

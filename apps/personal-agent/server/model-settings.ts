@@ -1,4 +1,4 @@
-import type { ModelCatalog, ModelOption, PreparedSendOptions } from '@blade-hq/agent-client';
+import type { ModelCatalog, ModelOption, SendOptions } from '@blade-hq/agent-client';
 import { BladeApiError } from '@blade-hq/agent-client';
 import type { ModelSettings } from '../shared/types.js';
 import type { BladeRuntime } from './blade.js';
@@ -85,7 +85,7 @@ export class ModelSettingsService {
     this.store.saveModelSettings(settings);
     return settings;
   }
-  async sendOptions(owner: string): Promise<PreparedSendOptions> {
+  async sendOptions(owner: string): Promise<SendOptions> {
     const settings = await this.initialize(owner);
     if (!settings) throw new Error('请管理员先配置助手模型');
     return { model: settings.model, thinkingOverride: settings.thinking,

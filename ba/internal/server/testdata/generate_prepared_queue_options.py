@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from blade_agent.server.socket_schemas import PreparedSendOptions
+from blade_agent.server.socket_schemas import SendOptions
 
 base = {"id": "source", "label": "资料", "content": "你好 <quote>"}
 cases = {
@@ -36,7 +36,7 @@ output = []
 for name, value in cases.items():
     case = {"name": name, "input": value}
     try:
-        parsed = PreparedSendOptions.model_validate(value)
+        parsed = SendOptions.model_validate(value)
     except ValueError:
         case["valid"] = False
     else:

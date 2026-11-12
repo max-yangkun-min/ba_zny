@@ -18,7 +18,6 @@ import uvicorn
 
 from blade_agent.host.runner_port import RunnerRequest, RunResult, RunTicket
 from blade_agent.server import runner_adapter, socketio_chat_handlers as chat, socketio_handlers
-from blade_agent.server.routes import extension_chat
 from tests.test_runner_checkpoint_process import (
     checkpoint_binary as checkpoint_binary,
     checkpoint_service as checkpoint_service,
@@ -98,7 +97,7 @@ async def public_answer(answer_boundary, monkeypatch):
     monkeypatch.setattr(fixture.engine, "ensure_user_home_async", AsyncMock())
     monkeypatch.setattr(fixture.engine, "get_session_sandbox", lambda sid: None)
     monkeypatch.setattr(fixture.engine, "release_session_runtime_after_chat", AsyncMock())
-    for module in (chat, socketio_handlers, extension_chat):
+    for module in (chat, socketio_handlers):
         if hasattr(module, "get_engine"):
             monkeypatch.setattr(module, "get_engine", lambda: fixture.engine)
         if hasattr(module, "get_background_sessions"):
@@ -120,12 +119,8 @@ async def public_answer(answer_boundary, monkeypatch):
         await after_settle()
 
     monkeypatch.setattr(chat, "settle_owned_run", settle)
-    monkeypatch.setattr(extension_chat, "authenticate_request", AsyncMock(return_value=SimpleNamespace(user_id="u", token="fixture")))
-    monkeypatch.setattr(extension_chat, "_is_browser_extension_session", lambda session: True)
-    monkeypatch.setattr(extension_chat, "get_registry_pat_for_user_async", AsyncMock(return_value="fixture"))
     sio = socketio.AsyncServer(async_mode="asgi", ping_interval=1, ping_timeout=1)
     chat.register_chat_send_handler(sio)
-    monkeypatch.setattr(extension_chat, "get_socketio_server", lambda: sio)
 
     @sio.on("connect")
     async def connect(sid, environ, auth):
@@ -133,7 +128,6 @@ async def public_answer(answer_boundary, monkeypatch):
         return True
 
     app = FastAPI()
-    app.include_router(extension_chat.router)
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen()
@@ -165,7 +159,7 @@ async def public_answer(answer_boundary, monkeypatch):
         listener.close()
 
 
-@pytest.mark.parametrize("entrypoint,headless", [("socket", False), ("socket", True), ("extension", False)])
+@pytest.mark.parametrize("entrypoint,headless", [("socket", False), ("socket", True)])
 @pytest.mark.parametrize("explicit", [False, True], ids=["plain-child-answer", "explicit-answer"])
 async def test_public_answer_persists_restart_classification_and_receipt(public_answer, entrypoint, headless, explicit):
     fixture = public_answer
@@ -182,9 +176,6 @@ async def test_public_answer_persists_restart_classification_and_receipt(public_
             "client_request_id": "public-answer-request", "branch_tip": "question",
         }, timeout=5)
         assert ack["status"] == "accepted", ack
-    else:
-        response = await fixture.public_http.post("/api/browser-extension/sessions/s1/send", json=body)
-        assert response.status_code == 202, response.text
     async with asyncio.timeout(5):
         while fixture.background:
             await asyncio.sleep(.01)

@@ -4,21 +4,32 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"strings"
 	"unicode/utf8"
 )
 
-type preparedQueueOptions struct {
-	Headless         *bool                    `json:"headless"`
-	QueueWhenRunning *bool                    `json:"queue_when_running"`
-	InputKind        *string                  `json:"input_kind"`
-	ReceivedAt       *string                  `json:"received_at"`
-	TimeZone         *string                  `json:"time_zone"`
-	Mode             *string                  `json:"mode"`
-	Model            *string                  `json:"model"`
-	Thinking         *bool                    `json:"thinking_override"`
-	Reasoning        *string                  `json:"reasoning_level"`
-	Attachments      []queueContextAttachment `json:"context_attachments"`
+type sendQueueOptions struct {
+	QueuePriority     int                       `json:"queue_priority"`
+	ReleaseNativeWait bool                      `json:"release_native_wait"`
+	BatchKey          string                    `json:"batch_key"`
+	ContextSources    []serverapi.ContextSource `json:"context_sources"`
+	Headless          *bool                     `json:"headless"`
+	QueueWhenRunning  *bool                     `json:"queue_when_running"`
+	InputKind         *string                   `json:"input_kind"`
+	ReceivedAt        *string                   `json:"received_at"`
+	TimeZone          *string                   `json:"time_zone"`
+	Mode              *string                   `json:"mode"`
+	Model             *string                   `json:"model"`
+	Thinking          *bool                     `json:"thinking_override"`
+	Reasoning         *string                   `json:"reasoning_level"`
+	Attachments       []queueContextAttachment  `json:"context_attachments"`
+	Answer            map[string]any            `json:"askuser_answer"`
+	OutputSchema      map[string]any            `json:"output_schema"`
+	WhatIf            map[string]any            `json:"whatif"`
+	ReplayDecision    *string                   `json:"replay_decision"`
+	Refs              []json.RawMessage         `json:"refs"`
+	TopicAssetRefs    []json.RawMessage         `json:"topic_asset_refs"`
 }
 type queueContextAttachment struct {
 	Action       *string            `json:"action"`
@@ -46,16 +57,29 @@ func encodeQueueJSON(value any) ([]byte, error) {
 	err := encoder.Encode(value)
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), err
 }
-func normalizePreparedOptions(raw json.RawMessage) (json.RawMessage, error) {
+func normalizeSendOptions(raw json.RawMessage) (json.RawMessage, error) {
 	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return nil, nil
 	}
-	invalid := errors.New("Invalid prepared_options")
-	var typed preparedQueueOptions
+	invalid := errors.New("Invalid send options")
+	var typed sendQueueOptions
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&typed); err != nil {
 		return nil, invalid
+	}
+	if typed.QueuePriority < -100 || typed.QueuePriority > 100 || len(typed.BatchKey) > 128 {
+		return nil, invalid
+	}
+	if len(typed.ContextSources) > 20 {
+		return nil, invalid
+	}
+	sources := map[string]bool{}
+	for _, source := range typed.ContextSources {
+		if !strings.HasPrefix(source.Source, "session:") || !textWithin(source.Source, 9, 136) || sources[source.Source] {
+			return nil, invalid
+		}
+		sources[source.Source] = true
 	}
 	if typed.Mode != nil && *typed.Mode != "planning" && *typed.Mode != "executing" {
 		return nil, invalid
@@ -78,16 +102,44 @@ func normalizePreparedOptions(raw json.RawMessage) (json.RawMessage, error) {
 			return nil, invalid
 		}
 	}
+	if typed.ReplayDecision != nil && *typed.ReplayDecision != "keep_replay" && *typed.ReplayDecision != "continue_replay" {
+		return nil, invalid
+	}
+	if len(typed.Refs) > 20 || len(typed.TopicAssetRefs) > 20 {
+		return nil, invalid
+	}
+	for _, raw := range typed.Refs {
+		var ref struct{ Provider, Plugin, Server, ID, Label string }
+		if json.Unmarshal(raw, &ref) != nil || !textWithin(ref.ID, 1, 2048) || !textWithin(ref.Label, 1, 512) {
+			return nil, invalid
+		}
+		if ref.Provider != "skill" && (ref.Provider != "plugin" || !textWithin(ref.Plugin, 1, 64) || !textWithin(ref.Server, 1, 128)) {
+			return nil, invalid
+		}
+	}
+	for _, raw := range typed.TopicAssetRefs {
+		var ref struct {
+			TopicID string `json:"topic_id"`
+			Path    string `json:"path"`
+		}
+		if json.Unmarshal(raw, &ref) != nil || !textWithin(ref.TopicID, 1, 128) || !textWithin(ref.Path, 1, 2048) {
+			return nil, invalid
+		}
+	}
+
 	var values map[string]any
 	decoder = json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	if err := decoder.Decode(&values); err != nil || values == nil {
 		return nil, invalid
 	}
+	if v, exists := values["context_sources"]; exists && v == nil {
+		return nil, invalid
+	}
 	if v, exists := values["context_attachments"]; exists && v == nil {
 		return nil, invalid
 	}
-	for _, field := range []string{"mode", "model", "thinking_override", "reasoning_level", "queue_when_running", "headless", "input_kind", "received_at", "time_zone"} {
+	for _, field := range []string{"mode", "model", "thinking_override", "reasoning_level", "queue_when_running", "headless", "input_kind", "received_at", "time_zone", "askuser_answer", "output_schema", "whatif", "replay_decision"} {
 		if values[field] == nil {
 			delete(values, field)
 		}

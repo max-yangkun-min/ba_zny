@@ -10,5 +10,5 @@ export async function sendAnalysisTask(
   await session.attachApp({
     getContext: () => ({ 分析要求: task, 分析数据: snapshot }),
   });
-  return session.send(intent);
+  return session.send(intent).then(receipt => receipt.status === 'accepted');
 }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"log"
 	"os"
@@ -122,9 +123,6 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 	if err != nil {
 		return err
 	}
-	if retainedBinding(replay) {
-		return nil
-	}
 	history, err := d.history(ctx, sid)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -150,7 +148,7 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 		return err
 	}
 	initialRevision := snapshot.Revision
-	if !snapshot.Paused && state.Status == "running" && state.Source == "runner" && state.RunID != "" {
+	if !retainedBinding(replay) && !snapshot.Paused && state.Status == "running" && state.Source == "runner" && state.RunID != "" {
 		pending, err := q.store.Snapshot(ctx, sid)
 		if err != nil {
 			return err
@@ -166,14 +164,14 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 			if err != nil {
 				return err
 			}
-			var options preparedQueueOptions
+			var options sendQueueOptions
 			if len(receipt.Options) == 0 {
 				continue
 			}
 			if err := json.Unmarshal(receipt.Options, &options); err != nil {
 				return err
 			}
-			if options.QueueWhenRunning != nil && !*options.QueueWhenRunning {
+			if len(receipt.AppContext) == 0 && options.Answer == nil && options.WhatIf == nil && options.ReplayDecision == nil && len(options.Refs) == 0 && len(options.TopicAssetRefs) == 0 && options.OutputSchema == nil && options.QueueWhenRunning != nil && !*options.QueueWhenRunning {
 				if _, err := q.deliver(ctx, sid, item.ID, item.Version); err != nil {
 					return err
 				}
@@ -184,6 +182,15 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 		attempts, err = q.store.Attempts(ctx, sid)
 		if err != nil {
 			return err
+		}
+	}
+	if err := d.publishBatchFollowers(ctx, user, attempts, state, history, sent); err != nil {
+		return err
+	}
+	claimedRuns := map[string]bool{}
+	for _, item := range attempts {
+		if item.Status == chatqueue.Claimed && item.ExecutionID != nil {
+			claimedRuns[*item.ExecutionID] = true
 		}
 	}
 	for _, item := range attempts {
@@ -213,6 +220,28 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 						}
 					}
 				} else {
+					// A lease/run_start is not proof that this input was appended.
+					// Ended owners cannot append later, so reconcile against the
+					// complete durable journal before declaring consumption.
+					if item.RequestID != nil {
+						evidence, evidenceErr := sessions.ReadRequestEvidenceAt(q.workspace, sid, *item.RequestID)
+						if evidenceErr != nil {
+							return evidenceErr
+						}
+						if evidence.Status != "consumed" || evidence.ExecutionID != *item.ExecutionID {
+							if evidence.Status != "not_found" {
+								return fmt.Errorf("queue request consumption identity is unresolved: %s", item.ID)
+							}
+							if _, _, err := q.store.RecoverAttempt(ctx, item, "消息尚未被执行，请确认后重试", true); err != nil {
+								return err
+							}
+							reason := "run_failed"
+							if _, err := q.store.Pause(ctx, sid, true, &reason, false); err != nil {
+								return err
+							}
+							continue
+						}
+					}
 					if err = q.store.FinishClaim(ctx, sid, item.ID); err != nil {
 						return err
 					}
@@ -230,7 +259,7 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 				continue
 			}
 		}
-		if item.Status == chatqueue.Delivering && item.RunID != nil && (state.RunID != *item.RunID || state.Status != "running") {
+		if item.Status == chatqueue.Delivering && item.RunID != nil && (state.RunID != *item.RunID || state.Status != "running") && !claimedRuns[*item.RunID] {
 			if err = q.reconcile(ctx, sid); err != nil {
 				return err
 			}
@@ -242,8 +271,31 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 		if v, ok := sent[key]; ok && v == item.Version {
 			continue
 		}
-		if item.Status == chatqueue.Claimed && (snapshot.Paused || state.Status == "running" || state.MaintenanceRunID != "" || state.Status == "waiting_for_input") {
-			continue
+		if item.Status == chatqueue.Claimed {
+			if snapshot.Paused || state.Status == "running" || state.MaintenanceRunID != "" {
+				continue
+			}
+			if state.Status == "waiting_for_input" {
+				// An admitted answer can survive a crash before preparation or
+				// a temporary preparation failure while its native pause remains.
+				// Ordinary claimed inputs must still wait for that pause to end.
+				if item.RequestID == nil {
+					continue
+				}
+				receipt, err := q.store.Prepared(ctx, sid, *item.RequestID)
+				if err != nil {
+					return err
+				}
+				var options sendQueueOptions
+				if len(receipt.Options) > 0 {
+					if err := json.Unmarshal(receipt.Options, &options); err != nil {
+						return err
+					}
+				}
+				if options.Answer == nil {
+					continue
+				}
+			}
 		}
 		uncertain := true
 		if item.Error != nil {
@@ -265,10 +317,43 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 	if err != nil {
 		return err
 	}
-	if snapshot.Paused || state.Status == "running" || state.MaintenanceRunID != "" || state.Status == "waiting_for_input" {
+	if snapshot.Paused || state.Status == "running" || state.MaintenanceRunID != "" {
 		return d.broadcastAfter(ctx, sid, initialRevision)
 	}
-	item, err := q.store.Claim(ctx, sid)
+	candidates, err := d.pendingPolicies(ctx, sid)
+	if err != nil {
+		return err
+	}
+	var selected string
+	if state.Status == "waiting_for_input" {
+		for _, candidate := range candidates {
+			if candidate.options.Answer != nil {
+				selected = candidate.item.ID
+				break
+			}
+		}
+		if selected == "" {
+			for _, candidate := range candidates {
+				if candidate.options.ReleaseNativeWait {
+					runtime := chatRuntime{business: q, queue: d.queue}
+					_, err := runtime.stopWaiting(ctx, sid, state.RunID)
+					return err
+				}
+			}
+			return d.broadcastAfter(ctx, sid, initialRevision)
+		}
+	} else if len(candidates) > 0 {
+		selected = candidates[0].item.ID
+	}
+	followers := []string{}
+	if !retainedBinding(replay) && state.Status != "waiting_for_input" && len(candidates) > 0 && candidates[0].item.ID == selected {
+		for _, candidate := range candidates[1:] {
+			if batchCompatible(candidates[0], candidate) {
+				followers = append(followers, candidate.item.ID)
+			}
+		}
+	}
+	item, err := q.store.ClaimBatch(ctx, sid, selected, followers)
 	if err != nil {
 		return err
 	}
@@ -284,6 +369,15 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 	if latest.Paused {
 		_, _, err = q.store.RecoverAttempt(ctx, *item, "", true)
 		return err
+	}
+	if len(followers) > 0 {
+		attempts, err := q.store.Attempts(ctx, sid)
+		if err != nil {
+			return err
+		}
+		if err := d.publishBatchFollowers(ctx, user, attempts, state, history, sent); err != nil {
+			return err
+		}
 	}
 	if err = d.publish(ctx, user, *item, state, false); err != nil {
 		return err
@@ -351,6 +445,10 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 		delivered = true
 	} else {
 		options := json.RawMessage(`{}`)
+		var message json.RawMessage
+		message, _ = json.Marshal(item.Content)
+		var captured json.RawMessage
+		var resolution string
 		if item.RequestID != nil {
 			receipt, lookupErr := q.store.Prepared(ctx, item.SessionID, *item.RequestID)
 			if lookupErr != nil {
@@ -359,6 +457,12 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 			if receipt.Options != nil {
 				options = receipt.Options
 			}
+			message, err = receipt.CurrentMessage(item.Content)
+			if err != nil {
+				return err
+			}
+			captured = receipt.AppContext
+			resolution = receipt.ReplayResolution
 		}
 		// next_turn_only belongs to the durable Go queue, not Python's strict
 		// PreparedSendOptions contract. Keep the stored receipt unchanged.
@@ -367,6 +471,9 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 			return err
 		}
 		delete(preparationOptions, "next_turn_only")
+		for _, name := range []string{"queue_priority", "release_native_wait", "batch_key"} {
+			delete(preparationOptions, name)
+		}
 		meta, _ := readQueueInputMeta(q.workspace, item.SessionID, item.ID)
 		if meta.ReceivedAt == "" && item.CreatedAt != "" {
 			meta.ReceivedAt = item.CreatedAt
@@ -389,11 +496,73 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 		if err != nil {
 			return err
 		}
-		var prepared struct {
-			Input runner.ChatInput  `json:"input"`
-			Env   map[string]string `json:"runtime_env"`
+		playback, replayErr := retainedSessionCapability(ctx, q.store.DB, q.store.Postgres, item.SessionID)
+		if replayErr != nil {
+			return replayErr
 		}
-		err = d.prepare(ctx, map[string]any{"session_id": item.SessionID, "user_id": user, "message": item.Content, "client_request_id": item.RequestID, "command_id": item.ID, "options": options, "admission_log_seq": state.AdmissionLogSeq}, &prepared)
+		if playback {
+			var explicitDecision string
+			_ = json.Unmarshal(preparationOptions["replay_decision"], &explicitDecision)
+			if explicitDecision != "" {
+				resolution = explicitDecision
+			}
+			if resolution == "continue_replay" {
+				if q.replay == nil {
+					return errors.New("replay domain is unavailable")
+				}
+				var preview struct {
+					State json.RawMessage `json:"replay_state"`
+				}
+				if err := q.replay(ctx, map[string]any{"operation": "replay-preview", "session_id": item.SessionID, "message": message, "decision": resolution, "apply": true}, &preview); err != nil {
+					return err
+				}
+				if len(preview.State) > 0 && string(preview.State) != "null" && q.broadcast != nil {
+					_ = q.broadcast(ctx, "session:updated", item.SessionID, map[string]any{"session_id": item.SessionID, "replay_state": preview.State})
+				}
+				playback = false
+			}
+		}
+		if playback {
+			var input runner.ChatInput
+			fields := map[string]any{"message": message, "client_request_id": item.RequestID, "command_id": item.ID, "start_reason": "replay"}
+			for _, field := range []string{"input_kind", "received_at", "time_zone", "context_attachments", "refs", "topic_asset_refs", "headless", "output_schema"} {
+				if raw, ok := preparationOptions[field]; ok {
+					fields[field] = raw
+				}
+			}
+			raw, _ := json.Marshal(fields)
+			if err = json.Unmarshal(raw, &input); err != nil {
+				return err
+			}
+			_, err = d.queue.SubmitRun(ctx, runner.RunRequest{SessionID: item.SessionID, UserID: user, RunID: *item.ExecutionID, Kind: "start", Input: &input, ExpectedAdmissionLogSeq: &state.AdmissionLogSeq})
+			return err
+		}
+
+		var prepared struct {
+			Input  runner.ChatInput  `json:"input"`
+			Env    map[string]string `json:"runtime_env"`
+			Answer map[string]any    `json:"askuser_answer"`
+		}
+		err = d.prepare(ctx, map[string]any{"session_id": item.SessionID, "user_id": user, "message": message, "app_context": captured, "client_request_id": item.RequestID, "command_id": item.ID, "options": options, "admission_log_seq": state.AdmissionLogSeq}, &prepared)
+		if err == nil && prepared.Answer != nil {
+			call, _ := prepared.Answer["tool_call_id"].(string)
+			if text, _ := prepared.Answer["answer"].(string); text == "" {
+				prepared.Answer["answer"] = sessions.ExchangeInputText(prepared.Input.Message)
+			}
+			// The durable input owns pre-start recovery, including full Context.
+			// Legacy standalone answer recovery must not submit a partial input.
+			resume := false
+			answer, answerErr := PrepareRunnerAnswerWithMeta(ctx, q.workspace, d.queue, item.SessionID, user, call, prepared.Answer, *item.ExecutionID, &resume, AnswerReceptionMeta{ClientRequestID: prepared.Input.ClientRequestID, ReceivedAt: prepared.Input.ReceivedAt, TimeZone: prepared.Input.TimeZone})
+			err = answerErr
+			if err == nil && answer.RunID != *item.ExecutionID {
+				err = ErrNoPendingQuestion
+			}
+			if err == nil {
+				prepared.Input.StartReason, prepared.Input.BranchTip = "ask-user-resume", answer.BranchTip
+				state.AdmissionLogSeq = answer.AdmissionLogSeq
+			}
+		}
+
 		if err == nil {
 			if origin != nil {
 				prepared.Input.StartReason = "pack-event"
@@ -411,7 +580,7 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 		return nil
 	}
 	var status *serverapi.StatusError
-	definitePreparation := errors.As(err, &status) && status.Code >= 400 && status.Code < 500 && status.Code != 408 && status.Code != 429
+	definitePreparation := (errors.As(err, &status) && status.Code >= 400 && status.Code < 500 && status.Code != 408 && status.Code != 429) || errors.Is(err, ErrNoPendingQuestion) || errors.Is(err, ErrOldChildQuestion)
 	rejected := !uncertain && ((!delivered && definitePreparation) || errors.Is(err, runner.ErrQueueFull))
 	message := "暂时无法确认消息是否已送达，正在重试"
 	if rejected || definitePreparation {

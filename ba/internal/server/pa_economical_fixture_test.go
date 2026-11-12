@@ -23,8 +23,9 @@ import (
 
 type economicalFixtureServer struct {
 	replayPublicServer
-	db     *sql.DB
-	active atomic.Bool
+	db       *sql.DB
+	postgres bool
+	active   atomic.Bool
 }
 
 func (s *economicalFixtureServer) PrepareRun(ctx context.Context, lookup serverapi.Lookup) (serverapi.PreparedRun, error) {
@@ -34,7 +35,7 @@ func (s *economicalFixtureServer) PrepareRun(ctx context.Context, lookup servera
 	}
 	var preference string
 	var ratio sql.NullFloat64
-	if err = s.db.QueryRowContext(ctx, `SELECT compaction_preference,compaction_ratio FROM sessions WHERE id=?`, lookup.SessionID).Scan(&preference, &ratio); err != nil {
+	if err = s.db.QueryRowContext(ctx, `SELECT compaction_preference,compaction_ratio FROM sessions WHERE id=`+sqlBind(s.postgres, 1), lookup.SessionID).Scan(&preference, &ratio); err != nil {
 		return prepared, err
 	}
 	prepared.Spec.CompactionPreference = preference
@@ -51,7 +52,7 @@ func (s *economicalFixtureServer) PrepareRun(ctx context.Context, lookup servera
 	return prepared, nil
 }
 func (s *economicalFixtureServer) CanCompactIdle(ctx context.Context, lookup serverapi.Lookup, runID, requestID string) (bool, error) {
-	return (chatqueue.Store{DB: s.db}).IdleAfterRun(ctx, lookup.SessionID, runID, requestID)
+	return (chatqueue.Store{DB: s.db, Postgres: s.postgres}).IdleAfterRun(ctx, lookup.SessionID, runID, requestID)
 }
 
 type economicalFixtureModel struct {
@@ -96,8 +97,12 @@ func (m *economicalFixtureModel) Complete(ctx context.Context, req llm.Request, 
 	return result, err
 }
 
-func configurePAEconomical(t *testing.T, db *sql.DB, workspace string, mux *http.ServeMux, engine *loop.Engine) {
-	service := &economicalFixtureServer{db: db}
+func configurePAEconomical(t *testing.T, db *sql.DB, workspace string, mux *http.ServeMux, engine *loop.Engine, postgres bool) {
+	base, ok := engine.Server.(replayPublicServer)
+	if !ok {
+		t.Fatal("economic fixture requires the shared public server adapter")
+	}
+	service := &economicalFixtureServer{replayPublicServer: base, db: db, postgres: postgres}
 	engine.Server = service
 	model := &economicalFixtureModel{Model: engine.Model, active: &service.active}
 	engine.Model = model
@@ -134,7 +139,7 @@ func configurePAEconomical(t *testing.T, db *sql.DB, workspace string, mux *http
 				parent = id
 			}
 		}
-		if _, err = db.Exec(`UPDATE sessions SET compaction_preference=?,compaction_ratio=.75 WHERE id=?`, request.Preference, request.SessionID); err != nil {
+		if _, err = db.Exec(`UPDATE sessions SET compaction_preference=`+sqlBind(postgres, 1)+`,compaction_ratio=.75 WHERE id=`+sqlBind(postgres, 2), request.Preference, request.SessionID); err != nil {
 			http.Error(w, err.Error(), 500)
 			return
 		}
@@ -142,7 +147,7 @@ func configurePAEconomical(t *testing.T, db *sql.DB, workspace string, mux *http
 		model.fail = request.Fail
 		model.mu.Unlock()
 		raw, _ := json.Marshal(map[string]string{"version": request.Version, "compaction_preference": request.Preference})
-		if err = scheduleEconomicalCompaction(r.Context(), runner.HistoryWrites{Workspace: workspace, Queue: engine.Redis}, db, false, request.SessionID, raw, writer); err != nil {
+		if err = scheduleEconomicalCompaction(r.Context(), runner.HistoryWrites{Workspace: workspace, Queue: engine.Redis}, db, postgres, request.SessionID, raw, writer); err != nil {
 			http.Error(w, err.Error(), 500)
 			return
 		}

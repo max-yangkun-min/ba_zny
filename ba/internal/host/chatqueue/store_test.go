@@ -133,7 +133,7 @@ func TestUncertainAttemptRetriesSameIdentityOnlyOnce(t *testing.T) {
 		t.Fatalf("old compensation won: %v %v", changed, e)
 	}
 }
-func TestPreparedInputCannotBeEditedButCanBeSupplemented(t *testing.T) {
+func TestVersionedEditKeepsOriginalRequestIdentity(t *testing.T) {
 	s := queueFixture(t)
 	ctx := context.Background()
 	v, e := s.Enqueue(ctx, "s1", "work", ptr("r1"), json.RawMessage(`{}`))
@@ -141,14 +141,25 @@ func TestPreparedInputCannotBeEditedButCanBeSupplemented(t *testing.T) {
 		t.Fatal(e)
 	}
 	i := v.Items[0]
-	for _, action := range []func() error{
-		func() error { _, e := s.Update(ctx, "s1", i.ID, "changed", i.Version); return e },
-	} {
-		var conflict *Conflict
-		if e = action(); !errors.As(e, &conflict) {
-			t.Fatalf("immutable input mutated: %v", e)
-		}
+	v, e = s.Update(ctx, "s1", i.ID, "changed", i.Version)
+	if e != nil {
+		t.Fatal(e)
 	}
+	i = v.Items[0]
+	// Retrying the originally accepted input returns its receipt, never undoing
+	// a separate versioned queue edit.
+	if _, e = s.Enqueue(ctx, "s1", "work", ptr("r1"), json.RawMessage(`{}`)); e != nil {
+		t.Fatal(e)
+	}
+	raw, e := s.Prepared(ctx, "s1", "r1")
+	if e != nil || string(raw.Message) != `"work"` {
+		t.Fatalf("original input changed: %+v %v", raw, e)
+	}
+	actual, e := raw.CurrentMessage(i.Content)
+	if e != nil || string(actual) != `"changed"` {
+		t.Fatalf("queue edit was lost: %s %v", actual, e)
+	}
+
 	if _, e = s.Deliver(ctx, "s1", i.ID, i.Version, ptr("run1")); e != nil {
 		t.Fatal(e)
 	}

@@ -268,8 +268,8 @@ test('暂停的 BA 队列在新输入入队后恢复；内部任务回执不会�
   try {
     const main = s.store.main('alice'); let resumed = 0;
     const state = { messages: [], askAnswers: {}, queue: { paused: true, items: [] as { status: string; content: string }[] } };
-    const session = { getState: () => state, prepareSend: (content: string, options: object) => ({ sessionId: "main", requestId: crypto.randomUUID(), content, options }), getDelivery: async () => ({ status: 'unknown' }),
-      sendPrepared: async (request: any) => { state.queue.items.push({ status: 'pending', content: request.content }); return { status: "accepted", requestId: request.requestId, queueStatus: "pending" }; }, resumeQueue: async () => { resumed++; state.queue.paused = false; return { ok: true }; } };
+    const session = { sessionId: 'main-ba', getState: () => state, getDelivery: async () => ({ status: 'unknown' }),
+      send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const request = { sessionId: 'main-ba', requestId, content, options: intent };  state.queue.items.push({ status: 'pending', content: request.content }); return { status: "accepted", requestId: request.requestId, queueStatus: "pending" };  }, resumeQueue: async () => { resumed++; state.queue.paused = false; return { ok: true }; } };
     s.engine.blade.connect = (async () => session) as any;
     s.engine.blade.ensureConfiguration = async () => true;
     s.store.command('alice', main.id, 'user', { content: '继续新任务' });
@@ -552,9 +552,8 @@ test('BA 已接收的消息在恢复队列失败与重连后保持 sent，不重
     const main = s.store.main('alice');
     let sends = 0;
     const session = {
-      prepareSend: (content: string, options: object) => ({ sessionId: 'main', requestId: 'same-request', content, options }),
       getDelivery: async () => ({ status: 'unknown' }),
-      sendPrepared: async (request: any) => { sends++; return { status: 'accepted', requestId: request.requestId, queueStatus: 'pending' }; },
+      send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const request = { sessionId: 'main-ba', requestId, content, options: intent };  sends++; return { status: 'accepted', requestId: request.requestId, queueStatus: 'pending' };  },
       getState: () => ({ messages: [], askAnswers: {}, queue: { paused: true, pauseReason: 'run_failed', items: [{ status: 'pending' }] } }),
       resumeQueue: async () => ({ ok: false, message: '队列恢复失败' }),
     };
@@ -565,7 +564,7 @@ test('BA 已接收的消息在恢复队列失败与重连后保持 sent，不重
     await assert.rejects((s.engine as any).process(main), /队列恢复失败/);
     assert.equal(s.store.get<any>('SELECT status FROM commands WHERE id=?', commandId)!.status, 'sent');
     assert.equal(s.store.message('alice', messageId)!.delivery, 'sent');
-    assert.equal(JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', commandId)!.payload).prepared.requestId, 'same-request');
+    assert.equal(JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', commandId)!.payload).prepared.requestId, commandId);
     const restarted = new Engine(s.store, testConfig({ publicUrl: 'http://localhost:5173', dataDir: s.store.directory }));
     restarted.wake = () => {};
     restarted.blade.connect = (async () => session) as any;
@@ -586,29 +585,21 @@ test('超限内部回执明确失败并保留完整快照，不无限重试或�
     ];
     const commands = bodies.map(contextAttachments => s.store.command('alice', main.id, 'result', { content: '任务已完成', contextAttachments }));
     const snapshots = commands.map(id => s.store.get<any>('SELECT payload FROM commands WHERE id=?', id)!.payload);
-    let prepares = 0; let sends = 0;
-    const session = {
-      getState: () => ({ messages: [], askAnswers: {}, queue: { paused: false, items: [] } }),
-      prepareSend: (content: string, options: any) => {
-        prepares++;
-        return AgentSession.prototype.prepareSend.call({ sessionId: 'ba-main' } as any, content, options);
-      },
-      getDelivery: async () => ({ status: 'unknown' }),
-      sendPrepared: async () => { sends++; return { status: 'accepted' }; },
-    };
+    let sends = 0;
+    const session = new AgentSession('main-ba', { ensureConnected:()=>{},onDispose:()=>()=>{},emitWithAck:async()=>{ sends++;return {status:'rejected',message:'输入资料超过接收上限'}; } } as unknown as ConstructorParameters<typeof AgentSession>[1], 'connected');
     s.engine.blade.connect = (async () => session) as any;
     s.engine.blade.ensureConfiguration = async () => true;
     const messageCount = s.store.messages('alice').length;
     await (s.engine as any).process(main);
     await (s.engine as any).process(main);
-    assert.equal(prepares, 2); assert.equal(sends, 0);
+    assert.equal(sends, 2);
     commands.forEach((id, index) => {
       const row = s.store.get<any>('SELECT * FROM commands WHERE id=?', id)!;
-      assert.equal(row.status, 'failed'); assert.match(row.error, /内部回执未发送/);
-      assert.equal(row.payload, snapshots[index]);
+      assert.equal(row.status, 'failed'); assert.match(row.error, /超过接收上限/);
+      assert.deepEqual(JSON.parse(row.payload).contextAttachments,JSON.parse(snapshots[index]).contextAttachments);
     });
     assert.equal(s.store.messages('alice').length, messageCount);
-    assert.equal(s.store.all("SELECT * FROM debug WHERE conversation_id=? AND kind='delivery_failed'", main.id).length, 2);
+    assert.equal(s.store.all("SELECT * FROM commands WHERE status='pending' AND conversation_id=?", main.id).length, 0);
   } finally { await s.close(); }
 });
 
@@ -955,13 +946,13 @@ test('消息已接收尚在队列时，sent 快照已包含 working，避免处�
     const main = s.store.main('alice');
     const state = { connection: 'connected', status: 'completed', isStreaming: false, errorMessage: null, messages: [], queue: { session_id: 'main', revision: 1, paused: false, pause_reason: null, items: [] as any[] } };
     const session = {
-      getState: () => state,
+      sessionId: 'main-ba', getState: () => state,
       subscribe: () => () => {}, on: () => () => {},
       getDelivery: async () => ({ status: 'unknown' }),
-      sendPrepared: async () => {
+      send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const request = { sessionId: 'main-ba', requestId, content, options: intent };
         state.queue.items = [{ id: 'accepted', status: 'pending' }];
         return { status: 'accepted', queueStatus: 'pending' };
-      },
+       },
     };
     (s.engine as any).observe(main, session);
     const messageId = s.store.insertMessage('alice', 'user', '帮我查资料', []);
@@ -986,11 +977,10 @@ test('主会话接收确认到执行快照之间保持处理指示，权威状�
       queue: { paused: false, items: [] }, messages: [] as any[] };
     let prepared: any;
     let end: () => void = () => {};
-    const session = { getState: () => state, subscribe: () => () => {},
+    const session = { sessionId: 'main-ba', getState: () => state, subscribe: () => () => {},
       on: (name: string, callback: () => void) => { if (name === 'chatEnd') end = callback; return () => {}; },
-      prepareSend: (content: string, options: object) => prepared = { sessionId: 'ba-main', requestId: crypto.randomUUID(), content, options },
       getDelivery: async () => ({ status: 'unknown' }),
-      sendPrepared: async () => ({ status: 'accepted', queueStatus: 'consumed' }),
+      send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const request = { sessionId: 'main-ba', requestId, content, options: intent }; prepared=request; return ({ status: 'accepted', queueStatus: 'consumed' }); },
     };
     s.engine.blade.connect = (async () => session) as any;
     s.engine.blade.ensureConfiguration = async () => true;
@@ -1049,7 +1039,7 @@ test('持久执行终态清除精确请求的准备提示，不依赖实时事�
     main = s.store.conversation(main.id)!;
     const state = { status: 'completed', connection: 'connected', isStreaming: false, errorMessage: null,
       queue: { paused: false, items: [] }, messages: [] };
-    const session = { getState: () => state, subscribe: () => () => {}, on: () => () => {} };
+    const session = { sessionId: 'main-ba', getState: () => state, subscribe: () => () => {}, on: () => () => {} };
     runtime.observe(main, session as unknown as AgentSession);
     const flush = () => runtime.observations.get(main.id)!.flush();
     const phase = () => s.engine.snapshot('alice').conversations.find(c => c.id === main.id)!.activity?.phase;
@@ -1087,7 +1077,7 @@ test('打开主会话时从现有 SDK 快照刷新活动缓存，不等待下一
     const main = s.store.main('alice');
     const state = { status: 'completed', connection: 'connected', isStreaming: false, errorMessage: null,
       queue: { paused: false, items: [{ status: 'pending' }] }, messages: [] };
-    const session = { getState: () => state, subscribe: () => () => {}, on: () => () => {} };
+    const session = { sessionId: 'main-ba', getState: () => state, subscribe: () => () => {}, on: () => () => {} };
     const runtime = s.engine as unknown as {
       observe(conversation: ConversationRow, session: AgentSession): void;
       observations: Map<string, { flush(): void }>;
@@ -1122,25 +1112,24 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
     const commandCreatedAt = s.store.get<{created_at:string}>('SELECT created_at FROM commands WHERE id=?',commandId)!.created_at;
     let prepareCount = 0; let sent = 0; const requests: any[] = [];
     const session = {
-      getState: () => ({ messages: [], askAnswers: {}, queue: { paused: false, items: [] } }),
-      prepareSend: (content: string, options: object) => { prepareCount++; return { sessionId: 'ba-main', requestId: crypto.randomUUID(), content, options }; },
+      sessionId: 'main-ba', getState: () => ({ messages: [], askAnswers: {}, queue: { paused: false, items: [] } }),
       getDelivery: async () => ({ status: 'not_found' }),
-      sendPrepared: async (request: any) => {
+      send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const request = { sessionId: 'main-ba', requestId, content, options: intent };
         const saved = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', commandId)!.payload);
         assert.deepEqual(saved.prepared, request);
         assert.equal(request.content, '任务已完成');
-        assert.deepEqual(request.options.contextAttachments,expectedContexts);
+        assert.deepEqual(request.options.contextAttachments?.filter((item:any)=>item.action!=='remove'),attachments);assert.ok(request.options.contextSources?.length);
         assert.equal(request.options.receivedAt, commandCreatedAt);
         assert.equal(request.options.timeZone, 'Asia/Shanghai');
         assert.equal(request.options.queueWhenRunning, true);
         assert.equal(request.content.includes('[delivery:'), false);
         requests.push(request); sent++;
         return { status: sent === 1 ? 'unknown' : 'accepted', requestId: request.requestId };
-      },
+       },
     };
     s.engine.blade.connect = (async () => session) as any;
     s.engine.blade.ensureConfiguration = async () => true;
-    await assert.rejects(() => (s.engine as any).process(main), /待确认/);
+    await assert.rejects(() => (s.engine as any).process(main), /未知|确认/);
     s.engine.delegation.delegate('alice',{title:'重试前另行安排的工作',instruction:'后续工作'});
     assert.notDeepEqual(s.engine.schedules.context('alice'),expectedContexts.find(item => item.id === 'pa:current-matters'));
     const restarted = new Engine(s.store, testConfig({ publicUrl: "http://localhost:5173", dataDir: s.store.directory })); restarted.wake = () => {};
@@ -1148,9 +1137,8 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
     restarted.blade.ensureProvider = async () => {};
     restarted.blade.ensureConfiguration = async () => true;
     restarted.blade.client = (() => ({ jsonFromInit: async () => [], sessions: { getRequestEvidence: async (_sessionId: string, requestId: string) => ({ requestId, status: 'not_found' }) } })) as any;
-    restarted.deliveries.retry(main.id);
     await (restarted as any).process(main);
-    assert.equal(prepareCount, 1);
+    assert.equal(sent, 2);
     assert.deepEqual(requests[0], requests[1]);
     assert.equal(s.store.get<any>('SELECT status FROM commands WHERE id=?', commandId)!.status, 'sent');
     restarted.close();

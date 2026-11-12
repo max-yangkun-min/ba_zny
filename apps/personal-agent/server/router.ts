@@ -106,7 +106,7 @@ export function createRouter(engine: Engine) {
       engine.questions.closeConversation(conversation.id);
       engine.blade.releaseProvider(conversation.id);
       engine.store.transaction(()=>{
-        engine.store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND status IN ('pending','uncertain','sent')",conversation.id);
+        engine.store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND status IN ('pending','sent')",conversation.id);
         engine.store.run("UPDATE activity_runs SET status='interrupted',reported=1 WHERE conversation_id=? AND status IN ('pending','running','waiting_for_input','steered')",conversation.id);
         engine.store.run("UPDATE conversations SET archived=1,status='interrupted' WHERE id=?",conversation.id);
         engine.store.event(ctx.owner);
@@ -438,18 +438,10 @@ export function createRouter(engine: Engine) {
       });
       engine.wake(); return { messageId: input.requestId };
     }),
-    retryDelivery: authenticated.input(z.object({ conversationId: z.uuid() })).mutation(({ ctx, input }) => {
-      const conversation = engine.store.conversation(input.conversationId);
-      if (!conversation || conversation.owner !== ctx.owner) throw new TRPCError({ code: 'NOT_FOUND', message: '操作不存在' });
-      // Only advance the next read. Original request IDs, deadlines and BA
-      // running/queue checks are retained; this does not force a resend.
-      engine.deliveries.retry(conversation.id);
-      engine.wake(); return { requested: true };
-    }),
     cancelPendingDelivery: authenticated.input(z.object({ conversationId: z.uuid(), commandId: z.uuid() })).mutation(async ({ ctx, input }) => {
       const conversation = engine.store.conversation(input.conversationId);
       if (!conversation || conversation.owner !== ctx.owner) throw new TRPCError({ code: 'NOT_FOUND', message: '操作不存在' });
-      await engine.cancelPendingDelivery(conversation, input.commandId);
+      if (!await engine.cancelPendingDelivery(conversation, input.commandId)) throw new TRPCError({code:'CONFLICT',message:'原输入已经开始，未取消执行；如需停止请使用停止按钮'});
       return { requested: true };
     }),
     stopAssistant: authenticated.input(z.object({ conversationId: z.uuid(), executionId: z.string().min(1).max(200) })).mutation(async ({ ctx, input }) => {

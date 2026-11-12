@@ -21,8 +21,8 @@ const main = store.main('u');
 store.run("UPDATE conversations SET ba_id='pa-wait01' WHERE id=?", main.id);
 const meta = join(workspace, '.resource-meta', 'pa-wait01');
 mkdirSync(meta, { recursive: true });
-writeFileSync(join(meta, 'mcp-sources.json'), JSON.stringify([{ id: 'pa', url: `blade-rpc://${main.id}`, include_tools: ['send_user_message'] }]));
-writeFileSync(join(meta, 'mcp-credentials.json'), JSON.stringify({ pa: store.decrypt(main.capability) }));
+writeFileSync(join(meta, 'mcp-sources.json'), JSON.stringify([{ id: 'personal-assistant', url: `blade-rpc://${main.id}`, include_tools: ['send_user_message'] }]));
+writeFileSync(join(meta, 'mcp-credentials.json'), JSON.stringify({ 'personal-assistant': store.decrypt(main.capability) }));
 for (const sid of ['pa-wait01', 'web-mail01']) {
   const uploads = join(workspace, sid, 'workspace', 'uploads');
   mkdirSync(uploads, { recursive: true });
@@ -56,8 +56,8 @@ try {
   // The built-in Web uses this same public SDK/hub against an independent BA
   // session. This verifies its SDK consumption, not a rendered browser screen.
   const web = await engine.blade.client('u').hub.connect('web-mail01');
-  const webInput = web.prepareSend('email-real-path-web');
-  await web.sendPrepared(webInput);
+  const webInput = { content: 'email-real-path-web', requestId: crypto.randomUUID() };
+  await web.send(webInput.content, { requestId: webInput.requestId });
   await until(async () => {
     const receipt = await web.getDelivery(webInput.requestId);
     return receipt.queueStatus === 'consumed' && !!receipt.executionId && !!await engine.blade.client('u').sessions.getRunResult('web-mail01', receipt.executionId);

@@ -265,6 +265,9 @@ func (e *PreclaimError) Error() string { return e.Err.Error() }
 func (e *PreclaimError) Unwrap() error { return e.Err }
 
 func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error) {
+	if claim.Request.Input != nil && claim.Request.Input.StartReason == "replay" {
+		return e.runReplay(ctx, claim)
+	}
 	r := &runState{e: e, ctx: ctx, claim: claim}
 	r.runStatus = "interrupted"
 	var finishTrace func(map[string]any)

@@ -642,7 +642,7 @@ describe("ChatView 页面协作（React）", () => {
     await waitFor(() => expect(session).not.toBeNull())
     const ready = session as AgentSession | null
     if (!ready) throw new Error("会话未就绪")
-    const send = vi.spyOn(ready, "send").mockResolvedValue(true)
+    const send = vi.spyOn(ready, "send").mockResolvedValue({status:"accepted",requestId:"panel"})
     const reorderQueuedMessages = vi
       .spyOn(ready, "reorderQueuedMessages")
       .mockResolvedValue({ ok: true, conflict: false, snapshot: null, message: null })

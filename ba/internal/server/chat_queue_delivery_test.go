@@ -131,3 +131,42 @@ func TestGoQueueDeliverySettlesTerminalReceiptBeforeReleasingInput(t *testing.T)
 		})
 	}
 }
+
+func TestUnsupportedImmediateInputStaysPendingEditableAndCancellable(t *testing.T) {
+	for _, options := range []string{`{"refs":[{"id":"selected"}]}`, `{"topic_asset_refs":[{"topic_id":"topic","path":"a.txt"}]}`, `{"output_schema":{"type":"object"}}`} {
+		t.Run(options, func(t *testing.T) {
+			d, _ := dispatchFixture(t)
+			ctx := context.Background()
+			snapshot, err := d.business.store.EnqueueInput(ctx, "s1", "original-request", json.RawMessage(`"original"`), json.RawMessage(options), nil, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := snapshot.Items[0]
+			d.business.control = func(context.Context, string) (runnerControlState, error) {
+				return runnerControlState{RunID: "active-run", Source: "runner", Status: "running"}, nil
+			}
+			d.business.command = func(context.Context, string, runner.Command) error { t.Fatal("unsupported input was sent"); return nil }
+			if _, err = d.business.deliver(ctx, "s1", item.ID, item.Version); err == nil {
+				t.Fatal("unsupported immediate input accepted")
+			}
+			pending, err := d.business.store.Item(ctx, "s1", item.ID)
+			if err != nil || pending.Status != chatqueue.Pending || pending.Version != item.Version || pending.RunID != nil {
+				t.Fatalf("refusal changed persistent item: %+v %v", pending, err)
+			}
+			if _, err = d.business.store.Update(ctx, "s1", item.ID, "edited", pending.Version); err != nil {
+				t.Fatal(err)
+			}
+			edited, err := d.business.store.Item(ctx, "s1", item.ID)
+			if err != nil || edited.Content != "edited" {
+				t.Fatalf("edit: %+v %v", edited, err)
+			}
+			if _, err = d.business.store.Cancel(ctx, "s1", item.ID, &edited.Version); err != nil {
+				t.Fatal(err)
+			}
+			cancelled, err := d.business.store.Prepared(ctx, "s1", "original-request")
+			if err != nil || cancelled.QueueStatus != "cancelled" {
+				t.Fatalf("cancel: %+v %v", cancelled, err)
+			}
+		})
+	}
+}

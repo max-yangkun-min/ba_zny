@@ -1,7 +1,7 @@
-import type { AskUserAnswerData, AskUserQuestionData, PreparedSendOptions } from '@blade-hq/agent-client';
+import type { AskUserAnswerData, AskUserQuestionData } from '@blade-hq/agent-client';
 
 export type TaskStatus = 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'stopping' | 'stopped';
-export type DeliveryStatus = 'pending' | 'sent' | 'failed' | 'uncertain';
+export type DeliveryStatus = 'pending' | 'sent' | 'failed';
 export interface Attachment { id: string; name: string; mime: string; size: number }
 export interface Artifact extends Attachment { sequence: number; createdAt: string }
 export type ArtifactCursor = Pick<Artifact, 'createdAt' | 'sequence' | 'id'>;
@@ -48,7 +48,7 @@ export interface DebugEntry { id: number; conversationId: string; kind: string; 
 export interface AssistantActivity { phase: 'idle' | 'working' | 'waiting' | 'reconnecting'; description: string; detail?: string; animation?: 'thinking' | 'working'; updatedAt: number }
 export interface Conversation { role?: 'main' | 'worker' | 'display' | 'title' | 'assistant'; browserPreviewRevision?: number; activeExecutionId?: string | null; lastToolDescription?: string; lastToolSequence?: number; configurationError?: string; deliveryError?: string; deliveryCommandId?: string; activity?: AssistantActivity; baUrl: string | null; id: string; taskId: string | null; title: string; status: string; error: string | null }
 export interface Profile { id: string; name: string; avatar: string | null; isAdmin?: boolean }
-export interface ModelSettings { model: string; reasoningLevel: NonNullable<PreparedSendOptions['reasoningLevel']> | null; thinking: boolean }
+export interface ModelSettings { model: string; reasoningLevel: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null; thinking: boolean }
 export interface Snapshot { messages: UserMessage[]; tasks: Task[]; conversations: Conversation[]; works: WorkSummary[]; cursor: number }
 export interface ChannelEvent {
   id: number;

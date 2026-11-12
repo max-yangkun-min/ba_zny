@@ -60,9 +60,14 @@ export function useChatActions(sessionId: string) {
   const queueMessage = useCallback(
     (content: string) => {
       const captured = captureClientInputTime()
-      return withQueue(null, (target) => target.queueMessage(content, captured))
+      setQueueNotice(null)
+      if (!session) return Promise.resolve(false)
+      return session.send(content, { ...captured, queueWhenRunning: true }).then(receipt => {
+        if (receipt.status !== "accepted") setQueueNotice(receipt.message ?? "输入未被接收")
+        return receipt.status === "accepted"
+      }).catch(error => { setQueueNotice(error instanceof Error ? error.message : "输入暂时无法提交"); return false })
     },
-    [withQueue],
+    [session],
   )
   const updateQueuedMessage = useCallback(
     (itemId: string, expectedVersion: number, content: string) =>

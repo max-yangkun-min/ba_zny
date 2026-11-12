@@ -74,3 +74,11 @@ node --test browser-extension/tests/*.test.mjs
 
 The browser test uses real Chromium layout, mouse and touch input with mocked extension
 storage and backend messages; it does not require a BA login or run agent tasks.
+
+## 输入协议
+
+侧栏和网页内助手统一通过 SDK `AgentSession.send` 提交输入，包含 requestId 和持久接收回执。网页、资料及浏览器操作说明绑定到原输入；人工接管只中止本地发送等待，BA 的停止和队列控制仍按原会话处理。
+
+点击“助手继续”会提交一条可在实时与历史中看到的输入“继续之前未完成的任务”，并携带点击时关联的页面资料。原生问题回答携带原 tool_call_id，既不改成普通继续，也不重新读取页面替换问题来源。
+
+旧扩展的 `/api/browser-extension/sessions/{id}/send` 入口已删除，需升级扩展。会话列表、停止和队列继续控制仍保留。旧 SDK 的 `chat:send` 服务端协议按既有兼容约定保留；新版扩展不使用它。

@@ -262,7 +262,7 @@ const baClient = await readFile(path.join(extensionDir, "ba-client.js"), "utf8")
 
 assert.match(
   baClient,
-  /send\(sessionId, message, options = \{\}\)[\s\S]*askuser_answer: options\.askuserAnswer/s,
+  /send\(sessionId, message, options = \{\}\)[\s\S]*askUserAnswer: options\.askuserAnswer/s,
   "ba-client chat.send should forward askuser_answer to resume a paused AskUserQuestion",
 );
 

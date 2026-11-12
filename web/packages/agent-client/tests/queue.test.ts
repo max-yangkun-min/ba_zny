@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest"
 import { BladeClient } from "../src/blade-client"
 import type { TurnProjection } from "../src/schemas/projection"
-import { AgentSession, type SessionRuntime } from "../src/session/agent-session"
+import { AgentSessionError } from "../src/session/errors"
+import { AgentSession, type SendOptions, type SessionRuntime } from "../src/session/agent-session"
 import { SessionHub } from "../src/session/hub"
 import {
   parseQueueAck,
@@ -10,6 +11,11 @@ import {
   type QueuedMessage,
   type SessionQueueSnapshot,
 } from "../src/session/queue"
+
+// Applications persist their business input and request ID, without an SDK prepare API.
+function savedInput(content: string, options: SendOptions = {}) {
+  return JSON.parse(JSON.stringify({ content, options, requestId: crypto.randomUUID() })) as { content: string; options: SendOptions; requestId: string }
+}
 
 type Handler = (...args: unknown[]) => void
 
@@ -51,6 +57,7 @@ class QueueSocket {
   ackResponses: Record<string, Record<string, unknown>> = {
     "session:subscribe": { ok: true, is_running: false },
     "chat:queue:list": okAck(queueSnapshot(0)),
+    "chat:append": { ...okAck(queueSnapshot(1)), delivery: { status: "accepted", item_id: "item-1", queue_status: "pending" } },
   }
 
   private handlers = new Map<string, Set<Handler>>()
@@ -293,40 +300,24 @@ describe("队列广播与本地快照", () => {
 })
 
 describe("队列命令", () => {
-  it("queueMessage 结果未知时用同一个 client_request_id 重试", async () => {
-    const sent: Array<Record<string, unknown>> = []
-    let attempt = 0
-    const runtime = makeRuntime({
-      emitWithAck: vi.fn(async (event: string, data: unknown) => {
-        expect(event).toBe("chat:append")
-        sent.push(data as Record<string, unknown>)
-        attempt += 1
-        if (attempt === 1) throw new Error("operation has timed out")
-        return okAck(queueSnapshot(1, [queueItem("a", { content: "排队一条" })]))
-      }),
-    })
-    const session = new AgentSession("s1", runtime, "connected")
-
-    const result = await session.queueMessage("排队一条")
-
-    expect(result.ok).toBe(true)
-    expect(sent).toHaveLength(2)
-    expect(sent[0]?.client_request_id).toBeTruthy()
-    expect(sent[1]?.client_request_id).toBe(sent[0]?.client_request_id)
-    expect(sent[0]).toMatchObject({ session_id: "s1", message: "排队一条" })
-    expect(session.getState().queue.revision).toBe(1)
-  })
-
-  it("queueMessage 重试有界：一直失败也不会制造第二条", async () => {
-    const emitWithAck = vi.fn(async () => {
-      throw new Error("operation has timed out")
-    })
-    const session = new AgentSession("s1", makeRuntime({ emitWithAck }), "connected")
-
-    const result = await session.queueMessage("排队一条")
-
-    expect(result).toMatchObject({ ok: false, conflict: false, snapshot: null })
-    expect(emitWithAck).toHaveBeenCalledTimes(2)
+  it("排队与普通输入使用相同的可靠发送入口，取消只结束本地等待", async () => {
+    vi.useFakeTimers()
+    try {
+      const emitWithAck = vi.fn(async (_event: string, _data: unknown) => { throw new Error("ACK lost") })
+      const session = new AgentSession("s1", makeRuntime({ emitWithAck }), "connected")
+      const controller = new AbortController()
+      const pending = session.send("排队一条", { requestId: "saved-request", queueWhenRunning: true, signal: controller.signal })
+      const stopped = expect(pending).rejects.toThrow("stop local wait")
+      await vi.advanceTimersByTimeAsync(1000)
+      controller.abort(new Error("stop local wait"))
+      await stopped
+      expect(emitWithAck).toHaveBeenCalledTimes(2)
+      for (const call of emitWithAck.mock.calls) expect(call[1]).toMatchObject({ client_request_id: "saved-request", options: { queue_when_running: true } })
+      expect(session.isDisposed).toBe(false)
+      expect(session.getState().messages).toEqual([])
+      await vi.runAllTimersAsync()
+      expect(emitWithAck).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
   })
 
   it("重排撞上版本冲突：用冲突响应里的最新快照重排一次，不甩「刷新后重试」", async () => {
@@ -399,10 +390,11 @@ describe("队列命令", () => {
 
   it("入队不伪造本地乐观用户消息：等待消息只从队列快照投影", async () => {
     const socket = new QueueSocket()
+    socket.ackResponses["chat:append"] = { ...okAck(queueSnapshot(1, [queueItem("a", { content: "补充一条" })])), delivery: { status: "accepted", item_id: "a", queue_status: "pending" } }
     const session = await new SessionHub(makeClient(socket)).connect("s1")
     const messagesBefore = session.getState().messages
 
-    await session.queueMessage("补充一条")
+    await session.send("补充一条", { queueWhenRunning: true })
 
     expect(session.getState().messages).toBe(messagesBefore)
     expect(session.getState().turns).toHaveLength(0)
@@ -419,29 +411,98 @@ describe("队列命令", () => {
   })
 })
 
-it("prepared send persists its ID across a lost acknowledgement and exposes authoritative receipt", async () => {
-  const calls: Array<{ event: string; data: unknown }> = []
-  let lost = true
-  const runtime = makeRuntime({ emitWithAck: vi.fn(async (event, data) => {
-    calls.push({ event, data })
-    if (event === "chat:append") {
-      if (lost) { lost = false; throw new Error("ack lost") }
+it("send retries lost ACKs inside SDK with the same frozen intent", async () => {
+  vi.useFakeTimers()
+  try {
+    const calls: Array<{ event: string; data: unknown }> = []
+    let losses = 3
+    const runtime = makeRuntime({ emitWithAck: vi.fn(async (event, data) => {
+      calls.push({ event, data })
+      if (losses-- > 0) throw new Error("ack lost")
       return { ...okAck(queueSnapshot(1)), delivery: { status: "accepted", item_id: "item-1", queue_status: "consumed", execution_id: "run-1" } }
-    }
-    return { status: "accepted", item_id: "item-1", queue_status: "consumed", execution_id: "run-1" }
-  }) })
-  const session = new AgentSession("s1", runtime, "connected")
-  const options = { mode: "executing" as const, model: "chosen", headless: true, queueWhenRunning: false, contextAttachments: [{ id: "receipt-1", label: "报告", content: "完整结果", data: { status: "succeeded" } }] }
-  const request = session.prepareSend("hello", options)
-  options.model = "changed"
-  options.contextAttachments[0].content = "后续变化"
-  expect(calls).toHaveLength(0)
-  const saved = JSON.parse(JSON.stringify(request))
-  expect((await session.sendPrepared(saved)).status).toBe("unknown")
-  expect(await session.sendPrepared(saved)).toMatchObject({ status: "accepted", requestId: request.requestId, executionId: "run-1" })
-  const sends = calls.filter(c => c.event === "chat:append")
-  expect(sends[0].data).toEqual(sends[1].data)
-  expect(sends[0].data).toMatchObject({ message: "hello", prepared_options: { model: "chosen", headless: true, queue_when_running: false, context_attachments: [{ content: "完整结果" }] }, client_request_id: request.requestId })
+    }) })
+    const session = new AgentSession("s1", runtime, "connected")
+    const options = { mode: "executing" as const, model: "chosen", headless: true, queueWhenRunning: false, contextAttachments: [{ id: "receipt-1", label: "报告", content: "完整结果", data: { status: "succeeded" } }] }
+    const request = savedInput("hello", options)
+    options.model = "changed"
+    options.contextAttachments[0].content = "后续变化"
+    expect(calls).toHaveLength(0)
+    const saved = JSON.parse(JSON.stringify(request))
+    const pending = session.send(saved.content, { ...saved.options, requestId: saved.requestId })
+    saved.options.model = "mutated while waiting"
+    await vi.runAllTimersAsync()
+    expect(await pending).toMatchObject({ status: "accepted", requestId: request.requestId, executionId: "run-1" })
+    expect(calls).toHaveLength(4)
+    for (const call of calls) expect(call).toEqual(calls[0])
+    expect(calls[0].data).toMatchObject({ message: "hello", options: { model: "chosen", headless: true, queue_when_running: false, context_attachments: [{ content: "完整结果" }] }, client_request_id: request.requestId })
+  } finally { vi.useRealTimers() }
+})
+
+it.each(["rejected", "conflict"])("send stops at an explicit BA %s", async status => {
+  const emitWithAck = vi.fn(async () => ({ status, message: "Invalid intent", ...(status === "rejected" ? { code: "no_pending_question" } : {}) }))
+  const session = new AgentSession("s1", makeRuntime({ emitWithAck }), "connected")
+  const request = savedInput("hello")
+  expect(await session.send(request.content, { ...request.options, requestId: request.requestId })).toEqual({ status: "rejected", requestId: request.requestId, message: "Invalid intent", ...(status === "rejected" ? { code: "no_pending_question" } : {}) })
+  expect(emitWithAck).toHaveBeenCalledTimes(1)
+})
+
+it("send retries temporary error ACKs and malformed responses", async () => {
+  vi.useFakeTimers()
+  try {
+    const emitWithAck = vi.fn()
+      .mockResolvedValueOnce({ status: "error", code: "service_unavailable" })
+      .mockRejectedValueOnce(new AgentSessionError("owner unavailable", "owner_timeout"))
+      .mockResolvedValueOnce({ status: "ok" })
+      .mockResolvedValueOnce({ ...okAck(queueSnapshot(1)), delivery: { status: "accepted", item_id: "item-1" } })
+    const session = new AgentSession("s1", makeRuntime({ emitWithAck }), "connected")
+    const pending = session.send("hello")
+    await vi.runAllTimersAsync()
+    expect(await pending).toMatchObject({ status: "accepted", itemId: "item-1" })
+    expect(emitWithAck).toHaveBeenCalledTimes(4)
+  } finally { vi.useRealTimers() }
+})
+
+it.each(["access_denied", "license_denied"])("%s after a lost ACK stops local retries without rejecting the original input", async code => {
+  vi.useFakeTimers()
+  try {
+    const emitWithAck = vi.fn()
+      .mockRejectedValueOnce(new Error("ACK lost after commit"))
+      .mockResolvedValueOnce({ status: "error", code, message: "Submission blocked" })
+    const session = new AgentSession("s1", makeRuntime({ emitWithAck }), "connected")
+    const request = savedInput("hello")
+    const saved = JSON.stringify(request)
+    const pending = session.send(request.content, { ...request.options, requestId: request.requestId })
+    const blocked = expect(pending).rejects.toMatchObject({ code })
+    await vi.runAllTimersAsync()
+    await blocked
+    expect(emitWithAck).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(request)).toBe(saved)
+    const accepted = vi.fn(async () => ({ ...okAck(queueSnapshot(1)), delivery: { status: "accepted", item_id: "committed-before-ack-loss" } }))
+    const restored = new AgentSession("s1", makeRuntime({ emitWithAck: accepted }), "connected")
+    expect(await restored.send(JSON.parse(saved).content, { ...JSON.parse(saved).options, requestId: JSON.parse(saved).requestId })).toMatchObject({ status: "accepted", itemId: "committed-before-ack-loss" })
+    expect(accepted.mock.calls[0]).toEqual(emitWithAck.mock.calls[0])
+  } finally { vi.useRealTimers() }
+})
+
+it("disposing stops local waiting without rejecting or changing the persisted request", async () => {
+  vi.useFakeTimers()
+  try {
+    const emitWithAck = vi.fn(async () => { throw new Error("ack lost") })
+    const session = new AgentSession("s1", makeRuntime({ emitWithAck }), "connected")
+    const saved = JSON.stringify(savedInput("hello"))
+    const pending = session.send(JSON.parse(saved).content, { ...JSON.parse(saved).options, requestId: JSON.parse(saved).requestId })
+    const stopped = expect(pending).rejects.toMatchObject({ code: "session_disposed" })
+    await vi.advanceTimersByTimeAsync(0)
+    session.dispose()
+    await stopped
+    await vi.runAllTimersAsync()
+    expect(emitWithAck).toHaveBeenCalledTimes(1)
+    const restoredEmit = vi.fn(async () => ({ ...okAck(queueSnapshot(1)), delivery: { status: "accepted", item_id: "original-item" } }))
+    const restored = new AgentSession("s1", makeRuntime({ emitWithAck: restoredEmit }), "connected")
+    expect(await restored.send(JSON.parse(saved).content, { ...JSON.parse(saved).options, requestId: JSON.parse(saved).requestId })).toMatchObject({ status: "accepted", itemId: "original-item" })
+    expect(restoredEmit.mock.calls[0]).toEqual(emitWithAck.mock.calls[0])
+    await expect(session.send(JSON.parse(saved).content, { ...JSON.parse(saved).options, requestId: JSON.parse(saved).requestId })).rejects.toMatchObject({ code: "session_disposed" })
+  } finally { vi.useRealTimers() }
 })
 
 it("historical and streaming messages preserve the same structured request ID", async () => {
@@ -481,7 +542,7 @@ it("freezes explicit Context revocations and preserves them in stream and histor
   const { snapshotContextAttachments } = await import("../src/schemas/context-attachments")
   const { projectHistory, ClientProjectionBuilder } = await import("../src/shared/projection")
   const revoked = { id: "board", label: "Board", content: "", action: "remove" as "remove" | "restore" }
-  const request = new AgentSession("s1", makeRuntime(), "connected").prepareSend("continue", { contextAttachments: [revoked] })
+  const request = savedInput("continue", { contextAttachments: [revoked] })
   revoked.action = "restore"
   expect(request.options.contextAttachments).toEqual([{ ...revoked, action: "remove" as "remove" | "restore" }])
   expect(() => snapshotContextAttachments([{ ...revoked, action: "remove" as "remove" | "restore", content: "stale value" }])).toThrow()
@@ -497,4 +558,45 @@ it("preserves next-turn-only input capability and blocks immediate delivery", ()
   const item = parsed.snapshot!.items[0]!
   expect(canDeliverQueuedMessage(item)).toBe(false)
   expect(canDeliverQueuedMessage(queueItem("ordinary"))).toBe(true)
+})
+
+
+describe("single send replay decisions", () => {
+  it("keeps the same full input and request until a pre-admission choice is accepted", async () => {
+    const calls: Array<Record<string, unknown>> = []
+    const runtime = {
+      ensureConnected() {},
+      onDispose() { return () => {} },
+      async emitWithAck(event: string, payload: Record<string, unknown>) {
+        expect(event).toBe("chat:append")
+        calls.push(JSON.parse(JSON.stringify(payload)))
+        if (calls.length === 1) return { status: "decision_required", replay_mismatch: { actual_message: "new", expected_message: "old" } }
+        return { status: "ok", delivery: { status: "accepted", item_id: "one" } }
+      },
+    } as unknown as SessionRuntime
+    const session = new AgentSession("s1", runtime, "connected")
+    const first = vi.fn(({ respond }) => respond("keep_replay"))
+    const other = vi.fn()
+    session.on("replayMismatch", first)
+    session.on("replayMismatch", other)
+    const message = [{ type: "text" as const, text: "new" }, { type: "image_url" as const, image_url: { url: "data:image/png;base64,a" } }]
+    const refs = [{ topic_id: "topic", path: "a.txt" }]
+    expect(await session.send(message, { requestId: "replay-one", topicAssetRefs: refs, queueWhenRunning: true })).toMatchObject({ status: "accepted", requestId: "replay-one" })
+    expect(first).toHaveBeenCalledOnce()
+    expect(other).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toEqual({ ...calls[0], replay_resolution: "keep_replay" })
+    expect(calls[1]).toMatchObject({ client_request_id: "replay-one", message, options: { topic_asset_refs: refs } })
+    session.dispose()
+  })
+
+  it("releases an unanswered decision locally without submitting a second input", async () => {
+    const submit = vi.fn(async () => ({ status: "decision_required", replay_mismatch: { actual_message: "new", expected_message: "old" } }))
+    const session = new AgentSession("s1", { ensureConnected() {}, onDispose() { return () => {} }, emitWithAck: submit } as unknown as SessionRuntime, "connected")
+    const controller = new AbortController()
+    session.on("replayMismatch", () => controller.abort(new Error("local timeout")))
+    await expect(session.send("new", { requestId: "waiting", signal: controller.signal, queueWhenRunning: true })).rejects.toThrow("local timeout")
+    expect(submit).toHaveBeenCalledOnce()
+    session.dispose()
+  })
 })

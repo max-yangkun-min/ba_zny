@@ -5,8 +5,9 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AgentSession } from '@blade-hq/agent-client';
+import type { AgentSession, SendOptions } from '@blade-hq/agent-client';
 import { Engine } from '../server/engine.js';
+import { readExecutionContext } from '../server/execution-context.js';
 import { createRouter } from '../server/router.js';
 import { Store, type ConversationRow } from '../server/store.js';
 import { conversationTools } from '../server/tools.js';
@@ -28,13 +29,14 @@ function setup() {
   const contexts: string[] = [];
   const session = {
     getState: () => ({ messages: [], askAnswers: {}, queue: { paused: false, items: [] } }),
-    prepareSend: (content: string, options: object) => {
+    sessionId: 'main-ba',
+    send: async (content: string, options: SendOptions) => {
       prepared.push(content);
-      contexts.push((options as any).contextAttachments.find((c: any) => c.id === 'pa:input-interface').content);
-      return { sessionId: 'main-ba', requestId: randomUUID(), content, options };
+      const attachments = await readExecutionContext(store, engine.schedules, store.conversation(main.id)!, {commandId: options.requestId}, {sessionId:store.conversation(main.id)!.ba_id!,requestId:options.requestId,signal:new AbortController().signal});
+      contexts.push(attachments.find(item => item.id==='pa:input-interface')!.content);
+      return {status:'accepted', requestId:options.requestId};
     },
     getDelivery: async () => ({ status: 'unknown' }),
-      sendPrepared: async () => ({ status: 'accepted' }),
   } as unknown as AgentSession;
   engine.blade.connect = async conversationId => {
     assert.equal(conversationId, main.id);

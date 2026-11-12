@@ -1,43 +1,19 @@
-"""Browser extension chat REST adapter."""
+"""Browser extension session listing and controls; inputs use the shared SDK."""
 
 from __future__ import annotations
 
-import asyncio
-from datetime import datetime, timezone
-import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
 
 from blade_agent.server.auth_setup import authenticate_request
 from blade_agent.server.deps import (
-    get_background_sessions,
     get_engine,
-    get_registry_pat_for_user_async,
     get_session_message_queue,
-    resolve_session_model,
-    get_socketio_server,
-    validate_model_selection,
 )
 from blade_agent.server.session_message_queue import PAUSE_REASON_USER_STOP
-from blade_agent.server.runner_business import new_ticket
 router = APIRouter(prefix="/api/browser-extension", tags=["browser-extension-chat"])
-log = logging.getLogger(__name__)
-
-
-class ExtensionChatSendRequest(BaseModel):
-    message: Any
-    mode: str | None = "executing"
-    model: str | None = None
-    browser_safety_context: str | None = None
-    resume_browser: bool = False
-    # 网页内直接回答 AskUserQuestion（高风险确认/澄清）时携带，语义与 Socket.IO chat:send
-    # 的 askuser_answer 完全一致：{tool_call_id, selections, custom, note?}，由 engine.chat 续答挂起的问题。
-    askuser_answer: dict[str, Any] | None = None
-    received_at: str | None = None
-    time_zone: str | None = None
 
 
 def _is_browser_extension_session(session: Any) -> bool:
@@ -121,131 +97,6 @@ async def list_extension_sessions(
             "offset": offset,
         }
     )
-
-
-@router.post("/sessions/{session_id}/send")
-async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, request: Request) -> JSONResponse:
-    auth = await authenticate_request(request, allow_query_token=True)
-    message = body.message
-    has_resume = isinstance(body.askuser_answer, dict) and bool(body.askuser_answer)
-    if body.resume_browser and (
-        has_resume or message is not None or not (body.browser_safety_context or "").strip()
-    ):
-        raise HTTPException(status_code=422, detail="browser resume requires context and no user message")
-    if not has_resume and not body.resume_browser and message in ("", None, []):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="message is required")
-
-    engine = get_engine()
-    session = engine.get_session(session_id)
-    if session is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
-    if getattr(session, "user_id", None) != auth.user_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for session")
-    if not _is_browser_extension_session(session):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Session is not a browser assistant session")
-
-    bg = get_background_sessions()
-    if (await engine.runner.state(session_id)).running:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Session already has an active chat")
-
-    model_override = body.model.strip() if isinstance(body.model, str) and body.model.strip() else None
-    session_model = getattr(session, "model", None)
-    should_update_model = False
-    if model_override is not None:
-        try:
-            validated_model = await asyncio.to_thread(
-                validate_model_selection,
-                model_override,
-                auth.user_id,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        should_update_model = validated_model != session_model
-        if should_update_model:
-            model_override = validated_model
-    else:
-        if isinstance(session_model, str) and session_model.strip():
-            try:
-                    model_override = await asyncio.to_thread(resolve_session_model, session_model, auth.user_id)
-            except AssertionError:
-                model_override = None
-                should_update_model = False
-            except ValueError:
-                model_override = None
-                should_update_model = False
-            if model_override is not None:
-                should_update_model = model_override != session_model
-    sio = get_socketio_server()
-    if should_update_model:
-        assert model_override is not None
-        update_session_model = getattr(engine, "update_session_model", None)
-        if callable(update_session_model):
-            update_session_model(session_id, model_override)
-            await sio.emit(
-                "session:updated",
-                {"session_id": session_id, "model": model_override},
-                room=session_id,
-            )
-
-    registry_token = (
-        await get_registry_pat_for_user_async(
-            auth.user_id,
-            bearer_token=auth.token,
-        )
-        or auth.token
-    )
-    runtime_note = body.browser_safety_context if not has_resume else None
-
-    resume_answer = body.askuser_answer if has_resume else None
-    frozen_received_at = (
-        body.received_at.strip()
-        if isinstance(body.received_at, str) and body.received_at.strip()
-        else datetime.now(timezone.utc).isoformat(timespec="seconds")
-    )
-    frozen_time_zone = body.time_zone.strip() if isinstance(body.time_zone, str) and body.time_zone.strip() else None
-    ticket = new_ticket(session_id)
-
-    async def _run() -> None:
-        terminal_status: str | None = None
-        try:
-            if body.resume_browser:
-                await get_session_message_queue().resume(session_id, dispatch=False)
-            result = await engine.chat(
-                session_id,
-                message,
-                run_id=ticket.run_id,
-                app_runtime_note=runtime_note,
-                model_override=model_override,
-                display_message=message,
-                registry_token=registry_token,
-                askuser_answer=resume_answer,
-                received_at=frozen_received_at,
-                time_zone=frozen_time_zone,
-            )
-            terminal_status = result.status
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            log.exception("browser extension chat failed session=%s", session_id)
-            await sio.emit(
-                "system:error",
-                {"message": str(exc), "session_id": session_id},
-                room=session_id,
-            )
-        finally:
-            try:
-                if terminal_status is not None:
-                    await engine.release_session_runtime_after_chat(session_id)
-            finally:
-                if bg.get(session_id) is asyncio.current_task():
-                    bg.pop(session_id, None)
-                if terminal_status is not None:
-                    await get_session_message_queue().on_run_finished(
-                        session_id, run_id=ticket.run_id, status=terminal_status,
-                    )
-
-    bg[session_id] = asyncio.create_task(_run())
-    return JSONResponse({"ok": True, "session_id": session_id, "status": "queued"}, status_code=202)
 
 
 @router.post("/sessions/{session_id}/stop")

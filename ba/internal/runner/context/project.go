@@ -170,8 +170,11 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 			position, replayed := requestPosition[requestID]
 			// A frozen input can predate a later update/removal from a supplement.
 			// Keep the latest durable state, even when compaction hid both records.
-			stale := exists && replayed && position < latestPosition[atom.Name] && requestID != applicationRequest(stored.source)
 			inputData, _ := atom.Value.Source["data"].(map[string]any)
+			// Dynamic application values were fetched at this consumption
+			// boundary. Their request ID is attribution, not snapshot age.
+			dynamic, _ := inputData["context_source"].(string)
+			stale := dynamic == "" && exists && replayed && position < latestPosition[atom.Name] && requestID != applicationRequest(stored.source)
 			// Ordinary updates, including old queued snapshots, cannot reactivate
 			// a retired source. Re-enabling it requires explicit action:restore.
 			retired := stored.data["action"] == "removed" && atom.Status == "present" && inputData["restore"] != true

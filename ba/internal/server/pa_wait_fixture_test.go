@@ -24,13 +24,22 @@ func paWaitFixture() bool { return os.Getenv("BLADE_PA_WAIT_FIXTURE") == "1" }
 func paWaitSpec(spec *serverapi.RunSpec, lookup serverapi.Lookup) {
 	var input struct {
 		RequestID   string          `json:"client_request_id"`
+		Sources     json.RawMessage `json:"context_sources"`
 		Attachments json.RawMessage `json:"context_attachments"`
 	}
 	json.Unmarshal(lookup.Input, &input)
 	spec.ClientRequestID = input.RequestID
+	spec.ContextSources = input.Sources
 	spec.ContextAttachments = input.Attachments
+	var raw, fields map[string]json.RawMessage
+	_ = json.Unmarshal(spec.Raw, &raw)
+	_ = json.Unmarshal(lookup.Input, &fields)
+	for key, value := range fields {
+		raw[key] = value
+	}
+	spec.Raw, _ = json.Marshal(raw)
 	spec.MaxTurns = 5
-	spec.ToolNames = map[string]string{"AskUserQuestion": "builtin:AskUserQuestion", "send_user_message": "pa:send_user_message"}
+	spec.ToolNames = map[string]string{"AskUserQuestion": "builtin:AskUserQuestion", "send_user_message": "personal-assistant:send_user_message"}
 	paEmailSpec(spec, lookup)
 }
 func paWaitModel(ctx context.Context, req llm.Request) llm.Message {
@@ -42,14 +51,22 @@ func paWaitModel(ctx context.Context, req llm.Request) llm.Message {
 	}
 	raw, _ := json.Marshal(req.Messages)
 	var messages []struct {
-		Role    string `json:"role"`
-		Content any    `json:"content"`
+		Role      string         `json:"role"`
+		Content   any            `json:"content"`
+		ToolCalls []llm.ToolCall `json:"tool_calls"`
 	}
 	_ = json.Unmarshal(raw, &messages)
 	text := ""
 	ask := false
+	twice := false
+	questions := 0
 	lastUser := -1
 	for i, m := range messages {
+		for _, call := range m.ToolCalls {
+			if call.Function.Name == "AskUserQuestion" {
+				questions++
+			}
+		}
 		if m.Role == "user" {
 			lastUser = i
 			b, _ := json.Marshal(m.Content)
@@ -57,8 +74,10 @@ func paWaitModel(ctx context.Context, req llm.Request) llm.Message {
 			content, _ := m.Content.(string)
 			// Context records and the received-at stamp precede the actual input.
 			ask = content == "ask" || strings.HasSuffix(content, "\nask")
+			twice = twice || content == "ask-twice" || strings.HasSuffix(content, "\nask-twice")
 		}
 	}
+	ask = ask || twice && questions < 2
 	if len(messages) > 0 && messages[len(messages)-1].Role == "tool" && lastUser < len(messages)-2 {
 		return llm.Message{Role: "assistant", Content: "done"}
 	}
@@ -70,6 +89,13 @@ func paWaitModel(ctx context.Context, req llm.Request) llm.Message {
 		call.Function.Arguments = `{"questions":[{"question":"Continue?","multiSelect":false,"options":[{"label":"Yes","description":"Continue"},{"label":"No","description":"Wait"}]}]}`
 	} else {
 		call.Function.Name = "send_user_message"
+		if strings.Contains(text, "context-probe") {
+			for _, message := range messages {
+				if value, ok := message.Content.(string); ok && strings.Contains(value, "<context") {
+					text += "\n" + value
+				}
+			}
+		}
 		args, _ := json.Marshal(map[string]any{"requestId": call.ID, "messages": []any{map[string]any{"content": "received:" + text}}})
 		call.Function.Arguments = string(args)
 	}
@@ -99,7 +125,7 @@ func (p paWaitTools) Call(ctx context.Context, _ string, name, callID string, ar
 	raw, _ := json.Marshal(result)
 	return loop.ToolResult{Output: string(raw), IsError: result.IsError}
 }
-func configurePAWait(t *testing.T, ctx context.Context, db *sql.DB, workspace string, opts *redis.Options, mux *http.ServeMux, engine *loop.Engine) *apprpc.Gateway {
+func configurePAWait(t *testing.T, ctx context.Context, db *sql.DB, workspace string, opts *redis.Options, mux *http.ServeMux, engine *loop.Engine, pg bool) *apprpc.Gateway {
 	gateway := apprpc.New(ctx, opts, func(context.Context, *http.Request) (string, error) { return "u", nil })
 	t.Cleanup(func() { gateway.Close() })
 	mux.Handle("/api/app-tools/connect", gateway)
@@ -109,18 +135,18 @@ func configurePAWait(t *testing.T, ctx context.Context, db *sql.DB, workspace st
 	}
 	mux.HandleFunc("GET /api/sessions/{session_id}/messages", historyHandler.Messages)
 	mux.HandleFunc("GET /api/sessions/{session_id}/runs/{run_id}", historyHandler.RunResult)
-	store := &sessionmcp.Store{DB: db, Workspace: workspace}
+	store := &sessionmcp.Store{DB: db, Postgres: pg, Workspace: workspace}
 	dispatcher := sessionmcp.NewDispatcher(store, paEmailConnector(workspace, appToolConnector(gateway, sessionmcp.HTTPConnector), store))
 	t.Cleanup(func() { dispatcher.Close() })
 	engine.NewTools = func(_ context.Context, spec serverapi.RunSpec, _ serverapi.Credential, _ map[string]string) (loop.Tool, error) {
 		source, _, _ := strings.Cut(spec.ToolNames["send_user_message"], ":")
 		if source == "" {
-			source = "pa"
+			source = "personal-assistant"
 		}
 		return paWaitTools{dispatcher: dispatcher, sid: spec.SessionID, source: "session:" + source}, nil
 	}
 	engine.NewTools = configurePAEmail(t, ctx, db, workspace, mux, store, dispatcher, engine.NewTools)
-	configurePAEconomical(t, db, workspace, mux, engine)
+	configurePAEconomical(t, db, workspace, mux, engine, pg)
 	return gateway
 }
 

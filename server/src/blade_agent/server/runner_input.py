@@ -15,7 +15,7 @@ from . import deps, service_auth
 from .env_validation import coerce_runtime_env
 from .runner_dispatch import ChatInput
 from .routes.internal_runner import RunLookup, _owned_session
-from .socket_schemas import PreparedSendOptions, ChatSend
+from .socket_schemas import SendOptions, ChatSend
 
 router = APIRouter(prefix="/internal/runner", include_in_schema=False,
                    dependencies=[Depends(service_auth.require_service_auth)])
@@ -26,10 +26,11 @@ class InputPreparationLookup(RunLookup):
 
 
 class QueueInputLookup(InputPreparationLookup):
-    message: str = Field(min_length=1)
+    message: Any
     client_request_id: str | None = None
     command_id: str = Field(min_length=1)
-    options: PreparedSendOptions = Field(default_factory=PreparedSendOptions)
+    options: SendOptions = Field(default_factory=SendOptions)
+    app_context: dict[str, Any] | None = None
 
 
 class PackSessionLookup(RunLookup):
@@ -79,7 +80,7 @@ async def ensure_pack_session(lookup: PackSessionLookup) -> dict[str, str]:
 @router.post("/prepare-queue-input")
 async def prepare_queue_input(lookup: QueueInputLookup) -> dict[str, Any]:
     payload = ChatSend(session_id=lookup.session_id, message=lookup.message,
-                       client_request_id=lookup.client_request_id,
+                       client_request_id=lookup.client_request_id, app_context=lookup.app_context,
                        **lookup.options.model_dump(exclude_unset=True))
     return await _prepare_input(lookup, payload, command_id=lookup.command_id)
 
@@ -169,7 +170,7 @@ async def _prepare_input(lookup: InputPreparationLookup, payload: ChatSend, *, c
     for source, target in (("mode", "mode_override"), ("thinking_override", "thinking_override"),
                            ("reasoning_level", "reasoning_level_override"),
                            ("input_kind", "input_kind"), ("received_at", "received_at"), ("time_zone", "time_zone"),
-                           ("context_attachments", "context_attachments"), ("refs", "refs"), ("topic_asset_refs", "topic_asset_refs"),
+                           ("context_sources", "context_sources"), ("context_attachments", "context_attachments"), ("refs", "refs"), ("topic_asset_refs", "topic_asset_refs"),
                            ("output_schema", "output_schema"), ("compaction_ratio", "compaction_ratio")):
         if source in supplied:
             values[target] = supplied[source]
@@ -212,4 +213,4 @@ async def _prepare_input(lookup: InputPreparationLookup, payload: ChatSend, *, c
         values["message"] = ([{"type": "text", "text": transaction.prompt}, *parts] if parts else transaction.prompt)
         values["whatif"] = {"from_step": from_step, "quotes": list(whatif.quotes or []), "user_text": text,
                             "deprecate_entry_ids": list(whatif.deprecate_entry_ids or [])}
-    return {"input": ChatInput.model_validate(values).model_dump(exclude_unset=True), "runtime_env": runtime_env}
+    return {"input": ChatInput.model_validate(values).model_dump(exclude_unset=True), "runtime_env": runtime_env, "askuser_answer": payload.askuser_answer}

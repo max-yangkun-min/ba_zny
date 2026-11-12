@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 213 个公开声明。
+共 211 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -90,16 +90,13 @@ locateEntry: (entryId: string) => Promise<boolean>
 off: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => void
 on: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => () => void
 onCommand: (action: string, handler: CommandHandler) => () => void
-prepareSend: (content: string, options?: PreparedSendOptions) => PreparedSend
-queueMessage: (content: string, options?: QueueMessageOptions) => Promise<QueueOperationResult>
 refreshQueue: () => Promise<QueueOperationResult>
 refreshRunningState: () => Promise<void>
 reloadHistory: () => Promise<boolean>
 reorderQueuedMessages: (expectedRevision: number, orderedIds: string[]) => Promise<QueueOperationResult>
 resumeQueue: () => Promise<QueueOperationResult>
 selectModel: (model: string) => Promise<boolean>
-send: (content: MessageContent, options?: SendOptions) => Promise<boolean>
-sendPrepared: (request: PreparedSend) => Promise<DeliveryReceipt>
+send: (content: MessageContent, options?: SendOptions) => Promise<DeliveryReceipt>
 sessionId: string
 setReplaySpeed: (speed: ReplaySpeed) => Promise<void>
 stop: (executionId?: string) => Promise<Record<string, unknown>>
@@ -831,6 +828,13 @@ label: string
 update_format: "snapshot" | "diff" | undefined
 ```
 
+## `ContextSource` (interface)
+
+```ts
+arguments: Record<string, unknown> | undefined
+source: string
+```
+
 ## `CreateChatGroupTask` (interface)
 
 ```ts
@@ -874,6 +878,7 @@ DEFAULT_REPLAY_SPEED: ReplaySpeed
 ## `DeliveryReceipt` (interface)
 
 ```ts
+code: string | undefined
 executionId: string | null | undefined
 itemId: string | undefined
 message: string | undefined
@@ -1614,30 +1619,6 @@ provider: "plugin"
 server: string
 ```
 
-## `PreparedSend` (interface)
-
-```ts
-content: string
-options: PreparedSendOptions
-requestId: string
-sessionId: string
-```
-
-## `PreparedSendOptions` (interface)
-
-```ts
-contextAttachments: ContextAttachment[] | undefined
-headless: boolean | undefined
-inputKind: InputKind | undefined
-mode: "planning" | "executing" | undefined
-model: string | undefined
-queueWhenRunning: boolean | undefined
-reasoningLevel: "max" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | undefined
-receivedAt: string | undefined
-thinkingOverride: boolean | undefined
-timeZone: string | undefined
-```
-
 ## `ProfileComponent` (interface)
 
 ```ts
@@ -1702,14 +1683,6 @@ version: number
 
 ```ts
 export type QueuedMessageStatus = "pending" | "delivering" | "claimed" | "consumed" | "cancelled"
-```
-
-## `QueueMessageOptions` (interface)
-
-```ts
-inputKind: InputKind | undefined
-receivedAt: string | undefined
-timeZone: string | undefined
 ```
 
 ## `QueueOperationResult` (interface)
@@ -1818,15 +1791,23 @@ SDK_VERSION: string
 
 ```ts
 askUserAnswer: Record<string, unknown> | undefined
+batchKey: string | undefined
 contextAttachments: ContextAttachment[] | undefined
+contextSources: ContextSource[] | undefined
+headless: boolean | undefined
 inputKind: InputKind | undefined
 mode: string | undefined
 model: string | undefined
+outputSchema: Record<string, unknown> | undefined
+queuePriority: number | undefined
 queueWhenRunning: boolean | undefined
 reasoningLevel: string | undefined
 receivedAt: string | undefined
 refs: MessageRef[] | undefined
+releaseNativeWait: boolean | undefined
 replayDecision: "keep_replay" | "continue_replay" | undefined
+requestId: string | undefined
+signal: AbortSignal | undefined
 thinkingOverride: boolean | undefined
 timeZone: string | undefined
 topicAssetRefs: TopicAssetRef[] | undefined
@@ -2126,6 +2107,7 @@ SessionStatus = type(
 
 ```ts
 currentMode: "planning" | "executing"
+logCursor: { afterLogSeq: number; epoch: number; } | undefined
 nextBefore: string | null
 turns: TurnProjection[]
 ```
@@ -2256,6 +2238,7 @@ url: string
 
 ```ts
 capability: string
+getContext: ((arguments_: Record<string, unknown>, context: { sessionId: string; signal: AbortSignal; executionId?: string; requestId?: string; receivedAt?: string; timeZone?: string; previous?: Record<string, Record<string, unknown>>; }) => ContextAttachment[] | Promise<ContextAttachment[]>) | undefined
 onError: ((error: Error) => void) | undefined
 providerId: string
 tools: ProviderTool[]

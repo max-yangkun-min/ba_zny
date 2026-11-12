@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
@@ -40,12 +41,13 @@ func TestGoQueueEventsUseOwnerAuthorizationAndCommittedSnapshots(t *testing.T) {
 	}
 	broadcasts := 0
 	licenseCalls := 0
+	var licenseErr error
 	handlers := (queueBusiness{store: store, workspace: t.TempDir(), license: func(_ context.Context, id socketiogateway.Identity) error {
 		licenseCalls++
 		if id.UserID != "owner" {
 			return errors.New("viewer license must not be checked")
 		}
-		return nil
+		return licenseErr
 	}, notify: func(context.Context, string) error { return errors.New("notification unavailable") }, access: func(_ context.Context, user, sid string) (string, error) {
 		if user == "owner" && sid == "s1" {
 			return "owner", nil
@@ -71,9 +73,18 @@ func TestGoQueueEventsUseOwnerAuthorizationAndCommittedSnapshots(t *testing.T) {
 		return v
 	}
 	denied := call("viewer", "chat:queue:list", map[string]any{"session_id": "s1"}).(map[string]any)
-	if denied["status"] != "error" || denied["items"] != nil || denied["message"] != "Access denied" || licenseCalls != 0 {
+	if denied["status"] != "error" || denied["code"] != "access_denied" || denied["items"] != nil || denied["message"] != "Access denied" || licenseCalls != 0 {
 		t.Fatalf("private queue leaked: %v", denied)
 	}
+	invalid := call("owner", "chat:append", map[string]any{"session_id": "s1", "client_request_id": "invalid", "message": "hello", "options": map[string]any{"mode": "invalid"}}).(map[string]any)
+	if invalid["status"] != "rejected" {
+		t.Fatalf("permanent validation failure must not ask SDK to retry: %v", invalid)
+	}
+	missing, e := store.Prepared(ctx, "s1", "invalid")
+	if e != nil || missing.Status != "not_found" || licenseCalls != 0 {
+		t.Fatalf("rejected input reached queue: %+v %v", missing, e)
+	}
+
 	receipt := call("owner", "chat:queue:request", map[string]any{"session_id": "s1", "client_request_id": request}).(chatqueue.Receipt)
 	if receipt.Status != "accepted" || receipt.Options != nil || receipt.ItemID != prepared.Items[0].ID || licenseCalls != 1 {
 		t.Fatalf("unexpected receipt %+v", receipt)
@@ -87,9 +98,33 @@ func TestGoQueueEventsUseOwnerAuthorizationAndCommittedSnapshots(t *testing.T) {
 	if response["status"] != "conflict" || broadcasts != 1 {
 		t.Fatalf("stale edit changed queue: %v", response)
 	}
-	response = call("owner", "chat:append", map[string]any{"session_id": "s1", "client_request_id": "accepted-before-notify", "message": "durable", "prepared_options": map[string]any{}}).(map[string]any)
+	response = call("owner", "chat:append", map[string]any{"session_id": "s1", "client_request_id": "accepted-before-notify", "message": "durable", "options": map[string]any{}}).(map[string]any)
 	if response["status"] != "ok" || response["delivery"].(chatqueue.Receipt).Status != "accepted" {
 		t.Fatalf("notification failure changed reception: %v", response)
+	}
+
+	// Denial now cannot negate the committed input whose ACK may have been lost.
+	for _, sid := range []string{"s1", "missing"} {
+		blocked := call("viewer", "chat:append", map[string]any{"session_id": sid, "client_request_id": "accepted-before-notify", "message": "durable", "options": map[string]any{}}).(map[string]any)
+		if blocked["status"] != "error" || blocked["code"] != "access_denied" {
+			t.Fatalf("access loss must not negate a previous delivery: %v", blocked)
+		}
+	}
+	licenseErr = &auth.UpstreamError{Status: http.StatusForbidden}
+	blocked := call("owner", "chat:append", map[string]any{"session_id": "s1", "client_request_id": "accepted-before-notify", "message": "durable", "options": map[string]any{}}).(map[string]any)
+	if blocked["status"] != "error" || blocked["code"] != "license_denied" {
+		t.Fatalf("license denial must stop local retries without negating delivery: %v", blocked)
+	}
+	committed, err := store.Prepared(ctx, "s1", "accepted-before-notify")
+	if err != nil || committed.Status != "accepted" {
+		t.Fatalf("business denial changed prior receipt: %+v %v", committed, err)
+	}
+	for _, temporary := range []error{&auth.UpstreamError{Status: http.StatusServiceUnavailable}, errors.New("database unavailable")} {
+		licenseErr = temporary
+		_, err := handlers["chat:append"](ctx, socketiogateway.Identity{UserID: "owner"}, []any{map[string]any{"session_id": "s1", "client_request_id": "transient", "message": "durable", "options": map[string]any{}}})
+		if !errors.Is(err, temporary) {
+			t.Fatalf("transient error must remain retryable: %v", err)
+		}
 	}
 
 }
@@ -296,14 +331,14 @@ func TestQueueReadAndEditThroughPublicSocketNeverCallRetiredOwner(t *testing.T) 
 	if err = os.WriteFile(contextPath, []byte(`{"context":{"channel":"test"},"queued":false}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	response = call("chat:append", map[string]any{"session_id": "s1", "client_request_id": request, "message": "prepared", "prepared_options": map[string]any{"model": "private-model"}})
+	response = call("chat:append", map[string]any{"session_id": "s1", "client_request_id": request, "message": "prepared", "options": map[string]any{"model": "private-model"}})
 	if response["status"] != "ok" || response["delivery"].(map[string]any)["queue_status"] != "cancelled" {
 		t.Fatalf("retry changed accepted input: %v", response)
 	}
 	if _, err = os.Stat(contextPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("retry resurrected channel context: %v", err)
 	}
-	response = call("chat:append", map[string]any{"session_id": "s1", "client_request_id": "new-request", "message": "new input", "prepared_options": map[string]any{}})
+	response = call("chat:append", map[string]any{"session_id": "s1", "client_request_id": "new-request", "message": "new input", "options": map[string]any{}})
 	if response["status"] != "ok" || response["delivery"].(map[string]any)["status"] != "accepted" {
 		t.Fatalf("new input not received: %v", response)
 	}

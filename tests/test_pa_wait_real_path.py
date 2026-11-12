@@ -31,7 +31,9 @@ async def test_pa_feishu_bot_real_path(tmp_path, replay_public_binary):  # noqa:
     await run_pa_path(tmp_path, replay_public_binary, 'pa-feishu-real-path.ts')
 
 
-async def test_pa_environment_batch_real_path(tmp_path, replay_public_binary):  # noqa: F811
+async def test_pa_environment_batch_real_path(tmp_path, replay_public_binary, monkeypatch):  # noqa: F811
+    if os.environ.get("BLADE_TEST_POSTGRES_URL"):
+        monkeypatch.setenv("BLADE_AGENT_DATABASE_URL", os.environ["BLADE_TEST_POSTGRES_URL"])
     await run_pa_path(tmp_path, replay_public_binary, 'pa-environment-real-path.ts')
 
 
@@ -55,8 +57,8 @@ async def test_pa_economical_compaction_real_path(tmp_path, replay_public_binary
     # A new SQLite/journal uses these fixed fixture identities. Reusing a real
     # Redis must not replay another test's transient events into that new log.
     # This address is a dedicated test instance; never clear shared/global keys.
-    if address := os.environ.get('BLADE_REPLAY_REDIS_ADDR'):
-        async with Redis.from_url(f'redis://{address}') as redis:
+    if address := os.environ.get('BLADE_TEST_REDIS_URL'):
+        async with Redis.from_url(address) as redis:
             removed = await redis.delete('sess:{pa-wait01}:evt', 'sess:{economic-wait01}:evt')
             print(json.dumps({'isolatedFixtureEventStreams': removed}))
     await run_pa_path(tmp_path, replay_public_binary, 'pa-economical-real-path.ts', extra_sessions=('economic-wait01',))

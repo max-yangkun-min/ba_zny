@@ -160,6 +160,14 @@ func (r *runState) prepareSpec() (bool, error) {
 			return true, err
 		}
 	}
+	var originalFields map[string]json.RawMessage
+	_ = json.Unmarshal(r.lookup.Input, &originalFields)
+	if sources, present := originalFields["context_sources"]; present {
+		frozenInput.ContextSources = r.spec.ContextSources
+		if len(frozenInput.ContextSources) == 0 {
+			frozenInput.ContextSources = sources
+		}
+	}
 	frozenInput.ContextAttachments = r.spec.ContextAttachments
 	frozenInput.Refs = r.spec.Refs
 	frozenInput.PluginContext = r.spec.PluginContext
@@ -229,6 +237,7 @@ func (r *runState) admit() error {
 	}
 	r.started = true
 	r.handle.PrepareInput = r.prepareInput
+	r.handle.InputContext = r.applicationContext
 	r.history, err = r.handle.History()
 	if err != nil {
 		return err
@@ -256,6 +265,12 @@ func (r *runState) admit() error {
 		if r.claim.Request.NotificationID == "" && r.claim.Request.Input != nil && len(r.claim.Request.Input.Message) > 0 && string(r.claim.Request.Input.Message) != "null" {
 			r.snapshotFiles(r.spec.BranchTip)
 		}
+	}
+	r.atoms = mergeContextAtoms(applicationContextBaselines(r.history), r.atoms)
+	// Fetch dynamic application values only after this run owns the session.
+	// These replace frozen history contributions by their standard stable IDs.
+	if _, err := r.applicationContext(r.ctx, r.applicationContextInput()); err != nil {
+		return err
 	}
 	r.ctx = withEvidenceCounter(r.ctx, r.history.Entries)
 	identity := llm.CallIdentity{SessionID: r.lookup.SessionID, UserID: r.lookup.UserID,

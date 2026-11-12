@@ -34,17 +34,38 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-type replayPublicServer struct{ manualStopServer }
+type replayPublicServer struct {
+	manualStopServer
+	application *serverapi.Client
+	maintenance retainedRunnerMaintenance
+}
 
 func (replayPublicServer) PrepareRun(_ context.Context, lookup serverapi.Lookup) (serverapi.PreparedRun, error) {
-	raw, _ := json.Marshal(map[string]any{"session_id": lookup.SessionID, "user_id": lookup.UserID, "mode": "executing"})
+	input := map[string]any{}
+	_ = json.Unmarshal(lookup.Input, &input)
+	input["session_id"], input["user_id"], input["mode"] = lookup.SessionID, lookup.UserID, "executing"
+	if mode, ok := input["mode_override"].(string); ok && mode != "" {
+		input["mode"] = mode
+	}
+	raw, _ := json.Marshal(input)
 	spec := serverapi.RunSpec{SessionID: lookup.SessionID, UserID: lookup.UserID, Mode: "executing", SystemPrompt: "system", MaxTurns: 1, Provider: serverapi.Provider{Model: "fixture"}, Raw: raw}
-	prepared := serverapi.PreparedRun{Spec: spec}
+	_ = json.Unmarshal(raw, &spec)
+	prepared := serverapi.PreparedRun{Spec: spec, Atoms: serverapi.ApplicationAttachmentAtoms(lookup.Input)}
 	if paWaitFixture() {
 		paWaitSpec(&prepared.Spec, lookup)
-		prepared.Atoms = serverapi.ApplicationAttachmentAtoms(lookup.Input)
 	}
 	return prepared, nil
+}
+
+func (s replayPublicServer) ApplicationAtoms(ctx context.Context, lookup serverapi.Lookup, run string) ([]serverapi.Atom, error) {
+	if s.application == nil {
+		return nil, nil
+	}
+	return s.application.ApplicationAtoms(ctx, lookup, run)
+}
+
+func (s replayPublicServer) SessionMaintenance(ctx context.Context, input, output any) error {
+	return s.maintenance.SessionMaintenance(ctx, input, output)
 }
 
 type replayPublicModel struct {
@@ -82,16 +103,23 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 		t.Skip("public replay process fixture")
 	}
 	dsn, err := dbconfig.SQLiteDSN(filepath.Join(workspace, ".sessions.db"))
+	pg := os.Getenv("BLADE_TEST_POSTGRES_URL") != ""
+	databaseDriver, readDriver := "sqlite", sessions.SQLite
+	if pg {
+		dsn = os.Getenv("BLADE_TEST_POSTGRES_URL")
+		databaseDriver = "pgx"
+		readDriver = sessions.PostgreSQL
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open(databaseDriver, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	c := NewRunnerConsumer(db, workspace, false)
+	c := WithRunnerQueueSettlement(NewRunnerConsumer(db, workspace, pg))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err = c.EnsureSchema(ctx); err != nil {
@@ -118,11 +146,17 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	redisAddress := os.Getenv("BLADE_REPLAY_REDIS_ADDR")
-	if redisAddress == "" {
-		redisAddress = miniredis.RunT(t).Addr()
+	redisEndpoint := os.Getenv("BLADE_TEST_REDIS_URL")
+	var redisOptions *redis.Options
+	if redisEndpoint == "" {
+		mini := miniredis.RunT(t)
+		redisEndpoint = "redis://" + mini.Addr()
 	}
-	redisClient := redis.NewClient(&redis.Options{Addr: redisAddress})
+	redisOptions, err = redis.ParseURL(redisEndpoint)
+	if err != nil {
+		t.Fatal("invalid isolated test Redis URL")
+	}
+	redisClient := redis.NewClient(redisOptions)
 	defer redisClient.Close()
 	queue := runner.Redis{Client: redisClient}
 	if err = queue.Init(ctx); err != nil {
@@ -133,12 +167,6 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	maintenance := retainedRunnerMaintenance{Fallback: pythonURL, Key: key}
 	RegisterRunnerHistoryHandlers(mux, writes, c, maintenance)
 	RegisterRunnerReplayHandlers(mux, writes, maintenance, c)
-	if os.Getenv("BLADE_TOPOLOGY_WORKERS") == "" {
-		registerRunnerStateHandler(mux, workspace, testRootMetadataReader(workspace), db, false)
-		(&chatRuntime{business: queueBusiness{store: chatqueue.Store{DB: db}, workspace: workspace, control: func(ctx context.Context, sid string) (runnerControlState, error) {
-			return readRunnerControlState(ctx, workspace, testRootMetadataReader(workspace), db, false, runnerStateRequest{SessionID: sid})
-		}}, queue: queue}).registerInternal(mux)
-	}
 	api := httptest.NewServer(runnerServiceAuth(key, mux))
 	defer api.Close()
 	var modelCalls atomic.Int32
@@ -169,14 +197,21 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	defer releaseModel()
 	engine := loop.Engine{NewTools: func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (loop.Tool, error) {
 		return replayPublicTools{}, nil
-	}, Redis: queue, Workspace: workspace, RunnerID: "fixture", ServiceKey: key, UserLimit: 2, Model: replayPublicModel{calls: &modelCalls, wait: waitModel}, Server: replayPublicServer{}}
+	}, Redis: queue, Workspace: workspace, RunnerID: "fixture", ServiceKey: key, UserLimit: 2, Model: replayPublicModel{calls: &modelCalls, wait: waitModel}, Server: replayPublicServer{maintenance: maintenance}}
 	public := http.NewServeMux()
 	var paRPC *apprpc.Gateway
 	if paWaitFixture() {
-		paRPC = configurePAWait(t, ctx, db, workspace, &redis.Options{Addr: redisAddress}, public, &engine)
+		application, err := serverapi.NewGateway(api.URL, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine.Server = replayPublicServer{application: application, maintenance: maintenance}
+		paRPC = configurePAWait(t, ctx, db, workspace, redisOptions, public, &engine, pg)
+		registerRunnerApplicationContext(mux, &sessionmcp.Store{DB: db, Postgres: pg, Workspace: workspace}, paRPC)
 		mux.Handle("/api/internal/session-mcp/", sessionmcp.DiscoveryHandler(appToolConnector(paRPC, sessionmcp.HTTPConnector)))
 		configurePALatency(t, public, &engine, pythonURL, key, db)
 	}
+
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -201,17 +236,17 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	if raw := os.Getenv("BLADE_TOPOLOGY_WORKERS"); raw != "" {
 		workers = strings.Split(raw, ",")
 	}
-	gateway, err := socketiogateway.New(ctx, &redis.Options{Addr: redisAddress}, workers, key, func(context.Context, *http.Request) (socketiogateway.Identity, error) {
+	gateway, err := socketiogateway.New(ctx, redisOptions, workers, key, func(context.Context, *http.Request) (socketiogateway.Identity, error) {
 		return socketiogateway.Identity{UserID: "u", Token: "fixture"}, nil
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	gateway.ConfigureSession(func(id string) runnerstream.Source {
-		return &runnerStreamSource{reader: RunnerLogReader{Workspace: workspace, SessionID: id}, db: db}
-	}, runnerStreamAccess(sessions.NewReader(db, sessions.SQLite)), nil, &redis.Options{Addr: redisAddress})
+		return &runnerStreamSource{reader: RunnerLogReader{Workspace: workspace, SessionID: id}, db: db, postgres: pg}
+	}, runnerStreamAccess(sessions.NewReader(db, readDriver)), nil, redisOptions)
 	defer gateway.Close()
-	if os.Getenv("BLADE_TOPOLOGY_WORKERS") != "" {
+	{
 		query, e := serverapi.NewPool(workers, key)
 		if e != nil {
 			t.Fatal(e)
@@ -228,8 +263,11 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 			}
 			return value.(sessions.History), nil
 		}
-		business := queueBusiness{store: chatqueue.Store{DB: db}, workspace: workspace, access: runnerStreamAccess(sessions.NewReader(db, sessions.SQLite)), broadcast: gateway.EmitRoom, reconcile: c.Consume, control: func(ctx context.Context, sid string) (runnerControlState, error) {
-			return readRunnerControlState(ctx, workspace, readRoot, db, false, runnerStateRequest{SessionID: sid})
+		business := queueBusiness{replay: maintenance.SessionMaintenance, command: func(ctx context.Context, sid string, command runner.Command) error {
+			_, err := queue.SendCommand(ctx, sid, command)
+			return err
+		}, store: chatqueue.Store{DB: db, Postgres: pg}, workspace: workspace, access: runnerStreamAccess(sessions.NewReader(db, readDriver)), broadcast: gateway.EmitRoom, reconcile: c.Consume, control: func(ctx context.Context, sid string) (runnerControlState, error) {
+			return readRunnerControlState(ctx, workspace, readRoot, db, pg, runnerStateRequest{SessionID: sid})
 		}}
 		if os.Getenv("BLADE_PA_LATENCY_FIXTURE") == "1" {
 			business.notify = func(ctx context.Context, sid string) error {
@@ -240,13 +278,13 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 				return err
 			}
 			business.controlHistory = func(ctx context.Context, sid string, history sessions.History) (runnerControlState, error) {
-				return readRunnerControlState(ctx, workspace, func(context.Context, string) (sessions.History, error) { return history, nil }, db, false, runnerStateRequest{SessionID: sid})
+				return readRunnerControlState(ctx, workspace, func(context.Context, string) (sessions.History, error) { return history, nil }, db, pg, runnerStateRequest{SessionID: sid})
 			}
 		}
 		runtime := &chatRuntime{business: business, queue: queue, key: key, prepare: query.PrepareChatInput, history: readRoot}
 		// Match server.go: state/subscribe and chat control use this same
 		// actor-owned root reader, not a second full-file fixture loader.
-		registerRunnerStateHandler(mux, workspace, readRoot, db, false)
+		registerRunnerStateHandler(mux, workspace, readRoot, db, pg)
 		runtime.registerInternal(mux)
 		handlers := runtime.handlers()
 		for event, handler := range business.handlers() {
@@ -281,7 +319,7 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	}
 	public.HandleFunc("POST /fixture/pause", func(w http.ResponseWriter, r *http.Request) {
 		reason := "fixture-paused"
-		snapshot, err := (chatqueue.Store{DB: db}).Pause(r.Context(), r.URL.Query().Get("session_id"), true, &reason, false)
+		snapshot, err := (chatqueue.Store{DB: db, Postgres: pg}).Pause(r.Context(), r.URL.Query().Get("session_id"), true, &reason, false)
 		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
@@ -315,7 +353,7 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	public.HandleFunc("GET /api/sessions/{session_id}", func(w http.ResponseWriter, r *http.Request) {
-		row, err := sessions.NewReader(db, sessions.SQLite).Get(r.Context(), r.PathValue("session_id"))
+		row, err := sessions.NewReader(db, readDriver).Get(r.Context(), r.PathValue("session_id"))
 		if err != nil || row == nil {
 			http.Error(w, "missing", 404)
 			return
@@ -365,7 +403,7 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	})
 	transport := httptest.NewServer(latencyHTTPHandler(public))
 	defer transport.Close()
-	data, _ := json.Marshal(map[string]string{"url": api.URL, "redis": redisAddress, "socket": transport.URL})
+	data, _ := json.Marshal(map[string]string{"url": api.URL, "redis": redisEndpoint, "socket": transport.URL})
 	if err = os.WriteFile(ready, data, 0600); err != nil {
 		t.Fatal(err)
 	}

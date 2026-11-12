@@ -152,7 +152,7 @@ describe("host command transport", () => {
     const transport = vi.fn(async () => ack)
     const client = new BladeClient({ baseUrl: "http://example.test", commandTransport: transport })
     const socket = vi.spyOn(client, "socket")
-    for (const event of ["chat:send", "chat:append", "chat:queue:resume"]) {
+    for (const event of ["chat:append", "chat:append", "chat:queue:resume"]) {
       await expect(client.requestCommand(event, { session_id: "s" }, 100)).resolves.toBe(ack)
       expect(transport).toHaveBeenLastCalledWith(event, { session_id: "s" }, expect.any(Function))
     }
@@ -162,7 +162,7 @@ describe("host command transport", () => {
   it("propagates takeover rejection instead of falling back to the socket", async () => {
     const client = new BladeClient({ baseUrl: "http://example.test", commandTransport: async () => { throw new Error("paused") } })
     const socket = vi.spyOn(client, "socket")
-    await expect(client.requestCommand("chat:send", {}, 100)).rejects.toThrow("paused")
+    await expect(client.requestCommand("chat:append", {}, 100)).rejects.toThrow("paused")
     expect(socket).not.toHaveBeenCalled()
   })
 })
@@ -191,8 +191,8 @@ it("匿名客户端只携带会话凭证，不继承账号令牌或尝试刷新�
   await expect(anonymous.sessions.getSession(id)).rejects.toThrow()
   expect(fetchImpl).toHaveBeenCalledTimes(1)
   expect(authenticated.token).toBe("creator-pat")
-  await anonymous.requestCommand("chat:send", { session_id: id, message: "hello" }, 10)
-  expect(commandTransport).toHaveBeenCalledWith("chat:send", { session_id: id, message: "hello" }, expect.any(Function), { anonymousSessionId: id })
+  await anonymous.requestCommand("chat:append", { session_id: id, message: "hello" }, 10)
+  expect(commandTransport).toHaveBeenCalledWith("chat:append", { session_id: id, message: "hello" }, expect.any(Function), { anonymousSessionId: id })
 })
 
 

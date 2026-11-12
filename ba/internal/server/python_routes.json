@@ -5969,56 +5969,6 @@
     ]
    }
   },
-  "/api/browser-extension/sessions/{session_id}/send": {
-   "post": {
-    "operationId": "send_extension_chat_api_browser_extension_sessions__session_id__send_post",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "session_id",
-      "required": true,
-      "schema": {
-       "title": "Session Id",
-       "type": "string"
-      }
-     }
-    ],
-    "requestBody": {
-     "content": {
-      "application/json": {
-       "schema": {
-        "$ref": "#/components/schemas/ExtensionChatSendRequest"
-       }
-      }
-     },
-     "required": true
-    },
-    "responses": {
-     "200": {
-      "content": {
-       "application/json": {
-        "schema": {}
-       }
-      },
-      "description": "Successful Response"
-     },
-     "422": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/HTTPValidationError"
-        }
-       }
-      },
-      "description": "Validation Error"
-     }
-    },
-    "summary": "Send Extension Chat",
-    "tags": [
-     "browser-extension-chat"
-    ]
-   }
-  },
   "/api/browser-extension/sessions/{session_id}/stop": {
    "post": {
     "operationId": "stop_extension_chat_api_browser_extension_sessions__session_id__stop_post",
@@ -25085,9 +25035,6 @@
   "/api/browser-extension/sessions": [
    "GET"
   ],
-  "/api/browser-extension/sessions/{session_id}/send": [
-   "POST"
-  ],
   "/api/browser-extension/sessions/{session_id}/stop": [
    "POST"
   ],
@@ -29509,91 +29456,6 @@
     "cwd"
    ],
    "title": "ExecResponse",
-   "type": "object"
-  },
-  "ExtensionChatSendRequest": {
-   "properties": {
-    "askuser_answer": {
-     "anyOf": [
-      {
-       "additionalProperties": true,
-       "type": "object"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "title": "Askuser Answer"
-    },
-    "browser_safety_context": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "title": "Browser Safety Context"
-    },
-    "message": {
-     "title": "Message"
-    },
-    "mode": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": "executing",
-     "title": "Mode"
-    },
-    "model": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "title": "Model"
-    },
-    "received_at": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "title": "Received At"
-    },
-    "resume_browser": {
-     "default": false,
-     "title": "Resume Browser",
-     "type": "boolean"
-    },
-    "time_zone": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "title": "Time Zone"
-    }
-   },
-   "required": [
-    "message"
-   ],
-   "title": "ExtensionChatSendRequest",
    "type": "object"
   },
   "FrontendTelemetryPayload": {

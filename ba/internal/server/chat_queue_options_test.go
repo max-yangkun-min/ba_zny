@@ -25,7 +25,7 @@ func TestPreparedOptionsMatchPythonWireContract(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
-			got, err := normalizePreparedOptions(c.Input)
+			got, err := normalizeSendOptions(c.Input)
 			if (err == nil) != c.Valid {
 				t.Fatalf("valid=%v error=%v input=%s", c.Valid, err, c.Input)
 			}
@@ -64,7 +64,7 @@ func TestPreparedAttachmentBudgetCountsUTF8WithoutChangingLiteralEscapes(t *test
 				attachments = append(attachments, map[string]any{"id": strconv.Itoa(n), "label": "L", "content": c.content})
 			}
 			raw, _ := json.Marshal(map[string]any{"context_attachments": attachments})
-			_, err := normalizePreparedOptions(raw)
+			_, err := normalizeSendOptions(raw)
 			if (err == nil) != c.valid {
 				t.Fatalf("valid=%v error=%v", c.valid, err)
 			}
@@ -74,11 +74,11 @@ func TestPreparedAttachmentBudgetCountsUTF8WithoutChangingLiteralEscapes(t *test
 
 func TestTextContextPreparedOptionsPreserveProjectionFormat(t *testing.T) {
 	raw := json.RawMessage(`{"context_attachments":[{"id":"directory","label":"目录","content":"# 目录","update_format":"diff"}]}`)
-	got, err := normalizePreparedOptions(raw)
+	got, err := normalizeSendOptions(raw)
 	if err != nil || !strings.Contains(string(got), `"update_format":"diff"`) {
 		t.Fatalf("text context lost: %s %v", got, err)
 	}
-	_, err = normalizePreparedOptions(json.RawMessage(`{"context_attachments":[{"id":"directory","label":"目录","content":"text","update_format":"invalid"}]}`))
+	_, err = normalizeSendOptions(json.RawMessage(`{"context_attachments":[{"id":"directory","label":"目录","content":"text","update_format":"invalid"}]}`))
 	if err == nil {
 		t.Fatal("invalid projection format accepted")
 	}
@@ -86,12 +86,12 @@ func TestTextContextPreparedOptionsPreserveProjectionFormat(t *testing.T) {
 
 func TestPreparedHeadlessInput(t *testing.T) {
 	for _, raw := range []string{`{"headless":true,"queue_when_running":false}`, `{"headless":false}`} {
-		got, err := normalizePreparedOptions(json.RawMessage(raw))
+		got, err := normalizeSendOptions(json.RawMessage(raw))
 		if err != nil || !strings.Contains(string(got), `"headless":`) {
 			t.Fatalf("headless option lost: %s %v", got, err)
 		}
 	}
-	if _, err := normalizePreparedOptions(json.RawMessage(`{"headless":"true"}`)); err == nil {
+	if _, err := normalizeSendOptions(json.RawMessage(`{"headless":"true"}`)); err == nil {
 		t.Fatal("non-boolean headless accepted")
 	}
 }
@@ -108,7 +108,7 @@ func TestPreparedContextRevocation(t *testing.T) {
 		{`{"id":"board","label":"Board","content":""}`, false},
 		{`{"id":"board","label":"Board","action":"remove"}`, false},
 	} {
-		_, err := normalizePreparedOptions(json.RawMessage(`{"context_attachments":[` + tc.content + `]}`))
+		_, err := normalizeSendOptions(json.RawMessage(`{"context_attachments":[` + tc.content + `]}`))
 		if (err == nil) != tc.valid {
 			t.Fatalf("%s: valid=%v err=%v", tc.content, tc.valid, err)
 		}

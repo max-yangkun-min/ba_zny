@@ -392,7 +392,7 @@ func plainChatInput(payload map[string]json.RawMessage) (string, bool) {
 		}
 	}
 	rawOptions, _ := json.Marshal(options)
-	if _, err := normalizePreparedOptions(rawOptions); err != nil {
+	if _, err := normalizeSendOptions(rawOptions); err != nil {
 		return "", false
 	}
 	if value, ok := payload["compaction_ratio"]; ok && string(value) != "null" {

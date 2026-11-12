@@ -1,3 +1,10 @@
+/** Execution-time read from an already authorized session MCP source. */
+export interface ContextSource {
+  source: string
+  /** Frozen object/selection identity; never a fetched snapshot. */
+  arguments?: Record<string, unknown>
+}
+
 /** Frozen application data belonging to one message. The server does not interpret business types. */
 export interface ContextAttachment {
   id: string

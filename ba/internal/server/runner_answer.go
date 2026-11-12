@@ -38,8 +38,9 @@ func SubmitRunnerAnswer(ctx context.Context, workspace string, queue runner.Redi
 // AnswerReceptionMeta carries the frozen client/server reception timestamp and
 // timezone to persist alongside a durable ask_user_answer record.
 type AnswerReceptionMeta struct {
-	ReceivedAt string
-	TimeZone   string
+	ClientRequestID string
+	ReceivedAt      string
+	TimeZone        string
 }
 
 // PreparedRunnerAnswer is the immutable receipt of the answer append. The
@@ -87,6 +88,14 @@ func PrepareRunnerAnswerWithMeta(ctx context.Context, workspace string, queue ru
 		var recorded map[string]any
 		_ = json.Unmarshal(entry.Extra["data"], &recorded)
 		if recorded["tool_call_id"] == toolCallID {
+			if meta.ClientRequestID != "" {
+				var priorRequest string
+				_ = json.Unmarshal(entry.Extra["client_request_id"], &priorRequest)
+				if priorRequest != meta.ClientRequestID {
+					writer.Close()
+					return PreparedRunnerAnswer{}, ErrNoPendingQuestion
+				}
+			}
 			var savedRunID string
 			_ = json.Unmarshal(entry.Extra["run_id"], &savedRunID)
 			if savedRunID != "" {
@@ -149,6 +158,9 @@ func PrepareRunnerAnswerWithMeta(ctx context.Context, workspace string, queue ru
 		savedReceivedAt = strings.TrimSpace(meta.ReceivedAt)
 		savedTimeZone = strings.TrimSpace(meta.TimeZone)
 		extra := map[string]json.RawMessage{"data": data, "run_id": mustJSON(runID)}
+		if meta.ClientRequestID != "" {
+			extra["client_request_id"] = mustJSON(meta.ClientRequestID)
+		}
 		if resumeOnRestart != nil {
 			extra["resume_on_restart"], _ = json.Marshal(*resumeOnRestart)
 		}
@@ -254,7 +266,7 @@ func RecoverRunnerAnswer(ctx context.Context, workspace string, queue runner.Red
 		_ = json.Unmarshal(entry.Extra["time_zone"], &timeZone)
 		if _, err := queue.SubmitRun(ctx, runner.RunRequest{SessionID: sessionID, UserID: userID, RunID: runID,
 			ExpectedAdmissionLogSeq: &entry.LogSeq,
-			Kind: "start", Input: &runner.ChatInput{
+			Kind:                    "start", Input: &runner.ChatInput{
 				Message: message, BranchTip: entry.ID, StartReason: "ask-user-resume",
 				ReceivedAt: receivedAt, TimeZone: timeZone,
 			}}); err != nil {

@@ -159,25 +159,25 @@ test('用户输入直接 steer 已知或无账本后台执行，旧回执和运�
       if (!tracked) s.finish(a.commandId);
       const executionId = tracked ? a.executionId : 'background-run';
       const receipt = s.store.command('alice', s.main.id, 'result', { activityId: a.activityId, content: '旧任务结果', prepared: { requestId: 'old-receipt' } });
-      s.store.run("UPDATE commands SET status='uncertain' WHERE id=?", receipt);
+      s.store.run("UPDATE commands SET status='pending' WHERE id=?", receipt);
       const messageId = crypto.randomUUID();
       await createRouter(s.engine).createCaller({ owner: 'alice', engine: s.engine }).send({ requestId: messageId, content: '新要求', attachments: [] });
       const state = { isStreaming: true, status: 'running', messages: [], askAnswers: {}, queue: { items: [] }, lastRun: null };
       const sent: string[] = [];
       const session = {
         sessionId: 'main-ba', getState: () => state,
-        prepareSend: (content: string, options: Record<string, unknown>) => { assert.equal(options.queueWhenRunning, false); return { sessionId: 'main-ba', requestId: 'new-request', content, options }; },
         getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId }),
         stop: async () => { assert.fail('用户 steer 不应先 stop'); },
-        sendPrepared: async (request: { requestId: string }) => { sent.push(request.requestId); return { status: 'accepted', queueStatus: 'consumed', executionId }; },
+        send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const request = { sessionId: 'main-ba', requestId, content, options: intent };  sent.push(request.requestId); return { status: 'accepted', queueStatus: 'consumed', executionId };  },
       };
-      s.engine.blade.ensureConfiguration = async () => { assert.fail('正在运行的冻结配置可以直接接收 steer'); };
-      s.engine.blade.client = () => ({ sessions: { getRunResult: async () => { assert.deepEqual(sent, ['new-request'], '不能先等旧账本再发送'); return null; } } }) as any;
+      s.engine.blade.ensureConfiguration = async () => true;
+      s.engine.blade.client = () => ({ sessions: { getRunResult: async () => { assert.equal(sent.length,2,'旧发件箱和新输入均交BA，不由账本扣留'); return null; } } }) as any;
       s.engine.blade.connect = async () => session as unknown as AgentSession;
+      (s.engine as any).readRequestEvidence=async(_owner:string,_sid:string,requestId:string)=>requestId==='old-receipt'?{status:'not_found'}:{status:'consumed',executionId};
       await (s.engine as any).process(s.store.conversation(s.main.id));
-      assert.deepEqual(sent, ['new-request']);
+      const newCommand=s.store.get<{id:string}>("SELECT id FROM commands WHERE json_extract(payload,'$.messageId')=?",messageId)!.id;assert.deepEqual(sent,['old-receipt',newCommand]);
       assert.equal(s.store.message('alice', messageId)!.delivery, 'sent');
-      assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', receipt)!.status, 'uncertain');
+      assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', receipt)!.status, 'sent');
       if (tracked) assert.equal(s.store.ledger.run(a.commandId)!.status, 'steered');
     } finally { s.close(); }
   }
@@ -248,8 +248,8 @@ test('被中断的旧回执保留待收尾且不改变原活动', async () => {
     s.engine.blade.client = () => ({ sessions: { getRunResult: async () => ({ kind: 'run_end', run_id: 'reply-run', status: 'interrupted', output: '' }) }, json: async () => [] }) as any;
     await (s.engine as any).settleLedger(s.store.conversation(s.main.id), { getState: () => ({ status: 'completed', isStreaming: false }), getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: 'reply-run' }) });
     const retried = s.store.all<{ payload: string }>("SELECT payload FROM commands WHERE kind='result' AND status='pending'");
-    assert.equal(retried.length, 1); assert.equal(JSON.parse(retried[0].payload).activityId, a.activityId);
-    assert.equal(s.store.ledger.activity('alice', a.activityId)!.status, 'running');
+    assert.equal(retried.length, 0); assert.equal(JSON.parse(s.store.get<{payload:string}>('SELECT payload FROM commands WHERE id=?',reply)!.payload).activityId,a.activityId);
+    assert.equal(s.store.get<{n:number}>("SELECT count(*) n FROM commands WHERE kind='result'")!.n,1);
   } finally { s.close(); }
 });
 
@@ -355,7 +355,7 @@ test('追加执行 ACK 早于新快照时不释放工具来源，持久化终止
     const command = s.store.get<{ id: string }>('SELECT id FROM commands WHERE conversation_id=?', worker.id)!;
     s.store.run("UPDATE commands SET status='sent' WHERE id=?", command.id);
     let released = 0;
-    const session = { getState: () => ({ isStreaming: false, status: 'completed', queue: { items: [] } }), dispose: () => { released++; } };
+    const session = { sessionId: 'main-ba', getState: () => ({ isStreaming: false, status: 'completed', queue: { items: [] } }), dispose: () => { released++; } };
     await (s.engine as any).reconcile(worker, session);
     assert.equal(released, 0, '旧 completed 快照不能关闭新执行需要的来源');
     s.finish(command.id, 'completed', '', { result: '已完成', err_msg: '' });
@@ -373,9 +373,9 @@ test('停止 worker 等待真实终止记录，保留已执行步骤后再释放
     const command = s.store.get<{ id: string; payload: string }>('SELECT id,payload FROM commands WHERE conversation_id=?', worker.id)!;
     s.store.run("UPDATE commands SET status='sent',payload=? WHERE id=?", JSON.stringify({ ...JSON.parse(command.payload), prepared: { requestId: 'worker-request' } }), command.id);
     let ended = false, released = 0;
-    const session = { getState: () => ({ isStreaming: !ended, status: ended ? 'interrupted' : 'running', queue: { items: [] } }), stop: async () => ({ status: 'stopping' }), getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: 'worker-run' }), dispose: () => { released++; } };
+    const session = { sessionId: 'main-ba', getState: () => ({ isStreaming: !ended, status: ended ? 'interrupted' : 'running', queue: { items: [] } }), stop: async () => ({ status: 'stopping' }), getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: 'worker-run' }), dispose: () => { released++; } };
     s.engine.blade.connect = async () => session as unknown as AgentSession;
-    s.engine.blade.client = () => ({ sessions: { getRunResult: async () => ended ? { kind: 'run_end', run_id: 'worker-run', status: 'interrupted' } : null }, json: async () => ended ? [{ kind: 'message', input_run_id: 'worker-run', message: { role: 'assistant', tool_calls: [{ id: 'checked-source', function: { arguments: '{"description":"核查官方来源"}' } }] } }] : [] }) as any;
+    s.engine.blade.client = () => ({ sessions: { getRunResult: async () => ended ? { kind: 'run_end', run_id: 'worker-run', status: 'interrupted' } : null }, json: async () => [{kind:'message',client_request_id:'worker-request',input_run_id:'worker-run',message:{role:'user'}}, ...(ended ? [{ kind: 'message', input_run_id: 'worker-run', message: { role: 'assistant', tool_calls: [{ id: 'checked-source', function: { arguments: '{"description":"核查官方来源"}' } }] } }] : [])] }) as any;
     s.engine.delegation.stop('alice', task.id);
     await (s.engine as any).process(s.store.conversation(worker.id));
     assert.equal(s.store.task('alice', task.id)!.status, 'stopping'); assert.equal(released, 0);
@@ -405,7 +405,7 @@ test('消息接口不含 run_end，持久结果仍能在重启及新执行期间
         } },
         json: async () => [{ kind: 'message', input_run_id: a.executionId, input_request_id: a.requestId, message: { role: 'assistant', tool_calls: [{ id: 'tool', function: { arguments: '{"description":"核查资料"}' } }] } }],
       }) as any;
-      const session = { getState: () => ({ status: 'running', isStreaming: true }), getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: a.executionId }) };
+      const session = { sessionId: 'main-ba', getState: () => ({ status: 'running', isStreaming: true }), getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: a.executionId }) };
       const settle = () => (engine as any).settleLedger(reopened.conversation(s.main.id), session);
       await settle();
       assert.equal(reopened.ledger.activity('alice', a.activityId)!.status, 'running', '未收到持久结果不得提前完成');
@@ -436,7 +436,7 @@ test('已绑定执行在连接失败或压缩期间仍按持久终态结算，�
       s.engine.blade.connect = async () => {
         if (connection === 'disconnected') throw new Error('会话连接超时');
         return {
-          getState: () => ({ status: 'completed', isStreaming: false, activeCompaction: { status: 'streaming' } }),
+          sessionId:'main-ba',send:async()=>({status:'accepted'}),getState: () => ({ status: 'completed', isStreaming: false, activeCompaction: { status: 'streaming' },messages:[],askAnswers:{},queue:{items:[]} }),
           getDelivery: () => { throw new Error('已有执行身份不应再依赖投递回执'); },
         } as unknown as AgentSession;
       };
@@ -508,15 +508,14 @@ test('重启后 sent/pending 丢失回执不再永久挡住后台队列，重试
     const sent: typeof prepared[] = [];
     const state = { isStreaming: false, status: 'completed', messages: [], askAnswers: {}, queue: { items: [], paused: false } };
     const session = {
-      getState: () => state,
+      sessionId: 'main-ba', getState: () => state,
       getDelivery: async (requestId: string) => history.some(entry => entry.client_request_id === requestId)
         ? { status: 'accepted', queueStatus: 'consumed', executionId: `run-${requestId}` } : { status: 'not_found' },
-      prepareSend: (content: string, options: typeof prepared.options) => ({ sessionId: 'main-ba', requestId: 'later-request', content, options }),
-      sendPrepared: async (request: typeof prepared) => {
+      send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const request = { sessionId: 'main-ba', requestId, content, options: intent };
         sent.push(request);
         history.push({ kind: 'message', client_request_id: request.requestId, input_run_id: `run-${request.requestId}`, message: { role: 'user' } });
         return { status: 'accepted', queueStatus: 'consumed', executionId: `run-${request.requestId}` };
-      },
+       },
     };
     engine.blade.connect = async () => session as unknown as AgentSession;
     engine.blade.ensureConfiguration = async () => true;
@@ -527,14 +526,13 @@ test('重启后 sent/pending 丢失回执不再永久挡住后台队列，重试
     }) as unknown as BladeClient;
     const process = () => (engine as unknown as { process(conversation: ConversationRow): Promise<void> }).process(store.conversation(main.id)!);
     await process();
-    assert.equal(sent.length, 0, '核对历史的本轮只恢复原请求状态');
-    assert.equal(store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', original)!.status, 'uncertain');
+    assert.equal(sent.length, 1, '已sent原输入的业务归属未结算，也不阻挡后续输入投递');
+    assert.equal(store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', original)!.status, 'sent');
+    assert.equal(sent[0].requestId,later);
+    assert.deepEqual(JSON.parse(store.get<{payload:string}>('SELECT payload FROM commands WHERE id=?',original)!.payload).prepared,prepared);
     await process();
-    assert.deepEqual(sent, [prepared], '不重建 request、content 或 options');
-    await process();
-    await process();
-    assert.deepEqual(sent.map(request => request.requestId), ['original-request', 'later-request']);
-    assert.equal(store.ledger.run(original)!.status, 'completed');
+    assert.equal(sent.length,1,'已接收输入不会由本地账本状态触发重复提交');
+    assert.equal(store.ledger.run(original)!.status, 'pending');
     assert.equal(store.ledger.run(original)!.activity_id, activityId);
     assert.equal(store.ledger.run(later)!.status, 'completed');
     assert.equal(store.get<{ n: number }>('SELECT count(*) n FROM commands')!.n, 2);
@@ -563,11 +561,11 @@ test('回执缺失先按精确请求核对历史；已消费、未知回执和�
       const session = { getDelivery: async () => ({ status: evidence === 'unknown' ? 'unknown' : 'not_found' }) };
       const settle = () => (s.engine as unknown as { settleLedger(conversation: ConversationRow, session: unknown): Promise<void> }).settleLedger(s.store.conversation(s.main.id)!, session);
       await settle();
-      if (evidence === 'history-failed') assert.match(s.store.get<{ error: string }>('SELECT error FROM commands WHERE id=?', command)!.error, /历史暂不可用/);
+      if (evidence === 'history-failed') assert.ok(JSON.stringify(s.store.debugEntries('alice',s.main.id)).includes('历史暂不可用'));
       const run = s.store.ledger.run(command)!;
       assert.equal(run.status, evidence === 'consumed' ? 'completed' : 'pending');
       assert.equal(run.execution_id, evidence === 'consumed' ? 'original-run' : null);
-      assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)!.status, evidence === 'unconsumed' ? 'uncertain' : 'sent');
+      assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)!.status, 'sent');
       assert.deepEqual(runs, evidence === 'consumed' ? ['original-run'] : []);
       assert.deepEqual(JSON.parse(s.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', command)!.payload).prepared, prepared);
     } finally { s.close(); }
@@ -635,9 +633,10 @@ test('运行中追加 worker 要求直接 steer，旧 generation 结算不覆盖
   const original=s.store.get<{id:string}>('SELECT id FROM commands WHERE conversation_id=?',worker.id)!;s.store.ledger.prepare(original.id,'worker-original');s.store.ledger.bind(worker.id,'shared-worker-run','worker-original');s.store.run("UPDATE commands SET status='sent',payload=json_set(payload,'$.prepared',json(?)) WHERE id=?",JSON.stringify({requestId:'worker-original'}),original.id);
   s.store.ledger.source.run(s.input('保留资料修改布局'),()=>s.engine.delegation.append('alice',task.id,'保留资料修改布局'));
   const calls:string[]=[];const state={isStreaming:true,status:'running',messages:[],askAnswers:{},queue:{items:[]}};
-  const session={getState:()=>state,prepareSend:(content:string,options:Record<string,unknown>)=>{assert.equal(options.queueWhenRunning,false);return{sessionId:'worker-ba',requestId:'worker-appended',content,options}},getDelivery:async()=>({status:'accepted',queueStatus:'consumed',executionId:'shared-worker-run'}),sendPrepared:async(request:{requestId:string})=>{calls.push(request.requestId);return{status:'accepted',queueStatus:'consumed',executionId:'shared-worker-run'}}};
-  s.engine.blade.connect=async()=>session as unknown as AgentSession;s.engine.blade.ensureConfiguration=async()=>assert.fail('运行中的追加直接进入原执行');s.engine.blade.client=()=>({sessions:{getRunResult:async()=>null}})as any;
-  await (s.engine as any).process(s.store.conversation(worker.id));assert.deepEqual(calls,['worker-appended']);assert.equal(s.store.ledger.run(original.id)!.status,'steered');
+  const session={getState:()=>state,getDelivery:async()=>({status:'accepted',queueStatus:'consumed',executionId:'shared-worker-run'}),send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const request = { sessionId: 'main-ba', requestId, content, options: intent }; calls.push(request.requestId);return{status:'accepted',queueStatus:'consumed',executionId:'shared-worker-run'} }};
+  s.engine.blade.connect=async()=>session as unknown as AgentSession;s.engine.blade.ensureConfiguration=async()=>true;s.engine.blade.client=()=>({sessions:{getRunResult:async()=>null}})as any;
+  const appended=s.store.get<{id:string}>('SELECT id FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1',worker.id)!.id;(s.engine as any).readRequestEvidence=async()=>({status:'consumed',executionId:'shared-worker-run'});
+  await (s.engine as any).process(s.store.conversation(worker.id));assert.deepEqual(calls,[appended]);assert.equal(s.store.ledger.run(original.id)!.status,'steered');
   const next=s.store.get<{id:string}>('SELECT id FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1',worker.id)!;
   const end:LedgerEntry[]=[{kind:'run_end',run_id:'shared-worker-run',status:'completed',structured_result:{result:'保留资料的新布局',err_msg:''}}];s.store.ledger.finish(original.id,'shared-worker-run',end);await s.reconcile(worker,state);assert.equal(s.store.task('alice',task.id)!.status,'running');
   const oldReceipt=JSON.parse(s.store.get<{payload:string}>("SELECT payload FROM commands WHERE kind='result' ORDER BY rowid DESC LIMIT 1")!.payload).contextAttachments[0];
@@ -699,7 +698,7 @@ test('原生等待已落库后周期对账不重复拉历史或发事件，恢�
     }) as unknown as BladeClient;
 
     const session = {
-      getState: () => ({ status: runStatus, isStreaming: false }),
+      sessionId: 'main-ba', getState: () => ({ status: runStatus, isStreaming: false }),
       getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId }),
     };
     const settle = () => (engine as unknown as { settleLedger(c: ConversationRow, s: unknown): Promise<void> }).settleLedger(store.conversation(main.id)!, session);
@@ -744,7 +743,7 @@ test('停止含 steered 执行的 worker 会收敛账本并移出调度，历史
     assert.equal(s.store.ledger.run(first.id)!.status, 'steered');
 
     const session = {
-      getState: () => ({ isStreaming: false, status: 'interrupted', queue: { items: [] } }),
+      sessionId: 'main-ba', getState: () => ({ isStreaming: false, status: 'interrupted', queue: { items: [] } }),
       stop: async () => ({ status: 'stopped' }),
       getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: 'shared-run' }),
       dispose: () => {},
@@ -792,41 +791,36 @@ test('主助手用户输入在原生等待与压缩期间可继续，旧回执�
   ]) {
     const s = setup(); try {
       const receipt = s.store.command('alice', s.main.id, 'result', { content: '旧回执', prepared: { requestId: 'old-receipt' } });
-      s.store.run("UPDATE commands SET status='uncertain' WHERE id=?", receipt);
+      s.store.run("UPDATE commands SET status='sent' WHERE id=?", receipt);
       const commandId = s.store.command('alice', s.main.id, 'user', { content: '汪从武说：hi', pushSource: '运维Agent' });
       const requests: unknown[] = [];
       let prepares = 0;
       const state = { ...blocked, messages: [], askAnswers: {}, queue: { items: [] } };
       const session = {
-        getState: () => state,
-        prepareSend: (content: string, options: object) => {
-          prepares++;
-          return { sessionId: 'main-ba', requestId: 'event-request', content, options };
-        },
+        sessionId: 'main-ba', getState: () => state,
         getDelivery: async () => ({ status: 'not_found' }),
-        sendPrepared: async (request: object) => {
+        send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const request = { sessionId: 'main-ba', requestId, content, options: intent };
           requests.push(request);
           return { status: requests.length === 1 ? 'unknown' : 'accepted', message: '接收结果未知' };
-        },
+         },
         stop: async () => assert.fail('事件不能停止正在等待原生回答的执行'),
       };
       s.engine.blade.connect = async () => session as unknown as AgentSession;
-      s.engine.blade.ensureConfiguration = async () => { assert.fail('缓存状态不应阻塞 steer'); };
+      s.engine.blade.ensureConfiguration = async () => true;
       const process = () => (s.engine as unknown as { process(conversation: ConversationRow): Promise<void> }).process(s.store.conversation(s.main.id)!);
       const boardGoal = s.engine.schedules.create('alice',{title:'说明会',instruction:'核对',cron:'0 9 * * *'});
       await assert.rejects(process(), /接收结果未知/);
       const frozen = JSON.parse(s.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', commandId)!.payload).prepared;
       assert.equal(frozen.options.queueWhenRunning, false);
-      const frozenBoard = frozen.options.contextAttachments.find((item:{id:string})=>item.id==='pa:current-matters').content;
+      assert.ok(frozen.options.contextSources.length);const sources=frozen.options.contextSources;
       s.engine.schedules.update('alice',boardGoal.id,{action:'stop'});
-      assert.notEqual(s.engine.schedules.context('alice').content,frozenBoard);
+      assert.deepEqual(frozen.options.contextSources,sources);
       s.engine.blade.client = (() => ({ json: async () => [] })) as unknown as typeof s.engine.blade.client;
-      s.engine.deliveries.retry(s.main.id);
       await process();
-      assert.equal(prepares, 1);
+      assert.equal(requests.length, 2);
       assert.deepEqual(requests, [frozen, frozen]);
       assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', commandId)!.status, 'sent');
-      assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', receipt)!.status, 'uncertain');
+      assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', receipt)!.status, 'sent');
     } finally { s.close(); }
   }
 });

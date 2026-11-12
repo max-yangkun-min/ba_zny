@@ -9,9 +9,9 @@ function fixture() {
     ensureConnected() {},
     emitEvent() {},
     emitWithAck: vi.fn(async (event: string, payload: Record<string, unknown>) => {
-      if (event === "chat:send") {
+      if (event === "chat:append") {
         requests.push(payload.client_request_id as string)
-        return { status: "accepted", chat_run_id: `run-${requests.length}` }
+        return { status: "ok", delivery: { status: "accepted", item_id: `item-${requests.length}`, execution_id: `run-${requests.length}` } }
       }
       if (event === "chat:stop") {
         if (++stops > 1) return { status: "idle" }
@@ -31,21 +31,25 @@ function fixture() {
 it("a settled replay stop only clears its matching pending send", async () => {
   const f = fixture()
   await f.session._bootstrap()
-  expect(await f.session.send("replay input")).toBe(true)
-  const stop = f.session.stop()
+  expect(await f.session.send("replay input")).toMatchObject({status:"accepted"})
+  f.session._handleChatStart()
+  const stop = f.session.stop("run-1")
   f.finishStop({ status: "stopped", cancelled_client_request_ids: [f.requests[0]] })
   await stop
+  // The BA stop ACK is not the durable execution terminal.
+  expect(f.session.getState().isStreaming).toBe(true)
+  f.session._handleChatEnd({status:"interrupted",chat_run_id:"run-1"})
   expect(f.session.getState().isStreaming).toBe(false)
-  expect(f.session.getState().turns).toHaveLength(0)
 })
 
 it("a delayed replay stop cannot clear the next accepted send", async () => {
   const f = fixture()
   await f.session._bootstrap()
-  expect(await f.session.send("first")).toBe(true)
-  const stop = f.session.stop()
+  expect(await f.session.send("first")).toMatchObject({status:"accepted"})
+  f.session._handleChatStart()
+  const stop = f.session.stop("run-1")
   f.session._handleChatEnd({ status: "interrupted", queued: true, cancelled_client_request_ids: [f.requests[0]] })
-  expect(await f.session.send("second")).toBe(true)
+  expect(await f.session.send("second")).toMatchObject({status:"accepted"})
   f.finishStop({ status: "stopped", cancelled_client_request_ids: [f.requests[0]] })
   await stop
   expect(f.session.getState().isStreaming).toBe(true)
@@ -54,8 +58,9 @@ it("a delayed replay stop cannot clear the next accepted send", async () => {
 it("an unconfirmed stop keeps the current loading state", async () => {
   const f = fixture()
   await f.session._bootstrap()
-  expect(await f.session.send("replay input")).toBe(true)
-  const stop = f.session.stop()
+  expect(await f.session.send("replay input")).toMatchObject({status:"accepted"})
+  f.session._handleChatStart()
+  const stop = f.session.stop("run-1")
   f.finishStop({ status: "stopping", cancelled_client_request_ids: [f.requests[0]] })
   await stop
   expect(f.session.getState().isStreaming).toBe(true)

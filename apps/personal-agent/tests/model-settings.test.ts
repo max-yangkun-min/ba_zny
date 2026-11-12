@@ -1,4 +1,3 @@
-import { interfaceContext } from '../server/interface-context.js';
 import test from 'node:test';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
@@ -106,9 +105,9 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
     let lost = false;
     s.engine.blade.connect = (async (id: string) => ({
       getState: () => ({ status: 'idle', isStreaming: false, queue: { items: [] }, messages: [] }),
-      prepareSend: (content: string, options: object) => ({ sessionId: id, requestId: crypto.randomUUID(), content, options }),
+      sessionId: id,
       getDelivery: async () => ({ status: 'not_found' }),
-      sendPrepared: async (request: any) => { requests.push(request); if (lost) throw new Error('回执丢失'); return { status: 'accepted', requestId: request.requestId }; },
+      send: async (content: string, options: any) => { const {signal:_,requestId,...intent}=options; const request = {sessionId:id, requestId,content,options:intent}; requests.push(request); if (lost) throw new Error('回执丢失'); return { status: 'accepted', requestId: request.requestId }; },
     })) as any;
     for (const owner of ['alice', 'bob']) {
       const main = s.store.main(owner);
@@ -118,13 +117,14 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
       s.engine.delegation.append(owner, task.id, '追加');
       for (const conversation of s.store.all<any>('SELECT * FROM conversations WHERE owner=?', owner)) await (s.engine as any).process(conversation);
     }
-    assert.equal(requests.length, 4);
+    assert.equal(requests.length, 8, '每个本地输入独立交BA，不因会话忙或旧账本扣留');
     for (const request of requests) {
-      const conversation=s.store.conversation(request.sessionId)!,{contextAttachments,receivedAt,timeZone,...options}=request.options;
+      const conversation=s.store.conversation(request.sessionId)!,{contextAttachments,contextSources,requestId,signal,receivedAt,timeZone,queuePriority,batchKey,releaseNativeWait,...options}=request.options;
       assert.ok(typeof receivedAt === 'string' && receivedAt.length > 0);
       assert.equal(timeZone, conversation.task_id ? 'UTC' : 'Asia/Shanghai');
-      assert.deepEqual(options,{...(conversation.task_id?{headless:true}:{}),mode:'executing',queueWhenRunning:false,model:'smart',thinkingOverride:true,reasoningLevel:'high'});
-      if(!conversation.task_id)for(const id of ['pa:user-memory','pa:current-matters'])assert.ok(contextAttachments.some((c:{id:string})=>c.id===id));
+      assert.deepEqual(options,{...(conversation.task_id?{headless:true}:{}),mode:'executing',queueWhenRunning:request.content==='内部回执',model:'smart',thinkingOverride:true,reasoningLevel:'high'});
+      assert.ok(contextSources.some((source:{source:string})=>source.source==='session:personal-assistant'));
+      assert.ok(!contextAttachments.some((c:{id:string})=>['pa:user-memory','pa:current-matters'].includes(c.id)));
     }
     const main = s.store.main('alice');
     s.store.run("UPDATE activity_runs SET status='completed'");
@@ -136,14 +136,13 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
     lost = false;
     const originalClient = s.engine.blade.client.bind(s.engine.blade);
     s.engine.blade.client = ((owner: string) => ({ ...originalClient(owner), sessions: { getRequestEvidence: async () => ({ status: 'not_found' }) } })) as any;
-    s.engine.deliveries.retry(main.id);
     await (s.engine as any).process(main);
     assert.deepEqual(requests.at(-1), frozen);
     s.store.run("UPDATE activity_runs SET status='completed'");
     s.store.command('alice', main.id, 'user', { content: '新消息' });
     await (s.engine as any).process(main);
-    const latestCmd = s.store.get<{ created_at: string }>("SELECT created_at FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1", main.id)!;
-    assert.deepEqual(requests.at(-1).options, { mode: 'executing', queueWhenRunning: false, receivedAt: latestCmd.created_at, timeZone: 'Asia/Shanghai', model: 'fast', thinkingOverride: false, contextAttachments: [s.store.memory.context('alice'), interfaceContext(s.store, 'alice', {}), s.engine.schedules.context('alice'), { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }, { id: 'pa:input-time', label: '本条用户输入的时间', content: '', action: 'remove' }] });
+    const latestCmd = s.store.get<{ id:string;created_at: string }>("SELECT id,created_at FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1", main.id)!;
+    assert.deepEqual(requests.at(-1).options, { mode: 'executing', queueWhenRunning: false, queuePriority:10,releaseNativeWait:true,receivedAt: latestCmd.created_at, timeZone: 'Asia/Shanghai', model: 'fast', thinkingOverride: false, contextSources:[{source:'session:personal-assistant',arguments:{commandId:latestCmd.id}}], contextAttachments: [ { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }, { id: 'pa:input-time', label: '本条用户输入的时间', content: '', action: 'remove' }] });
   } finally { s.close(); }
 });
 
@@ -157,7 +156,7 @@ for (const action of ['reset', 'stop'] as const) test(`首次目录读取期间 
     s.engine.blade.client = () => ({ models: { list: async () => { started(); return waiting; } } }) as unknown as BladeClient;
     s.engine.blade.ensureConfiguration = async () => true;
     let prepared = false;
-    s.engine.blade.connect = (async () => ({ getState: () => ({ status: 'created', messages: [], askAnswers: {} }), prepareSend: () => { prepared = true; throw new Error('旧会话不应再发送'); } })) as any;
+    s.engine.blade.connect = (async () => ({ getState: () => ({ status: 'created', messages: [], askAnswers: {} }), send: () => { prepared = true; throw new Error('旧会话不应再发送'); } })) as any;
     const task = action === 'stop' ? s.engine.delegation.delegate('alice', { title: '待停止', instruction: '旧消息' }) : null;
     const main = task ? s.store.get<any>('SELECT * FROM conversations WHERE task_id=?', task.id)! : s.store.main('alice');
     if (!task) s.store.command('alice', main.id, 'user', { content: '旧消息' });

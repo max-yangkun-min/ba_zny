@@ -1,27 +1,16 @@
-import { describe, expect, it, vi } from "vitest"
-import type { BladeClient } from "../src/blade-client"
-import { HeadlessResource } from "../src/resources/headless"
+import { expect, it } from "vitest"
+import { headlessHarness } from "./fixtures/headless-durable"
 
-describe("headless topic references", () => {
-  it("forwards explicit assets in an existing session without inheriting them", async () => {
-    const handlers = new Map<string, (data: unknown) => void>()
-    const sent: unknown[] = []
-    const socket = {
-      connected: true,
-      on: (name: string, handler: (data: unknown) => void) => handlers.set(name, handler),
-      off: (name: string) => handlers.delete(name),
-      emit: vi.fn((name: string, data: unknown, ack?: (result: unknown) => void) => {
-        if (name !== "chat:send") return
-        sent.push(data)
-        ack?.({ status: "accepted", chat_run_id: "run1" })
-        queueMicrotask(() => handlers.get("chat:end")?.({ session_id: "s1", chat_run_id: "run1", status: "completed", result: { result: "done" } }))
-      }),
-    }
-    const resource = new HeadlessResource({ socket: () => socket } as unknown as BladeClient)
-    const topicAssetRefs = [{ topic_id: "g1", path: "report.md" }]
-    expect(await resource.runInSession("s1", "summarize", { topicAssetRefs })).toBe("done")
-    expect(sent[0]).toMatchObject({ session_id: "s1", message: "summarize", topic_asset_refs: topicAssetRefs })
-    await resource.runInSession("s1", "next")
-    expect(sent[1]).toMatchObject({ topic_asset_refs: undefined })
-  })
+it("headless invokes the same send method with complete options and no inherited assets", async () => {
+  const h = headlessHarness()
+  const topicAssetRefs = [{ topic_id: "g1", path: "report.md" }]
+  const run = h.resource.runInSession("s1", "summarize", { topicAssetRefs, requestId: "persisted-id" })
+  await h.ready()
+  expect(h.sends[0]).toMatchObject({ content: "summarize", options: { requestId: "persisted-id", headless: true, queueWhenRunning: true, topicAssetRefs } })
+  h.accepted(); h.ended("mine"); expect(await run).toBe("done")
+  const next = h.resource.runInSession("s1", "next")
+  await h.ready(); h.accepted(1, "next-execution"); h.ended("next-execution")
+  expect(await next).toBe("done")
+  expect(h.sends[1].options.topicAssetRefs).toBeUndefined()
+  expect(h.client.socket).not.toHaveBeenCalled()
 })

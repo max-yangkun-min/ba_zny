@@ -1,266 +1,125 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { BladeClient } from "../src/blade-client"
-import { HeadlessResource } from "../src/resources/headless"
+import { headlessHarness } from "./fixtures/headless-durable"
 
-function harness() {
-  type Handler = (...args: unknown[]) => void
-  const handlers = new Map<string, Set<Handler>>()
-  let acknowledge: ((payload: unknown) => void) | undefined
-  const acknowledgements: ((payload: unknown) => void)[] = []
-  const socket = {
-    connected: true,
-    on(name: string, handler: Handler) {
-      const group = handlers.get(name) ?? new Set()
-      group.add(handler)
-      handlers.set(name, group)
-    },
-    off(name: string, handler: Handler) { handlers.get(name)?.delete(handler) },
-    emit: vi.fn((name: string, _payload: unknown, callback?: (payload: unknown) => void) => {
-      if (name === "chat:stop") callback?.({ status: "stopping" })
-      if (name === "chat:send") {
-        acknowledge = callback
-        if (callback) acknowledgements.push(callback)
-      }
-    }),
-  }
-  const emit = (name: string, payload?: unknown) => {
-    for (const handler of [...handlers.get(name) ?? []]) handler(payload)
-  }
-  const record = (seq: number, run: string, status: string, result?: unknown) => emit("turn:events", {
-    session_id: "s1", replayed: true,
-    events: [{ type: "log:record", log_seq: seq, payload: {
-      kind: status === "running" ? "run_start" : "run_end",
-      events: [{ type: status === "running" ? "chat:start" : "chat:end", payload: {
-        chat_run_id: run, status, result, finish_reason: "terminal_tool", duration_ms: 12,
-      } }],
-    } }],
-  })
-  return {
-    resource: new HeadlessResource({ socket: () => socket, sessions: { createSessionWithRequest: async () => ({ session_id: "s1" }) } } as unknown as BladeClient), socket, emit, record,
-    ack: (payload: unknown = { status: "accepted", chat_run_id: "mine" }) => acknowledge?.(payload),
-    ackAt: (index: number, payload: unknown) => acknowledgements[index]?.(payload),
-    ready: async () => { await Promise.resolve() },
-    stops: () => socket.emit.mock.calls.filter(([event]) => event === "chat:stop"),
-  }
-}
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
 
-afterEach(() => vi.useRealTimers())
-
-describe("headless durable lifecycle", () => {
-  it.each([false, true])("accepts the matching result with terminal before ACK=%s", async (early) => {
-    const h = harness()
+describe("headless durable input and execution identities", () => {
+  it.each([false, true])("reads its committed result with terminal before ACK=%s", async early => {
+    const h = headlessHarness()
     const result = h.resource.runInSession("s1", "work", { schema: { type: "object" } })
     await h.ready()
-    h.record(1, "old", "running")
-    h.record(2, "old", "completed", { answer: "old" })
-    if (!early) h.ack()
-    h.record(3, "mine", "running")
-    h.record(4, "mine", "completed", { answer: 42, err_msg: "" })
-    if (early) h.ack()
+    h.ended("old", { answer: "wrong" })
+    if (early) { h.accepted(0, "mine", "consumed", false); h.ended("mine", { answer: 42, err_msg: "" }) }
+    h.accepted()
+    if (!early) h.ended("mine", { answer: 42, err_msg: "" })
     expect(await result).toEqual({ answer: 42 })
-    expect(h.stops()).toEqual([])
+    expect(h.session.stop).not.toHaveBeenCalled()
+    expect(h.client.socket).not.toHaveBeenCalled()
+    expect(h.holds()).toBe(0)
+    expect(h.listeners()).toBe(0)
   })
 
-  it("returns the server run identity from runWithSession", async () => {
-    const h = harness()
-    const result = h.resource.runWithSession("work")
-    await h.ready()
-    await h.ready()
-    h.ack()
-    h.record(1, "mine", "completed", { result: "done" })
-    expect(await result).toEqual({ session_id: "s1", chat_run_id: "mine", result: "done" })
+  it("returns the exact execution from runWithSession", async () => {
+    const h = headlessHarness()
+    const run = h.resource.runWithSession("work")
+    await h.ready(); h.accepted(0, "owned-execution"); h.ended("owned-execution")
+    expect(await run).toEqual({ session_id: "s1", chat_run_id: "owned-execution", result: "done" })
   })
 
-  it.each(["failed", "interrupted", "paused"])("rejects %s without stopping another run", async (status) => {
-    const h = harness()
-    const result = h.resource.runInSession("s1", "work")
-    const rejected = expect(result).rejects.toMatchObject({ detail: { chat_run_id: "mine" } })
+  it("keeps concurrent same-session peers separate and returns only its own holder", async () => {
+    const h = headlessHarness()
+    const first = h.resource.runInSession("s1", "one")
+    const second = h.resource.runInSession("s1", "two")
     await h.ready()
-    h.ack()
-    h.record(1, "mine", status, { err_msg: "rejected" })
-    await rejected
-    expect(h.stops()).toEqual([])
+    expect(h.holds()).toBe(2)
+    h.accepted(0, "first"); h.accepted(1, "second"); h.ended("first", { result: "one" })
+    expect(await first).toBe("one")
+    expect(h.holds()).toBe(1)
+    h.ended("second", { result: "two" })
+    expect(await second).toBe("two")
+    expect(h.client.hub.disposeAll).not.toHaveBeenCalled()
+    expect(h.holds()).toBe(0)
   })
 
-  it.each([false, true])("timeout targets only its ACK run, late ACK=%s", async (late) => {
+  it("uses queue/recovery notifications to resolve the original queued input without polling", async () => {
+    const h = headlessHarness()
+    const result = h.resource.runInSession("s1", "queued", { requestId: "saved-request" })
+    await h.ready(); h.accepted(0, null, "pending")
+    await h.ready()
+    const before = h.session.getDelivery.mock.calls.length
+    h.ended("unrelated", { result: "wrong" })
+    await h.ready()
+    expect(h.client.sessions.getRunResult).not.toHaveBeenCalledWith("s1", "unrelated", expect.anything())
+    h.accepted(0, "actual-execution", "consumed", false)
+    h.results.set("actual-execution", { kind: "run_end", run_id: "actual-execution", status: "completed", structured_result: { result: "restored" } })
+    h.state.connection = "disconnected"; h.changed()
+    h.state.connection = "connected"; h.changed()
+    expect(await result).toBe("restored")
+    expect(h.session.getDelivery.mock.calls.length).toBeGreaterThan(before)
+    expect(h.sends[0].options.requestId).toBe("saved-request")
+  })
+
+  it("rechecks an event arriving while a durable lookup is pending", async () => {
+    const h = headlessHarness()
+    let release!: () => void
+    const blocked = new Promise<void>(done => { release = done })
+    h.client.sessions.getRunResult.mockImplementationOnce(async () => { await blocked; return null })
+    const run = h.resource.runInSession("s1", "work")
+    await h.ready(); h.accepted(); await h.ready()
+    h.ended("mine", { result: "committed during query" }); release()
+    expect(await run).toBe("committed during query")
+  })
+
+  it.each(["receipt", "result"])("retries a failed terminal %s lookup without requiring another notification", async lookup => {
     vi.useFakeTimers()
-    const h = harness()
-    const result = h.resource.runInSession("s1", "work", { timeoutMs: 15 })
-    const rejected = expect(result).rejects.toThrow("timed out")
+    const h = headlessHarness()
+    const run = h.resource.runInSession("s1", "work")
+    await h.ready(); h.accepted(); await h.ready()
+    if (lookup === "receipt") h.session.getDelivery.mockRejectedValueOnce(new Error("temporary network failure"))
+    else h.client.sessions.getRunResult.mockRejectedValueOnce(new Error("temporary network failure"))
+    h.ended("mine", { result: "committed" })
     await h.ready()
-    if (!late) h.ack()
-    // A different run starting must not change the timeout's stop target.
-    h.record(1, "next", "running")
-    await vi.advanceTimersByTimeAsync(15)
-    if (late) {
-      expect(h.stops()).toEqual([])
-      h.ack()
-    }
-    await rejected
-    expect(h.stops()).toHaveLength(1)
-    expect(h.stops()[0]?.[1]).toEqual({ session_id: "s1", chat_run_id: "mine" })
-    h.ack()
-    expect(h.stops()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(250)
+    expect(await run).toBe("committed")
+    expect(h.session.stop).not.toHaveBeenCalled()
+    expect(h.holds()).toBe(0)
+    expect(h.listeners()).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
-  it("reconnects from the durable cursor and ignores replay duplicates", async () => {
-    const h = harness()
-    const result = h.resource.runInSession("s1", "work")
-    await h.ready()
-    h.ack()
-    h.record(1, "mine", "running")
-    h.emit("disconnect")
-    expect(h.stops()).toEqual([])
-    h.emit("connect")
-    expect(h.socket.emit).toHaveBeenLastCalledWith("session:subscribe", {
-      session_id: "s1", event_format: "raw", after_log_seq: 1,
-    })
-    h.record(1, "mine", "failed", { err_msg: "duplicate" })
-    h.record(2, "mine", "completed", { result: "done", err_msg: "" })
-    expect(await result).toBe("done")
-    expect(h.stops()).toEqual([])
-  })
-
-  it("buffers its preparation failure and ignores unrelated errors", async () => {
-    const h = harness()
-    const result = h.resource.runInSession("s1", "work")
-    const rejected = expect(result).rejects.toThrow("prepare failed")
-    await h.ready()
-    h.emit("system:error", { session_id: "s1", chat_run_id: "other", message: "wrong error" })
-    h.emit("system:error", { session_id: "s1", chat_run_id: "mine", message: "prepare failed" })
-    h.ack()
-    await rejected
-    expect(h.stops()).toEqual([])
-  })
-
-  it.each([undefined, null, {}])("preserves scoped validation error on empty ACK %j", async (ack) => {
-    const h = harness()
-    const result = h.resource.runInSession("s1", "work")
-    const error = { session_id: "s1", message: "Invalid runtime_env" }
-    const rejected = expect(result).rejects.toMatchObject({
-      name: "HeadlessError", message: error.message,
-      detail: { session_id: "s1", chat_run_id: null, event: error },
-    })
-    await h.ready()
-    h.emit("system:error", { session_id: "s1", chat_run_id: "other", message: "wrong run" })
-    h.emit("system:error", error)
-    h.emit("system:error", { session_id: "s1", message: "later error" })
-    expect(h.socket.emit.mock.calls.filter(([event]) => event === "session:unsubscribe")).toHaveLength(0)
-    h.ackAt(0, ack)
-    await rejected
-    expect(h.stops()).toEqual([])
-    expect(h.socket.emit.mock.calls.filter(([event]) => event === "session:unsubscribe")).toHaveLength(1)
-  })
-
-  it.each([
-    { session_id: "s1", chat_run_id: "other", message: "wrong run" },
-    { session_id: "other-session", message: "wrong session" },
-    { message: "unscoped error" },
-    { session_id: "s1", chat_run_id: 42, message: "malformed run identity" },
-  ])("does not adopt unrelated validation error %j", async (error) => {
-    const h = harness()
-    const result = h.resource.runInSession("s1", "work")
-    const rejected = expect(result).rejects.toThrow("headless run was not accepted")
-    await h.ready()
-    h.emit("system:error", error)
-    h.ackAt(0, undefined)
-    await rejected
-    expect(h.stops()).toEqual([])
-  })
-
-  it.each([
-    { ack: { status: "error", message: "ACK rejection" }, message: "ACK rejection" },
-    { ack: { status: "accepted" }, message: "headless run acknowledgement has no run ID" },
-    { ack: { ok: true }, message: "headless run was not accepted" },
-  ])("retains nonempty ACK precedence for $ack", async ({ ack, message }) => {
-    const h = harness()
-    const result = h.resource.runInSession("s1", "work")
-    const rejected = expect(result).rejects.toThrow(message)
-    await h.ready()
-    h.emit("system:error", { session_id: "s1", message: "buffered validation error" })
-    h.ackAt(0, ack)
-    await rejected
-    expect(h.stops()).toEqual([])
-  })
-
-  it("drops runless errors on an accepted ACK and after acceptance", async () => {
-    const h = harness()
-    const result = h.resource.runInSession("s1", "work")
-    await h.ready()
-    h.emit("system:error", { session_id: "s1", message: "another request rejected" })
-    h.ack()
-    h.emit("system:error", { session_id: "s1", message: "later request rejected" })
-    h.record(1, "mine", "running")
-    h.record(2, "mine", "completed", { result: "done" })
-    expect(await result).toBe("done")
-    expect(h.stops()).toEqual([])
-  })
-
-  it("keeps an accepted same-session peer alive through validation rejection", async () => {
-    const h = harness()
-    const first = h.resource.runInSession("s1", "first")
-    await h.ready()
-    h.ackAt(0, { status: "accepted", chat_run_id: "first" })
-    h.record(1, "first", "running")
-    const second = h.resource.runInSession("s1", "invalid request")
-    const rejected = expect(second).rejects.toThrow("Invalid runtime_env")
-    await h.ready()
-    h.emit("system:error", { session_id: "s1", message: "Invalid runtime_env" })
-    h.ackAt(1, undefined)
-    await rejected
-    expect(h.socket.emit.mock.calls.filter(([event]) => event === "session:unsubscribe")).toHaveLength(0)
-    h.record(2, "first", "completed", { result: "first result" })
-    expect(await first).toBe("first result")
-    expect(h.stops()).toEqual([])
-  })
-
-  it.each([false, true])("timeout clears validation errors before a late accepted ACK=%s", async (accepted) => {
+  it("bounds repeated failed observations by the original timeout and clears retry timers", async () => {
     vi.useFakeTimers()
-    const h = harness()
-    const result = h.resource.runInSession("s1", "work", { timeoutMs: 15 })
-    const rejected = expect(result).rejects.toThrow("timed out")
+    const h = headlessHarness()
+    const run = h.resource.runInSession("s1", "work", { timeoutMs: 1000 })
+    const failed = expect(run).rejects.toThrow("timed out after 1000ms")
+    await h.ready(); h.accepted(); await h.ready()
+    h.client.sessions.getRunResult.mockRejectedValue(new Error("temporary network failure"))
+    h.ended("mine")
     await h.ready()
-    h.emit("system:error", { session_id: "s1", message: "validation error before ACK" })
-    await vi.advanceTimersByTimeAsync(15)
-    const ack = accepted ? { status: "accepted", chat_run_id: "mine" } : undefined
-    h.ackAt(0, ack)
-    h.ackAt(0, ack)
-    await rejected
-    expect(h.stops()).toHaveLength(accepted ? 1 : 0)
-    if (accepted) expect(h.stops()[0]?.[1]).toEqual({ session_id: "s1", chat_run_id: "mine" })
+    await vi.advanceTimersByTimeAsync(1000)
+    await failed
+    expect(h.holds()).toBe(0)
+    expect(h.listeners()).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
-  it.each(["rejected", "interrupted"])("a second %s call cannot unsubscribe the first", async (outcome) => {
-    const h = harness()
-    const first = h.resource.runInSession("s1", "first")
-    await h.ready()
-    h.ackAt(0, { status: "accepted", chat_run_id: "first" })
-    h.record(1, "first", "running")
-    const second = h.resource.runInSession("s1", "second")
-    const rejected = expect(second).rejects.toThrow()
-    await h.ready()
-    h.emit("connect")
-    expect(h.socket.emit).toHaveBeenLastCalledWith("session:subscribe", { session_id: "s1", event_format: "raw" })
-    if (outcome === "rejected") h.ackAt(1, { status: "error", message: "busy" })
-    else {
-      h.ackAt(1, { status: "accepted", chat_run_id: "second" })
-      h.record(2, "second", "interrupted", { result: "must not succeed" })
-    }
-    await rejected
-    expect(h.socket.emit.mock.calls.filter(([event]) => event === "session:unsubscribe")).toHaveLength(0)
-    h.record(3, "first", "completed", { result: "first result" })
-    expect(await first).toBe("first result")
-    expect(h.socket.emit.mock.calls.filter(([event]) => event === "session:unsubscribe")).toHaveLength(1)
-    expect(h.stops()).toEqual([])
+  it("rejects a committed failed result and never substitutes another run", async () => {
+    const h = headlessHarness()
+    const run = h.resource.runInSession("s1", "work")
+    const failure = expect(run).rejects.toThrow("actual error")
+    await h.ready(); h.accepted(); h.ended("mine", { err_msg: "actual error" }, "failed")
+    await failure
+    expect(h.session.stop).not.toHaveBeenCalled()
+    expect(h.holds()).toBe(0)
   })
 
-  it.each([{ status: "error", message: "busy" }, { status: "accepted" }, undefined])("rejects invalid ACK %j without session-wide stop", async (ack) => {
-    const h = harness()
-    const result = h.resource.runInSession("s1", "work")
-    const rejected = expect(result).rejects.toThrow()
-    await h.ready()
-    h.ack(ack ?? null)
-    await rejected
-    expect(h.stops()).toEqual([])
+  it("a definitive rejected input releases its holder without stopping a peer", async () => {
+    const h = headlessHarness()
+    const run = h.resource.runInSession("s1", "rejected")
+    const failure = expect(run).rejects.toThrow("invalid input")
+    await h.ready(); h.sends[0].resolve({ requestId: h.sends[0].options.requestId!, status: "rejected", message: "invalid input" })
+    await failure
+    expect(h.session.stop).not.toHaveBeenCalled()
+    expect(h.holds()).toBe(0)
   })
 })

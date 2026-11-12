@@ -84,16 +84,16 @@ function commandFixture() {
   return { run, sent, pause: () => { setControlPaused([1], true); }, drain: () => drainControl([1]), leave: () => { owned = false; },
     hold: () => { let resolve; release = { promise: new Promise((r) => { resolve = r; }) }; return resolve; } };
 }
-const payload = { session_id: 'session-1', message: [{ type: 'text', text: 'hello' }], model: 'model',
-  thinking_override: false, reasoning_level: 'high', topic_asset_refs: [{ topic_id: 'topic', path: 'folder/file.txt' }],
+const payload = { session_id: 'session-1', client_request_id: 'original-request', message: [{ type: 'text', text: 'hello' }], options: { model: 'model',
+  thinking_override: false, reasoning_level: 'high', topic_asset_refs: [{ topic_id: 'topic', path: 'folder/file.txt' }] },
   app_context: { existing: 'application snapshot' } };
 
 test('first and subsequent SDK payloads retain the full contract at the control boundary', async () => {
   const f = commandFixture();
-  for (let i = 0; i < 2; i++) await f.run({ type: 'sidepanel:command', event: 'chat:send', payload });
+  for (let i = 0; i < 2; i++) await f.run({ type: 'sidepanel:command', event: 'chat:append', payload });
   assert.deepEqual(f.sent[0], f.sent[1]);
   const actual = f.sent[0].payload;
-  for (const key of ['message', 'model', 'thinking_override', 'reasoning_level', 'topic_asset_refs'])
+  for (const key of ['message', 'client_request_id', 'options'])
     assert.deepEqual(actual[key], payload[key]);
   assert.equal(actual.app_context.application, payload.app_context);
   assert.match(actual.app_context.browser_extension.runtime_context, /Browser safety/);
@@ -102,13 +102,13 @@ test('first and subsequent SDK payloads retain the full contract at the control 
 
 test('pause and removed ownership reject before transport; observer closure does not abort acceptance', async () => {
   const paused = commandFixture(); paused.pause();
-  await assert.rejects(paused.run({ event: 'chat:send', payload }), /助手继续/);
+  await assert.rejects(paused.run({ event: 'chat:append', payload }), /助手继续/);
   assert.equal(paused.sent.length, 0);
   const moved = commandFixture(); moved.leave();
-  await assert.rejects(moved.run({ event: 'chat:send', payload }), /不属于/);
+  await assert.rejects(moved.run({ event: 'chat:append', payload }), /不属于/);
   assert.equal(moved.sent.length, 0);
   const active = commandFixture(); const release = active.hold();
-  const pending = active.run({ event: 'chat:send', payload });
+  const pending = active.run({ event: 'chat:append', payload });
   await new Promise((resolve) => setImmediate(resolve));
   active.leave();
   release(); await pending;
@@ -121,7 +121,8 @@ test('concurrent preparation shares creation; append and queue keep their protoc
   assert.equal(f.creates(), 1);
   const command = commandFixture();
   await command.run({ event: 'chat:append', payload });
-  assert.deepEqual(command.sent[0].payload, payload);
+  assert.deepEqual(command.sent[0].payload.options, payload.options);
+  assert.deepEqual(command.sent[0].payload.app_context.application, payload.app_context);
   await command.run({ event: 'chat:queue:update', payload });
   assert.equal(command.sent[1].payload, payload);
   await assert.rejects(command.run({ event: 'session:delete', payload }), /不支持/);
@@ -131,7 +132,7 @@ test('concurrent preparation shares creation; append and queue keep their protoc
 
 test('human takeover drains a background-owned SDK command even if its panel closes', async () => {
   const f = commandFixture(); const release = f.hold();
-  const pending = f.run({ event: 'chat:send', payload });
+  const pending = f.run({ event: 'chat:append', payload });
   await new Promise((resolve) => setImmediate(resolve));
   f.leave(); f.pause();
   let drained = false;

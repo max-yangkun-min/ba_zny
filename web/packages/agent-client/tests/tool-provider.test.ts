@@ -132,3 +132,19 @@ it("explicit clearing also closes providers after a dynamic token getter became 
   expect(socket.readyState).toBe(3)
   await expect(provider.ready()).rejects.toThrow("disposed")
 })
+
+it("reads execution Context over the existing provider channel with original input identity and consumed source state", async () => {
+  vi.stubGlobal("WebSocket", Socket)
+  const getContext = vi.fn<NonNullable<import("../src/tool-provider").ToolProviderOptions["getContext"]>>(async () => [{ id: "memory", label: "业务资料", content: "latest", update_format: "diff" }])
+  const client = new BladeClient({ baseUrl: "http://ba.internal", token: "owner-token", tokenStorage: "memory" })
+  const provider = client.connectToolProvider({ providerId: "pa", capability: "context-capability-123", tools: [], getContext })
+  try {
+    const socket = Socket.instances[0]!
+    socket.open(); socket.receive({ id: "register", result: { registered: true } })
+    await provider.ready()
+    socket.receive({ id: "context-one", method: "context/read", params: { sessionId: "session", executionId: "execution", requestId: "input", receivedAt: "2026-11-12T00:00:00Z", timeZone: "Asia/Shanghai", arguments: { revision: 1 }, previous: { events: { through: 4 } } } })
+    await vi.waitFor(() => expect(socket.sent.at(-1)?.id).toBe("context-one"))
+    expect(getContext).toHaveBeenCalledWith({ revision: 1 }, expect.objectContaining({ sessionId: "session", executionId: "execution", requestId: "input", receivedAt: "2026-11-12T00:00:00Z", timeZone: "Asia/Shanghai", previous: { events: { through: 4 } }, signal: expect.any(AbortSignal) }))
+    expect(socket.sent.at(-1)?.result).toEqual({ attachments: [{ id: "memory", label: "业务资料", content: "latest", update_format: "diff" }] })
+  } finally { provider.dispose() }
+})

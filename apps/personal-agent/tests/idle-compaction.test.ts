@@ -29,8 +29,8 @@ function setup(context: TestContext) {
   } as unknown as SessionState;
   const session = {
     getState: () => state,
-    prepareSend: (content: string, options: object) => ({ sessionId: 'ba-main', requestId: 'input', content, options }),
-    sendPrepared: async () => { sent++; return { status: 'accepted' }; },
+    sessionId: 'ba-main',
+    send: async () => { sent++; return { status: 'accepted' }; },
     getDelivery: async () => ({ status: 'unknown' }),
   } as unknown as AgentSession;
   engine.blade.connect = async () => session;
@@ -45,17 +45,17 @@ function setup(context: TestContext) {
   };
 }
 
-test('压缩期间主助手输入直接交给 BA，内部结果仍等压缩结束', async context => {
+test('压缩期间各类输入都交BA准入，PA不复制等待队列', async context => {
   const s = setup(context);
   for (const kind of ['user', 'instruction', 'result'] as const) {
     s.state.compactionPending = true;
     const command = s.store.command('alice', s.main().id, kind, { content: '新输入' });
     await s.process();
-    assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)?.status, kind !== 'user' ? 'pending' : 'sent');
+    assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)?.status, 'sent');
     const before = s.counts().sent;
     s.state.compactionPending = false;
     await s.process();
-    assert.equal(s.counts().sent, before + (kind !== 'user' ? 1 : 0));
+    assert.equal(s.counts().sent, before);
     assert.equal(s.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command)?.status, 'sent');
     s.store.run("UPDATE activity_runs SET status='completed' WHERE command_id=?", command);
   }

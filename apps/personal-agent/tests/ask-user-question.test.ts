@@ -5,8 +5,9 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AgentSession, ContextAttachment, AskUserAnswerData, AskUserQuestionData, SessionState } from '@blade-hq/agent-client';
+import type { AgentSession, SendOptions, ContextAttachment, AskUserAnswerData, AskUserQuestionData, SessionState } from '@blade-hq/agent-client';
 import { Engine } from '../server/engine.js';
+import { readExecutionContext } from '../server/execution-context.js';
 import { createRouter } from '../server/router.js';
 import { Store, type CommandRow, type ConversationRow } from '../server/store.js';
 import { testConfig } from './support.js';
@@ -29,22 +30,22 @@ function fakeSession(sessionId: string, toolCallId: string, data = question) {
     queue: { session_id: sessionId, revision: 0, paused: false, pause_reason: null, items: [] }, viewerRole: 'owner', workflowRuns: {},
     nextBefore: null, loadingOlder: false, historyRevision: 0, timelineRevision: 0,
   };
-  const calls: { content: unknown; options: { contextAttachments?: ContextAttachment[]; receivedAt?: string; timeZone?: string; askUserAnswer?: { tool_call_id: string } & AskUserAnswerData } }[] = [];
+  const calls: { content: unknown; options: SendOptions }[] = [];
   const stops: string[] = [];
   let accepted = true;
   const session = {
     getState: () => state,
-    send: async (content: unknown, options: { contextAttachments?: ContextAttachment[]; receivedAt?: string; timeZone?: string; askUserAnswer?: { tool_call_id: string } & AskUserAnswerData }) => {
+    send: async (content: unknown, options: SendOptions) => {
+      if (options.askUserAnswer && (state.status !== 'waiting_for_input' || !state.messages.some(message => message.tool_calls?.some(tool => tool.id === options.askUserAnswer!.tool_call_id && tool.status === 'awaiting_answer')))) return {status:'rejected',code:'no_pending_question',requestId:options.requestId};
       calls.push({ content, options });
-      if (!accepted) return false;
-      assert.ok(options.askUserAnswer, '回答必须携带 SDK 原生 askUserAnswer');
-      const { tool_call_id, ...answer } = options.askUserAnswer;
-      state.askAnswers = { ...state.askAnswers, [tool_call_id]: answer };
+      if (!accepted) return { status: 'unknown', requestId: options.requestId };
+      if (!options.askUserAnswer) { if (!options.queueWhenRunning) state.status = 'running'; return {status:'accepted',requestId:options.requestId}; }
+      const { tool_call_id, ...answer } = options.askUserAnswer as unknown as {tool_call_id:string} & AskUserAnswerData;
+      state.askAnswers = { ...state.askAnswers, [tool_call_id!]: answer };
       state.status = 'running';
-      return true;
+      return { status: 'accepted' };
     },
-    prepareSend: () => { throw new Error('AskUserQuestion 回答不能走普通 prepareSend'); },
-    sendPrepared: () => { throw new Error('AskUserQuestion 回答不能走普通 sendPrepared'); },
+    getDelivery: async (requestId: string) => ({ requestId, status: 'not_found' }),
     stop: async () => { stops.push(sessionId); state.status = 'interrupted'; },
     dispose: () => {},
   } as unknown as AgentSession;
@@ -68,10 +69,11 @@ function setup() {
       const source = [...sources].find(([conversationId]) => sessionId === `ba-${conversationId}`)?.[1];
       return ['answer-run', 'source-run'].includes(runId) && source && ['completed', 'failed', 'interrupted'].includes(source.state.status ?? '')
         ? { kind: 'run_end', run_id: runId, status: source.state.status } : null;
-    } }, json: async (_method: string, path: string) => {
+    }, getRequestEvidence: async (_sessionId: string, requestId: string) => { const source=[...sources.values()].find(source=>source.calls.some(call=>call.options.requestId===requestId)); return source ? {requestId,status:'consumed',executionId:'answer-run'} : {requestId,status:'not_found'}; } }, json: async (_method: string, path: string) => {
       const source = [...sources].find(([conversationId]) => path.includes(`ba-${conversationId}`))?.[1];
       return source ? [
         ...source.state.messages.filter(message => message.tool_calls?.length).map(message => ({ kind: 'message', input_request_id: source.sourceRequestId, input_run_id: 'source-run', message: { tool_calls: message.tool_calls!.map(tool => ({ id: tool.id })) } })),
+        ...source.calls.map(call => ({kind:'message',client_request_id:call.options.requestId,input_run_id:'answer-run',message:{role:'user'}})),
         ...source.calls.flatMap(call => call.options.askUserAnswer ? [
           { kind: 'ask_user_answer', run_id: 'answer-run', data: { tool_call_id: call.options.askUserAnswer.tool_call_id } },
         ] : []),
@@ -319,7 +321,7 @@ test('BA 取消任务提问关闭卡片，投递失败重试同一答案且不�
     worker.rejectDelivery();
     await assert.rejects(s.process(worker));
     assert.notEqual(s.commands()[0].status, 'sent');
-    assert.equal(s.store.message('alice', reply.messageId).delivery, 'uncertain');
+    assert.equal(s.store.message('alice', reply.messageId).delivery, 'pending');
     worker.acceptDelivery();
     await s.process(worker);
     assert.equal(s.commands()[0].status, 'sent');
@@ -424,7 +426,7 @@ test('SDK 取消正在提交的问题时，状态同步同时关闭卡片并标�
     assert.ok(s.store.cursor('alice') > cursor);
     assert.equal(source.calls.length, 0);
     await s.process(source);
-    assert.equal(s.commands()[0].status, 'failed');
+    assert.equal(s.commands()[0].status, 'cancelled');
     assert.equal(source.calls.length, 0);
   } finally { s.close(); }
 });
@@ -446,7 +448,7 @@ test('SDK 回执未返回时的乐观答案不提前结算卡片，发送失败�
       enter();
       await released;
       source.state.askAnswers = { ...previous };
-      return false;
+      return {status:'unknown',requestId:options?.requestId ?? 'answer',message:'回答待确认'};
     };
     const processing = s.process(source);
     const rejected = assert.rejects(processing, /待确认/);
@@ -461,8 +463,8 @@ test('SDK 回执未返回时的乐观答案不提前结算卡片，发送失败�
     const pending = await s.caller().question({ messageId: card.id });
     assert.equal(pending?.status, 'submitting');
     assert.deepEqual(pending?.answer, confirm);
-    assert.equal(s.store.message('alice', reply.messageId).delivery, 'uncertain');
-    assert.equal(s.commands()[0].status, 'uncertain');
+    assert.equal(s.store.message('alice', reply.messageId).delivery, 'pending');
+    assert.equal(s.commands()[0].status, 'pending');
     assert.deepEqual(source.state.askAnswers, {});
     assert.equal((await s.caller().answerQuestion({ messageId: card.id, answer: confirm })).messageId, reply.messageId);
     await assert.rejects(s.caller().answerQuestion({ messageId: card.id, answer: cancel }), { code: 'CONFLICT' });
@@ -486,52 +488,21 @@ test('普通消息不自动回答任何问题，不添加引用，发送重试�
   } finally { s.close(); }
 });
 
-for (const kind of ['instruction', 'result'] as const) test(`${kind} 在提问等待期间解除原生暂停，保留问题且等待真实终止后投递`, async () => {
-  const s = setup();
-  try {
-    const main = await s.source();
-    const card = s.cards()[0];
-    const commandId = s.store.command('alice', main.conversation.id, kind, { content: '收到新的组织事件' });
-    const prepared: { content: unknown; options: unknown }[] = [];
-    main.session.prepareSend = ((content, options) => {
-      prepared.push({ content, options });
-      return { sessionId: main.state.sessionId, requestId: randomUUID(), content, options };
-    }) as AgentSession['prepareSend'];
-    main.session.sendPrepared = async request => {
-      main.state.status = 'running'; main.state.isStreaming = true;
-      return { status: 'accepted', requestId: request.requestId };
-    };
-    main.session.getDelivery = async requestId => ({ status: 'unknown', requestId });
-    main.session.stop = async () => { main.stops.push(main.state.sessionId); return { status: 'stopping' }; };
-    await s.process(main);
-    assert.equal(main.stops.length, 1);
-    assert.equal(prepared.length, 0, 'stop ACK 不能替代真实终止');
-    assert.equal(s.store.question('alice', card.id)?.status, 'waiting');
-    assert.equal(main.calls.length, 0, '后台输入不能自动回答问题');
-    assert.equal(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', commandId)?.status, 'pending');
-    main.state.status = 'interrupted';
-    await s.process(main);
-    assert.equal(prepared.length, 1);
-    assert.equal(prepared[0].content, '收到新的组织事件');
-    assert.equal((prepared[0].options as { queueWhenRunning: boolean }).queueWhenRunning, true);
-    assert.equal(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', commandId)?.status, 'sent');
-    assert.equal(s.store.question('alice', card.id)?.status, 'waiting');
-    assert.deepEqual(main.state.askAnswers, {});
-  } finally { s.close(); }
+for (const kind of ['instruction', 'result'] as const) test(`${kind}将等待和解除原生暂停意图交给BA，不由PA停止或扣留`, async () => {
+ const s=setup();try{
+  const main=await s.source();const card=s.cards()[0];
+  const id=s.store.command('alice',main.conversation.id,kind,{content:'组织事件'});
+  await s.process(main);
+  assert.equal(main.stops.length,0);assert.equal(main.calls.length,1);
+  assert.equal(main.calls[0].options.queueWhenRunning,true);assert.equal(main.calls[0].options.releaseNativeWait,true);
+  assert.equal(main.calls[0].options.askUserAnswer,undefined);
+  assert.equal(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?',id)?.status,'sent');
+  assert.equal(s.store.question('alice',card.id)?.status,'waiting');
+ }finally{s.close();}
 });
 
-test('问题答案与后台事件同时待投递时优先原生回答，运行中事件继续等待', async () => {
-  const s = setup(); try {
-    const main = await s.source();
-    const commandId = s.store.command('alice', main.conversation.id, 'instruction', { content: '组织事件' });
-    await s.caller().answerQuestion({ messageId: s.cards()[0].id, answer: confirm });
-    await s.process(main);
-    assert.equal(main.stops.length, 0);
-    assert.equal(main.calls.length, 1);
-    assert.equal(main.calls[0].options.askUserAnswer?.tool_call_id, main.toolCallId);
-    assert.equal(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', commandId)?.status, 'pending');
-    assert.equal(s.cards()[0].askUserQuestion?.status, 'answered');
-  } finally { s.close(); }
+test('问题答案与后台事件都交BA准入，各自保持原请求和产品意图',async()=>{
+ const s=setup();try{const main=await s.source();const event=s.store.command('alice',main.conversation.id,'instruction',{content:'事件'});await s.caller().answerQuestion({messageId:s.cards()[0].id,answer:confirm});await s.process(main);assert.equal(main.calls.length,2);assert.equal(main.calls.find(c=>c.options.askUserAnswer)?.options.askUserAnswer?.tool_call_id,main.toolCallId);assert.equal(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?',event)?.status,'sent');assert.equal(s.cards()[0].askUserQuestion?.status,'answered');}finally{s.close();}
 });
 
 test('普通消息后未答问题保留，先答第二题再答旧题，重启及后续发言不丢失带引用的回答', async () => {
@@ -540,8 +511,9 @@ test('普通消息后未答问题保留，先答第二题再答旧题，重启�
     const main = await s.source();
     const first = s.cards()[0];
     const prepared: string[] = [];
-    main.session.prepareSend = ((content: string) => ({ sessionId: main.state.sessionId, requestId: randomUUID(), content, options: {} })) as AgentSession['prepareSend'];
-    main.session.sendPrepared = async request => {
+
+    const nativeSend=main.session.send.bind(main.session);
+    main.session.send = async (content, options = {}) => { if(options.askUserAnswer)return nativeSend(content,options); const request = {content,options,requestId:options.requestId!};
       prepared.push(request.content as string);
       main.state.status = 'running'; main.state.isStreaming = true;
       return { status: 'accepted', requestId: request.requestId };
@@ -551,8 +523,8 @@ test('普通消息后未答问题保留，先答第二题再答旧题，重启�
     // Stop is asynchronous in the real platform: its ACK does not change SDK state.
     main.session.stop = async () => { main.stops.push(main.state.sessionId); return { status: 'stopping' }; };
     await s.process(main);
-    assert.equal(prepared.length, 0);
-    assert.equal(s.store.get<{ status: string }>("SELECT status FROM commands WHERE kind='user' AND json_extract(payload,'$.content')='另外聊一件事'")?.status, 'pending');
+    assert.equal(prepared.length, 1);
+    assert.equal(s.store.get<{ status: string }>("SELECT status FROM commands WHERE kind='user' AND json_extract(payload,'$.content')='另外聊一件事'")?.status, 'sent');
     // The platform must publish an interrupted outcome before PA can submit normally.
     main.state.status = 'interrupted';
     await s.sync(main);
@@ -584,6 +556,7 @@ test('普通消息后未答问题保留，先答第二题再答旧题，重启�
     const oldContext = JSON.parse(s.store.get<CommandRow>("SELECT * FROM commands WHERE json_extract(payload,'$.messageId')=?", firstReply.messageId)!.payload).contextAttachments.find((c: ContextAttachment) => c.id === 'pa:input-interface');
     assert.equal(oldContext.data.quotedMessageId, first.id);
     assert.equal(s.store.message('alice', firstReply.messageId).reply_to, first.id);
+    assert.equal((await s.caller().question({ messageId: first.id }))?.status, 'submitting');(s.engine as any).readRequestEvidence=async()=>({status:'consumed',executionId:'answer-run'});await s.process(main);
     assert.equal((await s.caller().question({ messageId: first.id }))?.status, 'answered');
     const snapshot = await s.caller().snapshot();
     const history = await s.caller().history({ before: Number.MAX_SAFE_INTEGER });
@@ -609,9 +582,10 @@ test('旧问题回答投递失败后重启复用原请求，只在接收确认�
     await s.sync(main);
     const reply = await s.caller().answerQuestion({ messageId: card.id, answer: confirm });
     const requests: string[] = [];
-    main.session.prepareSend = ((content: string) => ({ sessionId: main.state.sessionId, requestId: randomUUID(), content, options: {} })) as AgentSession['prepareSend'];
+
     let lost = true;
-    main.session.sendPrepared = async request => {
+    main.session.send = async (content, options = {}) => { const request = {content,options,requestId:options.requestId!};
+      if(options.askUserAnswer)return {status:'rejected',code:'no_pending_question',requestId:options.requestId!};
       requests.push(request.requestId);
       if (lost) throw new Error('回执丢失');
       main.state.status = 'running'; main.state.isStreaming = true;
@@ -624,10 +598,11 @@ test('旧问题回答投递失败后重启复用原请求，只在接收确认�
     assert.equal((await s.caller().question({ messageId: card.id }))?.status, 'submitting');
     s.restart(); lost = false;
     main.session.getDelivery = async requestId => ({ status: 'not_found', requestId });
-    s.engine.deliveries.retry(main.conversation.id);
     await s.process(main);
     assert.equal(requests.length, 2);
     assert.equal(requests[0], requests[1]);
+    assert.equal((await s.caller().question({ messageId: card.id }))?.status, 'submitting', 'ACK只证明接收');
+    (s.engine as any).readRequestEvidence=async()=>({status:'consumed',executionId:'answer-run'});await s.process(main);
     assert.equal((await s.caller().question({ messageId: card.id }))?.status, 'answered');
     assert.equal(s.store.message('alice', reply.messageId).delivery, 'sent');
     assert.equal(s.store.messages('alice').filter(message => message.replyTo === card.id).length, 1);
@@ -683,9 +658,9 @@ test('更早入队的内部回执不阻塞用户对当前原生问题的回答',
     const receipt=s.store.command('alice',main.conversation.id,'result',{content:'background receipt'});
     await s.caller().answerQuestion({messageId:card.id,answer:confirm});
     await s.process(main);
-    assert.equal(main.calls[0].options.askUserAnswer?.tool_call_id,main.toolCallId);
+    assert.equal(main.calls.find(c=>c.options.askUserAnswer)?.options.askUserAnswer?.tool_call_id,main.toolCallId);
     assert.equal((await s.caller().question({messageId:card.id}))?.status,'answered');
-    assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',receipt)?.status,'pending');
+    assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',receipt)?.status,'sent');
   } finally {s.close();}
 });
 
@@ -731,13 +706,14 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
       let sentOptions: Record<string, unknown> | undefined;
       if (!native) {
         source.session.getDelivery = async requestId => ({ status: 'unknown', requestId });
-        source.session.prepareSend = (content, options) => ({ sessionId: source.state.sessionId, requestId: randomUUID(), content, options: options ?? {} });
-        source.session.sendPrepared = async request => { sentOptions = request.options as Record<string, unknown>; sentContext = request.options.contextAttachments; source.state.status = 'running'; source.state.isStreaming = true; return { status: 'accepted', requestId: request.requestId }; };
+
+        source.session.send = async (content, options = {}) => { const request = {content,options,requestId:options.requestId!}; if(options.askUserAnswer)return {status:'rejected',code:'no_pending_question',requestId:options.requestId!}; sentOptions = request.options as Record<string, unknown>; sentContext = request.options.contextAttachments; source.state.status = 'running'; source.state.isStreaming = true; return { status: 'accepted', requestId: request.requestId }; };
       }
       await s.process(source);
-      if (native) { assert.equal(source.calls[0].options.timeZone, 'Asia/Shanghai'); assert.equal(source.calls[0].options.receivedAt, commandPayload.receivedAt); assert.deepEqual(source.calls[0].options.contextAttachments?.filter((c:ContextAttachment)=>c.id!=='pa:ui-events'), context); }
-      else { await s.process(source); assert.equal(sentOptions?.timeZone, 'Asia/Shanghai'); assert.equal(sentOptions?.receivedAt, commandPayload.receivedAt); for(const item of context) assert.ok(sentContext?.some(next=>JSON.stringify(item)===JSON.stringify(next))); assert.match(sentContext!.find(c=>c.id==='pa:current-matters')!.content,new RegExp(delegated.id)); }
+      if (native) { assert.equal(source.calls[0].options.timeZone, 'Asia/Shanghai'); assert.equal(source.calls[0].options.receivedAt, commandPayload.receivedAt); assert.deepEqual(source.calls[0].options.contextAttachments?.filter((c:ContextAttachment)=>!['pa:ui-events','pa:whiteboard','pa:input-time'].includes(c.id)), context); }
+      else { await s.process(source); assert.equal(sentOptions?.timeZone, 'Asia/Shanghai'); assert.equal(sentOptions?.receivedAt, commandPayload.receivedAt); for(const item of context) assert.ok(sentContext?.some(next=>JSON.stringify(item)===JSON.stringify(next))); const current=s.store.conversation(source.conversation.id)!; const dynamic=await readExecutionContext(s.store,s.engine.schedules,current,{commandId:command.id},{sessionId:current.ba_id!,requestId:command.id,signal:new AbortController().signal}); assert.match(dynamic.find(c=>c.id==='pa:current-matters')!.content,new RegExp(delegated.id)); }
       assert.equal(s.store.message('alice', reply.messageId).reply_to, card.id);
+      if(!native){ assert.equal((await s.caller().question({ messageId: card.id }))?.status, 'submitting');(s.engine as any).readRequestEvidence=async()=>({status:'consumed',executionId:'answer-run'});await s.process(source); }
       assert.equal((await s.caller().question({ messageId: card.id }))?.status, 'answered');
     } finally { s.close(); }
   });
@@ -750,8 +726,8 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
     main.state.status='running'; main.state.isStreaming=true;
     const event=s.store.command('alice',main.conversation.id,'instruction',{content:'产品交付有新反馈'});
     await s.process(main);
-    assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',event)!.status,'pending');
-    assert.equal(main.calls.length,0);assert.equal(main.stops.length,0);
+    assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',event)!.status,'sent');
+    assert.equal(main.calls.length,1);assert.equal(main.calls[0].options.queueWhenRunning,true);assert.equal(main.stops.length,0);
   }finally{s.close();}
  });
 
@@ -765,10 +741,10 @@ test('压缩期间已 ACK 但未消费的用户输入，恢复原生等待后仍
   main.session.getDelivery=async requestId=>({requestId,status:'accepted',queueStatus:requestId===prepared.requestId&&!consumed?'pending':'consumed',executionId:requestId===prepared.requestId?(consumed?'next-run':null):'source-run'});
   main.session.stop=async executionId=>{stops.push(executionId!);main.state.status='interrupted';return{status:'stopped'};};
   await s.process(main);
-  assert.deepEqual(stops,['source-run']);
+  assert.deepEqual(stops,[]);
   assert.equal(s.store.ledger.run(command)?.execution_id,null);
   assert.equal(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?',command)?.status,'sent');
-  consumed=true;await s.process(main);
+  consumed=true;(s.engine as any).readRequestEvidence=async(_owner:string,_sid:string,requestId:string)=>requestId===prepared.requestId?{status:'consumed',executionId:'next-run'}:{status:'not_found'};await s.process(main);
   assert.equal(s.store.ledger.run(command)?.execution_id,'next-run');
   assert.deepEqual(JSON.parse(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?',command)!.payload).prepared,prepared);
  }finally{s.close();}
@@ -803,8 +779,8 @@ test('独立助理补授权后的继续指令先释放原生提问等待，保�
     const helper=await s.source('assistant');
     const command=s.store.command('alice',helper.conversation.id,'instruction',{content:'用户已完成补充授权，继续原工作'});
     await s.process(helper);
-    assert.deepEqual(helper.stops,[helper.state.sessionId]);
-    assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',command)?.status,'pending');
+    assert.deepEqual(helper.stops,[]);assert.equal(helper.calls[0].options.releaseNativeWait,true);assert.equal(helper.calls[0].options.queueWhenRunning,true);
+    assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',command)?.status,'sent');
     assert.equal(s.store.messages('alice',undefined,100,helper.conversation.id)[0].askUserQuestion?.status,'waiting');
   }finally{s.close();}
 });

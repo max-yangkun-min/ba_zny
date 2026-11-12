@@ -3,7 +3,10 @@ const running = new Map();
 
 export function setControlPaused(tabIds, paused) {
   for (const id of tabIds) {
-    if (paused) pausedTabs.add(Number(id));
+    if (paused) {
+      pausedTabs.add(Number(id));
+      for (const controller of (running.get(Number(id)) || new Map()).values()) controller.abort(new Error("人工接管，停止本地等待；原输入接收结果仍待核对"));
+    }
     else pausedTabs.delete(Number(id));
   }
 }
@@ -16,16 +19,17 @@ export function assertControlAllowed(tabId) {
 
 export async function runWithControl(tabId, action) {
   assertControlAllowed(tabId);
-  const pending = Promise.resolve().then(() => { assertControlAllowed(tabId); return action(); });
-  const active = running.get(tabId) || new Set();
+  const controller = new AbortController();
+  const pending = Promise.resolve().then(() => { assertControlAllowed(tabId); return action(controller.signal); });
+  const active = running.get(tabId) || new Map();
   running.set(tabId, active);
-  active.add(pending);
+  active.set(pending, controller);
   try { return await pending; }
   finally { active.delete(pending); if (!active.size) running.delete(tabId); }
 }
 
 export async function drainControl(tabIds) {
-  const pending = tabIds.flatMap((id) => [...(running.get(id) || [])]);
+  const pending = tabIds.flatMap((id) => [...(running.get(id) || new Map()).keys()]);
   await Promise.allSettled(pending);
   return pending.length > 0;
 }

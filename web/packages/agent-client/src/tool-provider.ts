@@ -1,4 +1,5 @@
 import { buildBackendUrl } from "./rest"
+import type { ContextAttachment } from "./schemas/context-attachments"
 import type { BladeClient } from "./blade-client"
 
 export interface ProviderTool {
@@ -21,6 +22,8 @@ export interface ToolProviderOptions {
   /** Secret bound to the session's mcp_sources bearer_token. */
   capability: string
   tools: ProviderTool[]
+  /** Read current business data for a frozen input selection over this same RPC connection. */
+  getContext?: (arguments_: Record<string, unknown>, context: { sessionId: string; signal: AbortSignal; executionId?: string; requestId?: string; receivedAt?: string; timeZone?: string; previous?: Record<string, Record<string, unknown>> }) => ContextAttachment[] | Promise<ContextAttachment[]>
   onError?: (error: Error) => void
 }
 interface Wire {
@@ -139,6 +142,11 @@ export class ToolProvider {
     try {
       if (message.method === "tools/list") {
         response.result = { tools: this.definitions() }
+      } else if (message.method === "context/read" && this.options.getContext) {
+        const params = message.params
+        if (typeof params?.sessionId !== "string" || !params.sessionId || (params.arguments != null && (typeof params.arguments !== "object" || Array.isArray(params.arguments)))) throw new Error("Invalid Context read")
+        const attachments = await this.options.getContext((params.arguments ?? {}) as Record<string, unknown>, { sessionId: params.sessionId, signal: controller.signal, previous: params.previous as Record<string, Record<string, unknown>> | undefined, ...Object.fromEntries(["executionId", "requestId", "receivedAt", "timeZone"].flatMap(key => typeof params[key] === "string" && params[key] ? [[key, params[key]]] : [])) })
+        response.result = { attachments }
       } else if (message.method === "tools/call") {
         const params = message.params
         const tool = this.options.tools.find(t => t.name === params?.name)

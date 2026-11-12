@@ -13,7 +13,7 @@ export type { LoginOptions, LoginResult, TokenStorageMode } from "./auth-login"
 export { SDK_NAME, SDK_VERSION } from "./version"
 
 export { AgentSession } from "./session/agent-session"
-export type { AttachAppOptions, InputKind, QueueMessageOptions, SendOptions, PreparedSend, PreparedSendOptions, DeliveryReceipt } from "./session/agent-session"
+export type { AttachAppOptions, InputKind, SendOptions, DeliveryReceipt } from "./session/agent-session"
 export { AgentSessionError } from "./session/errors"
 export type { AgentSessionEvents, AgentSessionEventName } from "./session/events"
 export type { WorkflowRunEntry, WorkflowRunState } from "./session/workflow"
@@ -131,7 +131,7 @@ export type { ToolEvidence } from "./schemas/projection"
 export { ToolProvider } from "./tool-provider"
 export type { ToolProviderOptions, ProviderTool, ProviderToolResult } from "./tool-provider"
 
-export type { ContextAttachment } from "./schemas/context-attachments"
+export type { ContextAttachment, ContextSource } from "./schemas/context-attachments"
 
 export { SandboxResource, type SandboxScriptRequest, type SandboxScriptResult } from "./resources/sandbox"
 

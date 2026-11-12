@@ -32,15 +32,15 @@ export namespace ChatSendPayloadSchema {
   export type Name = string
   export type SessionId = (string | null)
   export type Path = (string | null)
-  export type SessionId1 = string
-  export type ClientRequestId = (string | null)
-  export type InputKind = (("user" | "external_event" | "system") | null)
-  export type ReceivedAt = (string | null)
-  export type TimeZone = (string | null)
-  export type Mode = (("planning" | "executing") | null)
+  /**
+   * @maxItems 20
+   */
+  export type ContextSources = []|[ContextSource]|[ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]
+  export type Source = string
   export type AskuserAnswer = ({
   [k: string]: unknown
   } | null)
+  export type Mode = (string | null)
   export type Model = (string | null)
   export type ThinkingOverride = (boolean | null)
   export type ReasoningLevel = (("off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max") | null)
@@ -52,13 +52,6 @@ export namespace ChatSendPayloadSchema {
   export type Quotes = (unknown[] | null)
   export type DeprecateEntryIds = (string[] | null)
   export type ReplayDecision = (string | null)
-  export type RuntimeEnv = ({
-  [k: string]: string
-  } | null)
-  export type AppContext = ({
-  [k: string]: unknown
-  } | null)
-  export type CompactionRatio = (number | null)
   /**
    * @maxItems 20
    */
@@ -78,17 +71,30 @@ export namespace ChatSendPayloadSchema {
   export type TopicId = string
   export type Path1 = string
   export type QueueWhenRunning = boolean
+  export type QueuePriority = (number | null)
+  export type ReleaseNativeWait = (boolean | null)
+  export type BatchKey = (string | null)
+  export type InputKind = (("user" | "external_event" | "system") | null)
+  export type ReceivedAt = (string | null)
+  export type TimeZone = (string | null)
+  export type SessionId1 = string
+  export type ClientRequestId = (string | null)
+  export type RuntimeEnv = ({
+  [k: string]: string
+  } | null)
+  export type AppContext = ({
+  [k: string]: unknown
+  } | null)
+  export type CompactionRatio = (number | null)
 
+  /**
+   * Deprecated legacy chat:send payload. New clients use AgentSession.send / chat:append.
+   */
   export interface ChatSendPayload {
   context_attachments?: ContextAttachments
-  session_id: SessionId1
-  message: Message
-  client_request_id?: ClientRequestId
-  input_kind?: InputKind
-  received_at?: ReceivedAt
-  time_zone?: TimeZone
-  mode?: Mode
+  context_sources?: ContextSources
   askuser_answer?: AskuserAnswer
+  mode?: Mode
   model?: Model
   thinking_override?: ThinkingOverride
   reasoning_level?: ReasoningLevel
@@ -96,12 +102,21 @@ export namespace ChatSendPayloadSchema {
   output_schema?: OutputSchema
   whatif?: (WhatIfPayload | null)
   replay_decision?: ReplayDecision
-  runtime_env?: RuntimeEnv
-  app_context?: AppContext
-  compaction_ratio?: CompactionRatio
   refs?: Refs
   topic_asset_refs?: TopicAssetRefs
   queue_when_running?: QueueWhenRunning
+  queue_priority?: QueuePriority
+  release_native_wait?: ReleaseNativeWait
+  batch_key?: BatchKey
+  input_kind?: InputKind
+  received_at?: ReceivedAt
+  time_zone?: TimeZone
+  session_id: SessionId1
+  message: Message
+  client_request_id?: ClientRequestId
+  runtime_env?: RuntimeEnv
+  app_context?: AppContext
+  compaction_ratio?: CompactionRatio
   [k: string]: unknown
   }
   export interface ContextAttachment {
@@ -118,7 +133,11 @@ export namespace ChatSendPayloadSchema {
   session_id?: SessionId
   path?: Path
   }
-  export interface Message {
+  export interface ContextSource {
+  source: Source
+  arguments?: Arguments
+  }
+  export interface Arguments {
   [k: string]: unknown
   }
   export interface WhatIfPayload {
@@ -146,6 +165,9 @@ export namespace ChatSendPayloadSchema {
   path: Path1
   [k: string]: unknown
   }
+  export interface Message {
+  [k: string]: unknown
+  }
 }
 export type ChatSendPayload = ChatSendPayloadSchema.ChatSendPayload
 
@@ -163,8 +185,7 @@ export type ChatStopPayload = ChatStopPayloadSchema.ChatStopPayload
 
 export namespace ChatAppendPayloadSchema {
   export type SessionId = string
-  export type Message = string
-  export type ClientRequestId = (string | null)
+  export type ClientRequestId = string
   /**
    * @maxItems 20
    */
@@ -184,34 +205,92 @@ export namespace ChatAppendPayloadSchema {
   export type Name = string
   export type SessionId1 = (string | null)
   export type Path = (string | null)
-  export type Headless = (boolean | null)
-  export type QueueWhenRunning = (boolean | null)
-  export type InputKind = (("user" | "external_event" | "system") | null)
-  export type ReceivedAt = (string | null)
-  export type TimeZone = (string | null)
+  /**
+   * @maxItems 20
+   */
+  export type ContextSources = []|[ContextSource]|[ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]|[ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource, ContextSource]
+  export type Source = string
+  export type AskuserAnswer = ({
+  [k: string]: unknown
+  } | null)
   export type Mode = (("planning" | "executing") | null)
   export type Model = (string | null)
   export type ThinkingOverride = (boolean | null)
   export type ReasoningLevel = (("off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max") | null)
+  export type Headless = boolean
+  export type OutputSchema = ({
+  [k: string]: unknown
+  } | null)
+  export type FromStep = (number | string | null)
+  export type Quotes = (unknown[] | null)
+  export type DeprecateEntryIds = (string[] | null)
+  export type ReplayDecision = (("keep_replay" | "continue_replay") | null)
+  /**
+   * @maxItems 20
+   */
+  export type Refs = []|[(PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]|[(PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef), (PluginRef | SkillRef)]
+  export type Provider = "plugin"
+  export type Plugin = string
+  export type Server = string
+  export type Id1 = string
+  export type Label1 = string
+  export type Provider1 = "skill"
+  export type Id2 = string
+  export type Label2 = string
+  /**
+   * @maxItems 20
+   */
+  export type TopicAssetRefs = []|[TopicAssetRef]|[TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]
+  export type TopicId = string
+  export type Path1 = string
+  export type QueueWhenRunning = boolean
+  export type QueuePriority = (number | null)
+  export type ReleaseNativeWait = (boolean | null)
+  export type BatchKey = (string | null)
+  export type InputKind = (("user" | "external_event" | "system") | null)
+  export type ReceivedAt = (string | null)
+  export type TimeZone = (string | null)
+  export type AppContext = ({
+  [k: string]: unknown
+  } | null)
+  export type ReplayResolution = (("keep_replay" | "continue_replay") | null)
 
   export interface ChatAppendPayload {
   session_id: SessionId
   message: Message
-  client_request_id?: ClientRequestId
-  prepared_options?: (PreparedSendOptions | null)
+  client_request_id: ClientRequestId
+  options?: SendOptions
+  app_context?: AppContext
+  replay_resolution?: ReplayResolution
   [k: string]: unknown
   }
-  export interface PreparedSendOptions {
+  export interface Message {
+  [k: string]: unknown
+  }
+  /**
+   * Complete options for the single durable input protocol.
+   */
+  export interface SendOptions {
   context_attachments?: ContextAttachments
-  headless?: Headless
-  queue_when_running?: QueueWhenRunning
-  input_kind?: InputKind
-  received_at?: ReceivedAt
-  time_zone?: TimeZone
+  context_sources?: ContextSources
+  askuser_answer?: AskuserAnswer
   mode?: Mode
   model?: Model
   thinking_override?: ThinkingOverride
   reasoning_level?: ReasoningLevel
+  headless?: Headless
+  output_schema?: OutputSchema
+  whatif?: (WhatIfPayload | null)
+  replay_decision?: ReplayDecision
+  refs?: Refs
+  topic_asset_refs?: TopicAssetRefs
+  queue_when_running?: QueueWhenRunning
+  queue_priority?: QueuePriority
+  release_native_wait?: ReleaseNativeWait
+  batch_key?: BatchKey
+  input_kind?: InputKind
+  received_at?: ReceivedAt
+  time_zone?: TimeZone
   }
   export interface ContextAttachment {
   id: Id
@@ -226,6 +305,38 @@ export namespace ChatAppendPayloadSchema {
   name: Name
   session_id?: SessionId1
   path?: Path
+  }
+  export interface ContextSource {
+  source: Source
+  arguments?: Arguments
+  }
+  export interface Arguments {
+  [k: string]: unknown
+  }
+  export interface WhatIfPayload {
+  from_step?: FromStep
+  quotes?: Quotes
+  deprecate_entry_ids?: DeprecateEntryIds
+  [k: string]: unknown
+  }
+  export interface PluginRef {
+  provider: Provider
+  plugin: Plugin
+  server: Server
+  id: Id1
+  label: Label1
+  [k: string]: unknown
+  }
+  export interface SkillRef {
+  provider: Provider1
+  id: Id2
+  label: Label2
+  [k: string]: unknown
+  }
+  export interface TopicAssetRef {
+  topic_id: TopicId
+  path: Path1
+  [k: string]: unknown
   }
 }
 export type ChatAppendPayload = ChatAppendPayloadSchema.ChatAppendPayload

@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../server/store.js';
 import { Engine } from '../server/engine.js';
+import { readExecutionContext } from '../server/execution-context.js';
 import { conversationTools } from '../server/tools.js';
 import { describeActivity } from '../server/activity.js';
-import type { SessionState } from '@blade-hq/agent-client';
+import type { SessionState, SendOptions } from '@blade-hq/agent-client';
 import { TEST_BA_URL, testConfig } from './support.js';
 
 function setup() {
@@ -91,7 +92,7 @@ test('main 工具绑定当前输入、幂等、失败静默且历史/实时投�
   } finally { s.close(); }
 });
 
-test('新输入取当前快照；可靠投递重试不改变已冻结快照，读取失败不阻断发送', async () => {
+test('输入只冻结原请求和来源选择，记忆在实际读取时更新', async () => {
   const s = setup(); try {
     const source = s.input('喜欢茶');
     s.store.memory.replace('alice', s.main.id, source.commandId, 0, '喜欢茶');
@@ -100,34 +101,23 @@ test('新输入取当前快照；可靠投递重试不改变已冻结快照，�
     s.engine.blade.needsConfigurationSync = () => false;
     s.engine.blade.ensureConfiguration = async () => true;
     s.engine.modelSettings.sendOptions = async () => ({});
-    let sent: unknown;
-    let reject = true;
+    let submitted!: {content:string;options:SendOptions};
     const session = {
-      getState: () => ({ status: 'completed', isStreaming: false, connection: 'connected', messages: [], askAnswers: {}, queue: { items: [], paused: false } }),
-      prepareSend: (content: string, options: unknown) => ({ sessionId: 'ba-main', requestId: crypto.randomUUID(), content, options }),
-      sendPrepared: async (prepared: unknown) => { sent = prepared; if (reject) throw new Error('lost ACK'); return { status: 'accepted' }; },
-      getDelivery: async () => ({ status: 'unknown' }),
+      sessionId:'ba-main',
+      getState: () => ({ status:'completed',isStreaming:false,connection:'connected',messages:[],askAnswers:{},queue:{items:[],paused:false} }),
+      send: async (content:string,options:SendOptions) => { const {signal:_,...intent}=options; submitted={content,options:intent}; return {status:'accepted',requestId:options.requestId}; },
+      getDelivery: async () => ({status:'unknown'}),
     };
     s.engine.blade.connect = async () => session as never;
-    const process = () => (s.engine as unknown as { process(c: unknown): Promise<void> }).process(s.store.conversation(s.main.id)!);
-    const next = s.store.command('alice', s.main.id, 'user', { content: '下一条' });
-    await process().catch(() => {});
-    const frozen = JSON.stringify(sent);
-    assert.match(frozen, /喜欢茶/);
-    s.store.memory.replace('alice', s.main.id, source.commandId, 1, '喜欢咖啡');
-    reject = false;
-    await process();
-    assert.equal(JSON.stringify(sent), frozen);
-    s.store.run("UPDATE commands SET status='sent' WHERE id=?", next);
-    s.store.run("UPDATE activity_runs SET status='completed' WHERE command_id=?", next);
-    s.store.command('alice', s.main.id, 'user', { content: '再下一条' });
-    await process();
-    assert.match(JSON.stringify(sent), /喜欢咖啡/);
-    assert.doesNotMatch(JSON.stringify(sent), /喜欢茶/);
-    s.store.run("UPDATE activity_runs SET status='completed'");
-    s.store.command('alice', s.main.id, 'user', { content: '读取失败仍继续' });
-    s.store.memory.read = () => { throw new Error('injected read failure'); };
-    await process();
-    assert.match(JSON.stringify(sent), /读取失败仍继续/);
-  } finally { s.close(); }
+    const commandId=s.store.command('alice',s.main.id,'user',{content:'下一条'});
+    await (s.engine as unknown as {process(c:unknown):Promise<void>}).process(s.store.conversation(s.main.id)!);
+    const frozen=JSON.stringify(submitted);
+    assert.doesNotMatch(frozen,/喜欢茶/);
+    assert.equal(submitted.options.requestId,commandId);
+    assert.deepEqual(submitted.options.contextSources,[{source:'session:personal-assistant',arguments:{commandId}}]);
+    s.store.memory.replace('alice',s.main.id,source.commandId,1,'喜欢咖啡');
+    const context=await readExecutionContext(s.store,s.engine.schedules,s.store.conversation(s.main.id)!,{commandId},{sessionId:'ba-main',requestId:commandId,signal:new AbortController().signal});
+    assert.match(context.find(item=>item.id==='pa:user-memory')!.content,/喜欢咖啡/);
+    assert.equal(JSON.stringify(submitted),frozen);
+  } finally {s.close();}
 });

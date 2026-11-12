@@ -26,9 +26,9 @@ function setup() {
   const session = {
     getState: () => ({ status: 'created', isStreaming: false, queue: { items: [] }, messages: [], errorMessage: null }),
     subscribe: () => {}, on: () => {}, dispose: () => {},
-    prepareSend: (content: string, options: object) => ({ sessionId: 'test-ba', requestId: crypto.randomUUID(), content, options }),
+    sessionId: 'test-ba',
     getDelivery: async () => ({ status: 'unknown' }),
-      sendPrepared: async () => { sent++; return { status: 'accepted' }; },
+      send: async () => { sent++; return { status: 'accepted' }; },
   } as unknown as AgentSession;
   const client = {
     connectToolProvider: () => ({ ready: async () => {}, dispose: () => {} }),
@@ -66,7 +66,7 @@ test('加载立即返回；重复加载和提前发送共享创建过程，不�
     await s.caller.snapshot();
     await s.caller.send({ requestId: crypto.randomUUID(), content: '做一份报告', attachments: [] });
     s.release.resolve();
-    await s.engine.drain();
+    await Promise.allSettled([...(s.engine as unknown as { inFlight: Set<Promise<unknown>> }).inFlight]);
     assert.equal(s.creates(), 1);
     assert.equal(s.sent(), 1);
     assert.match(s.store.main('alice').ba_id!, /^test-ba-/);
@@ -87,7 +87,7 @@ test('后台创建失败不影响加载、不发布刷新事件，发送时重�
     assert.deepEqual(s.store.debugEntries('alice', s.store.main('alice').id), []);
     s.fail(false);
     await s.caller.send({ requestId: crypto.randomUUID(), content: '重试', attachments: [] });
-    await s.engine.drain();
+    await Promise.allSettled([...(s.engine as unknown as { inFlight: Set<Promise<unknown>> }).inFlight]);
     assert.equal(s.creates(), 2);
     assert.equal(s.sent(), 1);
   } finally { await s.close(); }

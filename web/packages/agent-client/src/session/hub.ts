@@ -607,12 +607,6 @@ export class SessionHub {
         session._handleRewind(data.checkpoint_id)
       }
     })
-    socket.on(
-      "replay:input_mismatch",
-      (data: { session_id?: string; actual_message?: string; expected_message?: string }) => {
-        for (const session of this.route(data.session_id)) session._handleReplayMismatch(data)
-      },
-    )
     socket.on("artifact:created", (data: Record<string, unknown> & { session_id?: string }) => {
       this.routeArtifact(data, "created")
     })

@@ -11,9 +11,6 @@ export class Watchdog {
   constructor(private store: Store) {}
   inspect(at = Date.now()): Finding[] {
     const findings: (Finding & {owner:string; key:string})[] = [];
-    for (const row of this.store.all<{owner:string;id:string;conversation_id:string;payload:string}>("SELECT owner,id,conversation_id,payload FROM commands WHERE status='uncertain' AND json_type(payload,'$.prepared')='object' LIMIT 50")) {
-      findings.push({owner:row.owner,key:`delivery:${row.id}`,finding:'delivery_unknown',evidenceRefs:{commandId:row.id,conversationId:row.conversation_id,requestId:JSON.parse(row.payload).prepared.requestId},recoveryAction:'retry_original',result:'pending'});
-    }
     for (const row of this.store.all<{owner:string;command_id:string;execution_id:string;request_id:string;conversation_id:string}>("SELECT * FROM activity_runs WHERE task_id IS NOT NULL AND reported=0 AND status IN ('completed','failed','interrupted') LIMIT 50")) {
       findings.push({owner:row.owner,key:`result:${row.command_id}`,finding:'result_pending',evidenceRefs:{commandId:row.command_id,requestId:row.request_id,executionId:row.execution_id,conversationId:row.conversation_id},recoveryAction:'settle_original',result:'pending'});
     }

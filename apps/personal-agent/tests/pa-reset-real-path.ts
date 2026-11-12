@@ -23,8 +23,8 @@ function tools(sessionId: string) {
   const main = store.main('u');
   const meta = join(workspace, '.resource-meta', sessionId);
   mkdirSync(meta, { recursive: true });
-  writeFileSync(join(meta, 'mcp-sources.json'), JSON.stringify([{ id: 'pa', url: `blade-rpc://${main.id}`, include_tools: ['send_user_message'] }]));
-  writeFileSync(join(meta, 'mcp-credentials.json'), JSON.stringify({ pa: store.decrypt(main.capability) }));
+  writeFileSync(join(meta, 'mcp-sources.json'), JSON.stringify([{ id: 'personal-assistant', url: `blade-rpc://${main.id}`, include_tools: ['send_user_message'] }]));
+  writeFileSync(join(meta, 'mcp-credentials.json'), JSON.stringify({ 'personal-assistant': store.decrypt(main.capability) }));
 }
 const original = store.main('u');
 store.run("UPDATE conversations SET ba_id='pa-wait01' WHERE id=?", original.id);
@@ -51,7 +51,7 @@ async function send(content: string) {
   const session = await engine.blade.connect(main.id);
   const prepared = JSON.parse(store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', command.id)!.payload).prepared;
   await until(async () => {
-    engine.deliveries.retry(main.id); await processMain();
+    await processMain();
     return store.ledger.run(command.id)?.status === 'completed';
   }, 'specified run completes');
   assert.ok(store.messages('u').some(m => m.role === 'assistant' && m.content.includes(content)));

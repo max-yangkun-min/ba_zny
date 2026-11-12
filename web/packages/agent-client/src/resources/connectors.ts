@@ -364,7 +364,7 @@ export class ConnectorsResource {
           update_format: "snapshot" as const,
         }] } : {}),
       })
-      return { session_id, sent }
+      return { session_id, sent: sent.status === "accepted" }
     } finally { session.dispose() }
   }
 

@@ -5,18 +5,21 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"log"
+	"net/http"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
 	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
 )
 
 type queueBusiness struct {
+	replay         func(context.Context, any, any) error
 	store          chatqueue.Store
 	access         runnerstream.Access
 	broadcast      func(context.Context, string, string, any) error
@@ -37,6 +40,10 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 		event := name
 		handlers[event] = func(ctx context.Context, identity socketiogateway.Identity, args []any) (any, error) {
 			invalid := map[string]any{"status": "error", "message": "Invalid payload"}
+			if event == "chat:append" {
+				// Validation happens before any enqueue, so this intent was rejected.
+				invalid["status"] = "rejected"
+			}
 			if len(args) != 1 {
 				return invalid, nil
 			}
@@ -48,11 +55,13 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 				SessionID  string          `json:"session_id"`
 				ItemID     string          `json:"item_id"`
 				RequestID  string          `json:"client_request_id"`
-				Message    string          `json:"message"`
+				Message    json.RawMessage `json:"message"`
 				Version    *int64          `json:"expected_version"`
 				Revision   *int64          `json:"expected_revision"`
 				OrderedIDs []string        `json:"ordered_ids"`
-				Options    json.RawMessage `json:"prepared_options"`
+				Options    json.RawMessage `json:"options"`
+				AppContext json.RawMessage `json:"app_context"`
+				Resolution string          `json:"replay_resolution"`
 				InputKind  string          `json:"input_kind"`
 				ReceivedAt string          `json:"received_at"`
 				TimeZone   string          `json:"time_zone"`
@@ -60,32 +69,42 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 			if e = json.Unmarshal(raw, &p); e != nil || p.SessionID == "" {
 				return invalid, nil
 			}
+			var messageText string
 			switch event {
 			case "chat:append":
-				if p.RequestID == "" {
-					var fields map[string]json.RawMessage
-					if err := json.Unmarshal(raw, &fields); err != nil {
+				if !textWithin(p.RequestID, 1, 128) {
+					return invalid, nil
+				}
+				if messageText, e = chatqueue.DisplayMessage(p.Message); e != nil {
+					return invalid, nil
+				}
+				if p.Options, e = normalizeSendOptions(p.Options); e != nil {
+					return invalid, nil
+				}
+				if len(p.Options) == 0 {
+					p.Options = json.RawMessage(`{}`)
+				}
+				if p.Resolution != "" && p.Resolution != "keep_replay" && p.Resolution != "continue_replay" {
+					return invalid, nil
+				}
+				if len(p.AppContext) > 0 && string(p.AppContext) != "null" {
+					var captured map[string]any
+					if len(p.AppContext) > 64*1024 || json.Unmarshal(p.AppContext, &captured) != nil || captured == nil {
 						return invalid, nil
 					}
-					if supplied, exists := fields["client_request_id"]; exists && string(supplied) != "null" {
-						return invalid, nil
-					}
+				} else {
+					p.AppContext = nil
 				}
-				if p.Message == "" || (p.RequestID != "" && !textWithin(p.RequestID, 1, 128)) {
-					return invalid, nil
-				}
-				if p.Options, e = normalizePreparedOptions(p.Options); e != nil {
-					return invalid, nil
-				}
-				if p.Options != nil && p.RequestID == "" {
-					return invalid, nil
-				}
+
 			case "chat:queue:request":
 				if p.RequestID == "" || utf8.RuneCountInString(p.RequestID) > 128 {
 					return invalid, nil
 				}
 			case "chat:queue:update", "chat:queue:deliver":
-				if p.ItemID == "" || (event == "chat:queue:update" && p.Message == "") || p.Version == nil || *p.Version < 1 {
+				if event == "chat:queue:update" {
+					_ = json.Unmarshal(p.Message, &messageText)
+				}
+				if p.ItemID == "" || (event == "chat:queue:update" && messageText == "") || p.Version == nil || *p.Version < 1 {
 					return invalid, nil
 				}
 			case "chat:queue:cancel":
@@ -102,13 +121,87 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 				return nil, e
 			}
 			if level != "owner" {
-				return map[string]any{"status": "error", "message": "Access denied"}, nil
+				return map[string]any{"status": "error", "code": "access_denied", "message": "Access denied"}, nil
 			}
 			if q.license != nil {
 				if err := q.license(ctx, identity); err != nil {
+					var upstream *auth.UpstreamError
+					if event == "chat:append" && errors.As(err, &upstream) && upstream.Status == http.StatusForbidden {
+						// A previous attempt may already have committed before its ACK
+						// was lost. Stop local retries without claiming non-delivery.
+						return map[string]any{"status": "error", "code": "license_denied", "message": "License unavailable or invalid"}, nil
+					}
 					return nil, err
 				}
 			}
+			if event == "chat:append" {
+				var options sendQueueOptions
+				_ = json.Unmarshal(p.Options, &options)
+				if options.Answer != nil {
+					previous, err := store.Prepared(ctx, p.SessionID, p.RequestID)
+					if err != nil {
+						return nil, err
+					}
+					if previous.Status != "accepted" {
+						history, err := sessions.ReadRootHistoryAt(q.workspace, p.SessionID)
+						if err != nil {
+							return nil, err
+						}
+						call, _ := options.Answer["tool_call_id"].(string)
+						found := false
+						for _, question := range sessions.PendingQuestions(history) {
+							if question.ToolCallID == call && !question.Answered && !question.Legacy {
+								found = true
+								break
+							}
+						}
+						if !found {
+							return map[string]any{"status": "rejected", "code": "no_pending_question", "message": "等待确认的问题已结束，请刷新后继续"}, nil
+						}
+					}
+				}
+			}
+			if event == "chat:append" && q.replay != nil {
+				// A lost ACK must recover the immutable accepted intent, even if
+				// playback has advanced or the current page has since changed.
+				previous, err := store.Prepared(ctx, p.SessionID, p.RequestID)
+				if err != nil {
+					return nil, err
+				}
+				playback := false
+				if previous.Status != "accepted" {
+					playback, err = retainedSessionCapability(ctx, q.store.DB, q.store.Postgres, p.SessionID)
+				}
+				if err != nil {
+					return nil, err
+				}
+				if playback {
+					var options sendQueueOptions
+					_ = json.Unmarshal(p.Options, &options)
+					decision := p.Resolution
+					if options.ReplayDecision != nil {
+						decision = *options.ReplayDecision
+					}
+					var preview struct {
+						Replay   bool            `json:"replay"`
+						Mismatch map[string]any  `json:"mismatch"`
+						State    json.RawMessage `json:"replay_state"`
+					}
+					if err := q.replay(ctx, map[string]any{"operation": "replay-preview", "session_id": p.SessionID, "message": p.Message, "decision": decision}, &preview); err != nil {
+						return nil, err
+					}
+					if preview.Mismatch != nil {
+						return map[string]any{"status": "decision_required", "client_request_id": p.RequestID, "replay_mismatch": preview.Mismatch}, nil
+					}
+					if !preview.Replay && options.ReplayDecision == nil {
+						p.Resolution = "continue_replay"
+					}
+					if len(preview.State) > 0 && string(preview.State) != "null" && q.broadcast != nil {
+						_ = q.broadcast(ctx, "session:updated", p.SessionID, map[string]any{"session_id": p.SessionID, "replay_state": preview.State})
+					}
+				}
+			}
+
 			if event == "chat:append" || event == "chat:queue:deliver" || event == "chat:queue:resume" {
 				if err := refreshSessionAccessHost(q.workspace, p.SessionID, identity.AccessHost); err != nil {
 					return nil, err
@@ -126,7 +219,7 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 				if p.RequestID != "" {
 					request = &p.RequestID
 				}
-				snapshot, e = q.enqueue(ctx, p.SessionID, p.Message, request, p.Options)
+				snapshot, e = q.enqueueInput(ctx, p.SessionID, p.Message, p.RequestID, p.Options, p.AppContext, p.Resolution)
 				if e == nil && (p.InputKind != "" || p.ReceivedAt != "" || p.TimeZone != "") {
 					if itemID := queuedItemID(snapshot, request); itemID != "" {
 						_ = saveQueueInputMeta(q.workspace, p.SessionID, itemID, queueInputMeta{
@@ -143,7 +236,7 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 			case "chat:queue:list":
 				snapshot, e = store.Snapshot(ctx, p.SessionID)
 			case "chat:queue:update":
-				snapshot, e = store.Update(ctx, p.SessionID, p.ItemID, p.Message, *p.Version)
+				snapshot, e = store.Update(ctx, p.SessionID, p.ItemID, messageText, *p.Version)
 			case "chat:queue:cancel":
 				item, lookupErr := store.Item(ctx, p.SessionID, p.ItemID)
 				if lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows) {
@@ -212,4 +305,16 @@ func (q queueBusiness) enqueue(ctx context.Context, sid, message string, request
 		return snapshot, err
 	}
 	return snapshot, updateQueueRequestContext(q.workspace, sid, *request, active)
+}
+
+func (q queueBusiness) enqueueInput(ctx context.Context, sid string, message json.RawMessage, request string, options, captured json.RawMessage, resolution string) (chatqueue.Snapshot, error) {
+	snapshot, err := q.store.EnqueueInput(ctx, sid, request, message, options, captured, resolution)
+	if err != nil {
+		return snapshot, err
+	}
+	active, err := q.store.RequestActive(ctx, sid, request)
+	if err != nil {
+		return snapshot, err
+	}
+	return snapshot, updateQueueRequestContext(q.workspace, sid, request, active)
 }

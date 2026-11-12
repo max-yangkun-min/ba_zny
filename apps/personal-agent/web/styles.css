@@ -126,9 +126,9 @@
   .message-group .message { @apply mb-2; }
   .message-group .message:last-of-type { @apply mb-0; }
   .message-group.user .markdown { transition:color .22s ease; }
-  .message-group.user[data-delivery="pending"] .markdown,.message-group.user[data-delivery="uncertain"] .markdown { color:#9397a1; }
+  .message-group.user[data-delivery="pending"] .markdown { color:#9397a1; }
   .message-group.user .attachment { transition:opacity .22s ease,background-color .15s ease; }
-  .message-group.user[data-delivery="pending"] .attachment,.message-group.user[data-delivery="uncertain"] .attachment { opacity:.6; }
+  .message-group.user[data-delivery="pending"] .attachment { opacity:.6; }
   .message-group.user .delivery-status { @apply mt-1 h-4 justify-end text-[10px] leading-4 text-[#8a8c94]; }
   .message-group.user[data-delivery="failed"] .delivery-status { @apply text-[#e9a4a4]; }
   .message-file .attachment { @apply mt-0 w-[min(348px,100%)] max-w-full; }
@@ -350,7 +350,7 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .attachment-image-fallback { display:block; padding:12px; font-size:12px; line-height:1.6; color:#a7a8af; }
 .chat-image:hover { opacity:.9; }
 .chat-image:focus-visible { outline:2px solid #b2c5e7; outline-offset:3px; }
-.message-group.user[data-delivery="pending"] .chat-image,.message-group.user[data-delivery="uncertain"] .chat-image { opacity:.6; }
+.message-group.user[data-delivery="pending"] .chat-image { opacity:.6; }
 @media(pointer:coarse) { .pending-files .pending-image-card .pending-remove { width:32px; height:32px; min-width:32px; min-height:32px; top:-8px; right:-8px; } }
 .send-button > svg:not(.spin) { animation:send-icon-appear .14s ease-out; }
 @keyframes send-icon-appear { from { opacity:.4; scale:.8; } to { opacity:1; scale:1; } }

@@ -1,12 +1,10 @@
-import { ContextRegistry, type ContextBatch } from '@blade-hq/agent-context';
 import type { ContextAttachment } from '@blade-hq/agent-client';
-import type { Store, CommandRow } from './store.js';
+import type { Store } from './store.js';
 import { contextSummary, textPrefix } from './context-summary.js';
-import { formatInputTime, resolveInputTime } from './input-time.js';
+import { formatInputTime } from './input-time.js';
 
 export const UI_EVENTS_CONTEXT_ID = 'pa:ui-events';
 type Event = { sequence: number; summary: string | null; mod_operation: number | null; created_at: string };
-export type EnvironmentInput = { contextAttachments?: ContextAttachment[]; environmentBatch?: ContextBatch<number>; receivedAt?: string; timeZone?: string };
 
 // Mod facts stay in their domain records.
 // This index references them instead of maintaining a second copy of their facts.
@@ -56,29 +54,12 @@ export class UIEvents {
       description: contextSummary(this.describe(event), `完整记录：id="${event.sequence}"。`, summaryBytes) })),
       nextCursor: events.length === input.limit ? events.at(-1)!.sequence : null };
   }
-  // Only a durable runner consumption binding advances this consumer. An ACK,
-  // pending row, or unconsumed cancellation is not a consumption acknowledgement.
-  async attach(command: CommandRow, payload: EnvironmentInput) {
-    if (payload.environmentBatch !== undefined) return;
-    const through = this.store.get<{n: number}>(`SELECT COALESCE(MAX(json_extract(c.payload,'$.environmentBatch.changes.through')),0) n
-      FROM commands c JOIN activity_runs r ON r.command_id=c.id
-      WHERE c.owner=? AND c.conversation_id=? AND c.id<>? AND r.execution_id IS NOT NULL AND r.status<>'pending'`,
-      command.owner, command.conversation_id, command.id)!.n;
-    const registry = new ContextRegistry(`pa:${command.owner}:${command.conversation_id}`);
-    const attachments = payload.contextAttachments ?? [];
-    const environmentIds = new Set(['pa:input-interface', 'pa:current-matters', 'pa:user-memory']);
-    for (const { update_format, ...source } of attachments.filter(item => environmentIds.has(item.id))) {
-      registry.set({ ...source, ...(update_format ? { updateFormat: update_format } : {}) });
-    }
-    // The query and summary happen synchronously in one SQLite snapshot before
-    // collect yields. New records are left for the next durable input.
-    const events = this.store.all<Event>('SELECT * FROM ui_events WHERE owner=? AND sequence>? ORDER BY sequence', command.owner, through);
-    const { timeZone } = resolveInputTime(payload as { receivedAt?: unknown; timeZone?: unknown; contextAttachments?: ContextAttachment[] }, command.created_at, 'UTC');
-    const source = events.length ? { id: UI_EVENTS_CONTEXT_ID, label: '上次以来发生的事', updateFormat: 'snapshot' as const,
-      content: contextSummary(['## 上次以来发生的事', ...events.map(event => `- ${formatInputTime(event.created_at, timeZone).localTime} [事件 ${event.sequence}] ${this.describe(event)}`)].join('\n'),
-        `本批共 ${events.length} 条环境变化，事件编号 ${events[0].sequence} 至 ${events.at(-1)!.sequence}。完整记录用 query_work_records(kind="ui-events", before=${events.at(-1)!.sequence + 1}, limit=20) 向前分页读取；单条详情用 kind="ui-events" 和 id="事件编号" 查询，offset 按字符偏移，nextOffset 继续读取。`) } : undefined;
-    payload.environmentBatch = await registry.collect({ changes: { after: through, read: () => ({ through: events.at(-1)?.sequence ?? through, source }) } });
-    payload.contextAttachments = [...attachments.filter(item => !environmentIds.has(item.id) && item.id !== UI_EVENTS_CONTEXT_ID),
-      ...payload.environmentBatch.sources.map(({ updateFormat, ...source }) => ({ ...source, ...(updateFormat ? { update_format: updateFormat } : {}) }))];
+  executionContext(owner: string, timeZone: string, after: number): ContextAttachment {
+    const events = this.store.all<Event>('SELECT * FROM ui_events WHERE owner=? AND sequence>? ORDER BY sequence', owner, after);
+    const through = events.at(-1)?.sequence ?? after;
+    return { id: UI_EVENTS_CONTEXT_ID, label: '上次消费以来的界面操作', update_format: 'diff',
+      content: events.length ? contextSummary(['## 上次消费以来的界面操作', ...events.map(event => `- ${formatInputTime(event.created_at, timeZone).localTime} [事件 ${event.sequence}] ${this.describe(event)}`)].join('\n'),
+        `共 ${events.length} 条操作，编号 ${events[0].sequence} 至 ${through}。完整记录用 query_work_records(kind="ui-events", before=${through + 1}, limit=20) 分页读取。`) : '上次消费以来没有新增的已持久界面操作。',
+      data: { through } };
   }
 }

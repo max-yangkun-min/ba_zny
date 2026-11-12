@@ -88,26 +88,29 @@ describe("useReplay", () => {
 
   it("冲突未决时点退出：按 continue_replay 收尾，不留下卡死的对话", async () => {
     const client = makeClient(async () => ({ session_id: "s1", supported: true, reason: null }))
-    const session = AgentSession.fromTurns("s1", [])
+    const frames: Record<string, unknown>[] = []
+    const session = new AgentSession("s1", {
+      ensureConnected() {},
+      async emitWithAck(_event: string, payload: Record<string, unknown>) {
+        frames.push(payload)
+        return frames.length === 1 ? {status:"decision_required",replay_mismatch:{actual_message:"新问题",expected_message:"原问题"}} : {status:"ok",delivery:{status:"accepted",item_id:"one"}}
+      },
+    } as unknown as ConstructorParameters<typeof AgentSession>[1], "connected")
     const exitReplay = vi.fn(async () => undefined)
     session.exitReplay = exitReplay
-    const respond = vi.fn()
-
     const { result } = renderHook(() => useReplay(session), { wrapper: wrapper(client) })
-
-    act(() => {
-      session._handleReplayMismatch({ actual_message: "新问题", expected_message: "原问题" })
-    })
+    let sending!: ReturnType<AgentSession["send"]>
+    act(() => { sending = session.send("新问题",{requestId:"original"}) })
     await waitFor(() => expect(result.current.mismatch).not.toBeNull())
     const pending = result.current.mismatch
     if (!pending) throw new Error("mismatch 应该已经出现")
-    pending.resolve = respond
 
     await act(async () => {
       await result.current.exitToAutonomous()
     })
 
-    expect(respond).toHaveBeenCalledWith("continue_replay")
+    expect(await sending).toMatchObject({status:"accepted"})
+    expect(frames[1]).toMatchObject({client_request_id:"original",replay_resolution:"continue_replay"})
     expect(exitReplay).not.toHaveBeenCalled()
   })
 })

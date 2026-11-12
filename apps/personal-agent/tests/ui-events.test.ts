@@ -3,17 +3,14 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ContextAttachment } from '@blade-hq/agent-client';
 import { snapshotContextAttachments } from '../../../web/packages/agent-client/src/schemas/context-attachments.js';
-import { Store, type CommandRow } from '../server/store.js';
+import { Store } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 import { createRouter } from '../server/router.js';
-import { dueSchedules } from '../server/schedules.js';
 import { testConfig, toolSource } from './support.js';
 import { conversationTools } from '../server/tools.js';
 import { prepareContextAttachments } from '../server/context-summary.js';
 import { planPushes } from '../server/push-delivery.js';
-import { inputTimeContext } from '../server/input-time.js';
 
 function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-ui-events-'));
@@ -36,23 +33,21 @@ test('大定时任务与大操作记录不会卡住输入，完整操作可分�
     s.store.uiEvents.change('alice', `用户修改采购清单：${detail}`, () => {});
     s.store.uiEvents.change('alice', '用户删除牛奶', () => {});
     s.store.uiEvents.change('bob', '别人的秘密', () => {});
-    const main = s.store.main('alice'), commandId = s.store.command('alice', main.id, 'user', { content: '刚才改了什么？' });
-    const payload: { contextAttachments?: ContextAttachment[]; environmentBatch?: import('@blade-hq/agent-context').ContextBatch<number> } = {};
-    await s.store.uiEvents.attach(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', commandId)!, payload);
-    const matters = s.engine.schedules.context('alice'), events = payload.contextAttachments![0];
+    const main = s.store.main('alice');
+    const matters = s.engine.schedules.context('alice'), events = s.store.uiEvents.executionContext('alice', 'Asia/Shanghai', 0);
     assert.doesNotThrow(() => snapshotContextAttachments([matters, events]));
     const external = planPushes('alice', main.id, Array.from({ length: 4 }, (_, i) => ({ id: i + 1, source: 'external', receivedAtMs: 0,
       event: { eventUid: `external:${i}`, deliveryId: null, accountId: 'account', platform: 'external', chatId: 'chat', chatType: 'unknown' as const,
         messageId: `m${i}`, senderId: 'sender', content: 'a'.repeat(49500), origin: 'live' as const, occurredAtMs: 0, observedAtMs: 0, type: 'message', mentionsMe: false, raw: {} } })), 3000)[0].contextAttachments;
     const combined = [...external, matters, events];
     assert.throws(() => snapshotContextAttachments(combined), /256 KiB/);
-    const fitted = prepareContextAttachments(combined, payload.environmentBatch?.changes?.through);
+    const fitted = prepareContextAttachments(combined, events.data?.through as number);
     assert.doesNotThrow(() => snapshotContextAttachments(fitted));
     assert.deepEqual(fitted[0], external[0], '外部事件保持完整');
-    assert.deepEqual(prepareContextAttachments(fitted, payload.environmentBatch?.changes?.through), fitted, '重试保持相同资料');
+    assert.deepEqual(prepareContextAttachments(fitted, events.data?.through as number), fitted, '重试保持相同资料');
     assert.match(matters.content, /部分摘要.*完整安排/s);
-    assert.match(events.content, /本批共 18 条环境变化/);
-    assert.equal(payload.environmentBatch?.changes?.through, 18);
+    assert.match(events.content, /共 18 条操作/);
+    assert.equal(events.data?.through, 18);
     s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', main.id, main.id);
     const query = conversationTools(s.engine, s.store.conversation(main.id)!).find(tool => tool.name === 'query_work_records')!;
     const context = { sessionId: main.id, ...toolSource(s.store, main.id), signal: new AbortController().signal };
@@ -73,34 +68,27 @@ test('大定时任务与大操作记录不会卡住输入，完整操作可分�
   } finally { s.close(); }
 });
 
-test('冻结批次在重启后原样重试；后续输入只取新增事实，无新增时不提供资料', async () => {
+test('来源读取在重启后取最新事实，只按 BA 提供的消费游标跳过旧操作', () => {
   const s = setup();
   try {
-    const conversation = s.store.main('alice');
-    s.store.uiEvents.change('alice','用户删除牛奶',()=>{});
-    s.store.uiEvents.change('bob','别人的秘密',()=>{});
-    const firstId=s.store.command('alice',conversation.id,'user',{content:'清单呢'});
-    const first=s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?',firstId)!;
-    const input:{content:string;contextAttachments?:ContextAttachment[];environmentBatch?:import('@blade-hq/agent-context').ContextBatch<number>}={content:'清单呢'};
-    await s.store.uiEvents.attach(first,input);
-    assert.match(input.contextAttachments![0].content,/删除牛奶/);
-    assert.doesNotMatch(input.contextAttachments![0].content,/秘密/);
-    s.store.run('UPDATE commands SET payload=? WHERE id=?',JSON.stringify({...input,prepared:{requestId:'original'}}),firstId);
-    const reopened=new Store(s.directory,{baUrl:s.engine.config.baUrl});
+    s.store.uiEvents.change('alice', '用户删除牛奶', () => {});
+    s.store.uiEvents.change('bob', '别人的秘密', () => {});
+    const first = s.store.uiEvents.executionContext('alice', 'Asia/Shanghai', 0);
+    assert.match(first.content, /删除牛奶/);
+    assert.doesNotMatch(first.content, /秘密/);
+    const reopened = new Store(s.directory, { baUrl: s.engine.config.baUrl });
     try {
-      reopened.uiEvents.change('alice','用户新增面包',()=>{});
-      const retry=JSON.parse(reopened.get<CommandRow>('SELECT * FROM commands WHERE id=?',firstId)!.payload);
-      await reopened.uiEvents.attach(first,retry); assert.deepEqual(retry.contextAttachments,input.contextAttachments);
-      reopened.ledger.prepare(firstId,'original'); reopened.ledger.consume(firstId,'consumed-first');
-      const nextId=reopened.command('alice',conversation.id,'user',{content:'现在呢'});
-      const next=reopened.get<CommandRow>('SELECT * FROM commands WHERE id=?',nextId)!;
-      const payload:{contextAttachments?:ContextAttachment[];environmentBatch?:import('@blade-hq/agent-context').ContextBatch<number>}={};await reopened.uiEvents.attach(next,payload);
-      assert.match(payload.contextAttachments![0].content,/新增面包/);assert.doesNotMatch(payload.contextAttachments![0].content,/删除牛奶/);
-      reopened.run('UPDATE commands SET payload=? WHERE id=?',JSON.stringify({...payload,prepared:{requestId:'next'}}),nextId);
-      reopened.ledger.prepare(nextId,'next'); reopened.ledger.consume(nextId,'consumed-next');
-      const lastId=reopened.command('alice',conversation.id,'user',{content:'还有吗'});
-      const last:{contextAttachments?:ContextAttachment[]}={};await reopened.uiEvents.attach(reopened.get<CommandRow>('SELECT * FROM commands WHERE id=?',lastId)!,last);
-      assert.deepEqual(last.contextAttachments,[]);
+      reopened.uiEvents.change('alice', '用户新增面包', () => {});
+      const retry = reopened.uiEvents.executionContext('alice', 'Asia/Shanghai', 0);
+      assert.match(retry.content, /删除牛奶/);
+      assert.match(retry.content, /新增面包/);
+      const next = reopened.uiEvents.executionContext('alice', 'Asia/Shanghai', first.data!.through as number);
+      assert.match(next.content, /新增面包/);
+      assert.doesNotMatch(next.content, /删除牛奶/);
+      const empty = reopened.uiEvents.executionContext('alice', 'Asia/Shanghai', next.data!.through as number);
+      assert.match(empty.content, /没有新增/);
+      assert.equal(empty.data!.through, next.data!.through);
+      assert.equal(reopened.all('SELECT * FROM commands').length, 0, '来源读取不新建投递/消费状态');
     } finally { reopened.close(); }
   } finally { s.close(); }
 });
@@ -132,35 +120,5 @@ test('Mod 界面业务写入、原操作记录、事件与回执原子提交，�
     assert.equal(forbidden.isError,true);
     assert.equal(s.store.all('SELECT * FROM ui_events').length,1, '只读查询不产生界面事件');
     assert.equal(s.wakes(),0);
-  } finally { s.close(); }
-});
-
-test('ACK/未消费取消不推进游标；已消费失败推进，冻结空集合不重采', async () => {
-  const s = setup();
-  try {
-    const main = s.store.main('alice');
-    const command = () => { const id = s.store.command('alice', main.id, 'user', {content:'continue'}); return s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', id)!; };
-    const first = command();
-    const empty: import('../server/ui-events.js').EnvironmentInput = {};
-    await s.store.uiEvents.attach(first, empty);
-    s.store.uiEvents.change('alice', '后端更新', () => {});
-    await s.store.uiEvents.attach(first, empty);
-    assert.deepEqual(empty.environmentBatch?.sources, [], '空批次保持冻结');
-    const acked = command(), input: import('../server/ui-events.js').EnvironmentInput = {};
-    await s.store.uiEvents.attach(acked, input);
-    s.store.run("UPDATE commands SET payload=?,status='sent' WHERE id=?", JSON.stringify(input), acked.id);
-    const cancelled = command(), retry: import('../server/ui-events.js').EnvironmentInput = {};
-    await s.store.uiEvents.attach(cancelled, retry);
-    assert.equal(retry.environmentBatch?.changes?.after, 0, 'ACK 没有消费证明');
-    s.store.run("UPDATE commands SET payload=?,status='cancelled' WHERE id=?", JSON.stringify(retry), cancelled.id);
-    const next = command(), notConsumed: import('../server/ui-events.js').EnvironmentInput = {};
-    await s.store.uiEvents.attach(next, notConsumed);
-    assert.match(notConsumed.contextAttachments![0].content, /后端更新/);
-    s.store.ledger.consume(acked.id, 'actual-execution');
-    s.store.run("UPDATE activity_runs SET status='failed' WHERE command_id=?", acked.id);
-    const afterFailure: import('../server/ui-events.js').EnvironmentInput = {};
-    await s.store.uiEvents.attach(command(), afterFailure);
-    assert.equal(afterFailure.environmentBatch?.changes?.after, 1, '消费后失败仍已读到这批事实');
-    assert.deepEqual(afterFailure.environmentBatch?.sources, []);
   } finally { s.close(); }
 });

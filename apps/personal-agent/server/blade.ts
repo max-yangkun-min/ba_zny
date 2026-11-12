@@ -1,5 +1,5 @@
 import { connectorGuide, type ConnectorGuide } from './connector-guides.js';
-import { BladeApplicationClient, BladeClient, type AgentSession, type ToolProvider, type ProviderTool, type UpdateSessionConfigurationRequest } from '@blade-hq/agent-client';
+import { BladeApplicationClient, BladeClient, type AgentSession, type ToolProvider, type ProviderTool, type ToolProviderOptions, type UpdateSessionConfigurationRequest } from '@blade-hq/agent-client';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { MANAGEMENT_DISABLED_TOOLS, DISABLED_TOOLS, type Config } from './config.js';
@@ -30,7 +30,7 @@ export class BladeRuntime {
   retryConnectorGuide(owner: string) { this.guideRetries.delete(owner); }
   private baseSolutionFiles?: { path: string; content: string }[];
   private groups = new Map<string, Promise<string>>();
-  constructor(private store: Store, private config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools?: (conversation: ConversationRow) => ProviderTool[], private wake: () => void = () => {}) { this.application = new BladeApplicationClient({ baseUrl: config.baUrl }); }
+  constructor(private store: Store, private config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools?: (conversation: ConversationRow) => ProviderTool[], private wake: () => void = () => {}, private context?: (conversation: ConversationRow, arguments_: Record<string, unknown>, context: Parameters<NonNullable<ToolProviderOptions['getContext']>>[1]) => Promise<import('@blade-hq/agent-client').ContextAttachment[]>) { this.application = new BladeApplicationClient({ baseUrl: config.baUrl }); }
   client(owner: string) {
     let client = this.clients.get(owner);
     if (!client) { client = this.application.forUser(owner, { token: this.store.token(owner), tokenStorage: 'memory' }); this.clients.set(owner, client); }
@@ -62,7 +62,11 @@ export class BladeRuntime {
     let provider = this.providers.get(conversation.id);
     if (!provider) {
       if (!this.tools) throw new Error('应用工具未注册');
-      provider = this.client(conversation.owner).connectToolProvider({ providerId: conversation.id, capability: this.store.decrypt(conversation.capability), tools: this.tools(conversation) });
+      provider = this.client(conversation.owner).connectToolProvider({ providerId: conversation.id, capability: this.store.decrypt(conversation.capability), tools: this.tools(conversation), getContext: this.context ? (args, context) => {
+        const current = this.store.conversation(conversation.id);
+        if (!current || current.ba_id !== context.sessionId) throw new Error('上下文会话已失效');
+        return this.context!(current, args, context);
+      } : undefined });
       this.providers.set(conversation.id, provider);
     }
     await provider.ready();
@@ -250,7 +254,9 @@ export class BladeRuntime {
       if (current.version !== version) {
         phase = 'read-status';
         const status = (await client.sessions.getSession(conversation.ba_id)).status;
-        if (status === 'running') return false;
+        // A live execution keeps its admitted configuration. BA owns whether
+        // this input supplements it or waits; retry the configuration upgrade later.
+        if (status === 'running') return true;
         if (status === 'waiting_for_input') return true;
         const request: UpdateSessionConfigurationRequest = {
           ...this.settings(conversation), version, expected_revision: current.revision,
