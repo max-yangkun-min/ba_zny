@@ -91,6 +91,14 @@ type route struct {
 	acceptTrailingSlash bool
 	templateOwned       bool
 	nginxMethods        []string
+	// internal keeps a route out of the generated API document. It is the Go
+	// equivalent of FastAPI's `include_in_schema=False`: the endpoint is real and
+	// reachable, but it is not part of the surface callers integrate with, and
+	// publishing it turns an internal API into an advertised one.
+	//
+	// /metrics is the current example. AGENTS.md forbids advertising the debug
+	// log API the same way, and that one is already hidden on the Python side.
+	internal bool
 }
 
 const (
@@ -128,7 +136,9 @@ var routes = []route{
 	{name: "app_channel_ticket", path: "/api/app-channels", methods: []string{http.MethodPost}},
 	{name: "app_channel_connect", path: "/api/app-channels/connect", methods: []string{http.MethodGet}},
 	{name: "app_tools_connect", path: "/api/app-tools/connect", methods: []string{http.MethodGet}},
-	{path: "/socket.io", acceptTrailingSlash: true, methods: []string{http.MethodGet, http.MethodPost, http.MethodOptions}},
+	// Engine.IO transport, not an integrable REST API: keep it out of the
+	// generated document the same way the SPA shell is.
+	{path: "/socket.io", acceptTrailingSlash: true, methods: []string{http.MethodGet, http.MethodPost, http.MethodOptions}, templateOwned: true},
 	{path: "/api/plugins/catalog", methods: []string{http.MethodGet}},
 	{path: connectorPackageValidationPath, methods: []string{http.MethodPost}},
 	{path: connectorListPath, methods: []string{http.MethodGet, http.MethodPost}},
@@ -271,8 +281,16 @@ var routes = []route{
 		nginxMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions},
 	},
 	{
-		name:    "metrics",
-		path:    "/metrics",
+		name:     "metrics",
+		path:     "/metrics",
+		methods:  []string{http.MethodGet, http.MethodHead},
+		internal: true,
+	},
+	{
+		// Generated per request: public sharing and other startup switches decide
+		// what this deployment answers, so a build-time snapshot would lie.
+		name:    "openapi_document",
+		path:    "/openapi.json",
 		methods: []string{http.MethodGet, http.MethodHead},
 	},
 	{
@@ -282,7 +300,7 @@ var routes = []route{
 		templateOwned: true,
 		excludedPrefixes: []string{
 			"/api", "/api-registry", "/frontend_config", "/static", "/socket.io",
-			"/proxy", "/app-proxy", "/ws", "/docs", "/assets",
+			"/proxy", "/app-proxy", "/ws", "/docs", "/assets", "/openapi.json",
 		},
 	},
 }
@@ -1301,6 +1319,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = envHandlers.ListHandler()
 		case envBucketPath:
 			activeRoutes[i].handler = envHandlers.BucketHandler()
+		case "/openapi.json":
+			activeRoutes[i].handler = newAPIDocumentHandler(publicSharingEnabled)
 		case SPAFallbackPath:
 			if frontendHandler.Available() {
 				activeRoutes[i].handler = frontendHandler

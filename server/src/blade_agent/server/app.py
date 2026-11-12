@@ -874,7 +874,14 @@ def create_app(
                 logger.debug("db engine dispose failed", exc_info=True)
 
     app = FastAPI(
-        title="Agent Server", docs_url=None, redoc_url=None, lifespan=_lifespan
+        title="Agent Server",
+        # `/openapi.json` 现在由 Go 网关在请求时生成（#4443）：它合并 Go 与 Python
+        # 两侧的路由，并遵守公开分享这类启动期开关。这里关掉自动生成，否则直连
+        # uvicorn 会拿到一份只覆盖 Python 路由的旧文档。
+        openapi_url=None,
+        docs_url=None,
+        redoc_url=None,
+        lifespan=_lifespan,
     )
     app.include_router(sio.router())
     app.state.session_route_proxy = SessionRouteProxy()

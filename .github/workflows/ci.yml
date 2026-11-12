@@ -47,7 +47,8 @@ jobs:
         run: |
           uv sync --frozen --only-group dev
           uv run --no-sync ruff check conftest.py core/src/ host/src/ server/src/ tests/ \
-            scripts/build_serif_subset.py scripts/check_test_shards.py scripts/compact_test_durations.py
+            scripts/build_serif_subset.py scripts/check_test_shards.py scripts/compact_test_durations.py \
+            scripts/export_python_routes.py
       - uses: pnpm/action-setup@v4
         if: steps.docs.outputs.only != 'true'
         with:
@@ -64,6 +65,15 @@ jobs:
         run: |
           pnpm --filter . install --frozen-lockfile --ignore-scripts
           pnpm lint
+      # `/openapi.json` 由 Go 在请求时生成，Python 那半边的路由与模型在构建期导出
+      # 并 go:embed 进二进制。路由改了不重新导出不会报错，只会让文档安静地少几条
+      # 接口。放在 quick-checks 是因为 validate-python 挂着 `changes`，而 changes
+      # 在 pull_request 下整体跳过——那会让检查在 PR 阶段等于不存在。
+      - name: Check python route export is current
+        if: steps.docs.outputs.only != 'true'
+        run: |
+          uv sync --frozen --group dev
+          scripts/update_python_routes_export.sh --check
 
   changes:
     # 本地按影响范围验证；云端完整回归只在每日或手动运行。

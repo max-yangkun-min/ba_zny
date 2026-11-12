@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import blade_agent.host.service_endpoints as endpoints_module
@@ -13,7 +12,6 @@ from blade_agent.server.auth import UserDB
 from blade_agent.server.auth_setup import init_auth
 from blade_agent.server.app import create_app
 from blade_agent.server.routes import frontend_config, go_schema
-from blade_agent.server.deps import get_current_user_id
 
 
 pytestmark = pytest.mark.usefixtures("offline_app_runtime")
@@ -28,111 +26,36 @@ def _make_app(tmp_path: Path, monkeypatch) -> TestClient:
     return TestClient(app)
 
 
-def test_go_migrated_routes_remain_in_openapi(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    monkeypatch.setenv("BLADE_PUBLIC_SHARING", "true")
+def test_python_no_longer_publishes_its_own_openapi_document(tmp_path: Path, monkeypatch) -> None:
+    """`/openapi.json` 改由 Go 网关在请求时生成（#4443）。
+
+    FastAPI 自动生成的文档只覆盖 Python 路由，Go 已接管的那一半完全不在里面。
+    现在 Go 合并两侧路由表并遵守 `BLADE_PUBLIC_SHARING` 这类启动期开关，所以
+    Python 侧把 `openapi_url` 关掉了——否则直连 uvicorn 会拿到一份只覆盖一半的
+    旧文档，看起来还是好的。
+    """
+    monkeypatch.setenv("FRONTEND_CONFIG_DIR", str(tmp_path / "frontend-config"))
 
     with _make_app(tmp_path, monkeypatch) as client:
-        paths = client.get("/openapi.json").json()["paths"]
+        assert client.get("/openapi.json").status_code == 404
 
-    queries = {
-        "/api/sessions": "SessionQueryPage",
-        "/api/sessions/{session_id}": "SessionQueryDetail",
-        "/api/sessions/{session_id}/messages": None,
-        "/api/sessions/{session_id}/turns": "SessionQueryTurnsPage",
-        "/api/sessions/{session_id}/history": "SessionQueryHistory",
-        "/api/sessions/{session_id}/turn-index": "SessionTurnIndex",
-        "/api/sessions/{session_id}/turn-commands": None,
-        "/api/search": "GlobalSearchResult",
-    }
-    for path, model in queries.items():
-        operation = paths[path]["get"]
-        schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
-        if model is not None:
-            assert schema["$ref"].endswith("/" + model)
-        else:
-            assert schema["type"] == "array"
 
-    parameters = {p["name"]: p for p in paths["/api/sessions/{session_id}/turns"]["get"]["parameters"]}
-    assert parameters["limit"]["schema"] == {
-        "type": "integer", "minimum": 1, "maximum": 100, "default": 40, "title": "Limit",
-    }
-    assert {"before", "from_entry_id", "session_id"} <= parameters.keys()
-    list_parameters = {p["name"] for p in paths["/api/sessions"]["get"]["parameters"]}
-    assert list_parameters == {"limit", "offset", "solution_id", "solution_registry_id", "chat_group_id", "q"}
-    search_parameters = {p["name"]: p for p in paths["/api/search"]["get"]["parameters"]}
-    assert search_parameters["q"]["required"] is True
-    assert search_parameters["limit"]["schema"]["default"] == 50
+def test_go_response_declarations_validate_against_the_parity_fixtures() -> None:
+    """Go 路由的响应类型由 `go_schema` 声明，跟着 fixture 一起校验。
 
-    stub_app = FastAPI()
-    stub_app.include_router(go_schema.router)
-    stub_app.include_router(go_schema.search_router)
-    stub_app.dependency_overrides[get_current_user_id] = lambda: "user-1"
-    with TestClient(stub_app) as stub_client:
-        for path in queries:
-            response = stub_client.get(path.replace("{session_id}", "s1"), params={"q": "ab"})
-            assert response.status_code == 404, (path, response.text)
-
-    # Existing Go parity fixtures exercise the published response declarations.
+    这份文档不再从它生成，但它仍是 Python 侧唯一声明 Go 响应形状的地方，
+    用来钉住两侧字段一致。
+    """
     fixtures = Path(__file__).resolve().parents[1] / "ba/internal/server/testdata"
     for page in json.loads((fixtures / "turns_locate.json").read_text()).values():
         assert go_schema.SessionQueryTurnsPage.model_validate(page).model_dump(exclude_unset=True) == page
     for case in json.loads((fixtures / "session_list_search.json").read_text()):
-        assert go_schema.SessionQueryPage.model_validate(case["expected_response"]).model_dump(exclude_unset=True) == case["expected_response"]
-
-    expected = {
-        ("/api/sessions/{session_id}/ls", "get"),
-        ("/api/sessions/{session_id}/ls/", "get"),
-        ("/api/sessions/{session_id}/ls/{workspace_path}", "get"),
-        ("/api/sessions/{session_id}/upload", "post"),
-        ("/api/sessions/{session_id}/upload/", "post"),
-        ("/api/sessions/{session_id}/upload/{workspace_path}", "post"),
-        ("/api/sessions/{session_id}/files/{file_path}", "get"),
-        ("/api/sessions/{session_id}/files/{file_path}", "put"),
-        ("/api/sessions/{session_id}/files/{file_path}", "delete"),
-        ("/api/sessions/{session_id}/files/{file_path}/rename", "post"),
-        ("/api/sessions/{session_id}/files/{file_path}/copy", "post"),
-        ("/api/sessions/{session_id}/serve/{file_path}", "get"),
-        ("/api/sessions/{session_id}/share-file", "post"),
-        ("/api/sessions/{session_id}/download-dir/{workspace_path}", "get"),
-        ("/api/sessions/{session_id}/export", "get"),
-        ("/api/sessions/{session_id}/checkpoints", "get"),
-        ("/api/sessions/{session_id}/share", "post"),
-        ("/api/sessions/{session_id}/share/{token}", "delete"),
-        ("/api/share/{token}", "get"),
-        ("/api/user/preferences", "get"),
-        ("/api/user/preferences/{key}", "get"),
-        ("/api/user/preferences/{key}", "put"),
-        ("/api/users/me/preferences/sandbox.persistent_default", "get"),
-        ("/api/users/me/preferences/sandbox.persistent_default", "put"),
-        ("/api/user/env-buckets", "get"),
-        ("/api/user/env-buckets/{bucket}", "get"),
-        ("/api/user/env-buckets/{bucket}", "put"),
-        ("/api/user/env-buckets/{bucket}", "delete"),
-        ("/api/users/me/config/{key}", "get"),
-        ("/api/config/public", "get"),
-        ("/api/config/public/assets/{key}", "get"),
-    }
-    assert {(path, method) for path, item in paths.items() for method in item} >= expected
-
-    operation = paths["/api/config/public/assets/{key}"]["get"]
-    version = next(
-        parameter for parameter in operation["parameters"] if parameter["name"] == "v"
-    )
-    assert version["in"] == "query"
-    assert version["required"] is False
-    version_string = next(
-        item for item in version["schema"]["anyOf"] if item.get("type") == "string"
-    )
-    assert version_string["maxLength"] == 128
-    assert operation["responses"]["200"]["content"]["application/octet-stream"][
-        "schema"
-    ] == {
-        "type": "string",
-        "format": "binary",
-    }
-
-
+        assert (
+            go_schema.SessionQueryPage.model_validate(case["expected_response"]).model_dump(
+                exclude_unset=True
+            )
+            == case["expected_response"]
+        )
 def test_frontend_config_crud_persists(tmp_path: Path, monkeypatch) -> None:
     config_dir = tmp_path / "frontend-config"
     monkeypatch.setenv("FRONTEND_CONFIG_DIR", str(config_dir))

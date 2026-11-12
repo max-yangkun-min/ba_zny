@@ -14,6 +14,7 @@ from blade_auth_client import CasdoorClaims
 from blade_agent.server import deps
 from blade_agent.server.api_key_middleware import flush_buffer_once
 from blade_agent.server.app import create_app
+from blade_agent.server.routes.scheduled_tasks import ScheduledTaskUpdateRequest
 from blade_agent.server.auth_setup import get_auth
 
 
@@ -102,9 +103,9 @@ def test_update_bool_fields_reject_null_and_openapi_schema_is_not_nullable(
     )
     assert response.status_code == 422
 
-    schema = client.get("/openapi.json").json()["components"]["schemas"][
-        "ScheduledTaskUpdateRequest"
-    ]["properties"]
+    # `/openapi.json` 现在由 Go 网关生成（#4443），Python 不再发布自己的文档。
+    # 这里校验的是字段约束本身，直接从模型导出 schema，与文档的归属无关。
+    schema = ScheduledTaskUpdateRequest.model_json_schema()["properties"]
     assert schema["enabled"]["type"] == "boolean"
     assert "anyOf" not in schema["enabled"]
 

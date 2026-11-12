@@ -305,7 +305,11 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         location ^~ /app-proxy/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /ws/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location = /config.json { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
-        location = /openapi.json { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        # `/openapi.json` 由 Go 在请求时生成（#4443）：它合并 Go 与 Python 两侧
+        # 路由并遵守公开分享这类启动期开关。这里必须显式指向 Go——精确匹配优先于
+        # `blade-agent-go-routes.conf` 里的正则 location，留着指 uvicorn 的话
+        # 请求会落到已经关掉自动文档的 Python，Swagger 拿到 404。
+        location = /openapi.json { proxy_pass http://blade_agent_go; include /etc/nginx/blade-agent-proxy.conf; }
         location = /docs { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /docs/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location = /redoc { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
