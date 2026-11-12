@@ -129,6 +129,7 @@ def row_to_info(
         is_headless,
         session_env,
         compaction_ratio,
+        compaction_preference,
         workspace_id,
         workspace_path,
         disable_tools_json,
@@ -187,6 +188,7 @@ def row_to_info(
         is_headless=bool(is_headless) if is_headless is not None else False,
         session_env=load_session_env(session_env),
         compaction_ratio=None if compaction_ratio is None else float(compaction_ratio),
+        compaction_preference=str(compaction_preference or "default"),
         workspace_id=None if workspace_id is None else str(workspace_id),
         workspace_path=None if workspace_path is None else str(workspace_path),
         disable_tools=tuple(

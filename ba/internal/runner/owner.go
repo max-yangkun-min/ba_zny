@@ -106,6 +106,9 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 				reason = "user_stop"
 			}
 			record, _ := sessions.RunEndEntry(claim.Request.RunID, sessions.RunOutcome{Status: "interrupted", FinishReason: reason, CompactionRun: manualRunStarted(entries, claim.Request.RunID)})
+			if claim.Request.EconomicalCompaction {
+				record.Extra["economical_compaction"] = json.RawMessage(`true`)
+			}
 			if _, err = writer.Append(ctx, record); err != nil {
 				writer.Close()
 				return nil, err
@@ -135,6 +138,10 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	var record sessions.Entry
 	if claim.Request.Kind == "start" {
 		record, err = sessions.RunStartEntry(claim.Request.RunID, spec)
+		if err == nil && claim.Request.EconomicalCompaction {
+			record.Extra["economical_compaction"] = json.RawMessage(`true`)
+			record.ParentID = sessions.HistoryFromEntries(entries).ActiveBranch
+		}
 		if err != nil {
 			writer.Close()
 			return nil, err
@@ -179,7 +186,11 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 			return nil, err
 		}
 	}
-	_ = r.AckRun(ctx, claim.ID)
+	// Economic maintenance does not change the business running row. Retain
+	// its original pending claim so a dead owner is reclaimed, never replayed.
+	if !claim.Request.EconomicalCompaction {
+		_ = r.AckRun(ctx, claim.ID)
+	}
 	frozen := spec
 	for _, entry := range entries {
 		var id string
@@ -189,7 +200,7 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		}
 	}
 	transferred = true
-	handle := &RunHandle{writer: writer, lease: lease, RunSpec: frozen, ResumeFrom: step, runID: claim.Request.RunID, claimID: claim.ID, Recovering: claim.Request.Kind == "recover"}
+	handle := &RunHandle{writer: writer, lease: lease, RunSpec: frozen, ResumeFrom: step, runID: claim.Request.RunID, claimID: claim.ID, Recovering: claim.Request.Kind == "recover", economicalCompaction: claim.Request.EconomicalCompaction}
 	if input := claim.Request.Input; input != nil && input.StartReason == "pack-event" {
 		handle.packEvent, handle.requestID = input.PackEvent, input.ClientRequestID
 	}
@@ -285,6 +296,9 @@ func (r Redis) FailClaim(ctx context.Context, workspace string, claim PendingRun
 		})
 		if err != nil {
 			return err
+		}
+		if claim.Request.EconomicalCompaction {
+			end.Extra["economical_compaction"] = json.RawMessage(`true`)
 		}
 		if _, err = writer.Append(ctx, end); err != nil {
 			return err
@@ -433,6 +447,9 @@ func (h *RunHandle) AppendEnd(ctx context.Context, outcome sessions.RunOutcome) 
 	data, _ := json.Marshal(map[string]any{"timestamp": record.Timestamp, "run_id": h.runID,
 		"scope": scope, "start_reason": spec.StartReason, "status": state})
 	record.Extra["data"] = data
+	if h.economicalCompaction {
+		record.Extra["economical_compaction"] = json.RawMessage(`true`)
+	}
 	_, err = h.Append(ctx, record)
 	return err
 }

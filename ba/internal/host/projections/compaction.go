@@ -1,6 +1,5 @@
 package projections
 
-
 import (
 	"encoding/json"
 	"fmt"
@@ -456,6 +455,11 @@ func (tracker *CompactionTracker) project(eventType, loopID string, timestamp ti
 	}
 	compactionID, ok := payload["compaction_id"].(string)
 	if !ok || compactionID == "" {
+		return nil, nil
+	}
+	// A maintenance run_end only fills a missing terminal. A concrete summary
+	// or failure record has already completed this same durable identity.
+	if payload["maintenance_terminal"] == true && tracker.active[compactionID] == nil {
 		return nil, nil
 	}
 	current := cloneObject(tracker.active[compactionID])

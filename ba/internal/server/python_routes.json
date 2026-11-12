@@ -28622,6 +28622,15 @@
      ],
      "title": "Chat Group Id"
     },
+    "compaction_preference": {
+     "default": "default",
+     "enum": [
+      "default",
+      "economical"
+     ],
+     "title": "Compaction Preference",
+     "type": "string"
+    },
     "compaction_ratio": {
      "anyOf": [
       {
@@ -29262,6 +29271,14 @@
      ],
      "title": "Biz Role Version"
     },
+    "compaction_preference": {
+     "enum": [
+      "default",
+      "economical"
+     ],
+     "title": "Compaction Preference",
+     "type": "string"
+    },
     "compaction_ratio": {
      "anyOf": [
       {
@@ -29361,7 +29378,8 @@
     "disable_tools",
     "mcp_sources",
     "skip_confirmations",
-    "compaction_ratio"
+    "compaction_ratio",
+    "compaction_preference"
    ],
    "title": "EffectiveSessionConfiguration",
    "type": "object"
@@ -36291,6 +36309,15 @@
       }
      ],
      "title": "Biz Role Id"
+    },
+    "compaction_preference": {
+     "default": "default",
+     "enum": [
+      "default",
+      "economical"
+     ],
+     "title": "Compaction Preference",
+     "type": "string"
     },
     "compaction_ratio": {
      "anyOf": [

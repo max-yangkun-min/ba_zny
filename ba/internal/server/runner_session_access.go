@@ -3,14 +3,18 @@ package server
 import (
 	"database/sql"
 	"errors"
+	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"net/http"
 )
 
 func registerRunnerSessionAccess(mux *http.ServeMux, db *sql.DB, postgres bool) {
 	mux.HandleFunc("POST /api/internal/runner/session-access", func(w http.ResponseWriter, r *http.Request) {
 		var lookup struct {
-			SessionID string `json:"session_id"`
-			UserID    string `json:"user_id"`
+			SessionID       string `json:"session_id"`
+			UserID          string `json:"user_id"`
+			CheckIdle       bool   `json:"check_idle"`
+			RunID           string `json:"run_id"`
+			ConsumedRequest string `json:"consumed_request"`
 		}
 		if !decodeRunnerRequest(w, r, &lookup) {
 			return
@@ -25,6 +29,15 @@ func registerRunnerSessionAccess(mux *http.ServeMux, db *sql.DB, postgres bool) 
 			}
 			return
 		}
-		writeUserJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		result := map[string]bool{"ok": true}
+		if lookup.CheckIdle {
+			idle, err := (chatqueue.Store{DB: db, Postgres: postgres}).IdleAfterRun(r.Context(), lookup.SessionID, lookup.RunID, lookup.ConsumedRequest)
+			if err != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "暂时无法读取会话队列")
+				return
+			}
+			result["idle"] = idle
+		}
+		writeUserJSON(w, http.StatusOK, result)
 	})
 }

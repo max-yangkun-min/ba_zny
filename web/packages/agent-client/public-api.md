@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 212 个公开声明。
+共 213 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -480,6 +480,12 @@ topic_asset_refs: TopicAssetRef[] | undefined
 export type CommandHandler = (payload: unknown, meta: { toolCallId?: string }) => void
 ```
 
+## `CompactionPreference` (type)
+
+```ts
+export type CompactionPreference = "default" | "economical"
+```
+
 ## `ComputersResource` (class)
 
 ```ts
@@ -841,6 +847,7 @@ title: string
 anonymous: boolean | undefined
 biz_role_id: string | null | undefined
 chat_group_id: string | null | undefined
+compaction_preference: CompactionPreference | undefined
 compaction_ratio: number | null | undefined
 disable_tools: string[] | null | undefined
 enable_thinking: boolean | null | undefined
@@ -1849,6 +1856,7 @@ workspace: string | null | undefined
 ## `SessionConfig` (interface)
 
 ```ts
+compactionPreference: CompactionPreference | undefined
 compactionRatio: number | undefined
 disableTools: string[] | undefined
 enableThinking: boolean | undefined
@@ -1861,7 +1869,7 @@ model: string | undefined
 ## `SessionConfiguration` (interface)
 
 ```ts
-configuration: { solution_identity: Record<string, unknown> | null; solution_version: string | null; biz_role_id: string | null; biz_role_version: string | null; model: string | null; enable_thinking: boolean | null; memory_enabled: boolean; env: Record<string, string>; disable_tools: string[]; mcp_sources: Omit<McpSourceConfig, "bearer_token">[]; skip_confirmations: boolean; compaction_ratio: number | null; }
+configuration: { solution_identity: Record<string, unknown> | null; solution_version: string | null; biz_role_id: string | null; biz_role_version: string | null; model: string | null; enable_thinking: boolean | null; memory_enabled: boolean; env: Record<string, string>; disable_tools: string[]; mcp_sources: Omit<McpSourceConfig, "bearer_token">[]; skip_confirmations: boolean; compaction_ratio: number | null; compaction_preference: CompactionPreference; }
 revision: number
 session_id: string
 version: string | null
@@ -2280,6 +2288,7 @@ title: string | undefined
 
 ```ts
 biz_role_id: string | undefined
+compaction_preference: CompactionPreference | undefined
 compaction_ratio: number | null | undefined
 disable_tools: string[] | undefined
 enable_thinking: boolean | null | undefined

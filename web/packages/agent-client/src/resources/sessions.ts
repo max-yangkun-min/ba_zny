@@ -26,6 +26,8 @@ import {
 import type { SessionProfile } from "../types/sdk-profile"
 import { projectHistory, type RawHistoryEntry } from "../shared/projection"
 
+export type CompactionPreference = "default" | "economical"
+
 export interface FileOpenerInstance {
   token: string
   title: string
@@ -149,6 +151,7 @@ export interface CreateSessionRequest {
   session_solution_files?: { path: string; content: string }[]
   session_solution_asset_id?: string | null
   compaction_ratio?: number | null
+  compaction_preference?: CompactionPreference
   chat_group_id?: string | null
 }
 
@@ -180,6 +183,7 @@ export interface UpdateSessionConfigurationRequest {
   mcp_sources?: McpSourceConfig[]
   skip_confirmations?: boolean
   compaction_ratio?: number | null
+  compaction_preference?: CompactionPreference
 }
 
 export interface SessionConfiguration {
@@ -199,6 +203,7 @@ export interface SessionConfiguration {
     mcp_sources: Omit<McpSourceConfig, "bearer_token">[]
     skip_confirmations: boolean
     compaction_ratio: number | null
+    compaction_preference: CompactionPreference
   }
 }
 
@@ -473,6 +478,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     session_solution_files: request.session_solution_files,
     solution_snapshot_session_id: request.solution_snapshot_session_id ?? null,
     compaction_ratio: request.compaction_ratio ?? null,
+    compaction_preference: request.compaction_preference ?? "default",
     ...(request.chat_group_id ? { chat_group_id: request.chat_group_id } : {}),
   }
 }
@@ -673,6 +679,7 @@ export class SessionsResource {
         enable_thinking: config?.enableThinking,
         memory_enabled: config?.memoryEnabled,
         compaction_ratio: config?.compactionRatio,
+        compaction_preference: config?.compactionPreference,
         env: config?.env,
         disable_tools: config?.disableTools,
         mcp_sources: config?.mcpSources,
@@ -1391,6 +1398,7 @@ function profileToCreateSessionRequest(profile: SessionProfile): CreateSessionRe
     biz_role_id: solution?.bizRoleId ?? null,
     model: profile.model ?? null,
     compaction_ratio: profile.compactionRatio ?? null,
+    compaction_preference: profile.compactionPreference ?? "default",
     enable_thinking: profile.enableThinking ?? null,
     memory_enabled: profile.memoryEnabled ?? null,
     disable_tools: profile.disableTools ?? null,

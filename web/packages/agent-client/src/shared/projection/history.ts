@@ -38,6 +38,14 @@ type FollowupTurn = TurnProjection
 /** Rebuild completed UI turns from raw persisted history entries. */
 export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
   const turns: TurnProjection[] = []
+  const compactionTurns = new Map<string, number>()
+  const putCompaction = (turn: TurnProjection) => {
+    const index = compactionTurns.get(turn.turn_id)
+    const previous = index === undefined ? undefined : turns[index]
+    if (index === undefined || !previous) { compactionTurns.set(turn.turn_id, turns.length); turns.push(turn) }
+    else { turn.sequence = previous.sequence; turns[index] = turn }
+  }
+
   const toolOwners = new Map<string, TurnProjection>()
   const latestAssistantByLoop = new Map<string, TurnProjection>()
   const pendingChildPauses = new Map<
@@ -108,6 +116,16 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         const followup = normalizePostChatFollowup(entry.data, assistantEntryId)
         if (followup) latestRootMessage.post_chat_followup = followup
       }
+      continue
+    }
+    if ((kind === "run_start" || kind === "run_end") && entry.economical_compaction === true) {
+      const id = String(entry.run_id ?? "")
+      if (!id) continue
+      const index = compactionTurns.get(`compaction:${id}`)
+      if (kind === "run_end" && (index === undefined || turns[index]?.status !== "streaming")) continue
+      putCompaction(buildCompactionTurn(++sequence, id, loopId,
+        kind === "run_start" ? "streaming" : entry.status === "failed" ? "failed" : entry.status === "interrupted" ? "interrupted" : "completed",
+        { compaction_id: id, trigger: "auto", started_at: entry.timestamp, reason: entry.finish_reason }))
       continue
     }
     if (kind === "context") {
@@ -325,7 +343,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
           ? data.summary
           : `<compaction-summary>\n已归档 ${archivedCount} 个大型工具结果。\n</compaction-summary>`
       }
-      turns.push(
+      putCompaction(
         buildCompactionTurn(++sequence, compactionId, loopId,
           data.status === "interrupted" ? "interrupted" : data.status === "failed" ? "failed" : "completed", {
           ...data,

@@ -194,6 +194,7 @@ class CreateSessionRequest(BaseModel):
     mcp_sources: list[McpSourceRequest] = Field(default_factory=list, max_length=8)
     skip_confirmations: bool = False
     compaction_ratio: float | None = Field(None, ge=0, lt=1)
+    compaction_preference: Literal["default", "economical"] = "default"
     chat_group_id: str | None = None
     parent_session_id: str | None = None
 
@@ -775,6 +776,7 @@ def _base_create_kwargs(body: CreateSessionRequest, user_id: str, model: Any) ->
         "mcp_sources": [source.model_dump() for source in body.mcp_sources],
         "skip_confirmations": body.skip_confirmations,
         "compaction_ratio": body.compaction_ratio,
+        "compaction_preference": body.compaction_preference,
         "chat_group_id": body.chat_group_id,
     }
 

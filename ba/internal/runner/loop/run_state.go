@@ -136,20 +136,37 @@ func (r *runState) endOwned(endCtx context.Context, owned *runner.RunHandle, out
 }
 
 func (r *runState) compact(tip, trigger string) (string, error) {
+	return r.compactWithPolicy(tip, trigger, false)
+}
+
+func (r *runState) compactWithPolicy(tip, trigger string, idle bool) (string, error) {
 	e := r.e
 
 	r.compacting.Store(true)
 	defer r.compacting.Store(false)
+	spec, credential, err := r.compactionConfig()
+	if err != nil {
+		return "", err
+	}
+	if idle {
+		return compaction.RunIdle(r.workCtx, e.Workspace, r.lookup.SessionID, tip,
+			spec, credential, modelForContext(r.workCtx, e.Model), r.handle, e.Redis)
+	}
+	return compaction.Run(r.workCtx, e.Workspace, r.lookup.SessionID, tip,
+		trigger, spec, credential, modelForContext(r.workCtx, e.Model), r.handle, e.Redis)
+}
+
+func (r *runState) compactionConfig() (serverapi.RunSpec, serverapi.Credential, error) {
 	spec, credential := r.spec, r.credentials
 	if r.model != nil {
 		config, _, err := r.model.snapshot(r.workCtx)
 		if err != nil {
-			return "", err
+			return spec, credential, err
 		}
 		spec.Model, spec.Provider, credential = config.Selection, config.Provider, config.Credential
 	}
-	return compaction.Run(r.workCtx, e.Workspace, r.lookup.SessionID, tip,
-		trigger, spec, credential, modelForContext(r.workCtx, e.Model), r.handle, e.Redis)
+
+	return spec, credential, nil
 }
 
 func (r *runState) drainInputs() (int, bool, error) {

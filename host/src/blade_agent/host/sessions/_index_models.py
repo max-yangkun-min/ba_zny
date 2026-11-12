@@ -43,6 +43,7 @@ class SessionInfo:
     is_headless: bool = False
     session_env: dict[str, str] | None = None
     compaction_ratio: float | None = None
+    compaction_preference: str = "default"
     workspace_id: str | None = None
     workspace_path: str | None = None
     disable_tools: tuple[str, ...] = ()

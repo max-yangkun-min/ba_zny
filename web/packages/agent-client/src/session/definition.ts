@@ -1,4 +1,4 @@
-import type { McpSourceConfig } from "../resources/sessions"
+import type { CompactionPreference, McpSourceConfig } from "../resources/sessions"
 
 export type TextFile = {
   path: string
@@ -31,6 +31,7 @@ export interface SessionConfig {
   enableThinking?: boolean
   memoryEnabled?: boolean
   compactionRatio?: number
+  compactionPreference?: CompactionPreference
   env?: Record<string, string>
   /** Disable tools or an entire platform domain, e.g. ["platform:schedule"]. */
   disableTools?: string[]

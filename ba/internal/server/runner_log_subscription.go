@@ -275,7 +275,28 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 			visibleIDs[id] = true
 		}
 	}
+	// Idless maintenance controls use the same selected branch as REST. Only
+	// build this view when the new batch contains maintenance facts; strip
+	// recovery specs before branch projection to avoid decoding frozen prompts.
+	var selectedMaintenance map[uint64]bool
 	for _, entry := range entries {
+		if (entry.Kind == "run_start" || entry.Kind == "run_end") && string(entry.Extra["economical_compaction"]) == "true" {
+			selectedMaintenance = make(map[uint64]bool)
+			view := make([]sessions.Entry, len(r.entries))
+			for i, item := range r.entries {
+				view[i] = displayHistoryEntry(item)
+			}
+			for _, item := range sessions.AnswerBranchEntries(sessions.HistoryFromEntries(view)) {
+				selectedMaintenance[item.LogSeq] = true
+			}
+			break
+		}
+	}
+	for _, entry := range entries {
+		if (entry.Kind == "run_start" || entry.Kind == "run_end") && string(entry.Extra["economical_compaction"]) == "true" && !selectedMaintenance[entry.LogSeq] {
+			records = append(records, durableRecord{kind: entry.Kind, logSeq: entry.LogSeq})
+			continue
+		}
 		// Status subscribers advance through messages without displaying their
 		// bodies or message-derived workspace/artifact notifications.
 		if r.StatusOnly && entry.Kind == "message" {
@@ -300,6 +321,7 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		}
 		record["log_seq"] = entry.LogSeq
 		var control map[string]any
+
 		runID, _ := record["run_id"].(string)
 		if entry.Kind == "run_start" {
 			p.activeManualRun = ""
@@ -359,6 +381,13 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		}
 
 		events := []map[string]any{}
+		// Economic maintenance has a durable identity even before a summary
+		// exists. Replay its standard lifecycle to status-only consumers too.
+		if record["economical_compaction"] == true && (entry.Kind == "run_start" || entry.Kind == "run_end") {
+			for _, event := range projections.EventsFromRecord(record) {
+				events = append(events, map[string]any{"type": event.Type, "payload": event.Payload})
+			}
+		}
 		id, _ := record["id"].(string)
 		visible := !initial || visibleIDs[id]
 		if !r.StatusOnly {

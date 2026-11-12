@@ -8,6 +8,7 @@ import sys
 
 import httpx
 import pytest
+from redis.asyncio import Redis
 
 from blade_agent.host.sessions import SessionManager
 from blade_agent.server import service_auth
@@ -44,6 +45,17 @@ async def test_pa_reset_real_path(tmp_path, replay_public_binary):  # noqa: F811
 
 async def test_pa_email_real_path(tmp_path, replay_public_binary):  # noqa: F811
     await run_pa_path(tmp_path, replay_public_binary, 'pa-email-real-path.ts', extra_sessions=('web-mail01',))
+
+
+async def test_pa_economical_compaction_real_path(tmp_path, replay_public_binary):  # noqa: F811
+    # A new SQLite/journal uses these fixed fixture identities. Reusing a real
+    # Redis must not replay another test's transient events into that new log.
+    # This address is a dedicated test instance; never clear shared/global keys.
+    if address := os.environ.get('BLADE_REPLAY_REDIS_ADDR'):
+        async with Redis.from_url(f'redis://{address}') as redis:
+            removed = await redis.delete('sess:{pa-wait01}:evt', 'sess:{economic-wait01}:evt')
+            print(json.dumps({'isolatedFixtureEventStreams': removed}))
+    await run_pa_path(tmp_path, replay_public_binary, 'pa-economical-real-path.ts', extra_sessions=('economic-wait01',))
 
 
 async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extra_sessions=()):

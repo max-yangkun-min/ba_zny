@@ -82,7 +82,24 @@ func (c *Client) ValidateSession(ctx context.Context, lookup Lookup) error {
 	return gateway.post(ctx, "/api/internal/runner/session-access", map[string]string{"session_id": lookup.SessionID, "user_id": lookup.UserID}, &result)
 }
 
+// CanCompactIdle reads the gateway's durable queue, without a Python hop.
+func (c *Client) CanCompactIdle(ctx context.Context, lookup Lookup, runID, consumedRequest string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	gateway := *c
+	gateway.baseURL = c.pluginURL
+	var result struct {
+		Idle bool `json:"idle"`
+	}
+	err := gateway.post(ctx, "/api/internal/runner/session-access", map[string]any{
+		"session_id": lookup.SessionID, "user_id": lookup.UserID, "check_idle": true,
+		"run_id": runID, "consumed_request": consumedRequest,
+	}, &result)
+	return result.Idle, err
+}
+
 type RunSpec struct {
+	CompactionPreference   string              `json:"compaction_preference,omitempty"`
 	DisableTools           []string            `json:"disable_tools,omitempty"`
 	SandboxServiceSpec     *SandboxServiceSpec `json:"sandbox_service_spec,omitempty"`
 	EnforceNoSpacePaths    *bool               `json:"enforce_no_space_paths,omitempty"`

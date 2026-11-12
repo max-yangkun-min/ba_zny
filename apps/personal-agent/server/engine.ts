@@ -28,10 +28,6 @@ import { currentFeishuSource } from './feishu-source.js';
 import { z } from 'zod';
 import { redactPushUrls } from './tool-results.js';
 
-const COMPACTION_CHECK_INTERVAL = 2 * 60 * 60 * 1000;
-// 目标状态在账本，历史只保留对话细节；留 16K 余量先于 BA 自动压缩。
-const IDLE_COMPACTION_MAX = 256_000;
-const IDLE_COMPACTION_MARGIN = 16_000;
 
 export { redactPushUrls } from './tool-results.js';
 
@@ -106,7 +102,6 @@ export class Engine {
   private recoveryRunning = false;
   private botWork?: Promise<void>;
   private nextRecovery = 0;
-  private nextCompactionCheck = Date.now() + COMPACTION_CHECK_INTERVAL;
   private timer?: NodeJS.Timeout;
   private closed = false;
   private observations = new Map<string, { flush: () => void; dispose: () => void }>();
@@ -145,8 +140,6 @@ export class Engine {
     }
     this.watchdog.inspect();
     this.schedules.recoverChecks();
-    const checkCompaction = Date.now() >= this.nextCompactionCheck;
-    if (checkCompaction) this.nextCompactionCheck = Date.now() + COMPACTION_CHECK_INTERVAL;
     if (!this.deliveringPushes) {
       this.deliveringPushes = true;
       const work = this.deliverPushes().catch(error => console.error('PA event routing failed:', this.safeError(error))).finally(() => { this.deliveringPushes = false; this.inFlight.delete(work); });
@@ -168,11 +161,11 @@ export class Engine {
       WHERE archived=0 AND role IN ('main','worker','title','display','assistant')`);
     const selected = new Set(conversations.map(c => c.id));
     for (const main of this.store.all<ConversationRow>("SELECT * FROM conversations WHERE role IN ('main','assistant') AND archived=0 AND ba_id IS NOT NULL")) {
-      if ((checkCompaction || this.blade.needsConfigurationSync(main.id)) && !selected.has(main.id)) conversations.push(main);
+      if (this.blade.needsConfigurationSync(main.id) && !selected.has(main.id)) conversations.push(main);
     }
     for (const conversation of conversations) if (!this.resetting.has(conversation.owner) && !this.busy.has(conversation.id)) {
       this.busy.add(conversation.id);
-      const work = this.process(conversation, checkCompaction).catch(error => {
+      const work = this.process(conversation).catch(error => {
         if (this.store.conversation(conversation.id)) {
           const message = this.safeError(error);
           this.store.debug(conversation.owner, conversation.id, 'connection_error', { message }, 'connection_error');
@@ -221,7 +214,7 @@ export class Engine {
     for (const timer of this.syncTimers.values()) clearTimeout(timer);
     await Promise.allSettled([...this.inFlight]);
   }
-  private async process(conversation: ConversationRow, checkCompaction = false) {
+  private async process(conversation: ConversationRow) {
     if (conversation.role === 'display' || conversation.role === 'title') {
       this.store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND status IN ('pending','uncertain','sent')", conversation.id);
       if (conversation.ba_id && ['running','waiting_for_input'].includes(conversation.status)) await this.blade.retire(conversation);
@@ -415,27 +408,6 @@ export class Engine {
       await this.settleLedger(conversation, session);
     }
     await this.reconcile(conversation, session);
-    if (checkCompaction) await this.compactIdleMain(conversation, session);
-  }
-  private async compactIdleMain(conversation: ConversationRow, session: AgentSession) {
-    if (!['main','assistant'].includes(conversation.role) || !conversation.ba_id) return;
-    const idle = () => {
-      const state = session.getState();
-      return !this.closed && !this.resetting.has(conversation.owner) &&
-        this.store.conversation(conversation.id)?.ba_id === conversation.ba_id &&
-        state.connection === 'connected' && !state.isStreaming && !state.activeCompaction && !state.compactionPending &&
-        ['created', 'completed', 'failed', 'interrupted'].includes(state.status ?? '') &&
-        !this.startingInputs.has(conversation.id) &&
-        !state.queue.items.some(item => ['pending', 'claimed', 'delivering'].includes(item.status)) &&
-        !this.store.get("SELECT id FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain') LIMIT 1", conversation.id) &&
-        !this.store.get("SELECT r.command_id FROM activity_runs r JOIN commands c ON c.id=r.command_id WHERE r.conversation_id=? AND c.status NOT IN ('cancelled','failed') AND r.status IN ('pending','running','waiting_for_input','steered') LIMIT 1", conversation.id);
-    };
-    if (!idle()) return;
-    const stats = await this.blade.client(conversation.owner).sessions.getSessionContextStats(conversation.ba_id);
-    const threshold = Math.min(IDLE_COMPACTION_MAX, stats.context_window * (stats.compaction_ratio ?? 0.75) - IDLE_COMPACTION_MARGIN);
-    if (stats.tokens_used <= threshold || !idle()) return;
-    const result = await session.compact();
-    this.store.debug(conversation.owner, conversation.id, 'idle_compaction', { tokensBefore: stats.tokens_used, ...result });
   }
   private async deliverPrepared(command: CommandRow, session: AgentSession, request: PreparedSend) {
     const source = this.store.conversation(command.conversation_id);

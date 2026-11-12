@@ -216,9 +216,12 @@ const { session_id } = await client.sessions.createSessionWithRequest({
 保留 ID、对话历史、压缩摘要、用户文件及非方案技能。升级不重跑初始化或初始消息。
 请求类型为 `UpdateSessionConfigurationRequest`，查询和升级返回 `SessionConfiguration`。
 
+`CompactionPreference` 接受 `default`（常规）和 `economical`（节省用量）。创建或升级填写 `compaction_preference`，声明式 `SessionConfig` 填写 `compactionPreference`；未设置时使用常规策略。产品只声明偏好，具体额度、真实空闲判定与提前整理时机由 runner 负责。手动整理操作仍独立保留。
+
 ```ts
 const current = await client.sessions.getSessionConfiguration(id)
 const applied = await client.sessions.updateSessionConfiguration(id, {
+  compaction_preference: "economical", // 可省略；default 使用常规策略，具体额度由 runner 决定。
   version: "pa-2026-10-12",
   expected_revision: current.revision,
   session_solution_asset_id: newSolutionAssetId,

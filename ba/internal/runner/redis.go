@@ -2,6 +2,8 @@ package runner
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +43,8 @@ func NewRedisClient(options redis.Options) Redis {
 }
 
 type RunRequest struct {
+	// Internal policy marker; persisted with the existing recovery request.
+	EconomicalCompaction bool `json:"economical_compaction,omitempty"`
 	// OriginSocketID is minted by the gateway, never taken from chat payloads.
 	OriginSocketID          string  `json:"origin_socket_id,omitempty"`
 	ExpectedAdmissionLogSeq *uint64 `json:"expected_admission_log_seq,omitempty"`
@@ -57,6 +61,14 @@ type RunRequest struct {
 	HandoffLogSeq uint64 `json:"handoff_log_seq,omitempty"`
 	// RuntimeEnv is the authenticated runtime_env + registry_token envelope, never plaintext.
 	RuntimeEnv string `json:"runtime_env,omitempty"`
+}
+
+// EconomicalCompactionRequest uses the ordinary maintenance queue and admission
+// boundary. The source identity makes notification retries idempotent.
+func EconomicalCompactionRequest(sid, user, source string, sequence uint64) RunRequest {
+	digest := sha256.Sum256([]byte(sid + "\x00" + source))
+	return RunRequest{SessionID: sid, UserID: user, RunID: "run_economical_" + hex.EncodeToString(digest[:12]), Kind: "start", EconomicalCompaction: true, ExpectedAdmissionLogSeq: &sequence,
+		Input: &ChatInput{StartReason: "manual-compaction"}}
 }
 
 type ChatInput struct {
@@ -488,17 +500,18 @@ func (r Redis) ActiveSessions(ctx context.Context, ids []string) (map[string]boo
 // its writer from making progress; Renew can rebuild the lease later.
 type RunHandle struct {
 	// PrepareInput resolves uploaded image markers through the current execution CWD.
-	PrepareInput func(context.Context, any) (any, error)
-	Recovering   bool
-	ResumeFrom   *sessions.StepBoundary
-	RunSpec      json.RawMessage
-	writer       *sessions.Writer
-	lease        Lease
-	runID        string
-	claimID      string
-	rewound      bool
-	packEvent    json.RawMessage
-	requestID    string
+	PrepareInput         func(context.Context, any) (any, error)
+	Recovering           bool
+	ResumeFrom           *sessions.StepBoundary
+	RunSpec              json.RawMessage
+	writer               *sessions.Writer
+	lease                Lease
+	runID                string
+	claimID              string
+	economicalCompaction bool
+	rewound              bool
+	packEvent            json.RawMessage
+	requestID            string
 }
 
 // Rewound reports whether a rewind moved the conversation during this run.
@@ -557,7 +570,24 @@ func (h *RunHandle) Close(ctx context.Context) error {
 	}
 	var ackErr error
 	if h.claimID != "" {
-		ackErr = h.lease.Redis.AckRun(ctx, h.claimID)
+		acknowledge := true
+		if h.economicalCompaction {
+			// Cleanup after a failed terminal write may still call Close.
+			// Releasing the file lock is not proof that this claim ended.
+			entries, err := h.writer.Entries()
+			if err != nil {
+				acknowledge = false
+				ackErr = err
+			} else {
+				_, acknowledge = runState(entries, h.runID)
+			}
+		}
+		if acknowledge {
+			ackErr = h.lease.Redis.AckRun(ctx, h.claimID)
+			if ackErr == nil {
+				h.claimID = ""
+			}
+		}
 	}
 	err := h.writer.Close()
 	return errors.Join(ackErr, err, h.lease.Release(ctx))

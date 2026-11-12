@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/compaction"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 )
 
@@ -36,6 +38,90 @@ func (r *runState) endRun(outcome sessions.RunOutcome) error {
 	return r.endOwned(r.ctx, finished, outcome)
 }
 
+// Only economic idle compaction needs a queue read. The owner lock already
+// excludes another execution; pending inputs belong to the durable SQL queue.
+func (r *runState) idleCompactionAllowed() bool {
+	if r.spec.CompactionPreference != "economical" {
+		return true
+	}
+	reader, ok := r.e.Server.(interface {
+		CanCompactIdle(context.Context, serverapi.Lookup, string, string) (bool, error)
+	})
+	if !ok {
+		return false
+	}
+	entries, err := r.handle.Entries()
+	if err != nil {
+		return false
+	}
+	// A reliable leader remains claimed until the dispatcher observes run_end.
+	// Exempt it only after the journal proves its actual user-input consumption.
+	consumedRequest := ""
+	runID, requestID := r.claim.Request.RunID, r.spec.ClientRequestID
+	if r.claim.Request.EconomicalCompaction {
+		business := sessions.ActiveBusinessRun(sessions.HistoryFromEntries(entries))
+		if business != nil && business.Kind == "run_end" && sessions.BusinessRunStatus(*business) != "waiting_for_input" {
+			_ = json.Unmarshal(business.Extra["run_id"], &runID)
+			for _, entry := range entries {
+				var id string
+				_ = json.Unmarshal(entry.Extra["run_id"], &id)
+				if entry.Kind == "run_start" && id == runID {
+					var spec struct {
+						RequestID string `json:"client_request_id"`
+					}
+					_ = json.Unmarshal(entry.Extra["run_spec"], &spec)
+					requestID = spec.RequestID
+					break
+				}
+			}
+		}
+	}
+	for _, entry := range entries {
+		if entry.Kind != "message" || entry.LoopName != "root" {
+			continue
+		}
+		var message struct {
+			Role string `json:"role"`
+		}
+		var entryRequest, entryRun string
+		if json.Unmarshal(entry.Message, &message) != nil || message.Role != "user" {
+			continue
+		}
+		_ = json.Unmarshal(entry.Extra["client_request_id"], &entryRequest)
+		_ = json.Unmarshal(entry.Extra["input_run_id"], &entryRun)
+		if requestID != "" && entryRequest == requestID && entryRun == runID {
+			consumedRequest = requestID
+			break
+		}
+	}
+	idle, err := reader.CanCompactIdle(r.ctx, r.lookup, runID, consumedRequest)
+	return err == nil && idle
+}
+
+func (r *runState) finishCompaction() (*runner.RunRequest, error) {
+	if r.spec.CompactionPreference != "economical" {
+		_, err := r.compact(r.branchTip, "auto")
+		return nil, err
+	}
+	spec, credential, err := r.compactionConfig()
+	if err != nil {
+		return nil, err
+	}
+	needed, err := compaction.NeedsIdle(r.handle, r.branchTip, spec, credential)
+	if err != nil || !needed {
+		return nil, err
+	}
+	if !r.idleCompactionAllowed() {
+		return nil, nil
+	}
+	entries, err := r.handle.Entries()
+	if err != nil {
+		return nil, err
+	}
+	request := runner.EconomicalCompactionRequest(r.lookup.SessionID, r.lookup.UserID, "run:"+r.claim.Request.RunID, sessions.AdmissionLogSeq(sessions.HistoryFromEntries(entries)))
+	return &request, nil
+}
+
 func (r *runState) finishAndCompact(outcome sessions.RunOutcome) error {
 	e := r.e
 
@@ -56,8 +142,11 @@ func (r *runState) finishAndCompact(outcome sessions.RunOutcome) error {
 		return err
 	}
 	r.runStatus = outcome.Status
+	var idleRequest *runner.RunRequest
 	if !r.compactedThisRun && !r.handle.Rewound() {
-		if _, err := r.compact(r.branchTip, "auto"); err != nil && !errors.Is(err, compaction.ErrSkipped) && e.Logger != nil {
+		var err error
+		idleRequest, err = r.finishCompaction()
+		if err != nil && !errors.Is(err, compaction.ErrSkipped) && e.Logger != nil {
 			e.Logger.Warn("automatic compaction failed", "session_id", r.lookup.SessionID, "error_type", fmt.Sprintf("%T", err))
 		}
 	}
@@ -67,7 +156,12 @@ func (r *runState) finishAndCompact(outcome sessions.RunOutcome) error {
 	r.stopRenew()
 	finished := r.handle
 	r.handle = nil
-	_ = finished.Close(r.ctx)
+	closeErr := finished.Close(r.ctx)
+	if idleRequest != nil && closeErr == nil {
+		if _, err := e.Redis.SubmitRun(r.ctx, *idleRequest); err != nil && e.Logger != nil {
+			e.Logger.Warn("idle compaction submission failed", "session_id", r.lookup.SessionID, "error_type", fmt.Sprintf("%T", err))
+		}
+	}
 	return nil
 }
 

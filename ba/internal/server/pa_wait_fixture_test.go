@@ -34,6 +34,9 @@ func paWaitSpec(spec *serverapi.RunSpec, lookup serverapi.Lookup) {
 	paEmailSpec(spec, lookup)
 }
 func paWaitModel(ctx context.Context, req llm.Request) llm.Message {
+	if llm.CallIdentityFromContext(ctx).CallRole == "compaction" {
+		return llm.Message{Role: "assistant", Content: "## 用户目标\n保留任务并继续下一输入"}
+	}
 	if message, ok := paEmailModel(ctx, req); ok {
 		return message
 	}
@@ -109,6 +112,7 @@ func configurePAWait(t *testing.T, ctx context.Context, db *sql.DB, workspace st
 		return paWaitTools{dispatcher: dispatcher, sid: spec.SessionID}, nil
 	}
 	engine.NewTools = configurePAEmail(t, ctx, db, workspace, mux, store, dispatcher, engine.NewTools)
+	configurePAEconomical(t, db, workspace, mux, engine)
 	return gateway
 }
 

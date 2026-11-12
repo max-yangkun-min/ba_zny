@@ -250,3 +250,41 @@ func TestConcurrentDispatchersCannotClaimDifferentInputsForOneSession(t *testing
 		t.Fatalf("next=%+v err=%v", next, err)
 	}
 }
+
+func TestIdleAfterRunKeepsUnconsumedInputsBusy(t *testing.T) {
+	s := queueFixture(t)
+	ctx := context.Background()
+	check := func(request string, want bool) {
+		t.Helper()
+		got, err := s.IdleAfterRun(ctx, "s1", "run1", request)
+		if err != nil || got != want {
+			t.Fatalf("idle=%v want=%v err=%v", got, want, err)
+		}
+	}
+	check("", true)
+	request := "request1"
+	if _, err := s.Enqueue(ctx, "s1", "first", &request, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(request, false)
+	if _, err := s.DB.Exec(`UPDATE queued_chat_messages SET status='claimed',execution_id='run1'`); err != nil {
+		t.Fatal(err)
+	}
+	check("", false) // run identity alone is not consumption evidence.
+	check("other-request", false)
+	check(request, true)
+	for _, status := range []string{"pending", "delivering"} {
+		if _, err := s.DB.Exec(`UPDATE queued_chat_messages SET status=?`, status); err != nil {
+			t.Fatal(err)
+		}
+		check(request, false)
+	}
+	if _, err := s.DB.Exec(`UPDATE queued_chat_messages SET status='claimed',execution_id='another-run'`); err != nil {
+		t.Fatal(err)
+	}
+	check(request, false)
+	if _, err := s.DB.Exec(`UPDATE queued_chat_messages SET status='consumed'`); err != nil {
+		t.Fatal(err)
+	}
+	check(request, true)
+}

@@ -1192,6 +1192,8 @@ export class ClientProjectionBuilder {
   ): ProjectionUpdate[] | null {
     const compactionId = String(payload.compaction_id ?? "")
     if (!compactionId) return null
+    const terminal = this.turnsById.get(`compaction:${compactionId}`)
+    if (payload.maintenance_terminal === true && terminal?.status !== "streaming") return null
     // Temporary delivery can lag behind the durable terminal snapshot.
     const previous = this.turnsById.get(`compaction:${compactionId}`)
     if (eventType === "compaction:start" && previous && previous.status !== "streaming") return null
@@ -1234,6 +1236,7 @@ export class ClientProjectionBuilder {
     }
 
     const turn = buildCompactionTurn(this.nextSeq(), compactionId, loopId, status, current)
+    this.turnsById.set(turn.turn_id, turn)
     return [{ kind: "upsert", turn }]
   }
 

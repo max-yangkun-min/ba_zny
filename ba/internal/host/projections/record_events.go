@@ -63,6 +63,25 @@ func EventsFromRecord(entry map[string]any) []Event {
 	event := func(name string, payload map[string]any) Event {
 		return Event{Type: name, Payload: payload, Timestamp: at}
 	}
+	if (kind == "run_start" || kind == "run_end") && entry["economical_compaction"] == true {
+		payload := map[string]any{"compaction_id": entry["run_id"], "run_id": entry["run_id"], "loop_name": "root", "trigger": "auto", "durable": true}
+		if kind == "run_start" {
+			payload["started_at"] = entry["timestamp"]
+			return []Event{event("compaction:start", payload)}
+		}
+		payload["maintenance_terminal"] = true
+		payload["reason"] = entry["finish_reason"]
+		name := "compaction:end"
+		if entry["status"] == "failed" {
+			name = "compaction:error"
+			payload["reason"] = "对话整理未完成，可以继续发送消息"
+		} else if entry["status"] == "interrupted" {
+			name = "compaction:abort"
+			payload["reason"] = "对话整理已中断，可以继续发送消息"
+		}
+		return []Event{event(name, payload)}
+
+	}
 	switch kind {
 	case "tool_bridge":
 		data := mapValue(entry["data"])

@@ -979,6 +979,7 @@ class SessionManager:
         is_headless: bool = False,
         session_env: dict[str, str] | None = None,
         compaction_ratio: float | None = None,
+        compaction_preference: str = "default",
         disable_tools: tuple[str, ...] | list[str] | None = None,
         workspace_path: str | None = None,
         materialize_workspace: bool = True,
@@ -1004,6 +1005,7 @@ class SessionManager:
             is_headless=is_headless,
             session_env=session_env,
             compaction_ratio=compaction_ratio,
+            compaction_preference=compaction_preference,
             workspace_path=workspace_path
             or (
                 (container_group_workspace_path(chat_group_id) if chat_group_id else container_workspace_path(session_id))

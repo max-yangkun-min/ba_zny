@@ -80,13 +80,26 @@ func (r *runState) startRenewal() {
 
 func (r *runState) runManualCompaction() (bool, error) {
 	if !r.resuming && r.claim.Request.Input != nil && r.claim.Request.Input.StartReason == "manual-compaction" {
-		_, compactErr := r.compact(r.spec.BranchTip, "manual")
+		idle := r.claim.Request.EconomicalCompaction
+		var compactErr error
+		if idle {
+			if r.spec.CompactionPreference != "economical" || !r.idleCompactionAllowed() {
+				compactErr = compaction.ErrSkipped
+			} else {
+				_, compactErr = r.compactWithPolicy(r.spec.BranchTip, "auto", true)
+			}
+		} else {
+			_, compactErr = r.compact(r.spec.BranchTip, "manual")
+		}
 		status, reason := "completed", "completed"
 		if compactErr != nil {
 			if errors.Is(compactErr, context.Canceled) && r.workCtx.Err() != nil {
 				status, reason = "interrupted", "user_cancel"
 			} else if errors.Is(compactErr, compaction.ErrSkipped) {
 				status, reason = "failed", "compaction_skipped"
+				if idle {
+					status, reason = "completed", "compaction_skipped"
+				}
 			} else {
 				status, reason = "failed", "compaction_error"
 			}

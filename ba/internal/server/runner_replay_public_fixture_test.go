@@ -100,8 +100,11 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mini := miniredis.RunT(t)
-	redisClient := redis.NewClient(&redis.Options{Addr: mini.Addr()})
+	redisAddress := os.Getenv("BLADE_REPLAY_REDIS_ADDR")
+	if redisAddress == "" {
+		redisAddress = miniredis.RunT(t).Addr()
+	}
+	redisClient := redis.NewClient(&redis.Options{Addr: redisAddress})
 	defer redisClient.Close()
 	queue := runner.Redis{Client: redisClient}
 	if err = queue.Init(ctx); err != nil {
@@ -150,7 +153,7 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	public := http.NewServeMux()
 	var paRPC *apprpc.Gateway
 	if paWaitFixture() {
-		paRPC = configurePAWait(t, ctx, db, workspace, &redis.Options{Addr: mini.Addr()}, public, &engine)
+		paRPC = configurePAWait(t, ctx, db, workspace, &redis.Options{Addr: redisAddress}, public, &engine)
 	}
 	done := make(chan struct{})
 	go func() {
@@ -176,7 +179,7 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	if raw := os.Getenv("BLADE_TOPOLOGY_WORKERS"); raw != "" {
 		workers = strings.Split(raw, ",")
 	}
-	gateway, err := socketiogateway.New(ctx, &redis.Options{Addr: mini.Addr()}, workers, key, func(context.Context, *http.Request) (socketiogateway.Identity, error) {
+	gateway, err := socketiogateway.New(ctx, &redis.Options{Addr: redisAddress}, workers, key, func(context.Context, *http.Request) (socketiogateway.Identity, error) {
 		return socketiogateway.Identity{UserID: "u", Token: "fixture"}, nil
 	}, nil)
 	if err != nil {
@@ -184,7 +187,7 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	}
 	gateway.ConfigureSession(func(id string) runnerstream.Source {
 		return &runnerStreamSource{reader: RunnerLogReader{Workspace: workspace, SessionID: id}, db: db}
-	}, runnerStreamAccess(sessions.NewReader(db, sessions.SQLite)), nil, &redis.Options{Addr: mini.Addr()})
+	}, runnerStreamAccess(sessions.NewReader(db, sessions.SQLite)), nil, &redis.Options{Addr: redisAddress})
 	defer gateway.Close()
 	if os.Getenv("BLADE_TOPOLOGY_WORKERS") != "" {
 		query, e := serverapi.NewPool(workers, key)
@@ -301,7 +304,7 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	})
 	transport := httptest.NewServer(public)
 	defer transport.Close()
-	data, _ := json.Marshal(map[string]string{"url": api.URL, "redis": mini.Addr(), "socket": transport.URL})
+	data, _ := json.Marshal(map[string]string{"url": api.URL, "redis": redisAddress, "socket": transport.URL})
 	if err = os.WriteFile(ready, data, 0600); err != nil {
 		t.Fatal(err)
 	}

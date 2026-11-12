@@ -203,6 +203,7 @@ export class BladeRuntime {
     return {
       biz_role_id: conversation.role,
       memory_enabled: false,
+      compaction_preference: conversation.role === 'main' ? 'economical' as const : 'default' as const,
       skip_confirmations: true,
       disable_tools: disabledTools,
       mcp_sources: tools.length ? [{ id: 'personal-assistant', url: `blade-rpc://${conversation.id}`, bearer_token: this.store.decrypt(conversation.capability),

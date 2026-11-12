@@ -202,6 +202,12 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 				writeError(err)
 				return
 			}
+			if operation == "configuration" {
+				if scheduleErr := scheduleEconomicalCompaction(r.Context(), writes, c.DB, c.Postgres, sid, request["configuration"], writer); scheduleErr != nil {
+					writeError(scheduleErr)
+					return
+				}
+			}
 			if result.Result != nil {
 				writeHistoryJSON(w, http.StatusOK, result.Result)
 			} else {

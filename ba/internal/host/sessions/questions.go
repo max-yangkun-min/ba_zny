@@ -27,6 +27,7 @@ func AnswerBranchEntries(history History) []Entry {
 		}
 	}
 	starts := make(map[string]uint64)
+	economicalStarts := make(map[string]bool)
 	for _, entry := range history.Entries {
 		if entry.Kind != "run_start" {
 			continue
@@ -37,8 +38,17 @@ func AnswerBranchEntries(history History) []Entry {
 		}
 		_ = json.Unmarshal(entry.Extra["run_id"], &runID)
 		_ = json.Unmarshal(entry.Extra["run_spec"], &spec)
+		var economical bool
+		_ = json.Unmarshal(entry.Extra["economical_compaction"], &economical)
+		if economical {
+			spec.BranchTip = entry.ParentID
+		}
 		if runID != "" && (spec.BranchTip == "" || activeIDs[spec.BranchTip]) {
 			starts[runID] = entry.LogSeq
+			if economical {
+				economicalStarts[runID] = true
+				active = append(active, entry)
+			}
 		}
 	}
 	for _, entry := range history.Entries {
@@ -49,6 +59,10 @@ func AnswerBranchEntries(history History) []Entry {
 		_ = json.Unmarshal(entry.Extra["run_id"], &runID)
 		start, ok := starts[runID]
 		if !ok {
+			continue
+		}
+		if economicalStarts[runID] {
+			active = append(active, entry)
 			continue
 		}
 		for _, branchEntry := range active {

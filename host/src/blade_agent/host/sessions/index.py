@@ -87,6 +87,7 @@ _SELECT_COLUMNS = (
     SessionRow.is_headless,
     SessionRow.session_env,
     SessionRow.compaction_ratio,
+    SessionRow.compaction_preference,
     SessionRow.workspace_id,
     SessionRow.workspace_path,
     SessionRow.disable_tools_json,
@@ -152,6 +153,7 @@ class SessionIndex:
         is_headless: bool = False,
         session_env: dict[str, str] | None = None,
         compaction_ratio: float | None = None,
+        compaction_preference: str = "default",
         workspace_id: str | None = None,
         workspace_path: str | None = None,
         disable_tools: tuple[str, ...] | list[str] | None = None,
@@ -228,6 +230,7 @@ class SessionIndex:
                     is_headless=is_headless,
                     session_env=serialized_session_env,
                     compaction_ratio=compaction_ratio,
+                    compaction_preference=compaction_preference,
                     workspace_id=workspace_id,
                     workspace_path=workspace_path,
                     disable_tools_json=disable_tools_json,
@@ -258,6 +261,7 @@ class SessionIndex:
             is_headless=is_headless,
             session_env=dict(session_env or {}),
             compaction_ratio=compaction_ratio,
+            compaction_preference=compaction_preference,
             workspace_id=workspace_id,
             workspace_path=workspace_path,
             disable_tools=tuple(
@@ -583,7 +587,7 @@ class SessionIndex:
 
     def update_configuration(self, session_id: str, values: dict[str, Any]) -> None:
         """Commit validated configuration fields in one SQL transaction."""
-        allowed = {"model", "memory_enabled", "compaction_ratio", "session_env",
+        allowed = {"model", "memory_enabled", "compaction_ratio", "compaction_preference", "session_env",
                    "disable_tools_json", "solution_identity_json", "biz_role_id"}
         if set(values) - allowed:
             raise ValueError("Unsupported session configuration field")

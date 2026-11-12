@@ -148,3 +148,5 @@ export type { PackProfile, ProfileComponent, PackManifest, PackLayoutOperation, 
 
 export { CapabilitiesResource } from "./resources/capabilities"
 export type { CapabilitySnapshot } from "./resources/capabilities"
+
+export type { CompactionPreference } from "./resources/sessions"

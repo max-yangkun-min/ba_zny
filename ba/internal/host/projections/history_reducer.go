@@ -31,6 +31,7 @@ type HistoryReducer struct {
 	dirty                 map[int]bool
 	toolTurns             map[string]int
 	workflowCalls         map[string]string
+	compactionTurns       map[string]int
 	savedAnnotations      map[int][]map[string]any
 	RecordsProcessed      uint64
 }
@@ -39,7 +40,7 @@ func NewHistoryReducer(b *ProjectionBuilder) *HistoryReducer {
 	return &HistoryReducer{builder: b, projections: []TurnProjection{}, lastAssistant: map[string]int{}, pendingMemory: map[string]MemoryInjectPending{},
 		pendingChild: make(PendingChildPauseMap), interruptedQuestions: map[string]bool{}, answeredChild: map[string]bool{}, childPauseSourceLoops: map[string]map[string]string{},
 		aliases: map[string]int{}, latestRootMessage: -1,
-		toolTurns: map[string]int{}, workflowCalls: map[string]string{}, savedAnnotations: map[int][]map[string]any{}}
+		toolTurns: map[string]int{}, workflowCalls: map[string]string{}, compactionTurns: map[string]int{}, savedAnnotations: map[int][]map[string]any{}}
 }
 func (r *HistoryReducer) touch(i int) *TurnProjection { r.dirty[i] = true; return &r.projections[i] }
 func (r *HistoryReducer) Turns() []TurnProjection     { return r.projections }
@@ -94,6 +95,24 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 				}
 				if turn, ok := result.(TurnProjection); ok {
 					r.projections = append(r.projections, turn)
+				}
+			}
+			continue
+		}
+		if kind == "compaction" || kind == "tool_result_archive" || ((kind == "run_start" || kind == "run_end") && entry["economical_compaction"] == true) {
+			for _, event := range EventsFromRecord(entry) {
+				result, err := b.OnEventWithError(event)
+				if err != nil {
+					return err
+				}
+				if turn, ok := result.(TurnProjection); ok {
+					if index, exists := r.compactionTurns[turn.TurnID]; exists {
+						turn.Sequence = r.projections[index].Sequence
+						*r.touch(index) = turn
+					} else {
+						r.compactionTurns[turn.TurnID] = len(r.projections)
+						r.projections = append(r.projections, turn)
+					}
 				}
 			}
 			continue
@@ -199,18 +218,6 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			})
 			if contextTurn != nil {
 				r.projections = append(r.projections, *contextTurn)
-			}
-			continue
-		}
-		if kind == "compaction" || kind == "tool_result_archive" {
-			for _, event := range EventsFromRecord(entry) {
-				result, err := b.OnEventWithError(event)
-				if err != nil {
-					return err
-				}
-				if turn, ok := result.(TurnProjection); ok {
-					r.projections = append(r.projections, turn)
-				}
 			}
 			continue
 		}

@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import json
 from contextlib import ExitStack, contextmanager
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
@@ -70,6 +70,7 @@ class UpdateSessionConfigurationRequest(BaseModel):
     mcp_sources: list[McpSourceRequest] | None = Field(None, max_length=8)
     skip_confirmations: bool | None = None
     compaction_ratio: float | None = Field(None, ge=0, lt=1)
+    compaction_preference: Literal["default", "economical"] = "default"
 
     @model_validator(mode="after")
     def validate_patch(self) -> UpdateSessionConfigurationRequest:
@@ -104,6 +105,7 @@ class EffectiveSessionConfiguration(BaseModel):
     mcp_sources: list[dict[str, Any]]
     skip_confirmations: bool
     compaction_ratio: float | None
+    compaction_preference: Literal["default", "economical"]
 
 
 class SessionConfigurationResponse(BaseModel):
@@ -153,6 +155,7 @@ def _configuration(engine: Any, sid: str) -> dict[str, Any]:
         "mcp_sources": manager.read_mcp_sources(sid),
         "skip_confirmations": manager.skip_confirmations(sid),
         "compaction_ratio": info.compaction_ratio,
+        "compaction_preference": info.compaction_preference,
     }
 
 
@@ -245,7 +248,7 @@ async def upgrade_configuration_owned(
         settings["model"] = await asyncio.to_thread(
             validate_model_selection, body.model, user
         )
-    for name in ("memory_enabled", "compaction_ratio"):
+    for name in ("memory_enabled", "compaction_ratio", "compaction_preference"):
         if name in patch:
             settings[name] = patch[name]
     if "env" in patch:

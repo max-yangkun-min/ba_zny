@@ -50,6 +50,7 @@ class SessionRow(Base):
     session_env = sa.Column(sa.Text, nullable=True)
     plugin_selection = sa.Column(sa.Text, nullable=True)
     compaction_ratio = sa.Column(sa.Float, nullable=True)
+    compaction_preference = sa.Column(sa.Text, nullable=False, server_default="default")
     workspace_id = sa.Column(sa.Text, nullable=True)
     workspace_path = sa.Column(sa.Text, nullable=True)
     disable_tools_json = sa.Column(sa.Text, nullable=False, server_default="[]")

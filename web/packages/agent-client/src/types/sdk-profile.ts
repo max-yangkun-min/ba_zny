@@ -1,3 +1,5 @@
+import type { CompactionPreference } from "../resources/sessions"
+
 export interface ExistingSolutionRef {
   kind: "existing"
   solutionId: string
@@ -15,6 +17,7 @@ export type SolutionRef = ExistingSolutionRef | PreparedSolutionAsset
 export interface SessionProfile {
   solution?: SolutionRef
   model?: string
+  compactionPreference?: CompactionPreference
   compactionRatio?: number
   enableThinking?: boolean
   memoryEnabled?: boolean

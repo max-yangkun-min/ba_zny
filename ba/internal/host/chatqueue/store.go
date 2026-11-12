@@ -65,6 +65,19 @@ func (s Store) State(ctx context.Context, sid string) (State, error) {
 	return state, err
 }
 
+// IdleAfterRun excludes only the current leader whose consumption the owning
+// runner has verified in its journal. All other unfinished inputs stay busy.
+func (s Store) IdleAfterRun(ctx context.Context, sid, runID, consumedRequest string) (bool, error) {
+	var busy bool
+	err := s.DB.QueryRowContext(ctx, s.query(`SELECT EXISTS (
+		SELECT 1 FROM queued_chat_messages WHERE session_id=?
+		AND status IN ('pending','claimed','delivering')
+		AND NOT (status='claimed' AND COALESCE(execution_id,'')=?
+		AND COALESCE(client_request_id,'')=? AND client_request_id<>'')
+	)`), sid, runID, consumedRequest).Scan(&busy)
+	return !busy, err
+}
+
 type Receipt struct {
 	Status      string          `json:"status"`
 	RequestID   string          `json:"request_id"`

@@ -1,3 +1,4 @@
+import { SessionCompactionPreference } from "./SessionCompactionPreference"
 import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import {
   compactSession,
@@ -279,6 +280,8 @@ export function SessionSettingsMenu({
             <Minimize2 size={14} className="shrink-0 text-muted-foreground" />
             整理对话上下文
           </button>
+
+          {session.viewer_role !== "viewer" && !session.replay_state ? <SessionCompactionPreference sessionId={session.id} active={open} /> : null}
 
           <div className="px-1">
             <SessionMemoryToggle
