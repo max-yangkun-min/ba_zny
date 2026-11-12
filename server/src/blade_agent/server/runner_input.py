@@ -5,6 +5,7 @@ No local observer, runner delivery or fixed worker ownership lives here.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -166,10 +167,13 @@ async def _prepare_input(lookup: InputPreparationLookup, payload: ChatSend, *, c
     supplied = options.model_dump(mode="python", exclude_unset=True, exclude_none=True)
     for source, target in (("mode", "mode_override"), ("thinking_override", "thinking_override"),
                            ("reasoning_level", "reasoning_level_override"),
+                           ("input_kind", "input_kind"), ("received_at", "received_at"), ("time_zone", "time_zone"),
                            ("context_attachments", "context_attachments"), ("refs", "refs"), ("topic_asset_refs", "topic_asset_refs"),
                            ("output_schema", "output_schema"), ("compaction_ratio", "compaction_ratio")):
         if source in supplied:
             values[target] = supplied[source]
+    if "received_at" not in values:
+        values["received_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     if isinstance(command, str):
         notes = [(
             f"This application provides the business CLI `{command}` in PATH. "

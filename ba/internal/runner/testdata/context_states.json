@@ -17,7 +17,7 @@
               "version": 1,
               "data": {}
             },
-            "content": "a\nb\nc",
+            "content": "item-01: baseline value\nitem-02: baseline value\nitem-03: baseline value\nitem-04: baseline value\nitem-05: baseline value\nitem-06: baseline value\nitem-07: baseline value\nitem-08: baseline value\nitem-09: baseline value\nitem-10: baseline value",
             "display": {
               "title": "Fixture profile",
               "summary": "Synthetic context",
@@ -32,15 +32,15 @@
           "order": 100,
           "action": "published",
           "reason": "initial",
-          "revision": "sha256:a37782153728f56eea557e5bd79b004d8bff26c43f2d01baa393558c7b659981",
+          "revision": "sha256:a26c14b443ca66a51445be33ac146aa759f91729a670167f6cd5a49a673a2975",
           "update_format": "snapshot",
-          "full_content": "a\nb\nc"
+          "full_content": "item-01: baseline value\nitem-02: baseline value\nitem-03: baseline value\nitem-04: baseline value\nitem-05: baseline value\nitem-06: baseline value\nitem-07: baseline value\nitem-08: baseline value\nitem-09: baseline value\nitem-10: baseline value"
         }
       ],
       "expected_messages": [
         {
           "role": "user",
-          "content": "Refresh reason: this context key is provided for the first time.\nCurrent context snapshot. This snapshot supersedes earlier snapshots with the same context key.\n\na\nb\nc"
+          "content": "<context_snapshot key=\"test/profile\" title=\"Fixture profile\">\nitem-01: baseline value\nitem-02: baseline value\nitem-03: baseline value\nitem-04: baseline value\nitem-05: baseline value\nitem-06: baseline value\nitem-07: baseline value\nitem-08: baseline value\nitem-09: baseline value\nitem-10: baseline value\n</context_snapshot>"
         }
       ]
     },
@@ -61,7 +61,7 @@
               "version": 1,
               "data": {}
             },
-            "content": "a\nb\nc",
+            "content": "item-01: baseline value\nitem-02: baseline value\nitem-03: baseline value\nitem-04: baseline value\nitem-05: baseline value\nitem-06: baseline value\nitem-07: baseline value\nitem-08: baseline value\nitem-09: baseline value\nitem-10: baseline value",
             "display": {
               "title": "Fixture profile",
               "summary": "Synthetic context",
@@ -105,7 +105,7 @@
               "version": 1,
               "data": {}
             },
-            "content": "a\nz\nc",
+            "content": "item-01: baseline value\nitem-02: updated value\nitem-03: baseline value\nitem-04: baseline value\nitem-05: baseline value\nitem-06: baseline value\nitem-07: baseline value\nitem-08: baseline value\nitem-09: baseline value\nitem-10: baseline value",
             "display": {
               "title": "Fixture profile",
               "summary": "Synthetic context",
@@ -120,15 +120,15 @@
           "order": 100,
           "action": "published",
           "reason": "changed",
-          "revision": "sha256:f73dc6a734682ce4726fe51dfa14712287d5f85ccddca8b8ec7b9d0a29e7ae30",
+          "revision": "sha256:c9fef9f6f8380d76c674beebc1f987d0499c421701f7a9dae73a13588d475a22",
           "update_format": "diff",
-          "full_content": "a\nz\nc"
+          "full_content": "item-01: baseline value\nitem-02: updated value\nitem-03: baseline value\nitem-04: baseline value\nitem-05: baseline value\nitem-06: baseline value\nitem-07: baseline value\nitem-08: baseline value\nitem-09: baseline value\nitem-10: baseline value"
         }
       ],
       "expected_messages": [
         {
           "role": "user",
-          "content": "Refresh reason: the previous snapshot for this context key no longer applies.\nThe following is a context delta for the same context key. Apply additions and removals to the previous value; unchanged items remain valid. If no +/- markers are present, this is a complete baseline: reconcile the key set exactly, including removing keys not listed.\n\n--- test/profile@sha256:a37782153728\n+++ test/profile@sha256:f73dc6a73468\n@@ -1,3 +1,3 @@\n a\n-b\n+z\n c"
+          "content": "<context_change key=\"test/profile\" title=\"Fixture profile\">\n@@ -1,3 +1,3 @@\n item-01: baseline value\n-item-02: baseline value\n+item-02: updated value\n item-03: baseline value\n</context_change>"
         }
       ]
     },
@@ -150,7 +150,7 @@
               "version": 1,
               "data": {}
             },
-            "content": "a\nz\nc",
+            "content": "item-01: baseline value\nitem-02: updated value\nitem-03: baseline value\nitem-04: baseline value\nitem-05: baseline value\nitem-06: baseline value\nitem-07: baseline value\nitem-08: baseline value\nitem-09: baseline value\nitem-10: baseline value",
             "display": {
               "title": "Fixture profile",
               "summary": "Synthetic context",
@@ -165,15 +165,15 @@
           "order": 100,
           "action": "published",
           "reason": "rehydrated",
-          "revision": "sha256:f73dc6a734682ce4726fe51dfa14712287d5f85ccddca8b8ec7b9d0a29e7ae30",
+          "revision": "sha256:c9fef9f6f8380d76c674beebc1f987d0499c421701f7a9dae73a13588d475a22",
           "update_format": "snapshot",
-          "full_content": "a\nz\nc"
+          "full_content": "item-01: baseline value\nitem-02: updated value\nitem-03: baseline value\nitem-04: baseline value\nitem-05: baseline value\nitem-06: baseline value\nitem-07: baseline value\nitem-08: baseline value\nitem-09: baseline value\nitem-10: baseline value"
         }
       ],
       "expected_messages": [
         {
           "role": "user",
-          "content": "Refresh reason: the previous snapshot is no longer in the visible history.\nCurrent context snapshot. This snapshot supersedes earlier snapshots with the same context key.\n\na\nz\nc"
+          "content": "<context_snapshot key=\"test/profile\" title=\"Fixture profile\">\nitem-01: baseline value\nitem-02: updated value\nitem-03: baseline value\nitem-04: baseline value\nitem-05: baseline value\nitem-06: baseline value\nitem-07: baseline value\nitem-08: baseline value\nitem-09: baseline value\nitem-10: baseline value\n</context_snapshot>"
         }
       ]
     },
@@ -199,7 +199,7 @@
       "expected_messages": [
         {
           "role": "user",
-          "content": "This context (test / profile) has been removed. Earlier snapshots with the same context key no longer apply."
+          "content": "<context_removed key=\"test/profile\" title=\"Fixture profile\" />"
         }
       ]
     },
@@ -220,7 +220,7 @@
               "version": 1,
               "data": {}
             },
-            "content": "a\nz\nc",
+            "content": "item-01: baseline value\nitem-02: updated value\nitem-03: baseline value\nitem-04: baseline value\nitem-05: baseline value\nitem-06: baseline value\nitem-07: baseline value\nitem-08: baseline value\nitem-09: baseline value\nitem-10: baseline value",
             "display": {
               "title": "Fixture profile",
               "summary": "Synthetic context",
@@ -235,15 +235,15 @@
           "order": 100,
           "action": "published",
           "reason": "restored",
-          "revision": "sha256:f73dc6a734682ce4726fe51dfa14712287d5f85ccddca8b8ec7b9d0a29e7ae30",
+          "revision": "sha256:c9fef9f6f8380d76c674beebc1f987d0499c421701f7a9dae73a13588d475a22",
           "update_format": "snapshot",
-          "full_content": "a\nz\nc"
+          "full_content": "item-01: baseline value\nitem-02: updated value\nitem-03: baseline value\nitem-04: baseline value\nitem-05: baseline value\nitem-06: baseline value\nitem-07: baseline value\nitem-08: baseline value\nitem-09: baseline value\nitem-10: baseline value"
         }
       ],
       "expected_messages": [
         {
           "role": "user",
-          "content": "Refresh reason: the source was explicitly removed earlier and is provided again.\nCurrent context snapshot. This snapshot supersedes earlier snapshots with the same context key.\n\na\nz\nc"
+          "content": "<context_snapshot key=\"test/profile\" title=\"Fixture profile\">\nitem-01: baseline value\nitem-02: updated value\nitem-03: baseline value\nitem-04: baseline value\nitem-05: baseline value\nitem-06: baseline value\nitem-07: baseline value\nitem-08: baseline value\nitem-09: baseline value\nitem-10: baseline value\n</context_snapshot>"
         }
       ]
     }

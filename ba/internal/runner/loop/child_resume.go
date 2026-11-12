@@ -162,7 +162,16 @@ func (e *Engine) resumeChild(ctx context.Context, handle *runner.RunHandle, tool
 	answerMessage := map[string]any{"role": "tool", "tool_call_id": pause.ChildPauseToolCallID,
 		"name": "builtin:AskUserQuestion", "content": answer,
 		"_parent_fork_tool_call_id": frozen.ParentCallID}
-	written, err := appendLoopMessage(ctx, handle, loopName, childTip, answerMessage)
+	var answerExtra map[string]json.RawMessage
+	for _, key := range []string{"received_at", "time_zone"} {
+		if rawVal, ok := answerEntry.Extra[key]; ok && len(rawVal) > 0 {
+			if answerExtra == nil {
+				answerExtra = map[string]json.RawMessage{}
+			}
+			answerExtra[key] = rawVal
+		}
+	}
+	written, err := appendLoopMessageWithExtra(ctx, handle, loopName, childTip, answerMessage, answerExtra)
 	if err != nil {
 		return "", ToolResult{}, true, err
 	}

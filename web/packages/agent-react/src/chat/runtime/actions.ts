@@ -1,4 +1,4 @@
-import type { AgentSession, MessageContent, SendOptions, SessionState } from "@blade-hq/agent-client/internal"
+import { captureClientInputTime, type AgentSession, type InputKind, type MessageContent, type SendOptions, type SessionState } from "@blade-hq/agent-client/internal"
 
 /**
  * 等待回答时直接在输入框里打字：把这段文字当作最近一个子回路 AskUserQuestion 的自由作答，
@@ -48,6 +48,9 @@ export interface ChatSendExtras {
    * 默认发送引导消息；显式为 true 时，等待当前运行结束后处理。
    */
   queueWhenRunning?: boolean
+  inputKind?: InputKind
+  receivedAt?: string
+  timeZone?: string
 }
 
 /** 向会话发送一条消息。返回服务端是否接受（或已改道进等待队列）。 */
@@ -58,6 +61,7 @@ export function sendToSession(
   askUserAnswer?: Record<string, unknown>,
   extras: ChatSendExtras = {},
 ): Promise<boolean> {
+  const captured = captureClientInputTime()
   return session.send(message, {
     mode,
     askUserAnswer: askUserAnswer ?? buildPendingAskUserAnswer(session.getState(), message),
@@ -70,5 +74,8 @@ export function sendToSession(
     whatif: extras.whatif,
     replayDecision: extras.replayDecision,
     queueWhenRunning: extras.queueWhenRunning,
+    inputKind: extras.inputKind,
+    receivedAt: extras.receivedAt ?? captured.receivedAt,
+    timeZone: extras.timeZone ?? captured.timeZone,
   })
 }

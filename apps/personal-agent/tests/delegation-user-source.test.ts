@@ -20,7 +20,7 @@ for(const role of ['main'] as const)test(`${role} 委派保留实际用户原话
    const recipient=main;
    const task=engine.delegation.delegate('alice',{title:'做个小本',instruction:'内部建议：可以考虑本地保存。',requesterConversationId:recipient.id,contextAttachments:[{id:'pa:user-request',label:'内部材料',content:'内部草稿不能冒充用户原话'},{...time,content:'错误的日期'}]});
    const worker=store.get<{id:string}>('SELECT id FROM conversations WHERE task_id=?',task.id)!;const payload=JSON.parse(store.get<{payload:string}>('SELECT payload FROM commands WHERE conversation_id=?',worker.id)!.payload);
-   assert.deepEqual(payload.contextAttachments.find((x:{id:string})=>x.id===INPUT_TIME_CONTEXT_ID),time);assert.deepEqual(payload.contextAttachments.find((x:{id:string})=>x.id==='pa-mod'),mod);assert.deepEqual(payload.contextAttachments.find((x:{id:string})=>x.id==='pa-message-device'),device);
+   assert.equal(payload.receivedAt,'2026-11-02T16:05:00.000Z');assert.equal(payload.timeZone,'Asia/Shanghai');assert.equal(payload.contextAttachments.some((x:{id:string})=>x.id===INPUT_TIME_CONTEXT_ID),false);assert.deepEqual(payload.contextAttachments.find((x:{id:string})=>x.id==='pa-mod'),mod);assert.deepEqual(payload.contextAttachments.find((x:{id:string})=>x.id==='pa-message-device'),device);
    assert.equal(payload.content,'内部建议：可以考虑本地保存。');assert.equal(payload.contextAttachments.filter((x:{id:string})=>x.id==='pa:user-request').length,1);assert.equal(payload.contextAttachments.find((x:{id:string})=>x.id==='pa:user-request').content,content);
    assert.equal(payload.contextAttachments.find((x:{id:string})=>x.id==='pa:user-request').data.messageId,messageId);
    assert.ok(!payload.contextAttachments.some((x:{id:string})=>x.id==='pa:whiteboard'));

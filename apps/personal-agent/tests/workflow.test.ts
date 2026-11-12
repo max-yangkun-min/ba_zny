@@ -116,6 +116,8 @@ test('消息与委派工具重试幂等；相同 requestId 的不同参数被拒
     const call = { name: 'delegate_task', arguments: { requestId: 'delegate-0001', title: '调研', instruction: '输出方案' } };
     const [a, b] = await Promise.all([s.mcp(main.id, 'tools/call', call), s.mcp(main.id, 'tools/call', call)]);
     assert.equal(a.result.structuredContent.task.id, b.result.structuredContent.task.id);
+    assert.equal('instruction' in a.result.structuredContent.task, false);
+    assert.equal(a.result.structuredContent.task.generation, 1);
     assert.equal(s.store.tasks('alice').length, 1);
     const message = { name: 'send_user_message', arguments: { requestId: 'publish-0001', content: '方案', attachments: [{ name: '方案.md', content: '# 方案', mime: 'text/markdown' }] } };
     const first = await s.mcp(main.id, 'tools/call', message); const second = await s.mcp(main.id, 'tools/call', message);
@@ -547,9 +549,9 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
   try {
     const main = s.store.main('alice');
     const attachments = [{ id: 'receipt', label: '报告', content: '当时的完整结果', data: { status: 'succeeded' } }];
-    const expectedContexts=[...attachments, s.store.memory.context('alice'), interfaceContext(s.store, 'alice', {}), s.engine.goals.context('alice'), { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }];
+    const expectedContexts=[...attachments, s.store.memory.context('alice'), interfaceContext(s.store, 'alice', {}), s.engine.goals.context('alice'), { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }, { id: 'pa:input-time', label: '本条用户输入的时间', content: '', action: 'remove' }];
     const commandId = s.store.command('alice', main.id, 'result', { content: '任务已完成', contextAttachments: attachments });
-    expectedContexts.splice(attachments.length,0,inputTimeContext('Asia/Shanghai',s.store.get<{created_at:string}>('SELECT created_at FROM commands WHERE id=?',commandId)!.created_at));
+    const commandCreatedAt = s.store.get<{created_at:string}>('SELECT created_at FROM commands WHERE id=?',commandId)!.created_at;
     let prepareCount = 0; let sent = 0; const requests: any[] = [];
     const session = {
       getState: () => ({ messages: [], askAnswers: {}, queue: { paused: false, items: [] } }),
@@ -560,6 +562,8 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
         assert.deepEqual(saved.prepared, request);
         assert.equal(request.content, '任务已完成');
         assert.deepEqual(request.options.contextAttachments,expectedContexts);
+        assert.equal(request.options.receivedAt, commandCreatedAt);
+        assert.equal(request.options.timeZone, 'Asia/Shanghai');
         assert.equal(request.options.queueWhenRunning, true);
         assert.equal(request.content.includes('[delivery:'), false);
         requests.push(request); sent++;
@@ -901,6 +905,7 @@ test('网页登录由 PA 服务端身份创建，会话凭据不交给前端；�
       } },
       json: async (method: string, path: string, body?: unknown) => {
         calls.push({ owner, method, body });
+        if (path.endsWith('/browser/capability')) return { enabled: true, source: 'sandbox', reason: '', revision: 'policy' };
         if (path.endsWith('/browser/tabs')) return { data: [{ id: 'login-tab', url: 'https://login.example.test/' }] };
         const view = connectionFixture('connector.personal.example', method === 'PUT' ? 'connected' : 'disconnected');
         view.authorization = { type: 'browser', url: 'https://login.example.test/' }; return view;
@@ -943,7 +948,7 @@ test('取消与过期认证清理 BA 会话，失败保留重试；成功认证�
         read: async () => ({ ...connectionFixture(), authorization: { type: 'browser', url: 'https://login.example.test/' } }),
         startBrowserAuthorization: async (_name: string, id: string) => ({ session_id: id, view: { ...connectionFixture(), authorization: { type: 'browser', url: 'https://login.example.test/' } } }),
       },
-      json: async (method: string, path: string) => path.endsWith('/browser/tabs') ? { data: [{ id: 'tab', url: 'https://login.example.test/' }] } : ({ ...connectionFixture('connector.personal.example', method === 'PUT' ? 'connected' : 'disconnected'), authorization: { type: 'browser', url: 'https://login.example.test/' } }),
+      json: async (method: string, path: string) => path.endsWith('/browser/capability') ? { enabled: true, source: 'sandbox', reason: '', revision: 'policy' } : path.endsWith('/browser/tabs') ? { data: [{ id: 'tab', url: 'https://login.example.test/' }] } : ({ ...connectionFixture('connector.personal.example', method === 'PUT' ? 'connected' : 'disconnected'), authorization: { type: 'browser', url: 'https://login.example.test/' } }),
     })) as unknown as typeof s.engine.blade.client;
     const begin = () => s.client.startConnectorAuthorization.mutate({ name: 'connector.personal.example' });
     const first = await begin();

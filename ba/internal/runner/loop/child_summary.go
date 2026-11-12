@@ -16,6 +16,19 @@ func preview(value string, limit int) string {
 	return value
 }
 
+func stripProjectedTimestamp(value string) string {
+	if loc := leadingTimestampPattern.FindStringIndex(value); loc != nil {
+		rest := value[loc[1]:]
+		if strings.HasPrefix(rest, "\n") {
+			return rest[1:]
+		}
+		if rest == "" {
+			return ""
+		}
+	}
+	return value
+}
+
 func parentHistorySummary(messages []any) string {
 	var history []map[string]any
 	for _, item := range messages {
@@ -58,6 +71,7 @@ func parentHistorySummary(messages []any) string {
 		}
 		sequence++
 		content, _ := message["content"].(string)
+		content = stripProjectedTimestamp(content)
 		var args map[string]any
 		_ = json.Unmarshal([]byte(call.arguments), &args)
 		file, _ := args["file_path"].(string)

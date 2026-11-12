@@ -58,6 +58,10 @@ def _sandbox_description_result(body: str | None) -> ContextResult:
 
 
 async def load_sandbox_description(context: ContextLoadContext) -> ContextResult:
+    if context.snapshot is not None and context.snapshot.is_tool_disabled(
+        "bash:Bash", "Bash"
+    ):
+        return Absent()
     fetcher = context.services.sandbox_agents_md
     if fetcher is None:
         return Absent()

@@ -16,6 +16,36 @@ export function formatInputTime(receivedAt: string, timeZone: string) {
   return { localDate, localTime: `${localDate} ${parts.hour}:${parts.minute}:${parts.second}（${timeZone}）` };
 }
 
+export interface FrozenInputTime {
+  receivedAt: string;
+  timeZone: string;
+  localDate: string;
+}
+
+export function freezeInputTime(timeZone = 'UTC', receivedAt = new Date().toISOString()): FrozenInputTime {
+  const { localDate } = formatInputTime(receivedAt, timeZone);
+  return { receivedAt, timeZone, localDate };
+}
+
+export function resolveInputTime(
+  payload: { receivedAt?: unknown; timeZone?: unknown; contextAttachments?: ContextAttachment[] },
+  fallbackCreatedAt?: string,
+  defaultTimeZone = 'UTC',
+): { receivedAt?: string; timeZone: string } {
+  const legacy = payload.contextAttachments?.find(item => item.id === INPUT_TIME_CONTEXT_ID)?.data as { receivedAt?: unknown; timeZone?: unknown } | undefined;
+  const receivedAt = typeof payload.receivedAt === 'string' && payload.receivedAt
+    ? payload.receivedAt
+    : typeof legacy?.receivedAt === 'string' && legacy.receivedAt
+      ? legacy.receivedAt
+      : fallbackCreatedAt;
+  const timeZone = typeof payload.timeZone === 'string' && payload.timeZone
+    ? payload.timeZone
+    : typeof legacy?.timeZone === 'string' && legacy.timeZone
+      ? legacy.timeZone
+      : defaultTimeZone;
+  return { ...(receivedAt ? { receivedAt } : {}), timeZone };
+}
+
 export function inputTimeContext(timeZone = 'UTC', receivedAt = new Date().toISOString()): ContextAttachment {
   const { localDate, localTime } = formatInputTime(receivedAt, timeZone);
   return { id: INPUT_TIME_CONTEXT_ID, label: '本条用户输入的时间', update_format: 'diff',

@@ -150,7 +150,8 @@ def _fold_context_out(
     entry_id: str,
     branch_tip: str | None,
 ) -> str:
-    """Append an ordinary compaction entry that folds one Context entry out."""
+    """Append a range-less compaction entry so no visible cut-point baseline exists."""
+    _ = entry_id
     return store.append(
         {
             "kind": "compaction",
@@ -159,9 +160,7 @@ def _fold_context_out(
                 "role": "user",
                 "content": "<compaction-summary>summary</compaction-summary>",
             },
-            "data": {
-                "summary_range": {"start_entry_id": entry_id, "end_entry_id": entry_id}
-            },
+            "data": {},
         },
         branch_tip=branch_tip,
     )
@@ -283,9 +282,8 @@ def test_refresh_republishes_with_a_model_visible_reason(tmp_path: Path) -> None
     assert _decisions(changed) == [("published", "changed")]
     assert changed.projected[0].supersedes_entry_id == first_entry_id
     visible = _visible_contexts(builder, tip)
-    assert visible[-1].startswith(
-        "Refresh reason: the previous snapshot for this context key no longer applies."
-    )
+    assert visible[-1].startswith('<context_snapshot key="')
+    assert "Refresh reason:" not in visible[-1]
     assert "正文一" in visible[0]
     assert "正文二" in visible[-1]
 

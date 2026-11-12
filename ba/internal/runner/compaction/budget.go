@@ -136,7 +136,7 @@ func FitRequest(ctx context.Context, request llm.Request, window int, model Mode
 				summaryRequest.ExtraBody[key] = summaryOutput
 			}
 		}
-		summary, err = summarize(ctx, model, summaryRequest, summary, summaryInstructions+"\n进一步缩短，保留用户目标、限制、已完成证据与下一步。", window, 0)
+		summary, err = summarize(ctx, model, summaryRequest, summary, summaryInstructions+"\n进一步缩短，保留用户目标、请求来源归属（主人本人 vs 外部事件/协作者）、限制、已完成证据与下一步。", window, 0)
 		if err != nil {
 			return request, err
 		}

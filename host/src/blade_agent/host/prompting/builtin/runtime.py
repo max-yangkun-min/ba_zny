@@ -192,7 +192,11 @@ def _atom(
 
 
 render_network_reach = _atom(
-    lambda context: build_network_reach(context.network_env),
+    lambda context: (
+        ""
+        if context.is_tool_disabled("bash:Bash", "Bash")
+        else build_network_reach(context.network_env)
+    ),
     kind="platform-services",
     form="snapshot",
     key="network-reach",
@@ -251,6 +255,10 @@ async def load_environment_variables(
     context: ContextLoadContext,
 ) -> ContextResult:
     """Fetch environment keys once per run; the loader owns the read."""
+    if context.snapshot is not None and context.snapshot.is_tool_disabled(
+        "bash:Bash", "Bash"
+    ):
+        return Absent()
     fetcher = context.services.environment_keys
     if fetcher is None:
         return Absent()
@@ -266,6 +274,7 @@ def _build_working_directory(context: AssembleContext) -> str:
 
     return build_cwd_info(
         context.workspace.tool_cwd or None,
+        bash_enabled=not context.is_tool_disabled("bash:Bash", "Bash"),
     )
 
 

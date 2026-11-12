@@ -72,10 +72,11 @@ func TestCatalogContextUpdateSurvivesHistoryReload(t *testing.T) {
 	}
 	var data struct {
 		UpdateFormat string `json:"update_format"`
+		Reason       string `json:"reason"`
 	}
 	_ = json.Unmarshal(updates[0].Extra["data"], &data)
-	if data.UpdateFormat != "diff" || !strings.Contains(string(updates[0].Message), "工具说明版本") {
-		t.Fatalf("definition update did not produce a model-visible diff: %+v", updates[0])
+	if data.Reason != "changed" || strings.Contains(string(updates[0].Message), "工具说明版本") || strings.Contains(string(updates[0].Message), "尚未确认") {
+		t.Fatalf("definition update leaked internal version or missed refresh: data=%+v msg=%s", data, updates[0].Message)
 	}
 	updates[0].ParentID = first[0].ID
 	encoded, _ := json.Marshal(append(first, updates...))
@@ -85,5 +86,35 @@ func TestCatalogContextUpdateSurvivesHistoryReload(t *testing.T) {
 	}
 	if repeated, err := contextprojection.Project(load(), sessions.HistoryFromEntries(reloaded)); err != nil || len(repeated) != 0 {
 		t.Fatalf("reloaded history lost the catalog baseline: %v %v", repeated, err)
+	}
+}
+
+func TestDisabledLazyAndBashToolsEmitAbsentAtoms(t *testing.T) {
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/internal/runner/prepare":
+			_, _ = w.Write([]byte(`{"spec":{"session_id":"s1","user_id":"alice","mode":"executing","disable_tools":["bash:Bash","lazy:search","lazy:run","code:run"],"tools":[],"tool_names":{}},"atoms":[]}`))
+		case "/api/internal/runner/plugins/session-tools":
+			_, _ = w.Write([]byte(`{"tools":[],"tool_names":{}}`))
+		default:
+			t.Errorf("disabled atoms should not query %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer gateway.Close()
+	api, _ := serverapi.New(gateway.URL, make([]byte, 32))
+	api.EnablePluginGateway(gateway.URL)
+	prepared, err := api.PrepareRun(context.Background(), serverapi.Lookup{SessionID: "s1", UserID: "alice", EffectiveMode: "executing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	statuses := map[string]string{}
+	for _, atom := range prepared.Atoms {
+		statuses[atom.Name] = atom.Status
+	}
+	for _, name := range []string{"lazy_tool_catalog", "platform_capabilities", "connector-catalog"} {
+		if statuses[name] != "absent" {
+			t.Fatalf("expected %s status=absent when gated off, got %q (all=%v)", name, statuses[name], statuses)
+		}
 	}
 }

@@ -4,7 +4,7 @@ import type { ConnectorAuthorizationOptions, FeishuBotConnection, FeishuBotAutho
 import type { Engine } from './engine.js';
 import { hash } from './store.js';
 import { z } from 'zod';
-import { inputTimeContext } from './input-time.js';
+import { freezeInputTime } from './input-time.js';
 import { queueUserInput } from './user-input.js';
 import { convertBotInput } from './feishu-message-provider.js';
 import { feishuSourceContext } from './feishu-source.js';
@@ -319,16 +319,16 @@ export class FeishuBots {
           JOIN feishu_bot_inputs i ON i.id=o.input_id JOIN ask_user_questions q ON q.message_id=o.publication_id
           WHERE i.owner=? AND i.connection_id=? AND i.chat_id=? AND o.remote_message_id=? AND q.status='waiting'`, input.owner, input.connection_id, input.chat_id, replyTo) : undefined;
         const context = feishuSourceContext(input, converted);
-        const time = inputTimeContext(input.time_zone, input.received_at);
+        const frozenTime = freezeInputTime(input.time_zone, input.received_at);
         if (question) {
           await this.engine.questions.queueAnswer(input.owner, question.publication_id, { selections: {}, custom: { 0: converted.content } },
-            { requestId: input.id, content: converted.content, attachments: converted.attachments, context, inputTime: time });
+            { requestId: input.id, content: converted.content, attachments: converted.attachments, context, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone });
           const command = this.store.get<{id:string}>("SELECT id FROM commands WHERE owner=? AND kind='answer' AND json_extract(payload,'$.messageId')=?", input.owner, input.id);
           if (!command) throw new Error('原生问题回答尚未持久保存');
           this.store.run("UPDATE feishu_bot_inputs SET command_id=?,status='queued',error=NULL WHERE id=?", command.id, input.id);
         } else this.store.transaction(() => {
           const conversation = this.assistant(input.owner, input.assistant_id);
-          const commandId = queueUserInput(this.store, conversation, { messageId: input.id, content: converted.content, attachments: converted.attachments, contextAttachments: [context, time] });
+          const commandId = queueUserInput(this.store, conversation, { messageId: input.id, content: converted.content, attachments: converted.attachments, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone, contextAttachments: [context] });
           this.store.run("UPDATE feishu_bot_inputs SET command_id=?,status='queued',error=NULL WHERE id=?", commandId, input.id);
         });
         this.engine.wake();

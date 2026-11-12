@@ -64,19 +64,32 @@ func TestS1ManualCompactionHasOneSanitizedTerminalNotification(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			events, controls := 0, 0
+			history, err := sessions.ReadRootMetadataAt(workspace, "s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			controls := 0
+			for _, entry := range history.Entries {
+				if entry.Kind != "run_end" {
+					continue
+				}
+				controls++
+				var compactionRun bool
+				_ = json.Unmarshal(entry.Extra["compaction_run"], &compactionRun)
+				if !compactionRun {
+					t.Fatal("maintenance changed business chat outcome")
+				}
+			}
+			events := 0
 			want := "compaction:error"
 			if cancelled {
 				want = "compaction:abort"
 			}
 			for _, record := range records {
-				if record["kind"] == "run_end" {
-					controls++
-					if record["compaction_run"] != true {
-						t.Fatal("maintenance changed business chat outcome")
-					}
-				}
 				for _, event := range record["events"].([]map[string]any) {
+					if event["type"] == "chat:start" || event["type"] == "chat:end" {
+						t.Fatal("maintenance emitted business chat lifecycle")
+					}
 					if event["type"] != "log:notification" {
 						continue
 					}

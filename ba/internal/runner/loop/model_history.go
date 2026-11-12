@@ -16,8 +16,9 @@ func modelHistory(entries []sessions.Entry) []any {
 	entries = sessions.FilterModelImages(entries)
 	deprecated := deprecatedHistoryIDs(entries)
 	entries = sessions.FoldPlanningEntries(entries)
-	entries = restoreArchivedResults(entries)
+	byEntry, byCall, supersededContexts := collectArchivedResults(entries)
 	entries = sessions.FoldCompactionEntries(entries)
+	entries = applyArchivedResults(entries, byEntry, byCall, supersededContexts)
 	root := make([]sessions.Entry, 0, len(entries))
 	for _, entry := range entries {
 		if entry.LoopName == "" || entry.LoopName == "root" {
@@ -72,12 +73,26 @@ func entryData(entry sessions.Entry) map[string]any {
 }
 
 func restoreArchivedResults(entries []sessions.Entry) []sessions.Entry {
+	byEntry, byCall, supersededContexts := collectArchivedResults(entries)
+	return applyArchivedResults(entries, byEntry, byCall, supersededContexts)
+}
+
+func collectArchivedResults(entries []sessions.Entry) (map[string]string, map[string]string, map[string]bool) {
 	byEntry, byCall := map[string]string{}, map[string]string{}
+	supersededContexts := map[string]bool{}
 	for _, entry := range entries {
 		if entry.Kind != "tool_result_archive" && entry.Kind != "compaction" {
 			continue
 		}
-		items, _ := entryData(entry)["archived_tool_calls"].([]any)
+		entryPayload := entryData(entry)
+		if rawSuperseded, ok := entryPayload["superseded_context_entry_ids"].([]any); ok {
+			for _, rawID := range rawSuperseded {
+				if id, ok := rawID.(string); ok && id != "" {
+					supersededContexts[id] = true
+				}
+			}
+		}
+		items, _ := entryPayload["archived_tool_calls"].([]any)
 		for _, value := range items {
 			item, _ := value.(map[string]any)
 			content, ok := item["replacement_content"].(string)
@@ -91,14 +106,26 @@ func restoreArchivedResults(entries []sessions.Entry) []sessions.Entry {
 			}
 		}
 	}
+	return byEntry, byCall, supersededContexts
+}
+
+func applyArchivedResults(entries []sessions.Entry, byEntry, byCall map[string]string, supersededContexts map[string]bool) []sessions.Entry {
 	result := make([]sessions.Entry, 0, len(entries))
 	for _, entry := range entries {
 		if entry.Kind == "tool_result_archive" {
 			continue
 		}
+		if entry.Kind == "context" && entry.ID != "" && supersededContexts[entry.ID] {
+			continue
+		}
 		if len(byEntry)+len(byCall) > 0 {
 			var message map[string]any
-			if json.Unmarshal(entry.Message, &message) == nil && message["role"] == "tool" {
+			if entry.Kind == "context" && entry.ID != "" {
+				if content, ok := byEntry[entry.ID]; ok && json.Unmarshal(entry.Message, &message) == nil {
+					message["content"] = content
+					entry.Message, _ = json.Marshal(message)
+				}
+			} else if json.Unmarshal(entry.Message, &message) == nil && message["role"] == "tool" {
 				id, _ := message["tool_call_id"].(string)
 				content, ok := byEntry[entry.ID]
 				if !ok {
@@ -136,12 +163,13 @@ func cloneExtra(original map[string]json.RawMessage) map[string]json.RawMessage 
 }
 
 func entriesToMessages(entries []sessions.Entry, includeNonRoot bool, deprecated map[string]bool) []any {
+	legacyTimes := collectLegacyInputTimes(entries)
 	entries = sessions.ReplaceContextSnapshots(entries)
 	result := make([]any, 0, len(entries))
 	for _, entry := range entries {
-		var message map[string]any
-		if json.Unmarshal(entry.Message, &message) == nil && message != nil {
-			message = sessions.RuntimeMessage(message)
+		var rawMessage map[string]any
+		if json.Unmarshal(entry.Message, &rawMessage) == nil && rawMessage != nil {
+			message := sessions.RuntimeMessage(rawMessage)
 			if message["role"] == "assistant" && pycompat.Truthy(message["_error"]) && strings.TrimSpace(contentText(message["content"])) == "" {
 				continue
 			}
@@ -154,6 +182,7 @@ func entriesToMessages(entries []sessions.Entry, includeNonRoot bool, deprecated
 					message["content"] = prefixDeprecated(message["content"])
 				}
 			}
+			applyEntryMessageTimestamp(entry, rawMessage, message, legacyTimes)
 			result = append(result, message)
 			continue
 		}
@@ -182,6 +211,10 @@ func entriesToMessages(entries []sessions.Entry, includeNonRoot bool, deprecated
 		} else {
 			content = orderedAnswerContent(entry.Extra["data"])
 		}
+		if stamp := answerOrToolEntryTimestamp(entry, legacyTimes); stamp != "" {
+			content = prependHeaderToContent(content, stamp)
+		}
+		var message map[string]any
 		for i := len(result) - 1; i >= 0; i-- {
 			previous := result[i].(map[string]any)
 			if previous["role"] == "tool" && previous["tool_call_id"] == id {

@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 210 个公开声明。
+共 212 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -91,7 +91,7 @@ off: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSession
 on: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => () => void
 onCommand: (action: string, handler: CommandHandler) => () => void
 prepareSend: (content: string, options?: PreparedSendOptions) => PreparedSend
-queueMessage: (content: string) => Promise<QueueOperationResult>
+queueMessage: (content: string, options?: QueueMessageOptions) => Promise<QueueOperationResult>
 refreshQueue: () => Promise<QueueOperationResult>
 refreshRunningState: () => Promise<void>
 reloadHistory: () => Promise<boolean>
@@ -1266,6 +1266,12 @@ image_url: { url: string; source_path?: string; width?: number; height?: number;
 type: "image_url"
 ```
 
+## `InputKind` (type)
+
+```ts
+export type InputKind = "user" | "external_event" | "system"
+```
+
 ## `InstalledPack` (interface)
 
 ```ts
@@ -1615,11 +1621,14 @@ sessionId: string
 ```ts
 contextAttachments: ContextAttachment[] | undefined
 headless: boolean | undefined
+inputKind: InputKind | undefined
 mode: "planning" | "executing" | undefined
 model: string | undefined
 queueWhenRunning: boolean | undefined
 reasoningLevel: "max" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | undefined
+receivedAt: string | undefined
 thinkingOverride: boolean | undefined
+timeZone: string | undefined
 ```
 
 ## `ProfileComponent` (interface)
@@ -1686,6 +1695,14 @@ version: number
 
 ```ts
 export type QueuedMessageStatus = "pending" | "delivering" | "claimed" | "consumed" | "cancelled"
+```
+
+## `QueueMessageOptions` (interface)
+
+```ts
+inputKind: InputKind | undefined
+receivedAt: string | undefined
+timeZone: string | undefined
 ```
 
 ## `QueueOperationResult` (interface)
@@ -1795,13 +1812,16 @@ SDK_VERSION: string
 ```ts
 askUserAnswer: Record<string, unknown> | undefined
 contextAttachments: ContextAttachment[] | undefined
+inputKind: InputKind | undefined
 mode: string | undefined
 model: string | undefined
 queueWhenRunning: boolean | undefined
 reasoningLevel: string | undefined
+receivedAt: string | undefined
 refs: MessageRef[] | undefined
 replayDecision: "keep_replay" | "continue_replay" | undefined
 thinkingOverride: boolean | undefined
+timeZone: string | undefined
 topicAssetRefs: TopicAssetRef[] | undefined
 whatif: { from_step: number; quotes: Array<Record<string, unknown>>; deprecate_entry_ids: string[]; } | undefined
 ```

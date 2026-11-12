@@ -470,7 +470,11 @@ func (r *runState) recordTool(ctx context.Context, owned *runner.RunHandle, task
 		delete(r.activeTools, task)
 		task.outcome = nil
 	}
-	r.messages = append(r.messages, modelMessage(message))
+	if projected, ok := entryModelMessage(entry); ok {
+		r.messages = append(r.messages, projected)
+	} else {
+		r.messages = append(r.messages, modelMessage(message))
+	}
 	r.branchTip, err = appendToolPresentation(ctx, owned, "root", r.branchTip, presentation)
 	if err != nil {
 		return err

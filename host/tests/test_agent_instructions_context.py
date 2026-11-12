@@ -930,11 +930,31 @@ async def test_agent_instructions_lifecycle_and_old_session_initial(
         branch_tip=tip,
     )
     _, rehydrate_context = await _agent_context(builder, workspace)
-    rehydrated = projector.project(
+    retained_cut = projector.project(
         session_id="session-1",
         context_builder=context_builder,
         expected=(rehydrate_context,),
         branch_tip=compaction_tip,
+    )
+    assert retained_cut.projected[0].reason == "unchanged"
+    assert retained_cut.history_entries == ()
+
+    rangeless_tip = store.append(
+        {
+            "kind": "compaction",
+            "message": {
+                "role": "user",
+                "content": "<compaction-summary>summary</compaction-summary>",
+            },
+            "data": {},
+        },
+        branch_tip=tip,
+    )
+    rehydrated = projector.project(
+        session_id="session-1",
+        context_builder=context_builder,
+        expected=(rehydrate_context,),
+        branch_tip=rangeless_tip,
     )
     assert rehydrated.projected[0].reason == "rehydrated"
 

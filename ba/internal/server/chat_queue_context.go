@@ -184,3 +184,134 @@ func cleanupTerminalQueueContexts(workspace, sid string) error {
 	}
 	return nil
 }
+
+type queueInputMeta struct {
+	InputKind  string `json:"input_kind,omitempty"`
+	ReceivedAt string `json:"received_at,omitempty"`
+	TimeZone   string `json:"time_zone,omitempty"`
+}
+
+func validQueueComponent(value string) bool {
+	return value != "" && value != "." && value != ".." && !strings.ContainsAny(value, "/\\")
+}
+
+func saveQueueInputMeta(workspace, sid, itemID string, meta queueInputMeta) error {
+	if workspace == "" || !validQueueComponent(sid) || !validQueueComponent(itemID) {
+		return nil
+	}
+	if meta.InputKind == "" && meta.ReceivedAt == "" && meta.TimeZone == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for _, dir := range []string{".resource-meta", ".resource-meta/" + sid, ".resource-meta/" + sid + "/input-meta"} {
+		if err := root.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+	}
+	directory, err := root.OpenRoot(".resource-meta/" + sid + "/input-meta")
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	unlockMeta, err := lockQueueContextFile(directory, "input-meta.lock")
+	if err != nil {
+		return err
+	}
+	defer unlockMeta()
+	digest := sha256.Sum256([]byte(itemID))
+	name := hex.EncodeToString(digest[:]) + ".json"
+	if existingFile, openErr := directory.Open(name); openErr == nil {
+		var existing queueInputMeta
+		decodeErr := json.NewDecoder(io.LimitReader(existingFile, 64<<10)).Decode(&existing)
+		_ = existingFile.Close()
+		if decodeErr == nil {
+			if existing.InputKind != "" {
+				meta.InputKind = existing.InputKind
+			}
+			if existing.ReceivedAt != "" {
+				meta.ReceivedAt = existing.ReceivedAt
+			}
+			if existing.TimeZone != "" {
+				meta.TimeZone = existing.TimeZone
+			}
+			if existing == meta {
+				return nil
+			}
+		}
+	}
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return err
+	}
+	temp := name + ".tmp-" + hex.EncodeToString(suffix[:])
+	output, err := directory.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer directory.Remove(temp)
+	encoder := json.NewEncoder(output)
+	encoder.SetEscapeHTML(false)
+	if err = encoder.Encode(meta); err == nil {
+		err = output.Sync()
+	}
+	closeErr := output.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return directory.Rename(temp, name)
+}
+
+func readQueueInputMeta(workspace, sid, itemID string) (queueInputMeta, error) {
+	if workspace == "" || !validQueueComponent(sid) || !validQueueComponent(itemID) {
+		return queueInputMeta{}, nil
+	}
+	root, err := os.OpenRoot(workspace)
+	if errors.Is(err, os.ErrNotExist) {
+		return queueInputMeta{}, nil
+	}
+	if err != nil {
+		return queueInputMeta{}, err
+	}
+	defer root.Close()
+	digest := sha256.Sum256([]byte(itemID))
+	file, err := root.Open(".resource-meta/" + sid + "/input-meta/" + hex.EncodeToString(digest[:]) + ".json")
+	if errors.Is(err, os.ErrNotExist) {
+		return queueInputMeta{}, nil
+	}
+	if err != nil {
+		return queueInputMeta{}, err
+	}
+	defer file.Close()
+	var meta queueInputMeta
+	if err := json.NewDecoder(io.LimitReader(file, 64<<10)).Decode(&meta); err != nil {
+		return queueInputMeta{}, err
+	}
+	return meta, nil
+}
+
+func clearQueueInputMeta(workspace, sid, itemID string) error {
+	if workspace == "" || !validQueueComponent(sid) || !validQueueComponent(itemID) {
+		return nil
+	}
+	root, err := os.OpenRoot(workspace)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	digest := sha256.Sum256([]byte(itemID))
+	err = root.Remove(".resource-meta/" + sid + "/input-meta/" + hex.EncodeToString(digest[:]) + ".json")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}

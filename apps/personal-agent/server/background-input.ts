@@ -28,12 +28,23 @@ export function mergeBackgroundInputs(store: Store, conversationId: string) {
     if (batch.length < 2 || batch[0].id !== rows[0].id) return;
     const [first, ...rest] = batch;
     const payloads = batch.map(row => JSON.parse(row.payload));
+    const allExternalEvents = payloads.every(payload => payload.inputKind === 'external_event' || Boolean(payload.pushSource));
+    const earliestReceivedAt = payloads
+      .map((payload, index) => typeof payload.receivedAt === 'string' && payload.receivedAt ? payload.receivedAt : batch[index].created_at)
+      .sort()[0];
     const contextAttachments: ContextAttachment[] = [{
       id: 'pa:background-inputs', label: '合并的后台资料', content: '以下资料分别属于原输入，按各自目标和工作引用核对处理。', update_format: 'diff',
-      data: { inputs: payloads.map((payload, index) => ({ commandId: batch[index].id, content: payload.content, workRefs: payload.workRefs, contextAttachments: payload.contextAttachments ?? [] })) },
+      data: { inputs: payloads.map((payload, index) => ({ commandId: batch[index].id, content: payload.content, ...(payload.inputKind ? { inputKind: payload.inputKind } : {}), ...(payload.pushSource ? { pushSource: payload.pushSource } : {}), workRefs: payload.workRefs, contextAttachments: payload.contextAttachments ?? [] })) },
     }];
-    store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify({ ...payloads[0], content: '合并收到以下后台资料。逐项结合最新目标、工作结果及用户要求处理，不重复安排和发布。', contextAttachments,
-      mergedCommandIds: batch.flatMap((row, index) => [row.id, ...(payloads[index].mergedCommandIds ?? [])]) }), first.id);
+    const { inputKind: _oldKind, pushSource: _oldPush, ...basePayload } = payloads[0];
+    store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify({
+      ...basePayload,
+      ...(earliestReceivedAt ? { receivedAt: earliestReceivedAt } : {}),
+      ...(allExternalEvents ? { inputKind: 'external_event' } : {}),
+      content: '合并收到以下后台资料。逐项结合最新目标、工作结果及用户要求处理，不重复安排和发布。',
+      contextAttachments,
+      mergedCommandIds: batch.flatMap((row, index) => [row.id, ...(payloads[index].mergedCommandIds ?? [])]),
+    }), first.id);
     for (const row of rest) {
       store.run("UPDATE commands SET status='merged' WHERE id=?", row.id);
       store.run("UPDATE activity_runs SET status='merged',reported=1 WHERE command_id=?", row.id);

@@ -65,6 +65,9 @@ type ChatInput struct {
 	DisplayMessage         json.RawMessage `json:"display_message,omitempty"`
 	ClientRequestID        string          `json:"client_request_id,omitempty"`
 	CommandID              string          `json:"command_id,omitempty"`
+	InputKind              string          `json:"input_kind,omitempty"`
+	ReceivedAt             string          `json:"received_at,omitempty"`
+	TimeZone               string          `json:"time_zone,omitempty"`
 	ModelOverride          string          `json:"model_override,omitempty"`
 	ModeOverride           string          `json:"mode_override,omitempty"`
 	WhatIf                 json.RawMessage `json:"whatif,omitempty"`

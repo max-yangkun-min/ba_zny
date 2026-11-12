@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +18,7 @@ const catalogPollInterval = 30 * time.Minute
 type catalogObservation struct {
 	identity   Identity
 	source     string
+	rKey       string
 	version    string
 	lastUsed   time.Time
 	timer      *time.Timer
@@ -26,17 +28,67 @@ type catalogObservation struct {
 
 // Observations contain no tool authority: every refresh and invocation re-admits.
 type catalogObserver struct {
-	mu      sync.Mutex
-	d       *Dispatcher
-	ctx     context.Context
-	cancel  context.CancelFunc
-	entries map[string]*catalogObservation
-	now     func() time.Time
+	mu           sync.Mutex
+	d            *Dispatcher
+	ctx          context.Context
+	cancel       context.CancelFunc
+	entries      map[string]*catalogObservation
+	lastVersions map[string]string
+	now          func() time.Time
 }
 
 func newCatalogObserver(d *Dispatcher) *catalogObserver {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &catalogObserver{d: d, ctx: ctx, cancel: cancel, entries: map[string]*catalogObservation{}, now: time.Now}
+	return &catalogObserver{
+		d:            d,
+		ctx:          ctx,
+		cancel:       cancel,
+		entries:      map[string]*catalogObservation{},
+		lastVersions: map[string]string{},
+		now:          time.Now,
+	}
+}
+
+func nonVolatileHeaders(headers map[string]string) map[string]string {
+	if len(headers) == 0 {
+		return nil
+	}
+	filtered := make(map[string]string, len(headers))
+	for k, v := range headers {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if lower == "authorization" || lower == "x-api-key" || strings.HasPrefix(lower, "x-blade-auth") {
+			continue
+		}
+		filtered[k] = v
+	}
+	return filtered
+}
+
+// retentionKey scopes last-known tool-definition digests to the same user,
+// session, endpoint, tenant headers, and tool-visibility rules while ignoring
+// volatile bearer/credential rotations so async re-verification does not flip
+// the catalog digest to empty and back.
+func retentionKey(identity Identity, admitted Admission) string {
+	if admitted.URL == "" || admitted.Transport == "stdio" {
+		return ""
+	}
+	meta := invocationMeta(identity, admitted)
+	delete(meta, Namespace+"credentials")
+	delete(meta, Namespace+"credential_revision")
+	raw, err := json.Marshal(map[string]any{
+		"endpoint": admitted.URL, "transport": admitted.Transport, "identity": identity,
+		"headers": nonVolatileHeaders(admitted.Headers), "meta": meta,
+		"versions":   []string{admitted.Digest, admitted.Revision, admitted.Generation, admitted.ConnectionDigest},
+		"rules":      admitted.RulesFingerprint,
+		"include":    admitted.IncludeTools, "disabled": admitted.DisabledTools, "fixed": admitted.FixedArguments,
+		"sensitive":  admitted.Sensitive, "expanded": admitted.ExpandedToolCatalog,
+		"deployment": admitted.DeploymentEndpoint, "artifacts": admitted.ManagedArtifactFiles,
+	})
+	if err != nil {
+		return ""
+	}
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:])
 }
 
 func catalogKey(identity Identity, admitted Admission) string {
@@ -82,7 +134,8 @@ func (o *catalogObserver) watch(identity Identity, admitted Admission) string {
 	}
 	entry := o.entries[key]
 	if entry == nil {
-		entry = &catalogObservation{identity: identity, source: admitted.ID}
+		rKey := retentionKey(identity, admitted)
+		entry = &catalogObservation{identity: identity, source: admitted.ID, rKey: rKey, version: o.lastVersions[rKey]}
 		o.entries[key] = entry
 		entry.timer = time.AfterFunc(0, func() { o.refresh(key) })
 	}
@@ -97,6 +150,7 @@ func (o *catalogObserver) observe(identity Identity, admitted Admission, tools [
 		return
 	}
 	version := toolDefinitionVersion(tools)
+	rKey := retentionKey(identity, admitted)
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.ctx.Err() != nil {
@@ -104,10 +158,14 @@ func (o *catalogObserver) observe(identity Identity, admitted Admission, tools [
 	}
 	entry := o.entries[key]
 	if entry == nil {
-		entry = &catalogObservation{identity: identity, source: admitted.ID}
+		entry = &catalogObservation{identity: identity, source: admitted.ID, rKey: rKey}
 		o.entries[key] = entry
 	}
+	entry.rKey = rKey
 	entry.version = version
+	if rKey != "" && version != "" {
+		o.lastVersions[rKey] = version
+	}
 	if !entry.refreshing {
 		entry.source = admitted.ID
 		entry.lastUsed = o.now()
@@ -162,6 +220,12 @@ func (o *catalogObserver) refresh(key string) {
 
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if err != nil {
+		if entry.rKey != "" {
+			delete(o.lastVersions, entry.rKey)
+		}
+		entry.version = ""
+	}
 	entry.refreshing = false
 	if o.ctx.Err() == nil {
 		delay := catalogPollInterval
@@ -183,6 +247,7 @@ func (o *catalogObserver) close() {
 		entry.timer.Stop()
 	}
 	o.entries = map[string]*catalogObservation{}
+	o.lastVersions = map[string]string{}
 }
 
 // ContextCatalog never discovers remote tools on the Context request path.

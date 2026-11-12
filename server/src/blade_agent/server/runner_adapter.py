@@ -84,17 +84,28 @@ class RunnerAdapter:
         return await wait_run_end(self.redis, ticket, self.history_path(ticket.session_id), timeout=timeout)
 
     async def answer(self, request: RunnerRequest, answer: dict[str, Any], *, owner: str | None = None) -> RunTicket:
-        result = await self.client.request("answer", {
+        payload: dict[str, Any] = {
             "session_id": request.session_id, "user_id": request.user_id,
             "answer": answer, "run_id": request.run_id or "",
             "resume_on_restart": owner is None,
-        })
+        }
+        received_at = request.input.get("received_at")
+        time_zone = request.input.get("time_zone")
+        if isinstance(received_at, str) and received_at.strip():
+            payload["received_at"] = received_at.strip()
+        if isinstance(time_zone, str) and time_zone.strip():
+            payload["time_zone"] = time_zone.strip()
+        result = await self.client.request("answer", payload)
         if request.run_id and result["run_id"] != request.run_id:
             from fastapi import HTTPException
             raise HTTPException(409, "该问题已处理，请刷新对话后继续")
         data = dict(request.input)
         data["start_reason"] = "ask-user-resume"
         data["branch_tip"] = result["branch_tip"]
+        if isinstance(result.get("received_at"), str) and result["received_at"]:
+            data["received_at"] = result["received_at"]
+        if isinstance(result.get("time_zone"), str) and result["time_zone"]:
+            data["time_zone"] = result["time_zone"]
         return await self._submit(replace(request, input=data, run_id=result["run_id"]), owner=owner,
                                   expected_admission_log_seq=int(result["admission_log_seq"]))
 

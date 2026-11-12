@@ -71,6 +71,19 @@ def _recommendations_text(result: Any) -> str:
 async def load_skill_recommendations(
     context: ContextLoadContext,
 ) -> ContextResult:
+    if context.snapshot is not None and (
+        not context.snapshot.registry_allowed
+        or context.snapshot.is_tool_disabled("bash:Bash", "Bash")
+    ):
+        return Absent()
+    if context.input_kind not in (None, "", "user") or context.start_reason not in (
+        "user",
+        "direct",
+        "user_message",
+    ):
+        if context.previous_value is not None:
+            return Present(context.previous_value)
+        return Absent()
     query = context.user_query
     if query is None:
         if context.previous_value is not None:
@@ -83,7 +96,9 @@ async def load_skill_recommendations(
         result = await fetcher(context)
     except Exception:
         return Unavailable(error_code="skill-recommendations-failed")
-    body = _recommendations_text(result).strip() or NO_RESULT_TEXT
+    body = _recommendations_text(result).strip()
+    if not body or body == NO_RESULT_TEXT:
+        return Absent()
     content = HEADER_TEMPLATE.format(query=query) + body
     return Present(
         ContextValue(

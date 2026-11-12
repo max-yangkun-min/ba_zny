@@ -370,7 +370,11 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			if result.Interrupted {
 				return ToolResult{Interrupted: true}
 			}
-			messages = append(messages, modelMessage(message))
+			if projected, ok := entryModelMessage(entry); ok {
+				messages = append(messages, projected)
+			} else {
+				messages = append(messages, modelMessage(message))
+			}
 		}
 	}
 	summary := childMaxTurnsSummary(messages, frozen.ToolNames, frozen.MaxTurns, lastOutput)
@@ -431,10 +435,14 @@ func childSummaryText(value string, limit int) string {
 }
 
 func appendLoopMessage(ctx context.Context, handle *runner.RunHandle, loopName, parent string, message any) (sessions.Entry, error) {
+	return appendLoopMessageWithExtra(ctx, handle, loopName, parent, message, nil)
+}
+
+func appendLoopMessageWithExtra(ctx context.Context, handle *runner.RunHandle, loopName, parent string, message any, extra map[string]json.RawMessage) (sessions.Entry, error) {
 	raw, err := json.Marshal(message)
 	if err != nil {
 		return sessions.Entry{}, err
 	}
 	return handle.Append(ctx, sessions.Entry{Kind: "message", ID: newID("msg"), ParentID: parent,
-		LoopName: loopName, Timestamp: time.Now().UTC().Format(time.RFC3339Nano), Message: raw})
+		LoopName: loopName, Timestamp: time.Now().UTC().Format(time.RFC3339Nano), Message: raw, Extra: extra})
 }

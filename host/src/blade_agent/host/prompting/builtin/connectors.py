@@ -7,6 +7,10 @@ from blade_agent.host.prompting.types import AssembleContext
 
 
 def render_connector_guidance(context: AssembleContext) -> str | None:
+    if context.is_tool_disabled("lazy:search", "lazy_tool_search") and context.is_tool_disabled(
+        "lazy:run", "lazy_tool_run"
+    ):
+        return None
     return (
         "任务涉及已连接服务时，可根据 `<available_connectors>` 自主选择连接器，无需用户指定或在对话勾选。"
         "先用 `lazy_tool_search` 搜索连接器来源 ID 或任务用途，获取完整工具标识和参数，再用 `lazy_tool_run` 调用。"

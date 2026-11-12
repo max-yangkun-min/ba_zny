@@ -273,3 +273,79 @@ func TestS1RootToolRoundKeepsContextFrozen(t *testing.T) {
 		}
 	}
 }
+
+func TestS1ChildAnswerResumesWithFrozenLocalTimestampAcrossMidnight(t *testing.T) {
+	engine, queue, workspace, _ := childRunFixture(t, false)
+	remote := &s1SnapshotChildServer{childServer: engine.Server.(childServer), version: "original_tool"}
+	model := &s1RepeatedQuestionModel{}
+	engine.Server, engine.Model = remote, model
+
+	first := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r-pause", Kind: "start"})
+	if err := engine.Run(context.Background(), first); err != nil {
+		t.Fatal(err)
+	}
+
+	writer, err := sessions.OpenWriter(workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := sessions.PendingQuestions(history)
+	if len(pending) != 1 || pending[0].ToolCallID != "q1" {
+		t.Fatalf("unexpected pending child question: %+v", pending)
+	}
+	// Server UTC is still 2026-11-12T16:05:02Z, while user's Asia/Shanghai clock at reception was 2026-11-13T00:05:00+08:00.
+	answerData, _ := json.Marshal(map[string]any{"tool_call_id": "q1", "answer": "按今天（11月13日）汇总"})
+	writtenAnswer, err := writer.Append(context.Background(), sessions.Entry{
+		Kind:      "ask_user_answer",
+		ID:        newID("answer"),
+		ParentID:  history.ActiveBranch,
+		LoopName:  pending[0].LoopName,
+		Timestamp: "2026-11-12T16:05:02.000000+00:00",
+		Extra: map[string]json.RawMessage{
+			"data":        answerData,
+			"run_id":      json.RawMessage(`"r-resume"`),
+			"received_at": json.RawMessage(`"2026-11-12T16:05:00Z"`),
+			"time_zone":   json.RawMessage(`"Asia/Shanghai"`),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	input := &runner.ChatInput{BranchTip: writtenAnswer.ID, StartReason: "ask-user-resume", Message: json.RawMessage(`"按今天（11月13日）汇总"`)}
+	remote.spec.BranchTip = writtenAnswer.ID
+	remote.spec.Raw, _ = json.Marshal(remote.spec)
+	second := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r-resume", Kind: "start", Input: input})
+	if err := engine.Run(context.Background(), second); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(model.childRequests) < 2 {
+		t.Fatalf("expected resumed child LLM call, got %d", len(model.childRequests))
+	}
+	resumedWire, _ := json.Marshal(model.childRequests[1])
+	if !strings.Contains(string(resumedWire), "[2026-11-13T00:05:00+08:00]\\n按今天（11月13日）汇总") {
+		t.Fatalf("resumed child LLM call missing frozen local timestamp: %s", resumedWire)
+	}
+	if strings.Contains(string(resumedWire), "2026-11-12T16:05:02") {
+		t.Fatalf("resumed child LLM call leaked server UTC entry timestamp: %s", resumedWire)
+	}
+
+	reloaded, err := sessions.ReadRootHistoryAt(workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, interactions := modelChildHistory(reloaded.Entries, pending[0].LoopName)
+	reloadedWire, _ := json.Marshal(interactions)
+	if !strings.Contains(string(reloadedWire), "[2026-11-13T00:05:00+08:00]\\n按今天（11月13日）汇总") ||
+		strings.Contains(string(reloadedWire), "2026-11-12T16:05:02") {
+		t.Fatalf("reloaded child history diverged from live resumed timestamp: %s", reloadedWire)
+	}
+}

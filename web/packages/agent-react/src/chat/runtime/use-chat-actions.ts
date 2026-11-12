@@ -1,4 +1,4 @@
-import type { MessageContent, QueueOperationResult } from "@blade-hq/agent-client/internal"
+import { captureClientInputTime, type MessageContent, type QueueOperationResult } from "@blade-hq/agent-client/internal"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { type ChatSendExtras, sendToSession } from "./actions"
 import { useSessionHandle, useSessionSource, useSessionState } from "./session-source"
@@ -58,7 +58,10 @@ export function useChatActions(sessionId: string) {
   )
 
   const queueMessage = useCallback(
-    (content: string) => withQueue(null, (target) => target.queueMessage(content)),
+    (content: string) => {
+      const captured = captureClientInputTime()
+      return withQueue(null, (target) => target.queueMessage(content, captured))
+    },
     [withQueue],
   )
   const updateQueuedMessage = useCallback(

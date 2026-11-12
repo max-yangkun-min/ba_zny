@@ -27,7 +27,10 @@ test('发送重试沿用第一次保存的输入时间与时区，非法时区�
     store.saveUser({id:'alice',name:'Alice',avatar:null},'token');const api=createRouter(engine).createCaller({owner:'alice',engine});
     const input={requestId:crypto.randomUUID(),content:'今天记一笔',timeZone:'Asia/Shanghai'};await api.send(input);
     const original=store.get<{payload:string}>("SELECT payload FROM commands WHERE kind='user'")!.payload;
-    assert.equal(JSON.parse(original).contextAttachments.find((c:{id:string})=>c.id==='pa:input-time').data.timeZone,'Asia/Shanghai');
+    const parsed=JSON.parse(original);
+    assert.equal(parsed.timeZone,'Asia/Shanghai');
+    assert.equal(typeof parsed.receivedAt,'string');
+    assert.equal(parsed.contextAttachments.some((c:{id:string})=>c.id==='pa:input-time'),false);
     await api.send({...input,timeZone:'America/Los_Angeles'});
     assert.equal(store.get<{payload:string}>("SELECT payload FROM commands WHERE kind='user'")!.payload,original);
     await assert.rejects(api.send({...input,requestId:crypto.randomUUID(),timeZone:'not-a-timezone'}),/时区无效/);

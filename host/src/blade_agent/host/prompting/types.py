@@ -56,12 +56,24 @@ class AssembleContext:
     request_origin: str = ""
     internal_services: tuple[tuple[str, str], ...] = ()
     public_services: tuple[tuple[str, str], ...] = ()
+    disable_tools: tuple[str, ...] = ()
+    registry_allowed: bool = True
     instruction_config: InstructionDiscoveryConfig | None = None
     instruction_inline_sources: tuple[InlineInstructionSource, ...] = ()
     # Scratch space for one assembly. Atoms that share an expensive pipeline
     # memoize it here; a fresh AssembleContext is built per request, so nothing
     # leaks across turns.
     shared: dict[str, Any] = field(default_factory=dict, compare=False)
+
+    def is_tool_disabled(self, *candidates: str) -> bool:
+        if not self.disable_tools:
+            return False
+        blocked = set(self.disable_tools)
+        for item in self.disable_tools:
+            if ":" not in item:
+                blocked.add(f"builtin:{item}")
+                blocked.add(f"bash:{item}")
+        return any(candidate in blocked for candidate in candidates)
 
 
 SystemRenderer: TypeAlias = Callable[[AssembleContext], str | None]
@@ -133,6 +145,7 @@ class ContextLoadContext:
     user_id: str | None
     loop_name: str
     start_reason: str
+    input_kind: str | None = None
     run_id: str | None = None
     branch_tip: str | None = None
     user_message: MessageContent | None = None

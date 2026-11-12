@@ -65,6 +65,8 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 			RunID           string         `json:"run_id"`
 			Answer          map[string]any `json:"answer"`
 			ResumeOnRestart *bool          `json:"resume_on_restart"`
+			ReceivedAt      string         `json:"received_at"`
+			TimeZone        string         `json:"time_zone"`
 		}
 		if !decodeRunnerRequest(w, r, &request) {
 			return
@@ -76,8 +78,9 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 			http.Error(w, "session not found", http.StatusNotFound)
 			return
 		}
-		prepared, err := PrepareRunnerAnswer(r.Context(), writes.Workspace, writes.Queue,
-			request.SessionID, request.UserID, toolCallID, request.Answer, request.RunID, request.ResumeOnRestart)
+		prepared, err := PrepareRunnerAnswerWithMeta(r.Context(), writes.Workspace, writes.Queue,
+			request.SessionID, request.UserID, toolCallID, request.Answer, request.RunID, request.ResumeOnRestart,
+			AnswerReceptionMeta{ReceivedAt: request.ReceivedAt, TimeZone: request.TimeZone})
 		if err != nil {
 			writeRunnerError(w, err)
 			return

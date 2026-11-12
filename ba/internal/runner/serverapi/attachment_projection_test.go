@@ -83,7 +83,7 @@ func TestTextAttachmentsUseSessionProjectionAndRestoreBaseline(t *testing.T) {
 		}
 		return result.Atoms
 	}
-	first := prepare("# 工作目录\n- W1 报告 进行中")
+	first := prepare("# 工作目录\n- W1 报告 进行中\n- W2 合同复核 待处理\n- W3 预算汇总 已归档\n- W4 供应商清单 待确认\n- W5 季度复盘 已排期\n- W6 风险台账 审阅中\n- W7 客户回访 已完成\n- W8 月度对账 进行中")
 	history := sessions.History{}
 	records, err := projector.Project(first, history)
 	if err != nil || len(records) != 1 {
@@ -97,7 +97,7 @@ func TestTextAttachmentsUseSessionProjectionAndRestoreBaseline(t *testing.T) {
 	if got, err := projector.Project(first, history); err != nil || len(got) != 0 {
 		t.Fatalf("duplicate: %+v %v", got, err)
 	}
-	next := prepare("# 工作目录\n- W1 报告 已完成")
+	next := prepare("# 工作目录\n- W1 报告 已完成\n- W2 合同复核 待处理\n- W3 预算汇总 已归档\n- W4 供应商清单 待确认\n- W5 季度复盘 已排期\n- W6 风险台账 审阅中\n- W7 客户回访 已完成\n- W8 月度对账 进行中")
 	changed, err := projector.Project(next, history)
 	if err != nil || len(changed) != 1 {
 		t.Fatalf("change: %+v %v", changed, err)

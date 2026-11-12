@@ -41,6 +41,9 @@ class RunOptions:
     app_context: dict[str, Any] | None = None
     context_attachments: list[dict[str, Any]] | None = None
     topic_asset_refs: list[dict[str, str]] | None = None
+    input_kind: str | None = None
+    received_at: str | None = None
+    time_zone: str | None = None
 
 
 @dataclass(frozen=True)

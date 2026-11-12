@@ -764,11 +764,12 @@ test('上海机器人创建重试不改时区，普通输入和原生回答重�
     await f.api().authorizeFeishuBot({assistantId:assistant.id,action:'finish'});
     const token = f.store.decrypt(binding.token_secret);
     const receivedAt = '2026-11-09T16:30:00.000Z';
-    const expected = {timeZone:'Asia/Shanghai',receivedAt,localDate:'2026-11-10'};
+    const expected = {timeZone:'Asia/Shanghai',receivedAt};
     const commandTime = (messageId: string) => {
       const command = f.store.get<{payload:string}>("SELECT payload FROM commands WHERE owner=? AND conversation_id=? AND json_extract(payload,'$.messageId')=?",'alice',assistant.id,messageId)!;
-      const payload = JSON.parse(command.payload) as {contextAttachments:{id:string;data?:unknown}[]};
-      return payload.contextAttachments.filter(context=>context.id==='pa:input-time').map(context=>context.data);
+      const payload = JSON.parse(command.payload) as {timeZone?:string;receivedAt?:string;contextAttachments:{id:string}[]};
+      assert.equal(payload.contextAttachments.some(context=>context.id==='pa:input-time'),false);
+      return [{timeZone:payload.timeZone,receivedAt:payload.receivedAt}];
     };
     await f.engine.feishuBots.receive(token,event(binding.connection_id!,'shanghai-input'));
     f.store.run('UPDATE feishu_bot_inputs SET received_at=?,converted=? WHERE message_id=?',receivedAt,JSON.stringify({content:'今天的工作',attachments:[],metadata:{}}),'shanghai-input');

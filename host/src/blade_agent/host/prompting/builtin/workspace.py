@@ -13,9 +13,19 @@ _WORKSPACE_TREE_REMINDER_TEMPLATE = """\
 
 def build_cwd_info(
     cwd: str | None,
+    *,
+    bash_enabled: bool = True,
 ) -> str:
     if not cwd:
         return ""
+    if not bash_enabled:
+        return (
+            f"<workspace-info>\n"
+            f"当前工作目录: {cwd}\n"
+            f"文件操作工具（Read、Ls、Grep 等）的相对路径基于当前工作目录解析"
+            f"（如 `./subdir/file.md`）；也可以直接使用当前运行环境可访问的绝对路径。\n"
+            f"</workspace-info>"
+        )
     env_desc = "Bash 命令在 Docker 沙盒内执行，`$HOME` 的绝对路径为 `/root`。"
     return (
         f"<workspace-info>\n"

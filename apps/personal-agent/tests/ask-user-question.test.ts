@@ -29,12 +29,12 @@ function fakeSession(sessionId: string, toolCallId: string, data = question) {
     queue: { session_id: sessionId, revision: 0, paused: false, pause_reason: null, items: [] }, viewerRole: 'owner', workflowRuns: {},
     nextBefore: null, loadingOlder: false, historyRevision: 0, timelineRevision: 0,
   };
-  const calls: { content: unknown; options: { contextAttachments?: ContextAttachment[]; askUserAnswer?: { tool_call_id: string } & AskUserAnswerData } }[] = [];
+  const calls: { content: unknown; options: { contextAttachments?: ContextAttachment[]; receivedAt?: string; timeZone?: string; askUserAnswer?: { tool_call_id: string } & AskUserAnswerData } }[] = [];
   const stops: string[] = [];
   let accepted = true;
   const session = {
     getState: () => state,
-    send: async (content: unknown, options: { contextAttachments?: ContextAttachment[]; askUserAnswer?: { tool_call_id: string } & AskUserAnswerData }) => {
+    send: async (content: unknown, options: { contextAttachments?: ContextAttachment[]; receivedAt?: string; timeZone?: string; askUserAnswer?: { tool_call_id: string } & AskUserAnswerData }) => {
       calls.push({ content, options });
       if (!accepted) return false;
       assert.ok(options.askUserAnswer, '回答必须携带 SDK 原生 askUserAnswer');
@@ -710,23 +710,30 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
         ? await s.caller().send({ requestId: randomUUID(), content: '就在这台电脑执行', replyTo: card.id, goalId: goal.id, device, timeZone: 'Asia/Shanghai' })
         : await s.caller().answerQuestion({ messageId: card.id, goalId: goal.id, answer: { selections: {}, custom: { 0: '就在这台电脑执行' } }, device, timeZone: 'Asia/Shanghai' });
       const command = s.commands()[0];
-      const context = JSON.parse(command.payload).contextAttachments;
+      const commandPayload = JSON.parse(command.payload);
+      const context = commandPayload.contextAttachments;
       assert.equal(context[0].data.computer.id, 'new-pc');
-      assert.equal(context.find((item: ContextAttachment) => item.id === 'pa:input-time').data.timeZone, 'Asia/Shanghai');
+      assert.equal(commandPayload.timeZone, 'Asia/Shanghai');
+      assert.equal(typeof commandPayload.receivedAt, 'string');
+      assert.equal(context.some((item: ContextAttachment) => item.id === 'pa:input-time'), false);
       assert.equal(context.some((item:ContextAttachment)=>['pa:input-interface','pa:current-matters','pa:user-memory','pa:ui-events'].includes(item.id)),false,'原生答案不重采环境；旧卡片成为新输入后才收集');
       assert.equal(command.conversation_id, source.conversation.id);
       const delegated = s.store.ledger.source.run({ activityId: s.store.ledger.run(command.id)!.activity_id, commandId: command.id }, () => s.engine.delegation.delegate('alice', { title: '操作', instruction: '执行' }));
       const worker = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', delegated.id)!;
-      assert.deepEqual(new Map(JSON.parse(s.store.get<CommandRow>('SELECT * FROM commands WHERE conversation_id=?', worker.id)!.payload).contextAttachments.map((item: ContextAttachment) => [item.id,item])), new Map([...context.filter((item: ContextAttachment) => item.id !== 'pa:user-memory' && item.id !== 'pa:current-matters' && item.id !== 'pa:input-interface'), ...(inputModContext(context) ? [inputModContext(context)!] : [])].map((item: ContextAttachment) => [item.id,item])));
+      const workerPayload = JSON.parse(s.store.get<CommandRow>('SELECT * FROM commands WHERE conversation_id=?', worker.id)!.payload);
+      assert.equal(workerPayload.timeZone, 'Asia/Shanghai');
+      assert.equal(workerPayload.receivedAt, commandPayload.receivedAt);
+      assert.deepEqual(new Map(workerPayload.contextAttachments.map((item: ContextAttachment) => [item.id,item])), new Map([...context.filter((item: ContextAttachment) => item.id !== 'pa:user-memory' && item.id !== 'pa:current-matters' && item.id !== 'pa:input-interface'), ...(inputModContext(context) ? [inputModContext(context)!] : [])].map((item: ContextAttachment) => [item.id,item])));
       let sentContext: ContextAttachment[] | undefined;
+      let sentOptions: Record<string, unknown> | undefined;
       if (!native) {
         source.session.getDelivery = async requestId => ({ status: 'unknown', requestId });
         source.session.prepareSend = (content, options) => ({ sessionId: source.state.sessionId, requestId: randomUUID(), content, options: options ?? {} });
-        source.session.sendPrepared = async request => { sentContext = request.options.contextAttachments; source.state.status = 'running'; source.state.isStreaming = true; return { status: 'accepted', requestId: request.requestId }; };
+        source.session.sendPrepared = async request => { sentOptions = request.options as Record<string, unknown>; sentContext = request.options.contextAttachments; source.state.status = 'running'; source.state.isStreaming = true; return { status: 'accepted', requestId: request.requestId }; };
       }
       await s.process(source);
-      if (native) assert.deepEqual(source.calls[0].options.contextAttachments?.filter((c:ContextAttachment)=>c.id!=='pa:ui-events'), context);
-      else { await s.process(source); for(const item of context) assert.ok(sentContext?.some(next=>JSON.stringify(item)===JSON.stringify(next))); assert.equal(sentContext!.find(c=>c.id==='pa:input-interface')!.data!.goalId,goal.id); assert.match(sentContext!.find(c=>c.id==='pa:current-matters')!.content,new RegExp(delegated.id)); }
+      if (native) { assert.equal(source.calls[0].options.timeZone, 'Asia/Shanghai'); assert.equal(source.calls[0].options.receivedAt, commandPayload.receivedAt); assert.deepEqual(source.calls[0].options.contextAttachments?.filter((c:ContextAttachment)=>c.id!=='pa:ui-events'), context); }
+      else { await s.process(source); assert.equal(sentOptions?.timeZone, 'Asia/Shanghai'); assert.equal(sentOptions?.receivedAt, commandPayload.receivedAt); for(const item of context) assert.ok(sentContext?.some(next=>JSON.stringify(item)===JSON.stringify(next))); assert.equal(sentContext!.find(c=>c.id==='pa:input-interface')!.data!.goalId,goal.id); assert.match(sentContext!.find(c=>c.id==='pa:current-matters')!.content,new RegExp(delegated.id)); }
       assert.equal(s.store.message('alice', reply.messageId).reply_to, card.id);
       assert.equal((await s.caller().question({ messageId: card.id }))?.status, 'answered');
     } finally { s.close(); }

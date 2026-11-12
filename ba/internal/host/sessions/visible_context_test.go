@@ -55,3 +55,81 @@ func TestFoldCompactionIgnoresMetadataOnlyAttempts(t *testing.T) {
 		}
 	}
 }
+
+func TestFoldCompactionSynthesizesCutPointBaselinesWithoutLeakingDiffs(t *testing.T) {
+	makeCtx := func(id, parent, kind, key, form, content, rev, action, reason string, order int) Entry {
+		src, _ := json.Marshal(map[string]any{"kind": kind, "key": key, "form": form})
+		d := map[string]any{
+			"contribution_name": key,
+			"order":             order,
+			"revision":          rev,
+			"action":            action,
+			"reason":            reason,
+			"update_format":     form,
+		}
+		if action != "removed" {
+			d["full_content"] = content
+		}
+		data, _ := json.Marshal(d)
+		msg, _ := json.Marshal(map[string]any{"role": "user", "content": content})
+		return Entry{
+			Kind: "context", ID: id, ParentID: parent, LoopName: "root",
+			Message: msg,
+			Extra:   map[string]json.RawMessage{"source": src, "data": data},
+		}
+	}
+
+	entries := []Entry{
+		{Kind: "message", ID: "u0", LoopName: "root", Message: json.RawMessage(`{"role":"user","content":"start"}`)},
+	}
+	parent := "u0"
+	var lastDiffID string
+	for i := 1; i <= 17; i++ {
+		id := "diff-" + string(rune('a'+i-1))
+		form := "diff"
+		if i == 1 {
+			form = "snapshot"
+		}
+		content := "todo_v" + string(rune('0'+(i%10)))
+		e := makeCtx(id, parent, "application-text", "pa:todo", form, content, "rev-"+id, "changed", form, 20)
+		entries = append(entries, e)
+		parent = id
+		lastDiffID = id
+	}
+	// Earlier ordered baseline source (order=10) should appear before order=20 in synthesized baselines.
+	envEntry := makeCtx("ctx-env", parent, "runtime-context", "env", "snapshot", "cwd=/workspace", "rev-env", "initial", "snapshot", 10)
+	// Revoked source and legacy pa:input-time at <= end_entry_id must NOT be resurrected.
+	removedInit := makeCtx("ctx-rem-1", "ctx-env", "plugin-context", "widget", "snapshot", "old-widget", "rev-w1", "published", "initial", 30)
+	removedTomb := makeCtx("ctx-rem-2", "ctx-rem-1", "plugin-context", "widget", "snapshot", "<context_removed />", "", "removed", "absent", 30)
+	legacyTime := makeCtx("ctx-time", "ctx-rem-2", "application-text", "pa:input-time", "snapshot", "2026-10-19 10:00", "rev-t", "published", "changed", 5)
+	uCurrent := Entry{Kind: "message", ID: "u-keep", ParentID: "ctx-time", LoopName: "root", Message: json.RawMessage(`{"role":"user","content":"keep me"}`)}
+	compData, _ := json.Marshal(map[string]any{
+		"trigger":       "auto",
+		"summary_range": map[string]string{"start_entry_id": "u0", "end_entry_id": "ctx-time"},
+	})
+	comp := Entry{
+		Kind: "compaction", ID: "comp-1", ParentID: "u-keep", LoopName: "root",
+		Message: json.RawMessage(`{"role":"user","content":"<compaction-summary>done</compaction-summary>"}`),
+		Extra:   map[string]json.RawMessage{"data": compData},
+	}
+	// Pre-upgrade redundant rehydrated entry after compaction with same revision should be deduplicated.
+	dupRehydrated := makeCtx("ctx-rehyd", "comp-1", "application-text", "pa:todo", "snapshot", "todo_v7", "rev-"+lastDiffID, "published", "rehydrated", 20)
+	entries = append(entries, envEntry, removedInit, removedTomb, legacyTime, uCurrent, comp, dupRehydrated)
+
+	visible := FoldCompactionEntries(entries)
+	if len(visible) != 4 {
+		t.Fatalf("expected [comp-1, baseline(env), baseline(pa:todo), u-keep], got %d entries: %+v", len(visible), visible)
+	}
+	if visible[0].ID != "comp-1" ||
+		visible[1].ID != "ctx:baseline:comp-1:runtime-context/env" ||
+		visible[2].ID != "ctx:baseline:comp-1:application-text/pa:todo" ||
+		visible[3].ID != "u-keep" {
+		t.Fatalf("unexpected visible IDs: %s, %s, %s, %s", visible[0].ID, visible[1].ID, visible[2].ID, visible[3].ID)
+	}
+	var msg map[string]any
+	_ = json.Unmarshal(visible[2].Message, &msg)
+	body, _ := msg["content"].(string)
+	if body == "" || body[:17] != "<context_snapshot" {
+		t.Fatalf("expected machine-readable <context_snapshot>, got %q", body)
+	}
+}

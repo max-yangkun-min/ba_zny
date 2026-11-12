@@ -64,15 +64,19 @@ func TestDefinitionVersionTracksUsageAndIgnoresOrdering(t *testing.T) {
 	if DefinitionVersion([]Tool{a}) == version {
 		t.Fatal("tool removal was invisible")
 	}
-	// Even a source below the text cap must invalidate the model's old instructions.
+	// Even a source below the text cap must invalidate the model's old instructions,
+	// while keeping internal sha256 hashes out of the model-visible catalog text.
 	sources := make([]Source, 256)
 	for i := range sources {
 		sources[i] = Source{ID: fmt.Sprintf("plugin:%03d/server", i), Description: strings.Repeat("description", 20), ToolsVersion: version}
 	}
-	previous := Text(sources)
+	if strings.Contains(Text(sources), version) || strings.Contains(Text(sources), "尚未确认") {
+		t.Fatalf("internal version leaked into model-visible catalog text: %s", Text(sources))
+	}
+	previous := CatalogVersion(sources)
 	sources[255].ToolsVersion = "changed"
-	if Text(sources) == previous {
-		t.Fatal("truncated source update did not invalidate Context")
+	if CatalogVersion(sources) == previous {
+		t.Fatal("truncated source update did not invalidate CatalogVersion")
 	}
 }
 

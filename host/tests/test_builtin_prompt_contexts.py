@@ -172,11 +172,31 @@ async def test_skill_catalog_lifecycle_changed_retained_removed_and_rehydrated(
         },
         branch_tip=first_tip,
     )
-    rehydrated = projector.project(
+    retained_after_range = projector.project(
         session_id="session-2",
         context_builder=rehydrate_builder,
         expected=(first_context,),
         branch_tip=compaction_tip,
+    )
+    assert retained_after_range.projected[0].reason == "unchanged"
+    assert retained_after_range.history_entries == ()
+
+    rangeless_tip = rehydrate_store.append(
+        {
+            "kind": "compaction",
+            "message": {
+                "role": "user",
+                "content": "<compaction-summary>summary</compaction-summary>",
+            },
+            "data": {},
+        },
+        branch_tip=first_tip,
+    )
+    rehydrated = projector.project(
+        session_id="session-2",
+        context_builder=rehydrate_builder,
+        expected=(first_context,),
+        branch_tip=rangeless_tip,
     )
     assert rehydrated.projected[0].reason == "rehydrated"
 

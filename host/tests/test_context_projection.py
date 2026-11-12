@@ -346,9 +346,9 @@ def test_projector_state_machine_and_context_history_shape(tmp_path: Path) -> No
         {
             "role": "user",
             "content": (
-                "Refresh reason: this context key is provided for the first time.\n"
-                "Current context snapshot. This snapshot supersedes earlier "
-                "snapshots with the same context key.\n\n版本一"
+                '<context_snapshot key="test-context/test-baseline" title="测试上下文">\n'
+                "版本一\n"
+                "</context_snapshot>"
             ),
             "_context": True,
             "_entry_id": tip_v1,
@@ -397,8 +397,7 @@ def test_projector_state_machine_and_context_history_shape(tmp_path: Path) -> No
     )
     assert removed.projected[0].action == "removed"
     assert removed.history_entries[0]["message"]["content"] == (
-        "This context (test-context / test-baseline) has been removed. "
-        "Earlier snapshots with the same context key no longer apply."
+        '<context_removed key="test-context/test-baseline" title="测试上下文" />'
     )
     removed_tip = _append_projection(store, removed.history_entries, tip_v2)
     removed_again = projector.project(
@@ -597,10 +596,13 @@ def test_projector_rehydrates_only_from_visible_history_and_respects_branch_tip(
         },
         branch_tip=old_tip,
     )
-    assert all(
-        entry.get("kind") != "context"
-        for entry in builder.build_llm_context_entries(branch_tip=compaction_tip)
-    )
+    visible_at_cut = builder.build_llm_context_entries(branch_tip=compaction_tip)
+    synthesized_contexts = [
+        entry for entry in visible_at_cut if entry.get("kind") == "context"
+    ]
+    assert len(synthesized_contexts) == 1
+    assert str(synthesized_contexts[0]["id"]).startswith("ctx:baseline:")
+    assert synthesized_contexts[0]["data"]["reason"] == "compaction_baseline"
     assert any(entry.get("kind") == "context" for entry in store.all_entries())
     assert prior_context_state(
         context_builder=builder, branch_tip=old_tip
@@ -609,13 +611,34 @@ def test_projector_rehydrates_only_from_visible_history_and_respects_branch_tip(
         context_builder=builder, branch_tip=compaction_tip
     ).for_contribution("test-context")
     assert compacted_prior.baseline_available
-    assert not compacted_prior.model_visible
+    assert compacted_prior.model_visible
 
-    rehydrated = projector.project(
+    retained_cut = projector.project(
         session_id="session-1",
         context_builder=builder,
         expected=_expected(Present(_value("旧值"))),
         branch_tip=compaction_tip,
+    )
+    assert retained_cut.projected[0].reason == "unchanged"
+    assert retained_cut.history_entries == ()
+
+    rangeless_tip = store.append(
+        {
+            "kind": "compaction",
+            "loop_name": "root",
+            "message": {
+                "role": "user",
+                "content": "<compaction-summary>summary</compaction-summary>",
+            },
+            "data": {},
+        },
+        branch_tip=old_tip,
+    )
+    rehydrated = projector.project(
+        session_id="session-1",
+        context_builder=builder,
+        expected=_expected(Present(_value("旧值"))),
+        branch_tip=rangeless_tip,
     )
     assert rehydrated.projected[0].reason == "rehydrated"
 
@@ -624,7 +647,7 @@ def test_projector_rehydrates_only_from_visible_history_and_respects_branch_tip(
         session_id="session-1",
         context_builder=builder,
         expected=_expected(Present(_value("旧值"))),
-        branch_tip=compaction_tip,
+        branch_tip=rangeless_tip,
     )
     assert cold.projected[0].reason == "rehydrated"
 
@@ -867,7 +890,7 @@ def test_forced_compaction_keeps_context_before_current_user(tmp_path: Path) -> 
     )
 
     messages = ContextBuilder(store).build_llm_context(branch_tip=forced_tip)
-    assert [message["content"] for message in messages] == [
+    assert [message["content"].splitlines()[-1] for message in messages] == [
         "summary",
         "stable context",
         "current",
@@ -952,10 +975,14 @@ async def test_compactor_folds_context_but_excludes_it_from_summary_input(
 
     assert all("CONTEXT_SECRET" not in str(message) for message in summarizer.messages)
     assert any(entry.get("kind") == "context" for entry in store.all_entries())
-    assert all(
-        entry.get("kind") != "context"
-        for entry in builder.build_llm_context_entries(branch_tip=result.new_branch_tip)
-    )
+    visible_entries = builder.build_llm_context_entries(branch_tip=result.new_branch_tip)
+    contexts = [entry for entry in visible_entries if entry["kind"] == "context"]
+    assert len(contexts) == 1
+    assert str(contexts[0]["id"]).startswith("ctx:baseline:")
+    assert contexts[0]["data"]["action"] == "published"
+    assert contexts[0]["data"]["reason"] == "compaction_baseline"
+    assert contexts[0]["source"]["kind"] == "test-context"
+    assert "CONTEXT_SECRET\n</context_snapshot>" in contexts[0]["message"]["content"]
 
     projection = projector.project(
         session_id="session-1", context_builder=builder,
@@ -963,15 +990,9 @@ async def test_compactor_folds_context_but_excludes_it_from_summary_input(
         branch_tip=result.new_branch_tip,
     )
     assert [(item.action, item.reason) for item in projection.projected] == [
-        ("published", "rehydrated")
+        ("retained", "unchanged")
     ]
-    tip = _append_projection(store, projection.history_entries, result.new_branch_tip)
-    visible_entries = builder.build_llm_context_entries(branch_tip=tip)
-    contexts = [entry for entry in visible_entries if entry["kind"] == "context"]
-    assert len(contexts) == 1
-    assert contexts[0]["data"]["action"] == "published"
-    assert contexts[0]["source"]["kind"] == "test-context"
-    assert contexts[0]["message"]["content"].endswith("CONTEXT_SECRET")
+    assert projection.history_entries == ()
 
 
 @pytest.mark.asyncio
@@ -1185,7 +1206,7 @@ async def test_successful_workspace_scan_retires_legacy_mixed_snapshot(
     }
     assert latest[("agent-instructions", "workspace")]["data"]["action"] == "removed"
     workspace_files = latest[("agent-instructions", "workspace-files")]
-    assert workspace_files["message"]["content"].endswith(content)
+    assert f"{content}\n</context_snapshot>" in workspace_files["message"]["content"]
     assert "OLD PROJECT" not in workspace_files["message"]["content"]
 
 
@@ -1242,3 +1263,88 @@ async def test_retired_identities_produce_nothing_for_new_sessions(
     )
     assert projection.projected == ()
     assert projection.history_entries == ()
+
+
+def test_bounded_change_upgrades_to_snapshot_and_tombstone_blocks_unavailable(
+    tmp_path: Path,
+) -> None:
+    store = JsonlHistoryStore(tmp_path / "bounded", local_writes=True)
+    builder = ContextBuilder(store)
+    projector = ContextProjector()
+    source = ContextSource(kind="test", form="diff", key="matters")
+
+    def diff_expected(text: str) -> tuple[AssembledContext, ...]:
+        return (
+            AssembledContext(
+                name="matters",
+                order=10,
+                result=Present(
+                    ContextValue(
+                        content=text,
+                        source=source,
+                        display={"title": "Matters"},
+                    )
+                ),
+                update_format="diff",
+            ),
+        )
+
+    lines = [f"row-{i:02d}: baseline value" for i in range(12)]
+    initial = projector.project(
+        session_id="s1",
+        context_builder=builder,
+        expected=diff_expected("\n".join(lines)),
+        branch_tip=None,
+    )
+    first_tip = _append_projection(store, initial.history_entries, None)
+    assert first_tip is not None
+    tip = first_tip
+
+    for step in range(1, 10):
+        lines[1] = f"row-01: updated-{step}"
+        proj = projector.project(
+            session_id="s1",
+            context_builder=builder,
+            expected=diff_expected("\n".join(lines)),
+            branch_tip=tip,
+        )
+        expected_format = "snapshot" if step == 9 else "diff"
+        assert proj.history_entries[0]["data"]["update_format"] == expected_format
+        tip = _append_projection(store, proj.history_entries, tip)
+
+    removed = projector.project(
+        session_id="s1",
+        context_builder=builder,
+        expected=(AssembledContext(name="matters", order=10, result=Absent(), update_format="diff"),),
+        branch_tip=tip,
+    )
+    tip = _append_projection(store, removed.history_entries, tip)
+    compaction_tip = store.append(
+        {
+            "kind": "compaction",
+            "loop_name": "root",
+            "message": {"role": "user", "content": "summary"},
+            "data": {"summary_range": {"start_entry_id": first_tip, "end_entry_id": tip}},
+        },
+        branch_tip=tip,
+    )
+    # Unavailable with retained_value must NOT resurrect a removed tombstone.
+    failed = projector.project(
+        session_id="s1",
+        context_builder=builder,
+        expected=(
+            AssembledContext(
+                name="matters",
+                order=10,
+                result=Unavailable("read-failed"),
+                retained_value=ContextValue(
+                    content="stale",
+                    source=source,
+                    display={"title": "Matters"},
+                ),
+                update_format="diff",
+            ),
+        ),
+        branch_tip=compaction_tip,
+    )
+    assert failed.history_entries == ()

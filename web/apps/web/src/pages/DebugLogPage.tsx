@@ -397,7 +397,7 @@ function MessageBlock({
   const [showFull, setShowFull] = useState(false)
   const text = messageToText(message)
   const visibleText = showFull ? text : truncateMessage(text)
-  const isTruncated = text.length > MESSAGE_TRUNCATE_LIMIT && !showFull
+  const isCollapsible = text.length > MESSAGE_TRUNCATE_LIMIT
 
   function handleMouseUp(event: React.MouseEvent<HTMLDivElement>) {
     const selection = window.getSelection()
@@ -433,14 +433,19 @@ function MessageBlock({
           {visibleText}
         </pre>
       </div>
-      {isTruncated ? (
-        <div className="border-t border-[hsl(var(--border))] px-3 py-2">
+      {isCollapsible ? (
+        <div className="flex items-center justify-between gap-2 border-t border-[hsl(var(--border))] px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
+          <span>
+            {showFull
+              ? `当前展示完整原文（共 ${text.length} 字符，实际已完整发送给模型）`
+              : `前端展示已折叠 ${text.length - MESSAGE_EDGE_LENGTH * 2} 字符，实际请求已完整发送给模型`}
+          </span>
           <button
             type="button"
-            onClick={() => setShowFull(true)}
-            className="rounded-md border border-[hsl(var(--border))] px-2 py-1 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
+            onClick={() => setShowFull((prev) => !prev)}
+            className="shrink-0 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
           >
-            查看完整
+            {showFull ? "收起长消息" : "查看完整"}
           </button>
         </div>
       ) : null}
@@ -694,7 +699,7 @@ function messageToText(message: PayloadMessage): string {
 
 function truncateMessage(text: string): string {
   if (text.length <= MESSAGE_TRUNCATE_LIMIT) return text
-  return `${text.slice(0, MESSAGE_EDGE_LENGTH)}\n\n...[已截断 ${text.length - MESSAGE_EDGE_LENGTH * 2} 字符]...\n\n${text.slice(-MESSAGE_EDGE_LENGTH)}`
+  return `${text.slice(0, MESSAGE_EDGE_LENGTH)}\n\n...[前端展示已折叠 ${text.length - MESSAGE_EDGE_LENGTH * 2} 字符，实际已完整发送给模型]...\n\n${text.slice(-MESSAGE_EDGE_LENGTH)}`
 }
 
 function truncatePlain(text: string, limit: number): string {

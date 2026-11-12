@@ -13,7 +13,7 @@ export type { LoginOptions, LoginResult, TokenStorageMode } from "./auth-login"
 export { SDK_NAME, SDK_VERSION } from "./version"
 
 export { AgentSession } from "./session/agent-session"
-export type { AttachAppOptions, SendOptions, PreparedSend, PreparedSendOptions, DeliveryReceipt } from "./session/agent-session"
+export type { AttachAppOptions, InputKind, QueueMessageOptions, SendOptions, PreparedSend, PreparedSendOptions, DeliveryReceipt } from "./session/agent-session"
 export { AgentSessionError } from "./session/errors"
 export type { AgentSessionEvents, AgentSessionEventName } from "./session/events"
 export type { WorkflowRunEntry, WorkflowRunState } from "./session/workflow"

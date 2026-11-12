@@ -21,31 +21,59 @@ from blade_agent.host.prompting.types import (
     Unavailable,
 )
 
-PUBLISHED_CONTEXT_PREFIX = (
-    "Current context snapshot. This snapshot supersedes earlier snapshots "
-    "with the same context key."
-)
-PUBLISHED_DIFF_PREFIX = (
-    "The following is a context delta for the same context key. Apply additions "
-    "and removals to the previous value; unchanged items remain valid. "
-    "If no +/- markers are present, this is a complete baseline: reconcile the "
-    "key set exactly, including removing keys not listed."
-)
-PUBLISHED_REASON_LINES = {
-    "initial": "this context key is provided for the first time",
-    "changed": "the previous snapshot for this context key no longer applies",
-    "rehydrated": "the previous snapshot is no longer in the visible history",
-    "restored": "the source was explicitly removed earlier and is provided again",
-}
-REMOVED_CONTEXT_TEMPLATE = (
-    "This context ({kind} / {key}) has been removed. "
-    "Earlier snapshots with the same context "
-    "key no longer apply."
-)
+MAX_CONSECUTIVE_CHANGES = 8
 
 FULL_CONTENT_FIELD = "full_content"
 UPDATE_FORMAT_FIELD = "update_format"
 BASELINE_REVISION_FIELD = "baseline_revision"
+
+
+def _escape_xml_attr(value: str) -> str:
+    return (
+        value.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&#x27;")
+    )
+
+
+def _display_title_attr(display: Mapping[str, Any] | None) -> str:
+    if not isinstance(display, Mapping):
+        return ""
+    title = display.get("title")
+    if not isinstance(title, str) or not title:
+        return ""
+    return f' title="{_escape_xml_attr(title)}"'
+
+
+def _format_snapshot_content(
+    content: Any,
+    *,
+    source: ContextSource | Mapping[str, Any],
+    display: Mapping[str, Any] | None = None,
+) -> Any:
+    kind, key = _source_identity(source)
+    open_tag = f'<context_snapshot key="{_escape_xml_attr(f"{kind}/{key}")}"{_display_title_attr(display)}>'
+    close_tag = "</context_snapshot>"
+    if isinstance(content, list):
+        return [
+            {"type": "text", "text": open_tag},
+            *content,
+            {"type": "text", "text": close_tag},
+        ]
+    return f"{open_tag}\n{content}\n{close_tag}"
+
+
+def _format_change_content(
+    patch: str,
+    *,
+    source: ContextSource | Mapping[str, Any],
+    display: Mapping[str, Any] | None = None,
+) -> str:
+    kind, key = _source_identity(source)
+    open_tag = f'<context_change key="{_escape_xml_attr(f"{kind}/{key}")}"{_display_title_attr(display)}>'
+    return f"{open_tag}\n{patch}\n</context_change>"
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +103,9 @@ class PriorContextState:
     by_contribution: Mapping[str, dict[str, Any]] = field(default_factory=dict)
     values: Mapping[str, PriorContext] = field(default_factory=dict)
     usable_revisions: Mapping[tuple[str, str], str] = field(default_factory=dict)
+    consecutive_changes: Mapping[tuple[str, str], int] = field(default_factory=dict)
+    raw_removed_contributions: frozenset[str] = frozenset()
+    raw_removed_identities: frozenset[tuple[str, str]] = frozenset()
     # Source identities present anywhere on the branch, including entries that
     # compaction folded out of the model-visible slice. Derived from history so a
     # restarted process classifies a restored source exactly like the process
@@ -111,37 +142,20 @@ def context_revision(source: ContextSource | dict[str, Any], content: Any) -> st
     return f"sha256:{digest}"
 
 
-def _published_prefix(reason: ContextUpdateReason, *, is_diff: bool) -> str:
-    base = PUBLISHED_DIFF_PREFIX if is_diff else PUBLISHED_CONTEXT_PREFIX
-    line = PUBLISHED_REASON_LINES.get(reason)
-    if line is None:
-        return base
-    return f"Refresh reason: {line}.\n{base}"
-
-
-def _published_content(
-    content: Any,
-    *,
-    reason: ContextUpdateReason,
-    is_diff: bool = False,
-) -> Any:
-    prefix = _published_prefix(reason, is_diff=is_diff)
-    if isinstance(content, list):
-        return [{"type": "text", "text": prefix}, *content]
-    return f"{prefix}\n\n{content}"
-
-
 def _source_identity(
-    source: ContextSource | dict[str, Any],
+    source: ContextSource | Mapping[str, Any],
 ) -> tuple[str, str]:
     if isinstance(source, ContextSource):
         return source.kind, source.key
     return str(source.get("kind") or ""), str(source.get("key") or "")
 
 
-def _removed_context_content(source: dict[str, Any]) -> str:
+def _removed_context_content(
+    source: Mapping[str, Any],
+    display: Mapping[str, Any] | None = None,
+) -> str:
     kind, key = _source_identity(source)
-    return REMOVED_CONTEXT_TEMPLATE.format(kind=kind, key=key)
+    return f'<context_removed key="{_escape_xml_attr(f"{kind}/{key}")}"{_display_title_attr(display)} />'
 
 
 def latest_visible_context_entries(
@@ -285,6 +299,7 @@ def prior_context_state(
     if raw_entries is None:
         raw_entries = _raw_branch_entries(context_builder, branch_tip=branch_tip)
     if raw_entries is None:
+        raw_by_identity = by_identity
         baseline_by_contribution = by_contribution
         history_identities = frozenset(by_identity)
     else:
@@ -292,6 +307,16 @@ def prior_context_state(
             raw_entries, loop_name
         )
         history_identities = frozenset(raw_by_identity)
+    raw_removed_contributions = frozenset(
+        name
+        for name, entry in baseline_by_contribution.items()
+        if _entry_data(entry).get("action") == "removed"
+    )
+    raw_removed_identities = frozenset(
+        identity
+        for identity, entry in raw_by_identity.items()
+        if _entry_data(entry).get("action") == "removed"
+    )
     values = {}
     for name, entry in baseline_by_contribution.items():
         visible_entry = by_contribution.get(name)
@@ -303,6 +328,7 @@ def prior_context_state(
             ),
         )
     usable_revisions: dict[tuple[str, str], str] = {}
+    consecutive_changes: dict[tuple[str, str], int] = {}
     for entry in visible_entries:
         if entry.get("kind") != "context" or _entry_loop_name(entry) != loop_name:
             continue
@@ -319,13 +345,21 @@ def prior_context_state(
             )
         ):
             usable_revisions.pop(identity, None)
+            consecutive_changes.pop(identity, None)
         else:
             usable_revisions[identity] = str(data.get("revision") or "")
+            if data.get(UPDATE_FORMAT_FIELD) == "diff":
+                consecutive_changes[identity] = consecutive_changes.get(identity, 0) + 1
+            else:
+                consecutive_changes[identity] = 0
     return PriorContextState(
         by_identity=by_identity,
         by_contribution=by_contribution,
         values=values,
         usable_revisions=usable_revisions,
+        consecutive_changes=consecutive_changes,
+        raw_removed_contributions=raw_removed_contributions,
+        raw_removed_identities=raw_removed_identities,
         history_identities=history_identities,
     )
 
@@ -358,27 +392,32 @@ def frozen_contexts_from_values(
     return tuple(sorted(items, key=lambda item: (item.order, item.name)))
 
 
-def _unified_diff(
+def _compact_diff(
     previous: str,
     current: str,
-    *,
-    source: ContextSource,
-    from_revision: str,
-    to_revision: str,
 ) -> str | None:
     if previous == current:
         return None
-    label = f"{source.kind}/{source.key}"
+    norm_prev = previous.replace("\r\n", "\n")
+    norm_curr = current.replace("\r\n", "\n")
+    if "\n" not in norm_prev and "\n" not in norm_curr:
+        return None
+    prev_trimmed = norm_prev.removesuffix("\n")
+    curr_trimmed = norm_curr.removesuffix("\n")
+    prev_lines = prev_trimmed.split("\n") if prev_trimmed else []
+    curr_lines = curr_trimmed.split("\n") if curr_trimmed else []
     lines = list(
         difflib.unified_diff(
-            previous.splitlines(),
-            current.splitlines(),
-            fromfile=f"{label}@{from_revision[:19]}",
-            tofile=f"{label}@{to_revision[:19]}",
+            prev_lines,
+            curr_lines,
+            fromfile="a",
+            tofile="b",
             lineterm="",
-            n=2,
+            n=1,
         )
     )
+    if len(lines) > 2 and lines[0].startswith("--- ") and lines[1].startswith("+++ "):
+        lines = lines[2:]
     if not lines:
         return None
     return "\n".join(lines)
@@ -445,7 +484,12 @@ class ContextProjector:
                         error_code=result.error_code,
                     )
                 )
-                if assembled.retained_value is not None:
+                if (
+                    assembled.retained_value is not None
+                    and assembled.name not in prior.raw_removed_contributions
+                    and _source_identity(assembled.retained_value.source)
+                    not in prior.raw_removed_identities
+                ):
                     assembled = replace(assembled, result=Present(assembled.retained_value))
             item, history_entry = self._project_one(
                 assembled=assembled,
@@ -531,7 +575,8 @@ class ContextProjector:
                 )
             if not isinstance(visible_source, dict):
                 return None, None
-            removed_content = _removed_context_content(visible_source)
+            visible_display = _visible_display(visible_data)
+            removed_content = _removed_context_content(visible_source, visible_display)
             message = {"role": "user", "content": removed_content}
             projected = ProjectedContext(
                 name=assembled.name,
@@ -546,7 +591,7 @@ class ContextProjector:
             return projected, _history_entry(
                 assembled=assembled,
                 source=visible_source,
-                display=_visible_display(visible_data),
+                display=visible_display,
                 projected=projected,
                 loop_name=loop_name,
             )
@@ -555,17 +600,17 @@ class ContextProjector:
         full_content = value.content
         revision = context_revision(value.source, full_content)
         identity = _source_identity(value.source)
+        if visible is not None and load_failed:
+            return (
+                _retained_projection(
+                    assembled,
+                    reason="unavailable",
+                    revision=visible_revision,
+                    visible_entry_id=visible_id,
+                ),
+                None,
+            )
         if visible is not None and not visible_removed:
-            if load_failed:
-                return (
-                    _retained_projection(
-                        assembled,
-                        reason="unavailable",
-                        revision=visible_revision,
-                        visible_entry_id=visible_id,
-                    ),
-                    None,
-                )
             if baseline_visible and visible_revision == revision:
                 return (
                     _retained_projection(
@@ -612,32 +657,41 @@ class ContextProjector:
             history_identities=prior_state.history_identities,
         )
         published_format = "snapshot"
-        published_content = _published_content(full_content, reason=reason)
+        published_content = _format_snapshot_content(
+            full_content,
+            source=value.source,
+            display=value.display,
+        )
         baseline_revision: str | None = None
         if (
             assembled.update_format == "diff"
             and baseline_visible
             and visible is not None
             and not visible_removed
+            and prior_state.consecutive_changes.get(identity, 0) < MAX_CONSECUTIVE_CHANGES
             and prior.baseline_available
             and prior.value is not None
             and context_revision(prior.value.source, prior.content) == visible_revision
             and isinstance(prior.content, str)
             and isinstance(full_content, str)
         ):
-            baseline_revision = str(visible_data.get("revision") or "") or None
-            patch = _unified_diff(
+            patch = _compact_diff(
                 prior.content,
                 full_content,
-                source=value.source,
-                from_revision=baseline_revision or "",
-                to_revision=revision,
             )
-            if patch is not None:
-                published_format = "diff"
-                published_content = _published_content(
-                    patch, reason=reason, is_diff=True
+            if patch is not None and isinstance(published_content, str):
+                change_content = _format_change_content(
+                    patch,
+                    source=value.source,
+                    display=value.display,
                 )
+                if (
+                    len(change_content.encode("utf-8")) * 4
+                    < len(published_content.encode("utf-8")) * 3
+                ):
+                    baseline_revision = str(visible_data.get("revision") or "") or None
+                    published_format = "diff"
+                    published_content = change_content
 
         message = {"role": "user", "content": published_content}
         projected = ProjectedContext(

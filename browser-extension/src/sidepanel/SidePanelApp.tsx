@@ -1,4 +1,4 @@
-import type { MessageContent } from "@blade-hq/agent-client"
+import { captureClientInputTime, type MessageContent } from "@blade-hq/agent-client/internal"
 import { useBladeClient } from "@blade-hq/agent-react"
 import type { ChatSendOptions } from "@blade-hq/agent-react/rich-input"
 import { useCallback, useEffect, useRef, useState } from "react"
@@ -78,6 +78,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
   const sendFirstMessage = useCallback(async (message: MessageContent, options: BrowserSendOptions = {}) => {
     if (isSendingFirstMessage) return false
     if (isEmptyMessageContent(message)) return false
+    const capturedTime = captureClientInputTime()
     setIsSendingFirstMessage(true)
     try {
       const current = await getCurrentPageContext()
@@ -95,7 +96,13 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
       const session = await client.hub.connect(preparedSessionId)
       let accepted: boolean
       try {
-        accepted = await session.send(message, { ...options, model: options.model || undefined, mode: "executing" })
+        accepted = await session.send(message, {
+          ...options,
+          model: options.model || undefined,
+          mode: "executing",
+          receivedAt: capturedTime.receivedAt,
+          timeZone: capturedTime.timeZone,
+        })
       } finally {
         session.dispose()
       }

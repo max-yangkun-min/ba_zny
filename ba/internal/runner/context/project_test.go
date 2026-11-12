@@ -49,14 +49,20 @@ func TestProjectPresentRetainedThenRemoved(t *testing.T) {
 
 func TestProjectDiffMatchesPythonProjector(t *testing.T) {
 	source := map[string]any{"kind": "test", "form": "diff", "key": "profile", "version": float64(1), "data": map[string]any{}}
+	v1 := "item-01: baseline value\nitem-02: baseline value\nitem-03: baseline value\nitem-04: baseline value\nitem-05: baseline value\nitem-06: baseline value\nitem-07: baseline value\nitem-08: baseline value"
+	v2 := strings.Replace(v1, "item-02: baseline value", "item-02: updated value", 1)
+	rev1, err := Revision(source, v1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	atom := serverapi.Atom{Name: "profile", Order: 10, Status: "present", UpdateFormat: "diff", Value: &serverapi.ContextValue{
-		Content: "a\nb\nc", Source: source, Display: map[string]any{},
+		Content: v1, Source: source, Display: map[string]any{"title": "Profile"},
 	}}
 	first, err := Project([]serverapi.Atom{atom}, sessions.History{})
 	if err != nil || len(first) != 1 {
 		t.Fatalf("first=%v err=%v", first, err)
 	}
-	atom.Value.Content = "a\nz\nc"
+	atom.Value.Content = v2
 	second, err := Project([]serverapi.Atom{atom}, sessions.History{Entries: first, ActiveBranch: first[0].ID})
 	if err != nil || len(second) != 1 {
 		t.Fatalf("second=%v err=%v", second, err)
@@ -68,9 +74,10 @@ func TestProjectDiffMatchesPythonProjector(t *testing.T) {
 	if err := json.Unmarshal(second[0].Message, &message); err != nil {
 		t.Fatal(err)
 	}
-	patch := "--- test/profile@sha256:a37782153728\n+++ test/profile@sha256:f73dc6a73468\n@@ -1,3 +1,3 @@\n a\n-b\n+z\n c"
-	if data["update_format"] != "diff" || data["baseline_revision"] != "sha256:a37782153728f56eea557e5bd79b004d8bff26c43f2d01baa393558c7b659981" || !strings.Contains(message["content"].(string), patch) {
-		t.Fatalf("diff data=%v content=%v", data, message["content"])
+	content := message["content"].(string)
+	wantPatch := "@@ -1,3 +1,3 @@\n item-01: baseline value\n-item-02: baseline value\n+item-02: updated value\n item-03: baseline value"
+	if data["update_format"] != "diff" || data["baseline_revision"] != rev1 || !strings.HasPrefix(content, `<context_change key="test/profile" title="Profile">`) || !strings.Contains(content, wantPatch) || strings.Contains(content, "sha256:") || strings.Contains(content, "Refresh reason:") {
+		t.Fatalf("diff data=%v content=%v", data, content)
 	}
 }
 
@@ -119,11 +126,12 @@ func TestProjectKeepsContextRetainedOutsideSummaryRange(t *testing.T) {
 	}
 }
 
-func TestProjectRehydratesSnapshotAtCompactionBoundary(t *testing.T) {
+func TestProjectRetainsCutPointBaselineAtCompactionBoundaryAndProjectsChanges(t *testing.T) {
 	for _, trigger := range []string{"auto", "manual", "forced_retry"} {
 		t.Run(trigger, func(t *testing.T) {
-			atom := serverapi.Atom{Name: "profile", Status: "present", Value: &serverapi.ContextValue{
-				Content: "runtime profile", Source: map[string]any{"kind": "test", "form": "snapshot", "key": "profile", "version": float64(1)}, Display: map[string]any{},
+			atom := serverapi.Atom{Name: "profile", Order: 10, UpdateFormat: "diff", Status: "present", Value: &serverapi.ContextValue{
+				Content: "profile_section_01: active_alpha_configuration\nprofile_section_02: active_bravo_configuration\nprofile_section_03: active_charlie_configuration\nprofile_section_04: active_delta_configuration\nprofile_section_05: active_echo_configuration\nprofile_section_06: active_foxtrot_configuration\nprofile_section_07: active_golf_configuration\nprofile_section_08: active_hotel_configuration",
+				Source:  map[string]any{"kind": "test", "form": "diff", "key": "profile", "version": float64(1)}, Display: map[string]any{},
 			}}
 			first, err := Project([]serverapi.Atom{atom}, sessions.History{})
 			if err != nil || len(first) != 1 {
@@ -137,22 +145,14 @@ func TestProjectRehydratesSnapshotAtCompactionBoundary(t *testing.T) {
 				{Kind: "compaction", ID: "summary", ParentID: "current", Message: json.RawMessage(`{"role":"assistant","content":"summary"}`), Extra: map[string]json.RawMessage{"data": data}},
 			}
 			history := sessions.History{Entries: entries, ActiveBranch: "summary"}
-			next, err := Project([]serverapi.Atom{atom}, history)
-			want := 1
-			if trigger == "forced_retry" {
-				want = 0
+			unchanged, err := Project([]serverapi.Atom{atom}, history)
+			if err != nil || len(unchanged) != 0 {
+				t.Fatalf("cut-point baseline should already be visible without duplicate rehydration: got=%v err=%v", unchanged, err)
 			}
-			if err != nil || len(next) != want {
-				t.Fatalf("rehydrated=%v want=%d err=%v", next, want, err)
-			}
-			if want == 1 {
-				next[0].ParentID = "summary"
-				history.Entries = append(history.Entries, next[0])
-				history.ActiveBranch = next[0].ID
-				again, err := Project([]serverapi.Atom{atom}, history)
-				if err != nil || len(again) != 0 {
-					t.Fatalf("duplicate rehydration=%v err=%v", again, err)
-				}
+			atom.Value.Content = "profile_section_01: active_alpha_configuration\nprofile_section_02: updated_bravo_configuration\nprofile_section_03: active_charlie_configuration\nprofile_section_04: active_delta_configuration\nprofile_section_05: active_echo_configuration\nprofile_section_06: active_foxtrot_configuration\nprofile_section_07: active_golf_configuration\nprofile_section_08: active_hotel_configuration"
+			changed, err := Project([]serverapi.Atom{atom}, history)
+			if err != nil || len(changed) != 1 || !strings.Contains(string(changed[0].Message), "<context_change") {
+				t.Fatalf("expected bounded change against cut-point baseline: got=%v err=%v", changed, err)
 			}
 		})
 	}
@@ -207,5 +207,100 @@ func TestUnavailableBaselineAfterCompactionRespectsRemovalAndPolicy(t *testing.T
 				}
 			}
 		})
+	}
+}
+
+func TestProjectBoundedChangeUpgradesToSnapshotOnLargeDiffOrAfterEightChanges(t *testing.T) {
+	source := map[string]any{"kind": "test", "form": "diff", "key": "matters", "version": float64(1)}
+	// Tiny content: <context_change> would exceed 0.75 * <context_snapshot>, so it must upgrade to snapshot.
+	tiny := serverapi.Atom{Name: "matters", Order: 10, Status: "present", UpdateFormat: "diff", Value: &serverapi.ContextValue{
+		Content: "a\nb\nc", Source: source, Display: map[string]any{"title": "Matters"},
+	}}
+	first, err := Project([]serverapi.Atom{tiny}, sessions.History{})
+	if err != nil || len(first) != 1 {
+		t.Fatal(err)
+	}
+	tiny.Value.Content = "a\nz\nc"
+	second, err := Project([]serverapi.Atom{tiny}, sessions.History{Entries: first, ActiveBranch: first[0].ID})
+	if err != nil || len(second) != 1 {
+		t.Fatal(err)
+	}
+	var tinyData map[string]any
+	_ = json.Unmarshal(second[0].Extra["data"], &tinyData)
+	if tinyData["update_format"] != "snapshot" || !strings.Contains(string(second[0].Message), "<context_snapshot") {
+		t.Fatalf("oversized change did not upgrade to snapshot: %v %s", tinyData, second[0].Message)
+	}
+
+	// Multiline content: up to 8 consecutive <context_change> entries, 9th change resets to <context_snapshot>.
+	lines := make([]string, 12)
+	for i := range lines {
+		lines[i] = "row-baseline-value-" + string(rune('A'+i))
+	}
+	atom := serverapi.Atom{Name: "matters", Order: 10, Status: "present", UpdateFormat: "diff", Value: &serverapi.ContextValue{
+		Content: strings.Join(lines, "\n"), Source: source, Display: map[string]any{"title": "Matters"},
+	}}
+	entries, err := Project([]serverapi.Atom{atom}, sessions.History{})
+	if err != nil || len(entries) != 1 {
+		t.Fatal(err)
+	}
+	tip := entries[0].ID
+	for step := 1; step <= 9; step++ {
+		lines[1] = "row-updated-" + string(rune('0'+step))
+		atom.Value.Content = strings.Join(lines, "\n")
+		next, err := Project([]serverapi.Atom{atom}, sessions.History{Entries: entries, ActiveBranch: tip})
+		if err != nil || len(next) != 1 {
+			t.Fatalf("step %d: %v %v", step, next, err)
+		}
+		var d map[string]any
+		_ = json.Unmarshal(next[0].Extra["data"], &d)
+		wantFormat := "diff"
+		if step == 9 {
+			wantFormat = "snapshot"
+		}
+		if d["update_format"] != wantFormat {
+			t.Fatalf("step %d: got format=%v, want %s", step, d["update_format"], wantFormat)
+		}
+		next[0].ParentID = tip
+		entries = append(entries, next[0])
+		tip = next[0].ID
+	}
+}
+
+func TestUnavailableRetainedValueNeverResurrectsRemovedTombstone(t *testing.T) {
+	source := map[string]any{"kind": "test", "form": "snapshot", "key": "retired", "version": float64(1)}
+	atom := serverapi.Atom{Name: "retired", Order: 10, Status: "present", Value: &serverapi.ContextValue{
+		Content: "initial value", Source: source, Display: map[string]any{"title": "Retired"},
+	}}
+	initial, err := Project([]serverapi.Atom{atom}, sessions.History{})
+	if err != nil || len(initial) != 1 {
+		t.Fatal(err)
+	}
+	history := sessions.History{Entries: initial, ActiveBranch: initial[0].ID}
+	atom.Status = "absent"
+	removed, err := Project([]serverapi.Atom{atom}, history)
+	if err != nil || len(removed) != 1 {
+		t.Fatal(err)
+	}
+	removed[0].ParentID = history.ActiveBranch
+	history.Entries = append(history.Entries, removed[0], sessions.Entry{
+		ID: "summary", Kind: "compaction", ParentID: removed[0].ID,
+		Message: json.RawMessage(`{"role":"user","content":"summary"}`),
+	})
+	history.ActiveBranch = "summary"
+
+	// Even when Unavailable carries RetainedValue, it must not cross the durable remove tombstone.
+	unavailable := serverapi.Atom{
+		Name:   "retired",
+		Order:  10,
+		Status: "unavailable",
+		RetainedValue: &serverapi.ContextValue{
+			Content: "stale retained value",
+			Source:  source,
+			Display: map[string]any{"title": "Retired"},
+		},
+	}
+	next, err := Project([]serverapi.Atom{unavailable}, history)
+	if err != nil || len(next) != 0 {
+		t.Fatalf("Unavailable RetainedValue resurrected removed tombstone: %+v err=%v", next, err)
 	}
 }

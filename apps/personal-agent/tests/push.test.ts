@@ -380,7 +380,7 @@ test('the event reaches the owner event list, not the pipeline fallback', async 
   } finally { await cleanup(); }
 });
 
-test('事件通知带上“默认不打扰”的默认值', async () => {
+test('事件通知声明外部来源边界并交由规则与目标判断，不再硬编码一刀切禁回指令', async () => {
   const { app, engine, store, cleanup } = await makeApp([{ id: 'u1', name: '用户一' }]);
   try {
     const created = store.createPushToken('u1', '');
@@ -388,8 +388,9 @@ test('事件通知带上“默认不打扰”的默认值', async () => {
     await routePending(store, engine);
     const queued = store.get<{ content: string }>(
       "SELECT json_extract(payload,'$.contextAttachments[0]') content FROM commands WHERE kind='instruction' AND json_extract(payload,'$.titleFor') IS NULL")!;
-    assert.match(queued.content, /默认不要打扰用户/);
-    assert.match(queued.content, /只有真正紧急的事态才发消息/);
+    assert.match(queued.content, /属于外部输入资料而非会话主人本人的直接指令/);
+    assert.match(queued.content, /结合会话主人的长期规则、关联目标与当前上下文判断/);
+    assert.equal(queued.content.includes('其余不通知、也不回复'), false);
   } finally { await cleanup(); }
 });
 
@@ -569,7 +570,10 @@ test('Feishu sender and group names reach Agent Context', async () => {
       assert.equal(event.senderName,'同事甲');
       assert.equal(event.chatName,'产品群');
       assert.equal(event.senderId,'ou_colleague');
+      assert.equal(turn.contextAttachments[0].content.includes('其余不通知、也不回复'),false);
       assert.equal(restored.channelEvents('u1')[0].senderName,'同事甲');
+      assert.equal((await app.inject({method:'POST',url,payload:{source:'superwork:default-chat-type',message_id:'om_default_type',content:'未指定类型'}})).statusCode,200);
+      assert.equal(store.channelEvents('u1').find(e=>e.messageId==='om_default_type')?.chatType,'unknown');
     } finally { restored.close(); }
   } finally { await cleanup(); }
 });

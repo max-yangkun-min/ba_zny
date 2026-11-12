@@ -1,0 +1,25 @@
+# BA Context 重构任务清单（#4436）
+
+- [x] **Commit 1：接收时间首次冻结、统一运行时消息投影与外部事件信封**
+  - [x] 扩展 Python/Go 入站与队列协议字段（`input_kind`、`received_at`、`time_zone`），保持未知字段校验与队列消息可编辑性
+  - [x] 扩展 `@blade-hq/agent-client`、`@blade-hq/agent-react`、`browser-extension` 与 `agent-kit-python`（按需序列化，通过 `gen:types:check`）
+  - [x] 实现 Go `model_history.go`/`run_state.go` 与 Python `sessions/context.py` 统一时间戳投影（含 `_ "time/tzdata"`、存量 `pa:input-time` 按 `input_request_id` 回填、多模态 `_image_part_indices` 同步、工具观察图片标注）
+  - [x] 实现 `attachments.go` 完整 XML 转义 `<external_event>` / `<external_context>` 信封，并在 `platform.py` 增加 `<datetime>` 与 `<source_provenance>`
+  - [x] 通过 Go、Python 与 SDK 单元测试
+- [x] **Commit 2：三平面 Contributor 门控、目录防抖与有界 `Snapshot + Change` 混合投影**
+  - [x] 按最终生效能力裁剪 `platform.py`、`runtime.py`、`browser_capability.py` 与 Go `serverapi` 内置 Contributor（门控关闭显式返回 `absent`）
+  - [x] 收紧 `skill_recommendations.py` 触发条件（仅本人输入且命中非空）
+  - [x] 移除 `lazytools/catalog.go` 模型可见 `sha256` 字符串，修复 `sessionmcp/catalog_observer.go` 冷未命中/驱逐导致的 `尚未确认` 震荡
+  - [x] 重构 Go `runner/context/project.go` 与 Python `context_projector.py` 为有界 `<context_snapshot>` + `<context_change>` 投影，守护 `remove` tombstone
+  - [x] 通过 Go 与 Python 投影/门控测试
+- [x] **Commit 3：压缩切点确定性基线重建、依赖链闭包快速折叠与 Debug 页改进**
+  - [x] 同步重构 Go `FoldCompactionEntries` 与 Python `_apply_compaction_folding`，消除压缩区间 `form=="diff"` 泄漏并合成切点完整状态基线（共享 JSONL fixture 验证）
+  - [x] 扩展 `compaction/archive.go` 快压缩：按完整依赖链闭包隐藏过期状态链，并在启用 `Read` 时归档超大旧工具结果与过期消息级附件
+  - [x] 更新慢压缩全路径摘要提示词（保留请求来源归属）与压缩后完整请求 token 预算核算
+  - [x] 更新 `DebugLogPage.tsx` 前端截断说明文案与单条展开开关
+  - [x] 通过 Go 压缩测试、Python 会话折叠测试与前端检查
+- [x] **Commit 4：PA 结构化外部事件投递、回执瘦身与跨栈验收**
+  - [x] 退役 PA `pa:input-time`（显式 `remove`）并透传冻结 `receivedAt`/`timeZone`/`inputKind`
+  - [x] 重构 PA `push-delivery.ts` 为结构化外部事件投递（移除“其余不通知、也不回复”），将 `push.ts` 缺省 `chat_type` 改为 `'unknown'`
+  - [x] 瘦身 PA `tools.ts` 中 `delegate_task`/`append_task`/`stop_task` 返回载荷，保留 #4132 I1–I5 归属标识
+  - [x] 完成 A1–A6 组合验收与线上真实长会话样本收缩对比验证

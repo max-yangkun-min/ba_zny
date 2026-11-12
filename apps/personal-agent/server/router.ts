@@ -21,7 +21,7 @@ import { ScheduleError } from './schedules.js';
 import { availableModels, REASONING_LEVELS } from './model-settings.js';
 import { QuestionError } from './questions.js';
 import { currentManagedAuthorization, managedPushIdentity, matchesPushIdentity, managedPushEndpoints, setPushFrequency } from './managed-push.js';
-import { inputTimeContext, inputTimeZone } from './input-time.js';
+import { freezeInputTime, inputTimeZone } from './input-time.js';
 import { FeishuBotError } from './feishu-bots.js';
 import { queueUserInput } from './user-input.js';
 
@@ -397,10 +397,10 @@ export function createRouter(engine: Engine) {
       note: z.string().max(64000).optional(),
     }) })).mutation(async ({ ctx, input }) => {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
-      const inputTime = inputTimeContext(input.timeZone);
+      const frozenTime = freezeInputTime(input.timeZone);
       const context = await deviceContext(engine.blade.client(ctx.owner), input.device);
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
-      return questionResult(() => engine.questions.queueAnswer(ctx.owner, input.messageId, input.answer, { context, inputTime, goalId: input.goalId, mod: input.mod }));
+      return questionResult(() => engine.questions.queueAnswer(ctx.owner, input.messageId, input.answer, { context, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone, goalId: input.goalId, mod: input.mod }));
     }),
     send: authenticated.input(z.object({ page:z.enum(['chat','artifacts','goals']).optional(), conversationId:z.uuid().optional(), goalId: z.uuid().optional(), mod: modSelection.optional(), requestId: z.uuid(), content: z.string().max(64000), attachments: z.array(z.uuid()).max(10).default([]), replyTo: z.uuid().optional(), timeZone: inputTimeZone.optional(), operationTarget: z.discriminatedUnion('kind', [z.object({ kind: z.literal('sandbox') }), z.object({ kind: z.literal('local') }), z.object({ kind: z.literal('computer'), computerId: z.string().min(1).max(255) })]).optional(), device: deviceInput.optional() })).mutation(async ({ ctx, input }) => {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
@@ -435,7 +435,7 @@ export function createRouter(engine: Engine) {
       let modContext;
       try { modContext = scope ? undefined : store.mods.context(ctx.owner, input.mod, input.requestId); }
       catch(error){if(error instanceof ModError)throw new TRPCError({code:error.code,message:error.message});throw error;}
-      const inputTime = inputTimeContext(input.timeZone);
+      const frozenTime = freezeInputTime(input.timeZone);
       const context = await deviceContext(engine.blade.client(ctx.owner), input.device, input.operationTarget);
       // A concurrent retry may have completed during device lookup.
       const raced = store.message(ctx.owner, input.requestId);
@@ -446,11 +446,12 @@ export function createRouter(engine: Engine) {
       }
       if (engine.isResetting(ctx.owner) || !store.conversation(main.id)) throw new TRPCError({ code: 'CONFLICT', message: '助手状态已变化，请重试' });
       const questionId = engine.questions.textTarget(ctx.owner, input.replyTo);
-      if (questionId) return questionResult(() => engine.questions.queueAnswer(ctx.owner, questionId, { selections: {}, custom: { 0: input.content.trim() || '请参考我附上的文件。' } }, { requestId: input.requestId, content: input.content, attachments, context, inputTime, goalId: input.goalId, mod: input.mod }));
+      if (questionId) return questionResult(() => engine.questions.queueAnswer(ctx.owner, questionId, { selections: {}, custom: { 0: input.content.trim() || '请参考我附上的文件。' } }, { requestId: input.requestId, content: input.content, attachments, context, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone, goalId: input.goalId, mod: input.mod }));
       queueUserInput(store, main, { messageId: input.requestId, content: input.content, attachments, replyTo: input.replyTo,
         goalId: input.goalId, modSource: input.mod, modContext,
+        receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone,
         operationTarget: context.data?.operationTarget as import('../shared/device.js').MessageOperationTarget | undefined,
-        contextAttachments: [context, inputTime, ...(scope ? [] : [interfaceContext(store, ctx.owner, { goalId: input.goalId, replyTo: input.replyTo, modContext, page: input.page })])],
+        contextAttachments: [context, ...(scope ? [] : [interfaceContext(store, ctx.owner, { goalId: input.goalId, replyTo: input.replyTo, modContext, page: input.page })])],
       });
       engine.wake(); return { messageId: input.requestId };
     }),

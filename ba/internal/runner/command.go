@@ -102,6 +102,9 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 		var payload struct {
 			RunID           string          `json:"run_id"`
 			ClientRequestID string          `json:"client_request_id"`
+			InputKind       string          `json:"input_kind"`
+			ReceivedAt      string          `json:"received_at"`
+			TimeZone        string          `json:"time_zone"`
 			Message         json.RawMessage `json:"message"`
 			TopicAssetRefs  json.RawMessage `json:"topic_asset_refs"`
 			Attachments     json.RawMessage `json:"context_attachments"`
@@ -198,6 +201,19 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 		if command.Kind == "AppendInput" {
 			if payload.ClientRequestID != "" {
 				record.Extra["client_request_id"] = quoted(payload.ClientRequestID)
+			}
+			receivedAt := payload.ReceivedAt
+			if receivedAt == "" {
+				receivedAt = record.Timestamp
+			}
+			if receivedAt != "" {
+				record.Extra["received_at"] = quoted(receivedAt)
+			}
+			if payload.TimeZone != "" {
+				record.Extra["time_zone"] = quoted(payload.TimeZone)
+			}
+			if payload.InputKind != "" {
+				record.Extra["input_kind"] = quoted(payload.InputKind)
 			}
 		}
 		entry, err := h.Append(ctx, record)

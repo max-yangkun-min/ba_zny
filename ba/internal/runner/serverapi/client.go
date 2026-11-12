@@ -89,6 +89,9 @@ type RunSpec struct {
 	FileCheckpointsEnabled bool                `json:"file_checkpoints_enabled"`
 	ClientRequestID        string              `json:"client_request_id"`
 	StartReason            string              `json:"start_reason"`
+	InputKind              string              `json:"input_kind,omitempty"`
+	ReceivedAt             string              `json:"received_at,omitempty"`
+	TimeZone               string              `json:"time_zone,omitempty"`
 	SessionID              string              `json:"session_id"`
 	UserID                 string              `json:"user_id"`
 	Message                json.RawMessage     `json:"message"`
@@ -483,12 +486,12 @@ func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prom
 		}
 		installLazyDefinitions(lookup.EffectiveMode, &spec.Tools, &spec.ToolNames)
 		filterDisabledTools(spec.DisableTools, &spec.Tools, spec.ToolNames)
-		spec.ContextAtoms = append(spec.ContextAtoms, entityAtom(lookup.Input), c.connectorAtom(ctx, lookup))
+		spec.ContextAtoms = append(spec.ContextAtoms, entityAtom(lookup.Input), c.connectorAtom(ctx, lookup, spec.DisableTools...))
 		atom, atomErr := c.lazyAtom(ctx, lookup, spec.DisableTools)
 		if atomErr != nil {
 			return spec, atomErr
 		}
-		spec.ContextAtoms = append(spec.ContextAtoms, atom, c.capabilityAtom(ctx, lookup))
+		spec.ContextAtoms = append(spec.ContextAtoms, atom, c.capabilityAtom(ctx, lookup, spec.DisableTools...))
 	}
 	if err == nil {
 		spec.ToolIntentOnly, err = installToolDescriptions(spec.Tools, spec.ToolNames, spec.ToolIntentOnly)
@@ -525,9 +528,9 @@ func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom,
 		if err != nil {
 			return nil, err
 		}
-		atoms = append(atoms, atom, c.capabilityAtom(ctx, lookup))
+		atoms = append(atoms, atom, c.capabilityAtom(ctx, lookup, disabled...))
 		if !frozen {
-			atoms = append(atoms, c.connectorAtom(ctx, lookup))
+			atoms = append(atoms, c.connectorAtom(ctx, lookup, disabled...))
 		}
 	}
 	current := append(textAttachmentAtoms(lookup.Input), entityAtom(lookup.Input), attachmentAtom(lookup.Input))

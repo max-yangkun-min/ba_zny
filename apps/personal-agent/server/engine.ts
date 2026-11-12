@@ -2,7 +2,7 @@ import { interfaceContext, INTERFACE_CONTEXT_ID } from './interface-context.js';
 import { assistantIdentity } from './assistant-identity.js';
 import { prepareContextAttachments } from './context-summary.js';
 import { MOD_CONTEXT_ID } from '../shared/mod.js';
-import { inputTimeContext, INPUT_TIME_CONTEXT_ID } from './input-time.js';
+import { resolveInputTime } from './input-time.js';
 import { mergeBackgroundInputs } from './background-input.js';
 import { Watchdog } from './watchdog.js';
 import { DeliveryRecovery, DELIVERY_READ_TIMEOUT_MS } from './delivery-recovery.js';
@@ -206,7 +206,10 @@ export class Engine {
         for (const turn of planPushes(owner, conversationId, items)) {
           this.store.transaction(() => {
             if (workRefs.waitId) this.schedules.satisfy(owner, workRefs.waitId, conversationId);
-            const commandId = this.store.command(owner, conversationId, 'instruction', { content: turn.notice, pushSource: turn.source, workRefs,
+            const commandId = this.store.command(owner, conversationId, 'instruction', { content: turn.notice, pushSource: turn.source, inputKind: 'external_event',
+              ...(turn.receivedAtMs > 0 ? { receivedAt: new Date(turn.receivedAtMs).toISOString() } : {}),
+              timeZone: 'Asia/Shanghai',
+              workRefs,
               ...(workRefs.activityId ? { activityId: workRefs.activityId } : {}),
               contextAttachments: [...turn.contextAttachments, ...(Object.keys(workRefs).length ? [{ id: 'pa:event-work', label: '事件关联工作', content: JSON.stringify(workRefs) }] : [])] });
             for (const route of group.filter(route => turn.eventIds.includes(route.item.id))) this.store.run('UPDATE event_decisions SET command_id=? WHERE owner=? AND event_id=? AND subscription_id=? AND command_id IS NULL', commandId, owner, route.item.id, route.subscriptionId);
@@ -353,7 +356,7 @@ export class Engine {
         }
         const waitingForUser = () => !(interactive && ['user', 'instruction'].includes(command.kind)) && session.getState().status === 'waiting_for_input';
         if (waitingForUser()) continue;
-        const payload = JSON.parse(command.payload) as { content: string; connectorGuide?: string; contextAttachments?: ContextAttachment[]; environmentBatch?: import('@blade-hq/agent-context').ContextBatch<number>; messageId?: string; attachments?: string[]; replyTo?: string; prepared?: PreparedSend };
+        const payload = JSON.parse(command.payload) as { content: string; connectorGuide?: string; contextAttachments?: ContextAttachment[]; environmentBatch?: import('@blade-hq/agent-context').ContextBatch<number>; messageId?: string; attachments?: string[]; replyTo?: string; receivedAt?: string; timeZone?: string; inputKind?: 'user' | 'external_event'; pushSource?: string; prepared?: PreparedSend };
         if (!configurationReady) break;
         if (payload.prepared) {
           await this.deliverPrepared(command, session, payload.prepared);
@@ -375,8 +378,9 @@ export class Engine {
         if (conversation.role === 'assistant') {
           payload.contextAttachments = currentFeishuSource([...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:assistant-identity'), assistantIdentity(this.store.conversation(conversation.id)!)]);
         }
+        const { receivedAt, timeZone } = resolveInputTime(payload, command.created_at, conversation.role === 'main' ? 'Asia/Shanghai' : 'UTC');
+        const inputKind = payload.inputKind ?? (payload.pushSource ? 'external_event' as const : undefined);
         if (conversation.role === 'main' && payload.environmentBatch === undefined) {
-          if (!payload.contextAttachments?.some(item => item.id === INPUT_TIME_CONTEXT_ID)) payload.contextAttachments = [...(payload.contextAttachments ?? []), inputTimeContext('Asia/Shanghai', command.created_at)];
           try { payload.contextAttachments = [...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:user-memory'), this.store.memory.context(conversation.owner)]; }
           catch (error) { this.store.debug(conversation.owner, conversation.id, 'memory_failed', { message: this.safeError(error) }); }
         }
@@ -386,10 +390,14 @@ export class Engine {
           payload.contextAttachments = [...contexts.filter(item => item.id !== MOD_CONTEXT_ID && item.id !== INTERFACE_CONTEXT_ID), current];
         }
         if (conversation.role === 'main' && payload.environmentBatch === undefined) payload.contextAttachments = [...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:current-matters'), this.goals.context(conversation.owner)];
-        if (conversation.role === 'main' && payload.environmentBatch === undefined) await this.store.uiEvents.attach(command, payload);
+        if (conversation.role === 'main' && payload.environmentBatch === undefined) {
+          if (receivedAt && !payload.receivedAt) payload.receivedAt = receivedAt;
+          if (!payload.timeZone) payload.timeZone = timeZone;
+          await this.store.uiEvents.attach(command, payload);
+        }
         payload.contextAttachments = prepareContextAttachments(payload.contextAttachments, payload.environmentBatch?.changes?.through);
         try {
-          payload.prepared = session.prepareSend(content, { mode: 'executing', queueWhenRunning: !directInput || !(command.kind === 'user' || conversation.task_id && command.kind === 'instruction'), ...(conversation.task_id ? { headless: true } : {}), ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
+          payload.prepared = session.prepareSend(content, { mode: 'executing', queueWhenRunning: !directInput || !(command.kind === 'user' || conversation.task_id && command.kind === 'instruction'), ...(conversation.task_id ? { headless: true } : {}), ...(receivedAt ? { receivedAt } : {}), ...(timeZone ? { timeZone } : {}), ...(inputKind ? { inputKind } : {}), ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
         } catch (error) {
           this.deliveries.fail(command, `${command.kind === 'result' ? '内部回执未发送' : '输入未提交'}：${this.safeError(error)}`);
           continue;

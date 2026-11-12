@@ -120,7 +120,9 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
     }
     assert.equal(requests.length, 4);
     for (const request of requests) {
-      const conversation=s.store.conversation(request.sessionId)!,{contextAttachments,...options}=request.options;
+      const conversation=s.store.conversation(request.sessionId)!,{contextAttachments,receivedAt,timeZone,...options}=request.options;
+      assert.ok(typeof receivedAt === 'string' && receivedAt.length > 0);
+      assert.equal(timeZone, conversation.task_id ? 'UTC' : 'Asia/Shanghai');
       assert.deepEqual(options,{...(conversation.task_id?{headless:true}:{}),mode:'executing',queueWhenRunning:false,model:'smart',thinkingOverride:true,reasoningLevel:'high'});
       if(!conversation.task_id)for(const id of ['pa:user-memory','pa:current-matters'])assert.ok(contextAttachments.some((c:{id:string})=>c.id===id));
     }
@@ -140,7 +142,8 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
     s.store.run("UPDATE activity_runs SET status='completed'");
     s.store.command('alice', main.id, 'user', { content: '新消息' });
     await (s.engine as any).process(main);
-    assert.deepEqual(requests.at(-1).options, { mode: 'executing', queueWhenRunning: false, model: 'fast', thinkingOverride: false, contextAttachments: [requests.at(-1).options.contextAttachments.find((item:{id:string})=>item.id==='pa:input-time'), s.store.memory.context('alice'), interfaceContext(s.store, 'alice', {}), s.engine.goals.context('alice'), { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }] });
+    const latestCmd = s.store.get<{ created_at: string }>("SELECT created_at FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1", main.id)!;
+    assert.deepEqual(requests.at(-1).options, { mode: 'executing', queueWhenRunning: false, receivedAt: latestCmd.created_at, timeZone: 'Asia/Shanghai', model: 'fast', thinkingOverride: false, contextAttachments: [s.store.memory.context('alice'), interfaceContext(s.store, 'alice', {}), s.engine.goals.context('alice'), { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }, { id: 'pa:input-time', label: '本条用户输入的时间', content: '', action: 'remove' }] });
   } finally { s.close(); }
 });
 

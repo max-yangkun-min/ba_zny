@@ -161,6 +161,35 @@ async def test_skill_recommendations_without_query_keep_previous() -> None:
 
 
 @pytest.mark.asyncio
+async def test_skill_recommendations_skip_external_event_and_empty_recall() -> None:
+    async def must_not_run(_ctx: ContextLoadContext) -> list[_Skill]:
+        raise AssertionError("external_event must not trigger skill recall")
+
+    previous = _previous("old skills", "skill-recommendations", "recall")
+    ext_ctx = ContextLoadContext(
+        snapshot=None,
+        session_id="session-1",
+        user_id="user-1",
+        loop_name="root",
+        start_reason="user",
+        input_kind="external_event",
+        user_message="外部飞书群消息",
+        user_query="外部飞书群消息",
+        previous_value=previous,
+        services=ContextServices(skill_recommendations=must_not_run),
+    )
+    assert await load_skill_recommendations(ext_ctx) == Present(previous)
+
+    async def empty_recall(_ctx: ContextLoadContext) -> list[_Skill]:
+        return []
+
+    empty_res = await load_skill_recommendations(
+        _ctx(query="随便聊聊", services=ContextServices(skill_recommendations=empty_recall))
+    )
+    assert isinstance(empty_res, Absent)
+
+
+@pytest.mark.asyncio
 async def test_application_runtime_reflects_explicit_clear() -> None:
     async def note(_ctx: ContextLoadContext) -> str | None:
         return None
@@ -215,3 +244,69 @@ async def test_mcp_app_context_absent_without_fetcher() -> None:
     )
 
     assert isinstance(await load_mcp_app_context(_ctx(query=None)), Absent)
+
+
+@pytest.mark.asyncio
+async def test_gated_builtin_contributors_emit_absent_when_tools_disabled() -> None:
+    from datetime import date
+    from blade_agent.host.orchestrator.prompt import PromptBuilder
+    from blade_agent.host.sessions.modes import MODES, ModeId
+
+    builder = PromptBuilder(
+        internal_services_getter=lambda: {"hub": "http://hub.internal"},
+        public_services_getter=lambda: {"hub": "https://hub.example.com"},
+    )
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        session_id="pa-session",
+        today=date(2026, 11, 12),
+        cwd="/workspace",
+        disable_tools=(
+            "bash:Bash",
+            "bash:BgBash",
+            "builtin:RenderHtml",
+            "lazy:search",
+            "lazy:run",
+            "code:run",
+        ),
+        registry_allowed=False,
+    )
+    assert "blade hub skill search" not in prompt.system_prompt
+    assert "lazy_tool_search" not in prompt.system_prompt
+    assert prompt.assemble_context is not None
+
+    async def env_keys(_ctx: ContextLoadContext) -> list[str]:
+        return ["FOO"]
+
+    async def sandbox_desc(_ctx: ContextLoadContext) -> str:
+        return "Python 3.12 installed"
+
+    async def browser_cap(_ctx: ContextLoadContext) -> dict[str, Any]:
+        return {"enabled": True, "source": "platform"}
+
+    async def skill_rec(_ctx: ContextLoadContext) -> list[_Skill]:
+        return [_Skill("blade/ppt")]
+
+    assembled = await builder.assemble(
+        prompt.assemble_context,
+        user_message="帮我整理今天的目标",
+        services=ContextServices(
+            environment_keys=env_keys,
+            sandbox_agents_md=sandbox_desc,
+            browser_capability=browser_cap,
+            skill_recommendations=skill_rec,
+        ),
+    )
+    by_name = {item.name: item.result for item in assembled.contexts}
+    for gated in (
+        "platform-services",
+        "platform-network-reach",
+        "runtime-environment-variables",
+        "sandbox-description",
+        "runtime-browser-capability",
+        "skill-recommendations",
+    ):
+        assert isinstance(by_name[gated], Absent), f"{gated} should be Absent, got {by_name[gated]}"
+    cwd_res = by_name["runtime-working-directory"]
+    assert isinstance(cwd_res, Present)
+    assert "Bash" not in str(cwd_res.value.content)

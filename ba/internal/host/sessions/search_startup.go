@@ -1,6 +1,5 @@
 package sessions
 
-
 import (
 	"bytes"
 	"encoding/json"

@@ -11,8 +11,11 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 )
 
-func (c *Client) connectorAtom(ctx context.Context, lookup Lookup) Atom {
+func (c *Client) connectorAtom(ctx context.Context, lookup Lookup, disabled ...string) Atom {
 	atom := Atom{Name: "connector-catalog", Order: 532, Status: "absent", UpdateFormat: "snapshot", InjectionPolicy: "refresh", UnavailableRetention: "baseline"}
+	if isLazyRuntimeDisabled(disabled) {
+		return atom
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var entries []sessionmcp.Entry

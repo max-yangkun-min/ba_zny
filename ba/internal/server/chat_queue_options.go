@@ -11,6 +11,9 @@ import (
 type preparedQueueOptions struct {
 	Headless         *bool                    `json:"headless"`
 	QueueWhenRunning *bool                    `json:"queue_when_running"`
+	InputKind        *string                  `json:"input_kind"`
+	ReceivedAt       *string                  `json:"received_at"`
+	TimeZone         *string                  `json:"time_zone"`
 	Mode             *string                  `json:"mode"`
 	Model            *string                  `json:"model"`
 	Thinking         *bool                    `json:"thinking_override"`
@@ -57,6 +60,15 @@ func normalizePreparedOptions(raw json.RawMessage) (json.RawMessage, error) {
 	if typed.Mode != nil && *typed.Mode != "planning" && *typed.Mode != "executing" {
 		return nil, invalid
 	}
+	if typed.InputKind != nil && *typed.InputKind != "user" && *typed.InputKind != "external_event" && *typed.InputKind != "system" {
+		return nil, invalid
+	}
+	if typed.ReceivedAt != nil && !textWithin(*typed.ReceivedAt, 1, 64) {
+		return nil, invalid
+	}
+	if typed.TimeZone != nil && !textWithin(*typed.TimeZone, 1, 64) {
+		return nil, invalid
+	}
 	if typed.Reasoning != nil {
 		valid := false
 		for _, level := range []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"} {
@@ -75,7 +87,7 @@ func normalizePreparedOptions(raw json.RawMessage) (json.RawMessage, error) {
 	if v, exists := values["context_attachments"]; exists && v == nil {
 		return nil, invalid
 	}
-	for _, field := range []string{"mode", "model", "thinking_override", "reasoning_level", "queue_when_running", "headless"} {
+	for _, field := range []string{"mode", "model", "thinking_override", "reasoning_level", "queue_when_running", "headless", "input_kind", "received_at", "time_zone"} {
 		if values[field] == nil {
 			delete(values, field)
 		}

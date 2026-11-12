@@ -81,23 +81,37 @@ func ShortDescription(description string) string {
 	return string(runes[:79]) + "…"
 }
 
+// CatalogVersion computes an internal digest over source IDs, statuses,
+// descriptions, and tool definition versions across all sources (including
+// sources beyond the text truncation cap) without exposing hashes to the model.
+func CatalogVersion(sources []Source) string {
+	type entry struct {
+		ID           string `json:"id"`
+		Status       string `json:"status"`
+		ToolsVersion string `json:"tools_version,omitempty"`
+	}
+	items := make([]entry, 0, len(sources))
+	for _, source := range sources {
+		items = append(items, entry{
+			ID:           source.ID,
+			Status:       source.Status,
+			ToolsVersion: source.ToolsVersion,
+		})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	raw, err := json.Marshal(items)
+	if err != nil {
+		return ""
+	}
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:])
+}
+
 func Text(sources []Source) string {
 	var b strings.Builder
-	b.WriteString(Introduction + "\n工具说明版本变化时，历史中的说明可能已过时，使用前请重新 lazy_tool_search；版本尚未确认的来源也请先搜索。版本未变且说明仍在上下文中时可直接调用。\n")
-	versions := map[string]string{}
-	for _, source := range sources {
-		versions[source.ID] = source.ToolsVersion
-	}
-	raw, _ := json.Marshal(versions)
-	digest := sha256.Sum256(raw)
-	fmt.Fprintf(&b, "工具说明目录版本：%x\n", digest)
+	b.WriteString(Introduction + "\n工具说明更新时目录会自动刷新，历史中的说明可能已过时；若参数或说明不匹配，请重新 lazy_tool_search 获取最新定义。\n")
 	for _, source := range sources {
 		fmt.Fprintf(&b, "\n%s — %s（%s）\n", source.ID, ShortDescription(source.Description), source.Status)
-		version := source.ToolsVersion
-		if version == "" {
-			version = "尚未确认"
-		}
-		fmt.Fprintf(&b, "工具说明版本：%s\n", version)
 	}
 	runes := []rune(b.String())
 	if len(runes) <= catalogTextRunes {

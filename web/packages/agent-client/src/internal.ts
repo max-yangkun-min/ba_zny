@@ -18,7 +18,7 @@ export type {
 
 export { SessionHub } from "./session/hub"
 export type { SessionConnectOptions, SessionHubEvents, SessionHubOptions } from "./session/hub"
-export { sessionStatusFromChatEnd } from "./session/agent-session"
+export { captureClientInputTime, sessionStatusFromChatEnd } from "./session/agent-session"
 export type { ChatEndPayload, SessionDetailSnapshot } from "./session/agent-session"
 export {
   isWorkflowRunToolName,

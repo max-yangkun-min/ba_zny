@@ -122,6 +122,30 @@ export interface AttachAppOptions {
   getContext: () => Record<string, unknown> | Promise<Record<string, unknown>>
 }
 
+export type InputKind = "user" | "external_event" | "system"
+
+export interface QueueMessageOptions {
+  inputKind?: InputKind
+  receivedAt?: string
+  timeZone?: string
+}
+
+export function captureClientInputTime(now: Date = new Date()): { receivedAt: string; timeZone?: string } {
+  const pad = (value: number) => String(Math.trunc(Math.abs(value))).padStart(2, "0")
+  const offsetMinutes = -now.getTimezoneOffset()
+  const sign = offsetMinutes >= 0 ? "+" : "-"
+  const absMinutes = Math.abs(offsetMinutes)
+  const receivedAt = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}${sign}${pad(Math.floor(absMinutes / 60))}:${pad(absMinutes % 60)}`
+  let timeZone: string | undefined
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (typeof resolved === "string" && resolved.trim()) timeZone = resolved.trim()
+  } catch {
+    // Ignore environments without Intl timezone resolution.
+  }
+  return timeZone ? { receivedAt, timeZone } : { receivedAt }
+}
+
 export interface SendOptions {
   contextAttachments?: ContextAttachment[]
   /** planning / executing 模式。 */
@@ -148,6 +172,12 @@ export interface SendOptions {
    * 默认发送引导消息；显式为 true 时等待当前运行结束（等待回答时发送仍作答）。
    */
   queueWhenRunning?: boolean
+  /** 输入来源类别（默认 user）。 */
+  inputKind?: InputKind
+  /** 首次接收时间（ISO-8601 带时区偏移）。 */
+  receivedAt?: string
+  /** 客户端或事件来源 IANA 时区。 */
+  timeZone?: string
 }
 
 /** Durable text input with message-scoped application data. Persist this JSON value before calling sendPrepared. */
@@ -168,6 +198,9 @@ export interface PreparedSendOptions {
   model?: string
   thinkingOverride?: boolean
   reasoningLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+  inputKind?: InputKind
+  receivedAt?: string
+  timeZone?: string
 }
 
 export interface DeliveryReceipt {
@@ -360,6 +393,9 @@ export class AgentSession {
   private pendingReplayAttachments: ContextAttachment[] | undefined
   private pendingReplayRefs: import("../schemas/plugin-refs").MessageRef[] | undefined
   private pendingReplayTopicAssetRefs: TopicAssetRef[] | undefined
+  private pendingReplayInputKind: InputKind | undefined
+  private pendingReplayReceivedAt: string | undefined
+  private pendingReplayTimeZone: string | undefined
   private recentChatEndAt = 0
   private lastDeliveredSystemError: { message: string; code?: string; generation: number } | null =
     null
@@ -703,7 +739,7 @@ export class AgentSession {
   /** Prepare a durable text input without sending any network request. */
   prepareSend(content: string, options: PreparedSendOptions = {}): PreparedSend {
     if (!content.trim()) throw new Error("消息不能为空")
-    if (Object.keys(options).some(key => !["mode", "model", "thinkingOverride", "reasoningLevel", "contextAttachments", "queueWhenRunning", "headless"].includes(key))) {
+    if (Object.keys(options).some(key => !["mode", "model", "thinkingOverride", "reasoningLevel", "contextAttachments", "queueWhenRunning", "headless", "inputKind", "receivedAt", "timeZone"].includes(key))) {
       throw new Error("可靠文本发送不支持这些参数，请使用 send()")
     }
     const snapshot = JSON.parse(JSON.stringify(options)) as PreparedSendOptions
@@ -724,6 +760,9 @@ export class AgentSession {
           ...(request.options.queueWhenRunning !== undefined ? { queue_when_running: request.options.queueWhenRunning } : {}),
           thinking_override: request.options.thinkingOverride, reasoning_level: request.options.reasoningLevel,
           ...(request.options.contextAttachments ? { context_attachments: request.options.contextAttachments } : {}),
+          ...(request.options.inputKind !== undefined ? { input_kind: request.options.inputKind } : {}),
+          ...(request.options.receivedAt !== undefined ? { received_at: request.options.receivedAt } : {}),
+          ...(request.options.timeZone !== undefined ? { time_zone: request.options.timeZone } : {}),
         },
       }, QUEUE_ACK_TIMEOUT_MS)
       const result = parseQueueAck(response, this.sessionId)
@@ -793,7 +832,7 @@ export class AgentSession {
    * ack 超时或传输失败时结果未知：用**同一个** `client_request_id` 重试一次，
    * 服务端按 `(session_id, client_request_id)` 幂等，不会制造第二条。
    */
-  async queueMessage(content: string): Promise<QueueOperationResult> {
+  async queueMessage(content: string, options?: QueueMessageOptions): Promise<QueueOperationResult> {
     const text = content.trim()
     if (!text) {
       return { ok: false, conflict: false, snapshot: null, message: "消息不能为空" }
@@ -802,6 +841,9 @@ export class AgentSession {
       session_id: this.sessionId,
       message: text,
       client_request_id: createClientRequestId(),
+      ...(options?.inputKind !== undefined ? { input_kind: options.inputKind } : {}),
+      ...(options?.receivedAt !== undefined ? { received_at: options.receivedAt } : {}),
+      ...(options?.timeZone !== undefined ? { time_zone: options.timeZone } : {}),
     }
     try {
       return await this.requestQueueAck("chat:append", payload)
@@ -993,6 +1035,9 @@ export class AgentSession {
       this.pendingReplayAttachments = contextAttachments
       this.pendingReplayRefs = options.refs
       this.pendingReplayTopicAssetRefs = options.topicAssetRefs
+      this.pendingReplayInputKind = options.inputKind
+      this.pendingReplayReceivedAt = options.receivedAt
+      this.pendingReplayTimeZone = options.timeZone
     }
     this.pendingChatRequestId = clientRequestId
     const payload = {
@@ -1011,6 +1056,9 @@ export class AgentSession {
       refs: options.refs,
       topic_asset_refs: options.topicAssetRefs,
       queue_when_running: options.queueWhenRunning === true,
+      ...(options.inputKind !== undefined ? { input_kind: options.inputKind } : {}),
+      ...(options.receivedAt !== undefined ? { received_at: options.receivedAt } : {}),
+      ...(options.timeZone !== undefined ? { time_zone: options.timeZone } : {}),
     }
     try {
       await this.ensureJoined()
@@ -1127,6 +1175,9 @@ export class AgentSession {
     this.pendingReplayAttachments = undefined
     this.pendingReplayRefs = undefined
     this.pendingReplayTopicAssetRefs = undefined
+    this.pendingReplayInputKind = undefined
+    this.pendingReplayReceivedAt = undefined
+    this.pendingReplayTimeZone = undefined
     this.update((current) => {
       const filtered = optimisticTurnId
         ? current.turns.filter((turn) => turn.turn_id !== optimisticTurnId)
@@ -1705,12 +1756,18 @@ export class AgentSession {
     const contextAttachments = this.pendingReplayAttachments
     const refs = this.pendingReplayRefs
     const topicAssetRefs = this.pendingReplayTopicAssetRefs
+    const inputKind = this.pendingReplayInputKind
+    const receivedAt = this.pendingReplayReceivedAt
+    const timeZone = this.pendingReplayTimeZone
     this.pendingReplayMessage = null
     this.pendingReplayMode = undefined
     this.pendingReplayRequestId = undefined
     this.pendingReplayAttachments = undefined
     this.pendingReplayRefs = undefined
     this.pendingReplayTopicAssetRefs = undefined
+    this.pendingReplayInputKind = undefined
+    this.pendingReplayReceivedAt = undefined
+    this.pendingReplayTimeZone = undefined
     const respond = (decision: "keep_replay" | "continue_replay") => {
       void this.runtime
         .emitWithAck(
@@ -1724,6 +1781,9 @@ export class AgentSession {
             refs,
             topic_asset_refs: topicAssetRefs,
             context_attachments: contextAttachments,
+            ...(inputKind !== undefined ? { input_kind: inputKind } : {}),
+            ...(receivedAt !== undefined ? { received_at: receivedAt } : {}),
+            ...(timeZone !== undefined ? { time_zone: timeZone } : {}),
           },
           30_000,
         )

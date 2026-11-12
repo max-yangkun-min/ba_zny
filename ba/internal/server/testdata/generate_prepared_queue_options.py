@@ -7,8 +7,13 @@ from blade_agent.server.socket_schemas import PreparedSendOptions
 base = {"id": "source", "label": "资料", "content": "你好 <quote>"}
 cases = {
     "empty": {},
-    "nullable_options": {"mode": None, "thinking_override": None, "model": None},
-    "options": {"mode": "executing", "thinking_override": False, "reasoning_level": "xhigh"},
+    "nullable_options": {"mode": None, "thinking_override": None, "model": None, "input_kind": None, "received_at": None, "time_zone": None},
+    "options": {
+        "mode": "executing", "thinking_override": False, "reasoning_level": "xhigh",
+        "input_kind": "external_event", "received_at": "2026-11-12T10:15:03+08:00", "time_zone": "Asia/Shanghai",
+    },
+    "invalid_input_kind": {"input_kind": "bot"},
+    "empty_received_at": {"received_at": ""},
     "empty_attachments": {"context_attachments": []},
     "context": {"context_attachments": [{**base, "data": {"rate": 1e-7, "amount": 9007199254740993, "nested": None}}]},
     "file_reference": {"context_attachments": [{**base, "files": [{"name": "财务.xlsx", "session_id": "s1", "path": "/reports/a.xlsx"}]}]},

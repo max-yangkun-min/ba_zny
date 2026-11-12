@@ -18,7 +18,10 @@ func (c *Client) capabilities(ctx context.Context, lookup Lookup) CapabilitySnap
 	}
 	return snapshot
 }
-func (c *Client) capabilityAtom(ctx context.Context, lookup Lookup) Atom {
+func (c *Client) capabilityAtom(ctx context.Context, lookup Lookup, disabled ...string) Atom {
+	if isToolDisabled(disabled, "bash:Bash", "Bash") && isLazyRuntimeDisabled(disabled) {
+		return Atom{Name: "platform_capabilities", Order: 55, Status: "absent", UpdateFormat: "diff", InjectionPolicy: "refresh"}
+	}
 	snapshot := c.capabilities(ctx, lookup)
 	content := "平台浏览器、图片与视频生成资格暂时无法确认。不要假定已开通；普通命令和文件仍可使用。"
 	if snapshot.Status == "known" {

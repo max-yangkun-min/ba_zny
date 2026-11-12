@@ -16,16 +16,15 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 )
 
-const snapshotPrefix = "Current context snapshot. This snapshot supersedes earlier snapshots with the same context key."
-const diffPrefix = "The following is a context delta for the same context key. Apply additions and removals to the previous value; unchanged items remain valid. If no +/- markers are present, this is a complete baseline: reconcile the key set exactly, including removing keys not listed."
-const removedTemplate = "This context (%s / %s) has been removed. Earlier snapshots with the same context key no longer apply."
+const maxConsecutiveChanges = 8
 
-var reasonLines = map[string]string{
-	"initial":    "this context key is provided for the first time",
-	"changed":    "the previous snapshot for this context key no longer applies",
-	"rehydrated": "the previous snapshot is no longer in the visible history",
-	"restored":   "the source was explicitly removed earlier and is provided again",
-}
+var xmlAttrEscaper = strings.NewReplacer(
+	"&", "&amp;",
+	"<", "&lt;",
+	">", "&gt;",
+	"\"", "&quot;",
+	"'", "&#x27;",
+)
 
 type visible struct {
 	entry  sessions.Entry
@@ -39,8 +38,11 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 	current := map[string]visible{}
 	identities := map[string]bool{}
 	usable := map[string]string{}
+	consecutiveChanges := map[string]int{}
 	retaining := map[string]bool{}
 	baselines := map[string]visible{}
+	rawLatestByName := map[string]visible{}
+	rawLatestByIdentity := map[string]visible{}
 	latest := map[string]visible{}
 	latestPosition := map[string]int{}
 	requestPosition := map[string]int{}
@@ -70,11 +72,16 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 		if json.Unmarshal(entry.Extra["source"], &source) != nil {
 			continue
 		}
-		identities[identity(source)] = true
-		if applicationSources[identity(source)] {
-			var data map[string]any
-			if json.Unmarshal(entry.Extra["data"], &data) == nil {
-				name, _ := data["contribution_name"].(string)
+		sourceKey := identity(source)
+		identities[sourceKey] = true
+		var data map[string]any
+		if json.Unmarshal(entry.Extra["data"], &data) == nil {
+			rawLatestByIdentity[sourceKey] = visible{entry, source, data}
+			name, _ := data["contribution_name"].(string)
+			if name != "" {
+				rawLatestByName[name] = visible{entry, source, data}
+			}
+			if applicationSources[sourceKey] {
 				latest[name] = visible{entry, source, data}
 				latestPosition[name] = position
 				if requestID := applicationRequest(source); requestID != "" {
@@ -83,14 +90,8 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 					}
 				}
 			}
-		}
-		if len(retaining) > 0 {
-			var data map[string]any
-			if json.Unmarshal(entry.Extra["data"], &data) == nil {
-				name, _ := data["contribution_name"].(string)
-				if retaining[name] {
-					baselines[name] = visible{entry, source, data}
-				}
+			if retaining[name] {
+				baselines[name] = visible{entry, source, data}
 			}
 		}
 	}
@@ -105,8 +106,14 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 		key := identity(source)
 		if data["action"] == "removed" || (data["update_format"] == "diff" && data["baseline_revision"] != usable[key]) {
 			delete(usable, key)
+			delete(consecutiveChanges, key)
 		} else if revision, ok := data["revision"].(string); ok {
 			usable[key] = revision
+			if data["update_format"] == "diff" {
+				consecutiveChanges[key]++
+			} else {
+				consecutiveChanges[key] = 0
+			}
 		}
 		if name, _ := data["contribution_name"].(string); name != "" {
 			current[name] = visible{entry, source, data}
@@ -165,7 +172,15 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 			if hasPrior {
 				continue
 			}
+			if raw, ok := rawLatestByName[atom.Name]; ok && raw.data["action"] == "removed" {
+				continue
+			}
 			value = atom.RetainedValue
+			if value != nil {
+				if raw, ok := rawLatestByIdentity[identity(value.Source)]; ok && raw.data["action"] == "removed" {
+					continue
+				}
+			}
 			if value == nil && atom.UnavailableRetention == "baseline" {
 				baseline := baselines[atom.Name]
 				if baseline.data["action"] != "removed" && baseline.data["full_content"] != nil {
@@ -180,10 +195,13 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 			}
 			source := prior.source
 			display := prior.data["display"]
-			if application {
-				source, display = atom.Value.Source, atom.Value.Display
+			if application && atom.Value != nil {
+				source = atom.Value.Source
+				if len(atom.Value.Display) > 0 {
+					display = atom.Value.Display
+				}
 			}
-			content := fmt.Sprintf(removedTemplate, source["kind"], source["key"])
+			content := formatRemoved(source, display)
 			revision, err := Revision(source, content)
 			if err != nil {
 				return nil, err
@@ -194,23 +212,26 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 			}
 			records = append(records, record)
 			current[atom.Name] = visible{record, source, map[string]any{"action": "removed", "revision": revision}}
+			delete(usable, identity(source))
+			delete(consecutiveChanges, identity(source))
 			continue
 		}
 		if value == nil {
 			continue
 		}
 		source := value.Source
+		sourceKey := identity(source)
 		revision, err := Revision(source, value.Content)
 		if err != nil {
 			return nil, err
 		}
-		sameIdentity := hasPrior && identity(prior.source) == identity(source)
+		sameIdentity := hasPrior && identity(prior.source) == sourceKey
 		if hasPrior && prior.data["action"] != "removed" && sameIdentity {
-			if (prior.data["revision"] == revision && usable[identity(source)] == revision) || atom.InjectionPolicy == "once" {
+			if (prior.data["revision"] == revision && usable[sourceKey] == revision) || atom.InjectionPolicy == "once" {
 				continue
 			}
 		}
-		if !hasPrior && atom.InjectionPolicy == "once" && published[identity(source)] {
+		if !hasPrior && atom.InjectionPolicy == "once" && published[sourceKey] {
 			continue
 		}
 		reason := "initial"
@@ -220,24 +241,32 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 			} else {
 				reason = "changed"
 			}
-		} else if identities[identity(source)] {
+		} else if identities[sourceKey] {
 			reason = "rehydrated"
 		}
 		format := "snapshot"
 		baseline := ""
-		content := publishedContent(value.Content, reason, false)
-		if atom.UpdateFormat == "diff" && hasPrior && sameIdentity && usable[identity(source)] == prior.data["revision"] {
+		content := formatSnapshot(source, value.Display, value.Content)
+		if atom.UpdateFormat == "diff" &&
+			hasPrior &&
+			sameIdentity &&
+			usable[sourceKey] == prior.data["revision"] &&
+			consecutiveChanges[sourceKey] < maxConsecutiveChanges {
 			oldText, oldOK := prior.data["full_content"].(string)
 			newText, newOK := value.Content.(string)
 			if oldOK && newOK {
-				patch, diffErr := unifiedDiff(oldText, newText, source, fmt.Sprint(prior.data["revision"]), revision)
+				patch, diffErr := compactDiff(oldText, newText)
 				if diffErr != nil {
 					return nil, diffErr
 				}
 				if patch != "" {
-					format = "diff"
-					baseline = fmt.Sprint(prior.data["revision"])
-					content = publishedContent(patch, reason, true)
+					snapshotStr, _ := content.(string)
+					changeStr := formatChange(source, value.Display, patch)
+					if len(changeStr)*4 < len(snapshotStr)*3 {
+						format = "diff"
+						baseline = fmt.Sprint(prior.data["revision"])
+						content = changeStr
+					}
 				}
 			}
 		}
@@ -251,15 +280,58 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 		}
 		records = append(records, record)
 		current[atom.Name] = visible{record, source, map[string]any{"action": "published", "revision": revision, "full_content": value.Content, "update_format": format, "baseline_revision": baseline}}
-		identities[identity(source)] = true
-		usable[identity(source)] = revision
-		published[identity(source)] = true
+		identities[sourceKey] = true
+		usable[sourceKey] = revision
+		if format == "diff" {
+			consecutiveChanges[sourceKey]++
+		} else {
+			consecutiveChanges[sourceKey] = 0
+		}
+		published[sourceKey] = true
 	}
 	return records, nil
 }
 
 func identity(source map[string]any) string {
 	return fmt.Sprint(source["kind"]) + "\x00" + fmt.Sprint(source["key"])
+}
+
+func keyLabel(source map[string]any) string {
+	return fmt.Sprint(source["kind"]) + "/" + fmt.Sprint(source["key"])
+}
+
+func displayTitleAttr(display any) string {
+	displayMap, ok := display.(map[string]any)
+	if !ok {
+		return ""
+	}
+	title, ok := displayMap["title"].(string)
+	if !ok || title == "" {
+		return ""
+	}
+	return fmt.Sprintf(` title="%s"`, xmlAttrEscaper.Replace(title))
+}
+
+func formatSnapshot(source map[string]any, display any, value any) any {
+	openTag := fmt.Sprintf(`<context_snapshot key="%s"%s>`, xmlAttrEscaper.Replace(keyLabel(source)), displayTitleAttr(display))
+	const closeTag = "</context_snapshot>"
+	if parts, ok := value.([]any); ok {
+		out := make([]any, 0, len(parts)+2)
+		out = append(out, map[string]any{"type": "text", "text": openTag})
+		out = append(out, parts...)
+		out = append(out, map[string]any{"type": "text", "text": closeTag})
+		return out
+	}
+	return openTag + "\n" + fmt.Sprint(value) + "\n" + closeTag
+}
+
+func formatChange(source map[string]any, display any, patch string) string {
+	openTag := fmt.Sprintf(`<context_change key="%s"%s>`, xmlAttrEscaper.Replace(keyLabel(source)), displayTitleAttr(display))
+	return openTag + "\n" + patch + "\n</context_change>"
+}
+
+func formatRemoved(source map[string]any, display any) string {
+	return fmt.Sprintf(`<context_removed key="%s"%s />`, xmlAttrEscaper.Replace(keyLabel(source)), displayTitleAttr(display))
 }
 
 // Revision matches ContextProjector's sha256 over canonical source identity
@@ -281,18 +353,6 @@ func Revision(source map[string]any, content any) (string, error) {
 	return "sha256:" + hex.EncodeToString(hash[:]), nil
 }
 
-func publishedContent(value any, reason string, isDiff bool) any {
-	prefix := snapshotPrefix
-	if isDiff {
-		prefix = diffPrefix
-	}
-	prefix = "Refresh reason: " + reasonLines[reason] + ".\n" + prefix
-	if parts, ok := value.([]any); ok {
-		return append([]any{map[string]any{"type": "text", "text": prefix}}, parts...)
-	}
-	return prefix + "\n\n" + fmt.Sprint(value)
-}
-
 func newRecord(atom serverapi.Atom, source map[string]any, display any, action, reason, revision string, content any, oldID string, full any, format, baseline string) (sessions.Entry, error) {
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
@@ -310,10 +370,13 @@ func newRecord(atom serverapi.Atom, source map[string]any, display any, action, 
 			data["baseline_revision"] = baseline
 		}
 	}
-	message, err := json.Marshal(map[string]any{"role": "user", "content": content})
-	if err != nil {
+	var msgBuf bytes.Buffer
+	msgEnc := json.NewEncoder(&msgBuf)
+	msgEnc.SetEscapeHTML(false)
+	if err := msgEnc.Encode(map[string]any{"role": "user", "content": content}); err != nil {
 		return sessions.Entry{}, err
 	}
+	message := bytes.TrimSuffix(msgBuf.Bytes(), []byte{'\n'})
 	rawSource, err := json.Marshal(source)
 	if err != nil {
 		return sessions.Entry{}, err
@@ -326,12 +389,16 @@ func newRecord(atom serverapi.Atom, source map[string]any, display any, action, 
 		Extra: map[string]json.RawMessage{"source": rawSource, "data": rawData}}, nil
 }
 
-func unifiedDiff(previous, current string, source map[string]any, fromRevision, toRevision string) (string, error) {
+func compactDiff(previous, current string) (string, error) {
 	if previous == current {
 		return "", nil
 	}
+	normPrev := strings.ReplaceAll(previous, "\r\n", "\n")
+	normCurr := strings.ReplaceAll(current, "\r\n", "\n")
+	if !strings.Contains(normPrev, "\n") && !strings.Contains(normCurr, "\n") {
+		return "", nil
+	}
 	lines := func(value string) []string {
-		value = strings.ReplaceAll(value, "\r\n", "\n")
 		value = strings.TrimSuffix(value, "\n")
 		if value == "" {
 			return nil
@@ -342,15 +409,28 @@ func unifiedDiff(previous, current string, source map[string]any, fromRevision, 
 		}
 		return parts
 	}
-	label := fmt.Sprint(source["kind"]) + "/" + fmt.Sprint(source["key"])
-	if len(fromRevision) > 19 {
-		fromRevision = fromRevision[:19]
+	patch, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
+		A:        lines(normPrev),
+		B:        lines(normCurr),
+		FromFile: "a",
+		ToFile:   "b",
+		Context:  1,
+	})
+	if err != nil {
+		return "", err
 	}
-	if len(toRevision) > 19 {
-		toRevision = toRevision[:19]
+	trimmed := strings.TrimSuffix(patch, "\n")
+	if trimmed == "" {
+		return "", nil
 	}
-	patch, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{A: lines(previous), B: lines(current), FromFile: label + "@" + fromRevision, ToFile: label + "@" + toRevision, Context: 2})
-	return strings.TrimSuffix(patch, "\n"), err
+	rawLines := strings.Split(trimmed, "\n")
+	if len(rawLines) > 2 && strings.HasPrefix(rawLines[0], "--- ") && strings.HasPrefix(rawLines[1], "+++ ") {
+		rawLines = rawLines[2:]
+	}
+	if len(rawLines) == 0 {
+		return "", nil
+	}
+	return strings.Join(rawLines, "\n"), nil
 }
 
 // Application input identity is metadata, excluded from the content revision.

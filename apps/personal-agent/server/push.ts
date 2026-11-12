@@ -75,7 +75,7 @@ const event = z.object({
   account_id: z.string().max(200).default('push'),
   platform: z.string().max(50).default('push'),
   chat_id: z.string().max(200).default('push'),
-  chat_type: z.enum(['p2p', 'group', 'unknown']).default('p2p'),
+  chat_type: z.enum(['p2p', 'group', 'unknown']).default('unknown'),
   sender_id: z.string().max(200).default(''),
   sender_name: z.string().min(1).max(200).regex(/^[^\p{Cc}]+$/u).optional().describe('发信人显示名称，可选；用户规则按人名匹配时使用'),
   chat_name: z.string().min(1).max(200).regex(/^[^\p{Cc}]+$/u).optional().describe('群名称，可选'),

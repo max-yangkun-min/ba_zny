@@ -117,7 +117,12 @@ async def heal_browser(
     return outcome._asdict()
 
 
-_RUN_INPUT_FIELDS = {"message", "display_message", "client_request_id", "branch_tip", "start_reason", "context_attachments", "refs", "plugin_context", "topic_asset_refs", "mode_override", "whatif", "command_id", "pack_event"}
+_RUN_INPUT_FIELDS = {
+    "message", "display_message", "client_request_id", "branch_tip", "start_reason",
+    "input_kind", "received_at", "time_zone",
+    "context_attachments", "refs", "plugin_context", "topic_asset_refs",
+    "mode_override", "whatif", "command_id", "pack_event",
+}
 
 
 def _branch_run_spec(entries: list[dict[str, Any]], branch_tip: str | None) -> dict[str, Any]:
@@ -261,6 +266,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         inject_submit_result_tool(tool_registry, input.output_schema)
     solution = engine.get_session_solution(lookup.session_id)
     tool_specs = tool_registry.list_tools()
+    session_disabled = tuple(getattr(session, "disable_tools", ()) or ())
     prompt = runtime_services._build_prompt(
         message=message, solution=solution,
         session_id=lookup.session_id,
@@ -269,6 +275,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         session_dir=runtime_services._workspace_context(lookup.session_id).host_path,
         tools=tool_specs,
         registry_allowed=solution.skill_tools_enabled if solution else True,
+        disable_tools=session_disabled,
         headless=input.headless,
         output_schema=input.output_schema,
         builtin_skills=runtime_services._builtin_skills,
@@ -336,6 +343,9 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
                        else manager.history_store(lookup.session_id).active_branch),
         "start_reason": input.start_reason,
         "client_request_id": input.client_request_id,
+        "input_kind": input.input_kind,
+        "received_at": input.received_at,
+        "time_zone": input.time_zone,
         "display_message": (input.display_message if input.display_message is not None
                             else stored.get("content") if stored else message),
         "model_override": input.model_override,
@@ -579,6 +589,7 @@ async def _assemble_context(
         user_id=lookup.user_id,
         loop_name=loop_name,
         start_reason=start_reason,
+        input_kind=input.input_kind if input else None,
         branch_tip=branch_tip,
         user_message=message,
         user_query=user_query(message),
@@ -687,6 +698,7 @@ async def get_child_spec(
                          else Path(meta.md_path))
             skill_layer = f"<skill-context>\n{body_path.read_text(encoding='utf-8')}\n</skill-context>"
             active_skill_id, aliases = meta.skill_id, meta.aliases()
+        session_disabled = tuple(getattr(session, "disable_tools", ()) or ())
         prompt = runtime_services._build_prompt(
             message=lookup.prompt, solution=solution,
             session_id=lookup.session_id,
@@ -695,6 +707,7 @@ async def get_child_spec(
             session_dir=runtime_services._workspace_context(lookup.session_id).host_path,
             tools=tool_specs,
             registry_allowed=solution.skill_tools_enabled if solution else True,
+            disable_tools=session_disabled,
             child_agent=True,
             loop_name=lookup.loop_name,
             child_skill_layer=skill_layer,
@@ -702,7 +715,7 @@ async def get_child_spec(
             active_skill_aliases=aliases,
             builtin_skills=runtime_services._builtin_skills,
         )
-        return prompt, tools, tool_names, list(getattr(session, "disable_tools", ()) or ())
+        return prompt, tools, tool_names, list(session_disabled)
 
     with runner_read_scope():
         prompt, tools, tool_names, disabled = await asyncio.to_thread(build)
@@ -793,6 +806,7 @@ def _read_render_system_sections(lookup: SystemSectionsRequest, engine: Any) -> 
         session_dir=runtime_services._workspace_context(lookup.session_id).host_path,
         tools=[ToolSpec(**item) for item in lookup.tool_specs],
         registry_allowed=solution.skill_tools_enabled if solution else True,
+        disable_tools=tuple(getattr(session, "disable_tools", ()) or ()),
         headless=lookup.headless, output_schema=lookup.output_schema,
         builtin_skills=runtime_services._builtin_skills,
     )

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
@@ -34,12 +35,21 @@ func SubmitRunnerAnswer(ctx context.Context, workspace string, queue runner.Redi
 	return prepared.RunID, err
 }
 
+// AnswerReceptionMeta carries the frozen client/server reception timestamp and
+// timezone to persist alongside a durable ask_user_answer record.
+type AnswerReceptionMeta struct {
+	ReceivedAt string
+	TimeZone   string
+}
+
 // PreparedRunnerAnswer is the immutable receipt of the answer append. The
 // follow-up submission must not reuse the client's pre-answer branch tip.
 type PreparedRunnerAnswer struct {
 	RunID           string `json:"run_id"`
 	BranchTip       string `json:"branch_tip"`
 	AdmissionLogSeq uint64 `json:"admission_log_seq"`
+	ReceivedAt      string `json:"received_at,omitempty"`
+	TimeZone        string `json:"time_zone,omitempty"`
 }
 
 // PrepareRunnerAnswer owns the durable append only. The Python facade then
@@ -47,6 +57,10 @@ type PreparedRunnerAnswer struct {
 // encrypted runtime secrets using this run ID. Only interactive answers opt in
 // to startup delivery; owned answers retain their business cancellation policy.
 func PrepareRunnerAnswer(ctx context.Context, workspace string, queue runner.Redis, sessionID, userID, toolCallID string, answer map[string]any, requestedRunID string, resumeOnRestart *bool) (PreparedRunnerAnswer, error) {
+	return PrepareRunnerAnswerWithMeta(ctx, workspace, queue, sessionID, userID, toolCallID, answer, requestedRunID, resumeOnRestart, AnswerReceptionMeta{})
+}
+
+func PrepareRunnerAnswerWithMeta(ctx context.Context, workspace string, queue runner.Redis, sessionID, userID, toolCallID string, answer map[string]any, requestedRunID string, resumeOnRestart *bool, meta AnswerReceptionMeta) (PreparedRunnerAnswer, error) {
 	if sessionID == "" || userID == "" || toolCallID == "" {
 		return PreparedRunnerAnswer{}, errors.New("answer identifiers are required")
 	}
@@ -63,7 +77,7 @@ func PrepareRunnerAnswer(ctx context.Context, workspace string, queue runner.Red
 		return PreparedRunnerAnswer{}, err
 	}
 	entries := sessions.AnswerBranchEntries(history)
-	var runID, answerTip string
+	var runID, answerTip, savedReceivedAt, savedTimeZone string
 	var answerLogSeq uint64
 	for i := len(entries) - 1; i >= 0; i-- {
 		entry := entries[i]
@@ -76,6 +90,8 @@ func PrepareRunnerAnswer(ctx context.Context, workspace string, queue runner.Red
 			var savedRunID string
 			_ = json.Unmarshal(entry.Extra["run_id"], &savedRunID)
 			if savedRunID != "" {
+				_ = json.Unmarshal(entry.Extra["received_at"], &savedReceivedAt)
+				_ = json.Unmarshal(entry.Extra["time_zone"], &savedTimeZone)
 				runID, answerTip, answerLogSeq = savedRunID, entry.ID, entry.LogSeq
 				break
 			}
@@ -83,7 +99,10 @@ func PrepareRunnerAnswer(ctx context.Context, workspace string, queue runner.Red
 	}
 	if runID != "" && hasRunStartOnBranch(history, runID, entries) {
 		writer.Close()
-		return PreparedRunnerAnswer{runID, answerTip, answerLogSeq}, nil
+		return PreparedRunnerAnswer{
+			RunID: runID, BranchTip: answerTip, AdmissionLogSeq: answerLogSeq,
+			ReceivedAt: savedReceivedAt, TimeZone: savedTimeZone,
+		}, nil
 	}
 	if runID == "" {
 		var pending *sessions.PendingQuestion
@@ -127,9 +146,17 @@ func PrepareRunnerAnswer(ctx context.Context, workspace string, queue runner.Red
 				break
 			}
 		}
+		savedReceivedAt = strings.TrimSpace(meta.ReceivedAt)
+		savedTimeZone = strings.TrimSpace(meta.TimeZone)
 		extra := map[string]json.RawMessage{"data": data, "run_id": mustJSON(runID)}
 		if resumeOnRestart != nil {
 			extra["resume_on_restart"], _ = json.Marshal(*resumeOnRestart)
+		}
+		if savedReceivedAt != "" {
+			extra["received_at"] = mustJSON(savedReceivedAt)
+		}
+		if savedTimeZone != "" {
+			extra["time_zone"] = mustJSON(savedTimeZone)
 		}
 		written, err := writer.Append(ctx, sessions.Entry{Kind: "ask_user_answer", ID: answerID,
 			ParentID: parent, LoopName: pending.LoopName, Extra: extra})
@@ -142,7 +169,10 @@ func PrepareRunnerAnswer(ctx context.Context, workspace string, queue runner.Red
 	if err := writer.Close(); err != nil {
 		return PreparedRunnerAnswer{}, err
 	}
-	return PreparedRunnerAnswer{runID, answerTip, answerLogSeq}, nil
+	return PreparedRunnerAnswer{
+		RunID: runID, BranchTip: answerTip, AdmissionLogSeq: answerLogSeq,
+		ReceivedAt: savedReceivedAt, TimeZone: savedTimeZone,
+	}, nil
 }
 
 func answerRunID(toolCallID, answerID string) string {
@@ -219,9 +249,15 @@ func RecoverRunnerAnswer(ctx context.Context, workspace string, queue runner.Red
 		}
 		text, _ := answer["answer"].(string)
 		message, _ := json.Marshal(text)
+		var receivedAt, timeZone string
+		_ = json.Unmarshal(entry.Extra["received_at"], &receivedAt)
+		_ = json.Unmarshal(entry.Extra["time_zone"], &timeZone)
 		if _, err := queue.SubmitRun(ctx, runner.RunRequest{SessionID: sessionID, UserID: userID, RunID: runID,
 			ExpectedAdmissionLogSeq: &entry.LogSeq,
-			Kind:                    "start", Input: &runner.ChatInput{Message: message, BranchTip: entry.ID, StartReason: "ask-user-resume"}}); err != nil {
+			Kind: "start", Input: &runner.ChatInput{
+				Message: message, BranchTip: entry.ID, StartReason: "ask-user-resume",
+				ReceivedAt: receivedAt, TimeZone: timeZone,
+			}}); err != nil {
 			return count, err
 		}
 		count++

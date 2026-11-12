@@ -37,11 +37,12 @@ type Writer interface {
 }
 
 type item struct {
-	entry   sessions.Entry
-	message map[string]any
+	entry      sessions.Entry
+	message    map[string]any
+	superseded bool
 }
 
-const summarySystem = `你是一个对话上下文压缩助手。阅读完整对话并写交接文档式的结构化摘要，让下一位同事能继续当前任务。不要续写对话，也不要回答对话中的问题。`
+const summarySystem = `你是一个对话上下文压缩助手。阅读完整对话并写交接文档式的结构化摘要，让下一位同事能继续当前任务。不要续写对话，也不要回答对话中的问题。严格保留请求来源归属，明确区分会话主人本人提出的目标与指令，以及来自外部事件（<external_event>）、外部上下文（<external_context>）或第三方协作者的消息与请求，切勿将外部输入归属为主人本人的指令。`
 const summaryInstructions = `必须按以下格式输出：
 ## 用户目标
 ## 约束与偏好
@@ -52,7 +53,7 @@ const summaryInstructions = `必须按以下格式输出：
 ## 关键决策
 ## 下一步
 ## 关键上下文
-保留路径、函数名、错误消息、ID 和数字原文；聚合重复工具调用。`
+保留路径、函数名、错误消息、ID、数字原文与请求来源归属（区分主人本人要求与外部事件/协作者请求）；聚合重复工具调用。`
 
 type compactionEvent struct {
 	queue                             runner.Redis
@@ -148,12 +149,14 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	active := history.ActiveBranchEntries()
 	planned := sessions.FoldPlanningEntries(active)
 	archivedReplacements := make(map[string]string)
+	supersededContexts := make(map[string]bool)
 	for _, entry := range planned {
 		if entry.Kind != "tool_result_archive" && entry.Kind != "compaction" {
 			continue
 		}
 		var data struct {
-			Calls []archivedCall `json:"archived_tool_calls"`
+			Calls      []archivedCall `json:"archived_tool_calls"`
+			Superseded []string       `json:"superseded_context_entry_ids"`
 		}
 		if json.Unmarshal(entry.Extra["data"], &data) != nil {
 			continue
@@ -161,11 +164,19 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		for _, call := range data.Calls {
 			archivedReplacements[call.EntryID] = call.ReplacementContent
 		}
+		for _, cid := range data.Superseded {
+			if cid != "" {
+				supersededContexts[cid] = true
+			}
+		}
 	}
 	visible := sessions.ReplaceContextSnapshots(sessions.FoldCompactionEntries(planned))
 	conversation := make([]item, 0)
 	for _, entry := range visible {
 		if entry.LoopName != "" && entry.LoopName != "root" {
+			continue
+		}
+		if entry.Kind == "context" && entry.ID != "" && supersededContexts[entry.ID] {
 			continue
 		}
 		if entry.Kind == "ask_user_answer" || entry.Kind == "tool_result" {
@@ -255,7 +266,7 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 			archive.discard()
 		}
 	}()
-	if len(archive.calls) > 0 && countTokens(rewritten) <= historyThreshold && (trigger != "manual" || before > threshold) {
+	if (len(archive.calls) > 0 || len(archive.supersededContextIDs) > 0) && before > threshold && countTokens(rewritten) <= historyThreshold {
 		events.startEvent(ctx, before)
 		tip, err := commitInlineArchive(ctx, branchTip, id, trigger, startedAt, started,
 			before, countTokens(rewritten)+fixedTokens, archive, writer, failureStatePath(workspace, sessionID))
@@ -270,6 +281,9 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	if keep == 0 {
 		for i := len(conversation) - 1; i > 0; i-- {
 			if conversation[i].entry.Kind == "message" && conversation[i].message["role"] == "user" {
+				for i > 1 && conversation[i-1].entry.Kind == "context" {
+					i--
+				}
 				keep = i
 				break
 			}
@@ -352,56 +366,86 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	if err != nil {
 		return summaryFailed(err)
 	}
+	var conversationSuffix string
 	for _, file := range archive.files {
 		if file.ToolName == "conversation" {
-			summary += "\n对话原文: " + file.RelativePath
+			conversationSuffix += "\n对话原文: " + file.RelativePath
 		}
 	}
+	cutBaselines := estimateCutBaselines(planned, startID, endID, id, conversation[keep:])
+	buildPostAfter := func(candidateSummary string) int {
+		summaryText := "<compaction-summary>\n" + candidateSummary + conversationSuffix + "\n</compaction-summary>"
+		postHistory := make([]item, 0, 1+len(cutBaselines)+len(rewritten[keep:]))
+		postHistory = append(postHistory, item{message: map[string]any{"role": "user", "content": summaryText}})
+		postHistory = append(postHistory, cutBaselines...)
+		for _, tailItem := range rewritten[keep:] {
+			if !tailItem.superseded {
+				postHistory = append(postHistory, tailItem)
+			}
+		}
+		rawMsgs := make([]any, 0, len(postHistory))
+		for _, it := range postHistory {
+			rawMsgs = append(rawMsgs, it.message)
+		}
+		if normalized, normErr := llm.NormalizeMessages(rawMsgs, llm.MessageOptions{}); normErr == nil && len(normalized) > 0 {
+			normItems := make([]item, 0, len(normalized))
+			for _, msg := range normalized {
+				if m, ok := msg.(map[string]any); ok {
+					normItems = append(normItems, item{message: m})
+				}
+			}
+			if len(normItems) > 0 {
+				return countTokens(normItems) + fixedTokens
+			}
+		}
+		return countTokens(postHistory) + fixedTokens
+	}
+	after := buildPostAfter(summary)
+	availableBudget := window - outputTokens
+	if availableBudget > fixedTokens && after > availableBudget && len([]rune(summary)) > 512 {
+		shortenReq := request
+		for attempt := 0; attempt < 2 && after > availableBudget && len([]rune(summary)) > 512; attempt++ {
+			shortenLimit := max(256, min(2048, len([]rune(summary))/(3*(attempt+1))))
+			shortenReq.MaxTokens = &shortenLimit
+			shortened, shortenErr := summarize(ctx, model, shortenReq, summary,
+				summaryInstructions+"\n进一步缩短，保留用户目标、请求来源归属（主人本人 vs 外部事件/协作者）、限制、已完成证据与下一步。", window, 0)
+			if shortenErr != nil || strings.TrimSpace(shortened) == "" {
+				break
+			}
+			summary = shortened
+			after = buildPostAfter(summary)
+		}
+	}
+	summary += conversationSuffix
 	content := "<compaction-summary>\n" + summary + "\n</compaction-summary>"
-	postHistory := append([]item{{message: map[string]any{"role": "user", "content": content}}}, rewritten[keep:]...)
-	seenContexts := make(map[string]bool)
-	for _, entry := range conversation[keep:] {
-		if entry.entry.Kind != "context" {
-			continue
-		}
-		var data map[string]any
-		_ = json.Unmarshal(entry.entry.Extra["data"], &data)
-		if name, _ := data["contribution_name"].(string); name != "" {
-			seenContexts[name] = true
-		}
-	}
-	for index := keep - 1; index >= 0; index-- {
-		entry := conversation[index]
-		if entry.entry.Kind != "context" {
-			continue
-		}
-		var data map[string]any
-		_ = json.Unmarshal(entry.entry.Extra["data"], &data)
-		name, _ := data["contribution_name"].(string)
-		if name == "" || seenContexts[name] {
-			continue
-		}
-		seenContexts[name] = true
-		if sessions.IsMessageContext(entry.entry) {
-			continue
-		}
-		if data["action"] == "published" {
-			postHistory = append(postHistory, entry)
-		}
-	}
-	after := countTokens(postHistory) + fixedTokens
 	saved := 0.0
 	if before > 0 {
 		saved = 1 - float64(after)/float64(before)
 	}
-	data, _ := json.Marshal(map[string]any{
+	keepIDs := map[string]bool{}
+	for _, tailItem := range conversation[keep:] {
+		if tailItem.entry.ID != "" {
+			keepIDs[tailItem.entry.ID] = true
+		}
+	}
+	var tailSuperseded []string
+	for _, cid := range archive.supersededContextIDs {
+		if keepIDs[cid] {
+			tailSuperseded = append(tailSuperseded, cid)
+		}
+	}
+	compactionMeta := map[string]any{
 		"compaction_id": id, "archive_dir": archive.display, "archived_files": archive.files,
 		"archived_count":      len(archive.calls),
 		"archived_tool_calls": archive.calls,
 		"summary_range":       map[string]string{"start_entry_id": startID, "end_entry_id": endID},
 		"tokens_before":       before, "tokens_after": after, "saved_ratio": saved,
 		"trigger": trigger, "started_at": startedAt, "duration_ms": time.Since(started).Milliseconds(),
-	})
+	}
+	if len(tailSuperseded) > 0 {
+		compactionMeta["superseded_context_entry_ids"] = tailSuperseded
+	}
+	data, _ := json.Marshal(compactionMeta)
 	message, _ := json.Marshal(map[string]any{"role": "user", "content": content})
 	record := sessions.Entry{Kind: "compaction", ID: "compact-" + id, ParentID: branchTip,
 		LoopName: "root", Message: message, Extra: map[string]json.RawMessage{"data": data}}
@@ -447,13 +491,24 @@ func commitInlineArchive(ctx context.Context, branchTip, id, trigger, startedAt 
 	if before > 0 {
 		saved = 1 - float64(after)/float64(before)
 	}
-	data, _ := json.Marshal(map[string]any{
+	inlineSummary := fmt.Sprintf("<compaction-summary>\n已折叠 %d 个历史工具结果。\n</compaction-summary>", len(archive.calls))
+	if len(archive.calls) > 0 && len(archive.supersededContextIDs) > 0 {
+		inlineSummary = fmt.Sprintf("<compaction-summary>\n已折叠 %d 个历史工具或附件结果、%d 条过期上下文记录。\n</compaction-summary>", len(archive.calls), len(archive.supersededContextIDs))
+	} else if len(archive.supersededContextIDs) > 0 {
+		inlineSummary = fmt.Sprintf("<compaction-summary>\n已折叠 %d 条过期上下文记录。\n</compaction-summary>", len(archive.supersededContextIDs))
+	}
+	inlinePayload := map[string]any{
 		"compaction_id": id, "archive_dir": archive.display, "archived_files": archive.files,
 		"archived_tool_calls": archive.calls, "tokens_before": before, "tokens_after": after,
 		"saved_ratio": saved, "trigger": trigger, "strategy": "tool_result_collapse", "archived_count": len(archive.calls),
-		"summary":    fmt.Sprintf("<compaction-summary>\n已折叠 %d 个历史工具结果。\n</compaction-summary>", len(archive.calls)),
+		"summary":    inlineSummary,
 		"started_at": startedAt, "duration_ms": time.Since(started).Milliseconds(),
-	})
+	}
+	if len(archive.supersededContextIDs) > 0 {
+		inlinePayload["superseded_context_entry_ids"] = archive.supersededContextIDs
+		inlinePayload["superseded_context_count"] = len(archive.supersededContextIDs)
+	}
+	data, _ := json.Marshal(inlinePayload)
 	record := sessions.Entry{Kind: "tool_result_archive", ID: "archive-" + id, ParentID: branchTip,
 		LoopName: "root", Extra: map[string]json.RawMessage{"data": data}}
 	written, err := writer.Append(ctx, record)
@@ -496,6 +551,39 @@ func tokensWithUsageBaseline(conversation []item, active []sessions.Entry, suppo
 	return roughTokensWithVision(conversation, supportsVision) + fixedTokens
 }
 
+func estimateCutBaselines(planned []sessions.Entry, startID, endID, compactionID string, suffix []item) []item {
+	startIdx, endIdx := -1, -1
+	for i, entry := range planned {
+		if entry.ID == startID {
+			startIdx = i
+		}
+		if entry.ID == endID {
+			endIdx = i
+		}
+	}
+	if startIdx < 0 || endIdx < startIdx {
+		return nil
+	}
+	suffixIdentities := map[string]bool{}
+	for _, tailItem := range suffix {
+		if tailItem.entry.Kind != "context" || sessions.IsMessageContext(tailItem.entry) {
+			continue
+		}
+		var source map[string]any
+		_ = json.Unmarshal(tailItem.entry.Extra["source"], &source)
+		suffixIdentities[fmt.Sprint(source["kind"])+"\x00"+fmt.Sprint(source["key"])] = true
+	}
+	synthesized, _ := sessions.SynthesizeCompactionBaselines(planned, startIdx, endIdx, sessions.Entry{ID: "compact-" + compactionID}, suffixIdentities)
+	out := make([]item, 0, len(synthesized))
+	for _, entry := range synthesized {
+		var msg map[string]any
+		if json.Unmarshal(entry.Message, &msg) == nil {
+			out = append(out, item{entry: entry, message: msg})
+		}
+	}
+	return out
+}
+
 func roughTokensWithVision(entries []item, supportsVision bool) int {
 	if len(entries) == 0 {
 		return 0
@@ -503,6 +591,9 @@ func roughTokensWithVision(entries []item, supportsVision bool) int {
 	messages := make([]map[string]any, 0, len(entries))
 	imageTokens := 0
 	for _, entry := range entries {
+		if entry.superseded {
+			continue
+		}
 		visible := make(map[string]any)
 		for key, value := range entry.message {
 			if !strings.HasPrefix(key, "_") {
@@ -689,6 +780,20 @@ func serializeConversation(entries []item) string {
 				name = "tool"
 			}
 			lines = append(lines, "[tool:"+name+"]")
+		} else if role == "user" {
+			var inputKind string
+			_ = json.Unmarshal(entry.entry.Extra["input_kind"], &inputKind)
+			if inputKind == "" && len(entry.entry.Extra["data"]) > 0 {
+				var d map[string]any
+				if json.Unmarshal(entry.entry.Extra["data"], &d) == nil {
+					inputKind, _ = d["input_kind"].(string)
+				}
+			}
+			if inputKind == "external_event" {
+				lines = append(lines, "[user (external_event)]")
+			} else {
+				lines = append(lines, "[user]")
+			}
 		} else {
 			lines = append(lines, "["+role+"]")
 		}

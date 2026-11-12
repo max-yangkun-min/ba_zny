@@ -92,6 +92,7 @@ func (q queueBusiness) supplementPayload(ctx context.Context, item chatqueue.Ite
 		return nil, errors.New("这条渠道消息需要在下一轮单独处理，不能立即补充")
 	}
 	values := map[string]any{"run_id": *item.RunID, "message": item.Content}
+	meta, _ := readQueueInputMeta(q.workspace, item.SessionID, item.ID)
 	if item.RequestID != nil {
 		values["client_request_id"] = *item.RequestID
 		receipt, err := q.store.Prepared(ctx, item.SessionID, *item.RequestID)
@@ -99,6 +100,9 @@ func (q queueBusiness) supplementPayload(ctx context.Context, item chatqueue.Ite
 			return nil, err
 		}
 		var options struct {
+			InputKind   string          `json:"input_kind"`
+			ReceivedAt  string          `json:"received_at"`
+			TimeZone    string          `json:"time_zone"`
 			Attachments json.RawMessage `json:"context_attachments"`
 		}
 		if len(receipt.Options) > 0 {
@@ -106,9 +110,30 @@ func (q queueBusiness) supplementPayload(ctx context.Context, item chatqueue.Ite
 				return nil, err
 			}
 		}
+		if options.InputKind != "" {
+			meta.InputKind = options.InputKind
+		}
+		if options.ReceivedAt != "" {
+			meta.ReceivedAt = options.ReceivedAt
+		}
+		if options.TimeZone != "" {
+			meta.TimeZone = options.TimeZone
+		}
 		if len(options.Attachments) > 0 {
 			values["context_attachments"] = options.Attachments
 		}
+	}
+	if meta.ReceivedAt == "" && item.CreatedAt != "" {
+		meta.ReceivedAt = item.CreatedAt
+	}
+	if meta.InputKind != "" {
+		values["input_kind"] = meta.InputKind
+	}
+	if meta.ReceivedAt != "" {
+		values["received_at"] = meta.ReceivedAt
+	}
+	if meta.TimeZone != "" {
+		values["time_zone"] = meta.TimeZone
 	}
 	return json.Marshal(values)
 }

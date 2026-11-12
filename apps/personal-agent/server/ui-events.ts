@@ -2,11 +2,11 @@ import { ContextRegistry, type ContextBatch } from '@blade-hq/agent-context';
 import type { ContextAttachment } from '@blade-hq/agent-client';
 import type { Store, CommandRow } from './store.js';
 import { contextSummary, textPrefix } from './context-summary.js';
-import { formatInputTime, INPUT_TIME_CONTEXT_ID } from './input-time.js';
+import { formatInputTime, resolveInputTime } from './input-time.js';
 
 export const UI_EVENTS_CONTEXT_ID = 'pa:ui-events';
 type Event = { sequence: number; summary: string | null; goal_event: number | null; mod_operation: number | null; created_at: string };
-export type EnvironmentInput = { contextAttachments?: ContextAttachment[]; environmentBatch?: ContextBatch<number> };
+export type EnvironmentInput = { contextAttachments?: ContextAttachment[]; environmentBatch?: ContextBatch<number>; receivedAt?: string; timeZone?: string };
 
 // One timeline: goal and Mod facts stay in their existing domain records.
 // This index references them instead of maintaining a second copy of their facts.
@@ -84,8 +84,7 @@ export class UIEvents {
     // The query and summary happen synchronously in one SQLite snapshot before
     // collect yields. New records are left for the next durable input.
     const events = this.store.all<Event>('SELECT * FROM ui_events WHERE owner=? AND sequence>? ORDER BY sequence', command.owner, through);
-    const zone = attachments.find(item => item.id === INPUT_TIME_CONTEXT_ID)?.data?.timeZone;
-    const timeZone = typeof zone === 'string' ? zone : 'UTC';
+    const { timeZone } = resolveInputTime(payload as { receivedAt?: unknown; timeZone?: unknown; contextAttachments?: ContextAttachment[] }, command.created_at, 'UTC');
     const source = events.length ? { id: UI_EVENTS_CONTEXT_ID, label: '上次以来发生的事', updateFormat: 'snapshot' as const,
       content: contextSummary(['## 上次以来发生的事', ...events.map(event => `- ${formatInputTime(event.created_at, timeZone).localTime} [事件 ${event.sequence}] ${this.describe(event)}`)].join('\n'),
         `本批共 ${events.length} 条环境变化，事件编号 ${events[0].sequence} 至 ${events.at(-1)!.sequence}。完整记录用 query_work_records(kind="ui-events", before=${events.at(-1)!.sequence + 1}, limit=20) 向前分页读取；单条详情用 kind="ui-events" 和 id="事件编号" 查询，offset 按字符偏移，nextOffset 继续读取。`) } : undefined;

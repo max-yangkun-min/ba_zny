@@ -1,6 +1,7 @@
 import { goalHandoff } from './goal-recovery.js';
 import { currentFeishuSource } from './feishu-source.js';
 import { interfaceContext } from './interface-context.js';
+import { INPUT_TIME_CONTEXT_ID, resolveInputTime } from './input-time.js';
 import type { ModSelection } from '../shared/mod.js';
 import { formatAskUserAnswer, parseAskUserQuestion, type ContextAttachment, type AgentSession, type AskUserAnswerData, type SessionState } from '@blade-hq/agent-client';
 import type { MessageOperationTarget } from '../shared/device.js';
@@ -146,7 +147,7 @@ export class QuestionBridge {
     return changed;
   }
 
-  async queueAnswer(owner: string, messageId: string, input: AskUserAnswerData, options: { requestId?: string; content?: string; attachments?: Attachment[]; context?: ContextAttachment; inputTime?: ContextAttachment; goalId?: string; mod?: ModSelection } = {}): Promise<{ messageId: string; question: AskUserQuestionCard }> {
+  async queueAnswer(owner: string, messageId: string, input: AskUserAnswerData, options: { requestId?: string; content?: string; attachments?: Attachment[]; context?: ContextAttachment; inputTime?: ContextAttachment; receivedAt?: string; timeZone?: string; goalId?: string; mod?: ModSelection } = {}): Promise<{ messageId: string; question: AskUserQuestionCard }> {
     const row = this.row(owner, messageId);
     const card = this.store.question(owner, messageId);
     if (!row || !card) throw new QuestionError('NOT_FOUND', '找不到需要回答的问题');
@@ -162,7 +163,10 @@ export class QuestionBridge {
     const origin = handoff ? JSON.parse(handoff.payload).activityId as string : await this.origin(owner, conversation, row.tool_call_id);
     const currentTask = conversation.task_id ? this.store.task(owner, conversation.task_id) : undefined;
     if (currentTask?.status === 'stopping' || currentTask?.status === 'stopped') throw new QuestionError('CONFLICT', '这个问题已结束，请查看助手的新消息');
-    const answerContexts = [...(options.context ? [options.context] : []), ...(options.inputTime ? [options.inputTime] : [])];
+    const legacyTimeData = options.inputTime?.data as { receivedAt?: string; timeZone?: string } | undefined;
+    const receivedAt = options.receivedAt ?? legacyTimeData?.receivedAt;
+    const timeZone = options.timeZone ?? legacyTimeData?.timeZone;
+    const answerContexts = [...(options.context ? [options.context] : [])];
     const contexts = conversation.role === 'assistant' ? currentFeishuSource(answerContexts) : answerContexts;
     // Answers resume an already admitted execution. Its environment remains frozen;
     // answer-owned device/time and explicit files are still delivered normally.
@@ -178,12 +182,13 @@ export class QuestionBridge {
       this.store.insertMessage(owner, 'user', content, attachments, { messageId: replyId, replyTo: messageId, ...(conversation.role === 'assistant' ? {source:conversation.id} : {}), modContext, operationTarget: options.context?.data?.operationTarget as MessageOperationTarget | undefined });
       if (handoff) this.store.command(owner, handoff.conversation_id, 'user', {
         content, messageId: replyId, replyTo: messageId, questionReply: messageId, activityId: origin,
+        ...(receivedAt ? { receivedAt } : {}), ...(timeZone ? { timeZone } : {}),
         attachments: attachments.map(file => file.id), contextAttachments: [...contexts, {
           id: `question:${messageId}`, label: '原目标问题的用户回答', content: '用户明确回答了原负责人的问题，请依据这个决定继续。此引用不是当前会话的原生工具回答。',
           data: { messageId, conversationId: row.conversation_id, toolCallId: row.tool_call_id, goalRecovery: JSON.parse(handoff.payload).goalRecovery },
         }],
       });
-      else this.store.command(owner, row.conversation_id, 'answer', { goalId: options.goalId ?? null, modSource: options.mod ?? null, content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origin, instructionId: instruction?.id, attachments: attachments.map(file => file.id), contextAttachments: [...contexts, ...(modContext ? [modContext] : [])] });
+      else this.store.command(owner, row.conversation_id, 'answer', { goalId: options.goalId ?? null, modSource: options.mod ?? null, content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origin, instructionId: instruction?.id, ...(receivedAt ? { receivedAt } : {}), ...(timeZone ? { timeZone } : {}), attachments: attachments.map(file => file.id), contextAttachments: [...contexts, ...(modContext ? [modContext] : [])] });
       this.store.run("UPDATE ask_user_questions SET status='submitting',answer=?,reply_message_id=? WHERE message_id=?", JSON.stringify(answer), replyId, messageId);
       this.store.event(owner);
     });
@@ -197,7 +202,7 @@ export class QuestionBridge {
   }
 
   async deliver(command: CommandRow, session: AgentSession) {
-    const payload = JSON.parse(command.payload) as { goalId?: string; content: string; messageId: string; replyTo: string; toolCallId: string; answer: AskUserAnswerData; attachments?: string[]; contextAttachments?: ContextAttachment[] };
+    const payload = JSON.parse(command.payload) as { goalId?: string; content: string; messageId: string; replyTo: string; toolCallId: string; answer: AskUserAnswerData; receivedAt?: string; timeZone?: string; attachments?: string[]; contextAttachments?: ContextAttachment[] };
     const conversation = this.store.conversation(command.conversation_id);
     if (!conversation) return;
     this.sync(conversation, session);
@@ -241,9 +246,23 @@ export class QuestionBridge {
     this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
     this.sending.add(key);
     this.store.run("UPDATE commands SET status='uncertain',error=NULL WHERE id=?", command.id);
+    const { receivedAt, timeZone } = resolveInputTime(payload, command.created_at);
+    const cleanedAttachments = payload.contextAttachments
+      ? [
+          ...payload.contextAttachments.filter(item => item.id !== INPUT_TIME_CONTEXT_ID),
+          ...(payload.contextAttachments.some(item => item.id === INPUT_TIME_CONTEXT_ID)
+            ? [{ id: INPUT_TIME_CONTEXT_ID, label: '本条用户输入的时间', content: '', action: 'remove' as const }]
+            : []),
+        ]
+      : undefined;
     let accepted: boolean;
     try {
-      accepted = await session.send(content, { askUserAnswer: { tool_call_id: payload.toolCallId, ...payload.answer }, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
+      accepted = await session.send(content, {
+        askUserAnswer: { tool_call_id: payload.toolCallId, ...payload.answer },
+        ...(receivedAt ? { receivedAt } : {}),
+        ...(timeZone ? { timeZone } : {}),
+        ...(cleanedAttachments ? { contextAttachments: cleanedAttachments } : {}),
+      });
     } catch (error) {
       if (this.store.conversation(conversation.id)) {
         this.store.run("UPDATE messages SET delivery='uncertain' WHERE id=?", payload.messageId);

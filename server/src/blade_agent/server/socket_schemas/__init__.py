@@ -91,10 +91,16 @@ class MessageContext(BaseModel):
         return self
 
 
+InputKind = Literal["user", "external_event", "system"]
+
+
 class ChatSend(MessageContext):
     session_id: str = Field(min_length=1)
     message: Any
     client_request_id: str | None = Field(None, max_length=128)
+    input_kind: InputKind | None = None
+    received_at: str | None = Field(None, min_length=1, max_length=64)
+    time_zone: str | None = Field(None, min_length=1, max_length=64)
     mode: Literal["planning", "executing"] | None = None
     askuser_answer: dict[str, Any] | None = None
     model: str | None = None
@@ -119,6 +125,9 @@ class PreparedSendOptions(MessageContext):
     headless: bool | None = None
     model_config = ConfigDict(extra="forbid")
     queue_when_running: bool | None = None
+    input_kind: InputKind | None = None
+    received_at: str | None = Field(None, min_length=1, max_length=64)
+    time_zone: str | None = Field(None, min_length=1, max_length=64)
     mode: Literal["planning", "executing"] | None = None
     model: str | None = None
     thinking_override: bool | None = None

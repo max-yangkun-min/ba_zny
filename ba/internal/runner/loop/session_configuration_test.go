@@ -60,10 +60,10 @@ func TestUpgradedRolePreservesMessagePrefixAtProviderBoundary(t *testing.T) {
 				if len(wire) <= len(before) || !reflect.DeepEqual(before, wire[:len(before)]) {
 					t.Fatalf("configuration update changed the provider message prefix: before=%v after=%v", before, wire)
 				}
-				if !strings.Contains(string(encoded), "OLD_ROLE_RULE") || (!removed && !strings.Contains(string(encoded), "NEW_ROLE_RULE")) || (removed && !strings.Contains(string(encoded), "has been removed")) {
+				if !strings.Contains(string(encoded), "OLD_ROLE_RULE") || (!removed && !strings.Contains(string(encoded), "NEW_ROLE_RULE")) || (removed && !strings.Contains(string(encoded), `context_removed key=\"agent-instructions/solution\"`)) {
 					t.Fatalf("missing appended role configuration at provider: %s", encoded)
 				}
-				if !removed && !strings.Contains(string(encoded), "supersedes earlier snapshots") {
+				if !removed && strings.Count(string(encoded), `context_snapshot key=\"agent-instructions/solution\"`) != 2 {
 					t.Fatalf("new rules do not supersede earlier rules: %s", encoded)
 				}
 				if compacted && !strings.Contains(string(encoded), "preserved business facts") {

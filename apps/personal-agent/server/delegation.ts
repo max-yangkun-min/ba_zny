@@ -1,5 +1,5 @@
 import { inputModContext } from './mod-store.js';
-import { INPUT_TIME_CONTEXT_ID } from './input-time.js';
+import { INPUT_TIME_CONTEXT_ID, resolveInputTime } from './input-time.js';
 import { MOD_CONTEXT_ID } from '../shared/mod.js';
 import type { ContextAttachment } from "@blade-hq/agent-client";
 import type { Task } from '../shared/types.js';
@@ -14,12 +14,26 @@ export interface DelegationPort {
 }
 export class NaiveDelegation implements DelegationPort {
   constructor(private store: Store, private wake: () => void) {}
-  private inputContext(owner: string): ContextAttachment[] {
+  private sourceCommand(owner: string) {
     const activityId = this.store.ledger.source.getStore()?.activityId;
-    const original = activityId && this.store.get<{ id: string; content: string; payload: string }>(`SELECT m.id,m.content,c.payload FROM activity_runs r JOIN commands c ON c.id=r.command_id JOIN messages m ON m.id=json_extract(c.payload,'$.messageId') AND m.owner=c.owner AND m.role='user' AND m.content=json_extract(c.payload,'$.content')
+    const original = activityId && this.store.get<{ id: string; content: string; payload: string; created_at: string }>(`SELECT m.id,m.content,c.payload,c.created_at FROM activity_runs r JOIN commands c ON c.id=r.command_id JOIN messages m ON m.id=json_extract(c.payload,'$.messageId') AND m.owner=c.owner AND m.role='user' AND m.content=json_extract(c.payload,'$.content')
       WHERE r.owner=? AND r.activity_id=? AND r.execution_id IS NOT NULL AND c.kind IN ('user','answer') ORDER BY m.sequence DESC LIMIT 1`, owner, activityId);
-    const time = (original ? (JSON.parse(original.payload).contextAttachments as ContextAttachment[] | undefined)?.find(c => c.id === INPUT_TIME_CONTEXT_ID) : undefined) ?? this.store.inputContexts(owner).find(c => c.id === INPUT_TIME_CONTEXT_ID);
-    return [...(time ? [time] : []), ...(original ? [{ id: 'pa:user-request', label: '本次用户原话（业务依据，执行范围以当前委派为准）', content: original.content, data: { messageId: original.id } }] : []), ...this.store.inputContexts(owner).filter(c => c.id === DEVICE_CONTEXT_ID), ...[inputModContext(this.store.inputContexts(owner))].filter((c): c is ContextAttachment => !!c)];
+    const activeId = this.store.ledger.source.getStore()?.commandId;
+    const active = activeId ? this.store.get<{ payload: string; created_at: string }>('SELECT payload,created_at FROM commands WHERE id=? AND owner=?', activeId, owner) : undefined;
+    return { original, active };
+  }
+  private inputTime(owner: string): { receivedAt?: string; timeZone?: string } {
+    const { original, active } = this.sourceCommand(owner);
+    const target = original ?? active;
+    if (!target) return {};
+    const parsed = JSON.parse(target.payload) as { receivedAt?: unknown; timeZone?: unknown; contextAttachments?: ContextAttachment[] };
+    const hasExplicit = typeof parsed.receivedAt === 'string' || typeof parsed.timeZone === 'string' || parsed.contextAttachments?.some(c => c.id === INPUT_TIME_CONTEXT_ID);
+    if (!hasExplicit) return {};
+    return resolveInputTime(parsed, target.created_at);
+  }
+  private inputContext(owner: string): ContextAttachment[] {
+    const { original } = this.sourceCommand(owner);
+    return [...(original ? [{ id: 'pa:user-request', label: '本次用户原话（业务依据，执行范围以当前委派为准）', content: original.content, data: { messageId: original.id } }] : []), ...this.store.inputContexts(owner).filter(c => c.id === DEVICE_CONTEXT_ID), ...[inputModContext(this.store.inputContexts(owner))].filter((c): c is ContextAttachment => !!c)];
   }
   delegate(owner: string, input: { title: string; instruction: string; requesterConversationId?: string; goalId?: string; attachments?: string[]; contextAttachments?: ContextAttachment[] }) {
     this.requireFiles(owner, input.attachments ?? []);
@@ -33,8 +47,9 @@ export class NaiveDelegation implements DelegationPort {
     this.store.run('UPDATE tasks SET requester_conversation_id=?,goal_id=? WHERE id=?', sourceId, goalId, taskId);
     const conversation = this.store.createConversation(owner, input.title, taskId);
     const source = this.inputContext(owner);
+    const time = this.inputTime(owner);
     const contextAttachments = [...(input.contextAttachments ?? []).filter(c => c.id !== 'pa:user-request' && c.id !== INPUT_TIME_CONTEXT_ID && c.id !== DEVICE_CONTEXT_ID && (c.id !== MOD_CONTEXT_ID || !source.some(s => s.id === MOD_CONTEXT_ID))), ...source];
-    this.store.command(owner, conversation.id, 'instruction', { content: input.instruction, attachments: input.attachments ?? [], ...(contextAttachments.length ? { contextAttachments } : {}) });
+    this.store.command(owner, conversation.id, 'instruction', { content: input.instruction, attachments: input.attachments ?? [], ...time, ...(contextAttachments.length ? { contextAttachments } : {}) });
     this.store.debug(owner, conversation.id, 'delegated', { taskId, instruction: input.instruction });
     this.store.event(owner); this.wake(); return this.get(owner, taskId)!;
   }
@@ -46,7 +61,8 @@ export class NaiveDelegation implements DelegationPort {
     const conversation = this.store.get<{ id: string }>('SELECT id FROM conversations WHERE owner=? AND task_id=?', owner, taskId)!;
     this.store.run('UPDATE tasks SET generation=generation+1,status=?,error=NULL,updated_at=? WHERE owner=? AND id=?', 'queued', now(), owner, taskId);
     const contextAttachments = this.inputContext(owner);
-    this.store.command(owner, conversation.id, 'instruction', { content: instruction, attachments, ...(activityId ? { activityId } : {}), ...(contextAttachments.length ? { contextAttachments } : {}) });
+    const time = this.inputTime(owner);
+    this.store.command(owner, conversation.id, 'instruction', { content: instruction, attachments, ...time, ...(activityId ? { activityId } : {}), ...(contextAttachments.length ? { contextAttachments } : {}) });
     this.store.debug(owner, conversation.id, 'appended', { instruction });
     this.store.event(owner); this.wake(); return this.get(owner, taskId)!;
   }

@@ -168,9 +168,8 @@ func (r *runState) drainInputs() (int, bool, error) {
 			r.adoptInputIdentity(entry)
 		}
 		r.branchTip = entry.ID
-		var message map[string]any
-		if json.Unmarshal(entry.Message, &message) == nil {
-			r.messages = append(r.messages, modelMessage(message))
+		if projected, ok := entryModelMessage(entry); ok {
+			r.messages = append(r.messages, projected)
 		}
 	}
 	if err != nil {

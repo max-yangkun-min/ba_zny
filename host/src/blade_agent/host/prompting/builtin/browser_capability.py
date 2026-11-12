@@ -6,6 +6,8 @@ from blade_agent.host.prompting.types import Absent, ContextLoadContext, Context
 
 
 async def load_browser_capability(context: ContextLoadContext) -> ContextResult:
+    if context.snapshot is not None and context.snapshot.is_tool_disabled("bash:Bash", "Bash"):
+        return Absent()
     fetcher = context.services.browser_capability
     if fetcher is None:
         return Absent()

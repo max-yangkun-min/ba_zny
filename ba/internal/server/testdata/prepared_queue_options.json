@@ -10,7 +10,10 @@
     "input": {
       "mode": null,
       "thinking_override": null,
-      "model": null
+      "model": null,
+      "input_kind": null,
+      "received_at": null,
+      "time_zone": null
     },
     "valid": true,
     "normalized": {}
@@ -20,14 +23,34 @@
     "input": {
       "mode": "executing",
       "thinking_override": false,
-      "reasoning_level": "xhigh"
+      "reasoning_level": "xhigh",
+      "input_kind": "external_event",
+      "received_at": "2026-11-12T10:15:03+08:00",
+      "time_zone": "Asia/Shanghai"
     },
     "valid": true,
     "normalized": {
+      "input_kind": "external_event",
+      "received_at": "2026-11-12T10:15:03+08:00",
+      "time_zone": "Asia/Shanghai",
       "mode": "executing",
       "thinking_override": false,
       "reasoning_level": "xhigh"
     }
+  },
+  {
+    "name": "invalid_input_kind",
+    "input": {
+      "input_kind": "bot"
+    },
+    "valid": false
+  },
+  {
+    "name": "empty_received_at",
+    "input": {
+      "received_at": ""
+    },
+    "valid": false
   },
   {
     "name": "empty_attachments",

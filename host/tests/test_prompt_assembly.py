@@ -17,7 +17,11 @@ from blade_agent.host.prompting.assembler import (
     load_context_for_snapshot,
 )
 from blade_agent.host.prompting.bootstrap import build_prompt_registry
-from blade_agent.host.prompting.builtin.platform import build_agent_identity
+from blade_agent.host.prompting.builtin.platform import (
+    _DATETIME_GUIDANCE,
+    _SOURCE_PROVENANCE_GUIDANCE,
+    build_agent_identity,
+)
 from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
     Absent,
@@ -231,8 +235,14 @@ def test_prompt_assembly_matches_stage7_golden(
         snapshot_name
     ]
 
-    # Identity now belongs to a refreshed Context; preserve the rest of the historical golden.
+    # Identity now belongs to a refreshed Context; datetime and source provenance
+    # sit right after platform:base while preserving the rest of the historical golden.
     expected = expected.replace("\n\n" + build_agent_identity("Golden Agent", "Golden identity."), "")
+    expected = expected.replace(
+        "Golden base prompt.",
+        f"Golden base prompt.\n\n{_DATETIME_GUIDANCE}\n\n{_SOURCE_PROVENANCE_GUIDANCE}",
+        1,
+    )
     result = builder.build_prompt(**common, **resolved)  # type: ignore[arg-type]
 
     assert result.system_prompt == expected
@@ -240,7 +250,9 @@ def test_prompt_assembly_matches_stage7_golden(
     assert result.assembly.system_prompt == expected
     assert [trace.name for trace in result.assembly.trace.system_sections] == [
         "platform:base",
-                "solution:night-build-safety",
+        "platform:datetime",
+        "platform:source-provenance",
+        "solution:night-build-safety",
         "mode:current",
         "tools:guidance",
         "connectors:guidance",
@@ -511,9 +523,9 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
     rendered = [section.render(context) for section in sections]
 
     assert registry.frozen is True
-    # 身份和用户偏好都通过运行期 Context 注入，固定 System Section 共9项。
-    assert len(sections) == 9
-    assert len(rendered) == 9
+    # 身份和用户偏好都通过运行期 Context 注入，固定 System Section 共11项。
+    assert len(sections) == 11
+    assert len(rendered) == 11
     assert all(getattr(section.render, "__closure__", None) is None for section in sections)
     context_names = [item.name for item in registry.contexts()]
     assert context_names[:4] == [

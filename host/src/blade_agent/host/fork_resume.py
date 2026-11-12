@@ -19,6 +19,7 @@ class ForkResumeMixin:
         branch_tip: str | None = None, event_handler: Any = None,
         input_command_id: str | None = None,
         display_message: Any | None = None, client_request_id: str | None = None,
+        input_kind: str | None = None, received_at: str | None = None, time_zone: str | None = None,
         askuser_answer: dict[str, Any] | None = None, registry_token: str | None = None,
         headless: bool = False,
         output_schema: dict[str, Any] | None = None, submit_result_validator: Any = None,
@@ -45,6 +46,7 @@ class ForkResumeMixin:
             "model_override": model_override, "thinking_override": thinking_override,
             "reasoning_level_override": reasoning_level_override, "branch_tip": branch_tip,
             "display_message": display_message, "client_request_id": client_request_id,
+            "input_kind": input_kind, "received_at": received_at, "time_zone": time_zone,
             "output_schema": output_schema, "compaction_ratio": compaction_ratio,
             "app_runtime_note": app_runtime_note, "room_note": room_note,
         }

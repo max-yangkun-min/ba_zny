@@ -23,8 +23,9 @@ export function prepareContextAttachments(attachments: ContextAttachment[] = [],
   // Retired application Contexts must be revoked explicitly; omitting them
   // would leave their frozen snapshots available to BA continuations.
   const result: ContextAttachment[] = [
-    ...attachments.filter(item => item.id !== 'pa:whiteboard').map(item => ({ ...item })),
+    ...attachments.filter(item => item.id !== 'pa:whiteboard' && item.id !== 'pa:input-time').map(item => ({ ...item })),
     { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' },
+    { id: 'pa:input-time', label: '本条用户输入的时间', content: '', action: 'remove' },
   ];
   let size = Buffer.byteLength(JSON.stringify(result));
   while (size > 256 * 1024) {

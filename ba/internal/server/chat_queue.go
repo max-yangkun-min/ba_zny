@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
@@ -50,6 +51,9 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 				Revision   *int64          `json:"expected_revision"`
 				OrderedIDs []string        `json:"ordered_ids"`
 				Options    json.RawMessage `json:"prepared_options"`
+				InputKind  string          `json:"input_kind"`
+				ReceivedAt string          `json:"received_at"`
+				TimeZone   string          `json:"time_zone"`
 			}
 			if e = json.Unmarshal(raw, &p); e != nil || p.SessionID == "" {
 				return invalid, nil
@@ -121,6 +125,15 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 					request = &p.RequestID
 				}
 				snapshot, e = q.enqueue(ctx, p.SessionID, p.Message, request, p.Options)
+				if e == nil && (p.InputKind != "" || p.ReceivedAt != "" || p.TimeZone != "") {
+					if itemID := queuedItemID(snapshot, request); itemID != "" {
+						_ = saveQueueInputMeta(q.workspace, p.SessionID, itemID, queueInputMeta{
+							InputKind:  strings.TrimSpace(p.InputKind),
+							ReceivedAt: strings.TrimSpace(p.ReceivedAt),
+							TimeZone:   strings.TrimSpace(p.TimeZone),
+						})
+					}
+				}
 			case "chat:queue:deliver":
 				snapshot, e = q.deliver(ctx, p.SessionID, p.ItemID, *p.Version)
 			case "chat:queue:resume":
@@ -135,9 +148,12 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 					return nil, lookupErr
 				}
 				snapshot, e = store.Cancel(ctx, p.SessionID, p.ItemID, p.Version)
-				if e == nil && lookupErr == nil && item.RequestID != nil {
-					if err := clearQueueRequestContext(q.workspace, p.SessionID, *item.RequestID); err != nil {
-						log.Printf("cancelled queue context cleanup deferred: session=%s error=%v", p.SessionID, err)
+				if e == nil && lookupErr == nil {
+					_ = clearQueueInputMeta(q.workspace, p.SessionID, p.ItemID)
+					if item.RequestID != nil {
+						if err := clearQueueRequestContext(q.workspace, p.SessionID, *item.RequestID); err != nil {
+							log.Printf("cancelled queue context cleanup deferred: session=%s error=%v", p.SessionID, err)
+						}
 					}
 				}
 			case "chat:queue:reorder":

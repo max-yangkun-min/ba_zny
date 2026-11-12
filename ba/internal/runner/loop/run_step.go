@@ -63,9 +63,8 @@ func (r *runState) runStep(index int) (bool, error) {
 	}
 	for _, entry := range completions {
 		r.branchTip = entry.ID
-		var message map[string]any
-		if json.Unmarshal(entry.Message, &message) == nil {
-			r.messages = append(r.messages, modelMessage(message))
+		if projected, ok := entryModelMessage(entry); ok {
+			r.messages = append(r.messages, projected)
 		}
 	}
 	if err := r.review.collect(); err != nil {

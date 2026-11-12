@@ -148,6 +148,7 @@ func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync
 					if err = q.store.FinishClaim(ctx, sid, item.ID); err != nil {
 						return err
 					}
+					_ = clearQueueInputMeta(q.workspace, sid, item.ID)
 					if item.RequestID != nil {
 						if err = clearQueueRequestContext(q.workspace, sid, *item.RequestID); err != nil {
 							return err
@@ -288,12 +289,28 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 		if err = json.Unmarshal(options, &preparationOptions); err != nil {
 			return err
 		}
-		if _, exists := preparationOptions["next_turn_only"]; exists {
-			delete(preparationOptions, "next_turn_only")
-			options, err = json.Marshal(preparationOptions)
-			if err != nil {
-				return err
+		delete(preparationOptions, "next_turn_only")
+		meta, _ := readQueueInputMeta(q.workspace, item.SessionID, item.ID)
+		if meta.ReceivedAt == "" && item.CreatedAt != "" {
+			meta.ReceivedAt = item.CreatedAt
+		}
+		for key, value := range map[string]string{
+			"input_kind":  meta.InputKind,
+			"received_at": meta.ReceivedAt,
+			"time_zone":   meta.TimeZone,
+		} {
+			if value == "" {
+				continue
 			}
+			if existing, exists := preparationOptions[key]; !exists || string(existing) == "null" {
+				if encodedValue, marshalErr := json.Marshal(value); marshalErr == nil {
+					preparationOptions[key] = encodedValue
+				}
+			}
+		}
+		options, err = json.Marshal(preparationOptions)
+		if err != nil {
+			return err
 		}
 		var prepared struct {
 			Input runner.ChatInput  `json:"input"`

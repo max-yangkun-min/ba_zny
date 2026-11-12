@@ -8,6 +8,7 @@ export function queueUserInput(store: Store, conversation: ConversationRow, inpu
   messageId: string; content: string; attachments: Attachment[]; replyTo?: string;
   contextAttachments: ContextAttachment[]; goalId?: string; modSource?: ModSelection;
   modContext?: ContextAttachment; operationTarget?: MessageOperationTarget;
+  receivedAt?: string; timeZone?: string;
 }) {
   const write = () => {
     if (store.message(conversation.owner, input.messageId)) throw new Error('此输入已保存');
@@ -18,6 +19,8 @@ export function queueUserInput(store: Store, conversation: ConversationRow, inpu
     const commandId = store.command(conversation.owner, conversation.id, 'user', {
       goalId: input.goalId ?? null, content: input.content, attachments: input.attachments.map(file => file.id),
       messageId: input.messageId, replyTo: input.replyTo, modSource: input.modSource ?? null,
+      ...(input.receivedAt ? { receivedAt: input.receivedAt } : {}),
+      ...(input.timeZone ? { timeZone: input.timeZone } : {}),
       contextAttachments: input.contextAttachments,
     });
     store.event(conversation.owner);

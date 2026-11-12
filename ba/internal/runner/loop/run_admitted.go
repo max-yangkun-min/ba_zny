@@ -361,6 +361,30 @@ func (r *runState) writeTurnInput() (bool, error) {
 				entry.Extra = map[string]json.RawMessage{}
 			}
 			entry.Extra["input_run_id"], _ = json.Marshal(r.claim.Request.RunID)
+			receivedAt := input.ReceivedAt
+			if receivedAt == "" {
+				receivedAt = r.spec.ReceivedAt
+			}
+			if receivedAt == "" {
+				receivedAt = entry.Timestamp
+			}
+			if receivedAt != "" {
+				entry.Extra["received_at"], _ = json.Marshal(receivedAt)
+			}
+			timeZone := input.TimeZone
+			if timeZone == "" {
+				timeZone = r.spec.TimeZone
+			}
+			if timeZone != "" {
+				entry.Extra["time_zone"], _ = json.Marshal(timeZone)
+			}
+			inputKind := input.InputKind
+			if inputKind == "" {
+				inputKind = r.spec.InputKind
+			}
+			if inputKind != "" {
+				entry.Extra["input_kind"], _ = json.Marshal(inputKind)
+			}
 			written, err := r.handle.Append(r.ctx, entry)
 			if err != nil {
 				return true, err

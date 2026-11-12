@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
@@ -151,6 +152,15 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, err
 	}
+	inputMeta := extractPayloadInputMeta(payload)
+	if _, exists := payload["received_at"]; !exists || string(payload["received_at"]) == "null" {
+		if encodedReceivedAt, marshalErr := json.Marshal(inputMeta.ReceivedAt); marshalErr == nil {
+			payload["received_at"] = encodedReceivedAt
+			if updatedRaw, rawErr := json.Marshal(payload); rawErr == nil {
+				raw = updatedRaw
+			}
+		}
+	}
 	state, err := c.business.control(ctx, sid)
 	if err != nil {
 		return nil, err
@@ -175,6 +185,7 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 			}
 			for _, item := range queued.Items {
 				if item.RequestID != nil && *item.RequestID == requestID {
+					_ = saveQueueInputMeta(c.business.workspace, sid, item.ID, inputMeta)
 					if item.Status != chatqueue.Delivering {
 						if snapshot, err := c.business.deliver(ctx, sid, item.ID, item.Version); err != nil {
 							// The accepted input remains in the durable queue if the run just ended.
@@ -201,6 +212,9 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 			snapshot, err = c.business.enqueue(ctx, sid, text, request, nil)
 			if err != nil {
 				return nil, err
+			}
+			if itemID := queuedItemID(snapshot, request); itemID != "" {
+				_ = saveQueueInputMeta(c.business.workspace, sid, itemID, inputMeta)
 			}
 			if c.business.broadcast != nil {
 				_ = c.business.broadcast(ctx, "chat:queue:updated", sid, snapshot)
@@ -251,7 +265,19 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 		}
 		call, _ := prepared.Answer["tool_call_id"].(string)
 		resume := !boolValue(prepared.Input.Headless)
-		answer, err := PrepareRunnerAnswer(ctx, c.business.workspace, c.queue, sid, id.UserID, call, prepared.Answer, rid, &resume)
+		receivedAt := strings.TrimSpace(prepared.Input.ReceivedAt)
+		if receivedAt == "" {
+			receivedAt = strings.TrimSpace(inputMeta.ReceivedAt)
+		}
+		timeZone := strings.TrimSpace(prepared.Input.TimeZone)
+		if timeZone == "" {
+			timeZone = strings.TrimSpace(inputMeta.TimeZone)
+		}
+		answer, err := PrepareRunnerAnswerWithMeta(
+			ctx, c.business.workspace, c.queue, sid, id.UserID, call,
+			prepared.Answer, rid, &resume,
+			AnswerReceptionMeta{ReceivedAt: receivedAt, TimeZone: timeZone},
+		)
 		if err != nil {
 			// These checks reject before appending an answer. Other failures may
 			// occur after a durable write and must retain the unknown-result ACK.
@@ -275,6 +301,12 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 		state.AdmissionLogSeq = answer.AdmissionLogSeq
 		prepared.Input.BranchTip = answer.BranchTip
 		prepared.Input.StartReason = "ask-user-resume"
+		if answer.ReceivedAt != "" {
+			prepared.Input.ReceivedAt = answer.ReceivedAt
+		}
+		if answer.TimeZone != "" {
+			prepared.Input.TimeZone = answer.TimeZone
+		}
 	}
 	secrets, err := serviceauth.EncryptRuntimeSecrets(c.key, sid, rid, serviceauth.RuntimeSecrets{RuntimeEnv: prepared.Env, RegistryToken: prepared.Registry})
 	if err != nil {
@@ -292,6 +324,32 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 		return nil, err
 	}
 	return map[string]any{"status": "accepted", "chat_run_id": rid}, nil
+}
+
+func extractPayloadInputMeta(payload map[string]json.RawMessage) queueInputMeta {
+	var meta queueInputMeta
+	_ = json.Unmarshal(payload["input_kind"], &meta.InputKind)
+	_ = json.Unmarshal(payload["received_at"], &meta.ReceivedAt)
+	_ = json.Unmarshal(payload["time_zone"], &meta.TimeZone)
+	if meta.ReceivedAt == "" {
+		meta.ReceivedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	return meta
+}
+
+func queuedItemID(snapshot chatqueue.Snapshot, request *string) string {
+	if request != nil && *request != "" {
+		for _, item := range snapshot.Items {
+			if item.RequestID != nil && *item.RequestID == *request {
+				return item.ID
+			}
+		}
+		return ""
+	}
+	if len(snapshot.Items) > 0 {
+		return snapshot.Items[len(snapshot.Items)-1].ID
+	}
+	return ""
 }
 
 func boolValue(value *bool) bool { return value != nil && *value }
@@ -328,7 +386,7 @@ func plainChatInput(payload map[string]json.RawMessage) (string, bool) {
 		return "", false
 	}
 	options := map[string]json.RawMessage{}
-	for _, key := range []string{"mode", "model", "thinking_override", "reasoning_level"} {
+	for _, key := range []string{"mode", "model", "thinking_override", "reasoning_level", "input_kind", "received_at", "time_zone"} {
 		if value, ok := payload[key]; ok {
 			options[key] = value
 		}

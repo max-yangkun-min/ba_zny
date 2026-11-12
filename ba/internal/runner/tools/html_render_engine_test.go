@@ -169,7 +169,9 @@ func TestRenderHtmlEngineSurvivesPlatformOutage(t *testing.T) {
 				}
 			}
 			for id, result := range results {
-				if modelResults[id] != result["content"] {
+				got, _ := modelResults[id].(string)
+				want, _ := result["content"].(string)
+				if got != want && (!strings.HasPrefix(got, "[") || !strings.HasSuffix(got, "\n"+want)) {
 					t.Errorf("model result %s=%v durable=%v", id, modelResults[id], result["content"])
 				}
 			}
@@ -214,7 +216,7 @@ func TestRenderHtmlEngineSurvivesPlatformOutage(t *testing.T) {
 					}
 				}
 			}
-			rest, err := projections.NewBuilder(projections.BuilderOptions{}).FromHistory(records)
+			rest, err := projections.NewBuilder(projections.BuilderOptions{}).FromHistory(history)
 			if err != nil {
 				t.Fatal(err)
 			}

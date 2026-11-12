@@ -2,8 +2,6 @@ package serverapi
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -106,16 +104,43 @@ func (c *Client) LazyTools(ctx context.Context, lookup Lookup, active map[string
 	return sources, nil
 }
 
+func isToolDisabled(disabled []string, candidates ...string) bool {
+	if len(disabled) == 0 {
+		return false
+	}
+	blocked := make(map[string]bool, len(disabled)*2)
+	for _, name := range disabled {
+		blocked[name] = true
+		if !strings.Contains(name, ":") {
+			blocked["builtin:"+name] = true
+		}
+	}
+	for _, candidate := range candidates {
+		if blocked[candidate] {
+			return true
+		}
+	}
+	return false
+}
+
+func isLazyRuntimeDisabled(disabled []string) bool {
+	return isToolDisabled(disabled, "lazy:search", "lazy_tool_search") &&
+		isToolDisabled(disabled, "lazy:run", "lazy_tool_run") &&
+		isToolDisabled(disabled, "code:run", "code_mode_run")
+}
+
 func (c *Client) lazyAtom(ctx context.Context, lookup Lookup, disabled []string) (Atom, error) {
+	if isLazyRuntimeDisabled(disabled) {
+		return Atom{Name: "lazy_tool_catalog", Order: 54, Status: "absent", UpdateFormat: "diff", InjectionPolicy: "refresh"}, nil
+	}
 	sources, err := c.LazySources(ctx, lookup)
 	if err != nil {
 		return Atom{}, err
 	}
 	sources = FilterPlatformSources(sources, disabled)
 	content := lazytools.Text(sources)
-	digest := sha256.Sum256([]byte(content))
 	return Atom{Name: "lazy_tool_catalog", Order: 54, Status: "present", UpdateFormat: "diff", InjectionPolicy: "refresh", Value: &ContextValue{
-		Content: content, Source: map[string]any{"kind": "runtime-context", "key": "lazy_tool_catalog", "form": "diff", "version": hex.EncodeToString(digest[:])}, Display: map[string]any{"title": "可用工具"},
+		Content: content, Source: map[string]any{"kind": "runtime-context", "key": "lazy_tool_catalog", "form": "diff", "version": lazytools.CatalogVersion(sources)}, Display: map[string]any{"title": "可用工具"},
 	}}, nil
 }
 func lazyDefinitions(mode string) ([]json.RawMessage, map[string]string) {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import logging
 from typing import Any
 
@@ -35,6 +36,8 @@ class ExtensionChatSendRequest(BaseModel):
     # 网页内直接回答 AskUserQuestion（高风险确认/澄清）时携带，语义与 Socket.IO chat:send
     # 的 askuser_answer 完全一致：{tool_call_id, selections, custom, note?}，由 engine.chat 续答挂起的问题。
     askuser_answer: dict[str, Any] | None = None
+    received_at: str | None = None
+    time_zone: str | None = None
 
 
 def _is_browser_extension_session(session: Any) -> bool:
@@ -194,6 +197,12 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
     runtime_note = body.browser_safety_context if not has_resume else None
 
     resume_answer = body.askuser_answer if has_resume else None
+    frozen_received_at = (
+        body.received_at.strip()
+        if isinstance(body.received_at, str) and body.received_at.strip()
+        else datetime.now(timezone.utc).isoformat(timespec="seconds")
+    )
+    frozen_time_zone = body.time_zone.strip() if isinstance(body.time_zone, str) and body.time_zone.strip() else None
     ticket = new_ticket(session_id)
 
     async def _run() -> None:
@@ -210,6 +219,8 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
                 display_message=message,
                 registry_token=registry_token,
                 askuser_answer=resume_answer,
+                received_at=frozen_received_at,
+                time_zone=frozen_time_zone,
             )
             terminal_status = result.status
         except asyncio.CancelledError:

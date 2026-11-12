@@ -79,6 +79,116 @@ DEFAULT_SKILL_GUIDANCE_PROMPT = """\
 DEFAULT_BASE_PROMPT = f"{DEFAULT_BASE_PROMPT_COMMON}\n\n{DEFAULT_SKILL_GUIDANCE_PROMPT}"
 DEFAULT_NO_SKILL_BASE_PROMPT = DEFAULT_BASE_PROMPT_COMMON
 
+
+def build_base_prompt(
+    *,
+    child_agent: bool = False,
+    registry_allowed: bool = True,
+    disable_tools: Sequence[str] = (),
+) -> str:
+    """Build the base system prompt aligned with session-disabled tools."""
+    if not disable_tools:
+        if child_agent:
+            return DEFAULT_CHILD_AGENT_BASE_PROMPT
+        return DEFAULT_BASE_PROMPT if registry_allowed else DEFAULT_NO_SKILL_BASE_PROMPT
+
+    blocked = set(disable_tools)
+    for item in list(blocked):
+        if ":" not in item:
+            blocked.add(f"builtin:{item}")
+
+    def _disabled(*names: str) -> bool:
+        return any(name in blocked for name in names)
+
+    bash_disabled = _disabled("bash:Bash", "Bash")
+    bg_disabled = _disabled("bash:BgBash", "BgBash") or bash_disabled
+    lazy_disabled = _disabled("lazy:search", "lazy_tool_search") and _disabled(
+        "lazy:run", "lazy_tool_run"
+    )
+    read_disabled = _disabled("file_ops:Read", "Read")
+
+    if child_agent:
+        if not bash_disabled and not bg_disabled and not lazy_disabled:
+            return DEFAULT_CHILD_AGENT_BASE_PROMPT
+        lines = [
+            "你是一个子智能体，由父智能体派生出来执行具体任务。",
+            "",
+            "## 身份与沟通规则",
+            "",
+            "- 你的文本输出会作为**任务结论**返回给父智能体，用户不会直接看到你的文本。",
+            "- 因此你的最终回答必须足够详细，包含你做了什么、遇到了什么问题、最终结果是什么，使父智能体能够接手。",
+            "- **禁止直接用文字向用户提问**。如果确实需要用户提供信息才能继续（例如缺少关键参数、需要用户做选择），必须调用 `AskUserQuestion` 工具。",
+            "- 但如无必要，不要轻易向用户提问——能从文件、上下文或合理推断中获得的信息，就不要问。",
+            "",
+            "## 行为约束",
+            "",
+            "- **禁止派生子智能体**：你必须自己完成任务，不能再调用 Agent 工具。",
+            "- 禁止编造数据，所有数值和分析结论必须来自工具调用。",
+        ]
+        if not bash_disabled:
+            lines.append(
+                "- Node.js 项目默认使用 `pnpm`；只有遇到 `pnpm` 命令不可用、项目明确不兼容等问题时，才尝试 `npm`"
+            )
+        if not bg_disabled:
+            lines.append(
+                "- 需要启动服务、监听日志等长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令"
+            )
+            if not lazy_disabled:
+                lines.append(
+                    "- BgBash 启动失败时，用 `lazy_tool_run` 的 `platform:background/list` 查看、`lazy_tool_run` 的 `platform:background/stop`（arguments 提供 `task_id`） 停止旧任务后重试"
+                )
+        if not read_disabled:
+            if registry_allowed and not bash_disabled:
+                lines.append(
+                    "- 如果父智能体在任务中提到了技能或工具名称，先从 `<available_skills>` 给出的 path 读取；需要 Hub Skill 时使用 `blade hub skill search/install/use`，工具统一通过 mcp2cli 调用。"
+                )
+            else:
+                lines.append(
+                    "- 如果父智能体在任务中提到了本地技能名称，先从 `<available_skills>` 给出的 path 读取。"
+                )
+        return "\n".join(lines)
+
+    common_lines = [
+        "## 行为约束",
+        "",
+        "- 不要为开场检查状态而调用无关的查询工具；按当前任务需要获取信息",
+        "- 禁止编造数据，所有数值和分析结论必须来自工具调用",
+    ]
+    if not bash_disabled:
+        common_lines.append(
+            "- Node.js 项目默认使用 `pnpm`；只有遇到 `pnpm` 命令不可用、项目明确不兼容等问题时，才尝试 `npm`"
+        )
+    if not lazy_disabled:
+        if not bash_disabled:
+            common_lines.append(
+                "- 沙盒会话中，需要按需工具时先用 `lazy_tool_search` 全局搜索用途，获取完整 tool 标识和调用参数，再用 `lazy_tool_run` 按 schema 调用；不要通过 Bash 执行这些平台操作。Hub、浏览器、远程电脑和文件传输仍按对应 Skill 使用 CLI；当前运行环境未提供的平台能力仍通过 `blade --help` 和对应命令组帮助使用 CLI；不要预先加载无关手册"
+            )
+        else:
+            common_lines.append(
+                "- 需要按需工具时先用 `lazy_tool_search` 全局搜索用途，获取完整 tool 标识和调用参数，再用 `lazy_tool_run` 按 schema 调用"
+            )
+    if not bg_disabled:
+        common_lines.append(
+            "- 需要启动服务、监听日志、运行 watch/dev server 或其他长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令，否则系统无法追踪状态和日志"
+        )
+        if not lazy_disabled:
+            common_lines.append(
+                '- BgBash 启动失败提示"已有活跃后台任务"时，先用 `lazy_tool_run` 的 `platform:background/list` 查看当前任务，再用 `lazy_tool_run` 的 `platform:background/stop`（arguments 提供 `task_id`） 停止旧任务后重试'
+            )
+    common_lines.append(
+        "- 用户可见答复按当前角色约定的通道交付：角色要求通过消息发布工具交付时，即使答案已知或只需一句话，也必须通过该工具发布；未指定专用发布通道时，直接回复。"
+    )
+    common = "\n".join(common_lines)
+    if registry_allowed and not bash_disabled:
+        return f"{common}\n\n{DEFAULT_SKILL_GUIDANCE_PROMPT}"
+    if not read_disabled:
+        return (
+            f"{common}\n\n"
+            "## 本地技能读取\n\n"
+            "- 如任务涉及 `<available_skills>` 中的本地技能，直接用 `Read` 读取其中的 `path`；不要假设存在 CLI 搜索或安装命令。"
+        )
+    return common
+
 DEFAULT_CHILD_AGENT_BASE_PROMPT = """\
 你是一个子智能体，由父智能体派生出来执行具体任务。
 
@@ -252,6 +362,8 @@ class PromptBuilder:
         child_skill_layer: str | None = None,
         active_skill_id: str | None = None,
         active_skill_aliases: Sequence[str] = (),
+        disable_tools: Sequence[str] = (),
+        registry_allowed: bool = True,
         instruction_config: InstructionDiscoveryConfig | None = None,
         instruction_inline_sources: Sequence[InlineInstructionSource] = (),
     ) -> PromptBuildResult:
@@ -299,6 +411,8 @@ class PromptBuilder:
                 for name, url in self._public_services_getter().items()
             ),
             current_date=today or date.today(),
+            disable_tools=tuple(str(item) for item in disable_tools),
+            registry_allowed=registry_allowed,
             instruction_config=instruction_config,
             instruction_inline_sources=tuple(instruction_inline_sources),
         )
@@ -342,6 +456,7 @@ class PromptBuilder:
         services: ContextServices | None = None,
         prior: Mapping[str, PriorContext] | None = None,
         start_reason: str = "direct",
+        input_kind: str | None = None,
         user_message: MessageContent | None = None,
         user_query: str | None = None,
         run_id: str | None = None,
@@ -355,6 +470,7 @@ class PromptBuilder:
             user_id=context.user_id,
             loop_name=context.loop_name,
             start_reason=start_reason,
+            input_kind=input_kind,
             run_id=run_id,
             branch_tip=branch_tip,
             user_message=user_message,

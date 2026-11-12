@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import logging
 import time
 import weakref
@@ -308,6 +309,17 @@ def register_chat_send_handler(sio: BusinessSocket):
         ):
             raise ValueError("invalid queue claim")
         client_request_id = data.get("client_request_id")
+        input_kind = data.get("input_kind")
+        received_at = (
+            data["received_at"].strip()
+            if isinstance(data.get("received_at"), str) and data["received_at"].strip()
+            else datetime.now(timezone.utc).isoformat(timespec="seconds")
+        )
+        time_zone = (
+            data["time_zone"].strip()
+            if isinstance(data.get("time_zone"), str) and data["time_zone"].strip()
+            else None
+        )
         askuser_answer = data.get("askuser_answer")
         mode = data.get("mode")
         model = data.get("model")
@@ -749,6 +761,12 @@ def register_chat_send_handler(sio: BusinessSocket):
                 }
                 if isinstance(client_request_id, str):
                     chat_kwargs["client_request_id"] = client_request_id
+                if isinstance(input_kind, str) and input_kind:
+                    chat_kwargs["input_kind"] = input_kind
+                if received_at:
+                    chat_kwargs["received_at"] = received_at
+                if time_zone:
+                    chat_kwargs["time_zone"] = time_zone
                 if queue_item_id is not None:
                     chat_kwargs["input_command_id"] = queue_item_id
                 runtime_notes: list[str] = []

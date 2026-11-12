@@ -1002,6 +1002,693 @@
           "_entry_id": "current"
         }
       ]
+    },
+    {
+      "name": "frozen reception timestamps, external triggers, multimodal images, and legacy pa:input-time",
+      "entries": [
+        {
+          "kind": "message",
+          "id": "u-frozen",
+          "loop_name": "root",
+          "timestamp": "2026-11-12T16:05:00Z",
+          "received_at": "2026-11-12T23:59:10+08:00",
+          "time_zone": "Asia/Shanghai",
+          "message": {
+            "role": "user",
+            "content": "今天的数据帮我看看"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "u-bad-tz",
+          "loop_name": "root",
+          "timestamp": "2026-11-12T02:15:03Z",
+          "received_at": "2026-11-12T10:15:03+08:00",
+          "time_zone": "Mars/Olympus",
+          "input_kind": "external_event",
+          "message": {
+            "role": "user",
+            "content": "请结合事件来源处理新资料"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "ctx-legacy-time",
+          "loop_name": "root",
+          "source": {
+            "kind": "application-text",
+            "key": "pa:input-time",
+            "data": {
+              "input_request_id": "req-legacy-1"
+            }
+          },
+          "message": {
+            "role": "user",
+            "content": "当前输入时间：2026-11-11 21:30:05 Asia/Shanghai (UTC+08:00)。“今天/明天”等相对时间按此刻理解。"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "u-legacy",
+          "loop_name": "root",
+          "timestamp": "2026-11-11T13:35:00Z",
+          "client_request_id": "req-legacy-1",
+          "message": {
+            "role": "user",
+            "content": "旧会话里的用户提问"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "u-multimodal",
+          "loop_name": "root",
+          "received_at": "2026-11-12T11:00:00Z",
+          "time_zone": "Asia/Shanghai",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "image_url",
+                "image_url": {
+                  "url": "data:image/png;base64,AA=="
+                }
+              },
+              {
+                "type": "text",
+                "text": "这张图里写的什么"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "message",
+          "id": "a-tool",
+          "loop_name": "root",
+          "timestamp": "2026-11-12T03:00:02Z",
+          "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call-1"
+              },
+              {
+                "id": "call-img"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "tool_result",
+          "id": "tr-1",
+          "loop_name": "root",
+          "timestamp": "2026-11-12T03:00:05Z",
+          "data": {
+            "tool_call_id": "call-1",
+            "content": "ok: 42 rows"
+          }
+        },
+        {
+          "kind": "tool_result",
+          "id": "tr-img",
+          "loop_name": "root",
+          "timestamp": "2026-11-12T03:00:08Z",
+          "data": {
+            "tool_call_id": "call-img",
+            "content": [
+              {
+                "type": "image_url",
+                "image_url": {
+                  "url": "data:image/png;base64,AA=="
+                }
+              },
+              {
+                "type": "text",
+                "text": "screenshot captured"
+              }
+            ]
+          }
+        }
+      ],
+      "expected": [
+        {
+          "role": "user",
+          "content": "[2026-11-12T23:59:10+08:00]\n今天的数据帮我看看",
+          "_entry_id": "u-frozen"
+        },
+        {
+          "role": "user",
+          "content": "[2026-11-12T10:15:03+08:00] [外部事件触发]\n请结合事件来源处理新资料",
+          "_entry_id": "u-bad-tz"
+        },
+        {
+          "role": "user",
+          "content": "当前输入时间：2026-11-11 21:30:05 Asia/Shanghai (UTC+08:00)。“今天/明天”等相对时间按此刻理解。",
+          "_context": true,
+          "_entry_id": "ctx-legacy-time"
+        },
+        {
+          "role": "user",
+          "content": "[2026-11-11T21:30:05+08:00]\n旧会话里的用户提问",
+          "_entry_id": "u-legacy"
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "[2026-11-12T19:00:00+08:00]"
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/png;base64,AA=="
+              }
+            },
+            {
+              "type": "text",
+              "text": "这张图里写的什么"
+            }
+          ],
+          "_entry_id": "u-multimodal"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-1"
+            },
+            {
+              "id": "call-img"
+            }
+          ],
+          "_entry_id": "a-tool"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-1",
+          "content": "[2026-11-12T03:00:05+00:00]\nok: 42 rows",
+          "_entry_id": "tr-1"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call-img",
+          "content": [
+            {
+              "type": "text",
+              "text": "[2026-11-12T03:00:08+00:00]"
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/png;base64,AA=="
+              }
+            },
+            {
+              "type": "text",
+              "text": "screenshot captured"
+            }
+          ],
+          "_entry_id": "tr-img",
+          "_image_part_indices": [
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "name": "compaction cut-point baseline synthesis and fast-fold context overlay",
+      "entries": [
+        {
+          "kind": "message",
+          "id": "u-old",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "initial task"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "ctx-diff-1",
+          "loop_name": "root",
+          "source": {
+            "kind": "application-text",
+            "key": "pa:matters",
+            "form": "diff"
+          },
+          "data": {
+            "contribution_name": "pa:matters",
+            "order": 20,
+            "revision": "rev-m1",
+            "action": "published",
+            "reason": "initial",
+            "update_format": "snapshot",
+            "full_content": "matter-A\nmatter-B"
+          },
+          "display": {
+            "title": "Matters"
+          },
+          "message": {
+            "role": "user",
+            "content": "<context_snapshot kind=\"application-text\" key=\"pa:matters\" rev=\"rev-m1\" title=\"Matters\">\nmatter-A\nmatter-B\n</context_snapshot>"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "ctx-diff-2",
+          "loop_name": "root",
+          "source": {
+            "kind": "application-text",
+            "key": "pa:matters",
+            "form": "diff"
+          },
+          "data": {
+            "contribution_name": "pa:matters",
+            "order": 20,
+            "revision": "rev-m2",
+            "action": "published",
+            "reason": "changed",
+            "update_format": "diff",
+            "full_content": "matter-A\nmatter-B-updated"
+          },
+          "display": {
+            "title": "Matters"
+          },
+          "message": {
+            "role": "user",
+            "content": "<context_change kind=\"application-text\" key=\"pa:matters\" base=\"rev-m1\" rev=\"rev-m2\" title=\"Matters\">\n@@ -1,2 +1,2 @@\n matter-A\n-matter-B\n+matter-B-updated\n</context_change>"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "ctx-removed-1",
+          "loop_name": "root",
+          "source": {
+            "kind": "plugin-context",
+            "key": "widget",
+            "form": "snapshot"
+          },
+          "data": {
+            "contribution_name": "widget",
+            "order": 30,
+            "revision": "rev-w1",
+            "action": "published",
+            "reason": "initial",
+            "update_format": "snapshot",
+            "full_content": "widget-v1"
+          },
+          "message": {
+            "role": "user",
+            "content": "widget-v1"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "ctx-removed-2",
+          "loop_name": "root",
+          "source": {
+            "kind": "plugin-context",
+            "key": "widget",
+            "form": "snapshot"
+          },
+          "data": {
+            "contribution_name": "widget",
+            "order": 30,
+            "action": "removed",
+            "reason": "absent"
+          },
+          "message": {
+            "role": "user",
+            "content": "<context_removed kind=\"plugin-context\" key=\"widget\" />"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "ctx-legacy-time",
+          "loop_name": "root",
+          "source": {
+            "kind": "application-text",
+            "key": "pa:input-time",
+            "form": "snapshot"
+          },
+          "data": {
+            "contribution_name": "pa:input-time",
+            "order": 5,
+            "revision": "rev-t1",
+            "action": "published",
+            "reason": "changed",
+            "full_content": "2026-10-19 10:00"
+          },
+          "message": {
+            "role": "user",
+            "content": "2026-10-19 10:00"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "u-kept",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "kept user message"
+          }
+        },
+        {
+          "kind": "compaction",
+          "id": "comp-cut",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "<compaction-summary>compressed</compaction-summary>"
+          },
+          "data": {
+            "trigger": "auto",
+            "summary_range": {
+              "start_entry_id": "u-old",
+              "end_entry_id": "ctx-legacy-time"
+            }
+          }
+        },
+        {
+          "kind": "context",
+          "id": "ctx-dup-rehydrated",
+          "loop_name": "root",
+          "source": {
+            "kind": "application-text",
+            "key": "pa:matters",
+            "form": "diff"
+          },
+          "data": {
+            "contribution_name": "pa:matters",
+            "order": 20,
+            "revision": "rev-m2",
+            "action": "published",
+            "reason": "rehydrated",
+            "update_format": "snapshot",
+            "full_content": "matter-A\nmatter-B-updated"
+          },
+          "message": {
+            "role": "user",
+            "content": "duplicate rehydrated"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "ctx-superseded-post",
+          "loop_name": "root",
+          "source": {
+            "kind": "application-text",
+            "key": "pa:todo",
+            "form": "snapshot"
+          },
+          "data": {
+            "contribution_name": "pa:todo",
+            "revision": "rev-todo-1",
+            "action": "published",
+            "reason": "initial",
+            "full_content": "old todo"
+          },
+          "message": {
+            "role": "user",
+            "content": "old todo"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "ctx-msg-att-old",
+          "loop_name": "root",
+          "source": {
+            "kind": "sdk-context",
+            "key": "att-1",
+            "form": "snapshot",
+            "scope": "message"
+          },
+          "data": {
+            "contribution_name": "att-1",
+            "revision": "rev-att-1",
+            "action": "published",
+            "reason": "initial",
+            "full_content": "big attachment body"
+          },
+          "message": {
+            "role": "user",
+            "content": "big attachment body"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "ctx-active-post",
+          "loop_name": "root",
+          "source": {
+            "kind": "application-text",
+            "key": "pa:todo",
+            "form": "snapshot"
+          },
+          "data": {
+            "contribution_name": "pa:todo",
+            "revision": "rev-todo-2",
+            "action": "published",
+            "reason": "changed",
+            "full_content": "latest todo"
+          },
+          "message": {
+            "role": "user",
+            "content": "latest todo"
+          }
+        },
+        {
+          "kind": "tool_result_archive",
+          "id": "fast-fold-1",
+          "loop_name": "root",
+          "data": {
+            "superseded_context_entry_ids": [
+              "ctx-superseded-post"
+            ],
+            "archived_tool_calls": [
+              {
+                "entry_id": "ctx-msg-att-old",
+                "replacement_content": "[archived message attachment -> /artifacts/att-1.txt]"
+              }
+            ]
+          }
+        }
+      ],
+      "expected": [
+        {
+          "role": "user",
+          "content": "<compaction-summary>compressed</compaction-summary>",
+          "_entry_id": "comp-cut"
+        },
+        {
+          "role": "user",
+          "content": "<context_snapshot key=\"application-text/pa:matters\" title=\"Matters\">\nmatter-A\nmatter-B-updated\n</context_snapshot>",
+          "_context": true,
+          "_entry_id": "ctx:baseline:comp-cut:application-text/pa:matters"
+        },
+        {
+          "role": "user",
+          "content": "kept user message",
+          "_entry_id": "u-kept"
+        },
+        {
+          "role": "user",
+          "content": "[archived message attachment -> /artifacts/att-1.txt]",
+          "_context": true,
+          "_entry_id": "ctx-msg-att-old"
+        },
+        {
+          "role": "user",
+          "content": "latest todo",
+          "_context": true,
+          "_entry_id": "ctx-active-post"
+        }
+      ]
+    },
+    {
+      "name": "superseded_virtual_baseline_after_slow_compaction",
+      "entries": [
+        {
+          "kind": "context",
+          "id": "ctx-matters-pre",
+          "loop_name": "root",
+          "source": {
+            "kind": "application-text",
+            "key": "pa:matters",
+            "form": "snapshot"
+          },
+          "data": {
+            "contribution_name": "pa:matters",
+            "revision": "rev-m1",
+            "action": "published",
+            "reason": "initial",
+            "full_content": "matter-v1",
+            "display": {
+              "title": "Matters"
+            }
+          },
+          "message": {
+            "role": "user",
+            "content": "<context_snapshot key=\"application-text/pa:matters\" title=\"Matters\">\nmatter-v1\n</context_snapshot>"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "u-pre",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "old question"
+          }
+        },
+        {
+          "kind": "compaction",
+          "id": "comp-cut-2",
+          "loop_name": "root",
+          "data": {
+            "status": "completed",
+            "trigger": "auto",
+            "summary_range": {
+              "start_entry_id": "ctx-matters-pre",
+              "end_entry_id": "u-pre"
+            }
+          },
+          "message": {
+            "role": "user",
+            "content": "<compaction-summary>compressed-2</compaction-summary>"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "ctx-matters-post",
+          "loop_name": "root",
+          "source": {
+            "kind": "application-text",
+            "key": "pa:matters",
+            "form": "snapshot"
+          },
+          "data": {
+            "contribution_name": "pa:matters",
+            "revision": "rev-m2",
+            "action": "published",
+            "reason": "changed",
+            "update_format": "snapshot",
+            "full_content": "matter-v2",
+            "display": {
+              "title": "Matters"
+            }
+          },
+          "message": {
+            "role": "user",
+            "content": "<context_snapshot key=\"application-text/pa:matters\" title=\"Matters\">\nmatter-v2\n</context_snapshot>"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "u-post",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "new question"
+          }
+        },
+        {
+          "kind": "tool_result_archive",
+          "id": "fast-fold-virtual",
+          "loop_name": "root",
+          "data": {
+            "superseded_context_entry_ids": [
+              "ctx:baseline:comp-cut-2:application-text/pa:matters"
+            ]
+          }
+        }
+      ],
+      "expected": [
+        {
+          "role": "user",
+          "content": "<compaction-summary>compressed-2</compaction-summary>",
+          "_entry_id": "comp-cut-2"
+        },
+        {
+          "role": "user",
+          "content": "<context_snapshot key=\"application-text/pa:matters\" title=\"Matters\">\nmatter-v2\n</context_snapshot>",
+          "_context": true,
+          "_entry_id": "ctx-matters-post"
+        },
+        {
+          "role": "user",
+          "content": "new question",
+          "_entry_id": "u-post"
+        }
+      ]
+    },
+    {
+      "name": "ask_user_answer_preserves_frozen_local_timestamp_around_midnight",
+      "entries": [
+        {
+          "kind": "message",
+          "id": "u-ask",
+          "loop_name": "root",
+          "timestamp": "2026-11-12T15:58:00.000000+00:00",
+          "received_at": "2026-11-12T15:58:00Z",
+          "time_zone": "Asia/Shanghai",
+          "message": {
+            "role": "user",
+            "content": "帮我发一下今天的日报"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "a-ask",
+          "loop_name": "root",
+          "timestamp": "2026-11-12T15:58:05.000000+00:00",
+          "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "q-midnight"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "ask_user_answer",
+          "id": "ans-midnight",
+          "loop_name": "root",
+          "timestamp": "2026-11-12T16:05:02.000000+00:00",
+          "received_at": "2026-11-12T16:05:00Z",
+          "time_zone": "Asia/Shanghai",
+          "data": {
+            "tool_call_id": "q-midnight",
+            "answer": "今天（11月13日）的数据"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "role": "user",
+          "content": "[2026-11-12T23:58:00+08:00]\n帮我发一下今天的日报",
+          "_entry_id": "u-ask"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "q-midnight"
+            }
+          ],
+          "_entry_id": "a-ask"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "q-midnight",
+          "content": "[2026-11-13T00:05:00+08:00]\n今天（11月13日）的数据",
+          "_entry_id": "ans-midnight"
+        }
+      ]
     }
   ],
   "child": {
@@ -1031,6 +1718,9 @@
               "id": "q-child"
             },
             {
+              "id": "q-child-midnight"
+            },
+            {
               "id": "t-child"
             }
           ]
@@ -1053,6 +1743,18 @@
         "data": {
           "tool_call_id": "q-child",
           "answer": "child response"
+        }
+      },
+      {
+        "kind": "ask_user_answer",
+        "id": "child-answer-midnight",
+        "loop_name": "agent:child",
+        "timestamp": "2026-11-12T16:05:02.000000+00:00",
+        "received_at": "2026-11-12T16:05:00Z",
+        "time_zone": "Asia/Shanghai",
+        "data": {
+          "tool_call_id": "q-child-midnight",
+          "answer": "按今天口径汇总"
         }
       },
       {
@@ -1114,6 +1816,9 @@
             "id": "q-child"
           },
           {
+            "id": "q-child-midnight"
+          },
+          {
             "id": "t-child"
           }
         ],
@@ -1124,6 +1829,12 @@
         "tool_call_id": "q-child",
         "content": "child response",
         "_entry_id": "child-answer"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "q-child-midnight",
+        "content": "[2026-11-13T00:05:00+08:00]\n按今天口径汇总",
+        "_entry_id": "child-answer-midnight"
       },
       {
         "role": "tool",

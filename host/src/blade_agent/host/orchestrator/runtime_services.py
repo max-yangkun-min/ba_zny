@@ -43,12 +43,10 @@ from .chat_types import WorkspaceRuntimeContext
 from .port_context import build_access_origin
 from .port_context import build_sandbox_port_mappings as build_ports
 from .prompt import (
-    DEFAULT_BASE_PROMPT,
-    DEFAULT_CHILD_AGENT_BASE_PROMPT,
-    DEFAULT_NO_SKILL_BASE_PROMPT,
     PromptBuildResult,
     PromptBuilder,
     WorkspaceTreeScanError,
+    build_base_prompt,
     build_workspace_tree,
 )
 
@@ -496,6 +494,7 @@ class RuntimeQueryServices:
         session_dir: Any,
         tools: list[Any],
         registry_allowed: bool = True,
+        disable_tools: Sequence[str] = (),
         builtin_skills: list | None = None,
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
@@ -572,18 +571,20 @@ class RuntimeQueryServices:
                 else None
             ),
         )
+        bash_disabled = any(
+            item in {"bash:Bash", "Bash", "builtin:Bash"} for item in disable_tools
+        )
+        effective_registry_allowed = registry_allowed and not bash_disabled
         prompt = self._prompt_builder.build_prompt(
             solution=solution,
             biz_role_id=biz_role_id,
             session_id=session_id,
             user_id=session_user_id,
             mode=mode,
-            base_prompt=(
-                DEFAULT_CHILD_AGENT_BASE_PROMPT
-                if child_agent
-                else DEFAULT_BASE_PROMPT
-                if registry_allowed
-                else DEFAULT_NO_SKILL_BASE_PROMPT
+            base_prompt=build_base_prompt(
+                child_agent=child_agent,
+                registry_allowed=effective_registry_allowed,
+                disable_tools=disable_tools,
             ),
             tools=tools,
             skills=session_skills,
@@ -601,6 +602,8 @@ class RuntimeQueryServices:
             child_skill_layer=child_skill_layer,
             active_skill_id=active_skill_id,
             active_skill_aliases=active_skill_aliases,
+            disable_tools=disable_tools,
+            registry_allowed=effective_registry_allowed,
             output_schema=output_schema,
             instruction_config=instruction_config,
             instruction_inline_sources=instruction_inline_sources,

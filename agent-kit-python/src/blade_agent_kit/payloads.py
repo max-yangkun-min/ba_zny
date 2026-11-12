@@ -62,6 +62,9 @@ class ChatSendPayload(TypedDict):
     context_attachments: NotRequired[list[ContextAttachmentPayload]]
     refs: NotRequired[list[PluginRefPayload | SkillRefPayload]]
     topic_asset_refs: NotRequired[list[TopicAssetRefPayload]]
+    input_kind: NotRequired[Literal["user", "external_event", "system"]]
+    received_at: NotRequired[str]
+    time_zone: NotRequired[str]
 
 
 class CreateSessionPayload(TypedDict, total=False):

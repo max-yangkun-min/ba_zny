@@ -34,6 +34,9 @@ export namespace ChatSendPayloadSchema {
   export type Path = (string | null)
   export type SessionId1 = string
   export type ClientRequestId = (string | null)
+  export type InputKind = (("user" | "external_event" | "system") | null)
+  export type ReceivedAt = (string | null)
+  export type TimeZone = (string | null)
   export type Mode = (("planning" | "executing") | null)
   export type AskuserAnswer = ({
   [k: string]: unknown
@@ -81,6 +84,9 @@ export namespace ChatSendPayloadSchema {
   session_id: SessionId1
   message: Message
   client_request_id?: ClientRequestId
+  input_kind?: InputKind
+  received_at?: ReceivedAt
+  time_zone?: TimeZone
   mode?: Mode
   askuser_answer?: AskuserAnswer
   model?: Model
@@ -180,6 +186,9 @@ export namespace ChatAppendPayloadSchema {
   export type Path = (string | null)
   export type Headless = (boolean | null)
   export type QueueWhenRunning = (boolean | null)
+  export type InputKind = (("user" | "external_event" | "system") | null)
+  export type ReceivedAt = (string | null)
+  export type TimeZone = (string | null)
   export type Mode = (("planning" | "executing") | null)
   export type Model = (string | null)
   export type ThinkingOverride = (boolean | null)
@@ -196,6 +205,9 @@ export namespace ChatAppendPayloadSchema {
   context_attachments?: ContextAttachments
   headless?: Headless
   queue_when_running?: QueueWhenRunning
+  input_kind?: InputKind
+  received_at?: ReceivedAt
+  time_zone?: TimeZone
   mode?: Mode
   model?: Model
   thinking_override?: ThinkingOverride

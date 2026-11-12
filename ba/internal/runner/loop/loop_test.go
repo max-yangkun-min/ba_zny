@@ -716,10 +716,10 @@ func TestOrdinaryChatPersistsPairedSteps(t *testing.T) {
 		t.Fatalf("model should see system and one merged user message: %#v", model.firstMessages)
 	}
 	last, _ := model.firstMessages[1].(map[string]any)
-	wantContent := "hi\n\nRefresh reason: this context key is provided for the first time.\n" +
-		"Current context snapshot. This snapshot supersedes earlier snapshots with the same context key.\n\n" +
-		"profile context\n\nnew request"
-	if last["role"] != "user" || last["content"] != wantContent {
+	gotContent, _ := last["content"].(string)
+	wantPrefix := "hi\n\n<context_snapshot key=\"test/profile\">\nprofile context\n</context_snapshot>\n\n["
+	wantSuffix := "]\nnew request"
+	if last["role"] != "user" || !strings.HasPrefix(gotContent, wantPrefix) || !strings.HasSuffix(gotContent, wantSuffix) {
 		t.Fatalf("model lost ordered history, context, or input: %#v", last)
 	}
 	for _, item := range model.firstMessages {

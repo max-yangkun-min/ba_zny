@@ -204,4 +204,16 @@ func TestCatalogGroupsOnlyEquivalentEndpointScopes(t *testing.T) {
 	if len(d.catalogs.entries) != 0 {
 		t.Fatal("inactive endpoint kept polling")
 	}
+	// Re-watching after idle eviction or bearer rotation retains the last known
+	// version instead of flipping back to empty ("") while async refresh runs.
+	expectedVersion := d.catalogs.watch(id, a)
+	if expectedVersion == "" {
+		t.Fatal("idle eviction discarded last known version")
+	}
+	rotated := a
+	rotated.BearerToken = "rotated-secret-token"
+	rotated.CredentialRevision = "cred-rev-2"
+	if got := d.catalogs.watch(id, rotated); got != expectedVersion {
+		t.Fatalf("token rotation lost retained version: got %q, want %q", got, expectedVersion)
+	}
 }

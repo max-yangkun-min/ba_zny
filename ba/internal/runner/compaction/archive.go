@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
@@ -32,11 +33,115 @@ type archivedCall struct {
 }
 
 type archivePlan struct {
-	files    []archivedFile
-	calls    []archivedCall
-	tempDir  string
-	finalDir string
-	display  string
+	files                []archivedFile
+	calls                []archivedCall
+	supersededContextIDs []string
+	tempDir              string
+	finalDir             string
+	display              string
+}
+
+func canReadArchive(spec serverapi.RunSpec) bool {
+	for _, raw := range spec.DisableTools {
+		trimmed := strings.TrimSpace(raw)
+		if strings.EqualFold(trimmed, "Read") || strings.EqualFold(trimmed, "fs:Read") || strings.EqualFold(trimmed, "builtin:Read") {
+			return false
+		}
+	}
+	if spec.ToolNames != nil {
+		if spec.ToolNames["Read"] != "" {
+			return true
+		}
+		for name, runtime := range spec.ToolNames {
+			if strings.EqualFold(name, "Read") || strings.EqualFold(runtime, "Read") || strings.HasSuffix(runtime, ":Read") {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+
+func latestUserTurnStart(conversation []item) int {
+	for i := len(conversation) - 1; i >= 0; i-- {
+		if conversation[i].entry.Kind == "message" && conversation[i].message["role"] == "user" {
+			for i > 0 && conversation[i-1].entry.Kind == "context" {
+				i--
+			}
+			return i
+		}
+	}
+	return len(conversation)
+}
+
+func isSelfContainedContextEntry(entry sessions.Entry) bool {
+	var source, data map[string]any
+	_ = json.Unmarshal(entry.Extra["source"], &source)
+	_ = json.Unmarshal(entry.Extra["data"], &data)
+	if data != nil {
+		if data["action"] == "removed" || data["update_format"] == "snapshot" {
+			return true
+		}
+		if data["update_format"] == "diff" {
+			return false
+		}
+	}
+	if source != nil && source["form"] == "diff" {
+		return false
+	}
+	return true
+}
+
+func collectSupersededContextChains(conversation []item, before int) map[int]bool {
+	type chainGroup struct {
+		chains [][]int
+	}
+	groups := map[string]*chainGroup{}
+	var groupOrder []string
+	for idx, it := range conversation {
+		entry := it.entry
+		if entry.Kind != "context" || entry.ID == "" || sessions.IsMessageContext(entry) {
+			continue
+		}
+		var source map[string]any
+		if json.Unmarshal(entry.Extra["source"], &source) != nil {
+			continue
+		}
+		kind := fmt.Sprint(source["kind"])
+		key := fmt.Sprint(source["key"])
+		if kind == "application-text" && key == "pa:input-time" {
+			continue
+		}
+		idKey := kind + "\x00" + key
+		grp, exists := groups[idKey]
+		if !exists {
+			grp = &chainGroup{}
+			groups[idKey] = grp
+			groupOrder = append(groupOrder, idKey)
+		}
+		if len(grp.chains) == 0 || isSelfContainedContextEntry(entry) {
+			grp.chains = append(grp.chains, []int{idx})
+		} else {
+			last := len(grp.chains) - 1
+			grp.chains[last] = append(grp.chains[last], idx)
+		}
+	}
+	hidden := map[int]bool{}
+	for _, idKey := range groupOrder {
+		chains := groups[idKey].chains
+		if len(chains) <= 1 {
+			continue
+		}
+		for c := 0; c < len(chains)-1; c++ {
+			chain := chains[c]
+			if chain[len(chain)-1] < before {
+				for _, idx := range chain {
+					hidden[idx] = true
+				}
+			}
+		}
+	}
+	return hidden
 }
 
 func prepareArchive(workspace, sessionID string, spec serverapi.RunSpec, conversation []item, id string, includeAll bool) (*archivePlan, []item, error) {
@@ -87,43 +192,62 @@ func prepareArchiveRange(workspace, sessionID string, spec serverapi.RunSpec, co
 	}
 	rewritten := make([]item, len(conversation))
 	copy(rewritten, conversation)
+	if fold {
+		hidden := collectSupersededContextChains(conversation, before)
+		for idx := range conversation {
+			if hidden[idx] {
+				rewritten[idx].superseded = true
+				plan.supersededContextIDs = append(plan.supersededContextIDs, conversation[idx].entry.ID)
+			}
+		}
+	}
+	if !canReadArchive(spec) {
+		return plan, rewritten, nil
+	}
+	messageContextCutoff := min(before, latestUserTurnStart(conversation))
 	used := map[string]bool{}
 	for index, entry := range conversation {
-		if index >= before || entry.entry.Kind == "ask_user_answer" || entry.message["role"] != "tool" {
+		isExpiredMessageContext := entry.entry.Kind == "context" && entry.entry.ID != "" && sessions.IsMessageContext(entry.entry) && index < messageContextCutoff
+		if !isExpiredMessageContext && (index >= before || entry.entry.Kind == "ask_user_answer" || entry.message["role"] != "tool") {
 			continue
 		}
 		callID, _ := entry.message["tool_call_id"].(string)
-		outer := names[callID]
-		if !fold && (outer == "Agent" || outer == "fork:Agent") {
-			continue
-		}
-		origin, _ := entry.message["_skill_origin"].(map[string]any)
-		if !includeAll && origin == nil && outer != "RunSkillTool" {
-			continue
-		}
-		name, _ := origin["tool_name"].(string)
-		if name == "" {
-			name = outer
-		}
-		if name == "" {
-			name, _ = entry.message["name"].(string)
-		}
-		if name == "RunSkillTool" {
-			var payload map[string]any
-			switch value := entry.message["content"].(type) {
-			case string:
-				_ = json.Unmarshal([]byte(value), &payload)
-			case map[string]any:
-				payload = value
+		name := ""
+		if isExpiredMessageContext {
+			name = "context_attachment"
+		} else {
+			outer := names[callID]
+			if !fold && (outer == "Agent" || outer == "fork:Agent") {
+				continue
 			}
-			if inner, ok := payload["tool_name"].(string); ok && inner != "" {
-				name = inner
+			origin, _ := entry.message["_skill_origin"].(map[string]any)
+			if !includeAll && origin == nil && outer != "RunSkillTool" {
+				continue
 			}
+			name, _ = origin["tool_name"].(string)
+			if name == "" {
+				name = outer
+			}
+			if name == "" {
+				name, _ = entry.message["name"].(string)
+			}
+			if name == "RunSkillTool" {
+				var payload map[string]any
+				switch value := entry.message["content"].(type) {
+				case string:
+					_ = json.Unmarshal([]byte(value), &payload)
+				case map[string]any:
+					payload = value
+				}
+				if inner, ok := payload["tool_name"].(string); ok && inner != "" {
+					name = inner
+				}
+			}
+			if name == "" {
+				name = "tool"
+			}
+			name = sanitizeArchiveName(name, "tool")
 		}
-		if name == "" {
-			name = "tool"
-		}
-		name = sanitizeArchiveName(name, "tool")
 		content, err := archiveJSON(entry.message["content"], false)
 		if err != nil || (!fold && len(content) <= archiveThreshold) || (fold && len(content) < 1024) {
 			continue
@@ -175,16 +299,28 @@ func prepareArchiveRange(workspace, sessionID string, spec serverapi.RunSpec, co
 		if len(chars) > 600 {
 			preview = strings.TrimSpace(string(chars[:600])) + "..."
 		}
-		sourceLine := ""
-		if source := sourceFiles[callID]; source != "" {
-			sourceLine = "原始文件: " + source + "\n"
-		}
-		replacement := "[已归档工具结果]\n工具: " + name + "\n" + sourceLine + "预览: " + preview + "\n说明: 这是压缩后的工具结果。优先基于预览继续工作；如需更多细节，请读取原始业务文件，需要时可读取归档文件: " + relative
-		if fold {
-			if len(chars) > 120 {
+		var replacement string
+		if isExpiredMessageContext {
+			if fold && len(chars) > 120 {
 				preview = string(chars[:120]) + "..."
 			}
-			replacement = "[历史工具结果已折叠] 工具: " + name + "; tool_call_id=" + callID + "\n预览: " + preview + "\n原文: " + relative
+			if fold {
+				replacement = "[历史消息附件已折叠]\n预览: " + preview + "\n原文: " + relative
+			} else {
+				replacement = "[已归档消息附件]\n预览: " + preview + "\n说明: 这是压缩后的历史附件。优先基于预览继续工作，需要时可读取归档文件: " + relative
+			}
+		} else {
+			sourceLine := ""
+			if source := sourceFiles[callID]; source != "" {
+				sourceLine = "原始文件: " + source + "\n"
+			}
+			replacement = "[已归档工具结果]\n工具: " + name + "\n" + sourceLine + "预览: " + preview + "\n说明: 这是压缩后的工具结果。优先基于预览继续工作；如需更多细节，请读取原始业务文件，需要时可读取归档文件: " + relative
+			if fold {
+				if len(chars) > 120 {
+					preview = string(chars[:120]) + "..."
+				}
+				replacement = "[历史工具结果已折叠] 工具: " + name + "; tool_call_id=" + callID + "\n预览: " + preview + "\n原文: " + relative
+			}
 		}
 		call := archivedCall{ToolCallID: callID, ToolName: name, ArchivePath: relative, ReplacementContent: replacement, EntryID: entry.entry.ID}
 		plan.files = append(plan.files, file)

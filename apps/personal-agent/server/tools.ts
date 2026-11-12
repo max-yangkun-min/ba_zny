@@ -14,7 +14,7 @@ import type { Engine } from './engine.js';
 import { pushUrl } from './router.js';
 import { managedPushEndpoints, setPushFrequency, PushFrequencyUnavailable } from './managed-push.js';
 import { pushSettingsForTool } from './push-frequency-time.js';
-import type { Attachment } from '../shared/types.js';
+import type { Attachment, Task } from '../shared/types.js';
 import type { ConversationRow } from './store.js';
 import type { BotInput } from './feishu-bots.js';
 import { FeishuBotReadError, readBotSourceHistory } from './feishu-message-provider.js';
@@ -445,18 +445,29 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       if (run && run.schedule_id!==input.id) throw new Error('执行记录不属于该定时任务');
       return run ? {run} : {runs:engine.schedules.runs(conversation.owner,input.id,input.offset)};
     }));
+    const slimTaskReceipt = (task: Task) => ({
+      id: task.id,
+      title: task.title,
+      status: task.status,
+      generation: engine.store.get<{ generation: number }>('SELECT generation FROM tasks WHERE owner=? AND id=?', conversation.owner, task.id)?.generation ?? 1,
+      goalId: task.goalId ?? null,
+      requesterConversationId: task.requesterConversationId ?? null,
+      createdAt: task.createdAt,
+      updatedAt: task.updatedAt,
+      error: task.error,
+    });
     registerTool('delegate_task', { description: '委派给与你同等聪明的新执行对话，立即返回 taskId。instruction 带相关用户原话并区分推断，说明目标、必要上下文、授权边界、验收标准及任务轻重和速度预期。已知需要确认的操作先向用户问清，带上用户已同意的范围；委派本身不是确认，执行中发现未覆盖的操作时先返回待确认事项。保留用户要求的方法与适用约束，其余方法由 worker 决定，不扩大范围或预设步骤。安排后结束本轮，结果会自动回到本会话，再依据回执验收。目标行动须带内部请求中的 actionId，真实结果自动写回目标。执行对话也可直接给用户发布消息。', inputSchema: { requestId, actionId: actionId.optional(), title: z.string().min(1).max(120), instruction: z.string().min(1).max(64000), goalId: z.uuid().optional(), attachments: forwardedFiles } }, (input, signal) => result(() => execute('delegate_task', input, signal, () => () => {
       const goalId = input.goalId ?? (input.actionId ? engine.goals.action(conversation.owner, input.actionId).goal_id : undefined);
       const action = input.actionId ?? (goalId ? engine.goals.requestAction(conversation.owner, goalId, input.instruction).id : undefined);
       const task = engine.delegation.delegate(conversation.owner, { ...input, requesterConversationId: conversation.id, goalId });
-      return { task, ...(action ? engine.goals.bindAction(conversation.owner, action, task.id, conversation.id) : {}) };
+      return { task: slimTaskReceipt(task), ...(action ? engine.goals.bindAction(conversation.owner, action, task.id, conversation.id) : {}) };
     })))
     registerTool('append_task', { description: '为已有任务追加指令，复用其执行对话。instruction 遵循委派要求，带相关用户原话并区分推断，说明本次目标、边界、验收标准及任务轻重和速度预期，不扩大范围或预设步骤。承接待确认事项时带用户真实答复及已同意范围，只继续尚未执行且已获同意的部分；拒绝或未回复不追加执行。taskId 使用目录的 taskIds 或委派返回的任务 id。目标行动须显式带 actionId，不从旧任务猜测。允许给已完成或失败的任务追加，已停止任务不能追加。', inputSchema: { requestId, actionId: actionId.optional(), taskId: z.uuid(), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('append_task', input, signal, () => () => {
       const action = input.actionId;
       const task = engine.delegation.append(conversation.owner, input.taskId, input.instruction, input.attachments);
-      return { task, ...(action ? engine.goals.bindAction(conversation.owner, action, task.id, conversation.id) : {}) };
+      return { task: slimTaskReceipt(task), ...(action ? engine.goals.bindAction(conversation.owner, action, task.id, conversation.id) : {}) };
     })))
-    registerTool('stop_task', { description: '停止指定任务并取消其尚未执行的输入；taskId 使用目录的 taskIds 或委派返回的任务 id。', inputSchema: { requestId, taskId: z.uuid() } }, (input, signal) => result(() => execute('stop_task', input, signal, () => () => ({ task: engine.delegation.stop(conversation.owner, input.taskId) }))))
+    registerTool('stop_task', { description: '停止指定任务并取消其尚未执行的输入；taskId 使用目录的 taskIds 或委派返回的任务 id。', inputSchema: { requestId, taskId: z.uuid() } }, (input, signal) => result(() => execute('stop_task', input, signal, () => () => ({ task: slimTaskReceipt(engine.delegation.stop(conversation.owner, input.taskId)) }))))
 
     registerTool('complete_connector_guide', {
       description: '结束当前连接引导。先取得用户对摘要的确认、保存同源规则，再调用。reaction=yes 开启飞书网关以机器人身份先回表情（仅私聊机器人或群里 @ 机器人）；no 关闭；skip 或省略保留已有设置。不要为先回表情保存普通规则或修改表情工具组，智能体不用执行表情回应。失败时不要报完成，重试复用 requestId。最后用 send_user_message 发布实际结果。',

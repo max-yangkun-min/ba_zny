@@ -169,7 +169,11 @@ async def public_answer(answer_boundary, monkeypatch):
 @pytest.mark.parametrize("explicit", [False, True], ids=["plain-child-answer", "explicit-answer"])
 async def test_public_answer_persists_restart_classification_and_receipt(public_answer, entrypoint, headless, explicit):
     fixture = public_answer
-    body = {"message": "A-001"}
+    body = {
+        "message": "A-001",
+        "received_at": "2026-11-12T16:05:00Z",
+        "time_zone": "Asia/Shanghai",
+    }
     if explicit:
         body["askuser_answer"] = {"tool_call_id": "ask-child", "answer": "A-001", "custom": {"0": "A-001"}}
     if entrypoint == "socket":
@@ -192,10 +196,16 @@ async def test_public_answer_persists_restart_classification_and_receipt(public_
     request, = [body for operation, body in fixture.calls if operation == "answer"]
     assert request["resume_on_restart"] is (not headless)
     assert record["resume_on_restart"] is (not headless)
+    assert request["received_at"] == "2026-11-12T16:05:00Z"
+    assert request["time_zone"] == "Asia/Shanghai"
+    assert record["received_at"] == "2026-11-12T16:05:00Z"
+    assert record["time_zone"] == "Asia/Shanghai"
     assert request["run_id"] == record["run_id"]
     assert record["data"]["answer"] == "A-001"
     kwargs = delivery.await_args.kwargs
     assert kwargs["input"].start_reason == "ask-user-resume"
+    assert kwargs["input"].received_at == "2026-11-12T16:05:00Z"
+    assert kwargs["input"].time_zone == "Asia/Shanghai"
     assert fixture.calls[-1][0] == "deliver"
     assert fixture.calls[-2] == ("state", {"session_id": "s1", "branch_tip": record["id"], "include_pending": True})
     if entrypoint == "socket":

@@ -809,7 +809,7 @@ func TestSteerContextRevocationSurvivesForcedCompaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	retry, _ := json.Marshal(model.retry)
-	if model.summaryCalls != 1 || model.chatCalls != 2 || !strings.Contains(string(retry), "has been removed") {
+	if model.summaryCalls != 1 || model.chatCalls != 2 || !strings.Contains(string(retry), `context_removed key=\"application-text/board\"`) {
 		t.Fatalf("revocation lost: summaries=%d chats=%d retry=%s", model.summaryCalls, model.chatCalls, retry)
 	}
 	history, err := sessions.ReadHistoryAt(workspace, "s1")

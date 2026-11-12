@@ -498,6 +498,12 @@ class BladeAgentClient:
             payload["topic_asset_refs"] = opts.topic_asset_refs
         if opts.app_context is not None:
             payload["app_context"] = opts.app_context
+        if opts.input_kind is not None:
+            payload["input_kind"] = opts.input_kind
+        if opts.received_at is not None:
+            payload["received_at"] = opts.received_at
+        if opts.time_zone is not None:
+            payload["time_zone"] = opts.time_zone
         try:
             return await asyncio.wait_for(
                 self._collect_run_result(session_id, cast(ChatSendPayload, payload)),
