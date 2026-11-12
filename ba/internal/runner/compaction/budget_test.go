@@ -77,3 +77,47 @@ func TestSummarySplitReservesActualOutputBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitSummaryUsesWindowAndConfiguredOutputBudget(t *testing.T) {
+	for _, limit := range []int{2048, 65536} {
+		model := &summaryModel{}
+		request := llm.Request{MaxTokens: &limit, ExtraBody: map[string]any{"max_completion_tokens": limit}}
+		_, err := summarize(context.Background(), model, request, strings.Repeat("history ", 60000), summaryInstructions, 202752, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if model.calls < 2 {
+			t.Fatal("fixture did not exercise split summaries")
+		}
+		for _, req := range model.requests {
+			want := min(limit, 202752/8)
+			if req.MaxTokens == nil || *req.MaxTokens != want || req.ExtraBody["max_completion_tokens"] != want {
+				t.Fatalf("split budget=%v extra=%v want=%d", req.MaxTokens, req.ExtraBody, want)
+			}
+		}
+	}
+}
+
+func TestFitSummaryBudgetRespectsSmallLimitAndProviderDefault(t *testing.T) {
+	for _, limit := range []*int{nil, new(2048)} {
+		model := &summaryModel{}
+		request := llm.Request{MaxTokens: limit, Messages: []any{
+			map[string]any{"role": "user", "content": strings.Repeat("历史", 400000)},
+		}}
+		if _, err := FitRequest(context.Background(), request, 202752, model); err != nil {
+			t.Fatal(err)
+		}
+		if model.calls == 0 {
+			t.Fatal("fixture did not need fitting")
+		}
+		want := 202752 / 8
+		if limit != nil {
+			want = *limit
+		}
+		for _, req := range model.requests {
+			if req.MaxTokens == nil || *req.MaxTokens != want {
+				t.Fatalf("summary budget=%v want=%d", req.MaxTokens, want)
+			}
+		}
+	}
+}

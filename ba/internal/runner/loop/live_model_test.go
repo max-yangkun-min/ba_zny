@@ -179,6 +179,70 @@ func TestLiveSelectionCachesOnlyMatchingHistoryProjection(t *testing.T) {
 	}
 }
 
+func TestLiveLargeHistorySummaryUsesModelBudget(t *testing.T) {
+	for _, field := range []string{"max_tokens", "max_completion_tokens"} {
+		t.Run(field, func(t *testing.T) {
+			source := &liveSourceFixture{choice: "large"}
+			summaries, answers := 0, 0
+			base := steerTestModel(func(ctx context.Context, req llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
+				if llm.CallIdentityFromContext(ctx).CallRole == "compaction" {
+					summaries++
+					if req.MaxTokens == nil || *req.MaxTokens <= 4096 {
+						return llm.Message{Content: "unfinished handoff", FinishReason: "length"}, nil
+					}
+					if *req.MaxTokens > 202752/8 || req.ExtraBody[field] != *req.MaxTokens {
+						t.Fatalf("summary output exceeds window reserve or extra body overrides it: %+v", req)
+					}
+					return llm.Message{Content: "complete task handoff", FinishReason: "stop"}, nil
+				}
+				raw, _ := json.Marshal(req.Messages)
+				latest := "current task"
+				if answers > 0 {
+					latest = "next task"
+				}
+				if !strings.Contains(string(raw), "complete task handoff") || !strings.Contains(string(raw), latest) || strings.Contains(string(raw), "历史") {
+					t.Fatal("ordinary model did not receive the fitted handoff and current input")
+				}
+				if req.MaxTokens == nil || *req.MaxTokens != 65536 || req.ExtraBody[field] != 65536 {
+					t.Fatal("summary output policy changed ordinary model output")
+				}
+				answers++
+				return llm.Message{Content: "task completed", FinishReason: "stop"}, nil
+			})
+			newModel := func() *liveModel {
+				return newLiveModel(base, source, serverapi.Lookup{}, serverapi.RunSpec{Model: "large", Provider: serverapi.Provider{
+					Model: "large", ContextWindow: 202752, MaxTokens: new(65536), MaxTokensField: field,
+				}}, serverapi.Credential{LLMExtraBody: map[string]any{field: 65536}})
+			}
+			request := llm.Request{Messages: []any{
+				map[string]any{"role": "user", "content": strings.Repeat("历史", 270000)},
+				map[string]any{"role": "user", "content": "current task"},
+			}}
+			before, _ := json.Marshal(request)
+			ctx := llm.WithCallIdentity(context.Background(), llm.CallIdentity{LoopName: "root"})
+			live := newModel()
+			if _, err := live.Complete(ctx, request, nil); err != nil {
+				t.Fatalf("summary truncation prevented ordinary model call: %v", err)
+			}
+			first := summaries
+			if first == 0 || answers != 1 {
+				t.Fatalf("summaries=%d answers=%d", summaries, answers)
+			}
+			after, _ := json.Marshal(request)
+			if string(before) != string(after) {
+				t.Fatal("model-local fitting changed source history")
+			}
+			request.Messages = append(request.Messages, map[string]any{"role": "user", "content": "next task"})
+			if _, err := live.Complete(ctx, request, nil); err != nil || summaries != first {
+				t.Fatalf("next input did not reuse completed projection: summaries=%d err=%v", summaries, err)
+			}
+			if _, err := newModel().Complete(ctx, request, nil); err != nil || summaries <= first || answers != 3 {
+				t.Fatalf("fresh run could not rebuild projection: summaries=%d answers=%d err=%v", summaries, answers, err)
+			}
+		})
+	}
+}
+
 func TestLiveSelectionDuringSummaryRestartsWithNewCredentials(t *testing.T) {
 	source := &liveSourceFixture{choice: "old"}
 	entered := make(chan struct{})

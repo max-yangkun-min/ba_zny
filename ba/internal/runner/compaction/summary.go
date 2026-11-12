@@ -16,7 +16,9 @@ func summarize(ctx context.Context, model Model, request llm.Request, text, inst
 		return "", err
 	}
 	if depth > 0 {
-		output := max(1, min(4096, window/8))
+		// Keep split handoffs proportional to the model window, respecting
+		// any smaller output budget already chosen by the caller.
+		output := max(1, window/8)
 		if request.MaxTokens != nil && *request.MaxTokens > 0 {
 			output = min(output, *request.MaxTokens)
 		}

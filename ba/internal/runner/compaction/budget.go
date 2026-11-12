@@ -97,7 +97,12 @@ func FitRequest(ctx context.Context, request llm.Request, window int, model Mode
 	}
 	summaryRequest := request
 	summaryRequest.Tools = nil
-	summaryOutput := min(4096, output, max(1, (available-fixed-count(conversation[keep:]))/2))
+	// Reserve enough output for a long-history handoff, while keeping the
+	// summary smaller than the target window and the final projection space.
+	summaryOutput := min(max(1, window/8), max(1, (available-fixed-count(conversation[keep:]))/2))
+	if explicitOutput {
+		summaryOutput = min(summaryOutput, output)
+	}
 	summaryRequest.MaxTokens = &summaryOutput
 	summaryRequest.ExtraBody = make(map[string]any, len(request.ExtraBody))
 	for key, value := range request.ExtraBody {
