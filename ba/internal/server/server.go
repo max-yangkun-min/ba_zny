@@ -246,6 +246,8 @@ var routes = []route{
 	{name: "user_config", path: userConfigPath, methods: []string{http.MethodGet}},
 	{name: "effective_config", path: effectiveConfigPath, methods: []string{http.MethodGet}},
 	{name: "effective_config_asset", path: effectiveConfigAssetPath, methods: []string{http.MethodGet}},
+	{name: "admin_model_config", path: adminModelConfigPrefix, methods: adminModelConfigMethods},
+	{name: "admin_model_config_path", path: adminModelConfigPrefix + "/{path...}", methods: adminModelConfigMethods},
 	{name: "runtime_config", path: runtimeConfigPath, methods: []string{http.MethodGet}},
 	{name: "models_config", path: modelsConfigPath, methods: []string{http.MethodGet}},
 	{name: "public_config", path: publicConfigPath, methods: []string{http.MethodGet}},
@@ -858,6 +860,11 @@ func Run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("runner finalization query: %w", err)
 	}
+	adminModelConfigHandler := &AdminModelConfigHandler{
+		Identity: consoleAuth,
+		Admin:    consoleHandler.admin,
+		Upstream: runnerQuery.AdminModelConfig,
+	}
 	knowledgeRoot := filepath.Join(configuration.RepoRoot, "builtin", "plugins", "knowledge-library")
 	knowledgeSource, err := os.ReadFile(filepath.Join(knowledgeRoot, "server.py"))
 	if err != nil {
@@ -1308,6 +1315,11 @@ func Run(args []string) error {
 			activeRoutes[i].handler = userConfigHandler.ManifestHandler()
 		case effectiveConfigAssetPath:
 			activeRoutes[i].handler = userConfigHandler.AssetHandler(publicConfigHandler)
+		case adminModelConfigPrefix, adminModelConfigPrefix + "/{path...}":
+			if consoleAuth == nil {
+				continue
+			}
+			activeRoutes[i].handler = adminModelConfigHandler.Handler()
 		case runtimeConfigPath:
 			activeRoutes[i].handler = runtimeConfigHandler.Handler()
 		case modelsConfigPath:

@@ -1520,6 +1520,14 @@ def get_payload_log_store() -> PayloadLogStore:
 
 
 async def get_current_auth(request: Request) -> AuthenticatedUser:
+    # A service-authenticated relay from the Go gateway carries an identity it
+    # already verified. Checked first so every downstream dependency (including
+    # the administrator gate and per-user PAT lookups) resolves the real caller
+    # instead of trying to authenticate the gateway's service key.
+    from .routes.internal_admin_model_config import forwarded_admin
+
+    if (relay := forwarded_admin()) is not None:
+        return relay
     return await authenticate_request(request)
 
 

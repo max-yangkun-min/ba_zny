@@ -98,6 +98,11 @@ func (c *Client) requestBase() string {
 }
 func (p *workerPool) pick() *url.URL { return p.urls[(p.next.Add(1)-1)%uint64(len(p.urls))] }
 
+// affinity returns a stable worker for requests that cannot be spread: the
+// administrator probe endpoints keep their run state in that worker's process
+// memory, so creating a run and polling it must land on the same process.
+func (p *workerPool) affinity() *url.URL { return p.urls[0] }
+
 // PythonHandler serves only the authenticated private gateway. Device/replay
 // callbacks stay on the existing capability worker; stateless queries use the pool.
 func (c *Client) PythonHandler(retainedWorker string) (http.Handler, error) {

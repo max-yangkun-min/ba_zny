@@ -1077,7 +1077,15 @@ def create_app(
     app.include_router(user_profile.router)
     app.include_router(admin_env.router)
     app.include_router(admin_asr.router)
-    app.include_router(admin_model_config.router)
+    # The public /api/admin/model-config route is served by Go, which owns the
+    # authentication and admin gate. Python keeps the handlers reachable for Go
+    # through a service-authenticated internal prefix, so the configuration
+    # model and the dialect-derived effective values stay in one place.
+    from .routes.internal_admin_model_config import build_router
+
+    app.include_router(
+        build_router(admin_model_config.router, admin_model_probe.router)
+    )
     app.include_router(admin_sandbox_limits.router)
     app.include_router(admin_nav.router)
     app.include_router(admin_web_access.router)
@@ -1086,7 +1094,7 @@ def create_app(
     app.include_router(admin_phone_connector.router)
     app.include_router(admin_ops.router)
     app.include_router(admin_dashboard.router)
-    app.include_router(admin_model_probe.router)
+    # admin_model_probe is mounted under the internal model-config router above.
     app.include_router(admin_env.readonly_router)
     app.include_router(api_keys.router)
     app.include_router(daemon.router)

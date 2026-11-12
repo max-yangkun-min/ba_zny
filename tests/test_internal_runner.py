@@ -9,7 +9,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import Mock, AsyncMock
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import pytest
@@ -1216,3 +1216,20 @@ def test_models_config_route_rejects_unknown_fields(monkeypatch) -> None:
         "/internal/runner/models-config", json={"user_id": "u1", "extra": 1}
     )
     assert response.status_code == 422
+
+
+def test_admin_model_config_is_reachable_under_the_internal_prefix(monkeypatch) -> None:
+    """Go owns the public admin route; Python keeps the handlers for Go behind
+    a service-authenticated internal prefix."""
+    from blade_agent.server.routes import admin_model_config
+
+    app = FastAPI()
+    app.include_router(
+        admin_model_config.router,
+        prefix="/internal/runner/admin-model-config",
+        dependencies=[Depends(lambda: None)],
+    )
+    paths = {route.path for route in app.routes if hasattr(route, "path")}
+    base = "/internal/runner/admin-model-config/api/admin/model-config"
+    assert base in paths
+    assert base + "/providers" in paths

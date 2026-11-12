@@ -685,3 +685,50 @@ type ModelsScope struct {
 	Token  string            `json:"token,omitempty"`
 	Header map[string]string `json:"header,omitempty"`
 }
+
+// AdminModelConfig forwards one administrator model configuration request.
+// Python owns the configuration model and the dialect-derived effective values,
+// so Go relays the request instead of re-deriving them. The upstream status is
+// returned as-is: probe creation answers 202, and collapsing that to 200 (or an
+// error) would break the caller.
+func (c *Client) AdminModelConfig(ctx context.Context, method, path string, body []byte, headers map[string]string) (int, []byte, error) {
+	return c.relay(ctx, method, "/internal/runner/admin-model-config/api/admin/model-config"+path, body, headers, true)
+}
+
+// relay performs one service-authenticated request and returns the raw body.
+// relay performs one service-authenticated request. affinity pins the request to a
+// single worker for endpoints whose state lives in that process.
+func (c *Client) relay(ctx context.Context, method, path string, body []byte, headers map[string]string, affinity bool) (int, []byte, error) {
+	base := c.requestBase()
+	if affinity && c.pool != nil {
+		base = c.pool.affinity().String()
+	}
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+path, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Authorization", serviceauth.Bearer(c.key))
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+	response, err := c.http.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer response.Body.Close()
+	payload, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+	if err != nil {
+		return 0, nil, err
+	}
+	// Any 2xx is a success the caller may need to observe verbatim (202 for a
+	// started probe run). Failures keep their status so the handler can decide
+	// whether to relay or collapse them.
+	return response.StatusCode, payload, nil
+}
