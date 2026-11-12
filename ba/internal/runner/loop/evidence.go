@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -23,6 +24,12 @@ type savedEvidence struct {
 func withEvidenceCounter(ctx context.Context, entries []sessions.Entry) context.Context {
 	counter := new(atomic.Int64)
 	for _, entry := range entries {
+		// JSON field names can contain Unicode escapes. Fall back to the
+		// decoder for those spellings; otherwise an absent literal key cannot
+		// contribute an evidence number.
+		if !bytes.Contains(entry.Message, []byte("_evidence")) && !bytes.Contains(entry.Message, []byte(`\u`)) {
+			continue
+		}
 		var message struct {
 			Evidence []savedEvidence `json:"_evidence"`
 		}

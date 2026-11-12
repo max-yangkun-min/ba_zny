@@ -21,6 +21,10 @@ import (
 )
 
 type queueAttemptKey struct{ session, item string }
+type queueDispatchLock struct {
+	sync.Mutex
+	refs int
+}
 
 type queueDispatcher struct {
 	business   queueBusiness
@@ -29,6 +33,8 @@ type queueDispatcher struct {
 	queue      runner.Redis
 	key        []byte
 	sent       sync.Map
+	mu         sync.Mutex
+	locks      map[string]*queueDispatchLock
 	ready      func() bool
 	packSource func(context.Context, string, string, string) (*packevents.Source, error)
 }
@@ -38,28 +44,74 @@ func (d *queueDispatcher) scan(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	active := sync.Map{}
+	// Completed sessions leave RecoverableSessions. Revisit retained attempt
+	// buckets as well so their final delivery markers can be discarded.
+	seen := make(map[string]bool, len(ids))
+	for _, sid := range ids {
+		seen[sid] = true
+	}
+	d.sent.Range(func(k, _ any) bool {
+		sid := k.(string)
+		if !seen[sid] {
+			ids = append(ids, sid)
+			seen[sid] = true
+		}
+		return true
+	})
 	var group errgroup.Group
 	group.SetLimit(8)
 	for _, sid := range ids {
 		group.Go(func() error {
-			if err := d.dispatch(ctx, sid, &active); err != nil && ctx.Err() == nil {
+			if err := d.dispatch(ctx, sid); err != nil && ctx.Err() == nil {
 				log.Printf("queue dispatch deferred: session=%s error=%v", sid, err)
 			}
 			return nil
 		})
 	}
 	group.Wait()
-	d.sent.Range(func(k, v any) bool {
-		if _, ok := active.Load(k); !ok {
-			d.sent.CompareAndDelete(k, v)
-		}
-		return true
-	})
 	return ctx.Err()
 }
 
-func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync.Map) error {
+func (d *queueDispatcher) dispatch(ctx context.Context, sid string) error {
+	d.mu.Lock()
+	if d.locks == nil {
+		d.locks = map[string]*queueDispatchLock{}
+	}
+	lock := d.locks[sid]
+	if lock == nil {
+		lock = &queueDispatchLock{}
+		d.locks[sid] = lock
+	}
+	lock.refs++
+	d.mu.Unlock()
+	lock.Lock()
+	defer func() {
+		lock.Unlock()
+		d.mu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(d.locks, sid)
+		}
+		d.mu.Unlock()
+	}()
+	return d.dispatchSession(ctx, sid)
+}
+
+func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error {
+	// Only the per-session dispatch lock accesses this bucket's contents.
+	bucket, _ := d.sent.LoadOrStore(sid, make(map[queueAttemptKey]int64))
+	sent := bucket.(map[queueAttemptKey]int64)
+	active := make(map[queueAttemptKey]bool)
+	defer func() {
+		for key := range sent {
+			if !active[key] {
+				delete(sent, key)
+			}
+		}
+		if len(sent) == 0 {
+			d.sent.Delete(sid)
+		}
+	}()
 	q := d.business
 	var user string
 	var replay sql.NullString
@@ -84,7 +136,12 @@ func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync
 	if err != nil {
 		return err
 	}
-	state, err := q.control(ctx, sid)
+	var state runnerControlState
+	if q.controlHistory != nil {
+		state, err = q.controlHistory(ctx, sid, history)
+	} else {
+		state, err = q.control(ctx, sid)
+	}
 	if err != nil {
 		return err
 	}
@@ -120,7 +177,7 @@ func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync
 				if _, err := q.deliver(ctx, sid, item.ID, item.Version); err != nil {
 					return err
 				}
-				d.sent.Store(queueAttemptKey{sid, item.ID}, item.Version+1)
+				sent[queueAttemptKey{sid, item.ID}] = item.Version + 1
 			}
 		}
 		// Include newly delivered attempts in retry tracking below.
@@ -131,14 +188,25 @@ func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync
 	}
 	for _, item := range attempts {
 		key := queueAttemptKey{sid, item.ID}
-		active.Store(key, true)
+		active[key] = true
 		if item.Status == chatqueue.Claimed && item.ExecutionID != nil {
-			started, ended, rejected := queueAttemptHistory(history, *item.ExecutionID)
+			started, ended, rejected, busy := queueAttemptHistory(history, *item.ExecutionID)
 			if ended {
 				if rejected && !started {
-					if _, changed, err := q.store.RecoverAttempt(ctx, item, "消息未能开始，请稍后重试", true); err != nil {
+					retryBusy := false
+					if busy && item.RequestID != nil && *item.RequestID != "" {
+						// Only an explicit refusal plus strict non-consumption
+						// evidence can release this attempt for fresh admission.
+						evidence, readErr := sessions.ReadRequestEvidenceAt(q.workspace, sid, *item.RequestID)
+						retryBusy = readErr == nil && evidence.Status == "not_found"
+					}
+					message := "消息未能开始，请稍后重试"
+					if retryBusy {
+						message = ""
+					}
+					if _, changed, err := q.store.RecoverAttempt(ctx, item, message, true); err != nil {
 						return err
-					} else if changed {
+					} else if changed && !retryBusy {
 						reason := "run_failed"
 						if _, err = q.store.Pause(ctx, sid, true, &reason, false); err != nil {
 							return err
@@ -158,7 +226,7 @@ func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync
 				continue
 			}
 			if started {
-				d.sent.Store(key, item.Version)
+				sent[key] = item.Version
 				continue
 			}
 		}
@@ -171,7 +239,7 @@ func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync
 			}
 			continue
 		}
-		if v, ok := d.sent.Load(key); ok && v == item.Version {
+		if v, ok := sent[key]; ok && v == item.Version {
 			continue
 		}
 		if item.Status == chatqueue.Claimed && (snapshot.Paused || state.Status == "running" || state.MaintenanceRunID != "" || state.Status == "waiting_for_input") {
@@ -191,7 +259,7 @@ func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync
 		if err = d.publish(ctx, user, item, state, uncertain); err != nil {
 			return err
 		}
-		d.sent.Store(key, item.Version)
+		sent[key] = item.Version
 	}
 	snapshot, err = q.store.State(ctx, sid)
 	if err != nil {
@@ -208,7 +276,7 @@ func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync
 		return d.broadcastAfter(ctx, sid, initialRevision)
 	}
 	key := queueAttemptKey{sid, item.ID}
-	active.Store(key, true)
+	active[key] = true
 	latest, err := q.store.State(ctx, sid)
 	if err != nil {
 		return err
@@ -220,11 +288,12 @@ func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync
 	if err = d.publish(ctx, user, *item, state, false); err != nil {
 		return err
 	}
-	d.sent.Store(key, item.Version)
+	sent[key] = item.Version
 	return d.broadcastAfter(ctx, sid, initialRevision)
 }
 
-func queueAttemptHistory(history sessions.History, id string) (started, ended, rejected bool) {
+func queueAttemptHistory(history sessions.History, id string) (started, ended, rejected, busy bool) {
+	var otherRejection, terminal bool
 	for _, entry := range history.Entries {
 		var run string
 		_ = json.Unmarshal(entry.Extra["run_id"], &run)
@@ -236,11 +305,19 @@ func queueAttemptHistory(history sessions.History, id string) (started, ended, r
 			started = true
 		case "run_end":
 			ended = true
+			terminal = true
 		case "run_rejected":
 			ended = true
 			rejected = true
+			var reason string
+			if json.Unmarshal(entry.Extra["reason"], &reason) == nil && reason == "busy" {
+				busy = true
+			} else {
+				otherRejection = true
+			}
 		}
 	}
+	busy = busy && !started && !terminal && !otherRejection
 	return
 }
 
@@ -374,20 +451,63 @@ func (d *queueDispatcher) run(ctx context.Context) error {
 	messages := sub.Channel()
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
-	for ctx.Err() == nil {
-		if d.ready == nil || d.ready() {
-			if err := d.scan(ctx); err != nil && ctx.Err() == nil {
-				log.Printf("queue scan deferred: %v", err)
-			}
+	var work sync.WaitGroup
+	defer work.Wait()
+	var pendingMu sync.Mutex
+	pending := map[string]bool{}
+	launch := func(key string, run func() error) {
+		pendingMu.Lock()
+		if _, exists := pending[key]; exists {
+			pending[key] = true
+			pendingMu.Unlock()
+			return
 		}
+		pending[key] = false
+		pendingMu.Unlock()
+		work.Add(1)
+		go func() {
+			defer work.Done()
+			for {
+				if ctx.Err() != nil {
+					pendingMu.Lock()
+					delete(pending, key)
+					pendingMu.Unlock()
+					return
+				}
+				if d.ready == nil || d.ready() {
+					if err := run(); err != nil && ctx.Err() == nil {
+						log.Printf("queue dispatch deferred: %v", err)
+					}
+				}
+				pendingMu.Lock()
+				if pending[key] {
+					pending[key] = false
+					pendingMu.Unlock()
+					continue
+				}
+				delete(pending, key)
+				pendingMu.Unlock()
+				return
+			}
+		}()
+	}
+	launch("", func() error { return d.scan(ctx) })
+	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-		case <-messages:
+			launch("", func() error { return d.scan(ctx) })
+		case msg, ok := <-messages:
+			if !ok {
+				return ctx.Err()
+			}
+			sid := msg.Payload
+			if sid != "" {
+				launch(sid, func() error { return d.dispatch(ctx, sid) })
+			}
 		}
 	}
-	return ctx.Err()
 }
 
 func (d *queueDispatcher) broadcastAfter(ctx context.Context, sid string, revision int64) error {

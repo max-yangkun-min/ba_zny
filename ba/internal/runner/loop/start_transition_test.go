@@ -182,3 +182,15 @@ func TestHeadlessWhatIfKeepsPersistedPlanningMode(t *testing.T) {
 		t.Fatalf("headless what-if was rejected: locked=%v files=%d calls=%d", service.locked, service.files, model.calls)
 	}
 }
+
+func TestUnchangedModeSkipsPreview(t *testing.T) {
+	engine, service, _, claim := transitionFixture(t)
+	claim.Request.Input.ModeOverride = "planning"
+	claim.Request.Input.WhatIf = nil
+	if err := engine.Run(context.Background(), claim); err != nil {
+		t.Fatal(err)
+	}
+	if service.previewCalls != 0 || service.files != 0 {
+		t.Fatalf("unchanged mode called Python: %+v", service)
+	}
+}

@@ -129,18 +129,8 @@ func (r *RunnerLogReader) ReadCached(ctx context.Context, after uint64) ([]map[s
 	if len(r.entries) == 0 || r.entries[len(r.entries)-1].LogSeq <= after {
 		return nil, nil
 	}
-	scope := readerScope{r.IncludeContext, r.StatusOnly}
-	if r.projections == nil {
-		r.projections = map[readerScope]*durableProjection{}
-	}
-	p := r.projections[scope]
-	initial := p == nil
-	if p == nil {
-		p = &durableProjection{manualRuns: map[string]bool{}, manualTerminals: map[string]bool{}}
-		r.projections[scope] = p
-	}
-	if err := r.updateProjection(ctx, p); err != nil {
-		delete(r.projections, scope)
+	p, initial, err := r.currentProjection(ctx)
+	if err != nil {
 		return nil, err
 	}
 	first := sort.Search(len(p.records), func(i int) bool { return p.records[i].logSeq > after })
@@ -224,6 +214,27 @@ func (r *RunnerLogReader) ReadCached(ctx context.Context, after uint64) ([]map[s
 	}
 	return pending, nil
 }
+
+// currentProjection is owned by the session actor and shared by REST and replay.
+func (r *RunnerLogReader) currentProjection(ctx context.Context) (*durableProjection, bool, error) {
+	scope := readerScope{r.IncludeContext, r.StatusOnly}
+	if r.projections == nil {
+		r.projections = map[readerScope]*durableProjection{}
+	}
+	p := r.projections[scope]
+	initial := p == nil
+	if p == nil {
+		p = &durableProjection{manualRuns: map[string]bool{}, manualTerminals: map[string]bool{}}
+		r.projections[scope] = p
+	}
+	if err := r.updateProjection(ctx, p); err != nil {
+		delete(r.projections, scope)
+		return nil, false, err
+	}
+
+	return p, initial, nil
+}
+
 func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjection) error {
 	if p.processed == len(r.entries) {
 		return nil

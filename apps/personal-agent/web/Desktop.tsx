@@ -25,5 +25,5 @@ export interface PersonalAgentDesktop {
 export const desktop = typeof window === 'undefined' ? undefined : (window as unknown as { personalAgentDesktop?: PersonalAgentDesktop }).personalAgentDesktop;
 
 export async function messageDevice(fallback?: DesktopDevice): Promise<DesktopDevice | undefined> {
-  return desktop ? desktop.status().then(status => status.device).catch(() => fallback) : undefined;
+  return desktop && fallback ? fallback : desktop ? desktop.status().then(status => status.device).catch(() => fallback) : undefined;
 }

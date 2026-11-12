@@ -15,38 +15,22 @@ type startTransitionServer interface {
 	CommitStartFiles(context.Context, serverapi.Lookup) error
 }
 
-func applyStartTransition(ctx context.Context, handle *runner.RunHandle, server Server, lookup *serverapi.Lookup, spec *serverapi.RunSpec) error {
+func applyStartTransition(ctx context.Context, handle *runner.RunHandle, server Server, lookup *serverapi.Lookup, spec *serverapi.RunSpec, history sessions.History) (bool, error) {
 	var input struct {
 		ModeOverride string          `json:"mode_override"`
 		WhatIf       json.RawMessage `json:"whatif"`
 	}
 	if len(lookup.Input) == 0 {
-		return nil
+		return false, nil
 	}
 	if err := json.Unmarshal(lookup.Input, &input); err != nil {
-		return err
+		return false, err
 	}
 	if input.ModeOverride == "" && (len(input.WhatIf) == 0 || string(input.WhatIf) == "null") {
-		return nil
+		return false, nil
 	}
-	source, ok := server.(startTransitionServer)
-	if !ok {
-		return errors.New("runner start-transition service is unavailable")
-	}
-	preview, err := source.PreviewStartTransition(ctx, *lookup)
-	if err != nil {
-		return err
-	}
-	entries, err := handle.Entries()
-	if err != nil {
-		return err
-	}
-	history := sessions.HistoryFromEntries(entries)
 	if spec.BranchTip != "" {
 		history.ActiveBranch = spec.BranchTip
-	}
-	if history.ActiveBranch != preview.BranchTip {
-		return errors.New("run preparation branch changed")
 	}
 	mode := "executing"
 	for _, entry := range history.ActiveBranchEntries() {
@@ -68,16 +52,30 @@ func applyStartTransition(ctx context.Context, handle *runner.RunHandle, server 
 			mode = data.To
 		}
 	}
+	if (len(input.WhatIf) == 0 || string(input.WhatIf) == "null") && (input.ModeOverride == "" || input.ModeOverride == mode) {
+		return false, nil
+	}
+	source, ok := server.(startTransitionServer)
+	if !ok {
+		return false, errors.New("runner start-transition service is unavailable")
+	}
+	preview, err := source.PreviewStartTransition(ctx, *lookup)
+	if err != nil {
+		return false, err
+	}
+	if history.ActiveBranch != preview.BranchTip {
+		return false, errors.New("run preparation branch changed")
+	}
 	if mode != preview.FromMode {
-		return errors.New("run preparation mode changed")
+		return false, errors.New("run preparation mode changed")
 	}
 	if input.ModeOverride != "" && preview.ToMode != input.ModeOverride {
-		return errors.New("run preparation does not match the requested mode")
+		return false, errors.New("run preparation does not match the requested mode")
 	}
 	tip := history.ActiveBranch
 	for _, entry := range preview.Records {
 		if entry.Kind != "mode_change" && entry.Kind != "plan_status" && entry.Kind != "planning_summary" && entry.Kind != "mark_deprecated" {
-			return errors.New("invalid start-transition record")
+			return false, errors.New("invalid start-transition record")
 		}
 		if entry.ID == "" {
 			entry.ID = newID("prepare")
@@ -86,7 +84,7 @@ func applyStartTransition(ctx context.Context, handle *runner.RunHandle, server 
 		entry.LoopName = "root"
 		written, err := handle.Append(ctx, entry)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !sessions.IsDetachedAnnotation(entry.Kind) {
 			tip = written.ID
@@ -94,15 +92,16 @@ func applyStartTransition(ctx context.Context, handle *runner.RunHandle, server 
 	}
 	if len(input.WhatIf) > 0 && string(input.WhatIf) != "null" {
 		if err := source.CommitStartFiles(ctx, *lookup); err != nil {
-			return err
+			return false, err
 		}
 	}
 	spec.BranchTip = tip
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(lookup.Input, &fields); err != nil {
-		return err
+		return false, err
 	}
 	fields["branch_tip"], _ = json.Marshal(tip)
-	lookup.Input, err = json.Marshal(fields)
-	return err
+	encoded, err := json.Marshal(fields)
+	lookup.Input = encoded
+	return len(preview.Records) > 0, err
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from blade_agent.core.protocols.history import HistoryStore
 
+from ..history import JsonlHistoryStore
 from ..mode_helpers import is_planning_enter, is_planning_exit
 from ._types import ModeId, ModeSpec
 from .executing import EXECUTING_MODE
@@ -32,7 +33,9 @@ class ModeManager:
         branch_tip: str | None = None,
     ) -> ModeId:
         current = ModeId.EXECUTING
-        for entry in history.entries(branch_tip=branch_tip):
+        entries = (history.branch_records(branch_tip=branch_tip)
+                   if isinstance(history, JsonlHistoryStore) else history.entries(branch_tip=branch_tip))
+        for entry in entries:
             if is_planning_enter(entry):
                 current = ModeId.PLANNING
                 continue

@@ -311,6 +311,8 @@ export interface SessionContextStats {
 }
 
 export interface SessionTurnsPage {
+  /** Durable boundary of the complete projection, independent of pagination. */
+  logCursor?: { afterLogSeq: number; epoch: number }
   turns: TurnProjection[]
   nextBefore: string | null
   currentMode: "planning" | "executing"
@@ -935,11 +937,13 @@ export class SessionsResource {
       turns: TurnProjection[]
       next_before: string | null
       current_mode: "planning" | "executing"
+      log_cursor?: { after_log_seq: number; epoch: number }
     }>(`/api/sessions/${encodeURIComponent(sessionId)}/turns${suffix}`, init)
     return {
       turns: page.turns,
       nextBefore: page.next_before,
       currentMode: page.current_mode,
+      ...(page.log_cursor ? { logCursor: { afterLogSeq: page.log_cursor.after_log_seq, epoch: page.log_cursor.epoch } } : {}),
     }
   }
 

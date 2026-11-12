@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-import hashlib
+from blade_agent.host.runner_reads import runner_read
+
+from xxhash import xxh3_128
 import json
 import logging
 import os
@@ -70,10 +72,10 @@ def history_content_digest(path: Path) -> str:
 
     只用 size+mtime 不足以判断"没变"：同尺寸的原地改写如果落在同一时间戳粒度
     内，签名完全相同，缓存就会继续返回陈旧快照（CI 上已实测复现）。摘要只作缓存
-    失效判据、不用于安全用途，因此取 8 字节；一次顺序读取远比它避免的 JSON 解析
-    便宜，而且只在可能命中缓存时才计算。
+    失效判据、不用于安全用途。一次顺序读取远比它避免的 JSON 解析便宜；
+    增量加载复用同一种 XXH3-128 全前缀校验。这是非安全缓存身份，不用于鉴权或签名。
     """
-    digest = hashlib.blake2b(digest_size=8)
+    digest = xxh3_128()
     try:
         with path.open("rb") as handle:
             for chunk in iter(lambda: handle.read(1 << 20), b""):
@@ -150,6 +152,7 @@ class JsonlHistoryStore(HistoryStore):
         session_id: str | None = None,
         history_writer: HistoryWrite | None = None,
         local_writes: bool = False,
+        base_store: JsonlHistoryStore | None = None,
     ) -> None:
         self._session_root = Path(session_root).resolve()
         self._session_id = session_id or self._session_root.name
@@ -171,7 +174,7 @@ class JsonlHistoryStore(HistoryStore):
         self._deprecated_ids: set[str] = set()
         self._dir_ensured = False
         self._source_signature = "missing"
-        self.load()
+        self.load(base_store=base_store)
 
     @property
     def session_dir(self) -> Path:
@@ -229,7 +232,7 @@ class JsonlHistoryStore(HistoryStore):
             payload.update(extra)
         self.append(payload)
 
-    def load(self) -> bool:
+    def load(self, *, base_store: JsonlHistoryStore | None = None) -> bool:
         try:
             with self._session_file.open("rb") as handle:
                 stat = os.fstat(handle.fileno())
@@ -241,20 +244,43 @@ class JsonlHistoryStore(HistoryStore):
             exists = False
         else:
             exists = True
+        digest = xxh3_128()
+        offset = 0
+        if base_store is not None and base_store._appendable and len(history_bytes) >= base_store._loaded_offset:
+            digest.update(memoryview(history_bytes)[:base_store._loaded_offset])
+            reuse = digest.hexdigest() == base_store.content_digest
+        else:
+            reuse = False
+        if reuse:
+            offset = base_store._loaded_offset
+            self._raw_entries = list(base_store._raw_entries)
+            self._annotations = list(base_store._annotations)
+            self._by_id = dict(base_store._by_id)
+            self._ordered_ids = list(base_store._ordered_ids)
+            self._active_branch = base_store._active_branch
+            self._deprecated_ids = set(base_store._deprecated_ids)
+        else:
+            self._raw_entries = []
+            self._annotations = []
+            self._by_id = {}
+            self._ordered_ids = []
+            self._active_branch = None
+            self._deprecated_ids = set()
+        if not reuse:
+            digest = xxh3_128()
+        digest.update(memoryview(history_bytes)[offset:])
+        self.content_digest = digest.hexdigest() if exists else "missing"
+        tail = history_bytes[offset:]
         try:
-            history_text = history_bytes.decode("utf-8")
+            history_text = tail.decode("utf-8")
         except UnicodeDecodeError as exc:
             if exc.reason != "unexpected end of data":
                 raise
-            # An unlocked read can stop in a writer's final UTF-8 character.
-            # Decode only complete lines; corruption before the tail still fails.
-            history_text = history_bytes[:history_bytes.rfind(b"\n") + 1].decode("utf-8")
-        self._raw_entries = []
-        self._annotations = []
-        self._by_id = {}
-        self._ordered_ids = []
-        self._active_branch = None
-        self._deprecated_ids = set()
+            history_text = tail[:tail.rfind(b"\n") + 1].decode("utf-8")
+        # A complete final record without LF may be extended or repaired by the
+        # writer. Only reuse snapshots ending at an actual JSONL boundary.
+        self._loaded_offset = len(history_bytes)
+        self._appendable = not history_bytes or history_bytes.endswith(b"\n")
         # JSONL uses LF record boundaries. Unicode separators (such as U+0085)
         # are valid JSON string content, not additional history records.
         for line_number, line in enumerate(
@@ -280,6 +306,10 @@ class JsonlHistoryStore(HistoryStore):
         self._source_signature = source_signature
         return exists
 
+    def raw_entries(self) -> tuple[dict[str, Any], ...]:
+        """Raw records including idless run controls; callers must not mutate them."""
+        return tuple(self._raw_entries)
+
     def append(self, entry: Entry, *, branch_tip: str | None = None) -> str:
         self._require_writer()
         if self._history_writer is None:
@@ -287,6 +317,7 @@ class JsonlHistoryStore(HistoryStore):
             entry = ImageAssetStore(self._session_root, self._history_dir).externalize(entry)
         raw = self._normalize_entry(dict(entry), branch_tip=branch_tip)
         self._persist_raw(raw)
+        self._raw_entries.append(raw)
         self._apply_loaded_entry(raw)
         return str(raw.get("id", ""))
 
@@ -308,12 +339,9 @@ class JsonlHistoryStore(HistoryStore):
         self._annotations.append(raw)
         return str(raw["id"])
 
-    def entries(
-        self,
-        *,
-        branch_tip: str | None = None,
-        materialize_external: bool = True,
-    ) -> list[Entry]:
+    @runner_read
+    def branch_records(self, *, branch_tip: str | None = None) -> list[dict[str, Any]]:
+        """Read-only branch records without materializing or copying message bodies."""
         chain: list[dict[str, Any]] = []
         visited: set[str] = set()
         current = branch_tip if branch_tip is not None else self._active_branch
@@ -322,15 +350,20 @@ class JsonlHistoryStore(HistoryStore):
             entry = self._by_id.get(current)
             if entry is None:
                 break
-            chain.append(
-                self._materialize_entry(
-                    entry, materialize_external=materialize_external
-                )
-            )
+            chain.append(entry)
             parent_id = entry.get("parent_id")
             current = parent_id if isinstance(parent_id, str) else None
         chain.reverse()
         return chain
+
+    def entries(
+        self,
+        *,
+        branch_tip: str | None = None,
+        materialize_external: bool = True,
+    ) -> list[Entry]:
+        return [self._materialize_entry(entry, materialize_external=materialize_external)
+                for entry in self.branch_records(branch_tip=branch_tip)]
 
     def annotations(self) -> list[Entry]:
         return [dict(entry) for entry in self._annotations]
@@ -673,6 +706,7 @@ class JsonlHistoryStore(HistoryStore):
         }
         normalized = self._normalize_entry(event)
         self._persist_raw(normalized)
+        self._raw_entries.append(normalized)
         self._apply_loaded_entry(normalized)
         return new_ids
 
@@ -692,6 +726,7 @@ class JsonlHistoryStore(HistoryStore):
         }
         normalized = self._normalize_entry(event)
         self._persist_raw(normalized)
+        self._raw_entries.append(normalized)
         self._apply_loaded_entry(normalized)
         return restored_ids
 
@@ -776,6 +811,7 @@ class JsonlHistoryStore(HistoryStore):
             raise RuntimeError("History is read-only until the R2 writer is bound")
 
     def _persist_raw(self, raw: dict[str, Any]) -> None:
+        self._appendable = False
         self._require_writer()
         if self._history_writer is not None:
             write: dict[str, Any] = {"record": raw}
@@ -839,6 +875,9 @@ class JsonlHistoryStore(HistoryStore):
         self._ordered_ids.append(entry_id)
         if raw.get("activate_branch") is not False:
             self._active_branch = entry_id
+
+    def materialize_entries(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [self._materialize_entry(entry) for entry in entries]
 
     def _materialize_entry(
         self,

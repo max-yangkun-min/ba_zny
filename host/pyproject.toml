@@ -7,6 +7,7 @@ dependencies = [
     "blade-agent-core",
     "aiohttp>=3.13",
     "httpx[socks]>=0.28.1",
+    "xxhash>=3.7.0",
     "jinja2>=3.1",
     "jieba>=0.42",
     "jsonschema>=4.26",

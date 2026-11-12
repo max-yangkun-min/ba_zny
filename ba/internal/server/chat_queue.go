@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"log"
 	"strings"
 	"unicode/utf8"
@@ -16,15 +17,16 @@ import (
 )
 
 type queueBusiness struct {
-	store     chatqueue.Store
-	access    runnerstream.Access
-	broadcast func(context.Context, string, string, any) error
-	workspace string
-	license   func(context.Context, socketiogateway.Identity) error
-	notify    func(context.Context, string) error
-	control   func(context.Context, string) (runnerControlState, error)
-	command   func(context.Context, string, runner.Command) error
-	reconcile func(context.Context, string) error
+	store          chatqueue.Store
+	access         runnerstream.Access
+	broadcast      func(context.Context, string, string, any) error
+	workspace      string
+	license        func(context.Context, socketiogateway.Identity) error
+	notify         func(context.Context, string) error
+	control        func(context.Context, string) (runnerControlState, error)
+	controlHistory func(context.Context, string, sessions.History) (runnerControlState, error)
+	command        func(context.Context, string, runner.Command) error
+	reconcile      func(context.Context, string) error
 }
 
 func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {

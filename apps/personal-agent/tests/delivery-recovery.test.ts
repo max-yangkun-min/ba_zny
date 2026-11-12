@@ -28,6 +28,7 @@ function setup(t: TestContext, structuredResult?: LedgerEntry['structured_result
   const sent: PreparedSend[] = [];
   const cancelled: string[] = [];
   let historyError = false;
+  let requestReads = 0;
   let inactiveBranch = false;
   let accept = true;
   let ackLost = false;
@@ -39,6 +40,7 @@ function setup(t: TestContext, structuredResult?: LedgerEntry['structured_result
   const client = new BladeClient({ baseUrl: config.baUrl, token: 'fixture', tokenStorage: 'memory', fetchImpl: async (url, init) => {
     assert.ok(init?.signal, 'PA durable reads must have an abort deadline');
     if (String(url).includes('/history?request_id=')) {
+      requestReads += 1;
       if (historyError) return Response.json({ detail: '历史不可用' }, { status: 503 });
       const requestId = new URL(String(url)).searchParams.get('request_id')!;
       const matches = history.filter(entry => entry.kind === 'message' && entry.message?.role === 'user' && entry.client_request_id === requestId);
@@ -91,7 +93,7 @@ function setup(t: TestContext, structuredResult?: LedgerEntry['structured_result
   let engine = open();
   t.after(() => { engine.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
   return {
-    get store() { return store; }, get engine() { return engine; }, main, state, history, receipts, sent, cancelled,
+    get store() { return store; }, get engine() { return engine; }, main, state, history, receipts, sent, cancelled, session, get requestReads() { return requestReads; },
     advance(ms: number) { at += ms; },
     controls(values: { inactiveBranch?: boolean; historyError?: boolean; accept?: boolean; ackLost?: boolean; unknown?: boolean; pending?: boolean; drop?: boolean; resultStatus?: typeof resultStatus }) {
       if (values.inactiveBranch !== undefined) inactiveBranch = values.inactiveBranch;
@@ -630,4 +632,82 @@ for (const receipts of [
   assert.equal(contexts[0].data.taskStatus, 'stopping', '旧generation回执不能终结当前generation');
   assert.equal(s.store.task('alice', task.id)!.status, 'succeeded');
   assert.deepEqual(commands.map(command => s.store.ledger.run(command.id)!.reported), [1, 1]);
+});
+
+test('busy 处理期间新唤醒在释放后补跑，不等待三秒轮询', async t => {
+  const s = setup(t); s.input();
+  const runtime = s.engine as unknown as { dispatch(): void; process(c: ConversationRow): Promise<void>; inFlight: Set<Promise<unknown>>; nextRecovery: number; deliverPushes(): Promise<void> };
+  let release!: () => void; let calls = 0;
+  runtime.nextRecovery = Infinity; runtime.deliverPushes = async () => {};
+  s.engine.feishuBots.tick = async () => {};
+  runtime.process = async () => { calls++; if (calls === 1) await new Promise<void>(resolve => { release = resolve; }); };
+  s.engine.wake = () => runtime.dispatch();
+  runtime.dispatch(); runtime.dispatch();
+  assert.equal(calls, 1);
+  release(); await Promise.all([...runtime.inFlight]);
+  assert.equal(calls, 2);
+  await s.engine.drain();
+});
+
+test('忙碌补跑只处理该会话，不向其它忙碌会话制造新唤醒', async t => {
+  const s = setup(t); s.input();
+  const other = s.store.createConversation('alice', '另一个助理', null, 'assistant');
+  s.store.run("UPDATE conversations SET ba_id='other-ba',status='running' WHERE id=?", other.id);
+  const runtime = s.engine as unknown as { dispatch(): void; process(c: ConversationRow): Promise<void>; inFlight: Set<Promise<unknown>>; nextRecovery: number; deliverPushes(): Promise<void> };
+  runtime.nextRecovery = Infinity; runtime.deliverPushes = async () => {};
+  s.engine.feishuBots.tick = async () => {};
+  const calls = new Map<string, number>(); const release = new Map<string, () => void>();
+  runtime.process = async c => {
+    const count = (calls.get(c.id) ?? 0) + 1; calls.set(c.id, count);
+    if (count === 1) await new Promise<void>(resolve => release.set(c.id, resolve));
+  };
+  s.engine.wake = () => runtime.dispatch();
+  runtime.dispatch(); runtime.dispatch();
+  release.get(s.main.id)!(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.get(s.main.id), 2); assert.equal(calls.get(other.id), 1);
+  release.get(other.id)!(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.get(s.main.id), 2); assert.equal(calls.get(other.id), 2);
+  await s.engine.drain();
+});
+
+
+for (const missing of ['not_found', 'unknown', 'disconnected'] as const) test(`已有连接的pending回执不触发全历史扫描；${missing}仍从原请求恢复`, async t => {
+  const s = setup(t);
+  s.engine.blade.peek = () => s.session;
+  s.controls({ pending: true });
+  const id = s.input('user');
+  await s.process();
+  await s.process();
+  assert.equal(s.requestReads, 0);
+  assert.equal(s.store.ledger.run(id)?.status, 'pending');
+  assert.equal(s.sent.length, 1);
+  const prepared = JSON.parse(s.command(id).payload).prepared;
+  s.history.push({ id: 'exact-user', kind: 'message', client_request_id: prepared.requestId, input_run_id: 'original-run', message: { role: 'user' } });
+  s.receipts.delete(prepared.requestId);
+  if (missing === 'unknown') s.controls({ unknown: true });
+  if (missing === 'disconnected') s.state.connection = 'disconnected';
+  s.advance(5000);
+  await s.process();
+  assert.ok(s.requestReads > 0);
+  assert.equal(s.sent.length, 1);
+  assert.equal(s.store.ledger.run(id)?.execution_id, 'original-run');
+  assert.equal(s.store.ledger.run(id)?.status, 'completed');
+});
+
+
+test('已有连接发现缺失回执后保持uncertain阶段，再按原冻结请求重试', async t => {
+  const s = setup(t);
+  s.engine.blade.peek = () => s.session;
+  s.controls({ pending: true });
+  const id = s.input('user');
+  await s.process();
+  const prepared = JSON.parse(s.command(id).payload).prepared;
+  s.receipts.delete(prepared.requestId);
+  s.advance(5000);
+  await s.process();
+  assert.equal(s.command(id).status, 'uncertain');
+  assert.equal(s.sent.length, 1);
+  await s.process();
+  assert.equal(s.command(id).status, 'sent');
+  assert.deepEqual(s.sent[1], prepared);
 });

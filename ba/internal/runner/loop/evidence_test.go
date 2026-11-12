@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
@@ -106,6 +107,19 @@ func TestCompletedEvidenceSurvivesProgramFailureAndCancellation(t *testing.T) {
 					t.Fatalf("restored label = %d", got)
 				}
 			})
+		}
+	}
+}
+
+func TestEvidenceCounterRecognizesEscapedJSONFieldNames(t *testing.T) {
+	for _, raw := range []string{
+		`{"role":"tool","_evidence":[{"n":7}]}`,
+		`{"role":"tool","_evide\u006ece":[{"n":7}]}`,
+		`{"role":"tool","\u005fevidence":[{"n":7}]}`,
+	} {
+		ctx := withEvidenceCounter(context.Background(), []sessions.Entry{{Kind: "message", Message: json.RawMessage(raw)}})
+		if got := ctx.Value(evidenceCounterKey{}).(*atomic.Int64).Load(); got != 7 {
+			t.Fatalf("evidence key was skipped: %s -> %d", raw, got)
 		}
 	}
 }

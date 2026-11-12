@@ -137,6 +137,7 @@ async def _prepare_input(lookup: InputPreparationLookup, payload: ChatSend, *, c
             model = None
     if model is not None and model != session.model:
         await asyncio.to_thread(engine.update_session_model, lookup.session_id, model)
+        await deps.get_runner_redis().publish("runner:model-changed", lookup.session_id)
         from .deps import get_socketio_server
         await get_socketio_server().emit("session:updated", {"session_id": lookup.session_id, "model": model}, room=lookup.session_id)
         if session.shared:

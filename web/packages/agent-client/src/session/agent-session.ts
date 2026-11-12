@@ -371,6 +371,8 @@ export class AgentSession {
   private joinPending: Promise<void> | null = null
   private subscriptionQueue: Promise<unknown> = Promise.resolve()
   private replaceQueue: Promise<unknown> = Promise.resolve()
+  private authoritativeHistoryPending: Promise<boolean> | null = null
+  private authoritativeHistoryRequested = 0
   private timelineEpoch = 0
   private locateToken = 0
   private locateAbort: AbortController | null = null
@@ -1698,7 +1700,7 @@ export class AgentSession {
       terminalChatEndStatus ||
       acceptedPostChatFollowupCompletesLatestRun(events, updates)
     ) {
-      this.completeChat(terminalChatEndStatus ?? "completed")
+      this.completeChat(terminalChatEndStatus ?? "completed", replayed)
     }
   }
 
@@ -2023,10 +2025,10 @@ export class AgentSession {
     }).catch(() => undefined)
   }
 
-  private completeChat(status: string): void {
+  private completeChat(status: string, replayed = false): void {
     this.finishStreaming(status)
     this.recentChatEndAt = Date.now()
-    void this.refreshAuthoritativeHistory()
+    void this.refreshAuthoritativeHistory({}, replayed)
     this.emitter.emit("chatEnd", { status })
   }
 
@@ -2262,6 +2264,27 @@ export class AgentSession {
   private refreshAuthoritativeHistory(options: {
     liveRevisionAtStart?: number
     modeRevisionAtStart?: number
+  } = {}, coalesce = false): Promise<boolean> {
+    // Several durable terminal records can arrive in one subscription replay.
+    // Share the current read, then compensate if another terminal arrived after
+    // it began. Explicit reconnect snapshots keep their own revision boundary.
+    if (options.liveRevisionAtStart !== undefined || options.modeRevisionAtStart !== undefined) {
+      return this.readAuthoritativeHistory(options)
+    }
+    this.authoritativeHistoryRequested += 1
+    if (!coalesce) return this.readAuthoritativeHistory(options)
+    if (this.authoritativeHistoryPending) return this.authoritativeHistoryPending
+    const pending = this.readAuthoritativeHistory({ refreshGeneration: () => this.authoritativeHistoryRequested }).finally(() => {
+      if (this.authoritativeHistoryPending === pending) this.authoritativeHistoryPending = null
+    })
+    this.authoritativeHistoryPending = pending
+    return pending
+  }
+
+  private readAuthoritativeHistory(options: {
+    liveRevisionAtStart?: number
+    modeRevisionAtStart?: number
+    refreshGeneration?: () => number
   } = {}): Promise<boolean> {
     let entryGone = false
     const locateTokenAtStart = this.locateToken
@@ -2285,6 +2308,8 @@ export class AgentSession {
     suppressErrors?: boolean
     liveRevisionAtStart?: number
     modeRevisionAtStart?: number
+    /** Coalesce terminal invalidations inside this one queued repair. */
+    refreshGeneration?: () => number
     /** 按这条发言定位：服务端返回"从它到最新"的窗口，而不是最新一页。传函数则在实际取数时求值。 */
     fromEntryId?: string | (() => string | undefined)
     /** 这次替换是否已被取代（用户改选了别的发言）；返回 true 时整条丢弃。 */
@@ -2301,73 +2326,92 @@ export class AgentSession {
     this.invalidateOlderPaging()
     this.replaceInFlight += 1
     const operation = async (): Promise<boolean> => {
-      let previousNextBefore: string | null = null
-      // 这次替换被作废（会话已释放 / timeline 被重写 / 被更新的定位取代）时，游标在下面
-      // 已经被清成 null：还回去，否则窗口还在、向上翻页却没了锚点。
-      const restoreCursor = () => {
-        if (this.disposed || previousNextBefore === null) return
-        this.update((state) => ({
-          ...state,
-          nextBefore: previousNextBefore,
-          loadingOlder: false,
-        }))
-      }
-      try {
-        if (this.disposed || operationEpoch !== this.timelineEpoch) return false
-        if (options.isStale?.()) return false
-        this.invalidateOlderPaging()
-        previousNextBefore = this.state.nextBefore
-        this.update((state) => ({ ...state, nextBefore: null, loadingOlder: false }))
-        const signal = options.signal
-        const fromEntryId =
-          typeof options.fromEntryId === "function" ? options.fromEntryId() : options.fromEntryId
-        const page = await this.runtime.fetchTurnsPage(
-          this.sessionId,
-          fromEntryId ? { fromEntryId } : undefined,
-          signal ? { signal } : undefined,
-        )
-        if (this.disposed || operationEpoch !== this.timelineEpoch) {
-          restoreCursor()
-          return false
-        }
-        if (options.isStale?.()) {
-          restoreCursor()
-          return false
-        }
-        if (!this.joined) this.seedToolCallDeliveryBaseline(page.turns)
-        this.update((state) => {
-          const next = withTurns(
-            state,
-            replaceWindow(state.turns, page.turns, liveRevisionAtStart, {
-              current: this.liveRevision,
-              byTurnId: this.liveRevisions,
-            }),
-          )
-          return {
-            ...next,
-            mode:
-              this.modeRevision === modeRevisionAtStart
-                ? page.currentMode
-                : state.mode,
-            nextBefore: page.nextBefore,
-            loadingOlder: false,
-          }
-        })
-        this.pruneOptimisticLiveRevisions()
-        this.projectionBuilder._seedTurns(this.state.turns)
-        this.update((state) => ({ ...state, historyRevision: state.historyRevision + 1 }))
-        return true
-      } catch (error) {
-        options.onError?.(error)
-        if (!this.disposed && operationEpoch === this.timelineEpoch) {
+      const readOnce = async (): Promise<boolean> => {
+        let previousNextBefore: string | null = null
+        // 这次替换被作废（会话已释放 / timeline 被重写 / 被更新的定位取代）时，游标在下面
+        // 已经被清成 null：还回去，否则窗口还在、向上翻页却没了锚点。
+        const restoreCursor = () => {
+          if (this.disposed || previousNextBefore === null) return
           this.update((state) => ({
             ...state,
             nextBefore: previousNextBefore,
             loadingOlder: false,
           }))
         }
-        if (options.suppressErrors === false) throw error
-        return false
+        try {
+          if (this.disposed || operationEpoch !== this.timelineEpoch) return false
+          if (options.isStale?.()) return false
+          this.invalidateOlderPaging()
+          previousNextBefore = this.state.nextBefore
+          this.update((state) => ({ ...state, nextBefore: null, loadingOlder: false }))
+          const signal = options.signal ?? (options.refreshGeneration ? this.lifetimeAbort.signal : undefined)
+          const fromEntryId =
+            typeof options.fromEntryId === "function" ? options.fromEntryId() : options.fromEntryId
+          const fetchPage = this.runtime.fetchTurnsPage(
+            this.sessionId,
+            fromEntryId ? { fromEntryId } : undefined,
+            signal ? { signal } : undefined,
+          )
+          const page = options.refreshGeneration && signal ? await new Promise<SessionTurnsPage>((resolve, reject) => {
+            const abort = () => reject(new AgentSessionError("会话已关闭", "session_disposed"))
+            signal.addEventListener("abort", abort, { once: true })
+            void fetchPage.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort))
+            if (signal.aborted) abort()
+          }) : await fetchPage
+          if (this.disposed || operationEpoch !== this.timelineEpoch) {
+            restoreCursor()
+            return false
+          }
+          if (options.isStale?.()) {
+            restoreCursor()
+            return false
+          }
+          if (!this.joined) {
+            this.logCursor.seed(page.logCursor)
+            this.seedToolCallDeliveryBaseline(page.turns)
+          }
+          this.update((state) => {
+            const next = withTurns(
+              state,
+              replaceWindow(state.turns, page.turns, liveRevisionAtStart, {
+                current: this.liveRevision,
+                byTurnId: this.liveRevisions,
+              }),
+            )
+            return {
+              ...next,
+              mode:
+                this.modeRevision === modeRevisionAtStart
+                  ? page.currentMode
+                  : state.mode,
+              nextBefore: page.nextBefore,
+              loadingOlder: false,
+            }
+          })
+          this.pruneOptimisticLiveRevisions()
+          this.projectionBuilder._seedTurns(this.state.turns)
+          this.update((state) => ({ ...state, historyRevision: state.historyRevision + 1 }))
+          return true
+        } catch (error) {
+          options.onError?.(error)
+          if (!this.disposed && operationEpoch === this.timelineEpoch) {
+            this.update((state) => ({
+              ...state,
+              nextBefore: previousNextBefore,
+              loadingOlder: false,
+            }))
+          }
+          if (options.suppressErrors === false) throw error
+          return false
+        }
+      }
+      try {
+        for (;;) {
+          const target = options.refreshGeneration?.()
+          const replaced = await readOnce()
+          if (!options.refreshGeneration || target === options.refreshGeneration() ||
+              this.disposed || operationEpoch !== this.timelineEpoch) return replaced
+        }
       } finally {
         this.replaceInFlight -= 1
       }

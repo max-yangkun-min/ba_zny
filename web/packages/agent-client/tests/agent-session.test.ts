@@ -3074,4 +3074,119 @@ describe("topic asset message scope", () => {
     await Promise.resolve()
     expect(socket.emittedEvents("chat:send").at(-1)?.data).toMatchObject({ topic_asset_refs: refs, replay_decision: "keep_replay" })
   })
+
+  it.each(['terminal', 'retract', 'failure'])("coalesces terminal replay reads and retains a newer %s during the read", async (invalidation) => {
+    const socket = new FakeSocket()
+    const old = makeTurn({ turn_id: 'old', sequence: 1, blocks: [textBlock('old')] })
+    const latest = makeTurn({ turn_id: 'new', sequence: 2, blocks: [textBlock('new terminal')] })
+    const client = makeClient(socket, { s1: [old] })
+    const session = await new SessionHub(client).connect('s1')
+    let release!: () => void
+    let reject!: (error: Error) => void
+    const gate = new Promise<void>((resolve, fail) => { release = resolve; reject = fail })
+    let page = [old]
+    let reads = 0
+    vi.mocked(client.sessions.getSessionTurnsPage).mockImplementation(async () => {
+      const captured = page
+      if (++reads === 1) await gate
+      return projectedPage(captured)
+    })
+    const terminal = (seq: number) => socket.fire('turn:events', {
+      session_id: 's1', replayed: true,
+      events: [{ type: 'log:record', log_seq: seq, payload: { kind: 'run_end', events: [
+        { type: 'chat:end', payload: { status: 'completed', run_id: `run-${seq}` } },
+      ] } }],
+    })
+    terminal(100)
+    await vi.waitFor(() => expect(reads).toBe(1))
+    for (let seq = 101; seq <= 120; seq++) terminal(seq)
+    expect(reads).toBe(1)
+    page = [latest]
+    if (invalidation === 'retract') socket.fire('turn:events', {
+      session_id: 's1', replayed: true, events: [{ type: 'log:retract', payload: {} }],
+    })
+    if (invalidation === 'failure') reject(new Error('first read failed'))
+    else release()
+    await vi.waitFor(() => expect(session.getState().turns.map(turn => turn.turn_id)).toEqual(['new']))
+    expect(reads).toBeLessThanOrEqual(invalidation === 'retract' ? 3 : 2)
+    // A failed ordinary refresh must not retain a rejected single-flight task.
+    const beforeFailure = vi.mocked(client.sessions.getSessionTurnsPage).mock.calls.length
+    vi.mocked(client.sessions.getSessionTurnsPage).mockRejectedValueOnce(new Error('offline'))
+    terminal(121)
+    await vi.waitFor(() => expect(client.sessions.getSessionTurnsPage).toHaveBeenCalledTimes(beforeFailure + 1))
+    const recovered = makeTurn({ turn_id: 'recovered', sequence: 3, blocks: [textBlock('recovered')] })
+    page = [recovered]
+    terminal(122)
+    await vi.waitFor(() => expect(session.getState().turns.map(turn => turn.turn_id)).toEqual(['recovered']))
+    session.dispose()
+  })
+
+  it("subscribes from the REST sealed cursor while preserving initial retract repair and subsequent delivery", async () => {
+    const socket = new FakeSocket()
+    const old = makeTurn({ turn_id: 'old', sequence: 1, blocks: [textBlock('old')] })
+    const latest = makeTurn({ turn_id: 'new', sequence: 2, blocks: [textBlock('new')] })
+    const client = makeClient(socket, { s1: [old] })
+    vi.mocked(client.sessions.getSessionTurnsPage)
+      .mockResolvedValueOnce({ ...projectedPage([old]), logCursor: { afterLogSeq: 100, epoch: 2 } })
+      .mockResolvedValue({ ...projectedPage([old, latest]), logCursor: { afterLogSeq: 100, epoch: 2 } })
+    let subscriptions = 0
+    socket.beforeAck = (event, payload) => {
+      if (event !== 'session:subscribe') return
+      subscriptions += 1
+      expect(payload).toMatchObject({ after_log_seq: subscriptions === 1 ? 100 : 101 })
+      socket.fire('turn:events', { session_id: 's1', replayed: true, events: [
+        { type: 'log:retract', payload: {} },
+        { type: 'log:record', log_seq: 101, payload: { kind: 'step_end', events: [
+          { type: 'turn:snapshot', payload: { turn: latest } },
+        ] } },
+      ] })
+    }
+    const session = await new SessionHub(client).connect('s1')
+    await vi.waitFor(() => expect(session.getState().turns.map(turn => turn.turn_id)).toEqual(['old', 'new']))
+    expect(client.sessions.getSessionTurnsPage).toHaveBeenCalledTimes(2)
+    await session._rejoinAfterReconnect()
+    // A REST page received on reconnect never moves the accepted cursor back.
+    expect(socket.emittedEvents('session:subscribe').at(-1)?.data).toMatchObject({ after_log_seq: 101 })
+    const next = makeTurn({ turn_id: 'next', sequence: 3, blocks: [textBlock('next')] })
+    socket.fire('turn:events', { session_id: 's1', events: [
+      { type: 'log:record', log_seq: 102, payload: { kind: 'step_end', events: [{ type: 'turn:snapshot', payload: { turn: next } }] } },
+    ] })
+    expect(session.getState().turns.some(turn => turn.turn_id === 'next')).toBe(true)
+    session.dispose()
+  })
+
+  it("dispose releases a coalesced replay repair even if the HTTP peer never responds", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const session = await new SessionHub(client).connect('s1')
+    vi.mocked(client.sessions.getSessionTurnsPage).mockImplementation(() => new Promise(() => undefined))
+    const refresh = (session as unknown as { refreshAuthoritativeHistory(options: object, replayed: boolean): Promise<boolean> }).refreshAuthoritativeHistory({}, true)
+    await vi.waitFor(() => expect(client.sessions.getSessionTurnsPage).toHaveBeenCalledTimes(2))
+    session.dispose()
+    expect(await refresh).toBe(false)
+  })
+
+  it("recovers the terminal execution and structured result after cursor bootstrap independently of paging", async () => {
+    const socket = new FakeSocket()
+    const page = makeTurn({ turn_id: 'last-page', sequence: 900, blocks: [textBlock('last page only')] })
+    const client = makeClient(socket, { s1: [page] })
+    vi.mocked(client.sessions.getSessionTurnsPage).mockResolvedValue({ ...projectedPage([page]), logCursor: { afterLogSeq: 99, epoch: 2 } })
+    socket.beforeAck = (event, payload) => {
+      if (event !== 'session:subscribe') return
+      expect(payload).toMatchObject({ after_log_seq: 99 })
+      socket.fire('turn:events', { session_id: 's1', replayed: true, events: [
+        { type: 'log:retract', payload: {} },
+        { type: 'log:record', log_seq: 100, payload: { kind: 'run_end', events: [
+          { type: 'chat:end', payload: { status: 'completed', chat_run_id: 'exact-terminal', result: { result: 'delivered', err_msg: '' } } },
+        ] } },
+      ] })
+    }
+    const session = await new SessionHub(client).connect('s1')
+    await vi.waitFor(() => expect(session.getState().lastRun).toEqual({
+      runId: 'exact-terminal', status: 'completed', result: { result: 'delivered', err_msg: '' },
+    }))
+    expect(session.getState().turns.map(turn => turn.turn_id)).toEqual(['last-page'])
+    session.dispose()
+  })
+
 })

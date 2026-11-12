@@ -11,6 +11,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/compaction"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+	"github.com/redis/go-redis/v9"
 )
 
 type modelSource interface {
@@ -32,6 +33,8 @@ type modelProjection struct {
 }
 
 type liveModel struct {
+	lastChecked time.Time
+	redis       redis.UniversalClient
 	base        Model
 	source      modelSource
 	lookup      serverapi.Lookup
@@ -45,7 +48,11 @@ type liveModel struct {
 
 func newLiveModel(base Model, server Server, lookup serverapi.Lookup, spec serverapi.RunSpec, credential serverapi.Credential) *liveModel {
 	source, _ := server.(modelSource)
-	return &liveModel{base: base, source: source, lookup: lookup, choice: spec.Model,
+	checked := time.Time{}
+	if spec.StartReason == "user" {
+		checked = time.Now()
+	}
+	return &liveModel{lastChecked: checked, base: base, source: source, lookup: lookup, choice: spec.Model,
 		config: serverapi.ModelConfig{Selection: spec.Model, Provider: spec.Provider, Credential: credential}, changed: make(chan struct{}), projections: map[string]modelProjection{}}
 }
 
@@ -64,6 +71,7 @@ func (m *liveModel) refresh(ctx context.Context) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.lastChecked = time.Now()
 	if choice != "" && choice != m.choice {
 		m.choice = choice
 		close(m.changed)
@@ -73,7 +81,12 @@ func (m *liveModel) refresh(ctx context.Context) error {
 }
 
 func (m *liveModel) snapshot(ctx context.Context) (serverapi.ModelConfig, <-chan struct{}, error) {
-	_ = m.refresh(ctx)
+	m.mu.Lock()
+	fresh := time.Since(m.lastChecked) < time.Second
+	m.mu.Unlock()
+	if !fresh {
+		_ = m.refresh(ctx)
+	}
 	if ctx.Err() != nil {
 		return serverapi.ModelConfig{}, nil, ctx.Err()
 	}
@@ -108,12 +121,26 @@ func (m *liveModel) snapshot(ctx context.Context) (serverapi.ModelConfig, <-chan
 }
 
 func (m *liveModel) watch(ctx context.Context) {
-	ticker := time.NewTicker(250 * time.Millisecond)
+	var messages <-chan *redis.Message
+	if m.redis != nil {
+		sub := m.redis.Subscribe(ctx, "runner:model-changed")
+		defer sub.Close()
+		messages = sub.Channel()
+	}
+	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case msg, ok := <-messages:
+			if !ok {
+				messages = nil
+				continue
+			}
+			if msg.Payload == m.lookup.SessionID {
+				_ = m.refresh(ctx)
+			}
 		case <-ticker.C:
 			_ = m.refresh(ctx)
 		}

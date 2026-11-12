@@ -55,15 +55,18 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 			retaining[atom.Name] = true
 		}
 	}
-	for position, entry := range history.ActiveBranchEntries() {
+	branch := history.ActiveBranchEntries()
+	// Only the latest raw state of each source/contribution is needed. Walk
+	// backwards so old full_content bodies are validated but not decoded into
+	// maps and strings that the next record immediately replaces.
+	for position := len(branch) - 1; position >= 0; position-- {
+		entry := branch[position]
 		var requestID string
 		if len(applicationSources) > 0 {
 			_ = json.Unmarshal(entry.Extra["client_request_id"], &requestID)
 		}
 		if requestID != "" {
-			if _, seen := requestPosition[requestID]; !seen {
-				requestPosition[requestID] = position
-			}
+			requestPosition[requestID] = position
 		}
 		if entry.Kind != "context" {
 			continue
@@ -74,28 +77,50 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 		}
 		sourceKey := identity(source)
 		identities[sourceKey] = true
-		var data map[string]any
-		if json.Unmarshal(entry.Extra["data"], &data) == nil {
-			rawLatestByIdentity[sourceKey] = visible{entry, source, data}
-			name, _ := data["contribution_name"].(string)
-			if name != "" {
-				rawLatestByName[name] = visible{entry, source, data}
-			}
-			if applicationSources[sourceKey] {
-				latest[name] = visible{entry, source, data}
-				latestPosition[name] = position
-				if requestID := applicationRequest(source); requestID != "" {
-					if _, seen := requestPosition[requestID]; !seen {
-						requestPosition[requestID] = position
-					}
-				}
-			}
-			if retaining[name] {
-				baselines[name] = visible{entry, source, data}
+		var header struct {
+			Name json.RawMessage `json:"contribution_name"`
+		}
+		if json.Unmarshal(entry.Extra["data"], &header) != nil {
+			continue
+		}
+		var name string
+		_ = json.Unmarshal(header.Name, &name)
+		if applicationSources[sourceKey] {
+			if requestID := applicationRequest(source); requestID != "" {
+				requestPosition[requestID] = position
 			}
 		}
+		_, haveIdentity := rawLatestByIdentity[sourceKey]
+		_, haveName := rawLatestByName[name]
+		_, haveApplication := latest[name]
+		_, haveBaseline := baselines[name]
+		needIdentity := !haveIdentity
+		needName := name != "" && !haveName
+		needApplication := applicationSources[sourceKey] && !haveApplication
+		needBaseline := retaining[name] && !haveBaseline
+		if !needIdentity && !needName && !needApplication && !needBaseline {
+			continue
+		}
+		var data map[string]any
+		if json.Unmarshal(entry.Extra["data"], &data) != nil {
+			continue
+		}
+		value := visible{entry, source, data}
+		if needIdentity {
+			rawLatestByIdentity[sourceKey] = value
+		}
+		if needName {
+			rawLatestByName[name] = value
+		}
+		if needApplication {
+			latest[name] = value
+			latestPosition[name] = position
+		}
+		if needBaseline {
+			baselines[name] = value
+		}
 	}
-	for _, entry := range sessions.FoldCompactionEntries(history.ActiveBranchEntries()) {
+	for _, entry := range sessions.FoldCompactionEntries(branch) {
 		if entry.Kind != "context" {
 			continue
 		}

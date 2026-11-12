@@ -24,27 +24,29 @@ var publishFailures = promauto.NewCounter(prometheus.CounterOpts{
 // Publisher receives durable records after the file has been synced. A publish
 // error never rolls back the append; consumers recover from the log.
 type Publisher func(context.Context, Entry) error
+type BatchPublisher func(context.Context, []Entry) error
 
 type Writer struct {
-	sessionID string
-	mu        sync.Mutex
-	root      *os.Root
-	lock      *os.File
-	next      uint64
-	epoch     uint64
-	publish   Publisher
-	closed    bool
-	failed    bool
-	entries   []Entry
-	offset    int64
-	line      uint64
-	identity  string
+	sessionID    string
+	mu           sync.Mutex
+	root         *os.Root
+	lock         *os.File
+	next         uint64
+	epoch        uint64
+	publish      Publisher
+	publishBatch BatchPublisher
+	closed       bool
+	failed       bool
+	entries      []Entry
+	offset       int64
+	line         uint64
+	identity     string
 }
 
 // OpenWriter takes the session's sidecar lock for the writer's whole lifetime.
 // It opens the session below workspace without following session path links.
 // A competing writer returns ErrHistoryBusy immediately.
-func OpenWriter(workspace, sessionID string, publish Publisher) (*Writer, error) {
+func OpenWriter(workspace, sessionID string, publish Publisher, batch ...BatchPublisher) (*Writer, error) {
 	if err := validateHistorySessionID(sessionID); err != nil {
 		return nil, err
 	}
@@ -63,6 +65,9 @@ func OpenWriter(workspace, sessionID string, publish Publisher) (*Writer, error)
 		return nil, err
 	}
 	w := &Writer{root: root, lock: lock, publish: publish, sessionID: sessionID}
+	if len(batch) > 0 {
+		w.publishBatch = batch[0]
+	}
 	if err = w.repairAndLoad(); err != nil {
 		w.Close()
 		return nil, err
@@ -118,16 +123,16 @@ func (w *Writer) repairAndLoad() error {
 			skipped++
 			continue
 		}
-		entries, e := ReadFrom(bytes.NewReader(append(bytes.Clone(raw), '\n')))
-		if e != nil || len(entries) > 1 {
+		entry, ok, e := decodeHistoryLine(raw, i)
+		if e != nil {
 			return fmt.Errorf("history line %d is invalid: %w", i+1, errors.Join(e, ErrNonFinite))
 		}
-		if len(entries) == 0 {
+		if !ok {
 			skipped++
 			continue
 		}
-		entry := entries[0]
-		if entry.syntheticLogSeq {
+		if entry.LogSeq == 0 {
+			entry.syntheticLogSeq = true
 			entry.LogSeq = uint64(i + 1)
 		}
 		entry.physicalLine = uint64(i + 1)
@@ -174,7 +179,29 @@ func (w *Writer) repairAndLoad() error {
 	return err
 }
 
-func readAll(f *os.File) ([]byte, error) { return io.ReadAll(f) }
+func readAll(f *os.File) ([]byte, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return io.ReadAll(f)
+	}
+	offset, err := f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return nil, err
+	}
+	return readSized(f, max(0, info.Size()-offset))
+}
+
+func readSized(f *os.File, remaining int64) ([]byte, error) {
+	// Leave one ReadFrom buffer of spare capacity so its final EOF read does
+	// not double a full allocation. Concurrent appends can still grow it.
+	var buffer bytes.Buffer
+	buffer.Grow(int(remaining) + bytes.MinRead)
+	_, err := buffer.ReadFrom(f)
+	return buffer.Bytes(), err
+}
 
 // Entries reads appended records through the same rooted directory held by
 // this writer. Returned records are detached from the writer's raw cache.
@@ -255,47 +282,98 @@ func CloneEntries(entries []Entry) []Entry {
 	return out
 }
 func (w *Writer) Append(ctx context.Context, entry Entry) (Entry, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed || w.failed {
-		return Entry{}, os.ErrClosed
-	}
-	entry.LogSeq = w.next + 1
-	entry.syntheticLogSeq = false
-	data, err := json.Marshal(entry)
+	entries, err := w.AppendBatch(ctx, []Entry{entry})
 	if err != nil {
 		return Entry{}, err
+	}
+	return entries[0], nil
+}
+
+// AppendBatch commits the ordered records with one sync, before any publication.
+// A failed write fences this writer, even if truncating the partial batch succeeds.
+func (w *Writer) AppendBatch(ctx context.Context, entries []Entry) ([]Entry, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.appendBatchLocked(ctx, entries)
+}
+func (w *Writer) appendBatchLocked(ctx context.Context, entries []Entry) ([]Entry, error) {
+	if w.closed || w.failed {
+		return nil, os.ErrClosed
+	}
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	entries = CloneEntries(entries)
+	cachedEntries := make([]Entry, len(entries))
+	var data bytes.Buffer
+	for i := range entries {
+		entries[i].LogSeq = w.next + uint64(i) + 1
+		entries[i].syntheticLogSeq = false
+		encoded, err := json.Marshal(entries[i])
+		if err != nil {
+			return nil, err
+		}
+		cached, ok, decodeErr := decodeHistoryLine(encoded, int(w.line)+i)
+		if decodeErr != nil || !ok {
+			return nil, errors.Join(decodeErr, errors.New("invalid encoded history entry"))
+		}
+		cachedEntries[i] = cached
+		data.Write(encoded)
+		data.WriteByte('\n')
 	}
 	f, err := w.root.OpenFile("session.jsonl", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		return Entry{}, err
+		return nil, err
 	}
+	defer f.Close()
 	offset, err := f.Seek(0, 2)
-	if err == nil {
-		_, err = f.Write(append(data, '\n'))
-		if err != nil {
-			w.failed = true
-			if truncateErr := f.Truncate(offset); truncateErr != nil {
-				err = errors.Join(err, truncateErr)
-			}
-		} else if err = f.Sync(); err != nil {
-			w.failed = true
-		}
-	} else {
-		w.failed = true
-	}
-	closeErr := f.Close()
 	if err != nil {
-		return Entry{}, err
+		w.failed = true
+		return nil, err
 	}
-	w.next = entry.LogSeq
-	if closeErr != nil {
-		log.Printf("session history close failed after sync (log_seq=%d): %v", entry.LogSeq, closeErr)
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
 	}
-	if w.publish != nil {
-		w.publishBestEffort(ctx, entry)
+	identity, err := historyFileIdentity(f, info)
+	if err != nil {
+		return nil, err
 	}
-	return entry, nil
+	n, err := f.Write(data.Bytes())
+	if err == nil && n != data.Len() {
+		err = io.ErrShortWrite
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err != nil {
+		w.failed = true
+		rollback := f.Truncate(offset)
+		if rollback == nil {
+			rollback = f.Sync()
+		}
+		return nil, errors.Join(err, rollback)
+	}
+	w.next = entries[len(entries)-1].LogSeq
+	if offset == w.offset && identity == w.identity {
+		for i := range cachedEntries {
+			cachedEntries[i].physicalLine = w.line + uint64(i) + 1
+		}
+		w.entries = append(w.entries, cachedEntries...)
+		w.offset += int64(data.Len())
+		w.line += uint64(len(entries))
+	}
+	if w.publishBatch != nil && len(entries) > 1 {
+		if err := w.publishBatch(ctx, entries); err != nil {
+			publishFailures.Add(float64(len(entries)))
+			log.Printf("session batch event publish failed (records=%d): %v", len(entries), err)
+		}
+	} else if w.publish != nil {
+		for _, entry := range entries {
+			w.publishBestEffort(ctx, entry)
+		}
+	}
+	return entries, nil
 }
 
 func (w *Writer) publishBestEffort(ctx context.Context, entry Entry) {

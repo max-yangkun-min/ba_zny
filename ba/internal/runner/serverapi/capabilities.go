@@ -3,6 +3,7 @@ package serverapi
 import (
 	"context"
 	"encoding/json"
+	"sync"
 )
 
 type CapabilitySnapshot struct {
@@ -11,7 +12,24 @@ type CapabilitySnapshot struct {
 	ExpiresAt    string   `json:"expires_at"`
 }
 
+type capabilitySnapshotKey struct{}
+type capabilitySnapshot struct {
+	once  sync.Once
+	value CapabilitySnapshot
+}
+
+func withCapabilitySnapshot(ctx context.Context) context.Context {
+	return context.WithValue(ctx, capabilitySnapshotKey{}, &capabilitySnapshot{})
+}
+
 func (c *Client) capabilities(ctx context.Context, lookup Lookup) CapabilitySnapshot {
+	if shared, ok := ctx.Value(capabilitySnapshotKey{}).(*capabilitySnapshot); ok {
+		shared.once.Do(func() { shared.value = c.fetchCapabilities(ctx, lookup) })
+		return shared.value
+	}
+	return c.fetchCapabilities(ctx, lookup)
+}
+func (c *Client) fetchCapabilities(ctx context.Context, lookup Lookup) CapabilitySnapshot {
 	var snapshot CapabilitySnapshot
 	if c.call(ctx, "capabilities", lookup, &snapshot) != nil {
 		snapshot.Status = "unknown"

@@ -67,6 +67,9 @@ export class BladeRuntime {
     }
     await provider.ready();
   }
+  peek(conversation: ConversationRow): AgentSession | undefined {
+    return conversation.ba_id ? this.clients.get(conversation.owner)?.hub.peek(conversation.ba_id) : undefined;
+  }
   async connect(conversationId: string) {
     const conversation = this.store.conversation(conversationId);
     if (!conversation) throw new Error('助手已重置');

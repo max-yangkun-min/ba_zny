@@ -3,7 +3,6 @@ package sessions
 import (
 	"bytes"
 	"errors"
-	"io"
 	"os"
 )
 
@@ -27,12 +26,12 @@ func ReadRootMetadataAt(workspace, sessionID string) (History, error) {
 		return History{}, err
 	}
 	defer f.Close()
-	body, err := io.ReadAll(f)
+	body, err := readAll(f)
 	if err != nil {
 		return History{}, err
 	}
 	body = body[:bytes.LastIndexByte(body, '\n')+1]
-	entries, err := ReadFrom(bytes.NewReader(body))
+	entries, err := decodeHistoryBytes(body, false)
 	if err != nil {
 		return History{}, err
 	}

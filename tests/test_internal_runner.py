@@ -24,6 +24,7 @@ from blade_agent.host.orchestrator.runtime_services import RuntimeQueryConfig
 from blade_agent.server.routes import internal_runner
 from blade_agent.server import headless_validators, runner_validators
 from blade_agent.host.sessions import SessionIndex, SessionManager
+from blade_agent.host.sessions.history import JsonlHistoryStore
 from blade_agent.host.tool_host.workspace import WorkspaceToolProvider
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.prompting.builtin.runtime import available_web_tools, build_web_capabilities
@@ -54,7 +55,7 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
         mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace(tool_filter=ToolFilter(), model_override=None)),
         get_mode=lambda _, **_kw: "executing",
         get_session_config=lambda _: SimpleNamespace(model="model", enable_thinking=None),
-        history_store=lambda _: SimpleNamespace(active_branch="tip"),
+        history_store=lambda _: SimpleNamespace(active_branch="tip", raw_entries=lambda: JsonlHistoryStore(tmp_path, history_dir=tmp_path).raw_entries(), entries=lambda **_kw: engine.get_messages("s1"), _materialize_entry=lambda entry: entry),
         history_dir=lambda _: tmp_path,
         artifacts_dir=lambda _: Path("/workspace/.agent/artifacts"),
         artifacts_display_path=lambda _: Path("/root/.blade/runtime/s1/artifacts"),
@@ -63,7 +64,7 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
         runtime_state_display_path=lambda _: Path("/root/.blade/runtime/s1"),
     )
     engine = SimpleNamespace(
-        get_session=lambda _: SimpleNamespace(user_id="alice", solution_id="skill_editor", disable_tools=(), biz_role_id=None, compaction_ratio=None),
+        get_session=lambda _: SimpleNamespace(user_id="alice", solution_id="skill_editor", disable_tools=(), biz_role_id=None, compaction_ratio=None, compaction_preference="default"),
         get_messages=lambda _: [{"kind": "message", "message": {"role": "user", "content": "hello"}}],
         session_manager=manager, runtime_services=orchestrator,
         get_session_solution=lambda _: None,
@@ -163,7 +164,7 @@ def test_plugin_selection_inherits_clears_and_freezes_on_continuation(tmp_path):
     (tmp_path / "session.jsonl").write_text("\n".join(json.dumps(entry) for entry in entries), encoding="utf-8")
     engine = SimpleNamespace(
         get_session=lambda _: SimpleNamespace(user_id="alice"),
-        session_manager=SimpleNamespace(history_dir=lambda _: tmp_path, history_store=lambda _: SimpleNamespace(active_branch="tip")),
+        session_manager=SimpleNamespace(history_dir=lambda _: tmp_path, history_store=lambda _: SimpleNamespace(active_branch="tip", raw_entries=lambda: JsonlHistoryStore(tmp_path, history_dir=tmp_path).raw_entries())),
     )
     def resolve(**input):
         return internal_runner._resolve_run_input(engine, internal_runner.RunLookup(
@@ -183,7 +184,7 @@ def test_plugin_selection_inherits_clears_and_freezes_on_continuation(tmp_path):
 def test_continuation_inherits_headless_session_before_first_frozen_run(tmp_path):
     engine = SimpleNamespace(
         get_session=lambda _: SimpleNamespace(user_id="alice", is_headless=True),
-        session_manager=SimpleNamespace(history_dir=lambda _: tmp_path, history_store=lambda _: SimpleNamespace(active_branch=None)),
+        session_manager=SimpleNamespace(history_dir=lambda _: tmp_path, history_store=lambda _: SimpleNamespace(active_branch=None, raw_entries=lambda: JsonlHistoryStore(tmp_path, history_dir=tmp_path).raw_entries())),
     )
     resolved = internal_runner._resolve_run_input(engine, internal_runner.RunLookup(
         session_id="s1", user_id="alice", input=internal_runner.ChatInput(start_reason="background-completion"),
@@ -200,7 +201,7 @@ async def test_plan_progress_uses_separate_frozen_credentials(monkeypatch, tmp_p
         get_mode=lambda _, **_kw: "executing",
         get_session_config=lambda _: SimpleNamespace(model="main-model"),
         history_dir=lambda _: tmp_path,
-        history_store=lambda _: SimpleNamespace(active_branch=None),
+        history_store=lambda _: SimpleNamespace(active_branch=None, raw_entries=lambda: JsonlHistoryStore(tmp_path, history_dir=tmp_path).raw_entries()),
     )
     primary = LLMProfile(model="main-model", api_base="http://main", api_key="main-key")
     fast = LLMProfile(model="fast-model", api_base="http://fast", api_key="fast-key", extra_headers={"X-Route": "fast"})
@@ -228,7 +229,7 @@ async def test_runner_credentials_preserve_provider_order(monkeypatch, tmp_path,
     manager = SimpleNamespace(
         mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace(model_override=None)),
         get_mode=lambda _, **_kw: "executing", get_session_config=lambda _: SimpleNamespace(model="m"),
-        history_dir=lambda _: tmp_path, history_store=lambda _: SimpleNamespace(active_branch=None),
+        history_dir=lambda _: tmp_path, history_store=lambda _: SimpleNamespace(active_branch=None, raw_entries=lambda: JsonlHistoryStore(tmp_path, history_dir=tmp_path).raw_entries()),
     )
     profile = LLMProfile(model="m", api_base=base, provider_order=["preferred"], extra_body=overrides,
                          enable_thinking=False)
@@ -343,7 +344,7 @@ async def test_context_atoms_return_loader_result_without_projecting(monkeypatch
     )
     manager = SimpleNamespace(
         read_mcp_sources=lambda *_args, **_kw: [],
-        history_store=lambda _: SimpleNamespace(active_branch=None),
+        history_store=lambda _: SimpleNamespace(active_branch=None, raw_entries=lambda: JsonlHistoryStore(tmp_path, history_dir=tmp_path).raw_entries()),
         history_dir=lambda _: tmp_path,
         read_chat_runtime=lambda _sid, request: channel_manager.read_chat_runtime(channel_session.id, request),
         read_channel_context=lambda *_args: None,
@@ -436,7 +437,7 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
         read_mcp_sources=lambda *_args, **_kw: [],
         mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace(tool_filter=None)),
         get_mode=lambda _, **_kw: "executing", sandbox_skill_root=lambda _: tmp_path,
-        history_store=lambda _: SimpleNamespace(active_branch=None),
+        history_store=lambda _: SimpleNamespace(active_branch=None, raw_entries=lambda: JsonlHistoryStore(tmp_path, history_dir=tmp_path).raw_entries()),
         history_dir=lambda _: tmp_path,
         read_channel_context=lambda *_args: None,
     )
@@ -704,7 +705,7 @@ def test_continuation_ignores_frozen_runs_on_abandoned_answer_branch(tmp_path, e
     engine = SimpleNamespace(
         get_session=lambda _: SimpleNamespace(user_id="alice", is_headless=False),
         session_manager=SimpleNamespace(history_dir=lambda _: tmp_path,
-            history_store=lambda _: SimpleNamespace(active_branch="discarded-answer" if explicit_branch else "new-answer")),
+            history_store=lambda _: SimpleNamespace(active_branch="discarded-answer" if explicit_branch else "new-answer", raw_entries=lambda: entries)),
     )
     supplied = {"start_reason": "ask-user-resume"}
     if explicit_branch:
@@ -1120,6 +1121,7 @@ def test_model_selection_resolves_only_new_credentials_off_event_loop(monkeypatc
 
 def test_model_selection_validates_ownership_and_does_not_request_old_provider(monkeypatch) -> None:
     saved: list[tuple[str, str]] = []
+    monkeypatch.setattr(deps, "get_runner_redis", lambda: SimpleNamespace(publish=AsyncMock()))
     engine = SimpleNamespace(
         get_session=lambda _: SimpleNamespace(user_id="alice", model="old-unavailable"),
         update_session_model=lambda sid, model: saved.append((sid, model)),

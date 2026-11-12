@@ -73,6 +73,7 @@ export class Engine {
     this.inFlight.add(work);
   }
   private busy = new Set<string>();
+  private reschedule = new Set<string>();
   private inFlight = new Set<Promise<unknown>>();
   private resetting = new Set<string>();
   isResetting(owner: string) { return this.resetting.has(owner); }
@@ -86,6 +87,7 @@ export class Engine {
       cleared = true;
       for (const conversation of conversations) {
         this.observations.get(conversation.id)?.dispose();
+        this.reschedule.delete(conversation.id);
         this.activities.delete(conversation.id);
         this.startingInputs.delete(conversation.id);
       }
@@ -163,17 +165,26 @@ export class Engine {
     for (const main of this.store.all<ConversationRow>("SELECT * FROM conversations WHERE role IN ('main','assistant') AND archived=0 AND ba_id IS NOT NULL")) {
       if (this.blade.needsConfigurationSync(main.id) && !selected.has(main.id)) conversations.push(main);
     }
-    for (const conversation of conversations) if (!this.resetting.has(conversation.owner) && !this.busy.has(conversation.id)) {
-      this.busy.add(conversation.id);
-      const work = this.process(conversation).catch(error => {
-        if (this.store.conversation(conversation.id)) {
-          const message = this.safeError(error);
-          this.store.debug(conversation.owner, conversation.id, 'connection_error', { message }, 'connection_error');
-          for (const command of this.store.all<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain') AND error IS NULL", conversation.id)) this.deliveries.defer(command, `连接暂不可用：${message}。连接恢复后自动核对，也可点击“重新核对”。`, 'connection_unknown');
-        }
-      }).finally(() => { this.busy.delete(conversation.id); this.inFlight.delete(work); });
-      this.inFlight.add(work);
-    }
+    for (const conversation of conversations) this.processConversation(conversation);
+  }
+  private processConversation(conversation: ConversationRow) {
+    if (this.closed || this.resetting.has(conversation.owner)) return;
+    if (this.busy.has(conversation.id)) { this.reschedule.add(conversation.id); return; }
+    this.busy.add(conversation.id);
+    const work = this.process(conversation).catch(error => {
+      if (this.store.conversation(conversation.id)) {
+        const message = this.safeError(error);
+        this.store.debug(conversation.owner, conversation.id, 'connection_error', { message }, 'connection_error');
+        for (const command of this.store.all<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain') AND error IS NULL", conversation.id)) this.deliveries.defer(command, `连接暂不可用：${message}。连接恢复后自动核对，也可点击“重新核对”。`, 'connection_unknown');
+      }
+    }).finally(() => {
+      this.busy.delete(conversation.id); this.inFlight.delete(work);
+      if (this.reschedule.delete(conversation.id) && !this.closed) {
+        const latest = this.store.conversation(conversation.id);
+        if (latest && !latest.archived) this.store.ledger.source.exit(() => this.processConversation(latest));
+      }
+    });
+    this.inFlight.add(work);
   }
   private deliveringPushes = false;
   private async deliverPushes() {
@@ -210,6 +221,7 @@ export class Engine {
   }
   async drain() {
     this.closed = true;
+    this.reschedule.clear();
     clearInterval(this.timer);
     for (const timer of this.syncTimers.values()) clearTimeout(timer);
     await Promise.allSettled([...this.inFlight]);
@@ -257,7 +269,12 @@ export class Engine {
     // A durable execution can finish while the live connection or compaction
     // observer is unavailable. Keep new input ahead of old result lookups.
     const settledBeforeConnect = !mainInput;
-    if (settledBeforeConnect) await this.settleLedger(conversation);
+    if (settledBeforeConnect) {
+      const existing = this.blade.peek(conversation);
+      // Keep missing-receipt requeue after command selection, so observing it
+      // here cannot also resend that input in the same processing pass.
+      await this.settleLedger(conversation, existing?.getState().connection === 'connected' ? existing : undefined, false);
+    }
     const session = await this.blade.connect(conversation.id);
     // An ACK during compaction may leave a user input queued behind the restored native wait.
     if (!mainInput && interactive && session.getState().status === 'waiting_for_input') {
@@ -386,7 +403,6 @@ export class Engine {
           continue;
         }
         this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
-        this.store.ledger.prepare(command.id, payload.prepared.requestId);
         await this.deliverPrepared(command, session, payload.prepared);
         deliveredInProcess = true;
         if (directInput) break;
@@ -437,9 +453,11 @@ export class Engine {
         return;
       }
     }
-    this.store.ledger.prepare(command.id, request.requestId);
-    this.deliveries.attempt(command);
-    this.store.run("UPDATE commands SET status='uncertain',error=NULL WHERE id=?", command.id);
+    this.store.transaction(() => {
+      this.store.ledger.prepare(command.id, request.requestId);
+      this.deliveries.attempt(command);
+      this.store.run("UPDATE commands SET status='uncertain',error=NULL WHERE id=?", command.id);
+    });
     const receipt: DeliveryReceipt = await session.sendPrepared(request).catch(() => ({ requestId: request.requestId, status: 'unknown' as const, message: '发送确认中断' }));
     if (!this.store.conversation(command.conversation_id)) return;
     // A stop request can arrive while BA is accepting this input. Keep the
@@ -541,7 +559,16 @@ export class Engine {
         persisted.add(message);
       }
     };
+    let observedStatus = session.getState().status;
+    let streaming = session.getState().isStreaming;
     const update = () => {
+      const state = session.getState();
+      const ended = (observedStatus === 'waiting_for_input' && state.status !== observedStatus) || (streaming && !state.isStreaming);
+      observedStatus = state.status; streaming = state.isStreaming;
+      if (ended) {
+        clearTimeout(this.syncTimers.get(conversation.id)); this.syncTimers.delete(conversation.id);
+        flush(); this.wake(); return;
+      }
       if (this.syncTimers.has(conversation.id) || this.closed) return;
       this.syncTimers.set(conversation.id, setTimeout(() => {
         this.syncTimers.delete(conversation.id);
@@ -550,7 +577,11 @@ export class Engine {
       }, 500));
     };
     const unsubscribe = session.subscribe(update);
-    const offEnd = session.on('chatEnd', () => { this.startingInputs.delete(conversation.id); update(); });
+    const offEnd = session.on('chatEnd', () => {
+      this.startingInputs.delete(conversation.id);
+      clearTimeout(this.syncTimers.get(conversation.id)); this.syncTimers.delete(conversation.id);
+      flush(); this.wake();
+    });
     const offError = session.on('error', error => { if (this.store.conversation(conversation.id)) this.store.debug(conversation.owner, conversation.id, 'error', { message: this.safeError(new Error(error.message)) }); });
     this.observations.set(conversation.id, { flush, dispose: () => {
       clearTimeout(this.syncTimers.get(conversation.id)); this.syncTimers.delete(conversation.id);
@@ -639,7 +670,7 @@ export class Engine {
     }
     return true;
   }
-  private async settleLedger(conversation: ConversationRow, session?: AgentSession) {
+  private async settleLedger(conversation: ConversationRow, session?: AgentSession, requeueMissing = true) {
     if (!['main', 'worker', 'assistant'].includes(conversation.role) || !conversation.ba_id) return;
     const commands = this.store.all<CommandRow & { execution_id: string | null; run_status: string }>(`SELECT c.*,r.execution_id,r.status AS run_status FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE c.conversation_id=? AND c.status='sent' AND r.status IN ('pending','running','waiting_for_input','steered')`, conversation.id);
     const entriesByExecution = new Map<string, LedgerEntry[]>();
@@ -651,7 +682,7 @@ export class Engine {
         const delivery = !command.execution_id && payload.prepared && session ? await session.getDelivery(payload.prepared.requestId) : undefined;
         let executionId = command.execution_id ?? (command.kind === 'answer' ? await this.questions.executionId(command) : delivery?.queueStatus === 'consumed' ? delivery.executionId : undefined);
         let historyConsumed = false;
-        if (!executionId && payload.prepared && (!session || delivery?.status === 'not_found' || delivery?.status === 'accepted' && ['consumed','cancelled'].includes(delivery.queueStatus ?? ''))) {
+        if (!executionId && payload.prepared && (!session || delivery?.status === 'not_found' || delivery?.status === 'unknown' || delivery?.status === 'accepted' && ['consumed','cancelled'].includes(delivery.queueStatus ?? ''))) {
           // A late queue receipt can lose its run link after terminal release.
           // Recover only from this request's durable user input, never session idle.
           const evidence = await this.readRequestEvidence(command.owner, conversation.ba_id, payload.prepared.requestId);
@@ -661,7 +692,7 @@ export class Engine {
           }
           if (evidence.status === 'consumed') { executionId = evidence.executionId; historyConsumed = true; }
         }
-        if (!executionId && delivery?.status === 'not_found') {
+        if (!executionId && delivery?.status === 'not_found' && requeueMissing) {
           if (payload.deliveryCancelRequested) {
             this.deliveries.defer(command, '取消结果仍待确认，将核对原请求，不重新提交。', 'cancellation_unknown');
             continue;

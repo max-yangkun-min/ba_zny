@@ -292,3 +292,43 @@ func TestActiveSessionsUsesLeaseAndHeartbeatWithoutRenewal(t *testing.T) {
 		t.Fatal("Redis failure became idle")
 	}
 }
+
+func TestInputBatchRetainsDurableAndStreamRequestIdentity(t *testing.T) {
+	ctx := context.Background()
+	queue, closeRedis := redisFixture(t)
+	defer closeRedis()
+	workspace, _ := historyFixture(t)
+	writer, err := (HistoryWrites{Workspace: workspace, Queue: queue}).Open(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	handle := &RunHandle{writer: writer, runID: "execution", requestID: "request"}
+	entries, err := handle.AppendBatch(ctx, []sessions.Entry{
+		{Kind: "context", ID: "ctx", LoopName: "root", Message: json.RawMessage(`{"role":"user","content":"context"}`)},
+		{Kind: "message", ID: "user", ParentID: "ctx", LoopName: "root", Message: json.RawMessage(`{"role":"user","content":"input"}`), Extra: map[string]json.RawMessage{"client_request_id": json.RawMessage(`"request"`)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := queue.Client.XRange(ctx, eventKey("s1"), "-", "+").Result()
+	if err != nil || len(records) != 2 {
+		t.Fatalf("%+v %v", records, err)
+	}
+	for i, record := range records {
+		var event Event
+		if err := json.Unmarshal([]byte(record.Values["payload"].(string)), &event); err != nil {
+			t.Fatal(err)
+		}
+		var persisted sessions.Entry
+		if err := json.Unmarshal(event.Payload, &persisted); err != nil {
+			t.Fatal(err)
+		}
+		if event.LogSeq != uint64(i+1) || event.Kind != entries[i].Kind || persisted.ID != entries[i].ID || event.ProducedAt == "" {
+			t.Fatalf("event mismatch: %+v %+v", event, persisted)
+		}
+		if i == 1 && (string(persisted.Extra["input_run_id"]) != `"execution"` || string(persisted.Extra["client_request_id"]) != `"request"` || persisted.ParentID != "ctx") {
+			t.Fatal("batch lost input identity", persisted)
+		}
+	}
+}

@@ -148,6 +148,24 @@ func (w *Writer) AppendImages(ctx context.Context, entry Entry) (Entry, error) {
 	return w.Append(ctx, entry)
 }
 
+// AppendImagesBatch uses the same normalization as AppendImages for each record.
+func (w *Writer) AppendImagesBatch(ctx context.Context, entries []Entry) ([]Entry, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.failed {
+		return nil, os.ErrClosed
+	}
+	normalized := make([]Entry, len(entries))
+	for i, entry := range entries {
+		var err error
+		normalized[i], err = w.externalizeImages(entry)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return w.appendBatchLocked(ctx, normalized)
+}
+
 func removeHistoryTree(root *os.Root, name string) error {
 	info, err := root.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {

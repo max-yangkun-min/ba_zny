@@ -1,3 +1,4 @@
+import { listAccountComputers } from './device-context.js';
 import type { FastifyInstance } from 'fastify';
 import type { Config } from './config.js';
 import type { Engine } from './engine.js';
@@ -52,8 +53,8 @@ export function registerDesktop(app: FastifyInstance, config: Config, engine: En
     const owner = engine.store.authenticate(request.cookies.pa_session);
     if (!owner) return reply.code(401).send({ error: '请先登录' });
     try {
-      const result = await engine.blade.client(owner).computers.listAccount();
-      return { computers: result.computers.map(computer => ({
+      const computers = await listAccountComputers(engine.blade.client(owner));
+      return { computers: computers.map(computer => ({
         id: computer.id,
         label: computer.label,
         hostname: computer.hostname ?? null,

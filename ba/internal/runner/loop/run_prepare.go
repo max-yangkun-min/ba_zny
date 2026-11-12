@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
@@ -70,6 +72,8 @@ func (r *runState) prepareRuntime() error {
 }
 
 func (r *runState) prepareSpec() (bool, error) {
+	started := time.Now()
+	defer func() { observability.Stage("prepare_spec", time.Since(started)) }()
 	e := r.e
 	var err error
 	if e.Server == nil || e.Model == nil || e.NewTools == nil {
@@ -182,6 +186,8 @@ func (r *runState) prepareSpec() (bool, error) {
 }
 
 func (r *runState) admit() error {
+	started := time.Now()
+	defer func() { observability.Stage("admit", time.Since(started)) }()
 	e := r.e
 	var err error
 	r.handle, err = e.Redis.StartClaim(r.ctx, e.Workspace, e.RunnerID, r.sessionLimit, r.claim, r.spec.Raw, func(prepareCtx context.Context, lockedEntries []sessions.Entry) error {
@@ -237,12 +243,15 @@ func (r *runState) admit() error {
 		return fmt.Errorf("run branch tip %q no longer exists", r.spec.BranchTip)
 	}
 	if !r.resuming && !r.recovering {
-		if err := applyStartTransition(r.ctx, r.handle, e.Server, &r.lookup, &r.spec); err != nil {
-			return err
+		changed, transitionErr := applyStartTransition(r.ctx, r.handle, e.Server, &r.lookup, &r.spec, r.history)
+		if transitionErr != nil {
+			return transitionErr
 		}
-		r.history, err = r.handle.History()
-		if err != nil {
-			return err
+		if changed {
+			r.history, err = r.handle.History()
+			if err != nil {
+				return err
+			}
 		}
 		if r.claim.Request.NotificationID == "" && r.claim.Request.Input != nil && len(r.claim.Request.Input.Message) > 0 && string(r.claim.Request.Input.Message) != "null" {
 			r.snapshotFiles(r.spec.BranchTip)
@@ -255,6 +264,9 @@ func (r *runState) admit() error {
 		identity.Source = "sdk"
 	}
 	r.ctx = llm.WithCallIdentity(r.ctx, identity)
+	if received, err := time.Parse(time.RFC3339Nano, r.spec.ReceivedAt); err == nil {
+		r.ctx = llm.WithDeliveryStart(r.ctx, received)
+	}
 
 	return nil
 }

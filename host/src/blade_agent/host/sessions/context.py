@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from blade_agent.core.protocols.history import HistoryStore
 
+from .history import JsonlHistoryStore
 from .mode_helpers import is_planning_enter, is_planning_exit
 
 LLM_CONTEXT_KINDS = frozenset(
@@ -193,7 +194,13 @@ class ContextBuilder:
         slice (Context projection) need the pre-fold view: a compacted-away
         Context entry still counts as already published.
         """
+        if isinstance(self._store, JsonlHistoryStore):
+            return self._store.branch_records(branch_tip=branch_tip)
         return self._store.entries(branch_tip=branch_tip)
+
+    def context_state_entries(self, *, branch_tip: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        raw = self.branch_entries(branch_tip=branch_tip)
+        return raw, self._fold_context_entries(raw)
 
     def build_llm_context(
         self,
@@ -250,7 +257,12 @@ class ContextBuilder:
         *,
         branch_tip: str | None = None,
     ) -> list[dict[str, Any]]:
-        entries = self._store.entries(branch_tip=branch_tip)
+        entries = self._fold_context_entries(self.branch_entries(branch_tip=branch_tip))
+        if isinstance(self._store, JsonlHistoryStore):
+            return self._store.materialize_entries(entries)
+        return entries
+
+    def _fold_context_entries(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not entries:
             return []
 

@@ -33262,6 +33262,24 @@
    "title": "SessionQueryItem",
    "type": "object"
   },
+  "SessionQueryLogCursor": {
+   "properties": {
+    "after_log_seq": {
+     "title": "After Log Seq",
+     "type": "integer"
+    },
+    "epoch": {
+     "title": "Epoch",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "after_log_seq",
+    "epoch"
+   ],
+   "title": "SessionQueryLogCursor",
+   "type": "object"
+  },
   "SessionQueryPage": {
    "properties": {
     "content_match_truncated": {
@@ -33841,6 +33859,16 @@
     "current_mode": {
      "title": "Current Mode",
      "type": "string"
+    },
+    "log_cursor": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/SessionQueryLogCursor"
+      },
+      {
+       "type": "null"
+      }
+     ]
     },
     "next_before": {
      "anyOf": [

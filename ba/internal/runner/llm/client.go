@@ -469,6 +469,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	if err != nil {
 		return Message{}, err
 	}
+	recordDelivery(ctx)
 	response, err := client.Do(request)
 	if err != nil {
 		return Message{}, err

@@ -43,6 +43,10 @@ async def test_pa_reset_real_path(tmp_path, replay_public_binary):  # noqa: F811
     await run_pa_path(tmp_path, replay_public_binary, 'pa-reset-real-path.ts', extra_sessions=('pa-reset02',))
 
 
+async def test_pa_first_llm_http_latency(tmp_path, replay_public_binary):  # noqa: F811
+    await run_pa_path(tmp_path, replay_public_binary, 'pa-latency-real-path.ts', latency=True)
+
+
 async def test_pa_email_real_path(tmp_path, replay_public_binary):  # noqa: F811
     await run_pa_path(tmp_path, replay_public_binary, 'pa-email-real-path.ts', extra_sessions=('web-mail01',))
 
@@ -58,7 +62,7 @@ async def test_pa_economical_compaction_real_path(tmp_path, replay_public_binary
     await run_pa_path(tmp_path, replay_public_binary, 'pa-economical-real-path.ts', extra_sessions=('economic-wait01',))
 
 
-async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extra_sessions=()):
+async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extra_sessions=(), latency=False, history_path=None, worker=False, samples=3, profile=False):
     root = Path(__file__).parents[1]
     manager = SessionManager(tmp_path / 'workspace')
     bind_offline_history(manager)
@@ -74,6 +78,14 @@ async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extr
                      "display": {"title": "Whiteboard"}, "update_format": "snapshot"},
             "message": {"role": "user", "content": "retired-whiteboard-value"},
         })
+    if history_path is not None:
+        path = manager.history_dir('pa-wait01') / 'session.jsonl'
+        header = path.read_bytes()
+        with path.open('wb') as target, Path(history_path).open('rb') as source:
+            target.write(header)
+            for line in source:
+                if json.loads(line).get('kind') != 'session_header':
+                    target.write(line)
     SessionMessageQueueStore(manager.workspace / '.sessions.db')
     service_auth.configure(manager.workspace)
     service_auth._load_or_create_key()
@@ -86,10 +98,11 @@ async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extr
     logs = []
     try:
         for name, command, extra in [
-            ('worker', [sys.executable, '-m', 'tests._helpers.session_topology_worker', str(manager.workspace), str(ready), str(port)], {}),
-            ('go', [str(public_binary), '-test.run=^TestReplayPublicFixtureServer$', '-test.v'], {
+            ('worker', [sys.executable, '-m', 'tests._helpers.session_topology_worker', str(manager.workspace), str(ready), str(port), *(['latency'] if latency else [])], {}),
+            ('go', [str(public_binary), '-test.run=^TestReplayPublicFixtureServer$', '-test.v', *([f'-test.cpuprofile={tmp_path / "go-cpu.pprof"}'] if profile else [])], {
                 'BLADE_REPLAY_WORKSPACE': str(manager.workspace), 'BLADE_REPLAY_PYTHON_URL': url,
                 'BLADE_REPLAY_READY': str(ready), 'BLADE_TOPOLOGY_WORKERS': url, 'BLADE_PA_WAIT_FIXTURE': '1',
+                **({'BLADE_PA_LATENCY_FIXTURE': '1'} if latency else {}),
             }),
         ]:
             log = (tmp_path / f'{name}.log').open('wb')
@@ -107,13 +120,17 @@ async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extr
                     except httpx.HTTPError:
                         pass
                     await asyncio.sleep(.02)
-        command = [str(root / 'apps/personal-agent/node_modules/.bin/tsx'), f'tests/{script}', json.loads(ready.read_text())['socket'], str(tmp_path / 'pa'), str(manager.workspace)]
+        command = [str(root / 'apps/personal-agent/node_modules/.bin/tsx'), *(['--cpu-prof', f'--cpu-prof-dir={tmp_path}', '--cpu-prof-name=pa-node.cpuprofile'] if profile else []), f'tests/{script}', json.loads(ready.read_text())['socket'], str(tmp_path / 'pa'), str(manager.workspace), *(['--worker'] if worker else []), f'--samples={samples}']
         node = await asyncio.create_subprocess_exec(*command, cwd=root / 'apps/personal-agent', stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         processes.append(node)
-        stdout, stderr = await asyncio.wait_for(node.communicate(), 90)
+        stdout, stderr = await asyncio.wait_for(node.communicate(), 90 + samples * 30)
         print(stderr.decode())
-        assert node.returncode == 0, (stdout.decode(), stderr.decode(), [(p.name, p.read_text()) for p in tmp_path.glob('*.log')])
         print(stdout.decode())
+        assert node.returncode == 0, (stdout.decode(), stderr.decode(), [(p.name, p.read_text()) for p in tmp_path.glob('*.log')])
+        if profile:
+            # Let Go's testing runtime flush pprof after the fixture's stdin EOF.
+            processes[1].stdin.close()
+            await asyncio.wait_for(processes[1].wait(), 15)
     finally:
         for proc in reversed(processes):
             if proc.returncode is None:

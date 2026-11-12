@@ -2,13 +2,39 @@ import type { AccountComputer, BladeClient, ContextAttachment } from '@blade-hq/
 import { DEVICE_CONTEXT_ID, type DesktopDevice, type OperationTarget, type MessageOperationTarget } from '../shared/device.js';
 import { TRPCError } from '@trpc/server';
 
+type ComputerClient = Pick<BladeClient, 'computers'>;
+const computerCache = new WeakMap<ComputerClient, { computers?: AccountComputer[]; updated: number; pending?: Promise<AccountComputer[]> }>();
+
+/** Explicit selections always check the account; implicit device hints may use a recent snapshot. */
+export async function listAccountComputers(client: ComputerClient, implicit = false): Promise<AccountComputer[]> {
+  let cache = computerCache.get(client);
+  if (!cache) { cache = { updated: 0 }; computerCache.set(client, cache); }
+  const entry = cache;
+  const age = Date.now() - entry.updated;
+  if (implicit && entry.computers && age < 15_000) return entry.computers;
+  const refresh = () => client.computers.listAccount().then(result => {
+    entry.computers = result.computers; entry.updated = Date.now(); return result.computers;
+  });
+  if (!implicit) return refresh();
+  if (!entry.pending) {
+    const pending = refresh().finally(() => { if (entry.pending === pending) entry.pending = undefined; });
+    entry.pending = pending;
+  }
+  // Observe failures even when returning the stale snapshot immediately.
+  const pending = entry.pending.catch(() => [] as AccountComputer[]);
+  if (entry.computers && age < 120_000) return entry.computers;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { return await Promise.race([pending, new Promise<AccountComputer[]>(resolve => { timer = setTimeout(() => resolve([]), 250); })]); }
+  finally { clearTimeout(timer); }
+}
+
 /** Resolve only within the sender's account. Never select the first online PC. */
 export async function deviceContext(client: Pick<BladeClient, 'computers'>, device?: DesktopDevice, selection?: OperationTarget): Promise<ContextAttachment> {
   if (selection) {
     let computer: AccountComputer | undefined;
     if (selection.kind !== 'sandbox') {
       let computers: AccountComputer[];
-      try { computers = (await client.computers.listAccount()).computers; }
+      try { computers = await listAccountComputers(client); }
       catch { throw new TRPCError({ code: 'BAD_GATEWAY', message: '暂时无法核实所选电脑，请检查连接后重试。操作位置没有自动切换。' }); }
       if (selection.kind === 'computer') {
         computer = computers.find(c => c.id === selection.computerId);
@@ -33,7 +59,7 @@ export async function deviceContext(client: Pick<BladeClient, 'computers'>, devi
   if (!device) return { id: DEVICE_CONTEXT_ID, label: '本条消息的设备', update_format: 'diff', content: '本条消息来自网页，未提供来源电脑；不能据此推断“这台电脑”的身份，但可以继续用户已明确指定目标的任务。', data: { client: 'web' } };
   let matches: AccountComputer[];
   try {
-    matches = (await client.computers.listAccount()).computers.filter(c => c.hostname === device.hostname && c.os === device.os);
+    matches = (await listAccountComputers(client, true)).filter(c => c.hostname === device.hostname && c.os === device.os);
   } catch { matches = []; }
   const computer = matches.length === 1 ? matches[0] : undefined;
   const target = computer ? { id: computer.id, label: computer.label || device.hostname, online: computer.online } : null;

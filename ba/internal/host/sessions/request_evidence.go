@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"unicode/utf8"
 )
 
@@ -25,7 +24,7 @@ func ReadRequestEvidenceAt(workspace, sessionID, requestID string) (RequestEvide
 		return result, err
 	}
 	defer f.Close()
-	body, err := io.ReadAll(f)
+	body, err := readAll(f)
 	if err != nil {
 		return result, err
 	}
@@ -37,10 +36,27 @@ func ReadRequestEvidenceAt(workspace, sessionID, requestID string) (RequestEvide
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
-		var e Entry
-		if err := json.Unmarshal(line, &e); err != nil {
+		// Validate the entire record, but do not allocate frozen run specs or
+		// unrelated tool metadata merely to recover one input's identity.
+		var fields struct {
+			LogSeq    json.RawMessage `json:"log_seq"`
+			Kind      json.RawMessage `json:"kind"`
+			ID        json.RawMessage `json:"id"`
+			Message   json.RawMessage `json:"message"`
+			RequestID json.RawMessage `json:"client_request_id"`
+			RunID     json.RawMessage `json:"input_run_id"`
+		}
+		if err := json.Unmarshal(line, &fields); err != nil {
 			return result, err
 		}
+		if err := validateStoredLogSeq(fields.LogSeq); err != nil {
+			return result, err
+		}
+		var e Entry
+		_ = json.Unmarshal(fields.Kind, &e.Kind)
+		_ = json.Unmarshal(fields.ID, &e.ID)
+		e.Message = fields.Message
+
 		if !readRecord && (e.Kind != "session_header" || e.ID != sessionID) {
 			return result, errors.New("request history has no valid session header")
 		}
@@ -64,7 +80,7 @@ func ReadRequestEvidenceAt(workspace, sessionID, requestID string) (RequestEvide
 			continue
 		}
 		var id string
-		raw, exists := e.Extra["client_request_id"]
+		raw, exists := fields.RequestID, len(fields.RequestID) > 0
 		// Old unrelated inputs do not describe this request.
 		if !exists {
 			continue
@@ -76,7 +92,7 @@ func ReadRequestEvidenceAt(workspace, sessionID, requestID string) (RequestEvide
 			continue
 		}
 		var run string
-		_ = json.Unmarshal(e.Extra["input_run_id"], &run)
+		_ = json.Unmarshal(fields.RunID, &run)
 		if run == "" || e.ID == "" || result.Status == "unknown" || result.ExecutionID != "" && result.ExecutionID != run {
 			result.Status = "unknown"
 			result.Reason = "request_identity_incomplete_or_conflicting"

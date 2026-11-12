@@ -234,7 +234,13 @@ class SessionQueryTurn(BaseModel):
     post_chat_followup: dict[str, Any] | None
 
 
+class SessionQueryLogCursor(BaseModel):
+    after_log_seq: int
+    epoch: int
+
+
 class SessionQueryTurnsPage(BaseModel):
+    log_cursor: SessionQueryLogCursor | None = None
     turns: list[SessionQueryTurn]
     next_before: str | None
     current_mode: str

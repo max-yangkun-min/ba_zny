@@ -55,12 +55,12 @@ func (p *recordingProjector) ProjectHistory(_ context.Context, entries, annotati
 }
 
 type recordingMode struct {
-	entries []map[string]any
+	entries []sessions.Entry
 	mode    string
 }
 
-func (m *recordingMode) ResolveMode(_ context.Context, entries []map[string]any, _ string) (string, error) {
-	m.entries = cloneEntryMaps(entries)
+func (m *recordingMode) ResolveMode(_ context.Context, entries []sessions.Entry, _ string) (string, error) {
+	m.entries = sessions.CloneEntries(entries)
 	return m.mode, nil
 }
 

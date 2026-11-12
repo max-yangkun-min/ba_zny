@@ -386,6 +386,34 @@ func (r Redis) Publisher(sid string) sessions.Publisher {
 	}
 }
 
+func (r Redis) BatchPublisher(sid string) sessions.BatchPublisher {
+	return func(ctx context.Context, entries []sessions.Entry) error {
+		started := time.Now()
+		status := "error"
+		defer func() { observability.RedisPublish(status, time.Since(started)) }()
+		ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		defer cancel()
+		pipe := r.Client.Pipeline()
+		for _, entry := range entries {
+			raw, err := json.Marshal(entry)
+			if err != nil {
+				return err
+			}
+			data, err := json.Marshal(Event{SessionID: sid, LogSeq: entry.LogSeq, Kind: entry.Kind, Payload: raw, ProducedAt: time.Now().UTC().Format(time.RFC3339Nano)})
+			if err != nil {
+				return err
+			}
+			pipe.XAdd(ctx, &redis.XAddArgs{Stream: eventKey(sid), MaxLen: maxSessionEvents, Approx: true, Values: map[string]any{"payload": string(data)}})
+		}
+		pipe.Publish(ctx, "runner:events", sid)
+		_, err := pipe.Exec(ctx)
+		if err == nil {
+			status = "ok"
+		}
+		return err
+	}
+}
+
 var acquireLease = redis.NewScript(`
 local holder=redis.call('GET',KEYS[1])
 if holder and holder~=ARGV[1] then return 0 end
@@ -531,10 +559,7 @@ func (h *RunHandle) History() (sessions.History, error) {
 	return h.writer.History()
 }
 
-func (h *RunHandle) Append(ctx context.Context, entry sessions.Entry) (sessions.Entry, error) {
-	if h == nil || h.writer == nil {
-		return sessions.Entry{}, errors.New("session is not owned")
-	}
+func (h *RunHandle) prepareEntry(entry sessions.Entry) (sessions.Entry, error) {
 	if entry.Kind == "message" && h.runID != "" {
 		if entry.Extra == nil {
 			entry.Extra = map[string]json.RawMessage{}
@@ -554,7 +579,28 @@ func (h *RunHandle) Append(ctx context.Context, entry sessions.Entry) (sessions.
 			}
 		}
 	}
-	return h.writer.AppendImages(ctx, entry)
+	return entry, nil
+}
+func (h *RunHandle) Append(ctx context.Context, entry sessions.Entry) (sessions.Entry, error) {
+	entries, err := h.AppendBatch(ctx, []sessions.Entry{entry})
+	if err != nil {
+		return sessions.Entry{}, err
+	}
+	return entries[0], nil
+}
+func (h *RunHandle) AppendBatch(ctx context.Context, entries []sessions.Entry) ([]sessions.Entry, error) {
+	if h == nil || h.writer == nil {
+		return nil, errors.New("session is not owned")
+	}
+	normalized := make([]sessions.Entry, len(entries))
+	for i, entry := range entries {
+		var err error
+		normalized[i], err = h.prepareEntry(entry)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return h.writer.AppendImagesBatch(ctx, normalized)
 }
 
 func (h *RunHandle) Renew(ctx context.Context, limit int) error {

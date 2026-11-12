@@ -63,6 +63,18 @@ class AccountSync:
     def version(self, session_id: str) -> int:
         return self.state(session_id).version
 
+    async def initialized(self, session_id: str) -> bool:
+        if self.state(session_id).last_run != 0.0:
+            return True
+        def read() -> bool:
+            return (self._store_for(session_id).root / ".sync-initialized").is_file()
+        return await self._store_io(self.state(session_id), read)
+
+    def _mark_initialized(self, session_id: str) -> None:
+        root = self._store_for(session_id).root
+        root.mkdir(parents=True, exist_ok=True)
+        (root / ".sync-initialized").touch()
+
     def ensure(self, session_id: str) -> None:
         """触发一次后台同步(去抖 + 退避);立即返回。"""
         if session_id in self._blocked:
@@ -149,6 +161,7 @@ class AccountSync:
             now = time.monotonic()
             st.last_run = now
             if ok:
+                await self._store_io(st, self._mark_initialized, session_id)
                 st.failures = 0
                 st.next_allowed = now + LIMITS.sync_debounce_seconds
             else:

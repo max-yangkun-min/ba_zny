@@ -17,11 +17,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 )
 
 const (
@@ -784,17 +786,20 @@ func cloneAny(value any) any {
 // page. It is separate from projection so a partial page can never influence
 // current_mode.
 type ModeResolver interface {
-	ResolveMode(context.Context, []map[string]any, string) (string, error)
+	ResolveMode(context.Context, []sessions.Entry, string) (string, error)
 }
 
 // HistoryHandler implements the three read endpoints from #2214. It does not
 // perform ACL itself; production callers wrap each method with
 // auth.RequireReadableSession. The authenticated owner is read from context
 // solely to redact private Context content for shared viewers.
+type projectedTurnPage func(HistorySnapshot, []projections.TurnProjection) (SessionTurnsPage, error)
+
 type HistoryHandler struct {
-	loader    HistoryLoader
-	projector HistoryProjector
-	mode      ModeResolver
+	sharedTurns func(context.Context, string, bool, projectedTurnPage) (SessionTurnsPage, error)
+	loader      HistoryLoader
+	projector   HistoryProjector
+	mode        ModeResolver
 	// Auth and Database are optional so the pure handlers remain easy to test.
 	// Production route wiring should set both and use the Handler accessors
 	// below; those accessors apply the same RequireReadableSession middleware
@@ -1228,6 +1233,68 @@ func (h *HistoryHandler) Turns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fromEntryID, hasFromEntryID := optionalFromEntryID(r)
+	before, hasBefore := optionalBeforeCursor(r)
+	if hasFromEntryID && hasBefore {
+		writeHistoryInvalidQueryError(w, "before and from_entry_id cannot be combined")
+		return
+	}
+	selectPage := func(snapshot HistorySnapshot, turns []projections.TurnProjection) (SessionTurnsPage, error) {
+		var start, end int
+		var err error
+		if hasFromEntryID {
+			start, err = locateEntryStart(turns, fromEntryID, snapshot)
+			end = len(turns)
+		} else {
+			var cursor *string
+			if hasBefore {
+				cursor = before
+			}
+			start, end, err = pageBoundsWithCursor(turns, cursor, limit)
+			if err == nil {
+				start = includeLeadingPluginEvidence(turns, start)
+			}
+		}
+		if err != nil {
+			return SessionTurnsPage{}, err
+		}
+		branch, err := branchEntries(snapshot.Entries, snapshot.ActiveBranch)
+		if err != nil {
+			return SessionTurnsPage{}, err
+		}
+		mode, err := h.mode.ResolveMode(r.Context(), branch, snapshot.ActiveBranch)
+		if err != nil {
+			return SessionTurnsPage{}, err
+		}
+		if mode != "planning" && mode != "executing" {
+			mode = "executing"
+		}
+		page := turns[start:end]
+		var nextBefore *string
+		if start > 0 && len(page) > 0 {
+			value := page[0].TurnID
+			nextBefore = &value
+		}
+		return SessionTurnsPage{Turns: page, NextBefore: nextBefore, CurrentMode: mode, LogCursor: historyClosedCursor(snapshot.Entries)}, nil
+	}
+	includeContext := ownerMayReadContext(r)
+	if h.sharedTurns != nil {
+		page, err := h.sharedTurns(r.Context(), sessionIDFromRequest(r), includeContext, selectPage)
+		if err != nil {
+			historyError(w, err)
+			return
+		}
+		started := time.Now()
+		data, err := json.Marshal(page)
+		observability.Stage("history_turns_encode", time.Since(started))
+		if err != nil {
+			historyError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+		return
+	}
 	snapshot, ok := h.loadAllowLegacyWithChildren(w, r)
 	if !ok {
 		return
@@ -1237,71 +1304,72 @@ func (h *HistoryHandler) Turns(w http.ResponseWriter, r *http.Request) {
 		historyError(w, err)
 		return
 	}
-	primaryBranch := branch
-	includeContext := ownerMayReadContext(r)
-	primaryEntryMaps := make([]map[string]any, 0, len(primaryBranch))
-	for _, entry := range primaryBranch {
-		value, mapErr := entryMap(entry)
-		if mapErr != nil {
-			historyError(w, mapErr)
-			return
-		}
-		redactContext(value, includeContext)
-		primaryEntryMaps = append(primaryEntryMaps, value)
-	}
-	turns, err := h.projectSnapshot(r.Context(), snapshot, primaryBranch, includeContext)
+	turns, err := h.projectSnapshot(r.Context(), snapshot, branch, includeContext)
 	if err != nil {
 		historyError(w, err)
 		return
 	}
-
-	before, hasBefore := optionalBeforeCursor(r)
-	var start, end int
-	if hasFromEntryID {
-		if hasBefore {
-			writeHistoryInvalidQueryError(w, "before and from_entry_id cannot be combined")
-			return
-		}
-		start, err = locateEntryStart(turns, fromEntryID, snapshot)
-		if err != nil {
-			historyError(w, err)
-			return
-		}
-		end = len(turns)
-	} else {
-		var cursor *string
-		if hasBefore {
-			cursor = before
-		}
-		start, end, err = pageBoundsWithCursor(turns, cursor, limit)
-		if err != nil {
-			writeHistoryCursorError(w)
-			return
-		}
-		start = includeLeadingPluginEvidence(turns, start)
-	}
-	mode, err := h.mode.ResolveMode(r.Context(), primaryEntryMaps, snapshot.ActiveBranch)
+	page, err := selectPage(snapshot, turns)
 	if err != nil {
 		historyError(w, err)
 		return
 	}
-	if mode != "planning" && mode != "executing" {
-		mode = "executing"
-	}
-	page := turns[start:end]
-	var nextBefore *string
-	if start > 0 && len(page) > 0 {
-		value := page[0].TurnID
-		nextBefore = &value
-	}
-	writeHistoryJSON(w, http.StatusOK, SessionTurnsPage{Turns: page, NextBefore: nextBefore, CurrentMode: mode})
+	writeHistoryJSON(w, http.StatusOK, page)
 }
 
 // SessionTurnsPage mirrors Python's response_model field names exactly.
+type HistoryLogCursor struct {
+	AfterLogSeq uint64 `json:"after_log_seq"`
+	Epoch       uint64 `json:"epoch"`
+}
+
 type SessionTurnsPage struct {
+	LogCursor   *HistoryLogCursor            `json:"log_cursor,omitempty"`
 	Turns       []projections.TurnProjection `json:"turns"`
 	NextBefore  *string                      `json:"next_before"`
 	CurrentMode string                       `json:"current_mode"`
+}
+
+// A page is selected from the complete projection. Stop the subscription
+// cursor below the last sealed step and terminal replay so an in-progress
+// step's deltas and the latest execution result still replay.
+func historyClosedCursor(entries []sessions.Entry) *HistoryLogCursor {
+	var sequence, terminal, epoch, previous uint64
+	const maxSafeInteger = 1<<53 - 1
+	for _, entry := range entries {
+		if entry.LogSeq == 0 || entry.LogSeq <= previous {
+			return nil
+		}
+		previous = entry.LogSeq
+		switch entry.Kind {
+		case "run_end":
+			sequence = entry.LogSeq
+			if sessions.BusinessRunStatus(entry) != "" {
+				terminal = entry.LogSeq
+			}
+		case "step_end", "truncate":
+			sequence = entry.LogSeq
+		}
+	}
+	// lastRun (execution identity and structured result) is recovered by the
+	// existing chat:end replay, independently of the selected message page.
+	if terminal > 0 {
+		sequence = min(sequence, terminal-1)
+	}
+	for _, entry := range entries {
+		if entry.LogSeq > sequence {
+			break
+		}
+		if entry.Kind == "truncate" {
+			if raw, ok := entry.Extra["epoch"]; ok && json.Unmarshal(raw, &epoch) != nil {
+				return nil
+			}
+		}
+	}
+	if sequence == 0 || sequence > maxSafeInteger || epoch > maxSafeInteger {
+		return nil
+	}
+	return &HistoryLogCursor{AfterLogSeq: sequence, Epoch: epoch}
 }
 
 func (h *HistoryHandler) load(w http.ResponseWriter, r *http.Request) (HistorySnapshot, bool) {
@@ -1869,10 +1937,10 @@ func basicToolCalls(message map[string]any) []projections.ToolCallProjection {
 // mode event spellings used by current and legacy histories.
 type BasicModeResolver struct{}
 
-func (BasicModeResolver) ResolveMode(_ context.Context, entries []map[string]any, _ string) (string, error) {
+func (BasicModeResolver) ResolveMode(_ context.Context, entries []sessions.Entry, _ string) (string, error) {
 	mode := "executing"
 	for _, entry := range entries {
-		kind, _ := entry["kind"].(string)
+		kind := entry.Kind
 		if kind == "planning_enter" {
 			mode = "planning"
 			continue
@@ -1884,9 +1952,11 @@ func (BasicModeResolver) ResolveMode(_ context.Context, entries []map[string]any
 		if kind != "mode_change" {
 			continue
 		}
-		data, _ := entry["data"].(map[string]any)
-		to, _ := data["to"].(string)
-		from, _ := data["from"].(string)
+		var data map[string]json.RawMessage
+		_ = json.Unmarshal(entry.Extra["data"], &data)
+		var to, from string
+		_ = json.Unmarshal(data["to"], &to)
+		_ = json.Unmarshal(data["from"], &from)
 		if to == "planning" {
 			mode = "planning"
 			continue

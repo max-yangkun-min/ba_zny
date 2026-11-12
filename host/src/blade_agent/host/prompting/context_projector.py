@@ -290,11 +290,14 @@ def prior_context_state(
     """
     if context_builder is None and raw_entries is None:
         return PriorContextState()
-    visible_entries = (
-        context_builder.build_llm_context_entries(branch_tip=branch_tip)
-        if context_builder is not None
-        else []
-    )
+    state_reader = getattr(context_builder, "context_state_entries", None)
+    if callable(state_reader) and raw_entries is None:
+        raw_entries, visible_entries = state_reader(branch_tip=branch_tip)
+    else:
+        visible_entries = (
+            context_builder.build_llm_context_entries(branch_tip=branch_tip)
+            if context_builder is not None else []
+        )
     by_identity, by_contribution = _index_context_entries(visible_entries, loop_name)
     if raw_entries is None:
         raw_entries = _raw_branch_entries(context_builder, branch_tip=branch_tip)

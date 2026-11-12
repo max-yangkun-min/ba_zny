@@ -19,6 +19,13 @@ type PendingQuestion struct {
 // AnswerBranchEntries attaches relevant idless run controls to the selected
 // branch. A rewind must not make an abandoned answer or continuation active.
 func AnswerBranchEntries(history History) []Entry {
+	return answerBranchEntries(history, false)
+}
+
+// The active-run resolver only needs the latest eligible business end. Keep
+// the same branch selection here, but decode a start's frozen spec only when
+// its end can contribute; older specs cannot change a later selected control.
+func answerBranchEntries(history History, latestOnly bool) []Entry {
 	active := history.ActiveBranchEntries()
 	activeIDs := make(map[string]bool, len(active))
 	for _, entry := range active {
@@ -26,50 +33,84 @@ func AnswerBranchEntries(history History) []Entry {
 			activeIDs[entry.ID] = true
 		}
 	}
-	starts := make(map[string]uint64)
+	starts := make(map[string][]int)
 	economicalStarts := make(map[string]bool)
-	for _, entry := range history.Entries {
-		if entry.Kind != "run_start" {
-			continue
-		}
-		var runID string
-		var spec struct {
-			BranchTip string `json:"branch_tip"`
-		}
-		_ = json.Unmarshal(entry.Extra["run_id"], &runID)
-		_ = json.Unmarshal(entry.Extra["run_spec"], &spec)
-		var economical bool
-		_ = json.Unmarshal(entry.Extra["economical_compaction"], &economical)
-		if economical {
-			spec.BranchTip = entry.ParentID
-		}
-		if runID != "" && (spec.BranchTip == "" || activeIDs[spec.BranchTip]) {
-			starts[runID] = entry.LogSeq
-			if economical {
-				economicalStarts[runID] = true
-				active = append(active, entry)
+	var ends []Entry
+	for i, entry := range history.Entries {
+		switch entry.Kind {
+		case "run_start":
+			var runID string
+			_ = json.Unmarshal(entry.Extra["run_id"], &runID)
+			if runID != "" {
+				starts[runID] = append(starts[runID], i)
+				var economical bool
+				_ = json.Unmarshal(entry.Extra["economical_compaction"], &economical)
+				if economical && (entry.ParentID == "" || activeIDs[entry.ParentID]) {
+					economicalStarts[runID] = true
+					active = append(active, entry)
+				}
+			}
+		case "run_end":
+			if !latestOnly || BusinessRunStatus(entry) != "" {
+				ends = append(ends, entry)
 			}
 		}
 	}
-	for _, entry := range history.Entries {
-		if entry.Kind != "run_end" {
-			continue
+	if latestOnly {
+		// Sorting the original implementation's result was stable: among equal
+		// sequences the last journal end wins. Preserve that tie break as well.
+		for i, j := 0, len(ends)-1; i < j; i, j = i+1, j-1 {
+			ends[i], ends[j] = ends[j], ends[i]
 		}
+		sort.SliceStable(ends, func(i, j int) bool { return ends[i].LogSeq > ends[j].LogSeq })
+	}
+	type startSelection struct {
+		sequence uint64
+		found    bool
+	}
+	selected := make(map[string]startSelection)
+	for _, entry := range ends {
 		var runID string
 		_ = json.Unmarshal(entry.Extra["run_id"], &runID)
-		start, ok := starts[runID]
-		if !ok {
-			continue
-		}
-		if economicalStarts[runID] {
-			active = append(active, entry)
-			continue
-		}
-		for _, branchEntry := range active {
-			if branchEntry.Kind == "message" && branchEntry.LogSeq > start && branchEntry.LogSeq < entry.LogSeq {
-				active = append(active, entry)
-				break
+		start, resolved := selected[runID]
+		if !resolved {
+			indices := starts[runID]
+			for j := len(indices) - 1; j >= 0; j-- {
+				candidate := history.Entries[indices[j]]
+				var spec struct {
+					BranchTip string `json:"branch_tip"`
+				}
+				var economical bool
+				_ = json.Unmarshal(candidate.Extra["economical_compaction"], &economical)
+				if economical {
+					spec.BranchTip = candidate.ParentID
+				} else {
+					_ = json.Unmarshal(candidate.Extra["run_spec"], &spec)
+				}
+				if spec.BranchTip == "" || activeIDs[spec.BranchTip] {
+					start = startSelection{candidate.LogSeq, true}
+					break
+				}
 			}
+			selected[runID] = start
+		}
+		if !start.found {
+			continue
+		}
+		included := economicalStarts[runID]
+		if included {
+			active = append(active, entry)
+		} else {
+			for _, branchEntry := range active {
+				if branchEntry.Kind == "message" && branchEntry.LogSeq > start.sequence && branchEntry.LogSeq < entry.LogSeq {
+					active = append(active, entry)
+					included = true
+					break
+				}
+			}
+		}
+		if latestOnly && included {
+			break
 		}
 	}
 	sort.SliceStable(active, func(i, j int) bool { return active[i].LogSeq < active[j].LogSeq })

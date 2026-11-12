@@ -154,6 +154,8 @@ func TestLiveSelectionCachesOnlyMatchingHistoryProjection(t *testing.T) {
 		return llm.Message{Content: "new answer"}, nil
 	})
 	live := newLiveModel(base, source, serverapi.Lookup{}, serverapi.RunSpec{Model: "old", Provider: serverapi.Provider{Model: "old", ContextWindow: 200000}}, serverapi.Credential{})
+	// This fixture deliberately supplies an old preparation snapshot.
+	live.lastChecked = time.Time{}
 	ctx := llm.WithCallIdentity(context.Background(), llm.CallIdentity{LoopName: "root"})
 	request := llm.Request{Messages: []any{map[string]any{"role": "user", "content": strings.Repeat("long source ", 10000)}, map[string]any{"role": "user", "content": "current task"}}}
 	if _, err := live.Complete(ctx, request, nil); err != nil {
@@ -289,5 +291,19 @@ func TestLiveSelectionDuringSummaryRestartsWithNewCredentials(t *testing.T) {
 	}
 	if oldCalls != 1 || newCalls < 2 {
 		t.Fatalf("old=%d new=%d", oldCalls, newCalls)
+	}
+}
+
+func TestFreshPreparedModelAvoidsFirstChoiceQuery(t *testing.T) {
+	source := &liveSourceFixture{choice: "new"}
+	live := newLiveModel(nil, source, serverapi.Lookup{}, serverapi.RunSpec{StartReason: "user", Model: "prepared", Provider: serverapi.Provider{Model: "prepared"}}, serverapi.Credential{})
+	config, _, err := live.snapshot(context.Background())
+	if err != nil || config.Selection != "prepared" {
+		t.Fatalf("fresh preparation was reloaded: %+v %v", config, err)
+	}
+	live.lastChecked = time.Time{}
+	config, _, err = live.snapshot(context.Background())
+	if err != nil || config.Selection != "new" {
+		t.Fatalf("stale preparation was not refreshed: %+v %v", config, err)
 	}
 }

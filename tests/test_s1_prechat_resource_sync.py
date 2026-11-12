@@ -99,10 +99,10 @@ async def test_first_run_query_syncs_hooks_before_building_real_spec(
     snapshots = []
     original_spec = internal_runner._run_spec_and_prompt
 
-    def build_spec(engine, lookup):
+    def build_spec(engine, lookup, resolved_input=None):
         assert threading.get_ident() != loop_thread
         snapshots.append(discover_hook_files(engine._resources.store_for(lookup.session_id)))
-        return original_spec(engine, lookup)
+        return original_spec(engine, lookup, resolved_input)
 
     monkeypatch.setattr(internal_runner, "_run_spec_and_prompt", build_spec)
     try:
@@ -167,3 +167,36 @@ async def test_first_run_query_keeps_three_second_bound_and_background_sync(quer
             query.cancel()
         await asyncio.gather(query, return_exceptions=True)
         await engine._resources.sync.cancel("s1")
+
+
+@pytest.mark.asyncio
+async def test_successful_sync_is_shared_with_another_worker(query_engine, monkeypatch):
+    from blade_agent.host.resources.sync import AccountSync
+    engine = query_engine
+    sync = engine._resources.sync
+    class Hub:
+        async def installed(self): return []
+    monkeypatch.setattr(sync, "_client_factory", lambda _token: Hub())
+    # Use the same request-scoped registry credential as real preparation.
+    from blade_agent.host.run_credentials import scoped_run_registry_token
+    with scoped_run_registry_token("s1", "token"):
+        assert await sync.run_now("s1")
+    second = AccountSync(sync._store_for, sync._token_for)
+    assert second.state("s1").last_run == 0.0
+    assert await second.initialized("s1")
+
+
+@pytest.mark.asyncio
+async def test_shared_home_instruction_changes_are_visible_on_each_prepare(query_engine, monkeypatch):
+    from tests._helpers.latency import bind_shared_instruction_home
+    engine = query_engine
+    home = bind_shared_instruction_home(engine, monkeypatch, "s1", "alice")
+    monkeypatch.setattr(engine, "_pre_chat_resource_sync", AsyncMock())
+    path = home / ".agents" / "AGENTS.md"
+    lookup = internal_runner.PrepareLookup.model_validate(_lookup().model_dump(exclude_unset=True))
+    for text in ("Shared instruction before", "Shared instruction after"):
+        path.write_text(text, encoding="utf-8")
+        result = await internal_runner.prepare_run(lookup, None, engine)
+        atom = next(item for item in result["atoms"] if item["name"] == "agent-instructions-home")
+        assert atom["status"] == "present"
+        assert text in atom["value"]["content"]

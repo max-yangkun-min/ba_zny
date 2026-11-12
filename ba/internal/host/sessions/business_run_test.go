@@ -14,6 +14,10 @@ func TestActiveBusinessRunWithoutMessages(t *testing.T) {
 	interrupted, _ := RunEndEntry("r2", RunOutcome{Status: "interrupted"})
 	compactStart, _ := RunStartEntry("compact", json.RawMessage(`{"start_reason":"manual-compaction"}`))
 	compactEnd, _ := RunEndEntry("compact", RunOutcome{Status: "completed", CompactionRun: true})
+	economicStart, _ := RunStartEntry("economic", json.RawMessage(`{"start_reason":"manual-compaction"}`))
+	economicStart.ParentID = "old"
+	economicStart.Extra["economical_compaction"] = json.RawMessage(`true`)
+	economicEnd, _ := RunEndEntry("economic", RunOutcome{Status: "completed", CompactionRun: true})
 	prior := []Entry{firstStart, {Kind: "message", ID: "old", Message: json.RawMessage(`{"role":"assistant","content":"done"}`)}, firstEnd}
 	withPrior := func(entries ...Entry) []Entry { return append(append([]Entry(nil), prior...), entries...) }
 	rewind := Entry{Kind: "rewind_marker", TargetID: "old"}
@@ -32,6 +36,7 @@ func TestActiveBusinessRunWithoutMessages(t *testing.T) {
 		{"truncate-after-failure", withPrior(start, failed, Entry{Kind: "truncate", TargetID: "old"}), "r1", "completed"},
 		{"failure-after-rewind", withPrior(rewind, start, failed), "r2", "failed"},
 		{"manual-compaction", withPrior(compactStart, compactEnd), "r1", "completed"},
+		{"economic-no-message", withPrior(economicStart, economicEnd), "r1", "completed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for i := range tc.entries {
@@ -45,6 +50,47 @@ func TestActiveBusinessRunWithoutMessages(t *testing.T) {
 			_ = json.Unmarshal(control.Extra["run_id"], &run)
 			if run != tc.run || BusinessRunStatus(*control) != tc.status {
 				t.Fatalf("run=%s status=%s want=%s/%s", run, BusinessRunStatus(*control), tc.run, tc.status)
+			}
+		})
+	}
+}
+
+func TestAnswerBranchLatestEndPreservesDuplicateStartSelection(t *testing.T) {
+	start := func(tip string, seq uint64) Entry {
+		e, err := RunStartEntry("r", json.RawMessage(`{"branch_tip":"`+tip+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.LogSeq = seq
+		return e
+	}
+	end, _ := RunEndEntry("r", RunOutcome{Status: "completed"})
+	end.LogSeq = 4
+	base := []Entry{{ID: "base", Kind: "message", LogSeq: 1, Message: json.RawMessage(`{"role":"user"}`)}, start("base", 2), {ID: "u", ParentID: "base", Kind: "message", LogSeq: 3, Message: json.RawMessage(`{"role":"assistant"}`)}, end}
+	for _, tc := range []struct {
+		name   string
+		extra  []Entry
+		status string
+	}{
+		{"ordinary", nil, "completed"},
+		// A later off-branch duplicate must not erase the prior eligible start.
+		{"off-branch duplicate", []Entry{start("other", 5)}, "completed"},
+		// A later eligible duplicate does replace its start sequence, even when
+		// that leaves no selected message between the chosen start and this end.
+		{"selected duplicate", []Entry{start("base", 5)}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := append(append([]Entry(nil), base...), tc.extra...)
+			history := HistoryFromEntries(entries)
+			for _, selected := range [][]Entry{AnswerBranchEntries(history), answerBranchEntries(history, true)} {
+				got := LatestBusinessRun(selected)
+				status := ""
+				if got != nil {
+					status = BusinessRunStatus(*got)
+				}
+				if status != tc.status {
+					t.Fatalf("status=%q want=%q", status, tc.status)
+				}
 			}
 		})
 	}

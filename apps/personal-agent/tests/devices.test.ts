@@ -45,3 +45,35 @@ test('单源失败仍保留另一来源，双源失败不伪装成空目录', as
     assert.ok(!JSON.stringify(result).includes('private'));
   }
 });
+
+test('隐式设备提示共享缓存，显式选择仍权威查询且失败不使用旧值', async () => {
+  const { deviceContext, listAccountComputers } = await import('../server/device-context.js');
+  let calls = 0; let fail = false;
+  const client = { computers: { listAccount: async () => {
+    calls++; if (fail) throw new Error('offline');
+    return { computers: [{ id: 'pc', hostname: 'host', os: 'linux', online: true }] };
+  } } } as unknown as BladeClient;
+  await listAccountComputers(client);
+  const device = { hostname: 'host', os: 'linux', arch: 'x64' } as const;
+  await deviceContext(client, device); await deviceContext(client, device);
+  assert.equal(calls, 1);
+  fail = true;
+  await assert.rejects(deviceContext(client, device, { kind: 'computer', computerId: 'pc' }), { code: 'BAD_GATEWAY' });
+  assert.equal(calls, 2);
+});
+
+test('冷设备目录超时不阻塞输入，后台结果仍预热下一条输入', async t => {
+  const { listAccountComputers } = await import('../server/device-context.js');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let resolve!: (value: { computers: [] }) => void;
+  let calls = 0;
+  const client = { computers: { listAccount: () => { calls++; return new Promise(r => { resolve = r; }); } } } as unknown as BladeClient;
+  const first = listAccountComputers(client, true);
+  const second = listAccountComputers(client, true);
+  t.mock.timers.tick(250);
+  assert.deepEqual(await first, []); assert.deepEqual(await second, []);
+  assert.equal(calls, 1);
+  resolve({ computers: [] }); await Promise.resolve(); await Promise.resolve();
+  assert.deepEqual(await listAccountComputers(client, true), []);
+  assert.equal(calls, 1);
+});

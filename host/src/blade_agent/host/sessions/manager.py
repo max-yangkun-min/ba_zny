@@ -802,6 +802,7 @@ class SessionManager:
     def session_dir(self, session_id: str) -> Path:
         return self.session_root(session_id)
 
+    @runner_read
     def history_store(self, session_id: str) -> JsonlHistoryStore:
         session_file = self.history_dir(session_id) / "session.jsonl"
         while True:
@@ -825,13 +826,14 @@ class SessionManager:
                         self._history_cache.move_to_end(session_id)
                         return store
 
-            loaded_digest = history_content_digest(session_file)
             store = JsonlHistoryStore(
                 self.session_root(session_id),
                 history_dir=self.history_dir(session_id),
                 session_id=session_id,
                 history_writer=writer,
+                base_store=cached[0] if cached else None,
             )
+            loaded_digest = store.content_digest
             loaded_signature = store.source_signature
             loaded_size = (
                 int(loaded_signature.partition(":")[0])
@@ -1162,6 +1164,7 @@ class SessionManager:
         return loaded if isinstance(loaded, dict) else None
 
 
+    @runner_read
     def get_mode(self, session_id: str, *, branch_tip: str | None = None) -> str:
         return self._mode_manager.get_mode(self.history_store(session_id), branch_tip)
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -87,8 +88,7 @@ func TestPausedQueueDispatchDoesNotDecodePendingPayloads(t *testing.T) {
 		t.Fatal("unchanged paused queue was broadcast")
 		return nil
 	}
-	var active sync.Map
-	if err := d.dispatch(ctx, "s1", &active); err != nil {
+	if err := d.dispatch(ctx, "s1"); err != nil {
 		t.Fatal(err)
 	}
 	if len(pendingQueueRuns(t, d.queue)) != 0 {
@@ -122,8 +122,7 @@ func TestPausedQueueDispatchStillSettlesCompletedClaim(t *testing.T) {
 	d.history = func(context.Context, string) (sessions.History, error) {
 		return sessions.HistoryFromEntries([]sessions.Entry{end}), nil
 	}
-	var active sync.Map
-	if err := d.dispatch(ctx, "s1", &active); err != nil {
+	if err := d.dispatch(ctx, "s1"); err != nil {
 		t.Fatal(err)
 	}
 	item, err := d.business.store.Item(ctx, "s1", claim.ID)
@@ -202,6 +201,14 @@ func TestQueueDispatchRestartReusesRunAndReceiptUntilTerminal(t *testing.T) {
 	}
 	if len(pendingQueueRuns(t, d.queue)) != 2 {
 		t.Fatal("terminal attempt resubmitted")
+	}
+	// The completed session is no longer recoverable, but its previous live
+	// dispatcher's attempt marker must still be removed by recovery scanning.
+	if err = d.scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d.sent.Load("s1"); ok {
+		t.Fatal("completed session retained attempt markers")
 	}
 }
 
@@ -365,8 +372,7 @@ func TestQueueDispatchRejectedAndPausedClaimsNeverStartAnotherRun(t *testing.T) 
 	d.history = func(context.Context, string) (sessions.History, error) {
 		return sessions.HistoryFromEntries([]sessions.Entry{{Kind: "run_rejected", Extra: map[string]json.RawMessage{"run_id": json.RawMessage(`"` + *claim.ExecutionID + `"`)}}}), nil
 	}
-	var active sync.Map
-	if err = d.dispatch(ctx, "s1", &active); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err = d.dispatch(ctx, "s1"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
 	current, err := d.business.store.Snapshot(ctx, "s1")
@@ -520,6 +526,178 @@ func TestPreparedSteerDispatchesDuringRunAndRecoversWithSameIdentity(t *testing.
 			}
 			if len(commands) != 2 || commands[1].ID != commands[0].ID || string(commands[1].Payload) != string(commands[0].Payload) {
 				t.Fatalf("recovery replaced the durable input: %+v", commands)
+			}
+		})
+	}
+}
+
+func TestQueueNotificationBypassesBlockedGlobalScan(t *testing.T) {
+	d, _ := dispatchFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := d.business.store.DB.Exec(`INSERT INTO sessions(id,user_id) VALUES('s2','u')`); err != nil {
+		t.Fatal(err)
+	}
+	request := "pending"
+	if _, err := d.business.store.Enqueue(ctx, "s1", "pending", &request, json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	entered, release, directed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	d.history = func(ctx context.Context, sid string) (sessions.History, error) {
+		if sid == "s1" {
+			once.Do(func() { close(entered) })
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return sessions.History{}, ctx.Err()
+			}
+		}
+		if sid == "s2" {
+			close(directed)
+			cancel()
+		}
+		return sessions.History{}, nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- d.run(ctx) }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("scan did not start")
+	}
+	if err := d.queue.Client.Publish(ctx, "runner:queue-pending", "s2").Err(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-directed:
+	case <-ctx.Done():
+		t.Error("notification waited behind global scan")
+	}
+	close(release)
+	<-done
+}
+
+func TestBusyRejectedAttemptOnlyRetriesProvenUnconsumedRequest(t *testing.T) {
+	for _, scenario := range []string{"unconsumed", "consumed", "started", "unknown-reason", "incomplete-evidence"} {
+		t.Run(scenario, func(t *testing.T) {
+			d, writes := dispatchFixture(t)
+			ctx := context.Background()
+			writer, err := writes.Open(ctx, "s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = writer.Append(ctx, sessions.Entry{Kind: "session_header", ID: "s1"}); err != nil {
+				t.Fatal(err)
+			}
+			if err = writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			d.business.controlHistory = func(_ context.Context, _ string, h sessions.History) (runnerControlState, error) {
+				return runnerControlState{Status: "created", Source: "runner", AdmissionLogSeq: sessions.AdmissionLogSeq(h)}, nil
+			}
+			request := "frozen-request"
+			payload := json.RawMessage(`{"options":{"received_at":"2026-11-12T12:00:00Z","time_zone":"Asia/Shanghai","model":"frozen-model","thinking_override":false,"reasoning_level":"high"}}`)
+			snapshot, err := d.business.store.Enqueue(ctx, "s1", "frozen input", &request, payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var originalPayload string
+			if err = d.business.store.DB.QueryRow(`SELECT payload FROM prepared_chat_requests WHERE client_request_id=?`, request).Scan(&originalPayload); err != nil {
+				t.Fatal(err)
+			}
+			if err = d.scan(ctx); err != nil {
+				t.Fatal(err)
+			}
+			runs := pendingQueueRuns(t, d.queue)
+			if len(runs) != 1 {
+				t.Fatalf("initial runs=%d", len(runs))
+			}
+			first := runs[0]
+			writer, err = writes.Open(ctx, "s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			start, _ := sessions.RunStartEntry("maintenance", json.RawMessage(`{"start_reason":"manual-compaction"}`))
+			start.Extra["economical_compaction"] = json.RawMessage(`true`)
+			end, _ := sessions.RunEndEntry("maintenance", sessions.RunOutcome{Status: "completed", FinishReason: "compaction_skipped", CompactionRun: true})
+			if _, err = writer.AppendBatch(ctx, []sessions.Entry{start, end}); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "started" {
+				entry, _ := sessions.RunStartEntry(first.RunID, json.RawMessage(`{}`))
+				if _, err = writer.Append(ctx, entry); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "consumed" {
+				entry := sessions.Entry{Kind: "message", ID: "actual-user", Message: json.RawMessage(`{"role":"user","content":"frozen input"}`), Extra: map[string]json.RawMessage{"client_request_id": json.RawMessage(`"` + request + `"`), "input_run_id": json.RawMessage(`"` + first.RunID + `"`)}}
+				if _, err = writer.Append(ctx, entry); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reason := `"busy"`
+			if scenario == "unknown-reason" {
+				reason = `"unknown"`
+			}
+			rejected := sessions.Entry{Kind: "run_rejected", Extra: map[string]json.RawMessage{"run_id": json.RawMessage(`"` + first.RunID + `"`), "reason": json.RawMessage(reason)}}
+			if _, err = writer.Append(ctx, rejected); err != nil {
+				t.Fatal(err)
+			}
+			if err = writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "incomplete-evidence" {
+				f, err := os.OpenFile(filepath.Join(writes.Workspace, "s1", ".blade", "history", "session.jsonl"), os.O_APPEND|os.O_WRONLY, 0600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = f.WriteString(`{"kind":"message"`)
+				f.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err = d.scan(ctx); err != nil {
+				t.Fatal(err)
+			}
+			runs = pendingQueueRuns(t, d.queue)
+			if scenario != "unconsumed" {
+				if len(runs) != 1 {
+					t.Fatalf("unsafe automatic retry for %s: %d runs", scenario, len(runs))
+				}
+				return
+			}
+			state, err := d.business.store.State(ctx, "s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			item, err := d.business.store.Item(ctx, "s1", snapshot.Items[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.Paused || len(runs) != 2 || item.ExecutionID == nil || *item.ExecutionID == first.RunID {
+				t.Fatalf("busy input did not get a fresh admission: paused=%v runs=%d item=%+v", state.Paused, len(runs), item)
+			}
+			next := runs[1]
+			a, _ := json.Marshal(first.Input)
+			b, _ := json.Marshal(next.Input)
+			if string(a) != string(b) || next.Input.ClientRequestID != request || next.Input.CommandID != first.Input.CommandID {
+				t.Fatal("retry changed frozen input/request")
+			}
+			var stored string
+			if err = d.business.store.DB.QueryRow(`SELECT payload FROM prepared_chat_requests WHERE client_request_id=?`, request).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored != originalPayload {
+				t.Fatalf("frozen options changed: %s", stored)
+			}
+			history, err := d.history(ctx, "s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if next.ExpectedAdmissionLogSeq == nil || *next.ExpectedAdmissionLogSeq != sessions.AdmissionLogSeq(history) || *next.ExpectedAdmissionLogSeq == *first.ExpectedAdmissionLogSeq {
+				t.Fatal("retry bypassed fresh admission boundary")
 			}
 		})
 	}

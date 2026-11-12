@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/blade-hq/blade-agent/ba/internal/sandboxcluster"
+	"golang.org/x/sync/errgroup"
 	"io"
 	"net/http"
 	"slices"
@@ -494,6 +495,7 @@ func optionalString(value string) any {
 }
 
 func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prompt, skillID string) (ChildSpec, error) {
+	ctx = withCapabilitySnapshot(ctx)
 	var spec ChildSpec
 	err := c.call(ctx, "child-spec", map[string]any{"session_id": lookup.SessionID,
 		"user_id": lookup.UserID, "input": lookup.Input, "loop_name": loopName, "prompt": prompt, "skill_id": skillID, "effective_mode": optionalString(lookup.EffectiveMode)}, &spec)
@@ -540,14 +542,20 @@ func (c *Client) RenderSystemSections(ctx context.Context, lookup Lookup, spec R
 
 func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, frozen bool, disabled []string) ([]Atom, error) {
 	if c.pluginURL != "" {
-
-		atom, err := c.lazyAtom(ctx, lookup, disabled)
-		if err != nil {
+		ctx = withCapabilitySnapshot(ctx)
+		group, ctx := errgroup.WithContext(ctx)
+		var lazy, capability, connector Atom
+		group.Go(func() error { var err error; lazy, err = c.lazyAtom(ctx, lookup, disabled); return err })
+		group.Go(func() error { capability = c.capabilityAtom(ctx, lookup, disabled...); return nil })
+		if !frozen {
+			group.Go(func() error { connector = c.connectorAtom(ctx, lookup, disabled...); return nil })
+		}
+		if err := group.Wait(); err != nil {
 			return nil, err
 		}
-		atoms = append(atoms, atom, c.capabilityAtom(ctx, lookup, disabled...))
+		atoms = append(atoms, lazy, capability)
 		if !frozen {
-			atoms = append(atoms, c.connectorAtom(ctx, lookup, disabled...))
+			atoms = append(atoms, connector)
 		}
 	}
 	current := append(textAttachmentAtoms(lookup.Input), entityAtom(lookup.Input), attachmentAtom(lookup.Input))

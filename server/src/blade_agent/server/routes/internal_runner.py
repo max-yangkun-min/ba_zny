@@ -20,7 +20,7 @@ from blade_agent.host.run_credentials import scoped_run_registry_token
 from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.host.checkpoints import SKILL_EDITOR_SOLUTION_ID, is_file_checkpoints_enabled
 from blade_agent.host.sessions.history_writes import capture_pending_history_records
-from blade_agent.host.sessions.history import DETACHED_ANNOTATION_KINDS
+from blade_agent.host.sessions.history import DETACHED_ANNOTATION_KINDS, JsonlHistoryStore
 from blade_agent.host.orchestrator.tool_registry_setup import build_mode_tool_registry
 from blade_agent.host.orchestrator.headless_setup import build_headless_tool_filter, inject_submit_result_tool
 from blade_agent.host.tool_host.headless import build_submit_result_spec, _validate_arguments
@@ -125,7 +125,7 @@ _RUN_INPUT_FIELDS = {
 }
 
 
-def _branch_run_spec(entries: list[dict[str, Any]], branch_tip: str | None) -> dict[str, Any]:
+def _branch_run_spec(entries: list[dict[str, Any]], branch_tip: str | None, branch_entries: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Select a run by its persisted descendants, not its shared pre-run tip.
 
     The single Go writer serializes run intervals. Rewind/truncate retain their
@@ -133,12 +133,15 @@ def _branch_run_spec(entries: list[dict[str, Any]], branch_tip: str | None) -> d
     A run with no nodes can still supply configuration on its unchanged tip,
     but a later branch selection discards that otherwise unanchored intent.
     """
-    by_id = {entry["id"]: entry for entry in entries if entry.get("id")}
-    active_ids: set[str] = set()
-    tip = branch_tip
-    while tip and tip not in active_ids:
-        active_ids.add(tip)
-        tip = by_id.get(tip, {}).get("parent_id")
+    if branch_entries is not None:
+        active_ids = {entry["id"] for entry in branch_entries if entry.get("id")}
+    else:
+        by_id = {entry["id"]: entry for entry in entries if entry.get("id")}
+        active_ids: set[str] = set()
+        tip = branch_tip
+        while tip and tip not in active_ids:
+            active_ids.add(tip)
+            tip = by_id.get(tip, {}).get("parent_id")
     starts: dict[int, dict[str, Any]] = {}
     emitted: set[int] = set()
     selected: set[int] = set()
@@ -193,31 +196,19 @@ def _resolve_run_input(engine: Any, lookup: RunLookup) -> ChatInput:
 def _read_run_input(engine: Any, encoded: str) -> ChatInput:
     """All continuation queries use explicit fields over the latest frozen run on the selected branch.
 
-    Call from a worker thread: Python HistoryStore drops idless Go controls,
-    so the frozen run_spec must be read from the log itself.
+    Call from a worker thread. Raw records retain idless Go run controls.
     """
     lookup = RunLookup.model_validate_json(encoded)
     session = _owned_session(engine, lookup)
     supplied = lookup.input.model_dump(exclude_unset=True) if lookup.input else {}
     values: dict[str, Any] = {"headless": bool(getattr(session, "is_headless", False))}
     if supplied.get("message") is None or supplied.get("start_reason", "user") != "user" or "refs" not in supplied:
-        path = engine.session_manager.history_dir(lookup.session_id) / "session.jsonl"
+        store = engine.session_manager.history_store(lookup.session_id)
         branch_tip = supplied.get("branch_tip")
         if branch_tip is None:
-            branch_tip = engine.session_manager.history_store(lookup.session_id).active_branch
-        entries: list[dict[str, Any]] = []
-        try:
-            with path.open(encoding="utf-8") as handle:
-                for line in handle:
-                    try:
-                        entry = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if isinstance(entry, dict):
-                        entries.append(entry)
-        except FileNotFoundError:
-            pass
-        frozen = _branch_run_spec(entries, branch_tip)
+            branch_tip = store.active_branch
+        entries = store.raw_entries()
+        frozen = _branch_run_spec(entries, branch_tip, store.branch_records(branch_tip=branch_tip) if isinstance(store, JsonlHistoryStore) else None)
         continuation = supplied.get("message") is None or supplied.get("start_reason", "user") != "user"
         if "refs" in frozen:
             values["refs"] = (frozen["refs"] if continuation else
@@ -238,18 +229,22 @@ def _runner_request_profile(profile: Any, lookup: RunLookup) -> Any:
     return user_model_profile(profile, lookup.user_id)
 
 
-def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any], Any]:
+def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInput | None = None) -> tuple[dict[str, Any], Any]:
     session = _owned_session(engine, lookup)
     manager = engine.session_manager
-    history = engine.get_messages(lookup.session_id)
-    stored = next((entry["message"] for entry in reversed(history)
-                    if entry.get("kind") == "message"
-                    and isinstance(entry.get("message"), dict)
-                    and entry["message"].get("role") == "user"), None)
-    input = _resolve_run_input(engine, lookup)
-    message = input.message if input.message is not None else (
-        stored.get("_runtime_content", stored.get("content")) if stored else None
-    )
+    input = resolved_input or _resolve_run_input(engine, lookup)
+    message = input.message
+    stored_message = None
+    if message is None:
+        # Resolve external content only for the selected last user message.
+        store = manager.history_store(lookup.session_id)
+        history = store.entries(branch_tip=input.branch_tip, materialize_external=False)
+        stored = next((entry for entry in reversed(history)
+                       if entry.get("kind") == "message" and isinstance(entry.get("message"), dict)
+                       and entry["message"].get("role") == "user"), None)
+        if stored:
+            stored_message = store._materialize_entry(stored)["message"]
+            message = stored_message.get("_runtime_content", stored_message.get("content"))
     if message is None:
         raise HTTPException(409, "会话还没有用户消息")
     mode_id = "executing" if input.headless else input.mode_override or (manager.get_mode(lookup.session_id, branch_tip=input.branch_tip)
@@ -347,7 +342,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "received_at": input.received_at,
         "time_zone": input.time_zone,
         "display_message": (input.display_message if input.display_message is not None
-                            else stored.get("content") if stored else message),
+                            else stored_message.get("content") if stored_message else message),
         "model_override": input.model_override,
         "thinking_override": effective_thinking,
         "reasoning_level_override": input.reasoning_level_override,
@@ -1109,7 +1104,7 @@ async def prepare_run(
                     spec = _run_spec(engine, lookup)
                 else:
                     resolved_input = _resolve_run_input(engine, lookup)
-                    spec, prompt = _run_spec_and_prompt(engine, lookup)
+                    spec, prompt = _run_spec_and_prompt(engine, lookup, resolved_input)
                     resolved_input = resolved_input.model_copy(update={"topic_asset_note": spec["topic_asset_note"]})
                 if lookup.section in {"all", "spec"}:
                     from blade_agent.host.sandbox.runner_spec import runner_sandbox_spec
@@ -1242,7 +1237,9 @@ async def select_model(
             raise HTTPException(422, str(error)) from error
         engine.update_session_model(lookup.session_id, model)
         return {"model": model}
-    return await run_sync_cancellation_safe(select)
+    result = await run_sync_cancellation_safe(select)
+    await deps.get_runner_redis().publish("runner:model-changed", lookup.session_id)
+    return result
 
 
 @router.post("/model-config")

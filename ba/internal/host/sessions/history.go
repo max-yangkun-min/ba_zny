@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -103,7 +104,23 @@ type Entry struct {
 	rawKnown           map[string]json.RawMessage
 }
 
+// Missing log_seq is allowed for imported history; an explicit value must
+// satisfy the same contract in full readers and strict request evidence.
+func validateStoredLogSeq(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var sequence uint64
+	if err := json.Unmarshal(raw, &sequence); err != nil || sequence == 0 {
+		return errors.New("history log_seq must be a positive integer")
+	}
+	return nil
+}
+
 func (e *Entry) UnmarshalJSON(data []byte) error {
+	// RawMessage.UnmarshalJSON already owns each field's bytes. Reuse those
+	// buffers when moving fields into the entry; only Message needs a second
+	// copy to keep its original spelling independent from caller mutations.
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
@@ -111,11 +128,8 @@ func (e *Entry) UnmarshalJSON(data []byte) error {
 	if fields == nil {
 		return errors.New("history entry must be a JSON object")
 	}
-	if raw, present := fields["log_seq"]; present {
-		var sequence uint64
-		if err := json.Unmarshal(raw, &sequence); err != nil || sequence == 0 {
-			return errors.New("history log_seq must be a positive integer")
-		}
+	if err := validateStoredLogSeq(fields["log_seq"]); err != nil {
+		return err
 	}
 	*e = Entry{Extra: make(map[string]json.RawMessage), rawKnown: make(map[string]json.RawMessage)}
 	known := func(name string, dst any) error {
@@ -124,8 +138,8 @@ func (e *Entry) UnmarshalJSON(data []byte) error {
 			return nil
 		}
 		if name == "message" {
-			e.Message = append(json.RawMessage(nil), raw...)
-			e.rawKnown[name] = append(json.RawMessage(nil), raw...)
+			e.Message = raw
+			e.rawKnown[name] = bytes.Clone(raw)
 			delete(fields, name)
 			return nil
 		}
@@ -139,12 +153,12 @@ func (e *Entry) UnmarshalJSON(data []byte) error {
 							e.EntryIDs = append(e.EntryIDs, s)
 						}
 					}
-					e.Extra[name] = append(json.RawMessage(nil), raw...)
+					e.Extra[name] = raw
 					delete(fields, name)
 					return nil
 				}
 			}
-			e.Extra[name] = append(json.RawMessage(nil), raw...)
+			e.Extra[name] = raw
 			delete(fields, name)
 			return nil
 		}
@@ -157,12 +171,12 @@ func (e *Entry) UnmarshalJSON(data []byte) error {
 					}
 				}
 			}
-			e.Extra[name] = append(json.RawMessage(nil), raw...)
+			e.Extra[name] = raw
 			delete(fields, name)
 			return nil
 		}
 		reflect.ValueOf(dst).Elem().Set(reflect.ValueOf(tmp).Elem())
-		e.rawKnown[name] = append(json.RawMessage(nil), raw...)
+		e.rawKnown[name] = raw
 		delete(fields, name)
 		return nil
 	}
@@ -172,7 +186,7 @@ func (e *Entry) UnmarshalJSON(data []byte) error {
 		}
 	}
 	for key, raw := range fields {
-		e.Extra[key] = append(json.RawMessage(nil), raw...)
+		e.Extra[key] = raw
 	}
 	return nil
 }
@@ -190,7 +204,7 @@ func (e Entry) MarshalJSON() ([]byte, error) {
 	fields := make(map[string]json.RawMessage, len(e.Extra)+12)
 	if e.Extra != nil {
 		for k, v := range e.Extra {
-			fields[k] = append(json.RawMessage(nil), v...)
+			fields[k] = v
 		}
 	}
 	put := func(k string, v any, present bool) error {
@@ -213,7 +227,7 @@ func (e Entry) MarshalJSON() ([]byte, error) {
 			}
 		}
 		if raw, ok := e.rawKnown[k]; ok && (rawValueMatches(v, raw) || (zero && k != "message" && (bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || bytes.Equal(bytes.TrimSpace(raw), []byte(`""`))))) {
-			fields[k] = append(json.RawMessage(nil), raw...)
+			fields[k] = raw
 			return nil
 		}
 		return put(k, v, present)
@@ -347,6 +361,15 @@ func identifierValue(e Entry, key string) string {
 }
 
 func rawValueMatches(value any, raw json.RawMessage) bool {
+	// Known scalar fields need no generic JSON tree roundtrip. Keep numeric
+	// spelling equality (1 differs from 1e0), matching json.Number below.
+	switch current := value.(type) {
+	case string:
+		var decoded string
+		return json.Unmarshal(raw, &decoded) == nil && decoded == current && !bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+	case uint64:
+		return bytes.Equal(bytes.TrimSpace(raw), strconv.AppendUint(nil, current, 10))
+	}
 	if current, ok := value.(json.RawMessage); ok {
 		return bytes.Equal(bytes.TrimSpace(current), bytes.TrimSpace(raw))
 	}
@@ -467,7 +490,7 @@ func readRootEntriesAfterWithOptions(open historyOpenFunc, offset int64, line ui
 	if _, err = f.Seek(offset, io.SeekStart); err != nil {
 		return nil, 0, 0, "", err
 	}
-	data, err := io.ReadAll(f)
+	data, err := readSized(f, max(0, info.Size()-offset))
 	if err != nil {
 		return nil, 0, 0, "", err
 	}
@@ -475,7 +498,7 @@ func readRootEntriesAfterWithOptions(open historyOpenFunc, offset int64, line ui
 	if end == 0 {
 		return nil, offset, line, fileIdentity, nil
 	}
-	entries, err := ReadFrom(bytes.NewReader(data[:end]))
+	entries, err := decodeHistoryBytes(data[:end], false)
 	if err != nil {
 		return nil, 0, 0, "", err
 	}
@@ -707,13 +730,13 @@ func trimValidHistoryBytes(b []byte, liveRoot bool) ([]byte, error) {
 }
 
 func decodeHistoryLine(rawLine []byte, line int) (Entry, bool, error) {
-	text := strings.TrimSpace(string(rawLine))
-	if text == "" {
+	lineBytes := bytes.TrimSpace(rawLine)
+	if len(lineBytes) == 0 {
 		return Entry{}, false, nil
 	}
 	var entry Entry
-	lineBytes := []byte(text)
 	if err := entry.UnmarshalJSON(lineBytes); err != nil {
+		text := string(lineBytes)
 		if normalized := normalizeNonFinite(lineBytes); string(normalized) != text {
 			if entry.UnmarshalJSON(normalized) != nil {
 				if isTopLevelNonFinite(text) {
@@ -770,11 +793,21 @@ func decodeHistoryLine(rawLine []byte, line int) (Entry, bool, error) {
 }
 
 func readFrom(r io.Reader, liveRoot bool) ([]Entry, error) {
-	b, err := io.ReadAll(r)
+	var data []byte
+	var err error
+	if file, ok := r.(*os.File); ok {
+		data, err = readAll(file)
+	} else {
+		data, err = io.ReadAll(r)
+	}
 	if err != nil {
 		return nil, err
 	}
-	b, err = trimValidHistoryBytes(b, liveRoot)
+	return decodeHistoryBytes(data, liveRoot)
+}
+
+func decodeHistoryBytes(b []byte, liveRoot bool) ([]Entry, error) {
+	b, err := trimValidHistoryBytes(b, liveRoot)
 	if err != nil {
 		return nil, err
 	}

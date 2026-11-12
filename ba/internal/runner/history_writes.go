@@ -30,7 +30,7 @@ func (s HistoryWrites) Open(ctx context.Context, sid string) (*sessions.Writer, 
 	if s.Queue.Client == nil {
 		return nil, errors.New("history command queue is required")
 	}
-	w, err := sessions.OpenWriter(s.Workspace, sid, s.Queue.Publisher(sid))
+	w, err := sessions.OpenWriter(s.Workspace, sid, s.Queue.Publisher(sid), s.Queue.BatchPublisher(sid))
 	if err != nil {
 		return nil, err
 	}

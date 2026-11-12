@@ -1478,6 +1478,7 @@ func Run(args []string) error {
 	runnerFinalizer.AfterCommit = runnerFinalizationNotifier(runnerConsumer, socketGateway.EmitRoom)
 	maintenanceDriver := RegisterRunnerMaintenanceHandlers(runnerMux, runnerConsumer, runnerWrites, runnerFinalizer)
 	defer maintenanceDriver.Close()
+	historyHandler.useStreamTurns(socketGateway)
 	readRoot := func(ctx context.Context, id string) (sessions.History, error) {
 		value, err := socketGateway.QuerySession(ctx, id, func(source runnerstream.Source) (any, bool, error) {
 			return source.(*runnerStreamSource).RootMetadata()
@@ -1494,6 +1495,9 @@ func Run(args []string) error {
 		store:  chatqueue.Store{DB: database, Postgres: driver == sessions.PostgreSQL},
 		access: runnerStreamAccess(sessionReader), broadcast: socketGateway.EmitRoom, workspace: configuration.Workspace,
 		control: control, reconcile: runnerConsumer.Consume, license: socketBusinessLicense,
+		controlHistory: func(ctx context.Context, sid string, history sessions.History) (runnerControlState, error) {
+			return readRunnerControlState(ctx, configuration.Workspace, func(context.Context, string) (sessions.History, error) { return history, nil }, database, driver == sessions.PostgreSQL, runnerStateRequest{SessionID: sid})
+		},
 		command: func(ctx context.Context, sid string, cmd runner.Command) error {
 			_, err := runnerQueue.SendCommand(ctx, sid, cmd)
 			return err

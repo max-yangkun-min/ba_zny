@@ -6,15 +6,26 @@ function positive(value: unknown): value is number {
 
 /** Shared by full and status subscriptions. UI sequence and run_id are unrelated. */
 export class LogCursor {
+  private started = false
   private sequence = 0
   private epoch = 0
   private readonly deltas = new Map<number, number>()
+
+  /** Seed only a fresh instance; reconnect/live delivery always owns its cursor. */
+  seed(snapshot?: { afterLogSeq: number; epoch: number }): void {
+    if (this.started || !snapshot || !positive(snapshot.afterLogSeq) ||
+        !Number.isSafeInteger(snapshot.epoch) || snapshot.epoch < 0) return
+    this.sequence = snapshot.afterLogSeq
+    this.epoch = snapshot.epoch
+    this.started = true
+  }
 
   subscription(): { after_log_seq?: number } {
     return this.sequence > 0 ? { after_log_seq: this.sequence } : {}
   }
 
   consume(events: RawEvent[]): { events: RawEvent[]; reload: boolean } {
+    if (events.length > 0) this.started = true
     const accepted: RawEvent[] = []
     let reload = false
     for (const event of events) {

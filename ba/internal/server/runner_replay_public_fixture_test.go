@@ -22,6 +22,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/apprpc"
 	dbconfig "github.com/blade-hq/blade-agent/ba/internal/db"
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
@@ -96,6 +97,23 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	if err = c.EnsureSchema(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("BLADE_PA_LATENCY_FIXTURE") == "1" {
+		// The imported history is a workload snapshot of an already-consumed
+		// session. Seed its rebuildable cursor at that exact local file boundary;
+		// measured inputs still pass through the real consumer and finalizer.
+		entries, offset, line, identity, err := sessions.ReadRootMetadataEntriesAfterAt(workspace, "pa-wait01", 0, 0, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var seq uint64
+		if len(entries) > 0 {
+			seq = entries[len(entries)-1].LogSeq
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO session_event_progress(session_id,log_seq,byte_offset,physical_line,file_id,consumed_at) VALUES(?,?,?,?,?,?)`, "pa-wait01", seq, offset, line, identity, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	key, err := serviceauth.LoadOrCreate(workspace)
 	if err != nil {
 		t.Fatal(err)
@@ -115,10 +133,12 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	maintenance := retainedRunnerMaintenance{Fallback: pythonURL, Key: key}
 	RegisterRunnerHistoryHandlers(mux, writes, c, maintenance)
 	RegisterRunnerReplayHandlers(mux, writes, maintenance, c)
-	registerRunnerStateHandler(mux, workspace, testRootMetadataReader(workspace), db, false)
-	(&chatRuntime{business: queueBusiness{store: chatqueue.Store{DB: db}, workspace: workspace, control: func(ctx context.Context, sid string) (runnerControlState, error) {
-		return readRunnerControlState(ctx, workspace, testRootMetadataReader(workspace), db, false, runnerStateRequest{SessionID: sid})
-	}}, queue: queue}).registerInternal(mux)
+	if os.Getenv("BLADE_TOPOLOGY_WORKERS") == "" {
+		registerRunnerStateHandler(mux, workspace, testRootMetadataReader(workspace), db, false)
+		(&chatRuntime{business: queueBusiness{store: chatqueue.Store{DB: db}, workspace: workspace, control: func(ctx context.Context, sid string) (runnerControlState, error) {
+			return readRunnerControlState(ctx, workspace, testRootMetadataReader(workspace), db, false, runnerStateRequest{SessionID: sid})
+		}}, queue: queue}).registerInternal(mux)
+	}
 	api := httptest.NewServer(runnerServiceAuth(key, mux))
 	defer api.Close()
 	var modelCalls atomic.Int32
@@ -154,6 +174,8 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	var paRPC *apprpc.Gateway
 	if paWaitFixture() {
 		paRPC = configurePAWait(t, ctx, db, workspace, &redis.Options{Addr: redisAddress}, public, &engine)
+		mux.Handle("/api/internal/session-mcp/", sessionmcp.DiscoveryHandler(appToolConnector(paRPC, sessionmcp.HTTPConnector)))
+		configurePALatency(t, public, &engine, pythonURL, key, db)
 	}
 	done := make(chan struct{})
 	go func() {
@@ -194,12 +216,38 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
+		readRoot := func(ctx context.Context, sid string) (sessions.History, error) {
+			if os.Getenv("BLADE_PA_LATENCY_FIXTURE") != "1" {
+				return sessions.ReadRootMetadataAt(workspace, sid)
+			}
+			value, err := gateway.QuerySession(ctx, sid, func(source runnerstream.Source) (any, bool, error) {
+				return source.(*runnerStreamSource).RootMetadata()
+			})
+			if err != nil {
+				return sessions.History{}, err
+			}
+			return value.(sessions.History), nil
+		}
 		business := queueBusiness{store: chatqueue.Store{DB: db}, workspace: workspace, access: runnerStreamAccess(sessions.NewReader(db, sessions.SQLite)), broadcast: gateway.EmitRoom, reconcile: c.Consume, control: func(ctx context.Context, sid string) (runnerControlState, error) {
-			return readRunnerControlState(ctx, workspace, testRootMetadataReader(workspace), db, false, runnerStateRequest{SessionID: sid})
+			return readRunnerControlState(ctx, workspace, readRoot, db, false, runnerStateRequest{SessionID: sid})
 		}}
-		runtime := &chatRuntime{business: business, queue: queue, key: key, prepare: query.PrepareChatInput, history: func(ctx context.Context, sid string) (sessions.History, error) {
-			return sessions.ReadRootMetadataAt(workspace, sid)
-		}}
+		if os.Getenv("BLADE_PA_LATENCY_FIXTURE") == "1" {
+			business.notify = func(ctx context.Context, sid string) error {
+				return queue.Client.Publish(ctx, "runner:queue-pending", sid).Err()
+			}
+			business.command = func(ctx context.Context, sid string, command runner.Command) error {
+				_, err := queue.SendCommand(ctx, sid, command)
+				return err
+			}
+			business.controlHistory = func(ctx context.Context, sid string, history sessions.History) (runnerControlState, error) {
+				return readRunnerControlState(ctx, workspace, func(context.Context, string) (sessions.History, error) { return history, nil }, db, false, runnerStateRequest{SessionID: sid})
+			}
+		}
+		runtime := &chatRuntime{business: business, queue: queue, key: key, prepare: query.PrepareChatInput, history: readRoot}
+		// Match server.go: state/subscribe and chat control use this same
+		// actor-owned root reader, not a second full-file fixture loader.
+		registerRunnerStateHandler(mux, workspace, readRoot, db, false)
+		runtime.registerInternal(mux)
 		handlers := runtime.handlers()
 		for event, handler := range business.handlers() {
 			handlers[event] = handler
@@ -207,6 +255,10 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 		gateway.ConfigureBusiness(handlers)
 		dispatcher := &queueDispatcher{business: business, queue: queue, key: key, prepare: query.PrepareQueueInput, history: runtime.history}
 		go func() {
+			if os.Getenv("BLADE_PA_LATENCY_FIXTURE") == "1" {
+				_ = dispatcher.run(ctx)
+				return
+			}
 			ticker := time.NewTicker(20 * time.Millisecond)
 			defer ticker.Stop()
 			for {
@@ -290,6 +342,15 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(payload)
 	})
 	public.HandleFunc("GET /api/sessions/{session_id}/turns", func(w http.ResponseWriter, r *http.Request) {
+		if os.Getenv("BLADE_PA_LATENCY_FIXTURE") == "1" {
+			handler, err := NewHistoryHandler(NewFileHistoryLoader(workspace), factory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler.useStreamTurns(gateway)
+			handler.Turns(w, r)
+			return
+		}
 		history, err := sessions.ReadHistoryAt(workspace, r.PathValue("session_id"))
 		if err != nil {
 			t.Fatal(err)
@@ -302,7 +363,7 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"turns": turns, "has_more": false})
 	})
-	transport := httptest.NewServer(public)
+	transport := httptest.NewServer(latencyHTTPHandler(public))
 	defer transport.Close()
 	data, _ := json.Marshal(map[string]string{"url": api.URL, "redis": redisAddress, "socket": transport.URL})
 	if err = os.WriteFile(ready, data, 0600); err != nil {

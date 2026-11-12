@@ -94,4 +94,50 @@ app.include_router(runner_input.router)
 async def health():
     return {"attached": getattr(app.state, "attached", False), "pid": os.getpid()}
 
+if len(sys.argv) > 4 and sys.argv[4] == "latency":
+    from pytest import MonkeyPatch
+    from tests._helpers.model_http import offline_model_metadata
+    from tests._helpers.replay import bind_query_sandbox
+    from blade_agent.server.routes import internal_runner
+    patch = MonkeyPatch()
+    metadata = offline_model_metadata.__wrapped__(patch)
+    model_http = next(metadata)
+    model_http.catalog = {"data": [{"id": "test-model"}]}
+    from blade_agent.server.auth import UserDB
+    from blade_agent.server.model_catalog import ModelCatalogService
+    from blade_agent.server.runtime_model_config import RuntimeModelSettingsStore
+    deps._runtime_model_config_store = RuntimeModelSettingsStore(UserDB(workspace / ".sessions.db"))
+    deps._startup_model_config = engine._config.model_copy(update={"base_url": "https://model.fixture/v1"})
+    deps._model_catalog_service = ModelCatalogService()
+    bind_query_sandbox(engine, patch)
+    from tests._helpers.latency import bind_shared_instruction_home
+    home = bind_shared_instruction_home(engine, patch, "pa-wait01", "u")
+    (home / ".agents" / "AGENTS.md").write_text("Fixture shared-HOME instructions", encoding="utf-8")
+    deps._api_key_store = None
+    deps._engine = engine
+    app.include_router(internal_runner.router)
+    from blade_agent.server import runner_maintenance
+    from blade_agent.server.auth import AuthenticatedUser
+    from blade_agent.server.routes import session_configuration
+    app.dependency_overrides[deps.get_current_auth] = lambda: AuthenticatedUser(
+        user_id="u", username="Fixture", avatar_url=None, token="fixture"
+    )
+    # Production discovery uses its fixed internal port. Map only that address
+    # to this fixture's isolated, service-authenticated Go listener; keep real
+    # HTTP discovery and the original source capability unchanged.
+    import httpx2
+    from types import SimpleNamespace
+    from blade_agent.host.tool_host import session_mcp
+    class FixtureDiscoveryClient(httpx2.AsyncClient):
+        async def post(self, url, **kwargs):
+            if url == "http://127.0.0.1:18021/api/internal/session-mcp/discover":
+                target = json.loads(ready.read_text())["url"]
+                url = target + "/api/internal/session-mcp/discover"
+                kwargs["headers"] = {**kwargs.get("headers", {}),
+                    "Authorization": "Bearer " + service_auth._load_or_create_key().hex()}
+            return await super().post(url, **kwargs)
+    patch.setattr(session_mcp, "httpx2", SimpleNamespace(AsyncClient=FixtureDiscoveryClient))
+    app.include_router(session_configuration.router)
+    app.include_router(runner_maintenance.router)
+
 uvicorn.run(app, host="127.0.0.1", port=port, log_level="error", ws="none")

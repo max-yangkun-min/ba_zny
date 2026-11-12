@@ -14,6 +14,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/compaction"
 	contextprojection "github.com/blade-hq/blade-agent/ba/internal/runner/context"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 )
 
 func (r *runState) prepareInput(inputCtx context.Context, content any) (any, error) {
@@ -33,6 +34,10 @@ func (r *runState) startWatchers() {
 	r.consumedSteers = map[string]bool{}
 	r.toolWake = make(chan struct{}, 1)
 	r.model = newLiveModel(r.e.Model, r.e.Server, r.lookup, r.spec, r.credentials)
+	r.model.redis = r.e.Redis.Client
+	if r.resuming || r.recovering {
+		r.model.lastChecked = time.Time{}
+	}
 	r.ctx = context.WithValue(r.ctx, liveModelKey{}, r.model)
 	r.ctx = context.WithValue(r.ctx, hookConfigKey{}, r.prepared.Configs)
 	r.workCtx, r.cancelWork = context.WithCancel(r.ctx)
@@ -226,6 +231,8 @@ func (r *runState) projectTurnContext() error {
 }
 
 func (r *runState) writeTurnInput() (bool, error) {
+	started := time.Now()
+	defer func() { observability.Stage("write_turn_input", time.Since(started)) }()
 	var err error
 	whatif := !r.resuming && r.claim.Request.Input != nil &&
 		len(r.claim.Request.Input.WhatIf) > 0 && string(r.claim.Request.Input.WhatIf) != "null"
@@ -273,9 +280,16 @@ func (r *runState) writeTurnInput() (bool, error) {
 	startHookEnabled := !r.resuming && !r.recovering && !r.childContinuation &&
 		((len(r.spec.Message) != 0 && string(r.spec.Message) != "null") || r.claim.Request.NotificationID != "")
 	deferContext := startHookEnabled && len(r.prepared.Configs) > 0
+	var turnRecords []sessions.Entry
 	if !deferContext {
-		if err := r.projectTurnContext(); err != nil {
+		turnRecords, err = contextprojection.Project(r.atoms, r.history)
+		if err != nil {
 			return true, err
+		}
+		tip := r.branchTip
+		for i := range turnRecords {
+			turnRecords[i].ParentID = tip
+			tip = turnRecords[i].ID
 		}
 	}
 	if input := r.chatInput; input != nil && len(input.Message) > 0 && string(input.Message) != "null" {
@@ -398,14 +412,20 @@ func (r *runState) writeTurnInput() (bool, error) {
 			if inputKind != "" {
 				entry.Extra["input_kind"], _ = json.Marshal(inputKind)
 			}
-			written, err := r.handle.Append(r.ctx, entry)
-			if err != nil {
-				return true, err
+			if len(turnRecords) > 0 {
+				entry.ParentID = turnRecords[len(turnRecords)-1].ID
 			}
-			r.branchTip = written.ID
-			r.history.Entries = append(r.history.Entries, written)
-			r.history.ActiveBranch = written.ID
+			turnRecords = append(turnRecords, entry)
 		}
+	}
+	if len(turnRecords) > 0 {
+		written, err := r.handle.AppendBatch(r.ctx, turnRecords)
+		if err != nil {
+			return true, err
+		}
+		r.branchTip = written[len(written)-1].ID
+		r.history.Entries = append(r.history.Entries, written...)
+		r.history.ActiveBranch = r.branchTip
 	}
 	r.messages = modelHistory(r.history.ActiveBranchEntries())
 	if len(r.messages) == 0 {

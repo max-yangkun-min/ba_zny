@@ -594,7 +594,7 @@ class Engine(
         之后的轮次照旧后台去抖,Hub 不进用户等待路径。
         """
         sync = self._resources.sync
-        if sync.state(session_id).last_run == 0.0:
+        if not await sync.initialized(session_id):
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(
                     asyncio.shield(sync.run_now(session_id)), timeout=3

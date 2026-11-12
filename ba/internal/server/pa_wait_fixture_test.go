@@ -79,16 +79,20 @@ func paWaitModel(ctx context.Context, req llm.Request) llm.Message {
 type paWaitTools struct {
 	dispatcher *sessionmcp.Dispatcher
 	sid        string
+	source     string
 }
 
 func (p paWaitTools) Close() error { return nil }
 func (p paWaitTools) Call(ctx context.Context, _ string, name, callID string, args map[string]any) loop.ToolResult {
+	if name == "headless:submit_result" {
+		return loop.ToolResult{Output: "submitted", Terminal: args}
+	}
 	if name == "builtin:AskUserQuestion" {
 		return loop.ToolResult{Pause: map[string]any{"name": name, "tool_call_id": callID, "arguments": args}}
 	}
 	id := llm.CallIdentityFromContext(ctx)
 	ctx = sessionmcp.WithInvocation(ctx, sessionmcp.Invocation{ExecutionID: id.RunID, RequestID: id.RequestID, ToolCallID: callID})
-	result, err := p.dispatcher.AdmitAndDispatch(ctx, sessionmcp.Identity{UserID: "u", SessionID: p.sid}, "session:pa", "send_user_message", args, sessionmcp.AgentPurpose)
+	result, err := p.dispatcher.AdmitAndDispatch(ctx, sessionmcp.Identity{UserID: "u", SessionID: p.sid}, p.source, "send_user_message", args, sessionmcp.AgentPurpose)
 	if err != nil {
 		return loop.ToolResult{IsError: true, Output: err.Error()}
 	}
@@ -109,7 +113,11 @@ func configurePAWait(t *testing.T, ctx context.Context, db *sql.DB, workspace st
 	dispatcher := sessionmcp.NewDispatcher(store, paEmailConnector(workspace, appToolConnector(gateway, sessionmcp.HTTPConnector), store))
 	t.Cleanup(func() { dispatcher.Close() })
 	engine.NewTools = func(_ context.Context, spec serverapi.RunSpec, _ serverapi.Credential, _ map[string]string) (loop.Tool, error) {
-		return paWaitTools{dispatcher: dispatcher, sid: spec.SessionID}, nil
+		source, _, _ := strings.Cut(spec.ToolNames["send_user_message"], ":")
+		if source == "" {
+			source = "pa"
+		}
+		return paWaitTools{dispatcher: dispatcher, sid: spec.SessionID, source: "session:" + source}, nil
 	}
 	engine.NewTools = configurePAEmail(t, ctx, db, workspace, mux, store, dispatcher, engine.NewTools)
 	configurePAEconomical(t, db, workspace, mux, engine)
