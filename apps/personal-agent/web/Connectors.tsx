@@ -1,3 +1,4 @@
+import { useDeveloperMode } from './developer-mode';
 import { ConnectorPushFrequency } from './ConnectorPushFrequency';
 import { ConnectorGuideAction } from './ConnectorGuideAction';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -42,12 +43,13 @@ export function Connectors({ initialConnectorName = null, onOpenPush, onOpenRule
 }
 
 function ConnectorDetails({connector,refresh,onOpenPush,onOpenRules,onChanged,onDeleted}: {connector:Connector;refresh:number;onOpenPush?:()=>void;onOpenRules?:()=>void;onChanged:()=>Promise<void>;onDeleted:()=>Promise<void>}) {
+ const { enabled: developerMode } = useDeveloperMode();
  const cache=useQueryClient();
  const read=useCallback(() => api.connectorRules.query({name:connector.name}),[connector.name]);
  const update=useCallback((set: Parameters<typeof api.updateConnectorRules.mutate>[0]['set']) => api.updateConnectorRules.mutate({name:connector.name,set}),[connector.name]);
  const actions=connector.source==='personal' ? [{id:'delete',description:'从连接器列表中移除，需要时重新创建',label:'删除连接器',danger:true,disabled:connector.available && connector.connection.status!=='disconnected',confirmation:{title:`删除${connector.display_name || connector.name}？`,description:'删除后将从连接器列表中移除，需要重新创建才能使用。请先断开连接。'},run:async()=>{await api.deleteConnector.mutate({name:connector.name});await onDeleted();}}] : [];
  if (!connector.available) return <ConnectorDetailLayout connector={connector} actions={actions}><p>此连接器暂不可用，请联系管理员检查；个人连接器可以删除后重新创建。</p></ConnectorDetailLayout>;
- return <ConnectorConnection name={connector.name} label={connector.display_name || connector.name} onChanged={async()=>{await Promise.all([cache.invalidateQueries({queryKey:['pushTokens']}),onChanged()]);}} detail={{ title: connector.display_name || connector.name, icon: <ConnectorIcon connector={connector} />, rules: <ConnectorRulesPanel compact key={connector.name} read={read} update={update} refresh={refresh} className="pa-connector-rules" />, preferences: connector.name==='connector.builtin.feishu' ? <ConnectorPreferences name={connector.name} onOpenRules={onOpenRules} /> : undefined, pushFrequency: <ConnectorPushFrequency connector={connector.name} />, onOpenPush, actions }} />;
+ return <ConnectorConnection name={connector.name} label={connector.display_name || connector.name} onChanged={async()=>{await Promise.all([cache.invalidateQueries({queryKey:['pushTokens']}),onChanged()]);}} detail={{ title: connector.display_name || connector.name, icon: <ConnectorIcon connector={connector} />, rules: <ConnectorRulesPanel compact key={connector.name} read={read} update={update} refresh={refresh} className="pa-connector-rules" />, preferences: connector.name==='connector.builtin.feishu' ? <ConnectorPreferences name={connector.name} onOpenRules={onOpenRules} /> : undefined, pushFrequency: <ConnectorPushFrequency connector={connector.name} />, onOpenPush: developerMode ? onOpenPush : undefined, actions }} />;
 }
 
 function ConnectorPreferences({name,onOpenRules}: {name:string;onOpenRules?:()=>void}) {

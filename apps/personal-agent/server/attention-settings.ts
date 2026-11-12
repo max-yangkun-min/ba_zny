@@ -19,13 +19,12 @@ export class AttentionSettings {
     return { intervalMinutes };
   }
   preferences(owner: string): z.output<typeof attentionPreferences> {
-    const row = this.store.get<{ value: string }>('SELECT value FROM attention_preferences WHERE owner=?', owner);
-    const saved = row ? JSON.parse(row.value) : {};
+    const saved = this.store.userPreferences(owner);
     return attentionPreferences.parse({ quietStart: saved.quietStart, quietEnd: saved.quietEnd });
   }
   save(owner: string, input: z.input<typeof attentionPreferences>) {
     const value = attentionPreferences.parse(input);
-    this.store.run('INSERT INTO attention_preferences(owner,value) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET value=excluded.value', owner, JSON.stringify(value));
+    this.store.saveUserPreferences(owner, value);
     return this.preferences(owner)!;
   }
   private localTime(at: number) {

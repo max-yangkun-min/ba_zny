@@ -17,6 +17,7 @@ const config={dataDir:directory,baUrl:'http://ba.invalid',publicUrl:'http://127.
 const {app,engine,store}=await createApp(config);
 engine.wake=()=>{};engine.prepareMain=()=>{};
 store.saveUser({id:'alice',name:'本地验收',avatar:null},'test-only');
+store.saveUserPreferences('alice',{developerMode:true}); // This fixture exercises developer-only push settings.
 const main=store.main('alice');store.run('UPDATE conversations SET ba_id=? WHERE id=?','fixture-main',main.id);
 store.createPushToken('alice','普通系统');
 const names=['connector.builtin.feishu','connector.builtin.qq-mail','connector.builtin.netease-mail'];

@@ -359,6 +359,16 @@ export class Store {
     const value = JSON.stringify(profile);
     this.run('UPDATE users SET profile=? WHERE id=? AND profile<>?', value, profile.id, value);
   }
+  userPreferences(owner: string): Record<string, unknown> {
+    // Keep the existing per-user JSON store; UI preferences do not need a
+    // separate database or any change to delivery/attention behavior.
+    const row = this.get<{ value: string }>('SELECT value FROM attention_preferences WHERE owner=?', owner);
+    return row ? JSON.parse(row.value) : {};
+  }
+  saveUserPreferences(owner: string, patch: Record<string, unknown>) {
+    const value = { ...this.userPreferences(owner), ...patch };
+    this.run('INSERT INTO attention_preferences(owner,value) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET value=excluded.value', owner, JSON.stringify(value));
+  }
   modelSettings(): ModelSettings | null {
     const row = this.get<{ value: string }>('SELECT value FROM model_settings WHERE id=1');
     return row ? JSON.parse(row.value) : null;

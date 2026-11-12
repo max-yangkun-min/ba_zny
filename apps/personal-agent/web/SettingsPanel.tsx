@@ -1,3 +1,4 @@
+import { DeveloperModeSettings, useDeveloperMode } from './developer-mode';
 import { ConnectorGuideAction } from './ConnectorGuideAction';
 import { ConnectorPushFrequency } from './ConnectorPushFrequency';
 import { Button } from '@blade-hq/ui/components/button';
@@ -6,7 +7,7 @@ import { AttentionSettings } from './AttentionSettings';
 import { Connectors } from './Connectors';
 import { ModelSettings } from './ModelSettings';
 import { EmailSettings } from './EmailSettings';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, Globe2, Grid2X2, ListChecks, LoaderCircle, LogOut, Mail, Monitor, Plus, Radio, RefreshCw, Settings, Trash2 } from 'lucide-react';
 import { api, request, time } from './api';
@@ -32,11 +33,14 @@ export function SettingsPanel({ accountId, accountName, onError, onLogout, onRes
 }) {
   const [error, setError] = useState('');
   const reportError = (message: string) => { setError(message); onError(message); };
-  const [section, setSection] = useState<'assistant' | 'rules' | 'push' | 'email' | 'connectors' | 'devices' | 'browser'>('assistant');
+  const { enabled: developerMode } = useDeveloperMode();
+  const [requestedSection, setSection] = useState<'assistant' | 'rules' | 'push' | 'email' | 'connectors' | 'devices' | 'browser'>('assistant');
+  const section = !developerMode && requestedSection === 'push' ? 'assistant' : requestedSection;
   const [connectorTarget, setConnectorTarget] = useState<string | null>(null);
+  useEffect(() => { if (!developerMode && requestedSection === 'push') setSection('assistant'); }, [developerMode, requestedSection]);
   return <div className="settings-shell">
     <nav className="settings-rail" aria-label="设置分组">
-      {sections.map(([key, label, Icon]) =>
+      {sections.filter(([key]) => key !== 'push' || developerMode).map(([key, label, Icon]) =>
         <button key={key} aria-current={section === key ? 'page' : undefined} className={section === key ? 'active' : ''} onClick={() => { setConnectorTarget(null); setSection(key); }}><Icon size={20} aria-hidden="true" />{label}</button>)}
       <button className="settings-logout" disabled={logoutBusy} onClick={onLogout}><LogOut size={20} aria-hidden="true" />{logoutBusy ? '正在退出…' : '退出登录'}</button>
     </nav>
@@ -69,6 +73,7 @@ function AssistantPane({ accountName, isAdmin, onReset, resetBusy }: {
     </div>
     {isAdmin && <ModelSettings />}
     <AttentionSettings isAdmin={isAdmin === true} />
+    <DeveloperModeSettings />
     <h3 className="settings-group-title">关于</h3>
     <div className="settings-surface settings-about">
       <span>版本</span><span>{import.meta.env.VITE_PA_VERSION}</span>

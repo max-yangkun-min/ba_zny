@@ -24,6 +24,7 @@ const config={dataDir:directory,baUrl,publicUrl:'http://127.0.0.1',port:0};
 const {app,engine,store}=await createApp(config);
 engine.wake=()=>{};engine.prepareMain=()=>{};
 store.saveUser({id:me.id,name:'离线降级验收',avatar:null},me.token);
+store.saveUserPreferences(me.id,{developerMode:true}); // This fixture exercises developer-only push settings.
 const client=engine.blade.client(me.id),main=store.main(me.id);let sessionId;
 const results={scope:'real local BA without SW + PA HTTP/SQLite/UI; direct handlers, no LLM/runner execution',capabilities:[],tools:[],cleanup:{}};
 const browser=await chromium.launch({headless:true,channel:'chrome'});
