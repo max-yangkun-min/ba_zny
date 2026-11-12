@@ -314,6 +314,11 @@ test('简单确认不列为事项，实质追问保留陈述式标题；记录�
       const context = { sessionId: 'main-ba', executionId: activity.executionId, requestId: activity.requestId, signal: new AbortController().signal };
       const reply = await tool.handler(input, context);
       assert.equal(reply.isError, undefined);
+      assert.deepEqual(reply.structuredContent, {
+        activityId: activity.activityId,
+        ...result,
+        notice: '已记录活动，尚未向用户发送任何消息；本条输入若需要答复，用 send_user_message 发布。',
+      });
       assert.deepEqual(await tool.handler(input, context), reply);
     }
     const verify = (store: Store) => {
@@ -330,6 +335,14 @@ test('简单确认不列为事项，实质追问保留陈述式标题；记录�
     verify(s.store);
     const reopened = new Store(s.store.directory, { baUrl: TEST_BA_URL });
     try { verify(reopened); } finally { reopened.close(); }
+    const answeredFirst = s.input('另外，7加8是多少？');
+    const mainTools = conversationTools(s.engine, s.store.conversation(s.main.id)!);
+    const answeredContext = { sessionId: 'main-ba', executionId: answeredFirst.executionId, requestId: answeredFirst.requestId, signal: new AbortController().signal };
+    const sentFirst = await mainTools.find(tool => tool.name === 'send_user_message')!.handler({ requestId: 'publish-7-plus-8', content: '15' }, answeredContext);
+    assert.equal(sentFirst.isError, undefined);
+    const recordedAfterPublish = await mainTools.find(tool => tool.name === 'record_activity')!.handler({ requestId: 'record-7-plus-8', title: '计算加法结果', showInActivities: true }, answeredContext);
+    assert.equal(recordedAfterPublish.isError, undefined);
+    assert.deepEqual(recordedAfterPublish.structuredContent, { activityId: answeredFirst.activityId, title: '计算加法结果', showInActivities: true });
   } finally { s.close(); }
 });
 

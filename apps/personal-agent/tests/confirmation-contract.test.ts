@@ -61,6 +61,14 @@ test('main owns confirmation; worker keeps native questions disabled and has an 
       assert.match(description,/用户.*(?:原话|答复)/);
       assert.match(description,/(?:同意|确认).*范围/);
     }
+    assert.match(main,/无需委派，自己用 send_user_message 回答/);
+    assert.match(main,/静默结束只适用于无需回复的外部事件和重复回执/);
+    assert.doesNotMatch(main,/直接回答/);
+    assert.doesNotMatch(main,/是否需要工具/);
+    const recordDesc=tools.find(t=>t.name==='record_activity')!.description ?? '';
+    assert.doesNotMatch(recordDesc,/直接回答/);
+    assert.doesNotMatch(recordDesc,/是否调用工具/);
+    assert.match(recordDesc,/send_user_message/);
   }finally{s.close();}
 });
 

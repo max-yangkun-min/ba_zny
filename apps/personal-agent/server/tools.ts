@@ -431,9 +431,14 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   }
   if (!conversation.task_id) {
     registerTool('record_activity', {
-      description: '整理当前输入所属活动的标题和展示判断，重复调用更新同一活动。实质请求、追问或需要跟进的外部事件列为活动，直接回答的简短问题也属于实质请求，不以是否调用工具或制作文件判断；寒暄、致谢、无新增工作的确认，以及无需处理的群聊或后台资料不列出。根据当前输入及明确引用理解承接，不替历史工作重建活动。此工具不创建执行任务，不发送用户消息，不影响执行结果；实际工作仍用 delegate_task。',
+      description: '整理当前输入所属活动的标题和展示判断，重复调用更新同一活动。实质请求、追问或需要跟进的外部事件列为活动，无需委派的简短问题也属于实质请求，不以是否委派或制作文件判断；寒暄、致谢、无新增工作的确认，以及无需处理的群聊或后台资料不列出。根据当前输入及明确引用理解承接，不替历史工作重建活动。此工具不创建执行任务，不发送用户消息，不影响执行结果；需答复用户时用 send_user_message 发布，实际工作仍用 delegate_task。',
       inputSchema: { requestId, title: z.string().trim().min(1).max(120).describe('用用户语言概括工作，8 词以内，不使用来源编号'), showInActivities: z.boolean().describe('是否作为独立事项显示在最近活动') },
-    }, (input, signal) => result(() => execute('record_activity', input, signal, () => () => engine.store.ledger.recordActivity(conversation.owner, input.title, input.showInActivities))));
+    }, (input, signal) => result(() => execute('record_activity', input, signal, () => () => {
+      const recorded = engine.store.ledger.recordActivity(conversation.owner, input.title, input.showInActivities);
+      const commandId = engine.store.ledger.source.getStore()?.commandId;
+      const published = commandId && engine.store.get('SELECT 1 FROM activity_publications WHERE owner=? AND activity_id=? AND command_id=? LIMIT 1', conversation.owner, recorded.activityId, commandId);
+      return published ? recorded : { ...recorded, notice: '已记录活动，尚未向用户发送任何消息；本条输入若需要答复，用 send_user_message 发布。' };
+    })));
     registerTool('schedule_list', {description:'查看本人定时任务摘要，含停止、到期与删除记录；完整脚本用 schedule_get。',inputSchema:{}},async () => result(async () => ({schedules:engine.schedules.list(conversation.owner)})));
     registerTool('schedule_get', {description:'读取本人定时安排的脚本和执行说明。',inputSchema:{id:z.uuid()}},async input => result(async () => ({schedule:engine.schedules.get(conversation.owner,input.id)})));
     registerTool('schedule_update', {description:'修改定时安排；action=stop 暂停、start 恢复、renew 明确续开七天、delete 删除未来触发并保留历史。普通修改不延长到期时间。script 设为空字符串可移除检查，恢复到点直接执行；需要跳过时遵循 script 参数的 SKIPP_THIS_RUN 规则。',inputSchema:{requestId,id:z.uuid(),revision:z.number().int().positive().optional(),action:z.enum(['stop','start','renew','delete']).optional(),...scheduleUpdateInput.shape}},(input,signal) => result(() => execute('schedule_update',input,signal,() => () => ({schedule:engine.schedules.update(conversation.owner,input.id,input)}))));
@@ -518,7 +523,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       return { endpoints };
     }));
     registerTool('set_push_frequency', {
-      description: '调整飞书或邮箱向助手推送的频率，主会话可直接调用。先从 list_push_endpoints 读取 connector_name、设置项 id 和 options.value，不猜档位。只改指定项，不影响机器人实时事件。飞书还可通过 ack_reaction 开关“有人找机器人时先回个表情”：仅私聊机器人或群里 @ 机器人，由网关以机器人身份先回“敲键盘”表情，再交给助手；此开关不在items/options内，省略item/value可单独修改。ack_reaction_available=false时仍可保存，但应说明机器人当前不具备添加表情的能力；不自动申请授权或修改工具规则，智能体不用再发表情。不推送会继续接收保存，恢复后不补推。available=false 表示当前环境未提供此能力，直接说明原因并继续其他工作，不循环重试或要求用户配置内部服务。成功后用 send_user_message 回复；实时档说明“收到即推送”，不报告汇总时间；汇总档直接引用 next_push_at_text（PA 部署时区），不要自行换算 next_push_at 时间戳；统一称“预计下一次汇总时间”，暂停或已过期时说明状态，不承诺送达。结果未知时先重新读取核对，不自动重复修改。',
+      description: '调整飞书或邮箱向助手推送的频率，主会话可直接调用。先从 list_push_endpoints 读取 connector_name、设置项 id 和 options.value，不猜档位。只改指定项，不影响机器人实时事件。飞书还可通过 ack_reaction 开关“有人找机器人时先回个表情”：仅私聊机器人或群里 @ 机器人，由网关以机器人身份先回“敲键盘”表情，再交给助手；此开关不在items/options内，省略item/value可单独修改。ack_reaction_available=false时仍可保存，但应说明机器人当前不具备添加表情的能力；不自动申请授权或修改工具规则，智能体不用再发表情。不推送会继续接收保存，恢复后不补推。available=false 表示当前环境未提供此能力，用 send_user_message 说明原因并继续其他工作，不循环重试或要求用户配置内部服务。成功后用 send_user_message 回复；实时档说明“收到即推送”，不报告汇总时间；汇总档直接引用 next_push_at_text（PA 部署时区），不要自行换算 next_push_at 时间戳；统一称“预计下一次汇总时间”，暂停或已过期时说明状态，不承诺送达。结果未知时先重新读取核对，不自动重复修改。',
       inputSchema: { requestId, connector: connectorName, item: z.string().min(1).max(100).optional(), value: z.string().min(1).max(100).optional(), ack_reaction: z.boolean().optional().describe('仅飞书：有人找机器人时先回个表情，仅私聊机器人或群里 @ 机器人，true开启/false关闭，省略保留；可与频率同时修改') },
     }, (input, signal) => result(async () => {
       try {
