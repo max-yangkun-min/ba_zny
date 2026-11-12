@@ -37,6 +37,12 @@ func (c Consumer) bind(n int) string {
 	}
 	return "?"
 }
+
+// EnsureSchema creates the tables the consumer owns.
+//
+// It deliberately adds no columns here. A startup migration of this kind runs on
+// every boot, and on production PostgreSQL a lock or a restrictive privilege
+// turns it into a readiness failure for columns nothing may read yet.
 func (c Consumer) EnsureSchema(ctx context.Context) error {
 	for _, query := range []string{
 		`CREATE TABLE IF NOT EXISTS session_event_progress (session_id TEXT PRIMARY KEY, log_seq BIGINT NOT NULL, byte_offset BIGINT NOT NULL, physical_line BIGINT NOT NULL, file_id TEXT NOT NULL, consumed_at TEXT NOT NULL)`,
@@ -45,6 +51,8 @@ func (c Consumer) EnsureSchema(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS session_memory_index_pending (memory_id BIGINT PRIMARY KEY, payload TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS session_run_waiters (session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, run_id TEXT NOT NULL, owner TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', PRIMARY KEY(session_id,run_id))`,
 		`CREATE TABLE IF NOT EXISTS session_event_scan (id INTEGER PRIMARY KEY CHECK (id=1), scanned_at TEXT NOT NULL)`,
+		RunTerminalSchema,
+		runTerminalIndex,
 	} {
 		if _, err := c.DB.ExecContext(ctx, query); err != nil {
 			return err
@@ -52,6 +60,7 @@ func (c Consumer) EnsureSchema(ctx context.Context) error {
 	}
 	return nil
 }
+
 func (c Consumer) ReadProgress(ctx context.Context, sid string) (uint64, error) {
 	var seq int64
 	err := c.DB.QueryRowContext(ctx, `SELECT log_seq FROM session_event_progress WHERE session_id=`+c.bind(1), sid).Scan(&seq)
@@ -130,6 +139,16 @@ func (c Consumer) Consume(ctx context.Context, sid string) (resultErr error) {
 				if err = c.applyState(ctx, tx, sid, entry); err != nil {
 					return err
 				}
+				// Retained run_end entries are replayed here instead of going
+				// through apply(), so the terminal fact has to be recorded on
+				// this path too. Without it a rebuilt session reports a completed
+				// run with no row behind it, and every settle-owner reading the
+				// table misses that run.
+				if entry.Kind == "run_end" {
+					if err = recordRunTerminal(ctx, tx, c.bind, sid, entry); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		if err = c.pruneFinalizations(ctx, tx, sid, history); err != nil {
@@ -207,6 +226,13 @@ func (c Consumer) apply(ctx context.Context, tx *sql.Tx, sid string, e sessions.
 		return err
 	}
 	if e.Kind == "run_end" && sessions.BusinessRunStatus(e) != "" {
+		// Record the terminal fact before anything that can block: this is the
+		// row every settle-owner scans, and it must exist even when the run has
+		// no Python waiter (the common case). The insert is idempotent, so a
+		// runner that already wrote it costs one conflict.
+		if err := recordRunTerminal(ctx, tx, c.bind, sid, e); err != nil {
+			return err
+		}
 		return c.enqueueFinalization(ctx, tx, sid, e, readMetadata)
 	}
 	return nil

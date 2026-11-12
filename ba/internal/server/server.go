@@ -262,6 +262,20 @@ var routes = []route{
 	{name: "models_config", path: modelsConfigPath, methods: []string{http.MethodGet}},
 	{name: "public_config", path: publicConfigPath, methods: []string{http.MethodGet}},
 	{name: "agent_board_task_summary", path: boardTaskSummaryPath, methods: []string{http.MethodGet}},
+	// Agent Board read routes. Writes (create, import, task runs) stay in
+	// Python, so the same paths keep different owners per method.
+	{name: "agent_board_projects", path: agentBoardProjectsPath, methods: []string{http.MethodGet}},
+	{name: "agent_board_favorites", path: agentBoardFavoritesPath, methods: []string{http.MethodGet}},
+	{name: "agent_board_drafts", path: agentBoardDraftsPath, methods: []string{http.MethodGet}},
+	{name: "agent_board_project", path: agentBoardProjectPath, methods: []string{http.MethodGet},
+		// `check-path` is a separate Python route that shares this prefix. Without
+		// the exclusion the wildcard claims it and answers 404 from the project
+		// handler, so the import dialog's existence check silently never runs.
+		excludedValues: map[string]map[string]struct{}{
+			"project_id": {"check-path": {}},
+		}},
+	{name: "agent_board_members", path: agentBoardMembersPath, methods: []string{http.MethodGet}},
+	{name: "agent_board_favorite", path: agentBoardFavoritePath, methods: []string{http.MethodPut, http.MethodDelete}},
 	{name: "public_config_asset", path: publicConfigAssetPath, methods: []string{http.MethodGet}},
 	{name: "preview_ports", path: previewPortsPath, methods: []string{http.MethodGet}},
 	{name: "preview_port_acquire", path: previewPortsPath + "/acquire", methods: []string{http.MethodPost}},
@@ -925,8 +939,9 @@ func Run(args []string) error {
 	userSettingsStore := userprefs.NewStore(database, driver == sessions.PostgreSQL)
 	preferenceHandlers := NewUserPreferenceHandlers(userSettingsStore, authClient)
 	envHandlers := NewUserEnvHandlers(userSettingsStore, authClient)
-	boardTaskSummaryHandler := NewBoardTaskSummaryHandler(
-		agentboard.NewStore(database, driver == sessions.PostgreSQL), authClient)
+	agentBoardStore := agentboard.NewStore(database, driver == sessions.PostgreSQL)
+	boardTaskSummaryHandler := NewBoardTaskSummaryHandler(agentBoardStore, authClient)
+	agentBoardReadHandler := NewAgentBoardReadHandler(agentBoardStore, authClient)
 	userConfigHandler := NewUserConfigHandler(authClient, oauthEndpoint)
 	catalogStore, catalogErr := modelcatalog.NewStore(context.Background(), database, driver == sessions.PostgreSQL)
 	if catalogErr != nil {
@@ -1331,6 +1346,18 @@ func Run(args []string) error {
 			activeRoutes[i].handler = subaccountsHandler(authClient, oauthEndpoint)
 		case boardTaskSummaryPath:
 			activeRoutes[i].handler = boardTaskSummaryHandler.Handler()
+		case agentBoardProjectsPath:
+			activeRoutes[i].handler = agentBoardReadHandler.ListProjects()
+		case agentBoardFavoritesPath:
+			activeRoutes[i].handler = agentBoardReadHandler.ListFavorites()
+		case agentBoardDraftsPath:
+			activeRoutes[i].handler = agentBoardReadHandler.ListDrafts()
+		case agentBoardProjectPath:
+			activeRoutes[i].handler = agentBoardReadHandler.GetProject()
+		case agentBoardMembersPath:
+			activeRoutes[i].handler = agentBoardReadHandler.ListMembers()
+		case agentBoardFavoritePath:
+			activeRoutes[i].handler = agentBoardReadHandler.SetFavorite()
 		case effectiveConfigPath:
 			activeRoutes[i].handler = userConfigHandler.ManifestHandler()
 		case effectiveConfigAssetPath:

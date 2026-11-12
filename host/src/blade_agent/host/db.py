@@ -239,6 +239,7 @@ _GO_TABLES = {
     "session_finalization_retry",
     "session_memory_index_pending",
     "session_run_waiters",
+    "session_run_terminals",
     "session_event_scan",
     "model_catalog_cache",
 }

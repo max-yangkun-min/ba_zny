@@ -398,5 +398,109 @@
     "development": "python",
     "runtime": "python",
     "upgrade": false
+  },
+  {
+    "name": "agent-board-projects-list",
+    "method": "GET",
+    "uri": "/api/agent-board/projects",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "agent-board-projects-create",
+    "method": "POST",
+    "uri": "/api/agent-board/projects",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "agent-board-favorites",
+    "method": "GET",
+    "uri": "/api/agent-board/projects/favorites",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "agent-board-drafts",
+    "method": "GET",
+    "uri": "/api/agent-board/drafts",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "agent-board-project-detail",
+    "method": "GET",
+    "uri": "/api/agent-board/projects/7",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "agent-board-project-patch",
+    "method": "PATCH",
+    "uri": "/api/agent-board/projects/7",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "agent-board-members",
+    "method": "GET",
+    "uri": "/api/agent-board/projects/7/members",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "agent-board-members-add",
+    "method": "POST",
+    "uri": "/api/agent-board/projects/7/members",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "agent-board-favorite-put",
+    "method": "PUT",
+    "uri": "/api/agent-board/projects/7/favorite",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "agent-board-favorite-delete",
+    "method": "DELETE",
+    "uri": "/api/agent-board/projects/7/favorite",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "agent-board-git-log",
+    "method": "GET",
+    "uri": "/api/agent-board/projects/7/git/log",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "agent-board-board-tasks",
+    "method": "GET",
+    "uri": "/api/agent-board/projects/7/board-tasks",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "agent-board-projects-check-path",
+    "method": "GET",
+    "uri": "/api/agent-board/projects/check-path",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
   }
 ]

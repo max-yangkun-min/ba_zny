@@ -157,6 +157,24 @@ async def settle_waited_run(
     return await run_sync_cancellation_safe(settle)
 
 
+def _terminal_fact(adapter: Any, ticket: RunTicket) -> bool:
+    """Whether session_run_terminals already records this run's end.
+
+    A missing row means "not ended yet", and also "this deployment is older than
+    the table" — both fall back to the file tail, so the check never blocks a
+    settlement that the old path could produce.
+    """
+    try:
+        with adapter.db.connect() as conn:
+            row = conn.execute(sa.text(
+                "SELECT 1 FROM session_run_terminals WHERE session_id=:sid AND run_id=:rid"
+            ), {"sid": ticket.session_id, "rid": ticket.run_id}).first()
+        return row is not None
+    except Exception:
+        # A database without the table is not a reason to stop settling.
+        return False
+
+
 logger = logging.getLogger(__name__)
 Settlement = Callable[[sa.Connection, str, RunTicket], None]
 AfterSettlement = Callable[[], Awaitable[None]]
@@ -236,6 +254,14 @@ class OwnedRunSettlements:
         stop_sent = False
         while True:
             try:
+                # The durable end-of-run row is the primary signal: it is written
+                # by the event consumer in the same transaction that consumed the
+                # history entry, so it can be read from any process without
+                # polling a file. The tail remains as the fallback for runs that
+                # predate the table and for a history the consumer has not yet
+                # caught up with.
+                if await asyncio.to_thread(_terminal_fact, self.adapter, ticket):
+                    return
                 if await asyncio.to_thread(tail.terminal) is not None:
                     return
             except RunRejectedError:

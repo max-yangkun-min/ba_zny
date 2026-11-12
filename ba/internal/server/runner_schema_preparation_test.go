@@ -92,7 +92,7 @@ func TestRunnerSchemaPreparationConcurrentFallbacks(t *testing.T) {
 				}
 			}
 			prepareTogether()
-			if _, err := c.DB.Exec(`INSERT INTO session_run_waiters VALUES('s1','r1','board','waiting')`); err != nil {
+			if _, err := c.DB.Exec(`INSERT INTO session_run_waiters(session_id,run_id,owner,state) VALUES('s1','r1','board','waiting')`); err != nil {
 				t.Fatal(err)
 			}
 			prepareTogether()
