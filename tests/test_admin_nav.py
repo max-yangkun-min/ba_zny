@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from blade_agent.server import deps
 from blade_agent.server.auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from blade_agent.server.nav_config import NAV_CONFIG_KEY, NavSettingsStore, NavTabSetting
-from blade_agent.server.routes import admin_nav, config
+from blade_agent.server.routes import admin_nav
 
 
 def _auth(user_id: str) -> AuthenticatedUser:
@@ -122,17 +122,3 @@ def test_blank_tab_id_rejected(user_db: UserDB) -> None:
     response = client.put("/api/admin/nav", json={"tabs": [{"id": ""}]})
     assert response.status_code == 422
     assert store.load() == []
-
-
-def test_runtime_config_exposes_saved_tabs(user_db: UserDB, monkeypatch) -> None:
-    store = NavSettingsStore(user_db)
-    store.save([NavTabSetting(id="scheduled", visible=False)])
-    monkeypatch.setattr(deps, "_nav_store", store)
-
-    app = FastAPI()
-    app.include_router(config.router)
-    body = TestClient(app).get("/api/config").json()
-
-    assert body["navTabs"] == [
-        {"id": "scheduled", "visible": False, "name": "", "icon": "", "open_mode": "", "url": ""}
-    ]

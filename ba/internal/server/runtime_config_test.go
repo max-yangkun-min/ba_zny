@@ -1,0 +1,332 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/modelcatalog"
+	"github.com/blade-hq/blade-agent/ba/internal/host/userprefs"
+
+	_ "modernc.org/sqlite"
+)
+
+func newTestPrefs(t *testing.T) *userprefs.Store {
+	t.Helper()
+	database, err := sql.Open("sqlite", "file:"+t.TempDir()+"/prefs.db")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	if _, err := database.Exec(`CREATE TABLE user_preferences (
+		user_id TEXT NOT NULL, "key" TEXT NOT NULL, value TEXT NOT NULL,
+		updated_at TEXT NOT NULL, PRIMARY KEY(user_id, "key"))`); err != nil {
+		t.Fatalf("create preferences table: %v", err)
+	}
+	return userprefs.NewStore(database, false)
+}
+
+func setPlatformPreference(t *testing.T, prefs *userprefs.Store, key, value string) {
+	t.Helper()
+	if err := prefs.SetPreference(context.Background(), platformUserID, key, value); err != nil {
+		t.Fatalf("set preference %s: %v", key, err)
+	}
+}
+
+func serveRuntimeConfig(t *testing.T, handler http.Handler) map[string]any {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, runtimeConfigPath, nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return payload
+}
+
+func TestRuntimeConfigDefaults(t *testing.T) {
+	prefs := newTestPrefs(t)
+	handler := NewRuntimeConfigHandler(prefs, nil, nil)
+	handler.env = func(string) string { return "" }
+
+	payload := serveRuntimeConfig(t, handler.Handler())
+
+	// Every field must be present: the frontend reads them unconditionally.
+	for _, field := range []string{
+		"sentryDsn", "sentryEnvironment", "asrEnabled", "asrProvider", "gisMapUrl",
+		"bladeOsPath", "publicSharingEnabled", "memoryEnabled", "checkpointsEnabled",
+		"navTabs", "siteVisitsVisible", "hubEnabled", "osEnabled",
+	} {
+		if _, ok := payload[field]; !ok {
+			t.Fatalf("missing field %q in %v", field, payload)
+		}
+	}
+	if payload["memoryEnabled"] != true {
+		t.Fatalf("memoryEnabled=%v", payload["memoryEnabled"])
+	}
+	if payload["asrProvider"] != "volcengine" {
+		t.Fatalf("asrProvider=%v", payload["asrProvider"])
+	}
+	if tabs, ok := payload["navTabs"].([]any); !ok || len(tabs) != 0 {
+		t.Fatalf("navTabs must be an empty array, got %#v", payload["navTabs"])
+	}
+}
+
+func TestRuntimeConfigFromEnvironment(t *testing.T) {
+	prefs := newTestPrefs(t)
+	env := map[string]string{
+		"BLADE_GIS_MAP_URL":         "https://gis.test/map",
+		"BLADE_OS_PATH":             "/os",
+		"BLADE_PUBLIC_SHARING":      "TRUE",
+		"BLADE_CHECKPOINTS_ENABLED": "true",
+		"SENTRY_DSN":                "https://sentry.test/1",
+	}
+	handler := NewRuntimeConfigHandler(prefs, nil, nil)
+	handler.env = func(key string) string { return env[key] }
+
+	payload := serveRuntimeConfig(t, handler.Handler())
+	if payload["gisMapUrl"] != "https://gis.test/map" || payload["bladeOsPath"] != "/os" {
+		t.Fatalf("payload=%v", payload)
+	}
+	if payload["publicSharingEnabled"] != true || payload["checkpointsEnabled"] != true {
+		t.Fatalf("boolean flags=%v", payload)
+	}
+	if payload["sentryDsn"] != "https://sentry.test/1" {
+		t.Fatalf("sentryDsn=%v", payload["sentryDsn"])
+	}
+}
+
+func TestRuntimeConfigStoredValuesWinOverEnvironment(t *testing.T) {
+	prefs := newTestPrefs(t)
+	setPlatformPreference(t, prefs, preferenceSentrySettings, `{"dsn":"https://stored.test/2","environment":"prod"}`)
+	handler := NewRuntimeConfigHandler(prefs, nil, nil)
+	handler.env = func(key string) string {
+		if key == "SENTRY_DSN" {
+			return "https://env.test/1"
+		}
+		return ""
+	}
+	payload := serveRuntimeConfig(t, handler.Handler())
+	if payload["sentryDsn"] != "https://stored.test/2" {
+		t.Fatalf("stored sentry must win: %v", payload["sentryDsn"])
+	}
+}
+
+func TestRuntimeConfigASRAvailabilityByProvider(t *testing.T) {
+	cases := map[string]struct {
+		stored string
+		want   bool
+	}{
+		"volcengine with key": {`{"provider":"volcengine","api_key":"k"}`, true},
+		"volcengine no key":   {`{"provider":"volcengine"}`, false},
+		"qwen with base":      {`{"provider":"qwen","base_url":"https://q.test"}`, true},
+		"qwen no base":        {`{"provider":"qwen"}`, false},
+		"unknown provider":    {`{"provider":"other","api_key":"k"}`, false},
+	}
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			prefs := newTestPrefs(t)
+			setPlatformPreference(t, prefs, preferenceASRSettings, testCase.stored)
+			handler := NewRuntimeConfigHandler(prefs, nil, nil)
+			handler.env = func(string) string { return "" }
+			payload := serveRuntimeConfig(t, handler.Handler())
+			if payload["asrEnabled"] != testCase.want {
+				t.Fatalf("asrEnabled=%v want %v", payload["asrEnabled"], testCase.want)
+			}
+		})
+	}
+}
+
+func TestRuntimeConfigCorruptPreferenceFallsBack(t *testing.T) {
+	prefs := newTestPrefs(t)
+	for _, key := range []string{preferenceNavSettings, preferenceSentrySettings, preferenceASRSettings, preferenceSiteVisits} {
+		setPlatformPreference(t, prefs, key, "{not json")
+	}
+	handler := NewRuntimeConfigHandler(prefs, nil, nil)
+	handler.env = func(string) string { return "" }
+
+	// A corrupt preference must not fail the route: the frontend swallows
+	// errors and would lose every switch.
+	payload := serveRuntimeConfig(t, handler.Handler())
+	if tabs, ok := payload["navTabs"].([]any); !ok || len(tabs) != 0 {
+		t.Fatalf("navTabs=%#v", payload["navTabs"])
+	}
+	if payload["siteVisitsVisible"] != false {
+		t.Fatalf("siteVisitsVisible=%v", payload["siteVisitsVisible"])
+	}
+}
+
+func TestRuntimeConfigNavTabsAndSiteVisits(t *testing.T) {
+	prefs := newTestPrefs(t)
+	setPlatformPreference(t, prefs, preferenceNavSettings, `{"schema_version":1,"tabs":[{"id":"kb","name":"知识库","visible":true}]}`)
+	setPlatformPreference(t, prefs, preferenceSiteVisits, `{"visible":true}`)
+	handler := NewRuntimeConfigHandler(prefs, nil, nil)
+	handler.env = func(string) string { return "" }
+
+	payload := serveRuntimeConfig(t, handler.Handler())
+	tabs, ok := payload["navTabs"].([]any)
+	if !ok || len(tabs) != 1 {
+		t.Fatalf("navTabs=%#v", payload["navTabs"])
+	}
+	tab, _ := tabs[0].(map[string]any)
+	if tab["id"] != "kb" || tab["name"] != "知识库" {
+		t.Fatalf("tab=%v", tab)
+	}
+	if payload["siteVisitsVisible"] != true {
+		t.Fatalf("siteVisitsVisible=%v", payload["siteVisitsVisible"])
+	}
+}
+
+func TestRuntimeConfigOptionalServicesToggle(t *testing.T) {
+	prefs := newTestPrefs(t)
+	handler := NewRuntimeConfigHandler(prefs, nil, nil)
+	env := map[string]string{serviceEnvHub: "https://hub.test"}
+	handler.env = func(key string) string { return env[key] }
+	payload := serveRuntimeConfig(t, handler.Handler())
+	if payload["hubEnabled"] != true || payload["osEnabled"] != false {
+		t.Fatalf("hub=%v os=%v", payload["hubEnabled"], payload["osEnabled"])
+	}
+}
+
+func TestRuntimeConfigRejectsNonGet(t *testing.T) {
+	prefs := newTestPrefs(t)
+	handler := NewRuntimeConfigHandler(prefs, nil, nil)
+	handler.env = func(string) string { return "" }
+	recorder := httptest.NewRecorder()
+	handler.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, runtimeConfigPath, nil))
+	if recorder.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status=%d", recorder.Code)
+	}
+}
+
+// modelsHandler builds the models route with a stub upstream so the cache logic
+// can be tested without a Python worker.
+func modelsHandler(t *testing.T, calls *int32, payload string) http.Handler {
+	t.Helper()
+	store := newCatalogStore(t)
+	upstream := func(ctx context.Context, scope modelcatalog.Scope) (string, error) {
+		atomic.AddInt32(calls, 1)
+		return payload, nil
+	}
+	service := modelcatalog.NewService(store, upstream)
+	prefs := newTestPrefs(t)
+	handler := NewRuntimeConfigHandler(prefs, service, nil)
+	handler.env = func(string) string { return "" }
+	return handler.ModelsHandler()
+}
+
+func serveModelsRaw(t *testing.T, handler http.Handler) (int, string) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, modelsConfigPath, nil))
+	return recorder.Code, recorder.Body.String()
+}
+
+func TestModelsHandlerPassesPythonPayloadThroughUnchanged(t *testing.T) {
+	// The response is Python's output verbatim. Guessing the shape in Go is what
+	// broke the first attempt, so this test pins "no reshaping".
+	payload := `{"default":"m","thinkingAvailable":true,"models":[` +
+		`{"id":"m","label":"Model · provider","inputModalities":["text","image"],` +
+		`"supportsImage":true,"thinkingAvailable":true,"reasoningLevels":["off","high"],` +
+		`"defaultReasoningLevel":"high","serviceModelId":"m"}],` +
+		`"unavailableProviderIds":["provider-b"],"unavailableModelIds":["x:Batch"]}`
+	var calls int32
+	handler := modelsHandler(t, &calls, payload)
+
+	status, body := serveModelsRaw(t, handler)
+	if status != http.StatusOK {
+		t.Fatalf("status=%d", status)
+	}
+	if body != payload {
+		t.Fatalf("payload was reshaped:\n got %s\nwant %s", body, payload)
+	}
+	if calls != 1 {
+		t.Fatalf("upstream calls=%d", calls)
+	}
+}
+
+func TestModelsHandlerServesFromCacheWithinWindow(t *testing.T) {
+	var calls int32
+	handler := modelsHandler(t, &calls, `{"models":[]}`)
+	for i := 0; i < 3; i++ {
+		if status, _ := serveModelsRaw(t, handler); status != http.StatusOK {
+			t.Fatalf("status=%d", status)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("a fresh entry must not re-query Python: calls=%d", calls)
+	}
+}
+
+func TestModelsHandlerReportsUpstreamFailure(t *testing.T) {
+	store := newCatalogStore(t)
+	upstream := func(context.Context, modelcatalog.Scope) (string, error) {
+		return "", errors.New("python down")
+	}
+	service := modelcatalog.NewService(store, upstream)
+	prefs := newTestPrefs(t)
+	handler := NewRuntimeConfigHandler(prefs, service, nil)
+	handler.env = func(string) string { return "" }
+
+	// Nothing cached and Python unreachable: an empty model list would read as
+	// "no models configured", so this must be a visible failure.
+	status, body := serveModelsRaw(t, handler.ModelsHandler())
+	if status != http.StatusBadGateway {
+		t.Fatalf("status=%d body=%s", status, body)
+	}
+}
+
+func TestModelsHandlerRejectsNonGet(t *testing.T) {
+	var calls int32
+	handler := modelsHandler(t, &calls, `{"models":[]}`)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, modelsConfigPath, nil))
+	if recorder.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status=%d", recorder.Code)
+	}
+}
+
+func newCatalogStore(t *testing.T) *modelcatalog.Store {
+	t.Helper()
+	database, err := sql.Open("sqlite", "file:"+t.TempDir()+"/catalog.db")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	store, err := modelcatalog.NewStore(context.Background(), database, false)
+	if err != nil {
+		t.Fatalf("new catalog store: %v", err)
+	}
+	return store
+}
+
+func TestModelsHandlerDoesNotRetryUpstreamOnColdFailure(t *testing.T) {
+	// Payload already asked Python for an uncached key; a second call would
+	// double every request's latency while Python is down.
+	var calls int32
+	store := newCatalogStore(t)
+	upstream := func(context.Context, modelcatalog.Scope) (string, error) {
+		atomic.AddInt32(&calls, 1)
+		return "", errors.New("python down")
+	}
+	service := modelcatalog.NewService(store, upstream)
+	prefs := newTestPrefs(t)
+	handler := NewRuntimeConfigHandler(prefs, service, nil)
+	handler.env = func(string) string { return "" }
+
+	status, _ := serveModelsRaw(t, handler.ModelsHandler())
+	if status != http.StatusBadGateway {
+		t.Fatalf("status=%d", status)
+	}
+	if calls != 1 {
+		t.Fatalf("cold failure must call Python once, got %d", calls)
+	}
+}

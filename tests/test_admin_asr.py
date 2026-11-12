@@ -7,7 +7,7 @@ from blade_agent.server import deps
 from blade_agent.server.asr.factory import is_asr_enabled
 from blade_agent.server.asr.settings import AsrSettings, AsrSettingsStore
 from blade_agent.server.auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
-from blade_agent.server.routes import admin_asr, config
+from blade_agent.server.routes import admin_asr
 
 
 def _auth(user_id: str) -> AuthenticatedUser:
@@ -164,17 +164,6 @@ def test_unrelated_saved_update_preserves_hidden_url_components(
     assert response.json()["base_url"] == "https://asr.example/v1"
 
 
-def test_public_runtime_config_reads_latest_saved_key(
-    user_db: UserDB, monkeypatch
-) -> None:
-    store = AsrSettingsStore(user_db)
-    monkeypatch.setattr(config.deps, "get_user_db", lambda: user_db)
-
-    store.save(AsrSettings(api_key=""))
-    assert config.get_runtime_config().asrEnabled is False
-
-    store.save(AsrSettings(api_key="runtime-key"))
-    assert config.get_runtime_config().asrEnabled is True
 
 
 def test_non_admin_cannot_change_asr_key(user_db: UserDB) -> None:

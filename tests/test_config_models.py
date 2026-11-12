@@ -1,14 +1,10 @@
 from __future__ import annotations
 
-import asyncio
-import threading
 
 from types import SimpleNamespace
-from typing import cast
 
 import httpx
 import pytest
-from fastapi import HTTPException, Request
 
 from blade_agent.host.llm import LLMProfile, REASONING_LEVELS, model_capabilities
 from blade_agent.server.model_options import parse_model_aliases
@@ -837,26 +833,6 @@ def test_models_config_survives_a_non_numeric_port(monkeypatch) -> None:
     assert config.get_models_config().baseUrl == ""
 
 
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("offline_model_metadata")
-async def test_models_route_hides_gateway_address_from_anonymous_callers(
-    monkeypatch,
-) -> None:
-    """这个接口鉴权失败会退回匿名，但内网模型服务地址不该匿名可读。"""
-    monkeypatch.setenv("MODEL_ID", "env-model")
-    monkeypatch.setenv("BASE_URL", "http://gateway.internal:31000/v1")
-
-    async def anonymous(_request):
-        raise HTTPException(status_code=401, detail="Unauthorized")
-
-    monkeypatch.setattr(config.deps, "get_current_auth", anonymous)
-
-    result = await config.get_models_config_route(cast(Request, object()))
-
-    assert result.baseUrl == ""
-    assert result.models
-
-
 @pytest.mark.usefixtures("offline_model_metadata")
 def test_models_config_drops_query_secrets_from_base_url(monkeypatch, offline_model_metadata) -> None:
     """签名 URL / ?api_key=… 这类把凭据放查询串里的写法同样不能对外给。"""
@@ -874,26 +850,6 @@ def test_models_config_drops_query_secrets_from_base_url(monkeypatch, offline_mo
     offline_model_metadata.transport = httpx.MockTransport(unavailable_catalog)
     assert config.get_models_config().baseUrl == "https://models.example.com/v1"
     assert metadata_requests
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("offline_model_metadata")
-async def test_models_route_gives_address_to_authenticated_user_without_cached_pat(
-    monkeypatch,
-) -> None:
-    """刚登录、PAT 还没同步过来的用户也该拿到地址——判据是认没认出人。"""
-    monkeypatch.setenv("MODEL_ID", "env-model")
-    monkeypatch.setenv("BASE_URL", "http://gateway.internal:31000/v1")
-
-    async def authed(_request):
-        return SimpleNamespace(user_id="u1")
-
-    monkeypatch.setattr(config.deps, "get_current_auth", authed)
-    monkeypatch.setattr(config.deps, "get_user_model_pat", lambda _uid: "")
-
-    result = await config.get_models_config_route(cast(Request, object()))
-
-    assert result.baseUrl == "http://gateway.internal:31000/v1"
 
 
 def test_extra_provider_models_do_not_claim_the_platform_service_name() -> None:
@@ -1017,28 +973,6 @@ def test_default_service_model_prefers_the_platform_default() -> None:
     )
 
     assert result.defaultServiceModel == "pro"
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("offline_model_metadata")
-async def test_models_route_hides_service_model_names_from_anonymous_callers(
-    monkeypatch,
-) -> None:
-    """地址、默认模型名、每个模型的服务端名字是一套东西，藏就整套藏。"""
-    monkeypatch.setenv("MODEL_ID", "env-model")
-    monkeypatch.setenv("BASE_URL", "http://gateway.internal:31000/v1")
-
-    async def anonymous(_request):
-        raise HTTPException(status_code=401, detail="Unauthorized")
-
-    monkeypatch.setattr(config.deps, "get_current_auth", anonymous)
-
-    result = await config.get_models_config_route(cast(Request, object()))
-
-    assert result.baseUrl == ""
-    assert result.defaultServiceModel == ""
-    assert result.models
-    assert all(option.serviceModelId == "" for option in result.models)
 
 
 def test_service_model_names_follow_the_active_provider() -> None:
@@ -1214,34 +1148,3 @@ def test_model_label_avoids_collision_with_configured_id_suffix() -> None:
     assert len(set(labels)) == 3
     assert labels[2] == "助手 (one)"
     assert [option.id for option in result.models] == ["one", "two", "three"]
-
-
-@pytest.mark.asyncio
-async def test_models_route_keeps_event_loop_live_during_blocking_probe(monkeypatch) -> None:
-    loop = asyncio.get_running_loop()
-    loop_thread = threading.get_ident()
-    started = asyncio.Event()
-    release = threading.Event()
-    worker_threads = []
-
-    async def authenticated(_request):
-        return SimpleNamespace(user_id="u1")
-
-    def blocking_probe(**_kwargs):
-        worker_threads.append(threading.get_ident())
-        loop.call_soon_threadsafe(started.set)
-        release.wait(timeout=2)
-        return config.ModelsConfig()
-
-    monkeypatch.setattr(config.deps, "get_current_auth", authenticated)
-    monkeypatch.setattr(config.deps, "get_user_model_pat", lambda _uid: "")
-    monkeypatch.setattr(config, "get_models_config", blocking_probe)
-    task = asyncio.create_task(config.get_models_config_route(cast(Request, object())))
-    try:
-        await asyncio.wait_for(started.wait(), timeout=5)
-        assert not task.done(), "blocked probe must not prevent the loop from running"
-        assert len(worker_threads) == 1
-        assert worker_threads[0] != loop_thread
-    finally:
-        release.set()
-        await task

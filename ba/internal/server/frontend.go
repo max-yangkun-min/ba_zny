@@ -26,7 +26,7 @@ const frontendHTMLCacheControl = "no-store"
 // assets and the root document keep their current owners, because nginx answers
 // them from disk before this handler is ever reached.
 type FrontendHandler struct {
-	distDir string
+	distDir   string
 	available bool
 }
 

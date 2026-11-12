@@ -38,6 +38,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/feishu"
 	"github.com/blade-hq/blade-agent/ba/internal/host/managedconnectors"
+	"github.com/blade-hq/blade-agent/ba/internal/host/modelcatalog"
 	"github.com/blade-hq/blade-agent/ba/internal/host/payloads"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
@@ -245,6 +246,8 @@ var routes = []route{
 	{name: "user_config", path: userConfigPath, methods: []string{http.MethodGet}},
 	{name: "effective_config", path: effectiveConfigPath, methods: []string{http.MethodGet}},
 	{name: "effective_config_asset", path: effectiveConfigAssetPath, methods: []string{http.MethodGet}},
+	{name: "runtime_config", path: runtimeConfigPath, methods: []string{http.MethodGet}},
+	{name: "models_config", path: modelsConfigPath, methods: []string{http.MethodGet}},
 	{name: "public_config", path: publicConfigPath, methods: []string{http.MethodGet}},
 	{name: "agent_board_task_summary", path: boardTaskSummaryPath, methods: []string{http.MethodGet}},
 	{name: "public_config_asset", path: publicConfigAssetPath, methods: []string{http.MethodGet}},
@@ -900,6 +903,16 @@ func Run(args []string) error {
 	boardTaskSummaryHandler := NewBoardTaskSummaryHandler(
 		agentboard.NewStore(database, driver == sessions.PostgreSQL), authClient)
 	userConfigHandler := NewUserConfigHandler(authClient, oauthEndpoint)
+	catalogStore, catalogErr := modelcatalog.NewStore(context.Background(), database, driver == sessions.PostgreSQL)
+	if catalogErr != nil {
+		// The cache table is Go-owned and must exist before the route serves.
+		// Failing startup is safer than serving every request from Python.
+		return fmt.Errorf("model catalogue cache unavailable: %w", catalogErr)
+	}
+	catalogService := modelcatalog.NewService(catalogStore, modelsUpstream(runnerQuery))
+	catalogService.Start()
+	defer catalogService.Close()
+	runtimeConfigHandler := NewRuntimeConfigHandler(userSettingsStore, catalogService, authClient)
 	var publicConfigAssets publicConfigAssetClient
 	if useLocalAuthChain && !oauthConfig.OAuth.Mock {
 		publicConfigAssets = bladeauth.NewAssetClient(oauthConfig.OAuth, nil)
@@ -1295,6 +1308,10 @@ func Run(args []string) error {
 			activeRoutes[i].handler = userConfigHandler.ManifestHandler()
 		case effectiveConfigAssetPath:
 			activeRoutes[i].handler = userConfigHandler.AssetHandler(publicConfigHandler)
+		case runtimeConfigPath:
+			activeRoutes[i].handler = runtimeConfigHandler.Handler()
+		case modelsConfigPath:
+			activeRoutes[i].handler = runtimeConfigHandler.ModelsHandler()
 		case publicConfigPath:
 			activeRoutes[i].handler = publicConfigHandler.ConfigHandler()
 		case publicConfigAssetPath:

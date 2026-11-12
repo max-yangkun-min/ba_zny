@@ -51,7 +51,7 @@ func (p *portProxyResolver) ResolveCredential(
 type portProxyFixture struct {
 	proxy    *SandboxPortProxy
 	upstream *httptest.Server
-	seen chan *http.Request
+	seen     chan *http.Request
 }
 
 func newPortProxyFixture(t *testing.T, upstream http.HandlerFunc) *portProxyFixture {
@@ -260,7 +260,7 @@ func TestPortProxyOwnership(t *testing.T) {
 		wantStatus int
 		wantBody   string
 	}{
-		"unknown session": {"missing", "", "platform-pat", "", http.StatusNotFound, "Session not found"},
+		"unknown session":   {"missing", "", "platform-pat", "", http.StatusNotFound, "Session not found"},
 		"port out of range": {"owned", "99999", "platform-pat", "", http.StatusNotFound, "端口不存在"},
 		"another user":      {"owned", "", "other-user", "", http.StatusForbidden, "Access denied"},
 		"port not in block": {"owned", "30999", "platform-pat", "", http.StatusForbidden, "端口不属于当前会话用户的沙盒"},

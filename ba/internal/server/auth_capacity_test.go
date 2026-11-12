@@ -24,7 +24,6 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-
 type hotRequestProfile struct {
 	users       int
 	rate        int

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 from collections import Counter
 from collections.abc import Callable
@@ -13,10 +12,7 @@ from urllib.parse import urlsplit, urlunsplit
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, model_serializer
 
-from blade_agent.server.asr.factory import is_asr_enabled, resolve_asr_provider
-from blade_agent.server.asr.settings import AsrSettings, AsrSettingsStore
 from blade_agent.server import deps
-from blade_agent.host.checkpoints import is_file_checkpoints_enabled
 from blade_agent.host.llm.config import EngineConfig, LLMProfile
 from blade_agent.host.llm.compat import (
     REASONING_LEVELS,
@@ -43,9 +39,7 @@ from blade_agent.server.runtime_model_config import (
     DEFAULT_PROVIDER_ID,
     startup_model_auth_mode,
 )
-from blade_agent.host.skills.registry_url import registry_enabled
 from blade_agent.server.nav_config import NavTabSetting
-from blade_agent.host.service_endpoints import optional_service_url
 from blade_agent.server.sentry_config import SentrySettings
 from blade_agent.server.sentry_filter import sentry_environment
 
@@ -125,51 +119,6 @@ def _public_sentry_settings() -> SentrySettings:
             dsn=os.environ.get("SENTRY_DSN", "").strip(),
             environment=sentry_environment(),
         )
-
-
-@router.get("")
-def get_runtime_config() -> RuntimeConfig:
-    try:
-        settings = AsrSettingsStore(deps.get_user_db()).load()
-    except AssertionError:
-        settings = AsrSettings()
-    provider = resolve_asr_provider(settings)
-    sentry = _public_sentry_settings()
-    return RuntimeConfig(
-        sentryDsn=sentry.dsn,
-        sentryEnvironment=sentry.resolved_environment(),
-        asrEnabled=is_asr_enabled(provider, settings=settings),
-        asrProvider=provider,
-        gisMapUrl=os.environ.get("BLADE_GIS_MAP_URL", ""),
-        bladeOsPath=os.environ.get("BLADE_OS_PATH", ""),
-        publicSharingEnabled=os.environ.get("BLADE_PUBLIC_SHARING", "").lower()
-        == "true",
-        memoryEnabled=True,
-        checkpointsEnabled=is_file_checkpoints_enabled(),
-        navTabs=_public_nav_tabs(),
-        siteVisitsVisible=_public_site_visits_visible(),
-        hubEnabled=registry_enabled(),
-        osEnabled=bool(optional_service_url("os")),
-    )
-
-
-@router.get("/models")
-async def get_models_config_route(request: Request) -> ModelsConfig:
-    user_auth: tuple[str, dict[str, str]] | None = None
-    authenticated = False
-    try:
-        auth = await deps.get_current_auth(request)
-        authenticated = True
-        model_user = await asyncio.to_thread(deps.model_user_id, auth.user_id)
-        api_key = await asyncio.to_thread(deps.get_user_model_pat, model_user) or ""
-        if api_key:
-            user_auth = (api_key, {"X-User-ID": model_user})
-    except HTTPException:
-        user_auth = None
-    config = await asyncio.to_thread(get_models_config, user_auth=user_auth)
-    if not authenticated:
-        _clear_direct_service(config)
-    return config
 
 
 def _clear_direct_service(config: ModelsConfig) -> None:

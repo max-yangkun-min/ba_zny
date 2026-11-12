@@ -450,3 +450,14 @@ def test_create_app_resolves_default_paths_from_repo_root(monkeypatch) -> None:
 
     assert app is not None
     assert captured["workspace"] == repo_root / "workspace"
+
+
+def test_capabilities_route_stays_in_python_after_config_cutover():
+    """/api/config and /api/config/models moved to Go, but the SDK still calls
+    /api/config/capabilities through Python."""
+    from blade_agent.server.routes import config
+
+    paths = {route.path for route in config.router.routes}
+    assert "/api/config/capabilities" in paths
+    assert "/api/config" not in paths
+    assert "/api/config/models" not in paths

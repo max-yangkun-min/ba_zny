@@ -11,8 +11,8 @@ import (
 
 const (
 	hideTodoPreferenceKey = "ui.hide_todo"
-	hiddenTodoToolName = "__blade_pref:hidden_todo"
-	persistentDefaultKey = "sandbox.persistent_default"
+	hiddenTodoToolName    = "__blade_pref:hidden_todo"
+	persistentDefaultKey  = "sandbox.persistent_default"
 )
 
 const maxPreferenceBody = 1 << 20

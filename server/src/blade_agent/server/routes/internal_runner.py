@@ -74,6 +74,36 @@ def _read_owned_session(engine: Any, session_id: str, user_id: str) -> Any:
     return session
 
 
+class ModelsConfigLookup(BaseModel):
+    """Caller identity Go forwards so the payload is trimmed the same way."""
+
+    model_config = {"extra": "forbid"}
+    user_id: str | None = None
+    token: str | None = Field(default=None, repr=False)
+    header: dict[str, str] | None = None
+
+
+@router.post("/models-config")
+def models_config_payload(
+    lookup: ModelsConfigLookup,
+    _service: None = Depends(service_auth.require_service_auth),
+) -> dict[str, Any]:
+    """Render the /api/config/models payload for Go to cache.
+
+    The route exists so Go can hold one cache instead of every worker keeping
+    its own, without Go re-implementing any catalogue rule.
+    """
+    from blade_agent.server.routes.config import _clear_direct_service, get_models_config
+
+    user_auth: tuple[str, dict[str, str]] | None = None
+    if lookup.user_id:
+        user_auth = (lookup.token or "", dict(lookup.header or {}))
+    config = get_models_config(user_auth=user_auth)
+    if not lookup.user_id:
+        _clear_direct_service(config)
+    return {"payload": config.model_dump(mode="json")}
+
+
 @router.post("/browser-heal")
 async def heal_browser(
     lookup: RunLookup,

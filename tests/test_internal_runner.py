@@ -1158,3 +1158,61 @@ async def test_asset_publication_matches_pinned_file_delegate_before_writing(mon
         assert failure.value.status_code == 409
         provider.publish_assets.assert_not_awaited()
     provider.disconnect.assert_awaited_once()
+
+
+def _models_client(monkeypatch, *, models_config) -> TestClient:
+    """Build an app exposing only the models-config internal route."""
+    app = FastAPI()
+    app.include_router(internal_runner.router)
+    runtime_config = __import__(
+        "blade_agent.server.routes.config", fromlist=["config"]
+    )
+    monkeypatch.setattr(runtime_config, "get_models_config", lambda *_a, **_kw: models_config)
+    app.dependency_overrides[service_auth.require_service_auth] = lambda: None
+    return TestClient(app)
+
+
+def _models_config(base_url="http://gateway.internal:31000/v1", service_id="svc"):
+    runtime_config = __import__(
+        "blade_agent.server.routes.config", fromlist=["config"]
+    )
+    return runtime_config.ModelsConfig(
+        default="m",
+        thinkingAvailable=False,
+        models=[runtime_config.ModelOption(id="m", label="M", serviceModelId=service_id)],
+        baseUrl=base_url,
+        defaultServiceModel="svc",
+    )
+
+
+def test_models_config_route_trims_direct_service_for_anonymous(monkeypatch) -> None:
+    """Go caches this payload, so the trimming must happen here for anonymous callers."""
+    client = _models_client(monkeypatch, models_config=_models_config())
+    response = client.post("/internal/runner/models-config", json={})
+    assert response.status_code == 200
+    payload = response.json()["payload"]
+    assert payload["baseUrl"] == ""
+    assert payload["defaultServiceModel"] == ""
+    assert payload["models"][0]["serviceModelId"] == ""
+    assert payload["models"][0]["id"] == "m"
+
+
+def test_models_config_route_keeps_direct_service_for_identified_user(monkeypatch) -> None:
+    """Recognising the user is enough; a missing PAT must not hide the address."""
+    client = _models_client(monkeypatch, models_config=_models_config())
+    response = client.post(
+        "/internal/runner/models-config",
+        json={"user_id": "u1", "header": {"X-User-ID": "u1"}},
+    )
+    assert response.status_code == 200
+    payload = response.json()["payload"]
+    assert payload["baseUrl"] == "http://gateway.internal:31000/v1"
+    assert payload["models"][0]["serviceModelId"] == "svc"
+
+
+def test_models_config_route_rejects_unknown_fields(monkeypatch) -> None:
+    client = _models_client(monkeypatch, models_config=_models_config())
+    response = client.post(
+        "/internal/runner/models-config", json={"user_id": "u1", "extra": 1}
+    )
+    assert response.status_code == 422

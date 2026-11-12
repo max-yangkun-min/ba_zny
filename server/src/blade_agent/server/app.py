@@ -78,6 +78,7 @@ from .routes import (
     admin_model_config,
     admin_model_probe,
     admin_env,
+    config,
     admin_sandbox_limits,
     admin_nav,
     admin_web_access,
@@ -91,7 +92,6 @@ from .routes import (
     blade_os_deploy,
     chat_room_agent_api,
     chat_rooms,
-    config,
     chat_groups,
     daemon,
     env,
@@ -1027,6 +1027,8 @@ def create_app(
 
     from .routes import llm
     app.include_router(llm.router)
+    # Only /api/config/capabilities remains here: /api/config and
+    # /api/config/models are served by Go.
     app.include_router(config.router)
     from .routes import media
     app.include_router(media.router)

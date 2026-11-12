@@ -26,7 +26,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/license"
 )
 
-
 type fakeOAuth struct {
 	server                    *httptest.Server
 	mu                        sync.Mutex
@@ -294,8 +293,8 @@ func TestAcceptanceIdentityNeverWaitsForPython(t *testing.T) {
 			warmUp.Code, time.Since(warmUpStarted).Round(time.Millisecond), warmUp.Body.String())
 	}
 	for name, token := range map[string]string{
-		"existing user": existing,
-		"first-time user": oauth.issuePAT(t, "isolation-first-time"),
+		"existing user":         existing,
+		"first-time user":       oauth.issuePAT(t, "isolation-first-time"),
 		"cold credential cache": oauth.issuePAT(t, "isolation-existing"),
 	} {
 		t.Run(name, func(t *testing.T) {

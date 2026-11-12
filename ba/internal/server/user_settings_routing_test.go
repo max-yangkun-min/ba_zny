@@ -36,14 +36,14 @@ func TestUserSettingsRoutesDispatchThroughTheRouter(t *testing.T) {
 		want         string
 		wantCode     int
 	}{
-		"preferences batch": {http.MethodGet, "/api/user/preferences", "preferences|", http.StatusOK},
-		"preference read":   {http.MethodGet, "/api/user/preferences/preferred_model", "preference|preferred_model", http.StatusOK},
-		"preference write":  {http.MethodPut, "/api/user/preferences/ui.hide_todo", "preference|ui.hide_todo", http.StatusOK},
+		"preferences batch":        {http.MethodGet, "/api/user/preferences", "preferences|", http.StatusOK},
+		"preference read":          {http.MethodGet, "/api/user/preferences/preferred_model", "preference|preferred_model", http.StatusOK},
+		"preference write":         {http.MethodPut, "/api/user/preferences/ui.hide_todo", "preference|ui.hide_todo", http.StatusOK},
 		"persistent default read":  {http.MethodGet, persistentDefaultPath, "persistent|", http.StatusOK},
 		"persistent default write": {http.MethodPut, persistentDefaultPath, "persistent|", http.StatusOK},
 		"bucket list":              {http.MethodGet, "/api/user/env-buckets", "list|", http.StatusOK},
 		"named bucket":             {http.MethodPut, "/api/user/env-buckets/global", "bucket|global", http.StatusOK},
-		"nested bucket name": {http.MethodGet, "/api/user/env-buckets/org/skill", "bucket|org/skill", http.StatusOK},
+		"nested bucket name":       {http.MethodGet, "/api/user/env-buckets/org/skill", "bucket|org/skill", http.StatusOK},
 		"empty bucket name write":  {http.MethodPut, "/api/user/env-buckets/", "bucket|", http.StatusOK},
 		"empty bucket name delete": {http.MethodDelete, "/api/user/env-buckets/", "bucket|", http.StatusOK},
 	} {

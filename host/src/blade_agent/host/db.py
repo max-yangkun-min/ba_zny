@@ -240,6 +240,7 @@ _GO_TABLES = {
     "session_memory_index_pending",
     "session_run_waiters",
     "session_event_scan",
+    "model_catalog_cache",
 }
 
 

@@ -666,3 +666,22 @@ func (c *Client) SnapshotSkillFiles(ctx context.Context, lookup Lookup, key *str
 	var result struct{}
 	return c.SessionMaintenance(ctx, map[string]any{"operation": "snapshot", "session_id": lookup.SessionID, "user_id": lookup.UserID, "key": key}, &result)
 }
+
+// ModelsConfig asks Python for the rendered model configuration payload. Go
+// caches the result; Python stays the only place that builds it.
+func (c *Client) ModelsConfig(ctx context.Context, scope ModelsScope) (json.RawMessage, error) {
+	var output struct {
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := c.post(ctx, "/internal/runner/models-config", scope, &output); err != nil {
+		return nil, err
+	}
+	return output.Payload, nil
+}
+
+// ModelsScope carries the caller identity Python trims the payload for.
+type ModelsScope struct {
+	UserID string            `json:"user_id,omitempty"`
+	Token  string            `json:"token,omitempty"`
+	Header map[string]string `json:"header,omitempty"`
+}

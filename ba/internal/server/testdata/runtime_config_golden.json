@@ -1,0 +1,22 @@
+{
+  "asrEnabled": false,
+  "asrProvider": "volcengine",
+  "bladeOsPath": "http://localhost/",
+  "checkpointsEnabled": false,
+  "gisMapUrl": "",
+  "hubEnabled": true,
+  "memoryEnabled": true,
+  "navTabs": [
+    {"icon": "", "id": "skills", "name": "", "open_mode": "panel", "url": "", "visible": true},
+    {"icon": "", "id": "knowledge", "name": "", "open_mode": "panel", "url": "", "visible": true},
+    {"icon": "", "id": "apps", "name": "", "open_mode": "panel", "url": "", "visible": true},
+    {"icon": "", "id": "factory", "name": "", "open_mode": "window", "url": "", "visible": true},
+    {"icon": "", "id": "group-chat", "name": "", "open_mode": "panel", "url": "", "visible": true},
+    {"icon": "", "id": "scheduled", "name": "", "open_mode": "panel", "url": "", "visible": true}
+  ],
+  "osEnabled": true,
+  "publicSharingEnabled": false,
+  "sentryDsn": "",
+  "sentryEnvironment": "development",
+  "siteVisitsVisible": false
+}
