@@ -1,3 +1,4 @@
+import { backfillScheduleRuns } from './schedule-run-migration.js';
 import { isMemoryTool } from './memory.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
@@ -25,6 +26,12 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS activity_publications(message_id TEXT PRIMARY KEY,owner TEXT NOT NULL,activity_id TEXT NOT NULL,command_id TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS activity_publication_activity ON activity_publications(owner,activity_id);
       CREATE TABLE IF NOT EXISTS activity_steps(id INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL,command_id TEXT NOT NULL,tool_id TEXT NOT NULL,description TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(command_id,tool_id));`);
+    const runColumns = store.all<{name: string}>('PRAGMA table_info(activity_runs)');
+    if (!runColumns.some(column => column.name === 'schedule_run_id')) store.transaction(() => {
+      store.db.exec('ALTER TABLE activity_runs ADD COLUMN schedule_run_id TEXT');
+      backfillScheduleRuns(store);
+    });
+    store.db.exec('CREATE INDEX IF NOT EXISTS activity_schedule_run ON activity_runs(owner,schedule_run_id)');
     const columns = store.db.prepare('PRAGMA table_info(activity_threads)').all() as { name: string }[];
     if (!columns.some(column => column.name === 'listed')) store.db.exec('ALTER TABLE activity_threads ADD COLUMN listed INTEGER NOT NULL DEFAULT 1');
     const stepColumns = store.db.prepare('PRAGMA table_info(activity_steps)').all() as { name: string }[];
@@ -46,7 +53,11 @@ export class Ledger {
       const instruction = typeof payload.instructionId === 'string' ? this.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', payload.instructionId) : undefined;
       payload.taskGeneration = instruction ? JSON.parse(instruction.payload).taskGeneration : this.store.get<{ generation: number }>('SELECT generation FROM tasks WHERE owner=? AND id=?', owner, conversation.task_id)!.generation;
     }
-    this.store.run('INSERT INTO activity_runs(command_id,owner,activity_id,conversation_id,task_id) VALUES(?,?,?,?,?)', commandId, owner, activityId, conversation.id, conversation.task_id);
+    const context = (payload.contextAttachments as { id: string; data?: {runId?: string; scheduleId?: string} }[] | undefined)?.find(c => typeof c.data?.runId === 'string' && c.id === `schedule:${c.data.runId}`);
+    const sourceCommandId = this.source.getStore()?.commandId ?? (typeof payload.resumedFrom === 'string' ? payload.resumedFrom : typeof payload.questionCommandId === 'string' ? payload.questionCommandId : undefined);
+    const scheduleRunId = context && this.store.get<{id: string}>('SELECT id FROM schedule_runs WHERE owner=? AND id=? AND schedule_id=?', owner, context.data!.runId!, context.data!.scheduleId ?? '')?.id
+      || (sourceCommandId ? this.store.get<{schedule_run_id: string | null}>('SELECT schedule_run_id FROM activity_runs WHERE owner=? AND command_id=?', owner, sourceCommandId)?.schedule_run_id : null);
+    this.store.run('INSERT INTO activity_runs(command_id,owner,activity_id,conversation_id,task_id,schedule_run_id) VALUES(?,?,?,?,?,?)', commandId, owner, activityId, conversation.id, conversation.task_id, scheduleRunId ?? null);
   }
   recordActivity(owner: string, title: string, showInActivities: boolean) {
     const source = this.source.getStore();

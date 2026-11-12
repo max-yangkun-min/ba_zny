@@ -6,7 +6,7 @@ import type { ConversationRow, Store } from './store.js';
 
 export function queueUserInput(store: Store, conversation: ConversationRow, input: {
   messageId: string; content: string; attachments: Attachment[]; replyTo?: string;
-  contextAttachments: ContextAttachment[]; goalId?: string; modSource?: ModSelection;
+  contextAttachments: ContextAttachment[]; modSource?: ModSelection;
   modContext?: ContextAttachment; operationTarget?: MessageOperationTarget;
   receivedAt?: string; timeZone?: string;
 }) {
@@ -17,7 +17,7 @@ export function queueUserInput(store: Store, conversation: ConversationRow, inpu
       replyTo: input.replyTo, modContext: input.modContext, operationTarget: input.operationTarget,
     });
     const commandId = store.command(conversation.owner, conversation.id, 'user', {
-      goalId: input.goalId ?? null, content: input.content, attachments: input.attachments.map(file => file.id),
+      content: input.content, attachments: input.attachments.map(file => file.id),
       messageId: input.messageId, replyTo: input.replyTo, modSource: input.modSource ?? null,
       ...(input.receivedAt ? { receivedAt: input.receivedAt } : {}),
       ...(input.timeZone ? { timeZone: input.timeZone } : {}),

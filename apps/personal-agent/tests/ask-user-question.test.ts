@@ -694,9 +694,10 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
     const s = setup();
     try {
       const source = await s.source();
-      const goal=s.engine.goals.create('alice',{title:'原目标'},{actor:'user',origin:'user',conversationId:null},'要求');
       const origin=s.store.get<CommandRow>('SELECT c.* FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE r.request_id=?',source.sourceRequestId)!;
-      s.store.run("UPDATE commands SET kind='user',payload=? WHERE id=?",JSON.stringify({...JSON.parse(origin.payload),goalId:goal.id}),origin.id);
+      const schedule=s.engine.schedules.create('alice',{title:'定时工作确认',instruction:'核对后执行',cron:'0 9 * * *'}),scheduleRunId=randomUUID();
+      s.store.run("INSERT INTO schedule_runs(id,owner,schedule_id,scheduled_at,script,status,command_id) VALUES(?,'alice',?,?,'','dispatched',?)",scheduleRunId,schedule.id,new Date().toISOString(),origin.id);
+      s.store.run('UPDATE activity_runs SET schedule_run_id=? WHERE command_id=?',scheduleRunId,origin.id);
       const card = s.cards()[0];
       const client = s.engine.blade.client('alice');
       s.engine.blade.client = () => ({ ...client, computers: { listAccount: async () => ({ computers: [{ id: 'new-pc', hostname: 'NEW-PC', os: 'windows', label: '新电脑', online: true }] }) } }) as any;
@@ -707,11 +708,12 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
       }
       const device = { hostname: 'NEW-PC', os: 'windows' as const, arch: 'x64' };
       const reply = entry === 'text'
-        ? await s.caller().send({ requestId: randomUUID(), content: '就在这台电脑执行', replyTo: card.id, goalId: goal.id, device, timeZone: 'Asia/Shanghai' })
-        : await s.caller().answerQuestion({ messageId: card.id, goalId: goal.id, answer: { selections: {}, custom: { 0: '就在这台电脑执行' } }, device, timeZone: 'Asia/Shanghai' });
+        ? await s.caller().send({ requestId: randomUUID(), content: '就在这台电脑执行', replyTo: card.id, device, timeZone: 'Asia/Shanghai' })
+        : await s.caller().answerQuestion({ messageId: card.id, answer: { selections: {}, custom: { 0: '就在这台电脑执行' } }, device, timeZone: 'Asia/Shanghai' });
       const command = s.commands()[0];
       const commandPayload = JSON.parse(command.payload);
       const context = commandPayload.contextAttachments;
+      assert.equal(s.engine.schedules.forCommand('alice',command.id)?.id,scheduleRunId,'原生回答与旧卡片跟进保留原定时执行');
       assert.equal(context[0].data.computer.id, 'new-pc');
       assert.equal(commandPayload.timeZone, 'Asia/Shanghai');
       assert.equal(typeof commandPayload.receivedAt, 'string');
@@ -721,6 +723,7 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
       const delegated = s.store.ledger.source.run({ activityId: s.store.ledger.run(command.id)!.activity_id, commandId: command.id }, () => s.engine.delegation.delegate('alice', { title: '操作', instruction: '执行' }));
       const worker = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', delegated.id)!;
       const workerPayload = JSON.parse(s.store.get<CommandRow>('SELECT * FROM commands WHERE conversation_id=?', worker.id)!.payload);
+      assert.equal(s.engine.schedules.forCommand('alice',s.store.get<CommandRow>('SELECT * FROM commands WHERE conversation_id=?',worker.id)!.id)?.id,scheduleRunId,'回答后的委派继承具体执行');
       assert.equal(workerPayload.timeZone, 'Asia/Shanghai');
       assert.equal(workerPayload.receivedAt, commandPayload.receivedAt);
       assert.deepEqual(new Map(workerPayload.contextAttachments.map((item: ContextAttachment) => [item.id,item])), new Map([...context.filter((item: ContextAttachment) => item.id !== 'pa:user-memory' && item.id !== 'pa:current-matters' && item.id !== 'pa:input-interface'), ...(inputModContext(context) ? [inputModContext(context)!] : [])].map((item: ContextAttachment) => [item.id,item])));
@@ -733,7 +736,7 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
       }
       await s.process(source);
       if (native) { assert.equal(source.calls[0].options.timeZone, 'Asia/Shanghai'); assert.equal(source.calls[0].options.receivedAt, commandPayload.receivedAt); assert.deepEqual(source.calls[0].options.contextAttachments?.filter((c:ContextAttachment)=>c.id!=='pa:ui-events'), context); }
-      else { await s.process(source); assert.equal(sentOptions?.timeZone, 'Asia/Shanghai'); assert.equal(sentOptions?.receivedAt, commandPayload.receivedAt); for(const item of context) assert.ok(sentContext?.some(next=>JSON.stringify(item)===JSON.stringify(next))); assert.equal(sentContext!.find(c=>c.id==='pa:input-interface')!.data!.goalId,goal.id); assert.match(sentContext!.find(c=>c.id==='pa:current-matters')!.content,new RegExp(delegated.id)); }
+      else { await s.process(source); assert.equal(sentOptions?.timeZone, 'Asia/Shanghai'); assert.equal(sentOptions?.receivedAt, commandPayload.receivedAt); for(const item of context) assert.ok(sentContext?.some(next=>JSON.stringify(item)===JSON.stringify(next))); assert.match(sentContext!.find(c=>c.id==='pa:current-matters')!.content,new RegExp(delegated.id)); }
       assert.equal(s.store.message('alice', reply.messageId).reply_to, card.id);
       assert.equal((await s.caller().question({ messageId: card.id }))?.status, 'answered');
     } finally { s.close(); }

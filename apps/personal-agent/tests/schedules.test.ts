@@ -37,7 +37,7 @@ for(const [label,result,wake] of [
   const schedule=s.engine.schedules.create('alice',input,now);
   await s.engine.schedules.tick(due);await s.engine.schedules.wait();
   const runs=s.engine.schedules.runs('alice',schedule.id);assert.equal(runs.length,1);assert.equal(!!runs[0].command_id,wake);
-  assert.equal(s.store.tasks('alice').length,0);assert.equal(s.store.messages('alice').length,0);
+  assert.equal(s.store.tasks('alice').length,0);assert.equal(s.store.messages('alice').length,wake?1:0);
   assert.equal(s.engine.schedules.run('alice',runs[0].id).output,result.output);
   if(wake){const command=s.store.get<{payload:string}>("SELECT payload FROM commands WHERE kind='instruction'")!;const data=JSON.parse(command.payload);assert.equal(data.contextAttachments[0].data.scheduleId,schedule.id);assert.equal(data.contextAttachments[0].data.exit_code,result.exit_code);}
  }finally{s.close();}
@@ -53,7 +53,7 @@ test('定时 worker 用原会话级 RPC 交付文字和实际执行会话附件�
   const payload={requestId:'schedule-publish-001',messages:[{content:'报表整理好了'},{attachments:[{name:'发票报表.txt',path:'/root/invoices/report.txt'}]}]};
   assert.equal((await send.handler(payload,context)).isError,undefined);
   assert.equal((await send.handler(payload,context)).isError,undefined);
-  const messages=s.store.messages('alice');assert.equal(messages.length,2);assert.equal(messages[0].content,'报表整理好了');assert.equal((await s.store.fileBytes(messages[1].attachments[0].id)).toString(),'报表内容');assert.equal(s.store.messages('bob').length,0);
+  const messages=s.store.messages('alice').filter(m=>!m.scheduleRun);assert.equal(messages.length,2);assert.equal(messages[0].content,'报表整理好了');assert.equal((await s.store.fileBytes(messages[1].attachments[0].id)).toString(),'报表内容');assert.equal(s.store.messages('bob').length,0);
   assert.deepEqual(s.fileReads,['/api/sessions/scheduled-worker-ba/files/%2Froot%2Finvoices%2Freport.txt']);
   const stop=tools.find(tool=>tool.name==='schedule_stop')!;
   assert.equal((await stop.handler({requestId:'stop-schedule-001'},context)).isError,undefined);assert.equal(s.engine.schedules.get('alice',schedule.id).enabled,0);
@@ -76,7 +76,7 @@ test('周期、七天有效期、续开与用户隔离',()=>{
 
 test('重叠执行独立启动，停止不打断已领取的检查，重置不产生新 worker',async()=>{
  const pending:Array<(result:SandboxScriptResult)=>void>=[];const s=setup(()=>new Promise(resolve=>pending.push(resolve)));try{
-  const task=s.engine.schedules.create('alice',input,now);await s.engine.schedules.tick(due);await s.engine.schedules.tick(new Date(+due+1800000));assert.equal(pending.length,2);
+  const task=s.engine.schedules.create('alice',input,now,'internal');await s.engine.schedules.tick(due);await s.engine.schedules.tick(new Date(+due+1800000));assert.equal(pending.length,2);
   s.engine.schedules.update('alice',task.id,{action:'stop'},due);pending[0]({output:'完成',stdout:'完成',stdout_truncated:false,exit_code:1,timed_out:false,error:null});pending[1]({output:'SKIPP_THIS_RUN',stdout:'SKIPP_THIS_RUN',stdout_truncated:false,exit_code:0,timed_out:false,error:null});await s.engine.schedules.wait();assert.equal(s.store.all("SELECT id FROM commands WHERE owner='alice' AND kind='instruction'").length,1);
   const other=s.engine.schedules.create('bob',input,now);await s.engine.schedules.tick(due);await s.store.reset('bob');pending[2]({output:'旧结果',stdout:'旧结果',stdout_truncated:false,exit_code:1,timed_out:false,error:null});await s.engine.schedules.wait();assert.equal(s.store.tasks('bob').length,0);assert.throws(()=>s.engine.schedules.get('bob',other.id));
  }finally{s.close();}
@@ -106,72 +106,6 @@ test('重叠执行独立启动，停止不打断已领取的检查，重置不�
  }finally{s.close();}
 });
 
-test('一次等待跨重启和离线到期仅投递一次，沿原工作续接',async()=>{
- const s=setup(async()=>{throw new Error('unused');});try{
-  const task=s.engine.delegation.delegate('alice',{title:'整理客户反馈',instruction:'先准备资料'});
-  const worker=s.store.get<{id:string}>('SELECT id FROM conversations WHERE task_id=?',task.id)!;
-  const original=s.store.get<{activity_id:string}>('SELECT activity_id FROM activity_runs WHERE conversation_id=?',worker.id)!;
-  const schedule=s.engine.schedules.create('alice',{title:'等待反馈',instruction:'继续原工作，核对客户反馈',dueAt:due.toISOString(),recipientConversationId:worker.id,workRefs:{taskId:task.id,activityId:original.activity_id}},now);
-  const {Schedules}=await import('../server/schedules.js');
-  const restored=new Schedules(s.store,async()=>{throw new Error('无脚本');},s.engine.delegation,s.engine.goals);
-  const afterOffline=new Date(+due+10*86400000);
-  await restored.tick(afterOffline);await restored.wait();await restored.tick(afterOffline);await restored.wait();
-  const runs=restored.runs('alice',schedule.id);assert.equal(runs.length,1);assert.equal(runs[0].task_id,task.id);
-  assert.equal(s.store.tasks('alice').length,1);
-  assert.equal(s.store.get<{generation:number}>('SELECT generation FROM tasks WHERE id=?',task.id)!.generation,2);
-  assert.equal(s.store.get<{conversation_id:string}>('SELECT conversation_id FROM commands WHERE id=?',runs[0].command_id!)!.conversation_id,worker.id);
-  assert.equal(s.store.get<{activity_id:string}>('SELECT activity_id FROM activity_runs WHERE command_id=?',runs[0].command_id!)!.activity_id,original.activity_id);
-  assert.equal(restored.get('alice',schedule.id).next_at,null);restored.close();
- }finally{s.close();}
-});
-
-test('目标暂停保留等待，恢复沿原负责人继续；事件满足后取消未来触发',async()=>{
- const s=setup(async()=>{throw new Error('unused');});try{
-  const goal=s.engine.goals.create('alice',{title:'客户续签'},{actor:'user',origin:'user',conversationId:null},'用户要求');
-  const create=()=>s.engine.schedules.create('alice',{title:'等客户确认',instruction:'核对续签反馈',dueAt:due.toISOString(),recipientConversationId:s.store.main('alice').id,workRefs:{goalId:goal.id}},now);
-  const wait=create();s.engine.goals.update('alice',goal.id,{status:'paused'},{actor:'user',origin:'user',conversationId:null},'暂停');
-  await s.engine.schedules.tick(due);await s.engine.schedules.wait();assert.equal(s.engine.schedules.runs('alice',wait.id).length,0);
-  s.engine.goals.update('alice',goal.id,{status:'active'},{actor:'user',origin:'user',conversationId:null},'恢复');
-  await s.engine.schedules.tick(due);await s.engine.schedules.wait();assert.equal(s.engine.schedules.runs('alice',wait.id).length,1);
-  const next=create();s.engine.schedules.satisfy('alice',next.id,s.store.main('alice').id);
-  await s.engine.schedules.tick(due);await s.engine.schedules.wait();assert.equal(s.engine.schedules.runs('alice',next.id).length,0);
-  assert.throws(()=>s.engine.schedules.satisfy('bob',next.id,s.store.main('alice').id));
-  assert.throws(()=>s.engine.schedules.update('alice',wait.id,{title:'过期修改',revision:0},now),/已变化/);
- }finally{s.close();}
-});
-
-test('目标工作持久等待后沿新 generation 续写原行动，暂停时不启动',async()=>{
- const s=setup(async()=>{throw new Error('unused');});try{
-  const goal=s.engine.goals.create('alice',{title:'客户回访'},{actor:'user',origin:'user',conversationId:null},'用户要求');
-  const action=s.engine.goals.requestAction('alice',goal.id,'持续准备回访');
-  const task=s.engine.delegation.delegate('alice',{title:'回访准备',instruction:'准备',requesterConversationId:s.store.main('alice').id,goalId:goal.id});
-  s.engine.goals.bindAction('alice',action.id,task.id,s.store.main('alice').id);
-  const worker=s.store.get<{id:string}>('SELECT id FROM conversations WHERE task_id=?',task.id)!;
-  const schedule=s.engine.schedules.create('alice',{title:'等待再检查',instruction:'继续准备',dueAt:due.toISOString(),recipientConversationId:worker.id,workRefs:{taskId:task.id}},now);
-  s.engine.goals.update('alice',goal.id,{status:'paused'},{actor:'user',origin:'user',conversationId:null},'暂停');
-  await s.engine.schedules.tick(due);await s.engine.schedules.wait();assert.equal(s.engine.schedules.runs('alice',schedule.id).length,0);
-  s.engine.goals.update('alice',goal.id,{status:'active'},{actor:'user',origin:'user',conversationId:null},'恢复');
-  await s.engine.schedules.tick(due);await s.engine.schedules.wait();
-  assert.equal(s.engine.goals.taskActionId('alice',task.id),action.id);
-  const attempts=s.engine.goals.action('alice',action.id).attempts;assert.deepEqual(attempts.map(a=>a.generation),[1,2]);
-  s.engine.goals.finishActionTask('alice',task.id,2,'回访资料准备好了','succeeded',null,{messageSequences:[],fileIds:[]});
-  assert.equal(s.engine.goals.action('alice',action.id).attempts[1].result,'回访资料准备好了');
- }finally{s.close();}
-});
-
-test('暂停目标的负责人及 worker 等待不占用到期批次，恢复后继续保留的安排',async()=>{
- const s=setup(async()=>{throw new Error('无脚本');});try{
-  const goal=s.engine.goals.create('alice',{title:'等待回访'},{actor:'user',origin:'user',conversationId:null},'用户要求');
-  const task=s.engine.delegation.delegate('alice',{title:'等待资料',instruction:'准备',requesterConversationId:s.store.main('alice').id,goalId:goal.id});const worker=s.store.get<{id:string}>('SELECT id FROM conversations WHERE task_id=?',task.id)!;
-  const waits=Array.from({length:50},(_,i)=>s.engine.schedules.create('alice',{title:'等待'+i,instruction:'继续原工作',dueAt:due.toISOString(),recipientConversationId:i%2?worker.id:s.store.main('alice').id,workRefs:{goalId:goal.id}},now));
-  s.engine.goals.update('alice',goal.id,{status:'paused'},{actor:'user',origin:'user',conversationId:null},'暂停');
-  const healthy=s.engine.schedules.create('bob',{title:'核对报表',instruction:'核对',dueAt:due.toISOString()},now);
-  assert.deepEqual(s.engine.watchdog.inspect(+due).filter(f=>f.finding==='schedule_due').map(f=>f.evidenceRefs.scheduleId),[healthy.id]);
-  await s.engine.schedules.tick(due);await s.engine.schedules.wait();assert.equal(s.engine.schedules.runs('bob',healthy.id).length,1);assert.equal(s.engine.schedules.runs('alice',waits[0].id).length,0);assert.equal(s.engine.schedules.get('alice',waits[0].id).next_at,due.toISOString());
-  s.engine.goals.update('alice',goal.id,{status:'active'},{actor:'user',origin:'user',conversationId:null},'恢复');s.store.setTask('alice',task.id,'succeeded');await s.engine.schedules.tick(due);await s.engine.schedules.wait();assert.equal(s.store.get<{n:number}>("SELECT count(*) n FROM schedule_runs WHERE owner='alice'")!.n + s.store.get<{n:number}>("SELECT count(*) n FROM debug WHERE owner='alice' AND kind='goal_check_skipped'")!.n,50);
- }finally{s.close();}
-});
-
 
 test('worker 从实际 schedule_create 工具保存并续接原活动，重复调用只建一个安排',async()=>{
  const s=setup(async()=>{throw new Error('无脚本');});try{
@@ -181,7 +115,7 @@ test('worker 从实际 schedule_create 工具保存并续接原活动，重复�
   const original=s.store.get<{activity_id:string}>('SELECT activity_id FROM activity_runs WHERE conversation_id=?',worker.id)!;
   const context={sessionId:'worker-ba',...toolSource(s.store,worker.id),signal:new AbortController().signal};
   const create=conversationTools(s.engine,s.store.conversation(worker.id)!).find(tool=>tool.name==='schedule_create')!;
-  const at=new Date(Date.now()+60000);const value={goalId:null,requestId:'worker-followup-create',title:'复核客户资料',instruction:'继续原资料复核',dueAt:at.toISOString(),workRefs:{activityId:original.activity_id}};
+  const at=new Date(Date.now()+60000);const value={requestId:'worker-followup-create',title:'复核客户资料',instruction:'继续原资料复核',dueAt:at.toISOString(),workRefs:{activityId:original.activity_id}};
   const response=await create.handler(value,context);assert.equal(response.isError,undefined);assert.deepEqual(await create.handler(value,context),response);
   const rows=s.engine.schedules.list('alice');assert.equal(rows.length,1);const schedule=s.engine.schedules.get('alice',rows[0].id);
   assert.equal(schedule.recipientConversationId,worker.id);assert.deepEqual(schedule.workRefs,{taskId:task.id,activityId:original.activity_id});

@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api';
 
 const stamp = (value: string | null, timezone: string) => value ? new Intl.DateTimeFormat('zh-CN',{timeZone:timezone,dateStyle:'short',timeStyle:'short'}).format(new Date(value)) : '—';
-const statusNames: Record<string,string> = { checking:'正在检查',quiet:'无需处理',dispatched:'已交给助手',queued:'等待处理',running:'正在处理',succeeded:'已完成',failed:'处理失败',waiting:'等待信息',stopping:'正在停止',stopped:'已停止' };
+const statusNames: Record<string,string> = { shared:'此前合并处理',checking:'正在检查',quiet:'无需处理',dispatched:'已交给助手',queued:'等待处理',running:'正在处理',succeeded:'已完成',failed:'处理失败',completed:'已完成',interrupted:'未完成',waiting_for_input:'等待信息',waiting:'等待信息',stopping:'正在停止',stopped:'已停止' };
 
 export function Schedules({ onArrange }: {onArrange:(text:string)=>void}) {
   const cache=useQueryClient(); const [selected,setSelected]=useState<string|null>(null);
@@ -16,8 +16,8 @@ export function Schedules({ onArrange }: {onArrange:(text:string)=>void}) {
     {!list.isPending && !list.data?.length && <p>还没有定时安排，直接告诉助手想做什么。</p>}
     {list.data?.map(item=>{
       const expired=item.expires_at<=new Date().toISOString(); const editable=!item.deleted&&!expired;
-      return <article className="schedule-card" key={item.id}><button className="schedule-title" aria-expanded={selected===item.id} onClick={()=>setSelected(selected===item.id?null:item.id)}><strong>{item.title}</strong><span>{item.deleted?'已删除，历史保留':expired?'已到期':item.enabled?'已安排':'已停止'} · {item.timezone}</span><small>下次：{expired||!item.enabled? '—':stamp(item.next_at,item.timezone)} · 到期：{stamp(item.expires_at,item.timezone)}</small></button>
-      <div className="schedule-actions">{editable && <><button disabled={action.isPending} onClick={()=>action.mutate({id:item.id,action:item.enabled?'stop':'start'})}>{item.enabled?'停止触发':'恢复'}</button></>}{!item.deleted&&expired&&<button disabled={action.isPending} onClick={()=>action.mutate({id:item.id,action:'renew'})}>续开七天</button>}{!item.deleted&&<button disabled={action.isPending} onClick={()=>setConfirmDelete(item.id)}>删除</button>}</div>
+      return <article className="schedule-card" key={item.id}><button className="schedule-title" aria-expanded={selected===item.id} onClick={()=>setSelected(selected===item.id?null:item.id)}><strong>{item.title}</strong><span>{item.deleted?'已删除，历史保留':expired?'已到期':item.enabled?'已安排':'已停止'} · {item.timezone}</span><small>下次：{expired||!item.enabled? '—':stamp(item.next_at,item.timezone)}{item.adjusted_at?'（助手调整）':''} · 到期：{stamp(item.expires_at,item.timezone)}</small></button>
+      <p className="schedule-progress">上次进展：{item.progress?.conclusion || '暂无'}</p><div className="schedule-actions">{editable && <><button disabled={action.isPending} onClick={()=>action.mutate({id:item.id,action:item.enabled?'stop':'start'})}>{item.enabled?'停止触发':'恢复'}</button></>}{!item.deleted&&expired&&<button disabled={action.isPending} onClick={()=>action.mutate({id:item.id,action:'renew'})}>续开七天</button>}{!item.deleted&&<button disabled={action.isPending} onClick={()=>setConfirmDelete(item.id)}>删除</button>}</div>
       {confirmDelete===item.id && <div><p>删除后不再触发，当前工作继续，历史保留。</p><button disabled={action.isPending} onClick={()=>action.mutate({id:item.id,action:'delete'})}>确认删除</button><button onClick={()=>setConfirmDelete(null)}>取消</button></div>}
       {selected===item.id && <ScheduleDetails id={item.id} timezone={item.timezone} />}</article>;
     })}

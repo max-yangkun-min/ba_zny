@@ -12,7 +12,7 @@
 ]}
 ```
 
-- `block` 只引用一项 `content`：`{instance: UUID}`，或 `{host: "chat"|"messages"|"input"|"activity"|"files"|"goals"|"navigation"|"status"}`。`chat` 组合真实消息和输入，也可分别放置。平台内容不能重复挂载。允许全部隐藏对话；平台“切换 Mod”菜单始终可达，选择“默认助手”即可关闭所有 Mod。
+- `block` 只引用一项 `content`：`{instance: UUID}`，或 `{host: "chat"|"messages"|"input"|"activity"|"files"|"navigation"|"status"}`。`chat` 组合真实消息和输入，也可分别放置。平台内容不能重复挂载。允许全部隐藏对话；平台“切换 Mod”菜单始终可达，选择“默认助手”即可关闭所有 Mod。
 - `row` 横排，`column` 竖排，`stack` 页签；`children` 可递归组合。`stack.active` 为子节点 id。
 - 尺寸：`size:{px:240}` 或 `{weight:2}`；`min/max` 为像素，`gap` 为像素，`padding` 为像素或 `[上下,左右]`。结构、尺寸与显示项由你按用户的自然语言要求修改；界面不提供布局编辑模式。`hidden` 隐藏且可找回。
 - 标题：`title`；`header:{visible:true,position:"top"|"bottom",reveal:"always"|"hover",height:36}`。

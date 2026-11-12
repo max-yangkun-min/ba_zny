@@ -695,8 +695,7 @@
 }
 .mod-layout .right-panel,
 .mod-layout .rail,
-.mod-layout .artifact-library,
-.mod-layout .goals-page {
+.mod-layout .artifact-library {
   background: var(--layout-panel, #fff);
   color: var(--layout-foreground, #223044);
 }
@@ -732,8 +731,7 @@
   min-height: 0;
   flex: 1;
 }
-.mod-layout .artifact-library,
-.mod-layout .goals-page {
+.mod-layout .artifact-library {
   padding: 20px;
   overflow: auto;
 }
@@ -772,20 +770,6 @@
 .mod-layout .artifact-side > header {
   background: var(--layout-header, #f9fbfd);
   color: var(--layout-foreground, #223044);
-}
-.mod-layout
-  .goals-page
-  :is(h1, h2, h3, strong, p, button, .goal-event-summary) {
-  color: var(--layout-foreground, #223044);
-}
-.mod-layout .goal-detail {
-  background: var(--layout-panel, #fff);
-}
-.mod-layout .goals-overview {
-  padding: 24px;
-}
-.mod-layout .goals-page :is(small, time) {
-  color: var(--layout-muted, #70849b);
 }
 .layout-node {
   --layout-focused-background: initial;

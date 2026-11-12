@@ -14,7 +14,7 @@ try {
  const conversations=store.all('SELECT id,owner,task_id,title,ba_id,role,status,error,created_at FROM conversations WHERE owner=? AND role IN (\'main\',\'worker\') ORDER BY created_at',owner);
  const report={capturedAt:new Date().toISOString(),owner,model:store.modelSettings(),conversations,
    commands:store.all('SELECT c.*,r.activity_id,r.request_id,r.execution_id,r.status AS execution_status,r.output,r.reported,r.result FROM commands c LEFT JOIN activity_runs r ON r.command_id=c.id WHERE c.owner=? ORDER BY c.rowid',owner),
-   tasks:store.tasks(owner),goals:engine.goals.list(owner,true),memory:store.memory.read(owner),
+   tasks:store.tasks(owner),schedules:engine.schedules.list(owner),memory:store.memory.read(owner),
    messages:store.messages(owner),events:store.channelEvents(owner),decisions:engine.events.decisions(owner),schedules:engine.schedules.list(owner),recoveries:engine.watchdog.records(owner),sessions:[]};
  if(args.payloads==='true')for(const conversation of conversations.filter(c=>c.ba_id)) {
    const client=engine.blade.client(owner),session={id:conversation.id,baId:conversation.ba_id,role:conversation.role};

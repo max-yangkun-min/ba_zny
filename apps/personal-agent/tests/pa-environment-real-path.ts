@@ -38,8 +38,6 @@ try {
   const session = await engine.blade.connect(main.id);
   const caller = createRouter(engine).createCaller({ owner: 'u', engine });
   const processMain = () => (engine as unknown as { process(c: typeof main): Promise<void> }).process(store.conversation(main.id)!);
-  const goal = engine.goals.create('u', {title:'环境验收目标', description:'初始目标'}, {actor:'main',origin:'ai',conversationId:main.id}, '后端创建目标');
-  await caller.goals.setStatus({id:goal.id, status:'paused'});
   const data = store.modData.create('u', '采购清单');
   const component = store.mods.saveComponent('u', {name:'清单',view:'()=>({html:"清单"})',stateFormat:'1',dataFormat:'1',actions:{add:{write:true,description:'添加',code:'({args})=>({changes:[{op:"put",collection:"items",key:args.key,value:args}]})'}}});
   const instance = {id:crypto.randomUUID(),component:component.id,version:1,title:'采购清单',config:{},dataSource:data.id};
@@ -48,7 +46,7 @@ try {
   await caller.modInvoke({binding,action:'add',args:{key:'milk',name:'牛奶'},requestId:crypto.randomUUID()});
   assert.equal(store.all('SELECT * FROM commands').length, 0, 'business changes do not start an execution');
   const firstId = crypto.randomUUID();
-  await caller.send({requestId:firstId,content:'按照我刚才的调整，继续处理',page:'goals',mod:{id:mod.id,revision:1,states:{}},attachments:[]});
+  await caller.send({requestId:firstId,content:'按照我刚才的调整，继续处理',page:'schedules',mod:{id:mod.id,revision:1,states:{}},attachments:[]});
   const originalSend = session.sendPrepared.bind(session);
   let sentRequest: any;
   session.sendPrepared = async request => {
@@ -61,10 +59,8 @@ try {
   const first = store.get<any>("SELECT * FROM commands WHERE json_extract(payload,'$.messageId')=?",firstId)!;
   const frozen = JSON.parse(first.payload);
   assert.equal(frozen.environmentBatch.scope, `pa:u:${main.id}`);
-  assert.equal(frozen.prepared.options.contextAttachments.find((item:any)=>item.id==='pa:input-interface').data.page, 'goals');
+  assert.equal(frozen.prepared.options.contextAttachments.find((item:any)=>item.id==='pa:input-interface').data.page, 'schedules');
   assert.match(JSON.stringify(frozen.environmentBatch), /牛奶/);
-  assert.match(JSON.stringify(frozen.environmentBatch), /用户在目标页/);
-  assert.match(JSON.stringify(frozen.environmentBatch), /智能体在后端/);
   await caller.modInvoke({binding,action:'add',args:{key:'bread',name:'面包'},requestId:crypto.randomUUID()});
   engine.deliveries.retry(main.id);
   await processMain();

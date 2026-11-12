@@ -143,7 +143,7 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
     s.store.command('alice', main.id, 'user', { content: '新消息' });
     await (s.engine as any).process(main);
     const latestCmd = s.store.get<{ created_at: string }>("SELECT created_at FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1", main.id)!;
-    assert.deepEqual(requests.at(-1).options, { mode: 'executing', queueWhenRunning: false, receivedAt: latestCmd.created_at, timeZone: 'Asia/Shanghai', model: 'fast', thinkingOverride: false, contextAttachments: [s.store.memory.context('alice'), interfaceContext(s.store, 'alice', {}), s.engine.goals.context('alice'), { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }, { id: 'pa:input-time', label: '本条用户输入的时间', content: '', action: 'remove' }] });
+    assert.deepEqual(requests.at(-1).options, { mode: 'executing', queueWhenRunning: false, receivedAt: latestCmd.created_at, timeZone: 'Asia/Shanghai', model: 'fast', thinkingOverride: false, contextAttachments: [s.store.memory.context('alice'), interfaceContext(s.store, 'alice', {}), s.engine.schedules.context('alice'), { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }, { id: 'pa:input-time', label: '本条用户输入的时间', content: '', action: 'remove' }] });
   } finally { s.close(); }
 });
 

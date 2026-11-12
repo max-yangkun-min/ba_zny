@@ -48,8 +48,8 @@ func paWaitModel(ctx context.Context, req llm.Request) llm.Message {
 			b, _ := json.Marshal(m.Content)
 			text = string(b)
 			content, _ := m.Content.(string)
-			// Adjacent user Context records are coalesced with the actual input.
-			ask = content == "ask" || strings.HasSuffix(content, "\n\nask")
+			// Context records and the received-at stamp precede the actual input.
+			ask = content == "ask" || strings.HasSuffix(content, "\nask")
 		}
 	}
 	if len(messages) > 0 && messages[len(messages)-1].Role == "tool" && lastUser < len(messages)-2 {

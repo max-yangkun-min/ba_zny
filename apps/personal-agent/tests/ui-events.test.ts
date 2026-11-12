@@ -24,11 +24,14 @@ function setup() {
   return { store, engine, caller, directory, wakes: () => wakes, close() { engine.close(); store.close(); rmSync(directory, { recursive: true, force: true }); } };
 }
 
-test('大目标与大操作记录不会卡住输入，完整操作可分页查询且按用户隔离', async () => {
+test('大定时任务与大操作记录不会卡住输入，完整操作可分页查询且按用户隔离', async () => {
   const s = setup();
   try {
-    for (let i = 0; i < 16; i++) s.engine.goals.create('alice', { title: `目标 ${i}`, description: '说明'.repeat(2000) },
-      { actor: 'main', origin: 'user', conversationId: null }, '用户要求');
+    for (let i = 0; i < 16; i++) {
+      const schedule=s.engine.schedules.create('alice',{title:`任务 ${i}`,instruction:'核对',cron:'0 9 * * *'});
+      s.store.run('UPDATE schedules SET progress=? WHERE id=?',JSON.stringify({conclusion:'说明'.repeat(2000),nextStep:'继续',checkedAt:new Date().toISOString()}),schedule.id);
+      s.store.uiEvents.change('alice',`创建定时任务 ${i}`,()=>{});
+    }
     const detail = `${'旧'.repeat(33000)} → ${'新'.repeat(33000)} 😀`;
     s.store.uiEvents.change('alice', `用户修改采购清单：${detail}`, () => {});
     s.store.uiEvents.change('alice', '用户删除牛奶', () => {});
@@ -36,7 +39,7 @@ test('大目标与大操作记录不会卡住输入，完整操作可分页查�
     const main = s.store.main('alice'), commandId = s.store.command('alice', main.id, 'user', { content: '刚才改了什么？' });
     const payload: { contextAttachments?: ContextAttachment[]; environmentBatch?: import('@blade-hq/agent-context').ContextBatch<number> } = {};
     await s.store.uiEvents.attach(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', commandId)!, payload);
-    const matters = s.engine.goals.context('alice'), events = payload.contextAttachments![0];
+    const matters = s.engine.schedules.context('alice'), events = payload.contextAttachments![0];
     assert.doesNotThrow(() => snapshotContextAttachments([matters, events]));
     const external = planPushes('alice', main.id, Array.from({ length: 4 }, (_, i) => ({ id: i + 1, source: 'external', receivedAtMs: 0,
       event: { eventUid: `external:${i}`, deliveryId: null, accountId: 'account', platform: 'external', chatId: 'chat', chatType: 'unknown' as const,
@@ -47,7 +50,7 @@ test('大目标与大操作记录不会卡住输入，完整操作可分页查�
     assert.doesNotThrow(() => snapshotContextAttachments(fitted));
     assert.deepEqual(fitted[0], external[0], '外部事件保持完整');
     assert.deepEqual(prepareContextAttachments(fitted, payload.environmentBatch?.changes?.through), fitted, '重试保持相同资料');
-    assert.match(matters.content, /部分摘要.*完整目标目录/s);
+    assert.match(matters.content, /部分摘要.*完整安排/s);
     assert.match(events.content, /本批共 18 条环境变化/);
     assert.equal(payload.environmentBatch?.changes?.through, 18);
     s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', main.id, main.id);
@@ -67,34 +70,6 @@ test('大目标与大操作记录不会卡住输入，完整操作可分页查�
     const forbidden = await query.handler({ kind: 'ui-events', id: '19' }, context);
     assert.doesNotMatch(JSON.stringify(forbidden), /秘密/);
     assert.equal(s.store.all('SELECT * FROM ui_events').length, 19, '只读查询不产生新操作');
-  } finally { s.close(); }
-});
-
-test('目标决定与界面事件同事务；失败回滚，暂停保留等待但不触发，点击不唤醒，重试不重复', async () => {
-  const s = setup();
-  try {
-    const goal = s.engine.goals.create('alice', {title:'车费报销'}, { actor:'main', origin:'user', conversationId:null }, '用户要求');
-    const wait = s.engine.schedules.create('alice', {title:'等票据', instruction:'提醒整理', dueAt:new Date(Date.now()+60000).toISOString(),workRefs:{goalId:goal.id}});
-    s.store.run('DELETE FROM ui_events');
-    s.store.db.exec("CREATE TRIGGER reject_ui_event BEFORE INSERT ON ui_events BEGIN SELECT RAISE(ABORT,'event failed'); END;");
-    await assert.rejects(s.caller.goals.setStatus({id:goal.id,status:'paused'}), /event failed/);
-    assert.equal(s.engine.goals.get('alice',goal.id).status,'active');
-    assert.equal(s.engine.schedules.get('alice',wait.id).enabled,1);
-    assert.equal(s.store.all('SELECT * FROM ui_events').length,0);
-    s.store.db.exec('DROP TRIGGER reject_ui_event');
-    await s.caller.goals.setStatus({id:goal.id,status:'paused'});
-    const facts = s.store.all<{sequence:number;summary:string}>('SELECT * FROM ui_events ORDER BY sequence');
-    assert.equal(facts.length,1, '只记录用户暂停，不记录状态变化的后果');
-    assert.equal(s.engine.schedules.get('alice',wait.id).enabled,1);
-    assert.ok(!dueSchedules(s.store,new Date(Date.now()+120000)).some(item=>item.id===wait.id));
-    await s.caller.goals.setStatus({id:goal.id,status:'paused'});
-    assert.equal(s.store.all('SELECT * FROM ui_events').length,1);
-    assert.equal(s.wakes(),0);
-    s.store.run('UPDATE ui_events SET created_at=?', '2026-11-03T17:00:00.000Z');
-    const main = s.store.main('alice'), commandId = s.store.command('alice', main.id, 'user', { content: '目标呢' });
-    const input = { contextAttachments: [inputTimeContext('Asia/Shanghai', '2026-11-03T17:01:00.000Z')] };
-    await s.store.uiEvents.attach(s.store.get<CommandRow>('SELECT * FROM commands WHERE id=?', commandId)!, input);
-    assert.match(input.contextAttachments.find(item => item.id === 'pa:ui-events')!.content, /2026-11-04 01:00:00（Asia\/Shanghai）/);
   } finally { s.close(); }
 });
 

@@ -330,7 +330,6 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
   .right-panel { grid-column:1; grid-row:1; padding-bottom:calc(20px + 64px + env(safe-area-inset-bottom)); }
   .workspace .artifact-library { padding-bottom:calc(32px + 64px + env(safe-area-inset-bottom)); }
   .workspace .artifact-side { padding-bottom:calc(64px + env(safe-area-inset-bottom)); }
-  .workspace .goals-overview,.workspace .goal-detail-scroll { padding-bottom:calc(30px + 64px + env(safe-area-inset-bottom)); }
   .artifact-fullscreen { inset:0; }
 }
 
@@ -797,7 +796,7 @@ body:has(.layout-zoom-exit) .platform-controls .header-actions{display:none}
 .account-switching{position:fixed;inset:0;z-index:1000;background:var(--surface,#fff)}
 /* Page titles share the floating control corner without reserving an empty row. */
 @media(max-width:640px) {
-  body:has(.platform-controls .mod-switch-trigger) .workspace:not(.custom-layout) :is(.goals-heading,.artifact-library h1) { padding-inline-end:128px; }
+  body:has(.platform-controls .mod-switch-trigger) .workspace:not(.custom-layout) .artifact-library h1 { padding-inline-end:128px; }
 }
 
 /* Side surfaces own their header controls, so they share its normal layout flow. */
@@ -810,3 +809,9 @@ body:has(.layout-zoom-exit) .platform-controls .header-actions{display:none}
 }
 
 .artifact-side:fullscreen .header-actions { display:none; }
+
+.schedule-run-row { display:block; width:100%; padding:7px 12px; border:0; border-radius:8px; text-align:left; background:var(--surface-muted,rgba(128,128,128,.07)); color:var(--muted-foreground,#858585); font-size:12px; cursor:pointer; }
+.schedule-run-modal { width:min(900px,94vw); }
+.schedule-run-entries { overflow:auto; max-height:70vh; padding:16px; }
+.schedule-run-entries section + section { margin-top:12px; }
+.schedule-progress { color:var(--muted-foreground); font-size:13px; }

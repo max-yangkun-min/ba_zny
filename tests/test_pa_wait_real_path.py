@@ -34,8 +34,8 @@ async def test_pa_environment_batch_real_path(tmp_path, replay_public_binary):  
     await run_pa_path(tmp_path, replay_public_binary, 'pa-environment-real-path.ts')
 
 
-async def test_pa_goal_recovery_real_path(tmp_path, replay_public_binary):  # noqa: F811
-    await run_pa_path(tmp_path, replay_public_binary, 'pa-goal-recovery-real-path.ts')
+async def test_pa_schedules_real_path(tmp_path, replay_public_binary):  # noqa: F811
+    await run_pa_path(tmp_path, replay_public_binary, 'pa-schedules-real-path.ts')
 
 
 async def test_pa_reset_real_path(tmp_path, replay_public_binary):  # noqa: F811
@@ -83,8 +83,11 @@ async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extr
             async with asyncio.timeout(30):
                 while True:
                     try:
-                        if ready.exists() and (await http.get(url + '/fixture/health')).json()['attached']:
-                            break
+                        if ready.exists():
+                            response = await http.get(url + '/fixture/health')
+                            response.raise_for_status()
+                            if response.json()['attached']:
+                                break
                     except httpx.HTTPError:
                         pass
                     await asyncio.sleep(.02)

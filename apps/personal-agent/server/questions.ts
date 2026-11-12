@@ -1,4 +1,3 @@
-import { goalHandoff } from './goal-recovery.js';
 import { currentFeishuSource } from './feishu-source.js';
 import { interfaceContext } from './interface-context.js';
 import { INPUT_TIME_CONTEXT_ID, resolveInputTime } from './input-time.js';
@@ -78,7 +77,7 @@ export class QuestionBridge {
     const card = this.store.question(owner, messageId);
     if (!card) return card;
     const row = this.row(owner, messageId); const conversation = row && this.store.conversation(row.conversation_id);
-    if (conversation && !['main', 'worker', 'assistant'].includes(conversation.role) && !goalHandoff(this.store, owner, conversation.id)) return { ...card, status: 'closed' as const };
+    if (conversation && !['main', 'worker', 'assistant'].includes(conversation.role)) return { ...card, status: 'closed' as const };
     if (this.store.mods.messageSource(owner, messageId)) return card;
     if (!row || !conversation?.ba_id) return card;
     const hasMod = this.store.get("SELECT 1 FROM commands c,json_each(c.payload,'$.contextAttachments') a WHERE c.owner=? AND c.conversation_id=? AND json_extract(a.value,'$.id')='pa-mod' AND json_type(a.value,'$.data.mod')='object' LIMIT 1",owner,conversation.id);
@@ -147,20 +146,20 @@ export class QuestionBridge {
     return changed;
   }
 
-  async queueAnswer(owner: string, messageId: string, input: AskUserAnswerData, options: { requestId?: string; content?: string; attachments?: Attachment[]; context?: ContextAttachment; inputTime?: ContextAttachment; receivedAt?: string; timeZone?: string; goalId?: string; mod?: ModSelection } = {}): Promise<{ messageId: string; question: AskUserQuestionCard }> {
+  async queueAnswer(owner: string, messageId: string, input: AskUserAnswerData, options: { requestId?: string; content?: string; attachments?: Attachment[]; context?: ContextAttachment; inputTime?: ContextAttachment; receivedAt?: string; timeZone?: string; mod?: ModSelection } = {}): Promise<{ messageId: string; question: AskUserQuestionCard }> {
     const row = this.row(owner, messageId);
     const card = this.store.question(owner, messageId);
     if (!row || !card) throw new QuestionError('NOT_FOUND', '找不到需要回答的问题');
     const conversation = this.store.conversation(row.conversation_id);
-    const handoff = conversation && goalHandoff(this.store, owner, conversation.id);
     const task = conversation?.task_id ? this.store.task(owner, conversation.task_id) : undefined;
-    if (!conversation || (!['main', 'worker', 'assistant'].includes(conversation.role) && !handoff) || conversation.owner !== owner || card.status === 'closed' || task?.status === 'stopping' || task?.status === 'stopped') throw new QuestionError('CONFLICT', '这个问题已结束，请查看助手的新消息');
+    if (!conversation || (!['main', 'worker', 'assistant'].includes(conversation.role)) || conversation.owner !== owner || card.status === 'closed' || task?.status === 'stopping' || task?.status === 'stopped') throw new QuestionError('CONFLICT', '这个问题已结束，请查看助手的新消息');
     const answer = normalizeAnswer(card, input);
     if (card.status === 'answered' || card.status === 'submitting') {
       if (JSON.stringify(normalizeAnswer(card, card.answer!)) !== JSON.stringify(answer) || !row.reply_message_id) throw new QuestionError('CONFLICT', '这个问题已提交回答，请等待助手继续');
       return { messageId: row.reply_message_id, question: card };
     }
-    const origin = handoff ? JSON.parse(handoff.payload).activityId as string : await this.origin(owner, conversation, row.tool_call_id);
+    const source = await this.publicationSource(owner, conversation, row.tool_call_id);
+    const origin = source.activityId;
     const currentTask = conversation.task_id ? this.store.task(owner, conversation.task_id) : undefined;
     if (currentTask?.status === 'stopping' || currentTask?.status === 'stopped') throw new QuestionError('CONFLICT', '这个问题已结束，请查看助手的新消息');
     const legacyTimeData = options.inputTime?.data as { receivedAt?: string; timeZone?: string } | undefined;
@@ -180,15 +179,7 @@ export class QuestionBridge {
       // Bind before sending: queued follow-up instructions may be delivered before an answer ACK is recovered.
       const instruction = task ? this.store.get<{ id: string }>("SELECT id FROM commands WHERE conversation_id=? AND kind='instruction' AND (status='sent' OR json_type(payload,'$.prepared')='object') ORDER BY rowid DESC LIMIT 1", row.conversation_id) : undefined;
       this.store.insertMessage(owner, 'user', content, attachments, { messageId: replyId, replyTo: messageId, ...(conversation.role === 'assistant' ? {source:conversation.id} : {}), modContext, operationTarget: options.context?.data?.operationTarget as MessageOperationTarget | undefined });
-      if (handoff) this.store.command(owner, handoff.conversation_id, 'user', {
-        content, messageId: replyId, replyTo: messageId, questionReply: messageId, activityId: origin,
-        ...(receivedAt ? { receivedAt } : {}), ...(timeZone ? { timeZone } : {}),
-        attachments: attachments.map(file => file.id), contextAttachments: [...contexts, {
-          id: `question:${messageId}`, label: '原目标问题的用户回答', content: '用户明确回答了原负责人的问题，请依据这个决定继续。此引用不是当前会话的原生工具回答。',
-          data: { messageId, conversationId: row.conversation_id, toolCallId: row.tool_call_id, goalRecovery: JSON.parse(handoff.payload).goalRecovery },
-        }],
-      });
-      else this.store.command(owner, row.conversation_id, 'answer', { goalId: options.goalId ?? null, modSource: options.mod ?? null, content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origin, instructionId: instruction?.id, ...(receivedAt ? { receivedAt } : {}), ...(timeZone ? { timeZone } : {}), attachments: attachments.map(file => file.id), contextAttachments: [...contexts, ...(modContext ? [modContext] : [])] });
+      this.store.command(owner, row.conversation_id, 'answer', { questionCommandId: source.commandId, modSource: options.mod ?? null, content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origin, instructionId: instruction?.id, ...(receivedAt ? { receivedAt } : {}), ...(timeZone ? { timeZone } : {}), attachments: attachments.map(file => file.id), contextAttachments: [...contexts, ...(modContext ? [modContext] : [])] });
       this.store.run("UPDATE ask_user_questions SET status='submitting',answer=?,reply_message_id=? WHERE message_id=?", JSON.stringify(answer), replyId, messageId);
       this.store.event(owner);
     });
@@ -202,7 +193,7 @@ export class QuestionBridge {
   }
 
   async deliver(command: CommandRow, session: AgentSession) {
-    const payload = JSON.parse(command.payload) as { goalId?: string; content: string; messageId: string; replyTo: string; toolCallId: string; answer: AskUserAnswerData; receivedAt?: string; timeZone?: string; attachments?: string[]; contextAttachments?: ContextAttachment[] };
+    const payload = JSON.parse(command.payload) as { content: string; messageId: string; replyTo: string; toolCallId: string; answer: AskUserAnswerData; receivedAt?: string; timeZone?: string; attachments?: string[]; contextAttachments?: ContextAttachment[] };
     const conversation = this.store.conversation(command.conversation_id);
     if (!conversation) return;
     this.sync(conversation, session);
@@ -218,7 +209,7 @@ export class QuestionBridge {
       // quoted follow-up in the same conversation, using the normal durable send path.
       const contexts = [...(payload.contextAttachments ?? [])];
       if (conversation.role === 'main') contexts.push(interfaceContext(this.store, command.owner, {
-        goalId: payload.goalId, replyTo: payload.replyTo,
+        replyTo: payload.replyTo,
         modContext: this.store.mods.activityContext(command.owner, this.store.ledger.run(command.id)!.activity_id),
       }));
       this.store.run("UPDATE commands SET kind='user',payload=? WHERE id=?", JSON.stringify({ ...payload, contextAttachments: contexts, questionReply: payload.replyTo }), command.id);
@@ -287,7 +278,7 @@ export class QuestionBridge {
     this.store.transaction(() => {
       this.store.run("UPDATE ask_user_questions SET status='answered',answer=? WHERE message_id=?", JSON.stringify(answer), messageId);
       this.store.run("UPDATE commands SET status='sent',error=NULL WHERE id=?", command.id);
-      this.store.run("UPDATE activity_runs SET status='resumed',reported=1 WHERE conversation_id=? AND status='waiting_for_input' AND activity_id=(SELECT activity_id FROM activity_runs WHERE command_id=?)", command.conversation_id, command.id);
+      this.store.run("UPDATE activity_runs SET status='resumed',reported=1 WHERE command_id=json_extract((SELECT payload FROM commands WHERE id=?),'$.questionCommandId') AND status IN ('pending','running','waiting_for_input')", command.id);
       const replyId = (JSON.parse(command.payload) as { messageId: string }).messageId;
       this.store.run("UPDATE messages SET delivery='sent' WHERE id=?", replyId);
       this.store.event(command.owner);

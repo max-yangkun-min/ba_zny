@@ -14,8 +14,6 @@ export class AttentionSettings {
   configure(intervalMinutes: number) {
     attentionInterval.parse({ intervalMinutes });
     this.store.transaction(() => {
-      const delta = intervalMinutes - this.interval();
-      this.store.run("UPDATE schedules SET next_at=strftime('%Y-%m-%dT%H:%M:%fZ',next_at,? || ' minutes'),dueAt=strftime('%Y-%m-%dT%H:%M:%fZ',dueAt,? || ' minutes') WHERE enabled=1 AND next_at IS NOT NULL AND json_extract(workRefs,'$.fallback')=1", delta, delta);
       this.store.run('UPDATE attention_settings SET interval_minutes=? WHERE id=1', intervalMinutes);
     });
     return { intervalMinutes };
@@ -30,11 +28,19 @@ export class AttentionSettings {
     this.store.run('INSERT INTO attention_preferences(owner,value) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET value=excluded.value', owner, JSON.stringify(value));
     return this.preferences(owner)!;
   }
-  allowed(owner: string, at: number) {
-    const prefs = this.preferences(owner);
+  private localTime(at: number) {
     const parts = new Intl.DateTimeFormat('en-GB', { timeZone: ATTENTION_TIME_ZONE, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(at);
-    const local = `${parts.find(p => p.type === 'hour')!.value}:${parts.find(p => p.type === 'minute')!.value}`;
+    return `${parts.find(p => p.type === 'hour')!.value}:${parts.find(p => p.type === 'minute')!.value}`;
+  }
+  allowed(owner: string, at: number) {
+    const prefs = this.preferences(owner), local = this.localTime(at);
     const { quietStart: start, quietEnd: end } = prefs;
     return start === end || !(start < end ? local >= start && local < end : local >= start || local < end);
+  }
+  nextAllowed(owner: string, at: number) {
+    if (this.allowed(owner, at)) return at;
+    const minutes = (clock: string) => { const [hour, minute] = clock.split(':').map(Number); return hour * 60 + minute; };
+    const untilEnd = (minutes(this.preferences(owner).quietEnd) - minutes(this.localTime(at)) + 1440) % 1440;
+    return Math.floor(at / 60000) * 60000 + untilEnd * 60000;
   }
 }

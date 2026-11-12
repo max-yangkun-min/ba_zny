@@ -2,7 +2,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import type { Store } from './store.js';
 import type { WorkActivity, WorkStep, WorkToolDetail, TaskStatus } from '../shared/types.js';
 
-export interface WorkRecord { sequence: number; kind: 'message' | 'step' | 'task' | 'goal' | 'recovery' | 'reflection'; step_ref?: number; at: string; data: string }
+export interface WorkRecord { sequence: number; kind: 'message' | 'step' | 'task' | 'recovery' | 'reflection'; step_ref?: number; at: string; data: string }
 export interface DisplayState { owner: string; conversation_id: string | null; cursor: number; batch_id: string | null; through: number; started_at: number; command_id: string | null }
 export interface ActivityInput { id?: string; title: string; markdown: string; status: TaskStatus; taskIds: string[]; messageSequences: number[]; stepIds: number[]; fileIds: string[] }
 

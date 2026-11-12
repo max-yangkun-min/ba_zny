@@ -7,7 +7,7 @@ import { Store, id, now } from './store.js';
 import { DEVICE_CONTEXT_ID } from '../shared/device.js';
 
 export interface DelegationPort {
-  delegate(owner: string, input: { title: string; instruction: string; requesterConversationId?: string; goalId?: string; attachments?: string[]; contextAttachments?: ContextAttachment[] }): Task;
+  delegate(owner: string, input: { title: string; instruction: string; requesterConversationId?: string; attachments?: string[]; contextAttachments?: ContextAttachment[] }): Task;
   get(owner: string, taskId: string): Task | undefined;
   append(owner: string, taskId: string, instruction: string, attachments?: string[], activityId?: string): Task;
   stop(owner: string, taskId: string): Task;
@@ -33,18 +33,16 @@ export class NaiveDelegation implements DelegationPort {
   }
   private inputContext(owner: string): ContextAttachment[] {
     const { original } = this.sourceCommand(owner);
-    return [...(original ? [{ id: 'pa:user-request', label: '本次用户原话（业务依据，执行范围以当前委派为准）', content: original.content, data: { messageId: original.id } }] : []), ...this.store.inputContexts(owner).filter(c => c.id === DEVICE_CONTEXT_ID), ...[inputModContext(this.store.inputContexts(owner))].filter((c): c is ContextAttachment => !!c)];
+    return [...(original ? [{ id: 'pa:user-request', label: '本次用户原话（业务依据，执行范围以当前委派为准）', content: original.content, data: { messageId: original.id } }] : []), ...this.store.inputContexts(owner).filter(c => c.id === DEVICE_CONTEXT_ID || c.id.startsWith('schedule:')), ...[inputModContext(this.store.inputContexts(owner))].filter((c): c is ContextAttachment => !!c)];
   }
-  delegate(owner: string, input: { title: string; instruction: string; requesterConversationId?: string; goalId?: string; attachments?: string[]; contextAttachments?: ContextAttachment[] }) {
+  delegate(owner: string, input: { title: string; instruction: string; requesterConversationId?: string; attachments?: string[]; contextAttachments?: ContextAttachment[] }) {
     this.requireFiles(owner, input.attachments ?? []);
     const sourceId = input.requesterConversationId ?? this.store.get<{ conversation_id: string }>('SELECT conversation_id FROM commands WHERE id=?', this.store.ledger.source.getStore()?.commandId ?? '')?.conversation_id ?? this.store.main(owner).id;
     const requester = this.store.conversation(sourceId);
     if (!requester || requester.owner !== owner || requester.role !== 'main') throw new Error('委派来源无效');
-    const goalId = input.goalId ?? null;
-    if (goalId && !this.store.get("SELECT id FROM goals WHERE owner=? AND id=? AND status='active'", owner, goalId)) throw new Error('目标已暂停或结束');
     const taskId = id(); const stamp = now();
     this.store.run('INSERT INTO tasks(id,owner,title,instruction,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', taskId, owner, input.title, input.instruction, 'queued', stamp, stamp);
-    this.store.run('UPDATE tasks SET requester_conversation_id=?,goal_id=? WHERE id=?', sourceId, goalId, taskId);
+    this.store.run('UPDATE tasks SET requester_conversation_id=? WHERE id=?', sourceId, taskId);
     const conversation = this.store.createConversation(owner, input.title, taskId);
     const source = this.inputContext(owner);
     const time = this.inputTime(owner);

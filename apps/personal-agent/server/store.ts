@@ -1,3 +1,4 @@
+import { migrateSchedules } from './schedule-migration.js';
 import { UIEvents } from './ui-events.js';
 import { Memory } from './memory.js';
 import type { ContextAttachment } from '@blade-hq/agent-client';
@@ -126,29 +127,6 @@ export class Store {
         id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), title TEXT NOT NULL, instruction TEXT NOT NULL,
         status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, error TEXT,
         generation INTEGER NOT NULL DEFAULT 1, reported_generation INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS goals(
-        id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), title TEXT NOT NULL,
-        description TEXT NOT NULL, deadline TEXT, status TEXT NOT NULL,
-        created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS goal_owner ON goals(owner,status);
-      CREATE TABLE IF NOT EXISTS goal_events(
-        sequence INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL REFERENCES users(id),
-        goal_id TEXT NOT NULL REFERENCES goals(id), kind TEXT NOT NULL, origin TEXT NOT NULL,
-        actor TEXT NOT NULL, conversation_id TEXT, summary TEXT NOT NULL, before_snapshot TEXT,
-        after_snapshot TEXT, refs TEXT NOT NULL, created_at TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS goal_event_history ON goal_events(owner,goal_id,sequence DESC);
-      CREATE INDEX IF NOT EXISTS goal_event_changes ON goal_events(owner,goal_id,sequence DESC) WHERE kind='change';
-      CREATE TABLE IF NOT EXISTS goal_actions(
-        id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), goal_id TEXT NOT NULL REFERENCES goals(id),
-        observation_sequence INTEGER REFERENCES goal_events(sequence), instruction TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'pending', summary TEXT NOT NULL DEFAULT '', refs TEXT NOT NULL DEFAULT '{}',
-        event_sequence INTEGER REFERENCES goal_events(sequence), created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS goal_action_history ON goal_actions(owner,goal_id,created_at DESC,id);
-      CREATE TABLE IF NOT EXISTS goal_action_tasks(
-        owner TEXT NOT NULL REFERENCES users(id), action_id TEXT NOT NULL REFERENCES goal_actions(id),
-        task_id TEXT NOT NULL REFERENCES tasks(id), generation INTEGER NOT NULL, message_after INTEGER NOT NULL,
-        snapshot TEXT NOT NULL, PRIMARY KEY(task_id,generation));
-      CREATE INDEX IF NOT EXISTS goal_action_task_history ON goal_action_tasks(owner,action_id);
       CREATE TABLE IF NOT EXISTS attention_settings(id INTEGER PRIMARY KEY CHECK(id=1), interval_minutes INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS attention_preferences(owner TEXT PRIMARY KEY REFERENCES users(id), value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS schedules(
@@ -309,11 +287,8 @@ export class Store {
         INSERT OR IGNORE INTO push_default_grants(owner, granted_at)
           SELECT id, 'pre-feature' FROM users;`);
     }
-    const goalColumns = this.db.prepare('PRAGMA table_info(goals)').all() as { name: string }[];
     const taskColumns = this.db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[];
-    if (!taskColumns.some(c => c.name === 'requester_conversation_id')) this.db.exec('ALTER TABLE tasks ADD COLUMN requester_conversation_id TEXT REFERENCES conversations(id); ALTER TABLE tasks ADD COLUMN goal_id TEXT REFERENCES goals(id);');
-    if (!goalColumns.some(c => c.name === 'continuation')) this.db.exec('ALTER TABLE goals ADD COLUMN continuation TEXT');
-    if (!goalColumns.some(c => c.name === 'summary')) this.db.exec('ALTER TABLE goals ADD COLUMN summary TEXT; ALTER TABLE goals ADD COLUMN summary_updated_at TEXT; ALTER TABLE goals ADD COLUMN summary_event_sequence INTEGER REFERENCES goal_events(sequence) ON DELETE SET NULL;');
+    if (!taskColumns.some(c => c.name === 'requester_conversation_id')) this.db.exec('ALTER TABLE tasks ADD COLUMN requester_conversation_id TEXT REFERENCES conversations(id)');
     this.run('INSERT OR IGNORE INTO attention_settings VALUES(1,120)');
     // 旧记录全部来自飞书。仅补缺失列，保留 token、bound、enabled 与暂停意图。
     const managedColumns = this.db.prepare('PRAGMA table_info(managed_push_tokens)').all() as {name:string}[];
@@ -331,6 +306,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS event_decisions(owner TEXT NOT NULL,event_id INTEGER NOT NULL,subscription_id TEXT NOT NULL,revision INTEGER NOT NULL,recipient_id TEXT NOT NULL,matched INTEGER NOT NULL,reason TEXT NOT NULL,implementation TEXT NOT NULL,duration_ms INTEGER NOT NULL,usage TEXT,command_id TEXT,created_at TEXT NOT NULL,retry_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(event_id,subscription_id));`);
     const decisionColumns = this.db.prepare('PRAGMA table_info(event_decisions)').all() as { name: string }[];
     if (!decisionColumns.some(c => c.name === 'retry_at')) this.db.exec('ALTER TABLE event_decisions ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0');
+    migrateSchedules(this);
     this.memory = new Memory(this);
     this.work = new WorkStore(this);
     this.ledger = new Ledger(this);
@@ -419,7 +395,8 @@ export class Store {
           (SELECT id FROM commands WHERE owner=? AND status='pending')))`, owner, owner);
       this.run('DELETE FROM tool_receipts WHERE conversation_id IN (SELECT id FROM conversations WHERE owner=?)', owner);
       this.run('UPDATE connector_authorizations SET expires=0 WHERE owner=?', owner);
-      for (const table of [ 'ui_events', 'event_decisions', 'event_subscriptions', 'activity_steps', 'activity_publications', 'activity_runs', 'activity_threads', 'goal_action_tasks', 'goal_actions', 'goal_events', 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'goals', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
+      this.run('DELETE FROM schedule_messages WHERE message_id IN (SELECT id FROM messages WHERE owner=?)', owner);
+      for (const table of [ 'ui_events', 'event_decisions', 'event_subscriptions', 'activity_steps', 'activity_publications', 'activity_runs', 'activity_threads', 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
       return this.main(owner);
     });
     await Promise.all(files.map(async file => {
@@ -458,10 +435,41 @@ export class Store {
       AND sequence NOT IN (SELECT max(sequence) FROM events WHERE owner=? GROUP BY kind)`, owner, owner, owner);
   }
   cursor(owner: string) { return this.get<{ n: number }>('SELECT coalesce(max(sequence),0) n FROM events WHERE owner=?', owner)!.n; }
-  messages(owner: string, before?: number, limit = 100, conversationId?: string): UserMessage[] {
+  messages(owner: string, before?: number, limit = 100, conversationId?: string, scheduleMessageIds?: string[]): UserMessage[] {
     const scope = conversationId ? "m.source=?" : "NOT EXISTS(SELECT 1 FROM conversations a WHERE a.id=m.source AND a.role='assistant')";
-    const rows = this.all<any>(`SELECT m.*,ms.source mod_source,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status,b.preview_revision,k.name connector_name,k.label connector_label,k.completed connector_completed,t.target operation_target,q.definition confirmation_definition,q.response confirmation_response,a.definition question_definition,a.tool_call_id,a.status question_status,a.answer question_answer FROM messages m LEFT JOIN mod_message_sources ms ON ms.message_id=m.id LEFT JOIN message_operation_targets t ON t.message_id=m.id LEFT JOIN connector_cards k ON k.message_id=m.id LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id LEFT JOIN confirmation_cards q ON q.message_id=m.id LEFT JOIN ask_user_questions a ON a.message_id=m.id WHERE m.owner=? AND ${scope} AND m.sequence<? ORDER BY m.sequence DESC LIMIT ?`, owner, ...(conversationId ? [conversationId] : []), before ?? Number.MAX_SAFE_INTEGER, limit);
-    return rows.reverse().map(r => ({ id: r.id, sequence: r.sequence, role: r.role, ...(r.mod_source && r.mod_source !== 'null' ? { sourceMod: JSON.parse(r.mod_source) } : {}), content: r.content, attachments: JSON.parse(r.attachments), ...(r.operation_target ? { operationTarget: JSON.parse(r.operation_target) } : {}), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.connector_name ? { connector: { name: r.connector_name, label: r.connector_label, completed: !!r.connector_completed } } : {}), ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status, previewRevision: r.preview_revision } } : {}), ...(r.confirmation_definition ? { confirmation: { ...JSON.parse(r.confirmation_definition), response: r.confirmation_response ? JSON.parse(r.confirmation_response) : null } } : {}), ...(r.question_definition ? { askUserQuestion: { ...JSON.parse(r.question_definition), toolCallId: r.tool_call_id, status: r.question_status, answer: r.question_answer ? JSON.parse(r.question_answer) : null } } : {}) }));
+    const rows = this.all<any>(`SELECT m.*,sm.schedule_id,sm.title schedule_title,sm.run_ids,ms.source mod_source,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status,b.preview_revision,k.name connector_name,k.label connector_label,k.completed connector_completed,t.target operation_target,q.definition confirmation_definition,q.response confirmation_response,a.definition question_definition,a.tool_call_id,a.status question_status,a.answer question_answer FROM messages m LEFT JOIN schedule_messages sm ON sm.message_id=m.id LEFT JOIN mod_message_sources ms ON ms.message_id=m.id LEFT JOIN message_operation_targets t ON t.message_id=m.id LEFT JOIN connector_cards k ON k.message_id=m.id LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id LEFT JOIN confirmation_cards q ON q.message_id=m.id LEFT JOIN ask_user_questions a ON a.message_id=m.id WHERE m.owner=? AND ${scope} AND m.sequence<? ${scheduleMessageIds ? 'AND sm.message_id IS NOT NULL AND m.id IN (SELECT value FROM json_each(?))' : ''} ORDER BY m.sequence DESC LIMIT ?`, owner, ...(conversationId ? [conversationId] : []), before ?? Number.MAX_SAFE_INTEGER, ...(scheduleMessageIds ? [JSON.stringify(scheduleMessageIds)] : []), limit);
+    return rows.reverse().map(r => ({ id: r.id, ...(r.schedule_id ? { scheduleRun: { scheduleId: r.schedule_id, title: r.schedule_title, runs: JSON.parse(r.run_ids).map((runId: string) => this.scheduleRun(owner, runId)) } } : {}), sequence: r.sequence, role: r.role, ...(r.mod_source && r.mod_source !== 'null' ? { sourceMod: JSON.parse(r.mod_source) } : {}), content: r.content, attachments: JSON.parse(r.attachments), ...(r.operation_target ? { operationTarget: JSON.parse(r.operation_target) } : {}), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.connector_name ? { connector: { name: r.connector_name, label: r.connector_label, completed: !!r.connector_completed } } : {}), ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status, previewRevision: r.preview_revision } } : {}), ...(r.confirmation_definition ? { confirmation: { ...JSON.parse(r.confirmation_definition), response: r.confirmation_response ? JSON.parse(r.confirmation_response) : null } } : {}), ...(r.question_definition ? { askUserQuestion: { ...JSON.parse(r.question_definition), toolCallId: r.tool_call_id, status: r.question_status, answer: r.question_answer ? JSON.parse(r.question_answer) : null } } : {}) }));
+  }
+  scheduleRun(owner: string, runId: string) {
+    const run = this.get<{id: string; scheduled_at: string; status: string; error: string | null; command_id: string | null; activity_id: string | null; execution_status: string | null; command_status: string | null; result: string | null}>(`SELECT r.id,r.scheduled_at,r.status,r.error,r.command_id,a.activity_id,a.status execution_status,c.status command_status,a.result FROM schedule_runs r LEFT JOIN activity_runs a ON a.command_id=r.command_id LEFT JOIN commands c ON c.id=r.command_id WHERE r.owner=? AND r.id=?`, owner, runId);
+    if (!run) throw new Error('执行记录不存在');
+    // Only explicit, owned continuation edges replace a predecessor. Separate
+    // failed branches still count, even while another branch is running.
+    const executions = this.all<{status: string; result: string}>(`SELECT CASE WHEN c.status='failed' THEN 'failed' WHEN c.status='cancelled' THEN 'interrupted' ELSE a.status END status,a.result
+      FROM activity_runs a LEFT JOIN commands c ON c.id=a.command_id WHERE a.owner=? AND a.schedule_run_id=?
+      AND NOT (a.status IN ('interrupted','resumed') AND EXISTS (
+        SELECT 1 FROM activity_runs successor JOIN commands next ON next.id=successor.command_id AND next.owner=a.owner
+        WHERE successor.owner=a.owner AND successor.schedule_run_id=a.schedule_run_id AND successor.command_id<>a.command_id
+        AND ((a.status='resumed' AND next.kind='answer' AND json_extract(next.payload,'$.questionCommandId')=a.command_id)
+          OR (a.status='interrupted' AND (json_extract(next.payload,'$.resumedFrom')=a.command_id OR EXISTS(
+            SELECT 1 FROM json_each(next.payload,'$.contextAttachments') j WHERE json_extract(j.value,'$.id')='pa:background-resume' AND json_extract(j.value,'$.data.commandId')=a.command_id))))))`, owner, runId);
+    const active = ['pending','running','waiting','waiting_for_input','steered'];
+    const incomplete = executions.find(a => ![...active,'completed'].includes(a.status) || JSON.parse(a.result).err_msg);
+    const status = run.status === 'failed' || incomplete || ['failed','cancelled'].includes(run.command_status ?? '') ? 'incomplete'
+      : executions.some(a => active.includes(a.status)) ? 'running'
+      : executions.length && executions.every(a => a.status === 'completed') ? 'completed' : 'incomplete';
+    const result = JSON.parse(incomplete?.result ?? run.result ?? '{}');
+    return { id: run.id, scheduledAt: run.scheduled_at, status: status as 'running' | 'completed' | 'incomplete', commandId: run.command_id, activityId: run.activity_id, error: run.error ?? result.err_msg ?? result.runtime_error ?? null };
+  }
+  recordScheduleRun(owner: string, scheduleId: string, title: string, runId: string) {
+    const latest = this.get<{id: string; schedule_id: string | null; run_ids: string | null}>(`SELECT m.id,s.schedule_id,s.run_ids FROM messages m LEFT JOIN schedule_messages s ON s.message_id=m.id WHERE m.owner=? AND NOT EXISTS(SELECT 1 FROM conversations c WHERE c.id=m.source AND c.role='assistant') ORDER BY m.sequence DESC LIMIT 1`, owner);
+    if (latest?.schedule_id === scheduleId) {
+      const runs = JSON.parse(latest.run_ids!) as string[];
+      if (!runs.includes(runId)) this.run('UPDATE schedule_messages SET run_ids=? WHERE message_id=?', JSON.stringify([...runs, runId]), latest.id);
+    } else {
+      const messageId = this.insertMessage(owner, 'assistant', '', []);
+      this.run('INSERT INTO schedule_messages VALUES(?,?,?,?)', messageId, scheduleId, title, JSON.stringify([runId]));
+    }
   }
   messageOperationTarget(owner: string, messageId: string): MessageOperationTarget | undefined {
     const row = this.get<{ target: string }>('SELECT t.target FROM message_operation_targets t JOIN messages m ON m.id=t.message_id WHERE m.owner=? AND m.id=?', owner, messageId);
@@ -521,15 +529,15 @@ export class Store {
     if (modContext && typeof data.activityId === 'string') this.mods.recordActivitySource(data.activityId,modContext);
     this.run('INSERT INTO commands(id,owner,conversation_id,kind,payload,created_at) VALUES(?,?,?,?,?,?)', commandId, owner, conversationId, kind, JSON.stringify(payload), now()); return commandId;
   }
-  /** Preserve the actual delegator; retired goal conversations deliver to main. */
+  /** Preserve the actual delegator. */
   taskRecipient(owner: string, taskId: string) {
     const source = this.get<{ id: string; role: string }>(`SELECT c.id,c.role FROM tasks t JOIN conversations c ON c.id=t.requester_conversation_id
       WHERE t.owner=? AND t.id=? AND c.owner=t.owner`, owner, taskId);
-    return !source || source.role === 'goal' ? this.main(owner).id : source.id;
+    return !source ? this.main(owner).id : source.id;
   }
   task(owner: string, taskId: string): Task | undefined {
     const r = this.get<any>('SELECT * FROM tasks WHERE owner=? AND id=?', owner, taskId);
-    return r ? { requesterConversationId: r.requester_conversation_id ?? null, goalId: r.goal_id ?? null, id: r.id, title: r.title, instruction: r.instruction, status: r.status, createdAt: r.created_at, updatedAt: r.updated_at, error: r.error } : undefined;
+    return r ? { requesterConversationId: r.requester_conversation_id ?? null, id: r.id, title: r.title, instruction: r.instruction, status: r.status, createdAt: r.created_at, updatedAt: r.updated_at, error: r.error } : undefined;
   }
   tasks(owner: string): Task[] { return this.all<{ id: string }>('SELECT id FROM tasks WHERE owner=? ORDER BY updated_at DESC,created_at DESC,id DESC LIMIT 100', owner).map(t => this.task(owner, t.id)!); }
   setTask(owner: string, taskId: string, status: TaskStatus, error: string | null = null) {

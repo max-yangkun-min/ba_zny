@@ -18,7 +18,7 @@ export function modContext(data: Record<string, unknown>): ContextAttachment {
 export function inputModContext(contexts: ContextAttachment[]): ContextAttachment | undefined {
   const source = contexts.find(c => c.id === INTERFACE_CONTEXT_ID || c.id === MOD_CONTEXT_ID);
   if (!source || source.id === MOD_CONTEXT_ID) return source;
-  const { goalId: _goal, quotedMessageId: _quote, ...data } = source.data ?? {};
+  const { quotedMessageId: _quote, ...data } = source.data ?? {};
   return modContext(data);
 }
 export class ModStore {

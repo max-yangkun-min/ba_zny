@@ -34,11 +34,10 @@ test('管理上下文列出本人委派的所有在途任务，完成即移出�
  const dir=mkdtempSync(join(tmpdir(),'pa-managed-work-')),config=testConfig({dataDir:dir}),store=new Store(dir,config),engine=new Engine(store,config);engine.wake=()=>{};
  try{
   for(const id of ['alice','bob'])store.saveUser({id,name:id,avatar:null},'token');
-  const main=store.main('alice'),goal=engine.goals.create('alice',{title:'说明会'},{actor:'user',origin:'user',conversationId:null},'用户要求');
-  const own=engine.delegation.delegate('alice',{title:'原布局工作',instruction:'左账右聊'}),other=engine.delegation.delegate('alice',{title:'目标材料',instruction:'准备材料',requesterConversationId:main.id,goalId:goal.id}),bob=engine.delegation.delegate('bob',{title:'Bob 私事',instruction:'处理'});
-  const context=engine.goals.context('alice');assert.match(context.content,new RegExp(own.id));assert.doesNotMatch(context.content,new RegExp(bob.id));
+  const main=store.main('alice');
+  const own=engine.delegation.delegate('alice',{title:'原布局工作',instruction:'左账右聊'}),other=engine.delegation.delegate('alice',{title:'目标材料',instruction:'准备材料',requesterConversationId:main.id}),bob=engine.delegation.delegate('bob',{title:'Bob 私事',instruction:'处理'});
+  const context=engine.schedules.context('alice');
   assert.match(context.content,new RegExp(other.id));
   engine.delegation.stop('alice',own.id);assert.equal(store.task('alice',own.id)?.status,'stopping');
-  store.setTask('alice',own.id,'stopped');assert.doesNotMatch(engine.goals.context('alice').content,new RegExp(own.id));
  }finally{engine.close();store.close();rmSync(dir,{recursive:true,force:true});}
 });

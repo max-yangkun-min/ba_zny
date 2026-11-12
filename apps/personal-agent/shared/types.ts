@@ -17,7 +17,12 @@ export interface AskUserQuestionCard extends AskUserQuestionData {
   status: 'waiting' | 'submitting' | 'answered' | 'closed';
   answer: AskUserAnswerData | null;
 }
+export interface ScheduleRunCard {
+  scheduleId: string; title: string;
+  runs: { id: string; scheduledAt: string; status: 'running' | 'completed' | 'incomplete'; commandId: string | null; activityId: string | null; error: string | null }[];
+}
 export interface UserMessage {
+  scheduleRun?: ScheduleRunCard;
   feishuSource?: { chatId: string; chatName: string; senderId: string; senderName: string; messageId: string };
   sourceMod?: import('./mod').ModSource | null;
   operationTarget?: import('./device').MessageOperationTarget;
@@ -35,7 +40,7 @@ export interface UserMessage {
   delivery: DeliveryStatus;
 }
 export interface Task {
-  requesterConversationId?: string | null; goalId?: string | null;
+  requesterConversationId?: string | null;
   id: string; title: string; instruction: string; status: TaskStatus;
   createdAt: string; updatedAt: string; error: string | null;
 }

@@ -7,7 +7,7 @@ import { api } from './api';
 import type { ModSelection } from '../shared/mod';
 import { messageDevice } from './Desktop';
 
-export default function AskUserQuestionCard({ messageId, question, getInterface }: { messageId: string; question: QuestionCard; getInterface: () => { goalId?: string; mod?: ModSelection } }) {
+export default function AskUserQuestionCard({ messageId, question, getInterface }: { messageId: string; question: QuestionCard; getInterface: () => { mod?: ModSelection } }) {
   const client = useQueryClient();
   // History pages live outside the latest snapshot. Read the same live question
   // state for both old and new messages, including answers from another window.

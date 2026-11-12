@@ -10,11 +10,13 @@ export function mergeBackgroundInputs(store: Store, conversationId: string) {
       FROM commands c JOIN activity_runs r ON r.command_id=c.id JOIN activity_threads a ON a.id=r.activity_id
       WHERE c.conversation_id=? AND c.kind IN ('instruction','result')
       AND c.status='pending' AND json_type(c.payload,'$.prepared') IS NULL
-      AND json_type(c.payload,'$.connectorGuide') IS NULL ORDER BY c.rowid`, conversationId);
+      AND json_type(c.payload,'$.connectorGuide') IS NULL
+      AND r.schedule_run_id IS NULL ORDER BY c.rowid`, conversationId);
     if (rows.length < 2) return;
     // Existing work keeps its activity. Only new background wakeups with no prior work
     // may share a batch activity; same-activity receipts can still be combined.
-    // Reserve room for memory, goals, delegation and the input's Mod/time Context.
+    // Each scheduled occurrence keeps its own execution and result ownership.
+    // Reserve room for memory, schedules, delegation and the input's Mod/time Context.
     let bytes = 0;
     const batch = rows.filter(row => {
       if (row.activity_id !== rows[0].activity_id && !(row.fresh && rows[0].fresh)) return false;
@@ -33,7 +35,7 @@ export function mergeBackgroundInputs(store: Store, conversationId: string) {
       .map((payload, index) => typeof payload.receivedAt === 'string' && payload.receivedAt ? payload.receivedAt : batch[index].created_at)
       .sort()[0];
     const contextAttachments: ContextAttachment[] = [{
-      id: 'pa:background-inputs', label: '合并的后台资料', content: '以下资料分别属于原输入，按各自目标和工作引用核对处理。', update_format: 'diff',
+      id: 'pa:background-inputs', label: '合并的后台资料', content: '以下资料分别属于原输入，按各自要求和工作引用核对处理。', update_format: 'diff',
       data: { inputs: payloads.map((payload, index) => ({ commandId: batch[index].id, content: payload.content, ...(payload.inputKind ? { inputKind: payload.inputKind } : {}), ...(payload.pushSource ? { pushSource: payload.pushSource } : {}), workRefs: payload.workRefs, contextAttachments: payload.contextAttachments ?? [] })) },
     }];
     const { inputKind: _oldKind, pushSource: _oldPush, ...basePayload } = payloads[0];
@@ -41,7 +43,7 @@ export function mergeBackgroundInputs(store: Store, conversationId: string) {
       ...basePayload,
       ...(earliestReceivedAt ? { receivedAt: earliestReceivedAt } : {}),
       ...(allExternalEvents ? { inputKind: 'external_event' } : {}),
-      content: '合并收到以下后台资料。逐项结合最新目标、工作结果及用户要求处理，不重复安排和发布。',
+      content: '合并收到以下后台资料。逐项结合最新安排、工作结果及用户要求处理，不重复安排和发布。',
       contextAttachments,
       mergedCommandIds: batch.flatMap((row, index) => [row.id, ...(payloads[index].mergedCommandIds ?? [])]),
     }), first.id);

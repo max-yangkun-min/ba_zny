@@ -14,6 +14,6 @@
 
 普通用户实际结果见 [日常语言验收](../../../docs/specs/261102-pa-modular-redesign/user-validation.md)。真实工程交付结果见 [本轮验收](../../../docs/specs/261102-pa-modular-redesign/validation.md)。复测先使用测试账号正常登录，私下保存 `session.json`（base、cookie、owner、model），目录与文件分别设为 700/600；cookie 使用该账号的 pa_session，勿提交。模型设置与 JSON 记录保持一致。box 脚本读取测试盒只读 SQLite，并经公开 PA 接口操作；浏览器脚本的 `--playwright` 指向本地已安装的 Playwright 模块。
 
-从 PA 目录执行 `node tests/pa-redesign-real-path.mjs --session=<私有文件> --output=<证据目录> --case=smoke`。同脚本支持 memory、mod-create/modify/layout/business/repair、send、answer、resume、stop、snapshot；send 可带 goal/reply。`pa-mod-real-browser.mjs` 的 create、modify、layout、business-add/business-update、broken/repair 验证实际动作，涉及原实例时用 baseline 传入先前导出；header 检查单行顶栏、放大退出、窗口标题栏占位、设置/切换及刷新，保持业务数据不变；mobile=true 检查移动视口。重新生成后先用 inspect 读取实际控件与数据，再按相同业务口径调整定位。每次比较同时记录实际实现版本，生成/修复跨版本的结果单独标注。
+从 PA 目录执行 `node tests/pa-redesign-real-path.mjs --session=<私有文件> --output=<证据目录> --case=smoke`。同脚本支持 memory、mod-create/modify/layout/business/repair、send、answer、resume、stop、snapshot；send 可带 reply。`pa-mod-real-browser.mjs` 的 create、modify、layout、business-add/business-update、broken/repair 验证实际动作，涉及原实例时用 baseline 传入先前导出；header 检查单行顶栏、放大退出、窗口标题栏占位、设置/切换及刷新，保持业务数据不变；mobile=true 检查移动视口。重新生成后先用 inspect 读取实际控件与数据，再按相同业务口径调整定位。每次比较同时记录实际实现版本，生成/修复跨版本的结果单独标注。
 
 普通用户从实际网页输入：`node tests/pa-user-scenarios.mjs --session=<私有文件> --output=<证据目录> --case=<场景 id> --mod=<已有界面名称> --playwright=<本地模块路径>`。省略 mod 表示沿页面现状输入；记录实际请求、冻结的界面来源、runner 消费/终态和浏览器结果，再独立核对业务数据、产物与刷新结果。

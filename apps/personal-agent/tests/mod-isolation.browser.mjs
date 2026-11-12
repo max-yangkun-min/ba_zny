@@ -24,7 +24,7 @@ createRoot(document.getElementById('root')).render(React.createElement(QueryClie
     res.setHeader('Content-Type','text/html');
     res.end(await server.transformIndexHtml('/__mod-window-visibility',`<html><body><div id="root" style="height:700px"></div><script type="module">
 import React from 'react';import{createRoot}from'react-dom/client';import Layout from'/web/ModLayout.tsx';import'/web/styles.css';import'/web/mod-layout.css';
-function Fixture(){const[root,setRoot]=React.useState({id:'tabs',type:'stack',active:'home',children:[{id:'home',type:'block',title:'首页',content:{host:'files'}},{id:'details',type:'row',title:'详情',children:[{id:'inside',type:'block',content:{host:'goals'}}],windows:[{id:'details-window',kind:'window',title:'详情窗口',open:true,node:{id:'window-body',type:'block',content:{host:'preview'}}}]}]});return React.createElement(Layout,{root,onChange:setRoot,editing:false,host:name=>React.createElement('p',{},name),panel:()=>null});}
+function Fixture(){const[root,setRoot]=React.useState({id:'tabs',type:'stack',active:'home',children:[{id:'home',type:'block',title:'首页',content:{host:'files'}},{id:'details',type:'row',title:'详情',children:[{id:'inside',type:'block',content:{host:'schedules'}}],windows:[{id:'details-window',kind:'window',title:'详情窗口',open:true,node:{id:'window-body',type:'block',content:{host:'preview'}}}]}]});return React.createElement(Layout,{root,onChange:setRoot,editing:false,host:name=>React.createElement('p',{},name),panel:()=>null});}
 createRoot(document.getElementById('root')).render(React.createElement(Fixture));
 </script></body></html>`));
   });

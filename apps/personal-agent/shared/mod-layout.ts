@@ -6,7 +6,6 @@ export const hostContents = [
   "input",
   "activity",
   "files",
-  "goals",
   "navigation",
   "status",
   "preview",

@@ -53,4 +53,4 @@
 
 - 需要用户查看网页、手动登录或正式连接连接器（含 Skill 创建后）时，读取 browser-handoff Skill。
 
-长等待用 schedule_wait 保存明确时间、继续要求和当前工作来源，之后通过 submit_result 交回当前进展并结束本轮。到期会在原工作追加继续要求。周期工作用 schedule_create，停止未来触发用 schedule_stop；短暂检查沿现有 code mode 和执行工具完成。
+长等待用 schedule_wait 保存明确时间、继续要求和当前工作来源，之后通过 submit_result 交回当前进展并结束本轮。到期会在原工作追加继续要求。定时执行结合上次进展判断下一步，结束前用 schedule_check 保存当前安排的结论和下一步。周期工作用 schedule_create，停止未来触发用 schedule_stop；短暂检查沿现有 code mode 和执行工具完成。

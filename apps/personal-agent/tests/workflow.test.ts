@@ -544,50 +544,6 @@ test('取消 RPC 能终止已经开始读取的真实附件响应流', { timeout
   await started; controller.abort();
   await assert.rejects(download, { name: 'AbortError' });
 });
-test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不再添加 delivery 标记', async () => {
-  const s = await setup();
-  try {
-    const main = s.store.main('alice');
-    const attachments = [{ id: 'receipt', label: '报告', content: '当时的完整结果', data: { status: 'succeeded' } }];
-    const expectedContexts=[...attachments, s.store.memory.context('alice'), interfaceContext(s.store, 'alice', {}), s.engine.goals.context('alice'), { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }, { id: 'pa:input-time', label: '本条用户输入的时间', content: '', action: 'remove' }];
-    const commandId = s.store.command('alice', main.id, 'result', { content: '任务已完成', contextAttachments: attachments });
-    const commandCreatedAt = s.store.get<{created_at:string}>('SELECT created_at FROM commands WHERE id=?',commandId)!.created_at;
-    let prepareCount = 0; let sent = 0; const requests: any[] = [];
-    const session = {
-      getState: () => ({ messages: [], askAnswers: {}, queue: { paused: false, items: [] } }),
-      prepareSend: (content: string, options: object) => { prepareCount++; return { sessionId: 'ba-main', requestId: crypto.randomUUID(), content, options }; },
-      getDelivery: async () => ({ status: 'not_found' }),
-      sendPrepared: async (request: any) => {
-        const saved = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', commandId)!.payload);
-        assert.deepEqual(saved.prepared, request);
-        assert.equal(request.content, '任务已完成');
-        assert.deepEqual(request.options.contextAttachments,expectedContexts);
-        assert.equal(request.options.receivedAt, commandCreatedAt);
-        assert.equal(request.options.timeZone, 'Asia/Shanghai');
-        assert.equal(request.options.queueWhenRunning, true);
-        assert.equal(request.content.includes('[delivery:'), false);
-        requests.push(request); sent++;
-        return { status: sent === 1 ? 'unknown' : 'accepted', requestId: request.requestId };
-      },
-    };
-    s.engine.blade.connect = (async () => session) as any;
-    s.engine.blade.ensureConfiguration = async () => true;
-    await assert.rejects(() => (s.engine as any).process(main), /待确认/);
-    s.engine.delegation.delegate('alice',{title:'重试前另行安排的工作',instruction:'后续工作'});
-    assert.notDeepEqual(s.engine.goals.context('alice'),expectedContexts.find(item => item.id === 'pa:current-matters'));
-    const restarted = new Engine(s.store, testConfig({ publicUrl: "http://localhost:5173", dataDir: s.store.directory })); restarted.wake = () => {};
-    restarted.blade.connect = (async () => session) as any;
-    restarted.blade.ensureProvider = async () => {};
-    restarted.blade.ensureConfiguration = async () => true;
-    restarted.blade.client = (() => ({ jsonFromInit: async () => [], sessions: { getRequestEvidence: async (_sessionId: string, requestId: string) => ({ requestId, status: 'not_found' }) } })) as any;
-    restarted.deliveries.retry(main.id);
-    await (restarted as any).process(main);
-    assert.equal(prepareCount, 1);
-    assert.deepEqual(requests[0], requests[1]);
-    assert.equal(s.store.get<any>('SELECT status FROM commands WHERE id=?', commandId)!.status, 'sent');
-    restarted.close();
-  } finally { await s.close(); }
-});
 
 
 test('BA 已接收的消息在恢复队列失败与重连后保持 sent，不重复发送', async () => {
@@ -1155,16 +1111,48 @@ test('打开主会话时从现有 SDK 快照刷新活动缓存，不等待下一
   } finally { await s.close(); }
 });
 
-test('连续用户输入不丢弃尚未准备的目标页请求，各自保留目标来源', async () => {
+
+test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不再添加 delivery 标记', async () => {
   const s = await setup();
   try {
-    const goal = s.engine.goals.create('alice', { title: '回款' }, { origin: 'user', actor: 'user', conversationId: null }, '用户要求');
-    const first = crypto.randomUUID(), second = crypto.randomUUID();
-    await s.client.send.mutate({ requestId: first, content: '先不管了', goalId: goal.id });
-    await s.client.send.mutate({ requestId: second, content: '那个怎么样了' });
-    const commands = s.store.all<{ status: string; payload: string }>("SELECT status,payload FROM commands WHERE kind='user' ORDER BY rowid");
-    assert.equal(commands.length, 2);
-    assert.ok(commands.every(command => command.status === 'pending'));
-    assert.deepEqual(commands.map(command => { const p = JSON.parse(command.payload); return [p.messageId, p.goalId]; }), [[first, goal.id], [second, null]]);
+    const main = s.store.main('alice');
+    const attachments = [{ id: 'receipt', label: '报告', content: '当时的完整结果', data: { status: 'succeeded' } }];
+    const expectedContexts=[...attachments, s.store.memory.context('alice'), interfaceContext(s.store, 'alice', {}), s.engine.schedules.context('alice'), { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }, { id: 'pa:input-time', label: '本条用户输入的时间', content: '', action: 'remove' }];
+    const commandId = s.store.command('alice', main.id, 'result', { content: '任务已完成', contextAttachments: attachments });
+    const commandCreatedAt = s.store.get<{created_at:string}>('SELECT created_at FROM commands WHERE id=?',commandId)!.created_at;
+    let prepareCount = 0; let sent = 0; const requests: any[] = [];
+    const session = {
+      getState: () => ({ messages: [], askAnswers: {}, queue: { paused: false, items: [] } }),
+      prepareSend: (content: string, options: object) => { prepareCount++; return { sessionId: 'ba-main', requestId: crypto.randomUUID(), content, options }; },
+      getDelivery: async () => ({ status: 'not_found' }),
+      sendPrepared: async (request: any) => {
+        const saved = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', commandId)!.payload);
+        assert.deepEqual(saved.prepared, request);
+        assert.equal(request.content, '任务已完成');
+        assert.deepEqual(request.options.contextAttachments,expectedContexts);
+        assert.equal(request.options.receivedAt, commandCreatedAt);
+        assert.equal(request.options.timeZone, 'Asia/Shanghai');
+        assert.equal(request.options.queueWhenRunning, true);
+        assert.equal(request.content.includes('[delivery:'), false);
+        requests.push(request); sent++;
+        return { status: sent === 1 ? 'unknown' : 'accepted', requestId: request.requestId };
+      },
+    };
+    s.engine.blade.connect = (async () => session) as any;
+    s.engine.blade.ensureConfiguration = async () => true;
+    await assert.rejects(() => (s.engine as any).process(main), /待确认/);
+    s.engine.delegation.delegate('alice',{title:'重试前另行安排的工作',instruction:'后续工作'});
+    assert.notDeepEqual(s.engine.schedules.context('alice'),expectedContexts.find(item => item.id === 'pa:current-matters'));
+    const restarted = new Engine(s.store, testConfig({ publicUrl: "http://localhost:5173", dataDir: s.store.directory })); restarted.wake = () => {};
+    restarted.blade.connect = (async () => session) as any;
+    restarted.blade.ensureProvider = async () => {};
+    restarted.blade.ensureConfiguration = async () => true;
+    restarted.blade.client = (() => ({ jsonFromInit: async () => [], sessions: { getRequestEvidence: async (_sessionId: string, requestId: string) => ({ requestId, status: 'not_found' }) } })) as any;
+    restarted.deliveries.retry(main.id);
+    await (restarted as any).process(main);
+    assert.equal(prepareCount, 1);
+    assert.deepEqual(requests[0], requests[1]);
+    assert.equal(s.store.get<any>('SELECT status FROM commands WHERE id=?', commandId)!.status, 'sent');
+    restarted.close();
   } finally { await s.close(); }
 });

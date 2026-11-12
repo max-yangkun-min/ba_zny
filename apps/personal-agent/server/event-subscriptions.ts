@@ -1,4 +1,3 @@
-import { Goals, goalSummary } from './goals.js';
 import { z } from 'zod';
 import { requireWaitRecipient } from './schedules.js';
 import { Store, id, now } from './store.js';
@@ -7,7 +6,7 @@ import type { InboundEvent } from './event-payload.js';
 
 export const subscriptionInput = z.object({
   recipientConversationId: z.uuid(), sourceRef: z.string().trim().min(1).max(200).describe('subscription_list 返回的 sources[].sourceRef 原值；接收入口名称与消息来源是两个字段'),
-  workRefs: z.object({ goalId: z.uuid().optional(), taskId: z.uuid().optional(), actionId: z.uuid().optional(), activityId: z.uuid().optional(), waitId: z.uuid().optional() }).default({}),
+  workRefs: z.object({ taskId: z.uuid().optional(), activityId: z.uuid().optional(), waitId: z.uuid().optional() }).default({}),
   condition: z.object({ code: z.string().max(128000).optional(), semantic: z.string().trim().min(1).max(2000).optional() }).default({}),
   enabled: z.boolean().default(true),
 });
@@ -18,7 +17,7 @@ export type PendingEvent = { id: number; source: string; receivedAtMs: number; e
 export interface EventRoute { subscriptionId: string; revision: number; recipientConversationId: string; workRefs: Subscription['workRefs']; item: PendingEvent }
 
 export class EventSubscriptions {
-  constructor(private store: Store, private semantic: (owner: string, condition: string, event: InboundEvent, goal?: string) => Promise<Decision>) {
+  constructor(private store: Store, private semantic: (owner: string, condition: string, event: InboundEvent) => Promise<Decision>) {
 
   }
   sources(owner: string) {
@@ -31,13 +30,11 @@ export class EventSubscriptions {
     const input = subscriptionInput.parse(value);
     const recipient = this.store.conversation(input.recipientConversationId);
     if (!recipient || recipient.owner !== owner || recipient.role !== 'main') throw new Error('接收者须为当前用户的管家');
-    if (input.workRefs.goalId && !this.store.get('SELECT id FROM goals WHERE owner=? AND id=?', owner, input.workRefs.goalId)) throw new Error('目标不存在');
     if (input.workRefs.taskId) {
       const task = this.store.task(owner, input.workRefs.taskId);
       if (!task || this.store.taskRecipient(owner, task.id) !== recipient.id) throw new Error('工作与接收者不对应');
     }
     if (input.workRefs.waitId) requireWaitRecipient(this.store, owner, input.workRefs.waitId, recipient.id);
-    if (input.workRefs.actionId && !this.store.get('SELECT id FROM goal_actions WHERE id=? AND owner=?', input.workRefs.actionId, owner)) throw new Error('目标行动不存在');
     if (input.workRefs.activityId && !this.store.get('SELECT id FROM activity_threads WHERE id=? AND owner=?', input.workRefs.activityId, owner)) throw new Error('工作活动不存在');
     const previous = subscriptionId ? this.list(owner).find(rule => rule.id === subscriptionId) : undefined;
     if (subscriptionId && !previous || (previous?.revision ?? 0) !== expectedRevision) throw new Error('订阅已变化，请读取当前修订');
@@ -82,7 +79,7 @@ export class EventSubscriptions {
       const decision = await this.codeDecision(rule.condition.code, rule.condition.semantic ?? '', safeEvent);
       if (!decision.match) return decision;
     }
-    return rule.condition.semantic ? this.semantic(owner, rule.condition.semantic, safeEvent, rule.workRefs?.goalId ? goalSummary(new Goals(this.store).get(owner, rule.workRefs.goalId)).join('\n') : undefined) : { match: true, reason: '来源与代码条件匹配' };
+    return rule.condition.semantic ? this.semantic(owner, rule.condition.semantic, safeEvent) : { match: true, reason: '来源与代码条件匹配' };
   }
   async routes(owner: string, pending: PendingEvent[]): Promise<EventRoute[]> {
     const routes: EventRoute[] = [];
@@ -97,8 +94,7 @@ export class EventSubscriptions {
           const start = Date.now();
           let result: Decision;
           let error: unknown;
-          const goal = rule.workRefs.goalId ? this.store.get<{ status: string }>('SELECT status FROM goals WHERE owner=? AND id=?', owner, rule.workRefs.goalId) : undefined;
-          try { result = goal && goal.status !== 'active' ? { match: false, reason: '目标已暂停或结束' } : { ...await this.evaluate(owner, rule, item.event) }; eventDecision.parse(result); }
+          try { result = { ...await this.evaluate(owner, rule, item.event) }; eventDecision.parse(result); }
           catch (failure) { error = failure; result = { match: false, reason: failure instanceof Error ? failure.message.slice(0,1000) : '过滤失败' }; }
           // Filtering may await a model while the user changes a subscription or resets PA.
           if (!this.store.conversation(rule.recipientConversationId) || rule.id !== 'default' && !this.list(owner).some(current => current.id === rule.id && current.revision === rule.revision)) continue;
@@ -114,11 +110,6 @@ export class EventSubscriptions {
       const rule = current.find(rule => rule.id === route.subscriptionId);
       if (route.subscriptionId === 'default' ? current.some(rule => rule.sourceRef === route.item.source) : !rule?.enabled || rule.revision !== route.revision) return false;
       if (!this.store.conversation(route.recipientConversationId)) return false;
-      const goal = this.store.get<{status: string}>('SELECT status FROM goals WHERE owner=? AND id=?', owner, route.workRefs.goalId ?? null);
-      if (goal && goal.status !== 'active') {
-        this.store.run("UPDATE event_decisions SET matched=0,reason='目标已暂停或结束' WHERE event_id=? AND subscription_id=? AND command_id IS NULL", route.item.id, route.subscriptionId);
-        return false;
-      }
       return true;
     });
   }

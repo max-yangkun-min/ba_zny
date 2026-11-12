@@ -34,7 +34,7 @@ export function prepareContextAttachments(attachments: ContextAttachment[] = [],
     const reduction = Math.ceil((size - 256 * 1024) / summaries.length);
     for (const item of summaries) {
       const details = item.id === 'pa:current-matters'
-        ? '完整目录用 query_work_records(kind="goals")，目标详情用 kind="goal" 和目标编号，在途工作用 kind="directory" 查询。'
+        ? '完整安排用 query_work_records(kind="schedules")，在途工作用 kind="directory" 查询。'
         : `完整界面操作用 query_work_records(kind="ui-events"${eventsThrough === undefined ? '' : `, before=${eventsThrough + 1}`}, limit=20) 查询；单条用 id，nextOffset 继续读取。`;
       item.content = contextSummary(item.content, details, Math.max(1024, Buffer.byteLength(item.content) - reduction));
     }

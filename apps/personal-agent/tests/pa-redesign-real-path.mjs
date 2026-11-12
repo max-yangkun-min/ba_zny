@@ -83,7 +83,7 @@ else if(scenario==='stop'){
  writeFileSync(join(output,'stop-evidence.json'),JSON.stringify({taskId:task.id,before,after,observedNoRetryMs:Date.now()-ended},null,2),{mode:0o600});console.log(JSON.stringify({stopped:task.id,observedNoRetryMs:Date.now()-ended}));
 }
 else if(scenario==='answer'){const state=await api.snapshot.query();const question=state.messages.find(message=>message.askUserQuestion?.status==='waiting');assert.ok(question);await api.answerQuestion.mutate({messageId:question.id,answer:{selections:{'0':[Number(args.answer??0)]},custom:{}}});console.log(JSON.stringify({answered:question.id,selection:Number(args.answer??0)}));}
-else if(scenario==='send')await settle(await send(readFileSync(args.input,'utf8'),{...(args.goal?{goalId:args.goal}:{}),...(args.reply?{replyTo:args.reply}:{})}));
+else if(scenario==='send')await settle(await send(readFileSync(args.input,'utf8'),{...(args.reply?{replyTo:args.reply}:{})}));
 else if(scenario==='snapshot')writeFileSync(join(output,'snapshot.json'),JSON.stringify(await api.snapshot.query(),null,2),{mode:0o600});
 else throw new Error(`未知场景 ${scenario}`);
 if(args.playwright){
