@@ -27,8 +27,11 @@ def _append_message(
 ) -> str:
     payload: dict[str, object] = {
         "kind": "message",
+        "timestamp": "2026-11-12T16:02:00Z",
         "message": {"role": role, "content": content},
     }
+    if role == "user":
+        payload.update(received_at="2026-11-12T23:59:58+08:00", time_zone="Asia/Shanghai")
     if tool_calls:
         payload["message"]["tool_calls"] = tool_calls  # type: ignore[index]
     if tool_call_id:
@@ -58,8 +61,8 @@ def test_context_builder_skips_failed_reasoning_only_message(tmp_path: Path) -> 
         {key: value for key, value in message.items() if key != "_entry_id"}
         for message in context
     ] == [
-        {"role": "user", "content": "开始处理"},
-        {"role": "user", "content": "请继续"},
+        {"role": "user", "content": "[2026-11-12T23:59:58+08:00]\n开始处理"},
+        {"role": "user", "content": "[2026-11-12T23:59:58+08:00]\n请继续"},
     ]
     assert all(isinstance(message.get("_entry_id"), str) for message in context)
 
@@ -88,11 +91,12 @@ def test_context_builder_keeps_empty_failed_tool_message(tmp_path: Path) -> None
                 "content": "",
                 "_error": True,
             },
+            "timestamp": "2026-11-12T16:02:00Z",
         }
     )
     context = ContextBuilder(store).build_llm_context()
     assert context[-1]["role"] == "tool"
-    assert context[-1]["content"] == ""
+    assert context[-1]["content"] == "[2026-11-12T16:02:00+00:00]"
     assert context[-1]["_error"] is True
 
 
@@ -124,7 +128,7 @@ def test_context_builder_keeps_canonical_context_entries_distinct(
     assert [message["content"] for message in messages] == [
         "context-one",
         "context-two",
-        "direct-user",
+        "[2026-11-12T23:59:58+08:00]\ndirect-user",
     ]
     assert [message["_entry_id"] for message in messages] == [
         *context_ids,
@@ -474,7 +478,7 @@ def test_context_builder_ignores_tool_ui_entries_in_llm_context(tmp_path: Path) 
 
     assert len(context) == 2
     assert [message["role"] for message in context] == ["assistant", "tool"]
-    assert context[1]["content"] == '{"message":"preview payload"}'
+    assert context[1]["content"] == '[2026-11-12T16:02:00+00:00]\n{"message":"preview payload"}'
 
 
 def test_persist_runtime_entry_chains_tool_ui_after_tool_message(
@@ -708,6 +712,7 @@ def test_context_builder_records_image_indices_for_synthetic_tool_result(
         {
             "kind": "tool_result",
             "loop_name": "root",
+            "timestamp": "2026-11-12T16:02:00Z",
             "data": {
                 "tool_call_id": "call-1",
                 "content": [
@@ -724,7 +729,9 @@ def test_context_builder_records_image_indices_for_synthetic_tool_result(
     context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
 
     assert context[1]["role"] == "tool"
-    assert context[1]["_image_part_indices"] == [1]
+    assert context[1]["content"][0] == {"type": "text", "text": "[2026-11-12T16:02:00+00:00]"}
+    assert context[1]["_image_part_indices"] == [2]
+    assert context[1]["content"][2]["type"] == "image_url"
 
 
 def test_load_skips_corrupted_jsonl_lines(tmp_path: Path) -> None:

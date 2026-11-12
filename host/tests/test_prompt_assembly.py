@@ -549,6 +549,7 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
             "agent-instructions-solution",
             "runtime-connected-computers",
             "runtime-connected-phones",
+                "runtime-browser-capability",
                 "chat-room",
             "external-channel",
             "scheduled-task",

@@ -181,46 +181,54 @@ func TestNonStreamExplicitConfigurationAndFallbackOverrides(t *testing.T) {
 }
 
 func TestNonStreamFallbackSharesTotalRetryBudget(t *testing.T) {
-	calls := 0
-	var observations []Attempt
-	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		calls++
-		switch calls {
-		case 1:
-			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, regularCompletion)
-		case 2:
-			w.WriteHeader(400)
-			fmt.Fprint(w, `{"error":{"message":"unsupported reasoning level; valid levels: medium"}}`)
-		default:
-			if body["stream"] != false || body["reasoning_effort"] != "medium" {
-				t.Errorf("retry policy=%v", body)
+	for _, outputField := range []string{"max_tokens", "max_completion_tokens"} {
+		t.Run(outputField, func(t *testing.T) {
+			outputBudget := 65536
+			calls := 0
+			var observations []Attempt
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				calls++
+				if body[outputField] != float64(outputBudget) {
+					t.Errorf("attempt %d lost output budget: %v", calls, body)
+				}
+				switch calls {
+				case 1:
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprint(w, regularCompletion)
+				case 2:
+					w.WriteHeader(400)
+					fmt.Fprint(w, `{"error":{"message":"unsupported reasoning level; valid levels: medium"}}`)
+				default:
+					if body["stream"] != false || body["reasoning_effort"] != "medium" {
+						t.Errorf("retry policy=%v", body)
+					}
+					if calls == 3 {
+						fmt.Fprint(w, `{"error":{"message":"rate limit reached"}}`)
+					} else {
+						w.WriteHeader(503)
+						fmt.Fprint(w, `{"error":{"message":"temporarily unavailable"}}`)
+					}
+				}
+			}))
+			defer endpoint.Close()
+			client := New()
+			client.Observe = func(_ context.Context, attempt Attempt) error {
+				observations = append(observations, attempt)
+				return nil
 			}
-			if calls == 3 {
-				fmt.Fprint(w, `{"error":{"message":"rate limit reached"}}`)
-			} else {
-				w.WriteHeader(503)
-				fmt.Fprint(w, `{"error":{"message":"temporarily unavailable"}}`)
+			ctx := WithCallIdentity(context.Background(), CallIdentity{SessionID: "s"})
+			_, err := client.Complete(ctx, Request{URL: endpoint.URL, Model: "m", MaxTokens: &outputBudget, MaxTokensField: outputField, ThinkingParams: map[string]any{"reasoning_effort": "high"}, ReasoningFallbacks: []ReasoningFallback{{Value: "medium", ThinkingParams: map[string]any{"reasoning_effort": "medium"}}}}, nil)
+			if err == nil || calls != 4 || len(observations) != 4 {
+				t.Fatalf("calls=%d observations=%d err=%v", calls, len(observations), err)
 			}
-		}
-	}))
-	defer endpoint.Close()
-	client := New()
-	client.Observe = func(_ context.Context, attempt Attempt) error {
-		observations = append(observations, attempt)
-		return nil
-	}
-	ctx := WithCallIdentity(context.Background(), CallIdentity{SessionID: "s"})
-	_, err := client.Complete(ctx, Request{URL: endpoint.URL, Model: "m", ThinkingParams: map[string]any{"reasoning_effort": "high"}, ReasoningFallbacks: []ReasoningFallback{{Value: "medium", ThinkingParams: map[string]any{"reasoning_effort": "medium"}}}}, nil)
-	if err == nil || calls != 4 || len(observations) != 4 {
-		t.Fatalf("calls=%d observations=%d err=%v", calls, len(observations), err)
-	}
-	for index, attempt := range observations {
-		if attempt.DecisionTrace["provider_attempt"] != index+1 {
-			t.Fatalf("attempt=%+v", attempt)
-		}
+			for index, attempt := range observations {
+				if attempt.DecisionTrace["provider_attempt"] != index+1 {
+					t.Fatalf("attempt=%+v", attempt)
+				}
+			}
+		})
 	}
 }
 

@@ -878,6 +878,9 @@ def test_runner_reasoning_candidates_match_python_request_builder(dialect, level
                 if key not in {"model", "messages", "stream", "stream_options"}}
     expected.update(options.get("extra_body", {}))
     policy = internal_runner._runner_provider(profile)
+    output_field = policy["max_tokens_field"]
+    assert output_field in {"max_tokens", "max_completion_tokens"}
+    assert expected.pop(output_field) == policy["max_tokens"] == profile.max_tokens
     candidate = next(item for item in policy["reasoning_fallbacks"] if item["value"] == chosen)
     assert candidate["thinking_params"] == expected
     if mapping:
