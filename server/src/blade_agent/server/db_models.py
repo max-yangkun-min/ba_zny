@@ -484,3 +484,24 @@ class ScheduledTaskRunRow(Base):
     error = sa.Column(sa.Text, nullable=True)
     triggered_at = sa.Column(sa.Text, nullable=False)
     finished_at = sa.Column(sa.Text, nullable=True)
+
+
+class FallbackEmailIdentityRow(Base):
+    """Go-owned stable platform sender identity."""
+
+    __tablename__ = "fallback_email_identity"
+    owner_id = sa.Column(sa.Text, primary_key=True)
+    address = sa.Column(sa.Text, nullable=False, unique=True)
+
+
+class FallbackEmailDeliveryRow(Base):
+    """Go owns encrypted frozen payloads and idempotent provider receipts."""
+
+    __tablename__ = "fallback_email_delivery"
+    owner_id = sa.Column(sa.Text, primary_key=True)
+    request_id = sa.Column(sa.Text, primary_key=True)
+    digest = sa.Column(sa.Text, nullable=False)
+    payload = sa.Column(sa.Text, nullable=False)
+    created_at = sa.Column(sa.BigInteger, nullable=False)
+    provider_id = sa.Column(sa.Text)
+    status = sa.Column(sa.Text, nullable=False)

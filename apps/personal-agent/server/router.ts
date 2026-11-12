@@ -322,20 +322,13 @@ export function createRouter(engine: Engine) {
         throw new TRPCError({ code: 'BAD_GATEWAY', message: '暂时无法读取连接器，请稍后刷新重试。' });
       }
     }),
-    email: t.router({
-      identity: authenticated.query(async ({ ctx }) => ({ ...await engine.email.identity(ctx.owner), enabled: engine.email.configuration().enabled })),
-      settings: administrator.query(() => engine.email.configuration()),
-      configure: administrator.input(z.object({ enabled: z.boolean(), apiKey: z.string().trim().min(1).max(1024).optional() }).strict()).mutation(({ input }) => {
-        try { return engine.email.configure(input.enabled, input.apiKey); }
-        catch { throw new TRPCError({ code: 'BAD_REQUEST', message: '配置未保存，启用邮件发送前请填写服务密钥' }); }
-      }),
-    }),
     uiPreferences: authenticated.query(({ ctx }) => ({ developerMode: engine.store.userPreferences(ctx.owner).developerMode === true })),
     setDeveloperMode: authenticated.input(z.object({ enabled: z.boolean() }).strict()).mutation(({ ctx, input }) => {
       engine.store.saveUserPreferences(ctx.owner, { developerMode: input.enabled });
       engine.store.event(ctx.owner, 'preferences');
       return { developerMode: input.enabled };
     }),
+
     attention: t.router({
       preferences: authenticated.query(({ ctx }) => engine.attention.preferences(ctx.owner)),
       save: authenticated.input(attentionPreferences).mutation(({ ctx, input }) => engine.attention.save(ctx.owner, input)),

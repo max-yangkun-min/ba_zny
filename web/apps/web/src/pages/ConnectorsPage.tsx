@@ -1,4 +1,4 @@
-import { useBladeClient } from "@/agent"
+import { useBladeClient, useAuthStore } from "@/agent"
 import type { AccountConnector } from "@blade-hq/agent-client/internal"
 import { AccountConnectors } from "@blade-hq/agent-react/internal"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@blade-hq/ui/composites/dropdown-menu"
@@ -12,6 +12,7 @@ const inputClass = "w-full rounded-lg border border-border bg-background px-3 py
 const buttonClass = "inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
 
 export function ConnectorsPage() {
+ const isAdmin = useAuthStore(state => Boolean(state.user?.is_admin))
   const client = useBladeClient()
   const [, navigate] = useLocation()
   const [query, setQuery] = useState("")
@@ -44,6 +45,7 @@ export function ConnectorsPage() {
       </header>
       {error ? <p role="alert" className="mt-4 text-sm text-destructive">{error}</p> : null}
       <div className="my-6 flex items-center gap-3"><label className="flex max-w-md flex-1 items-center gap-2 rounded-lg border border-border px-3 py-2 text-muted-foreground"><Search size={16} /><input aria-label="搜索连接器" placeholder="搜索连接器" value={query} onChange={(event) => setQuery(event.target.value)} className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none" /></label><button type="button" aria-label="刷新连接器" title="刷新连接器" onClick={() => setRevision((value) => value + 1)} className="rounded-lg border border-border p-2 text-muted-foreground hover:bg-accent"><RefreshCw size={16} /></button></div>
+      {isAdmin ? <FallbackEmailSettings onSaved={() => setRevision(value => value + 1)} /> : null}
       <AccountConnectors key={revision} client={client} query={query} catalog manage onEdit={setDialog} />
     </div>
     {dialog ? <ConnectorDialog connector={dialog === "new" ? null : dialog} onClose={() => setDialog(null)} onSaved={() => { setDialog(null); setRevision((value) => value + 1) }} onConversation={(connector) => { setDialog(null); void startConversation(connector) }} /> : null}
@@ -89,4 +91,44 @@ function ConnectorDialog({ connector, onClose, onSaved, onConversation }: { conn
       <div className="flex justify-end gap-3"><button type="button" disabled={busy} onClick={onClose} className="rounded-lg border border-border px-4 py-2 text-sm">取消</button><button type="submit" disabled={busy || loading || !name.trim()} className={buttonClass}>{busy ? "正在验证并保存…" : "保存连接器"}</button></div>
     </form>
   </dialog>
+}
+
+type FallbackEmailConfig = { enabled: boolean; key_configured: boolean }
+
+function FallbackEmailSettings({ onSaved }: { onSaved: () => void }) {
+  const client = useBladeClient()
+  const [config, setConfig] = useState<FallbackEmailConfig | null>(null)
+  const [key, setKey] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  useEffect(() => {
+    let active = true
+    void client.json<FallbackEmailConfig>("GET", "/api/admin/fallback-email")
+      .then(value => { if (active) setConfig(value) })
+      .catch(() => { if (active) setError("平台邮箱设置暂不可用") })
+    return () => { active = false }
+  }, [client])
+  return <details className="mb-6 rounded-lg border border-border p-4">
+    <summary className="cursor-pointer text-sm font-medium">平台邮箱 · 管理员设置</summary>
+    <p className="my-3 text-sm text-muted-foreground">没有可用本人邮箱时，用户可连接平台邮箱发信。关闭后不会在连接器列表中展示。</p>
+    {config ? <form className="space-y-3" onSubmit={async event => {
+      event.preventDefault()
+      setBusy(true)
+      setError("")
+      try {
+        const value = await client.json<FallbackEmailConfig>("PUT", "/api/admin/fallback-email", {
+          enabled: config.enabled, ...(key.trim() ? { api_key: key.trim() } : {}),
+        })
+        setConfig(value)
+        setKey("")
+        onSaved()
+      } catch { setError("保存失败，请检查服务密钥后重试") }
+      finally { setBusy(false) }
+    }}>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={config.enabled} disabled={busy} onChange={event => setConfig({ ...config, enabled: event.target.checked })} />启用平台邮箱</label>
+      <label className="block text-sm">邮件服务密钥<input type="password" autoComplete="new-password" value={key} disabled={busy} placeholder={config.key_configured ? "已配置，留空保留" : "填写 Resend 服务密钥"} onChange={event => setKey(event.target.value)} className={inputClass} /></label>
+      <button type="submit" disabled={busy} className={buttonClass}>{busy ? "正在保存…" : "保存"}</button>
+    </form> : <output className="text-sm">正在读取…</output>}
+    {error ? <p role="alert" className="mt-3 text-sm text-destructive">{error}</p> : null}
+  </details>
 }

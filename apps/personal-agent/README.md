@@ -116,3 +116,5 @@ Windows 客户端在后台或收起到托盘时，收到新的助手消息会闪
 变化读取不销毁日志。下一批的下界只来自同用户/会话、已由实际消费回执或工具调用绑定 execution_id 的执行账本；未消费取消、ACK 和投递未知不推进，已消费后失败/中断仍推进。完整记录继续用 `query_work_records(kind="ui-events")` 查询。源码迁移未增加历史请求兼容分支。
 
 隔离整体验收：`uv run pytest -q -s -n 0 --run-process --block-external-network tests/test_pa_wait_real_path.py::test_pa_environment_batch_real_path`。该用例使用真实 PA SQLite、SDK、Go runner、可靠队列/历史和 PA 工具 RPC；模型与沙盒准备为固定 fixture。它核对 Mod 变更无执行、回执丢失重试冻结、指定 request/execution 的持久终态、原生问题恢复与下一输入，并非线上模型/沙盒验收。
+
+平台邮箱由 BA 连接器统一管理，PA 不再创建或读取旧邮件配置、身份和投递表。升级不自动迁移旧地址或回执，既有数据库中的旧表保留原样；新 BA 发件身份与旧 PA 身份不连续。旧 uncertain 记录不能通过换 requestId 在新身份下重发，应先人工核对服务商结果，避免重复发送。

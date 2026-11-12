@@ -141,6 +141,7 @@ var routes = []route{
 	{path: "/socket.io", acceptTrailingSlash: true, methods: []string{http.MethodGet, http.MethodPost, http.MethodOptions}, templateOwned: true},
 	{path: "/api/plugins/catalog", methods: []string{http.MethodGet}},
 	{path: connectorPackageValidationPath, methods: []string{http.MethodPost}},
+	{path: fallbackEmailConfigPath, methods: []string{http.MethodGet, http.MethodPut}},
 	{path: connectorListPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: feishuBotsPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: feishuBotPath, methods: []string{http.MethodGet}},
@@ -906,7 +907,15 @@ func Run(args []string) error {
 	pluginStore.BuiltinKnowledgeRoot = knowledgeRoot
 	pluginConfigHTTP.builtinKnowledgeRoot = knowledgeRoot
 	pluginStore.BuiltinKnowledgeDigest = hex.EncodeToString(knowledgeDigest[:])
-	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, builtinKnowledgeConnector(runnerQuery, appToolConnector(appTools, hostGateway.connector(pluginConnector(runnerQuery)))))
+	emailService := &pluginconfig.EmailService{Store: pluginConfigStore}
+	pluginStore.FallbackEmail = emailService
+	var emailRead func(context.Context, sessionmcp.Identity, string) ([]byte, error)
+	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, fallbackEmailConnector(emailService, func(ctx context.Context, id sessionmcp.Identity, path string) ([]byte, error) {
+		if emailRead == nil {
+			return nil, errors.New("文件服务尚未就绪")
+		}
+		return emailRead(ctx, id, path)
+	}, builtinKnowledgeConnector(runnerQuery, appToolConnector(appTools, hostGateway.connector(pluginConnector(runnerQuery))))))
 	managedBrokers := map[string]*managedconnectors.Broker{}
 	pluginStore.ManagedConnectors = map[string]sessionmcp.ManagedConnector{}
 	swClient := managedconnectors.NewSuperWorkClient(os.Getenv("BLADE_SERVICE_SUPERWORK_URL"))
@@ -918,7 +927,7 @@ func Run(args []string) error {
 		managedBrokers[d.Name] = broker
 		pluginStore.ManagedConnectors[d.Name] = sessionmcp.ManagedConnector{Admission: managedConnectorAdmission(broker), CheckTool: broker.CheckTool, Rules: managedConnectorRules(broker)}
 	}
-	connectorHTTP := &connectorHandler{config: pluginConfigHTTP, store: pluginStore, dispatcher: pluginDispatcher, managed: managedBrokers, cookieName: oauthConfig.Cookie.CookieName(), resolvePAT: userPATResolver(oauthEndpoint)}
+	connectorHTTP := &connectorHandler{email: emailService, config: pluginConfigHTTP, store: pluginStore, dispatcher: pluginDispatcher, managed: managedBrokers, cookieName: oauthConfig.Cookie.CookieName(), resolvePAT: userPATResolver(oauthEndpoint)}
 	defer pluginDispatcher.Close()
 	pluginHTTP := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Identity: consoleAuth, Notify: hostGateway.notify}
 	pluginInternal := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Notify: hostGateway.notify}
@@ -1113,6 +1122,7 @@ func Run(args []string) error {
 	}
 	workspaceRead := NewWorkspaceFileHandlers(workspaceOptions)
 	workspaceWrite := NewWorkspaceWriteHandlers(workspaceOptions)
+	emailRead = fallbackEmailAttachmentReader(workspaceRead)
 	fileOrigin := pluginFileOrigin("/etc/blade/endpoints.json")
 	pluginFiles := &pluginFileService{Origin: fileOrigin, ManagedBrokers: managedBrokers, ManagedIdentity: pluginConfigHTTP.identityForUser, Resolve: func(ctx context.Context, id string) (*workspace.PinnedRoot, error) {
 		mapped, err := workspaceOptions.SessionWorkspace(ctx, id)
@@ -1227,7 +1237,7 @@ func Run(args []string) error {
 			activeRoutes[i].handler = auth.RequireOwnedSession(authClient, database, browserHandler)
 		case browserPath + "stream":
 			activeRoutes[i].handler = auth.RequireOwnedSessionWithQueryToken(authClient, database, browserHandler)
-		case feishuBotsPath, feishuBotPath, feishuBotActionsPath, feishuBotSubscriptionPath, feishuBotDisconnectPath, feishuBotOperationPath, feishuBotFilesPath, feishuBotFilePath, connectorRulesPath, connectorGuidePath, connectorPushSettingsPath, connectorFilesPath, connectorFilePath, connectorAuthorizationPath, connectorDiagnosticsPath, connectorPackageValidationPath, connectorListPath, connectorItemPath, connectorConnectionPath, connectorVerifyPath, connectorActivationPath:
+		case fallbackEmailConfigPath, feishuBotsPath, feishuBotPath, feishuBotActionsPath, feishuBotSubscriptionPath, feishuBotDisconnectPath, feishuBotOperationPath, feishuBotFilesPath, feishuBotFilePath, connectorRulesPath, connectorGuidePath, connectorPushSettingsPath, connectorFilesPath, connectorFilePath, connectorAuthorizationPath, connectorDiagnosticsPath, connectorPackageValidationPath, connectorListPath, connectorItemPath, connectorConnectionPath, connectorVerifyPath, connectorActivationPath:
 			activeRoutes[i].handler = connectorHTTP
 		case "/api/sandbox/execute":
 			activeRoutes[i].handler = auth.RequireAuthenticated(authClient, SandboxExecuteHandler(func(ctx context.Context, user string) (string, error) {

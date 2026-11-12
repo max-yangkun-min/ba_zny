@@ -27,6 +27,7 @@ const connectorConnectionPath = "/api/connectors/{name}/connection"
 const connectorVerifyPath = "/api/connectors/{name}/connection:verify"
 
 type connectorHandler struct {
+	email          *pluginconfig.EmailService
 	cookieName     string
 	resolvePAT     func(context.Context, string, string) (string, error)
 	managed        map[string]*managedconnectors.Broker
@@ -76,6 +77,10 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
 	defer cancel()
 	r = r.WithContext(ctx)
+	if r.URL.Path == fallbackEmailConfigPath {
+		h.emailConfiguration(w, r, user, claims)
+		return
+	}
 	if r.URL.Path == feishuBotsPath || strings.HasPrefix(r.URL.Path, feishuBotsPath+"/") {
 		subject := ""
 		if claims != nil {
@@ -347,6 +352,9 @@ func (h *connectorHandler) list(w http.ResponseWriter, r *http.Request, id plugi
 	items := []map[string]any{}
 	sort.Slice(catalog, func(i, j int) bool { return catalog[i].Name < catalog[j].Name })
 	for _, item := range catalog {
+		if item.Name == pluginconfig.FallbackEmailName && (h.email == nil || !h.email.Available(r.Context())) {
+			continue
+		}
 		if item.Package == nil {
 			continue
 		}
@@ -383,6 +391,9 @@ func (h *connectorHandler) list(w http.ResponseWriter, r *http.Request, id plugi
 		}
 	}
 	for name := range candidates {
+		if name == pluginconfig.FallbackEmailName && (h.email == nil || !h.email.Available(r.Context())) {
+			continue
+		}
 		if !known[name] && sessionmcp.ValidConnectorName(name) {
 			source := "personal"
 			if strings.HasPrefix(name, "connector.builtin.") {

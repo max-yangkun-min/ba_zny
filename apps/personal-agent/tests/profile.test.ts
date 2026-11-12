@@ -9,7 +9,6 @@ import type { BladeClient } from '@blade-hq/agent-client';
 import { Store } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 import { registerAuth } from '../server/auth.js';
-import { EmailService } from '../server/email.js';
 import { testConfig, TEST_BA_URL } from './support.js';
 
 async function setup() {
@@ -72,40 +71,6 @@ test('资料请求等待期间更新的凭证不会被旧值覆盖', async () =>
     await refresh;
     assert.equal(s.store.token('alice'), 'rotated-token');
     assert.equal(s.store.profile('alice').name, '刘扬');
-  } finally { await s.close(); }
-});
-
-test('后台新邮件和身份查询主动刷新名称；未知投递重试冻结 From、邮箱地址与幂等键', async () => {
-  const s = await setup();
-  try {
-    let lost = false;
-    const requests: RequestInit[] = [];
-    const mail = new EmailService(s.store, (async (_url, options) => {
-      requests.push(options!);
-      if (lost) throw new Error('response lost');
-      return Response.json({ id: 'sent' });
-    }) as typeof fetch, Date.now, owner => s.engine.profiles.refresh(owner));
-    mail.configure(true, 'test-key');
-    const input = { requestId: 'first', to: ['test@example.com'], subject: '测试', body: '正文' };
-    await mail.send('alice', input, async () => [], () => {});
-    const address = (await mail.identity('alice')).address;
-    assert.equal(JSON.parse(String(requests[0].body)).from, `"刘扬的助手" <${address}>`);
-    lost = true;
-    await assert.rejects(mail.send('alice', { ...input, requestId: 'retry' }, async () => [], () => {}));
-    const frozen = requests.at(-1)!; const before = s.calls();
-    s.name('新姓名'); lost = false;
-    await mail.send('alice', { ...input, requestId: 'retry' }, async () => [], () => {});
-    assert.deepEqual(requests.at(-1), frozen);
-    assert.equal(s.calls(), before);
-    assert.deepEqual(await mail.identity('alice'), { address, name: '新姓名的助手' });
-    let cancelled = false; let resolved!: (identity: unknown) => void;
-    s.engine.blade.client = () => ({ auth: { getMe: () => new Promise(done => { resolved = done; }) } }) as unknown as BladeClient;
-    const sending = mail.send('alice', { ...input, requestId: 'cancelled' }, async () => [], () => { if (cancelled) throw new Error('cancelled'); });
-    await Promise.resolve();
-    cancelled = true;
-    resolved({ id: 'alice', display_name: '新姓名' });
-    await assert.rejects(sending, /cancelled/);
-    assert.equal(s.store.get('SELECT * FROM email_deliveries WHERE request_id=?', 'cancelled'), undefined);
   } finally { await s.close(); }
 });
 

@@ -68,7 +68,7 @@ func (c *ConnectorDefinition) validate(servers map[string]ServerDefinition) erro
 		server, ok := servers[ref.Server]
 		// 托管 HTTP 仅由内置注册表准入，地址和 PAT 由部署绑定提供。
 		managedHTTP := c.Authorization != nil && (c.Authorization.Type == "device" || c.Authorization.Type == "managed") && server.Type == "streamable-http"
-		if !ok || (server.Type != "stdio" && !managedHTTP) {
+		if !ok || (server.Type != "stdio" && server.Type != "builtin" && !managedHTTP) {
 			return errors.New("连接器工具必须引用包内有效的 stdio 服务")
 		}
 		seen[ref] = true

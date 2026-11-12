@@ -33,6 +33,7 @@ type ConfigProvider interface {
 }
 type packageKey struct{ Root, Digest, Plugin string }
 type Store struct {
+	FallbackEmail          *pluginconfig.EmailService
 	BuiltinKnowledgeRoot   string
 	BuiltinKnowledgeDigest string
 
@@ -120,6 +121,9 @@ func (s *Store) List(ctx context.Context, id Identity) ([]Entry, error) {
 	}
 	entries := []Entry{}
 	for _, plugin := range selected {
+		if plugin == pluginconfig.FallbackEmailName && (s.FallbackEmail == nil || !s.FallbackEmail.Available(ctx)) {
+			continue
+		}
 		if IsLocalConnector(plugin) && id.SessionID != "user:"+id.UserID {
 			continue // Chat connector visibility follows account connection state.
 		}
@@ -335,6 +339,24 @@ func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org stri
 
 // Catalog scans reuse an already verified snapshot and their shared IO budget.
 func (s *Store) pluginSourcesFromPackage(ctx context.Context, id Identity, plugin, org string, purpose Purpose, root, digest string, pkg *Package) ([]Admission, error) {
+	if plugin == pluginconfig.FallbackEmailName {
+		if s.FallbackEmail == nil || !s.FallbackEmail.Available(ctx) {
+			return nil, domainError("平台邮箱未启用")
+		}
+		connection, e := s.Connections.ReadConnection(ctx, pluginconfig.Identity{OrgID: org, UserID: id.UserID}, plugin)
+		if e != nil {
+			return nil, e
+		}
+		status := "未登录"
+		if connection.Status == "connected" && s.Local.ConnectionMatches(id.UserID, plugin, connection.Digest, pkg) {
+			status = "可用"
+		}
+		a := Admission{ID: "plugin:" + plugin + "/mail", Plugin: plugin, Server: "mail", Transport: "builtin", CredentialRevision: "0", Status: status, Digest: digest, PackageRoot: root, Description: pkg.Description, DisplayName: pkg.DisplayName, Connector: pkg.Connector, Guide: pkg.Guide, IncludeTools: pkg.Connector.tools("mail", purpose), ConnectionDigest: connection.Digest, ConnectionRevision: connection.Revision}
+		if e := s.applyConnectorRules(ctx, id, org, &a, pkg, purpose); e != nil {
+			return nil, e
+		}
+		return []Admission{a}, nil
+	}
 	var err error
 	catalog := purpose == CatalogPurpose
 	if s.Config == nil && !catalog {

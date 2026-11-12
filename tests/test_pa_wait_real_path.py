@@ -42,6 +42,10 @@ async def test_pa_reset_real_path(tmp_path, replay_public_binary):  # noqa: F811
     await run_pa_path(tmp_path, replay_public_binary, 'pa-reset-real-path.ts', extra_sessions=('pa-reset02',))
 
 
+async def test_pa_email_real_path(tmp_path, replay_public_binary):  # noqa: F811
+    await run_pa_path(tmp_path, replay_public_binary, 'pa-email-real-path.ts', extra_sessions=('web-mail01',))
+
+
 async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extra_sessions=()):
     root = Path(__file__).parents[1]
     manager = SessionManager(tmp_path / 'workspace')

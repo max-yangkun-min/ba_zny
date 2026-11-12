@@ -1,0 +1,63 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "fallback-email",
+  "version": "1.0.0",
+  "description": "以平台生成的助手地址发送邮件并查询投递回执。本人邮箱不可用时使用；该地址暂不接收回复。",
+  "extensions": {
+    "cn.com.bladeai.agent": {
+      "display_name": "平台邮箱",
+      "connector": {
+        "lifecycle": {
+          "connect": {
+            "server": "mail",
+            "tool": "connection_connect"
+          },
+          "verify": {
+            "server": "mail",
+            "tool": "connection_verify"
+          },
+          "disconnect": {
+            "server": "mail",
+            "tool": "connection_disconnect"
+          }
+        },
+        "operations": [
+          {
+            "server": "mail",
+            "tool": "get_email_identity"
+          },
+          {
+            "server": "mail",
+            "tool": "send_email"
+          },
+          {
+            "server": "mail",
+            "tool": "get_email_delivery"
+          }
+        ],
+        "guide": "CONNECTOR.md",
+        "rules": [
+          {
+            "id": "read",
+            "label": "查看发件身份和回执",
+            "description": "查询当前用户的发件地址与投递状态",
+            "default": "allow",
+            "tools": [
+              "get_email_identity",
+              "get_email_delivery"
+            ]
+          },
+          {
+            "id": "send",
+            "label": "发送邮件",
+            "description": "按用户授权发送正文和附件",
+            "default": "ask",
+            "tools": [
+              "send_email"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

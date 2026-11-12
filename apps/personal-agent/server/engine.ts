@@ -22,7 +22,6 @@ import type { Config } from './config.js';
 import { NaiveDelegation, type DelegationPort } from './delegation.js';
 import { ModelSettingsService } from './model-settings.js';
 import { ProfileService } from './profile.js';
-import { EmailService } from './email.js';
 import { QuestionBridge } from './questions.js';
 import { FeishuBots } from './feishu-bots.js';
 import { currentFeishuSource } from './feishu-source.js';
@@ -47,7 +46,6 @@ export class Engine {
   readonly blade: BladeRuntime;
   readonly delegation: DelegationPort;
   readonly modelSettings: ModelSettingsService;
-  readonly email: EmailService;
   readonly profiles: ProfileService;
   private activities = new Map<string, AssistantActivity>();
   // Bridge accepted main input to its first authoritative execution snapshot.
@@ -132,7 +130,6 @@ export class Engine {
     this.feishuBots = new FeishuBots(this);
     this.modelSettings = new ModelSettingsService(store, this.blade);
     this.profiles = new ProfileService(store, this.blade);
-    this.email = new EmailService(store, fetch, Date.now, owner => this.profiles.refresh(owner));
     this.delegation = new NaiveDelegation(store, () => this.wake());
     this.schedules = new Schedules(store, (owner,script,cwd) => this.blade.client(owner).sandbox.execute({ script,cwd }), this.delegation);
   }

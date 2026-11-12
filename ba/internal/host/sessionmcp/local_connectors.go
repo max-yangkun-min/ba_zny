@@ -421,6 +421,11 @@ func loadConnectorPackage(root, slug, source string) (*Package, error) {
 	if pkg.Connector == nil {
 		return nil, domainError("连接器包缺少连接声明")
 	}
+	for _, server := range pkg.Servers {
+		if server.Type == "builtin" && (source != "builtin" || slug != "fallback-email") {
+			return nil, domainError("此连接器不能使用平台内部服务")
+		}
+	}
 	if auth := pkg.Connector.Authorization; auth != nil && (auth.Type == "device" || auth.Type == "managed") {
 		d, ok := managedconnectors.Lookup("connector." + source + "." + slug)
 		if source != "builtin" || !ok || auth.Type != d.Authorization {

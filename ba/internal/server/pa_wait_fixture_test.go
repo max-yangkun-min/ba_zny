@@ -31,8 +31,12 @@ func paWaitSpec(spec *serverapi.RunSpec, lookup serverapi.Lookup) {
 	spec.ContextAttachments = input.Attachments
 	spec.MaxTurns = 5
 	spec.ToolNames = map[string]string{"AskUserQuestion": "builtin:AskUserQuestion", "send_user_message": "pa:send_user_message"}
+	paEmailSpec(spec, lookup)
 }
 func paWaitModel(ctx context.Context, req llm.Request) llm.Message {
+	if message, ok := paEmailModel(ctx, req); ok {
+		return message
+	}
 	raw, _ := json.Marshal(req.Messages)
 	var messages []struct {
 		Role    string `json:"role"`
@@ -98,11 +102,13 @@ func configurePAWait(t *testing.T, ctx context.Context, db *sql.DB, workspace st
 	}
 	mux.HandleFunc("GET /api/sessions/{session_id}/messages", historyHandler.Messages)
 	mux.HandleFunc("GET /api/sessions/{session_id}/runs/{run_id}", historyHandler.RunResult)
-	dispatcher := sessionmcp.NewDispatcher(&sessionmcp.Store{DB: db, Workspace: workspace}, appToolConnector(gateway, sessionmcp.HTTPConnector))
+	store := &sessionmcp.Store{DB: db, Workspace: workspace}
+	dispatcher := sessionmcp.NewDispatcher(store, paEmailConnector(workspace, appToolConnector(gateway, sessionmcp.HTTPConnector), store))
 	t.Cleanup(func() { dispatcher.Close() })
 	engine.NewTools = func(_ context.Context, spec serverapi.RunSpec, _ serverapi.Credential, _ map[string]string) (loop.Tool, error) {
 		return paWaitTools{dispatcher: dispatcher, sid: spec.SessionID}, nil
 	}
+	engine.NewTools = configurePAEmail(t, ctx, db, workspace, mux, store, dispatcher, engine.NewTools)
 	return gateway
 }
 

@@ -189,6 +189,14 @@ func loadPackage(path, expected string, connector bool) (*Package, error) {
 		var input any
 		_ = json.Unmarshal(raw, &input)
 		var server ServerDefinition
+		// Native servers are admitted only for an explicitly registered built-in
+		// package below; user packages cannot select arbitrary server code.
+		var native ServerDefinition
+		_ = json.Unmarshal(raw, &native)
+		if connector && expected == "fallback-email" && name == "mail" && native.Type == "builtin" && native.URL == "" && native.Command == "" {
+			out.Servers[name] = ServerDefinition{Type: "builtin"}
+			continue
+		}
 		if name == "" || len(name) > 128 || strings.ContainsAny(name, "/:\\") || validator.Validate(input) != nil || json.Unmarshal(raw, &server) != nil {
 			out.Errors[name] = "MCP 服务配置无效"
 			continue

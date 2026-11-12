@@ -323,36 +323,6 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       engine.store.event(conversation.owner); return { messageId: messageIds[0], messageIds };
     };
   }, context.requestId ?? context.executionId)));
-  registerTool('get_email_identity', {
-    description: '查看当前用户长期助手的固定发件地址与邮件服务是否启用。地址暂不接收回复。发件身份由 PA 维护，不接受自定义 From。', inputSchema: {},
-  }, () => result(async () => ({ ...await engine.email.identity(conversation.owner), enabled: engine.email.configuration().enabled })));
-  registerTool('send_email', {
-    description: '通过用户的固定助手身份发送邮件。发送前阅读 email Skill：用户明确要求或已授权该类发送才执行，其余先准备草稿并取得确认；任务会话通过 submit_result 交回待确认事项，由主会话询问并追加用户已同意的范围后再发送。支持正文与附件，平台自动追加邮件声明。accepted 只表示服务商接受；用 get_email_delivery 查询投递。网络不确定时必须保留 requestId 和参数，不能新建 ID 重发。',
-    inputSchema: { requestId, to: z.array(z.email()).min(1).max(10), subject: z.string().trim().min(1).max(500).regex(/^[^\r\n]+$/),
-      body: z.string().min(1).max(64000), html: z.string().min(1).max(128000).optional(), attachments: z.array(attachment).max(10).default([]) },
-  }, (input, signal, current) => result(() => engine.email.send(conversation.owner, input, async () => {
-    const files = [];
-    let total = 0;
-    for (const file of input.attachments) {
-      let bytes: Buffer;
-      if (file.fileId) {
-        const owned = engine.store.file(conversation.owner, file.fileId);
-        if (!owned) throw new Error('附件不存在或不属于当前用户');
-        bytes = await engine.store.fileBytes(owned.id);
-      } else {
-        bytes = file.path ? await engine.blade.file(current, file.path, signal) : Buffer.from(file.content!, 'utf8');
-      }
-      guard(signal);
-      total += bytes.length;
-      if (total > 20 * 1024 * 1024) throw new Error('邮件附件合计不能超过 20 MB');
-      files.push({ filename: basename(file.name).replaceAll('\0', '_').replace(/[\r\n]/g, '_'), content: bytes.toString('base64'), content_type: file.mime ?? mimeFor(file.name) });
-    }
-    return files;
-  }, () => guard(signal))));
-  registerTool('get_email_delivery', {
-    description: '查询当前用户发送邮件的服务商状态。delivered 表示收件服务器接受，不能宣称用户已读；uncertain 不能当成发送成功；rejected 表示明确未发送，可修正配置后使用原 requestId 重试。',
-    inputSchema: { requestId },
-  }, input => result(() => engine.email.delivery(conversation.owner, input.requestId)));
   registerTool('schedule_wait', {
     description: '保存稍后继续的时间和要求，返回持久安排。等外部事件时 dueAt=null 并将返回的安排 id 关联订阅 workRefs.waitId。长等待在保存后结束本轮，worker 用 submit_result 交回当前结果；到期沿原工作继续，服务重启仍有效。',
     inputSchema: { requestId, title: z.string().min(1).max(200), dueAt: z.iso.datetime().nullable(), continuation: z.string().min(1).max(64000) },
@@ -523,7 +493,6 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
 }
 
 const CONNECTOR_TOOLS = ['list_connectors', 'request_connector_connection'] as const;
-const EMAIL_TOOLS = ['get_email_identity', 'send_email', 'get_email_delivery'] as const;
 const PUSH_TOOLS = ['list_push_endpoints', 'create_push_endpoint', 'set_push_frequency'] as const;
 // No tool rotates, disables or deletes an address: each of those invalidates a
 // URL an external system is already calling, so those live only in the settings
@@ -532,4 +501,4 @@ const MOD_TOOLS = ['mod_capabilities', 'mod_organizations','mod_publish','mod_in
 const MANAGED_MOD_TOOLS = ['mod_list', 'mod_restore', 'mod_archive'] as const;
 export const ASSISTANT_TOOLS = ['send_user_message', 'read_feishu_source_messages', ...CONNECTOR_TOOLS] as const;
 export const MAIN_TOOLS = [ 'record_activity', 'record_reflection', 'subscription_list', 'subscription_save', 'subscription_samples', 'memory_read', 'memory_replace', ...MANAGED_MOD_TOOLS, 'query_work_records', 'schedule_check', 'send_user_message', ...CONNECTOR_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_wait', 'schedule_create', 'schedule_update', 'complete_connector_guide', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
-export const WORKER_TOOLS = [...MOD_TOOLS, 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'schedule_check', 'schedule_create', 'schedule_wait', 'schedule_stop'] as const;
+export const WORKER_TOOLS = [...MOD_TOOLS, 'send_user_message', ...CONNECTOR_TOOLS, 'schedule_check', 'schedule_create', 'schedule_wait', 'schedule_stop'] as const;
