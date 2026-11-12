@@ -129,13 +129,19 @@ def _fake_runtime_env(tmp_path: Path) -> tuple[dict[str, str], Path]:
     frontend_dist = tmp_path / "frontend dist"
     frontend_dist.mkdir()
     (frontend_dist / "index.html").write_text("app", encoding="utf-8")
+    # 入口脚本现在要求静态目录存在（Swagger UI 由 nginx 直接读盘）。默认值指向
+    # 镜像内路径，进程测试跑在宿主机上不存在，所以这里给一份临时目录。
+    static_dir = tmp_path / "static"
+    static_dir.mkdir()
+    (static_dir / "swagger-ui").mkdir()
 
     _write_executable(
         bin_dir / "envsubst",
         """#!/usr/bin/env bash
 sed -e "s/\\${BLADE_AGENT_PORT}/${BLADE_AGENT_PORT}/g" \\
     -e "s/\\${BLADE_AGENT_INTERNAL_PORT}/${BLADE_AGENT_INTERNAL_PORT}/g" \\
-    -e "s|\\${FRONTEND_DIST_DIR}|${FRONTEND_DIST_DIR}|g"
+    -e "s|\\${FRONTEND_DIST_DIR}|${FRONTEND_DIST_DIR}|g" \\
+    -e "s|\\${BLADE_AGENT_STATIC_DIR}|${BLADE_AGENT_STATIC_DIR}|g"
 """,
     )
     _write_executable(
@@ -201,6 +207,7 @@ while :; do sleep 0.05; done
             "BLADE_AGENT_PORT": "18080",
             "BLADE_AGENT_INTERNAL_PORT": "18090",
             "FRONTEND_DIST_DIR": str(frontend_dist),
+            "BLADE_AGENT_STATIC_DIR": str(static_dir),
         }
     )
     return env, state_dir
@@ -667,42 +674,52 @@ def test_browser_channel_and_daemon_ws_share_one_upstream() -> None:
     assert upstreams == {"${BLADE_AGENT_DAEMON_UPSTREAM}"}, upstreams
 
 
-PHONE_STATE_LOCATIONS = (
-    "/api/mobile/hub",
-    "/api/phone/devices",
-)
+def test_runtime_nginx_pins_the_phone_device_list_to_the_daemon_worker() -> None:
+    """手机在线状态来自进程内的 DaemonRegistry，不是数据库。
 
-
-@pytest.mark.parametrize("path", PHONE_STATE_LOCATIONS)
-def test_runtime_nginx_pins_phone_state_to_one_worker(path: str) -> None:
-    """手机在线状态是进程内表，隧道入口和读它的查询必须落在同一个 worker。
-
-    8 worker 下手机连到哪个进程、设置页的列表请求又落到哪个进程都是随机的。
-    不钉死的话，断开之后有的进程已经清掉了、有的从来没登记过，用户看到的灯
-    时绿时灰——而两边的代码都没错。
+    `list_devices()` 用 `online_ids_async()` 查本进程的连接表；手机连接钉在
+    daemon worker 上，这条列表就必须跟它落在同一个进程，否则每台连着的手机都
+    会被报成离线——不报错，只是状态错。
     """
     template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
-    marker = f"location = {path} "
-    assert marker in template, f"{path} 必须是精确匹配 location，否则会被 /api/ 前缀接走"
+    marker = "location = /api/phone/devices "
+    assert marker in template, "/api/phone/devices 必须是精确匹配，否则会被 /api/ 前缀接走"
     location = template.split(marker, 1)[1].split("\n        }", 1)[0]
     assert "${BLADE_AGENT_DAEMON_UPSTREAM}" in location
 
 
-SESSION_PHONE_STATE_PATTERNS = (
-    "location ~ ^/api/sessions/[^/]+/phones$ {",
-    # 启用/停用也把 online 一起返回，不钉的话同一个页面里两个接口会互相矛盾：
-    # 勾上一台确实连着的手机，返回 online=false，旁边的列表又说在线。
-    "location ~ ^/api/sessions/[^/]+/phones/[^/]+/enabled$ {",
-)
+def test_runtime_nginx_drops_retired_phone_routes() -> None:
+    """`/api/mobile/hub` 与会话级 `/api/sessions/{id}/phones*` 的路由已不存在。
 
-
-@pytest.mark.parametrize("marker", SESSION_PHONE_STATE_PATTERNS)
-def test_runtime_nginx_pins_session_phone_state_to_one_worker(marker: str) -> None:
-    """会话维度的手机接口同样读那张进程内表。
-
-    路径带参数，只能写成正则 location；精确匹配那几条管不到它们。
+    进程内的 `_phone_connections` 表随 `remote-adb` 隧道一起下线，这几条钉 worker
+    的 location 是死规则（#4439）。留着会让人以为手机状态仍然只活在某个进程里，
+    下一代改动就会照着它维护一套不存在的约束。
     """
     template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
-    assert marker in template
-    location = template.split(marker, 1)[1].split("\n        }", 1)[0]
-    assert "${BLADE_AGENT_DAEMON_UPSTREAM}" in location
+    for dead in ("location = /api/mobile/hub", "phones$", "phones/[^/]+/enabled$"):
+        assert dead not in template, f"{dead} 对应的路由已删除，location 也应一起删"
+
+
+def test_runtime_nginx_keeps_token_affinity_for_http_workers() -> None:
+    """`/api/` 仍需要按 blade_token 一致性 hash 钉 worker。
+
+    不是为了让 worker 共享内存，而是迁移还没做完：`ComputerTransferStore` 把
+    传输的 id/token/offset/状态只存在各进程的字典里，连续请求落到不同 worker
+    会让 create → chunk → commit 这串操作找不到自己刚建的传输。等这批进程内
+    状态迁进 Go 或落库后才可删。
+    """
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    assert "map $cookie_blade_token $blade_agent_worker_hash {" in template
+    assert "hash $blade_agent_worker_hash consistent;" in template
+
+
+def test_runtime_nginx_serves_swagger_assets_from_disk() -> None:
+    """Swagger UI 是纯静态文件，生产里不该为它再来一次 uvicorn 往返。
+
+    路径要加引号：`BLADE_AGENT_STATIC_DIR` 是部署方可配的绝对路径，含空格时不加
+    引号会被 nginx 解析成多个参数，`nginx -t` 失败、容器起不来。
+    """
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    assert 'alias "${BLADE_AGENT_STATIC_DIR}/";' in template
+    assert "alias ${BLADE_AGENT_STATIC_DIR}" not in template
+    assert "location ^~ /static/ { proxy_pass" not in template

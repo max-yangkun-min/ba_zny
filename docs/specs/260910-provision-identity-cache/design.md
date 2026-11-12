@@ -58,7 +58,9 @@ provision 全局锁、占一个共享线程、领一条数据库连接。**
 剩余 1.3% 是 24 个用户各自的**首次 miss** 撞上竞争，属于冷场景，缓存治不了，**正是 #2555 有界
 并发要解决的部分**。
 
-复现：`scripts/pressure_whoami.py`（对活服务），或 PR 描述里的离线对照脚本。
+> **2026-11-12 更新**：`scripts/pressure_whoami.py` 随 whoami 退出一起下线（#4439）。`useLocalAuthChain` 启用后 Go 不再调用 `/api/internal/whoami`，该端点与这份复现脚本均已删除；下面的数值保留为当时决策的依据。
+
+~~复现：`scripts/pressure_whoami.py`（对活服务），或 PR 描述里的离线对照脚本。~~
 
 ### 2.2 逐条回应 §2.4 的三点顾虑
 

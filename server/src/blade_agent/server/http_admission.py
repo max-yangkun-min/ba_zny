@@ -176,8 +176,6 @@ def request_class(scope: Scope) -> str | None:
         return "finalization"
     if path.startswith("/api/internal/socket/"):
         return None
-    if path == "/api/internal/whoami":
-        return None
     if path == PLATFORM_CONFIG_RELOAD_PATH:
         return None
     if _is_socketio_path(path):

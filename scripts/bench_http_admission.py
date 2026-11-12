@@ -1,4 +1,4 @@
-"""Offline B2 capacity comparison; run like bench_auth_bridge.py, without network."""
+"""Offline B2 capacity comparison; synthetic verifier, real SDK and SQLite."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ import httpx
 from blade_auth_client import AuthConfig, BladeAuth
 from fastapi import Depends, FastAPI, Request
 
-from bench_auth_bridge import Verifier, allow_license
 from blade_agent.server import auth_setup, deps
 from blade_agent.server.auth import UserDB
 from blade_agent.server.http_admission import (
@@ -21,6 +20,36 @@ from blade_agent.server.http_admission import (
     Limits,
     overload_response,
 )
+
+
+class Verifier:
+    """Offline verifier: records concurrency without touching a real IdP."""
+
+    def __init__(self, delay: float) -> None:
+        self.delay = delay
+        self.calls = 0
+        self.active = 0
+        self.peak = 0
+        self.started = asyncio.Event()
+        self.release: asyncio.Event | None = None
+
+    async def verify(self, token: str) -> dict:
+        self.calls += 1
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        self.started.set()
+        try:
+            if self.release is not None:
+                await self.release.wait()
+            else:
+                await asyncio.sleep(self.delay)
+            return {"sub": token, "name": token, "preferred_username": token}
+        finally:
+            self.active -= 1
+
+
+async def allow_license(*args) -> None:
+    pass
 
 
 async def sample(

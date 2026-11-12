@@ -18,11 +18,7 @@
 
 ## 默认值与可复现实验
 
-在仓库根执行：
-
-```sh
-PYTHONPATH=core/src:host/src:server/src uv run python scripts/bench_auth_bridge.py
-```
+> **2026-11-12 更新**：本节的基准脚本随 whoami 退出一起下线（#4439）。`useLocalAuthChain` 启用后 Go 不再调用 `/api/internal/whoami`，`AuthBridgeAdmission`、该端点和 `scripts/bench_auth_bridge.py` 已全部删除。下面的数值保留为当时决策的依据，不再是可复现的命令；HTTP 预算的现行基准见 `scripts/bench_http_admission.py`。
 
 脚本使用真实 blade-auth-client 0.4.18、whoami 路由和 SQLite 用户创建；验证器是离线桩，正常验证注入 20 ms 延迟。冷登录负载是同一首次用户 20 个并发身份请求，数量对齐既有 OAuth HTTP pool 的 `max_connections=20`，**并非生产浏览器抓包**。慢认证阶段用事件冻结验证器，再发送 128 个请求，不依赖机器快慢隐藏容量问题；取消已接纳请求后检查恢复。没有线上凭据或网络，也不读取现有数据库。
 

@@ -10,6 +10,8 @@ readonly nginx_config="${BLADE_NGINX_CONFIG_PATH:-/etc/nginx/nginx.conf}"
 readonly public_port="${BLADE_AGENT_PORT:-8020}"
 readonly internal_port="${BLADE_AGENT_INTERNAL_PORT:-18020}"
 readonly frontend_dist="${FRONTEND_DIST_DIR:-/app/web/apps/web/dist}"
+# Swagger UI 静态资源不依赖任何进程状态，nginx 直接读盘（见 nginx.conf.template）。
+readonly static_dir="${BLADE_AGENT_STATIC_DIR:-/app/server/src/blade_agent/server/static}"
 
 readonly python_workers_raw="${BLADE_AGENT_PYTHON_WORKERS:-1}"
 
@@ -75,10 +77,19 @@ if [[ ! -f "$frontend_dist/index.html" ]]; then
     echo "blade-agent entrypoint: frontend index not found: $frontend_dist/index.html" >&2
     exit 66
 fi
+if [[ "$static_dir" != /* ]] || [[ "$static_dir" =~ [\;\{\}\\\"\$] ]] || [[ "$static_dir" == *$'\n'* ]] || [[ "$static_dir" == *$'\r'* ]]; then
+    echo "blade-agent entrypoint: BLADE_AGENT_STATIC_DIR must be a safe absolute path" >&2
+    exit 64
+fi
+if [[ ! -d "$static_dir" ]]; then
+    echo "blade-agent entrypoint: static directory not found: $static_dir" >&2
+    exit 66
+fi
 
 export BLADE_AGENT_PORT="$public_port"
 export BLADE_AGENT_INTERNAL_PORT="$internal_port"
 export FRONTEND_DIST_DIR="$frontend_dist"
+export BLADE_AGENT_STATIC_DIR="$static_dir"
 export BLADE_AGENT_SPA_UPSTREAM="$spa_upstream"
 export BLADE_AGENT_PYTHON_WORKERS="$python_workers"
 export BLADE_AGENT_DAEMON_WORKER_PORT="$daemon_worker_port"
@@ -102,7 +113,7 @@ else
 fi
 # The single quotes intentionally pass the variable names to envsubst.
 # shellcheck disable=SC2016
-envsubst '${BLADE_AGENT_PORT} ${BLADE_AGENT_INTERNAL_PORT} ${FRONTEND_DIST_DIR} ${BLADE_AGENT_SPA_UPSTREAM} ${BLADE_AGENT_PYTHON_WORKERS} ${BLADE_AGENT_DAEMON_WORKER_PORT} ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS} ${BLADE_AGENT_API_UPSTREAM} ${BLADE_AGENT_SOCKET_UPSTREAM} ${BLADE_AGENT_DAEMON_UPSTREAM} ${BLADE_AGENT_PYTHON_UPSTREAM}' \
+envsubst '${BLADE_AGENT_PORT} ${BLADE_AGENT_INTERNAL_PORT} ${FRONTEND_DIST_DIR} ${BLADE_AGENT_STATIC_DIR} ${BLADE_AGENT_SPA_UPSTREAM} ${BLADE_AGENT_PYTHON_WORKERS} ${BLADE_AGENT_DAEMON_WORKER_PORT} ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS} ${BLADE_AGENT_API_UPSTREAM} ${BLADE_AGENT_SOCKET_UPSTREAM} ${BLADE_AGENT_DAEMON_UPSTREAM} ${BLADE_AGENT_PYTHON_UPSTREAM}' \
     <"$nginx_template" >"$nginx_config"
 nginx -t -c "$nginx_config"
 

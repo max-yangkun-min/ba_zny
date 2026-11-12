@@ -44,7 +44,6 @@ from .admin_dashboard import rollup as admin_trends_rollup
 from .api_key_middleware import ApiKeyAuthMiddleware, run_flush_loop
 from .http_access import HTTPAccessLog
 from .backend_marker import BackendMarker
-from .auth_bridge_admission import AuthBridgeAdmission
 from .http_admission import HTTPAdmission, HTTPBudgets, overload_response
 from .http_metrics import HTTPMetrics
 from .app_domain_guard import AppDomainOriginGuard
@@ -101,7 +100,6 @@ from .routes import (
     frontend_config,
     gis,
     health,
-    internal_auth,
     internal_runner,
     internal_examples,
     market_publish,
@@ -171,7 +169,6 @@ _SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static", "proxy", "socket.i
 _FRONTEND_HTML_CACHE_CONTROL = "no-store"
 _FRONTEND_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
 _FRONTEND_STATIC_CACHE_CONTROL = "public, max-age=3600"
-_BUILTIN_STATIC_CACHE_CONTROL = "public, max-age=86400"
 SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7
 SESSION_ASSET_CLEANUP_INTERVAL_SECONDS = 3600.0
 PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS = float(
@@ -529,6 +526,14 @@ def _frontend_file_response(
     return response
 
 
+class _CachedStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            response.headers["Cache-Control"] = "public, max-age=86400"
+        return response
+
+
 class _RangeAwareGZipMiddleware(GZipMiddleware):
     """带 Range 头的请求跳过压缩：206 Partial Content 压缩后 Content-Range 与实际字节不符。"""
 
@@ -537,14 +542,6 @@ class _RangeAwareGZipMiddleware(GZipMiddleware):
             await self.app(scope, receive, send)
             return
         await super().__call__(scope, receive, send)
-
-
-class _CachedStaticFiles(StaticFiles):
-    async def get_response(self, path: str, scope: Scope) -> Response:
-        response = await super().get_response(path, scope)
-        if response.status_code in (200, 304):
-            response.headers["Cache-Control"] = _BUILTIN_STATIC_CACHE_CONTROL
-        return response
 
 
 def _serve_frontend(
@@ -641,7 +638,11 @@ def create_app(
 
     mark_startup_stage("socketio_setup")
 
+    # Swagger UI 的静态资源。生产由 nginx 用 alias 直接读盘（更快，且不占
+    # uvicorn）；本地 `ba serve --dev-fallback` 前面没有 nginx，这条 mount 是
+    # 唯一能把 `/docs` 引用的 js/css 送到浏览器的地方。
     static_dir = Path(__file__).resolve().parent / "static"
+
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -942,7 +943,6 @@ def create_app(
         user_db=get_user_db(),
         buffer=get_api_key_last_used_buffer(),
     )
-    app.add_middleware(AuthBridgeAdmission)
     cors_options: _CorsOptions = {
         "allow_origins": ["*"],
         "allow_credentials": True,
@@ -1034,7 +1034,6 @@ def create_app(
     app.include_router(media.router)
     app.include_router(endpoints.router)
     app.include_router(health.router)
-    app.include_router(internal_auth.router)
     app.include_router(internal_runner.router)
     from .runner_input import router as runner_input_router
     app.include_router(runner_input_router)

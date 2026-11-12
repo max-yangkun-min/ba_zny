@@ -413,7 +413,13 @@ def test_large_responses_are_gzip_compressed(tmp_path: Path, monkeypatch) -> Non
     assert len(ranged.content) == 2048
 
 
-def test_builtin_static_files_have_cache_control(tmp_path: Path, monkeypatch) -> None:
+def test_swagger_assets_stay_available_without_nginx(tmp_path: Path, monkeypatch) -> None:
+    """`/docs` 引用的 js/css 必须有个来源。
+
+    生产由 nginx 用 alias 直接读盘（更快、不占 uvicorn），但本地 `ba serve
+    --dev-fallback` 前面没有 nginx，Go 的 SPA 兜底又排除了 `/static`。Python
+    这条 mount 是开发环境唯一的来源，删掉它 Swagger 页面会静默变成白屏。
+    """
     monkeypatch.setenv("FRONTEND_CONFIG_DIR", str(tmp_path / "frontend-config"))
 
     client = _make_app(tmp_path, monkeypatch)

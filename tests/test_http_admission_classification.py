@@ -36,12 +36,10 @@ def test_pool_priority_and_path_boundaries():
         "/api/auth/me",
         "/socket.io",
         "/socket.io/",
-        "/api/internal/whoami/",
         "/api/work",
     ):
         assert request_class({"method": "OPTIONS", "path": path}) == "control"
     for method, path, expected in (
-        ("GET", "/api/internal/whoami/", None),
         ("GET", "/api/auth/me", "auth"),
         ("POST", "/api/auth/extension/session-token", "auth"),
         ("GET", "/api/authentic", "ordinary"),
@@ -95,7 +93,6 @@ async def test_options_use_control_with_real_dispatch_shape_and_nested_wrappers(
             for path in (
                 "/api/auth/me",
                 "/socket.io/",
-                "/api/internal/whoami",
                 "/api/work",
             ):
                 assert await invoke(outer, "OPTIONS", path) == 200
@@ -107,12 +104,10 @@ async def test_options_use_control_with_real_dispatch_shape_and_nested_wrappers(
                 before = len(calls)
                 assert await invoke(outer, "GET", path) == 429
                 assert len(calls) == before
-            assert await invoke(outer, "GET", "/api/internal/whoami") == 200
-            assert calls[-1] == {}
             held = pools.begin("control", "other")
             assert held is not None
             try:
-                for path in ("/api/auth/me", "/socket.io/", "/api/internal/whoami"):
+                for path in ("/api/auth/me", "/socket.io/"):
                     before = len(calls)
                     assert await invoke(outer, "OPTIONS", path) == 429
                     assert len(calls) == before
