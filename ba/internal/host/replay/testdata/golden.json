@@ -1,0 +1,537 @@
+{
+ "extractText": [
+  {
+   "content": "plain string",
+   "text": "plain string"
+  },
+  {
+   "content": "  padded  ",
+   "text": "padded"
+  },
+  {
+   "content": [
+    {
+     "text": "first",
+     "type": "text"
+    },
+    {
+     "text": "second",
+     "type": "text"
+    }
+   ],
+   "text": "first\nsecond"
+  },
+  {
+   "content": [
+    {
+     "text": "only",
+     "type": "text"
+    }
+   ],
+   "text": "only"
+  },
+  {
+   "content": [
+    {
+     "type": "image",
+     "url": "http://x/y.png"
+    }
+   ],
+   "text": ""
+  },
+  {
+   "content": [
+    {
+     "text": "look",
+     "type": "text"
+    },
+    {
+     "type": "image",
+     "url": "http://x/y.png"
+    }
+   ],
+   "text": "look"
+  },
+  {
+   "content": [],
+   "text": ""
+  },
+  {
+   "content": null,
+   "text": "None"
+  },
+  {
+   "content": {
+    "__py_int__": "42"
+   },
+   "text": "42"
+  },
+  {
+   "content": {
+    "__py_float__": "1.0"
+   },
+   "text": "1.0"
+  },
+  {
+   "content": {
+    "__py_int__": "1"
+   },
+   "text": "1"
+  },
+  {
+   "content": {
+    "__py_float__": "1.5"
+   },
+   "text": "1.5"
+  },
+  {
+   "content": {
+    "__py_float__": "-0.0"
+   },
+   "text": "-0.0"
+  },
+  {
+   "content": [
+    {
+     "text": "",
+     "type": "text"
+    }
+   ],
+   "text": ""
+  },
+  {
+   "content": [
+    {
+     "name": "a.pdf",
+     "path": "/tmp/a.pdf",
+     "type": "file"
+    }
+   ],
+   "text": ""
+  },
+  {
+   "content": [
+    {
+     "text": "look",
+     "type": "text"
+    },
+    {
+     "path": "/tmp/a.pdf",
+     "type": "file"
+    }
+   ],
+   "text": "look"
+  }
+ ],
+ "nonTextSignature": [
+  {
+   "content": "plain string",
+   "signature": []
+  },
+  {
+   "content": "  padded  ",
+   "signature": []
+  },
+  {
+   "content": [
+    {
+     "text": "first",
+     "type": "text"
+    },
+    {
+     "text": "second",
+     "type": "text"
+    }
+   ],
+   "signature": []
+  },
+  {
+   "content": [
+    {
+     "text": "only",
+     "type": "text"
+    }
+   ],
+   "signature": []
+  },
+  {
+   "content": [
+    {
+     "type": "image",
+     "url": "http://x/y.png"
+    }
+   ],
+   "signature": [
+    "{\"type\":\"image\",\"url\":\"http://x/y.png\"}"
+   ]
+  },
+  {
+   "content": [
+    {
+     "text": "look",
+     "type": "text"
+    },
+    {
+     "type": "image",
+     "url": "http://x/y.png"
+    }
+   ],
+   "signature": [
+    "{\"type\":\"image\",\"url\":\"http://x/y.png\"}"
+   ]
+  },
+  {
+   "content": [],
+   "signature": []
+  },
+  {
+   "content": null,
+   "signature": []
+  },
+  {
+   "content": {
+    "__py_int__": "42"
+   },
+   "signature": []
+  },
+  {
+   "content": {
+    "__py_float__": "1.0"
+   },
+   "signature": []
+  },
+  {
+   "content": {
+    "__py_int__": "1"
+   },
+   "signature": []
+  },
+  {
+   "content": {
+    "__py_float__": "1.5"
+   },
+   "signature": []
+  },
+  {
+   "content": {
+    "__py_float__": "-0.0"
+   },
+   "signature": []
+  },
+  {
+   "content": [
+    {
+     "text": "",
+     "type": "text"
+    }
+   ],
+   "signature": []
+  },
+  {
+   "content": [
+    {
+     "name": "a.pdf",
+     "path": "/tmp/a.pdf",
+     "type": "file"
+    }
+   ],
+   "signature": [
+    "{\"name\":\"a.pdf\",\"path\":\"/tmp/a.pdf\",\"type\":\"file\"}"
+   ]
+  },
+  {
+   "content": [
+    {
+     "text": "look",
+     "type": "text"
+    },
+    {
+     "path": "/tmp/a.pdf",
+     "type": "file"
+    }
+   ],
+   "signature": [
+    "{\"path\":\"/tmp/a.pdf\",\"type\":\"file\"}"
+   ]
+  }
+ ],
+ "normalizeText": [
+  {
+   "normalized": "读取pomxml",
+   "raw": "读取 pom.xml"
+  },
+  {
+   "normalized": "helloworld",
+   "raw": "Hello, World!"
+  },
+  {
+   "normalized": "空格和制表",
+   "raw": "  空格  和\t制表 "
+  },
+  {
+   "normalized": "中文标点都要去掉",
+   "raw": "中文，标点。都要！去掉？"
+  },
+  {
+   "normalized": "引号和括号方括号全角",
+   "raw": "引号\"'“”‘’和（括号）[方括号]【全角】"
+  },
+  {
+   "normalized": "ab",
+   "raw": "a b"
+  },
+  {
+   "normalized": "ab",
+   "raw": "a　b"
+  },
+  {
+   "normalized": "ab",
+   "raw": "a b"
+  },
+  {
+   "normalized": "i̇",
+   "raw": "İ"
+  },
+  {
+   "normalized": "",
+   "raw": " 　"
+  },
+  {
+   "normalized": "",
+   "raw": ""
+  }
+ ],
+ "sameIntent": [
+  {
+   "actual": "读取 pom.xml",
+   "expected": "读取 pom。xml",
+   "same": true
+  },
+  {
+   "actual": "hello, world!",
+   "expected": "hello world",
+   "same": true
+  },
+  {
+   "actual": "",
+   "expected": "",
+   "same": true
+  },
+  {
+   "actual": "",
+   "expected": "hello",
+   "same": false
+  },
+  {
+   "actual": "hello",
+   "expected": "",
+   "same": false
+  },
+  {
+   "actual": "   ",
+   "expected": "hello",
+   "same": false
+  },
+  {
+   "actual": "不要删除文件",
+   "expected": "删除文件",
+   "same": false
+  },
+  {
+   "actual": "别改这个",
+   "expected": "改这个",
+   "same": false
+  },
+  {
+   "actual": "no delete",
+   "expected": "delete",
+   "same": false
+  },
+  {
+   "actual": "not ready",
+   "expected": "ready",
+   "same": false
+  },
+  {
+   "actual": "禁止部署",
+   "expected": "禁止部署吧",
+   "same": false
+  },
+  {
+   "actual": "abc",
+   "expected": "abd",
+   "same": false
+  },
+  {
+   "actual": "abcd",
+   "expected": "abce",
+   "same": false
+  },
+  {
+   "actual": "测试用例",
+   "expected": "测试用列",
+   "same": false
+  },
+  {
+   "actual": "请把这份合同里的甲方名称改成乙方公司",
+   "expected": "请把这份合同里的甲方名称改成丙方公司",
+   "same": true
+  },
+  {
+   "actual": "summarize this document into three bullets",
+   "expected": "summarize this doc into three bullets",
+   "same": true
+  },
+  {
+   "actual": "completely different wording here",
+   "expected": "nothing in common at all",
+   "same": false
+  },
+  {
+   "actual": "abcdefgh",
+   "expected": "abcdefgx",
+   "same": false
+  },
+  {
+   "actual": "abcdefghi",
+   "expected": "abcdefgxy",
+   "same": false
+  },
+  {
+   "actual": "aaaaaaaaaaaaaaaaaaaa",
+   "expected": "aaaaaaaaaaaaaaaaaaab",
+   "same": true
+  },
+  {
+   "actual": "0123456789abcdefghij",
+   "expected": "0123456789abcdefghik",
+   "same": true
+  },
+  {
+   "actual": "xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaax",
+   "same": false
+  },
+  {
+   "actual": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab",
+   "expected": "baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "same": false
+  }
+ ],
+ "sameReplayInput": [
+  {
+   "actual": "hello",
+   "expected": "hello",
+   "same": true
+  },
+  {
+   "actual": "hello",
+   "expected": "HELLO",
+   "same": true
+  },
+  {
+   "actual": "读取 pom.xml",
+   "expected": "读取 pom。xml",
+   "same": true
+  },
+  {
+   "actual": "不要删除文件",
+   "expected": "删除文件",
+   "same": false
+  },
+  {
+   "actual": [
+    {
+     "text": "hi",
+     "type": "text"
+    }
+   ],
+   "expected": [
+    {
+     "text": "hi",
+     "type": "text"
+    }
+   ],
+   "same": true
+  },
+  {
+   "actual": [
+    {
+     "text": "look",
+     "type": "text"
+    },
+    {
+     "type": "image",
+     "url": "http://x/y.png"
+    }
+   ],
+   "expected": [
+    {
+     "text": "look",
+     "type": "text"
+    },
+    {
+     "type": "image",
+     "url": "http://x/y.png"
+    }
+   ],
+   "same": true
+  },
+  {
+   "actual": [
+    {
+     "text": "look",
+     "type": "text"
+    },
+    {
+     "type": "image",
+     "url": "http://x/z.png"
+    }
+   ],
+   "expected": [
+    {
+     "text": "look",
+     "type": "text"
+    },
+    {
+     "type": "image",
+     "url": "http://x/y.png"
+    }
+   ],
+   "same": false
+  },
+  {
+   "actual": [
+    {
+     "type": "image",
+     "url": "http://x/y.png"
+    },
+    {
+     "text": "look",
+     "type": "text"
+    }
+   ],
+   "expected": [
+    {
+     "text": "look",
+     "type": "text"
+    },
+    {
+     "type": "image",
+     "url": "http://x/y.png"
+    }
+   ],
+   "same": true
+  },
+  {
+   "actual": "hello",
+   "expected": [
+    {
+     "text": "hello",
+     "type": "text"
+    }
+   ],
+   "same": true
+  }
+ ]
+}
