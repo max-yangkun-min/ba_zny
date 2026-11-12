@@ -335,6 +335,7 @@ func applyEntryMessageTimestamp(entry sessions.Entry, rawMessage, message map[st
 		if header := userMessageHeader(entry, rawMessage, legacy); header != "" {
 			message["content"] = prependHeaderToContent(message["content"], header)
 		}
+		annotateImageParts(message)
 	case "tool":
 		if stamp := answerOrToolEntryTimestamp(entry, legacy); stamp != "" {
 			message["content"] = prependHeaderToContent(message["content"], stamp)

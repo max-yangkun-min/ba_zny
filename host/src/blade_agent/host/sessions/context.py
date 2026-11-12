@@ -816,6 +816,7 @@ class ContextBuilder:
                         copied["content"] = _prepend_header_to_content(
                             copied.get("content"), header
                         )
+                    cls._annotate_image_part_indices(copied)
                 elif role == "tool":
                     stamp = cls._answer_or_tool_timestamp(entry, legacy_times)
                     if stamp:
