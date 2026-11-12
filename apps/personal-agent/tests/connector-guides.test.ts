@@ -164,7 +164,8 @@ test('引导读取失败不打断原生等待；后续用户输入照常沿可�
     const conversation=s.store.conversation(main.id)!;
     let status='waiting_for_input',stops=0;let unknown=true;const requests:any[]=[];
     const state=()=>({status,isStreaming:false,queue:{items:[]},messages:[],errorMessage:null});
-    engine.blade.connect=async()=>({getState:state,stop:async()=>{stops++;},prepareSend:(content:string,options:object)=>({requestId:'stable-user-request',sessionId:'ba-main',content,options}),sendPrepared:async(request:unknown)=>{requests.push(request);return{status:unknown?'unknown':'accepted'};}} as never);
+    engine.blade.connect=async()=>({getState:state,stop:async()=>{stops++;},getDelivery:async()=>({status:'not_found'}),prepareSend:(content:string,options:object)=>({requestId:'stable-user-request',sessionId:'ba-main',content,options}),sendPrepared:async(request:unknown)=>{requests.push(request);return{status:unknown?'unknown':'accepted'};}} as never);
+    engine.blade.client=()=>({sessions:{getRequestEvidence:async()=>({status:'not_found'})}} as unknown as BladeClient);
     engine.blade.ensureConfiguration=async()=>true;
     engine.blade.prepareConnectorGuide=async()=>false;
     engine.modelSettings.sendOptions=async()=>({});
@@ -177,10 +178,11 @@ test('引导读取失败不打断原生等待；后续用户输入照常沿可�
     assert.equal(s.store.get<{status:string}>('SELECT status FROM ask_user_questions WHERE message_id=?',question)?.status,'waiting');
     status='completed';
     const command=s.store.command('alice',main.id,'user',{content:'先处理我现在的问题'});
-    await assert.rejects((engine as any).process(conversation),/同一请求 ID/);
+    await assert.rejects((engine as any).process(conversation),/未知|确认/);
     assert.equal(connectorGuide(s.store,'alice')?.pending_id,guide.pending_id);
     assert.equal(s.store.get<{status:string}>('SELECT status FROM commands WHERE id=?',command)?.status,'uncertain');
     unknown=false;
+    engine.deliveries.retry(main.id);
     await (engine as any).process(conversation);
     assert.equal(requests.length,2);assert.deepEqual(requests[0],requests[1]);
     assert.equal(requests[0].content,'先处理我现在的问题');

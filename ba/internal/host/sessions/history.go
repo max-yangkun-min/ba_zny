@@ -692,11 +692,7 @@ func ReadFrom(r io.Reader) ([]Entry, error) {
 	return readFrom(r, false)
 }
 
-func readFrom(r io.Reader, liveRoot bool) ([]Entry, error) {
-	b, err := io.ReadAll(r)
-	if err != nil {
-		return nil, err
-	}
+func trimValidHistoryBytes(b []byte, liveRoot bool) ([]byte, error) {
 	if !utf8.Valid(b) {
 		// A killed append can leave half a multibyte character after the last
 		// complete line. Let live readers reach the durable prefix; the writer
@@ -707,6 +703,81 @@ func readFrom(r io.Reader, liveRoot bool) ([]Entry, error) {
 		}
 		b = b[:cut]
 	}
+	return b, nil
+}
+
+func decodeHistoryLine(rawLine []byte, line int) (Entry, bool, error) {
+	text := strings.TrimSpace(string(rawLine))
+	if text == "" {
+		return Entry{}, false, nil
+	}
+	var entry Entry
+	lineBytes := []byte(text)
+	if err := entry.UnmarshalJSON(lineBytes); err != nil {
+		if normalized := normalizeNonFinite(lineBytes); string(normalized) != text {
+			if entry.UnmarshalJSON(normalized) != nil {
+				if isTopLevelNonFinite(text) {
+					return Entry{}, false, fmt.Errorf("history line %d: %w", line+1, ErrNonFinite)
+				}
+				if len(bytes.TrimSpace(normalized)) > 0 && bytes.TrimSpace(normalized)[0] == '[' {
+					return Entry{}, false, fmt.Errorf("history line %d: history entry must be a JSON object", line+1)
+				}
+				return Entry{}, false, nil
+			}
+			for key, raw := range objectFieldsRaw(lineBytes) {
+				if containsNonFinite(raw) {
+					if key == "message" {
+						entry.Message = append(json.RawMessage(nil), raw...)
+					}
+					if isTypedStringField(key) {
+						clearTypedStringField(&entry, key)
+						delete(entry.rawKnown, key)
+						if entry.Extra == nil {
+							entry.Extra = make(map[string]json.RawMessage)
+						}
+						entry.Extra[key] = append(json.RawMessage(nil), raw...)
+						continue
+					}
+					if entry.rawKnown == nil {
+						entry.rawKnown = make(map[string]json.RawMessage)
+					}
+					if key == "entry_ids" {
+						delete(entry.rawKnown, key)
+						entry.EntryIDs = extractStringIDs(raw)
+						if entry.Extra == nil {
+							entry.Extra = make(map[string]json.RawMessage)
+						}
+						entry.Extra[key] = append(json.RawMessage(nil), raw...)
+					} else if _, known := entry.rawKnown[key]; known {
+						entry.rawKnown[key] = append(json.RawMessage(nil), raw...)
+					} else {
+						if entry.Extra == nil {
+							entry.Extra = make(map[string]json.RawMessage)
+						}
+						entry.Extra[key] = append(json.RawMessage(nil), raw...)
+					}
+				}
+			}
+			return entry, true, nil
+		}
+		var syntaxErr *json.SyntaxError
+		if errors.As(err, &syntaxErr) {
+			return Entry{}, false, nil
+		}
+		return Entry{}, false, fmt.Errorf("history line %d: %w", line+1, err)
+	}
+	return entry, true, nil
+}
+
+func readFrom(r io.Reader, liveRoot bool) ([]Entry, error) {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	b, err = trimValidHistoryBytes(b, liveRoot)
+	if err != nil {
+		return nil, err
+	}
 	entries := make([]Entry, 0)
 	var skipped uint64
 	lines := bytes.Split(b, []byte{'\n'})
@@ -714,75 +785,13 @@ func readFrom(r io.Reader, liveRoot bool) ([]Entry, error) {
 		if line == len(lines)-1 && len(rawLine) == 0 {
 			break
 		}
-		text := strings.TrimSpace(string(rawLine))
-		if text == "" {
+		entry, ok, err := decodeHistoryLine(rawLine, line)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
 			skipped++
 			continue
-		}
-		var entry Entry
-		lineBytes := []byte(text)
-		if err := entry.UnmarshalJSON(lineBytes); err != nil {
-			if normalized := normalizeNonFinite(lineBytes); string(normalized) != text {
-				if entry.UnmarshalJSON(normalized) != nil {
-					if isTopLevelNonFinite(text) {
-						return nil, fmt.Errorf("history line %d: %w", line+1, ErrNonFinite)
-					}
-					if len(bytes.TrimSpace(normalized)) > 0 && bytes.TrimSpace(normalized)[0] == '[' {
-						return nil, fmt.Errorf("history line %d: history entry must be a JSON object", line+1)
-					}
-					skipped++
-					continue
-				}
-				for key, raw := range objectFieldsRaw(lineBytes) {
-					if containsNonFinite(raw) {
-						if key == "message" {
-							entry.Message = append(json.RawMessage(nil), raw...)
-						}
-						if isTypedStringField(key) {
-							clearTypedStringField(&entry, key)
-							delete(entry.rawKnown, key)
-							if entry.Extra == nil {
-								entry.Extra = make(map[string]json.RawMessage)
-							}
-							entry.Extra[key] = append(json.RawMessage(nil), raw...)
-							continue
-						}
-						if entry.rawKnown == nil {
-							entry.rawKnown = make(map[string]json.RawMessage)
-						}
-						if key == "entry_ids" {
-							delete(entry.rawKnown, key)
-							entry.EntryIDs = extractStringIDs(raw)
-							if entry.Extra == nil {
-								entry.Extra = make(map[string]json.RawMessage)
-							}
-							entry.Extra[key] = append(json.RawMessage(nil), raw...)
-						} else if _, known := entry.rawKnown[key]; known {
-							entry.rawKnown[key] = append(json.RawMessage(nil), raw...)
-						} else {
-							if entry.Extra == nil {
-								entry.Extra = make(map[string]json.RawMessage)
-							}
-							entry.Extra[key] = append(json.RawMessage(nil), raw...)
-						}
-					}
-				}
-				if entry.LogSeq == 0 {
-					entry.LogSeq = uint64(line + 1)
-					entry.syntheticLogSeq = true
-				}
-				entry.skippedLinesBefore = skipped
-				entry.physicalLine = uint64(line + 1)
-				skipped = 0
-				entries = append(entries, entry)
-				continue
-			}
-			var syntaxErr *json.SyntaxError
-			if errors.As(err, &syntaxErr) {
-				skipped++
-				continue
-			}
-			return nil, fmt.Errorf("history line %d: %w", line+1, err)
 		}
 		if entry.LogSeq == 0 {
 			entry.LogSeq = uint64(line + 1)

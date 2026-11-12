@@ -46,7 +46,12 @@ function setup(t: TestContext, structuredResult?: LedgerEntry['structured_result
       return Response.json({ requestId, status: matches.length ? executionId ? 'consumed' : 'unknown' : 'not_found', ...(executionId ? { executionId } : matches.length ? { reason: 'request_identity_incomplete_or_conflicting' } : {}) });
     }
     if (String(url).endsWith('/history')) return Response.json({ nodes: [...history.filter(entry => entry.message?.role === 'user').map(entry => ({ id: entry.id, kind: 'message', role: 'user' })), ...(inactiveBranch ? [{ id: 'abandoned-user', kind: 'message', role: 'user' }] : [])] });
-    if (String(url).endsWith('/messages')) return historyError ? Response.json({ detail: '历史不可用' }, { status: 503 }) : Response.json(history);
+    const parsedUrl = new URL(String(url));
+    if (parsedUrl.pathname.endsWith('/messages')) {
+      if (historyError) return Response.json({ detail: '历史不可用' }, { status: 503 });
+      const inputRunId = parsedUrl.searchParams.get('input_run_id');
+      return Response.json(inputRunId ? history.filter(entry => entry.input_run_id === inputRunId || entry.run_id === inputRunId) : history);
+    }
     const executionId = decodeURIComponent(String(url).split('/').at(-1)!);
     return Response.json(resultStatus ? { kind: 'run_end', run_id: executionId, status: resultStatus, ...(structuredResult ? { output: '后续输入最终输出', structured_result: structuredResult } : {}), ...(resultStatus === 'failed' ? { error: 'runner明确失败' } : {}) } : null);
   } });

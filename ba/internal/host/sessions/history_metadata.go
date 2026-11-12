@@ -45,12 +45,45 @@ func MaterializeRootEntriesAt(workspace, sessionID string, entries []Entry) erro
 	if err := validateHistorySessionID(sessionID); err != nil {
 		return err
 	}
-	root, err := openSessionHistoryRoot(workspace, sessionID)
-	if err != nil {
-		return err
+	if len(entries) == 0 {
+		return nil
 	}
-	defer root.Close()
-	return materializeExternalEntriesWithOpener(root.Open, entries)
+	return withSessionHistoryOpenAt(workspace, sessionID, func(open historyOpenFunc) error {
+		return materializeExternalEntriesWithOpener(open, entries)
+	})
+}
+
+// ReadRootUnmaterializedAt reads the root session journal with the same layout
+// and live-append semantics as ReadRootHistoryAt, without opening external
+// tool-result files upfront so callers can filter entries first.
+func ReadRootUnmaterializedAt(workspace, sessionID string) (History, error) {
+	if err := validateHistorySessionID(sessionID); err != nil {
+		return History{}, err
+	}
+	var entries []Entry
+	err := withSessionHistoryOpenAt(workspace, sessionID, func(open historyOpenFunc) error {
+		f, err := open("session.jsonl")
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		readEntries, readErr := readFrom(f, true)
+		closeErr := f.Close()
+		if readErr != nil {
+			return readErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		entries = readEntries
+		return nil
+	})
+	if err != nil {
+		return History{}, err
+	}
+	return HistoryFromEntries(entries), nil
 }
 
 // ReadRootMetadataEntriesAfterAt shares the P3 cursor/parser without reopening

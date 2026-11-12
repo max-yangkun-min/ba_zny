@@ -1236,3 +1236,90 @@ func BenchmarkLeadingPluginEvidencePage(b *testing.B) {
 		includeLeadingPluginEvidence(turns, len(turns)-40)
 	}
 }
+
+func TestRunResultAndFilteredMessagesSkipUnrelatedExternalToolResults(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, "s1", "workspace"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(workspace, "s1", ".blade", "history")
+	toolResults := filepath.Join(root, "tool-results")
+	if err := os.MkdirAll(toolResults, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Invalid UTF-8 in an older run's externalized tool result proves neither
+	// RunResult nor filtered Messages opens unrelated tool-results files.
+	if err := os.WriteFile(filepath.Join(toolResults, "old-bad.txt"), []byte{0xff, 0xfe}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(toolResults, "run-b-ok.txt"), []byte("materialized-b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := strings.Join([]string{
+		`{"kind":"message","id":"m1","input_run_id":"run-a","message":{"role":"user","content":"first"}}`,
+		`{"kind":"message","id":"m2","parent_id":"m1","input_run_id":"run-a","message":{"role":"tool","tool_call_id":"t-old","content":"__FILE__:old-bad.txt"}}`,
+		`{"kind":"run_end","run_id":"run-b","status":"waiting_for_input"}`,
+		`{"kind":"message","id":"abandoned","parent_id":"m2","input_run_id":"run-b","message":{"role":"assistant","content":"rewound"}}`,
+		`{"kind":"rewind_marker","target_id":"m2"}`,
+		`{"kind":"ask_user_answer","id":"ans1","parent_id":"m2","run_id":"run-b","data":{"tool_call_id":"ask-1"}}`,
+		`{"kind":"message","id":"m3","parent_id":"ans1","input_run_id":"run-b","message":{"role":"assistant","tool_calls":[{"id":"t-b","function":{"name":"Bash","arguments":"{\"description\":\"check\"}"}},{"id":"ask-2","function":{"name":"AskUserQuestion","arguments":"{}"}}]}}`,
+		`{"kind":"message","id":"m4","parent_id":"m3","input_run_id":"run-b","message":{"role":"tool","tool_call_id":"t-b","content":"__FILE__:run-b-ok.txt"}}`,
+		`{"kind":"run_end","run_id":"run-b","status":"completed","output":"all done"}`,
+		"",
+	}, "\n")
+	// Append an unfinished partial UTF-8 suffix after the last newline to verify live-root tolerance.
+	rawLog := append([]byte(log), 0xe4, 0xb8)
+	if err := os.WriteFile(filepath.Join(root, "session.jsonl"), rawLog, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewHistoryHandler(NewFileHistoryLoader(workspace), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runRec := httptest.NewRecorder()
+	runReq := requestForHistory("/api/sessions/s1/runs/run-b")
+	runReq.SetPathValue("session_id", "s1")
+	runReq.SetPathValue("run_id", "run-b")
+	handler.RunResult(runRec, runReq)
+	if runRec.Code != http.StatusOK {
+		t.Fatalf("RunResult status=%d body=%s", runRec.Code, runRec.Body)
+	}
+	runGot := decodeResponse(t, runRec).(map[string]any)
+	if runGot["status"] != "completed" || runGot["output"] != "all done" {
+		t.Fatalf("expected latest run_end, got %#v", runGot)
+	}
+
+	msgRec := httptest.NewRecorder()
+	handler.Messages(msgRec, requestForHistory("/api/sessions/s1/messages?input_run_id=run-b"))
+	if msgRec.Code != http.StatusOK {
+		t.Fatalf("Messages(input_run_id) status=%d body=%s", msgRec.Code, msgRec.Body)
+	}
+	msgItems := decodeResponse(t, msgRec).([]any)
+	if len(msgItems) != 3 {
+		t.Fatalf("expected [ans1, m3, m4] on active branch, got %#v", msgItems)
+	}
+	if msgItems[0].(map[string]any)["id"] != "ans1" || msgItems[1].(map[string]any)["id"] != "m3" || msgItems[2].(map[string]any)["id"] != "m4" {
+		t.Fatalf("unexpected filtered message ids: %#v", msgItems)
+	}
+	toolMsg := msgItems[2].(map[string]any)["message"].(map[string]any)
+	if toolMsg["content"] != "materialized-b" {
+		t.Fatalf("expected externalized tool result for run-b to materialize, got %#v", toolMsg)
+	}
+
+	toolRec := httptest.NewRecorder()
+	handler.Messages(toolRec, requestForHistory("/api/sessions/s1/messages?tool_call_id=ask-2"))
+	if toolRec.Code != http.StatusOK {
+		t.Fatalf("Messages(tool_call_id) status=%d body=%s", toolRec.Code, toolRec.Body)
+	}
+	toolItems := decodeResponse(t, toolRec).([]any)
+	if len(toolItems) != 2 || toolItems[0].(map[string]any)["id"] != "ans1" || toolItems[1].(map[string]any)["id"] != "m3" {
+		t.Fatalf("expected resumed ask_user_answer + source tool_calls entry, got %#v", toolItems)
+	}
+
+	badRec := httptest.NewRecorder()
+	handler.Messages(badRec, requestForHistory("/api/sessions/s1/messages?input_run_id="))
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty input_run_id, got %d body=%s", badRec.Code, badRec.Body)
+	}
+}

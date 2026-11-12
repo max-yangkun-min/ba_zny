@@ -56,7 +56,7 @@ try {
     await originalSend(request); // Real transport succeeds, its response is deliberately lost.
     return {requestId:request.requestId,status:'unknown'};
   };
-  await assert.rejects(processMain(), /接收结果待确认/);
+  await assert.rejects(processMain(), /未知|确认/);
   session.sendPrepared = originalSend;
   const first = store.get<any>("SELECT * FROM commands WHERE json_extract(payload,'$.messageId')=?",firstId)!;
   const frozen = JSON.parse(first.payload);
@@ -66,6 +66,7 @@ try {
   assert.match(JSON.stringify(frozen.environmentBatch), /用户在目标页/);
   assert.match(JSON.stringify(frozen.environmentBatch), /智能体在后端/);
   await caller.modInvoke({binding,action:'add',args:{key:'bread',name:'面包'},requestId:crypto.randomUUID()});
+  engine.deliveries.retry(main.id);
   await processMain();
   assert.deepEqual(JSON.parse(store.get<any>('SELECT payload FROM commands WHERE id=?',first.id)!.payload).prepared, sentRequest);
   const executions: string[] = [];

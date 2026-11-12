@@ -19,6 +19,9 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS activity_runs(command_id TEXT PRIMARY KEY,owner TEXT NOT NULL,activity_id TEXT NOT NULL,conversation_id TEXT NOT NULL,task_id TEXT,request_id TEXT,execution_id TEXT,status TEXT NOT NULL DEFAULT 'pending',output TEXT NOT NULL DEFAULT '',reported INTEGER NOT NULL DEFAULT 0,result TEXT NOT NULL DEFAULT '{}');
       CREATE INDEX IF NOT EXISTS activity_run_request ON activity_runs(conversation_id,request_id);
       CREATE INDEX IF NOT EXISTS activity_run_activity ON activity_runs(owner,activity_id);
+      CREATE INDEX IF NOT EXISTS activity_run_conversation_status ON activity_runs(conversation_id,status);
+      CREATE INDEX IF NOT EXISTS activity_run_dispatch ON activity_runs(status,conversation_id,command_id) WHERE status IN ('pending','running','waiting_for_input','steered');
+      CREATE INDEX IF NOT EXISTS activity_run_unreported_task ON activity_runs(status,conversation_id,command_id) WHERE task_id IS NOT NULL AND reported=0;
       CREATE TABLE IF NOT EXISTS activity_publications(message_id TEXT PRIMARY KEY,owner TEXT NOT NULL,activity_id TEXT NOT NULL,command_id TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS activity_publication_activity ON activity_publications(owner,activity_id);
       CREATE TABLE IF NOT EXISTS activity_steps(id INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL,command_id TEXT NOT NULL,tool_id TEXT NOT NULL,description TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(command_id,tool_id));`);
@@ -54,7 +57,11 @@ export class Ledger {
   }
   prepare(commandId: string, requestId: string) { this.store.run('UPDATE activity_runs SET request_id=? WHERE command_id=?', requestId, commandId); }
   consume(commandId: string, executionId: string) {
+    const current = this.run(commandId);
+    if (current && current.execution_id === executionId && current.status !== 'pending' &&
+      !this.store.get("SELECT command_id FROM activity_runs WHERE conversation_id=? AND execution_id=? AND status IN ('pending','running','waiting_for_input') AND rowid<(SELECT rowid FROM activity_runs WHERE command_id=?) LIMIT 1", current.conversation_id, executionId, commandId)) return;
     this.store.transaction(() => {
+      if (!current?.execution_id) this.store.run("UPDATE commands SET error=NULL WHERE id=? AND status='sent' AND error IS NOT NULL", commandId);
       this.store.run("UPDATE activity_runs SET execution_id=?,status=CASE WHEN status='pending' THEN 'running' ELSE status END WHERE command_id=?", executionId, commandId);
       const run = this.run(commandId);
       if (run) this.store.run("UPDATE activity_runs SET status='steered' WHERE conversation_id=? AND execution_id=? AND status IN ('pending','running','waiting_for_input') AND rowid<(SELECT rowid FROM activity_runs WHERE command_id=?)", run.conversation_id, executionId, commandId);

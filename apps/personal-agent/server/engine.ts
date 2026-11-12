@@ -57,8 +57,13 @@ export class Engine {
   snapshot(owner: string, conversationId?: string) {
     const snapshot = this.store.snapshot(owner, conversationId);
     snapshot.messages = this.feishuBots.projectMessages(owner, snapshot.messages);
+    const deliveries = new Map<string, { id: string; error: string }>();
+    const errorRows = conversationId
+      ? this.store.all<{ id: string; conversation_id: string; error: string }>("SELECT id,conversation_id,error FROM commands WHERE owner=? AND conversation_id=? AND status IN ('pending','uncertain','sent') AND error IS NOT NULL ORDER BY rowid LIMIT 1", owner, conversationId)
+      : this.store.all<{ id: string; conversation_id: string; error: string }>("SELECT id,conversation_id,error FROM commands WHERE owner=? AND status IN ('pending','uncertain','sent') AND error IS NOT NULL ORDER BY rowid", owner);
+    for (const row of errorRows) if (!deliveries.has(row.conversation_id)) deliveries.set(row.conversation_id, { id: row.id, error: row.error });
     snapshot.conversations = snapshot.conversations.map(c => {
-      const delivery = this.store.get<{ id: string; error: string }>("SELECT id,error FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain','sent') AND error IS NOT NULL ORDER BY rowid LIMIT 1", c.id);
+      const delivery = deliveries.get(c.id);
       return { ...c, activity: this.activities.get(c.id), configurationError: this.blade.configurationError(c.id), deliveryError: delivery?.error, deliveryCommandId: delivery?.id };
     });
     return snapshot;
@@ -163,8 +168,9 @@ export class Engine {
       (c.ba_id IS NOT NULL AND c.status IN ('running','waiting_for_input'))
       UNION SELECT c.* FROM commands q JOIN conversations c ON c.id=q.conversation_id WHERE q.status IN ('pending','uncertain')
       UNION SELECT c.* FROM tasks t JOIN conversations c ON c.task_id=t.id WHERE t.status IN ('running','waiting','stopping')
-      UNION SELECT c.* FROM commands q JOIN conversations c ON c.id=q.conversation_id WHERE c.role='title' AND q.status='sent'
-      UNION SELECT c.* FROM activity_runs r JOIN conversations c ON c.id=r.conversation_id JOIN commands q ON q.id=r.command_id WHERE (q.status NOT IN ('cancelled','failed') AND r.status IN ('pending','running','waiting_for_input','steered')) OR (r.task_id IS NOT NULL AND r.reported=0))
+      UNION SELECT c.* FROM conversations c JOIN commands q ON q.conversation_id=c.id WHERE c.role='title' AND c.archived=0 AND q.status='sent'
+      UNION SELECT c.* FROM activity_runs r JOIN commands q ON q.id=r.command_id JOIN conversations c ON c.id=r.conversation_id WHERE r.status IN ('pending','running','waiting_for_input','steered') AND q.status NOT IN ('cancelled','failed')
+      UNION SELECT c.* FROM activity_runs r JOIN commands q ON q.id=r.command_id JOIN conversations c ON c.id=r.conversation_id WHERE r.task_id IS NOT NULL AND r.reported=0)
       WHERE archived=0 AND role IN ('main','worker','title','display','assistant')`);
     const selected = new Set(conversations.map(c => c.id));
     for (const main of this.store.all<ConversationRow>("SELECT * FROM conversations WHERE role IN ('main','assistant') AND archived=0 AND ba_id IS NOT NULL")) {
@@ -248,20 +254,24 @@ export class Engine {
           const published = this.store.all<{ sequence: number; attachments: string }>("SELECT m.sequence,m.attachments FROM activity_publications p JOIN messages m ON m.id=p.message_id JOIN commands c ON c.id=p.command_id WHERE p.owner=? AND c.conversation_id=? AND json_extract(c.payload,'$.taskGeneration')=?", conversation.owner, conversation.id, link.generation);
           this.goals.finishActionTask(conversation.owner, stoppedTaskId, link.generation, '执行已停止，未形成最终结果。', 'stopped', null, { messageSequences: published.map(m => m.sequence), fileIds: published.flatMap(m => JSON.parse(m.attachments).map((f: { id: string }) => f.id)) });
         }
-        this.store.run("UPDATE activity_runs SET status=CASE WHEN status IN ('pending','running','waiting_for_input') THEN 'interrupted' ELSE status END,reported=1 WHERE conversation_id=?", conversation.id);
+        this.store.run("UPDATE activity_runs SET status=CASE WHEN status IN ('pending','running','waiting_for_input','steered') THEN 'interrupted' ELSE status END,reported=1 WHERE conversation_id=?", conversation.id);
       });
       this.questions.closeConversation(conversation.id);
       this.blade.releaseProvider(conversation.id);
       this.store.run("UPDATE conversations SET status='interrupted' WHERE id=?", conversation.id);
       this.store.debug(conversation.owner, conversation.id, 'stopped', { taskId: task.id }); return;
     }
-    if (task?.status === 'stopped') { this.questions.closeConversation(conversation.id); this.blade.releaseProvider(conversation.id); return; }
+    if (task?.status === 'stopped') {
+      this.store.run("UPDATE activity_runs SET status=CASE WHEN status IN ('pending','running','waiting_for_input','steered') THEN 'interrupted' ELSE status END,reported=1 WHERE conversation_id=? AND (status IN ('pending','running','waiting_for_input','steered') OR reported=0)", conversation.id);
+      this.questions.closeConversation(conversation.id); this.blade.releaseProvider(conversation.id); return;
+    }
     const interactive = ['main','assistant'].includes(conversation.role);
     const directInput = interactive || !!conversation.task_id;
     let mainInput = directInput && !!this.store.get("SELECT id FROM commands WHERE conversation_id=? AND (kind='user' OR (kind='instruction' AND ?='worker')) AND status IN ('pending','uncertain') LIMIT 1", conversation.id, conversation.role);
     // A durable execution can finish while the live connection or compaction
     // observer is unavailable. Keep new input ahead of old result lookups.
-    if (!mainInput) await this.settleLedger(conversation);
+    const settledBeforeConnect = !mainInput;
+    if (settledBeforeConnect) await this.settleLedger(conversation);
     const session = await this.blade.connect(conversation.id);
     // An ACK during compaction may leave a user input queued behind the restored native wait.
     if (!mainInput && interactive && session.getState().status === 'waiting_for_input') {
@@ -319,6 +329,7 @@ export class Engine {
       }
       return;
     }
+    let deliveredInProcess = false;
     for (const command of commands) {
       try {
         if (!this.deliveries.due(command)) continue;
@@ -327,6 +338,7 @@ export class Engine {
         if (task?.status === 'stopping' || task?.status === 'stopped') break;
         if (command.kind === 'answer') {
           await this.questions.deliver(command, session);
+          deliveredInProcess = true;
           continue;
         }
         // Background events wait for the current reply; a later event must not take over a user's activity.
@@ -345,6 +357,7 @@ export class Engine {
         if (!configurationReady) break;
         if (payload.prepared) {
           await this.deliverPrepared(command, session, payload.prepared);
+          deliveredInProcess = true;
           if (directInput) break;
           continue;
         }
@@ -384,6 +397,7 @@ export class Engine {
         this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
         this.store.ledger.prepare(command.id, payload.prepared.requestId);
         await this.deliverPrepared(command, session, payload.prepared);
+        deliveredInProcess = true;
         if (directInput) break;
       } catch (error) {
         // Native answer admission and rollback belong to QuestionBridge/SDK.
@@ -399,7 +413,9 @@ export class Engine {
         this.deliveries.fail(current, `${command.kind === 'result' ? '内部回执未发送' : '输入未提交'}：${this.safeError(error)}`);
       }
     }
-    await this.settleLedger(conversation, session);
+    if (!settledBeforeConnect || deliveredInProcess || !!this.store.get("SELECT 1 FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE c.conversation_id=? AND c.status='sent' AND r.execution_id IS NULL AND r.status IN ('pending','running','waiting_for_input','steered') LIMIT 1", conversation.id)) {
+      await this.settleLedger(conversation, session);
+    }
     await this.reconcile(conversation, session);
     if (checkCompaction) await this.compactIdleMain(conversation, session);
   }
@@ -614,7 +630,7 @@ export class Engine {
   }
   private async captureStoppedRuns(conversation: ConversationRow, session: AgentSession) {
     const commands = this.store.all<CommandRow & { execution_id: string | null }>("SELECT c.*,r.execution_id FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE c.conversation_id=? AND r.status IN ('pending','running','waiting_for_input','steered') ORDER BY c.rowid", conversation.id);
-    let entries: LedgerEntry[] | undefined;
+    const entriesByExecution = new Map<string, LedgerEntry[]>();
     const consumed: { command: CommandRow; executionId: string }[] = [];
     for (const command of commands) {
       const payload = JSON.parse(command.payload);
@@ -645,7 +661,11 @@ export class Engine {
     for (const { command, executionId } of consumed) {
       const result = await this.blade.client(conversation.owner).sessions.getRunResult<LedgerEntry['structured_result']>(conversation.ba_id!, executionId, { signal: AbortSignal.timeout(DELIVERY_READ_TIMEOUT_MS) });
       if (!result) return false;
-      entries ??= await this.readDeliveryHistory(conversation.owner, conversation.ba_id!);
+      let entries = entriesByExecution.get(executionId);
+      if (!entries) {
+        entries = await this.readDeliveryHistory(conversation.owner, conversation.ba_id!, DELIVERY_READ_TIMEOUT_MS, executionId);
+        entriesByExecution.set(executionId, entries);
+      }
       if (!this.store.conversation(conversation.id)) return false;
       this.store.ledger.finish(command.id, executionId, [...entries, result]);
     }
@@ -653,11 +673,11 @@ export class Engine {
   }
   private async settleLedger(conversation: ConversationRow, session?: AgentSession) {
     if (!['main', 'worker', 'assistant'].includes(conversation.role) || !conversation.ba_id) return;
-    const commands = this.store.all<CommandRow & { execution_id: string | null }>(`SELECT c.*,r.execution_id FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE c.conversation_id=? AND c.status='sent' AND r.status IN ('pending','running','waiting_for_input','steered')`, conversation.id);
-    let entries: LedgerEntry[] | undefined;
-    const consumed: { command: CommandRow; executionId: string }[] = [];
+    const commands = this.store.all<CommandRow & { execution_id: string | null; run_status: string }>(`SELECT c.*,r.execution_id,r.status AS run_status FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE c.conversation_id=? AND c.status='sent' AND r.status IN ('pending','running','waiting_for_input','steered')`, conversation.id);
+    const entriesByExecution = new Map<string, LedgerEntry[]>();
+    const consumed: { command: CommandRow & { run_status: string }; executionId: string }[] = [];
     for (const command of commands) {
-      if (!this.deliveries.due(command)) continue;
+      if (!this.deliveries.due(command) && (!command.execution_id || this.deliveries.progress(command)?.evidence === 'result_unknown')) continue;
       try {
         const payload = JSON.parse(command.payload);
         const delivery = !command.execution_id && payload.prepared && session ? await session.getDelivery(payload.prepared.requestId) : undefined;
@@ -723,7 +743,15 @@ export class Engine {
         // Durable run_end is the completion authority; a stop ACK is only a request.
         const result = await this.blade.client(conversation.owner).sessions.getRunResult<LedgerEntry['structured_result']>(conversation.ba_id, executionId, { signal: AbortSignal.timeout(DELIVERY_READ_TIMEOUT_MS) });
         if (!result) { this.deliveries.clear(command); continue; }
-        entries ??= await this.readDeliveryHistory(conversation.owner, conversation.ba_id);
+        if (result.status === 'waiting_for_input' && command.run_status === 'waiting_for_input') {
+          this.deliveries.clear(command);
+          continue;
+        }
+        let entries = entriesByExecution.get(executionId);
+        if (!entries) {
+          entries = await this.readDeliveryHistory(conversation.owner, conversation.ba_id, DELIVERY_READ_TIMEOUT_MS, executionId);
+          entriesByExecution.set(executionId, entries);
+        }
         this.store.ledger.finish(command.id, executionId, [...entries, result]);
         this.deliveries.clear(command);
         if (this.store.ledger.run(command.id)?.status === 'failed') this.deliveries.fail(command, this.safeError(result.error ?? '执行失败，原输入已保留；后续输入将继续处理。'));
@@ -748,8 +776,9 @@ export class Engine {
       }
     }
   }
-  private readDeliveryHistory(owner: string, sessionId: string, timeoutMs = DELIVERY_READ_TIMEOUT_MS) {
-    return this.blade.client(owner).jsonFromInit<LedgerEntry[]>(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, { signal: AbortSignal.timeout(timeoutMs) });
+  private readDeliveryHistory(owner: string, sessionId: string, timeoutMs = DELIVERY_READ_TIMEOUT_MS, executionId?: string) {
+    const query = executionId ? `?input_run_id=${encodeURIComponent(executionId)}` : '';
+    return this.blade.client(owner).jsonFromInit<LedgerEntry[]>(`/api/sessions/${encodeURIComponent(sessionId)}/messages${query}`, { signal: AbortSignal.timeout(timeoutMs) });
   }
   private readRequestEvidence(owner: string, sessionId: string, requestId: string) {
     return this.blade.client(owner).sessions.getRequestEvidence(sessionId, requestId, { signal: AbortSignal.timeout(DELIVERY_READ_TIMEOUT_MS) });

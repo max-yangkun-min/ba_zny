@@ -107,7 +107,7 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
     s.engine.blade.connect = (async (id: string) => ({
       getState: () => ({ status: 'idle', isStreaming: false, queue: { items: [] }, messages: [] }),
       prepareSend: (content: string, options: object) => ({ sessionId: id, requestId: crypto.randomUUID(), content, options }),
-      getDelivery: async () => ({ status: 'unknown' }),
+      getDelivery: async () => ({ status: 'not_found' }),
       sendPrepared: async (request: any) => { requests.push(request); if (lost) throw new Error('回执丢失'); return { status: 'accepted', requestId: request.requestId }; },
     })) as any;
     for (const owner of ['alice', 'bob']) {
@@ -132,6 +132,9 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
     const frozen = requests.at(-1);
     await s.caller('admin').modelSettings.save({ model: 'fast', reasoningLevel: null });
     lost = false;
+    const originalClient = s.engine.blade.client.bind(s.engine.blade);
+    s.engine.blade.client = ((owner: string) => ({ ...originalClient(owner), sessions: { getRequestEvidence: async () => ({ status: 'not_found' }) } })) as any;
+    s.engine.deliveries.retry(main.id);
     await (s.engine as any).process(main);
     assert.deepEqual(requests.at(-1), frozen);
     s.store.run("UPDATE activity_runs SET status='completed'");

@@ -54,6 +54,18 @@ func readRootEntriesAfterAt(workspace, sessionID string, offset int64, line uint
 	return readRootEntriesAfterWithOptions(func(relative string) (*os.File, error) { return openRelativeAt(fd, relative) }, offset, line, identity, materialize)
 }
 
+func withSessionHistoryOpenAt(workspace, sessionID string, fn func(historyOpenFunc) error) error {
+	fd, err := openSessionHistoryDirectory(workspace, sessionID)
+	if errors.Is(err, errHistoryNotCreated) {
+		return fn(func(string) (*os.File, error) { return nil, os.ErrNotExist })
+	}
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	return fn(func(relative string) (*os.File, error) { return openRelativeAt(fd, relative) })
+}
+
 func openSessionHistoryDirectory(workspace, sessionID string) (int, error) {
 	workspaceFD, err := openDirectoryPathNoFollow(workspace)
 	if err != nil {

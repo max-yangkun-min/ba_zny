@@ -78,6 +78,7 @@ export interface CommandRow {
 export class Store {
   readonly db: DatabaseSync;
   private statements = new Map<string, StatementSync>();
+  private eventWrites = new Map<string, number>();
   readonly uiEvents: UIEvents;
   readonly changes = new EventEmitter();
   readonly filesDir: string;
@@ -184,6 +185,10 @@ export class Store {
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id),
         kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', error TEXT, created_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS commands_pending ON commands(conversation_id) WHERE status IN ('pending','uncertain');
+      CREATE INDEX IF NOT EXISTS commands_conversation_status ON commands(conversation_id,status);
+      CREATE INDEX IF NOT EXISTS commands_active_status ON commands(status,conversation_id) WHERE status IN ('pending','uncertain');
+      CREATE INDEX IF NOT EXISTS commands_delivery_error ON commands(owner,conversation_id) WHERE status IN ('pending','uncertain','sent') AND error IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS commands_owner_kind_message ON commands(owner,kind,json_extract(payload,'$.messageId'));
       CREATE INDEX IF NOT EXISTS tasks_active ON tasks(status,id);
       CREATE INDEX IF NOT EXISTS conversations_active ON conversations(id) WHERE ba_id IS NOT NULL AND status IN ('running','waiting_for_input');
       CREATE INDEX IF NOT EXISTS tasks_owner_updated ON tasks(owner,updated_at DESC,created_at DESC,id DESC);
@@ -197,6 +202,7 @@ export class Store {
         UNIQUE(conversation_id, identity));
       CREATE INDEX IF NOT EXISTS message_owner ON messages(owner, sequence);
       CREATE INDEX IF NOT EXISTS debug_conversation ON debug(owner, conversation_id, id);
+      CREATE INDEX IF NOT EXISTS debug_assistant_conversation ON debug(owner, conversation_id, id DESC) WHERE kind='assistant';
       CREATE INDEX IF NOT EXISTS event_owner ON events(owner, sequence);
       CREATE TABLE IF NOT EXISTS browser_eligibility(
         conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
@@ -290,7 +296,7 @@ export class Store {
     if (!columns.some(c => c.name === 'role')) {
       this.db.exec("ALTER TABLE conversations ADD COLUMN role TEXT NOT NULL DEFAULT 'main'; UPDATE conversations SET role='worker' WHERE task_id IS NOT NULL;");
     }
-    this.db.exec("DROP INDEX IF EXISTS one_main; CREATE UNIQUE INDEX one_main ON conversations(owner) WHERE role='main'; CREATE UNIQUE INDEX IF NOT EXISTS one_display ON conversations(owner) WHERE role='display';");
+    this.db.exec("DROP INDEX IF EXISTS one_main; CREATE UNIQUE INDEX one_main ON conversations(owner) WHERE role='main'; CREATE UNIQUE INDEX IF NOT EXISTS one_display ON conversations(owner) WHERE role='display'; CREATE INDEX IF NOT EXISTS conversations_owner_active ON conversations(owner,archived,role,created_at); CREATE INDEX IF NOT EXISTS conversations_role_active ON conversations(role,id) WHERE archived=0;");
     // Accounts that already exist are not new users, so record them as handled
     // without giving them a default address. This runs exactly once, on the
     // start that first adds the created_at column, which is the schema marker —
@@ -332,6 +338,7 @@ export class Store {
     this.modData = new ModData(this);
     this.organizations = new ModOrganizations(this);
     this.uiEvents = new UIEvents(this);
+    for (const { owner } of this.all<{ owner: string }>('SELECT DISTINCT owner FROM events')) this.pruneEvents(owner);
     this.changes.setMaxListeners(0);
   }
   private statement(sql: string) {
@@ -434,7 +441,21 @@ export class Store {
   capability(token: string) { return this.get<ConversationRow>('SELECT * FROM conversations WHERE capability_hash=?', hash(token)); }
   event(owner: string, kind = 'state') {
     const sequence = Number(this.run('INSERT INTO events(owner,kind) VALUES(?,?)', owner, kind).lastInsertRowid);
+    const writes = (this.eventWrites.get(owner) ?? 0) + 1;
+    if (writes >= 256) {
+      this.eventWrites.set(owner, 0);
+      this.pruneEvents(owner);
+    } else {
+      this.eventWrites.set(owner, writes);
+    }
     this.changes.emit(owner); return sequence;
+  }
+  private pruneEvents(owner: string) {
+    // Keep a bounded replay window plus the latest sequence of every event kind so
+    // cursor(owner), rulesRevision(owner), and stale SSE reconnects stay lossless.
+    this.run(`DELETE FROM events WHERE owner=?
+      AND sequence<=COALESCE((SELECT sequence FROM events WHERE owner=? ORDER BY sequence DESC LIMIT 1 OFFSET 500),0)
+      AND sequence NOT IN (SELECT max(sequence) FROM events WHERE owner=? GROUP BY kind)`, owner, owner, owner);
   }
   cursor(owner: string) { return this.get<{ n: number }>('SELECT coalesce(max(sequence),0) n FROM events WHERE owner=?', owner)!.n; }
   messages(owner: string, before?: number, limit = 100, conversationId?: string): UserMessage[] {
@@ -587,6 +608,7 @@ export class Store {
     // Read only the last useful tool intent through the conversation index, including finished tasks.
     const toolArgs = `CASE WHEN json_valid(json_extract(tool.value,'$.arguments'))
       THEN json_extract(tool.value,'$.arguments') ELSE '{}' END`;
+    const scope = conversationId ? "c.id=? AND c.role IN ('main','worker','assistant')" : "c.role IN ('main','worker')";
     const conversations = this.all<ConversationRow & { last_tool_intent: string | null; active_execution_id: string | null; browser_preview_revision: number | null }>(`SELECT c.*,b.preview_revision AS browser_preview_revision,
       (SELECT execution_id FROM activity_runs r WHERE r.owner=c.owner AND r.conversation_id=c.id AND r.task_id IS NULL AND r.execution_id IS NOT NULL AND r.status IN ('pending','running','waiting_for_input') ORDER BY r.rowid DESC LIMIT 1) AS active_execution_id,
       (SELECT json_object('lastToolDescription',json_extract(${toolArgs},'$.description'),'lastToolSequence',d.id) FROM debug d, json_each(d.data,'$.tools') tool
@@ -594,7 +616,7 @@ export class Store {
          AND tool.type='object' AND json_type(${toolArgs},'$.description')='text'
          AND length(trim(json_extract(${toolArgs},'$.description')))>0
        ORDER BY d.id DESC,tool.key DESC LIMIT 1) AS last_tool_intent
-      FROM conversations c LEFT JOIN browser_cards b ON b.conversation_id=c.id WHERE c.owner=? AND c.role IN ('main','worker','assistant') AND c.archived=0 ORDER BY c.created_at`, owner)
+      FROM conversations c LEFT JOIN browser_cards b ON b.conversation_id=c.id WHERE c.owner=? AND c.archived=0 AND ${scope} ORDER BY c.created_at`, owner, ...(conversationId ? [conversationId] : []))
       .map<Conversation>(r => {
         const intent = r.last_tool_intent ? JSON.parse(r.last_tool_intent) : {};
         return { role: r.role, id: r.id, taskId: r.task_id, title: r.title, status: r.status, error: r.error,
@@ -603,7 +625,7 @@ export class Store {
           ...intent, lastToolDescription: intent.lastToolDescription?.trim() || undefined,
           baUrl: r.ba_id ? `${this.config.baUrl}/chat/${encodeURIComponent(r.ba_id)}` : null };
       });
-    return { messages: this.messages(owner, undefined, 100, conversationId), tasks: conversationId ? [] : this.tasks(owner), works: conversationId ? this.ledger.summaries(owner, 0, 100, '', conversationId) : [...this.ledger.summaries(owner), ...this.work.summaries(owner)], conversations: conversations.filter(c => conversationId ? c.id === conversationId : c.role !== 'assistant'), cursor: this.cursor(owner) };
+    return { messages: this.messages(owner, undefined, 100, conversationId), tasks: conversationId ? [] : this.tasks(owner), works: conversationId ? this.ledger.summaries(owner, 0, 100, '', conversationId) : [...this.ledger.summaries(owner), ...this.work.summaries(owner)], conversations, cursor: this.cursor(owner) };
   }
   close() { this.statements.clear(); this.db.close(); }
 

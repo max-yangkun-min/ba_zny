@@ -56,7 +56,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
             if (!context.executionId) throw new Error('缺少执行来源');
             try { source = engine.store.ledger.bind(current.id, context.executionId, context.requestId); }
             catch {
-              const entries = await engine.blade.client(current.owner).json<{ kind: string; run_id?: string; data?: { tool_call_id?: string } }[]>('GET', `/api/sessions/${encodeURIComponent(current.ba_id)}/messages`);
+              const entries = await engine.blade.client(current.owner).json<{ kind: string; run_id?: string; data?: { tool_call_id?: string } }[]>('GET', `/api/sessions/${encodeURIComponent(current.ba_id)}/messages?input_run_id=${encodeURIComponent(context.executionId)}`);
               const answer = entries.find(e => e.kind === 'ask_user_answer' && e.run_id === context.executionId)?.data?.tool_call_id;
               if (!answer) throw new Error('工具执行来源没有对应活动');
               source = engine.store.ledger.bindAnswer(current.id, context.executionId, answer);

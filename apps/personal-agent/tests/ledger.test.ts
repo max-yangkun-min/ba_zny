@@ -698,3 +698,121 @@ test('目录分别提供工作记录与执行任务引用，可据任务引用�
     assert.equal(s.store.tasks('alice').length,1);assert.equal(s.store.get<{generation:number}>('SELECT generation FROM tasks WHERE id=?',task.id)!.generation,2);
   }finally{s.close();}
 });
+
+test('原生等待已落库后周期对账不重复拉历史或发事件，恢复完成后正常结算并携带 input_run_id 过滤', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pa-ledger-waiting-'));
+  const config = testConfig({ dataDir: directory });
+  const store = new Store(directory, config);
+  store.saveUser({ id: 'alice', name: 'Alice', avatar: null }, 'token');
+  const engine = new Engine(store, config); engine.wake = () => {};
+  try {
+    const main = store.main('alice');
+    store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'main-ba', main.id);
+    const commandId = store.command('alice', main.id, 'user', { content: '确认预算范围' });
+    const requestId = `request-${commandId}`, executionId = `run-${commandId}`;
+    store.ledger.prepare(commandId, requestId);
+    const source = store.ledger.bind(main.id, executionId, requestId);
+    store.run("UPDATE commands SET status='sent',payload=? WHERE id=?", JSON.stringify({ content: '确认预算范围', prepared: { requestId } }), commandId);
+
+    let runStatus: 'waiting_for_input' | 'completed' = 'waiting_for_input';
+    const messagePaths: string[] = [];
+    engine.blade.client = () => ({
+      sessions: {
+        getRunResult: async () => ({
+          kind: 'run_end', run_id: executionId, status: runStatus,
+          ...(runStatus === 'completed' ? { output: '预算已确认' } : {}),
+        }),
+      },
+      jsonFromInit: async (path: string) => {
+        messagePaths.push(path);
+        return [{
+          kind: 'message', input_run_id: executionId, input_request_id: requestId,
+          message: { role: 'assistant', tool_calls: [{ id: 'ask-budget', function: { arguments: '{"description":"询问预算上限"}' } }] },
+        }];
+      },
+    }) as unknown as BladeClient;
+
+    const session = {
+      getState: () => ({ status: runStatus, isStreaming: false }),
+      getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId }),
+    };
+    const settle = () => (engine as unknown as { settleLedger(c: ConversationRow, s: unknown): Promise<void> }).settleLedger(store.conversation(main.id)!, session);
+
+    await settle();
+    assert.equal(store.ledger.run(commandId)!.status, 'waiting_for_input');
+    assert.equal(store.ledger.activity('alice', source.activityId)!.status, 'waiting');
+    assert.deepEqual(messagePaths, [`/api/sessions/main-ba/messages?input_run_id=${encodeURIComponent(executionId)}`]);
+
+    const cursorAfterFirstWait = store.cursor('alice');
+    await settle();
+    await settle();
+    assert.equal(messagePaths.length, 1, '已结算为 waiting_for_input 时不应每轮重复拉取 /messages');
+    assert.equal(store.cursor('alice'), cursorAfterFirstWait, '状态未变时不应重复发出变更事件');
+
+    runStatus = 'completed';
+    await settle();
+    assert.equal(messagePaths.length, 2);
+    assert.equal(store.ledger.run(commandId)!.status, 'completed');
+    assert.equal(store.ledger.activity('alice', source.activityId)!.status, 'succeeded');
+    assert.equal(store.ledger.activity('alice', source.activityId)!.markdown, '预算已确认');
+  } finally {
+    engine.close(); store.close(); rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('停止含 steered 执行的 worker 会收敛账本并移出调度，历史残留的已停止任务也会自愈', async () => {
+  const s = setup(); try {
+    const task = s.engine.delegation.delegate('alice', { title: '竞品调研', instruction: '初版调研' });
+    const worker = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', task.id)!;
+    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'worker-ba', worker.id);
+    const first = s.store.get<{ id: string; payload: string }>('SELECT id,payload FROM commands WHERE conversation_id=?', worker.id)!;
+    s.store.ledger.prepare(first.id, 'req-1');
+    s.store.ledger.bind(worker.id, 'shared-run', 'req-1');
+    s.store.run("UPDATE commands SET status='sent',payload=? WHERE id=?", JSON.stringify({ ...JSON.parse(first.payload), prepared: { requestId: 'req-1' } }), first.id);
+
+    s.engine.delegation.append('alice', task.id, '补充海外市场');
+    const second = s.store.get<{ id: string; payload: string }>('SELECT id,payload FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1', worker.id)!;
+    s.store.ledger.prepare(second.id, 'req-2');
+    s.store.ledger.consume(second.id, 'shared-run');
+    s.store.run("UPDATE commands SET status='sent',payload=? WHERE id=?", JSON.stringify({ ...JSON.parse(second.payload), prepared: { requestId: 'req-2' } }), second.id);
+    assert.equal(s.store.ledger.run(first.id)!.status, 'steered');
+
+    const session = {
+      getState: () => ({ isStreaming: false, status: 'interrupted', queue: { items: [] } }),
+      stop: async () => ({ status: 'stopped' }),
+      getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: 'shared-run' }),
+      dispose: () => {},
+    };
+    s.engine.blade.connect = async () => session as unknown as AgentSession;
+    s.engine.blade.client = () => ({
+      sessions: { getRunResult: async () => ({ kind: 'run_end', run_id: 'shared-run', status: 'interrupted' }) },
+      json: async () => [],
+    }) as any;
+
+    s.engine.delegation.stop('alice', task.id);
+    await (s.engine as any).process(s.store.conversation(worker.id));
+    assert.equal(s.store.task('alice', task.id)!.status, 'stopped');
+    assert.equal(s.store.ledger.run(first.id)!.status, 'interrupted');
+    assert.equal(s.store.ledger.run(first.id)!.reported, 1);
+
+    const checkSelected = async () => {
+      const selected: string[] = [];
+      const runtime = s.engine as any;
+      const originalProcess = runtime.process.bind(s.engine);
+      runtime.process = async (c: ConversationRow) => { selected.push(c.id); };
+      try {
+        Engine.prototype.wake.call(s.engine);
+        await Promise.all([...runtime.inFlight]);
+      } finally { runtime.process = originalProcess; }
+      return selected;
+    };
+    assert.equal((await checkSelected()).includes(worker.id), false, '已停止的 steered 任务不应继续被调度');
+
+    // Simulate a legacy database row where task was already marked stopped before steered was included.
+    s.store.run("UPDATE activity_runs SET status='steered',reported=0 WHERE command_id=?", first.id);
+    await (s.engine as any).process(s.store.conversation(worker.id));
+    assert.equal(s.store.ledger.run(first.id)!.status, 'interrupted');
+    assert.equal(s.store.ledger.run(first.id)!.reported, 1);
+    assert.equal((await checkSelected()).includes(worker.id), false, '自愈后不再被周期调度选中');
+  } finally { s.close(); }
+});

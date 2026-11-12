@@ -37,8 +37,10 @@ export class DeliveryRecovery {
     });
   }
   clear(command: CommandRow) {
-    const payload = this.payload(command);
+    const current = this.store.get<{ payload: string; error: string | null }>('SELECT payload,error FROM commands WHERE id=?', command.id) ?? command;
+    const payload = JSON.parse(current.payload);
     const previous = payload.deliveryRecovery as Progress | undefined;
+    if (current.error === null && (!previous || (previous.failures === 0 && previous.nextCheckAt === 0))) return;
     // Read-only success may clear warnings, never the durable send budget.
     payload.deliveryRecovery = previous ? { since: previous.since, attempts: previous.attempts, failures: 0, nextCheckAt: 0 } : undefined;
     this.store.run('UPDATE commands SET payload=?,error=NULL WHERE id=?', JSON.stringify(payload), command.id);

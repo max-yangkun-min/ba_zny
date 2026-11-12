@@ -145,3 +145,62 @@ test('调度只领取运行、待输入、待投递与待停止会话，多个�
     assert.deepEqual(selected.sort(), expected.sort());
   } finally { await s.close(); }
 });
+
+test('events 表按 owner 定界裁剪，同时保留游标、rules 修订号与跨种类增量追赶', async () => {
+  const s = await setup();
+  try {
+    s.store.event('alice', 'rules');
+    const initialRulesRev = s.store.rulesRevision('alice');
+    s.store.event('alice', 'goals');
+    const staleCursor = 0;
+    for (let i = 0; i < 1200; i++) s.store.event('alice', i % 2 === 0 ? 'debug' : 'state');
+    const latestCursor = s.store.cursor('alice');
+    const count = s.store.get<{ n: number }>('SELECT count(*) n FROM events WHERE owner=?', 'alice')!.n;
+    assert.ok(count <= 800, `expected bounded events rows, got ${count}`);
+    assert.equal(s.store.rulesRevision('alice'), initialRulesRev, '早期的最新 rules 事件序列号不能被裁剪丢失');
+    const kinds = new Set(s.store.all<{ kind: string }>('SELECT kind FROM events WHERE owner=? AND sequence>? ORDER BY sequence', 'alice', staleCursor).map(row => row.kind));
+    assert.deepEqual([...kinds].sort(), ['debug', 'goals', 'rules', 'state']);
+
+    const reopened = new Store(s.store.directory, s.engine.config);
+    try {
+      assert.equal(reopened.cursor('alice'), latestCursor);
+      assert.equal(reopened.rulesRevision('alice'), initialRulesRev);
+    } finally { reopened.close(); }
+  } finally { await s.close(); }
+});
+
+test('热路径 SQL 查询命中索引，不出现 commands、work_records 或 activity_runs 全表扫描', async () => {
+  const s = await setup();
+  try {
+    const planDetails = (sql: string, ...params: (string | number)[]) =>
+      s.store.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...params).map(row => row.detail).join(' | ');
+
+    const snapshotErrorsPlan = planDetails(
+      "SELECT id,conversation_id,error FROM commands WHERE owner=? AND status IN ('pending','uncertain','sent') AND error IS NOT NULL ORDER BY rowid",
+      'alice',
+    );
+    assert.doesNotMatch(snapshotErrorsPlan, /\bSCAN commands\b/);
+
+    const sendDedupePlan = planDetails(
+      "SELECT id FROM commands WHERE owner=? AND kind='user' AND json_extract(payload,'$.messageId')=?",
+      'alice', 'msg-1',
+    );
+    assert.doesNotMatch(sendDedupePlan, /\bSCAN commands\b/);
+
+    const watchdogPlan = planDetails(
+      "SELECT sequence,data FROM work_records WHERE kind='watchdog' AND sequence>? ORDER BY sequence DESC LIMIT 40",
+      0,
+    );
+    assert.doesNotMatch(watchdogPlan, /\bSCAN work_records\b/);
+
+    const dispatchPlan = planDetails(`SELECT * FROM (SELECT c.* FROM conversations c WHERE
+      (c.ba_id IS NOT NULL AND c.status IN ('running','waiting_for_input'))
+      UNION SELECT c.* FROM commands q JOIN conversations c ON c.id=q.conversation_id WHERE q.status IN ('pending','uncertain')
+      UNION SELECT c.* FROM tasks t JOIN conversations c ON c.task_id=t.id WHERE t.status IN ('running','waiting','stopping')
+      UNION SELECT c.* FROM conversations c JOIN commands q ON q.conversation_id=c.id WHERE c.role='title' AND c.archived=0 AND q.status='sent'
+      UNION SELECT c.* FROM activity_runs r JOIN commands q ON q.id=r.command_id JOIN conversations c ON c.id=r.conversation_id WHERE r.status IN ('pending','running','waiting_for_input','steered') AND q.status NOT IN ('cancelled','failed')
+      UNION SELECT c.* FROM activity_runs r JOIN commands q ON q.id=r.command_id JOIN conversations c ON c.id=r.conversation_id WHERE r.task_id IS NOT NULL AND r.reported=0)
+      WHERE archived=0 AND role IN ('main','worker','title','display','assistant')`);
+    assert.doesNotMatch(dispatchPlan, /\bSCAN (commands|q|activity_runs|r)\b/);
+  } finally { await s.close(); }
+});

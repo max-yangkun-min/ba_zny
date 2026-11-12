@@ -57,7 +57,7 @@ export class QuestionBridge {
     const entries = await this.engine.blade.client(owner).json<{
       kind: string; input_request_id?: string; input_run_id?: string; run_id?: string;
       message?: { tool_calls?: { id: string }[] }; data?: { tool_call_id?: string };
-    }[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id!)}/messages`);
+    }[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id!)}/messages?tool_call_id=${encodeURIComponent(toolCallId)}`);
     const source = entries.find(entry => entry.message?.tool_calls?.some(tool => tool.id === toolCallId));
     const resumed = source?.input_run_id ? entries.find(entry => entry.kind === 'ask_user_answer' && entry.run_id === source.input_run_id) : undefined;
     const origins = source?.input_request_id
@@ -283,7 +283,7 @@ export class QuestionBridge {
     // Read the durable answer receipt, not the SDK's paged chat window or its optimistic answer.
     const entries = await this.engine.blade.client(command.owner).json<{
       kind: string; run_id?: string; data?: { tool_call_id?: string };
-    }[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id)}/messages`);
+    }[]>('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id)}/messages?tool_call_id=${encodeURIComponent(payload.toolCallId)}`);
     const executionId = entries.findLast(entry => entry.kind === 'ask_user_answer' && entry.data?.tool_call_id === payload.toolCallId && typeof entry.run_id === 'string' && entry.run_id.length > 0)?.run_id;
     if (!executionId) return null;
     this.store.run("UPDATE commands SET payload=? WHERE id=? AND status='sent'", JSON.stringify({ ...payload, executionId }), command.id);

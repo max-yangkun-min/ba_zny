@@ -92,32 +92,12 @@ func configurePAWait(t *testing.T, ctx context.Context, db *sql.DB, workspace st
 	gateway := apprpc.New(ctx, opts, func(context.Context, *http.Request) (string, error) { return "u", nil })
 	t.Cleanup(func() { gateway.Close() })
 	mux.Handle("/api/app-tools/connect", gateway)
-	mux.HandleFunc("GET /api/sessions/{session_id}/messages", func(w http.ResponseWriter, r *http.Request) {
-		h, err := sessions.ReadHistoryAt(workspace, r.PathValue("session_id"))
-		if err != nil {
-			http.Error(w, err.Error(), 500)
-			return
-		}
-		json.NewEncoder(w).Encode(h.ActiveBranchEntries())
-	})
-	mux.HandleFunc("GET /api/sessions/{session_id}/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
-		h, err := sessions.ReadRootMetadataAt(workspace, r.PathValue("session_id"))
-		if err != nil {
-			http.Error(w, err.Error(), 500)
-			return
-		}
-		for i := len(h.Entries) - 1; i >= 0; i-- {
-			e := h.Entries[i]
-			var id string
-			json.Unmarshal(e.Extra["run_id"], &id)
-			if e.Kind == "run_end" && id == r.PathValue("run_id") {
-				value, _ := entryMap(e)
-				json.NewEncoder(w).Encode(value)
-				return
-			}
-		}
-		w.Write([]byte("null"))
-	})
+	historyHandler, err := NewHistoryHandler(NewFileHistoryLoader(workspace), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux.HandleFunc("GET /api/sessions/{session_id}/messages", historyHandler.Messages)
+	mux.HandleFunc("GET /api/sessions/{session_id}/runs/{run_id}", historyHandler.RunResult)
 	dispatcher := sessionmcp.NewDispatcher(&sessionmcp.Store{DB: db, Workspace: workspace}, appToolConnector(gateway, sessionmcp.HTTPConnector))
 	t.Cleanup(func() { dispatcher.Close() })
 	engine.NewTools = func(_ context.Context, spec serverapi.RunSpec, _ serverapi.Credential, _ map[string]string) (loop.Tool, error) {

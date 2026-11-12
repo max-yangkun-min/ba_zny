@@ -13,6 +13,7 @@ export class WorkStore {
       CREATE TABLE IF NOT EXISTS work_records(sequence INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL,source TEXT NOT NULL,revision TEXT NOT NULL,kind TEXT NOT NULL,at TEXT NOT NULL,data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS work_record_owner ON work_records(owner,sequence);
       CREATE INDEX IF NOT EXISTS work_record_source ON work_records(owner,source,sequence DESC);
+      CREATE INDEX IF NOT EXISTS work_record_kind_sequence ON work_records(kind,sequence DESC);
       CREATE TABLE IF NOT EXISTS work_activities(id TEXT PRIMARY KEY,owner TEXT NOT NULL,title TEXT NOT NULL,markdown TEXT NOT NULL,status TEXT NOT NULL,refs TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS work_activity_owner ON work_activities(owner,updated_at DESC);
       CREATE TABLE IF NOT EXISTS display_state(owner TEXT PRIMARY KEY,conversation_id TEXT,cursor INTEGER NOT NULL DEFAULT 0,batch_id TEXT,through INTEGER NOT NULL DEFAULT 0,started_at INTEGER NOT NULL DEFAULT 0,command_id TEXT);

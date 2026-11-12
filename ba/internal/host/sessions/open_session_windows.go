@@ -192,6 +192,18 @@ func readRootEntriesAfterAt(workspace, sessionID string, offset int64, line uint
 	return readRootEntriesAfterWithOptions(dir.openFile, offset, line, identity, materialize)
 }
 
+func withSessionHistoryOpenAt(workspace, sessionID string, fn func(historyOpenFunc) error) error {
+	dir, err := openSessionHistoryDirectory(workspace, sessionID)
+	if errors.Is(err, errHistoryNotCreated) {
+		return fn(func(string) (*os.File, error) { return nil, os.ErrNotExist })
+	}
+	if err != nil {
+		return err
+	}
+	defer dir.close()
+	return fn(dir.openFile)
+}
+
 func openSessionHistoryDirectory(workspace, sessionID string) (*windowsStableDirectory, error) {
 	if err := rejectWindowsSymlinkComponents(workspace, sessionID); err != nil {
 		return nil, err

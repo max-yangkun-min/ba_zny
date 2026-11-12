@@ -257,6 +257,15 @@ type workspaceVersionLoader interface {
 	WorkspaceVersion(context.Context, string) error
 }
 
+type runResultLoader interface {
+	RunResult(context.Context, string, string) (*sessions.Entry, error)
+}
+
+type unmaterializedRootLoader interface {
+	LoadRootUnmaterialized(context.Context, string) (HistorySnapshot, error)
+	MaterializeRootEntries(context.Context, string, []sessions.Entry) error
+}
+
 // FileHistoryLoader reads the modern workspace layout:
 // <workspace>/<session-id>/.blade/history/session.jsonl.
 type FileHistoryLoader struct {
@@ -318,26 +327,67 @@ func (l FileHistoryLoader) load(ctx context.Context, sessionID string, includeSu
 		history, err = sessions.ReadRootHistoryAt(l.Workspace, sessionID)
 	}
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) && l.SessionIndex != nil {
-			indexed, indexErr := l.SessionIndex.Get(ctx, sessionID)
-			if indexErr != nil {
-				return HistorySnapshot{}, fmt.Errorf("check indexed session: %w", indexErr)
-			}
-			if indexed != nil {
-				return HistorySnapshot{}, &legacyHistoryError{sessionID: sessionID}
-			}
-		}
-		if errors.Is(err, sessions.ErrPathOutsideRoot) {
-			return HistorySnapshot{}, ErrHistorySessionID
-		}
-		if errors.Is(err, sessions.ErrLegacySessionLayout) {
-			return HistorySnapshot{}, &legacyHistoryError{sessionID: sessionID}
-		}
-		return HistorySnapshot{}, err
+		return HistorySnapshot{}, l.mapReadError(ctx, sessionID, err)
 	}
 	snapshot := snapshotFromEntries(history.Entries)
 	snapshot.Subagents = cloneSubagents(history.Subagents)
 	return snapshot, nil
+}
+
+func (l FileHistoryLoader) RunResult(ctx context.Context, sessionID, runID string) (*sessions.Entry, error) {
+	if _, err := historyRoot(l.Workspace, sessionID); err != nil {
+		return nil, err
+	}
+	entry, err := sessions.ReadRunResultAt(l.Workspace, sessionID, runID)
+	if err != nil {
+		return nil, l.mapReadError(ctx, sessionID, err)
+	}
+	return entry, nil
+}
+
+func (l FileHistoryLoader) LoadRootUnmaterialized(ctx context.Context, sessionID string) (HistorySnapshot, error) {
+	if _, err := historyRoot(l.Workspace, sessionID); err != nil {
+		return HistorySnapshot{}, err
+	}
+	history, err := sessions.ReadRootUnmaterializedAt(l.Workspace, sessionID)
+	if err != nil {
+		return HistorySnapshot{}, l.mapReadError(ctx, sessionID, err)
+	}
+	snapshot := snapshotFromEntries(history.Entries)
+	snapshot.Subagents = map[string][]sessions.Entry{}
+	return snapshot, nil
+}
+
+func (l FileHistoryLoader) MaterializeRootEntries(ctx context.Context, sessionID string, entries []sessions.Entry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	if _, err := historyRoot(l.Workspace, sessionID); err != nil {
+		return err
+	}
+	if err := sessions.MaterializeRootEntriesAt(l.Workspace, sessionID, entries); err != nil {
+		return l.mapReadError(ctx, sessionID, err)
+	}
+	return nil
+}
+
+func (l FileHistoryLoader) mapReadError(ctx context.Context, sessionID string, err error) error {
+	if errors.Is(err, os.ErrNotExist) && l.SessionIndex != nil {
+		indexed, indexErr := l.SessionIndex.Get(ctx, sessionID)
+		if indexErr != nil {
+			return fmt.Errorf("check indexed session: %w", indexErr)
+		}
+		if indexed != nil {
+			return &legacyHistoryError{sessionID: sessionID}
+		}
+	}
+	if errors.Is(err, sessions.ErrPathOutsideRoot) {
+		return ErrHistorySessionID
+	}
+	if errors.Is(err, sessions.ErrLegacySessionLayout) {
+		return &legacyHistoryError{sessionID: sessionID}
+	}
+	return err
 }
 
 func (l FileHistoryLoader) WorkspaceVersion(ctx context.Context, sessionID string) error {
@@ -824,11 +874,38 @@ func (h *HistoryHandler) RunResultHandler() http.Handler {
 
 // RunResult is independent of the active branch and of any newer execution.
 func (h *HistoryHandler) RunResult(w http.ResponseWriter, r *http.Request) {
+	runID := r.PathValue("run_id")
+	if fast, ok := h.loader.(runResultLoader); ok {
+		sessionID := sessionIDFromRequest(r)
+		if sessionID == "" {
+			writeHistoryJSON(w, http.StatusBadRequest, map[string]string{"detail": "invalid session id"})
+			return
+		}
+		entry, err := fast.RunResult(r.Context(), sessionID, runID)
+		if err != nil {
+			historyError(w, err)
+			return
+		}
+		if runID == "" {
+			writeHistoryJSON(w, http.StatusBadRequest, map[string]string{"detail": "invalid run id"})
+			return
+		}
+		if entry == nil {
+			writeHistoryJSON(w, http.StatusOK, nil)
+			return
+		}
+		result, err := projectRunResult(*entry)
+		if err != nil {
+			historyError(w, err)
+			return
+		}
+		writeHistoryJSON(w, http.StatusOK, result)
+		return
+	}
 	snapshot, ok := h.load(w, r)
 	if !ok {
 		return
 	}
-	runID := r.PathValue("run_id")
 	if runID == "" {
 		writeHistoryJSON(w, http.StatusBadRequest, map[string]string{"detail": "invalid run id"})
 		return
@@ -842,17 +919,10 @@ func (h *HistoryHandler) RunResult(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal(entry.Extra["run_id"], &id); err != nil || id != runID {
 			continue
 		}
-		value, err := entryMap(entry)
+		result, err := projectRunResult(entry)
 		if err != nil {
 			historyError(w, err)
 			return
-		}
-		// Do not expose frozen inputs, workspace paths or internal control fields.
-		result := map[string]any{}
-		for _, key := range []string{"kind", "run_id", "status", "output", "error", "structured_result"} {
-			if field, exists := value[key]; exists {
-				result[key] = field
-			}
 		}
 		writeHistoryJSON(w, http.StatusOK, result)
 		return
@@ -860,25 +930,77 @@ func (h *HistoryHandler) RunResult(w http.ResponseWriter, r *http.Request) {
 	writeHistoryJSON(w, http.StatusOK, nil)
 }
 
+func projectRunResult(entry sessions.Entry) (map[string]any, error) {
+	value, err := entryMap(entry)
+	if err != nil {
+		return nil, err
+	}
+	// Do not expose frozen inputs, workspace paths or internal control fields.
+	result := map[string]any{}
+	for _, key := range []string{"kind", "run_id", "status", "output", "error", "structured_result"} {
+		if field, exists := value[key]; exists {
+			result[key] = field
+		}
+	}
+	return result, nil
+}
+
 // Messages serves GET /api/sessions/{session_id}/messages.
 func (h *HistoryHandler) Messages(w http.ResponseWriter, r *http.Request) {
+	inputRunID, hasInputRunID := queryValue(r, "input_run_id")
+	if hasInputRunID && !textWithin(inputRunID, 1, 128) {
+		writeHistoryInvalidQueryError(w, "input_run_id must contain 1 to 128 characters")
+		return
+	}
+	toolCallID, hasToolCallID := queryValue(r, "tool_call_id")
+	if hasToolCallID && !textWithin(toolCallID, 1, 128) {
+		writeHistoryInvalidQueryError(w, "tool_call_id must contain 1 to 128 characters")
+		return
+	}
+	sessionID := sessionIDFromRequest(r)
 	if checker, ok := h.loader.(workspaceVersionLoader); ok {
-		if err := checker.WorkspaceVersion(r.Context(), sessionIDFromRequest(r)); err != nil {
+		if err := checker.WorkspaceVersion(r.Context(), sessionID); err != nil {
 			historyError(w, err)
 			return
 		}
 	}
-	snapshot, ok := h.load(w, r)
-	if !ok {
-		return
+	var snapshot HistorySnapshot
+	unmaterialized, isUnmaterialized := h.loader.(unmaterializedRootLoader)
+	if isUnmaterialized {
+		if sessionID == "" {
+			writeHistoryJSON(w, http.StatusBadRequest, map[string]string{"detail": "invalid session id"})
+			return
+		}
+		var err error
+		snapshot, err = unmaterialized.LoadRootUnmaterialized(r.Context(), sessionID)
+		if err != nil {
+			historyError(w, err)
+			return
+		}
+	} else {
+		var ok bool
+		snapshot, ok = h.load(w, r)
+		if !ok {
+			return
+		}
 	}
 	entries, err := branchEntries(snapshot.Entries, snapshot.ActiveBranch)
 	if err != nil {
 		historyError(w, err)
 		return
 	}
+	annotations := snapshot.Annotations
+	if hasInputRunID || hasToolCallID {
+		entries, annotations = filterMessageEntries(entries, annotations, inputRunID, hasInputRunID, toolCallID, hasToolCallID)
+	}
+	if isUnmaterialized && len(entries) > 0 {
+		if err := unmaterialized.MaterializeRootEntries(r.Context(), sessionID, entries); err != nil {
+			historyError(w, err)
+			return
+		}
+	}
 	includeContext := ownerMayReadContext(r)
-	payload := make([]map[string]any, 0, len(entries)+len(snapshot.Annotations))
+	payload := make([]map[string]any, 0, len(entries)+len(annotations))
 	for _, entry := range entries {
 		value, err := entryMap(entry)
 		if err != nil {
@@ -888,7 +1010,7 @@ func (h *HistoryHandler) Messages(w http.ResponseWriter, r *http.Request) {
 		redactContext(value, includeContext)
 		payload = append(payload, value)
 	}
-	for _, entry := range snapshot.Annotations {
+	for _, entry := range annotations {
 		value, err := entryMap(entry)
 		if err != nil {
 			historyError(w, err)
@@ -898,6 +1020,105 @@ func (h *HistoryHandler) Messages(w http.ResponseWriter, r *http.Request) {
 		payload = append(payload, value)
 	}
 	writeHistoryJSON(w, http.StatusOK, payload)
+}
+
+func filterMessageEntries(entries, annotations []sessions.Entry, inputRunID string, hasInputRunID bool, toolCallID string, hasToolCallID bool) ([]sessions.Entry, []sessions.Entry) {
+	if hasInputRunID {
+		filteredEntries := make([]sessions.Entry, 0)
+		for _, entry := range entries {
+			if rawExtraString(entry, "input_run_id") == inputRunID || rawExtraString(entry, "run_id") == inputRunID {
+				filteredEntries = append(filteredEntries, entry)
+			}
+		}
+		filteredAnnotations := make([]sessions.Entry, 0)
+		for _, entry := range annotations {
+			if rawExtraString(entry, "run_id") == inputRunID || rawExtraString(entry, "input_run_id") == inputRunID {
+				filteredAnnotations = append(filteredAnnotations, entry)
+			}
+		}
+		entries = filteredEntries
+		annotations = filteredAnnotations
+	}
+	if hasToolCallID {
+		matchedRuns := make(map[string]bool)
+		for _, entry := range entries {
+			if messageReferencesToolCall(entry.Message, toolCallID) {
+				if run := rawExtraString(entry, "input_run_id"); run != "" {
+					matchedRuns[run] = true
+				}
+			}
+		}
+		filteredEntries := make([]sessions.Entry, 0)
+		for _, entry := range entries {
+			if messageReferencesToolCall(entry.Message, toolCallID) || entryDataReferencesToolCall(entry, toolCallID, matchedRuns) {
+				filteredEntries = append(filteredEntries, entry)
+			}
+		}
+		filteredAnnotations := make([]sessions.Entry, 0)
+		for _, entry := range annotations {
+			if entryDataReferencesToolCall(entry, toolCallID, matchedRuns) {
+				filteredAnnotations = append(filteredAnnotations, entry)
+			}
+		}
+		entries = filteredEntries
+		annotations = filteredAnnotations
+	}
+	return entries, annotations
+}
+
+func rawExtraString(entry sessions.Entry, key string) string {
+	raw, ok := entry.Extra[key]
+	if !ok || len(raw) == 0 {
+		return ""
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return ""
+	}
+	return value
+}
+
+func messageReferencesToolCall(raw json.RawMessage, toolCallID string) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var msg struct {
+		ToolCallID string `json:"tool_call_id"`
+		ToolCalls  []struct {
+			ID string `json:"id"`
+		} `json:"tool_calls"`
+	}
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return false
+	}
+	if msg.ToolCallID == toolCallID {
+		return true
+	}
+	for _, call := range msg.ToolCalls {
+		if call.ID == toolCallID {
+			return true
+		}
+	}
+	return false
+}
+
+func entryDataReferencesToolCall(entry sessions.Entry, toolCallID string, matchedRuns map[string]bool) bool {
+	if entry.Kind == "ask_user_answer" {
+		if run := rawExtraString(entry, "run_id"); run != "" && matchedRuns[run] {
+			return true
+		}
+	}
+	raw, ok := entry.Extra["data"]
+	if !ok || len(raw) == 0 {
+		return false
+	}
+	var data struct {
+		ToolCallID string `json:"tool_call_id"`
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return false
+	}
+	return data.ToolCallID == toolCallID
 }
 
 // HistoricalCommand mirrors Python's HistoricalCommand model.  No fields use

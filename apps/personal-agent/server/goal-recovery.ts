@@ -47,7 +47,7 @@ export function recoverGoals(store: Store, goals: Goals) {
       WHERE t.owner=? AND t.goal_id=? AND json_extract(input.payload,'$.taskGeneration')=t.generation
       AND r.status IN ('completed','failed','interrupted') AND q.created_at>?
       AND (? IS NULL OR EXISTS (SELECT 1 FROM goal_action_tasks link WHERE link.task_id=t.id AND link.generation=t.generation AND link.action_id=?))
-      ORDER BY r.rowid`, owner, goalId, goal.continuation.checkedAt, goal.continuation.actionId, goal.continuation.actionId);
+      ORDER BY r.rowid`, owner, goalId, goal.continuation.checkedAt ?? '', goal.continuation.actionId ?? null, goal.continuation.actionId ?? null);
     for (const result of results) {
       const carrier = result.receipt_status === 'merged' ? store.get<{ id: string; status: string }>(`SELECT q.id,q.status FROM commands q,json_each(q.payload,'$.mergedCommandIds') m
         WHERE q.owner=? AND m.value=? AND q.status<>'merged'`, owner, result.receipt_id) : { id: result.receipt_id, status: result.receipt_status };
