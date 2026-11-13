@@ -79,11 +79,12 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsup && pnpm run build:dts && pnpm run build:embed && node scripts/copy-styles.mjs",
+    "build": "tsup && pnpm run build:dts && node scripts/check-internal-exports.mjs && pnpm run build:embed && node scripts/copy-styles.mjs",
     "build:embed": "node scripts/gen-embed-styles.mjs && tsup --config tsup.embed.config.ts && node scripts/check-embed-deps.mjs && node scripts/copy-embed.mjs",
     "build:dts": "node node_modules/typescript-native/bin/tsc --project tsconfig.build.json",
     "typecheck": "node node_modules/typescript-native/bin/tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check:internal-exports": "node scripts/check-internal-exports.mjs"
   },
   "dependencies": {
     "@blade-hq/agent-client": "workspace:*",

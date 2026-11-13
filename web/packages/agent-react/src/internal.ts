@@ -1,5 +1,9 @@
 export * from "./index"
-export * from "./chat"
+// 必须写成 "./chat/index" 而不是 "./chat"：tsup/esbuild 不展开目录形式的再导出，
+// 写目录时 chat/index.ts 声明的 200 个运行时导出会被静默丢掉（只留下本文件显式导出的
+// 那几十个），而 d.ts 由 tsc 生成、能正常展开，于是类型检查全过、接入方打包时才报
+// Missing export（#4471）。构建末尾有 scripts/check-internal-exports.mjs 守住这一点。
+export * from "./chat/index"
 export { useBladeHost, useOptionalBladeClient } from "./context"
 export { MountHostContext, MountSlot, mountRenderersToReact } from "./lib/mount-renderers"
 
