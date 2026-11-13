@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
+	"github.com/blade-hq/blade-agent/ba/internal/userhome"
 )
 
 var localUserHomeSafeRE = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
@@ -194,41 +194,28 @@ func (r *sessionVersionPathResolver) cacheOSUserID(ownerID, osID string) {
 }
 
 func (r *sessionVersionPathResolver) resolveOSUserID(ctx context.Context, ownerID string) (string, error) {
-	endpoint := *r.osBaseURL
-	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/api/v1/internal/resolve-user"
-	query := endpoint.Query()
-	query.Set("sub", ownerID)
-	endpoint.RawQuery = query.Encode()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
-	if err != nil {
-		return "", errors.New("build Blade OS user lookup request")
-	}
-	if r.osServiceToken != "" {
-		request.Header.Set("Authorization", "Bearer "+r.osServiceToken)
-	}
-	response, err := r.httpClient.Do(request)
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		return "", errors.New("Blade OS user lookup is unavailable")
-	}
-	defer response.Body.Close()
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return "", fmt.Errorf("Blade OS user lookup returned HTTP %d", response.StatusCode)
-	}
-	var payload struct {
-		UserID json.RawMessage `json:"user_id"`
-	}
-	decoder := json.NewDecoder(io.LimitReader(response.Body, 64<<10))
-	if err := decoder.Decode(&payload); err != nil {
-		return "", errors.New("Blade OS user lookup returned invalid JSON")
-	}
-	osID, err := parseOSUserID(payload.UserID)
+	// One implementation of the Blade OS lookup lives in internal/userhome;
+	// duplicating it here is how the two would start answering differently.
+	resolver, err := userhome.New(r.homeOptions())
 	if err != nil {
 		return "", err
 	}
-	return osID, nil
+	return resolver.UserID(ctx, ownerID)
+}
+
+func (r *sessionVersionPathResolver) homeOptions() userhome.Options {
+	return userhome.Options{
+		FilesRoot:      r.userFilesRoot,
+		Workspace:      r.workspace,
+		OSServiceToken: r.osServiceToken,
+		HTTPClient:     r.httpClient,
+		OSBaseURL: func() string {
+			if r.osBaseURL != nil {
+				return r.osBaseURL.String()
+			}
+			return ""
+		}(),
+	}
 }
 
 func parseOSUserID(raw json.RawMessage) (string, error) {
