@@ -97,7 +97,7 @@ test('引导从 SDK 小节进入 main solution，保留会话身份；读失败�
     assert.equal(await runtime.ensureConfiguration(conversation),true);
     const root=applied.at(-1).session_solution_files.find((f:any)=>f.path==='AGENTS.md.j2').content;
     assert.match(root,/说明书的首次连接引导内容/);assert.match(root,new RegExp(guide.pending_id!));
-    assert.ok(applied.at(-1).disable_tools.includes('lazy:run'));
+    assert.ok(!applied.at(-1).disable_tools.includes('lazy:run'));
     const count=reads;
     await runtime.prepareConnectorGuide(conversation);assert.equal(reads,count);
     const command=s.store.get<{payload:string}>('SELECT payload FROM commands WHERE id=?',guide.command_id)!;

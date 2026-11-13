@@ -2,7 +2,7 @@ import { connectorGuide, type ConnectorGuide } from './connector-guides.js';
 import { BladeApplicationClient, BladeClient, type AgentSession, type ToolProvider, type ProviderTool, type ToolProviderOptions, type UpdateSessionConfigurationRequest } from '@blade-hq/agent-client';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { MANAGEMENT_DISABLED_TOOLS, DISABLED_TOOLS, type Config } from './config.js';
+import { DISABLED_TOOLS, type Config } from './config.js';
 import { Store, hash, type ConversationRow } from './store.js';
 import { MAIN_TOOLS, WORKER_TOOLS, ASSISTANT_TOOLS } from './tools.js';
 
@@ -206,7 +206,7 @@ export class BladeRuntime {
   }
   private settings(conversation: ConversationRow) {
     const tools = conversation.role === 'assistant' ? [...ASSISTANT_TOOLS] : conversation.task_id ? [...WORKER_TOOLS] : [...MAIN_TOOLS];
-    const disabledTools = conversation.role === 'assistant' ? [...DISABLED_TOOLS] : (conversation.role === 'main') ? [...DISABLED_TOOLS, ...MANAGEMENT_DISABLED_TOOLS] : [...DISABLED_TOOLS, 'builtin:AskUserQuestion'];
+    const disabledTools = ['main', 'assistant'].includes(conversation.role) ? [...DISABLED_TOOLS] : [...DISABLED_TOOLS, 'builtin:AskUserQuestion'];
     return {
       biz_role_id: conversation.role,
       memory_enabled: false,

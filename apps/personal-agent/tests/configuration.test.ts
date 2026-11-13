@@ -1,4 +1,3 @@
-import { MANAGEMENT_DISABLED_TOOLS } from '../server/config.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -61,7 +60,7 @@ test('旧会话完整升级且并发、同版本与重启不重复提交，绑�
     assert.equal(request.mcp_sources[0].exposure, 'eager');
     assert.equal(request.mcp_sources[0].eager_tools, undefined);
     assert.equal(request.memory_enabled, false); assert.equal(request.skip_confirmations, true);
-    assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run', 'platform:schedule', ...MANAGEMENT_DISABLED_TOOLS]);
+    assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run', 'platform:schedule']);
     assert.ok(s.requests[0].session_solution_files.some((f: any) => f.path === 'roles/worker/AGENTS.md.j2'));
     assert.equal(await s.runtime.ensureConfiguration(s.conversation), true);
     const restarted = new BladeRuntime(s.store, s.config, () => {}); restarted.client = () => s.client;
@@ -79,7 +78,9 @@ test('运行中等待，409 准入竞态和校验失败不标记成功，结束�
   try {
     s.running(true);
     assert.equal(await s.runtime.ensureConfiguration(s.conversation), true); assert.equal(s.requests.length, 0);
-    s.running(false); s.failure('busy');
+    s.running(false); s.waiting(true);
+    assert.equal(await s.runtime.ensureConfiguration(s.conversation), true); assert.equal(s.requests.length, 0);
+    s.waiting(false); s.failure('busy');
     assert.equal(await s.runtime.ensureConfiguration(s.conversation), false);
     s.failure('invalid');
     assert.equal(await s.runtime.ensureConfiguration(s.conversation), false);
