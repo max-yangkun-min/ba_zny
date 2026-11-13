@@ -1,6 +1,31 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { expect, it } from "vitest"
 import { ContextAttachmentPills } from "../src/chat/ContextAttachmentPills"
+import type { ContextAttachment } from "@blade-hq/agent-client"
+
+it("hides removal controls and their expanded details without changing the source attachments", () => {
+  const removed: ContextAttachment = { id: "pa:whiteboard", label: "Whiteboard", content: "", action: "remove" }
+  const readable: ContextAttachment = { id: "reference", label: "参考资料", content: "实际参考正文" }
+  const restored: ContextAttachment = { id: "source", label: "输入来源", content: "网页来源", action: "restore", update_format: "diff" }
+  const attachments = [removed, readable, restored]
+  const original = JSON.parse(JSON.stringify(attachments))
+  const { container, rerender } = render(<ContextAttachmentPills attachments={attachments} />)
+  expect(screen.queryByRole("button", { name: "Whiteboard" })).toBeNull()
+  expect(screen.getByRole("button", { name: "参考资料" })).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "输入来源" }))
+  expect(screen.getByText("网页来源")).toBeTruthy()
+
+  // Persisted history supplies the same actions and uses the same display rule.
+  rerender(<ContextAttachmentPills attachments={JSON.parse(JSON.stringify(attachments))} />)
+  expect(screen.queryByRole("button", { name: "Whiteboard" })).toBeNull()
+  expect(screen.getByText("网页来源")).toBeTruthy()
+  rerender(<ContextAttachmentPills attachments={[readable, { id: restored.id, label: restored.label, content: "", action: "remove" }]} />)
+  expect(screen.queryByText("网页来源")).toBeNull()
+  expect(screen.queryByRole("button", { name: "输入来源" })).toBeNull()
+  rerender(<ContextAttachmentPills attachments={[removed]} />)
+  expect(container.innerHTML).toBe("")
+  expect(attachments).toEqual(original)
+})
 
 it("shows frozen readable details only after expanding and marks unavailable artifacts", () => {
   const attachments = [{ id: "internal-receipt", label: "近一周大模型混战 HTML", content: "状态：已完成\n验证完成。", data: { taskId: "private-id" }, files: [{ name: "周报.html" }] }]

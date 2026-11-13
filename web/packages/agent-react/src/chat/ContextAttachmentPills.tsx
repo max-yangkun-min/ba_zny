@@ -8,12 +8,14 @@ export function ContextAttachmentPills({ attachments }: { attachments?: ContextA
   const client = useOptionalBladeClient()
   const download = useRef<AbortController | null>(null)
   useEffect(() => () => download.current?.abort(), [])
-  const [selected, setSelected] = useState<ContextAttachment | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [preview, setPreview] = useState<{ name: string; url: string; mode: "markdown" | "text" | "default" } | null>(null)
   const [loading, setLoading] = useState<string | null>(null)
   const [unavailable, setUnavailable] = useState<string | null>(null)
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview.url) }, [preview])
-  if (!attachments?.length) return null
+  const visibleAttachments = attachments?.filter(item => item.action !== "remove") ?? []
+  const selected = visibleAttachments.find(item => item.id === selectedId)
+  if (!visibleAttachments.length) return null
   const openFile = async (file: NonNullable<ContextAttachment["files"]>[number]) => {
     if (!client || !file.session_id || !file.path) { setUnavailable(file.name); return }
     const controller = new AbortController()
@@ -33,7 +35,7 @@ export function ContextAttachmentPills({ attachments }: { attachments?: ContextA
   }
   return <>
     <div className="flex max-w-full flex-wrap justify-end gap-1.5" aria-label="附加资料">
-      {attachments.map(item => <button type="button" key={item.id} onClick={() => { setSelected(selected?.id === item.id ? null : item); setUnavailable(null) }} aria-expanded={selected?.id === item.id} className="max-w-full truncate rounded-full border border-border bg-muted px-2.5 py-1 text-xs text-foreground">{item.label}</button>)}
+      {visibleAttachments.map(item => <button type="button" key={item.id} onClick={() => { setSelectedId(selectedId === item.id ? null : item.id); setUnavailable(null) }} aria-expanded={selected?.id === item.id} className="max-w-full truncate rounded-full border border-border bg-muted px-2.5 py-1 text-xs text-foreground">{item.label}</button>)}
     </div>
     {selected && <div className="max-w-full rounded-xl border border-border bg-muted p-3 text-sm text-foreground">
       <div className="mb-2 font-medium">{selected.label}</div>
