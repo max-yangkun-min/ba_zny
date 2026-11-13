@@ -11,8 +11,10 @@ grpc 客户端）。
 from __future__ import annotations
 
 import asyncio
+import shlex
 import sys
-from collections.abc import AsyncIterator, Mapping, Sequence
+import uuid
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
 
 import grpc
@@ -47,6 +49,15 @@ from api.services.skill.v1 import skill_pb2, skill_pb2_grpc  # noqa: E402
 
 _LIFECYCLE_TIMEOUT = 60.0
 _QUICK_TIMEOUT = 15.0
+
+# BSS >= beta.20 覆盖一个已存在的文件时先读它的元数据，文件落在 bind 挂载的用户目录
+# 里就会失败并返回这条信息；同一个路径的 Stat / ReadFile 都正常。只按错误内容判定，
+# 其他 WriteFile 失败仍然照常抛出。
+_OVERWRITE_METADATA_ERROR = "read file metadata failed"
+
+
+def _overwrite_needs_removal(error: grpc.aio.AioRpcError) -> bool:
+    return _OVERWRITE_METADATA_ERROR in (error.details() or "")
 
 
 def _skill_refs(skills: Sequence[tuple[str, str]] | None) -> list[sandbox_pb2.SkillRef]:
@@ -296,19 +307,119 @@ class BladeSandboxGrpcClient:
         """
         stub = file_pb2_grpc.FileServiceStub(self._get_channel())
 
-        async def _chunks() -> AsyncIterator[file_pb2.WriteFileChunk]:
-            if not data:
-                yield file_pb2.WriteFileChunk(container_id=container_id, path=path)
-                return
-            for offset in range(0, len(data), chunk_size):
-                piece = data[offset : offset + chunk_size]
-                if offset == 0:
-                    yield file_pb2.WriteFileChunk(container_id=container_id, path=path, data=piece)
-                else:
-                    yield file_pb2.WriteFileChunk(data=piece)
+        def _stream(target: str = path) -> AsyncIterator[file_pb2.WriteFileChunk]:
+            async def _chunks() -> AsyncIterator[file_pb2.WriteFileChunk]:
+                if not data:
+                    yield file_pb2.WriteFileChunk(container_id=container_id, path=target)
+                    return
+                for offset in range(0, len(data), chunk_size):
+                    piece = data[offset : offset + chunk_size]
+                    if offset == 0:
+                        yield file_pb2.WriteFileChunk(
+                            container_id=container_id, path=target, data=piece
+                        )
+                    else:
+                        yield file_pb2.WriteFileChunk(data=piece)
 
-        resp = await stub.WriteFile(_chunks(), metadata=self._metadata(), timeout=_LIFECYCLE_TIMEOUT)
-        return resp.bytes_written
+            return _chunks()
+
+        try:
+            resp = await stub.WriteFile(
+                _stream(), metadata=self._metadata(), timeout=_LIFECYCLE_TIMEOUT
+            )
+            return resp.bytes_written
+        except grpc.aio.AioRpcError as error:
+            if not _overwrite_needs_removal(error):
+                raise
+            # BSS >= beta.20 覆盖写入时先读目标文件元数据，遇到落在 bind 挂载用户目录
+            # 里的已存在文件会失败（read file metadata failed）；同一路径的 Stat/ReadFile
+            # 都正常，新建文件也正常。改走"写临时文件 + 原子 rename"：
+            # - 原文件在 rename 之前一直存在，重试失败不会丢数据
+            # - 符号链接先解析到真实目标再替换，链接本身和指向都不变
+            # - 旧权限先记下来，rename 前恢复到临时文件上
+            await self._replace_via_temp_file(container_id, path, _stream)
+            return len(data)
+
+    async def _replace_via_temp_file(
+        self,
+        container_id: str,
+        path: str,
+        stream: Callable[[str], AsyncIterator[file_pb2.WriteFileChunk]],
+    ) -> None:
+        """Replace one file through a temp file plus an atomic rename.
+
+        ``stream(target)`` must yield a fresh write stream for the given path,
+        because a failed client-streaming call cannot be replayed.
+        """
+        target = await self._resolve_write_target(container_id, path)
+        # 每次写入用独立临时名：并发写同一个文件时不会撞上对方的半成品，
+        # 清理也不会删掉对方正在上传的内容；同目录内 rename 仍然是原子的。
+        temporary = f"{target}.blade-write-tmp-{uuid.uuid4().hex[:8]}"
+        mode = await self._existing_mode(container_id, target)
+        stub = file_pb2_grpc.FileServiceStub(self._get_channel())
+        try:
+            await stub.WriteFile(
+                stream(temporary), metadata=self._metadata(), timeout=_LIFECYCLE_TIMEOUT
+            )
+            if mode is not None:
+                code, output = await self._exec_shell(
+                    container_id, f"chmod {mode:o} {shlex.quote(temporary)}"
+                )
+                if code != 0:
+                    raise RuntimeError(
+                        f"无法恢复临时文件权限: {output.decode(errors='replace').strip()}"
+                    )
+            code, output = await self._exec_shell(
+                container_id,
+                f"mv -f {shlex.quote(temporary)} {shlex.quote(target)}",
+            )
+            if code != 0:
+                raise RuntimeError(
+                    f"无法替换目标文件: {output.decode(errors='replace').strip()}"
+                )
+        except BaseException:
+            # 目标文件仍然是旧的，清掉半成品即可。
+            await asyncio.shield(
+                self._exec_shell(container_id, f"rm -f {shlex.quote(temporary)}")
+            )
+            raise
+
+    async def _resolve_write_target(self, container_id: str, path: str) -> str:
+        """Follow an existing symlink so the link itself survives the replace."""
+        code, output = await self._exec_shell(
+            container_id, f"readlink -f -- {shlex.quote(path)}"
+        )
+        resolved = output.decode(errors="replace").strip()
+        return resolved if code == 0 and resolved else path
+
+    async def _exec_shell(self, container_id: str, command: str) -> tuple[int, bytes]:
+        """Run one shell command through exec and return (exit code, output).
+
+        FileService has no delete RPC, and the daemon fast path is not available
+        on every host (BSS reports ``daemon_available=False`` when it has none),
+        so Start/Attach is the only path that works everywhere.
+        """
+        exec_id = await self.exec_start(container_id, ["/bin/sh", "-lc", command])
+        output = bytearray()
+        async with asyncio.timeout(_QUICK_TIMEOUT):
+            async for chunk in self.exec_attach(exec_id):
+                output.extend(chunk.stdout or b"")
+                output.extend(chunk.stderr or b"")
+                if chunk.closed:
+                    return chunk.exit_code, bytes(output)
+        return 1, bytes(output)
+
+    async def _existing_mode(self, container_id: str, path: str) -> int | None:
+        """Numeric permission bits of an existing file, or None when unreadable."""
+        code, output = await self._exec_shell(
+            container_id, f"stat -c '%a' -- {shlex.quote(path)}"
+        )
+        if code != 0:
+            return None
+        try:
+            return int(output.decode().strip(), 8)
+        except ValueError:
+            return None
 
     async def file_list(self, container_id: str, path: str) -> list[file_pb2.FileEntry]:
         stub = file_pb2_grpc.FileServiceStub(self._get_channel())
