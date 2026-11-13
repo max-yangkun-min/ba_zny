@@ -56,7 +56,16 @@ class SdkAuthorizationStore:
         state: str,
         ttl_seconds: int = DEFAULT_TTL_SECONDS,
     ) -> str:
-        if kind not in {
+        purpose, separator, base_kind = kind.partition(":")
+        checked_kind = (
+            base_kind if separator and purpose in {"runtime", "backend", "owner"} else kind
+        )
+        if purpose == "owner" and checked_kind not in {
+            ANDROID_CONFIRMATION_KIND, ANDROID_CODE_KIND,
+            DESKTOP_CONFIRMATION_KIND, DESKTOP_CODE_KIND,
+        }:
+            raise ValueError("owner proof requires a native authorization")
+        if checked_kind not in {
             CONFIRMATION_KIND,
             AUTHORIZATION_CODE_KIND,
             ANDROID_CONFIRMATION_KIND,

@@ -107,6 +107,9 @@ func (d *Dispatcher) codeMode(ctx context.Context, args map[string]any) (output 
 	evidenceByCall := map[string][]sessionmcp.Evidence{}
 	var authorizations []map[string]any
 	result := codemode.Run(ctx, pipe, codemode.Input{Code: code, Force: force, Tools: tools, Declarations: codemode.Declarations(tools), CWD: runCWD, AuditDir: auditDir}, func(ctx context.Context, call codemode.Call) (any, error) {
+		invocation := sessionmcp.InvocationFromContext(ctx)
+		invocation.InnerCallID = call.ID
+		ctx = sessionmcp.WithInvocation(ctx, invocation)
 		called := d.runLazy(ctx, call.Tool, call.Arguments, nil, true)
 		evidenceMu.Lock()
 		authorizations = append(authorizations, connectorAuthorizations(called.Metadata)...)

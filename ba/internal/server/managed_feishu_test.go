@@ -76,6 +76,7 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 		}
 		viewCalls.Add(1)
 		operations := []any{map[string]any{"id": "docs_get", "tool_name": "docs_get", "capability_id": "docs_get", "category": "docs", "category_name": "文档", "effect": "read", "name": "读取文档"}, map[string]any{"id": "message_send", "tool_name": "message_send", "capability_id": "bot_send", "category": "im", "category_name": "消息", "effect": "send"}}
+		operations = append(operations, map[string]any{"id": "im_messages_create", "tool_name": "im_messages_create", "capability_id": "bot_send", "category": "messages", "category_name": "消息与群组", "effect": "write", "name": "发送机器人富文本或附件消息"})
 		if revision.Load() > 1 {
 			operations = append(operations, map[string]any{"id": "docs_search", "tool_name": "docs_search", "capability_id": "docs_search", "category": "docs", "category_name": "文档", "effect": "read"})
 		}
@@ -133,6 +134,30 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 	}
 	if len(catalog[0].Tools) != 3 || !strings.HasSuffix(catalog[0].Tools[0].Tool, "/docs_get") {
 		t.Fatal("SW domain schema missing or lifecycle visible", catalog)
+	}
+	// Exercise the persisted managed directory + owner settings + admission
+	// using the actual SW metadata shape that produced D5's unexpected card.
+	if _, err := db.Exec(`UPDATE sessions SET plugin_selection='["connector.builtin.feishu"]' WHERE id='one'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"allow", "off", "ask"} {
+		if _, err := store.ConnectorRules(ctx, identity, feishu.Name, map[string]string{"feishu:im:send": value}); err != nil {
+			t.Fatal(err)
+		}
+		for _, purpose := range []sessionmcp.Purpose{sessionmcp.AgentPurpose, sessionmcp.WebPurpose} {
+			current, err := store.Admit(ctx, identity, source, purpose)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tool := range []string{"message_send", "message_reply", "im_messages_create"} {
+				if current.RuleValues[tool] != value {
+					t.Errorf("%s %s rule=%s want=%s", purpose, tool, current.RuleValues[tool], value)
+				}
+				if value == "off" && slices.Contains(current.IncludeTools, tool) {
+					t.Errorf("off tool remains admitted: %s", tool)
+				}
+			}
+		}
 	}
 	// Managed expansion must happen before rule filtering.
 	if _, err := store.ConnectorRules(ctx, identity, feishu.Name, map[string]string{"feishu:docs:read": "off"}); err != nil {
@@ -265,5 +290,34 @@ func TestFeishuRuleGroupsKeepIDsAcrossCatalogRefresh(t *testing.T) {
 		if _, ok := before[g.ID]; !ok {
 			t.Fatal("display rename changed stable id", g)
 		}
+	}
+}
+
+// D5's live SW catalog classifies modern create as messages/write, whereas
+// the owner setting belongs to the stable legacy im/send group.
+func TestFeishuMessageSendRulesCoverModernCatalog(t *testing.T) {
+	operations := []managedconnectors.OperationRoute{
+		{ToolName: "message_send", Category: "messages", CategoryName: "消息与群组", Effect: "send"},
+		{ToolName: "message_reply", Category: "messages", CategoryName: "消息与群组", Effect: "send"},
+		{ToolName: "im_messages_create", Category: "messages", CategoryName: "消息与群组", Effect: "write"},
+		{ToolName: "im_messages_patch", Category: "messages", CategoryName: "消息与群组", Effect: "write"},
+	}
+	groups, err := feishuRuleGroups(operations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners := map[string]string{}
+	for _, group := range groups {
+		for _, tool := range group.Tools {
+			owners[tool] = group.ID
+		}
+	}
+	for _, tool := range []string{"message_send", "message_reply", "im_messages_create"} {
+		if owners[tool] != "feishu:im:send" {
+			t.Errorf("%s group=%s, want stable sending group", tool, owners[tool])
+		}
+	}
+	if owners["im_messages_patch"] != "feishu:messages:write" {
+		t.Fatal("message edit must keep its own setting", owners)
 	}
 }

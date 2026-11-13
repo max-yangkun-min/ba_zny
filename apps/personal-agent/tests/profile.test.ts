@@ -50,12 +50,12 @@ test('已有登录刷新真实名称供左下角与设置消费，失败保留�
 test('SDK 换码资料陈旧时，新登录立即按当前身份刷新而不要求再次登录', async context => {
   const s = await setup();
   try {
-    context.mock.method(globalThis, 'fetch', async () => Response.json({ access_token: 'new-login-token', user: { id: 'alice', username: 'fs_on_example', display_name: 'fs_on_example', avatar_url: null } }));
+    context.mock.method(globalThis, 'fetch', async () => Response.json({ access_token: 'ba-purpose-v1.backend.new-login-token', user: { id: 'alice', username: 'fs_on_example', display_name: 'fs_on_example', avatar_url: null } }));
     const start = await s.app.inject({ method: 'POST', url: '/api/auth/start' });
     const response = await s.app.inject({ method: 'POST', url: '/api/auth/complete', cookies: { pa_auth: start.cookies[0].value }, payload: { state: start.json().state, code: 'one-time' } });
     assert.equal(response.statusCode, 200);
     assert.equal(s.store.profile('alice').name, '刘扬');
-    assert.equal(s.store.token('alice'), 'new-login-token');
+    assert.equal(s.store.token('alice'), 'ba-purpose-v1.backend.new-login-token');
     assert.ok(response.cookies.some(cookie => cookie.name === 'pa_session' && cookie.value));
   } finally { await s.close(); }
 });
@@ -80,7 +80,7 @@ test('安卓浏览器回传保留 PA 的 state/cookie 校验并把 PKCE 交给�
     let exchange: Record<string, unknown> | undefined;
     context.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
       exchange = JSON.parse(String(init.body));
-      return Response.json({ access_token: 'android-login-token', user: { id: 'alice', username: 'alice', display_name: 'Alice', avatar_url: null } });
+      return Response.json({ access_token: 'ba-purpose-v1.backend.android-login-token', user: { id: 'alice', username: 'alice', display_name: 'Alice', avatar_url: null } });
     });
     const start = await s.app.inject({ method: 'POST', url: '/api/auth/start' });
     const payload = { state: start.json().state, code: 'one-time-android-code', code_verifier: 'a'.repeat(43) };
@@ -100,7 +100,7 @@ test('桌面事务绑定回调和平台，保留客户端 cookie/state 并通过
     let exchange: Record<string, unknown> | undefined;
     context.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
       exchange = JSON.parse(String(init.body));
-      return Response.json({ access_token: 'desktop-login-token', user: { id: 'alice', username: 'alice', display_name: 'Alice', avatar_url: null } });
+      return Response.json({ access_token: 'ba-purpose-v1.backend.desktop-login-token', user: { id: 'alice', username: 'alice', display_name: 'Alice', avatar_url: null } });
     });
     const binding = { desktop_app: 'pa', callback_uri: 'http://127.0.0.1:23456/auth/callback', code_challenge: 'a'.repeat(43) };
     for (const changed of [{ desktop_app: 'ba' }, { callback_uri: 'http://0.0.0.0:23456/auth/callback' }, { code_challenge: '' }]) {
@@ -124,4 +124,16 @@ test('桌面事务绑定回调和平台，保留客户端 cookie/state 并通过
     assert.ok(completed.cookies.some(cookie => cookie.name === 'pa_session' && cookie.httpOnly));
     assert.equal((await s.app.inject({ method: 'POST', url: '/api/auth/complete', cookies, payload })).statusCode, 400);
   } finally { await s.close(); }
+});
+
+test('runtime SDK grants cannot create a PA login or replace the saved backend credential',async context=>{
+ const s=await setup();
+ try{
+  context.mock.method(globalThis,'fetch',async()=>Response.json({access_token:'ba-purpose-v1.runtime.sandbox',user:{id:'alice',username:'alice'}}));
+  const start=await s.app.inject({method:'POST',url:'/api/auth/start'});
+  const response=await s.app.inject({method:'POST',url:'/api/auth/complete',cookies:{pa_auth:start.cookies[0].value},payload:{state:start.json().state,code:'sandbox-grant'}});
+  assert.equal(response.statusCode,502);
+  assert.equal(s.store.token('alice'),'original-token');
+  assert.ok(!response.cookies.some(cookie=>cookie.name==='pa_session'&&cookie.value));
+ }finally{await s.close()}
 });

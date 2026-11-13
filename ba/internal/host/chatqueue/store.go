@@ -107,9 +107,14 @@ type Conflict struct {
 func (e *Conflict) Error() string { return e.Message }
 
 type Store struct {
-	DB       *sql.DB
-	Postgres bool
+	DB         *sql.DB
+	Postgres   bool
+	OnPrepared func(context.Context, PreparedWriter, string, string, string) error
 }
+type PreparedWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
 type queryer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -428,6 +433,9 @@ func (s Store) enqueueInput(ctx context.Context, sid, content string, request *s
 				if (e == nil || options != nil) && (e != nil || !sameInputIntent([]byte(previous), payload)) {
 					return s.conflict(ctx, q, sid, "同一请求 ID 不能变更发送内容或参数")
 				}
+				if options != nil && s.OnPrepared != nil {
+					return s.OnPrepared(ctx, q, sid, *request, existing)
+				}
 				return nil
 			}
 			if !errors.Is(e, sql.ErrNoRows) {
@@ -445,6 +453,11 @@ func (s Store) enqueueInput(ctx context.Context, sid, content string, request *s
 		if options != nil {
 			if _, e = q.ExecContext(ctx, s.query("INSERT INTO prepared_chat_requests(session_id,client_request_id,item_id,payload) VALUES(?,?,?,?)"), sid, *request, item, string(payload)); e != nil {
 				return e
+			}
+			if s.OnPrepared != nil {
+				if e = s.OnPrepared(ctx, q, sid, *request, item); e != nil {
+					return e
+				}
 			}
 		}
 		return s.bump(ctx, q, sid, at)

@@ -46,7 +46,7 @@ export function registerPush(app: FastifyInstance, engine: Engine) {
           if (!item) { skipped += 1; continue; }
           const event = toInboundEvent(item);
           if (!event) { skipped += 1; continue; }
-          const result = engine.store.pushEvent(event, token.owner, item.source!.trim());
+          const result = engine.store.pushEvent(event, token.owner, item.source!.trim(), Boolean(managed));
           if (result.inserted) stored += 1; else duplicates += 1;
         }
       });

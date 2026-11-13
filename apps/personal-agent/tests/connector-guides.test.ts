@@ -1,3 +1,4 @@
+import { offlineActionOrigins } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -123,7 +124,7 @@ test('引导输入不与其他后台输入合并，持久请求标识保持独�
 });
 
 for(const reaction of ['yes','no','skip',undefined] as const) test(`完成工具 ${reaction ?? '未选'}：真实 SQLite 回执、失败保留、重试与重新设置不叠加`,async()=>{
-  const s=setup(); const engine=new Engine(s.store,s.config);engine.wake=()=>{};
+  const s=setup(); const engine=new Engine(s.store,s.config); offlineActionOrigins(engine);engine.wake=()=>{};
   try{
     let guide=connected(s.store);
     const main=s.store.main('alice');s.store.run('UPDATE conversations SET ba_id=? WHERE id=?','ba-main',main.id);
@@ -156,7 +157,7 @@ for(const reaction of ['yes','no','skip',undefined] as const) test(`完成工具
 });
 
 test('引导读取失败不打断原生等待；后续用户输入照常沿可靠投递，重试保留同一 requestId',async()=>{
-  const s=setup();const engine=new Engine(s.store,s.config);engine.wake=()=>{};
+  const s=setup();const engine=new Engine(s.store,s.config); offlineActionOrigins(engine);engine.wake=()=>{};
   try{
     const guide=connected(s.store);const main=s.store.main('alice');
     s.store.run('UPDATE conversations SET ba_id=? WHERE id=?','ba-main',main.id);
@@ -191,7 +192,7 @@ test('引导读取失败不打断原生等待；后续用户输入照常沿可�
 
 
 test('设备完成入口先记录真实旧状态，轮询幂等；只有显式重新设置能在已结束引导后再次唤醒',async()=>{
-  const s=setup();const engine=new Engine(s.store,s.config);engine.wake=()=>{};
+  const s=setup();const engine=new Engine(s.store,s.config); offlineActionOrigins(engine);engine.wake=()=>{};
   try{
     let online=false;
     engine.blade.client=()=>({connectors:{authorization:async()=>({connected:online,enabled:online}),authorize:async()=>{online=true;return{connected:true,enabled:true};},read:async()=>({connection:{status:online?'connected':'disconnected'}})}} as unknown as BladeClient);
@@ -213,7 +214,7 @@ test('设备完成入口先记录真实旧状态，轮询幂等；只有显式�
 });
 
 test('说明书 Promise 仍未返回时，真实 process 已把普通用户输入交给唯一 send',async()=>{
-  const s=setup();const engine=new Engine(s.store,s.config);engine.wake=()=>{};
+  const s=setup();const engine=new Engine(s.store,s.config);offlineActionOrigins(engine);engine.wake=()=>{};
   let release!: (value:{content:string;description:string})=>void;
   let started!: ()=>void;
   const reading=new Promise<void>(resolve=>{started=resolve;});
@@ -283,7 +284,7 @@ test('说明书超时发出取消，保留 pending 后可重试；关闭时取�
 });
 
 test('多 tick 悬挂超时后在冷却期不重读，退避翻倍并有上限，身份变化和重新设置立即重试',async(context)=>{
-  const s=setup();const engine=new Engine(s.store,s.config);engine.wake=()=>{};
+  const s=setup();const engine=new Engine(s.store,s.config); offlineActionOrigins(engine);engine.wake=()=>{};
   context.mock.timers.enable({apis:['Date','setTimeout']});
   try{
     connected(s.store);const main=s.store.main('alice');

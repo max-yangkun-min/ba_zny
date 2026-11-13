@@ -45,10 +45,11 @@ export function registerAuth(app: FastifyInstance, config: Config, engine: Engin
     const client = new BladeClient({ baseUrl: config.baUrl, tokenStorage: 'memory' });
     try {
       const granted = await client.auth.exchangeCode({ code: parsed.data.code, state: login.state, clientOrigin, ...(login.desktop ? { codeVerifier: parsed.data.code_verifier, desktopApp: "pa" as const, callbackUri: login.desktop.callback_uri } : parsed.data.code_verifier ? { codeVerifier: parsed.data.code_verifier, androidApp: "pa" as const } : {}) });
+      if (!granted.access_token.startsWith('ba-purpose-v1.backend.')) throw new Error('请使用本人网页登录，沙盒凭证不能建立个人助手登录');
       engine.store.saveUser({ id: granted.user.id, name: granted.user.display_name || granted.user.username, avatar: granted.user.avatar_url }, granted.access_token);
       engine.blade.updateToken(granted.user.id);
       await engine.profiles.refresh(granted.user.id);
-      reply.setCookie('pa_session', engine.store.login(granted.user.id), { ...cookie, maxAge: 30 * 86400 });
+      reply.setCookie('pa_session', engine.store.login(granted.user.id, granted.user.id, true), { ...cookie, maxAge: 30 * 86400 });
       engine.store.main(granted.user.id); engine.store.ensureDefaultPushToken(granted.user.id); engine.wake(); return { ok: true };
     } catch (error) { return reply.code(502).send({ error: engine.safeError(error) }); }
   });

@@ -169,6 +169,9 @@ def claims_to_dict(claims: Any) -> dict[str, Any]:
         role = roles[0]
     return {
         "sub": _claim_value(claims, "sub"),
+        # Preserve verified delegation through SDK exchange and PAT middleware.
+        "typ": _claim_value(claims, "typ"),
+        "act": _claim_value(claims, "act"),
         "email": _claim_value(claims, "email"),
         "name": _claim_value(claims, "name"),
         "preferred_username": _claim_value(claims, "preferred_username"),

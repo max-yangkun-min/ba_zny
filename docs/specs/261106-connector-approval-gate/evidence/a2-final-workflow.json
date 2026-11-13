@@ -1,0 +1,32 @@
+{
+  "conclusion": "success",
+  "headSha": "810e483a2c6c1004e351ff4f52455035dc275278",
+  "jobs": [
+    {
+      "name": "prepare",
+      "status": "completed",
+      "conclusion": "success",
+      "startedAt": "2026-11-10T10:49:38Z",
+      "completedAt": "2026-11-10T10:49:47Z",
+      "url": "https://github.com/blade-hq/blade-agent/actions/runs/42802387832/job/129782943357"
+    },
+    {
+      "name": "build-and-push (amd64, linux/amd64, ubuntu-latest)",
+      "status": "completed",
+      "conclusion": "success",
+      "startedAt": "2026-11-10T10:49:49Z",
+      "completedAt": "2026-11-10T10:52:16Z",
+      "url": "https://github.com/blade-hq/blade-agent/actions/runs/42802387832/job/129783028180"
+    },
+    {
+      "name": "publish-manifest",
+      "status": "completed",
+      "conclusion": "success",
+      "startedAt": "2026-11-10T10:52:19Z",
+      "completedAt": "2026-11-10T10:52:47Z",
+      "url": "https://github.com/blade-hq/blade-agent/actions/runs/42802387832/job/129784199263"
+    }
+  ],
+  "status": "completed",
+  "url": "https://github.com/blade-hq/blade-agent/actions/runs/42802387832"
+}

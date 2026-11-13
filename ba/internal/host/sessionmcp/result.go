@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/actiongate"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	_ "golang.org/x/image/webp"
 )
@@ -130,6 +131,12 @@ func NormalizeResult(result *mcp.CallToolResult) Result {
 		out.Evidence, _ = result.Meta[Namespace+"evidence"].([]Evidence)
 	}
 	out.Metadata, _ = result.Meta[Namespace+"file_result"].(map[string]any)
+	if approval, ok := result.Meta[approvalMeta].(*actiongate.Approval); ok {
+		if out.Metadata == nil {
+			out.Metadata = map[string]any{}
+		}
+		out.Metadata["owner_approval"] = map[string]any{"id": approval.ID, "revision": approval.Revision, "state": approval.State}
+	}
 	if requests, ok := result.Meta[authorizationMeta].([]map[string]any); ok && len(requests) > 0 {
 		if out.Metadata == nil {
 			out.Metadata = map[string]any{}

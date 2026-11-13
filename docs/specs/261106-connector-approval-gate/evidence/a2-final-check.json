@@ -1,0 +1,42 @@
+{
+  "at": "2026-11-10T10:54:16.273Z",
+  "approval": {
+    "id": "approval-68acece1112456dd6e7981110b51d96ff36fcbcf792e3f8c007abdda2702eda7",
+    "state": "failed",
+    "revision": 4,
+    "actor": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+    "dispatch": "dispatch-db5d26ba9d60767f0f020b7c077b4206",
+    "remote_started": false,
+    "error": "发信身份或配置已变化，请重新申请",
+    "updated_at": 1794305812390
+  },
+  "frozen_from_type": "string",
+  "from_equal": true,
+  "enabled": false,
+  "keyConfigured": false,
+  "identity_exists": true,
+  "receipt": {
+    "id": "1e6cef6f-94d2-4040-8a24-7864a44492ea",
+    "conversation_id": "a8928fe0-cb82-4d46-ad4a-6e3d966fd090",
+    "status": "failed",
+    "error": "内部回执未发送：附加资料格式错误或 ID 重复",
+    "request_id": null,
+    "execution_id": null,
+    "run_status": "pending"
+  },
+  "projection": {
+    "id": "approval-68acece1112456dd6e7981110b51d96ff36fcbcf792e3f8c007abdda2702eda7",
+    "revision": 4,
+    "state": "failed",
+    "message_id": "a0cb63a6-16c6-4f09-abbc-220602b4ccc3",
+    "receipt_command": "1e6cef6f-94d2-4040-8a24-7864a44492ea"
+  },
+  "deliveries": [],
+  "decisions": [
+    {
+      "message_id": "85b57d32-598c-4513-ab48-3e52ee28cda0",
+      "revision": 1,
+      "approve": 1
+    }
+  ]
+}

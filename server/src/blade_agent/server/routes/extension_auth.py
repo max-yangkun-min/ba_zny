@@ -6,19 +6,19 @@ import os
 import secrets
 import time
 from html import escape
-from typing import Any, cast
+from typing import Any
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from blade_agent.server.api_key_middleware import resolve_api_key_user
-from blade_agent.server.auth import AuthenticatedUser, User, resolve_display_name
-from blade_agent.server.auth_setup import authenticate_request
+from blade_agent.server.api_keys import KEY_V3_PREFIX
+from blade_agent.server.auth import AuthenticatedUser, resolve_display_name
+from blade_agent.server.auth_setup import authenticate_request, credential_purpose
+from blade_agent.server.purpose_credentials import seal
+from blade_agent.server.service_auth import _load_or_create_key
 from blade_agent.server.deps import (
     ensure_user_pat_async,
-    get_api_key_store,
-    get_user_db,
     get_user_model_pat,
 )
 
@@ -92,8 +92,11 @@ def _validate_redirect_uri(redirect_uri: str) -> None:
         )
 
 
-async def _token_response(auth: AuthenticatedUser) -> dict[str, Any]:
-    token = await _extension_token_for(auth)
+async def _token_response(request: Request, auth: AuthenticatedUser) -> dict[str, Any]:
+    token = seal(
+        _load_or_create_key(), credential_purpose(request, auth, interactive="owner"),
+        await _extension_token_for(auth),
+    )
     return {
         "access_token": token,
         "refresh_token": token,
@@ -111,25 +114,12 @@ async def _extension_auth_from_bearer(request: Request) -> AuthenticatedUser:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Extension bearer token is required",
         )
-    resolved = await resolve_api_key_user(
-        token,
-        store=get_api_key_store(),
-        user_db=get_user_db(),
-    )
-    if resolved is None:
+    if not token.startswith(("ba-purpose-v1.", KEY_V3_PREFIX)):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid extension bearer token",
         )
-    user = cast(User, resolved[0])
-    return AuthenticatedUser(
-        user_id=user.id,
-        username=user.username,
-        display_name=user.display_name,
-        avatar_url=user.avatar_url,
-        token=token,
-        claims={"sub": user.id, "email": None},
-    )
+    return await authenticate_request(request, allow_query_token=False)
 
 
 def _consume_code(code: str) -> dict[str, Any] | None:
@@ -463,7 +453,7 @@ async def authorize_extension(
     code = secrets.token_urlsafe(32)
     _authorization_codes[code] = (
         time.time() + AUTHORIZATION_CODE_TTL_SECONDS,
-        await _token_response(auth),
+        await _token_response(request, auth),
     )
     params = {"code": code}
     if state:
@@ -488,13 +478,13 @@ async def issue_extension_token(request: Request) -> JSONResponse:
 @router.post("/session-token")
 async def issue_extension_token_from_session(request: Request) -> JSONResponse:
     auth = await _extension_auth_from_bearer(request)
-    return JSONResponse(await _token_response(auth))
+    return JSONResponse(await _token_response(request, auth))
 
 
 @router.post("/refresh")
 async def refresh_extension_token(request: Request) -> JSONResponse:
     auth = await _extension_auth_from_bearer(request)
-    return JSONResponse(await _token_response(auth))
+    return JSONResponse(await _token_response(request, auth))
 
 
 @router.post("/revoke")

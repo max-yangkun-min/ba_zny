@@ -76,7 +76,7 @@ func (s *Store) connectedConnectors(ctx context.Context, id Identity, org string
 				if source.Guide != nil {
 					description = source.Guide.Description
 				}
-				entries = append(entries, Entry{GuideDescription: description, ID: source.ID, Description: source.Description, DisplayName: source.DisplayName, Status: source.Status, Entities: entities, PublicBinding: source.PublicBinding, IsolateDiscoveryFailure: source.IsolateDiscoveryFailure})
+				entries = append(entries, Entry{Rules: source.RuleGroups, GuideDescription: description, ID: source.ID, Description: source.Description, DisplayName: source.DisplayName, Status: source.Status, Entities: entities, PublicBinding: source.PublicBinding, IsolateDiscoveryFailure: source.IsolateDiscoveryFailure})
 			}
 		}
 	}

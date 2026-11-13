@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify from 'fastify';
 import type { BladeClient,ConnectorAuthorization } from '@blade-hq/agent-client';
+import { NaiveDelegation } from '../server/delegation.js';
 import { Store } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 import { createRouter } from '../server/router.js';
@@ -318,5 +319,53 @@ test('邮件摘要的变更流通知、查询历史和重启后的投影一致',
    const reopened=new Store(s.dir,{baUrl:TEST_BA_URL});
    try{assert.deepEqual(reopened.channelEvents('alice'),live)}finally{reopened.close()}
   }finally{await iterator.return?.()}
+ }finally{await app.close();await s.close()}
+});
+
+
+test('only managed ingress can attest a source place; arbitrary raw cannot forge it',async()=>{
+ const s=setup();const app=Fastify();registerPush(app,s.engine);try{
+  const manual=s.store.createPushToken('alice','manual');
+  await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
+  const managed=s.store.pushTokens('alice').find(t=>t.managed)!;
+  const payload={source:'sw',platform:'feishu',connection_id:'sw-current',app_id:'app-alice',chat_id:'group-B',content:'send here',raw:{_pa_verified_place:true}};
+  for(const [token,id,trusted] of [[manual.token,'manual-source',false],[managed.token,'managed-source',true]] as const){
+   assert.equal((await app.inject({method:'POST',url:`/api/push/${token}`,payload:{...payload,message_id:id}})).statusCode,200);
+   const event=s.store.get<{id:number}>('SELECT id FROM channel_events WHERE message_id=?',id)!;
+   const main=s.store.main('alice');const command=s.store.command('alice',main.id,'instruction',{content:'event'});
+   s.store.run('INSERT INTO event_decisions(owner,event_id,subscription_id,revision,recipient_id,matched,reason,implementation,duration_ms,command_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)','alice',event.id,'test',1,main.id,1,'','test',0,command,new Date().toISOString());
+   const origin=s.store.origins.snapshots('alice',command)[0];
+   assert.equal(origin.kind,'external');
+   assert.equal(origin.places?.length??0,trusted?1:0,'self-reported webhook references must not grant original-place permission');
+   if(trusted)assert.equal(origin.places![0].conversation,'group-B');
+  }
+ }finally{await app.close();await s.close()}
+});
+
+
+test('verified HTTP push routes into main then delegates its exact current place and names', async () => {
+ const s=setup(); const app=Fastify(); registerPush(app,s.engine);
+ try {
+  await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
+  const token=s.store.pushTokens('alice').find(t=>t.managed)!;
+  const main=s.store.main('alice');
+  const old=s.store.command('alice',main.id,'instruction',{content:'previous unrelated event'});
+  s.store.run("UPDATE commands SET status='sent' WHERE id=?",old);
+  const response=await app.inject({method:'POST',url:`/api/push/${token.token}`,payload:{source:'sw',platform:'feishu',connection_id:'sw-current',app_id:'app-alice',chat_id:'group-current',chat_type:'group',chat_name:'验收测试群',sender_id:'person',sender_name:'测试同事',message_id:'current-push',content:'请在这个群回复收到',origin:'live'}});
+  assert.equal(response.statusCode,200);
+  s.store.run("UPDATE channel_events SET created_at=? WHERE status='pending'",new Date(Date.now()-2001).toISOString());
+  await (s.engine as unknown as {deliverPushes():Promise<void>}).deliverPushes();
+  const command=s.store.get<{id:string}>("SELECT c.id FROM commands c JOIN event_decisions d ON d.command_id=c.id JOIN channel_events e ON e.id=d.event_id WHERE e.message_id='current-push'")!;
+  assert.ok(command);
+  s.store.ledger.prepare(command.id,'main-request');
+  const source=s.store.ledger.bind(main.id,'main-execution','main-request');
+  const task=s.store.ledger.source.run(source,()=>new NaiveDelegation(s.store,()=>{}).delegate('alice',{title:'原处回复',instruction:'回复收到'}));
+  const child=s.store.get<{id:string}>("SELECT c.id FROM commands c JOIN conversations v ON v.id=c.conversation_id WHERE v.task_id=?",task.id)!;
+  assert.deepEqual(s.store.origins.triggers('alice',child.id),[command.id]);
+  let registered:import('@blade-hq/agent-client').ActionOrigin[]=[];
+  await s.store.origins.bind({actionOrigins:{bind:async(_s:string,_r:string,_ids:string[],snapshots:import('@blade-hq/agent-client').ActionOrigin[])=>{registered=snapshots}}} as unknown as BladeClient,s.store.get('SELECT * FROM commands WHERE id=?',child.id)!,'worker-session','worker-request');
+  const current=registered.find(o=>o.id===command.id)!;
+  assert.deepEqual(current.places,[{connector:'feishu',connection:'sw-current',app:'app-alice',conversation:'group-current',message:'current-push',sender:'person',conversation_type:'group',conversation_name:'验收测试群',sender_name:'测试同事'}]);
+  assert.ok(!registered.some(o=>o.id===old), 'unrelated old work must not join this task chain');
  }finally{await app.close();await s.close()}
 });

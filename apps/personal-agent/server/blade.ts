@@ -3,7 +3,7 @@ import { BladeApplicationClient, BladeClient, type AgentSession, type ToolProvid
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DISABLED_TOOLS, type Config } from './config.js';
-import { Store, hash, type ConversationRow } from './store.js';
+import { Store, hash, type ConversationRow, type CommandRow } from './store.js';
 import { MAIN_TOOLS, WORKER_TOOLS, ASSISTANT_TOOLS } from './tools.js';
 
 export class BladeRuntime {
@@ -35,6 +35,16 @@ export class BladeRuntime {
     let client = this.clients.get(owner);
     if (!client) { client = this.application.forUser(owner, { token: this.store.token(owner), tokenStorage: 'memory' }); this.clients.set(owner, client); }
     return client;
+  }
+  bindInputOrigins(command: CommandRow, request: { sessionId: string; requestId: string }, signal?: AbortSignal) {
+    // Old/shared PATs and parent-selected child accounts retain ordinary input delivery,
+    // but cannot attest owner origins. BA treats the missing attestation as unknown.
+    if (!this.store.token(command.owner).startsWith('ba-purpose-v1.backend.')) return;
+    return this.store.origins.bind(this.client(command.owner), command, request.sessionId, request.requestId, signal);
+  }
+  async executionOrigins(owner: string, sessionId: string, executionId: string) {
+    if (!this.store.token(owner).startsWith('ba-purpose-v1.backend.')) return undefined;
+    return this.client(owner).actionOrigins.execution(sessionId, executionId);
   }
   updateToken(owner: string) {
     this.retryConnectorGuide(owner);

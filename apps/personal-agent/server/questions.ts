@@ -65,13 +65,10 @@ export class QuestionBridge {
       : resumed?.data?.tool_call_id
         ? this.store.all<{ activity_id: string; command_id: string }>("SELECT r.activity_id,r.command_id FROM activity_runs r JOIN commands c ON c.id=r.command_id WHERE r.owner=? AND r.conversation_id=? AND c.kind='answer' AND json_extract(c.payload,'$.toolCallId')=?", owner, conversation.id, resumed.data.tool_call_id)
         : source?.input_run_id
-          ? this.store.all<{ activity_id: string; command_id: string }>('SELECT activity_id,command_id FROM activity_runs WHERE owner=? AND conversation_id=? AND execution_id=?', owner, conversation.id, source.input_run_id)
+          ? this.store.all<{ activity_id: string; command_id: string }>('SELECT DISTINCT activity_id,command_id FROM activity_runs WHERE owner=? AND conversation_id=? AND execution_id=?', owner, conversation.id, source.input_run_id)
           : [];
     if (origins.length !== 1) throw new QuestionError('CONFLICT', '暂时无法确认问题所属活动，请稍后重试');
-    return { activityId: origins[0].activity_id, commandId: origins[0].command_id };
-  }
-  private async origin(owner: string, conversation: ConversationRow, toolCallId: string): Promise<string> {
-    return (await this.publicationSource(owner, conversation, toolCallId)).activityId;
+    return { activityId: origins[0].activity_id, commandId: origins[0].command_id, executionId: source?.input_run_id };
   }
   async read(owner: string, messageId: string) {
     const card = this.store.question(owner, messageId);
@@ -83,8 +80,8 @@ export class QuestionBridge {
     const hasMod = this.store.get("SELECT 1 FROM commands c,json_each(c.payload,'$.contextAttachments') a WHERE c.owner=? AND c.conversation_id=? AND json_extract(a.value,'$.id')='pa-mod' AND json_type(a.value,'$.data.mod')='object' LIMIT 1",owner,conversation.id);
     if (!hasMod) return card;
     try {
-      const activity = await this.origin(owner, conversation, row.tool_call_id);
-      const context = this.store.mods.activityContext(owner, activity) ?? { id:'pa-mod',label:'默认界面',content:'无 Mod',data:{mod:null} };
+      const activity = await this.publicationSource(owner, conversation, row.tool_call_id);
+      const context = this.store.mods.activityContext(owner, activity.activityId) ?? { id:'pa-mod',label:'默认界面',content:'无 Mod',data:{mod:null} };
       this.store.mods.recordMessageSource(owner,messageId,context);
       if (row.reply_message_id) this.store.mods.recordMessageSource(owner,row.reply_message_id,context);
       this.store.event(owner); return this.store.question(owner,messageId);
@@ -169,22 +166,24 @@ export class QuestionBridge {
     const contexts = conversation.role === 'assistant' ? currentFeishuSource(answerContexts) : answerContexts;
     // Answers resume an already admitted execution. Its environment remains frozen;
     // answer-owned device/time and explicit files are still delivered normally.
-    // Another window can answer while the provenance request is in flight.
-    if (this.store.question(owner, messageId)?.status !== 'waiting') return this.queueAnswer(owner, messageId, input, options);
-    const replyId = options.requestId ?? id();
-    const content = options.content ?? formatAskUserAnswer(card, answer);
-    const attachments = options.attachments ?? [];
-    const modContext = conversation.role === 'assistant' ? undefined : this.store.mods.activityContext(owner, origin);
-    this.store.transaction(() => {
-      // Bind before sending: queued follow-up instructions may be delivered before an answer ACK is recovered.
-      const instruction = task ? this.store.get<{ id: string }>("SELECT id FROM commands WHERE conversation_id=? AND kind='instruction' AND (status='sent' OR json_type(payload,'$.prepared')='object') ORDER BY rowid DESC LIMIT 1", row.conversation_id) : undefined;
-      this.store.insertMessage(owner, 'user', content, attachments, { messageId: replyId, replyTo: messageId, ...(conversation.role === 'assistant' ? {source:conversation.id} : {}), modContext, operationTarget: options.context?.data?.operationTarget as MessageOperationTarget | undefined });
-      this.store.command(owner, row.conversation_id, 'answer', { questionCommandId: source.commandId, modSource: options.mod ?? null, content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origin, instructionId: instruction?.id, ...(receivedAt ? { receivedAt } : {}), ...(timeZone ? { timeZone } : {}), attachments: attachments.map(file => file.id), contextAttachments: [...contexts, ...(modContext ? [modContext] : [])] });
-      this.store.run("UPDATE ask_user_questions SET status='submitting',answer=?,reply_message_id=? WHERE message_id=?", JSON.stringify(answer), replyId, messageId);
-      this.store.event(owner);
+    return this.engine.withExecutionOrigins(owner, conversation.ba_id ?? '', source.executionId, () => {
+      // Another window can answer while the provenance request is in flight.
+      if (this.store.question(owner, messageId)?.status !== 'waiting') return this.queueAnswer(owner, messageId, input, options);
+      const replyId = options.requestId ?? id();
+      const content = options.content ?? formatAskUserAnswer(card, answer);
+      const attachments = options.attachments ?? [];
+      const modContext = conversation.role === 'assistant' ? undefined : this.store.mods.activityContext(owner, origin);
+      this.store.transaction(() => {
+        // Bind before sending: queued follow-up instructions may be delivered before an answer ACK is recovered.
+        const instruction = task ? this.store.get<{ id: string }>("SELECT id FROM commands WHERE conversation_id=? AND kind='instruction' AND (status='sent' OR json_type(payload,'$.prepared')='object') ORDER BY rowid DESC LIMIT 1", row.conversation_id) : undefined;
+        this.store.insertMessage(owner, 'user', content, attachments, { messageId: replyId, replyTo: messageId, ...(conversation.role === 'assistant' ? {source:conversation.id} : {}), modContext, operationTarget: options.context?.data?.operationTarget as MessageOperationTarget | undefined });
+        this.store.command(owner, row.conversation_id, 'answer', { questionCommandId: source.commandId, modSource: options.mod ?? null, content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origin, instructionId: instruction?.id, ...(receivedAt ? { receivedAt } : {}), ...(timeZone ? { timeZone } : {}), attachments: attachments.map(file => file.id), contextAttachments: [...contexts, ...(modContext ? [modContext] : [])] });
+        this.store.run("UPDATE ask_user_questions SET status='submitting',answer=?,reply_message_id=? WHERE message_id=?", JSON.stringify(answer), replyId, messageId);
+        this.store.event(owner);
+      });
+      this.engine.wake();
+      return { messageId: replyId, question: this.store.question(owner, messageId)! };
     });
-    this.engine.wake();
-    return { messageId: replyId, question: this.store.question(owner, messageId)! };
   }
 
   textTarget(owner: string, replyTo?: string) {

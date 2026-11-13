@@ -23,6 +23,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/users"
 	"github.com/blade-hq/blade-agent/ba/internal/license"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 	_ "modernc.org/sqlite"
 )
 
@@ -557,5 +558,58 @@ func TestAnonymousCapabilitySkipsAccountVerificationButKeepsLicense(t *testing.T
 	req.Header.Set("Authorization", "Bearer ba-anonymous-"+id)
 	if _, err := chain.ResolveUserID(context.Background(), req, false); err == nil {
 		t.Fatal("license bypassed")
+	}
+}
+
+func TestPurposeCredentialAuthenticationKeepsRuntimeOutOfCredentialEndpoints(t *testing.T) {
+	verifier := &fakeVerifier{claims: claimsFor("purpose-user")}
+	chain, _ := newTestChain(t, verifier, nil)
+	chain.purposeKey = []byte(strings.Repeat("k", 32))
+	token, err := serviceauth.SealCredential(chain.purposeKey, "runtime", "sk-blade-v3-underlying", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/user/api-keys", "/api/auth/subaccounts/child/credential", "/api/auth/token"} {
+		req := bearer(token)
+		req.URL.Path = path
+		_, err = chain.ResolveUserID(context.Background(), req, false)
+		var denied *auth.UpstreamError
+		if !errors.As(err, &denied) || denied.Status != 403 {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+	req := bearer(token)
+	if _, err = chain.ResolveUserID(context.Background(), req, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExtensionOwnerEnvelopeAttestsInteractiveInputWithoutPromotingPATs(t *testing.T) {
+	for _, purpose := range []string{"owner", "backend", "runtime", ""} {
+		t.Run(purpose, func(t *testing.T) {
+			verifier := &fakeVerifier{claims: claimsFor("extension-owner")}
+			chain, _ := newTestChain(t, verifier, nil)
+			chain.purposeKey = []byte(strings.Repeat("k", 32))
+			token := "sk-blade-v3-shared"
+			var err error
+			if purpose != "" {
+				token, err = serviceauth.SealCredential(chain.purposeKey, purpose, token, time.Now().Add(time.Hour))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			req := bearer(token)
+			req.URL.Path = "/api/sessions"
+			if _, err = chain.ResolveUserID(context.Background(), req, false); err != nil {
+				t.Fatal(err)
+			}
+			trusted, _ := req.Context().Value(authenticatedOwnerCredentialKey{}).(bool)
+			if trusted != (purpose == "owner") {
+				t.Fatalf("purpose=%s trusted owner=%v", purpose, trusted)
+			}
+			if backendCredential(req, chain.purposeKey) != (purpose == "owner" || purpose == "backend") {
+				t.Fatal("incorrect approval authority", purpose)
+			}
+		})
 	}
 }

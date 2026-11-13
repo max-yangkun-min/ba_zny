@@ -334,6 +334,7 @@ func importRunnerHistory(ctx context.Context, writes runner.HistoryWrites, c con
 		return sessions.Entry{}, err
 	}
 	defer writer.Close()
+	// Imported history has no authenticated input binding. New work gets its own trigger.
 	entry, err := writer.ImportArchive(ctx, source)
 	if err == nil {
 		err = c.Consume(ctx, sessionID)

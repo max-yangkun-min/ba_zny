@@ -56,7 +56,7 @@ func writeHistoryImportStage(t *testing.T, workspace, sid string, size int) stri
 }
 
 func TestRunnerImportStaged49MiBUsesSmallRequest(t *testing.T) {
-	c, writes := finalizationFixture(t)
+	c, writes := importProvenanceFixture(t, false)
 	name := writeHistoryImportStage(t, c.Workspace, "s1", 49<<20)
 	root := filepath.Join(c.Workspace, "s1", ".blade", "history")
 	seed, err := writes.Open(context.Background(), "s1")
@@ -111,7 +111,7 @@ func TestRunnerImportStaged49MiBUsesSmallRequest(t *testing.T) {
 }
 
 func TestRunnerImportSourceFailurePrecedesWriter(t *testing.T) {
-	c, writes := finalizationFixture(t)
+	c, writes := importProvenanceFixture(t, false)
 	root := filepath.Join(c.Workspace, "s1", ".blade", "history", "session.jsonl")
 	seed, err := writes.Open(context.Background(), "s1")
 	if err != nil {
@@ -135,7 +135,7 @@ func TestRunnerImportSourceFailurePrecedesWriter(t *testing.T) {
 }
 
 func TestRunnerImportCancelledBeforeCopy(t *testing.T) {
-	c, writes := finalizationFixture(t)
+	c, writes := importProvenanceFixture(t, false)
 	name := writeHistoryImportStage(t, c.Workspace, "s1", 64)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -149,7 +149,7 @@ func TestRunnerImportCancelledBeforeCopy(t *testing.T) {
 }
 
 func TestRunnerImportDoesNotReplaceHeldHistory(t *testing.T) {
-	c, writes := finalizationFixture(t)
+	c, writes := importProvenanceFixture(t, false)
 	name := writeHistoryImportStage(t, c.Workspace, "s1", 64)
 	writer, err := writes.Open(context.Background(), "s1")
 	if err != nil {

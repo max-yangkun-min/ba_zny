@@ -24,7 +24,6 @@ vi.mock("../../../../apps/personal-agent/web/developer-mode", () => ({
 }))
 vi.mock("../../../../apps/personal-agent/web/ProactiveSettings", () => ({ ProactiveSettings: () => null }))
 vi.mock("../../../../apps/personal-agent/web/ModelSettings", () => ({ ModelSettings: () => null }))
-vi.mock("../../../../apps/personal-agent/web/EmailSettings", () => ({ EmailSettings: () => null }))
 vi.mock("../../../../apps/personal-agent/web/Browser", () => ({ BrowserPanel: () => null }))
 
 const token = { id: "managed-token", label: "飞书机器人", enabled: false, lastUsedAt: null, createdAt: "2026-10-27", url: "https://pa.example/api/push/private-managed-token", managed: true, source: "connector", connector_name: "connector.builtin.feishu", connection_id: "connection", managed_state: "enabled" }

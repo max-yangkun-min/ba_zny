@@ -1,0 +1,105 @@
+{
+  "source": "497aa22342d02dac5ce723deb490a274bcfcd00d",
+  "tag": "feat-connector-all-78-integration-497aa22",
+  "images": {
+    "registry.cn-beijing.aliyuncs.com/bladeai/blade-agent:feat-connector-all-78-integration-497aa22": {
+      "id": "sha256:3fa58532b88ae9433b791a7a4bf9ac0c9cd21511ca2a2bd45b2e449be103609c",
+      "digests": [
+        "registry.cn-beijing.aliyuncs.com/bladeai/blade-agent@sha256:3fa58532b88ae9433b791a7a4bf9ac0c9cd21511ca2a2bd45b2e449be103609c"
+      ],
+      "architecture": "amd64",
+      "revision": "497aa22342d02dac5ce723deb490a274bcfcd00d"
+    },
+    "registry.cn-beijing.aliyuncs.com/bladeai/blade-agent-runner:feat-connector-all-78-integration-497aa22": {
+      "id": "sha256:f948ba3710f4b3d5451c0c937cd72ef4a3393f3b4afadb11b8e8e0c2307eaa5a",
+      "digests": [
+        "registry.cn-beijing.aliyuncs.com/bladeai/blade-agent-runner@sha256:f948ba3710f4b3d5451c0c937cd72ef4a3393f3b4afadb11b8e8e0c2307eaa5a"
+      ],
+      "architecture": "amd64",
+      "revision": "497aa22342d02dac5ce723deb490a274bcfcd00d"
+    },
+    "registry.cn-beijing.aliyuncs.com/bladeai/personal-agent:dev-feat-connector-all-78-integration-497aa22": {
+      "id": "sha256:7ce6daf267a422067b74602cd92b48da91af1db898554d45862c63b73f6de030",
+      "digests": [
+        "registry.cn-beijing.aliyuncs.com/bladeai/personal-agent@sha256:7ce6daf267a422067b74602cd92b48da91af1db898554d45862c63b73f6de030"
+      ],
+      "architecture": "amd64",
+      "revision": "497aa22342d02dac5ce723deb490a274bcfcd00d"
+    }
+  },
+  "version": {
+    "version": "feat-connector-all-78-integration-497aa22",
+    "min_sdk": "1.1.1"
+  },
+  "pa_health": {
+    "ok": true
+  },
+  "backup": "/home/zxz/approval-gate-backup-20261109T040455Z",
+  "containers": [
+    {
+      "name": "/box-ba",
+      "image": "registry.cn-beijing.aliyuncs.com/bladeai/blade-agent:feat-connector-all-78-integration-497aa22",
+      "container_id": "d15c18d609f1c06eba9fd982061c78746aef648c60e2603be5e78655f4d353f0",
+      "started_at": "2026-11-09T04:08:20.786830399Z",
+      "restart_count": 0,
+      "state": "running",
+      "health": "healthy"
+    },
+    {
+      "name": "/box-runner-a",
+      "image": "registry.cn-beijing.aliyuncs.com/bladeai/blade-agent-runner:feat-connector-all-78-integration-497aa22",
+      "container_id": "4d5a160943ce378782772b39a14ea802c0a0264627f308b1bb6681ff1947f7e2",
+      "started_at": "2026-11-09T04:08:20.903402803Z",
+      "restart_count": 0,
+      "state": "running",
+      "health": "healthy"
+    },
+    {
+      "name": "/personal-agent",
+      "image": "registry.cn-beijing.aliyuncs.com/bladeai/personal-agent:dev-feat-connector-all-78-integration-497aa22",
+      "container_id": "779d1314074b343dbcc8e4f658d7122d6614bbf44372113e7e0063365b10edef",
+      "started_at": "2026-11-09T04:08:45.536193126Z",
+      "restart_count": 0,
+      "state": "running",
+      "health": null
+    },
+    {
+      "name": "/superwork-superwork-1",
+      "image": "super-work:feat-push-frequency-40dbe1e-bot-ack",
+      "container_id": "8c05f248a8e68e0655fb0726f39e65ede83159faa403ebca07cdfb38037f07f1",
+      "started_at": "2026-11-06T09:21:18.134002203Z",
+      "restart_count": 0,
+      "state": "running",
+      "health": "healthy"
+    },
+    {
+      "name": "/superwork-hook-executor-1",
+      "image": "super-work:feat-push-frequency-40dbe1e-bot-ack",
+      "container_id": "edecc0991de2f8eae0c770e7a67be0394f1c7520d9e82fe33d49bfee58e26854",
+      "started_at": "2026-11-06T09:21:11.769750874Z",
+      "restart_count": 0,
+      "state": "running",
+      "health": "healthy"
+    },
+    {
+      "name": "/box-bss",
+      "image": "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox-service:v2612.0.0-beta.16",
+      "container_id": "eb8052a8cfce4575145660c36af2d2674e73275bad6c59b737619f3438b4bc1d",
+      "started_at": "2026-11-05T02:26:59.487735193Z",
+      "restart_count": 0,
+      "state": "running",
+      "health": null
+    },
+    {
+      "name": "/box-bo",
+      "image": "registry.cn-beijing.aliyuncs.com/bladeai/blade-oauth:v2612.0.0-beta.7",
+      "container_id": "e1d04e981bd50b14c7dd34e42917efd2f132fd11ad2ab0af5cea202a60845896",
+      "started_at": "2026-11-05T03:14:24.506157952Z",
+      "restart_count": 0,
+      "state": "running",
+      "health": null
+    }
+  ],
+  "disk": "Filesystem      Size  Used Avail Use% Mounted on\n/dev/vda1        48G   46G  1.6G  97% /",
+  "deployed_at": "2026-11-09T04:08:48.346443+00:00"
+}

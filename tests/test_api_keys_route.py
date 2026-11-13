@@ -384,7 +384,7 @@ def test_blade_cli_env_mints_v3_pat_when_no_local_key(tmp_path: Path) -> None:
 
     env = deps.compose_blade_cli_env("u1")
 
-    assert env["BLADE_API_TOKEN"].startswith(KEY_V3_PREFIX)
+    assert env["BLADE_API_TOKEN"].startswith("ba-purpose-v1.runtime.")
 
 
 def test_blade_cli_env_uses_blade_oauth_issuer_in_real_mode(
@@ -408,7 +408,9 @@ def test_blade_cli_env_uses_blade_oauth_issuer_in_real_mode(
 
     env = deps.compose_blade_cli_env("u-real", bearer_token="browser-access-token")
 
-    assert env["BLADE_API_TOKEN"] == f"{KEY_V3_PREFIX}{'b' * 32}"
+    from blade_agent.server.purpose_credentials import open_credential
+    from blade_agent.server.service_auth import _load_or_create_key
+    assert open_credential(_load_or_create_key(), env["BLADE_API_TOKEN"]) == ("runtime", f"{KEY_V3_PREFIX}{'b' * 32}")
     assert captured == {"bearer_token": "browser-access-token"}
 
 
@@ -909,3 +911,29 @@ def test_runtime_pat_sync_keeps_a_single_managed_row_after_readopting(tmp_path: 
     active = [k for k in store.list_active("user-1") if k.managed]
     assert len(active) == 1
     assert store.first_active_v3_plaintext("user-1") == old
+
+
+@pytest.mark.parametrize("source", ["bearer", "cookie"])
+def test_api_key_middleware_records_verified_token_source(tmp_path, monkeypatch, source):
+    from blade_agent.server.api_key_middleware import ApiKeyAuthMiddleware, SDK_PAT_COOKIE_NAME
+
+    with _make_client(tmp_path) as client:
+        key = client.post("/api/user/api-keys/", headers=_casdoor_auth(),
+                          json={"name": "verified-source"}).json()["plaintext"]
+        seen = {}
+        original = ApiKeyAuthMiddleware._call_authenticated
+
+        async def capture(self, request, call_next, user, record):
+            seen.update(token_matches=getattr(request.state, "blade_auth_token", None) == key,
+                        source=getattr(request.state, "blade_auth_source", None))
+            return await original(self, request, call_next, user, record)
+
+        monkeypatch.setattr(ApiKeyAuthMiddleware, "_call_authenticated", capture)
+        client.cookies.set(get_current_auth_harness().config.cookie.name, "unverified-login-cookie")
+        headers = {"Authorization": "Bearer " + key} if source == "bearer" else {}
+        if source == "cookie":
+            client.cookies.set(SDK_PAT_COOKIE_NAME, key)
+        response = client.get("/api/auth/sdk/authorize", headers=headers,
+                              params={"client_origin": "https://app.example.com", "state": "middleware-state-12345"})
+        assert response.status_code == 200
+        assert seen == {"token_matches": True, "source": source}

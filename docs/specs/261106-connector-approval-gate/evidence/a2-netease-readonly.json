@@ -1,0 +1,98 @@
+{
+  "at": "2026-11-10T10:41:23.663Z",
+  "connector": "connector.builtin.netease-mail",
+  "status": "connected",
+  "revision": 8,
+  "rules": {
+    "groups": [
+      {
+        "id": "read",
+        "label": "查看邮件",
+        "description": "搜索、阅读及下载附件",
+        "default": "allow",
+        "tools": [
+          "folders_list",
+          "messages_search",
+          "message_get",
+          "attachment_download",
+          "operations_get"
+        ],
+        "current": "allow",
+        "tool_details": [
+          {
+            "name": "folders_list",
+            "label": "列出邮件夹"
+          },
+          {
+            "name": "messages_search",
+            "label": "搜索邮件"
+          },
+          {
+            "name": "message_get",
+            "label": "阅读邮件"
+          },
+          {
+            "name": "attachment_download",
+            "label": "下载附件"
+          },
+          {
+            "name": "operations_get",
+            "label": "查看可用操作"
+          }
+        ]
+      },
+      {
+        "id": "organize",
+        "label": "整理邮件",
+        "description": "调整已读状态、移动邮件和准备附件",
+        "default": "allow",
+        "tools": [
+          "message_mark_read",
+          "message_move",
+          "attachment_upload"
+        ],
+        "current": "allow",
+        "tool_details": [
+          {
+            "name": "message_mark_read",
+            "label": "修改已读状态"
+          },
+          {
+            "name": "message_move",
+            "label": "移动邮件"
+          },
+          {
+            "name": "attachment_upload",
+            "label": "上传附件"
+          }
+        ]
+      },
+      {
+        "id": "send",
+        "label": "发送邮件",
+        "description": "发送、回复和转发邮件",
+        "default": "ask",
+        "tools": [
+          "message_send",
+          "message_reply",
+          "message_forward"
+        ],
+        "current": "ask",
+        "tool_details": [
+          {
+            "name": "message_send",
+            "label": "发送消息"
+          },
+          {
+            "name": "message_reply",
+            "label": "回复消息"
+          },
+          {
+            "name": "message_forward",
+            "label": "转发邮件"
+          }
+        ]
+      }
+    ]
+  }
+}

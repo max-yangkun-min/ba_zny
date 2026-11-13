@@ -28,6 +28,7 @@ type preparingChat struct {
 }
 
 type chatRuntime struct {
+	cancelApprovals  func(context.Context, string, string) error
 	business         queueBusiness
 	queue            runner.Redis
 	key              []byte
@@ -448,6 +449,11 @@ func (c *chatRuntime) stop(ctx context.Context, sid, requested string) (any, err
 		}
 	}
 	for rid := range targets {
+		if c.cancelApprovals != nil {
+			if err := c.cancelApprovals(ctx, sid, rid); err != nil {
+				return nil, err
+			}
+		}
 		if stopped, err := c.stopWaiting(ctx, sid, rid); err != nil {
 			return nil, err
 		} else if stopped {

@@ -39,7 +39,7 @@ test('切换核验主账号归属，区分 OAuth/BA 身份，刷新持久保存�
     observeConnector(store,'parent-ba',FEISHU,false);
     observeConnector(store,'parent-ba',FEISHU,true);
     const parentGuide=connectorGuide(store,'parent-ba')!;
-    const original=store.login('parent-ba');
+    const original=store.login('parent-ba','parent-ba',true);
     const call=(session:string,payload:{id:string|null})=>app.inject({method:'POST',url:'/api/accounts/switch',headers:{origin:config.publicUrl},cookies:{pa_session:session},payload});
     assert.equal((await call(original,{id:'stranger-oauth'})).statusCode,502);
     assert.equal(store.authenticate(original),'parent-ba');
@@ -47,6 +47,8 @@ test('切换核验主账号归属，区分 OAuth/BA 身份，刷新持久保存�
     assert.equal(switched.body.includes('child-token'),false);
     const selected=switched.cookies.find(c=>c.name==='pa_session')!.value;
     assert.equal(store.authenticate(original),undefined);
+    assert.equal(store.loginVerified(selected),true);
+    assert.notEqual(store.loginActor(selected),store.authenticate(selected));
     assert.equal(store.authenticate(selected),'child-ba');assert.equal(store.loginActor(selected),'parent-ba');
     assert.equal(store.token('parent-ba'),'parent-token');assert.equal(store.token('child-ba'),'child-token');
     // Another document now sends the new shared cookie but its old displayed owner.
@@ -91,6 +93,7 @@ test('切换核验主账号归属，区分 OAuth/BA 身份，刷新持久保存�
     assert.equal(snapshot.conversations[0].id,child.id);
     const returned=await call(selected,{id:null});assert.equal(returned.statusCode,200);
     const parentSession=returned.cookies.find(c=>c.name==='pa_session')!.value;
+    assert.equal(store.loginVerified(parentSession),true);
     assert.equal(store.authenticate(parentSession),'parent-ba');assert.equal(store.authenticate(selected),undefined);
     assert.deepEqual(requested,['stranger-oauth','child-oauth']);
     assert.equal(store.conversation(child.id)?.owner,'child-ba');

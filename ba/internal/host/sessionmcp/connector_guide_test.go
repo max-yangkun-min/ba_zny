@@ -212,3 +212,15 @@ func TestGuideCacheReusesVerifiedSnapshotWithoutDiskRead(t *testing.T) {
 		t.Fatal("changed digest reused old guide")
 	}
 }
+
+func TestFeishuGuideUsesPlatformApprovalInsteadOfMarkdownPermission(t *testing.T) {
+	pkg, err := LoadConnectorPackage("../../../../builtin/connectors/feishu", "feishu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{"是否需要确认由平台决定", "按当前使用规则调用工具", "平台自动生成确认卡", "不要自己用文字或Markdown请求批准", "不模仿历史卡片"} {
+		if !strings.Contains(pkg.Guide.Content, required) {
+			t.Fatalf("missing approval contract: %s", required)
+		}
+	}
+}

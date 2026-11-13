@@ -11,7 +11,7 @@ import (
 )
 
 func TestConnectorContextUsesGoForRootAndChild(t *testing.T) {
-	entries := `[{"id":"z","display_name":"ERP \"Z\"'","description":"采购 & <订单>","guide_description":"业务说明书","credentials":{"password":"secret"},"public_binding":{"connection_id":"sw-one","app_id":"app-one","account_label":"Robot \"One\"' & <bot>","pat":"secret-pat","app_secret":"secret-app"}},{"id":"a","description":"查询"}]`
+	entries := `[{"id":"z","display_name":"ERP \"Z\"'","description":"采购 & <订单>","guide_description":"业务说明书","rules":[{"id":"send","label":"发送 & <消息>","value":"allow"}],"credentials":{"password":"secret"},"public_binding":{"connection_id":"sw-one","app_id":"app-one","account_label":"Robot \"One\"' & <bot>","pat":"secret-pat","app_secret":"secret-app"}},{"id":"a","description":"查询"}]`
 	failed := false
 	calls := 0
 	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -74,6 +74,9 @@ func TestConnectorContextUsesGoForRootAndChild(t *testing.T) {
 			content := atom.Value.Content.(string)
 			if atom.Order != 532 || atom.Status != "present" || strings.Contains(content, "secret") || !strings.Contains(content, `name="ERP &quot;Z&quot;&#x27;"`) || !strings.Contains(content, "采购 &amp; &lt;订单&gt;") || strings.Index(content, `source="a"`) > strings.Index(content, `source="z"`) {
 				t.Fatalf("invalid connector context: %+v %s", atom, content)
+			}
+			if !strings.Contains(content, `value="allow"`) || !strings.Contains(content, "发送 &amp; &lt;消息&gt;：放行") {
+				t.Fatalf("root/child lost current rule settings or escaping: %s", content)
 			}
 			if !strings.Contains(content, "业务说明书") || !strings.Contains(content, "z/connector_read_guide") {
 				t.Fatalf("missing guide read entry: %s", content)

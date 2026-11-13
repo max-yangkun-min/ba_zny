@@ -17,14 +17,19 @@ from pathlib import Path
 from fastapi import HTTPException, Request
 
 _key_path: Path | None = None
+_cached_key: bytes | None = None
 
 
 def configure(workspace: Path) -> None:
-    global _key_path
+    global _key_path, _cached_key
+    _cached_key = None
     _key_path = workspace / ".runner-service-key"
+    _cached_key = _load_or_create_key()
 
 
 def _load_or_create_key() -> bytes:
+    if _cached_key is not None:
+        return _cached_key
     if _key_path is None:
         raise RuntimeError("service key path is not configured")
     try:

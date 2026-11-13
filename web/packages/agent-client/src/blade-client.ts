@@ -1,3 +1,5 @@
+import { ApprovalsResource } from "./resources/approvals"
+import { ActionOriginsResource } from "./resources/action-origins"
 import type { ApplicationUserTransport } from "./application-client"
 import { SandboxResource } from "./resources/sandbox"
 import { ToolProvider, type ToolProviderOptions } from "./tool-provider"
@@ -85,6 +87,8 @@ export class BladeClient {
   readonly sessions: SessionsResource
   /** 按用户读取的插件目录与图标；没有会话时也能用。 */
   readonly plugins: PluginsResource
+  readonly approvals: ApprovalsResource
+  readonly actionOrigins: ActionOriginsResource
   readonly connectors: ConnectorsResource
   readonly feishuBots: FeishuBotsResource
   readonly chatGroups: ChatGroupsResource
@@ -116,6 +120,8 @@ export class BladeClient {
     this.capabilities = new CapabilitiesResource(this)
     this.sessions = new SessionsResource(this)
     this.plugins = new PluginsResource(this)
+    this.approvals = new ApprovalsResource(this)
+    this.actionOrigins = new ActionOriginsResource(this)
     this.connectors = new ConnectorsResource(this)
     this.feishuBots = new FeishuBotsResource(this)
     this.chatGroups = new ChatGroupsResource(this)

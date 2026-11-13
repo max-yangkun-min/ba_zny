@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/blade-hq/blade-agent/ba/internal/host/actiongate"
 	bsspb "github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"google.golang.org/grpc"
 	"io"
@@ -105,6 +107,10 @@ func testFallbackEmailConnector(t *testing.T, db *sql.DB, postgres bool) {
 		mu.Lock()
 		sent = append(sent, message)
 		mu.Unlock()
+		if message["subject"] == "冻结不确定" {
+			http.Error(w, "uncertain provider outcome", 503)
+			return
+		}
 		fmt.Fprint(w, `{"id":"provider-receipt"}`)
 	}))
 	defer provider.Close()
@@ -119,6 +125,7 @@ func testFallbackEmailConnector(t *testing.T, db *sql.DB, postgres bool) {
 	}
 	dispatcher := sessionmcp.NewDispatcher(store, fallbackEmailConnector(service, fallbackEmailAttachmentReader(files), nil))
 	defer dispatcher.Close()
+	dispatcher.NativeActions = map[string]map[string]sessionmcp.NativeAction{pluginconfig.FallbackEmailName: {"send_email": fallbackEmailAction(service, fallbackEmailAttachmentReader(files))}}
 	identity := func(_ context.Context, r *http.Request) (string, *bladeauth.Claims, error) {
 		u := r.Header.Get("X-Test-User")
 		admin := u == "admin"
@@ -199,9 +206,119 @@ func testFallbackEmailConnector(t *testing.T, db *sql.DB, postgres bool) {
 	}
 	args := map[string]any{"request_id": "escape", "to": []string{"recipient@example.com"}, "subject": "交付", "body": "正文", "attachments": []any{map[string]any{"filename": "other", "path": "../web-session/private"}}}
 	result, e := dispatcher.AdmitAndDispatch(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "pa-session"}, source, "send_email", args, sessionmcp.AgentPurpose)
-	if e != nil || !result.IsError {
+	if e == nil && (result == nil || !result.IsError) {
 		t.Fatal("attachment escaped session", result, e)
 	}
+	// Native mail uses the same durable gate for both ordinary and lazy callers.
+	// An unbound invocation is external. No provider call is allowed until the
+	// real owner approves; later profile/file changes must not rewrite the send.
+	if _, e := db.Exec(actiongate.Schema + `CREATE TABLE prepared_chat_requests(session_id TEXT,client_request_id TEXT,item_id TEXT,payload TEXT); CREATE TABLE queued_chat_messages(id TEXT,session_id TEXT,client_request_id TEXT,execution_id TEXT,target_run_id TEXT);`); e != nil {
+		t.Fatal(e)
+	}
+	gate := &actiongate.Store{DB: db, Postgres: postgres, CipherKey: []byte(strings.Repeat("k", 32))}
+	dispatcher.Actions = gate
+	invocation := sessionmcp.WithInvocation(ctx, sessionmcp.Invocation{RequestID: "external-request", ExecutionID: "external-run", ToolCallID: "send-frozen"})
+	frozenArgs := map[string]any{"request_id": "frozen", "to": []string{"recipient@example.com"}, "subject": "冻结交付", "body": "原正文", "html": "<body>原HTML</body>", "attachments": []any{map[string]any{"filename": "upload.txt", "path": "uploads/user.txt"}}}
+	result, e = dispatcher.AdmitAndDispatch(invocation, sessionmcp.Identity{UserID: "alice", SessionID: "pa-session"}, source, "send_email", frozenArgs, sessionmcp.AgentPurpose)
+	if e != nil || result == nil || !result.IsError || len(sent) != 2 {
+		t.Fatalf("ungated native send: %+v %v sends=%d", result, e, len(sent))
+	}
+	approvals, e := gate.List(ctx, "alice", "")
+	if e != nil || len(approvals) != 1 {
+		t.Fatal(approvals, e)
+	}
+	approval := approvals[0]
+	metadata, _ := json.Marshal(result.Meta)
+	if strings.Contains(string(metadata), `"frozen":`) || strings.Contains(string(metadata), base64.StdEncoding.EncodeToString([]byte("用户附件"))) {
+		t.Fatal("attachment bytes escaped into model metadata")
+	}
+	public := approval.Public()
+	if public.Call.Frozen != nil || approval.Call.Frozen == nil || public.Digest != approval.Digest {
+		t.Fatal("public preview changed authoritative action")
+	}
+	if approval.Call.Preview.Account != sent[0]["from"] || !strings.Contains(approval.Call.Preview.Body, pluginconfig.EmailFooter) || len(anyStrings(approval.Call.Frozen["to"])) != 1 {
+		t.Fatal("incomplete frozen preview", approval)
+	}
+	if _, e = db.Exec(`UPDATE users SET display_name='Changed' WHERE id='alice'`); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(filepath.Join(base, "pa-session", "workspace", "uploads", "user.txt"), []byte("changed attachment"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	_, e = gate.Decide(ctx, "alice", "alice", approval.ID, actiongate.Decision{Revision: approval.Revision, Digest: approval.Digest, Request: "owner-decision", Approve: true}, time.Now())
+	if e != nil {
+		t.Fatal(e)
+	}
+	claimed, e := gate.Claim(ctx, "alice", approval.ID, "connector", time.Now())
+	if e != nil || claimed == nil {
+		t.Fatal(claimed, e)
+	}
+	executeApprovedConnector(ctx, gate, dispatcher, *claimed)
+	completed, e := gate.Get(ctx, "alice", approval.ID)
+	if e != nil || completed.State != "succeeded" || len(sent) != 3 {
+		t.Fatalf("approved native send failed: %+v %v sends=%d", completed, e, len(sent))
+	}
+	actual := sent[2]
+	if actual["from"] != sent[0]["from"] || actual["text"] != "原正文\n\n"+pluginconfig.EmailFooter || !strings.Contains(actual["html"].(string), "原HTML") {
+		t.Fatal("frozen envelope changed", actual)
+	}
+	content := actual["attachments"].([]any)[0].(map[string]any)["content"].(string)
+	decoded, e := base64.StdEncoding.DecodeString(content)
+	if e != nil || string(decoded) != "用户附件" {
+		t.Fatal("attachment reread after approval", string(decoded), e)
+	}
+	// Re-executing the same dispatch is fenced before any provider request.
+	executeApprovedConnector(ctx, gate, dispatcher, *claimed)
+	if len(sent) != 3 {
+		t.Fatal("approved dispatch executed twice")
+	}
+
+	// A retry uses the provider's stored snapshot, even if the file/profile no
+	// longer matches. It returns the original receipt without a second send.
+	adapter := fallbackEmailAction(service, fallbackEmailAttachmentReader(files))
+	retried, _, e := adapter.Prepare(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "pa-session"}, frozenArgs, nil)
+	if e != nil || retried["from"] != actual["from"] {
+		t.Fatal("reliable retry rebuilt sender", retried, e)
+	}
+	if _, e = adapter.Execute(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "pa-session"}, frozenArgs, retried); e != nil || len(sent) != 3 {
+		t.Fatal("reliable retry repeated provider send", e, len(sent))
+	}
+	uncertainArgs := map[string]any{"request_id": "uncertain-frozen", "to": []string{"recipient@example.com"}, "subject": "冻结不确定", "body": "尚未确认"}
+	uncertainCtx := sessionmcp.WithInvocation(ctx, sessionmcp.Invocation{RequestID: "external-request", ExecutionID: "external-run", ToolCallID: "uncertain-send"})
+	result, e = dispatcher.AdmitAndDispatch(uncertainCtx, sessionmcp.Identity{UserID: "alice", SessionID: "pa-session"}, source, "send_email", uncertainArgs, sessionmcp.AgentPurpose)
+	if e != nil || !result.IsError || len(sent) != 3 {
+		t.Fatal("uncertain action bypassed approval", result, e)
+	}
+	approvals, e = gate.List(ctx, "alice", "")
+	var uncertain actiongate.Approval
+	for _, a := range approvals {
+		if a.State == "pending" {
+			uncertain = a
+		}
+	}
+	_, e = gate.Decide(ctx, "alice", "alice", uncertain.ID, actiongate.Decision{Revision: uncertain.Revision, Digest: uncertain.Digest, Request: "uncertain-owner-decision", Approve: true}, time.Now())
+	if e != nil {
+		t.Fatal(e)
+	}
+	claimed, e = gate.Claim(ctx, "alice", uncertain.ID, "connector", time.Now())
+	if e != nil || claimed == nil {
+		t.Fatal(claimed, e)
+	}
+	executeApprovedConnector(ctx, gate, dispatcher, *claimed)
+	completed, e = gate.Get(ctx, "alice", uncertain.ID)
+	if e != nil || completed.State != "uncertain" || !completed.RemoteStarted || len(sent) != 4 {
+		t.Fatal("lost unknown provider outcome", completed, e, len(sent))
+	}
+	if _, e = db.Exec(`INSERT INTO connector_rule_setting VALUES('org','alice',$1,'send','off')`, pluginconfig.FallbackEmailName); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = dispatcher.AdmitAndDispatch(uncertainCtx, sessionmcp.Identity{UserID: "alice", SessionID: "pa-session"}, source, "send_email", uncertainArgs, sessionmcp.AgentPurpose); e == nil {
+		t.Fatal("off native send admitted")
+	}
+	if len(sent) != 4 {
+		t.Fatal("off contacted provider")
+	}
+
 	if w := call("PUT", fallbackEmailConfigPath, "admin", `{"enabled":false}`); w.Code != 200 {
 		t.Fatal(w.Code, w.Body)
 	}

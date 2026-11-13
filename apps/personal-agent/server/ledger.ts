@@ -8,6 +8,17 @@ import { redactPushUrls } from './tool-results.js';
 
 interface Source { activityId: string; commandId: string }
 interface Run { command_id: string; activity_id: string; conversation_id: string; task_id: string | null; request_id: string | null; execution_id: string | null; status: string; output: string; reported: number; result: string }
+/** A provider send receipt cannot replace the worker's persisted business result. */
+export function workerOutcome(run: { status: string; result: string }, approvals: string[] = []): { status: TaskStatus; error: string } {
+  const submitted = JSON.parse(run.result) as { result?: string; err_msg?: string; runtime_error?: string };
+  const error = submitted.err_msg || (run.status === 'failed' ? submitted.runtime_error || '任务执行失败' : run.status === 'completed' && (typeof submitted.result !== 'string' || typeof submitted.err_msg !== 'string') ? '任务未通过 submit_result 提交结果' : '');
+  if (approvals.some(state => !['succeeded','failed','uncertain','rejected','expired','cancelled'].includes(state))) return { status: 'waiting', error };
+  const problems: Record<string,string> = { uncertain:'外部动作结果尚未确认，请核对回执，不要自动重发', failed:'外部动作执行失败', expired:'外部动作确认已过期', rejected:'所有者未同意外部动作', cancelled:'外部动作已取消' };
+  const failed = ['uncertain','failed','expired'].find(state => approvals.includes(state));
+  if (failed) return { status:'failed', error:error || problems[failed] };
+  if (run.status === 'completed' && !error && approvals.some(state => state === 'rejected' || state === 'cancelled')) return { status:'stopped', error:approvals.includes('rejected') ? problems.rejected : problems.cancelled };
+  return { status: run.status === 'completed' && !error ? 'succeeded' : run.status === 'interrupted' ? 'stopped' : 'failed', error };
+}
 export interface LedgerEntry { id?: string; kind: string; input_run_id?: string; input_request_id?: string; client_request_id?: string; run_id?: string; timestamp?: string; status?: string; output?: string; error?: string; structured_result?: { result?: string; err_msg?: string }; result?: unknown; data?: { status?: string; output?: string }; message?: { role?: string; content?: unknown; tool_calls?: { id: string; function?: { name?: string; arguments?: string } }[]; tool_call_id?: string; _error?: boolean } }
 const active = new Set(['pending', 'running', 'waiting']);
 
@@ -165,7 +176,11 @@ export class Ledger {
       const task = this.store.task(owner, taskId); if (!task) return [];
       const runs = this.store.all<Run & { payload: string }>('SELECT r.*,c.payload FROM activity_runs r JOIN commands c ON c.id=r.command_id WHERE r.owner=? AND r.activity_id=? AND r.task_id=? ORDER BY r.rowid', owner, activityId, taskId);
       const last = this.lastRun(runs);
-      const status: TaskStatus = runs.some(r => active.has(r.status)) ? 'running' : last?.status === 'waiting_for_input' ? 'waiting' : last?.status === 'completed' ? 'succeeded' : last?.status === 'failed' ? 'failed' : 'stopped';
+      let status: TaskStatus = runs.some(r => active.has(r.status)) ? 'running' : last?.status === 'waiting_for_input' ? 'waiting' : last?.status === 'completed' ? 'succeeded' : last?.status === 'failed' ? 'failed' : 'stopped';
+      if (status === 'succeeded' && last) {
+        const approvals = this.store.all<{state:string}>('SELECT state FROM action_approval_projection WHERE owner=? AND execution_id=?', owner, last.execution_id);
+        if (approvals.length) status = workerOutcome(last, approvals.map(a => a.state)).status;
+      }
       return [{ ...task, status, instruction: runs.map(r => String(JSON.parse(r.payload).content ?? '')).join('\n\n') }];
     });
   }

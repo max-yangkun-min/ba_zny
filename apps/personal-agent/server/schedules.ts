@@ -2,7 +2,7 @@ import { contextSummary } from './context-summary.js';
 import { AttentionSettings } from './attention-settings.js';
 import { CronExpressionParser } from 'cron-parser';
 import { z } from 'zod';
-import { Store, id } from './store.js';
+import { type Store, id } from './store.js';
 import type { SandboxScriptResult } from '@blade-hq/agent-client';
 import type { DelegationPort } from './delegation.js';
 
@@ -22,7 +22,7 @@ export const scheduleInput = scheduleFields.extend({
 export const scheduleUpdateInput = scheduleFields.partial();
 export type ScheduleInput = z.input<typeof scheduleInput>;
 type ParsedScheduleInput = z.output<typeof scheduleInput>;
-export interface Schedule extends ParsedScheduleInput { audience: 'user' | 'internal'; progress: { conclusion: string; nextStep: string; checkedAt: string } | null; adjusted_at: string | null; revision: number; id: string; owner: string; enabled: number; deleted: number; expires_at: string; next_at: string | null; created_at: string; updated_at: string }
+export interface Schedule extends ParsedScheduleInput { trigger_ids?: string; audience: 'user' | 'internal'; progress: { conclusion: string; nextStep: string; checkedAt: string } | null; adjusted_at: string | null; revision: number; id: string; owner: string; enabled: number; deleted: number; expires_at: string; next_at: string | null; created_at: string; updated_at: string }
 export class ScheduleError extends Error {
   constructor(readonly code: 'NOT_FOUND' | 'BAD_REQUEST', message: string) { super(message); }
 }
@@ -93,6 +93,7 @@ export class Schedules {
     this.validateRecipient(owner, recipient, input.workRefs);
     this.store.run('INSERT INTO schedules(id,owner,title,description,script,instruction,workdir,cron,timezone,expires_at,next_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', scheduleId, owner, input.title, input.description, input.script, input.instruction, input.workdir, input.cron, input.timezone, expires, next, stamp, stamp);
     this.store.run('UPDATE schedules SET recipientConversationId=?,workRefs=?,dueAt=?,audience=? WHERE id=?', recipient, JSON.stringify(input.workRefs), input.dueAt, audience, scheduleId);
+    this.saveTrigger(owner, scheduleId);
     this.store.mods.saveScheduleSource(owner, scheduleId);
     this.store.event(owner); return this.get(owner, scheduleId);
   }
@@ -120,7 +121,12 @@ export class Schedules {
     this.store.run('UPDATE schedules SET title=?,description=?,script=?,instruction=?,workdir=?,cron=?,timezone=?,enabled=?,deleted=?,expires_at=?,next_at=?,updated_at=? WHERE owner=? AND id=?', input.title,input.description,input.script,input.instruction,input.workdir,input.cron,input.timezone,enabled,patch.action === 'delete' ? 1 : 0,expires,next,now.toISOString(),owner,scheduleId);
     this.store.run('UPDATE schedules SET recipientConversationId=?,workRefs=?,dueAt=?,revision=revision+1 WHERE owner=? AND id=?', recipient, JSON.stringify(input.workRefs), input.dueAt, owner, scheduleId);
     if (changed && byAssistant) this.store.run('UPDATE schedules SET adjusted_at=? WHERE id=?', now.toISOString(), scheduleId);
+    if (byAssistant) this.saveTrigger(owner, scheduleId, JSON.parse(old.trigger_ids ?? '[]'));
     this.store.event(owner); return this.get(owner,scheduleId);
+  }
+  private saveTrigger(owner: string, scheduleId: string, previous: string[] = []) {
+    const source = this.store.ledger.source.getStore();
+    if (source) this.store.run('UPDATE schedules SET trigger_ids=? WHERE owner=? AND id=?', JSON.stringify([...new Set([...previous, ...this.store.origins.activeSnapshots(owner, source.commandId).map(o => o.id)])]), owner, scheduleId);
   }
   check(owner: string, scheduleId: string, progress: { conclusion: string; nextStep: string }) {
     const source = this.store.ledger.source.getStore();
@@ -236,7 +242,7 @@ export class Schedules {
       try { result = recovered ?? (schedule.script.trim() ? await this.execute(schedule.owner,schedule.script,schedule.workdir) : { output:'',stdout:'',stdout_truncated:false,exit_code:0,timed_out:false,error:null }); }
       catch (error) { result = { output:'',stdout:'',stdout_truncated:false,exit_code:null,timed_out:false,error:error instanceof Error ? error.message : '脚本无法启动' }; }
       if (this.closed || !this.store.get('SELECT id FROM schedule_runs WHERE owner=? AND id=?',schedule.owner,runId)) return;
-      this.store.transaction(() => {
+      this.store.origins.inherit(JSON.parse(schedule.trigger_ids ?? 'null'), () => this.store.transaction(() => {
         // A truncated final line is not proof of an exact marker line.
         const lines = (result.stdout ?? '').split('\n');
         if (result.stdout_truncated) lines.pop();
@@ -264,7 +270,7 @@ export class Schedules {
           if (schedule.audience === 'user') this.store.recordScheduleRun(schedule.owner, schedule.id, schedule.title, runId);
         }
         this.store.event(schedule.owner);
-      });
+      }));
     } catch (error) {
       if (!this.closed && this.store.get('SELECT id FROM schedule_runs WHERE owner=? AND id=?', schedule.owner, runId)) this.store.transaction(() => {
         this.store.run("UPDATE schedule_runs SET status='failed',error=? WHERE id=?",error instanceof Error ? error.message : '启动失败',runId);

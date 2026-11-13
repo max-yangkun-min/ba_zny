@@ -1,0 +1,77 @@
+{
+  "source": "99e84bda8628336322ff5d6206fcc3a5a82a7cbb",
+  "image": "registry.cn-beijing.aliyuncs.com/bladeai/personal-agent:dev-feat-connector-all-78-integration-99e84bd",
+  "image_id": "sha256:a6e9d123a9689279c60a6f7e3a15e27b90e86e911fcf7014e4d9ec3ebd95351a",
+  "digests": [
+    "registry.cn-beijing.aliyuncs.com/bladeai/personal-agent@sha256:a6e9d123a9689279c60a6f7e3a15e27b90e86e911fcf7014e4d9ec3ebd95351a"
+  ],
+  "architecture": "amd64",
+  "backup": "/home/zxz/approval-gate-backup-20261110T103839Z",
+  "deployed_at": "2026-11-10T10:42:46.163459+00:00",
+  "pa_health": {
+    "ok": true
+  },
+  "ba_version": {
+    "version": "feat-connector-all-78-integration-0c23d83",
+    "min_sdk": "1.1.1"
+  },
+  "containers": [
+    {
+      "name": "/box-ba",
+      "image": "registry.cn-beijing.aliyuncs.com/bladeai/blade-agent:feat-connector-all-78-integration-0c23d83",
+      "container_id": "8a73d89c1b712d89f974ec3869dfe138c7489c233ba4f06068744bfc5bca5f90",
+      "started_at": "2026-11-10T09:22:38.350241787Z",
+      "restart_count": 0,
+      "health": "healthy"
+    },
+    {
+      "name": "/box-runner-a",
+      "image": "registry.cn-beijing.aliyuncs.com/bladeai/blade-agent-runner:feat-connector-all-78-integration-0c23d83",
+      "container_id": "3045f1c99f4c78529769661552d7a2ca35896c4e9b5d5cfeb4eefe319b24bc7b",
+      "started_at": "2026-11-10T09:22:38.507738108Z",
+      "restart_count": 0,
+      "health": "healthy"
+    },
+    {
+      "name": "/personal-agent",
+      "image": "registry.cn-beijing.aliyuncs.com/bladeai/personal-agent:dev-feat-connector-all-78-integration-99e84bd",
+      "container_id": "89126de06bcfef75af10ca83bd5f21342de9608b426f83c2c8ef162fa354fe54",
+      "started_at": "2026-11-10T10:42:42.535000916Z",
+      "restart_count": 0,
+      "health": null
+    },
+    {
+      "name": "/superwork-superwork-1",
+      "image": "super-work:feat-push-frequency-40dbe1e-bot-ack",
+      "container_id": "8c05f248a8e68e0655fb0726f39e65ede83159faa403ebca07cdfb38037f07f1",
+      "started_at": "2026-11-06T09:21:18.134002203Z",
+      "restart_count": 0,
+      "health": "healthy"
+    },
+    {
+      "name": "/superwork-hook-executor-1",
+      "image": "super-work:feat-push-frequency-40dbe1e-bot-ack",
+      "container_id": "edecc0991de2f8eae0c770e7a67be0394f1c7520d9e82fe33d49bfee58e26854",
+      "started_at": "2026-11-06T09:21:11.769750874Z",
+      "restart_count": 0,
+      "health": "healthy"
+    },
+    {
+      "name": "/box-bss",
+      "image": "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox-service:v2612.0.0-beta.16",
+      "container_id": "eb8052a8cfce4575145660c36af2d2674e73275bad6c59b737619f3438b4bc1d",
+      "started_at": "2026-11-05T02:26:59.487735193Z",
+      "restart_count": 0,
+      "health": null
+    },
+    {
+      "name": "/box-bo",
+      "image": "registry.cn-beijing.aliyuncs.com/bladeai/blade-oauth:v2612.0.0-beta.7",
+      "container_id": "e1d04e981bd50b14c7dd34e42917efd2f132fd11ad2ab0af5cea202a60845896",
+      "started_at": "2026-11-05T03:14:24.506157952Z",
+      "restart_count": 0,
+      "health": null
+    }
+  ],
+  "disk": "Filesystem      Size  Used Avail Use% Mounted on\n/dev/vda1        48G   48G  192M 100% /"
+}

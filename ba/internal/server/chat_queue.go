@@ -18,7 +18,11 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
 )
 
+type trustedPreparedProducerKey struct{}
+type interactivePreparedProducerKey struct{}
+
 type queueBusiness struct {
+	backendToken   func(string) bool
 	replay         func(context.Context, any, any) error
 	store          chatqueue.Store
 	access         runnerstream.Access
@@ -215,6 +219,12 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 			var snapshot chatqueue.Snapshot
 			switch event {
 			case "chat:append":
+				if p.Options != nil && (identity.TrustedOwner || q.backendToken != nil && q.backendToken(identity.Token)) {
+					ctx = context.WithValue(ctx, trustedPreparedProducerKey{}, identity.UserID)
+					if identity.TrustedOwner {
+						ctx = context.WithValue(ctx, interactivePreparedProducerKey{}, true)
+					}
+				}
 				snapshot, e = q.enqueueInputWithMeta(ctx, p.SessionID, p.Message, p.RequestID, p.Options, p.AppContext, p.Resolution, chatqueue.InputMeta{
 					InputKind:  strings.TrimSpace(p.InputKind),
 					ReceivedAt: strings.TrimSpace(p.ReceivedAt),

@@ -1,0 +1,21 @@
+{
+  "before_at": "2026-11-10T08:20:45.085115+00:00",
+  "after_at": "2026-11-10T09:24:03.009122+00:00",
+  "old_cards_unchanged": true,
+  "count": 14,
+  "fields_checked": [
+    "id",
+    "digest",
+    "revision",
+    "state",
+    "updated_at",
+    "remote_started",
+    "payload_sha256"
+  ],
+  "pa_counts": {
+    "legacy_sent_without_origin": 172,
+    "legacy_main_sent_without_origin": 135,
+    "source_snapshots": 92,
+    "main_private_snapshots": 0
+  }
+}

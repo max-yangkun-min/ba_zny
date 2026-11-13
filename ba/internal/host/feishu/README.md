@@ -4,6 +4,8 @@
 
 BA 保存 SW 连接 ID、用户 PAT、启用状态及能力选择；第三方凭据由 SW 管理。已取得的 SW View、授权和诊断响应还会更新公开的应用 ID 与账号名称缓存。连接器目录只投影 `public_binding` 的 `connection_id`、`app_id`、`account_label`，不展开加密 State，也不为每次 Context 加载请求 SW。
 
+外发确认卡的账号名称使用 `account_label`（SW 核验机器人时从飞书 bot info 的 `app_name` 取得），名称为空时显示「飞书机器人」，不拼接应用 ID。应用 ID 仍在完整绑定的 `connectionStamp` 中参与冻结校验。`Preview.Account` 本身也参与 `ActionDigest`：改名前生成的卡片保留原快照，执行时若重建的预览不同，会按既有校验拒绝并提示重新申请，不迁移旧卡或放宽摘要。收件人名称暂继续由共享确认卡从来源 place 展示；生成预览时尚未解析已核验来源，把名称加入 Preview 会改变冻结摘要，而将其排除又会改变现有摘要语义，因此本次不增加 `to_labels` 或远端查询。
+
 公开身份进入既有 `connector-catalog` Context contribution。相同身份沿用 ContextProjector 去重，切换应用或连接时内容修订会发布新上下文。旧状态缺少 `app_id` 时保留现有连接与工具能力，并明确身份未知；下一次 View/check/finish 可补齐。
 
 目录身份只说明当前连接。工具返回的 `reference_scope` 记录外部引用出生时的连接与应用；模型必须将原查询引用与原 scope 一起传递，不能为历史 ID 补上当前身份。普通查询即可提供新 scope，不强制工具调用顺序。发送结果未知时查询原操作记录，避免重复发送；旧连接回执不能代表当前连接的新操作。

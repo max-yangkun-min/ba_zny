@@ -121,3 +121,44 @@ class SessionSkillFilePayload(TypedDict):
 class SessionSkillUploadPayload(TypedDict):
     name: str
     files: list[SessionSkillFilePayload]
+
+
+class ActionPlacePayload(TypedDict):
+    connector: str
+    connection: str
+    conversation: str
+    app: NotRequired[str]
+    thread: NotRequired[str]
+    message: NotRequired[str]
+    sender: NotRequired[str]
+    conversation_type: NotRequired[Literal["p2p", "group", "unknown"]]
+    conversation_name: NotRequired[str]
+    sender_name: NotRequired[str]
+
+
+class ActionOriginPayload(TypedDict):
+    """Backend-only input attestation; sandbox credentials cannot register it."""
+    id: str
+    kind: Literal["owner", "external"]
+    material: NotRequired[str]
+    places: NotRequired[list[ActionPlacePayload]]
+
+
+class InputOriginBindingPayload(TypedDict):
+    session_id: str
+    request_id: str
+    origin_ids: list[str]
+    origins: NotRequired[list[ActionOriginPayload]]
+
+
+class ApprovalDecisionPayload(TypedDict):
+    """Owner backend only. Arguments and recipients cannot be replaced here."""
+    expected_revision: int
+    payload_digest: str
+    decision_request_id: str
+    approve: bool
+
+
+class ApprovalCancelExecutionPayload(TypedDict):
+    session: str
+    execution: str

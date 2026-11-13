@@ -7,6 +7,7 @@ type Invocation struct {
 	ExecutionID string `json:"executionId,omitempty"`
 	RequestID   string `json:"requestId,omitempty"`
 	ToolCallID  string `json:"toolCallId,omitempty"`
+	InnerCallID string `json:"innerCallId,omitempty"`
 }
 type invocationKey struct{}
 

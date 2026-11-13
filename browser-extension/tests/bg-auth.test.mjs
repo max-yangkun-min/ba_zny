@@ -161,6 +161,15 @@ await check("saveAuth 持久化并返回 auth", async () => {
   assert.equal(store.authServerUrl, "https://ba.test");
 });
 
+await check("扩展原样保存并使用不透明的 owner 凭证", async () => {
+  store = { serverUrl: "http://owner.test" };
+  const token = "ba-purpose-v1.owner.opaque-ciphertext";
+  await saveAuth({ access_token: token, refresh_token: token, expires_in: 100 }, "http://owner.test");
+  const config = await getConfig();
+  assert.equal(config.apiKey, token);
+  assert.equal(config.auth.refreshToken, token);
+});
+
 await check("saveAuth 缺 token 抛错", async () => {
   await assert.rejects(() => saveAuth({ access_token: "a" }), /缺少 token/);
 });

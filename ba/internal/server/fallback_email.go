@@ -1,11 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/blade-hq/blade-agent/ba/internal/host/actiongate"
 	"io"
 	"mime"
 	"path/filepath"
@@ -47,7 +49,7 @@ func fallbackEmailConnector(service *pluginconfig.EmailService, read func(contex
 		definitions := []*mcp.Tool{
 			{Name: "get_email_identity", Description: "查看平台生成的当前用户发件地址；暂不接收回复", InputSchema: object(map[string]any{})},
 			{Name: "get_email_delivery", Description: "按原 request_id 查询回执，unknown/uncertain 时不能换 ID 重发", InputSchema: object(map[string]any{"request_id": str}, "request_id")},
-			{Name: "send_email", Description: "本人邮箱不可用时通过平台邮箱发送；先读连接器说明。重试保留 request_id 和参数；accepted 不表示送达。附件使用当前会话 path 或短文本 content，合计最多 20 MB。", InputSchema: object(map[string]any{"request_id": str, "to": map[string]any{"type": "array", "items": str, "minItems": 1, "maxItems": 10}, "subject": str, "body": str, "html": str, "attachments": map[string]any{"type": "array", "maxItems": 10, "items": object(map[string]any{"filename": str, "path": str, "content": str, "content_type": str}, "filename")}}, "request_id", "to", "subject", "body")},
+			{Name: "send_email", Description: "本人邮箱不可用时通过平台邮箱发送；先读连接器说明；平台按真实来源生成必要的确认卡，批准前不发送。重试保留 request_id 和参数；accepted 不表示送达。附件使用当前会话 path 或短文本 content，合计最多 20 MB。", InputSchema: object(map[string]any{"request_id": str, "to": map[string]any{"type": "array", "items": str, "minItems": 1, "maxItems": 10}, "subject": str, "body": str, "html": str, "attachments": map[string]any{"type": "array", "maxItems": 10, "items": object(map[string]any{"filename": str, "path": str, "content": str, "content_type": str}, "filename")}}, "request_id", "to", "subject", "body")},
 		}
 		for _, name := range []string{"connection_connect", "connection_verify", "connection_disconnect"} {
 			definitions = append(definitions, &mcp.Tool{Name: name, InputSchema: object(map[string]any{})})
@@ -76,43 +78,8 @@ func fallbackEmailConnector(service *pluginconfig.EmailService, read func(contex
 						data, e = service.Delivery(ctx, id.UserID, input.RequestID)
 					}
 				case "send_email":
-					var in fallbackEmailInput
-					e = json.Unmarshal(req.Params.Arguments, &in)
-					if e != nil {
-						break
-					}
-					data, e = service.Send(ctx, id.UserID, pluginconfig.EmailInput{RequestID: in.RequestID, To: in.To, Subject: in.Subject, Body: in.Body, HTML: in.HTML}, pluginconfig.EmailDigest(in), func() ([]pluginconfig.EmailAttachment, error) {
-						files := []pluginconfig.EmailAttachment{}
-						total := 0
-						for _, file := range in.Attachments {
-							if file.Filename == "" || strings.ContainsAny(file.Filename, "\r\n\x00") || (file.Path == "") == (file.Content == nil) {
-								return nil, errors.New("附件需要文件名，path 和 content 二选一")
-							}
-							var bytes []byte
-							var e error
-							if file.Path != "" {
-								bytes, e = read(ctx, id, file.Path)
-							} else {
-								bytes = []byte(*file.Content)
-							}
-							if e != nil {
-								return nil, e
-							}
-							total += len(bytes)
-							if total > pluginconfig.EmailAttachmentLimit {
-								return nil, errors.New("邮件附件合计不能超过 20 MB")
-							}
-							contentType := file.ContentType
-							if contentType == "" {
-								contentType = mime.TypeByExtension(filepath.Ext(file.Filename))
-								if contentType == "" {
-									contentType = "application/octet-stream"
-								}
-							}
-							files = append(files, pluginconfig.EmailAttachment{Filename: filepath.Base(file.Filename), Content: base64.StdEncoding.EncodeToString(bytes), ContentType: contentType})
-						}
-						return files, nil
-					})
+					// MCP metadata cannot carry host approval authority.
+					e = errors.New("邮件发送必须经过主机确认入口")
 				default:
 					e = fmt.Errorf("未知邮件操作")
 				}
@@ -131,6 +98,117 @@ func fallbackEmailConnector(service *pluginconfig.EmailService, read func(contex
 		return client, e
 	}
 }
+
+// fallbackEmailAction runs inside sessionmcp's account dispatch lock. Only the
+// durable approval executor can supply original; model arguments cannot do so.
+func fallbackEmailAction(service *pluginconfig.EmailService, read func(context.Context, sessionmcp.Identity, string) ([]byte, error)) sessionmcp.NativeAction {
+	decode := func(args map[string]any) (fallbackEmailInput, error) {
+		raw, e := json.Marshal(args)
+		var in fallbackEmailInput
+		if e == nil {
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.DisallowUnknownFields()
+			e = decoder.Decode(&in)
+		}
+		return in, e
+	}
+	return sessionmcp.NativeAction{
+		Prepare: func(ctx context.Context, id sessionmcp.Identity, args, original map[string]any) (map[string]any, actiongate.Preview, error) {
+			in, e := decode(args)
+			if e != nil {
+				return nil, actiongate.Preview{}, e
+			}
+			if !service.Available(ctx) {
+				return nil, actiongate.Preview{}, errors.New("平台邮箱未启用，请使用可用的本人邮箱")
+			}
+			message := original
+			if message == nil {
+				var digest string
+				message, digest, e = service.FrozenMessage(ctx, id.UserID, in.RequestID)
+				if e != nil {
+					return nil, actiongate.Preview{}, e
+				}
+				if message != nil && digest != pluginconfig.EmailDigest(struct {
+					Input   fallbackEmailInput
+					Message map[string]any
+				}{in, message}) {
+					return nil, actiongate.Preview{}, errors.New("request_id 已用于另一封邮件；修改内容必须使用新 ID")
+				}
+			}
+			if message == nil {
+				files, e := fallbackEmailAttachments(ctx, id, in, read)
+				if e != nil {
+					return nil, actiongate.Preview{}, e
+				}
+				message, e = service.Prepare(ctx, id.UserID, pluginconfig.EmailInput{RequestID: in.RequestID, To: in.To, Subject: in.Subject, Body: in.Body, HTML: in.HTML}, files)
+				if e != nil {
+					return nil, actiongate.Preview{}, e
+				}
+			}
+			// Normalize struct-backed attachment values to JSON objects before
+			// hashing; persisted JSON must rebuild the identical action digest.
+			raw, e := json.Marshal(message)
+			if e != nil {
+				return nil, actiongate.Preview{}, e
+			}
+			if e = json.Unmarshal(raw, &message); e != nil {
+				return nil, actiongate.Preview{}, e
+			}
+			text := func(key string) string { v, _ := message[key].(string); return v }
+			preview := actiongate.Preview{Title: "发送邮件", Account: text("from"), To: anyStrings(message["to"]), Subject: text("subject"), Body: text("text"), Details: map[string]any{"html": message["html"], "attachments": attachmentSummary(message["attachments"])}}
+			return message, preview, nil
+		},
+		Execute: func(ctx context.Context, id sessionmcp.Identity, args, frozen map[string]any) (*mcp.CallToolResult, error) {
+			in, e := decode(args)
+			if e != nil {
+				return nil, e
+			}
+			data, e := service.SendFrozen(ctx, id.UserID, pluginconfig.EmailInput{RequestID: in.RequestID, To: in.To, Subject: in.Subject, Body: in.Body, HTML: in.HTML}, pluginconfig.EmailDigest(struct {
+				Input   fallbackEmailInput
+				Message map[string]any
+			}{in, frozen}), frozen)
+			// A provider/network error after StartRemote is uncertain, not a
+			// definitive tool rejection. Let the durable executor retain that.
+			if e != nil {
+				return nil, e
+			}
+			return emailToolResult(data, nil)
+		},
+	}
+}
+func fallbackEmailAttachments(ctx context.Context, id sessionmcp.Identity, in fallbackEmailInput, read func(context.Context, sessionmcp.Identity, string) ([]byte, error)) ([]pluginconfig.EmailAttachment, error) {
+	files := []pluginconfig.EmailAttachment{}
+	total := 0
+	for _, file := range in.Attachments {
+		if file.Filename == "" || strings.ContainsAny(file.Filename, "\r\n\x00") || (file.Path == "") == (file.Content == nil) {
+			return nil, errors.New("附件需要文件名，path 和 content 二选一")
+		}
+		var bytes []byte
+		var e error
+		if file.Path != "" {
+			bytes, e = read(ctx, id, file.Path)
+		} else {
+			bytes = []byte(*file.Content)
+		}
+		if e != nil {
+			return nil, e
+		}
+		total += len(bytes)
+		if total > pluginconfig.EmailAttachmentLimit {
+			return nil, errors.New("邮件附件合计不能超过 20 MB")
+		}
+		contentType := file.ContentType
+		if contentType == "" {
+			contentType = mime.TypeByExtension(filepath.Ext(file.Filename))
+			if contentType == "" {
+				contentType = "application/octet-stream"
+			}
+		}
+		files = append(files, pluginconfig.EmailAttachment{Filename: filepath.Base(file.Filename), Content: base64.StdEncoding.EncodeToString(bytes), ContentType: contentType})
+	}
+	return files, nil
+}
+
 func emailToolResult(data any, e error) (*mcp.CallToolResult, error) {
 	if e != nil {
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: e.Error()}}}, nil
@@ -170,4 +248,21 @@ func fallbackEmailAttachmentReader(files *WorkspaceFileHandlers) func(context.Co
 		}
 		return io.ReadAll(io.LimitReader(f, pluginconfig.EmailAttachmentLimit+1))
 	}
+}
+
+func anyStrings(value any) []string {
+	raw, _ := json.Marshal(value)
+	var values []string
+	_ = json.Unmarshal(raw, &values)
+	return values
+}
+func attachmentSummary(value any) any {
+	raw, _ := json.Marshal(value)
+	var files []map[string]any
+	_ = json.Unmarshal(raw, &files)
+	out := []map[string]any{}
+	for _, file := range files {
+		out = append(out, map[string]any{"name": file["filename"], "type": file["content_type"], "content_digest": actiongate.Digest(file["content"])})
+	}
+	return out
 }

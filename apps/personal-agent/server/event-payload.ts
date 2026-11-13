@@ -102,13 +102,13 @@ export function eventReferences(input: unknown): EventReferences {
 
 // Reserved storage metadata is built from validated top-level fields. An
 // arbitrary upstream raw payload cannot inject identifiers into Agent Context.
-export function storedEventRaw(event: InboundEvent): unknown {
+export function storedEventRaw(event: InboundEvent, verifiedPlace = false): unknown {
   const references = eventReferences(event);
   if (!event.raw || typeof event.raw !== 'object' || Array.isArray(event.raw)) {
-    return Object.keys(references).length ? { _pa_event_payload: event.raw ?? {}, _pa_event_references: references } : event.raw ?? {};
+    return Object.keys(references).length ? { _pa_event_payload: event.raw ?? {}, _pa_event_references: references, _pa_verified_place: verifiedPlace } : event.raw ?? {};
   }
-  const { _pa_event_references: _ignored, ...payload } = event.raw as Record<string, unknown>;
-  return { ...payload, _pa_event_references: references };
+  const { _pa_event_references: _ignored, _pa_verified_place: _ignoredProof, ...payload } = event.raw as Record<string, unknown>;
+  return { ...payload, _pa_event_references: references, _pa_verified_place: verifiedPlace };
 }
 
 export function storedEventReferences(raw: unknown): EventReferences {

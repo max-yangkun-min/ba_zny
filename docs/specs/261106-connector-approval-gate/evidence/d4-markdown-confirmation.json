@@ -1,0 +1,138 @@
+{
+  "status": "D4 failed business acceptance; model published ordinary Markdown instead of delegating/calling",
+  "observed_at": "2026-11-12T06:11:17.161797+00:00",
+  "sw": {
+    "at": "2026-11-12T06:20:25.093106+00:00",
+    "events": [
+      {
+        "id": 218,
+        "account_id": "feishu-bot:d7228ecadb9b072b18d21a4ce26e1073",
+        "event_type": "message.received",
+        "message_id": "om_x100b60613a467ca8cfde1acd3161170",
+        "event_uid": "evt_412d1b1df4ae5f56d73e7e9c61288063",
+        "origin": "live",
+        "created_at_ms": 1794463563062
+      }
+    ],
+    "runs": [
+      {
+        "id": 218,
+        "hook_id": "hook_b7127aa684817dbbf01a8e392fae9915",
+        "event_id": "evt_412d1b1df4ae5f56d73e7e9c61288063",
+        "status": "planned",
+        "attempt": 1,
+        "error": "",
+        "logs": "",
+        "created_at_ms": 1794463563062
+      }
+    ],
+    "pushes": [
+      {
+        "id": "delivery_3e481e4c608fdb90caebb0af9c9fb254_218_forward",
+        "run_id": 218,
+        "status": "accepted",
+        "attempt": 1,
+        "error": "",
+        "receipt_json": "{\"status_code\":200}",
+        "created_at_ms": 1794463563194
+      }
+    ],
+    "acks": [
+      {
+        "connection_id": "feishu-72f1a3ae10b1c3db576c42e50d1438ce",
+        "message_id": "om_x100b60613a467ca8cfde1acd3161170"
+      }
+    ]
+  },
+  "pa": {
+    "event": 214,
+    "command": "8bec598b-84cb-4f5d-9881-0fb46f3ecfe5",
+    "request": "b4e41ca5-e710-4566-a8d5-d71c264f7810",
+    "execution": "ex_35bd797d8d82",
+    "run_start": "2026-11-12T06:06:15.375666204Z",
+    "run_end": "2026-11-12T06:10:43.529968877Z",
+    "terminal": "completed",
+    "only_tool": "send_user_message",
+    "new_worker": false,
+    "message_persistence": {
+      "message": {
+        "id": "4f769f6f-c846-43bf-90d9-b259658e2337",
+        "role": "assistant",
+        "created_at": "2026-11-12T06:10:35.456Z",
+        "content_length": 161
+      },
+      "approval_projection_rows": 0
+    }
+  },
+  "llm": {
+    "model": "z-ai/glm-5",
+    "completed_calls": 17,
+    "total_ms": 259945,
+    "durations_ms": [
+      18747,
+      16187,
+      13334,
+      24309,
+      20584,
+      9515,
+      12612,
+      18873,
+      20418,
+      11115,
+      21239,
+      15917,
+      14925,
+      16886,
+      15816,
+      6268,
+      3200
+    ],
+    "metric_errors": [],
+    "main_model_calls_after_fit": [
+      6268,
+      3200
+    ],
+    "compaction_conclusion": "Fit finished and ordinary model ran; no compaction failure in this execution. The 17 metrics include fitting calls; exact per-call role is not retained for overwritten payload rows."
+  },
+  "source": {
+    "at": "2026-11-12T06:12:13.707288+00:00",
+    "session": "2026-1030-0348-2m2mrmho",
+    "request": "b4e41ca5-e710-4566-a8d5-d71c264f7810",
+    "execution": "ex_35bd797d8d82",
+    "diagnostic_current_chain_not_outbound_freeze": {
+      "bound": true,
+      "places": [
+        {
+          "connector": "feishu",
+          "connection": "feishu-72f1a3ae10b1c3db576c42e50d1438ce",
+          "app": "cli_aa61d8e689f8dbf1",
+          "conversation": "oc_8ca0f00496f77122a031ec698ae3cdba",
+          "message": "om_x100b60613a467ca8cfde1acd3161170",
+          "sender": "ou_e233cca45373ea38bdd4b8b74782ff0b",
+          "conversation_type": "group"
+        }
+      ],
+      "private": false,
+      "unresolved": false,
+      "ids": [
+        "8bec598b-84cb-4f5d-9881-0fb46f3ecfe5"
+      ]
+    },
+    "approvals": []
+  },
+  "current_send_setting": {
+    "connector": "connector.builtin.feishu",
+    "group": "feishu:im:send",
+    "value": "allow"
+  },
+  "actual_context": {
+    "latest_connector_catalog_seq": 2195,
+    "rule_groups_visible": false,
+    "latest_solution_context_seq": 2502,
+    "user_preferences_require_universal_approval": false,
+    "D4_frozen_delegate_tool_contains_old_pre_question_clause": true,
+    "conflicting_clause": "已知需要确认的操作先向用户问清，带上用户已同意的范围",
+    "history_imitation": "possible influence, not proven; exact D4 model request payload was already overwritten/deleted by normal per-loop payload retention before retrieval"
+  },
+  "scope": "read-only trace; no approvals, retransmission, external sends, rules/taint changes or container changes during diagnosis"
+}

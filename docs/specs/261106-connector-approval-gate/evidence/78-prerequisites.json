@@ -1,0 +1,8 @@
+{
+  "ownerPresent": true,
+  "counts": {
+    "email_identities": 1,
+    "email_deliveries": 0,
+    "managed_push_tokens": 2
+  }
+}

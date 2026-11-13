@@ -524,7 +524,11 @@ def _build_me_serializer(user_db: UserDB):
             "username": user.username,
             "display_name": resolve_display_name(user, claims),
             "avatar_url": user.avatar_url or getattr(claims, "picture", None),
-            "token": getattr(request.state, "blade_auth_token", None),
+            # The SDK router records its verified wire token in blade_auth_token.
+            "token": getattr(
+                request.state, "blade_auth_wire_token",
+                getattr(request.state, "blade_auth_token", None),
+            ),
             "auth_type": "casdoor",
             "is_admin": is_admin,
         }
@@ -626,8 +630,32 @@ def select_request_credential(
         token = request.query_params.get("token", "").strip()
         if token:
             return token, "query"
+    if request.url.path.startswith("/api/auth/sdk/"):
+        sandbox_token = request.cookies.get("blade_sdk_pat", "").strip()
+        if sandbox_token.startswith("ba-purpose-v1."):
+            return sandbox_token, "cookie"
     token = read_session_token(request, config)
     return (token, "cookie") if token else (None, None)
+
+
+def credential_purpose(request: Request, auth: AuthenticatedUser, *, interactive: str = "backend") -> str:
+    """Keep the authority of a verified credential when exchanging host tokens."""
+    claims = auth.claims
+    if not isinstance(claims, dict) or claims.get("act") or claims.get("typ") == "service" or str(claims.get("sub", "")).startswith("client:"):
+        return "runtime"
+    token = getattr(request.state, "blade_auth_token", "")
+    source = getattr(request.state, "blade_auth_source", None)
+    if not token or source not in {"bearer", "query", "cookie"}:
+        return "runtime"
+    # Only the credential verified for this request can carry exchange authority.
+    purpose = getattr(request.state, "credential_purpose", "")
+    if purpose in {"owner", "backend", "runtime"}:
+        return purpose
+    if token.startswith("ba-purpose-v1."):
+        return "runtime"
+    if token.startswith(KEY_PREFIX) and not token.startswith(KEY_V3_PREFIX + "web-"):
+        return "runtime"
+    return interactive
 
 
 async def authenticate_request(
@@ -683,6 +711,16 @@ async def authenticate_request(
     token, source = select_request_credential(request, auth.config, allow_query_token)
     if token is None:
         raise HTTPException(401, "Unauthorized")
+    from .purpose_credentials import open_credential, runtime_path_allowed
+    from .service_auth import _load_or_create_key
+
+    wire_token = token
+    try:
+        purpose, token = open_credential(_load_or_create_key(), token) if token.startswith("ba-purpose-v1.") else ("", token)
+    except ValueError as exc:
+        raise HTTPException(401, "Unauthorized") from exc
+    if purpose == "runtime" and not runtime_path_allowed(request.url.path):
+        raise HTTPException(403, "Sandbox credentials cannot manage credentials or approve actions")
     try:
         if token.startswith(KEY_PREFIX):
             require_current_user_key(token, get_api_key_store())
@@ -698,12 +736,15 @@ async def authenticate_request(
             clear_session_cookie(response, auth.config)
             headers = {"Set-Cookie": response.headers["set-cookie"]}
         raise HTTPException(401, "Unauthorized", headers=headers) from exc
+    require_http_user_capacity(request, user.id)
+    await enforce_license(token)
+    # Downstream calls use the inner token; clients must retain its authority envelope.
+    request.state.blade_auth_wire_token = wire_token
     request.state.blade_auth_token = token
     request.state.blade_auth_claims = claims
     request.state.blade_auth_user = user
     request.state.blade_auth_source = source
-    require_http_user_capacity(request, user.id)
-    await enforce_license(token)
+    request.state.credential_purpose = purpose
     return AuthenticatedUser(
         user_id=user.id,
         username=user.username,

@@ -11,7 +11,7 @@ import { BladeApiError } from '@blade-hq/agent-client';
 import { Engine } from '../server/engine.js';
 import { Store } from '../server/store.js';
 import { createRouter } from '../server/router.js';
-import { testConfig, TEST_BA_URL } from './support.js';
+import { offlineActionOrigins, testConfig, TEST_BA_URL } from './support.js';
 
 const catalog: ModelCatalog = { default: 'fast', models: [
   { id: 'fast', label: '快速模型', thinkingAvailable: false },
@@ -22,7 +22,7 @@ function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-model-settings-'));
   let store = new Store(directory, { baUrl: TEST_BA_URL });
   for (const id of ['admin', 'alice', 'bob']) store.saveUser({ id, name: id, avatar: null }, 'token');
-  const engine = new Engine(store, testConfig({ dataDir: directory }));
+  const engine = new Engine(store, testConfig({ dataDir: directory })); offlineActionOrigins(engine);
   engine.wake = () => {};
   let admin = true;
   engine.blade.client = owner => ({ auth: { getMe: async () => ({ is_admin: owner === 'admin' && admin }) }, models: { list: async () => catalog } }) as unknown as BladeClient;

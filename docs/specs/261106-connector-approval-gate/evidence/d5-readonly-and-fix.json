@@ -1,0 +1,91 @@
+{
+  "observed_at": "2026-11-12T07:17:18.318006+00:00",
+  "source": "50045ffd7079d75691b544b7c34c93d0b926da32",
+  "incoming_message": "om_x100b606264f67cb4b3c1a0ba83dddc8",
+  "sw_event_hook": 221,
+  "pa_event": 217,
+  "main_command": "62d59960-864a-4420-b54a-b69519ffb6db",
+  "main_request": "e52dca88-dd10-4f91-aab3-cde2f6e39142",
+  "main_execution": "ex_41bb1319c486",
+  "main_started": "2026-11-12T07:02:15.23915185Z",
+  "main_completed": "2026-11-12T07:15:30.810476841Z",
+  "main_glm_calls": 18,
+  "main_glm_total_ms": 786335,
+  "first_15_fit_ms": 752562,
+  "task": "6639f1b7-c4ed-4d20-b9c8-92e719c7dea0",
+  "worker_request": "95495f9c-104b-4a2e-b973-0db1b2f947bc",
+  "worker_execution": "ex_42ffbd0e100a",
+  "worker_terminal": {
+    "status": "failed",
+    "at": "2026-11-12T07:16:41.559084119Z",
+    "reason": "submit_result 待确认、尚未执行"
+  },
+  "approval": {
+    "id": "approval-08892c37d2f5d349199127acca231271ea8c82bde9108ee8ae10052615c615b4",
+    "state": "pending",
+    "remote_started": false,
+    "pa_message": "c1ce9bc1-a241-4648-9a53-cb1a99557aa3",
+    "preview": {
+      "title": "发送飞书消息",
+      "account": "飞书机器人 cli_aa61d8e689f8dbf1",
+      "to": [
+        "oc_8ca0f00496f77122a031ec698ae3cdba"
+      ],
+      "body": "收到～测试 D5 ✅😄",
+      "details": {
+        "connection_id": "feishu-72f1a3ae10b1c3db576c42e50d1438ce",
+        "data": {
+          "content": "{\"text\":\"收到～测试 D5 ✅😄\"}",
+          "msg_type": "text",
+          "receive_id": "oc_8ca0f00496f77122a031ec698ae3cdba"
+        },
+        "params": {
+          "receive_id_type": "chat_id"
+        },
+        "reference_scope": {
+          "app_id": "cli_aa61d8e689f8dbf1",
+          "connection_id": "feishu-72f1a3ae10b1c3db576c42e50d1438ce"
+        },
+        "request_id": "feishu-msg-send-1112-d5-001"
+      }
+    },
+    "origin": {
+      "ids": [
+        "62d59960-864a-4420-b54a-b69519ffb6db",
+        "83ed86fa-5961-4e11-8680-6335476c5d95"
+      ],
+      "bound": true,
+      "external": true,
+      "private": false,
+      "places": [
+        {
+          "connector": "feishu",
+          "connection": "feishu-72f1a3ae10b1c3db576c42e50d1438ce",
+          "app": "cli_aa61d8e689f8dbf1",
+          "conversation": "oc_8ca0f00496f77122a031ec698ae3cdba",
+          "message": "om_x100b606264f67cb4b3c1a0ba83dddc8",
+          "sender": "ou_e233cca45373ea38bdd4b8b74782ff0b",
+          "conversation_type": "group",
+          "sender_name": "赵学智"
+        }
+      ]
+    }
+  },
+  "real_sw_route": {
+    "tool_name": "im_messages_create",
+    "category": "messages",
+    "effect": "write"
+  },
+  "setting": {
+    "feishu:im:send": "allow"
+  },
+  "result": "NOT PASSED: modern endpoint remained default ask in feishu:messages:write; correct original-place binding did not bypass ask. No approval/retry/provider send by operator.",
+  "fix": "Normalize three send/reply endpoints into existing sending group; keep same-place resolver and ask/private/cross-place checks. Recover omitted display labels from previously verified same-binding names only.",
+  "performance_issue": "https://github.com/blade-hq/blade-agent/issues/4446",
+  "private_evidence_files": [
+    "/private/tmp/approval-d5-spec.json",
+    "/private/tmp/approval-d5-projection.json",
+    "/private/tmp/approval-d5-worker-history.json",
+    "/private/tmp/approval-d5-binding.json"
+  ]
+}

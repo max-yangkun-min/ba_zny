@@ -1,0 +1,58 @@
+{
+  "conclusion": "success",
+  "headSha": "0c23d831c0ce30023a1bc0969aac54491b20e20b",
+  "jobs": [
+    {
+      "name": "prepare",
+      "status": "completed",
+      "conclusion": "success",
+      "startedAt": "2026-11-10T09:10:49Z",
+      "completedAt": "2026-11-10T09:10:59Z",
+      "url": "https://github.com/blade-hq/blade-agent/actions/runs/42781659040/job/129735699814"
+    },
+    {
+      "name": "build-web",
+      "status": "completed",
+      "conclusion": "success",
+      "startedAt": "2026-11-10T09:11:02Z",
+      "completedAt": "2026-11-10T09:12:41Z",
+      "url": "https://github.com/blade-hq/blade-agent/actions/runs/42781659040/job/129735793456"
+    },
+    {
+      "name": "build-and-push (amd64)",
+      "status": "completed",
+      "conclusion": "success",
+      "startedAt": "2026-11-10T09:12:44Z",
+      "completedAt": "2026-11-10T09:17:59Z",
+      "url": "https://github.com/blade-hq/blade-agent/actions/runs/42781659040/job/129736598158"
+    },
+    {
+      "name": "publish-manifest",
+      "status": "completed",
+      "conclusion": "success",
+      "startedAt": "2026-11-10T09:18:01Z",
+      "completedAt": "2026-11-10T09:18:45Z",
+      "url": "https://github.com/blade-hq/blade-agent/actions/runs/42781659040/job/129739110199"
+    },
+    {
+      "name": "prepare-notify",
+      "status": "completed",
+      "conclusion": "success",
+      "startedAt": "2026-11-10T09:18:48Z",
+      "completedAt": "2026-11-10T09:19:34Z",
+      "url": "https://github.com/blade-hq/blade-agent/actions/runs/42781659040/job/129739483926"
+    },
+    {
+      "name": "notify / notify",
+      "status": "completed",
+      "conclusion": "success",
+      "startedAt": "2026-11-10T09:19:36Z",
+      "completedAt": "2026-11-10T09:19:41Z",
+      "url": "https://github.com/blade-hq/blade-agent/actions/runs/42781659040/job/129739870147"
+    }
+  ],
+  "status": "completed",
+  "url": "https://github.com/blade-hq/blade-agent/actions/runs/42781659040/attempts/2",
+  "attempt": 2,
+  "startedAt": "2026-11-10T09:10:44Z"
+}

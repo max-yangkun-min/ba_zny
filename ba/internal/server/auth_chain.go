@@ -18,7 +18,10 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/users"
 	"github.com/blade-hq/blade-agent/ba/internal/license"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
+	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
+	"time"
 )
 
 type localAuthChain struct {
@@ -26,6 +29,7 @@ type localAuthChain struct {
 	users      *users.Store
 	license    licenseChecker
 	cookieName string
+	purposeKey []byte
 }
 
 type credentialVerifier interface {
@@ -75,6 +79,8 @@ func (c *localAuthChain) resolveVerified(
 	defer cancel()
 
 	credential := auth.SelectCredential(r, c.cookieName, allowQueryToken)
+	ownerCredential := false
+	runtimeCredential := strings.HasPrefix(credential.Token, serviceauth.PurposePrefix+"runtime.")
 	if credential.Token == "" {
 		return "", credential, nil, &auth.UpstreamError{Status: http.StatusUnauthorized, Detail: "Unauthorized"}
 	}
@@ -90,6 +96,17 @@ func (c *localAuthChain) resolveVerified(
 			return "", credential, nil, err
 		}
 		return id, credential, &bladeauth.Claims{Sub: id, Name: "匿名访客"}, nil
+	}
+	if strings.HasPrefix(credential.Token, serviceauth.PurposePrefix) {
+		scoped, err := serviceauth.OpenCredential(c.purposeKey, credential.Token, time.Now())
+		if err != nil {
+			return "", credential, nil, &auth.UpstreamError{Status: http.StatusUnauthorized, Detail: "Unauthorized"}
+		}
+		if scoped.Purpose == "runtime" && !serviceauth.RuntimePathAllowed(r.URL.Path) {
+			return "", credential, nil, &auth.UpstreamError{Status: http.StatusForbidden, Detail: "Sandbox credentials cannot manage credentials or approve actions"}
+		}
+		ownerCredential = scoped.Purpose == "owner"
+		credential.Token = scoped.Token
 	}
 	verified, err := c.verifier.Verify(ctx, credential)
 	if err != nil {
@@ -118,6 +135,12 @@ func (c *localAuthChain) resolveVerified(
 
 	if err := c.licenseError(ctx, credential.Token); err != nil {
 		return "", credential, nil, err
+	}
+	// Only verified interactive credentials may decide directly in Web hosts.
+	// Historical default PATs and delegated/runtime credentials never gain this.
+	interactive := !runtimeCredential && (ownerCredential || !strings.HasPrefix(credential.Token, bladeauth.PATPrefix) && verified.Kind == "jwt" || verified.Kind == "web_session")
+	if interactive && !verified.Claims.IsService() && len(verified.Claims.Act) == 0 {
+		*r = *r.WithContext(context.WithValue(r.Context(), authenticatedOwnerCredentialKey{}, true))
 	}
 	return user.ID, credential, verified.Claims, nil
 }
@@ -191,6 +214,13 @@ func userResolutionError(err error) error {
 }
 
 func (c *localAuthChain) licenseError(ctx context.Context, token string) error {
+	if strings.HasPrefix(token, serviceauth.PurposePrefix) {
+		scoped, err := serviceauth.OpenCredential(c.purposeKey, token, time.Now())
+		if err != nil {
+			return &auth.UpstreamError{Status: http.StatusUnauthorized, Detail: "Unauthorized"}
+		}
+		token = scoped.Token
+	}
 	if c.license == nil {
 		return nil
 	}
@@ -241,6 +271,15 @@ func buildLocalAuthChain(
 		licenses,
 		oauth.Cookie.CookieName(),
 	)
+	chain.purposeKey, err = serviceauth.LoadOrCreate(databaseOptions.Workspace)
+	if err != nil {
+		verifier.Close()
+		_ = licenses.Close()
+		if identityDB != database {
+			_ = identityDB.Close()
+		}
+		return nil, oauth, nil, err
+	}
 	return chain, oauth, func() {
 		verifier.Close()
 		_ = licenses.Close()
@@ -248,4 +287,15 @@ func buildLocalAuthChain(
 			_ = identityDB.Close()
 		}
 	}, nil
+}
+
+// Keep the verified authority and original connection credential together.
+func (c *localAuthChain) socketIdentity(ctx context.Context, request *http.Request) (socketiogateway.Identity, error) {
+	id, _, claims, err := c.resolveVerified(ctx, request, false)
+	if err != nil {
+		return socketiogateway.Identity{}, err
+	}
+	identity := identityFromClaims(claims)
+	trustedOwner, _ := request.Context().Value(authenticatedOwnerCredentialKey{}).(bool)
+	return socketiogateway.Identity{TrustedOwner: trustedOwner, UserID: id, Username: identity.Username, Name: claims.Name, Token: auth.SelectCredential(request, c.cookieName, false).Token}, nil
 }

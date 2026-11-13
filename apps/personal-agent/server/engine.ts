@@ -1,13 +1,14 @@
+import { ActionApprovals } from "./action-approvals.js";
 import { executionSources, frozenInputAttachments, readExecutionContext } from './execution-context.js';
 import { assistantIdentity } from './assistant-identity.js';
 import { resolveInputTime } from './input-time.js';
 import { Watchdog } from './watchdog.js';
 import { EventSubscriptions, eventDecision, type EventRoute } from './event-subscriptions.js';
 import { captureConnectorRecovery, reconcileConnectorRecoveries } from './connector-recovery.js';
-import type { LedgerEntry } from './ledger.js';
+import { workerOutcome, type LedgerEntry } from './ledger.js';
 import { AttentionSettings } from './attention-settings.js';
 import { Schedules } from "./schedules.js";
-import type { AgentSession, MessageContent, SendOptions, ContextAttachment, DeliveryReceipt } from '@blade-hq/agent-client';
+import type { ActionOrigin, AgentSession, MessageContent, SendOptions, ContextAttachment, DeliveryReceipt } from '@blade-hq/agent-client';
 import { planPushes } from './push-delivery.js';
 import { conversationTools } from './tools.js';
 import { BladeRuntime } from './blade.js';
@@ -40,6 +41,7 @@ export class Engine {
   readonly blade: BladeRuntime;
   readonly delegation: DelegationPort;
   readonly modelSettings: ModelSettingsService;
+  readonly approvals: ActionApprovals;
   readonly profiles: ProfileService;
   private activities = new Map<string, AssistantActivity>();
   // Bridge accepted main input to its first authoritative execution snapshot.
@@ -81,6 +83,7 @@ export class Engine {
     const conversations = this.store.all<ConversationRow>('SELECT * FROM conversations WHERE owner=?', owner);
     let cleared = false;
     try {
+      for (const conversation of conversations) await this.approvals.cancelConversation(conversation);
       this.feishuBots.stop(owner);
       const main = await this.store.reset(owner);
       cleared = true;
@@ -125,10 +128,11 @@ export class Engine {
     this.feishuBots = new FeishuBots(this);
     this.modelSettings = new ModelSettingsService(store, this.blade);
     this.profiles = new ProfileService(store, this.blade);
+    this.approvals = new ActionApprovals(this);
     this.delegation = new NaiveDelegation(store, () => this.wake());
     this.schedules = new Schedules(store, (owner,script,cwd) => this.blade.client(owner).sandbox.execute({ script,cwd }), this.delegation);
   }
-  start() { this.timer = setInterval(() => { this.wake(); void this.schedules.tick().catch(error => console.error(this.safeError(error))); }, 3000); this.wake(); }
+  start() { this.timer = setInterval(() => { this.wake(); for (const {id} of this.store.all<{id:string}>('SELECT id FROM users')) void this.approvals.sync(id).catch(error=>console.error('PA approval sync failed:',this.safeError(error))); void this.schedules.tick().catch(error => console.error(this.safeError(error))); }, 3000); this.wake(); }
   wake() { this.store.ledger.source.exit(() => this.dispatch()); }
   private dispatch() {
     if (this.closed) return;
@@ -242,6 +246,7 @@ export class Engine {
     if (task?.status === 'stopping') {
       // A tool can wake us before its synchronous transaction commits. Retry from the durable stop request.
       if (this.store.inTransaction) return;
+      await this.approvals.cancelConversation(conversation);
       if (conversation.ba_id) {
         const session = await this.blade.connect(conversation.id);
         // Cancel/stop only inputs owned by this task, never the latest unrelated run.
@@ -344,13 +349,26 @@ export class Engine {
   inputContext(conversation: ConversationRow, command: CommandRow, attachments?: ContextAttachment[]) {
     return { contextSources: executionSources(conversation, command), contextAttachments: frozenInputAttachments(conversation, attachments) };
   }
+  /** Activity attribution remains one command; security inherits the whole run. */
+  async withExecutionOrigins<T>(owner: string, sessionId: string, executionId: string | null | undefined, action: () => T): Promise<T> {
+    let roots: ActionOrigin[] | undefined;
+    try { if (executionId) roots = await this.blade.executionOrigins(owner, sessionId, executionId); }
+    catch { /* Unavailable provenance never upgrades derived work to owner input. */ }
+    return this.store.origins.inheritSnapshots(owner, roots?.length ? roots : [{ id: `unknown-execution:${owner}:${sessionId}:${executionId ?? 'unknown'}`, kind: 'external' }], action);
+  }
   async submitInput(command: CommandRow, session: AgentSession, content: MessageContent, options: SendOptions) {
     if (this.closed) throw new Error('服务正在关闭，原输入保留待恢复');
     if (!options.requestId) throw new Error('持久输入缺少请求身份');
     this.store.ledger.prepare(command.id, options.requestId);
     const controller = new AbortController();
     this.submissionWaits.set(command.id, controller);
-    try { return await session.send(content, { ...options, signal: controller.signal }); }
+    try {
+      const conversation = this.store.conversation(command.conversation_id);
+      const binding = this.blade.bindInputOrigins(command, { sessionId: session.sessionId ?? conversation?.ba_id ?? '', requestId: options.requestId }, controller.signal);
+      if (binding) await binding;
+      controller.signal.throwIfAborted();
+      return await session.send(content, { ...options, signal: controller.signal });
+    }
     finally { if (this.submissionWaits.get(command.id) === controller) this.submissionWaits.delete(command.id); }
   }
   private async deliverPrepared(command: CommandRow, session: AgentSession, request: OutboxInput) {
@@ -490,15 +508,17 @@ export class Engine {
 
     if (!conversation.task_id || !this.store.conversation(conversation.id)) return;
     // Every physical worker execution gets its own result receipt, even when append reuses a session.
-    const runs = this.store.all<{ command_id: string; activity_id: string; status: string; output: string; result: string }>("SELECT * FROM activity_runs WHERE conversation_id=? AND reported=0 AND status IN ('completed','failed','interrupted') ORDER BY rowid", conversation.id);
-    for (const run of runs) this.store.transaction(() => {
+    const runs = this.store.all<{ command_id: string; activity_id: string; status: string; output: string; result: string; execution_id: string | null }>("SELECT * FROM activity_runs WHERE conversation_id=? AND reported=0 AND status IN ('completed','failed','interrupted') ORDER BY rowid", conversation.id);
+    for (const run of runs) await this.withExecutionOrigins(conversation.owner, conversation.ba_id ?? '', run.execution_id, () => this.store.transaction(() => {
+      if (!this.store.conversation(conversation.id) || !this.store.get('SELECT command_id FROM activity_runs WHERE command_id=? AND reported=0', run.command_id)) return;
       const task = this.store.task(conversation.owner, conversation.task_id!)!;
       const payload = JSON.parse(this.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', run.command_id)!.payload);
       const generation = this.store.get<{generation:number}>('SELECT generation FROM tasks WHERE id=?', task.id)!.generation;
       const superseded = typeof payload.taskGeneration === 'number' && payload.taskGeneration < generation;
-      const submitted = JSON.parse(run.result) as { result?: string; err_msg?: string; runtime_error?: string };
-      const error = submitted.err_msg || (run.status === 'failed' ? submitted.runtime_error || '任务执行失败' : run.status === 'completed' && (typeof submitted.result !== 'string' || typeof submitted.err_msg !== 'string') ? '任务未通过 submit_result 提交结果' : '');
-      const status = run.status === 'completed' && !error ? 'succeeded' : run.status === 'interrupted' ? 'stopped' : 'failed';
+      const approvals = this.store.all<{state:string}>('SELECT state FROM action_approval_projection WHERE owner=? AND execution_id=?', conversation.owner, run.execution_id ?? '');
+      const outcome = workerOutcome(run, approvals.map(a=>a.state));
+      const error = outcome.error;
+      const status = outcome.status;
       const published = this.store.all<{ id: string; sequence: number; attachments: string }>('SELECT m.id,m.sequence,m.attachments FROM activity_publications p JOIN messages m ON m.id=p.message_id WHERE p.owner=? AND p.activity_id=? AND p.command_id=? ORDER BY m.sequence', conversation.owner, run.activity_id, run.command_id);
       const publications = published.map(m => ({ messageId: m.id, content: this.store.messageText(conversation.owner, m.id), attachments: JSON.parse(m.attachments) }));
       const pending = this.store.get("SELECT id FROM commands WHERE conversation_id=? AND status IN ('pending')", conversation.id);
@@ -510,7 +530,7 @@ export class Engine {
       }));
       this.store.run('UPDATE activity_runs SET reported=1 WHERE command_id=?', run.command_id);
       if (!pending && payload.taskGeneration === generation) this.store.setTask(conversation.owner, task.id, status, status === 'failed' ? error : null);
-    });
+    }));
     const state = session.getState();
     if (state.status === 'waiting_for_input') this.store.setTask(conversation.owner, conversation.task_id, 'waiting');
     // A send ACK can precede its first snapshot; keep the provider until the durable execution settles.
@@ -639,5 +659,5 @@ export class Engine {
     const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '连接失败';
     return message.replace(/Bearer\s+\S+|sk-[\w-]+/gi, '[凭据已隐藏]').slice(0, 500);
   }
-  close() { this.closed = true; this.schedules.close(); clearInterval(this.timer); for (const observer of this.observations.values()) observer.dispose(); this.blade.dispose(); }
+  close() { this.closed = true; this.approvals.close(); this.schedules.close(); clearInterval(this.timer); for (const observer of this.observations.values()) observer.dispose(); this.blade.dispose(); }
 }

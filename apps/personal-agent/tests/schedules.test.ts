@@ -167,3 +167,40 @@ test('独立事件等待不需要目标，长期暂停后可恢复，满足时�
   assert.throws(()=>s.engine.schedules.create('alice',{title:'错误周期',instruction:'检查',cron:'not a cron'},now));
  }finally{s.close();}
 });
+
+test('scheduled continuation inherits its saved trigger after the originating tool call has ended', async () => {
+ const s=setup(async()=>({output:'continue',stdout:'continue',stdout_truncated:false,exit_code:0,timed_out:false,error:null}));
+ try {
+  const main=s.store.main('alice');
+  const root=s.store.command('alice',main.id,'instruction',{content:'external request'});
+  s.store.ledger.prepare(root,'original-request');
+  const source=s.store.ledger.bind(main.id,'original-execution','original-request');
+  const schedule=s.store.ledger.source.run(source,()=>s.engine.schedules.create('alice',input,now));
+  await s.engine.schedules.tick(due);await s.engine.schedules.wait();
+  const command=s.engine.schedules.runs('alice',schedule.id)[0].command_id!;
+  assert.deepEqual(s.store.origins.triggers('alice',command),[root]);
+  assert.equal(s.store.origins.snapshots('alice',command)[0].kind,'external');
+ } finally {s.close();}
+});
+
+test('定时安排继承全部同批根，外部追加不会把既有安排洗成本人来源', async () => {
+ const s=setup(async()=>({output:'',stdout:'',stdout_truncated:false,exit_code:0,timed_out:false,error:null}));
+ try {
+  const main=s.store.main('alice');
+  const initial=s.store.command('alice',main.id,'instruction',{content:'外部触发'});
+  s.store.ledger.prepare(initial,'request');
+  const source=s.store.ledger.bind(main.id,'execution','request');
+  const roots=[...s.store.origins.snapshots('alice',initial),{id:'unknown-batch-root',kind:'external' as const}];
+  const schedule=s.store.origins.inheritSnapshots('alice',roots,()=>s.store.ledger.source.run(source,()=>s.engine.schedules.create('alice',{...input,script:''},now)));
+  assert.deepEqual(new Set(JSON.parse(schedule.trigger_ids!)),new Set(roots.map(o=>o.id)));
+  const supplement=s.store.command('alice',main.id,'instruction',{content:'外部补充'});
+  s.store.ledger.prepare(supplement,'supplement-request');
+  const later=s.store.ledger.bind(main.id,'later-execution','supplement-request');
+  s.store.ledger.source.run(later,()=>s.engine.schedules.update('alice',schedule.id,{instruction:'按补充继续'},now,true));
+  await s.engine.schedules.tick(due);await s.engine.schedules.wait();
+  const [run]=s.engine.schedules.runs('alice',schedule.id);
+  const snapshots=s.store.origins.snapshots('alice',run.command_id!);
+  assert.deepEqual(new Set(snapshots.map(o=>o.id)),new Set([...roots.map(o=>o.id),supplement]));
+  assert.ok(snapshots.every(o=>o.kind==='external'));
+ }finally{s.close()}
+});

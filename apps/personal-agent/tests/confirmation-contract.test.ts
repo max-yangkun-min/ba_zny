@@ -101,3 +101,31 @@ test('pending submit_result reaches the real main ledger with all question detai
     assert.equal(s.store.all('SELECT id FROM tasks').length,1);
   }finally{s.close();}
 });
+
+
+test('hard approval card supersedes conversational permission and stays outside native question waiting',()=>{
+ const s=setup();try{
+  assert.match(s.prompt('worker'),/调用[^\n]*确认卡/);
+  assert.match(s.prompt('main'),/普通[^\n]*同意[^\n]*不能[^\n]*批准/);
+  assert.match(s.prompt('main'),/不[^\n]*原生提问[^\n]*重复/);
+ }finally{s.close()}
+});
+
+
+test('platform owns approval cards; main delegates and worker calls instead of publishing Markdown permission requests',()=>{
+ const s=setup();try {
+  for(const role of ['main','worker']) {
+   const prompt=s.prompt(role);
+   assert.match(prompt,/是否需要确认由平台决定/);
+   assert.match(prompt,/不要[^\n]*文字[^\n]*批准/);
+   assert.match(prompt,/历史[^\n]*确认卡[^\n]*当前/);
+  }
+  const tools=conversationTools(s.engine,s.main);
+  for(const name of ['delegate_task','append_task','send_user_message']) {
+   const text=tools.find(t=>t.name===name)!.description!;
+   assert.doesNotMatch(text,/已知需要确认的操作先向用户问清/);
+   assert.match(text,/平台[^\n]*确认卡/);
+   assert.match(text,/不要[^\n]*(?:文字|Markdown)[^\n]*批准/);
+  }
+ }finally{s.close()}
+});

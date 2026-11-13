@@ -13,8 +13,16 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const AskConnectorPrefix = "【先问用户】执行前先在对话里说明要做什么，用户同意后再调用。"
+const AskConnectorPrefix = "【先问用户】直接调用以提交精确操作的平台确认卡，不要自己用文字请求批准；用户批准前不会执行，普通聊天或委派中的同意不能替代卡片批准。"
 const ConnectorRulesSchema = `CREATE TABLE connector_rule_setting(org_id TEXT NOT NULL,owner_id TEXT NOT NULL,connector_id TEXT NOT NULL,group_id TEXT NOT NULL,value TEXT NOT NULL CHECK(value IN ('allow','ask','off')),PRIMARY KEY(org_id,owner_id,connector_id,group_id))`
+
+// RuleSetting is the small public Context summary of the current admission.
+// It carries no credentials, remote catalog or tool argument schemas.
+type RuleSetting struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
 
 type ConnectorRule struct {
 	ToolLabels   map[string]string `json:"-"`
@@ -215,11 +223,13 @@ func (s *Store) applyConnectorRules(ctx context.Context, id Identity, org string
 		}
 	}
 	a.RuleValues = map[string]string{}
+	a.RuleGroups = nil
 	for _, g := range groups {
 		value := g.Default
 		if setting, ok := overrides[g.ID]; ok {
 			value = setting
 		}
+		a.RuleGroups = append(a.RuleGroups, RuleSetting{ID: g.ID, Label: g.Label, Value: value})
 		for _, tool := range g.Tools {
 			a.RuleValues[tool] = value
 		}

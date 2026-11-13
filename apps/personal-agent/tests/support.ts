@@ -21,3 +21,10 @@ export function toolSource(store: Store, conversationId: string) {
   store.run("DELETE FROM commands WHERE id=? AND kind='fixture'", row.command_id);
   return { requestId, executionId, toolCallId: crypto.randomUUID() };
 }
+
+/** Unit fixtures already replace BA delivery; replace its provenance transport too.
+ * Real provenance persistence is covered separately. This is not E2E evidence. */
+export function offlineActionOrigins(engine: import('../server/engine.js').Engine) {
+  engine.blade.bindInputOrigins = async () => {};
+  engine.blade.executionOrigins = async () => undefined;
+}

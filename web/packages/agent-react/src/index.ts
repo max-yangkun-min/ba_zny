@@ -47,4 +47,6 @@ export type { ConnectorDetailOptions, ConnectorDetailAction } from "./components
 
 export { ConfigConnection } from "./components/ConfigConnection"
 
+export { ActionApprovals, ActionApprovalCard, approvalDecisionMessage } from "./components/ActionApprovals"
+export type { ActionApprovalsProps, ActionApprovalCardProps } from "./components/ActionApprovals"
 export { useCapabilities } from "./hooks/use-capabilities"

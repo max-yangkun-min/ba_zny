@@ -148,11 +148,13 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
 
         header = request.headers.get("authorization")
         token = extract_bearer_credential(header)
+        source = "bearer"
         if token == "":
             return JSONResponse(status_code=401, content={"detail": "invalid token"})
         if token is None:
             # 沙盒内置浏览器导航到授权页时带不了 Authorization 头，回退到 cookie。
             token = _extract_sdk_pat_cookie(request)
+            source = "cookie"
         if token is None or not token.startswith(KEY_PREFIX):
             return await call_next(request)
 
@@ -178,6 +180,9 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
             request.state.api_key_user = user
             request.state.api_key_token = token
             request.state.api_key_claims = claims_to_dict(claims)
+            request.state.blade_auth_token = token
+            request.state.blade_auth_source = source
+            request.state.credential_purpose = ""
             if record is not None:
                 request.state.api_key_record = record
             return await self._call_authenticated(request, call_next, user, record)

@@ -34,6 +34,23 @@ func managedConnectorAdmission(broker *managedconnectors.Broker) func(context.Co
 				admitted.IncludeTools = tools
 			}
 		}
+		if broker.Policy().Provider == "feishu" {
+			_, state, readErr := broker.Read(ctx, id)
+			if readErr != nil {
+				return admitted, readErr
+			}
+			admitted.ManagedOperationEffects = map[string]string{}
+			for _, op := range state.OperationRoutes {
+				name := op.ToolName
+				if name == "" {
+					name = op.ID
+				}
+				admitted.ManagedOperationEffects[name] = op.Effect
+			}
+			for _, op := range feishu.LegacyOperationRoutes() {
+				admitted.ManagedOperationEffects[op.ToolName] = op.Effect
+			}
+		}
 		admitted.FixedArguments = map[string]any{"connection_id": connectionID}
 		admitted.DeploymentEndpoint = true
 		admitted.ExpandedToolCatalog = true
@@ -97,6 +114,13 @@ func feishuRuleGroups(operations []managedconnectors.OperationRoute) ([]sessionm
 		}
 		if op.Category == "" || (op.Effect != "read" && op.Effect != "write" && op.Effect != "send" && op.Effect != "delete") {
 			return nil, errors.New("使用规则目录缺少分类，请在飞书连接设置中刷新")
+		}
+		// SW's rich-message endpoint is catalogued as messages/write. It is
+		// still the same sending permission as the legacy send/reply endpoints.
+		// Keep the existing owner setting authoritative across these spellings.
+		switch tool {
+		case "message_send", "message_reply", "im_messages_create":
+			op.Category, op.CategoryName, op.Effect = "im", "消息", "send"
 		}
 		key := "feishu:" + url.PathEscape(op.Category) + ":" + op.Effect
 		action := map[string]string{"read": "查看", "write": "修改", "send": "发送", "delete": "删除"}[op.Effect]

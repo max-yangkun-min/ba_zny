@@ -5,6 +5,7 @@ import { subscriptionInput } from './event-subscriptions.js';
 import { ModError } from './mod-store.js';
 import { modConfig, modSelection, modBinding, modActionInput, modView } from '../shared/mod.js';
 import { BladeApiError } from '@blade-hq/agent-client';
+import { ApprovalDecisionError } from './action-approvals.js';
 import { listDevices } from './devices.js';
 import { connectorConnectionFailure } from './connector-errors.js';
 import { deviceContext } from './device-context.js';
@@ -27,7 +28,7 @@ import { queueUserInput } from './user-input.js';
 
 const deviceInput = z.object({ hostname: z.string().min(1).max(255), os: z.enum(['windows','darwin','linux']), arch: z.string().min(1).max(32) });
 
-export interface Context { owner?: string; engine: Engine }
+export interface Context { owner?: string; actor?: string; sourceVerified?: boolean; engine: Engine }
 const t = initTRPC.context<Context>().create({ sse: { ping: { enabled: true, intervalMs: 10000 }, client: { reconnectAfterInactivityMs: 25000 } } });
 const authenticated = t.procedure.use(({ ctx, next }) => {
   if (!ctx.owner) throw new TRPCError({ code: 'UNAUTHORIZED', message: '请先登录' });
@@ -48,6 +49,16 @@ async function questionResult<T>(action: () => T): Promise<Awaited<T>> {
   try { return await action(); }
   catch (error) {
     if (error instanceof QuestionError) throw new TRPCError({ code: error.code, message: error.message });
+    throw error;
+  }
+}
+async function approvalResult<T>(action: () => Promise<T>): Promise<T> {
+  try { return await action(); }
+  catch (error) {
+    if (error instanceof ApprovalDecisionError) throw new TRPCError({ code: error.code, message: error.message });
+    if (error instanceof BladeApiError && [403, 404, 409].includes(error.status)) {
+      throw new TRPCError({ code: error.status === 409 ? 'CONFLICT' : error.status === 403 ? 'FORBIDDEN' : 'NOT_FOUND', message: error.message });
+    }
     throw error;
   }
 }
@@ -359,6 +370,8 @@ export function createRouter(engine: Engine) {
         catch (error) { throw new TRPCError({ code: 'BAD_REQUEST', message: engine.safeError(error) }); }
       }),
     }),
+    actionApproval: authenticated.input(z.object({ approvalId:z.string().min(1) }).strict()).query(({ctx,input})=>approvalResult(()=>engine.blade.client(ctx.owner).approvals.get(input.approvalId))),
+    decideAction: authenticated.input(z.object({ messageId:z.uuid(), approvalId:z.string().min(1), revision:z.number().int().positive(),digest:z.string().min(1),requestId:z.uuid(),approve:z.boolean() }).strict()).mutation(({ctx,input})=>approvalResult(()=>engine.approvals.decide(ctx.owner,ctx.actor,ctx.sourceVerified===true,input))),
     snapshot: authenticated.input(z.object({conversationId:z.uuid().optional()}).optional()).query(({ ctx,input }) => { const conversation=chat(ctx.owner,input?.conversationId); if(conversation.role==='main') engine.prepareMain(ctx.owner); return engine.snapshot(ctx.owner,conversation.role==='assistant'?conversation.id:undefined); }),
     retryConfiguration: authenticated.input(z.object({ conversationId: z.uuid() })).mutation(({ ctx, input }) => {
       const conversation = engine.store.conversation(input.conversationId);
@@ -408,8 +421,11 @@ export function createRouter(engine: Engine) {
       if (existing) {
         checkOperationTarget(existing.id);
         if (existing.role !== 'user' || existing.content !== input.content || existing.reply_to !== (input.replyTo ?? null) || JSON.stringify(JSON.parse(existing.attachments).map((f: { id: string }) => f.id)) !== JSON.stringify(input.attachments)) throw new TRPCError({ code: 'CONFLICT', message: '同一发送请求不能变更内容' });
+        if (store.get('SELECT message_id FROM action_approval_decisions WHERE owner=? AND message_id=?', ctx.owner, existing.id)) await engine.approvals.text(ctx.owner,ctx.actor,ctx.sourceVerified===true,{...input,conversationId:target.id});
         return { messageId: existing.id };
       }
+      const decision = await engine.approvals.text(ctx.owner,ctx.actor,ctx.sourceVerified===true,{...input,conversationId:target.id});
+      if (decision) return decision;
       if (!input.content.trim() && !input.attachments.length) throw new TRPCError({ code: 'BAD_REQUEST', message: '请输入消息或选择附件' });
       if (input.replyTo && messageScope(ctx.owner,input.replyTo)!==scope) throw new TRPCError({code:'BAD_REQUEST',message:'请引用当前对话中的消息'});
       if (input.replyTo && !store.message(ctx.owner, input.replyTo)) throw new TRPCError({ code: 'NOT_FOUND', message: '引用的消息不存在' });
@@ -431,7 +447,7 @@ export function createRouter(engine: Engine) {
       const questionId = engine.questions.textTarget(ctx.owner, input.replyTo);
       if (questionId) return questionResult(() => engine.questions.queueAnswer(ctx.owner, questionId, { selections: {}, custom: { 0: input.content.trim() || '请参考我附上的文件。' } }, { requestId: input.requestId, content: input.content, attachments, context, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone, mod: input.mod }));
       queueUserInput(store, main, { messageId: input.requestId, content: input.content, attachments, replyTo: input.replyTo,
-        modSource: input.mod, modContext,
+        ownerInput: ctx.sourceVerified === true && ctx.actor === ctx.owner, modSource: input.mod, modContext,
         receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone,
         operationTarget: context.data?.operationTarget as import('../shared/device.js').MessageOperationTarget | undefined,
         contextAttachments: [context, ...(scope ? [] : [interfaceContext(store, ctx.owner, { replyTo: input.replyTo, modContext, page: input.page })])],
@@ -583,4 +599,4 @@ export function pushUrl(engine: Engine, token: string): string {
   return `${engine.config.publicUrl}/api/push/${token}`;
 }
 
-export function context(request: FastifyRequest, engine: Engine): Context { return { owner: engine.store.authenticate(request.cookies.pa_session), engine }; }
+export function context(request: FastifyRequest, engine: Engine): Context { return { owner: engine.store.authenticate(request.cookies.pa_session), actor: engine.store.loginActor(request.cookies.pa_session), sourceVerified: engine.store.loginVerified(request.cookies.pa_session), engine }; }

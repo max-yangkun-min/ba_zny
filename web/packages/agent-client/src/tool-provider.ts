@@ -9,7 +9,7 @@ export interface ProviderTool {
   outputSchema?: Record<string, unknown>
   /** Allows transport retries with identical arguments after uncertain delivery. */
   annotations?: { idempotentHint?: boolean }
-  handler: (arguments_: Record<string, unknown>, context: { sessionId: string; signal: AbortSignal; executionId?: string; requestId?: string; toolCallId?: string }) => Promise<ProviderToolResult>
+  handler: (arguments_: Record<string, unknown>, context: { sessionId: string; signal: AbortSignal; executionId?: string; requestId?: string; toolCallId?: string; innerCallId?: string }) => Promise<ProviderToolResult>
 }
 export interface ProviderToolResult {
   content: Array<{ type: "text"; text: string }>
@@ -151,7 +151,7 @@ export class ToolProvider {
         const params = message.params
         const tool = this.options.tools.find(t => t.name === params?.name)
         if (!tool || typeof params?.sessionId !== "string" || !params.sessionId || !params.arguments || typeof params.arguments !== "object" || Array.isArray(params.arguments)) throw new Error("Invalid or unauthorized tool call")
-        response.result = await tool.handler(params.arguments as Record<string, unknown>, { sessionId: params.sessionId, signal: controller.signal, ...Object.fromEntries(["executionId", "requestId", "toolCallId"].flatMap(key => typeof params[key] === "string" && params[key] ? [[key, params[key]]] : [])) })
+        response.result = await tool.handler(params.arguments as Record<string, unknown>, { sessionId: params.sessionId, signal: controller.signal, ...Object.fromEntries(["executionId", "requestId", "toolCallId", "innerCallId"].flatMap(key => typeof params[key] === "string" && params[key] ? [[key, params[key]]] : [])) })
       } else {
         response.error = { code: -32601, message: "Method not found" }
       }

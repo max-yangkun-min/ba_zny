@@ -1,3 +1,4 @@
+import { offlineActionOrigins } from './support.js';
 import { interfaceContext } from '../server/interface-context.js';
 import { inputTimeContext } from '../server/input-time.js';
 import { toolSource } from './support.js';
@@ -25,6 +26,7 @@ const { createApp } = await import('../server/index.js');
 async function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'personal-agent-test-'));
   const { app, store, engine } = await createApp(testConfig({ dataDir: directory, publicUrl: 'http://localhost:5173' }));
+  offlineActionOrigins(engine);
   engine.wake = () => {};
   engine.blade.ensureProvider = async () => {};
   engine.modelSettings.catalog = async () => ({ default: 'test-model', models: [{ id: 'test-model', label: 'test-model' }] });

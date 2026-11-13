@@ -183,20 +183,76 @@ func (s *EmailService) encode(owner, request string, p emailPayload) (string, er
 	return s.Store.Keys.encrypt(raw, emailAAD(owner, request))
 }
 
-// Send requires the caller to hold the account connector dispatch lock through
-// completion. sessionmcp serializes this across processes using PG or file locks.
-func (s *EmailService) Send(ctx context.Context, owner string, in EmailInput, digest string, attachments func() ([]EmailAttachment, error)) (map[string]any, error) {
-	if owner == "" {
-		return nil, ErrForbidden
-	}
+func validateEmail(in EmailInput) error {
 	if len(in.RequestID) == 0 || len(in.RequestID) > 200 || len(in.To) == 0 || len(in.To) > 10 || strings.TrimSpace(in.Subject) == "" || len(in.Subject) > 2000 || strings.ContainsAny(in.Subject, "\r\n") || len(in.Body) == 0 || len(in.Body) > 256000 || (in.HTML != nil && len(*in.HTML) > 512000) {
-		return nil, errors.New("邮件参数无效")
+		return errors.New("邮件参数无效")
 	}
 	for _, to := range in.To {
 		a, e := mail.ParseAddress(to)
 		if e != nil || a.Address != to || strings.ContainsAny(to, "\r\n") {
-			return nil, errors.New("收件地址无效")
+			return errors.New("收件地址无效")
 		}
+	}
+	return nil
+}
+
+// Send requires the caller to hold the account connector dispatch lock through
+// completion. sessionmcp serializes this across processes using PG or file locks.
+func (s *EmailService) Send(ctx context.Context, owner string, in EmailInput, digest string, attachments func() ([]EmailAttachment, error)) (map[string]any, error) {
+	return s.send(ctx, owner, in, digest, false, attachments, func(files []EmailAttachment) (map[string]any, error) { return s.Prepare(ctx, owner, in, files) })
+}
+
+// Prepare freezes the actual envelope, footer, HTML and bytes without contacting
+// the provider. The host approval adapter owns this snapshot, never the model.
+func (s *EmailService) Prepare(ctx context.Context, owner string, in EmailInput, files []EmailAttachment) (map[string]any, error) {
+	if err := validateEmail(in); err != nil {
+		return nil, err
+	}
+	if !s.Available(ctx) {
+		return nil, errors.New("平台邮箱未启用，请使用可用的本人邮箱")
+	}
+	identity, e := s.Identity(ctx, owner)
+	if e != nil {
+		return nil, e
+	}
+	message := map[string]any{"from": fmt.Sprintf("\"%s\" <%s>", identity["name"], identity["address"]), "to": in.To, "subject": in.Subject, "text": in.Body + "\n\n" + EmailFooter}
+	if in.HTML != nil {
+		footer := "<p>" + EmailFooter + "</p>"
+		if emailBodyEnd.MatchString(*in.HTML) {
+			message["html"] = emailBodyEnd.ReplaceAllString(*in.HTML, footer+"</body>")
+		} else {
+			message["html"] = *in.HTML + "\n" + footer
+		}
+	}
+	if len(files) > 0 {
+		message["attachments"] = files
+	}
+	return message, nil
+}
+
+// FrozenMessage preserves the native sender/attachment snapshot when a reliable
+// caller retries a request that already reached the platform mail service.
+func (s *EmailService) FrozenMessage(ctx context.Context, owner, request string) (map[string]any, string, error) {
+	r, e := s.row(ctx, owner, request)
+	if e != nil || r == nil {
+		return nil, "", e
+	}
+	p, e := s.payload(owner, request, r)
+	return p.Message, r.Digest, e
+}
+
+// SendFrozen is called only by the native host adapter after its action gate.
+// Provider idempotence uses the frozen message as well as the original input.
+func (s *EmailService) SendFrozen(ctx context.Context, owner string, in EmailInput, digest string, message map[string]any) (map[string]any, error) {
+	return s.send(ctx, owner, in, digest, true, func() ([]EmailAttachment, error) { return nil, nil }, func([]EmailAttachment) (map[string]any, error) { return message, nil })
+}
+
+func (s *EmailService) send(ctx context.Context, owner string, in EmailInput, digest string, keepMessage bool, attachments func() ([]EmailAttachment, error), prepare func([]EmailAttachment) (map[string]any, error)) (map[string]any, error) {
+	if owner == "" {
+		return nil, ErrForbidden
+	}
+	if err := validateEmail(in); err != nil {
+		return nil, err
 	}
 	settings, e := s.settings(ctx)
 	if e != nil {
@@ -220,21 +276,9 @@ func (s *EmailService) Send(ctx context.Context, owner string, in EmailInput, di
 		if e != nil {
 			return nil, e
 		}
-		identity, e := s.Identity(ctx, owner)
+		message, e := prepare(files)
 		if e != nil {
 			return nil, e
-		}
-		message := map[string]any{"from": fmt.Sprintf("\"%s\" <%s>", identity["name"], identity["address"]), "to": in.To, "subject": in.Subject, "text": in.Body + "\n\n" + EmailFooter}
-		if in.HTML != nil {
-			footer := "<p>" + EmailFooter + "</p>"
-			if emailBodyEnd.MatchString(*in.HTML) {
-				message["html"] = emailBodyEnd.ReplaceAllString(*in.HTML, footer+"</body>")
-			} else {
-				message["html"] = *in.HTML + "\n" + footer
-			}
-		}
-		if len(files) > 0 {
-			message["attachments"] = files
 		}
 		p := emailPayload{settings.APIKey, "ba-email/" + uuid.NewString(), message}
 		encrypted, e := s.encode(owner, in.RequestID, p)
@@ -313,7 +357,16 @@ func (s *EmailService) Send(ctx context.Context, owner string, in EmailInput, di
 	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_, e = s.Store.DB.ExecContext(saveCtx, `UPDATE fallback_email_delivery SET provider_id=$1,payload='',status='delivered' WHERE owner_id=$2 AND request_id=$3`, provider, owner, in.RequestID)
+	var retained string
+	if keepMessage {
+		// Native approvals rebuild their frozen preview on reliable retries.
+		// Retain only the encrypted message, never provider credentials or keys.
+		retained, e = s.encode(owner, in.RequestID, emailPayload{Message: p.Message})
+		if e != nil {
+			return emailAccepted(in.RequestID, provider), e
+		}
+	}
+	_, e = s.Store.DB.ExecContext(saveCtx, `UPDATE fallback_email_delivery SET provider_id=$1,payload=$2,status='delivered' WHERE owner_id=$3 AND request_id=$4`, provider, retained, owner, in.RequestID)
 	return emailAccepted(in.RequestID, provider), e
 }
 func emailAccepted(request, provider string) map[string]any {

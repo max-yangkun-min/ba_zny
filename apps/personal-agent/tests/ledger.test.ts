@@ -1,3 +1,4 @@
+import { offlineActionOrigins } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -29,7 +30,7 @@ function setup() {
   const store = new Store(directory, config);
   store.saveUser({ id: 'alice', name: 'Alice', avatar: null }, 'token');
   store.saveUser({ id: 'bob', name: 'Bob', avatar: null }, 'token');
-  const engine = new Engine(store, config); engine.wake = () => {};
+  const engine = new Engine(store, config); offlineActionOrigins(engine); engine.wake = () => {};
   mockHistory(engine);
   engine.blade.ensureConfiguration = async () => true;
   engine.modelSettings.sendOptions = async () => ({ model: 'test' });
@@ -143,6 +144,12 @@ test('同 task 跨活动追加不重绑旧结果、文件和步骤；重启保�
     assert.deepEqual(s.store.ledger.steps('alice', b.activityId).map(s => s.description), ['生成黑色版']);
     assert.equal(s.store.ledger.tasks('alice', a.activityId)[0].instruction, '亮色版');
     assert.equal(s.store.ledger.tasks('alice', b.activityId)[0].instruction, '黑色版');
+    for (const [state, expected] of [['pending','waiting'],['approved','waiting'],['executing','waiting'],['rejected','stopped'],['cancelled','stopped'],['expired','failed'],['failed','failed'],['uncertain','failed'],['succeeded','succeeded']]) {
+      s.store.run('INSERT OR REPLACE INTO action_approval_projection(owner,id,revision,snapshot,message_id,execution_id,state) VALUES(?,?,?,?,?,?,?)', 'alice','old-approval',1,'{}','card','old',state);
+      assert.equal(s.store.ledger.tasks('alice', a.activityId)[0].status, expected, state);
+      assert.equal(s.store.ledger.tasks('alice', b.activityId)[0].status, 'succeeded', '旧执行审批不能覆盖新活动');
+    }
+    s.store.run("DELETE FROM action_approval_projection WHERE id='old-approval'");
     await s.reconcile(worker); await s.reconcile(worker);
     assert.equal(s.store.all("SELECT id FROM commands WHERE kind='result'").length, 2);
     const reopened = new Store(s.store.directory, s.engine.config);
@@ -394,8 +401,8 @@ test('消息接口不含 run_end，持久结果仍能在重启及新执行期间
     const a = s.input('旧活动');
     s.store.run("UPDATE commands SET status='sent',payload=? WHERE id=?", JSON.stringify({ prepared: { requestId: a.requestId } }), a.commandId);
     const reopened = new Store(s.store.directory, s.engine.config);
-    const engine = new Engine(reopened, s.engine.config); engine.wake = () => {};
-    mockHistory(engine);
+    const engine = new Engine(reopened, s.engine.config); offlineActionOrigins(engine); engine.wake = () => {};
+  mockHistory(engine);
     try {
       let result: LedgerEntry | null = null;
       engine.blade.client = () => ({

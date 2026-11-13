@@ -64,7 +64,11 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
             engine.store.debug(current.owner, current.id, 'activity_link_failed', { executionId: context.executionId, requestId: context.requestId, message: engine.safeError(error) });
             return await engine.store.ledger.source.exit(() => handler(schema.parse(input), context.signal, current, context));
           }
-          return await engine.store.ledger.source.run(source, () => handler(schema.parse(input), context.signal, current, context));
+          const invoke = () => engine.store.ledger.source.run(source, () => handler(schema.parse(input), context.signal, current, context));
+          if (['delegate_task','append_task','schedule_create','schedule_update','schedule_wait','schedule_start','schedule_renew'].includes(name)) {
+            return await engine.withExecutionOrigins(current.owner, current.ba_id, context.executionId, invoke);
+          }
+          return await invoke();
         } catch (error) {
           if (isMemoryTool(name)) {
             engine.store.debug(conversation.owner, conversation.id, 'memory_failed', { message: engine.safeError(error) });
@@ -292,7 +296,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   })));
   registerTool('send_user_message', {
     annotations: { idempotentHint: true },
-    description: '聊天中通过本工具发布消息和附件；活动详情另外保留本次执行的最终回复。思考、工具原始结果和内部回执只用于调试。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 lazy_tool_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。发布不表示任务完成，用户回复按消息来源交给管家。',
+    description: '聊天中通过本工具发布消息和附件；活动详情另外保留本次执行的最终回复。思考、工具原始结果和内部回执只用于调试。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 lazy_tool_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。外部动作是否需要确认由平台决定，调用业务工具后由平台生成确认卡；不要自己用文字或Markdown请求批准或伪造确认卡。发布不表示任务完成，用户回复按消息来源交给管家。',
     inputSchema: { requestId, content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), messages: z.array(messageItem).min(1).max(20).optional().describe('按顺序发布的消息列表：{content,attachments}，也可使用纯字符串或{name,path}文件对象；与顶层 content/attachments 二选一') },
   }, (input, signal, current, context) => result(() => execute('send_user_message', input, signal, async () => {
     if (input.messages && (input.content.trim() || input.attachments.length)) throw new Error('messages 与顶层 content/attachments 不能同时使用');
@@ -382,11 +386,11 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       updatedAt: task.updatedAt,
       error: task.error,
     });
-    registerTool('delegate_task', { description: '委派给与你同等聪明的新执行对话，立即返回 taskId。instruction 带相关用户原话并区分推断，说明目标、必要上下文、授权边界、验收标准及任务轻重和速度预期。已知需要确认的操作先向用户问清，带上用户已同意的范围；委派本身不是确认，执行中发现未覆盖的操作时先返回待确认事项。保留用户要求的方法与适用约束，其余方法由 worker 决定，不扩大范围或预设步骤。安排后结束本轮，结果会自动回到本会话，再依据回执验收。执行对话也可直接给用户发布消息。', inputSchema: { requestId, title: z.string().min(1).max(120), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('delegate_task', input, signal, () => () => {
+    registerTool('delegate_task', { description: '委派给与你同等聪明的新执行对话，立即返回 taskId。instruction 带相关用户原话并区分推断，说明目标、必要上下文、授权边界、验收标准及任务轻重和速度预期。业务对象与范围明确时按当前规则直接委派并调用工具，是否需要确认由平台决定，需要时自动生成平台确认卡；不要自己用文字或Markdown请求批准。聊天同意、委派本身不是平台批准。保留用户要求的方法与适用约束，其余方法由 worker 决定，不扩大范围或预设步骤。安排后结束本轮，结果会自动回到本会话，再依据回执验收。执行对话也可直接给用户发布消息。', inputSchema: { requestId, title: z.string().min(1).max(120), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('delegate_task', input, signal, () => () => {
       const task = engine.delegation.delegate(conversation.owner, { ...input, requesterConversationId: conversation.id });
       return { task: slimTaskReceipt(task) };
     })))
-    registerTool('append_task', { description: '为已有任务追加指令，复用其执行对话。instruction 遵循委派要求，带相关用户原话并区分推断，说明本次目标、边界、验收标准及任务轻重和速度预期，不扩大范围或预设步骤。承接待确认事项时带用户真实答复及已同意范围，只继续尚未执行且已获同意的部分；拒绝或未回复不追加执行。taskId 使用目录的 taskIds 或委派返回的任务 id。允许给已完成或失败的任务追加，已停止任务不能追加。', inputSchema: { requestId, taskId: z.uuid(), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('append_task', input, signal, () => () => {
+    registerTool('append_task', { description: '为已有任务追加指令，复用其执行对话。instruction 遵循委派要求，带相关用户原话并区分推断，说明本次目标、边界、验收标准及任务轻重和速度预期，不扩大范围或预设步骤。承接业务澄清时带用户真实答复及已同意范围；平台确认卡等待独立执行回执，不通过追加“用户已同意”代替批准；不要自己用文字或Markdown请求批准。taskId 使用目录的 taskIds 或委派返回的任务 id。允许给已完成或失败的任务追加，已停止任务不能追加。', inputSchema: { requestId, taskId: z.uuid(), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('append_task', input, signal, () => () => {
       const task = engine.delegation.append(conversation.owner, input.taskId, input.instruction, input.attachments);
       return { task: slimTaskReceipt(task) };
     })))

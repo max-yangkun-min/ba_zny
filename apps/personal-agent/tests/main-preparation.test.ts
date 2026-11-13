@@ -1,3 +1,4 @@
+import { offlineActionOrigins } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -19,7 +20,7 @@ function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-main-preparation-'));
   const store = new Store(directory, { baUrl: TEST_BA_URL });
   store.saveUser({ id: 'alice', name: 'Alice', avatar: null }, 'test-token');
-  const engine = new Engine(store, testConfig({ dataDir: directory }));
+  const engine = new Engine(store, testConfig({ dataDir: directory })); offlineActionOrigins(engine);
   const creating = deferred(), release = deferred();
   let creates = 0, sent = 0, fail = false;
   const stopped: string[] = [];

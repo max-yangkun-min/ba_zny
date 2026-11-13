@@ -1,3 +1,4 @@
+import { ActionApprovals } from "../components/ActionApprovals"
 import { CircleAlert, Eye } from "lucide-react"
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
@@ -414,6 +415,7 @@ export function ChatPanel({
             )}
             {!isViewer && <ConnectionBanner connection={connection} />}
             {banner}
+        <ActionApprovals client={client} sessionId={sessionId} />
             <SessionReplayBar sessionId={sessionId} onExit={onExitReplay} />
             {errorMessage && (
               <div

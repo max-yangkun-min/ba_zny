@@ -852,6 +852,8 @@ chat.renderers = {
 
 已有会话可调用 `await session.selectModel("模型标识")` 立即切换模型，无须额外发送消息。父子任务后续模型调用沿用会话当前选择；正在调用的旧模型会取消，正在执行的业务工具保留。返回 `false` 表示选择失败，并通过会话的错误事件反馈原因。因模型调用失败停止的任务会接续执行；主动停止或等待用户回答的任务保持原状态。
 
+`ActionOrigin` 描述来源，`ActionPlace` 描述可核验的原会话。`client.actionOrigins.register/bind` 供受信应用后端登记输入来源，并在发送前绑定不可变的会话和 request ID。沙盒运行凭证不能调用这些登记接口；不要从模型参数生成本人来源。
+
 完整签名见 [public-api.md](./public-api.md)（由 `scripts/public-api-report.mjs` 生成并在 CI 校验）。
 
 - **客户端与登录**：`BladeClient`、`BladeClientOptions`、`UploadProgress`、`BladeApiError`、`LoginOptions`、`LoginResult`、`TokenStorageMode`、`AuthResource`、`ExchangeCodeParams`、`ExchangeCodeResult`、`ProvidersResponse`、`UserInfo`
@@ -1104,13 +1106,23 @@ BA 默认提供内置定时任务。应用自行管理定时安排时，可在�
 
 `client.connectors.rules(name)` 返回 `ConnectorRules`，其中 `groups` 为 `ConnectorRuleGroup[]`；`ConnectorRuleValue` 为 `"allow" | "ask" | "off"`。使用 `client.connectors.updateRules(name, {send: "off"})` 按组部分更新，返回最新完整视图；恢复默认时提交该组的 `default`。设置按当前用户跨会话保存，不改变服务授权。
 
-关闭后调用立即被拒绝，本轮搜索缓存允许保留，下一轮执行反映新设置。“问我”由工具描述提示先征得用户同意，不产生平台审批暂停。未知组或无效值会拒绝整个更新。
+关闭后调用立即被拒绝，本轮搜索缓存允许保留，下一轮执行反映新设置。“问我”在工具描述中提示确认，并由服务端冻结为所有者确认卡；未经批准不调用提供方。未知组或无效值会拒绝整个更新。
 
 ### 连接器推送设置
 
 `client.connectors.pushSettings(name)` 返回 `ConnectorPushSettingsResult`：`available:false` 是未配置服务或未绑定托管连接等正常能力缺失；`available:true` 包含 `ConnectorPushSettings`。其中每条 `ConnectorPushSetting` 的 `options` 由服务提供，界面按返回值展示；`next_push_at` 只是预计汇总窗口截止，不保证送达，实时档不展示汇总时间。
 
 `client.connectors.setPushSettings(name, {group_digest: "1h"}, {expectedConnectionId})` 部分更新频率；飞书也可独立提交 `{ack_reaction:true}`，省略字段保持原值。`ack_reaction_available` 只读，表示机器人回应表情的能力，false仍可保存偏好。开关只适用于私聊机器人/群@机器人，由网关以机器人身份先回表情，不改用户授权或工具规则。凭据由BA保存，宿主通过BladeClient调用。
+
+
+### 外部动作确认与来源
+
+`client.approvals` 查询持久确认记录，并以卡片的 revision/digest 提交所有者决定。沙盒运行凭证不能批准或登记本人来源。`client.actionOrigins.bind` 是可信应用后端的一次性根快照登记与输入绑定接口：输入携带不可变 trigger ID 的扁平列表，可同时提供 `ActionOrigin` 快照，不含父链或历史。委派、回执和回答复用根 ID，私人读取影响记在根上，material 仅为触发消息的短摘录。`ActionPlace` 的名称仅供展示，匹配与执行始终使用连接、应用和原始 ID。
+
+`ApprovalsResource` 提供上述审批操作；`ActionApproval` 是冻结确认快照，`ApprovalDecision` 是本人决定，`PreparedEmailAction` 是邮件预览与附件快照。
+
+“问我”始终要求确认；仅“放行”且可信原处、没有私人数据影响的回复可以免确认。批准不创建新权限，关闭操作仍不能执行。
+`client.approvals.list(sessionId)` 独立返回全部活跃确认记录和有限近期历史。持续跟踪卡片时，使用 `reconcileApprovals(client.approvals, watched, sessionId)` 补查历史窗口之外的原 ID：`watched` 只传仍需跟踪的记录，例如等待决定或执行的卡片、尚未发布结果回执的动作；结果持久保存后停止跟踪。该函数通过已有的精确查询读取最新 revision，保持当前会话范围，不保存跨账号的全局缓存。共享 `ActionApprovals` 已使用它，宿主无需另写补查循环。
 
 ### 百变包与界面清单
 

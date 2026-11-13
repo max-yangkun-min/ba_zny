@@ -69,7 +69,7 @@ export function registerAccounts(app: FastifyInstance, engine: Engine) {
       engine.store.main(owner);
       engine.store.ensureDefaultPushToken(owner);
       const next = engine.store.transaction(() => {
-        const next = engine.store.login(owner,parent);
+        const next = engine.store.login(owner,parent,engine.store.loginVerified(cookie));
         engine.store.run('DELETE FROM logins WHERE id=?',hash(cookie!));
         return next;
       });

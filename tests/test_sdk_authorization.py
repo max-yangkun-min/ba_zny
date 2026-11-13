@@ -129,7 +129,7 @@ def test_sdk_authorization_flow_issues_and_consumes_code(
     )
     assert exchanged.status_code == 200
     payload = exchanged.json()
-    assert payload["access_token"].startswith("sk-blade-v3-")
+    assert payload["access_token"].startswith("ba-purpose-v1.backend.")
     assert payload["user"]["id"] == "sdk-user"
     assert payload["user"]["display_name"] == expected_name
     extension = sdk_client.post(
@@ -204,7 +204,9 @@ def test_sdk_token_exchange_uses_cached_pat_when_persistence_fails(
     )
 
     assert exchanged.status_code == 200
-    assert exchanged.json()["access_token"] == deps.get_user_model_pat("sdk-user")
+    from blade_agent.server.purpose_credentials import open_credential
+    from blade_agent.server.service_auth import _load_or_create_key
+    assert open_credential(_load_or_create_key(), exchanged.json()["access_token"]) == ("backend", deps.get_user_model_pat("sdk-user"))
 
 
 def test_sdk_authorization_rejects_bad_origin_and_supports_denial(
@@ -501,7 +503,7 @@ def test_sdk_authorization_supports_opaque_file_origin(
         headers=_exchange_headers("null"),
     )
     assert exchanged.status_code == 200
-    assert exchanged.json()["access_token"].startswith("sk-blade-v3-")
+    assert exchanged.json()["access_token"].startswith("ba-purpose-v1.backend.")
 
 
 def test_sdk_token_exchange_requires_matching_browser_origin(
@@ -707,11 +709,12 @@ def test_android_proof_cannot_be_removed_to_use_regular_sdk(sdk_client):
 
 
 def test_android_session_rejects_other_origin_without_consuming_code(sdk_client):
-    code = _android_code(sdk_client)
+    origin = str(sdk_client.base_url).rstrip("/")
+    code = _android_code(sdk_client, origin=origin)
     body = {
         "code": code,
         "state": STATE,
-        "client_origin": CLIENT_ORIGIN,
+        "client_origin": origin,
         "android_app": "ba",
         "code_verifier": "a" * 43,
     }
@@ -720,13 +723,10 @@ def test_android_session_rejects_other_origin_without_consuming_code(sdk_client)
     )
     assert response.status_code == 403
     assert "set-cookie" not in response.headers
-    # An SDK client can still consume its own grant, but cannot install a BA cookie.
-    assert (
-        sdk_client.post(
-            "/api/auth/sdk/token", json=body, headers=_exchange_headers()
-        ).status_code
-        == 200
-    )
+    # A foreign Origin must not consume the dedicated native grant.
+    assert sdk_client.post(
+        "/api/auth/sdk/android-session", json=body, headers=_exchange_headers(origin)
+    ).status_code == 200
 
 
 def _desktop_code(client, app="ba", origin=CLIENT_ORIGIN):
@@ -797,7 +797,7 @@ def test_desktop_grant_binds_all_proof_and_rejects_downgrade(sdk_client, app):
     accepted = sdk_client.post(
         "/api/auth/sdk/token", json=body, headers=_exchange_headers()
     )
-    assert accepted.status_code == 200, accepted.text
+    assert accepted.status_code == (400 if app == "ba" else 200), accepted.text
     assert (
         sdk_client.post(
             "/api/auth/sdk/token", json=body, headers=_exchange_headers()
@@ -875,3 +875,235 @@ def test_desktop_session_installs_own_cookie_and_expired_grant_fails(sdk_client)
         ).status_code
         == 400
     )
+
+
+def test_sandbox_runtime_and_old_shared_pat_can_only_exchange_runtime_grants(sdk_client):
+    from blade_agent.server.purpose_credentials import open_credential, seal
+    from blade_agent.server.service_auth import _load_or_create_key
+
+    _issue_sdk_pat(sdk_client)
+    raw = deps.get_user_model_pat("sdk-user")
+    sdk_client.cookies.clear()
+    key = _load_or_create_key()
+    for presented in (raw, seal(key, "runtime", raw)):
+        headers = {"Authorization": "Bearer " + presented}
+        page = sdk_client.get("/api/auth/sdk/authorize", params={"client_origin": CLIENT_ORIGIN, "state": STATE}, headers=headers)
+        assert page.status_code == 200
+        approval = sdk_client.post("/api/auth/sdk/authorize", data={"confirmation_token": _confirmation_token(page.text), "client_origin": CLIENT_ORIGIN, "state": STATE, "decision": "allow"}, headers=headers)
+        exchanged = sdk_client.post("/api/auth/sdk/token", json={"code": _authorization_code(approval.text), "client_origin": CLIENT_ORIGIN, "state": STATE}, headers=_exchange_headers())
+        assert exchanged.status_code == 200
+        assert open_credential(key, exchanged.json()["access_token"]) == ("runtime", raw)
+    denied = sdk_client.get("/api/user/api-keys/", headers={"Authorization": "Bearer " + seal(key, "runtime", raw)})
+    assert denied.status_code == 403
+
+
+@pytest.mark.parametrize("claims", [{"act": {"sub": "parent"}}, {"typ": "service"}])
+def test_sdk_delegated_or_service_identity_never_upgrades_approval_purpose(sdk_client, auth_harness, claims):
+    from blade_agent.server.purpose_credentials import open_credential
+    from blade_agent.server.service_auth import _load_or_create_key
+    _issue_sdk_pat(sdk_client)
+    token = auth_harness.issue_token(sub="sdk-user", preferred_username="SDK User", extra_claims=claims)
+    sdk_client.cookies.clear()
+    headers = {"Authorization": "Bearer " + token}
+    page = sdk_client.get("/api/auth/sdk/authorize", params={"client_origin": CLIENT_ORIGIN, "state": STATE}, headers=headers)
+    assert page.status_code == 200
+    allowed = sdk_client.post("/api/auth/sdk/authorize", data={"confirmation_token": _confirmation_token(page.text), "client_origin": CLIENT_ORIGIN, "state": STATE, "decision": "allow"}, headers=headers)
+    exchanged = sdk_client.post("/api/auth/sdk/token", json={"code": _authorization_code(allowed.text), "client_origin": CLIENT_ORIGIN, "state": STATE}, headers=_exchange_headers())
+    assert exchanged.status_code == 200
+    assert open_credential(_load_or_create_key(), exchanged.json()["access_token"])[0] == "runtime"
+
+
+def _extension_login(client, headers=None, query_token=None):
+    from urllib.parse import parse_qs, urlsplit
+    from blade_agent.server.routes.extension_auth import DEFAULT_EXTENSION_REDIRECT_URI
+    params = {"redirect_uri": DEFAULT_EXTENSION_REDIRECT_URI, "client_id": "blade-browser-extension", "state": STATE}
+    if query_token:
+        params["token"] = query_token
+    page = client.get("/api/auth/extension/authorize", params=params, headers=headers)
+    assert page.status_code == 200
+    match = re.search(r"confirmation_code=([A-Za-z0-9_-]+)", page.text)
+    assert match
+    approved = client.get("/api/auth/extension/authorize", params={**params, "approve": "1", "confirmation_code": match.group(1)}, headers=headers, follow_redirects=False)
+    assert approved.status_code == 307
+    code = parse_qs(urlsplit(approved.headers["location"]).query)["code"][0]
+    exchanged = client.post("/api/auth/extension/token", json={"client_id": params["client_id"], "code": code})
+    assert exchanged.status_code == 200
+    assert client.post("/api/auth/extension/token", json={"client_id": params["client_id"], "code": code}).status_code == 400
+    return exchanged.json()
+
+
+def test_extension_verified_login_and_refresh_keep_owner_scope(sdk_client, auth_harness):
+    from blade_agent.server.purpose_credentials import open_credential
+    from blade_agent.server.service_auth import _load_or_create_key
+    payload = _extension_login(sdk_client)
+    key = _load_or_create_key()
+    assert open_credential(key, payload["access_token"])[0] == "owner"
+    assert open_credential(key, payload["refresh_token"])[0] == "owner"
+    sdk_client.cookies.clear()
+    sdk_client.cookies.set(auth_harness.config.cookie.name, "unverified-login-cookie")
+    refreshed = sdk_client.post("/api/auth/extension/refresh", headers={"Authorization": "Bearer " + payload["refresh_token"]})
+    assert refreshed.status_code == 200
+    assert open_credential(key, refreshed.json()["access_token"])[0] == "owner"
+    from blade_agent.server.purpose_credentials import seal
+    runtime = seal(key, "runtime", open_credential(key, payload["access_token"])[1])
+    assert sdk_client.post("/api/auth/extension/refresh", headers={"Authorization": "Bearer " + runtime}).status_code == 403
+    assert sdk_client.post("/api/auth/extension/refresh", headers={"Authorization": "Bearer " + runtime.replace("runtime", "owner", 1)}).status_code == 401
+    sdk_client.cookies.set(SDK_PAT_COOKIE_NAME, refreshed.json()["access_token"])
+    assert open_credential(key, _issue_sdk_pat(sdk_client))[0] == "backend"
+
+
+@pytest.mark.parametrize("kind", ["raw", "query_raw", "backend", "delegated", "service"])
+def test_extension_never_promotes_noninteractive_credentials_to_owner(sdk_client, auth_harness, kind):
+    from blade_agent.server.purpose_credentials import open_credential, seal
+    from blade_agent.server.service_auth import _load_or_create_key
+    _issue_sdk_pat(sdk_client)
+    raw = deps.get_user_model_pat("sdk-user")
+    key = _load_or_create_key()
+    expected = "runtime"
+    if kind == "backend":
+        token, expected = seal(key, "backend", raw), "backend"
+    elif kind in ("raw", "query_raw"):
+        token = raw
+    else:
+        extra = {"act": {"sub": "parent"}} if kind == "delegated" else {"typ": "service"}
+        token = auth_harness.issue_token(sub="sdk-user", preferred_username="SDK User", extra_claims=extra)
+    sdk_client.cookies.clear()
+    payload = _extension_login(sdk_client, query_token=token) if kind == "query_raw" else _extension_login(sdk_client, {"Authorization": "Bearer " + token})
+    assert open_credential(key, payload["access_token"])[0] == expected
+    if kind in ("raw", "backend"):
+        refreshed = sdk_client.post("/api/auth/extension/refresh", headers={"Authorization": "Bearer " + token})
+        assert refreshed.status_code == 200
+        assert open_credential(key, refreshed.json()["access_token"])[0] == expected
+
+
+@pytest.mark.parametrize("transport", ["query", "bearer"])
+def test_extension_raw_pat_with_invalid_cookie_never_gains_owner(
+    sdk_client, auth_harness, transport,
+):
+    from blade_agent.server.purpose_credentials import open_credential
+    from blade_agent.server.service_auth import _load_or_create_key
+
+    _issue_sdk_pat(sdk_client)
+    raw = deps.get_user_model_pat("sdk-user")
+    sdk_client.cookies.clear()
+    sdk_client.cookies.set(auth_harness.config.cookie.name, "unverified-login-cookie")
+    headers = {"Authorization": "Bearer " + raw}
+    payload = (_extension_login(sdk_client, query_token=raw) if transport == "query"
+               else _extension_login(sdk_client, headers))
+    key = _load_or_create_key()
+    assert open_credential(key, payload["access_token"]) == ("runtime", raw)
+    for endpoint in ("session-token", "refresh"):
+        response = sdk_client.post("/api/auth/extension/" + endpoint, headers=headers)
+        assert response.status_code == 200
+        assert open_credential(key, response.json()["access_token"]) == ("runtime", raw)
+
+
+@pytest.mark.parametrize("platform", ["android", "desktop"])
+@pytest.mark.parametrize("source", ["owner", "backend", "runtime", "pat"])
+def test_native_session_retains_verified_purpose_through_me(sdk_client, platform, source):
+    from blade_agent.server.purpose_credentials import open_credential, seal
+    from blade_agent.server.service_auth import _load_or_create_key
+
+    if source != "owner":
+        backend = _issue_sdk_pat(sdk_client)
+        _, raw = open_credential(_load_or_create_key(), backend)
+        sdk_client.cookies.clear()
+        sdk_client.cookies.set(
+            SDK_PAT_COOKIE_NAME,
+            raw if source == "pat" else seal(_load_or_create_key(), source, raw),
+        )
+    origin = str(sdk_client.base_url).rstrip("/")
+    code = (_android_code if platform == "android" else _desktop_code)(sdk_client, origin=origin)
+    body = {
+        "code": code, "state": STATE, "client_origin": origin,
+        platform + "_app": "ba", "code_verifier": "a" * 43,
+    }
+    if platform == "desktop":
+        body["callback_uri"] = "http://127.0.0.1:23456/auth/callback"
+    if source == "owner":
+        # The interactive proof belongs exclusively to the BA native session endpoint.
+        assert sdk_client.post("/api/auth/sdk/token", json=body, headers=_exchange_headers(origin)).status_code == 400
+    sdk_client.cookies.clear()
+    response = sdk_client.post("/api/auth/sdk/" + platform + "-session", json=body, headers=_exchange_headers(origin))
+    assert response.status_code == 200, response.text
+    wire = next(iter(sdk_client.cookies.values()))
+    expected = "runtime" if source == "pat" else source
+    assert open_credential(_load_or_create_key(), wire)[0] == expected
+    profile = sdk_client.get("/api/auth/me")
+    if expected == "runtime":
+        assert profile.status_code == 403
+    else:
+        assert profile.status_code == 200
+        assert profile.json()["token"] == wire
+
+
+def test_me_preserves_connection_credentials(sdk_client):
+    owner_cookie = next(iter(sdk_client.cookies.values()))
+    assert sdk_client.get("/api/auth/me").json()["token"] == owner_cookie
+    from blade_agent.server.purpose_credentials import open_credential, seal
+    from blade_agent.server.service_auth import _load_or_create_key
+
+    backend = _issue_sdk_pat(sdk_client)
+    _, raw = open_credential(_load_or_create_key(), backend)
+    extension = sdk_client.post("/api/auth/extension/refresh", headers={
+        "Authorization": "Bearer " + seal(_load_or_create_key(), "owner", raw),
+    })
+    assert extension.status_code == 200, extension.text
+    owner = extension.json()["access_token"]
+    sdk_client.cookies.clear()
+    for wire in (owner, backend):
+        response = sdk_client.get("/api/auth/me", headers={"Authorization": "Bearer " + wire})
+        assert response.status_code == 200, response.text
+        assert response.json()["token"] == wire
+
+
+def test_native_socket_credential_fixture(sdk_client, monkeypatch):
+    """Export actual HTTP credentials to the opt-in Go Socket.IO regression."""
+    import json
+    import os
+    from blade_agent.server import service_auth
+    from blade_agent.server.purpose_credentials import open_credential
+
+    destination = os.environ.get("NATIVE_CREDENTIAL_FIXTURE")
+    if not destination:
+        pytest.skip("called by Go native credential integration")
+    monkeypatch.setattr(service_auth, "_cached_key", b"k" * 32)
+    login_name, login_cookie = next(iter(sdk_client.cookies.items()))
+    records = []
+    for platform in ("android", "desktop"):
+        sdk_client.cookies.clear()
+        sdk_client.cookies.set(login_name, login_cookie)
+        origin = str(sdk_client.base_url).rstrip("/")
+        code = (_android_code if platform == "android" else _desktop_code)(sdk_client, origin=origin)
+        body = {"code": code, "state": STATE, "client_origin": origin, platform + "_app": "ba", "code_verifier": "a" * 43}
+        if platform == "desktop":
+            body["callback_uri"] = "http://127.0.0.1:23456/auth/callback"
+        sdk_client.cookies.clear()
+        result = sdk_client.post("/api/auth/sdk/" + platform + "-session", json=body, headers=_exchange_headers(origin))
+        assert result.status_code == 200, result.text
+        profile = sdk_client.get("/api/auth/me")
+        assert profile.status_code == 200, profile.text
+        records.append({"name": platform, "token": profile.json()["token"], "owner": True})
+    sdk_client.cookies.clear()
+    sdk_client.cookies.set(login_name, login_cookie)
+    backend = _issue_sdk_pat(sdk_client)
+    sdk_client.cookies.clear()
+    sdk_client.cookies.set(login_name, backend)
+    profile = sdk_client.get("/api/auth/me")
+    assert profile.status_code == 200, profile.text
+    records.append({"name": "sdk", "token": profile.json()["token"], "owner": False})
+    _, raw = open_credential(service_auth._load_or_create_key(), backend)
+    sdk_client.cookies.clear()
+    profile = sdk_client.get("/api/auth/me", headers={"Authorization": "Bearer " + raw})
+    assert profile.status_code == 200, profile.text
+    records.append({"name": "pat", "token": profile.json()["token"] or raw, "owner": False})
+    Path(destination).touch(mode=0o600)
+    Path(destination).write_text(json.dumps(records))
+
+
+@pytest.mark.parametrize("kind", [CONFIRMATION_KIND, AUTHORIZATION_CODE_KIND])
+def test_owner_proof_cannot_be_stored_as_generic_sdk_grant(tmp_path, kind):
+    with pytest.raises(ValueError, match="native authorization"):
+        SdkAuthorizationStore(tmp_path / "auth.db").create(
+            kind="owner:" + kind, user_id="owner", client_origin=CLIENT_ORIGIN, state=STATE,
+        )

@@ -430,6 +430,7 @@ func (s *Store) pluginSourcesFromPackage(ctx context.Context, id Identity, plugi
 			admitted.IncludeTools = pkg.Connector.tools(server, AgentPurpose)
 		}
 		if connection != nil {
+			admitted.ConnectionAccount = connection.AccountLabel
 			admitted.ConnectionDigest = connection.Digest
 			admitted.ConnectionRevision = connection.Revision
 			if _, managed := s.managedConnector(admitted); !managed {

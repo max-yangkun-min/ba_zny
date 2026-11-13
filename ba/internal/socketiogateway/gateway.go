@@ -33,6 +33,7 @@ const lease = 30 * time.Second
 var Events = []string{"chat:send", "chat:stop", "chat:compact", "chat:model", "chat:append", "chat:queue:list", "chat:queue:request", "chat:queue:update", "chat:queue:reorder", "chat:queue:cancel", "chat:queue:deliver", "chat:queue:resume", "session:subscribe", "session:subscribe_batch", "session:unsubscribe", "gis.event.analysis.request", "asr:start", "asr:audio", "asr:stop", "room:subscribe", "room:unsubscribe", "room:heartbeat", "agent-board:project:subscribe", "agent-board:project:unsubscribe"}
 
 type Identity struct {
+	TrustedOwner  bool            `json:"-"`
 	SocketID      string          `json:"-"`
 	UserID        string          `json:"user_id"`
 	Username      string          `json:"username"`

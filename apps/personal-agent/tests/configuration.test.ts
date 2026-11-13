@@ -1,3 +1,4 @@
+import { offlineActionOrigins } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -48,7 +49,7 @@ test('旧会话完整升级且并发、同版本与重启不重复提交，绑�
   const s = setup();
   try {
     const message = s.store.insertMessage('alice', 'assistant', '保留消息', []);
-    const engine = new Engine(s.store, s.config);
+    const engine = new Engine(s.store, s.config); offlineActionOrigins(engine);
     engine.wake = () => {};
     const task = engine.delegation.delegate('alice', { title: '保留任务', instruction: '执行' });
     const file = await s.store.saveFile('alice', 'keep.txt', 'text/plain', Buffer.from('keep'), s.store.main('alice').id);
@@ -106,7 +107,7 @@ test('BA 提交成功但回执丢失后查询确认，不重复上传、升级�
 test('worker 追加复用会话：空闲升级失败时保留输入，运行中的追加直接 steer', async () => {
   const s = setup();
   try {
-    const engine = new Engine(s.store, s.config); engine.wake = () => {};
+    const engine = new Engine(s.store, s.config); offlineActionOrigins(engine); engine.wake = () => {};
     const task = engine.delegation.delegate('alice', { title: 'worker', instruction: '首轮' });
     const worker = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', task.id)!;
     s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'worker-ba', worker.id);
@@ -182,7 +183,7 @@ test('规则通过方案指令稳定身份同步，未变不重复发布，改�
 for (const [kind, diagnostic] of [['solution', 'Solution 技能快照已损坏，secret'], ['runtime', '运行技能不可用：目标运行目录为符号链接，secret']]) {
 test(`已识别的 ${kind} 错误停止方案重试，手动恢复沿用原 prepared request 仅发送一次`, async () => {
   const s = setup();
-  const engine = new Engine(s.store, s.config); engine.wake = () => {};
+  const engine = new Engine(s.store, s.config); offlineActionOrigins(engine); engine.wake = () => {};
   try {
     engine.blade.client = () => s.client;
     const update = s.client.sessions.updateSessionConfiguration;
@@ -220,7 +221,7 @@ test(`已识别的 ${kind} 错误停止方案重试，手动恢复沿用原 prep
 
 test('仅主助手启用原生提问，执行任务和内部会话保持无人值守配置', async () => {
   const s = setup();
-  const engine = new Engine(s.store, s.config);
+  const engine = new Engine(s.store, s.config); offlineActionOrigins(engine);
   engine.wake = () => {};
   try {
     const task = engine.delegation.delegate('alice', { title: '后台执行', instruction: '完成汇报材料' });

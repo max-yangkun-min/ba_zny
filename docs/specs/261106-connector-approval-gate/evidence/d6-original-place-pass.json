@@ -1,0 +1,178 @@
+{
+  "verdict": "PASS - test4 D6 original-place allow send without approval",
+  "user_report": "User reported test4 passed and observed the group reply; operator verified read-only persisted records.",
+  "image_source": "1e74e57a02c18c2f620cd6a18ab9453d2051342f",
+  "last_remote_read_at": "2026-11-12T08:20:45.679017+00:00",
+  "incoming": {
+    "event": {
+      "id": 220,
+      "delivery_id": "delivery_3e481e4c608fdb90caebb0af9c9fb254_224_forward",
+      "message_id": "om_x100b606352ea1ca0cd170033baa5a16",
+      "status": "routed",
+      "created_at": "2026-11-12T07:59:02.976Z",
+      "content": "@_user_1 在群里回一句：收到，测试 D6"
+    },
+    "decisions": [
+      {
+        "command_id": "05ef0424-0559-455f-982b-6474ef1db6e2",
+        "created_at": "2026-11-12T07:59:07.891Z"
+      }
+    ],
+    "runs": [
+      {
+        "id": "05ef0424-0559-455f-982b-6474ef1db6e2",
+        "status": "sent",
+        "created_at": "2026-11-12T07:59:07.932Z",
+        "request_id": "6b3744ca-124d-4a9a-b335-af8cb99285a2",
+        "execution_id": "ex_14b8f48e957d",
+        "run_status": "completed"
+      }
+    ]
+  },
+  "sw_event_hook": 224,
+  "task": {
+    "id": "1d875772-ced0-4007-923b-574e84612eae",
+    "title": "回复赵学智D6测试飞书群消息",
+    "status": "succeeded",
+    "created_at": "2026-11-12T08:14:54.829Z"
+  },
+  "worker": {
+    "id": "01191cd6-1d08-4f91-82c7-5864331380ba",
+    "status": "sent",
+    "created_at": "2026-11-12T08:14:54.834Z",
+    "request_id": "d86d4e6e-8d34-4070-9a9b-d9232843cfa8",
+    "execution_id": "ex_46daf783bdb4",
+    "run_status": "completed",
+    "ba_id": "2026-1112-0814-acjaf50f",
+    "task_id": "1d875772-ced0-4007-923b-574e84612eae"
+  },
+  "source_after_execution": {
+    "bound": true,
+    "places": [
+      {
+        "connector": "feishu",
+        "connection": "feishu-72f1a3ae10b1c3db576c42e50d1438ce",
+        "app": "cli_aa61d8e689f8dbf1",
+        "conversation": "oc_8ca0f00496f77122a031ec698ae3cdba",
+        "message": "om_x100b606352ea1ca0cd170033baa5a16",
+        "sender": "ou_e233cca45373ea38bdd4b8b74782ff0b",
+        "conversation_type": "group",
+        "conversation_name": "飞书连接器测试",
+        "sender_name": "赵学智"
+      }
+    ],
+    "private": false,
+    "unresolved": false,
+    "ids": [
+      "01191cd6-1d08-4f91-82c7-5864331380ba",
+      "05ef0424-0559-455f-982b-6474ef1db6e2"
+    ]
+  },
+  "source_boundary": "Post-terminal authoritative task-chain resolution, not an approval freeze (no approval was created).",
+  "rule": {
+    "connector_id": "connector.builtin.feishu",
+    "group_id": "feishu:im:send",
+    "value": "allow"
+  },
+  "frozen_worker_context": {
+    "log_seq": 19,
+    "contribution_name": "connector-catalog",
+    "selected_rule": "<rule id=\"feishu:im:send\" value=\"allow\">"
+  },
+  "BA_approvals": [],
+  "PA_approval_cards": [],
+  "tool": {
+    "name": "im_messages_create",
+    "request_id": "feishu-d6-reply-001",
+    "target": {
+      "receive_id_type": "chat_id",
+      "receive_id": "oc_8ca0f00496f77122a031ec698ae3cdba"
+    },
+    "code_mode_inner_calls": 1,
+    "persistent_tool_result_log_seq": 39,
+    "provider_result": {
+      "operation": "im_messages_create",
+      "operation_id": "operation-11cabaf87be6a02995b70fc198c94c73",
+      "record_status": "stored",
+      "result": {
+        "code": 0,
+        "data": {
+          "body": {
+            "content": "{\"text\":\"收到，测试 D6 😄✅\"}"
+          },
+          "chat_id": "oc_8ca0f00496f77122a031ec698ae3cdba",
+          "create_time": "1794471372943",
+          "deleted": false,
+          "message_id": "om_x100b6063120008a4ce371c67dd4543a",
+          "msg_type": "text",
+          "sender": {
+            "id": "cli_aa61d8e689f8dbf1",
+            "id_type": "app_id",
+            "sender_type": "app",
+            "tenant_key": "176e899b2b56d75e"
+          },
+          "update_time": "1794471372943",
+          "updated": false
+        },
+        "msg": "success"
+      },
+      "status": "succeeded"
+    }
+  },
+  "once": {
+    "last_remote_read_at": "2026-11-12T08:20:45.679017+00:00",
+    "exact_D6_operation_count": 1,
+    "operations": [
+      {
+        "id": "operation-11cabaf87be6a02995b70fc198c94c73",
+        "message_id": "om_x100b6063120008a4ce371c67dd4543a",
+        "text": "收到，测试 D6 😄✅",
+        "status": "succeeded"
+      }
+    ],
+    "note": "Filter decoded message body, not hex IDs matched by SQLite LIKE."
+  },
+  "outbound_messages": [
+    {
+      "account_id": "feishu-bot:d7228ecadb9b072b18d21a4ce26e1073",
+      "message_id": "om_x100b6063120008a4ce371c67dd4543a",
+      "chat_id": "oc_8ca0f00496f77122a031ec698ae3cdba",
+      "sender_id": "ou_1c0e72fe86be26230d7c1d7127197b7f",
+      "direction": "outbound",
+      "content": "收到，测试 D6 😄✅",
+      "message_type": "text",
+      "created_at_ms": 1794471372943
+    }
+  ],
+  "counts": {
+    "exact_successful_operation": 1,
+    "outbound_D6_messages": 1,
+    "BA_approvals": 0,
+    "PA_cards": 0
+  },
+  "worker_terminal": {
+    "status": "completed",
+    "at": "2026-11-12T08:16:23.508132434Z"
+  },
+  "limits": [
+    "No packet capture or provider HTTP-attempt counter; once proof is one decoded-body matched persisted operation and one matching actual outbound message, plus user group receipt report.",
+    "Main publication of the worker receipt was not separately verified in this check; no claim of all I1-I5 passing.",
+    "Long-history fitting issue #4446 is not fixed or accepted by this functional pass."
+  ],
+  "scope": {
+    "operator_reads_only": true,
+    "operator_approval_decisions": 0,
+    "operator_external_sends": 0,
+    "rule_changes": false,
+    "container_or_VM_changes": false,
+    "further_78_access": "stopped for user VM expansion"
+  },
+  "commands": [
+    "ssh kvm01 sudo -n python3 - < /private/tmp/approval-d6-pa.py",
+    "ssh kvm01 sudo -n python3 - < /private/tmp/approval-d6-worker-history.py",
+    "ssh kvm01 sudo -n python3 - < /private/tmp/approval-d6-worker-source.py",
+    "ssh kvm01 sudo -n python3 - < /private/tmp/approval-d6-final-ba.py",
+    "ssh kvm01 docker exec -i superwork-superwork-1 python3 - < /private/tmp/approval-d6-sw-send.py",
+    "ssh kvm01 docker exec -i superwork-superwork-1 python3 - < /private/tmp/approval-d6-exact-operation.py"
+  ]
+}

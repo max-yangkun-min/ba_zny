@@ -1,3 +1,4 @@
+import { offlineActionOrigins } from './support.js';
 import { toolSource } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,7 +20,7 @@ function setup() {
   const config = testConfig({ dataDir: directory });
   const store = new Store(directory, config);
   store.saveUser({ id: 'alice', name: 'Alice', avatar: null }, 'test-token');
-  const engine = new Engine(store, config);
+  const engine = new Engine(store, config); offlineActionOrigins(engine);
   engine.wake = () => {};
   engine.modelSettings.sendOptions = async () => ({ model: 'test-model' });
   engine.blade.ensureConfiguration = async () => true;

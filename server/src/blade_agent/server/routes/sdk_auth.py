@@ -18,13 +18,15 @@ from blade_auth_client.cookie.policy import clear_refresh_cookie, write_session_
 from pydantic import BaseModel, Field
 
 from blade_agent.server.auth import AuthenticatedUser, resolve_display_name
-from blade_agent.server.auth_setup import authenticate_request, get_auth
+from blade_agent.server.auth_setup import authenticate_request, get_auth, credential_purpose
 from blade_agent.server.deps import (
     ensure_user_pat_async,
     get_user_model_pat,
     get_sdk_authorization_store,
     get_user_db,
 )
+from blade_agent.server.purpose_credentials import seal
+from blade_agent.server.service_auth import _load_or_create_key
 from blade_agent.server.sdk_authorization import (
     AUTHORIZATION_CODE_KIND,
     ANDROID_CONFIRMATION_KIND,
@@ -186,6 +188,19 @@ def _verifier_challenge(verifier: str | None) -> str:
         .decode()
         .rstrip("=")
     )
+
+
+def _credential_purpose(
+    request: Request,
+    auth: AuthenticatedUser,
+    android_app: str | None,
+    desktop_app: str | None,
+) -> str:
+    purpose = credential_purpose(request, auth, interactive="owner")
+    # Only BA native sessions retain interactive proof. SDK/PA grants stay backend.
+    if purpose == "owner" and android_app != "ba" and desktop_app != "ba":
+        return "backend"
+    return purpose
 
 
 async def _sdk_token_for(auth: AuthenticatedUser) -> str:
@@ -469,7 +484,7 @@ async def authorize_sdk(
 
     confirmation_token = await asyncio.to_thread(
         lambda: get_sdk_authorization_store().create(
-            kind=_grant_kind(android_app, desktop_app, confirmation=True),
+            kind=_credential_purpose(request, auth_or_redirect, android_app, desktop_app) + ":" + _grant_kind(android_app, desktop_app, confirmation=True),
             user_id=auth_or_redirect.user_id,
             client_origin=normalized_origin,
             state=binding,
@@ -521,7 +536,7 @@ async def confirm_sdk_authorization(request: Request) -> Response:
     confirmation = await asyncio.to_thread(
         lambda: get_sdk_authorization_store().consume(
             confirmation_token,
-            kind=_grant_kind(android_app, desktop_app, confirmation=True),
+            kind=_credential_purpose(request, auth, android_app, desktop_app) + ":" + _grant_kind(android_app, desktop_app, confirmation=True),
             client_origin=client_origin,
             state=binding,
             user_id=auth.user_id,
@@ -565,7 +580,7 @@ async def confirm_sdk_authorization(request: Request) -> Response:
         )
     code = await asyncio.to_thread(
         lambda: get_sdk_authorization_store().create(
-            kind=_grant_kind(android_app, desktop_app),
+            kind=_credential_purpose(request, auth, android_app, desktop_app) + ":" + _grant_kind(android_app, desktop_app),
             user_id=auth.user_id,
             client_origin=client_origin,
             state=binding,
@@ -587,6 +602,12 @@ async def confirm_sdk_authorization(request: Request) -> Response:
 
 @router.post("/token", response_model=SdkTokenResponse)
 def exchange_sdk_token(request: Request, body: SdkTokenRequest) -> SdkTokenResponse:
+    return _exchange_sdk_token(request, body)
+
+
+def _exchange_sdk_token(
+    request: Request, body: SdkTokenRequest, *, native: bool = False,
+) -> SdkTokenResponse:
     client_origin = _normalize_client_origin(body.client_origin)
     request_origin = request.headers.get("origin")
     if request_origin is None:
@@ -604,12 +625,15 @@ def exchange_sdk_token(request: Request, body: SdkTokenRequest) -> SdkTokenRespo
     binding = _authorization_binding(
         state_value, body.android_app, challenge, body.desktop_app, body.callback_uri
     )
-    consumed = get_sdk_authorization_store().consume(
-        body.code,
-        kind=_grant_kind(body.android_app, body.desktop_app),
-        client_origin=client_origin,
-        state=binding,
-    )
+    consumed = None
+    purposes = ("owner", "backend", "runtime") if native else ("backend", "runtime")
+    for purpose in purposes:
+        consumed = get_sdk_authorization_store().consume(
+            body.code, kind=purpose + ":" + _grant_kind(body.android_app, body.desktop_app),
+            client_origin=client_origin, state=binding,
+        )
+        if consumed is not None:
+            break
     if consumed is None:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, "invalid_or_expired_authorization"
@@ -625,7 +649,7 @@ def exchange_sdk_token(request: Request, body: SdkTokenRequest) -> SdkTokenRespo
         )
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "pat_unavailable")
     return SdkTokenResponse(
-        access_token=token,
+        access_token=seal(_load_or_create_key(), purpose, token),
         user=SdkAuthorizedUser(
             id=user.id,
             username=user.username,
@@ -664,7 +688,7 @@ def _establish_native_session(request: Request, body: SdkTokenRequest) -> Respon
         or request.headers.get("origin") != server_origin
     ):
         raise HTTPException(403, "native_session_origin_mismatch")
-    grant = exchange_sdk_token(request, body)
+    grant = _exchange_sdk_token(request, body, native=True)
     response = JSONResponse({"ok": True})
     response.headers["Cache-Control"] = "no-store"
     write_session_cookie(

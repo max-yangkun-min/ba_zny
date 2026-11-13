@@ -224,6 +224,10 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 		if err != nil || len(entries) != 1 || entries[0].ID != "plugin:"+name+"/erp" || entries[0].Entities {
 			t.Fatal("connected context", entries, err)
 		}
+		rawEntry, _ := json.Marshal(entries[0])
+		if !strings.Contains(string(rawEntry), `"rules":`) || !strings.Contains(string(rawEntry), `"value":"allow"`) {
+			t.Fatalf("connected Context omitted current allow settings: %s", rawEntry)
+		}
 		before := connections
 		catalog, err := dispatcher.SearchCatalog(ctx, sessionmcp.Identity{UserID: "alice", SessionID: session})
 		if err != nil || len(catalog) != 1 || len(catalog[0].Tools) != 3 || connections != before {

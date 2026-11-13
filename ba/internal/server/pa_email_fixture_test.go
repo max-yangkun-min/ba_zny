@@ -107,6 +107,7 @@ func configurePAEmail(t *testing.T, ctx context.Context, db *sql.DB, root string
 	}))
 	t.Cleanup(provider.Close)
 	service := &pluginconfig.EmailService{Store: config, Endpoint: provider.URL, HTTP: provider.Client()}
+	dispatcher.NativeActions = map[string]map[string]sessionmcp.NativeAction{pluginconfig.FallbackEmailName: {"send_email": fallbackEmailAction(service, fallbackEmailAttachmentReader(&WorkspaceFileHandlers{Resolver: workspace.NewResolver(root)}))}}
 
 	// The existing application connector remains available; native mail owns no
 	// sandbox transport or credentials. The fixture file reader is local only.

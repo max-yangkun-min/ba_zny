@@ -1,3 +1,4 @@
+import { offlineActionOrigins } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -18,7 +19,7 @@ function setup() {
   for (const id of ['alice', 'bob']) store.saveUser({ id, name: id, avatar: null }, 'token');
   const main = store.main('alice');
   store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'ba-main', main.id);
-  const engine = new Engine(store, config); engine.wake = () => {};
+  const engine = new Engine(store, config); offlineActionOrigins(engine); engine.wake = () => {};
   function input(text: string, kind: 'user' | 'result' = 'user') {
     const messageId = store.insertMessage('alice', 'user', text, []);
     const commandId = store.command('alice', main.id, kind, { content: text, messageId });

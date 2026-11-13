@@ -1,3 +1,4 @@
+import { offlineActionOrigins } from './support.js';
 import { inputModContext } from '../server/mod-store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -60,7 +61,7 @@ function setup() {
   const sources = new Map<string, ReturnType<typeof fakeSession> & { sourceRequestId: string }>();
   const open = () => {
     store = new Store(directory, config);
-    engine = new Engine(store, config);
+    engine = new Engine(store, config); offlineActionOrigins(engine);
     engine.wake = () => {};
     engine.prepareMain = () => {};
     engine.modelSettings.sendOptions = async () => ({ model: 'test-model' });
@@ -750,6 +751,23 @@ test('压缩期间已 ACK 但未消费的用户输入，恢复原生等待后仍
  }finally{s.close();}
 });
 
+
+test('native answer retains the exact question-producing command instead of unrelated history', async () => {
+ const s=setup();try {
+  const source=await s.source('main','alice','origin-question');
+  const questionCommand=s.store.get<{command_id:string}>('SELECT command_id FROM activity_runs WHERE conversation_id=? AND request_id=?',source.conversation.id,source.sourceRequestId)!.command_id;
+  s.engine.blade.executionOrigins=async(_owner,sessionId,executionId)=>{
+   assert.equal(sessionId,source.conversation.ba_id);assert.equal(executionId,'source-run');
+   return s.store.origins.snapshots('alice',questionCommand);
+  };
+  const unrelated=s.store.command('alice',source.conversation.id,'instruction',{content:'unrelated background'});
+  s.store.run("UPDATE commands SET status='sent' WHERE id=?",unrelated);
+  await s.caller().answerQuestion({messageId:s.cards()[0].id,answer:confirm});
+  const answer=s.commands()[0];
+  assert.equal(JSON.parse(answer.payload).questionCommandId,questionCommand);
+  assert.deepEqual(s.store.origins.triggers('alice',answer.id),s.store.origins.triggers('alice',questionCommand));
+ }finally{s.close()}
+});
 
 test('独立助理的原生提问在重启后回到原会话，答案不重采名字且不进入主时间线', async () => {
   const s=setup();

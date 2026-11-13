@@ -3,7 +3,41 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 48 个公开声明。
+共 53 个公开声明。
+
+## `ActionApprovalCard` (function)
+
+```ts
+ActionApprovalCard: ({ item, busy, onDecide }: ActionApprovalCardProps) => JSX.Element
+```
+
+## `ActionApprovalCardProps` (interface)
+
+```ts
+busy: boolean
+item: ActionApproval
+onDecide: (approve: boolean) => Promise<unknown>
+```
+
+## `ActionApprovals` (function)
+
+```ts
+ActionApprovals: ({ client, sessionId, decide }: ActionApprovalsProps) => JSX.Element | null
+```
+
+## `ActionApprovalsProps` (interface)
+
+```ts
+client: BladeClient
+decide: ((approval: ActionApproval, approve: boolean) => Promise<unknown>) | undefined
+sessionId: string | undefined
+```
+
+## `approvalDecisionMessage` (function)
+
+```ts
+approvalDecisionMessage: (state: ActionApproval["state"], approve: boolean) => string
+```
 
 ## `AskUserQuestionData` (interface)
 

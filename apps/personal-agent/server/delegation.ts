@@ -33,7 +33,9 @@ export class NaiveDelegation implements DelegationPort {
   }
   private inputContext(owner: string): ContextAttachment[] {
     const { original } = this.sourceCommand(owner);
-    return [...(original ? [{ id: 'pa:user-request', label: '本次用户原话（业务依据，执行范围以当前委派为准）', content: original.content, data: { messageId: original.id } }] : []), ...this.store.inputContexts(owner).filter(c => c.id === DEVICE_CONTEXT_ID || c.id.startsWith('schedule:')), ...[inputModContext(this.store.inputContexts(owner))].filter((c): c is ContextAttachment => !!c)];
+    const commandId = this.store.ledger.source.getStore()?.commandId;
+    const external = commandId ? this.store.origins.context(owner, commandId) : [];
+    return [...external, ...(original ? [{ id: 'pa:user-request', label: '本次用户原话（业务依据，执行范围以当前委派为准）', content: original.content, data: { messageId: original.id } }] : []), ...this.store.inputContexts(owner).filter(c => c.id === DEVICE_CONTEXT_ID || c.id.startsWith('schedule:')), ...[inputModContext(this.store.inputContexts(owner))].filter((c): c is ContextAttachment => !!c)];
   }
   delegate(owner: string, input: { title: string; instruction: string; requesterConversationId?: string; attachments?: string[]; contextAttachments?: ContextAttachment[] }) {
     this.requireFiles(owner, input.attachments ?? []);
@@ -46,7 +48,7 @@ export class NaiveDelegation implements DelegationPort {
     const conversation = this.store.createConversation(owner, input.title, taskId);
     const source = this.inputContext(owner);
     const time = this.inputTime(owner);
-    const contextAttachments = [...(input.contextAttachments ?? []).filter(c => c.id !== 'pa:user-request' && c.id !== INPUT_TIME_CONTEXT_ID && c.id !== DEVICE_CONTEXT_ID && (c.id !== MOD_CONTEXT_ID || !source.some(s => s.id === MOD_CONTEXT_ID))), ...source];
+    const contextAttachments = [...(input.contextAttachments ?? []).filter(c => c.id !== 'pa:original-external-material' && c.id !== 'pa:user-request' && c.id !== INPUT_TIME_CONTEXT_ID && c.id !== DEVICE_CONTEXT_ID && (c.id !== MOD_CONTEXT_ID || !source.some(s => s.id === MOD_CONTEXT_ID))), ...source];
     this.store.command(owner, conversation.id, 'instruction', { content: input.instruction, attachments: input.attachments ?? [], ...time, ...(contextAttachments.length ? { contextAttachments } : {}) });
     this.store.debug(owner, conversation.id, 'delegated', { taskId, instruction: input.instruction });
     this.store.event(owner); this.wake(); return this.get(owner, taskId)!;

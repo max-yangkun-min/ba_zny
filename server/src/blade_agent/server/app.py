@@ -1017,7 +1017,7 @@ def create_app(
                 "username": auth_user.username,
                 "display_name": display_name,
                 "avatar_url": auth_user.avatar_url,
-                "token": auth_user.token or None,
+                "token": getattr(request.state, "blade_auth_wire_token", None),
                 "auth_type": "casdoor",
                 "is_admin": is_admin,
             }

@@ -1,3 +1,4 @@
+import { offlineActionOrigins } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -12,7 +13,7 @@ function setup() {
   const config = testConfig({ dataDir: dir });
   const store = new Store(dir, config);
   store.saveUser({ id: 'alice', name: 'Alice', avatar: null }, 'token');
-  const engine = new Engine(store, config); engine.wake = () => {};
+  const engine = new Engine(store, config); offlineActionOrigins(engine); engine.wake = () => {};
   engine.attention.save('alice', { quietStart: '00:00', quietEnd: '00:00' });
   return { dir, config, store, engine, close() { engine.close(); store.close(); rmSync(dir, { recursive: true, force: true }); } };
 }

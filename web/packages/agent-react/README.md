@@ -537,6 +537,11 @@ PA 等只需要授权界面的宿主可从 `@blade-hq/agent-react/connectors` �
 
 连接器宿主可通过 `ConnectorDetailOptions.name` 提供连接器名。飞书待开通权限提醒按连接器名、连接身份与权限集合摘要记忆展开状态；缺失权限归零时清理该连接器的旧记录；直接组合 `ConnectorDetail` 时可用 `noticeStorageKey` 指定本地记忆键。localStorage 不可用时保留内存内交互。
 
+
+### 外部操作确认卡
+
+`ActionApprovals`（`ActionApprovalsProps`）从 SDK 加载持久记录，`ActionApprovalCard`（`ActionApprovalCardProps`）可由宿主放进自己的持久时间线，冲突刷新提示由 `approvalDecisionMessage` 统一生成。三类宿主复用同一卡片；来源中有群名或人名时仅展示名称，缺少名称时展示业务化收件对象，不暴露内部 ID。名称不改变冻结参数，也不参与原处回复权限判断。
+
 ### 平台能力展示
 
 `useCapabilities(client)` 消费共享 SDK 的能力快照，在有效期届满时刷新，失败不保留过期的 allow。返回 `null` 或 `status: "unknown"` 时表示暂时无法确认，known 且缺少对应 key 才表示未开通。内置 Web 的平台浏览器入口使用同一 hook；外部宿主可据此提供自己的入口，实际调用仍由资源服务鉴权。

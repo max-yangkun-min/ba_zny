@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 211 个公开声明。
+共 217 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -36,6 +36,49 @@ operations: number
 source: "personal" | "builtin"
 ```
 
+## `ActionApproval` (interface)
+
+```ts
+actor: string
+call: { owner: string; session: string; request: string; execution: string; tool_call: string; inner_call?: string; adapter: string; source: string; tool: string; arguments: Record<string, unknown>; connection_stamp: string; preview: { title: string; account: string; to?: string[]; to_labels?: string[]; cc?: string[]; bcc?: string[]; subject?: string; body?: string; details?: Record<string, unknown>; }; origin: { ids: string[]; bound: boolean; external: boolean; unresolved?: boolean; private: boolean; materials: string[]; places: ActionPlace[]; }; }
+created_at: number
+digest: string
+dispatch_id: string
+error: string | undefined
+expires_at: number
+id: string
+owner: string
+remote_started: boolean
+result: unknown
+revision: number
+state: "pending" | "approved" | "executing" | "succeeded" | "failed" | "uncertain" | "rejected" | "expired" | "cancelled"
+updated_at: number
+```
+
+## `ActionOrigin` (interface)
+
+```ts
+id: string
+kind: "owner" | "external"
+material: string | undefined
+places: ActionPlace[] | undefined
+```
+
+## `ActionPlace` (interface)
+
+```ts
+app: string | undefined
+connection: string
+connector: string
+conversation: string
+conversation_name: string | undefined
+conversation_type: "p2p" | "group" | "unknown" | undefined
+message: string | undefined
+sender: string | undefined
+sender_name: string | undefined
+thread: string | undefined
+```
+
 ## `ActiveCompactionState` (interface)
 
 ```ts
@@ -46,7 +89,7 @@ compaction_id: string
 failure_reason: string | null | undefined
 fallback_applied: boolean | null | undefined
 saved_ratio: number | null | undefined
-status: "streaming" | "completed" | "paused" | "failed" | "interrupted"
+status: "failed" | "streaming" | "completed" | "paused" | "interrupted"
 summary_full: string | null | undefined
 summary_preview: string | null | undefined
 tokens_after: number | null | undefined
@@ -59,7 +102,7 @@ turn_id: string
 
 ```ts
 description: string
-status: "running" | "done" | "error" | "cancelled" | "awaiting_answer"
+status: "cancelled" | "running" | "done" | "error" | "awaiting_answer"
 toolCallId: string
 workflowRunId: string | undefined
 ```
@@ -162,6 +205,24 @@ runtime: "python" | "executable"
 source: string | Blob | URL
 ```
 
+## `ApprovalDecision` (interface)
+
+```ts
+approve: boolean
+decision_request_id: string
+expected_revision: number
+payload_digest: string
+```
+
+## `ApprovalsResource` (class)
+
+```ts
+cancelExecution: (session: string, execution: string) => Promise<{ ok: boolean; }>
+decide: (id: string, decision: ApprovalDecision) => Promise<ActionApproval>
+get: (id: string) => Promise<ActionApproval>
+list: (sessionId?: string) => Promise<ActionApproval[]>
+```
+
 ## `AskUserAnswerData` (interface)
 
 ```ts
@@ -250,6 +311,8 @@ userMessage: MountRenderer<{ message: ChatMessage; }> | undefined
 ## `BladeClient` (class)
 
 ```ts
+actionOrigins: ActionOriginsResource
+approvals: ApprovalsResource
 auth: AuthResource
 blob: (method: HttpMethod, path: string) => Promise<Blob>
 buildAuthedUrl: (path: string) => string
@@ -465,7 +528,7 @@ reasoning: string | undefined
 refs: MessageRef[] | undefined
 render_id: string | undefined
 role: "error" | "user" | "assistant" | "tool"
-status: "streaming" | "completed" | "paused" | "failed" | "interrupted" | undefined
+status: "failed" | "streaming" | "completed" | "paused" | "interrupted" | undefined
 timestamp: string | undefined
 tool_calls: ToolCallInfo[] | undefined
 topic_asset_refs: TopicAssetRef[] | undefined
@@ -556,7 +619,7 @@ label: string | undefined
 operations: ConnectorCapability[] | undefined
 permission_template: { id: string; name: string; source: string; } | undefined
 permissions: ConnectorPermission[] | undefined
-phase: "user" | "disconnected" | "authorization_required" | "connected" | "app" | "app_ready" | "permissions" | "expired" | "ready"
+phase: "expired" | "user" | "disconnected" | "authorization_required" | "connected" | "app" | "app_ready" | "permissions" | "ready"
 provider: "feishu" | "qq-mail" | "netease-mail" | undefined
 push_identity: { platform: "feishu" | "email"; connection_id: string; app_id?: string; } | undefined
 reference_scope: { connection_id: string; app_id?: string; } | undefined
@@ -884,7 +947,7 @@ itemId: string | undefined
 message: string | undefined
 queueStatus: string | undefined
 requestId: string
-status: "unknown" | "accepted" | "not_found" | "rejected"
+status: "rejected" | "unknown" | "accepted" | "not_found"
 ```
 
 ## `ExchangeCodeParams` (interface)
@@ -956,7 +1019,7 @@ label: string | undefined
 operations: ConnectorCapability[] | undefined
 permission_template: { id: string; name: string; source: string; } | undefined
 permissions: ConnectorPermission[] | undefined
-phase: "user" | "disconnected" | "authorization_required" | "connected" | "app" | "app_ready" | "permissions" | "expired" | "ready"
+phase: "expired" | "user" | "disconnected" | "authorization_required" | "connected" | "app" | "app_ready" | "permissions" | "ready"
 provider: "feishu"
 purpose: "bot"
 push_identity: { platform: "feishu" | "email"; connection_id: string; app_id?: string; } | undefined
@@ -1069,7 +1132,7 @@ operation_id: string
 record_reason: string | undefined
 record_status: "failed" | "stored" | "unavailable" | undefined
 result: FeishuBotPlatformResult<T> | undefined
-status: "succeeded" | "unknown" | "rejected" | "retryable_rejected"
+status: "succeeded" | "rejected" | "unknown" | "retryable_rejected"
 ```
 
 ## `FeishuBotReceiptQuery` (type)
@@ -1650,7 +1713,7 @@ providers: { name: string; authorize_url: string; }[]
 ```ts
 annotations: { idempotentHint?: boolean; } | undefined
 description: string | undefined
-handler: (arguments_: Record<string, unknown>, context: { sessionId: string; signal: AbortSignal; executionId?: string; requestId?: string; toolCallId?: string; }) => Promise<ProviderToolResult>
+handler: (arguments_: Record<string, unknown>, context: { sessionId: string; signal: AbortSignal; executionId?: string; requestId?: string; toolCallId?: string; innerCallId?: string; }) => Promise<ProviderToolResult>
 inputSchema: Record<string, unknown>
 name: string
 outputSchema: Record<string, unknown> | undefined
@@ -1693,6 +1756,12 @@ conflict: boolean
 message: string | null
 ok: boolean
 snapshot: SessionQueueSnapshot | null
+```
+
+## `reconcileApprovals` (function)
+
+```ts
+reconcileApprovals: (api: Pick<ApprovalsResource, "list" | "get">, watched: readonly ActionApproval[], sessionId?: string) => Promise<ActionApproval[]>
 ```
 
 ## `ReplaySnapshot` (interface)
@@ -1898,7 +1967,7 @@ shared: boolean | undefined
 solution: Solution | null | undefined
 solution_id: string | null | undefined
 solution_ref: PublishedSolutionRef | null | undefined
-status: "completed" | "failed" | "interrupted" | "running" | "created" | "waiting_for_input"
+status: "failed" | "completed" | "interrupted" | "running" | "created" | "waiting_for_input"
 updated_at: string
 viewer_role: "owner" | "viewer" | undefined
 workspace_path: string | null | undefined
@@ -1968,7 +2037,7 @@ error: string | undefined
 kind: "run_end"
 output: string | undefined
 run_id: string
-status: "completed" | "failed" | "interrupted" | "waiting_for_input"
+status: "failed" | "completed" | "interrupted" | "waiting_for_input"
 structured_result: T | undefined
 ```
 
@@ -2084,12 +2153,12 @@ isStreaming: boolean
 lastRun: { runId: string; status: string; result: unknown; } | null
 loadingOlder: boolean
 messages: ChatMessage[]
-mode: "planning" | "executing" | null
+mode: "executing" | "planning" | null
 nextBefore: string | null
 queue: SessionQueueSnapshot
 replay: ReplaySnapshot | null
 sessionId: string
-status: "completed" | "failed" | "interrupted" | "running" | "created" | "waiting_for_input" | null
+status: "failed" | "completed" | "interrupted" | "running" | "created" | "waiting_for_input" | null
 timelineRevision: number
 turns: TurnProjection[]
 viewerRole: "owner" | "viewer" | null
@@ -2107,7 +2176,7 @@ SessionStatus = type(
 ## `SessionTurnsPage` (interface)
 
 ```ts
-currentMode: "planning" | "executing"
+currentMode: "executing" | "planning"
 logCursor: { afterLogSeq: number; epoch: number; } | undefined
 nextBefore: string | null
 turns: TurnProjection[]
@@ -2204,7 +2273,7 @@ id: string
 name: string
 pending_question_ref: PendingQuestionRef | null | undefined
 result: unknown
-status: "done" | "error" | "cancelled" | "awaiting_answer" | "pending" | undefined
+status: "pending" | "cancelled" | "done" | "error" | "awaiting_answer" | undefined
 workflow_steps: WorkflowStepInfo[] | null | undefined
 ```
 
@@ -2342,7 +2411,7 @@ export type WorkflowRunEntry =
 ```ts
 entries: WorkflowRunEntry[]
 name: string
-status: "running" | "done" | "error" | "cancelled"
+status: "cancelled" | "running" | "done" | "error"
 toolCallId: string
 ```
 

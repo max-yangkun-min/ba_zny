@@ -225,7 +225,8 @@ func TestRootPreviewSyncFailureCompensatesAcquisition(t *testing.T) {
 
 func TestRootPreviewOccupiedPortAndUnauthenticatedAccess(t *testing.T) {
 	manager, f, port := rootPreviewFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("unauthorized app request") })
-	busy, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	// Match the production wildcard listener on both IPv4 and IPv6 hosts.
+	busy, err := net.Listen("tcp", ":"+strconv.Itoa(port))
 	if err != nil {
 		t.Fatal(err)
 	}

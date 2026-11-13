@@ -1,3 +1,4 @@
+import { offlineActionOrigins } from './support.js';
 import { inputModContext } from '../server/mod-store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,7 +17,7 @@ import { testConfig } from './support.js';
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'pa-windows-'));
   const config = testConfig({ dataDir: dir });
-  const store = new Store(dir, config); const engine = new Engine(store, config); engine.wake = () => {};
+  const store = new Store(dir, config); const engine = new Engine(store, config); offlineActionOrigins(engine); engine.wake = () => {};
   for (const id of ['alice', 'bob']) store.saveUser({ id, name: id, avatar: null }, 'token');
   const caller = (owner = 'alice') => createRouter(engine).createCaller({ owner, engine });
   return { store, engine, caller, dir, config, close() { engine.close(); store.close(); rmSync(dir, { recursive: true, force: true }); } };

@@ -389,7 +389,11 @@ def _make_session_api_key_resolver(engine: Engine):
             user_id = AnonymousSessionStore(engine._workspace / ".sessions.db").creator(anonymous_id)
             if not user_id:
                 return None
-        return _get_or_refresh_token(user_id, store=_api_key_store, bearer_token=None)
+        from .purpose_credentials import seal
+        from .service_auth import _load_or_create_key
+
+        token = _get_or_refresh_token(user_id, store=_api_key_store, bearer_token=None)
+        return seal(_load_or_create_key(), "runtime", token) if token else None
 
     return resolve
 
@@ -1174,6 +1178,11 @@ def compose_blade_cli_env(
 
     anonymous_id = anonymous_session_id(user_id)
     token = session_token(anonymous_id) if anonymous_id else _get_or_refresh_token(user_id, store=store, bearer_token=bearer_token)
+    if token and not anonymous_id:
+        from .purpose_credentials import seal
+        from .service_auth import _load_or_create_key
+
+        token = seal(_load_or_create_key(), "runtime", token)
     if token:
         env["BLADE_API_TOKEN"] = token
     else:
@@ -1401,6 +1410,11 @@ def get_registry_pat_for_user(
     永久复用已过期或被轮换的本地记录，也避免定期创建新远端凭据；同步间隔内和
     没有 bearer 的后台路径复用最近一次有效 PAT。
     """
+    if bearer_token and bearer_token.startswith("ba-purpose-v1."):
+        from .purpose_credentials import open_credential
+        from .service_auth import _load_or_create_key
+
+        _, bearer_token = open_credential(_load_or_create_key(), bearer_token)
     store = _api_key_store
     with _pat_sync_lock(user_id):
         synced = _pat_synced_tokens.get(user_id)

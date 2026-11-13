@@ -240,3 +240,24 @@ describe("登录状态确认", () => {
   })
 
 })
+
+describe("连接凭证保留服务端用途", () => {
+  it.each([
+    ["普通登录 cookie", "web-session-opaque", true],
+    ["安卓登录", "ba-purpose-v1.owner.android", true],
+    ["桌面登录", "ba-purpose-v1.owner.desktop", true],
+    ["扩展登录", "ba-purpose-v1.owner.extension", false],
+    ["SDK", "ba-purpose-v1.backend.sdk", false],
+    ["历史 PAT", "sk-blade-v3-pat", false],
+  ])("%s 的 /me 凭证原样交给 Socket.IO", async (_label, wire, cookie) => {
+    window.history.replaceState(null, "", "/")
+    useAuthStore.setState({ token: cookie ? null : wire, socketAuthToken: null, user: null, loggingOut: false })
+    getMeApi.mockResolvedValue({ token: wire, id: "native-user", username: "native-user", avatar_url: null })
+    if (cookie) await useAuthStore.getState().hydrateFromCookie()
+    else await useAuthStore.getState().checkAuth()
+    const auth = useAuthStore.getState()
+    // Same selection used by bootstrap's AgentSocket socketToken callback.
+    expect(auth.token ?? auth.socketAuthToken).toBe(wire)
+    if (cookie) expect(auth.token).toBeNull()
+  })
+})

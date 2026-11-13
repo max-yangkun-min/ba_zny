@@ -140,6 +140,10 @@ export type { LlmResource, ChatCompletionRequest, ChatCompletion } from "./resou
 export type { FileOpenerInstance } from "./resources/sessions"
 export type { PluginFileOpener } from "./resources/plugins"
 
+export type { ActionOrigin, ActionPlace } from "./resources/action-origins"
+
+export { ApprovalsResource, reconcileApprovals } from "./resources/approvals"
+export type { ActionApproval, ApprovalDecision } from "./resources/approvals"
 export { ProfileResource, PacksResource } from "./resources/profile"
 export { PackRecordsResource } from "./resources/pack-records"
 export type { PackRecord, PackRecordQuery } from "./resources/pack-records"

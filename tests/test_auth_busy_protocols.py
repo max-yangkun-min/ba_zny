@@ -4,10 +4,9 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from blade_agent.server import api_key_middleware, deps
+from blade_agent.server import api_key_middleware
 from blade_agent.server.app import create_app
 from blade_agent.server.auth_setup import AuthRefreshBusy
-from blade_auth_client import CasdoorClaims
 from blade_auth_client.errors import InvalidTokenError
 
 
@@ -27,13 +26,10 @@ def test_resolver_http_keeps_overload_distinct_from_invalid_credentials(
     protocol_app, monkeypatch, entry, busy
 ):
     calls = 0
-    user = deps.get_user_db().ensure_casdoor_user("protocol-user", "protocol-user")
 
     async def verify(token):
         nonlocal calls
         calls += 1
-        if entry == "extension" and calls == 1:
-            return user, CasdoorClaims(sub=user.id)
         if busy:
             raise AuthRefreshBusy()
         raise InvalidTokenError("invalid fixture token")
@@ -51,7 +47,7 @@ def test_resolver_http_keeps_overload_distinct_from_invalid_credentials(
                 "/api/auth/extension/session-token",
                 headers={**headers, "Authorization": "Bearer sk-blade-v3-fixture"},
             )
-    assert calls == (2 if entry == "extension" else 1)
+    assert calls == 1
     assert response.status_code == (429 if busy else 401)
     if busy:
         assert response.headers["retry-after"] == "1"

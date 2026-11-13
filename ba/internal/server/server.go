@@ -34,6 +34,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/config"
 	"github.com/blade-hq/blade-agent/ba/internal/db"
 	"github.com/blade-hq/blade-agent/ba/internal/diag"
+	"github.com/blade-hq/blade-agent/ba/internal/host/actiongate"
 	"github.com/blade-hq/blade-agent/ba/internal/host/agentboard"
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/feishu"
@@ -111,6 +112,10 @@ const (
 )
 
 var routes = []route{
+	{path: approvalCancelPath, methods: []string{http.MethodPost}},
+	{path: approvalsPath, methods: []string{http.MethodGet}},
+	{path: approvalPath, methods: []string{http.MethodGet}},
+	{path: approvalPath + "/decision", methods: []string{http.MethodPost}},
 	{path: profilePath, methods: []string{http.MethodGet}},
 	{path: packsPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: packsPath + "/layout", methods: []string{http.MethodPost}},
@@ -152,6 +157,7 @@ var routes = []route{
 	{path: feishuBotFilesPath, methods: []string{http.MethodPost}},
 	{path: feishuBotFilePath, methods: []string{http.MethodGet}},
 	{path: connectorItemPath, methods: []string{http.MethodPatch, http.MethodDelete}},
+	{path: actionBindingsPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: connectorRulesPath, methods: []string{http.MethodGet, http.MethodPut}},
 	{path: connectorGuidePath, methods: []string{http.MethodGet}},
 	{path: connectorConnectionPath, methods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
@@ -781,6 +787,10 @@ func Run(args []string) error {
 	if strings.HasPrefix(configuration.DatabaseURL, "postgres") {
 		driver = sessions.PostgreSQL
 	}
+	serviceKey, err := serviceauth.LoadOrCreate(configuration.Workspace)
+	if err != nil {
+		return fmt.Errorf("runner service key: %w", err)
+	}
 	var oauthEndpoint string
 	var oauthConfig bladeauth.Config
 	var consoleAuth consoleIdentity
@@ -807,14 +817,7 @@ func Run(args []string) error {
 		}
 
 		consoleAuth = chain.consoleIdentity
-		socketAuth = func(ctx context.Context, request *http.Request) (socketiogateway.Identity, error) {
-			id, credential, claims, err := chain.resolveVerified(ctx, request, false)
-			if err != nil {
-				return socketiogateway.Identity{}, err
-			}
-			identity := identityFromClaims(claims)
-			return socketiogateway.Identity{UserID: id, Username: identity.Username, Name: claims.Name, Token: credential.Token}, nil
-		}
+		socketAuth = chain.socketIdentity
 		oauthEndpoint = oauth.OAuth.InternalEndpoint
 		oauthConfig = oauth
 	}
@@ -850,6 +853,13 @@ func Run(args []string) error {
 			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			credential := auth.SelectCredential(r, oauthConfig.Cookie.CookieName(), false)
+			if strings.HasPrefix(credential.Token, serviceauth.PurposePrefix) {
+				scoped, e := serviceauth.OpenCredential(serviceKey, credential.Token, time.Now())
+				if e != nil {
+					return "", e
+				}
+				credential.Token = scoped.Token
+			}
 			profile, err := organizationClient.Me(ctx, credential.Token)
 			if err != nil {
 				return "", err
@@ -858,10 +868,6 @@ func Run(args []string) error {
 		}
 	}
 
-	serviceKey, err := serviceauth.LoadOrCreate(configuration.Workspace)
-	if err != nil {
-		return fmt.Errorf("runner service key: %w", err)
-	}
 	redisURL := os.Getenv("BLADE_RUNNER_REDIS_URL")
 	if redisURL == "" {
 		return errors.New("BLADE_RUNNER_REDIS_URL is required")
@@ -916,6 +922,14 @@ func Run(args []string) error {
 		}
 		return emailRead(ctx, id, path)
 	}, builtinKnowledgeConnector(runnerQuery, appToolConnector(appTools, hostGateway.connector(pluginConnector(runnerQuery))))))
+	pluginDispatcher.Actions = &actiongate.Store{DB: database, Postgres: driver == sessions.PostgreSQL, CipherKey: serviceKey}
+	pluginDispatcher.NativeActions = map[string]map[string]sessionmcp.NativeAction{pluginconfig.FallbackEmailName: {"send_email": fallbackEmailAction(emailService, func(ctx context.Context, id sessionmcp.Identity, path string) ([]byte, error) {
+		if emailRead == nil {
+			return nil, errors.New("文件服务尚未就绪")
+		}
+		return emailRead(ctx, id, path)
+	})}}
+
 	managedBrokers := map[string]*managedconnectors.Broker{}
 	pluginStore.ManagedConnectors = map[string]sessionmcp.ManagedConnector{}
 	swClient := managedconnectors.NewSuperWorkClient(os.Getenv("BLADE_SERVICE_SUPERWORK_URL"))
@@ -927,7 +941,16 @@ func Run(args []string) error {
 		managedBrokers[d.Name] = broker
 		pluginStore.ManagedConnectors[d.Name] = sessionmcp.ManagedConnector{Admission: managedConnectorAdmission(broker), CheckTool: broker.CheckTool, Rules: managedConnectorRules(broker)}
 	}
-	connectorHTTP := &connectorHandler{email: emailService, config: pluginConfigHTTP, store: pluginStore, dispatcher: pluginDispatcher, managed: managedBrokers, cookieName: oauthConfig.Cookie.CookieName(), resolvePAT: userPATResolver(oauthEndpoint)}
+	connectorHTTP := &connectorHandler{email: emailService, config: pluginConfigHTTP, store: pluginStore, dispatcher: pluginDispatcher, managed: managedBrokers, cookieName: oauthConfig.Cookie.CookieName(), resolvePAT: func(ctx context.Context, token, subject string) (string, error) {
+		if strings.HasPrefix(token, serviceauth.PurposePrefix) {
+			scoped, err := serviceauth.OpenCredential(serviceKey, token, time.Now())
+			if err != nil {
+				return "", err
+			}
+			token = scoped.Token
+		}
+		return userPATResolver(oauthEndpoint)(ctx, token, subject)
+	}}
 	defer pluginDispatcher.Close()
 	pluginHTTP := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Identity: consoleAuth, Notify: hostGateway.notify}
 	pluginInternal := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Notify: hostGateway.notify}
@@ -1223,6 +1246,9 @@ func Run(args []string) error {
 	backgroundHandler := &sessionBackground{versions: versionResolver, command: func(user string) runner.BackgroundCommand {
 		return backgroundBSSCommand(database, driver == sessions.PostgreSQL, user)
 	}}
+	approvalHTTP := &actionApprovalHandler{store: pluginDispatcher.Actions, identity: consoleAuth, key: serviceKey}
+	go runActionApprovals(ctx, pluginDispatcher.Actions, pluginDispatcher)
+	originHTTP := &actionOriginHandler{store: &actiongate.Store{DB: database, Postgres: driver == sessions.PostgreSQL}, identity: consoleAuth, key: serviceKey}
 	activeRoutes := cloneRoutes(routes)
 	frontendHandler := NewFrontendHandler(configuration.FrontendDist)
 	publicSharingEnabled := strings.ToLower(os.Getenv("BLADE_PUBLIC_SHARING")) == "true"
@@ -1231,6 +1257,10 @@ func Run(args []string) error {
 	}
 	for i := range activeRoutes {
 		switch activeRoutes[i].path {
+		case approvalCancelPath, approvalsPath, approvalPath + "/decision", approvalPath:
+			activeRoutes[i].handler = approvalHTTP
+		case actionBindingsPath:
+			activeRoutes[i].handler = originHTTP
 		case backgroundPath, backgroundPath + "/{task_id}", backgroundPath + "/{task_id}/stop":
 			activeRoutes[i].handler = auth.RequireOwnedSession(authClient, database, backgroundHandler)
 		case browserPath + "capability", browserPath + "health", browserPath + "tabs", browserPath + "tabs/{tab_id}", browserPath + "tabs/{tab_id}/{op}", browserPath + "manual-control/{op}":
@@ -1492,9 +1522,10 @@ func Run(args []string) error {
 		return readRunnerControlState(ctx, configuration.Workspace, readRoot, database, driver == sessions.PostgreSQL, runnerStateRequest{SessionID: sid})
 	}
 	queueBusiness := queueBusiness{
-		replay: maintenanceQuery.SessionMaintenance,
-		store:  chatqueue.Store{DB: database, Postgres: driver == sessions.PostgreSQL},
-		access: runnerStreamAccess(sessionReader), broadcast: socketGateway.EmitRoom, workspace: configuration.Workspace,
+		replay:       maintenanceQuery.SessionMaintenance,
+		backendToken: func(token string) bool { return backendToken(serviceKey, token) },
+		store:        chatqueue.Store{DB: database, Postgres: driver == sessions.PostgreSQL, OnPrepared: confirmPreparedOrigin(pluginDispatcher.Actions)},
+		access:       runnerStreamAccess(sessionReader), broadcast: socketGateway.EmitRoom, workspace: configuration.Workspace,
 		control: control, reconcile: runnerConsumer.Consume, license: socketBusinessLicense,
 		controlHistory: func(ctx context.Context, sid string, history sessions.History) (runnerControlState, error) {
 			return readRunnerControlState(ctx, configuration.Workspace, func(context.Context, string) (sessions.History, error) { return history, nil }, database, driver == sessions.PostgreSQL, runnerStateRequest{SessionID: sid})
@@ -1507,7 +1538,13 @@ func Run(args []string) error {
 			return runnerQueue.Client.Publish(ctx, "runner:queue-pending", sid).Err()
 		},
 	}
-	runtime := &chatRuntime{business: queueBusiness, queue: runnerQueue, key: serviceKey, prepare: runnerQuery.PrepareChatInput, selectModelInput: runnerQuery.SelectModel, history: readRoot}
+	runtime := &chatRuntime{cancelApprovals: func(ctx context.Context, sid, execution string) error {
+		var owner string
+		if err := database.QueryRowContext(ctx, "SELECT user_id FROM sessions WHERE id="+sqlBind(driver == sessions.PostgreSQL, 1), sid).Scan(&owner); err != nil {
+			return err
+		}
+		return pluginDispatcher.Actions.CancelExecution(ctx, owner, sid, execution)
+	}, business: queueBusiness, queue: runnerQueue, key: serviceKey, prepare: runnerQuery.PrepareChatInput, selectModelInput: runnerQuery.SelectModel, history: readRoot}
 	handlers := queueBusiness.handlers()
 	for event, handler := range runtime.handlers() {
 		handlers[event] = handler

@@ -262,6 +262,46 @@ func TestConcurrentDispatchersCannotClaimDifferentInputsForOneSession(t *testing
 	}
 }
 
+func TestPreparedAttestationSharesImmutableQueueTransaction(t *testing.T) {
+	s := queueFixture(t)
+	if _, e := s.DB.Exec("CREATE TABLE attestations(item TEXT PRIMARY KEY)"); e != nil {
+		t.Fatal(e)
+	}
+	count := 0
+	s.OnPrepared = func(ctx context.Context, w PreparedWriter, session, request, item string) error {
+		count++
+		_, e := w.ExecContext(ctx, "INSERT INTO attestations VALUES(?) ON CONFLICT DO NOTHING", item)
+		return e
+	}
+	ctx := context.Background()
+	request := "r"
+	for range 2 {
+		if _, e := s.Enqueue(ctx, "s", "original", &request, json.RawMessage(`{}`)); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if count != 2 {
+		t.Fatal("retry missing attestation", count)
+	}
+	if _, e := s.Enqueue(ctx, "s", "forged changed content", &request, json.RawMessage(`{}`)); e == nil {
+		t.Fatal("changed payload accepted")
+	}
+	if count != 2 {
+		t.Fatal("attested conflicting input")
+	}
+	s.OnPrepared = func(context.Context, PreparedWriter, string, string, string) error {
+		return errors.New("attestation failed")
+	}
+	other := "other"
+	if _, e := s.Enqueue(ctx, "s", "unbound", &other, json.RawMessage(`{}`)); e == nil {
+		t.Fatal("binding failure accepted")
+	}
+	var n int
+	if e := s.DB.QueryRow("SELECT count(*) FROM queued_chat_messages").Scan(&n); e != nil || n != 1 {
+		t.Fatal("failed binding leaked queue item", n, e)
+	}
+}
+
 func TestIdleAfterRunKeepsUnconsumedInputsBusy(t *testing.T) {
 	s := queueFixture(t)
 	ctx := context.Background()

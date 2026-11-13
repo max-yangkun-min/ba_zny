@@ -1,3 +1,4 @@
+import { offlineActionOrigins } from './support.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -15,7 +16,7 @@ function setup(context: TestContext) {
   const main = store.main('alice');
   store.run("UPDATE conversations SET ba_id='ba-main',status='completed' WHERE id=?", main.id);
   let sent = 0;
-  const engine = new Engine(store, testConfig({ dataDir: directory }));
+  const engine = new Engine(store, testConfig({ dataDir: directory })); offlineActionOrigins(engine);
   const internal = engine as unknown as {
     nextRecovery: number; inFlight: Set<Promise<unknown>>;
     process(conversation: ConversationRow): Promise<void>;

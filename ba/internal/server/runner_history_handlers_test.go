@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/actiongate"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/consumer"
 )
 
 type maintenanceQueryFunc func(context.Context, any, any) error
@@ -77,7 +80,7 @@ func TestRunnerDeleteKeepsLockThroughCallbackCancellation(t *testing.T) {
 }
 
 func TestRunnerImportAssetsAndResetUseOwnedWriter(t *testing.T) {
-	c, writes := finalizationFixture(t)
+	c, writes := importProvenanceFixture(t, false)
 	query := maintenanceQueryFunc(func(ctx context.Context, in, out any) error { return json.Unmarshal([]byte(`{}`), out) })
 	mux := http.NewServeMux()
 	RegisterRunnerHistoryHandlers(mux, writes, c, query)
@@ -197,4 +200,44 @@ func TestRunnerPurgeRechecksMissingSessionUnderHeldLock(t *testing.T) {
 	if err != nil || string(raw) != "corrupt old log" {
 		t.Fatalf("failed callback modified history: %q %v", raw, err)
 	}
+}
+
+func TestRunnerImportedHistoryDoesNotTaintNextTaskChain(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		t.Run(fmt.Sprintf("postgres=%v", pg), func(t *testing.T) {
+			c, writes := importProvenanceFixture(t, pg)
+			archive := writeHistoryImportStage(t, c.Workspace, "s1", 7)
+			mux := http.NewServeMux()
+			RegisterRunnerHistoryHandlers(mux, writes, c, nil)
+			raw, _ := json.Marshal(map[string]string{"session_id": "s1", "archive": archive})
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/internal/runner/history/import", bytes.NewReader(raw)))
+			if response.Code != 200 {
+				t.Fatalf("import: %d %s", response.Code, response.Body.String())
+			}
+			gate := actiongate.Store{DB: c.DB, Postgres: pg}
+			ctx := context.Background()
+			if err := gate.Register(ctx, "u", actiongate.Origin{ID: "next", Kind: "owner"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := gate.Bind(ctx, "u", "s1", "continue", []string{"next"}); err != nil {
+				t.Fatal(err)
+			}
+			source, err := gate.Resolve(ctx, "u", "s1", "continue")
+			if err != nil || !source.Bound || source.External || source.Private || source.Unresolved {
+				t.Fatalf("unrelated imported history tainted new task: %+v %v", source, err)
+			}
+		})
+	}
+}
+
+func importProvenanceFixture(t *testing.T, pg bool) (consumer.Consumer, runner.HistoryWrites) {
+	t.Helper()
+	c, writes := finalizationFixtureDB(t, pg)
+	for _, query := range []string{`ALTER TABLE sessions ADD COLUMN user_id TEXT`, `UPDATE sessions SET user_id='u'`, actiongate.Schema} {
+		if _, err := c.DB.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return c, writes
 }

@@ -45,9 +45,13 @@ async def test_shared_http_identity_rules(monkeypatch, source, kind):
         authenticated = await auth_setup.authenticate_request(request, allow_query_token=True)
         assert authenticated.user_id == "ba-user"
         assert authenticated.token == token
+        assert request.state.blade_auth_token == token
+        assert request.state.blade_auth_source == source
     else:
         with pytest.raises(HTTPException) as error:
             await auth_setup.authenticate_request(request, allow_query_token=True)
+        assert not getattr(request.state, "blade_auth_token", None)
+        assert not getattr(request.state, "credential_purpose", None)
         assert error.value.status_code == (503 if kind == "busy" else 401)
         headers = {k.lower(): v for k, v in (error.value.headers or {}).items()}
         assert ("set-cookie" in headers) == (source == "cookie" and kind != "busy")
@@ -252,6 +256,7 @@ async def test_pat_me_and_sdk_serializer_use_display_name(tmp_path, monkeypatch,
     from blade_agent.server import app as app_module
 
     (tmp_path / "skills").mkdir()
+    (tmp_path / "workspace").mkdir()
     app = app_module.create_app(workspace=tmp_path / "workspace")
     user_db = deps.get_user_db()
     username = "fs_on_example" if stored_name or claim_name else "plain-user"

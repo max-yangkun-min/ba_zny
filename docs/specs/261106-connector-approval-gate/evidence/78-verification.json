@@ -1,0 +1,79 @@
+{
+  "checked_at": "2026-11-09T04:09:10.152650+00:00",
+  "ba": {
+    "head": "b82c16f0d933",
+    "integrity": "ok",
+    "counts": {
+      "action_origins": 0,
+      "input_origin_bindings": 0,
+      "connector_approvals": 0,
+      "action_approval_events": 0
+    }
+  },
+  "pa": {
+    "columns": [
+      "id",
+      "owner",
+      "expires",
+      "actor",
+      "source_verified"
+    ],
+    "counts": {
+      "action_approval_projection": 0,
+      "command_origins": 0,
+      "email_deliveries": 0
+    },
+    "activeLogins": [
+      {
+        "source_verified": 0,
+        "n": 6
+      }
+    ],
+    "auth": {
+      "status": "checked_existing_credential",
+      "credentialClass": "legacy",
+      "results": [
+        {
+          "method": "GET",
+          "path": "/api/action-approvals",
+          "status": 200,
+          "records": 0
+        },
+        {
+          "method": "POST",
+          "path": "/api/action-approvals/00000000-0000-0000-0000-000000000000/decision",
+          "status": 403,
+          "body": {
+            "detail": "只能由所有者本人登录后决定；沙盒凭证不能批准"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/action-origins",
+          "status": 403,
+          "body": {
+            "detail": "请由个人助手本人登录后提交；沙盒凭证不能登记本人来源"
+          }
+        }
+      ],
+      "connections": [
+        {
+          "name": "connector.builtin.netease-mail",
+          "phase": "connected",
+          "enabled": true,
+          "connected": true,
+          "delivery_bound": true,
+          "subscription_state": "enabled"
+        },
+        {
+          "name": "connector.builtin.feishu",
+          "phase": "expired",
+          "enabled": true,
+          "connected": true,
+          "delivery_bound": true,
+          "subscription_state": "enabled"
+        }
+      ]
+    }
+  }
+}

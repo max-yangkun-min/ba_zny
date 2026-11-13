@@ -1,0 +1,83 @@
+{
+  "at": "2026-11-11T10:17:18.265147+00:00",
+  "netease": {
+    "id": "approval-290125492c1321e8a98442a53bfc689f7df4cc9d0937dcfb605250ac951e3666",
+    "state": "succeeded",
+    "revision": 4,
+    "digest": "591aa8c4b35b13eef5e14883ca448f477c09b778dc637e3e4a6cafe6803b070d",
+    "dispatch_id": "dispatch-69cdaf46b3528401272816a1eb0f441f",
+    "remote_started": true
+  },
+  "frozen_request_matches_sw_hash": true,
+  "sw_request_hash": "fc927884b79ed7cc6a9592eefbcde8c6ab8874b1f5db9136eeba04e23c08f6ef",
+  "operation_id": "mail-op-9ef2fce19932273f0a3373cbec94daef",
+  "operation_count": 1,
+  "provider_outcome": "success/submitted; SMTP accepted, no separate recipient inbox check",
+  "decisions": [
+    {
+      "owner": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+      "message_id": "a4afa293-e83d-46e5-92fa-3de45db542ed",
+      "approval_id": "approval-290125492c1321e8a98442a53bfc689f7df4cc9d0937dcfb605250ac951e3666",
+      "revision": 1,
+      "digest": "591aa8c4b35b13eef5e14883ca448f477c09b778dc637e3e4a6cafe6803b070d",
+      "approve": 1,
+      "created_at": "2026-11-11T10:16:04.085Z",
+      "delivery": "sent"
+    },
+    {
+      "owner": "002d44ea-8d21-4c45-8e38-9e91823c4a3a",
+      "message_id": "4a2985f7-1dcf-4d81-8a97-6e6281639157",
+      "approval_id": "approval-290125492c1321e8a98442a53bfc689f7df4cc9d0937dcfb605250ac951e3666",
+      "revision": 1,
+      "digest": "591aa8c4b35b13eef5e14883ca448f477c09b778dc637e3e4a6cafe6803b070d",
+      "approve": 1,
+      "created_at": "2026-11-11T10:16:05.252Z",
+      "delivery": "pending"
+    }
+  ],
+  "ba_decision_http": [
+    {
+      "timestamp": 1794392164.151,
+      "status": 200,
+      "duration_ms": 17.064,
+      "request_id": "1fcf77724c573bef23fd7e98d6f6f846",
+      "user_id": "002d44ea-8d21-4c45-8e38-9e91823c4a3a"
+    },
+    {
+      "timestamp": 1794392165.312,
+      "status": 409,
+      "duration_ms": 15.874,
+      "request_id": "d766b31ebd64cef510972494fb1ad8e4",
+      "user_id": "002d44ea-8d21-4c45-8e38-9e91823c4a3a"
+    }
+  ],
+  "pa_decision_http": [
+    {
+      "time": 1794392164499,
+      "reqId": "req-3j4",
+      "res": {
+        "statusCode": 200
+      },
+      "responseTime": 417.43642800021917
+    },
+    {
+      "time": 1794392165317,
+      "reqId": "req-3j7",
+      "res": {
+        "statusCode": 500
+      },
+      "responseTime": 65.47265499923378
+    }
+  ],
+  "feishu": {
+    "id": "approval-ea38bd7c8a19c2e986571166b646102f78a4dff4eabb33aad4f6e6cc0aaaa399",
+    "state": "rejected",
+    "revision": 2,
+    "remote_started": false,
+    "matching_operation_count": 0
+  },
+  "root_cause": "Two distinct client submissions for rev1, 1.17 seconds apart. First PA200/BA200, second PA500/BA409. PA generic catch labels all errors as owner failures and retains error after authoritative success. No mutation retry link configured. Cannot distinguish physical repeat click from another client submission solely from HTTP logs.",
+  "no_actor_failure": true,
+  "no_reboot_during_decisions": "BA last start10:09:37Z; decisions10:16:04/05Z, both quick responses. Earlier restart_count6 does not prove a restart during these requests.",
+  "fix_scope": "PR4341 PA card UX plus shared card feedback; implementation local only, no78changes during tests4/5"
+}
