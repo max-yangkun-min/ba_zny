@@ -313,7 +313,10 @@
               }
             }
           ],
-          "_entry_id": "old-user"
+          "_entry_id": "old-user",
+          "_image_part_indices": [
+            1
+          ]
         },
         {
           "role": "assistant",
@@ -614,7 +617,10 @@
               "text": "[已作废 · whatif 重跑] decision"
             }
           ],
-          "_entry_id": "old-parts"
+          "_entry_id": "old-parts",
+          "_image_part_indices": [
+            0
+          ]
         },
         {
           "role": "assistant",
@@ -1170,7 +1176,10 @@
               "text": "这张图里写的什么"
             }
           ],
-          "_entry_id": "u-multimodal"
+          "_entry_id": "u-multimodal",
+          "_image_part_indices": [
+            1
+          ]
         },
         {
           "role": "assistant",
