@@ -1148,6 +1148,235 @@ async def test_board_owner_waits_for_terminal_before_cleanup_or_event(tmp_path, 
 
 
 @pytest.mark.asyncio
+async def test_settlement_waits_while_the_executor_still_holds_the_lease(
+    tmp_path, monkeypatch,
+):
+    """An observation error must not settle a run that is still writing.
+
+    The board run row going terminal frees the task for another generation, so
+    settling while the runner owns the session would let two executors write the
+    same session at once.
+    """
+    owned = _owned_board(tmp_path, monkeypatch)
+    ticket = _register_waiter(owned.runner, owned.run)
+
+    async def still_running(**_kwargs) -> bool:
+        return True
+
+    monkeypatch.setattr(task_run_routes, "executor_still_running", still_running)
+    result = await task_run_routes._settle_run(
+        owned.run, AgentBoardTaskRunState.FAILED,
+        description="智能体任务执行失败", error="observation failed", ticket=ticket,
+    )
+    assert result is False
+    assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.RUNNING
+    owned.engine.stop_all_background_tasks.assert_not_awaited()
+    with owned.runner.db.connect() as conn:
+        state = conn.execute(
+            sa.text("SELECT state FROM session_run_waiters WHERE owner=:owner"),
+            {"owner": f"board:{owned.run.id}"},
+        ).scalar_one()
+    # The waiter stays as it is: nothing was settled, so nothing was released.
+    assert state == "waiting"
+
+
+@pytest.mark.asyncio
+async def test_blocked_settlement_waits_out_a_long_run(tmp_path, monkeypatch):
+    """A long execution must not exhaust the wait.
+
+    The lease TTL says how long a dead runner can look alive; it says nothing
+    about how long a live run may take. An agent run outlasting any fixed retry
+    budget would otherwise be abandoned unsettled, leaving its waiter in
+    ``waiting`` so recovery defers it too.
+    """
+    owned = _owned_board(tmp_path, monkeypatch)
+    ticket = _register_waiter(owned.runner, owned.run)
+    checks = 0
+    # Kept busy for far longer than the old 40-try budget (61 seconds of wall
+    # clock) before the executor lets go.
+    busy_checks = 400
+
+    async def still_running(**_kwargs) -> bool:
+        nonlocal checks
+        checks += 1
+        return checks <= busy_checks
+
+    monkeypatch.setattr(task_run_routes, "executor_still_running", still_running)
+    monkeypatch.setattr(task_run_routes, "_SETTLEMENT_CHECK_INTERVAL", 0)
+    result = await task_run_routes._settle_run(
+        owned.run, AgentBoardTaskRunState.FAILED,
+        description="智能体任务执行失败", error="observation failed", ticket=ticket,
+    )
+    assert result is False
+    for _ in range(200_000):
+        if owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.FAILED:
+            break
+        await asyncio.sleep(0)
+    assert checks > busy_checks
+    assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.FAILED
+
+
+@pytest.mark.asyncio
+async def test_ticket_is_recovered_from_the_waiter_when_omitted(tmp_path, monkeypatch):
+    """A caller without a ticket must not skip the executor check.
+
+    ``stop_task_run`` settles again after cancelling its observer, without a
+    ticket. Synthesising an empty run id there would bypass the check and mark the
+    task stopped while the original runner is still writing the session.
+    """
+    owned = _owned_board(tmp_path, monkeypatch)
+    _register_waiter(owned.runner, owned.run)
+    seen: list[str] = []
+
+    async def still_running(*, run_id, **_kwargs) -> bool:
+        seen.append(run_id)
+        return True
+
+    monkeypatch.setattr(task_run_routes, "executor_still_running", still_running)
+    result = await task_run_routes._settle_run(
+        owned.run, AgentBoardTaskRunState.STOPPED, description="智能体任务已停止",
+    )
+    assert result is False
+    # The run id came from the waiter, not from an empty synthesised ticket.
+    assert seen == ["owned-run"]
+
+
+@pytest.mark.asyncio
+async def test_failed_attempt_stays_pending_and_keeps_the_dispatcher_alive(
+    tmp_path, monkeypatch,
+):
+    """One failing attempt must not end the whole checker.
+
+    The runs behind it in the loop have no other checker — their own callers
+    already returned — so a raised exception would strand all of them.
+    """
+    owned = _owned_board(tmp_path, monkeypatch)
+    ticket = _register_waiter(owned.runner, owned.run)
+    attempts = 0
+    orig = task_run_routes._settle_run
+
+    async def flaky(*args, **kwargs):
+        nonlocal attempts
+        if ticket.run_id and attempts == 0:
+            attempts += 1
+            raise RuntimeError("database unavailable")
+        return await orig(*args, **kwargs)
+
+    async def never_running(**_kwargs) -> bool:
+        return False
+
+    monkeypatch.setattr(task_run_routes, "_settle_run", flaky)
+    monkeypatch.setattr(task_run_routes, "executor_still_running", never_running)
+    monkeypatch.setattr(task_run_routes, "_SETTLEMENT_CHECK_INTERVAL", 0)
+    task_run_routes._schedule_settle_retry(
+        owned.run, AgentBoardTaskRunState.FAILED, description="失败", error="",
+        ticket=ticket, execution_json=None, after_settle=None,
+    )
+    for _ in range(200_000):
+        if owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.FAILED:
+            break
+        await asyncio.sleep(0)
+    assert attempts == 1
+    assert task_run_routes._PENDING_SETTLEMENTS == {}
+    assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.FAILED
+
+
+@pytest.mark.asyncio
+async def test_cleanup_is_retried_after_a_committed_settlement(tmp_path, monkeypatch):
+    """A settlement that commits but whose cleanup raises must not be dropped.
+
+    ``_settle_run`` returns False for that case as well, so without re-driving the
+    cleanup from the settled row, ``cleaned_at``, the event and the workspace
+    teardown would wait for a restart — or never happen once a newer generation
+    owns the task.
+    """
+    owned = _owned_board(tmp_path, monkeypatch)
+    ticket = _register_waiter(owned.runner, owned.run)
+    cleanups: list[int] = []
+
+    async def failing_settle(*_args, **_kwargs):
+        # The row is already terminal when this returns False.
+        with owned.runner.db.begin() as conn:
+            conn.execute(sa.text(
+                "UPDATE agent_board_task_run SET state='failed' WHERE id=:id"
+            ), {"id": owned.run.id})
+        return False
+
+    def clean(run_id: int, **_kwargs):
+        async def _do() -> None:
+            cleanups.append(run_id)
+
+        return _do
+
+    monkeypatch.setattr(task_run_routes, "_settle_run", failing_settle)
+    monkeypatch.setattr(task_run_routes, "board_run_after_settle", clean)
+
+    async def never_running(**_kwargs) -> bool:
+        return False
+
+    monkeypatch.setattr(task_run_routes, "executor_still_running", never_running)
+    monkeypatch.setattr(task_run_routes, "_SETTLEMENT_CHECK_INTERVAL", 0)
+    task_run_routes._schedule_settle_retry(
+        owned.run, AgentBoardTaskRunState.FAILED, description="失败", error="",
+        ticket=ticket, execution_json=None, after_settle=None,
+    )
+    for _ in range(200_000):
+        if cleanups:
+            break
+        await asyncio.sleep(0)
+    # The cleanup ran even though the settlement did not report success.
+    assert cleanups == [owned.run.id]
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_pending_settlement_is_not_overwritten(
+    tmp_path, monkeypatch,
+):
+    """A user stop that arrives mid-iteration must keep its own state.
+
+    ``_schedule_settle_retry`` replaces the entry, so a dispatcher that captured
+    the old object must not pop or settle it: the stale FAILED would win over the
+    stop the user asked for.
+    """
+    owned = _owned_board(tmp_path, monkeypatch)
+    ticket = _register_waiter(owned.runner, owned.run)
+    settled: list[AgentBoardTaskRunState] = []
+    calls = 0
+
+    async def still_running(**_kwargs) -> bool:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # The user stops the task while this iteration is in its await: the
+            # dispatcher has already read `pending`, and the replacement lands now.
+            task_run_routes._schedule_settle_retry(
+                owned.run, AgentBoardTaskRunState.STOPPED, description="已停止",
+                error="", ticket=ticket, execution_json=None, after_settle=None,
+            )
+        # Executor gone, so the snapshot would settle on this tick if not
+        # superseded by the stop above.
+        return False
+
+    async def record(_pending):
+        settled.append(_pending.state)
+
+    monkeypatch.setattr(task_run_routes, "executor_still_running", still_running)
+    monkeypatch.setattr(task_run_routes, "_settle_and_clean", record)
+    monkeypatch.setattr(task_run_routes, "_SETTLEMENT_CHECK_INTERVAL", 0)
+    task_run_routes._schedule_settle_retry(
+        owned.run, AgentBoardTaskRunState.FAILED, description="失败", error="",
+        ticket=ticket, execution_json=None, after_settle=None,
+    )
+    for _ in range(200_000):
+        if settled:
+            break
+        await asyncio.sleep(0)
+    task_run_routes._PENDING_SETTLEMENTS.clear()
+    # Only the user's stop settles; the stale FAILED was superseded, not applied.
+    assert settled == [AgentBoardTaskRunState.STOPPED]
+
+
+@pytest.mark.asyncio
 async def test_settlement_releases_the_runner_waiter(tmp_path, monkeypatch):
     """A settled board run must not leave its waiter behind.
 
@@ -1196,6 +1425,32 @@ async def test_board_startup_defers_registered_waiter_despite_completed_projecti
     assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.RUNNING
     assert owned.manager.tasks == {}
     owned.engine.stop_all_background_tasks.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_board_startup_settles_a_waiter_whose_executor_let_go(tmp_path, monkeypatch):
+    """A settlement pending on a lease must survive a worker restart.
+
+    The pending set is process-local, so a worker that exits while waiting leaves
+    the run open with its waiter still ``waiting`` — and recovery defers exactly
+    those. Without this, the run stays non-terminal until the whole service
+    restarts, blocking the task from running again.
+    """
+    owned = _owned_board(tmp_path, monkeypatch)
+    _register_waiter(owned.runner, owned.run)
+
+    async def no_executor(**_kwargs) -> bool:
+        return False
+
+    # RunnerLifecycle.prepare() flips every waiting row before startup recovery.
+    with owned.runner.db.begin() as conn:
+        conn.execute(sa.text("UPDATE session_run_waiters SET state='interrupted'"))
+    monkeypatch.setattr(task_run_routes, "executor_still_running", no_executor)
+    monkeypatch.setattr(task_run_routes, "_runner_redis_or_none", lambda: object())
+    result = await task_run_routes.recover_task_runs()
+    assert result["deferred"] == 0
+    assert result["reconciled"] == 1
+    assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.FAILED
 
 
 @pytest.mark.asyncio

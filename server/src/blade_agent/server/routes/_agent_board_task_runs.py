@@ -13,6 +13,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from typing import Any
 
 
 from blade_agent.host._async_io import run_async_cancellation_safe
@@ -54,6 +55,8 @@ from ._agent_board_bootstrap import resolve_bootstrap_model
 from ._agent_board_messages import build_headless_message
 from ._agent_board_notify import notify_origin_session
 from ._agent_board_projection import emit_board_task_changed
+from ._board_run_lease import executor_still_running
+
 from ._agent_board_recovery import (
     TaskRunRecoveryAction,
     TaskRunRecoveryFacts,
@@ -532,11 +535,36 @@ async def _settle_run(
 
     A crash between the update and the cleanup leaves a terminal row with
     ``cleaned_at`` still NULL; ``_cleanup_settled_task_runs`` finds it there.
+
+    Before writing, the run must no longer have a live executor: the caller may
+    be reaching here with an observation error while the runner is still writing,
+    and turning the row terminal would free the task for a second generation
+    against a session that is still in use. See ``_board_run_lease``.
     """
     import sqlalchemy as sa
     from blade_agent.host.db_models import AgentBoardTaskRun as RunRow
 
-    ticket = ticket or RunTicket(run.session_id or "", "")
+    ticket = ticket if ticket is not None and ticket.run_id else (
+        await _waiter_ticket(run) or RunTicket(run.session_id or "", "")
+    )
+    if ticket.run_id and await executor_still_running(
+        redis=_runner_redis_or_none(),
+        database=get_engine().runner.db,
+        session_id=ticket.session_id,
+        run_id=ticket.run_id,
+    ):
+        # Still executing: leave the row open and come back once the runner has
+        # let go of the session. Nobody else will — the caller that saw the
+        # observation error drops the result and the waiter is released only by
+        # a settlement — so this has to schedule its own retry.
+        logger.info(
+            "[agent-board] keep run open, executor still running: run=%d", run.id,
+        )
+        _schedule_settle_retry(
+            run, state, description=description, error=error, ticket=ticket,
+            execution_json=execution_json, after_settle=after_settle,
+        )
+        return False
     settled_runs: list[AgentBoardTaskRun] = []
     database = get_engine().runner.db
 
@@ -560,6 +588,143 @@ async def _settle_run(
         run.id, ticket=ticket, after_settle=after_settle,
     )()
     return True
+
+
+async def _settle_and_clean(pending: "_PendingSettlement") -> None:
+    """Settle a pending run and make sure its cleanup ran too.
+
+    ``_settle_run`` returns False both when another caller already settled the
+    row and when a settlement committed but its cleanup raised. Only the second
+    needs work here, and it is the one nobody else can do: the cleanup is where
+    ``cleaned_at``, the event and the workspace teardown are written. So after a
+    settlement, drive the cleanup again from the settled row; ``complete()`` is
+    idempotent and skips whatever already finished.
+    """
+    settled = await _settle_run(
+        pending.run, pending.state, description=pending.description,
+        error=pending.error, ticket=pending.ticket,
+        execution_json=pending.execution_json,
+        after_settle=pending.after_settle,
+    )
+    if settled:
+        return
+    run = await asyncio.to_thread(get_agent_board_store().get_task_run, pending.run.id)
+    if run is None or not run.state.is_terminal:
+        # Someone else's cleanup will handle it, or it was never ours to settle.
+        return
+    await board_run_after_settle(
+        run.id, ticket=pending.ticket, after_settle=pending.after_settle,
+    )()
+
+
+class _PendingSettlement:
+    """A settlement that must run once the executor lets go of the session.
+
+    The lease TTL bounds how long a *dead* runner can look alive; it says nothing
+    about how long a live run may take, and agent runs routinely outlast it. So
+    this is not a retry budget: the settlement stays pending for as long as the
+    executor holds the lease. It is dropped only when this process exits, which
+    is safe because a restart finds the run from its waiter again.
+    """
+
+    __slots__ = (
+        "run", "state", "description", "error", "ticket",
+        "execution_json", "after_settle",
+    )
+
+    def __init__(
+        self, run: AgentBoardTaskRun, state: AgentBoardTaskRunState, *,
+        description: str, error: str, ticket: RunTicket,
+        execution_json: str | None,
+        after_settle: Callable[[], Awaitable[None]] | None,
+    ) -> None:
+        self.run = run
+        self.state = state
+        self.description = description
+        self.error = error
+        self.ticket = ticket
+        self.execution_json = execution_json
+        self.after_settle = after_settle
+
+
+# One entry per run waiting on its executor, keyed by run id so a repeated
+# observation for the same run cannot queue a second settlement.
+_PENDING_SETTLEMENTS: dict[int, _PendingSettlement] = {}
+_SETTLEMENT_CHECK_INTERVAL = 2.0
+_SETTLEMENT_DISPATCHER: asyncio.Task | None = None
+
+
+def _schedule_settle_retry(
+    run: AgentBoardTaskRun, state: AgentBoardTaskRunState, *, description: str,
+    error: str, ticket: RunTicket, execution_json: str | None,
+    after_settle: Callable[[], Awaitable[None]] | None,
+) -> None:
+    """Keep this run's settlement pending until its executor releases it."""
+    global _SETTLEMENT_DISPATCHER
+
+    _PENDING_SETTLEMENTS[run.id] = _PendingSettlement(
+        run, state, description=description, error=error, ticket=ticket,
+        execution_json=execution_json, after_settle=after_settle,
+    )
+    if _SETTLEMENT_DISPATCHER is not None and not _SETTLEMENT_DISPATCHER.done():
+        return
+    with suppress(RuntimeError):
+        _SETTLEMENT_DISPATCHER = asyncio.get_running_loop().create_task(
+            _dispatch_pending_settlements()
+        )
+
+
+async def _dispatch_pending_settlements() -> None:
+    """Settle each pending run as soon as its executor stops owning the session.
+
+    A single long-lived checker rather than one task per run: the pending set is
+    bounded by concurrency, and one loop makes "which runs still wait" the only
+    state to reason about.
+    """
+    while _PENDING_SETTLEMENTS:
+        await asyncio.sleep(_SETTLEMENT_CHECK_INTERVAL)
+        for run_id, pending in list(_PENDING_SETTLEMENTS.items()):
+
+            if await executor_still_running(
+                redis=_runner_redis_or_none(),
+                database=get_engine().runner.db,
+                session_id=pending.ticket.session_id,
+                run_id=pending.ticket.run_id,
+            ):
+                continue
+            # The check above awaited, so a newer observation for this run may
+            # have replaced the entry meanwhile — a user stop replacing an
+            # observation error is the common case, and its state must win.
+            if _PENDING_SETTLEMENTS.get(run_id) is not pending:
+                continue
+            _PENDING_SETTLEMENTS.pop(run_id)
+            try:
+                await _settle_and_clean(pending)
+            except Exception:
+                # One failed attempt must not end the dispatcher: the runs behind
+                # it in this loop have no other checker left, because their own
+                # callers already returned. Put this one back and retry next tick,
+                # unless a newer observation has already taken its place.
+                logger.warning(
+                    "[agent-board] settlement attempt failed, will retry: run=%d",
+                    run_id, exc_info=True,
+                )
+                _PENDING_SETTLEMENTS.setdefault(run_id, pending)
+
+
+
+def _runner_redis_or_none() -> Any:
+    """The runner Redis connection, or None when this deployment has none.
+
+    Optional on purpose: without the runner queue there are no leases, and a
+    settlement must fall back to the recorded terminal instead of failing.
+    """
+    from .. import deps
+
+    try:
+        return deps.get_runner_redis()
+    except Exception:
+        return None
 
 
 # Sessions whose teardown this process is currently running. Purely a local
@@ -838,8 +1003,12 @@ async def _waiter_ticket(run: AgentBoardTaskRun) -> RunTicket | None:
     def read():
         with get_engine().runner.db.connect() as conn:
             row = conn.execute(sa.text(
+                # 'interrupted' matters as much as 'waiting': RunnerLifecycle
+                # .prepare() flips every waiting row to interrupted before
+                # startup recovery runs, so a waiter-only look at 'waiting'
+                # reports "no waiter" for exactly the runs recovery is here for.
                 "SELECT session_id,run_id FROM session_run_waiters "
-                "WHERE owner=:owner AND state='waiting'"
+                "WHERE owner=:owner AND state IN ('waiting','interrupted')"
             ), {"owner": f"board:{run.id}"}).first()
             return RunTicket(row.session_id, row.run_id) if row is not None else None
     return await asyncio.to_thread(read)
@@ -1059,6 +1228,55 @@ def task_run_route_session(task: AgentBoardTask) -> str | None:
     return run.session_id if run is not None else None
 
 
+async def _executor_owns(run: AgentBoardTaskRun) -> bool:
+    """Whether a live runner still owns this run's session.
+
+    Recovery and the settlement waiter need the same answer, so both go through
+    here rather than each reading the lease their own way.
+    """
+    if not run.session_id:
+        return False
+    try:
+        ticket = await _waiter_ticket(run)
+    except Exception:
+        logger.warning(
+            "[agent-board] waiter lookup failed during recovery: run=%d",
+            run.id, exc_info=True,
+        )
+        return True
+    if ticket is None:
+        # Without the run id there is nothing to compare against the lease, so
+        # "no ticket" is not evidence that nobody owns the session. Defer instead
+        # of settling a run that may still be executing.
+        logger.info(
+            "[agent-board] no waiter ticket for run=%d; deferring instead of "
+            "settling it", run.id,
+        )
+        return True
+    return await executor_still_running(
+        redis=_runner_redis_or_none(),
+        database=get_engine().runner.db,
+        session_id=ticket.session_id,
+        run_id=ticket.run_id,
+    )
+
+
+async def _settle_restarted_pending(run: AgentBoardTaskRun) -> None:
+    """Settle a run whose executor let go while its settlement was pending.
+
+    Nothing observed the end — the observer was in a process that exited — so the
+    reported state is the one recovery already uses for that situation.
+    """
+    await _settle_run(
+        run,
+        (AgentBoardTaskRunState.STOPPED
+         if run.state == AgentBoardTaskRunState.STOPPING
+         else AgentBoardTaskRunState.FAILED),
+        description="服务重启，智能体任务已中断", error="服务重启，智能体任务已中断",
+        ticket=await _waiter_ticket(run),
+    )
+
+
 async def recover_task_runs() -> dict[str, int]:
     """Clean orphan worktrees, then recover only explicit nonterminal runs."""
     store = get_agent_board_store()
@@ -1085,6 +1303,19 @@ async def recover_task_runs() -> dict[str, int]:
             background is not None and not background.done()
         )
         if run.session_id and await _has_registered_waiter(run):
+            # A registered waiter normally means the executor's own goroutine
+            # owns the outcome. That owner can be gone without the row ever being
+            # settled: the settlement was waiting for the executor to release its
+            # lease, and this process restarted first. In that case the waiter
+            # must not defer the run — it is the only evidence left that the
+            # executor is gone.
+            if _runner_redis_or_none() is not None and not await _executor_owns(run):
+                await _settle_restarted_pending(run)
+                if run.state == AgentBoardTaskRunState.STOPPING:
+                    stopped += 1
+                else:
+                    reconciled += 1
+                continue
             deferred += 1
             continue
         if (run.session_id or run.state == AgentBoardTaskRunState.STARTING) and not has_local_background:
