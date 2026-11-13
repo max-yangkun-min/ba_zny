@@ -905,3 +905,87 @@ async def test_http_worker_does_not_replace_shared_startup_reconciliation_marker
         publish.assert_not_called()
     finally:
         await runtime.stop()
+
+
+def test_file_scan_skips_sessions_whose_user_home_cannot_be_resolved(
+    tmp_path: Path,
+) -> None:
+    """One unresolvable owner home must not abort the whole file scan."""
+
+    from blade_agent.host._engine_runtime import UserHomeUnavailableError
+
+    workspace = tmp_path / "state"
+    workspace.mkdir()
+    session_index = SessionIndex(workspace)
+    roots = {
+        "ok": workspace / "ok" / "workspace",
+        "orphan": workspace / "orphan" / "workspace",
+    }
+    for root in roots.values():
+        root.mkdir(parents=True)
+
+    def session_workspace(session_id: str) -> Path:
+        if session_id == "orphan":
+            raise UserHomeUnavailableError("用户身份缺少 OAuth 绑定，无法使用云电脑")
+        return roots[session_id]
+
+    search_index = SessionSearchIndex(
+        workspace,
+        session_index=session_index,
+        session_workspace=session_workspace,
+    )
+    session_index.create("ok", "标题", user_id="alice")
+    session_index.create("orphan", "标题", user_id="gone")
+
+    assert set(search_index.session_ids_with_accessible_workspaces()) == {"ok"}
+    assert search_index.rebuild_files("orphan") is False
+
+
+def test_file_scan_propagates_unexpected_workspace_errors(tmp_path: Path) -> None:
+    """Only "this host cannot resolve the home" is tolerated, nothing else."""
+
+    workspace = tmp_path / "state"
+    workspace.mkdir()
+    session_index = SessionIndex(workspace)
+
+    def session_workspace(_session_id: str) -> Path:
+        raise RuntimeError("unexpected resolver failure")
+
+    search_index = SessionSearchIndex(
+        workspace,
+        session_index=session_index,
+        session_workspace=session_workspace,
+    )
+    session_index.create("s1", "标题", user_id="alice")
+
+    with pytest.raises(RuntimeError):
+        search_index.session_ids_with_accessible_workspaces()
+
+
+def test_file_scan_treats_unstattable_workspace_as_unavailable(
+    tmp_path: Path,
+) -> None:
+    """An EACCES/EIO stat probe must not abort the whole scan either."""
+
+    from typing import cast
+
+    workspace = tmp_path / "state"
+    workspace.mkdir()
+    session_index = SessionIndex(workspace)
+
+    class UnstattablePath:
+        def is_dir(self) -> bool:
+            raise PermissionError("EACCES")
+
+        def is_symlink(self) -> bool:
+            return False
+
+    search_index = SessionSearchIndex(
+        workspace,
+        session_index=session_index,
+        session_workspace=lambda _session_id: cast(Path, UnstattablePath()),
+    )
+    session_index.create("s1", "标题", user_id="alice")
+
+    assert search_index.session_ids_with_accessible_workspaces() == []
+    assert search_index.rebuild_files("s1") is False

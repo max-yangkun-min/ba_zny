@@ -35,6 +35,23 @@ from .index import SessionIndex, SessionInfo, _escape_like_prefix
 
 logger = logging.getLogger(__name__)
 
+
+def _user_home_unavailable(exc: BaseException) -> bool:
+    """Whether the workspace probe failed because this host cannot resolve the home.
+
+    With a Blade OS deployment the session workspace is derived from the owner's
+    validated OAuth subject.  A session whose owner never bound OAuth, or no
+    longer exists, raises from the resolver instead of yielding a path.  For
+    search that is the same fact as a missing directory: this host cannot
+    reconcile the session, so one such session must not abort the whole scan.
+
+    Imported lazily: the engine runtime pulls in most of the host layer and
+    search indexing must not depend on it at import time.
+    """
+    from .._engine_runtime import UserHomeUnavailableError
+
+    return isinstance(exc, UserHomeUnavailableError)
+
 MAX_MESSAGE_CHARS = 20_000
 MAX_BODY_CHARS = 2_000_000
 MAX_FILES_PER_SESSION = 5_000
@@ -245,8 +262,8 @@ class SessionSearchIndex:
         ):
             self.delete_session(session_id)
             return False
-        root = self.session_workspace(session_id)
-        if not root.is_dir() or root.is_symlink():
+        root = self._accessible_workspace_root(session_id)
+        if root is None:
             return False
         path_iter = iter_visible_files(root)
         paths = []
@@ -491,12 +508,29 @@ class SessionSearchIndex:
             )
             db_session.commit()
 
-    def _has_accessible_workspace(self, session_id: str) -> bool:
+    def _accessible_workspace_root(self, session_id: str) -> Path | None:
+        """Return the workspace root this host can reconcile, or None.
+
+        None covers every reason this host cannot reconcile the session: the
+        path cannot be stat'ed, it is not a directory, it is a symlink, or the
+        owner's home cannot be resolved on this host.  The stat probes stay
+        inside the guard because a mounted user directory can raise ``OSError``
+        on its own (EACCES, I/O error).
+        """
         try:
             root = self.session_workspace(session_id)
-            return root.is_dir() and not root.is_symlink()
+            if not root.is_dir() or root.is_symlink():
+                return None
+            return root
         except (OSError, PermissionError):
-            return False
+            return None
+        except Exception as exc:
+            if _user_home_unavailable(exc):
+                return None
+            raise
+
+    def _has_accessible_workspace(self, session_id: str) -> bool:
+        return self._accessible_workspace_root(session_id) is not None
 
     def session_ids_with_accessible_workspaces(self) -> list[str]:
         """Return local sessions whose workspace can be reconciled here."""
