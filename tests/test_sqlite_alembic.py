@@ -506,3 +506,54 @@ def test_single_process_legacy_upgrade_preserves_connector_rules_and_payloads(tm
     db.dispose_all()
     db.get_sessionmaker(path)
     assert _snapshot(path) == before, "reopening an upgraded database preserves rows and schema"
+
+
+def test_prepare_sqlite_schema_reports_missing_columns(
+    tmp_path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A table missing a required column must be reported on its own line.
+
+    This is the failure shape that made every queued chat send fail with a
+    generic "operation result unavailable" message while the only server-side
+    trace was a schema-drift warning buried among legacy table differences.
+    """
+    import logging
+
+    seeded = tmp_path / "seeded.db"
+    db.prepare_sqlite_schema(seeded)
+
+    drifted = tmp_path / "drifted.db"
+    with sqlite3.connect(seeded) as source, sqlite3.connect(drifted) as target:
+        source.backup(target)
+    with sqlite3.connect(drifted) as connection:
+        connection.execute("ALTER TABLE queued_chat_messages DROP COLUMN input_kind")
+        connection.commit()
+    db.dispose_all()
+
+    with caplog.at_level(logging.ERROR, logger="blade_agent.host.db"):
+        db.prepare_sqlite_schema(drifted)
+
+    errors = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
+    assert any(
+        "queued_chat_messages.input_kind" in message for message in errors
+    ), errors
+
+
+def test_missing_columns_ignores_legacy_differences() -> None:
+    """Only columns the models need are reported; other drift stays in the warning."""
+    differences = [
+        (
+            "add_column",
+            None,
+            "queued_chat_messages",
+            sa.Column("input_kind", sa.Text, nullable=True),
+        ),
+        ("remove_table", sa.Table("software_factory_v2_task", sa.MetaData())),
+        [("modify_nullable", None, "sessions", "id", {}, True, False)],
+        ("add_column", None, "other_table", sa.Column("created_at", sa.Text)),
+    ]
+
+    assert db._missing_columns(differences) == [
+        "other_table.created_at",
+        "queued_chat_messages.input_kind",
+    ]

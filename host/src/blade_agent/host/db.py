@@ -205,6 +205,13 @@ def prepare_sqlite_schema(db_path: Path) -> None:
                         conn, opts={"include_object": _include_schema_object}
                     )
                     differences = compare_metadata(context, db_models.Base.metadata)
+                    missing = _missing_columns(differences)
+                    if missing:
+                        logger.error(
+                            "SQLite schema is missing columns required by the running "
+                            "code: %s",
+                            ", ".join(missing),
+                        )
                     if differences:
                         logger.warning(
                             "SQLite schema differs from Alembic models: %s", differences
@@ -247,6 +254,27 @@ _GO_TABLES = {
 
 def _include_schema_object(obj, name, type_, reflected, compare_to):
     return not (type_ == "table" and name in _GO_TABLES)
+
+
+def _missing_columns(differences) -> list[str]:
+    """Columns the models require but an existing table does not have.
+
+    ``compare_metadata`` reports everything at once: legacy tables and indexes
+    that were never dropped, nullability and type drift, and real gaps.  A
+    missing column is the one kind that breaks running code: whichever query
+    selects it fails at runtime, and the user only sees a generic "operation
+    result unavailable" message.  It therefore gets its own line instead of
+    being buried in that noise.
+    """
+    missing: list[str] = []
+    for entry in differences:
+        if not isinstance(entry, tuple) or len(entry) < 4 or entry[0] != "add_column":
+            continue
+        _, _schema, table, column = entry[:4]
+        name = getattr(column, "name", None)
+        if table and name:
+            missing.append(f"{table}.{name}")
+    return sorted(missing)
 
 
 def _run_alembic_upgrade(url: str) -> None:
