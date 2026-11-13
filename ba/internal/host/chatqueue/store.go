@@ -24,6 +24,12 @@ const (
 	Cancelled  = "cancelled"
 )
 
+type InputMeta struct {
+	InputKind  string
+	ReceivedAt string
+	TimeZone   string
+}
+
 type Item struct {
 	NextTurnOnly bool    `json:"next_turn_only,omitempty"`
 	ID           string  `json:"id"`
@@ -36,6 +42,9 @@ type Item struct {
 	RunID        *string `json:"target_run_id,omitempty"`
 	ExecutionID  *string `json:"-"`
 	Error        *string `json:"error,omitempty"`
+	InputKind    string  `json:"-"`
+	ReceivedAt   string  `json:"-"`
+	TimeZone     string  `json:"-"`
 	CreatedAt    string  `json:"created_at"`
 	UpdatedAt    string  `json:"updated_at"`
 }
@@ -107,7 +116,7 @@ type queryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-const columns = "id,session_id,content,position,version,status,client_request_id,target_run_id,execution_id,error,created_at,updated_at,(SELECT payload FROM prepared_chat_requests p WHERE p.session_id=queued_chat_messages.session_id AND p.client_request_id=queued_chat_messages.client_request_id)"
+const columns = "id,session_id,content,position,version,status,client_request_id,target_run_id,execution_id,error,input_kind,received_at,time_zone,created_at,updated_at,(SELECT payload FROM prepared_chat_requests p WHERE p.session_id=queued_chat_messages.session_id AND p.client_request_id=queued_chat_messages.client_request_id)"
 
 func (s Store) query(raw string) string {
 	if !s.Postgres {
@@ -135,8 +144,11 @@ func id(prefix string) (string, error) {
 func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 func scanItem(row interface{ Scan(...any) error }) (Item, error) {
 	var i Item
-	var payload sql.NullString
-	e := row.Scan(&i.ID, &i.SessionID, &i.Content, &i.Position, &i.Version, &i.Status, &i.RequestID, &i.RunID, &i.ExecutionID, &i.Error, &i.CreatedAt, &i.UpdatedAt, &payload)
+	var inputKind, receivedAt, timeZone, payload sql.NullString
+	e := row.Scan(&i.ID, &i.SessionID, &i.Content, &i.Position, &i.Version, &i.Status, &i.RequestID, &i.RunID, &i.ExecutionID, &i.Error, &inputKind, &receivedAt, &timeZone, &i.CreatedAt, &i.UpdatedAt, &payload)
+	i.InputKind = inputKind.String
+	i.ReceivedAt = receivedAt.String
+	i.TimeZone = timeZone.String
 	if e == nil && payload.Valid {
 		var prepared struct {
 			Options struct {
@@ -321,20 +333,36 @@ func sameJSONValue(a, b any) bool {
 	}
 }
 
+func nullableMetaString(raw string) *string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
+}
+
 // Enqueue is the internal text adapter used by channel and legacy protocol
 // callers. All new SDK inputs use EnqueueInput and the same transaction below.
 func (s Store) Enqueue(ctx context.Context, sid, content string, request *string, options json.RawMessage) (Snapshot, error) {
+	return s.EnqueueWithMeta(ctx, sid, content, request, options, InputMeta{})
+}
+
+func (s Store) EnqueueWithMeta(ctx context.Context, sid, content string, request *string, options json.RawMessage, meta InputMeta) (Snapshot, error) {
 	message, err := json.Marshal(content)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return s.enqueueInput(ctx, sid, content, request, message, options, nil, "")
+	return s.enqueueInput(ctx, sid, content, request, message, options, nil, "", meta)
 }
 
 // EnqueueInput freezes the complete input and its captured application snapshot
 // in the same transaction as its durable receipt. Derived snapshots are first
 // acceptance wins; only explicit content/options define the idempotent intent.
 func (s Store) EnqueueInput(ctx context.Context, sid, request string, message, options, appContext json.RawMessage, resolution string) (Snapshot, error) {
+	return s.EnqueueInputWithMeta(ctx, sid, request, message, options, appContext, resolution, InputMeta{})
+}
+
+func (s Store) EnqueueInputWithMeta(ctx context.Context, sid, request string, message, options, appContext json.RawMessage, resolution string, meta InputMeta) (Snapshot, error) {
 	content, err := DisplayMessage(message)
 	if err != nil {
 		return Snapshot{}, err
@@ -345,7 +373,7 @@ func (s Store) EnqueueInput(ctx context.Context, sid, request string, message, o
 	if len(options) == 0 {
 		options = json.RawMessage(`{}`)
 	}
-	return s.enqueueInput(ctx, sid, content, &request, message, options, appContext, resolution)
+	return s.enqueueInput(ctx, sid, content, &request, message, options, appContext, resolution, meta)
 }
 
 func sameInputIntent(a, b []byte) bool {
@@ -362,7 +390,7 @@ func sameInputIntent(a, b []byte) bool {
 	return sameJSON(x, y)
 }
 
-func (s Store) enqueueInput(ctx context.Context, sid, content string, request *string, message, options, appContext json.RawMessage, resolution string) (Snapshot, error) {
+func (s Store) enqueueInput(ctx context.Context, sid, content string, request *string, message, options, appContext json.RawMessage, resolution string, meta InputMeta) (Snapshot, error) {
 	if options != nil && (request == nil || *request == "") {
 		return Snapshot{}, errors.New("input requires client_request_id")
 	}
@@ -384,6 +412,9 @@ func (s Store) enqueueInput(ctx context.Context, sid, content string, request *s
 	if e != nil {
 		return Snapshot{}, e
 	}
+	inputKind := nullableMetaString(meta.InputKind)
+	receivedAt := nullableMetaString(meta.ReceivedAt)
+	timeZone := nullableMetaString(meta.TimeZone)
 	return s.mutate(ctx, sid, func(q queryer, at string) error {
 		if request != nil && *request != "" {
 			var existing string
@@ -407,7 +438,7 @@ func (s Store) enqueueInput(ctx context.Context, sid, content string, request *s
 		if e != nil {
 			return e
 		}
-		_, e = q.ExecContext(ctx, s.query("INSERT INTO queued_chat_messages(id,session_id,client_request_id,position,content,version,status,created_at,updated_at) SELECT ?,?,?,COALESCE(MAX(position),-1)+1,?,1,'pending',?,? FROM queued_chat_messages WHERE session_id=? AND status IN ('pending','delivering')"), item, sid, request, content, at, at, sid)
+		_, e = q.ExecContext(ctx, s.query("INSERT INTO queued_chat_messages(id,session_id,client_request_id,position,content,version,status,input_kind,received_at,time_zone,created_at,updated_at) SELECT ?,?,?,COALESCE(MAX(position),-1)+1,?,1,'pending',?,?,?,?,? FROM queued_chat_messages WHERE session_id=? AND status IN ('pending','delivering')"), item, sid, request, content, inputKind, receivedAt, timeZone, at, at, sid)
 		if e != nil {
 			return e
 		}

@@ -215,20 +215,11 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 			var snapshot chatqueue.Snapshot
 			switch event {
 			case "chat:append":
-				var request *string
-				if p.RequestID != "" {
-					request = &p.RequestID
-				}
-				snapshot, e = q.enqueueInput(ctx, p.SessionID, p.Message, p.RequestID, p.Options, p.AppContext, p.Resolution)
-				if e == nil && (p.InputKind != "" || p.ReceivedAt != "" || p.TimeZone != "") {
-					if itemID := queuedItemID(snapshot, request); itemID != "" {
-						_ = saveQueueInputMeta(q.workspace, p.SessionID, itemID, queueInputMeta{
-							InputKind:  strings.TrimSpace(p.InputKind),
-							ReceivedAt: strings.TrimSpace(p.ReceivedAt),
-							TimeZone:   strings.TrimSpace(p.TimeZone),
-						})
-					}
-				}
+				snapshot, e = q.enqueueInputWithMeta(ctx, p.SessionID, p.Message, p.RequestID, p.Options, p.AppContext, p.Resolution, chatqueue.InputMeta{
+					InputKind:  strings.TrimSpace(p.InputKind),
+					ReceivedAt: strings.TrimSpace(p.ReceivedAt),
+					TimeZone:   strings.TrimSpace(p.TimeZone),
+				})
 			case "chat:queue:deliver":
 				snapshot, e = q.deliver(ctx, p.SessionID, p.ItemID, *p.Version)
 			case "chat:queue:resume":
@@ -244,7 +235,6 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 				}
 				snapshot, e = store.Cancel(ctx, p.SessionID, p.ItemID, p.Version)
 				if e == nil && lookupErr == nil {
-					_ = clearQueueInputMeta(q.workspace, p.SessionID, p.ItemID)
 					if item.RequestID != nil {
 						if err := clearQueueRequestContext(q.workspace, p.SessionID, *item.RequestID); err != nil {
 							log.Printf("cancelled queue context cleanup deferred: session=%s error=%v", p.SessionID, err)
@@ -296,7 +286,11 @@ func queueAck(status string, snapshot chatqueue.Snapshot, message string) map[st
 }
 
 func (q queueBusiness) enqueue(ctx context.Context, sid, message string, request *string, options json.RawMessage) (chatqueue.Snapshot, error) {
-	snapshot, err := q.store.Enqueue(ctx, sid, message, request, options)
+	return q.enqueueWithMeta(ctx, sid, message, request, options, chatqueue.InputMeta{})
+}
+
+func (q queueBusiness) enqueueWithMeta(ctx context.Context, sid, message string, request *string, options json.RawMessage, meta chatqueue.InputMeta) (chatqueue.Snapshot, error) {
+	snapshot, err := q.store.EnqueueWithMeta(ctx, sid, message, request, options, meta)
 	if err != nil || request == nil {
 		return snapshot, err
 	}
@@ -308,7 +302,11 @@ func (q queueBusiness) enqueue(ctx context.Context, sid, message string, request
 }
 
 func (q queueBusiness) enqueueInput(ctx context.Context, sid string, message json.RawMessage, request string, options, captured json.RawMessage, resolution string) (chatqueue.Snapshot, error) {
-	snapshot, err := q.store.EnqueueInput(ctx, sid, request, message, options, captured, resolution)
+	return q.enqueueInputWithMeta(ctx, sid, message, request, options, captured, resolution, chatqueue.InputMeta{})
+}
+
+func (q queueBusiness) enqueueInputWithMeta(ctx context.Context, sid string, message json.RawMessage, request string, options, captured json.RawMessage, resolution string, meta chatqueue.InputMeta) (chatqueue.Snapshot, error) {
+	snapshot, err := q.store.EnqueueInputWithMeta(ctx, sid, request, message, options, captured, resolution, meta)
 	if err != nil {
 		return snapshot, err
 	}

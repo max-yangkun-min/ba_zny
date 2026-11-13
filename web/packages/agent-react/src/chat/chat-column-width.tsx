@@ -28,7 +28,7 @@ function readStoredWidth(): number {
   }
 }
 
-let currentWidth = readStoredWidth()
+let currentWidth: number | null = null
 const listeners = new Set<() => void>()
 
 function emitChange() {
@@ -36,12 +36,15 @@ function emitChange() {
 }
 
 export function getChatColumnWidth(): number {
+  if (currentWidth === null) {
+    currentWidth = readStoredWidth()
+  }
   return currentWidth
 }
 
 export function setChatColumnWidth(nextWidth: number, containerWidth?: number | null): number {
   const clamped = clampChatColumnWidth(nextWidth, containerWidth)
-  if (clamped === currentWidth) return clamped
+  if (clamped === getChatColumnWidth()) return clamped
   currentWidth = clamped
   if (typeof window !== "undefined") {
     try {
@@ -65,12 +68,19 @@ function subscribe(listener: () => void): () => void {
   }
 }
 
-export function useChatColumnWidth(): {
+const noopSubscribe = () => () => {}
+const getDefaultChatColumnWidth = () => DEFAULT_CHAT_COLUMN_WIDTH
+
+export function useChatColumnWidth(enabled = true): {
   width: number
   setWidth: (next: number, containerWidth?: number | null) => number
   resetWidth: () => number
 } {
-  const width = useSyncExternalStore(subscribe, getChatColumnWidth, () => DEFAULT_CHAT_COLUMN_WIDTH)
+  const width = useSyncExternalStore(
+    enabled ? subscribe : noopSubscribe,
+    enabled ? getChatColumnWidth : getDefaultChatColumnWidth,
+    getDefaultChatColumnWidth,
+  )
   return {
     width,
     setWidth: setChatColumnWidth,
@@ -240,10 +250,17 @@ export function ChatColumnResizeRails({
   )
 }
 
-export function useObservedContainerWidth(ref: RefObject<HTMLElement | null>): number | null {
+export function useObservedContainerWidth(
+  ref: RefObject<HTMLElement | null>,
+  enabled = true,
+): number | null {
   const [containerWidth, setContainerWidth] = useState<number | null>(null)
 
   useEffect(() => {
+    if (!enabled) {
+      setContainerWidth(null)
+      return
+    }
     const element = ref.current
     if (!element || typeof ResizeObserver === "undefined") return
     const update = () => setContainerWidth(element.clientWidth)
@@ -251,7 +268,7 @@ export function useObservedContainerWidth(ref: RefObject<HTMLElement | null>): n
     const observer = new ResizeObserver(update)
     observer.observe(element)
     return () => observer.disconnect()
-  }, [ref])
+  }, [enabled, ref])
 
-  return containerWidth
+  return enabled ? containerWidth : null
 }

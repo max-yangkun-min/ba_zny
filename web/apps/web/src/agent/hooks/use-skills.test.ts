@@ -24,9 +24,9 @@ vi.hoisted(() => {
 import { useRenderModeStore } from "../../stores/render-mode-store"
 import { useSkillIdFilter } from "./use-skills"
 
-beforeEach(() => useRenderModeStore.setState({ renderMode: "normal" }))
+beforeEach(() => useRenderModeStore.setState({ showBuiltinSkills: false }))
 
-it("已保存的技能引用随模式过滤显示，保留未知商店引用和原始配置", async () => {
+it("已保存的技能引用随系统内置技能偏好过滤显示，保留未知商店引用和原始配置", async () => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   const savedIds = ["platform", "my-skill", "hub/skill"]
   const originalIds = [...savedIds]
@@ -44,9 +44,9 @@ it("已保存的技能引用随模式过滤显示，保留未知商店引用和�
   try {
     await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(SavedSkills))))
     expect(container.textContent).toBe("my-skill,hub/skill")
-    for (const mode of ["developer", "lite", "normal"] as const) {
-      await act(async () => useRenderModeStore.setState({ renderMode: mode }))
-      expect(container.textContent).toBe(mode === "developer" ? savedIds.join(",") : "my-skill,hub/skill")
+    for (const showBuiltinSkills of [true, false] as const) {
+      await act(async () => useRenderModeStore.setState({ showBuiltinSkills }))
+      expect(container.textContent).toBe(showBuiltinSkills ? savedIds.join(",") : "my-skill,hub/skill")
       expect(savedIds).toEqual(originalIds)
     }
   } finally {

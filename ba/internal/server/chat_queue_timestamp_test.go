@@ -38,18 +38,15 @@ func TestQueuedInputPreservesFrozenReceptionTimeWhileRemainingEditable(t *testin
 	}
 
 	reqID := "midnight-req"
-	snapshot, err := d.business.enqueue(ctx, "s1", "今天最后一个问题", &reqID, nil)
+	snapshot, err := d.business.enqueueWithMeta(ctx, "s1", "今天最后一个问题", &reqID, nil, chatqueue.InputMeta{
+		InputKind:  "user",
+		ReceivedAt: "2026-11-12T23:59:58+08:00",
+		TimeZone:   "Asia/Shanghai",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	item := snapshot.Items[0]
-	if err := saveQueueInputMeta(d.business.workspace, "s1", item.ID, queueInputMeta{
-		InputKind:  "user",
-		ReceivedAt: "2026-11-12T23:59:58+08:00",
-		TimeZone:   "Asia/Shanghai",
-	}); err != nil {
-		t.Fatal(err)
-	}
 	// Editing text while queued must succeed and keep the original frozen reception time.
 	updated, err := d.business.store.Update(ctx, "s1", item.ID, "今天最后一个问题（补充）", item.Version)
 	if err != nil {
@@ -77,18 +74,15 @@ func TestQueueDeliverForwardsFrozenReceptionTimeToAppendInputCommand(t *testing.
 	store := chatqueue.Store{DB: c.DB}
 	workspace := t.TempDir()
 	ctx := context.Background()
-	snapshot, err := store.Enqueue(ctx, "s1", "steer while running", nil, nil)
+	snapshot, err := store.EnqueueWithMeta(ctx, "s1", "steer while running", nil, nil, chatqueue.InputMeta{
+		InputKind:  "external_event",
+		ReceivedAt: "2026-11-12T09:11:14+08:00",
+		TimeZone:   "Asia/Shanghai",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	item := snapshot.Items[0]
-	if err := saveQueueInputMeta(workspace, "s1", item.ID, queueInputMeta{
-		InputKind:  "external_event",
-		ReceivedAt: "2026-11-12T09:11:14+08:00",
-		TimeZone:   "Asia/Shanghai",
-	}); err != nil {
-		t.Fatal(err)
-	}
 	var gotPayload map[string]any
 	q := queueBusiness{
 		store:     store,
@@ -137,40 +131,26 @@ func TestIdempotentRetryPreservesOriginalReceptionMeta(t *testing.T) {
 	}
 
 	reqID := "retry-across-midnight"
-	snapshot, err := d.business.enqueue(ctx, "s1", "今天帮我查一下日报", &reqID, nil)
+	snapshot, err := d.business.enqueueWithMeta(ctx, "s1", "今天帮我查一下日报", &reqID, nil, chatqueue.InputMeta{
+		InputKind:  "user",
+		ReceivedAt: "2026-11-12T15:59:58Z",
+		TimeZone:   "Asia/Shanghai",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	item := snapshot.Items[0]
-	if err := saveQueueInputMeta(d.business.workspace, "s1", item.ID, queueInputMeta{
-		InputKind:  "user",
-		ReceivedAt: "2026-11-12T15:59:58Z",
-		TimeZone:   "Asia/Shanghai",
-	}); err != nil {
-		t.Fatal(err)
-	}
 
 	// Simulate an idempotent retry after midnight where client omitted received_at
 	// and extractPayloadInputMeta sampled a newer server timestamp.
-	dedupSnapshot, err := d.business.enqueue(ctx, "s1", "今天帮我查一下日报", &reqID, nil)
+	dedupSnapshot, err := d.business.enqueueWithMeta(ctx, "s1", "今天帮我查一下日报", &reqID, nil, chatqueue.InputMeta{
+		ReceivedAt: "2026-11-12T16:00:07Z",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	dedupID := queuedItemID(dedupSnapshot, &reqID)
-	if dedupID != item.ID {
-		t.Fatalf("expected deduplicated item ID %q, got %q", item.ID, dedupID)
-	}
-	if err := saveQueueInputMeta(d.business.workspace, "s1", dedupID, queueInputMeta{
-		ReceivedAt: "2026-11-12T16:00:07Z",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Also verify queuedItemID never falls through to an unrelated item when a
-	// consumed request_id is retried while another item sits in the queue.
-	consumedReq := "already-consumed-req"
-	if got := queuedItemID(dedupSnapshot, &consumedReq); got != "" {
-		t.Fatalf("expected empty itemID for absent request_id, got %q", got)
+	if len(dedupSnapshot.Items) != 1 || dedupSnapshot.Items[0].ID != item.ID {
+		t.Fatalf("expected deduplicated item ID %q, got %+v", item.ID, dedupSnapshot.Items)
 	}
 
 	if err := d.scan(ctx); err != nil {
@@ -212,7 +192,7 @@ func TestChatSendChildAnswerPersistsAndPreservesFrozenReceptionTime(t *testing.T
 		Kind: "child_pause", LoopName: "root",
 		Extra: map[string]json.RawMessage{
 			"parent_tip": json.RawMessage(`"fork-msg"`),
-			"data": json.RawMessage(`{"child_loop_name":"agent:child","child_pause_tool_call_id":"q-child","parent_fork_tool_call_id":"fork-1","pause_tool_data":{"tool_call_id":"q-child","source_loop":{"name":"agent:child"}}}`),
+			"data":       json.RawMessage(`{"child_loop_name":"agent:child","child_pause_tool_call_id":"q-child","parent_fork_tool_call_id":"fork-1","pause_tool_data":{"tool_call_id":"q-child","source_loop":{"name":"agent:child"}}}`),
 		},
 	}
 	end, _ := sessions.RunEndEntry("paused-child", sessions.RunOutcome{

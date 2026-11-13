@@ -35,8 +35,10 @@ func (r *runState) startWatchers() {
 	r.toolWake = make(chan struct{}, 1)
 	r.model = newLiveModel(r.e.Model, r.e.Server, r.lookup, r.spec, r.credentials)
 	r.model.redis = r.e.Redis.Client
-	if r.resuming || r.recovering {
+	if r.resuming || r.recovering || r.spec.StartReason != "user" {
 		r.model.lastChecked = time.Time{}
+	} else {
+		r.model.lastChecked = r.preparedAt
 	}
 	r.ctx = context.WithValue(r.ctx, liveModelKey{}, r.model)
 	r.ctx = context.WithValue(r.ctx, hookConfigKey{}, r.prepared.Configs)

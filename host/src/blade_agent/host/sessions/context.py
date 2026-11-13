@@ -38,10 +38,6 @@ _LEADING_TIMESTAMP_RE = re.compile(
     r"^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})\]"
 )
 _FIXED_OFFSET_RE = re.compile(r"^([+-])([0-9]{2}):?([0-9]{2})$")
-_LEGACY_INPUT_TIME_HUMAN_RE = re.compile(
-    r"当前输入时间[：:]\s*([0-9]{4}-[0-9]{2}-[0-9]{2})[ T]([0-9]{2}:[0-9]{2}:[0-9]{2})\s+([A-Za-z0-9_./+-]+)\s+\(UTC([+-][0-9]{2}:[0-9]{2})\)"
-)
-_LEGACY_ATTACHMENT_DATA_MARKER = "\n\n附加数据与文件：\n"
 _SYNTHETIC_SYSTEM_USER_PREFIXES = (
     "<system-reminder>",
     "<system-notification>",
@@ -96,71 +92,6 @@ def _format_frozen_timestamp(raw_ts: Any, tz_name: Any = None) -> str:
     elif not has_non_utc_offset:
         parsed = parsed.astimezone(timezone.utc)
     return f"[{parsed.replace(microsecond=0).isoformat(timespec='seconds')}]"
-
-
-def _parse_legacy_input_time_from_text(text: str) -> tuple[str, str] | None:
-    idx = text.rfind(_LEGACY_ATTACHMENT_DATA_MARKER)
-    if idx >= 0:
-        raw_json = text[idx + len(_LEGACY_ATTACHMENT_DATA_MARKER) :].strip()
-        end = raw_json.find("\n</")
-        if end >= 0:
-            raw_json = raw_json[:end].strip()
-        try:
-            wrapper = json.loads(raw_json)
-        except ValueError:
-            wrapper = None
-        data = wrapper.get("data") if isinstance(wrapper, dict) else None
-        if isinstance(data, dict):
-            received_at = data.get("receivedAt")
-            if isinstance(received_at, str) and received_at.strip():
-                tz_name = data.get("timeZone")
-                return received_at, tz_name if isinstance(tz_name, str) else ""
-    match = _LEGACY_INPUT_TIME_HUMAN_RE.search(text)
-    if match:
-        date_s, time_s, tz_name, offset_s = match.groups()
-        return f"{date_s}T{time_s}{offset_s}", tz_name
-    return None
-
-
-def _collect_legacy_input_times(entries: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
-    result: dict[str, tuple[str, str]] = {}
-    for entry in entries:
-        if entry.get("kind") != "context":
-            continue
-        source = entry.get("source")
-        if not isinstance(source, dict) or source.get("kind") != "application-text" or source.get("key") != "pa:input-time":
-            continue
-        source_data = source.get("data")
-        request_id = source_data.get("input_request_id") if isinstance(source_data, dict) else None
-        if not isinstance(request_id, str) or not request_id:
-            continue
-        data = entry.get("data")
-        text = data.get("full_content") if isinstance(data, dict) and isinstance(data.get("full_content"), str) else ""
-        if not text:
-            msg = entry.get("message")
-            text = msg.get("content") if isinstance(msg, dict) and isinstance(msg.get("content"), str) else ""
-        parsed = _parse_legacy_input_time_from_text(text)
-        if parsed is not None:
-            result[request_id] = parsed
-    return result
-
-
-def _extract_attachment_input_time(attachments: Any) -> tuple[str, str] | None:
-    if not isinstance(attachments, list):
-        return None
-    for item in attachments:
-        if not isinstance(item, dict) or item.get("id") != "pa:input-time":
-            continue
-        data = item.get("data")
-        if isinstance(data, dict) and isinstance(data.get("receivedAt"), str) and data["receivedAt"].strip():
-            tz_name = data.get("timeZone")
-            return data["receivedAt"], tz_name if isinstance(tz_name, str) else ""
-        content = item.get("content")
-        if isinstance(content, str):
-            parsed = _parse_legacy_input_time_from_text(content)
-            if parsed is not None:
-                return parsed
-    return None
 
 
 def _prepend_header_to_content(content: Any, header: str) -> Any:
@@ -776,7 +707,6 @@ class ContextBuilder:
            to ignore. ``child_pause`` is intentionally excluded from
            ``LLM_CONTEXT_KINDS`` and never reaches the model.
         """
-        legacy_times = _collect_legacy_input_times(entries)
         latest: dict[tuple[str, str, str], int] = {}
         replacement_keys: dict[int, tuple[str, str, str]] = {}
         for index, entry in enumerate(entries):
@@ -823,14 +753,14 @@ class ContextBuilder:
                         )
                 role = copied.get("role")
                 if role == "user":
-                    header = cls._user_message_header(entry, message, legacy_times)
+                    header = cls._user_message_header(entry, message)
                     if header:
                         copied["content"] = _prepend_header_to_content(
                             copied.get("content"), header
                         )
                     cls._annotate_image_part_indices(copied)
                 elif role == "tool":
-                    stamp = cls._answer_or_tool_timestamp(entry, legacy_times)
+                    stamp = cls._answer_or_tool_timestamp(entry)
                     if stamp:
                         copied["content"] = _prepend_header_to_content(
                             copied.get("content"), stamp
@@ -851,7 +781,7 @@ class ContextBuilder:
             if not isinstance(tool_call_id, str) or not tool_call_id:
                 continue
             content = cls._tool_result_content(kind, payload)
-            stamp = cls._answer_or_tool_timestamp(entry, legacy_times)
+            stamp = cls._answer_or_tool_timestamp(entry)
             if stamp:
                 content = _prepend_header_to_content(content, stamp)
             cls._apply_synthetic_tool_result(
@@ -870,19 +800,12 @@ class ContextBuilder:
     def _answer_or_tool_timestamp(
         cls,
         entry: dict[str, Any],
-        legacy_times: dict[str, tuple[str, str]],
     ) -> str:
         kind = str(entry.get("kind") or "message")
         received_at = entry.get("received_at") if isinstance(entry.get("received_at"), str) else ""
         if kind == "ask_user_answer" or received_at:
-            tz_name = entry.get("time_zone") if isinstance(entry.get("time_zone"), str) else ""
-            if not received_at and legacy_times:
-                for key in ("client_request_id", "command_id"):
-                    req_id = entry.get(key)
-                    if isinstance(req_id, str) and req_id in legacy_times:
-                        received_at, tz_name = legacy_times[req_id]
-                        break
             if received_at:
+                tz_name = entry.get("time_zone") if isinstance(entry.get("time_zone"), str) else ""
                 return _format_frozen_timestamp(received_at, tz_name)
         return _format_frozen_timestamp(entry.get("timestamp"))
 
@@ -891,7 +814,6 @@ class ContextBuilder:
         cls,
         entry: dict[str, Any],
         raw_message: dict[str, Any],
-        legacy_times: dict[str, tuple[str, str]],
     ) -> str:
         if str(entry.get("kind") or "message") != "message":
             return ""
@@ -902,16 +824,6 @@ class ContextBuilder:
             return ""
         received_at = entry.get("received_at") if isinstance(entry.get("received_at"), str) else ""
         tz_name = entry.get("time_zone") if isinstance(entry.get("time_zone"), str) else ""
-        if not received_at:
-            from_attachment = _extract_attachment_input_time(raw_message.get("context_attachments"))
-            if from_attachment is not None:
-                received_at, tz_name = from_attachment
-        if not received_at and legacy_times:
-            for key in ("client_request_id", "command_id"):
-                req_id = entry.get(key)
-                if isinstance(req_id, str) and req_id in legacy_times:
-                    received_at, tz_name = legacy_times[req_id]
-                    break
         if not received_at:
             ts = entry.get("timestamp")
             received_at = ts if isinstance(ts, str) else ""

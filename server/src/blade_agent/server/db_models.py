@@ -357,6 +357,9 @@ class QueuedChatMessageRow(Base):
     target_run_id = sa.Column(sa.Text, nullable=True)
     execution_id = sa.Column(sa.Text, nullable=True)
     error = sa.Column(sa.Text, nullable=True)
+    input_kind = sa.Column(sa.Text, nullable=True)
+    received_at = sa.Column(sa.Text, nullable=True)
+    time_zone = sa.Column(sa.Text, nullable=True)
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
 

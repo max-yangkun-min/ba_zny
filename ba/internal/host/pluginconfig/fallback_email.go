@@ -252,6 +252,15 @@ func (s *EmailService) Send(ctx context.Context, owner string, in EmailInput, di
 		if r.Digest != digest {
 			return nil, errors.New("request_id 已用于另一封邮件")
 		}
+		if r.Provider.Valid {
+			return emailAccepted(in.RequestID, r.Provider.String), nil
+		}
+	}
+	if r.Status == "uncertain" && s.now().UnixMilli()-r.Created >= 23*time.Hour.Milliseconds() {
+		if r.Payload != "" {
+			_, _ = s.Store.DB.ExecContext(context.WithoutCancel(ctx), `UPDATE fallback_email_delivery SET payload='' WHERE owner_id=$1 AND request_id=$2 AND status='uncertain' AND provider_id IS NULL`, owner, in.RequestID)
+		}
+		return nil, errors.New("结果待确认且已超过安全重试期限，请人工核查；不要更换 request_id 重发")
 	}
 	p, e := s.payload(owner, in.RequestID, r)
 	if e != nil {
@@ -276,9 +285,6 @@ func (s *EmailService) Send(ctx context.Context, owner string, in EmailInput, di
 		if e != nil {
 			return nil, e
 		}
-	}
-	if r.Status == "uncertain" && s.now().UnixMilli()-r.Created >= 23*time.Hour.Milliseconds() {
-		return nil, errors.New("结果待确认且已超过安全重试期限，请人工核查；不要更换 request_id 重发")
 	}
 	if !s.Available(ctx) {
 		return nil, errors.New("平台邮箱已停用")
@@ -307,7 +313,7 @@ func (s *EmailService) Send(ctx context.Context, owner string, in EmailInput, di
 	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_, e = s.Store.DB.ExecContext(saveCtx, `UPDATE fallback_email_delivery SET provider_id=$1 WHERE owner_id=$2 AND request_id=$3`, provider, owner, in.RequestID)
+	_, e = s.Store.DB.ExecContext(saveCtx, `UPDATE fallback_email_delivery SET provider_id=$1,payload='',status='delivered' WHERE owner_id=$2 AND request_id=$3`, provider, owner, in.RequestID)
 	return emailAccepted(in.RequestID, provider), e
 }
 func emailAccepted(request, provider string) map[string]any {

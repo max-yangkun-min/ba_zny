@@ -58,13 +58,10 @@ const staticEnvironment: Omit<ChatEnvironment, "renderMode"> = {
 }
 
 export function ChatHostProvider({ client, children }: { client: BladeClient; children: ReactNode }) {
-  const renderMode = useRenderModeStore((state) => (state.renderMode === "developer" ? "developer" : "normal"))
-  const includeBuiltinSkills = useRenderModeStore(
-    (state) => Boolean(state.showBuiltinSkills) || state.renderMode === "developer",
-  )
+  const includeBuiltinSkills = useRenderModeStore((state) => Boolean(state.showBuiltinSkills))
   const environment = useMemo<ChatEnvironment>(
-    () => ({ ...staticEnvironment, renderMode, includeBuiltinSkills }),
-    [renderMode, includeBuiltinSkills],
+    () => ({ ...staticEnvironment, renderMode: "normal", includeBuiltinSkills }),
+    [includeBuiltinSkills],
   )
   const inputServices = useBuiltinInputServices()
   return (

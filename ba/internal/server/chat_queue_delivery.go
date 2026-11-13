@@ -103,7 +103,11 @@ func (q queueBusiness) supplementPayload(ctx context.Context, item chatqueue.Ite
 		return nil, errors.New("这条渠道消息需要在下一轮单独处理，不能立即补充")
 	}
 	values := map[string]any{"run_id": *item.RunID, "message": item.Content}
-	meta, _ := readQueueInputMeta(q.workspace, item.SessionID, item.ID)
+	meta := chatqueue.InputMeta{
+		InputKind:  item.InputKind,
+		ReceivedAt: item.ReceivedAt,
+		TimeZone:   item.TimeZone,
+	}
 	if item.RequestID != nil {
 		values["client_request_id"] = *item.RequestID
 		receipt, err := q.store.Prepared(ctx, item.SessionID, *item.RequestID)

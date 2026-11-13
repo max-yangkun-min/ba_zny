@@ -134,19 +134,27 @@ def register_queue_handlers(
     async def chat_append(sid: str, data: dict[str, Any]) -> dict[str, Any]:
         """入队一条等待消息。运行中默认排队；空闲时由调度器立刻启动同一轮。"""
 
+        has_options = isinstance(data, dict) and data.get("options") is not None
+
         async def enqueue(payload: ChatAppend) -> QueueSnapshot:
             return await queue_service.enqueue(
                 payload.session_id,
                 payload.message,
                 client_request_id=payload.client_request_id,
-                prepared_options=payload.prepared_options.model_dump(exclude_none=True, exclude_unset=True) if payload.prepared_options is not None else None,
+                prepared_options=payload.options.model_dump(exclude_none=True, exclude_unset=True)
+                if has_options
+                else None,
             )
 
         response = await _run_command(
             sid, data, event="chat:append", model=ChatAppend, action=enqueue
         )
-        if response.get("status") == "ok" and data.get("prepared_options") is not None:
-            receipt = await asyncio.to_thread(queue_service.store.prepared_request, data["session_id"], data["client_request_id"])
+        if response.get("status") == "ok" and has_options:
+            receipt = await asyncio.to_thread(
+                queue_service.store.prepared_request,
+                data["session_id"],
+                data["client_request_id"],
+            )
             receipt.pop("options", None)
             response["delivery"] = receipt
         return response

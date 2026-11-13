@@ -245,7 +245,6 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 					if err = q.store.FinishClaim(ctx, sid, item.ID); err != nil {
 						return err
 					}
-					_ = clearQueueInputMeta(q.workspace, sid, item.ID)
 					if item.RequestID != nil {
 						if err = clearQueueRequestContext(q.workspace, sid, *item.RequestID); err != nil {
 							return err
@@ -474,7 +473,11 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 		for _, name := range []string{"queue_priority", "release_native_wait", "batch_key"} {
 			delete(preparationOptions, name)
 		}
-		meta, _ := readQueueInputMeta(q.workspace, item.SessionID, item.ID)
+		meta := chatqueue.InputMeta{
+			InputKind:  item.InputKind,
+			ReceivedAt: item.ReceivedAt,
+			TimeZone:   item.TimeZone,
+		}
 		if meta.ReceivedAt == "" && item.CreatedAt != "" {
 			meta.ReceivedAt = item.CreatedAt
 		}

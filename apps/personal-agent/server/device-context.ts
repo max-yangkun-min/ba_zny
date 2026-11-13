@@ -3,6 +3,7 @@ import { DEVICE_CONTEXT_ID, type DesktopDevice, type OperationTarget, type Messa
 import { TRPCError } from '@trpc/server';
 
 type ComputerClient = Pick<BladeClient, 'computers'>;
+const IMPLICIT_COMPUTER_TTL_MS = 30_000;
 const computerCache = new WeakMap<ComputerClient, { computers?: AccountComputer[]; updated: number; pending?: Promise<AccountComputer[]> }>();
 
 /** Explicit selections always check the account; implicit device hints may use a recent snapshot. */
@@ -10,8 +11,7 @@ export async function listAccountComputers(client: ComputerClient, implicit = fa
   let cache = computerCache.get(client);
   if (!cache) { cache = { updated: 0 }; computerCache.set(client, cache); }
   const entry = cache;
-  const age = Date.now() - entry.updated;
-  if (implicit && entry.computers && age < 15_000) return entry.computers;
+  if (implicit && entry.computers && Date.now() - entry.updated < IMPLICIT_COMPUTER_TTL_MS) return entry.computers;
   const refresh = () => client.computers.listAccount().then(result => {
     entry.computers = result.computers; entry.updated = Date.now(); return result.computers;
   });
@@ -20,12 +20,7 @@ export async function listAccountComputers(client: ComputerClient, implicit = fa
     const pending = refresh().finally(() => { if (entry.pending === pending) entry.pending = undefined; });
     entry.pending = pending;
   }
-  // Observe failures even when returning the stale snapshot immediately.
-  const pending = entry.pending.catch(() => [] as AccountComputer[]);
-  if (entry.computers && age < 120_000) return entry.computers;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try { return await Promise.race([pending, new Promise<AccountComputer[]>(resolve => { timer = setTimeout(() => resolve([]), 250); })]); }
-  finally { clearTimeout(timer); }
+  return entry.pending;
 }
 
 /** Resolve only within the sender's account. Never select the first online PC. */

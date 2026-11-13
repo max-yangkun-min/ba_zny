@@ -52,7 +52,6 @@ func TestReadRunResultAtMatchesFullHistoryAcrossChunkBoundaries(t *testing.T) {
 		`{"kind":"ask_user_answer","id":"ans-1","run_id":"ex_resumed","data":{"tool_call_id":"ask-1"}}`,
 		`{"kind":"run_start","run_id":"ex_resumed","run_spec":{"branch_tip":"ans-1"}}`,
 		`{"kind":"run_end","run_id":"ex_resumed","status":"completed","output":"after-answer"}`,
-		`{"kind":"\u0072un_end","run_id":"ex_escaped","status":"completed","output":"unicode-kind"}`,
 		string(msgBody),
 		`{"kind":"run_start","run_id":"ex_running","run_spec":{}}`,
 	}
@@ -75,7 +74,6 @@ func TestReadRunResultAtMatchesFullHistoryAcrossChunkBoundaries(t *testing.T) {
 			{runID: "ex_done", wantStatus: "completed", wantOutput: "ok"},
 			{runID: "ex_failed", wantStatus: "failed"},
 			{runID: "ex_resumed", wantStatus: "completed", wantOutput: "after-answer"},
-			{runID: "ex_escaped", wantStatus: "completed", wantOutput: "unicode-kind"},
 			{runID: "ex_running", wantNil: true},
 			{runID: "ex_missing", wantNil: true},
 		} {

@@ -121,7 +121,7 @@ func (s *Store) List(ctx context.Context, id Identity) ([]Entry, error) {
 	}
 	entries := []Entry{}
 	for _, plugin := range selected {
-		if plugin == pluginconfig.FallbackEmailName && (s.FallbackEmail == nil || !s.FallbackEmail.Available(ctx)) {
+		if !s.ConnectorAvailable(ctx, plugin) {
 			continue
 		}
 		if IsLocalConnector(plugin) && id.SessionID != "user:"+id.UserID {
@@ -339,9 +339,9 @@ func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org stri
 
 // Catalog scans reuse an already verified snapshot and their shared IO budget.
 func (s *Store) pluginSourcesFromPackage(ctx context.Context, id Identity, plugin, org string, purpose Purpose, root, digest string, pkg *Package) ([]Admission, error) {
-	if plugin == pluginconfig.FallbackEmailName {
-		if s.FallbackEmail == nil || !s.FallbackEmail.Available(ctx) {
-			return nil, domainError("平台邮箱未启用")
+	if spec, ok := LookupBuiltinConnector(plugin); ok {
+		if !s.ConnectorAvailable(ctx, plugin) {
+			return nil, domainError(spec.UnavailableMessage)
 		}
 		connection, e := s.Connections.ReadConnection(ctx, pluginconfig.Identity{OrgID: org, UserID: id.UserID}, plugin)
 		if e != nil {
@@ -351,7 +351,7 @@ func (s *Store) pluginSourcesFromPackage(ctx context.Context, id Identity, plugi
 		if connection.Status == "connected" && s.Local.ConnectionMatches(id.UserID, plugin, connection.Digest, pkg) {
 			status = "可用"
 		}
-		a := Admission{ID: "plugin:" + plugin + "/mail", Plugin: plugin, Server: "mail", Transport: "builtin", CredentialRevision: "0", Status: status, Digest: digest, PackageRoot: root, Description: pkg.Description, DisplayName: pkg.DisplayName, Connector: pkg.Connector, Guide: pkg.Guide, IncludeTools: pkg.Connector.tools("mail", purpose), ConnectionDigest: connection.Digest, ConnectionRevision: connection.Revision}
+		a := Admission{ID: "plugin:" + plugin + "/" + spec.Server, Plugin: plugin, Server: spec.Server, Transport: "builtin", CredentialRevision: "0", Status: status, Digest: digest, PackageRoot: root, Description: pkg.Description, DisplayName: pkg.DisplayName, Connector: pkg.Connector, Guide: pkg.Guide, IncludeTools: pkg.Connector.tools(spec.Server, purpose), ConnectionDigest: connection.Digest, ConnectionRevision: connection.Revision}
 		if e := s.applyConnectorRules(ctx, id, org, &a, pkg, purpose); e != nil {
 			return nil, e
 		}

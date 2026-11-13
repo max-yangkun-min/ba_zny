@@ -102,7 +102,6 @@ describe("当前会话记忆设置", () => {
 
   it("收纳会话级低频操作并支持按需唤醒与关闭执行轨迹视图", async () => {
     useRenderModeStore.setState({
-      renderMode: "normal",
       urlForcesTrajectory: false,
       awakenedTrajectoryBySession: {},
       activeViewBySession: {},

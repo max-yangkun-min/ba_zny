@@ -82,15 +82,13 @@ func TestAnswerBranchLatestEndPreservesDuplicateStartSelection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			entries := append(append([]Entry(nil), base...), tc.extra...)
 			history := HistoryFromEntries(entries)
-			for _, selected := range [][]Entry{AnswerBranchEntries(history), answerBranchEntries(history, true)} {
-				got := LatestBusinessRun(selected)
-				status := ""
-				if got != nil {
-					status = BusinessRunStatus(*got)
-				}
-				if status != tc.status {
-					t.Fatalf("status=%q want=%q", status, tc.status)
-				}
+			got := LatestBusinessRun(AnswerBranchEntries(history))
+			status := ""
+			if got != nil {
+				status = BusinessRunStatus(*got)
+			}
+			if status != tc.status {
+				t.Fatalf("status=%q want=%q", status, tc.status)
 			}
 		})
 	}

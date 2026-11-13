@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+	"github.com/redis/go-redis/v9"
 )
 
 type liveSourceFixture struct {
@@ -305,5 +307,35 @@ func TestFreshPreparedModelAvoidsFirstChoiceQuery(t *testing.T) {
 	config, _, err = live.snapshot(context.Background())
 	if err != nil || config.Selection != "new" {
 		t.Fatalf("stale preparation was not refreshed: %+v %v", config, err)
+	}
+}
+
+func TestLiveWatchCatchesPreSubscribeModelChange(t *testing.T) {
+	mini := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mini.Addr()})
+	defer client.Close()
+
+	source := &liveSourceFixture{choice: "switched-before-subscribe"}
+	live := newLiveModel(nil, source, serverapi.Lookup{SessionID: "s1"}, serverapi.RunSpec{
+		StartReason: "user",
+		Model:       "prepared",
+		Provider:    serverapi.Provider{Model: "prepared"},
+	}, serverapi.Credential{})
+	live.redis = client
+	_, changed, err := live.snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go live.watch(ctx)
+	select {
+	case <-changed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watch did not catch model switch that occurred before subscribe")
+	}
+	config, _, err := live.snapshot(context.Background())
+	if err != nil || config.Selection != "switched-before-subscribe" {
+		t.Fatalf("expected switched-before-subscribe, got %+v %v", config, err)
 	}
 }

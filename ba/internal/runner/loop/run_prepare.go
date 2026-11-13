@@ -128,6 +128,7 @@ func (r *runState) prepareSpec() (bool, error) {
 			return true, err
 		}
 		r.lookup.RuntimeEnv = r.runtimeEnv
+		r.preparedAt = time.Now()
 		r.prepared, err = e.Server.PrepareRun(r.ctx, r.lookup)
 		fresh := r.prepared.Spec
 		if err != nil {
@@ -144,6 +145,7 @@ func (r *runState) prepareSpec() (bool, error) {
 		}
 	} else {
 		r.lookup.RuntimeEnv = r.runtimeEnv
+		r.preparedAt = time.Now()
 		r.prepared, err = e.Server.PrepareRun(r.ctx, r.lookup)
 		r.spec = r.prepared.Spec
 		if err != nil {

@@ -12,116 +12,10 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 )
 
-type legacyInputTime struct {
-	receivedAt string
-	timeZone   string
-}
-
 var (
-	leadingTimestampPattern   = regexp.MustCompile(`^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})\]`)
-	fixedOffsetPattern        = regexp.MustCompile(`^([+-])([0-9]{2}):?([0-9]{2})$`)
-	legacyInputTimeHumanRegex = regexp.MustCompile(`当前输入时间[：:]\s*([0-9]{4}-[0-9]{2}-[0-9]{2})[ T]([0-9]{2}:[0-9]{2}:[0-9]{2})\s+([A-Za-z0-9_./+-]+)\s+\(UTC([+-][0-9]{2}:[0-9]{2})\)`)
+	leadingTimestampPattern = regexp.MustCompile(`^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})\]`)
+	fixedOffsetPattern      = regexp.MustCompile(`^([+-])([0-9]{2}):?([0-9]{2})$`)
 )
-
-const legacyAttachmentDataMarker = "\n\n附加数据与文件：\n"
-
-func collectLegacyInputTimes(entries []sessions.Entry) map[string]legacyInputTime {
-	var result map[string]legacyInputTime
-	for _, entry := range entries {
-		if entry.Kind != "context" {
-			continue
-		}
-		var source struct {
-			Kind string `json:"kind"`
-			Key  string `json:"key"`
-			Data struct {
-				RequestID string `json:"input_request_id"`
-			} `json:"data"`
-		}
-		if json.Unmarshal(entry.Extra["source"], &source) != nil || source.Kind != "application-text" || source.Key != "pa:input-time" || source.Data.RequestID == "" {
-			continue
-		}
-		var data struct {
-			FullContent string `json:"full_content"`
-		}
-		_ = json.Unmarshal(entry.Extra["data"], &data)
-		text := data.FullContent
-		if text == "" {
-			var msg struct {
-				Content string `json:"content"`
-			}
-			_ = json.Unmarshal(entry.Message, &msg)
-			text = msg.Content
-		}
-		if parsed, ok := parseLegacyInputTimeFromText(text); ok {
-			if result == nil {
-				result = map[string]legacyInputTime{}
-			}
-			result[source.Data.RequestID] = parsed
-		}
-	}
-	return result
-}
-
-func parseLegacyInputTimeFromText(text string) (legacyInputTime, bool) {
-	if idx := strings.LastIndex(text, legacyAttachmentDataMarker); idx >= 0 {
-		rawJSON := strings.TrimSpace(text[idx+len(legacyAttachmentDataMarker):])
-		if end := strings.Index(rawJSON, "\n</"); end >= 0 {
-			rawJSON = strings.TrimSpace(rawJSON[:end])
-		}
-		var wrapper struct {
-			Data struct {
-				ReceivedAt string `json:"receivedAt"`
-				TimeZone   string `json:"timeZone"`
-			} `json:"data"`
-		}
-		if json.Unmarshal([]byte(rawJSON), &wrapper) == nil && wrapper.Data.ReceivedAt != "" {
-			return legacyInputTime{receivedAt: wrapper.Data.ReceivedAt, timeZone: wrapper.Data.TimeZone}, true
-		}
-	}
-	if match := legacyInputTimeHumanRegex.FindStringSubmatch(text); len(match) == 5 {
-		return legacyInputTime{
-			receivedAt: match[1] + "T" + match[2] + match[4],
-			timeZone:   match[3],
-		}, true
-	}
-	return legacyInputTime{}, false
-}
-
-func extractAttachmentInputTime(rawAttachments any) (legacyInputTime, bool) {
-	var encoded []byte
-	switch typed := rawAttachments.(type) {
-	case json.RawMessage:
-		encoded = typed
-	case []any, []map[string]any:
-		encoded, _ = json.Marshal(typed)
-	default:
-		return legacyInputTime{}, false
-	}
-	var items []struct {
-		ID      string `json:"id"`
-		Content string `json:"content"`
-		Data    struct {
-			ReceivedAt string `json:"receivedAt"`
-			TimeZone   string `json:"timeZone"`
-		} `json:"data"`
-	}
-	if json.Unmarshal(encoded, &items) != nil {
-		return legacyInputTime{}, false
-	}
-	for _, item := range items {
-		if item.ID != "pa:input-time" {
-			continue
-		}
-		if item.Data.ReceivedAt != "" {
-			return legacyInputTime{receivedAt: item.Data.ReceivedAt, timeZone: item.Data.TimeZone}, true
-		}
-		if parsed, ok := parseLegacyInputTimeFromText(item.Content); ok {
-			return parsed, true
-		}
-	}
-	return legacyInputTime{}, false
-}
 
 func parseISO8601(raw string) (time.Time, bool, bool) {
 	trimmed := strings.TrimSpace(raw)
@@ -220,7 +114,7 @@ func isSyntheticSystemUserText(text string) bool {
 	return false
 }
 
-func userMessageHeader(entry sessions.Entry, rawMessage map[string]any, legacy map[string]legacyInputTime) string {
+func userMessageHeader(entry sessions.Entry, rawMessage map[string]any) string {
 	if entry.Kind != "message" {
 		return ""
 	}
@@ -233,22 +127,7 @@ func userMessageHeader(entry sessions.Entry, rawMessage map[string]any, legacy m
 	receivedAt := extraString(entry.Extra, "received_at")
 	timeZone := extraString(entry.Extra, "time_zone")
 	if receivedAt == "" {
-		if fromAttachment, ok := extractAttachmentInputTime(rawMessage["context_attachments"]); ok {
-			receivedAt, timeZone = fromAttachment.receivedAt, fromAttachment.timeZone
-		}
-	}
-	if receivedAt == "" && len(legacy) > 0 {
-		for _, id := range []string{extraString(entry.Extra, "client_request_id"), extraString(entry.Extra, "command_id")} {
-			if id != "" {
-				if found, ok := legacy[id]; ok {
-					receivedAt, timeZone = found.receivedAt, found.timeZone
-					break
-				}
-			}
-		}
-	}
-	if receivedAt == "" {
-		// Legacy entries without frozen input time fall back to UTC entry.Timestamp without applying newer timezones.
+		// Entries without frozen input time fall back to UTC entry.Timestamp without applying newer timezones.
 		receivedAt = entry.Timestamp
 		timeZone = ""
 	}
@@ -308,36 +187,25 @@ func prependHeaderToContent(content any, header string) any {
 	}
 }
 
-func answerOrToolEntryTimestamp(entry sessions.Entry, legacy map[string]legacyInputTime) string {
+func answerOrToolEntryTimestamp(entry sessions.Entry) string {
 	receivedAt := extraString(entry.Extra, "received_at")
 	if entry.Kind == "ask_user_answer" || receivedAt != "" {
-		timeZone := extraString(entry.Extra, "time_zone")
-		if receivedAt == "" && len(legacy) > 0 {
-			for _, id := range []string{extraString(entry.Extra, "client_request_id"), extraString(entry.Extra, "command_id")} {
-				if id != "" {
-					if found, ok := legacy[id]; ok {
-						receivedAt, timeZone = found.receivedAt, found.timeZone
-						break
-					}
-				}
-			}
-		}
 		if receivedAt != "" {
-			return formatFrozenTimestamp(receivedAt, timeZone)
+			return formatFrozenTimestamp(receivedAt, extraString(entry.Extra, "time_zone"))
 		}
 	}
 	return formatFrozenTimestamp(entry.Timestamp, "")
 }
 
-func applyEntryMessageTimestamp(entry sessions.Entry, rawMessage, message map[string]any, legacy map[string]legacyInputTime) {
+func applyEntryMessageTimestamp(entry sessions.Entry, rawMessage, message map[string]any) {
 	switch message["role"] {
 	case "user":
-		if header := userMessageHeader(entry, rawMessage, legacy); header != "" {
+		if header := userMessageHeader(entry, rawMessage); header != "" {
 			message["content"] = prependHeaderToContent(message["content"], header)
 		}
 		annotateImageParts(message)
 	case "tool":
-		if stamp := answerOrToolEntryTimestamp(entry, legacy); stamp != "" {
+		if stamp := answerOrToolEntryTimestamp(entry); stamp != "" {
 			message["content"] = prependHeaderToContent(message["content"], stamp)
 		}
 		annotateImageParts(message)
@@ -356,6 +224,6 @@ func entryModelMessage(entry sessions.Entry) (map[string]any, bool) {
 	if entry.ID != "" {
 		message["_entry_id"] = entry.ID
 	}
-	applyEntryMessageTimestamp(entry, rawMessage, message, nil)
+	applyEntryMessageTimestamp(entry, rawMessage, message)
 	return message, true
 }

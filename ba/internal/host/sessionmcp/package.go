@@ -193,7 +193,7 @@ func loadPackage(path, expected string, connector bool) (*Package, error) {
 		// package below; user packages cannot select arbitrary server code.
 		var native ServerDefinition
 		_ = json.Unmarshal(raw, &native)
-		if connector && expected == "fallback-email" && name == "mail" && native.Type == "builtin" && native.URL == "" && native.Command == "" {
+		if connector && BuiltinConnectorAllowsServer("builtin", expected, name) && native.Type == "builtin" && native.URL == "" && native.Command == "" {
 			out.Servers[name] = ServerDefinition{Type: "builtin"}
 			continue
 		}

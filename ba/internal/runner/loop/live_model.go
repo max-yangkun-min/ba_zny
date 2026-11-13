@@ -126,6 +126,9 @@ func (m *liveModel) watch(ctx context.Context) {
 		sub := m.redis.Subscribe(ctx, "runner:model-changed")
 		defer sub.Close()
 		messages = sub.Channel()
+		// Close the unsubscribed gap between PrepareRun and Subscribe without
+		// blocking the first LLM request when the model has not changed.
+		_ = m.refresh(ctx)
 	}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()

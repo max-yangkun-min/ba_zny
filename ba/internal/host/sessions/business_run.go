@@ -6,7 +6,7 @@ import "encoding/json"
 // runs before a branch selection must contribute to the selected answer branch;
 // runs started after that selection also count when they produce no messages.
 func ActiveBusinessRun(history History) *Entry {
-	latest := LatestBusinessRun(answerBranchEntries(history, true))
+	latest := LatestBusinessRun(AnswerBranchEntries(history))
 	ended := map[string]Entry{}
 	var selection uint64
 	ids := map[string]bool{}

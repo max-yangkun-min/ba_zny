@@ -163,7 +163,6 @@ func cloneExtra(original map[string]json.RawMessage) map[string]json.RawMessage 
 }
 
 func entriesToMessages(entries []sessions.Entry, includeNonRoot bool, deprecated map[string]bool) []any {
-	legacyTimes := collectLegacyInputTimes(entries)
 	entries = sessions.ReplaceContextSnapshots(entries)
 	result := make([]any, 0, len(entries))
 	for _, entry := range entries {
@@ -182,7 +181,7 @@ func entriesToMessages(entries []sessions.Entry, includeNonRoot bool, deprecated
 					message["content"] = prefixDeprecated(message["content"])
 				}
 			}
-			applyEntryMessageTimestamp(entry, rawMessage, message, legacyTimes)
+			applyEntryMessageTimestamp(entry, rawMessage, message)
 			result = append(result, message)
 			continue
 		}
@@ -211,7 +210,7 @@ func entriesToMessages(entries []sessions.Entry, includeNonRoot bool, deprecated
 		} else {
 			content = orderedAnswerContent(entry.Extra["data"])
 		}
-		if stamp := answerOrToolEntryTimestamp(entry, legacyTimes); stamp != "" {
+		if stamp := answerOrToolEntryTimestamp(entry); stamp != "" {
 			content = prependHeaderToContent(content, stamp)
 		}
 		var message map[string]any

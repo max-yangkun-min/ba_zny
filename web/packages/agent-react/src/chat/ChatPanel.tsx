@@ -108,6 +108,8 @@ export interface ChatPanelProps extends ChatViewCustomization {
   initialDraft?: string
   initialDraftKey?: string
   renderMode?: ChatRenderMode
+  /** 是否允许在全宽桌面容器中拖拽对话栏左右导轨调宽（侧栏/浮窗/外部嵌入默认关闭）。 */
+  resizableColumns?: boolean
   /**
    * 开发者视图专用的输入框底部统计插槽。宿主（内置 Web 页面）注入；普通与精简视图不会调用它，
    * 因此也不会发出统计请求。
@@ -147,6 +149,7 @@ export function ChatPanel({
   initialDraft,
   initialDraftKey,
   renderMode: requestedRenderMode,
+  resizableColumns = false,
   renderComposerStats,
   classNames,
   components,
@@ -337,13 +340,17 @@ export function ChatPanel({
   const Composer = components?.Composer ?? environment.Composer ?? LightComposer
   const errorMessage = externalError ?? stateError
   const messagesAreaRef = useRef<HTMLDivElement>(null)
+  const columnsResizable = Boolean(resizableColumns) && !developer && !lite
   const { width: chatColumnWidth, setWidth: setChatColumnWidth, resetWidth: resetChatColumnWidth } =
-    useChatColumnWidth()
-  const observedContainerWidth = useObservedContainerWidth(messagesAreaRef)
+    useChatColumnWidth(columnsResizable)
+  const observedContainerWidth = useObservedContainerWidth(messagesAreaRef, columnsResizable)
   const effectiveChatWidth = clampChatColumnWidth(chatColumnWidth, observedContainerWidth)
   const rootStyle = useMemo(
-    () => ({ "--blade-chat-width": `${effectiveChatWidth}px` }) as CSSProperties,
-    [effectiveChatWidth],
+    () =>
+      columnsResizable
+        ? (({ "--blade-chat-width": `${effectiveChatWidth}px` }) as CSSProperties)
+        : undefined,
+    [columnsResizable, effectiveChatWidth],
   )
   const composerProps: ComposerProps = {
     sessionId,
@@ -421,7 +428,7 @@ export function ChatPanel({
             )}
             {header}
             <div ref={messagesAreaRef} className="relative flex min-h-0 flex-1 flex-col">
-              {!developer ? (
+              {columnsResizable ? (
                 <ChatColumnResizeRails
                   containerRef={messagesAreaRef}
                   effectiveWidth={effectiveChatWidth}

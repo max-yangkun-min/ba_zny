@@ -107,6 +107,7 @@ export function CenterPanel({
       <SessionTaskCreateHost sessionId={activeSessionId} />
       <ChatView
         sessionId={activeSessionId}
+        resizableColumns
         renderAttachments={renderAttachments}
         onBeforeSend={onBeforeSend}
         inputLabel={chatInputLabel}

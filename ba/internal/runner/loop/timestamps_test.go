@@ -60,29 +60,3 @@ func TestEntryModelMessageMatchesModelHistoryForLiveSteerAndTools(t *testing.T) 
 		t.Fatalf("unexpected tool content: %v", liveTool["content"])
 	}
 }
-
-func TestLegacyInlinePAInputTimeAttachmentRecovery(t *testing.T) {
-	entry := sessions.Entry{
-		ID:        "u-inline",
-		Kind:      "message",
-		LoopName:  "root",
-		Timestamp: "2026-11-11T13:35:00Z",
-		Message: json.RawMessage(`{
-			"role":"user",
-			"content":"帮我记个明天早上的日程",
-			"context_attachments":[{
-				"id":"pa:input-time",
-				"label":"当前输入时间",
-				"content":"当前输入时间：2026-11-11 21:30:05 Asia/Shanghai (UTC+08:00)。"
-			}]
-		}`),
-	}
-	msgs := modelHistory([]sessions.Entry{entry})
-	if len(msgs) != 1 {
-		t.Fatalf("msgs=%+v", msgs)
-	}
-	got := msgs[0].(map[string]any)["content"]
-	if got != "[2026-11-11T21:30:05+08:00]\n帮我记个明天早上的日程" {
-		t.Fatalf("got=%v", got)
-	}
-}

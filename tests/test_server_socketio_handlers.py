@@ -1096,7 +1096,7 @@ async def test_chat_append_when_idle_starts_the_queued_message(
         assert isinstance(result, dict)
         return result
 
-    ack = await call({"session_id": "session01", "message": "补充说明"})
+    ack = await call({"session_id": "session01", "client_request_id": "req-0", "message": "补充说明"})
     assert ack["status"] == "ok"
     assert [item["content"] for item in ack["items"]] == ["补充说明"]
 
@@ -1132,7 +1132,7 @@ async def test_queue_commands_deny_viewer_without_failing_shared_session(
     for event, payload in (
         ("chat:queue:list", {"session_id": "session01"}),
         ("chat:queue:request", {"session_id": "session01", "client_request_id": "prepared-1"}),
-        ("chat:append", {"session_id": "session01", "message": "不能修改"}),
+        ("chat:append", {"session_id": "session01", "client_request_id": "req-deny", "message": "不能修改"}),
     ):
         ack = await sio.handlers["/"][event]("viewer-sid", payload)
         assert ack == {"status": "error", "message": "Access denied"}
@@ -1179,7 +1179,7 @@ async def test_chat_append_with_active_chat_queues_pending_message(
 
     ack = await sio.handlers["/"]["chat:append"](
         "sid-1",
-        {"session_id": "session01", "message": "补充说明"},
+        {"session_id": "session01", "client_request_id": "req-pending", "message": "补充说明"},
     )
     running.cancel()
 
@@ -1534,9 +1534,9 @@ async def test_queued_messages_run_one_after_another_when_the_turn_completes(
     await wait_until(lambda: bool(engine.chat_calls))
     assert [call["message"] for call in engine.chat_calls] == ["A"]
 
-    await sio.handlers["/"]["chat:append"]("sid-1", {"session_id": "session01", "message": "B"})
+    await sio.handlers["/"]["chat:append"]("sid-1", {"session_id": "session01", "client_request_id": "req-b", "message": "B"})
     ack = await sio.handlers["/"]["chat:append"](
-        "sid-1", {"session_id": "session01", "message": "C"}
+        "sid-1", {"session_id": "session01", "client_request_id": "req-c", "message": "C"}
     )
     assert isinstance(ack, dict)
     assert [item["content"] for item in ack["items"]] == ["B", "C"]
@@ -2553,7 +2553,7 @@ async def test_prepared_append_returns_durable_receipt_and_query(monkeypatch):
 
     monkeypatch.setattr(socketio_handlers, "_require_session_owner", allow)
     monkeypatch.setattr(socketio_handlers, "_license_ok", allow)
-    payload = {"session_id": "session01", "message": "hello", "client_request_id": "prepared-1", "prepared_options": {"mode": "executing", "model": "selected"}}
+    payload = {"session_id": "session01", "message": "hello", "client_request_id": "prepared-1", "options": {"mode": "executing", "model": "selected"}}
     ack = await sio.handlers["/"]["chat:append"]("owner", payload)
     assert ack["status"] == "ok"
     assert ack["delivery"]["queue_status"] == "pending"

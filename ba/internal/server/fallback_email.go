@@ -33,7 +33,7 @@ type fallbackEmailInput struct {
 
 func fallbackEmailConnector(service *pluginconfig.EmailService, read func(context.Context, sessionmcp.Identity, string) ([]byte, error), next sessionmcp.Connector) sessionmcp.Connector {
 	return func(ctx context.Context, id sessionmcp.Identity, a sessionmcp.Admission) (*mcp.ClientSession, error) {
-		if a.Plugin != pluginconfig.FallbackEmailName || a.Transport != "builtin" {
+		if spec, ok := sessionmcp.LookupBuiltinConnector(a.Plugin); !ok || spec.Name != pluginconfig.FallbackEmailName || a.Server != spec.Server || a.Transport != "builtin" {
 			return next(ctx, id, a)
 		}
 		server := mcp.NewServer(&mcp.Implementation{Name: "fallback_email", Version: "1"}, nil)

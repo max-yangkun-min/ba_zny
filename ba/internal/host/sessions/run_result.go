@@ -235,22 +235,8 @@ func readFullAt(f *os.File, dst []byte, offset int64) error {
 	return nil
 }
 
-// lineMayMatchRunEnd rejects lines that cannot decode to kind=="run_end" for
-// runID without invoking json.Unmarshal. Standard Go HTML/control escapes such
-// as \u003c, \u003e, \u0026, \u001b, and \u2028 do not match \u005/\u006/\u007,
-// avoiding false positives on large message bodies.
+// lineMayMatchRunEnd skips full JSON decoding for journal lines that do not
+// contain the literal run_end kind and target runID written by Writer.
 func lineMayMatchRunEnd(rawLine, runIDBytes []byte) bool {
-	if !bytes.Contains(rawLine, runEndLiteral) && !hasRunEndUnicodeEscape(rawLine) {
-		return false
-	}
-	if !bytes.Contains(rawLine, runIDBytes) && !bytes.Contains(rawLine, []byte(`\u00`)) {
-		return false
-	}
-	return true
-}
-
-func hasRunEndUnicodeEscape(rawLine []byte) bool {
-	return bytes.Contains(rawLine, []byte(`\u005`)) ||
-		bytes.Contains(rawLine, []byte(`\u006`)) ||
-		bytes.Contains(rawLine, []byte(`\u007`))
+	return bytes.Contains(rawLine, runEndLiteral) && bytes.Contains(rawLine, runIDBytes)
 }

@@ -35,12 +35,13 @@ def main():
             run_pa_path(
                 args.output,
                 binary,
-                "pa-latency-production-path.ts" if args.production else "pa-latency-real-path.ts",
+                "pa-latency-real-path.ts",
                 latency=True,
                 history_path=args.history,
                 worker=args.worker,
                 samples=args.samples,
                 profile=args.profile,
+                production=args.production,
             )
         )
 

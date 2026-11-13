@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import datetime, timezone
 import logging
 import time
@@ -28,6 +29,7 @@ from blade_agent.server.bridge import (
 from blade_agent.server.deps import (
     get_runtime_env_store,
     get_agent_board_store_optional,
+    get_runner_redis,
     get_session_message_queue,
     resolve_session_model,
     validate_model_selection,
@@ -681,7 +683,9 @@ def register_chat_send_handler(sio: BusinessSocket):
                 if should_update_model and model_override is not None:
                     update_session_model = getattr(engine, "update_session_model", None)
                     if callable(update_session_model):
-                        update_session_model(session_id, model_override)
+                        await asyncio.to_thread(update_session_model, session_id, model_override)
+                        with contextlib.suppress(Exception):
+                            await get_runner_redis().publish("runner:model-changed", session_id)
                         await _reply(sio,
                             "session:updated",
                             {"session_id": session_id, "model": model_override},

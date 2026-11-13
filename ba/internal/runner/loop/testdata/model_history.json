@@ -1010,7 +1010,7 @@
       ]
     },
     {
-      "name": "frozen reception timestamps, external triggers, multimodal images, and legacy pa:input-time",
+      "name": "frozen reception timestamps, external triggers, multimodal images, and entry.timestamp fallback",
       "entries": [
         {
           "kind": "message",
@@ -1035,22 +1035,6 @@
           "message": {
             "role": "user",
             "content": "请结合事件来源处理新资料"
-          }
-        },
-        {
-          "kind": "context",
-          "id": "ctx-legacy-time",
-          "loop_name": "root",
-          "source": {
-            "kind": "application-text",
-            "key": "pa:input-time",
-            "data": {
-              "input_request_id": "req-legacy-1"
-            }
-          },
-          "message": {
-            "role": "user",
-            "content": "当前输入时间：2026-11-11 21:30:05 Asia/Shanghai (UTC+08:00)。“今天/明天”等相对时间按此刻理解。"
           }
         },
         {
@@ -1149,13 +1133,7 @@
         },
         {
           "role": "user",
-          "content": "当前输入时间：2026-11-11 21:30:05 Asia/Shanghai (UTC+08:00)。“今天/明天”等相对时间按此刻理解。",
-          "_context": true,
-          "_entry_id": "ctx-legacy-time"
-        },
-        {
-          "role": "user",
-          "content": "[2026-11-11T21:30:05+08:00]\n旧会话里的用户提问",
+          "content": "[2026-11-11T13:35:00+00:00]\n旧会话里的用户提问",
           "_entry_id": "u-legacy"
         },
         {

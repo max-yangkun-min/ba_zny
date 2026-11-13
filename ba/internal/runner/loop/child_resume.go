@@ -3,7 +3,6 @@ package loop
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"strings"
 	"time"
 
@@ -31,14 +30,6 @@ func lastRootMessageTip(entries []sessions.Entry) string {
 }
 
 func pendingChild(history sessions.History) (childSpec, childPause, string, int, int) {
-	// A resumable child must have a frozen Go loop_started record. Without
-	// one, PendingQuestions can only return root or legacy child questions,
-	// both excluded below. Avoid decoding every historical run_spec to ask it.
-	if !slices.ContainsFunc(history.Entries, func(entry sessions.Entry) bool {
-		return entry.Kind == "loop_started" && entry.LoopName != "" && entry.LoopName != "root"
-	}) {
-		return childSpec{}, childPause{}, "", 0, 0
-	}
 	questions := sessions.PendingQuestions(history)
 	children := make([]sessions.PendingQuestion, 0, len(questions))
 	for _, question := range questions {

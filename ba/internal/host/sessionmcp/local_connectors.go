@@ -421,8 +421,8 @@ func loadConnectorPackage(root, slug, source string) (*Package, error) {
 	if pkg.Connector == nil {
 		return nil, domainError("连接器包缺少连接声明")
 	}
-	for _, server := range pkg.Servers {
-		if server.Type == "builtin" && (source != "builtin" || slug != "fallback-email") {
+	for serverName, server := range pkg.Servers {
+		if server.Type == "builtin" && !BuiltinConnectorAllowsServer(source, slug, serverName) {
 			return nil, domainError("此连接器不能使用平台内部服务")
 		}
 	}

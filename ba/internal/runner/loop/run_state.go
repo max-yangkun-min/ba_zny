@@ -37,6 +37,7 @@ type runState struct {
 	toolWake                      chan struct{}
 
 	model                                                                          *liveModel
+	preparedAt                                                                     time.Time
 	configurationStamp                                                             sessions.ConfigurationStamp
 	prepared                                                                       serverapi.PreparedRun
 	review                                                                         *planReviewer

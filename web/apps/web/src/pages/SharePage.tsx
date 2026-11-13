@@ -58,7 +58,7 @@ export function SharePage({ token }: SharePageProps) {
       <header className="flex h-14 items-center border-b border-border bg-header-bg px-5">
         <BrandLogos variant="header" />
       </header>
-      <ChatView sessionId={sessionId} />
+      <ChatView sessionId={sessionId} resizableColumns />
     </div>
   )
 }

@@ -28,17 +28,8 @@ vi.mock("@/stores/config-store", () => ({
     selector({ browserUrl: "" }),
 }))
 
-const renderModeState = vi.hoisted(() => ({
-  renderMode: "full",
-}))
-
 vi.mock("@/hooks/use-media-query", () => ({
   useMediaQuery: () => false,
-}))
-
-vi.mock("@/stores/render-mode-store", () => ({
-  useRenderModeStore: (selector: (state: { renderMode: string }) => unknown) =>
-    selector(renderModeState),
 }))
 
 vi.mock("../src/components/layout/CenterPanel", () => ({
@@ -89,15 +80,5 @@ describe("AppShell right panel", () => {
     expect(html).toContain('data-testid="right-panel"')
     expect(html).toContain('data-disabled="false"')
     uiState.rightPanelCollapsed = true
-  })
-
-  it("keeps the file panel toggle in lite mode", () => {
-    renderModeState.renderMode = "lite"
-
-    const html = renderToStaticMarkup(<AppShell />)
-
-    expect(html).toContain('data-testid="unified-header"')
-    expect(html).toContain('data-panel-id="chat-route-right"')
-    renderModeState.renderMode = "full"
   })
 })

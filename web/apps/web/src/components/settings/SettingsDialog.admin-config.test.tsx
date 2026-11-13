@@ -47,7 +47,12 @@ vi.mock("@/stores/config-store", () => ({
 }))
 vi.mock("@/stores/render-mode-store", () => ({
   useRenderModeStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector({ renderMode: "normal", setRenderMode: vi.fn() }),
+    selector({
+      showComposerStats: false,
+      setShowComposerStats: vi.fn(),
+      showBuiltinSkills: false,
+      setShowBuiltinSkills: vi.fn(),
+    }),
 }))
 vi.mock("@/agent/hooks/use-todo-preference", () => ({
   HIDE_TODO_PREFERENCE_KEY: "ui.hide_todo",

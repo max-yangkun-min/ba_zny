@@ -179,13 +179,12 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 				requestID = rid
 			}
 			request := &requestID
-			queued, err := c.business.enqueue(ctx, sid, text, request, nil)
+			queued, err := c.business.enqueueWithMeta(ctx, sid, text, request, nil, inputMeta)
 			if err != nil {
 				return nil, err
 			}
 			for _, item := range queued.Items {
 				if item.RequestID != nil && *item.RequestID == requestID {
-					_ = saveQueueInputMeta(c.business.workspace, sid, item.ID, inputMeta)
 					if item.Status != chatqueue.Delivering {
 						if snapshot, err := c.business.deliver(ctx, sid, item.ID, item.Version); err != nil {
 							// The accepted input remains in the durable queue if the run just ended.
@@ -209,12 +208,9 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 			if pending.request != "" {
 				request = &pending.request
 			}
-			snapshot, err = c.business.enqueue(ctx, sid, text, request, nil)
+			snapshot, err = c.business.enqueueWithMeta(ctx, sid, text, request, nil, inputMeta)
 			if err != nil {
 				return nil, err
-			}
-			if itemID := queuedItemID(snapshot, request); itemID != "" {
-				_ = saveQueueInputMeta(c.business.workspace, sid, itemID, inputMeta)
 			}
 			if c.business.broadcast != nil {
 				_ = c.business.broadcast(ctx, "chat:queue:updated", sid, snapshot)
@@ -326,8 +322,8 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 	return map[string]any{"status": "accepted", "chat_run_id": rid}, nil
 }
 
-func extractPayloadInputMeta(payload map[string]json.RawMessage) queueInputMeta {
-	var meta queueInputMeta
+func extractPayloadInputMeta(payload map[string]json.RawMessage) chatqueue.InputMeta {
+	var meta chatqueue.InputMeta
 	_ = json.Unmarshal(payload["input_kind"], &meta.InputKind)
 	_ = json.Unmarshal(payload["received_at"], &meta.ReceivedAt)
 	_ = json.Unmarshal(payload["time_zone"], &meta.TimeZone)
@@ -335,21 +331,6 @@ func extractPayloadInputMeta(payload map[string]json.RawMessage) queueInputMeta 
 		meta.ReceivedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 	return meta
-}
-
-func queuedItemID(snapshot chatqueue.Snapshot, request *string) string {
-	if request != nil && *request != "" {
-		for _, item := range snapshot.Items {
-			if item.RequestID != nil && *item.RequestID == *request {
-				return item.ID
-			}
-		}
-		return ""
-	}
-	if len(snapshot.Items) > 0 {
-		return snapshot.Items[len(snapshot.Items)-1].ID
-	}
-	return ""
 }
 
 func boolValue(value *bool) bool { return value != nil && *value }

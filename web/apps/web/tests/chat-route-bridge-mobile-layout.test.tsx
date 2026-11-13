@@ -49,10 +49,6 @@ vi.mock("@/agent", () => ({
   useUiStore: { getState: vi.fn() },
 }))
 vi.mock("@/hooks/use-is-mobile", () => ({ useIsMobile: () => mocks.mobile }))
-vi.mock("@/stores/render-mode-store", () => ({
-  useRenderModeStore: (selector: (state: { renderMode: string }) => unknown) =>
-    selector({ renderMode: "full" }),
-}))
 vi.mock("wouter", () => ({ useLocation: () => [window.location.pathname, mocks.navigate] }))
 vi.mock("../src/components/session/use-open-session-file-query", () => ({
   useOpenSessionFileQuery: vi.fn(),

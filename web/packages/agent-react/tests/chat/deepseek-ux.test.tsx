@@ -19,6 +19,7 @@ import {
   MIN_CHAT_COLUMN_WIDTH,
   resetChatColumnWidth,
   setChatColumnWidth,
+  useChatColumnWidth,
 } from "../../src/chat/chat-column-width"
 import { collectDeliveredFiles } from "../../src/chat/FileDeliveryCards"
 
@@ -45,6 +46,31 @@ describe("chat-column-width", () => {
 
     resetChatColumnWidth()
     expect(getChatColumnWidth()).toBe(DEFAULT_CHAT_COLUMN_WIDTH)
+  })
+
+  it("keeps default width when disabled without reacting to stored width", () => {
+    setChatColumnWidth(960)
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root: Root = createRoot(container)
+    function Probe({ enabled }: { enabled: boolean }) {
+      const { width } = useChatColumnWidth(enabled)
+      return <span data-width={width} />
+    }
+    act(() => {
+      root.render(<Probe enabled={false} />)
+    })
+    expect(container.querySelector("span")?.getAttribute("data-width")).toBe(
+      String(DEFAULT_CHAT_COLUMN_WIDTH),
+    )
+    act(() => {
+      root.render(<Probe enabled />)
+    })
+    expect(container.querySelector("span")?.getAttribute("data-width")).toBe("960")
+    act(() => {
+      root.unmount()
+    })
+    container.remove()
   })
 
   it("renders symmetric resize rails and resets on double click", () => {

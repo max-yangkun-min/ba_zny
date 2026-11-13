@@ -7,11 +7,40 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-func emailFixture(t *testing.T) (*EmailService, *httptest.Server, *int, *int, *bool) {
+type emailTestState struct {
+	mu       sync.Mutex
+	calls    int
+	status   int
+	lost     bool
+	headers  []http.Header
+	accepted map[string]string
+}
+
+func (st *emailTestState) set(status int, lost bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.status = status
+	st.lost = lost
+}
+
+func (st *emailTestState) callCount() int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.calls
+}
+
+func (st *emailTestState) lastHeader() http.Header {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.headers[len(st.headers)-1]
+}
+
+func emailFixture(t *testing.T) (*EmailService, *emailTestState) {
 	t.Helper()
 	store, _, _ := fixture(t)
 	for _, q := range []string{`CREATE TABLE users(id TEXT PRIMARY KEY,display_name TEXT)`, `INSERT INTO users VALUES('alice','Alice'),('bob','Bob')`, `CREATE TABLE fallback_email_identity(owner_id TEXT PRIMARY KEY,address TEXT UNIQUE NOT NULL)`, `CREATE TABLE fallback_email_delivery(owner_id TEXT,request_id TEXT,digest TEXT,payload TEXT,created_at BIGINT,provider_id TEXT,status TEXT,PRIMARY KEY(owner_id,request_id))`} {
@@ -19,26 +48,32 @@ func emailFixture(t *testing.T) (*EmailService, *httptest.Server, *int, *int, *b
 			t.Fatal(e)
 		}
 	}
-	calls, status, lost := 0, 200, false
-	accepted := map[string]string{}
+	st := &emailTestState{status: 200, accepted: map[string]string{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" {
 			fmt.Fprint(w, `{"last_event":"delivered"}`)
 			return
 		}
-		calls++
+		st.mu.Lock()
+		st.calls++
+		st.headers = append(st.headers, r.Header.Clone())
+		status, lost := st.status, st.lost
+		key := r.Header.Get("Idempotency-Key")
+		var id string
+		if status == 200 {
+			id = st.accepted[key]
+			if id == "" {
+				id = fmt.Sprint("email-", len(st.accepted)+1)
+				st.accepted[key] = id
+			}
+		}
+		st.mu.Unlock()
 		if status != 200 {
 			w.WriteHeader(status)
 			return
 		}
-		key := r.Header.Get("Idempotency-Key")
 		if key == "" {
 			t.Error("missing provider idempotency key")
-		}
-		id := accepted[key]
-		if id == "" {
-			id = fmt.Sprint("email-", len(accepted)+1)
-			accepted[key] = id
 		}
 		if lost {
 			h := w.(http.Hijacker)
@@ -50,10 +85,10 @@ func emailFixture(t *testing.T) (*EmailService, *httptest.Server, *int, *int, *b
 	}))
 	t.Cleanup(server.Close)
 	service := &EmailService{Store: store, HTTP: server.Client(), Endpoint: server.URL}
-	return service, server, &calls, &status, &lost
+	return service, st
 }
 func TestFallbackEmailLostACKFreezesPayloadAcrossRestart(t *testing.T) {
-	s, _, calls, status, lost := emailFixture(t)
+	s, st := emailFixture(t)
 	ctx := context.Background()
 	key := "private-provider-key"
 	if _, e := s.Configure(ctx, true, &key); e != nil {
@@ -62,7 +97,7 @@ func TestFallbackEmailLostACKFreezesPayloadAcrossRestart(t *testing.T) {
 	in := EmailInput{RequestID: "one", To: []string{"a@example.com"}, Subject: "主题", Body: "正文"}
 	digest := EmailDigest(in)
 	attachments := func() ([]EmailAttachment, error) { return []EmailAttachment{{"report.txt", "eA==", "text/plain"}}, nil }
-	*lost = true
+	st.set(200, true)
 	if _, e := s.Send(ctx, "alice", in, digest, attachments); e == nil {
 		t.Fatal("lost response succeeded")
 	}
@@ -74,7 +109,6 @@ func TestFallbackEmailLostACKFreezesPayloadAcrossRestart(t *testing.T) {
 	if strings.Contains(r.Payload, key) || !strings.Contains(fmt.Sprint(p.Message), EmailFooter) {
 		t.Fatal("unencrypted payload or missing footer")
 	}
-	original := r.Payload
 	if _, e := s.Store.DB.Exec(`UPDATE users SET display_name='新姓名' WHERE id='alice'`); e != nil {
 		t.Fatal(e)
 	}
@@ -83,8 +117,7 @@ func TestFallbackEmailLostACKFreezesPayloadAcrossRestart(t *testing.T) {
 		t.Fatal("sender profile/freeze", identity, e)
 	}
 	// A later definitive refusal cannot erase a prior uncertain submission.
-	*lost = false
-	*status = 401
+	st.set(401, false)
 	if _, e := s.Send(ctx, "alice", in, digest, attachments); e == nil {
 		t.Fatal("401 succeeded")
 	}
@@ -92,18 +125,21 @@ func TestFallbackEmailLostACKFreezesPayloadAcrossRestart(t *testing.T) {
 	if r.Status != "uncertain" {
 		t.Fatal(r.Status)
 	}
-	*status = 200
+	st.set(200, false)
 	restarted := &EmailService{Store: s.Store, HTTP: s.HTTP, Endpoint: s.Endpoint}
 	result, e := restarted.Send(ctx, "alice", in, digest, func() ([]EmailAttachment, error) { t.Fatal("retry reread mutable attachments"); return nil, nil })
 	if e != nil || result["status"] != "accepted" {
 		t.Fatal(result, e)
 	}
 	r, _ = s.row(ctx, "alice", "one")
-	if r.Payload != original {
-		t.Fatal("retry changed frozen provider payload")
+	if st.lastHeader().Get("Idempotency-Key") != p.Key {
+		t.Fatal("retry changed frozen provider idempotency key")
 	}
-	count := *calls
-	if _, e = s.Send(ctx, "alice", in, digest, attachments); e != nil || *calls != count {
+	if r.Payload != "" || !r.Provider.Valid {
+		t.Fatalf("expected delivered payload scrubbed while keeping provider_id, got %+v", r)
+	}
+	count := st.callCount()
+	if _, e = s.Send(ctx, "alice", in, digest, attachments); e != nil || st.callCount() != count {
 		t.Fatal("accepted operation repeated", e)
 	}
 	if _, e = s.Send(ctx, "alice", in, "different", attachments); e == nil {
@@ -118,7 +154,7 @@ func TestFallbackEmailLostACKFreezesPayloadAcrossRestart(t *testing.T) {
 	}
 }
 func TestFallbackEmailRejectedAndSafetyDeadline(t *testing.T) {
-	s, _, calls, status, lost := emailFixture(t)
+	s, st := emailFixture(t)
 	ctx := context.Background()
 	key := "key"
 	_, _ = s.Configure(ctx, true, &key)
@@ -127,7 +163,7 @@ func TestFallbackEmailRejectedAndSafetyDeadline(t *testing.T) {
 	in := EmailInput{RequestID: "retry", To: []string{"a@example.com"}, Subject: "主题", Body: "正文"}
 	digest := EmailDigest(in)
 	files := func() ([]EmailAttachment, error) { return nil, nil }
-	*status = 401
+	st.set(401, false)
 	_, e := s.Send(ctx, "alice", in, digest, files)
 	if e == nil {
 		t.Fatal("rejection succeeded")
@@ -139,29 +175,36 @@ func TestFallbackEmailRejectedAndSafetyDeadline(t *testing.T) {
 	old, _ := s.payload("alice", in.RequestID, r)
 	key = "fixed-key"
 	_, _ = s.Configure(ctx, true, &key)
-	*status = 200
+	st.set(200, false)
 	if _, e = s.Send(ctx, "alice", in, digest, files); e != nil {
 		t.Fatal(e)
 	}
-	r, _ = s.row(ctx, "alice", in.RequestID)
-	fixed, _ := s.payload("alice", in.RequestID, r)
-	if fixed.Key == old.Key || fixed.APIKey != key {
+	lastHeader := st.lastHeader()
+	if lastHeader.Get("Idempotency-Key") == old.Key || lastHeader.Get("Authorization") != "Bearer "+key {
 		t.Fatal("rejected retry did not use repaired configuration")
 	}
+	r, _ = s.row(ctx, "alice", in.RequestID)
+	if r.Payload != "" || !r.Provider.Valid {
+		t.Fatalf("expected delivered payload scrubbed, got %+v", r)
+	}
 	in.RequestID = "uncertain"
-	*lost = true
+	st.set(200, true)
 	_, _ = s.Send(ctx, "alice", in, EmailDigest(in), files)
-	count := *calls
+	count := st.callCount()
 	now = now.Add(23 * time.Hour)
-	if _, e = s.Send(ctx, "alice", in, EmailDigest(in), files); e == nil || *calls != count {
+	if _, e = s.Send(ctx, "alice", in, EmailDigest(in), files); e == nil || st.callCount() != count {
 		t.Fatal("unsafe expired retry", e)
+	}
+	r, _ = s.row(ctx, "alice", in.RequestID)
+	if r.Payload != "" {
+		t.Fatalf("expected expired uncertain payload scrubbed, got %+v", r)
 	}
 	_, _ = s.Configure(ctx, false, nil)
 	if s.Available(ctx) {
 		t.Fatal("disabled email available")
 	}
 	in.RequestID = "disabled"
-	if _, e = s.Send(ctx, "alice", in, EmailDigest(in), files); e == nil || *calls != count {
+	if _, e = s.Send(ctx, "alice", in, EmailDigest(in), files); e == nil || st.callCount() != count {
 		t.Fatal("disabled email submitted", e)
 	}
 }

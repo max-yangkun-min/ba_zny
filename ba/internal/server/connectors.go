@@ -352,7 +352,7 @@ func (h *connectorHandler) list(w http.ResponseWriter, r *http.Request, id plugi
 	items := []map[string]any{}
 	sort.Slice(catalog, func(i, j int) bool { return catalog[i].Name < catalog[j].Name })
 	for _, item := range catalog {
-		if item.Name == pluginconfig.FallbackEmailName && (h.email == nil || !h.email.Available(r.Context())) {
+		if !h.store.ConnectorAvailable(r.Context(), item.Name) {
 			continue
 		}
 		if item.Package == nil {
@@ -391,7 +391,7 @@ func (h *connectorHandler) list(w http.ResponseWriter, r *http.Request, id plugi
 		}
 	}
 	for name := range candidates {
-		if name == pluginconfig.FallbackEmailName && (h.email == nil || !h.email.Available(r.Context())) {
+		if !h.store.ConnectorAvailable(r.Context(), name) {
 			continue
 		}
 		if !known[name] && sessionmcp.ValidConnectorName(name) {

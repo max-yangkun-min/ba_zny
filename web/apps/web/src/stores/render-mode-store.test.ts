@@ -15,7 +15,6 @@ describe("会话轨迹按需唤醒与显示偏好", () => {
   beforeEach(() => {
     localStorage.clear()
     useRenderModeStore.setState({
-      renderMode: "normal",
       urlForcesTrajectory: false,
       awakenedTrajectoryBySession: {},
       activeViewBySession: {},
@@ -44,7 +43,7 @@ describe("会话轨迹按需唤醒与显示偏好", () => {
     expect(resolveSessionViewMode(useRenderModeStore.getState(), "s-1")).toBe("chat")
   })
 
-  it("URL 参数 ?view=trajectory 或 ?render_mode=developer 临时唤醒轨迹视图", () => {
+  it("URL 参数 ?view=trajectory 临时唤醒轨迹视图，不再响应旧 ?render_mode=developer", () => {
     syncRenderModeFromUrl("?view=trajectory")
     expect(isSessionTrajectoryAwakened(useRenderModeStore.getState(), "s-1")).toBe(true)
     expect(resolveSessionRenderMode(useRenderModeStore.getState(), "s-1")).toBe("developer")
@@ -54,8 +53,8 @@ describe("会话轨迹按需唤醒与显示偏好", () => {
     expect(resolveSessionRenderMode(useRenderModeStore.getState(), "s-1")).toBe("normal")
 
     syncRenderModeFromUrl("?render_mode=developer")
-    expect(useRenderModeStore.getState().renderMode).toBe("developer")
-    expect(resolveSessionRenderMode(useRenderModeStore.getState(), "s-1")).toBe("developer")
+    expect(isSessionTrajectoryAwakened(useRenderModeStore.getState(), "s-1")).toBe(false)
+    expect(resolveSessionRenderMode(useRenderModeStore.getState(), "s-1")).toBe("normal")
   })
 
   it("用量统计与系统内置技能偏好持久化到 localStorage", () => {

@@ -62,18 +62,18 @@ test('隐式设备提示共享缓存，显式选择仍权威查询且失败不�
   assert.equal(calls, 2);
 });
 
-test('冷设备目录超时不阻塞输入，后台结果仍预热下一条输入', async t => {
+test('并发隐式查询合并为单次请求并等待真实结果', async () => {
   const { listAccountComputers } = await import('../server/device-context.js');
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  let resolve!: (value: { computers: [] }) => void;
+  let resolve!: (value: { computers: { id: string; hostname: string; os: 'linux'; online: boolean }[] }) => void;
   let calls = 0;
   const client = { computers: { listAccount: () => { calls++; return new Promise(r => { resolve = r; }); } } } as unknown as BladeClient;
   const first = listAccountComputers(client, true);
   const second = listAccountComputers(client, true);
-  t.mock.timers.tick(250);
-  assert.deepEqual(await first, []); assert.deepEqual(await second, []);
   assert.equal(calls, 1);
-  resolve({ computers: [] }); await Promise.resolve(); await Promise.resolve();
-  assert.deepEqual(await listAccountComputers(client, true), []);
+  const computers = [{ id: 'pc', hostname: 'host', os: 'linux' as const, online: true }];
+  resolve({ computers });
+  assert.deepEqual(await first, computers);
+  assert.deepEqual(await second, computers);
+  assert.deepEqual(await listAccountComputers(client, true), computers);
   assert.equal(calls, 1);
 });

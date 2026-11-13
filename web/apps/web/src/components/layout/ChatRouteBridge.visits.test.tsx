@@ -45,7 +45,6 @@ vi.mock("../session/session-list-utils", () => ({
   isGeneralChatSolutionId: (solutionId: string | null | undefined) =>
     (solutionId ?? "").trim() === "general_chat",
 }))
-vi.mock("@/stores/render-mode-store", () => ({ useRenderModeStore: () => "lite" }))
 vi.mock("@/lib/site-visits", () => ({ markHopNavigation: mocks.markHopNavigation }))
 vi.mock("./AppShell", () => ({ AppShell: () => null }))
 vi.mock("../mobile/MobileChatPage", () => ({ MobileChatPage: () => null }))

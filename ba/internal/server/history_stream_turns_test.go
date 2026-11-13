@@ -238,3 +238,79 @@ func TestSharedTurnsCursorRetainsWriterHighWaterAndOpenStep(t *testing.T) {
 		t.Fatal("an unsealed append advanced the cursor", after, reset)
 	}
 }
+
+func TestSharedTurnsExternalFallbackReleasesActorBeforeProjecting(t *testing.T) {
+	root, path := replayFile(t, `{"kind":"message","id":"root","log_seq":1,"message":{"role":"assistant","tool_calls":[{"id":"fork-1","function":{"name":"Agent","arguments":"{}"}}]}}
+{"kind":"message","id":"tool","parent_id":"root","log_seq":2,"message":{"role":"tool","tool_call_id":"fork-1","content":"__FILE__:result.txt"}}
+`)
+	folder := filepath.Dir(path)
+	if err := os.MkdirAll(filepath.Join(folder, "tool-results"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "tool-results", "result.txt"), []byte("external-body"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	mini := miniredis.RunT(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	opts := &redis.Options{Addr: mini.Addr()}
+	gateway, err := socketiogateway.New(ctx, opts, []string{"http://unused"}, []byte("fixture"), func(context.Context, *http.Request) (socketiogateway.Identity, error) {
+		return socketiogateway.Identity{UserID: "owner"}, nil
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway.ConfigureSession(func(id string) runnerstream.Source {
+		return &runnerStreamSource{reader: RunnerLogReader{Workspace: root, SessionID: id}}
+	}, func(context.Context, string, string) (string, error) { return "owner", nil }, nil, opts)
+	t.Cleanup(func() { cancel(); gateway.Close() })
+
+	projecting := make(chan struct{}, 1)
+	releaseProject := make(chan struct{})
+	factory, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
+		select {
+		case projecting <- struct{}{}:
+		default:
+		}
+		<-releaseProject
+		return projections.NewBuilder(projections.BuilderOptions{DisplayNameResolver: projections.DefaultToolDisplayName})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, _ := NewHistoryHandler(NewFileHistoryLoader(root), factory)
+	shared.useStreamTurns(gateway)
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- readTurnsForTest(shared, "?limit=100", true)
+	}()
+
+	<-projecting
+	actorResult := make(chan error, 1)
+	go func() {
+		_, err := gateway.QuerySession(context.Background(), "s1", func(runnerstream.Source) (any, bool, error) {
+			return "ok", false, nil
+		})
+		actorResult <- err
+	}()
+	select {
+	case err := <-actorResult:
+		if err != nil {
+			t.Fatalf("actor query failed: %v", err)
+		}
+	default:
+		// Give the goroutine a brief scheduling window while projection is still blocked.
+		select {
+		case err := <-actorResult:
+			if err != nil {
+				t.Fatalf("actor query failed: %v", err)
+			}
+		case <-ctx.Done():
+		}
+	}
+	close(releaseProject)
+	if w := <-done; w.Code != 200 || !strings.Contains(w.Body.String(), "external-body") {
+		t.Fatalf("unexpected response: %d %s", w.Code, w.Body.String())
+	}
+}
