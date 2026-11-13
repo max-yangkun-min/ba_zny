@@ -53,6 +53,31 @@ TERMINAL_TASK_RUN_STATES: tuple[AgentBoardTaskRunState, ...] = tuple(
 )
 
 
+class AgentBoardRunCleanupState(StrEnum):
+    """How far a settled run's teardown has got.
+
+    Cleanup is destructive — it stops the session's background work and deletes
+    the worktree — so "should it run" is not a boolean. These are the four
+    situations that actually occur:
+
+    ``PENDING``  settled, teardown not started or interrupted; retry it.
+    ``RUNNING``  a process owns it right now (``cleanup_lease_until``).
+    ``BLOCKED``  it must not run: the session has moved on to a newer turn, and
+                 the teardown would destroy that work. Needs a person, not a
+                 retry.
+    ``DONE``     finished; ``cleaned_at`` records when.
+
+    A single timestamp could only say done-or-not, so a run that died halfway,
+    a run that must never be retried, and a run that had simply not started all
+    looked identical and the scan had to either retry everything or nothing.
+    """
+
+    PENDING = "pending"
+    RUNNING = "running"
+    BLOCKED = "blocked"
+    DONE = "done"
+
+
 @dataclass
 class AgentBoardProject:
     id: int
@@ -159,6 +184,13 @@ class AgentBoardTaskRun:
     # happened but its cleanup has not; that is the fact the old waiter row used
     # to carry, and it has to live in the business row instead.
     cleaned_at: str | None = None
+    # The run the board started in the session. The cleanup fence compares it
+    # with what the history shows last, so a teardown never destroys the work of
+    # a newer turn.
+    runner_run_id: str | None = None
+    cleanup_state: AgentBoardRunCleanupState = AgentBoardRunCleanupState.PENDING
+    cleanup_lease_until: str | None = None
+    cleanup_attempts: int = 0
 
 
 @dataclass

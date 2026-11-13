@@ -27,6 +27,7 @@ from blade_agent.host.agent_board.git_runner import (
 )
 from blade_agent.host.agent_board.models import (
     AgentBoardProject,
+    AgentBoardRunCleanupState,
     AgentBoardTask,
     AgentBoardTaskRun,
     AgentBoardTaskRunState,
@@ -357,6 +358,12 @@ async def _start_run_background(
     engine = get_engine()
     ticket = new_ticket(session_id)
     owner = f"board:{run.id}"
+    # Recorded before delivery so the cleanup fence can later tell "this run is
+    # the last thing in the session" from "the session moved on since". Without
+    # it the recovery path only knows the session id.
+    await asyncio.to_thread(
+        get_agent_board_store().record_task_run_runner_id, run.id, ticket.run_id,
+    )
 
     async def _run() -> None:
         task_workspace: TaskWorkspace | None = None
@@ -740,11 +747,11 @@ def board_run_after_settle(
     store = get_agent_board_store()
     engine = get_engine()
     background = get_background_sessions().get(ticket.session_id)
-    cleanup_done = workspace_done = synced = published = notified = False
+    cleanup_done = workspace_done = False
     settled = None
 
     async def complete() -> None:
-        nonlocal cleanup_done, workspace_done, synced, published, notified, settled
+        nonlocal cleanup_done, workspace_done, settled
         if settled is None:
             settled = await asyncio.to_thread(store.get_task_run, run_id)
         settled_run = settled
@@ -765,33 +772,78 @@ def board_run_after_settle(
                     await after_settle()
                 workspace_done = True
 
-        if session_id:
-            _CLEANUPS_IN_FLIGHT.add(session_id)
+        # Claim before touching anything. The state written afterwards is what
+        # the recovery scan reads, so an unclaimed write would let this process
+        # overwrite the decision of one that took over an expired lease.
+        claim = await asyncio.to_thread(store.begin_task_run_cleanup, run_id)
+        if claim is None:
+            # Someone else already owns this teardown; its outcome is theirs to
+            # record. Running it as well would stop the session twice and delete
+            # the same workspace from two processes.
+            logger.info(
+                "[agent-board] cleanup already claimed elsewhere: run=%d", run_id,
+            )
+            return
+        # Every step from here can fail, and every failure must hand the claim
+        # back: the scan only runs at startup, so a row left RUNNING would sit
+        # there for the life of the process no matter that its lease expired.
         try:
-            cleaned = await _guarded_board_cleanup(settled_run, ticket, cleanup)
-        finally:
             if session_id:
-                _CLEANUPS_IN_FLIGHT.discard(session_id)
-        if session_id and get_background_sessions().get(session_id) is background:
-            get_background_sessions().pop(session_id, None)
-        if not cleaned:
-            return
-        # The teardown is what makes the run finished, so the record goes here:
-        # after it succeeds, not alongside settlement. A failure above leaves
-        # cleaned_at NULL, which is exactly what the retry scan looks for.
-        await asyncio.to_thread(store.mark_task_run_cleaned, run_id)
-        task = await asyncio.to_thread(store.get_task, settled_run.task_id, settled_run.project_id)
-        if task is None:
-            return
-        if not synced:
-            await asyncio.to_thread(sync_task_runtime_events, task)
-            synced = True
-        if not published:
-            await emit_board_task_changed(task.project_id, task, "updated")
-            published = True
-        if not notified:
-            await notify_origin_session(task, exclude_session_id=task.session_id)
-            notified = True
+                _CLEANUPS_IN_FLIGHT.add(session_id)
+            try:
+                cleaned = await _guarded_board_cleanup(settled_run, ticket, cleanup)
+            finally:
+                if session_id:
+                    _CLEANUPS_IN_FLIGHT.discard(session_id)
+            if session_id and get_background_sessions().get(session_id) is background:
+                get_background_sessions().pop(session_id, None)
+            if not cleaned:
+                # The fence refused: this run is no longer the task's active
+                # generation, so its teardown will never become eligible. Retrying
+                # it would mean every future startup picks the row up and refuses
+                # again. BLOCKED is the honest state — and releasing matters, or
+                # the claim stays RUNNING until its lease expires and the scan
+                # keeps reclaiming it.
+                await asyncio.to_thread(
+                    store.release_task_run_cleanup, run_id,
+                    state=AgentBoardRunCleanupState.BLOCKED, claim=claim,
+                )
+                return
+            # The teardown succeeded, but the run is not finished until its side
+            # effects are out. Recording completion first would mean a failure
+            # below leaves a row the recovery scan skips, losing the event and the
+            # notification for good. So: side effects, then the completion marker.
+            await _publish_settled_run_effects(settled_run)
+            await asyncio.to_thread(store.mark_task_run_cleaned, run_id, claim=claim)
+        except _SessionMovedOn as moved_on:
+            # The teardown would destroy a newer turn. Not a failure to retry, so
+            # the row must say so or the scan comes back to it on every startup.
+            logger.info(
+                "[agent-board] skip stale cleanup, session moved on: run=%d newer=%s",
+                run_id, moved_on.newer_run_id,
+            )
+            await asyncio.to_thread(
+                store.release_task_run_cleanup, run_id,
+                state=AgentBoardRunCleanupState.BLOCKED, claim=claim,
+            )
+        except BaseException:
+            logger.warning(
+                "[agent-board] cleanup attempt failed: run=%d", run_id, exc_info=True,
+            )
+            try:
+                await asyncio.to_thread(
+                    store.release_task_run_cleanup, run_id,
+                    state=AgentBoardRunCleanupState.PENDING, claim=claim,
+                )
+            except Exception:
+                logger.warning(
+                    "[agent-board] could not release cleanup claim: run=%d",
+                    run_id, exc_info=True,
+                )
+            # Nothing scans the row again in this process otherwise: a
+            # hand-back to pending is only visible at the next startup.
+            _schedule_cleanup_retry(run_id)
+            raise
 
     return complete
 
@@ -839,10 +891,89 @@ async def _guarded_board_cleanup(
                 return False
             if not await asyncio.to_thread(still_owned):
                 return False
+            # A newer turn may have started and not ended yet: then there is no
+            # terminal row to compare with, and the lease is the only evidence
+            # that the session is in use. Without this check the teardown would
+            # stop that turn and delete the worktree it is writing.
+            if await executor_still_running(
+                redis=_runner_redis_or_none(),
+                database=engine.runner.db,
+                session_id=run.session_id,
+                run_id=run.runner_run_id or "",
+            ):
+                raise _SessionMovedOn("a newer turn is still running")
+            moved_on = await session_moved_on(run)
+            if moved_on:
+                # Do not raise: retrying would delete the newer turn's work. The
+                # caller records BLOCKED so nobody comes back for it.
+                raise _SessionMovedOn(moved_on)
             await cleanup()
             return True
 
     return await run_async_cancellation_safe(guarded())
+
+
+class _SessionMovedOn(Exception):
+    """The session ran something after this board run; its teardown is stale.
+
+    Carries the newer run id so the caller can record why the cleanup was
+    abandoned — that reason is the only thing that makes the row explainable
+    later.
+    """
+
+    def __init__(self, newer_run_id: str) -> None:
+        super().__init__(
+            f"session moved on to run {newer_run_id}; cleanup would destroy it"
+        )
+        self.newer_run_id = newer_run_id
+
+
+async def session_moved_on(run: AgentBoardTaskRun) -> str | None:
+    """The newer run id if this board run is no longer the session's last turn.
+
+    Cleanup stops the session's background work and deletes its worktree, so it
+    may only run while this run is still the last thing that happened there.
+    Comparing against the recorded terminal facts answers that without reading
+    the history file: a terminal row with a higher ``log_seq`` in the same
+    session is a later turn.
+
+    Returns None when this run may still clean up — including when its own run id
+    is unknown (rows that predate the column) and when the table is missing, as it
+    is on a deployment older than #4454. Refusing to clean in those cases would
+    strand every teardown for a reason that is about the observability table, not
+    about safety.
+    """
+    own_run_id = run.runner_run_id
+    if not own_run_id or not run.session_id:
+        return None
+
+    def read() -> str | None:
+        import sqlalchemy as sa
+
+        try:
+            with get_engine().runner.db.connect() as conn:
+                own = conn.execute(sa.text(
+                    "SELECT log_seq FROM session_run_terminals "
+                    "WHERE session_id=:sid AND run_id=:rid"
+                ), {"sid": run.session_id, "rid": own_run_id}).first()
+                if own is None:
+                    # This run left no terminal fact — it was rejected before
+                    # starting, or the consumer has not caught up. Nothing here
+                    # can prove the session moved on.
+                    return None
+                newer = conn.execute(sa.text(
+                    "SELECT run_id FROM session_run_terminals "
+                    "WHERE session_id=:sid AND log_seq > :seq AND run_id != :rid "
+                    "ORDER BY log_seq DESC LIMIT 1"
+                ), {"sid": run.session_id, "seq": own.log_seq, "rid": own_run_id}).first()
+                return newer.run_id if newer is not None else None
+        except Exception:
+            logger.warning(
+                "[agent-board] cleanup fence unavailable: run=%d", run.id, exc_info=True,
+            )
+            return None
+
+    return await asyncio.to_thread(read)
 
 
 def _has_local_settlement(session_id: str | None) -> bool:
@@ -856,25 +987,112 @@ def _has_local_settlement(session_id: str | None) -> bool:
     return session_id in _CLEANUPS_IN_FLIGHT
 
 
-async def _cleanup_settled_task_runs() -> int:
-    """Finish teardown for terminal runs whose cleanup has not been recorded.
+# How long one process owns a teardown before another may take it over. Longer
+# than the 30s stop timeout below plus room for the workspace deletion, so a
+# healthy cleanup is never stolen mid-flight; short enough that a killed process
+# does not park its session for long.
+_CLEANUP_LEASE_SECONDS = 180
 
-    The resumable fact is ``AgentBoardTaskRun.cleaned_at``: a run that settled and
-    then lost its process is simply terminal with that column still NULL. The
-    runner waiter row used to answer this, and it also had to be marked settled
-    before cleanup would run — which meant a crash between settling and cleaning
-    left the workspace behind with nothing that would ever find it.
+# Delay before a failed teardown is retried inside the running process. Without
+# it a hand-back to `pending` would only be noticed at the next startup, since
+# the scan's only other caller is recovery.
+_CLEANUP_RETRY_DELAYS = (5.0, 30.0, 120.0)
+_CLEANUP_RETRY_TASKS: set[asyncio.Task] = set()
+
+
+def _schedule_cleanup_retry(run_id: int, attempt: int = 0) -> None:
+    """Retry a teardown that failed with a transient error, with backoff.
+
+    Bounded on purpose: a teardown that fails persistently is a broken
+    environment, and retrying it forever only burns the same timeout over and
+    over. After the last delay the row stays `pending` for the next startup,
+    which is where it was before this existed.
+    """
+    if attempt >= len(_CLEANUP_RETRY_DELAYS):
+        return
+    delay = _CLEANUP_RETRY_DELAYS[attempt]
+
+    async def retry() -> None:
+        await asyncio.sleep(delay)
+        if _has_local_settlement(_session_for_retry(run_id)):
+            # Some other path is already working on this session.
+            _schedule_cleanup_retry(run_id, attempt + 1)
+            return
+        try:
+            cleaned = await _cleanup_settled_task_runs()
+        except Exception:
+            logger.warning(
+                "[agent-board] cleanup retry failed: run=%d", run_id, exc_info=True,
+            )
+            _schedule_cleanup_retry(run_id, attempt + 1)
+            return
+        if cleaned == 0:
+            run = get_agent_board_store().get_task_run(run_id)
+            if run is not None and run.cleanup_state == AgentBoardRunCleanupState.PENDING:
+                _schedule_cleanup_retry(run_id, attempt + 1)
+
+    with suppress(RuntimeError):
+        task = asyncio.get_running_loop().create_task(retry())
+        _CLEANUP_RETRY_TASKS.add(task)
+        task.add_done_callback(_CLEANUP_RETRY_TASKS.discard)
+
+
+def _session_for_retry(run_id: int) -> str | None:
+    try:
+        run = get_agent_board_store().get_task_run(run_id)
+    except Exception:
+        return None
+    return run.session_id if run is not None else None
+
+
+async def _cleanup_settled_task_runs() -> int:
+    """Finish teardown for terminal runs whose cleanup is still owed.
+
+    The resumable fact is ``cleanup_state``: ``pending`` is a teardown that never
+    started or was handed back after a failure, and ``running`` with an expired
+    lease is one whose process died. Both are due. ``blocked`` is deliberately
+    not — that run must never be torn down, and retrying it would destroy a newer
+    turn's work.
+
+    Each run is claimed with a conditional update before anything destructive, so
+    two workers scanning at once cannot both stop the session and delete the same
+    workspace.
     """
     store = get_agent_board_store()
     cleaned = 0
-    for run in await asyncio.to_thread(store.list_runs_awaiting_cleanup):
-        if not run.session_id or not _task_run_owned_by_current_service(run):
+    for candidate in await asyncio.to_thread(store.list_runs_awaiting_cleanup):
+        if not candidate.session_id or not _task_run_owned_by_current_service(candidate):
             continue
-        if _has_local_settlement(run.session_id):
+        if _has_local_settlement(candidate.session_id):
             continue
+        claimed = await asyncio.to_thread(
+            store.claim_task_run_cleanup,
+            candidate.id, lease_seconds=_CLEANUP_LEASE_SECONDS,
+        )
+        if claimed is None:
+            # Another process took it between the scan and the claim.
+            continue
+        run, claim = claimed
+        released = False
+
+        async def hand_back(state: AgentBoardRunCleanupState) -> None:
+            nonlocal released
+            released = True
+            await asyncio.to_thread(
+                store.release_task_run_cleanup, run.id, state=state, claim=claim,
+            )
+
         try:
             project = await asyncio.to_thread(store.get, run.project_id)
             if project is None:
+                # Nothing left to tear down: the project is gone, and so is
+                # whatever its runs produced. Go straight to the completion
+                # marker — releasing as DONE first would clear the lease, and the
+                # marker (which needs that lease and a non-done state) would then
+                # match nothing, leaving cleaned_at NULL on a row no scan revisits.
+                await asyncio.to_thread(
+                    store.mark_task_run_cleaned, run.id, claim=claim,
+                )
                 continue
             workspace = TaskWorkspace.from_json(run.execution_json)
             runtime = await project_runtime(project.id, project.user_id)
@@ -886,13 +1104,123 @@ async def _cleanup_settled_task_runs() -> int:
                         and runtime.host_home is not None and _workspace_is_scaffolding(run)):
                     await asyncio.to_thread(cleanup_task_workspace, workspace, user_home=runtime.host_home)
 
-            if await _guarded_board_cleanup(
-                run, RunTicket(run.session_id, ""), cleanup, skip_managed=True,
-            ):
-                cleaned += 1
+            try:
+                done = await _guarded_board_cleanup(
+                    run, RunTicket(run.session_id, run.runner_run_id or ""), cleanup,
+                    skip_managed=True,
+                )
+            except _SessionMovedOn as moved_on:
+                logger.info(
+                    "[agent-board] abandon stale cleanup: run=%d newer=%s",
+                    run.id, moved_on.newer_run_id,
+                )
+                await hand_back(AgentBoardRunCleanupState.BLOCKED)
+                continue
+            if not done:
+                # The fence refused: this run is no longer the active generation,
+                # so its teardown can never become eligible. Marking it pending
+                # would have every later scan pick it up and refuse again.
+                await hand_back(AgentBoardRunCleanupState.BLOCKED)
+                continue
+            # The teardown is done but the run is not finished until its side
+            # effects are out. Replaying them here is the whole point of
+            # recording completion last: a process that died between the two
+            # leaves a row this scan picks up, and skipping the effects now would
+            # lose them for good.
+            await _publish_settled_run_effects(run)
+            await asyncio.to_thread(store.mark_task_run_cleaned, run.id, claim=claim)
+            cleaned += 1
         except Exception:
-            logger.warning("[agent-board] defer settled run cleanup: run=%d", run.id, exc_info=True)
+            # Hand it back as pending so a later scan can retry; a failure here
+            # must not leave the row claimed until its lease expires.
+            logger.warning(
+                "[agent-board] defer settled run cleanup: run=%d", run.id, exc_info=True,
+            )
+            if released:
+                continue
+            try:
+                await hand_back(AgentBoardRunCleanupState.PENDING)
+            except Exception:
+                logger.warning(
+                    "[agent-board] could not release cleanup claim: run=%d",
+                    run.id, exc_info=True,
+                )
+            # The row is pending again; arrange for something to look at it
+            # without waiting for a restart.
+            _schedule_cleanup_retry(run.id)
     return cleaned
+
+
+async def _publish_settled_run_effects(run: AgentBoardTaskRun) -> None:
+    """Emit the events a finished run owes, tolerating a vanished task.
+
+    Called after the teardown and before the completion marker, on both the live
+    and the recovered path, so the two cannot disagree about whether a settled
+    run's event went out.
+    """
+    store = get_agent_board_store()
+    task = await asyncio.to_thread(store.get_task, run.task_id, run.project_id)
+    if task is None:
+        return
+    await asyncio.to_thread(sync_task_runtime_events, task)
+    await emit_board_task_changed(task.project_id, task, "updated")
+    # Starting a turn in the origin session is not idempotent: replaying it would
+    # send the user a second notification and start a second run. Two markers keep
+    # that from happening without also losing a notification:
+    #
+    #   origin_notify_started   taken before the attempt, so two workers cannot
+    #                           both start a turn
+    #   origin_notified         written only after the turn is accepted, which is
+    #                           the fact a replay must honour
+    #
+    # A single "started" marker cannot serve both: a process that dies after
+    # taking it but before sending would make the replay skip the notification
+    # for good.
+    notified = f"origin_notified:{run.id}"
+    if await asyncio.to_thread(
+        store.task_event_exists,
+        task_id=run.task_id, session_id=run.session_id or "board", source_id=notified,
+    ):
+        return
+    started = f"origin_notify_started:{run.id}"
+    if not await asyncio.to_thread(
+        store.claim_task_event,
+        project_id=run.project_id,
+        task_id=run.task_id,
+        session_id=run.session_id or "board",
+        source_id=started,
+        kind="origin_notify_started",
+        description="正在通知发起会话",
+    ):
+        # A previous attempt took this marker and never wrote `notified`: it died
+        # before the turn was accepted. Clearing it makes the notification owed
+        # again, so the next attempt sends it instead of skipping it forever.
+        await asyncio.to_thread(
+            store.drop_task_event,
+            task_id=run.task_id, session_id=run.session_id or "board",
+            source_id=started,
+        )
+        return
+    try:
+        await notify_origin_session(task, exclude_session_id=task.session_id)
+    except BaseException:
+        # The turn was not started, so the marker must not stand — otherwise the
+        # retry would skip the notification entirely.
+        await asyncio.to_thread(
+            store.drop_task_event,
+            task_id=run.task_id, session_id=run.session_id or "board",
+            source_id=started,
+        )
+        raise
+    await asyncio.to_thread(
+        store.claim_task_event,
+        project_id=run.project_id,
+        task_id=run.task_id,
+        session_id=run.session_id or "board",
+        source_id=notified,
+        kind="origin_notified",
+        description="已通知发起会话",
+    )
 
 
 def _is_elite_design_run(run: AgentBoardTaskRun) -> bool:

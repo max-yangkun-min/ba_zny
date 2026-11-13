@@ -746,6 +746,10 @@ class AgentBoardTaskRun(Base):
             "state",
             "updated_at",
         ),
+        sa.Index(
+            "idx_agent_board_task_run_cleanup_state",
+            "cleanup_state",
+        ),
     )
 
     id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
@@ -774,6 +778,22 @@ class AgentBoardTaskRun(Base):
     # which is what makes cleanup resumable after a crash without relying on the
     # runner waiter row.
     cleaned_at = sa.Column(sa.Text, nullable=True)
+    # Which run the board started in the session. Cleanup is destructive to
+    # whatever is in the session now, so the recovery path has to know whether a
+    # newer turn has happened since this one before retrying it.
+    runner_run_id = sa.Column(sa.Text, nullable=True)
+    # pending / running / blocked / done. See AgentBoardRunCleanupState: a single
+    # timestamp could not separate "never started" from "died halfway" from
+    # "must not run any more because the session moved on".
+    cleanup_state = sa.Column(
+        sa.Text, nullable=False, server_default="pending",
+    )
+    # Set while a process owns the cleanup, so two of them cannot tear down the
+    # same session. Expiry means the owner died and the work may be taken over.
+    cleanup_lease_until = sa.Column(sa.Text, nullable=True)
+    cleanup_attempts = sa.Column(
+        sa.Integer, nullable=False, server_default="0",
+    )
 
 
 class AgentBoardTaskEvent(Base):

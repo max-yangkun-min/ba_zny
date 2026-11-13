@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 from typing import cast
 
@@ -16,6 +16,7 @@ from ..db_models import AgentBoardTaskRun as AgentBoardTaskRunRow
 from .models import (
     NONTERMINAL_TASK_RUN_STATES,
     TERMINAL_TASK_RUN_STATES,
+    AgentBoardRunCleanupState,
     AgentBoardTask,
     AgentBoardTaskRun,
     AgentBoardTaskRunState,
@@ -58,6 +59,10 @@ TASK_RUN_COLUMNS = (
     AgentBoardTaskRunRow.created_at,
     AgentBoardTaskRunRow.updated_at,
     AgentBoardTaskRunRow.cleaned_at,
+    AgentBoardTaskRunRow.runner_run_id,
+    AgentBoardTaskRunRow.cleanup_state,
+    AgentBoardTaskRunRow.cleanup_lease_until,
+    AgentBoardTaskRunRow.cleanup_attempts,
 )
 
 TASK_EVENT_COLUMNS = (
@@ -97,6 +102,14 @@ def row_to_task_run(row) -> AgentBoardTaskRun:  # noqa: ANN001
         created_at=row[12],
         updated_at=row[13],
         cleaned_at=row[14] if len(row) > 14 else None,
+        runner_run_id=row[15] if len(row) > 15 else None,
+        cleanup_state=(
+            AgentBoardRunCleanupState(row[16])
+            if len(row) > 16 and row[16]
+            else AgentBoardRunCleanupState.PENDING
+        ),
+        cleanup_lease_until=row[17] if len(row) > 17 else None,
+        cleanup_attempts=row[18] if len(row) > 18 else 0,
     )
 
 
@@ -368,6 +381,33 @@ class TaskRunStoreMixin:
             s.commit()
         return row_to_task_run(row) if row else None
 
+    def record_task_run_runner_id(
+        self, run_id: int, runner_run_id: str,
+    ) -> bool:
+        """Remember which runner run this board run started.
+
+        Written when the run is handed to the runner and never rewritten: it is
+        the identity the cleanup fence compares against the session's history, so
+        a later turn holding the session is distinguishable from this one still
+        being the last thing that happened there.
+        """
+        if not runner_run_id:
+            return False
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(AgentBoardTaskRunRow)
+                .where(
+                    AgentBoardTaskRunRow.id == run_id,
+                    sa.or_(
+                        AgentBoardTaskRunRow.runner_run_id.is_(None),
+                        AgentBoardTaskRunRow.runner_run_id == "",
+                    ),
+                )
+                .values(runner_run_id=runner_run_id)
+            )
+            s.commit()
+        return db.rowcount(result) > 0
+
     def bind_task_run_session(
         self,
         run_id: int,
@@ -614,36 +654,162 @@ class TaskRunStoreMixin:
         )
         return run
 
-    def mark_task_run_cleaned(self, run_id: int) -> bool:
+    def mark_task_run_cleaned(
+        self, run_id: int, *, claim: str | None = None,
+    ) -> bool:
         """Record that this run's teardown finished.
 
-        Conditional on the row still being terminal and not yet marked, so a
+        ``claim`` is the lease token returned by ``claim_task_run_cleanup``. When
+        given, the update only applies while that claim is still the live one:
+        a worker whose lease expired and was taken over must not mark the
+        successor's work done and hide a real gap. ``None`` means "no claim to
+        verify" — used by paths that own the run without having claimed it.
+
+        Conditional on the row still being terminal and not already done, so a
         duplicate cleanup reports "already done" instead of rewriting the
-        timestamp and hiding a real gap.
+        timestamp.
         """
         now = _now_iso()
         with self._lock, self._sessionmaker() as s:
-            result = s.execute(
+            statement = (
                 sa.update(AgentBoardTaskRunRow)
                 .where(
                     AgentBoardTaskRunRow.id == run_id,
                     AgentBoardTaskRunRow.state.in_(
                         [state.value for state in TERMINAL_TASK_RUN_STATES]
                     ),
-                    AgentBoardTaskRunRow.cleaned_at.is_(None),
+                    AgentBoardTaskRunRow.cleanup_state
+                    != AgentBoardRunCleanupState.DONE.value,
                 )
-                .values(cleaned_at=now)
+                .values(
+                    cleaned_at=now,
+                    cleanup_state=AgentBoardRunCleanupState.DONE.value,
+                    cleanup_lease_until=None,
+                )
             )
+            if claim is not None:
+                statement = statement.where(
+                    AgentBoardTaskRunRow.cleanup_lease_until == claim,
+                )
+            result = s.execute(statement)
             s.commit()
         return db.rowcount(result) > 0
 
-    def list_runs_awaiting_cleanup(self) -> list[AgentBoardTaskRun]:
-        """Terminal runs whose teardown has not finished.
+    def claim_task_run_cleanup(
+        self, run_id: int, *, lease_seconds: int,
+    ) -> tuple[AgentBoardTaskRun, str] | None:
+        """Take ownership of a due teardown, or report that it is not free.
 
-        This is the resumable fact: a run that settled and then crashed before
-        cleaning is simply "terminal with cleaned_at still NULL". Nothing about
-        the runner waiter row is needed to find it.
+        Cleanup is destructive and must not run twice for one run, but it also
+        must be resumable when its owner dies. So it is claimed the same way
+        settlement is: a conditional update that matches only a row that is free
+        to take — pending, or running with an expired lease.
+
+        Returns the claimed run and the lease token. The token is what makes the
+        claim reclaimable safely: a worker that outlives its lease must fail its
+        release and completion, or it would overwrite the state of the process
+        that took over. ``cleanup_attempts`` counts the takes, which is what the
+        retry policy reads.
         """
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        lease_until = (now + timedelta(seconds=lease_seconds)).isoformat()
+        with self._lock, self._sessionmaker() as s:
+            row = s.execute(
+                sa.update(AgentBoardTaskRunRow)
+                .where(
+                    AgentBoardTaskRunRow.id == run_id,
+                    AgentBoardTaskRunRow.state.in_(
+                        [state.value for state in TERMINAL_TASK_RUN_STATES]
+                    ),
+                    sa.or_(
+                        AgentBoardTaskRunRow.cleanup_state
+                        == AgentBoardRunCleanupState.PENDING.value,
+                        sa.and_(
+                            AgentBoardTaskRunRow.cleanup_state
+                            == AgentBoardRunCleanupState.RUNNING.value,
+                            sa.or_(
+                                AgentBoardTaskRunRow.cleanup_lease_until.is_(None),
+                                AgentBoardTaskRunRow.cleanup_lease_until < now_iso,
+                            ),
+                        ),
+                    ),
+                )
+                .values(
+                    cleanup_state=AgentBoardRunCleanupState.RUNNING.value,
+                    cleanup_lease_until=lease_until,
+                    cleanup_attempts=AgentBoardTaskRunRow.cleanup_attempts + 1,
+                )
+                .returning(*TASK_RUN_COLUMNS)
+            ).first()
+            s.commit()
+        if row is None:
+            return None
+        return row_to_task_run(row), lease_until
+
+    def release_task_run_cleanup(
+        self, run_id: int, *, state: AgentBoardRunCleanupState,
+        claim: str | None = None,
+    ) -> bool:
+        """Hand a claimed teardown back in the given state.
+
+        ``PENDING`` means "try again later" (the attempt failed), ``BLOCKED``
+        means "never run this" (the session moved on), ``DONE`` means finished —
+        that one goes through ``mark_task_run_cleaned`` so the timestamp is
+        written with it.
+
+        Only a row still in ``running`` is released, so a live worker cannot
+        overwrite a state another worker already decided. With ``claim``, only
+        the worker that holds that lease may release it.
+        """
+        with self._lock, self._sessionmaker() as s:
+            statement = (
+                sa.update(AgentBoardTaskRunRow)
+                .where(
+                    AgentBoardTaskRunRow.id == run_id,
+                    AgentBoardTaskRunRow.cleanup_state
+                    == AgentBoardRunCleanupState.RUNNING.value,
+                )
+                .values(
+                    cleanup_state=state.value,
+                    cleanup_lease_until=None,
+                )
+            )
+            if claim is not None:
+                statement = statement.where(
+                    AgentBoardTaskRunRow.cleanup_lease_until == claim,
+                )
+            result = s.execute(statement)
+            s.commit()
+        return db.rowcount(result) > 0
+
+    def begin_task_run_cleanup(
+        self, run_id: int, *, lease_seconds: int = 180,
+    ) -> str | None:
+        """Claim a run for a teardown this process is about to run.
+
+        Returns the lease token, or None when someone else already owns the
+        teardown — in which case this process must not do the work. Adopting the
+        other worker's token would let both run: they would stop the session and
+        delete the workspace at the same time, and either could publish the final
+        state.
+
+        Unlike the scan, the live settlement path does not need the run to still
+        be due: it just settled the run itself, so in the normal case the claim
+        here is the first one.
+        """
+        claimed = self.claim_task_run_cleanup(run_id, lease_seconds=lease_seconds)
+        return claimed[1] if claimed is not None else None
+
+    def list_runs_awaiting_cleanup(self) -> list[AgentBoardTaskRun]:
+        """Terminal runs whose teardown is due.
+
+        ``pending`` is the normal case. ``running`` with an expired lease is a
+        process that died mid-teardown — the work is still owed, so it is due as
+        well. ``blocked`` and ``done`` are not: one must never run again and the
+        other already finished.
+        """
+        now_iso = _now_iso()
         with self._lock, self._sessionmaker() as s:
             rows = s.execute(
                 sa.select(*TASK_RUN_COLUMNS)
@@ -651,7 +817,18 @@ class TaskRunStoreMixin:
                     AgentBoardTaskRunRow.state.in_(
                         [state.value for state in TERMINAL_TASK_RUN_STATES]
                     ),
-                    AgentBoardTaskRunRow.cleaned_at.is_(None),
+                    sa.or_(
+                        AgentBoardTaskRunRow.cleanup_state
+                        == AgentBoardRunCleanupState.PENDING.value,
+                        sa.and_(
+                            AgentBoardTaskRunRow.cleanup_state
+                            == AgentBoardRunCleanupState.RUNNING.value,
+                            sa.or_(
+                                AgentBoardTaskRunRow.cleanup_lease_until.is_(None),
+                                AgentBoardTaskRunRow.cleanup_lease_until < now_iso,
+                            ),
+                        ),
+                    ),
                 )
                 .order_by(AgentBoardTaskRunRow.id.asc())
             ).all()

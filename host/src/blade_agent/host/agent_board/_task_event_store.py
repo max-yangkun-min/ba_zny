@@ -92,6 +92,82 @@ class TaskEventStoreMixin:
             s.commit()
         return _row_to_task_event(row) if row else None
 
+    def claim_task_event(
+        self,
+        *,
+        project_id: int,
+        task_id: int,
+        session_id: str,
+        source_id: str,
+        kind: str,
+        description: str,
+        actor: str = "platform",
+    ) -> bool:
+        """Insert this event unless it already exists; report whether we won.
+
+        The unique key is ``(task_id, session_id, source_id)``, so this is a
+        durable "did I already do this" answer — which is what makes a side
+        effect that has no natural idempotency of its own (starting a turn in the
+        user's session) safe to replay after a crash.
+        """
+        with self._lock, self._sessionmaker() as s:
+            stmt = db.dialect_insert(s)(AgentBoardTaskEventRow).values(
+                project_id=project_id,
+                task_id=task_id,
+                session_id=session_id,
+                source_id=source_id,
+                kind=kind,
+                description=description,
+                err_msg="",
+                actor=actor,
+                payload_json="",
+                created_at=_now_iso(),
+            )
+            stmt = stmt.on_conflict_do_nothing(
+                index_elements=["task_id", "session_id", "source_id"],
+            ).returning(AgentBoardTaskEventRow.id)
+            row = s.execute(stmt).first()
+            s.commit()
+        return row is not None
+
+    def task_event_exists(
+        self, *, task_id: int, session_id: str, source_id: str,
+    ) -> bool:
+        """Whether this marker was already written.
+
+        Used to distinguish "already done" from "someone is doing it": the
+        notification has a started marker and a done marker so a crash between
+        them neither loses the notification nor sends it twice.
+        """
+        with self._lock, self._sessionmaker() as s:
+            return s.execute(
+                sa.select(AgentBoardTaskEventRow.id).where(
+                    AgentBoardTaskEventRow.task_id == task_id,
+                    AgentBoardTaskEventRow.session_id == session_id,
+                    AgentBoardTaskEventRow.source_id == source_id,
+                ).limit(1)
+            ).first() is not None
+
+    def drop_task_event(
+        self, *, task_id: int, session_id: str, source_id: str,
+    ) -> bool:
+        """Remove a marker claimed by ``claim_task_event``.
+
+        Needed because the marker has to be written *before* the side effect it
+        guards (that is what makes two workers agree), so a side effect that then
+        fails must be free to try again.
+        """
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.delete(AgentBoardTaskEventRow).where(
+                    AgentBoardTaskEventRow.task_id == task_id,
+                    AgentBoardTaskEventRow.session_id == session_id,
+                    AgentBoardTaskEventRow.source_id == source_id,
+                )
+            )
+            s.commit()
+        return db.rowcount(result) > 0
+
     def list_all_task_events(self, project_id: int) -> list[AgentBoardTaskEvent]:
         with self._sessionmaker() as s:
             rows = s.execute(

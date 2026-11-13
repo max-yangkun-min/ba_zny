@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 
 from blade_agent.host.agent_board import store as agent_board_store_module
 from blade_agent.host.agent_board.models import (
+    AgentBoardRunCleanupState,
     AgentBoardTaskRun,
     AgentBoardTaskRunState,
     AgentBoardTaskStatus,
@@ -1518,7 +1519,7 @@ def _crashed_settled_board(tmp_path, monkeypatch, state=AgentBoardTaskRunState.S
 @pytest.mark.parametrize("state", [
     AgentBoardTaskRunState.SUCCEEDED, AgentBoardTaskRunState.FAILED, AgentBoardTaskRunState.STOPPED,
 ])
-async def test_startup_retries_settled_cleanup_without_replaying_notifications(tmp_path, monkeypatch, state):
+async def test_startup_retries_settled_cleanup_and_publishes_once(tmp_path, monkeypatch, state):
     from blade_agent.host.sessions.image_migration import try_history_guard
 
     owned = _crashed_settled_board(tmp_path, monkeypatch, state)
@@ -1534,11 +1535,19 @@ async def test_startup_retries_settled_cleanup_without_replaying_notifications(t
     assert result["resumed"] == result["reconciled"] == 0
     assert owned.root.exists() is (state != AgentBoardTaskRunState.SUCCEEDED)
     owned.engine.stop_all_background_tasks.assert_awaited_once()
-    task_run_routes.emit_board_task_changed.assert_not_awaited()
-    task_run_routes.notify_origin_session.assert_not_awaited()
+    # The events are published exactly here, before the completion marker: a
+    # recovered teardown is where a process that died mid-cleanup gets its side
+    # effects out. Once, though — the second pass has nothing left to do.
+    task_run_routes.emit_board_task_changed.assert_awaited_once()
+    task_run_routes.notify_origin_session.assert_awaited_once()
     await task_run_routes.recover_task_runs()
     assert owned.root.exists() is (state != AgentBoardTaskRunState.SUCCEEDED)
-    assert len(owned.store.list_task_events(owned.run.project_id, owned.run.task_id)) == 1
+    task_run_routes.emit_board_task_changed.assert_awaited_once()
+    task_run_routes.notify_origin_session.assert_awaited_once()
+    # Exactly one run-outcome event: the origin notification writes its own
+    # claim marker beside it so a replay after a crash cannot notify twice.
+    events = owned.store.list_task_events(owned.run.project_id, owned.run.task_id)
+    assert len([e for e in events if e.kind.startswith("run_") or e.kind == "stopped"]) == 1
 
 
 @pytest.mark.asyncio
@@ -1555,6 +1564,434 @@ async def test_startup_cleanup_skips_busy_writer_then_retries(tmp_path, monkeypa
     result = await task_run_routes.recover_task_runs()
     assert result["cleaned"] == 1
     assert not owned.root.exists()
+
+
+@pytest.mark.asyncio
+async def test_recovered_cleanup_spares_a_session_that_moved_on(tmp_path, monkeypatch):
+    """The gap #4479 recorded: recovery had no fence against a newer turn.
+
+    The recovery path only knew the session id, so after a crash it could stop
+    the background work of — and delete the worktree containing — a turn the user
+    started *after* the crashed run. With the runner run id recorded it can tell
+    that apart, and the cleanup is recorded as blocked rather than retried.
+    """
+
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    await asyncio.to_thread(
+        owned.store.record_task_run_runner_id, owned.run.id, owned.ticket.run_id,
+    )
+    # A newer turn in the same session, ended after ours.
+    with owned.runner.db.begin() as conn:
+        conn.execute(sa.text(
+            "CREATE TABLE IF NOT EXISTS session_run_terminals("
+            "session_id TEXT, run_id TEXT, status TEXT, log_seq BIGINT) "
+        ))
+        conn.execute(sa.text(
+            "INSERT INTO session_run_terminals(session_id,run_id,status,log_seq) "
+            "VALUES('owned-session',:rid,'completed',10)"
+        ), {"rid": owned.ticket.run_id})
+        conn.execute(sa.text(
+            "INSERT INTO session_run_terminals(session_id,run_id,status,log_seq) "
+            "VALUES('owned-session','a-later-turn','completed',20)"
+        ))
+    result = await task_run_routes.recover_task_runs()
+    assert result["cleaned"] == 0
+    # Nothing destructive ran against the newer turn's work.
+    owned.engine.stop_all_background_tasks.assert_not_awaited()
+    assert owned.root.exists()
+    finished = owned.store.get_task_run(owned.run.id)
+    # Blocked, not pending: retrying on every startup would eventually delete it.
+    assert finished.cleanup_state == AgentBoardRunCleanupState.BLOCKED
+    assert finished.cleaned_at is None
+
+
+@pytest.mark.asyncio
+async def test_recovered_cleanup_runs_when_the_run_is_still_the_last_turn(
+    tmp_path, monkeypatch,
+):
+    """The other half of the fence: no newer turn means clean up as before."""
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    await asyncio.to_thread(
+        owned.store.record_task_run_runner_id, owned.run.id, owned.ticket.run_id,
+    )
+    with owned.runner.db.begin() as conn:
+        conn.execute(sa.text(
+            "CREATE TABLE IF NOT EXISTS session_run_terminals("
+            "session_id TEXT, run_id TEXT, status TEXT, log_seq BIGINT) "
+        ))
+        conn.execute(sa.text(
+            "INSERT INTO session_run_terminals(session_id,run_id,status,log_seq) "
+            "VALUES('owned-session',:rid,'completed',10)"
+        ), {"rid": owned.ticket.run_id})
+    result = await task_run_routes.recover_task_runs()
+    assert result["cleaned"] == 1
+    assert not owned.root.exists()
+    assert owned.store.get_task_run(owned.run.id).cleanup_state == AgentBoardRunCleanupState.DONE
+
+
+@pytest.mark.asyncio
+async def test_startup_retries_cleanup_that_died_midway(tmp_path, monkeypatch):
+    """A row left RUNNING by a killed process is owed work, not work in progress.
+
+    `cleaned_at IS NULL` could not tell these apart, so the scan either skipped a
+    genuinely interrupted teardown or repeated one that was already running.
+    """
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    claimed = await asyncio.to_thread(
+        owned.store.claim_task_run_cleanup, owned.run.id, lease_seconds=180,
+    )
+    assert claimed is not None
+    assert claimed[0].cleanup_state == AgentBoardRunCleanupState.RUNNING
+    with owned.runner.db.begin() as conn:
+        conn.execute(sa.text(
+            "UPDATE agent_board_task_run SET cleanup_lease_until='2000-01-01T00:00:00+00:00' "
+            "WHERE id=:id"
+        ), {"id": owned.run.id})
+    result = await task_run_routes.recover_task_runs()
+    assert result["cleaned"] == 1
+    assert not owned.root.exists()
+    assert owned.store.get_task_run(owned.run.id).cleanup_state == AgentBoardRunCleanupState.DONE
+
+
+@pytest.mark.asyncio
+async def test_a_live_cleanup_claim_is_left_alone(tmp_path, monkeypatch):
+    """Another process is mid-teardown; a scanner must not start a second one."""
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    await asyncio.to_thread(
+        owned.store.claim_task_run_cleanup, owned.run.id, lease_seconds=180,
+    )
+    result = await task_run_routes.recover_task_runs()
+    assert result["cleaned"] == 0
+    owned.engine.stop_all_background_tasks.assert_not_awaited()
+    assert owned.root.exists()
+
+
+@pytest.mark.asyncio
+async def test_completion_is_recorded_only_after_the_side_effects(tmp_path, monkeypatch):
+    """The gap #4479 recorded: a failure after `cleaned_at` lost the effects.
+
+    Recording completion first would leave a row the recovery scan skips, so a
+    crash between the marker and the notification drops that event for good.
+    """
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    order: list[str] = []
+
+    async def publish(*_args, **_kwargs):
+        order.append("published")
+
+    async def notify(*_args, **_kwargs):
+        order.append("notified")
+
+    monkeypatch.setattr(task_run_routes, "emit_board_task_changed", publish)
+    monkeypatch.setattr(task_run_routes, "notify_origin_session", notify)
+    original = owned.store.mark_task_run_cleaned
+
+    def mark(run_id, **kwargs):
+        order.append("cleaned")
+        return original(run_id, **kwargs)
+
+    monkeypatch.setattr(owned.store, "mark_task_run_cleaned", mark)
+    await task_run_routes.board_run_after_settle(owned.run.id, ticket=owned.ticket)()
+    assert order == ["published", "notified", "cleaned"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cleanup_is_handed_back_for_retry(tmp_path, monkeypatch):
+    """The gap #4479 recorded: a live cleanup failure waited for a restart.
+
+    The old scan only ran at startup, so a teardown that failed while the service
+    was up left background work running until the next restart. It now goes back
+    to pending, which is what the scan and the settlement dispatcher look for.
+    """
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+
+    async def boom(_sid):
+        raise RuntimeError("container is unreachable")
+
+    owned.engine.stop_all_background_tasks.side_effect = boom
+    assert await task_run_routes._cleanup_settled_task_runs() == 0
+    run = owned.store.get_task_run(owned.run.id)
+    # Retryable, not stuck in RUNNING until its lease expires and not BLOCKED.
+    assert run.cleanup_state == AgentBoardRunCleanupState.PENDING
+    assert run.cleanup_attempts == 1
+
+    owned.engine.stop_all_background_tasks.side_effect = None
+    owned.engine.stop_all_background_tasks = AsyncMock()
+    monkeypatch.setattr(task_run_routes, "get_engine", lambda: owned.engine)
+    assert await task_run_routes._cleanup_settled_task_runs() == 1
+    assert owned.store.get_task_run(owned.run.id).cleanup_state == AgentBoardRunCleanupState.DONE
+
+
+@pytest.mark.asyncio
+async def test_live_cleanup_is_claimed_before_it_runs(tmp_path, monkeypatch):
+    """The live path must claim too, or its BLOCKED lands on nothing.
+
+    Without a claim the row is still `pending` when the fence trips, so the
+    release matches no row: the run stays eligible for every later scan and only
+    a repeated scan can notice. It also leaves the live teardown outside the
+    cross-process claim.
+    """
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    await asyncio.to_thread(
+        owned.store.record_task_run_runner_id, owned.run.id, owned.ticket.run_id,
+    )
+    with owned.runner.db.begin() as conn:
+        conn.execute(sa.text(
+            "CREATE TABLE IF NOT EXISTS session_run_terminals("
+            "session_id TEXT, run_id TEXT, status TEXT, log_seq BIGINT) "
+        ))
+        conn.execute(sa.text(
+            "INSERT INTO session_run_terminals(session_id,run_id,status,log_seq) "
+            "VALUES('owned-session',:rid,'completed',10)"
+        ), {"rid": owned.ticket.run_id})
+        conn.execute(sa.text(
+            "INSERT INTO session_run_terminals(session_id,run_id,status,log_seq) "
+            "VALUES('owned-session','a-later-turn','completed',20)"
+        ))
+    await task_run_routes.board_run_after_settle(owned.run.id, ticket=owned.ticket)()
+    finished = owned.store.get_task_run(owned.run.id)
+    assert finished.cleanup_state == AgentBoardRunCleanupState.BLOCKED
+    assert owned.engine.stop_all_background_tasks.assert_not_awaited() is None
+    assert owned.root.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_live_cleanup_hands_the_claim_back(tmp_path, monkeypatch):
+    """Otherwise the row stays RUNNING with nothing to come back for it.
+
+    The scan only runs at startup, so an exception escaping the live path with the
+    claim still held would park the run until the next restart, long after the
+    180-second lease stopped meaning anything.
+    """
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+
+    async def boom(_sid):
+        raise RuntimeError("container is unreachable")
+
+    owned.engine.stop_all_background_tasks.side_effect = boom
+    with pytest.raises(RuntimeError):
+        await task_run_routes.board_run_after_settle(owned.run.id, ticket=owned.ticket)()
+    run = owned.store.get_task_run(owned.run.id)
+    assert run.cleanup_state == AgentBoardRunCleanupState.PENDING
+    assert run.cleanup_lease_until is None
+
+
+@pytest.mark.asyncio
+async def test_a_superseded_generation_is_blocked_not_retried(tmp_path, monkeypatch):
+    """A run that is no longer the active generation can never clean up.
+
+    Leaving it pending means every future startup reclaims it and refuses again;
+    leaving the claim RUNNING means the scan keeps reclaiming it until a lease
+    expires over and over. Either way a teardown that can never happen is retried
+    forever, so it is recorded as blocked instead.
+    """
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    assert owned.store.create_task_run(
+        owned.run.task_id, owned.run.project_id, reuse_execution=True,
+    )
+    await task_run_routes.board_run_after_settle(owned.run.id, ticket=owned.ticket)()
+    run = owned.store.get_task_run(owned.run.id)
+    assert run.cleanup_state == AgentBoardRunCleanupState.BLOCKED
+    assert run.cleanup_lease_until is None
+    # And the scan does not pick it up again.
+    assert await task_run_routes._cleanup_settled_task_runs() == 0
+    owned.engine.stop_all_background_tasks.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_publication_failure_hands_the_claim_back(tmp_path, monkeypatch):
+    """Publishing is part of the attempt, so its failure releases the claim too.
+
+    It runs after teardown, so without this the row would stay RUNNING until the
+    next restart even though its lease long expired — and the scan only runs at
+    startup.
+    """
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+
+    async def boom(*_args, **_kwargs):
+        raise RuntimeError("socket.io publish failed")
+
+    monkeypatch.setattr(task_run_routes, "emit_board_task_changed", boom)
+    with pytest.raises(RuntimeError):
+        await task_run_routes.board_run_after_settle(owned.run.id, ticket=owned.ticket)()
+    run = owned.store.get_task_run(owned.run.id)
+    assert run.cleanup_state == AgentBoardRunCleanupState.PENDING
+    assert run.cleanup_lease_until is None
+
+
+@pytest.mark.asyncio
+async def test_live_cleanup_steps_aside_when_a_scanner_holds_the_claim(
+    tmp_path, monkeypatch,
+):
+    """Two workers must not tear down the same session at once.
+
+    The scan only runs at startup, so for the live path to find the row claimed
+    means a sibling already owns the teardown. Adopting that claim would let both
+    run the stop and the workspace deletion concurrently.
+    """
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    claimed = await asyncio.to_thread(
+        owned.store.claim_task_run_cleanup, owned.run.id, lease_seconds=180,
+    )
+    assert claimed is not None
+    await task_run_routes.board_run_after_settle(owned.run.id, ticket=owned.ticket)()
+    owned.engine.stop_all_background_tasks.assert_not_awaited()
+    assert owned.root.exists()
+    # The other worker's claim is left exactly as it was.
+    run = owned.store.get_task_run(owned.run.id)
+    assert run.cleanup_state == AgentBoardRunCleanupState.RUNNING
+    assert run.cleanup_lease_until == claimed[1]
+
+
+@pytest.mark.asyncio
+async def test_cleanup_waits_for_a_newer_turn_that_has_not_ended(tmp_path, monkeypatch):
+    """A newer turn with no terminal row yet is invisible to the table.
+
+    Between the two ends of that turn nothing is written to
+    `session_run_terminals`, so comparing log_seq sees no newer run and would
+    tear down the work it is writing. The lease is the only evidence left.
+    """
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    await asyncio.to_thread(
+        owned.store.record_task_run_runner_id, owned.run.id, owned.ticket.run_id,
+    )
+
+    async def busy(**_kwargs) -> bool:
+        return True
+
+    monkeypatch.setattr(
+        task_run_routes, "executor_still_running", busy,
+    )
+    assert await task_run_routes._cleanup_settled_task_runs() == 0
+    owned.engine.stop_all_background_tasks.assert_not_awaited()
+    assert owned.root.exists()
+    assert owned.store.get_task_run(owned.run.id).cleanup_state == AgentBoardRunCleanupState.BLOCKED
+
+
+@pytest.mark.asyncio
+async def test_origin_notification_is_sent_at_most_once(tmp_path, monkeypatch):
+    """Replaying the side effects must not start a second turn for the user.
+
+    `notify_origin_session` has no idempotency of its own: it appends a message
+    or starts a run in the origin session. The durable marker is what makes a
+    replay after a crash safe.
+    """
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    task_run_routes.notify_origin_session.reset_mock()
+    await task_run_routes._cleanup_settled_task_runs()
+    assert task_run_routes.notify_origin_session.await_count == 1
+    # Drive the effects again directly: this is what a replay after a crash looks
+    # like, and the marker is the only thing that stops the second turn.
+    await task_run_routes._publish_settled_run_effects(owned.store.get_task_run(owned.run.id))
+    assert task_run_routes.notify_origin_session.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_origin_notification_can_be_retried(tmp_path, monkeypatch):
+    """The marker must not outlive a notification that never happened."""
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    calls = 0
+
+    async def flaky(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("origin session is busy")
+
+    monkeypatch.setattr(task_run_routes, "notify_origin_session", flaky)
+    assert await task_run_routes._cleanup_settled_task_runs() == 0
+    run = owned.store.get_task_run(owned.run.id)
+    assert run.cleanup_state == AgentBoardRunCleanupState.PENDING
+    assert await task_run_routes._cleanup_settled_task_runs() == 1
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cleanup_is_retried_without_a_restart(tmp_path, monkeypatch):
+    """Handing the row back to pending is useless if nothing looks at it again.
+
+    The scan's only other caller is startup recovery, so a transient failure
+    during a running service would wait for a restart.
+    """
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    attempts = 0
+
+    async def flaky(_sid):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("stop timed out")
+
+    owned.engine.stop_all_background_tasks.side_effect = flaky
+    monkeypatch.setattr(task_run_routes, "_CLEANUP_RETRY_DELAYS", (0,))
+    assert await task_run_routes._cleanup_settled_task_runs() == 0
+    assert owned.store.get_task_run(owned.run.id).cleanup_state == AgentBoardRunCleanupState.PENDING
+    for _ in range(200_000):
+        if owned.store.get_task_run(owned.run.id).cleanup_state == AgentBoardRunCleanupState.DONE:
+            break
+        await asyncio.sleep(0)
+    assert owned.store.get_task_run(owned.run.id).cleanup_state == AgentBoardRunCleanupState.DONE
+
+
+@pytest.mark.asyncio
+async def test_a_crash_before_the_notification_does_not_drop_it(tmp_path, monkeypatch):
+    """The started marker must not be mistaken for delivery.
+
+    A process can die after taking the marker and before the turn is accepted.
+    Treating that as "already notified" would lose the notification for good.
+    """
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    store = owned.store
+    # A previous attempt claimed the marker and then died.
+    await asyncio.to_thread(
+        store.claim_task_event,
+        project_id=owned.run.project_id, task_id=owned.run.task_id,
+        session_id=owned.run.session_id, source_id=f"origin_notify_started:{owned.run.id}",
+        kind="origin_notify_started", description="正在通知发起会话",
+    )
+    task_run_routes.notify_origin_session.reset_mock()
+    await task_run_routes._publish_settled_run_effects(store.get_task_run(owned.run.id))
+    # Not sent twice by this attempt, but not silently skipped either: the
+    # stale "started" marker must not be read as delivery, so the row is still
+    # owed the notification and the attempt clears it for the next one.
+    assert not store.task_event_exists(
+        task_id=owned.run.task_id, session_id=owned.run.session_id,
+        source_id=f"origin_notified:{owned.run.id}",
+    )
+    assert not store.task_event_exists(
+        task_id=owned.run.task_id, session_id=owned.run.session_id,
+        source_id=f"origin_notify_started:{owned.run.id}",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_delivered_notification_is_not_repeated(tmp_path, monkeypatch):
+    """Once the turn is accepted, a replay must not start a second one."""
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    store = owned.store
+    await task_run_routes._publish_settled_run_effects(store.get_task_run(owned.run.id))
+    task_run_routes.notify_origin_session.reset_mock()
+    await task_run_routes._publish_settled_run_effects(store.get_task_run(owned.run.id))
+    task_run_routes.notify_origin_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recovered_cleanup_publishes_effects_it_never_published(
+    tmp_path, monkeypatch,
+):
+    """The gap #4479 recorded: a crash after teardown but before the side effects.
+
+    The row stays pending as intended, but if the recovered path only tears down
+    and marks done, the event and the notification are lost for good — moving the
+    completion marker after the effects is what makes replaying them useful.
+    """
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    task_run_routes.emit_board_task_changed.reset_mock()
+    task_run_routes.notify_origin_session.reset_mock()
+    assert await task_run_routes._cleanup_settled_task_runs() == 1
+    task_run_routes.emit_board_task_changed.assert_awaited_once()
+    task_run_routes.notify_origin_session.assert_awaited_once()
+    assert owned.store.get_task_run(owned.run.id).cleanup_state == AgentBoardRunCleanupState.DONE
 
 
 @pytest.mark.asyncio
@@ -1650,8 +2087,10 @@ async def test_startup_cleans_definite_non_delivery_without_terminal_record(tmp_
     assert result["cleaned"] == 1
     owned.engine.stop_all_background_tasks.assert_awaited_once_with(owned.run.session_id)
     assert owned.root.exists()
-    task_run_routes.emit_board_task_changed.assert_not_awaited()
-    task_run_routes.notify_origin_session.assert_not_awaited()
+    # The teardown completes here, so this is where the event goes out — the
+    # completion marker is written after it, not before.
+    task_run_routes.emit_board_task_changed.assert_awaited_once()
+    task_run_routes.notify_origin_session.assert_awaited_once()
 
 
 @pytest.mark.asyncio
