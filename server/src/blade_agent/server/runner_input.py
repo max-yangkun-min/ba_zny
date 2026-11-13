@@ -128,7 +128,10 @@ async def _prepare_input(lookup: InputPreparationLookup, payload: ChatSend, *, c
     model = options.model.strip() if options.model and options.model.strip() else None
     if model is not None:
         try:
-            model = await asyncio.to_thread(deps.validate_model_selection, model, lookup.user_id)
+            model = await asyncio.to_thread(
+                deps.validate_model_selection, model, lookup.user_id,
+                session_model=session.model,
+            )
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
     elif session.model:

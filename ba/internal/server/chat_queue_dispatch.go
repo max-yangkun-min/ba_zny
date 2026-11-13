@@ -588,6 +588,14 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 	message := "暂时无法确认消息是否已送达，正在重试"
 	if rejected || definitePreparation {
 		message = "消息未能开始，请稍后重试"
+		if definitePreparation && status != nil {
+			var body struct {
+				Detail string `json:"detail"`
+			}
+			if json.Unmarshal([]byte(status.Body), &body) == nil && body.Detail != "" {
+				message = body.Detail
+			}
+		}
 	}
 	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()

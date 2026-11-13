@@ -260,64 +260,79 @@ func TestQueueDispatchUnknownPreparationAndReplayOwnership(t *testing.T) {
 }
 
 func TestQueueDispatchDefinitePreparationPausesWithoutLosingRecoveredIdentity(t *testing.T) {
-	for _, recovered := range []bool{false, true} {
-		name := "first-attempt"
-		if recovered {
-			name = "recovered-attempt"
-		}
-		t.Run(name, func(t *testing.T) {
-			d, _ := dispatchFixture(t)
-			ctx := context.Background()
-			snapshot, err := d.business.store.Enqueue(ctx, "s1", "keep this input", nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var originalRun string
+	for _, preparation := range []struct {
+		name    string
+		err     error
+		message string
+	}{
+		{"model", &serverapi.StatusError{Code: 422, Body: `{"detail":"model unavailable"}`}, "model unavailable"},
+		{"expired-question", ErrNoPendingQuestion, "消息未能开始，请稍后重试"},
+		{"old-child-question", ErrOldChildQuestion, "消息未能开始，请稍后重试"},
+		{"validation-list", &serverapi.StatusError{Code: 422, Body: `{"detail":[{"msg":"invalid option"}]}`}, "消息未能开始，请稍后重试"},
+		{"invalid-body", &serverapi.StatusError{Code: 422, Body: `invalid`}, "消息未能开始，请稍后重试"},
+	} {
+		for _, recovered := range []bool{false, true} {
+			name := "first-attempt"
 			if recovered {
-				claim, err := d.business.store.Claim(ctx, "s1")
-				if err != nil || claim == nil || claim.ExecutionID == nil {
-					t.Fatalf("claim: %+v %v", claim, err)
+				name = "recovered-attempt"
+			}
+			t.Run(preparation.name+"/"+name, func(t *testing.T) {
+				d, _ := dispatchFixture(t)
+				ctx := context.Background()
+				snapshot, err := d.business.store.Enqueue(ctx, "s1", "keep this input", nil, nil)
+				if err != nil {
+					t.Fatal(err)
 				}
-				originalRun = *claim.ExecutionID
-			}
-			prepare := d.prepare
-			calls := 0
-			d.prepare = func(context.Context, any, any) error {
-				calls++
-				return &serverapi.StatusError{Code: 422, Body: `{"detail":"model unavailable"}`}
-			}
-			d.scan(ctx)
-			paused, err := d.business.store.Snapshot(ctx, "s1")
-			if err != nil || !paused.Paused || paused.PauseReason == nil || *paused.PauseReason != "run_failed" {
-				t.Fatalf("deterministic error kept retrying: %+v %v", paused, err)
-			}
-			item, err := d.business.store.Item(ctx, "s1", snapshot.Items[0].ID)
-			if err != nil || item.Content != "keep this input" {
-				t.Fatalf("input lost: %+v %v", item, err)
-			}
-			if recovered && (item.Status != chatqueue.Claimed || item.ExecutionID == nil || *item.ExecutionID != originalRun) {
-				t.Fatalf("uncertain delivery replaced its identity: %+v", item)
-			}
-			if !recovered && (item.Status != chatqueue.Pending || item.ExecutionID != nil) {
-				t.Fatalf("unsent input was not returned to pending: %+v", item)
-			}
-			for range 3 {
+				var originalRun string
+				if recovered {
+					claim, err := d.business.store.Claim(ctx, "s1")
+					if err != nil || claim == nil || claim.ExecutionID == nil {
+						t.Fatalf("claim: %+v %v", claim, err)
+					}
+					originalRun = *claim.ExecutionID
+				}
+				prepare := d.prepare
+				calls := 0
+				d.prepare = func(context.Context, any, any) error {
+					calls++
+					return preparation.err
+				}
 				d.scan(ctx)
-			}
-			current, err := d.business.store.Snapshot(ctx, "s1")
-			if err != nil || calls != 1 || current.Revision != paused.Revision || len(pendingQueueRuns(t, d.queue)) != 0 {
-				t.Fatalf("paused queue kept mutating: calls=%d before=%d after=%d %v", calls, paused.Revision, current.Revision, err)
-			}
-			d.prepare = prepare
-			if _, err = d.business.store.Pause(ctx, "s1", false, nil, false); err != nil {
-				t.Fatal(err)
-			}
-			d.scan(ctx)
-			runs := pendingQueueRuns(t, d.queue)
-			if len(runs) != 1 || recovered && runs[0].RunID != originalRun {
-				t.Fatalf("resume lost original execution: %+v", runs)
-			}
-		})
+				paused, err := d.business.store.Snapshot(ctx, "s1")
+				if err != nil || !paused.Paused || paused.PauseReason == nil || *paused.PauseReason != "run_failed" {
+					t.Fatalf("deterministic error kept retrying: %+v %v", paused, err)
+				}
+				item, err := d.business.store.Item(ctx, "s1", snapshot.Items[0].ID)
+				if err != nil || item.Content != "keep this input" {
+					t.Fatalf("input lost: %+v %v", item, err)
+				}
+				if item.Error == nil || *item.Error != preparation.message {
+					t.Fatalf("preparation error hidden: %+v", item)
+				}
+				if recovered && (item.Status != chatqueue.Claimed || item.ExecutionID == nil || *item.ExecutionID != originalRun) {
+					t.Fatalf("uncertain delivery replaced its identity: %+v", item)
+				}
+				if !recovered && (item.Status != chatqueue.Pending || item.ExecutionID != nil) {
+					t.Fatalf("unsent input was not returned to pending: %+v", item)
+				}
+				for range 3 {
+					d.scan(ctx)
+				}
+				current, err := d.business.store.Snapshot(ctx, "s1")
+				if err != nil || calls != 1 || current.Revision != paused.Revision || len(pendingQueueRuns(t, d.queue)) != 0 {
+					t.Fatalf("paused queue kept mutating: calls=%d before=%d after=%d %v", calls, paused.Revision, current.Revision, err)
+				}
+				d.prepare = prepare
+				if _, err = d.business.store.Pause(ctx, "s1", false, nil, false); err != nil {
+					t.Fatal(err)
+				}
+				d.scan(ctx)
+				runs := pendingQueueRuns(t, d.queue)
+				if len(runs) != 1 || recovered && runs[0].RunID != originalRun {
+					t.Fatalf("resume lost original execution: %+v", runs)
+				}
+			})
+		}
 	}
 }
 

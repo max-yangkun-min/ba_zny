@@ -862,7 +862,9 @@ def _get_effective_model_catalog(
     return settings, get_model_catalog_service().get(settings, user_auth=user_auth)
 
 
-def validate_model_selection(model_id: str, user_id: str | None = None) -> str:
+def validate_model_selection(
+    model_id: str, user_id: str | None = None, *, session_model: str | None = None,
+) -> str:
     """Validate a newly selected model against the effective catalog.
 
     按用户令牌鉴权的 Provider 目录因人而异：带上调用者身份读取自己的
@@ -871,6 +873,14 @@ def validate_model_selection(model_id: str, user_id: str | None = None) -> str:
     selected = model_id.strip()
     _, catalog = _get_effective_model_catalog(user_id)
     selected_item = catalog.get(selected)
+    # A queued input can retain a wire name after its session has acquired a
+    # provider-qualified ID. Recover only that same binding, and keep exact
+    # catalog IDs authoritative when a default provider has the same wire name.
+    if selected_item is None and session_model and "::" in session_model:
+        _, wire_model = session_model.split("::", 1)
+        if selected == wire_model:
+            selected = session_model
+            selected_item = catalog.get(selected)
     if not selected or selected_item is None or not selected_item.chat_available:
         raise ValueError(f"模型“{selected or model_id}”当前不可用，请重新选择")
     get_engine().apply_discovered_model_capabilities(catalog.as_extracted_models())
