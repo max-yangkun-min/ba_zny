@@ -1238,3 +1238,26 @@ def test_admin_model_config_is_reachable_under_the_internal_prefix(monkeypatch) 
     base = "/internal/runner/admin-model-config/api/admin/model-config"
     assert base in paths
     assert base + "/providers" in paths
+
+
+@pytest.mark.asyncio
+async def test_prepare_capacity_failure_keeps_explicit_retryable_code(monkeypatch):
+    import httpx
+    from blade_agent.host.sandbox.cluster_route import SandboxCapacityUnavailable
+
+    monkeypatch.setattr(internal_runner, "_owned_session", lambda *_: None)
+    import threading
+    event_loop_thread = threading.get_ident()
+    response = httpx.Response(503, request=httpx.Request("POST", "http://private/resolve"))
+
+    def unavailable(*_):
+        assert threading.get_ident() != event_loop_thread
+        raise SandboxCapacityUnavailable("private capacity detail", request=response.request, response=response)
+
+    monkeypatch.setattr(internal_runner, "_run_spec_and_prompt", unavailable)
+    monkeypatch.setattr(internal_runner, "_resolve_run_input", lambda *_: None)
+    lookup = internal_runner.PrepareLookup(session_id="s1", user_id="alice", section="context", resume=True)
+    with pytest.raises(HTTPException) as caught:
+        await internal_runner.prepare_run(lookup, None, SimpleNamespace())
+    assert caught.value.status_code == 503
+    assert caught.value.detail == {"code": "sandbox_capacity_unavailable"}

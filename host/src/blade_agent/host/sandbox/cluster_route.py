@@ -12,6 +12,10 @@ from concurrent.futures import Future
 import httpx
 
 
+class SandboxCapacityUnavailable(httpx.HTTPStatusError):
+    """The control service explicitly refused a new placement for capacity."""
+
+
 @dataclass(frozen=True)
 class SandboxRoute:
     node_id: str
@@ -122,6 +126,13 @@ def _fetch_route(user_id: str, base: str, token: str) -> SandboxRoute:
         json={"user_id": user_id, "allocate": True},
         headers={"Authorization": f"Bearer {token}"},
     )
+    if response.status_code == 503:
+        try:
+            detail = response.json().get("detail")
+        except (ValueError, AttributeError):
+            detail = None
+        if detail == "no_ready_node_capacity":
+            raise SandboxCapacityUnavailable("sandbox capacity unavailable", request=response.request, response=response)
     response.raise_for_status()
     data = response.json()
     route = SandboxRoute(

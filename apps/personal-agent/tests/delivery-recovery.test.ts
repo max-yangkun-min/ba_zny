@@ -510,6 +510,28 @@ test('忙碌补跑只处理该会话，不向其它忙碌会话制造新唤醒',
   await s.engine.drain();
 });
 
+test('准备阻塞提示只归属未消费的原输入，恢复不覆盖通用发送错误', async t => {
+  const s = setup(t);
+  const commandId = s.input('user');
+  const command = s.command(commandId);
+  s.store.ledger.prepare(commandId, commandId);
+  s.store.run("UPDATE commands SET status='sent',error='真实发送错误' WHERE id=?", commandId);
+  const state = s.state;
+  state.preparationError = { requestId: commandId, runId: 'blocked-run', code: 'sandbox_capacity_unavailable', message: '请联系管理员；输入已保留，正在等待恢复。' };
+  const observations = (s.engine as unknown as { observations: Map<string, {session: AgentSession}> }).observations;
+  observations.set(command.conversation_id, {session:s.session});
+  const current = () => s.engine.snapshot('alice').conversations.find(c => c.id === command.conversation_id)!;
+  assert.equal(current().preparationError, state.preparationError.message);
+  assert.equal(current().deliveryError, '真实发送错误');
+  assert.equal(s.store.ledger.run(commandId)!.execution_id, null);
+  state.preparationError = {...state.preparationError, requestId:'other-request'};
+  assert.equal(current().preparationError, undefined);
+  state.preparationError = null;
+  assert.equal(current().preparationError, undefined);
+  assert.equal(s.command(commandId).error, '真实发送错误');
+  observations.delete(command.conversation_id);
+});
+
 test('入队拒绝的具体原因随原消息持久展示，刷新后可用新请求继续', async t => {
   const s = setup(t);
   const messageId = crypto.randomUUID();

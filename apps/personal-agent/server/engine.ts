@@ -62,7 +62,10 @@ export class Engine {
     snapshot.messages = snapshot.messages.map(message => ({ ...message, ...(messageErrors.has(message.id) ? { deliveryError: messageErrors.get(message.id) } : {}) }));
     snapshot.conversations = snapshot.conversations.map(c => {
       const delivery = deliveries.get(c.id);
-      return { ...c, activity: this.activities.get(c.id), configurationError: this.blade.configurationError(c.id), deliveryError: delivery?.error, deliveryCommandId: delivery?.id };
+      const preparation = this.observations.get(c.id)?.session.getState().preparationError;
+      const preparationError = preparation && this.store.get("SELECT command_id FROM activity_runs WHERE conversation_id=? AND request_id=? AND execution_id IS NULL AND status='pending'", c.id, preparation.requestId)
+        ? preparation.message : undefined;
+      return { ...c, activity: this.activities.get(c.id), configurationError: this.blade.configurationError(c.id), deliveryError: delivery?.error, deliveryCommandId: delivery?.id, preparationError };
     });
     return snapshot;
   }
@@ -114,7 +117,7 @@ export class Engine {
   private nextRecovery = 0;
   private timer?: NodeJS.Timeout;
   private closed = false;
-  private observations = new Map<string, { flush: () => void; dispose: () => void }>();
+  private observations = new Map<string, { session: AgentSession; flush: () => void; dispose: () => void }>();
   private syncTimers = new Map<string, NodeJS.Timeout>();
   constructor(readonly store: Store, readonly config: Config) {
     this.watchdog = new Watchdog(store);
@@ -473,10 +476,15 @@ export class Engine {
         persisted.add(message);
       }
     };
+    let preparation = session.getState().preparationError;
     let observedStatus = session.getState().status;
     let streaming = session.getState().isStreaming;
     const update = () => {
       const state = session.getState();
+      if (preparation !== state.preparationError) {
+        preparation = state.preparationError;
+        this.store.event(conversation.owner);
+      }
       const ended = (observedStatus === 'waiting_for_input' && state.status !== observedStatus) || (streaming && !state.isStreaming);
       observedStatus = state.status; streaming = state.isStreaming;
       if (ended) {
@@ -497,7 +505,7 @@ export class Engine {
       flush(); this.wake();
     });
     const offError = session.on('error', error => { if (this.store.conversation(conversation.id)) this.store.debug(conversation.owner, conversation.id, 'error', { message: this.safeError(new Error(error.message)) }); });
-    this.observations.set(conversation.id, { flush, dispose: () => {
+    this.observations.set(conversation.id, { session, flush, dispose: () => {
       clearTimeout(this.syncTimers.get(conversation.id)); this.syncTimers.delete(conversation.id);
       unsubscribe?.(); offEnd?.(); offError?.(); this.observations.delete(conversation.id);
     } });

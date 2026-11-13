@@ -598,3 +598,35 @@ it("runner durable notifications update side data without duplicating turns or r
   expect(background.mock.calls[0][0]).toMatchObject({ id: "bg-1", status: "cancelled", exitCode: null })
   expect(workspace).toHaveBeenCalledWith({ paths: ["a.txt"], workspacePath: "/workspace/project" })
 })
+
+describe("unconsumed input preparation", () => {
+  it("restores the same safe issue in live/replay and clears only the admitted execution", async () => {
+    const issue = { requestId: "request-one", runId: "run-one", code: "sandbox_capacity_unavailable", message: "请联系管理员；输入已保留，正在等待恢复。" }
+    for (const replayed of [false, true]) {
+      const socket = new FakeSocket()
+      const { client } = makeClient(socket)
+      const hub = new SessionHub(client)
+      const session = await hub.connect("capacity-session")
+      const send = (seq: number, runId: string, error: typeof issue | null) => socket.fire("turn:events", {
+        session_id: "capacity-session", replayed, events: [{ type: "log:record", log_seq: seq, payload: { events: [
+          { type: "chat:preparation", payload: { run_id: runId, preparation_error: error } },
+        ] } }],
+      })
+      send(2, "run-one", issue)
+      expect(session.getState().preparationError).toEqual(issue)
+      expect(session.getState().isStreaming).toBe(false)
+      expect(session.getState().lastRun).toBeNull()
+      send(3, "unrelated", null)
+      expect(session.getState().preparationError).toEqual(issue)
+      send(4, "run-one", null)
+      expect(session.getState().preparationError).toBeNull()
+      send(2, "run-one", issue)
+      expect(session.getState().preparationError).toBeNull()
+      send(5, "run-two", { ...issue, requestId: "request-two", runId: "run-two" })
+      expect(session.getState().preparationError?.requestId).toBe("request-two")
+      send(6, "run-one", null)
+      expect(session.getState().preparationError?.requestId).toBe("request-two")
+      hub.disposeAll()
+    }
+  })
+})

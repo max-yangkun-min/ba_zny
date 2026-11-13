@@ -32,7 +32,7 @@ EXTERNALIZED_MESSAGE_KINDS = frozenset(
     {"message", "context", "planning_summary", "compaction"}
 )
 DETACHED_ANNOTATION_KINDS = frozenset(
-    {"post_chat_followup", "turn_timing", "run_timing", "turn_error", "console_selection", "history_write_result", "model_image_filter"}
+    {"post_chat_followup", "turn_timing", "run_timing", "turn_error", "console_selection", "history_write_result", "model_image_filter", "run_preparation"}
 )
 _SYSTEM_REMINDER_RE = re.compile(
     r"^\s*<system-reminder>\s*[\s\S]*?\s*</system-reminder>\s*$",

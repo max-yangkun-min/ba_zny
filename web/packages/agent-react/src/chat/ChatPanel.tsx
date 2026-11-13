@@ -180,6 +180,7 @@ export function ChatPanel({
   const stateStatus = useSessionState(sessionId, (state) => state.status)
   const viewerRole = useSessionState(sessionId, (state) => state.viewerRole)
   const stateError = useSessionState(sessionId, (state) => state.errorMessage)
+  const preparationError = useSessionState(sessionId, (state) => state.preparationError)
   const nextBefore = useSessionState(sessionId, (state) => state.nextBefore)
   const historyLoadingOlder = useSessionState(sessionId, (state) => state.loadingOlder)
   const historyLoadRevision = useSessionState(sessionId, (state) => state.historyRevision)
@@ -339,7 +340,7 @@ export function ChatPanel({
   )
   const SkillStatus = components?.SkillStatusBar
   const Composer = components?.Composer ?? environment.Composer ?? LightComposer
-  const errorMessage = externalError ?? stateError
+  const errorMessage = externalError ?? stateError ?? preparationError?.message
   const messagesAreaRef = useRef<HTMLDivElement>(null)
   const columnsResizable = Boolean(resizableColumns) && !developer && !lite
   const { width: chatColumnWidth, setWidth: setChatColumnWidth, resetWidth: resetChatColumnWidth } =

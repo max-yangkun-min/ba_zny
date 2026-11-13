@@ -1335,12 +1335,23 @@ type SessionTurnsPage struct {
 // step's deltas and the latest execution result still replay.
 func historyClosedCursor(entries []sessions.Entry) *HistoryLogCursor {
 	var sequence, terminal, epoch, previous uint64
+	preparations := map[string]uint64{}
 	const maxSafeInteger = 1<<53 - 1
 	for _, entry := range entries {
 		if entry.LogSeq == 0 || entry.LogSeq <= previous {
 			return nil
 		}
 		previous = entry.LogSeq
+		switch entry.Kind {
+		case "run_preparation":
+			if issue := sessions.PreparationFromEntry(entry); issue != nil {
+				preparations[issue.RunID] = entry.LogSeq
+			}
+		case "run_start", "run_end", "run_rejected":
+			var runID string
+			_ = json.Unmarshal(entry.Extra["run_id"], &runID)
+			delete(preparations, runID)
+		}
 		switch entry.Kind {
 		case "run_end":
 			sequence = entry.LogSeq
@@ -1355,6 +1366,9 @@ func historyClosedCursor(entries []sessions.Entry) *HistoryLogCursor {
 	// existing chat:end replay, independently of the selected message page.
 	if terminal > 0 {
 		sequence = min(sequence, terminal-1)
+	}
+	for _, preparation := range preparations {
+		sequence = min(sequence, preparation-1)
 	}
 	for _, entry := range entries {
 		if entry.LogSeq > sequence {

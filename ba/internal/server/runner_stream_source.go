@@ -115,7 +115,7 @@ func (s *runnerStreamSource) Read(ctx context.Context, after uint64, scope runne
 				events := []map[string]any{}
 				for _, w := range r["events"].([]map[string]any) {
 					switch w["type"] {
-					case "chat:start", "chat:end", "session:updated", "system:error",
+					case "chat:start", "chat:end", "chat:preparation", "session:updated", "system:error",
 						"compaction:start", "compaction:end", "compaction:error", "compaction:abort":
 						events = append(events, w)
 					}

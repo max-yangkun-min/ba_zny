@@ -566,3 +566,59 @@ func TestRunnerLogLiveBatchKeepsSnapshotPastCursor(t *testing.T) {
 		t.Fatalf("live batch lost the updated snapshot: %#v", turns)
 	}
 }
+
+func TestPreparationReplayRestoresThenClearsOnlyItsOwnRun(t *testing.T) {
+	issue := sessions.PreparationIssue("request-one", "run-one", sessions.SandboxCapacityCode)
+	raw, _ := json.Marshal(issue)
+	data := fmt.Sprintf(`{"kind":"session_header","id":"s1","log_seq":1}
+{"kind":"run_preparation","log_seq":2,"run_id":"run-one","client_request_id":"request-one","code":"sandbox_capacity_unavailable","preparation_error":%s}
+`, raw)
+	root, path := replayFile(t, data)
+	reader := RunnerLogReader{Workspace: root, SessionID: "s1"}
+	records, err := reader.Read(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range records {
+		for _, event := range r["events"].([]map[string]any) {
+			if event["type"] == "chat:preparation" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("fresh replay lost preparation error")
+	}
+	history, _ := sessions.ReadRootMetadataAt(root, "s1")
+	if cursor := historyClosedCursor(history.Entries); cursor != nil && cursor.AfterLogSeq >= 2 {
+		t.Fatal("bootstrap skipped unresolved preparation")
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString("{\"kind\":\"run_start\",\"log_seq\":3,\"run_id\":\"run-one\",\"run_spec\":{}}\n")
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err = reader.Read(context.Background(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found = false
+	for _, r := range records {
+		for _, event := range r["events"].([]map[string]any) {
+			if event["type"] == "chat:preparation" {
+				p := event["payload"].(map[string]any)
+				if p["run_id"] == "run-one" && p["preparation_error"] == nil {
+					found = true
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("admission did not clear preparation error")
+	}
+}

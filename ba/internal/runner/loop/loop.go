@@ -324,6 +324,11 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		}
 	}()
 	if finished, err := r.prepareSpec(); finished || err != nil {
+		if serverapi.IsSandboxCapacityError(err) {
+			if reportErr := e.reportPreparation(r.ctx, r.claim, sessions.SandboxCapacityCode); reportErr != nil {
+				return errors.Join(err, reportErr)
+			}
+		}
 		return err
 	}
 	if err := r.admit(); err != nil || r.handle == nil {

@@ -64,6 +64,8 @@ export interface SessionState {
   connection: ConnectionStatus
   /** 最近一次运行错误消息（system:error 等）。 */
   errorMessage: string | null
+  /** Recoverable preparation problem for this exact unconsumed input. */
+  preparationError?: { requestId: string; runId: string; code: string; message: string } | null
   askAnswers: Record<string, AskUserAnswerData>
   agentLoops: Record<string, AgentLoopInfo>
   activeCompaction: ActiveCompactionState | null
@@ -120,6 +122,7 @@ export function createInitialSessionState(sessionId: string): SessionState {
     mode: null,
     connection: "disconnected",
     errorMessage: null,
+    preparationError: null,
     lastRun: null,
     askAnswers: {},
     agentLoops: {},

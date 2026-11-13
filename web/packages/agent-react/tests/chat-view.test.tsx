@@ -682,3 +682,18 @@ describe("ChatView 页面协作（React）", () => {
     )
   })
 })
+
+it("执行准备受阻时提示联系管理员，恢复后清除且不宣告执行失败", async () => {
+  const session = realSessionWithWindow([])
+  await session._bootstrap()
+  const client = makeFakeClient({ session })
+  renderWithClient(<ChatView sessionId="real-session" />, client)
+  act(() => session._handleTurnEvents([{ type: "chat:preparation", payload: {
+    run_id: "blocked-run", preparation_error: { requestId: "request-one", runId: "blocked-run", code: "sandbox_capacity_unavailable", message: "当前无法分配执行环境，请联系管理员检查沙盒容量。输入已保留，正在等待恢复。" },
+  } }]))
+  await waitFor(() => expect(screen.getByText(/请联系管理员检查沙盒容量/)).toBeTruthy())
+  expect(session.getState().isStreaming).toBe(false)
+  expect(session.getState().lastRun).toBeNull()
+  act(() => session._handleTurnEvents([{ type: "chat:preparation", payload: { run_id: "blocked-run", preparation_error: null } }]))
+  await waitFor(() => expect(screen.queryByText(/请联系管理员检查沙盒容量/)).toBeNull())
+})

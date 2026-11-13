@@ -545,3 +545,20 @@ else:
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+@pytest.mark.parametrize("status,detail,typed", [
+    (503, "no_ready_node_capacity", True),
+    (500, "no_ready_node_capacity", False),
+    (503, "control_operation_failed", False),
+])
+def test_capacity_error_requires_explicit_control_code(monkeypatch, status, detail, typed):
+    monkeypatch.setenv("BLADE_SANDBOX_CLUSTER_URL", "http://os-internal")
+    monkeypatch.setenv("BLADE_OS_SERVICE_TOKEN", "test-service")
+    monkeypatch.setattr(cluster_route, "_client", httpx.Client(transport=httpx.MockTransport(
+        lambda _: httpx.Response(status, json={"detail": detail})
+    )))
+    cluster_route._cache.clear()
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        cluster_route.resolve_sandbox_route("new-user")
+    assert isinstance(caught.value, cluster_route.SandboxCapacityUnavailable) is typed

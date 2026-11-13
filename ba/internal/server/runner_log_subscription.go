@@ -373,6 +373,9 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 				"run_id": runID, "trigger": "manual", "reason": record["finish_reason"],
 			})
 		}
+		if entry.Kind == "run_preparation" {
+			control = map[string]any{"type": "chat:preparation", "payload": map[string]any{"run_id": runID, "preparation_error": sessions.PreparationFromEntry(entry)}}
+		}
 		if status := sessions.BusinessRunStatus(entry); status != "" {
 			if status == "invalid" {
 				return fmt.Errorf("invalid business control at log_seq %d", entry.LogSeq)
@@ -392,6 +395,9 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		}
 
 		events := []map[string]any{}
+		if entry.Kind == "run_start" || entry.Kind == "run_end" || entry.Kind == "run_rejected" {
+			events = append(events, map[string]any{"type": "chat:preparation", "payload": map[string]any{"run_id": runID, "preparation_error": nil}})
+		}
 		// Economic maintenance has a durable identity even before a summary
 		// exists. Replay its standard lifecycle to status-only consumers too.
 		if record["economical_compaction"] == true && (entry.Kind == "run_start" || entry.Kind == "run_end") {

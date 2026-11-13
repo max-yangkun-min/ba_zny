@@ -1128,7 +1128,12 @@ async def prepare_run(
                 value["system_prompt"] = _read_render_system_sections(lookup, engine)
             return value, prompt, resolved_input
 
-        value, prompt, resolved_input = await asyncio.to_thread(read)
+        from blade_agent.host.sandbox.cluster_route import SandboxCapacityUnavailable
+
+        try:
+            value, prompt, resolved_input = await asyncio.to_thread(read)
+        except SandboxCapacityUnavailable as exc:
+            raise HTTPException(status_code=503, detail={"code": "sandbox_capacity_unavailable"}) from exc
         if lookup.section == "context" or (lookup.section == "all" and value["spec"].get("start_reason") != "manual-compaction"):
             if "env" in value:
                 lookup = lookup.model_copy(update={"environment_keys": sorted(value["env"])})

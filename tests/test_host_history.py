@@ -893,3 +893,14 @@ def test_history_store_cache_keeps_signature_from_loaded_bytes(
     assert refreshed is not snapshot
     assert refreshed.active_branch == "later"
     assert manager.history_store("s1") is refreshed
+
+
+def test_preparation_issue_is_metadata_not_a_conversation_branch(tmp_path: Path) -> None:
+    root = tmp_path / "session"
+    store = JsonlHistoryStore(root, local_writes=True)
+    tip = _append_message(store, "user", "原始输入")
+    store.append_annotation({"kind": "run_preparation", "run_id": "pending-run", "client_request_id": "request-one", "code": "sandbox_capacity_unavailable"})
+    reloaded = JsonlHistoryStore(root, local_writes=True)
+    assert reloaded.active_branch == tip
+    assert any(entry.get("kind") == "run_preparation" for entry in reloaded.annotations())
+    assert all(entry.get("kind") != "run_preparation" for entry in reloaded.entries())

@@ -1306,7 +1306,7 @@ export class AgentSession {
     if (delivery.reload) {
       this.activeReplayPlaybackId = null
       this.projectionBuilder.reset()
-      this.update((state) => ({ ...state, lastRun: null }))
+      this.update((state) => ({ ...state, lastRun: null, preparationError: null }))
       this.pendingTurnPatches.clear()
       this.epochReloadRequested += 1
     }
@@ -1314,6 +1314,16 @@ export class AgentSession {
       .filter(turn => turn.kind === "compaction" && turn.status === "streaming")
       .map(turn => turn.compaction_id))
     for (const event of events) {
+      if (event.type === "chat:preparation") {
+        const issue = event.payload.preparation_error
+        if (isRecord(issue) && typeof issue.requestId === "string" && typeof issue.runId === "string" &&
+            typeof issue.code === "string" && typeof issue.message === "string") {
+          const preparationError = { requestId: issue.requestId, runId: issue.runId, code: issue.code, message: issue.message }
+          this.update(state => ({ ...state, preparationError }))
+        } else if (this.state.preparationError?.runId === event.payload.run_id) {
+          this.update(state => ({ ...state, preparationError: null }))
+        }
+      }
       if (event.type === "chat:end") this.recordRunResult(event.payload)
       const playbackId = typeof event.payload.playback_id === "string" ? event.payload.playback_id : null
       if (event.type === "chat:start") this.activeReplayPlaybackId = null

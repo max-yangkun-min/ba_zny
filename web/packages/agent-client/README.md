@@ -670,6 +670,9 @@ chat.on("error",      (e) => console.error(e.message, e.code))
 
 `error` 的 `message` 是可以直接展示的业务文案；`code` 是服务端给的机器可读原因（如 `owner_timeout` / `route_broken` / `owner_busy`），调用方据此决定要不要提示重试，不要解析 `message`。同一组原因也以 `AgentSessionError.code` 的形式抛出（`send()` 这类只回布尔值的入口从 `error` 事件拿），队列 API 则通过 `QueueOperationResult.code` 给出。
 
+`SessionState.preparationError` 表示指定 `requestId` / `runId` 的输入尚未开始执行，例如执行环境容量不足。宿主可展示其中的 `message`，告知用户联系管理员并继续等待；不要把它当作消费回执或执行失败，也不要重发新请求。该状态随持久日志实时更新、重连恢复，并在原执行开始或结束时清除；普通执行错误仍由 `errorMessage` 表达。
+
+
 完整事件表见 `AgentSessionEvents` 类型定义（含 `modeChange` / `workspaceChanged` / `artifact` / `notification` / `backgroundTask` / `taskListUpdated` / `rewind` / `replayMismatch` 等）。`toolResult.source` 区分实时结果、首次连接回放和断线重连回放；`on()` 返回取消函数，handler 抛异常只告警、不影响会话。
 
 分页响应是 `SessionTurnsPage`，其中 `nextBefore: string | null` 是唯一的“还有更早历史”真值。历史页面指令通过独立的 `HistoricalCommand` 日志恢复，不混进展示页。

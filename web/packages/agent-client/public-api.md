@@ -2155,6 +2155,7 @@ loadingOlder: boolean
 messages: ChatMessage[]
 mode: "executing" | "planning" | null
 nextBefore: string | null
+preparationError: { requestId: string; runId: string; code: string; message: string; } | null | undefined
 queue: SessionQueueSnapshot
 replay: ReplaySnapshot | null
 sessionId: string

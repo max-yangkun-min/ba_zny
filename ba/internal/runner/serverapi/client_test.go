@@ -66,3 +66,21 @@ func TestPlatformToolSendsLoopName(t *testing.T) {
 		t.Fatalf("result = %#v, err = %v", result, err)
 	}
 }
+
+func TestCapacityClassificationRequiresExactPreparationContract(t *testing.T) {
+	for _, test := range []struct {
+		path   string
+		status int
+		body   string
+		want   bool
+	}{
+		{"/internal/runner/prepare", 503, `{"detail":{"code":"sandbox_capacity_unavailable"}}`, true},
+		{"/internal/runner/prepare", 500, `{"detail":{"code":"sandbox_capacity_unavailable"}}`, false},
+		{"/internal/runner/prepare", 503, `{"detail":"no_ready_node_capacity private"}`, false},
+		{"/other", 503, `{"detail":{"code":"sandbox_capacity_unavailable"}}`, false},
+	} {
+		if got := IsSandboxCapacityError(&StatusError{Path: test.path, Code: test.status, Body: test.body}); got != test.want {
+			t.Fatalf("classification=%v want=%v", got, test.want)
+		}
+	}
+}
