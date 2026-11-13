@@ -770,6 +770,10 @@ class AgentBoardTaskRun(Base):
     error = sa.Column(sa.Text, nullable=False, server_default="")
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
+    # Teardown completion. NULL on a terminal row means "settled, not cleaned",
+    # which is what makes cleanup resumable after a crash without relying on the
+    # runner waiter row.
+    cleaned_at = sa.Column(sa.Text, nullable=True)
 
 
 class AgentBoardTaskEvent(Base):

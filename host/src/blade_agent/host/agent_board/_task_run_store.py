@@ -15,6 +15,7 @@ from ..db_models import AgentBoardTaskEvent as AgentBoardTaskEventRow
 from ..db_models import AgentBoardTaskRun as AgentBoardTaskRunRow
 from .models import (
     NONTERMINAL_TASK_RUN_STATES,
+    TERMINAL_TASK_RUN_STATES,
     AgentBoardTask,
     AgentBoardTaskRun,
     AgentBoardTaskRunState,
@@ -56,6 +57,7 @@ TASK_RUN_COLUMNS = (
     AgentBoardTaskRunRow.error,
     AgentBoardTaskRunRow.created_at,
     AgentBoardTaskRunRow.updated_at,
+    AgentBoardTaskRunRow.cleaned_at,
 )
 
 TASK_EVENT_COLUMNS = (
@@ -94,6 +96,7 @@ def row_to_task_run(row) -> AgentBoardTaskRun:  # noqa: ANN001
         error=row[11] or "",
         created_at=row[12],
         updated_at=row[13],
+        cleaned_at=row[14] if len(row) > 14 else None,
     )
 
 
@@ -596,7 +599,7 @@ class TaskRunStoreMixin:
             sa.update(AgentBoardTaskRunRow)
             .where(AgentBoardTaskRunRow.id == run_id,
                    AgentBoardTaskRunRow.state.in_(source_states))
-            .values(state=state, error=error, updated_at=now)
+            .values(state=state, error=error, updated_at=now, cleaned_at=None)
             .returning(*TASK_RUN_COLUMNS)
         ).first()
         if row is None:
@@ -610,6 +613,49 @@ class TaskRunStoreMixin:
             .values(status=AgentBoardTaskStatus.REVIEW, updated_at=now)
         )
         return run
+
+    def mark_task_run_cleaned(self, run_id: int) -> bool:
+        """Record that this run's teardown finished.
+
+        Conditional on the row still being terminal and not yet marked, so a
+        duplicate cleanup reports "already done" instead of rewriting the
+        timestamp and hiding a real gap.
+        """
+        now = _now_iso()
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(AgentBoardTaskRunRow)
+                .where(
+                    AgentBoardTaskRunRow.id == run_id,
+                    AgentBoardTaskRunRow.state.in_(
+                        [state.value for state in TERMINAL_TASK_RUN_STATES]
+                    ),
+                    AgentBoardTaskRunRow.cleaned_at.is_(None),
+                )
+                .values(cleaned_at=now)
+            )
+            s.commit()
+        return db.rowcount(result) > 0
+
+    def list_runs_awaiting_cleanup(self) -> list[AgentBoardTaskRun]:
+        """Terminal runs whose teardown has not finished.
+
+        This is the resumable fact: a run that settled and then crashed before
+        cleaning is simply "terminal with cleaned_at still NULL". Nothing about
+        the runner waiter row is needed to find it.
+        """
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(*TASK_RUN_COLUMNS)
+                .where(
+                    AgentBoardTaskRunRow.state.in_(
+                        [state.value for state in TERMINAL_TASK_RUN_STATES]
+                    ),
+                    AgentBoardTaskRunRow.cleaned_at.is_(None),
+                )
+                .order_by(AgentBoardTaskRunRow.id.asc())
+            ).all()
+        return [row_to_task_run(row) for row in rows]
 
     def reset_starting_task_run(self, run_id: int) -> AgentBoardTaskRun | None:
         """Return a crashed pre-session claim to the durable queue."""

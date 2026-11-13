@@ -50,6 +50,16 @@ def settle_board_run(
         AgentBoardTaskRunState.FAILED: "run_failed",
         AgentBoardTaskRunState.STOPPED: "stopped",
     }[state]
+    # Release the runner waiter this run registered at delivery. The board no
+    # longer waits on it, but leaving it at 'waiting' means startup recovery sees
+    # an interrupted owner for a run that already settled, and schedules a second
+    # settlement for it. Marking it settled here keeps the two mechanisms from
+    # disagreeing about the same run.
+    if run.session_id:
+        conn.execute(sa.text(
+            "UPDATE session_run_waiters SET state='settled' "
+            "WHERE session_id=:sid AND owner=:owner AND state='waiting'"
+        ), {"sid": run.session_id, "owner": f"board:{run.id}"})
     conn.execute(sa.insert(AgentBoardTaskEvent).values(
         project_id=run.project_id, task_id=run.task_id, run_id=run.id,
         session_id=run.session_id or "board", source_id=f"{kind}:{run.id}",

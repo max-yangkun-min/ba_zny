@@ -18,7 +18,7 @@ from pathlib import Path
 from blade_agent.host._async_io import run_async_cancellation_safe
 from blade_agent.host.sandbox.runner_history_guard import idle_user_histories
 from blade_agent.host.runner_port import RunTicket
-from blade_agent.server.runner_business import new_ticket, settle_owned_run, settle_board_run
+from blade_agent.server.runner_business import new_ticket, settle_board_run
 from blade_agent.host.agent_board.git_runner import (
     GitRunner,
     LocalGitRunner,
@@ -522,36 +522,49 @@ async def _settle_run(
     execution_json: str | None = None,
     after_settle: Callable[[], Awaitable[None]] | None = None,
 ) -> bool:
+    """Write the run's business result, once, then clean up.
+
+    The conditional update in ``settle_board_run`` is the whole guarantee: it
+    only matches a non-terminal row, so exactly one caller turns it terminal and
+    only that caller proceeds to cleanup. Nothing is claimed and no continuation
+    is stored, which is why a second process, a restart or a late duplicate
+    cannot settle the same run twice.
+
+    A crash between the update and the cleanup leaves a terminal row with
+    ``cleaned_at`` still NULL; ``_cleanup_settled_task_runs`` finds it there.
+    """
     import sqlalchemy as sa
     from blade_agent.host.db_models import AgentBoardTaskRun as RunRow
 
-    engine = get_engine()
-    if ticket is None:
-        ticket = await _waiter_ticket(run)
-        if ticket is None and await _has_registered_waiter(run):
-            return False
-    ticket = ticket or new_ticket(run.session_id or "")
-    settled_runs = []
+    ticket = ticket or RunTicket(run.session_id or "", "")
+    settled_runs: list[AgentBoardTaskRun] = []
+    database = get_engine().runner.db
 
-    def finish(conn, _owner, _ticket):
-        settled = settle_board_run(conn, run.id, state=state, description=description, error=error)
-        if settled is not None:
+    def commit() -> None:
+        with database.begin() as conn:
+            settled = settle_board_run(
+                conn, run.id, state=state, description=description, error=error,
+            )
+            if settled is None:
+                return
             if execution_json is not None:
                 conn.execute(sa.update(RunRow).where(RunRow.id == run.id).values(execution_json=execution_json))
             settled_runs.append(settled)
 
-    complete_run = board_run_after_settle(
+    await asyncio.to_thread(commit)
+    if not settled_runs:
+        # Another settler won the conditional update; its cleanup owns the side
+        # effects, so this caller returns without doing any.
+        return False
+    await board_run_after_settle(
         run.id, ticket=ticket, after_settle=after_settle,
-    )
+    )()
+    return True
 
-    async def complete() -> None:
-        if settled_runs:
-            await complete_run()
 
-    settled = await settle_owned_run(
-        engine, ticket, f"board:{run.id}", finish, after_settle=complete,
-    )
-    return settled and bool(settled_runs)
+# Sessions whose teardown this process is currently running. Purely a local
+# de-duplication hint; the durable guard is AgentBoardTaskRun.cleaned_at.
+_CLEANUPS_IN_FLIGHT: set[str] = set()
 
 
 def board_run_after_settle(
@@ -587,11 +600,21 @@ def board_run_after_settle(
                     await after_settle()
                 workspace_done = True
 
-        cleaned = await _guarded_board_cleanup(settled_run, ticket, cleanup)
+        if session_id:
+            _CLEANUPS_IN_FLIGHT.add(session_id)
+        try:
+            cleaned = await _guarded_board_cleanup(settled_run, ticket, cleanup)
+        finally:
+            if session_id:
+                _CLEANUPS_IN_FLIGHT.discard(session_id)
         if session_id and get_background_sessions().get(session_id) is background:
             get_background_sessions().pop(session_id, None)
         if not cleaned:
             return
+        # The teardown is what makes the run finished, so the record goes here:
+        # after it succeeds, not alongside settlement. A failure above leaves
+        # cleaned_at NULL, which is exactly what the retry scan looks for.
+        await asyncio.to_thread(store.mark_task_run_cleaned, run_id)
         task = await asyncio.to_thread(store.get_task, settled_run.task_id, settled_run.project_id)
         if task is None:
             return
@@ -613,45 +636,27 @@ async def _guarded_board_cleanup(
     cleanup: Callable[[], Awaitable[None]], *, skip_managed: bool = False,
 ) -> bool:
     """Fence destructive cleanup against a newer generation or session writer."""
-    import sqlalchemy as sa
-
     store, engine = get_agent_board_store(), get_engine()
 
     def still_owned() -> bool:
+        """Whether this run may still perform its teardown.
+
+        The fence is the business row: cleanup is allowed while this run is
+        still the task's active generation, its state is terminal (it already won
+        the conditional update) and its teardown has not been recorded yet.
+
+        Reading the history tail used to answer "did the execution really end".
+        That question moved to the recorded terminal fact, and the waiter row
+        that answered it here is gone; the row now carries the answer directly.
+        """
         current = store.get_active_task_run(run.task_id, run.project_id)
         if current is None or current.id != run.id or not current.state.is_terminal:
             return False
+        if current.cleaned_at is not None:
+            return False
         if not run.session_id:
             return True
-        if ticket.session_id != run.session_id:
-            return False
-        latest = None
-        try:
-            with engine.runner.history_path(run.session_id).open("rb") as stream:
-                for line in stream:
-                    if not line.endswith(b"\n"):
-                        return False
-                    try:
-                        record = json.loads(line)
-                    except (ValueError, UnicodeDecodeError):
-                        continue
-                    if (isinstance(record, dict)
-                            and record.get("kind") in {"run_start", "run_end", "run_rejected"}
-                            and not record.get("compaction_run")):
-                        latest = record
-        except FileNotFoundError:
-            pass
-        if latest is not None:
-            return (latest.get("run_id") == ticket.run_id
-                    and latest.get("kind") in {"run_end", "run_rejected"})
-        manager = getattr(engine.runner, "_owned_run_settlements", None)
-        if manager is not None and ticket in manager.not_delivered:
-            return True
-        with engine.runner.db.connect() as conn:
-            marker = conn.execute(sa.text(
-                "SELECT owner,state FROM session_run_waiters WHERE session_id=:sid AND run_id=:rid"
-            ), {"sid": ticket.session_id, "rid": ticket.run_id}).first()
-        return marker is None or (marker.owner == f"board:{run.id}" and marker.state == "settled")
+        return ticket.session_id == run.session_id
 
     async def guarded() -> bool:
         session_id = run.session_id
@@ -676,55 +681,52 @@ async def _guarded_board_cleanup(
 
 
 def _has_local_settlement(session_id: str | None) -> bool:
+    """Whether this process is still working on that session's teardown.
+
+    Only used to avoid two locally running cleanups for the same session; the
+    cross-process guarantee is ``cleaned_at``, not this.
+    """
     if not session_id:
         return False
-    manager = getattr(get_engine().runner, "_owned_run_settlements", None)
-    return manager is not None and any(ticket.session_id == session_id for ticket in manager.tasks)
+    return session_id in _CLEANUPS_IN_FLIGHT
 
 
 async def _cleanup_settled_task_runs() -> int:
-    """Retry crash-gap teardown from existing metadata, without replaying output."""
-    import sqlalchemy as sa
+    """Finish teardown for terminal runs whose cleanup has not been recorded.
 
+    The resumable fact is ``AgentBoardTaskRun.cleaned_at``: a run that settled and
+    then lost its process is simply terminal with that column still NULL. The
+    runner waiter row used to answer this, and it also had to be marked settled
+    before cleanup would run — which meant a crash between settling and cleaning
+    left the workspace behind with nothing that would ever find it.
+    """
     store = get_agent_board_store()
     cleaned = 0
-    for project in await asyncio.to_thread(store.list_all_projects):
-        for task in await asyncio.to_thread(store.list_tasks, project.id):
-            run = await asyncio.to_thread(store.get_active_task_run, task.id, project.id)
-            if (run is None or not run.state.is_terminal or not run.session_id
-                    or not _task_run_owned_by_current_service(run)
-                    or _has_local_settlement(run.session_id)):
+    for run in await asyncio.to_thread(store.list_runs_awaiting_cleanup):
+        if not run.session_id or not _task_run_owned_by_current_service(run):
+            continue
+        if _has_local_settlement(run.session_id):
+            continue
+        try:
+            project = await asyncio.to_thread(store.get, run.project_id)
+            if project is None:
                 continue
+            workspace = TaskWorkspace.from_json(run.execution_json)
+            runtime = await project_runtime(project.id, project.user_id)
 
-            settled_run = run
-            session_id = run.session_id
+            async def cleanup() -> None:
+                async with asyncio.timeout(30):
+                    await get_engine().stop_all_background_tasks(run.session_id)
+                if (run.state == AgentBoardTaskRunState.SUCCEEDED
+                        and runtime.host_home is not None and _workspace_is_scaffolding(run)):
+                    await asyncio.to_thread(cleanup_task_workspace, workspace, user_home=runtime.host_home)
 
-            def read_ticket() -> RunTicket | None:
-                with get_engine().runner.db.connect() as conn:
-                    row = conn.execute(sa.text(
-                        "SELECT session_id,run_id FROM session_run_waiters "
-                        "WHERE owner=:owner AND session_id=:sid AND state='settled'"
-                    ), {"owner": f"board:{settled_run.id}", "sid": session_id}).first()
-                    return RunTicket(row.session_id, row.run_id) if row else None
-
-            ticket = await asyncio.to_thread(read_ticket)
-            if ticket is None:
-                continue
-            try:
-                workspace = TaskWorkspace.from_json(settled_run.execution_json)
-                runtime = await project_runtime(project.id, project.user_id)
-
-                async def cleanup() -> None:
-                    async with asyncio.timeout(30):
-                        await get_engine().stop_all_background_tasks(session_id)
-                    if (settled_run.state == AgentBoardTaskRunState.SUCCEEDED
-                            and runtime.host_home is not None and _workspace_is_scaffolding(settled_run)):
-                        await asyncio.to_thread(cleanup_task_workspace, workspace, user_home=runtime.host_home)
-
-                if await _guarded_board_cleanup(settled_run, ticket, cleanup, skip_managed=True):
-                    cleaned += 1
-            except Exception:
-                logger.warning("[agent-board] defer settled run cleanup: run=%d", run.id, exc_info=True)
+            if await _guarded_board_cleanup(
+                run, RunTicket(run.session_id, ""), cleanup, skip_managed=True,
+            ):
+                cleaned += 1
+        except Exception:
+            logger.warning("[agent-board] defer settled run cleanup: run=%d", run.id, exc_info=True)
     return cleaned
 
 

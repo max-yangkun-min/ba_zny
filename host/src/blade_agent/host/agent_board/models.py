@@ -48,6 +48,10 @@ NONTERMINAL_TASK_RUN_STATES: tuple[AgentBoardTaskRunState, ...] = tuple(
     state for state in AgentBoardTaskRunState if not state.is_terminal
 )
 
+TERMINAL_TASK_RUN_STATES: tuple[AgentBoardTaskRunState, ...] = tuple(
+    state for state in AgentBoardTaskRunState if state.is_terminal
+)
+
 
 @dataclass
 class AgentBoardProject:
@@ -151,6 +155,10 @@ class AgentBoardTaskRun:
     error: str
     created_at: str
     updated_at: str
+    # When this run's teardown finished. NULL on a terminal run means settlement
+    # happened but its cleanup has not; that is the fact the old waiter row used
+    # to carry, and it has to live in the business row instead.
+    cleaned_at: str | None = None
 
 
 @dataclass

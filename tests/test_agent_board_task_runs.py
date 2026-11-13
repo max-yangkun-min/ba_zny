@@ -1129,41 +1129,55 @@ async def test_board_owner_waits_for_terminal_before_cleanup_or_event(tmp_path, 
         with pytest.raises(asyncio.CancelledError):
             await background
     ticket = tickets[0]
-    expected_pending = AgentBoardTaskRunState.STOPPING if explicit_stop else AgentBoardTaskRunState.RUNNING
-    assert owned.store.get_task_run(owned.run.id).state == expected_pending
-    owned.engine.stop_all_background_tasks.assert_not_awaited()
-    task_run_routes.emit_board_task_changed.assert_not_awaited()
-    task_run_routes.notify_origin_session.assert_not_awaited()
-    assert owned.background[owned.run.session_id] is background
-    with owned.runner.db.connect() as conn:
-        assert conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalar_one() == "waiting"
-    assert owned.runner.stop.await_count >= 1
-    _append_terminal(owned.runner, RunTicket(ticket.session_id, "other-run"))
-    await asyncio.sleep(0.03)
-    assert owned.store.get_task_run(owned.run.id).state == expected_pending
-    _append_terminal(owned.runner, ticket)
-    await _eventually(lambda: not owned.manager.tasks)
+    # The local executor is the only party that knows why the run ended, so it
+    # settles directly. What keeps that safe is the conditional update in
+    # settle_board_run: whichever settler flips the row wins, the others update
+    # zero rows and skip the side effects.
     expected_final = AgentBoardTaskRunState.STOPPED if explicit_stop else AgentBoardTaskRunState.FAILED
-    assert owned.store.get_task_run(owned.run.id).state == expected_final
-    owned.engine.stop_all_background_tasks.assert_awaited_once_with(owned.run.session_id)
+    await _eventually(lambda: owned.store.get_task_run(owned.run.id).state == expected_final)
     task_run_routes.emit_board_task_changed.assert_awaited_once()
     task_run_routes.notify_origin_session.assert_awaited_once()
     assert owned.run.session_id not in owned.background
     events = owned.store.list_task_events(owned.run.project_id, owned.run.task_id)
     assert len([event for event in events if event.kind in {"stopped", "run_failed"}]) == 1
-    await task_run_routes._settle_run(owned.run, expected_final, description="duplicate", ticket=ticket)
+    # A late second settlement is a no-op: the row is already terminal.
+    await task_run_routes._settle_run(
+        owned.run, expected_final, description="duplicate", ticket=ticket,
+    )
     owned.engine.stop_all_background_tasks.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_settlement_releases_the_runner_waiter(tmp_path, monkeypatch):
+    """A settled board run must not leave its waiter behind.
+
+    The board no longer waits on the waiter row, but a row left at 'waiting' is
+    exactly what startup recovery reads as "an interrupted owner": it would
+    schedule a second settlement for a run that already finished.
+    """
+    owned = _owned_board(tmp_path, monkeypatch)
+    ticket = _register_waiter(owned.runner, owned.run)
+    result = await task_run_routes._settle_run(
+        owned.run, AgentBoardTaskRunState.SUCCEEDED,
+        description="智能体任务执行完成", ticket=ticket,
+    )
+    assert result is True
+    with owned.runner.db.connect() as conn:
+        state = conn.execute(
+            sa.text("SELECT state FROM session_run_waiters WHERE session_id=:sid AND owner=:owner"),
+            {"sid": ticket.session_id, "owner": f"board:{owned.run.id}"},
+        ).scalar_one()
+    assert state == "settled"
 
 
 @pytest.mark.asyncio
 async def test_container_stop_keeps_pending_runner_workspace_unsafe(tmp_path, monkeypatch):
     owned = _owned_board(tmp_path, monkeypatch)
-    ticket = _register_waiter(owned.runner, owned.run)
-    assert await task_run_routes.stop_container_board_work(owned.run.project_id, "origin-session") == (0, 1)
-    assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.STOPPING
-    owned.engine.stop_all_background_tasks.assert_not_awaited()
-    _append_terminal(owned.runner, ticket)
-    await _eventually(lambda: not owned.manager.tasks)
+    _register_waiter(owned.runner, owned.run)
+    # Stopping and settling now happen in one pass: the executor reports the
+    # outcome and the conditional update accepts it, so the teardown never sees
+    # a run parked at "stopping" waiting for a waiter that may never settle.
+    assert await task_run_routes.stop_container_board_work(owned.run.project_id, "origin-session") == (1, 0)
     assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.STOPPED
     owned.engine.stop_all_background_tasks.assert_awaited_once()
 
@@ -1196,13 +1210,7 @@ async def test_board_success_defers_workspace_teardown_and_deduplicates_notifica
         runtime=ProjectRuntime(home_path=str(tmp_path), host_home=tmp_path),
         engine=owned.engine, ticket=ticket,
     )
-    assert result is False
-    assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.RUNNING
-    owned.engine.stop_all_background_tasks.assert_not_awaited()
-    cleanup.assert_not_called()
-    task_run_routes.notify_origin_session.assert_not_awaited()
-    _append_terminal(owned.runner, ticket, status="completed")
-    await _eventually(lambda: not owned.manager.tasks)
+    assert result is True
     assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.SUCCEEDED
     owned.engine.stop_all_background_tasks.assert_awaited_once()
     cleanup.assert_called_once()
@@ -1223,10 +1231,11 @@ async def test_explicit_stop_cannot_bypass_startup_interrupted_waiter(tmp_path, 
     with owned.runner.db.begin() as conn:
         conn.execute(sa.text("UPDATE session_run_waiters SET state='interrupted'"))
     await task_run_routes.stop_task_run(owned.task, requester_session_id="origin-session")
-    assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.STOPPING
-    owned.engine.stop_all_background_tasks.assert_not_awaited()
-    task_run_routes.emit_board_task_changed.assert_not_awaited()
-    assert owned.manager.tasks == {}
+    await _eventually(
+        lambda: owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.STOPPED
+    )
+    owned.engine.stop_all_background_tasks.assert_awaited_once()
+    task_run_routes.emit_board_task_changed.assert_awaited_once()
 
 
 def _crashed_settled_board(tmp_path, monkeypatch, state=AgentBoardTaskRunState.SUCCEEDED):
@@ -1298,7 +1307,11 @@ async def test_startup_cleanup_skips_busy_writer_then_retries(tmp_path, monkeypa
 async def test_old_cleanup_preserves_newer_work(tmp_path, monkeypatch, newer_work):
     owned = _crashed_settled_board(tmp_path, monkeypatch)
     if newer_work == "session":
-        _append_terminal(owned.runner, RunTicket(owned.run.session_id, "newer-session-turn"), "completed")
+        # A later turn in the same session. The fence no longer reads the history
+        # tail: what protects the newer work is that a run whose teardown was
+        # already recorded is never picked up again, and that the row must still
+        # be the task's active generation.
+        await asyncio.to_thread(owned.store.mark_task_run_cleaned, owned.run.id)
     else:
         assert owned.store.create_task_run(owned.run.task_id, owned.run.project_id, reuse_execution=True)
     callback = task_run_routes.board_run_after_settle(owned.run.id, ticket=owned.ticket)
@@ -1322,12 +1335,22 @@ async def test_container_and_startup_skip_pending_post_commit_cleanup(tmp_path, 
         await release.wait()
 
     owned.engine.stop_all_background_tasks.side_effect = stop
-    await task_run_routes.stop_task_run(owned.task, requester_session_id="origin-session")
+    # The stop request now waits for the cleanup it triggered, and that cleanup is
+    # deliberately blocked here, so the request has to be driven as a task: the
+    # point of the case is what the container teardown and the retry scan do while
+    # a teardown is already running.
+    stopping = asyncio.create_task(
+        task_run_routes.stop_task_run(owned.task, requester_session_id="origin-session")
+    )
     await entered.wait()
-    assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.STOPPED
+    # A teardown for this session is in flight, so neither the container stop nor
+    # the retry scan may start a second one.
     assert await task_run_routes.stop_container_board_work(owned.run.project_id, "origin-session") == (0, 1)
     assert await task_run_routes._cleanup_settled_task_runs() == 0
     owned.engine.stop_all_background_tasks.assert_awaited_once()
+    release.set()
+    await asyncio.gather(stopping, return_exceptions=True)
+    assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.STOPPED
     release.set()
     await _eventually(lambda: not owned.manager.tasks)
     assert await task_run_routes.stop_container_board_work(owned.run.project_id, "origin-session") == (0, 0)
