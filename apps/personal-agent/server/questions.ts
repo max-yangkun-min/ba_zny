@@ -162,7 +162,7 @@ export class QuestionBridge {
     const legacyTimeData = options.inputTime?.data as { receivedAt?: string; timeZone?: string } | undefined;
     const receivedAt = options.receivedAt ?? legacyTimeData?.receivedAt;
     const timeZone = options.timeZone ?? legacyTimeData?.timeZone;
-    const answerContexts = [...(options.context ? [options.context] : [])];
+    const answerContexts = [interfaceContext(this.store, owner, { source: options.context, replyTo: messageId, ...(conversation.role === 'assistant' ? {} : { modContext: this.store.mods.activityContext(owner, origin) }) })];
     const contexts = conversation.role === 'assistant' ? currentFeishuSource(answerContexts) : answerContexts;
     // Answers resume an already admitted execution. Its environment remains frozen;
     // answer-owned device/time and explicit files are still delivered normally.
@@ -177,7 +177,7 @@ export class QuestionBridge {
         // Bind before sending: queued follow-up instructions may be delivered before an answer ACK is recovered.
         const instruction = task ? this.store.get<{ id: string }>("SELECT id FROM commands WHERE conversation_id=? AND kind='instruction' AND (status='sent' OR json_type(payload,'$.prepared')='object') ORDER BY rowid DESC LIMIT 1", row.conversation_id) : undefined;
         this.store.insertMessage(owner, 'user', content, attachments, { messageId: replyId, replyTo: messageId, ...(conversation.role === 'assistant' ? {source:conversation.id} : {}), modContext, operationTarget: options.context?.data?.operationTarget as MessageOperationTarget | undefined });
-        this.store.command(owner, row.conversation_id, 'answer', { questionCommandId: source.commandId, modSource: options.mod ?? null, content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origin, instructionId: instruction?.id, ...(receivedAt ? { receivedAt } : {}), ...(timeZone ? { timeZone } : {}), attachments: attachments.map(file => file.id), contextAttachments: [...contexts, ...(modContext ? [modContext] : [])] });
+        this.store.command(owner, row.conversation_id, 'answer', { questionCommandId: source.commandId, modSource: options.mod ?? null, content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origin, instructionId: instruction?.id, ...(receivedAt ? { receivedAt } : {}), ...(timeZone ? { timeZone } : {}), attachments: attachments.map(file => file.id), contextAttachments: contexts });
         this.store.run("UPDATE ask_user_questions SET status='submitting',answer=?,reply_message_id=? WHERE message_id=?", JSON.stringify(answer), replyId, messageId);
         this.store.event(owner);
       });
@@ -222,7 +222,7 @@ export class QuestionBridge {
         // Only BA can establish that the original native wait has ended. Keep
         // this persistent answer identity for the explicit quoted follow-up.
         const { prepared: _, ...original } = stored;
-        this.store.run("UPDATE commands SET kind='user',payload=? WHERE id=?", JSON.stringify({ ...original, questionReply: payload.replyTo, contextAttachments: [...(original.contextAttachments ?? []), ...(conversation.role === 'main' ? [interfaceContext(this.store, command.owner, { replyTo: payload.replyTo, modContext: this.store.mods.activityContext(command.owner, this.store.ledger.run(command.id)!.activity_id) })] : [])] }), command.id);
+        this.store.run("UPDATE commands SET kind='user',payload=? WHERE id=?", JSON.stringify({ ...original, questionReply: payload.replyTo, contextAttachments: original.contextAttachments }), command.id);
         this.engine.wake(); return;
       }
       if (receipt.status === 'rejected') {

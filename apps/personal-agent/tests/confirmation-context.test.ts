@@ -34,7 +34,8 @@ function setup() {
     send: async (content: string, options: SendOptions) => {
       prepared.push(content);
       const attachments = await readExecutionContext(store, engine.schedules, store.conversation(main.id)!, {commandId: options.requestId}, {sessionId:store.conversation(main.id)!.ba_id!,requestId:options.requestId,signal:new AbortController().signal});
-      contexts.push(attachments.find(item => item.id==='pa:input-interface')!.content);
+      contexts.push(options.contextAttachments!.find(item => item.id==='pa:input-interface')!.content);
+      assert.equal(attachments.some(item => item.id==='pa:input-interface'), false, 'dynamic query must not overwrite frozen input source');
       return {status:'accepted', requestId:options.requestId};
     },
     getDelivery: async () => ({ status: 'unknown' }),

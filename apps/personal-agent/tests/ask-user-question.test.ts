@@ -1,5 +1,5 @@
+import { modelContextAttachments } from '../server/context-summary.js';
 import { offlineActionOrigins } from './support.js';
-import { inputModContext } from '../server/mod-store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -134,7 +134,8 @@ function setup() {
 test('不再执行的角色只保留历史提问，不接收无法续接的原生回答', async () => {
   const s = setup();
   try {
-    const source = await s.source(), card = s.cards()[0];
+    const source = await s.source();
+    const card = s.cards()[0];
     s.store.run('UPDATE conversations SET role=? WHERE id=?', 'goal', source.conversation.id);
     assert.equal((await s.engine.questions.read('alice', card.id))?.status, 'closed');
     await assert.rejects(s.caller().answerQuestion({ messageId: card.id, answer: confirm }), /这个问题已结束/);
@@ -671,7 +672,8 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
     try {
       const source = await s.source();
       const origin=s.store.get<CommandRow>('SELECT c.* FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE r.request_id=?',source.sourceRequestId)!;
-      const schedule=s.engine.schedules.create('alice',{title:'定时工作确认',instruction:'核对后执行',cron:'0 9 * * *'}),scheduleRunId=randomUUID();
+      const schedule=s.engine.schedules.create('alice',{title:'定时工作确认',instruction:'核对后执行',cron:'0 9 * * *'});
+      const scheduleRunId=randomUUID();
       s.store.run("INSERT INTO schedule_runs(id,owner,schedule_id,scheduled_at,script,status,command_id) VALUES(?,'alice',?,?,'','dispatched',?)",scheduleRunId,schedule.id,new Date().toISOString(),origin.id);
       s.store.run('UPDATE activity_runs SET schedule_run_id=? WHERE command_id=?',scheduleRunId,origin.id);
       const card = s.cards()[0];
@@ -694,7 +696,7 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
       assert.equal(commandPayload.timeZone, 'Asia/Shanghai');
       assert.equal(typeof commandPayload.receivedAt, 'string');
       assert.equal(context.some((item: ContextAttachment) => item.id === 'pa:input-time'), false);
-      assert.equal(context.some((item:ContextAttachment)=>['pa:input-interface','pa:current-matters','pa:user-memory','pa:ui-events'].includes(item.id)),false,'原生答案不重采环境；旧卡片成为新输入后才收集');
+      assert.equal(context.some((item:ContextAttachment)=>['pa:current-matters','pa:user-memory','pa:ui-events'].includes(item.id)),false,'原生答案不重采环境；旧卡片成为新输入后才收集');
       assert.equal(command.conversation_id, source.conversation.id);
       const delegated = s.store.ledger.source.run({ activityId: s.store.ledger.run(command.id)!.activity_id, commandId: command.id }, () => s.engine.delegation.delegate('alice', { title: '操作', instruction: '执行' }));
       const worker = s.store.get<ConversationRow>('SELECT * FROM conversations WHERE task_id=?', delegated.id)!;
@@ -702,7 +704,7 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
       assert.equal(s.engine.schedules.forCommand('alice',s.store.get<CommandRow>('SELECT * FROM commands WHERE conversation_id=?',worker.id)!.id)?.id,scheduleRunId,'回答后的委派继承具体执行');
       assert.equal(workerPayload.timeZone, 'Asia/Shanghai');
       assert.equal(workerPayload.receivedAt, commandPayload.receivedAt);
-      assert.deepEqual(new Map(workerPayload.contextAttachments.map((item: ContextAttachment) => [item.id,item])), new Map([...context.filter((item: ContextAttachment) => item.id !== 'pa:user-memory' && item.id !== 'pa:current-matters' && item.id !== 'pa:input-interface'), ...(inputModContext(context) ? [inputModContext(context)!] : [])].map((item: ContextAttachment) => [item.id,item])));
+      assert.deepEqual(new Map(workerPayload.contextAttachments.map((item: ContextAttachment) => [item.id,item])), new Map([...context.filter((item: ContextAttachment) => item.id !== 'pa:user-memory' && item.id !== 'pa:current-matters')].map((item: ContextAttachment) => [item.id,item])));
       let sentContext: ContextAttachment[] | undefined;
       let sentOptions: Record<string, unknown> | undefined;
       if (!native) {
@@ -711,8 +713,8 @@ for (const entry of ['text', 'card'] as const) for (const native of [true, false
         source.session.send = async (content, options = {}) => { const request = {content,options,requestId:options.requestId!}; if(options.askUserAnswer)return {status:'rejected',code:'no_pending_question',requestId:options.requestId!}; sentOptions = request.options as Record<string, unknown>; sentContext = request.options.contextAttachments; source.state.status = 'running'; source.state.isStreaming = true; return { status: 'accepted', requestId: request.requestId }; };
       }
       await s.process(source);
-      if (native) { assert.equal(source.calls[0].options.timeZone, 'Asia/Shanghai'); assert.equal(source.calls[0].options.receivedAt, commandPayload.receivedAt); assert.deepEqual(source.calls[0].options.contextAttachments?.filter((c:ContextAttachment)=>!['pa:ui-events','pa:whiteboard','pa:input-time'].includes(c.id)), context); }
-      else { await s.process(source); assert.equal(sentOptions?.timeZone, 'Asia/Shanghai'); assert.equal(sentOptions?.receivedAt, commandPayload.receivedAt); for(const item of context) assert.ok(sentContext?.some(next=>JSON.stringify(item)===JSON.stringify(next))); const current=s.store.conversation(source.conversation.id)!; const dynamic=await readExecutionContext(s.store,s.engine.schedules,current,{commandId:command.id},{sessionId:current.ba_id!,requestId:command.id,signal:new AbortController().signal}); assert.match(dynamic.find(c=>c.id==='pa:current-matters')!.content,new RegExp(delegated.id)); }
+      if (native) { assert.equal(source.calls[0].options.timeZone, 'Asia/Shanghai'); assert.equal(source.calls[0].options.receivedAt, commandPayload.receivedAt); assert.deepEqual(source.calls[0].options.contextAttachments?.filter((c:ContextAttachment)=>c.action!=='remove'), modelContextAttachments(context)); }
+      else { await s.process(source); assert.equal(sentOptions?.timeZone, 'Asia/Shanghai'); assert.equal(sentOptions?.receivedAt, commandPayload.receivedAt); for(const item of modelContextAttachments(context)) assert.ok(sentContext?.some(next=>JSON.stringify(item)===JSON.stringify(next))); const current=s.store.conversation(source.conversation.id)!; const dynamic=await readExecutionContext(s.store,s.engine.schedules,current,{commandId:command.id},{sessionId:current.ba_id!,requestId:command.id,signal:new AbortController().signal}); assert.equal(dynamic.find(c=>c.id==='pa:current-matters')?.action,'remove'); }
       assert.equal(s.store.message('alice', reply.messageId).reply_to, card.id);
       if(!native){ assert.equal((await s.caller().question({ messageId: card.id }))?.status, 'submitting');(s.engine as any).readRequestEvidence=async()=>({status:'consumed',executionId:'answer-run'});await s.process(source); }
       assert.equal((await s.caller().question({ messageId: card.id }))?.status, 'answered');
@@ -783,7 +785,7 @@ test('独立助理的原生提问在重启后回到原会话，答案不重采�
     assert.equal(main.calls.length,0);assert.equal(helper.calls.length,1);
     const contexts=helper.calls[0].options.contextAttachments!;
     assert.equal(contexts.some(c=>c.id==='pa:assistant-identity'),false,'名称由原执行已冻结的Context保留');
-    assert.equal(contexts.some(c=>c.id==='pa:user-memory'||c.id==='pa:current-matters'),false);
+    assert.equal(contexts.some(c=>c.action!=='remove'&&(c.id==='pa:user-memory'||c.id==='pa:current-matters')),false);
     assert.equal(s.store.message('alice',reply.messageId).source,helper.conversation.id);
     assert.equal(s.store.messages('alice').some(m=>m.id===reply.messageId),false);
     assert.equal((await s.caller().question({messageId:card.id}))?.status,'answered');

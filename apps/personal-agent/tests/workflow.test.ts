@@ -1,6 +1,4 @@
 import { offlineActionOrigins } from './support.js';
-import { interfaceContext } from '../server/interface-context.js';
-import { inputTimeContext } from '../server/input-time.js';
 import { toolSource } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,7 +9,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTRPCClient, httpBatchLink } from '@trpc/client';
 import type { AppRouter } from '../server/router.js';
-import { BladeRuntime } from '../server/blade.js';
 import { BladeClient, type AgentSession } from '@blade-hq/agent-client';
 import { MAIN_TOOLS, WORKER_TOOLS, conversationTools } from '../server/tools.js';
 import { Store, type ConversationRow } from '../server/store.js';
@@ -951,7 +948,7 @@ test('消息已接收尚在队列时，sent 快照已包含 working，避免处�
       sessionId: 'main-ba', getState: () => state,
       subscribe: () => () => {}, on: () => () => {},
       getDelivery: async () => ({ status: 'unknown' }),
-      send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const request = { sessionId: 'main-ba', requestId, content, options: intent };
+      send: async (content: string, options: any = {}) => { const { signal: _signal, requestId, ...intent } = options; const _request = { sessionId: 'main-ba', requestId, content, options: intent };
         state.queue.items = [{ id: 'accepted', status: 'pending' }];
         return { status: 'accepted', queueStatus: 'pending' };
        },
@@ -1051,7 +1048,8 @@ test('持久执行终态清除精确请求的准备提示，不依赖实时事�
       json: async () => [], jsonFromInit: async () => [],
     })) as unknown as typeof s.engine.blade.client;
     for (const status of ['completed', 'failed', 'interrupted']) {
-      const requestId = crypto.randomUUID(), executionId = crypto.randomUUID();
+      const requestId = crypto.randomUUID();
+      const executionId = crypto.randomUUID();
       const commandId = s.store.command('alice', main.id, 'user', { content: '快速处理', prepared: { requestId } });
       s.store.ledger.prepare(commandId, requestId);
       s.store.ledger.consume(commandId, executionId);
@@ -1109,10 +1107,9 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
   try {
     const main = s.store.main('alice');
     const attachments = [{ id: 'receipt', label: '报告', content: '当时的完整结果', data: { status: 'succeeded' } }];
-    const expectedContexts=[...attachments, s.store.memory.context('alice'), interfaceContext(s.store, 'alice', {}), s.engine.schedules.context('alice'), { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }, { id: 'pa:input-time', label: '本条用户输入的时间', content: '', action: 'remove' }];
-    const commandId = s.store.command('alice', main.id, 'result', { content: '任务已完成', contextAttachments: attachments });
+    const commandId = s.store.command('alice', main.id, 'result', { content: '任务已完成', contextAttachments: [...attachments, { id: 'pa:current-matters', label: '旧事项', content: '旧任务' }, { id: 'pa-message-device', label: '旧设备', content: '旧电脑' }] });
     const commandCreatedAt = s.store.get<{created_at:string}>('SELECT created_at FROM commands WHERE id=?',commandId)!.created_at;
-    let prepareCount = 0; let sent = 0; const requests: any[] = [];
+    const _prepareCount = 0; let sent = 0; const requests: any[] = [];
     const session = {
       sessionId: 'main-ba', getState: () => ({ messages: [], askAnswers: {}, queue: { paused: false, items: [] } }),
       getDelivery: async () => ({ status: 'not_found' }),
@@ -1121,6 +1118,9 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
         assert.deepEqual(saved.prepared, request);
         assert.equal(request.content, '任务已完成');
         assert.deepEqual(request.options.contextAttachments?.filter((item:any)=>item.action!=='remove'),attachments);assert.ok(request.options.contextSources?.length);
+        assert.equal(request.options.contextAttachments.find((item:any)=>item.id==='pa:current-matters')?.action,'remove');
+        assert.equal(request.options.contextAttachments.find((item:any)=>item.id==='pa-message-device')?.action,'remove');
+        assert.equal(request.options.contextAttachments.find((item:any)=>item.id==='pa:input-interface')?.action,'remove');
         assert.equal(request.options.receivedAt, commandCreatedAt);
         assert.equal(request.options.timeZone, 'Asia/Shanghai');
         assert.equal(request.options.queueWhenRunning, true);
@@ -1133,7 +1133,7 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
     s.engine.blade.ensureConfiguration = async () => true;
     await assert.rejects(() => (s.engine as any).process(main), /未知|确认/);
     s.engine.delegation.delegate('alice',{title:'重试前另行安排的工作',instruction:'后续工作'});
-    assert.notDeepEqual(s.engine.schedules.context('alice'),expectedContexts.find(item => item.id === 'pa:current-matters'));
+    assert.ok(s.store.tasks('alice').some(task=>task.title==='重试前另行安排的工作'));
     const restarted = new Engine(s.store, testConfig({ publicUrl: "http://localhost:5173", dataDir: s.store.directory })); restarted.wake = () => {};
     restarted.blade.connect = (async () => session) as any;
     restarted.blade.ensureProvider = async () => {};

@@ -1,4 +1,3 @@
-import { contextSummary } from './context-summary.js';
 import { AttentionSettings } from './attention-settings.js';
 import { CronExpressionParser } from 'cron-parser';
 import { z } from 'zod';
@@ -130,7 +129,7 @@ export class Schedules {
   }
   check(owner: string, scheduleId: string, progress: { conclusion: string; nextStep: string }) {
     const source = this.store.ledger.source.getStore();
-    const current = source && this.store.get<{id: string}>(`SELECT r.id FROM schedule_runs r JOIN activity_runs a ON a.schedule_run_id=r.id WHERE r.owner=? AND r.schedule_id=? AND a.command_id=?`, owner, scheduleId, source.commandId);
+    const current = source && this.store.get<{id: string}>("SELECT r.id FROM schedule_runs r JOIN activity_runs a ON a.schedule_run_id=r.id WHERE r.owner=? AND r.schedule_id=? AND a.command_id=?", owner, scheduleId, source.commandId);
     if (!current) throw new ScheduleError('BAD_REQUEST', '只能保存当前定时执行的进展');
     // An older execution may finish after a newer one; its result stays on its
     // own run, and must not overwrite the next execution's continuation.
@@ -139,13 +138,6 @@ export class Schedules {
       JSON.stringify({ ...progress, checkedAt: new Date().toISOString() }), owner, scheduleId, current.id);
     this.store.event(owner);
     return { progress: this.get(owner, scheduleId).progress };
-  }
-  context(owner: string) {
-    const schedules = this.list(owner, true);
-    const tasks = this.store.tasks(owner).filter(task => ['queued','running','waiting','stopping'].includes(task.status));
-    return { id: 'pa:current-matters', label: '当前事项', update_format: 'diff' as const,
-      content: contextSummary(['## 用户定时任务', ...schedules.map(s => `- ${s.title}（${s.id}）：${s.enabled && s.next_at ? `下次 ${s.next_at}` : '已停止或到期'}；上次进展：${JSON.stringify(s.progress)}`),
-        '## 在途工作', ...tasks.map(t => `- ${t.title}（${t.id}）：${t.status}`)].join('\n'), '完整安排用 query_work_records(kind="schedules")，在途工作用 kind="directory" 查询。') };
   }
   private validateRecipient(owner: string, recipientId: string, workRefs: Schedule['workRefs']) {
     const recipient = this.store.conversation(recipientId);
@@ -182,12 +174,12 @@ export class Schedules {
   }
 
   execution(owner: string, runId: string) {
-    const run = this.run(owner, runId);
+    const _run = this.run(owner, runId);
     const commands = this.store.all<{command_id: string}>('SELECT command_id FROM activity_runs WHERE owner=? AND schedule_run_id=?', owner, runId).map(c => c.command_id);
     const encoded = JSON.stringify(commands);
-    const results = this.store.all<{output: string; result: string}>(`SELECT output,result FROM activity_runs WHERE owner=? AND command_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`, owner, encoded);
-    const steps = this.store.all<{id: number; tool_id: string; description: string; status: string; detail: string}>(`SELECT id,tool_id,description,status,detail FROM activity_steps WHERE owner=? AND command_id IN (SELECT value FROM json_each(?)) ORDER BY id`, owner, encoded);
-    const publications = this.store.all<{attachments: string}>(`SELECT m.attachments FROM activity_publications p JOIN messages m ON m.id=p.message_id WHERE p.owner=? AND p.command_id IN (SELECT value FROM json_each(?))`, owner, encoded);
+    const results = this.store.all<{output: string; result: string}>("SELECT output,result FROM activity_runs WHERE owner=? AND command_id IN (SELECT value FROM json_each(?)) ORDER BY rowid", owner, encoded);
+    const steps = this.store.all<{id: number; tool_id: string; description: string; status: string; detail: string}>("SELECT id,tool_id,description,status,detail FROM activity_steps WHERE owner=? AND command_id IN (SELECT value FROM json_each(?)) ORDER BY id", owner, encoded);
+    const publications = this.store.all<{attachments: string}>("SELECT m.attachments FROM activity_publications p JOIN messages m ON m.id=p.message_id WHERE p.owner=? AND p.command_id IN (SELECT value FROM json_each(?))", owner, encoded);
     const fileIds = [...new Set(publications.flatMap(row => (JSON.parse(row.attachments) as {id: string}[]).map(f => f.id)))];
     return { run: this.store.scheduleRun(owner, runId), output: results.map(r => [r.output, JSON.parse(r.result).err_msg].filter(Boolean).join('\n')).filter(Boolean).join('\n\n'), steps, files: fileIds.flatMap(id => this.store.file(owner,id) ?? []) };
   }
@@ -253,7 +245,7 @@ export class Schedules {
           if (!recipient) throw new ScheduleError('NOT_FOUND', '原接收者不存在');
           const contextAttachments = [...this.store.mods.scheduleContext(schedule.owner,schedule.id), {
             id: `schedule:${runId}`, label: '工作继续安排', content: '保存的继续时间已到。结合上次进展和最近一次结果判断下一步，沿用原工作。执行结束前用 schedule_check 保存本次结论和下一步。检查输出作为资料。',
-            data: { scheduleId: schedule.id, runId, workRefs: schedule.workRefs, scheduledAt: this.store.get<{scheduled_at: string}>('SELECT scheduled_at FROM schedule_runs WHERE id=?', runId)!.scheduled_at, workdir: schedule.workdir, progress: this.get(schedule.owner, schedule.id).progress, latestResult: this.store.get(`SELECT a.output,a.status,a.execution_id FROM schedule_runs r JOIN activity_runs a ON a.command_id=r.command_id WHERE r.schedule_id=? AND r.id<>? ORDER BY r.scheduled_at DESC LIMIT 1`, schedule.id, runId), ...result },
+            data: { scheduleId: schedule.id, runId, workRefs: schedule.workRefs, scheduledAt: this.store.get<{scheduled_at: string}>('SELECT scheduled_at FROM schedule_runs WHERE id=?', runId)!.scheduled_at, workdir: schedule.workdir, progress: this.get(schedule.owner, schedule.id).progress, latestResult: this.store.get("SELECT a.output,a.status,a.execution_id FROM schedule_runs r JOIN activity_runs a ON a.command_id=r.command_id WHERE r.schedule_id=? AND r.id<>? ORDER BY r.scheduled_at DESC LIMIT 1", schedule.id, runId), ...result },
           }];
           let commandId: string;
           if (recipient.task_id) {

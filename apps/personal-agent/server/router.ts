@@ -1,4 +1,4 @@
-import { getBrowserCapability, BrowserDisabledError } from '@blade-hq/agent-client';
+import { getBrowserCapability, BrowserDisabledError, type ContextAttachment } from '@blade-hq/agent-client';
 import { connectorGuide, FEISHU, observeConnector, restartConnectorGuide } from './connector-guides.js';
 import { interfaceContext } from './interface-context.js';
 import { subscriptionInput } from './event-subscriptions.js';
@@ -13,7 +13,7 @@ import { readConnectorCard, completeConnectorCard, assertCardAuthorization, refr
 import { initTRPC, TRPCError, tracked } from '@trpc/server';
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { Store, id } from './store.js';
+import { id } from './store.js';
 import type { Engine } from './engine.js';
 import { cancelAuthorization, cleanupExpiredAuthorizations, queueBrowserCleanup, reconcileBrowserSessions } from './connector-authorization.js';
 import { connectorCatalog, connectorName, connectorUpdate, connectionPath, projectConnection } from './connectors.js';
@@ -431,7 +431,7 @@ export function createRouter(engine: Engine) {
       if (input.replyTo && !store.message(ctx.owner, input.replyTo)) throw new TRPCError({ code: 'NOT_FOUND', message: '引用的消息不存在' });
       const attachments = input.attachments.map(fileId => { const file = store.file(ctx.owner, fileId); if (!file) throw new TRPCError({ code: 'NOT_FOUND', message: '附件不存在' }); return file; });
       const main = target;
-      let modContext;
+      let modContext: ContextAttachment | undefined;
       try { modContext = scope ? undefined : store.mods.context(ctx.owner, input.mod, input.requestId); }
       catch(error){if(error instanceof ModError)throw new TRPCError({code:error.code,message:error.message});throw error;}
       const frozenTime = freezeInputTime(input.timeZone);
@@ -450,7 +450,7 @@ export function createRouter(engine: Engine) {
         ownerInput: ctx.sourceVerified === true && ctx.actor === ctx.owner, modSource: input.mod, modContext,
         receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone,
         operationTarget: context.data?.operationTarget as import('../shared/device.js').MessageOperationTarget | undefined,
-        contextAttachments: [context, ...(scope ? [] : [interfaceContext(store, ctx.owner, { replyTo: input.replyTo, modContext, page: input.page })])],
+        contextAttachments: [interfaceContext(store, ctx.owner, { source: context, replyTo: input.replyTo, modContext, page: input.page })],
       });
       engine.wake(); return { messageId: input.requestId };
     }),

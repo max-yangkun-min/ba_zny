@@ -119,12 +119,13 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
     }
     assert.equal(requests.length, 8, '每个本地输入独立交BA，不因会话忙或旧账本扣留');
     for (const request of requests) {
-      const conversation=s.store.conversation(request.sessionId)!,{contextAttachments,contextSources,requestId,signal,receivedAt,timeZone,queuePriority,batchKey,releaseNativeWait,...options}=request.options;
+      const conversation=s.store.conversation(request.sessionId)!;
+      const {contextAttachments,contextSources,requestId,signal,receivedAt,timeZone,queuePriority,batchKey,releaseNativeWait,...options}=request.options;
       assert.ok(typeof receivedAt === 'string' && receivedAt.length > 0);
       assert.equal(timeZone, conversation.task_id ? 'UTC' : 'Asia/Shanghai');
       assert.deepEqual(options,{...(conversation.task_id?{headless:true}:{}),mode:'executing',queueWhenRunning:request.content==='内部回执',model:'smart',thinkingOverride:true,reasoningLevel:'high'});
       assert.ok(contextSources.some((source:{source:string})=>source.source==='session:personal-assistant'));
-      assert.ok(!contextAttachments.some((c:{id:string})=>['pa:user-memory','pa:current-matters'].includes(c.id)));
+      assert.ok(!contextAttachments.some((c:{id:string;action?:string})=>c.action!=='remove'&&['pa:user-memory','pa:current-matters'].includes(c.id)));
     }
     const main = s.store.main('alice');
     s.store.run("UPDATE activity_runs SET status='completed'");
@@ -142,7 +143,7 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
     s.store.command('alice', main.id, 'user', { content: '新消息' });
     await (s.engine as any).process(main);
     const latestCmd = s.store.get<{ id:string;created_at: string }>("SELECT id,created_at FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1", main.id)!;
-    assert.deepEqual(requests.at(-1).options, { mode: 'executing', queueWhenRunning: false, queuePriority:10,releaseNativeWait:true,receivedAt: latestCmd.created_at, timeZone: 'Asia/Shanghai', model: 'fast', thinkingOverride: false, contextSources:[{source:'session:personal-assistant',arguments:{commandId:latestCmd.id}}], contextAttachments: [ { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }, { id: 'pa:input-time', label: '本条用户输入的时间', content: '', action: 'remove' }] });
+    assert.deepEqual(requests.at(-1).options, { mode: 'executing', queueWhenRunning: false, queuePriority:10,releaseNativeWait:true,receivedAt: latestCmd.created_at, timeZone: 'Asia/Shanghai', model: 'fast', thinkingOverride: false, contextSources:[{source:'session:personal-assistant',arguments:{commandId:latestCmd.id}}], contextAttachments: [ { id: 'pa:input-interface', label: '本条输入来源', content: '', action: 'remove' }, { id: 'pa-mod', label: '旧工作界面', content: '', action: 'remove' }, { id: 'pa-message-device', label: '旧设备来源', content: '', action: 'remove' }, { id: 'pa:current-matters', label: '当前事项', content: '', action: 'remove' }, { id: 'pa:whiteboard', label: 'Whiteboard', content: '', action: 'remove' }, { id: 'pa:input-time', label: '本条用户输入的时间', content: '', action: 'remove' }] });
   } finally { s.close(); }
 });
 

@@ -9,12 +9,13 @@ import { Engine } from '../server/engine.js';
 import { createRouter } from '../server/router.js';
 import { testConfig, toolSource } from './support.js';
 import { conversationTools } from '../server/tools.js';
-import { prepareContextAttachments } from '../server/context-summary.js';
+import { prepareContextAttachments, modelContextAttachments } from '../server/context-summary.js';
 import { planPushes } from '../server/push-delivery.js';
 
 function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-ui-events-'));
-  const config = testConfig({ dataDir: directory }), store = new Store(directory, config);
+  const config = testConfig({ dataDir: directory });
+  const store = new Store(directory, config);
   for (const id of ['alice','bob']) store.saveUser({ id, name: id, avatar: null }, 'token');
   const engine = new Engine(store, config); let wakes = 0; engine.wake = () => { wakes++; };
   const caller = createRouter(engine).createCaller({ owner: 'alice', engine });
@@ -34,18 +35,19 @@ test('大定时任务与大操作记录不会卡住输入，完整操作可分�
     s.store.uiEvents.change('alice', '用户删除牛奶', () => {});
     s.store.uiEvents.change('bob', '别人的秘密', () => {});
     const main = s.store.main('alice');
-    const matters = s.engine.schedules.context('alice'), events = s.store.uiEvents.executionContext('alice', 'Asia/Shanghai', 0);
-    assert.doesNotThrow(() => snapshotContextAttachments([matters, events]));
+    const events = s.store.uiEvents.executionContext('alice', 'Asia/Shanghai', 0);
+    assert.doesNotThrow(() => snapshotContextAttachments([events]));
     const external = planPushes('alice', main.id, Array.from({ length: 4 }, (_, i) => ({ id: i + 1, source: 'external', receivedAtMs: 0,
       event: { eventUid: `external:${i}`, deliveryId: null, accountId: 'account', platform: 'external', chatId: 'chat', chatType: 'unknown' as const,
         messageId: `m${i}`, senderId: 'sender', content: 'a'.repeat(49500), origin: 'live' as const, occurredAtMs: 0, observedAtMs: 0, type: 'message', mentionsMe: false, raw: {} } })), 3000)[0].contextAttachments;
-    const combined = [...external, matters, events];
-    assert.throws(() => snapshotContextAttachments(combined), /256 KiB/);
+    const combined = [...external, events];
+    assert.doesNotThrow(() => snapshotContextAttachments(combined), 'removing current matters leaves enough room for these original events');
     const fitted = prepareContextAttachments(combined, events.data?.through as number);
     assert.doesNotThrow(() => snapshotContextAttachments(fitted));
     assert.deepEqual(fitted[0], external[0], '外部事件保持完整');
+    const sdk = { id: 'sdk-other', label: 'SDK原文', content: '原始内容', data: { key: 'opaque' }, files: [{ name: 'file.txt', session_id: 's1', path: 'file.txt' }] };
+    assert.deepEqual(modelContextAttachments([sdk]), [sdk], 'unknown SDK data and files remain unchanged');
     assert.deepEqual(prepareContextAttachments(fitted, events.data?.through as number), fitted, '重试保持相同资料');
-    assert.match(matters.content, /部分摘要.*完整安排/s);
     assert.match(events.content, /共 18 条操作/);
     assert.equal(events.data?.through, 18);
     s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', main.id, main.id);
@@ -54,7 +56,8 @@ test('大定时任务与大操作记录不会卡住输入，完整操作可分�
     const first = await query.handler({ kind: 'ui-events', before: 19, limit: 1 }, context);
     assert.match(JSON.stringify(first), /用户删除牛奶/);
     assert.doesNotMatch(JSON.stringify(first), /秘密/);
-    let description = '', offset: number | null = 0;
+    let description = '';
+    let offset: number | null = 0;
     while (offset !== null) {
       const page = s.store.uiEvents.read('alice', { id: '17', offset, limit: 20 });
       assert.ok('event' in page && page.event);
