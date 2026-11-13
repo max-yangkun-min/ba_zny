@@ -11,6 +11,22 @@ function sortedUnique(turns: TurnProjection[]): TurnProjection[] {
   return [...byId.values()].sort((left, right) => left.sequence - right.sequence)
 }
 
+function mergeWithAuthoritative(
+  live: TurnProjection,
+  authoritative: TurnProjection | undefined,
+): TurnProjection {
+  if (!authoritative) return live
+  if (
+    authoritative.kind === "compaction" &&
+    authoritative.status !== "streaming" &&
+    live.kind === "compaction" &&
+    live.status === "streaming"
+  ) {
+    return authoritative
+  }
+  return { ...live, sequence: authoritative.sequence }
+}
+
 /** Add an older authoritative slice without allowing it to roll back live content. */
 export function prependOlder(
   current: TurnProjection[],
@@ -21,7 +37,7 @@ export function prependOlder(
     ...current,
     ...page.map((turn) => {
       const live = currentById.get(turn.turn_id)
-      return live ? { ...live, sequence: turn.sequence } : turn
+      return live ? mergeWithAuthoritative(live, turn) : turn
     }),
   ])
 }
@@ -37,13 +53,11 @@ export function replaceWindow(
   const newerLive = current.filter(
     (turn) =>
       turn.turn_id.startsWith("local-user-") ||
+      (turn.kind === "compaction" && turn.status === "streaming") ||
       (liveRevisions.byTurnId.get(turn.turn_id) ?? 0) > liveRevisionAtStart,
   )
   return sortedUnique([
     ...page,
-    ...newerLive.map((turn) => {
-      const snapshot = pageById.get(turn.turn_id)
-      return snapshot ? { ...turn, sequence: snapshot.sequence } : turn
-    }),
+    ...newerLive.map((turn) => mergeWithAuthoritative(turn, pageById.get(turn.turn_id))),
   ])
 }

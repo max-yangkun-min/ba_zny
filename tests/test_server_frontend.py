@@ -390,3 +390,9 @@ def test_capabilities_route_stays_in_python_after_config_cutover():
     assert "/api/config/capabilities" in paths
     assert "/api/config" not in paths
     assert "/api/config/models" not in paths
+
+
+def test_go_session_detail_history_busy_is_optional() -> None:
+    schema = go_schema.SessionQueryDetail.model_json_schema()
+    assert "history_busy" not in schema["required"]
+    assert {"type": "boolean"} in schema["properties"]["history_busy"]["anyOf"]

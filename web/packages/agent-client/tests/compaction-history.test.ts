@@ -36,6 +36,15 @@ it("keeps the durable folding summary when loading history", () => {
   expect(turn.archived_count).toBe(4)
 })
 
+it("history alignment removes the temporary compaction cache alongside its turn", () => {
+  const builder = new ClientProjectionBuilder()
+  builder.processBatch([{ type: "compaction:start", payload: { compaction_id: "old", tokens_before: 5000 } }])
+  builder._seedTurns([])
+  const [update] = builder.processBatch([{ type: "compaction:error", payload: { compaction_id: "old", reason: "cancelled" } }])
+  expect(update).toMatchObject({ kind: "upsert", turn: { status: "failed" } })
+  if (update.kind === "upsert") expect(update.turn.tokens_before).toBeNull()
+})
+
 it.each(["running", "summary", "failed", "interrupted", "skipped"])("restores economic maintenance %s from one durable identity", terminal => {
   const entries: Parameters<typeof projectHistory>[0] = [{ kind: "run_start", run_id: "economic-run", economical_compaction: true, timestamp: "2026-11-12T10:00:00Z" }]
   if (terminal === "summary") entries.push({ kind: "compaction", id: "compact-economic-run", message: { role: "assistant", content: "durable summary" }, data: { compaction_id: "economic-run", trigger: "auto", summary_range: { start_entry_id: "old", end_entry_id: "old-result" } } })

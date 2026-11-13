@@ -119,6 +119,8 @@ export type SessionInfo = Omit<
 }
 
 export interface SessionDetail extends SessionInfo {
+  /** Fresh history writer occupancy; absent when the server cannot report it. */
+  history_busy?: boolean
   preview_url?: string | null
   /**
    * 会话级环境变量（owner-only）。后端仅在 GET detail 和 PUT /env 响应中返回，

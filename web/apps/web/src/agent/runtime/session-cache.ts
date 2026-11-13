@@ -47,8 +47,14 @@ export async function fetchSessionDetail(
   })
 }
 
-export function fetchSessionDetailForHub(sessionId: string, options: { fresh: boolean }) {
-  return fetchSessionDetail(sessionId, { maxAgeMs: options.fresh ? 0 : BOOTSTRAP_DETAIL_REUSE_MS })
+export async function fetchSessionDetailForHub(sessionId: string, options: { fresh: boolean }) {
+  if (!options.fresh) return fetchSessionDetail(sessionId, { maxAgeMs: BOOTSTRAP_DETAIL_REUSE_MS })
+  // fetchQuery can reuse a request started before replay, even with staleTime=0.
+  const queryClient = getSessionQueryClient()
+  const detail = await fetchDetail(sessionId)
+  if (getSessionQueryClient() !== queryClient) throw new DOMException("Session identity changed", "AbortError")
+  upsertSessionDetail(detail, { complete: true })
+  return detail
 }
 
 export function findCachedSession(sessionId: string | null | undefined): SessionInfo | undefined {

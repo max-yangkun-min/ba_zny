@@ -3,6 +3,7 @@
 import { QueryClient } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { SessionInfo } from "../schemas/session"
+import * as sessionsApi from "../api/sessions"
 
 vi.hoisted(() => {
   // session-cache 间接拉到 ui-store 的系统主题监听，jsdom 默认没有 matchMedia。
@@ -23,6 +24,8 @@ vi.hoisted(() => {
 
 import { registerCreatedSession } from "./session-actions"
 import {
+  fetchSessionDetail,
+  fetchSessionDetailForHub,
   patchSessionCaches,
   reconcileSidebarSessionPage,
   rememberCreatedSessionListRefresh,
@@ -175,4 +178,38 @@ describe("登记会话", () => {
     expect(invalidateSpy).not.toHaveBeenCalled()
     expect(queryClient.getQueryData<SessionInfo>(["sessions", "sess-existing", "detail"])?.intent).toBe("更新后的标题")
   })
+})
+
+it("Hub fresh detail starts a new observation instead of sharing a pre-replay request", async () => {
+  let release!: (detail: SessionInfo & { history_busy?: boolean }) => void
+  const api = vi.spyOn(sessionsApi, "getSession")
+    .mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    .mockResolvedValueOnce({ ...session({ id: "fresh-observe" }), history_busy: true })
+  try {
+    const older = fetchSessionDetail("fresh-observe")
+    const observation = fetchSessionDetailForHub("fresh-observe", { fresh: true })
+    release({ ...session({ id: "fresh-observe" }), history_busy: false })
+    await older
+    expect((await observation).history_busy).toBe(true)
+    expect(api).toHaveBeenCalledTimes(2)
+  } finally {
+    api.mockRestore()
+  }
+})
+
+it("discards fresh detail after an identity/cache change", async () => {
+  let release!: (detail: SessionInfo) => void
+  const api = vi.spyOn(sessionsApi, "getSession").mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+  const original = queryClient
+  const next = new QueryClient()
+  try {
+    const observation = fetchSessionDetailForHub("previous-user-private", { fresh: true })
+    ;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = next
+    release(session({ id: "previous-user-private" }))
+    await expect(observation).rejects.toMatchObject({ name: "AbortError" })
+    expect(next.getQueryData(["sessions", "previous-user-private", "detail"])).toBeUndefined()
+    expect(original.getQueryData(["sessions", "previous-user-private", "detail"])).toBeUndefined()
+  } finally {
+    api.mockRestore()
+  }
 })

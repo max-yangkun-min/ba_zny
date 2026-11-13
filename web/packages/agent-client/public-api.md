@@ -1876,6 +1876,7 @@ created_at: string
 disable_tools: (string[] & string[]) | undefined
 enable_thinking: boolean | null | undefined
 env: Record<string, string> | undefined
+history_busy: boolean | undefined
 id: string
 initiator: "unknown" | "ui" | "sdk" | null | undefined
 intent: string

@@ -18,6 +18,10 @@ vi.mock("../../../../apps/personal-agent/web/api", () => ({
   },
   time: (value: string) => value, request: calls.request,
 }))
+// These cases exercise developer-only push settings; main now hides them by default.
+vi.mock("../../../../apps/personal-agent/web/developer-mode", () => ({
+  useDeveloperMode: () => ({ enabled: true }), DeveloperModeSettings: () => null,
+}))
 vi.mock("../../../../apps/personal-agent/web/ProactiveSettings", () => ({ ProactiveSettings: () => null }))
 vi.mock("../../../../apps/personal-agent/web/ModelSettings", () => ({ ModelSettings: () => null }))
 vi.mock("../../../../apps/personal-agent/web/EmailSettings", () => ({ EmailSettings: () => null }))

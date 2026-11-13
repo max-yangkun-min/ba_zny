@@ -429,3 +429,52 @@ func TestFormalSolutionIdentityNormalizesHubCoordinateSlashes(t *testing.T) {
 		t.Fatal("slash-wrapped builtin unexpectedly accepted")
 	}
 }
+
+func TestSessionDetailHistoryBusy(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, "owned", ".blade", "history"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(workspace, "owned", "workspace"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	h := NewSessionHandler(sessionHandlerDB(t), sessionHandlerAuth(t, "u1"), workspace)
+	read := func(id string) map[string]any {
+		t.Helper()
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/sessions/"+id, nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+		}
+		return decodeSessionHandlerJSON(t, response)
+	}
+	// No history root is an unknown observation, not proof of an idle writer.
+	if value, exists := read("shared")["history_busy"]; exists {
+		t.Fatalf("missing history reported %v", value)
+	}
+	writer, err := sessions.OpenWriter(workspace, "owned", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	for range 2 {
+		if value := read("owned")["history_busy"]; value != true {
+			t.Fatalf("held writer reported %v", value)
+		}
+	}
+	// A probe must neither release the owner's lock nor change its ability to append.
+	if _, err := writer.Append(context.Background(), sessions.Entry{Kind: "message", ID: "u1", Message: json.RawMessage(`{"role":"user","content":"hello"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if value := read("owned")["history_busy"]; value != false {
+		t.Fatalf("idle writer reported %v", value)
+	}
+	next, err := sessions.OpenWriter(workspace, "owned", nil)
+	if err != nil {
+		t.Fatalf("probe retained the lock: %v", err)
+	}
+	next.Close()
+}

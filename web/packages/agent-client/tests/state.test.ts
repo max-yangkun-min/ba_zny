@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { prependOlder, replaceWindow } from "../src/session/history-page"
 import {
   addErrorMessage,
   addUserMessage,
@@ -859,4 +860,75 @@ it("原始历史中的纯图片输入在 SDK 消息中仍为图片部件", async
   const image = { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }
   const turns = projectHistory([{ id: "image-user", kind: "message", loop_name: "root", message: { role: "user", content: [image] } }])
   expect(stateWith(turns).messages[0].content).toEqual([image])
+})
+
+describe("compaction 残留与历史窗口对齐 (#4321)", () => {
+  it("replaceWindow 与 prependOlder 中同 ID 持久终态优先于更晚到达的临时 streaming", () => {
+    const streaming = makeTurn({
+      turn_id: "compaction:cmp-1",
+      sequence: 5,
+      kind: "compaction",
+      compaction_id: "cmp-1",
+      status: "streaming",
+      trigger: "auto",
+    })
+    const completed = makeTurn({
+      turn_id: "compaction:cmp-1",
+      sequence: 2,
+      kind: "compaction",
+      compaction_id: "cmp-1",
+      status: "completed",
+      summary_preview: "权威摘要",
+      summary_full: "权威完整摘要",
+      trigger: "auto",
+    })
+
+    const replaced = replaceWindow([streaming], [completed], 1, {
+      current: 2,
+      byTurnId: new Map([["compaction:cmp-1", 2]]),
+    })
+    expect(replaced).toHaveLength(1)
+    expect(replaced[0]).toMatchObject({
+      turn_id: "compaction:cmp-1",
+      status: "completed",
+      summary_preview: "权威摘要",
+    })
+
+    const prepended = prependOlder([streaming], [completed])
+    expect(prepended).toHaveLength(1)
+    expect(prepended[0]).toMatchObject({
+      turn_id: "compaction:cmp-1",
+      status: "completed",
+      summary_preview: "权威摘要",
+    })
+  })
+
+  it("同 ID 已终态的压缩不会被迟到的 streaming turn 回退", () => {
+    let state = stateWith([
+      makeTurn({
+        turn_id: "compaction:cmp-1",
+        sequence: 1,
+        kind: "compaction",
+        compaction_id: "cmp-1",
+        status: "completed",
+        summary_preview: "已完成摘要",
+      }),
+    ])
+    state = upsertTurn(
+      state,
+      makeTurn({
+        turn_id: "compaction:cmp-1",
+        sequence: 2,
+        kind: "compaction",
+        compaction_id: "cmp-1",
+        status: "streaming",
+      }),
+    )
+    expect(state.activeCompaction).toBeNull()
+    expect(state.turns[0]).toMatchObject({
+      turn_id: "compaction:cmp-1",
+      status: "completed",
+      summary_preview: "已完成摘要",
+    })
+  })
 })

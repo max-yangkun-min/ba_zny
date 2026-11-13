@@ -72,11 +72,8 @@ func readRunnerControlState(ctx context.Context, workspace string, readRoot func
 	}
 	result := runnerControlState{Status: "created", Source: "runner", MaintenanceRunID: activeManualCompaction(history), AdmissionLogSeq: sessions.AdmissionLogSeq(history)}
 	if err == nil {
-		guard, guardErr := sessions.TryHistoryGuard(workspace, request.SessionID)
-		result.Busy = errors.Is(guardErr, sessions.ErrHistoryBusy)
-		if guard != nil {
-			guard.Close()
-		}
+		var guardErr error
+		result.Busy, guardErr = sessions.HistoryBusy(workspace, request.SessionID)
 		if errors.Is(guardErr, os.ErrNotExist) && len(history.Entries) == 0 {
 			guardErr = nil
 		}

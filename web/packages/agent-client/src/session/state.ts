@@ -684,6 +684,14 @@ export function preserveLocalTurnMetadata(
   previous: TurnProjection | undefined,
 ): TurnProjection {
   if (!previous) return next
+  if (
+    previous.kind === "compaction" &&
+    previous.status !== "streaming" &&
+    next.kind === "compaction" &&
+    next.status === "streaming"
+  ) {
+    return { ...previous, sequence: next.sequence }
+  }
   const memoryRefs = next.memory_refs?.length ? next.memory_refs : previous.memory_refs
   const clientRenderId = next.client_render_id || previous.client_render_id
   if (memoryRefs === next.memory_refs && clientRenderId === next.client_render_id) return next

@@ -106,6 +106,7 @@ function makeClient(
   turnsBySession: Record<string, TurnProjection[]> = {},
   replayStateBySession: Record<string, ReplayState | null> = {},
   viewerRoleBySession: Record<string, "owner" | "viewer"> = {},
+  historyBusyBySession: Record<string, boolean | undefined> = {},
 ): BladeClient {
   return {
     options: { baseUrl: "http://test.local" },
@@ -135,6 +136,7 @@ function makeClient(
       getSession: vi.fn(async (sessionId: string) => ({
         replay_state: replayStateBySession[sessionId] ?? null,
         viewer_role: viewerRoleBySession[sessionId],
+        history_busy: historyBusyBySession[sessionId],
       })),
       updateReplaySession: vi.fn(
         async (
@@ -2557,4 +2559,251 @@ describe("topic asset message scope", () => {
     session.dispose()
   })
 
+})
+
+describe("历史对齐临时压缩 (#4321)", () => {
+  function makeCompactionClient(socket: FakeSocket, turns: Record<string, TurnProjection[]> = {}, busy: boolean | undefined = false) {
+    return makeClient(socket, turns, {}, {}, { s1: busy })
+  }
+  const user = makeTurn({ turn_id: "u1", sequence: 1, role: "user", blocks: [textBlock("分析日志")] })
+  const completed = (id: string) => makeTurn({
+    turn_id: `compaction:${id}`, sequence: 2, kind: "compaction", compaction_id: id,
+    status: "completed", summary_preview: "持久摘要", summary_full: "持久摘要", trigger: "auto",
+  })
+  function start(socket: FakeSocket, id: string, replayed = false) {
+    socket.fire("turn:events", { session_id: "s1", replayed, events: [{
+      type: "compaction:start", payload: { compaction_id: id, tokens_before: 8000, trigger: "auto" },
+    }] })
+  }
+
+  it.each(["absent", "empty_anchor", "durable"])("终态丢失后刷新历史并同步清理缓存：%s", async mode => {
+    const socket = new FakeSocket()
+    const turns = mode === "empty_anchor" ? [] : [user]
+    const client = makeCompactionClient(socket, { s1: turns })
+    const session = await new SessionHub(client).connect("s1")
+    start(socket, "lost")
+    expect(session.getState().activeCompaction?.compaction_id).toBe("lost")
+    turns.splice(0, turns.length, user, ...(mode === "durable" ? [completed("lost")] : []))
+    socket.fire("chat:end", { session_id: "s1", status: "completed" })
+    await vi.waitFor(() => expect(session.getState().historyRevision).toBeGreaterThan(1))
+    expect(session.getState().activeCompaction).toBeNull()
+    expect(vi.mocked(client.sessions.getSessionTurnsPage).mock.calls.at(-1)?.[1]?.fromEntryId)
+      .not.toBe("compaction:lost")
+
+    // Later materialization must not restore the removed overlay or invent a summary.
+    socket.fire("turn:events", { session_id: "s1", events: [
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "a2" } },
+      { type: "llm:content:delta", payload: { loop_name: "root", content: "继续" } },
+    ] })
+    expect(session.getState().activeCompaction).toBeNull()
+    const history = AgentSession.fromTurns("s1", turns)
+    expect(session.getState().messages.filter(m => m.kind === "compaction"))
+      .toEqual(history.getState().messages.filter(m => m.kind === "compaction"))
+    history.dispose()
+    session.dispose()
+  })
+
+  it("两个压缩 ID 中的旧残留只在历史对齐时删除", async () => {
+    const socket = new FakeSocket()
+    const turns = [user]
+    const session = await new SessionHub(makeCompactionClient(socket, { s1: turns })).connect("s1")
+    start(socket, "old")
+    start(socket, "new")
+    socket.fire("turn:events", { session_id: "s1", events: [{
+      type: "compaction:end", payload: { compaction_id: "new", summary: "持久摘要" },
+    }] })
+    expect(session.getState().activeCompaction?.compaction_id).toBe("old")
+    turns.push(completed("new"))
+    await session.reloadHistory()
+    expect(session.getState().activeCompaction).toBeNull()
+    expect(session.getState().turns.filter(t => t.kind === "compaction").map(t => t.compaction_id)).toEqual(["new"])
+    const history = AgentSession.fromTurns("s1", turns)
+    expect(session.getState().messages).toEqual(history.getState().messages)
+    history.dispose()
+    session.dispose()
+  })
+
+  it.each(["in_flight", "after_resolve"])("旧 start 晚于历史请求的 replay 不覆盖历史：%s", async timing => {
+    for (const durable of [false, true]) {
+      const socket = new FakeSocket()
+      const client = makeCompactionClient(socket)
+      const session = await new SessionHub(client).connect("s1")
+      start(socket, "old")
+      let release!: () => void
+      const page = new Promise<void>(resolve => { release = resolve })
+      const fetchPage = vi.mocked(client.sessions.getSessionTurnsPage).mockImplementation(async () => {
+        await page
+        return projectedPage([user, ...(durable ? [completed("old")] : [])])
+      })
+      socket.fire("disconnect")
+      socket.fire("connect")
+      await vi.waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2))
+      const revision = session.getState().historyRevision
+      if (timing === "in_flight") start(socket, "old", true)
+      release()
+      await vi.waitFor(() => expect(session.getState().historyRevision).toBeGreaterThan(revision))
+      if (timing === "after_resolve") start(socket, "old", true)
+      await vi.waitFor(() => expect(session.getState().activeCompaction).toBeNull())
+      expect(session.getState().turns.some(t => t.compaction_id === "old")).toBe(durable)
+      session.dispose()
+    }
+  })
+
+  it("刷新失败保留状态，下一次历史刷新恢复后才清理", async () => {
+    const socket = new FakeSocket()
+    const client = makeCompactionClient(socket, { s1: [user] })
+    const session = await new SessionHub(client).connect("s1")
+    start(socket, "lost")
+    vi.mocked(client.sessions.getSessionTurnsPage).mockRejectedValueOnce(new Error("502"))
+    expect(await session.reloadHistory()).toBe(false)
+    expect(session.getState().activeCompaction?.compaction_id).toBe("lost")
+    expect(await session.reloadHistory()).toBe(true)
+    expect(session.getState().activeCompaction).toBeNull()
+    session.dispose()
+  })
+
+  it.each(["separate_frame", "same_batch", "anchor_gone"])("保留 run_end 后才 start 的真实压缩：%s", async delivery => {
+    const socket = new FakeSocket()
+    const client = makeCompactionClient(socket, { s1: [user] })
+    const session = await new SessionHub(client).connect("s1")
+    let release!: () => void
+    const page = new Promise<void>(resolve => { release = resolve })
+    vi.mocked(client.sessions.getSessionTurnsPage).mockImplementation(async () => {
+      await page
+      return projectedPage([user, completed("previous")])
+    })
+    if (delivery === "anchor_gone") {
+      vi.mocked(client.sessions.getSessionTurnsPage).mockImplementationOnce(async () => {
+        await page
+        throw Object.assign(new Error("entry gone"), { status: 404 })
+      })
+    }
+    vi.mocked(client.sessions.getSession).mockResolvedValue({ history_busy: true } as never)
+    start(socket, "previous")
+    const revision = session.getState().historyRevision
+    const end = { type: "chat:end", payload: { status: "completed", chat_run_id: "run-1" } }
+    const compaction = { type: "compaction:start", payload: { compaction_id: "post-run", trigger: "auto" } }
+    if (delivery === "same_batch") {
+      socket.fire("turn:events", { session_id: "s1", events: [end, compaction] })
+    } else {
+      socket.fire("chat:end", { session_id: "s1", ...end.payload })
+      start(socket, "post-run")
+    }
+    release()
+    await vi.waitFor(() => expect(session.getState().historyRevision).toBeGreaterThan(revision))
+    expect(session.getState().activeCompaction?.compaction_id).toBe("post-run")
+    // Automatic failures use log:notification, with no durable failure snapshot.
+    socket.fire("turn:events", { session_id: "s1", events: [{ type: "log:notification", payload: {
+      event: { type: "compaction:error", payload: { compaction_id: "post-run", reason: "cancelled" } },
+    } }] })
+    expect(session.getState().activeCompaction).toBeNull()
+    session.dispose()
+  })
+
+  it("手动压缩终态丢失后按持久 run_id 结算 pending，未结束的请求保持 pending", async () => {
+    const socket = new FakeSocket()
+    const turns = [user]
+    const client = makeCompactionClient(socket, { s1: turns })
+    const getRunResult = vi.fn(async (_sessionId: string, _runId: string) =>
+      null as { kind: "run_end"; run_id: string; status: "completed" } | null)
+    client.sessions.getRunResult = getRunResult
+    const session = await new SessionHub(client).connect("s1")
+    await session.compact()
+    start(socket, "manual")
+    await session.reloadHistory()
+    expect(session.getState().compactionPending).toBe(true)
+    getRunResult.mockResolvedValue({ kind: "run_end", run_id: "manual-run-1", status: "completed" })
+    turns.push(completed("manual"))
+    socket.fire("disconnect")
+    socket.fire("connect")
+    await vi.waitFor(() => expect(session.getState().compactionPending).toBe(false))
+    expect(getRunResult).toHaveBeenLastCalledWith("s1", "manual-run-1")
+    expect(session.getState().activeCompaction).toBeNull()
+    expect(session.getState().turns.find(t => t.compaction_id === "manual")?.summary_preview).toBe("持久摘要")
+    session.dispose()
+  })
+})
+
+describe("reconnect compaction writer observation (#4476)", () => {
+  it.each([true, undefined])("preserves a replayed ongoing start when history_busy=%s, then accepts its terminal", async busy => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket, {}, {}, {}, { s1: busy })
+    const session = await new SessionHub(client).connect("s1")
+    const revision = session.getState().historyRevision
+    const observedIds: Array<string | undefined> = []
+    vi.mocked(client.sessions.getSession).mockImplementation(async () => {
+      observedIds.push(session.getState().activeCompaction?.compaction_id)
+      return { history_busy: busy } as never
+    })
+    socket.beforeAck = event => {
+      if (event !== "session:subscribe") return
+      socket.fire("turn:events", { session_id: "s1", replayed: true, events: [{
+        type: "compaction:start", payload: { compaction_id: "ongoing", trigger: "auto" },
+      }] })
+    }
+    socket.fire("disconnect")
+    socket.fire("connect")
+    await vi.waitFor(() => expect(session.getState().historyRevision).toBeGreaterThan(revision))
+    expect(observedIds).toEqual(["ongoing"])
+    expect(session.getState().activeCompaction?.compaction_id).toBe("ongoing")
+    socket.fire("turn:events", { session_id: "s1", events: [{
+      type: "compaction:error", payload: { compaction_id: "ongoing", reason: "cancelled" },
+    }] })
+    expect(session.getState().activeCompaction).toBeNull()
+    session.dispose()
+  })
+
+  it("still refreshes reconnect status when history fails, preserving an occupied compaction", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket, {}, {}, {}, { s1: true })
+    const session = await new SessionHub(client).connect("s1")
+    socket.fire("chat:start", { session_id: "s1" })
+    socket.fire("turn:events", { session_id: "s1", events: [{ type: "compaction:start", payload: { compaction_id: "ongoing" } }] })
+    vi.mocked(client.sessions.getSessionTurnsPage).mockRejectedValueOnce(new Error("502"))
+    vi.mocked(client.sessions.getSession).mockResolvedValue({ status: "completed", history_busy: true } as never)
+    await session._rejoinAfterReconnect()
+    expect(session.getState().status).toBe("completed")
+    expect(session.getState().activeCompaction?.compaction_id).toBe("ongoing")
+    session.dispose()
+  })
+
+  it("honors the terminal in the same replay batch even while the writer is occupied", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket, {}, {}, {}, { s1: true })
+    const session = await new SessionHub(client).connect("s1")
+    socket.beforeAck = event => {
+      if (event === "session:subscribe") socket.fire("turn:events", { session_id: "s1", replayed: true, events: [
+        { type: "compaction:start", payload: { compaction_id: "done" } },
+        { type: "compaction:abort", payload: { compaction_id: "done" } },
+      ] })
+    }
+    await session._rejoinAfterReconnect()
+    expect(session.getState().activeCompaction).toBeNull()
+    session.dispose()
+  })
+
+  it.each(["new", "old"])("retains start %s arriving after the fresh observation request", async id => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket, {}, {}, {}, { s1: false })
+    const session = await new SessionHub(client).connect("s1")
+    const start = (compactionId: string) => socket.fire("turn:events", { session_id: "s1", replayed: true, events: [{
+      type: "compaction:start", payload: { compaction_id: compactionId },
+    }] })
+    // A normal live start has no independent replay refresh in flight.
+    socket.fire("turn:events", { session_id: "s1", events: [{ type: "compaction:start", payload: { compaction_id: "old" } }] })
+    let release!: (detail: never) => void
+    let requested!: () => void
+    const observed = new Promise<void>(resolve => { requested = resolve })
+    vi.mocked(client.sessions.getSession).mockImplementation(() => {
+      requested()
+      return new Promise(resolve => { release = resolve })
+    })
+    const refresh = session.reloadHistory()
+    await observed
+    start(id)
+    release({ history_busy: false } as never)
+    await refresh
+    expect(session.getState().activeCompaction?.compaction_id).toBe(id)
+    session.dispose()
+  })
 })

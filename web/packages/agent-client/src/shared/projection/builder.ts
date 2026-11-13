@@ -392,6 +392,12 @@ export class ClientProjectionBuilder {
         latestTurns.set(turn.loop_id, turn)
       }
     }
+    // History replacement must drop the same temporary overlays from the cache and the turns.
+    for (const id of this.activeCompactions.keys()) {
+      if (turnsById.get(`compaction:${id}`)?.status !== "streaming") {
+        this.activeCompactions.delete(id)
+      }
+    }
     this.latestTurns = latestTurns
     this.turnsById = turnsById
   }

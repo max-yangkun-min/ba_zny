@@ -33,3 +33,16 @@ func TryHistoryGuard(workspace, sessionID string) (*HistoryGuard, error) {
 	return &HistoryGuard{root: root, lock: lock}, nil
 }
 func (g *HistoryGuard) Close() error { return errors.Join(g.lock.Close(), g.root.Close()) }
+
+// HistoryBusy probes the writer's nonblocking lock and releases it immediately.
+// Errors mean the writer state is unknown; they must not be treated as idle.
+func HistoryBusy(workspace, sessionID string) (bool, error) {
+	guard, err := TryHistoryGuard(workspace, sessionID)
+	if errors.Is(err, ErrHistoryBusy) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return false, guard.Close()
+}

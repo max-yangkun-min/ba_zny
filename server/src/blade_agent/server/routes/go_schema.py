@@ -145,6 +145,7 @@ class SessionQueryItem(BaseModel):
 
 
 class SessionQueryDetail(SessionQueryItem):
+    history_busy: bool | None = Field(default=None, description="Whether the history writer is occupied; absent means unknown.")
     solution: dict[str, Any] | None
     session_setup: dict[str, Any] | None
     preview_url: str | None

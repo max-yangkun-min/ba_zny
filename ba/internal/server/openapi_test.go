@@ -217,7 +217,28 @@ func TestAPIDocumentKeepsPythonRequestBodies(t *testing.T) {
 // exported operation must win even when Go owns the method; only the ownership
 // tag comes from the route table.
 func TestAPIDocumentKeepsGoTypedDeclarations(t *testing.T) {
-	paths := documentPaths(t, renderAPIDocument(t, false))
+	document := renderAPIDocument(t, false)
+	paths := documentPaths(t, document)
+	schemas := document["components"].(map[string]any)["schemas"].(map[string]any)
+	detail := schemas["SessionQueryDetail"].(map[string]any)
+	props := detail["properties"].(map[string]any)
+	if props["history_busy"] == nil {
+		t.Fatal("public session detail lost history_busy")
+	}
+	hasBoolean := false
+	for _, alternative := range props["history_busy"].(map[string]any)["anyOf"].([]any) {
+		if alternative.(map[string]any)["type"] == "boolean" {
+			hasBoolean = true
+		}
+	}
+	if !hasBoolean {
+		t.Fatal("history_busy must be boolean")
+	}
+	for _, required := range detail["required"].([]any) {
+		if required == "history_busy" {
+			t.Fatal("history_busy must remain optional")
+		}
+	}
 	list, ok := paths["/api/sessions"]["get"].(map[string]any)
 	if !ok {
 		t.Fatal("GET /api/sessions missing")

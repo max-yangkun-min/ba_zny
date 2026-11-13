@@ -32521,6 +32521,18 @@
      ],
      "title": "Env"
     },
+    "history_busy": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "Whether the history writer is occupied; absent means unknown.",
+     "title": "History Busy"
+    },
     "id": {
      "title": "Id",
      "type": "string"

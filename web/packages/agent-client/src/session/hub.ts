@@ -288,6 +288,7 @@ export class SessionHub {
         this.options.restoreHistoricalCommands
           ? this.client.sessions.getSessionTurnCommands(sessionId)
           : Promise.resolve([]),
+      fetchRunResult: (sessionId, runId) => this.client.sessions.getRunResult(sessionId, runId),
       fetchSessionInfo: (sessionId, options) =>
         this.options.fetchSessionInfo
           ? this.options.fetchSessionInfo(sessionId, { fresh: options?.fresh ?? true })

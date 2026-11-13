@@ -18,6 +18,7 @@ import type {
   AppCliDefinition,
   FileEntry,
   HistoricalCommand,
+  SessionRunResult,
   SessionTurnIndex,
   SessionTurnIndexItem,
   SessionTurnsPage,
@@ -74,6 +75,7 @@ export interface SessionRuntime {
   ): Promise<SessionTurnsPage>
   fetchTurnIndex(sessionId: string): Promise<SessionTurnIndex>
   fetchCommands(sessionId: string): Promise<HistoricalCommand[]>
+  fetchRunResult?(sessionId: string, runId: string): Promise<SessionRunResult | null>
   /**
    * 会话详情包含会话状态、回放状态、查看权限和运行时类型。`fresh` 为 true 时必须取最新值
    * （重连补数）；为 false 时宿主可以复用刚取过的一份（进入会话）。
@@ -98,6 +100,7 @@ export interface SessionRuntime {
 }
 
 export interface SessionDetailSnapshot {
+  history_busy?: boolean
   status?: SessionStatus
   replay_state?: ReplayState | null
   viewer_role?: "owner" | "viewer"
@@ -387,6 +390,15 @@ export class AgentSession {
   private epochReloadRequested = 0
   private epochReloadDone = 0
   private epochReloadRunning = false
+
+  private async reconcileManualCompaction(): Promise<void> {
+    const request = this.manualCompactionRequest
+    if (!request?.runId || !this.runtime.fetchRunResult) return
+    const result = await this.runtime.fetchRunResult(this.sessionId, request.runId)
+    if (!this.disposed && this.manualCompactionRequest === request && result?.run_id === request.runId) {
+      this.setManualCompactionRequest(null)
+    }
+  }
 
   private setManualCompactionRequest(request: ManualCompactionRequest | null): void {
     this.manualCompactionRequest = request
@@ -1132,13 +1144,11 @@ export class AgentSession {
           this.subscriptionReplaySource = null
           this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
         }
-        await Promise.all([
-          this.refreshAuthoritativeHistory({
-            liveRevisionAtStart: reconnectLiveRevision,
-            modeRevisionAtStart: reconnectModeRevision,
-          }),
-          this.syncSessionFromDetail({ fresh: true }),
-        ])
+        const replaced = await this.refreshAuthoritativeHistory({
+          liveRevisionAtStart: reconnectLiveRevision,
+          modeRevisionAtStart: reconnectModeRevision,
+        })
+        if (!replaced) await this.syncSessionFromDetail({ fresh: true })
       } catch {
       }
     })
@@ -1165,7 +1175,7 @@ export class AgentSession {
       }
       this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
       await Promise.all([
-        detail && !detail.replay_state
+        detail && !detail.replay_state && !this.state.activeCompaction
           ? Promise.resolve(this.applySessionDetail(detail, statusRevisionAtDetail))
           : this.syncSessionFromDetail({ fresh: true }),
         this.refreshQueue(),
@@ -1185,9 +1195,20 @@ export class AgentSession {
 
   private async syncSessionFromDetail(options: { fresh: boolean }): Promise<void> {
     const statusRevisionAtRequest = this.statusRevision
+    const compactionRevision = this.liveRevision
+    const epoch = this.timelineEpoch
     try {
       const info = await this.runtime.fetchSessionInfo(this.sessionId, options)
+      if (this.disposed || epoch !== this.timelineEpoch) return
       this.applySessionDetail(info, statusRevisionAtRequest)
+      if (options.fresh && info.history_busy === false) {
+        // Only this fresh idle observation proves pre-request overlays have ended.
+        this.update(state => withTurns(state, state.turns.filter(turn =>
+          turn.kind !== "compaction" || turn.status !== "streaming" ||
+          (this.liveRevisions.get(turn.turn_id) ?? 0) > compactionRevision,
+        )))
+        this.projectionBuilder._seedTurns(this.state.turns)
+      }
     } catch {
     }
   }
@@ -1279,7 +1300,9 @@ export class AgentSession {
       this.pendingTurnPatches.clear()
       this.epochReloadRequested += 1
     }
-    this.runEpochReload()
+    const activeCompactionIds = new Set(this.state.turns
+      .filter(turn => turn.kind === "compaction" && turn.status === "streaming")
+      .map(turn => turn.compaction_id))
     for (const event of events) {
       if (event.type === "chat:end") this.recordRunResult(event.payload)
       const playbackId = typeof event.payload.playback_id === "string" ? event.payload.playback_id : null
@@ -1335,7 +1358,37 @@ export class AgentSession {
           replayed ? (this.subscriptionReplaySource ?? "bootstrap_replay") : "live")
       }
     }
-    events = events.filter((event) => event.type !== "turn:snapshot" && event.type !== "log:notification" && !event.type.startsWith("replay:"))
+    events = events.flatMap(event => {
+      if (event.type === "turn:snapshot" || event.type.startsWith("replay:")) return []
+      if (event.type !== "log:notification") {
+        if (event.type === "compaction:start") activeCompactionIds.add(String(event.payload.compaction_id))
+        return [event]
+      }
+      const notification = event.payload.event as RawEvent
+      return isCompactionFinished(notification.type) && activeCompactionIds.has(String(notification.payload.compaction_id))
+        ? [notification] : []
+    })
+    // Capture the history boundary at each run end, before any post-run compaction start.
+    let start = 0
+    for (let index = 0; index < events.length; index += 1) {
+      if (events[index]?.type !== "chat:end") continue
+      this.processRawEventSlice(events.slice(start, index + 1), replayed)
+      start = index + 1
+    }
+    this.processRawEventSlice(events.slice(start), replayed)
+    this.runEpochReload()
+    if (
+      replayed &&
+      this.subscriptionReplaySource !== "bootstrap_replay" &&
+      !delivery.reload &&
+      this.replaceInFlight === 0 &&
+      this.state.activeCompaction !== null
+    ) {
+      void this.refreshAuthoritativeHistory()
+    }
+  }
+
+  private processRawEventSlice(events: RawEvent[], replayed: boolean): void {
     if (!events.length) return
     for (const event of events) this.handleManualCompactionFinished(event)
     this.dispatchRawCommands(events)
@@ -1347,9 +1400,7 @@ export class AgentSession {
     ) {
       this.markRunningIfIdle()
     }
-    if (this.state.turns.length) {
-      this.projectionBuilder._seedTurns(this.state.turns)
-    }
+    this.projectionBuilder._seedTurns(this.state.turns)
     const updates = this.projectionBuilder.processBatch(events)
     for (const update of updates) {
       if (update.kind === "upsert") {
@@ -1552,7 +1603,10 @@ export class AgentSession {
       this.update((s) => ({ ...s, status: "running", isStreaming: true }))
     } else if (this.state.isStreaming) {
       this.update((s) => ({ ...s, isStreaming: false }))
-      void this.refreshAuthoritativeHistory({ liveRevisionAtStart: liveRevisionAtJoin })
+      // Reconnect already performs one authoritative alignment after subscribe replay.
+      if (this.subscriptionReplaySource !== "reconnect_replay") {
+        void this.refreshAuthoritativeHistory({ liveRevisionAtStart: liveRevisionAtJoin })
+      }
     }
   }
 
@@ -1866,13 +1920,22 @@ export class AgentSession {
     modeRevisionAtStart?: number
     refreshGeneration?: () => number
   } = {}): Promise<boolean> {
+    // A missing anchor may require another request; both requests share the same sync boundary.
+    const boundary = {
+      ...options,
+      liveRevisionAtStart: options.liveRevisionAtStart ?? this.liveRevision,
+      modeRevisionAtStart: options.modeRevisionAtStart ?? this.modeRevision,
+    }
     let entryGone = false
     const locateTokenAtStart = this.locateToken
     return this.replaceFromHistory({
-      ...options,
+      ...boundary,
       fromEntryId: () => {
-        const anchor = this.state.turns[0]?.turn_id
-        return anchor?.startsWith("local-user-") ? undefined : anchor
+        // A temporary compaction has no durable entry to use as a history anchor.
+        return this.state.turns.find(turn =>
+          !turn.turn_id.startsWith("local-user-") &&
+          !(turn.kind === "compaction" && turn.status === "streaming"),
+        )?.turn_id
       },
       onError: (error) => {
         entryGone = isEntryGoneError(error)
@@ -1880,7 +1943,7 @@ export class AgentSession {
     }).then((located) => {
       if (located || !entryGone) return located
       if (this.locateToken !== locateTokenAtStart) return false
-      return this.replaceFromHistory(options)
+      return this.replaceFromHistory(boundary)
     })
   }
 
@@ -1970,6 +2033,14 @@ export class AgentSession {
           })
           this.pruneOptimisticLiveRevisions()
           this.projectionBuilder._seedTurns(this.state.turns)
+          // Read fresh details after replay/history; absence alone cannot settle an overlay.
+          if (this.joined) await this.syncSessionFromDetail({ fresh: true })
+          try {
+            await this.reconcileManualCompaction()
+          } catch (error) {
+            options.onError?.(error)
+            if (options.suppressErrors === false) throw error
+          }
           this.update((state) => ({ ...state, historyRevision: state.historyRevision + 1 }))
           return true
         } catch (error) {
