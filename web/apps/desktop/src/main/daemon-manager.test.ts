@@ -1,14 +1,17 @@
 import { EventEmitter } from "node:events"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const mocks = vi.hoisted(() => ({ spawn: vi.fn() }))
+const mocks = vi.hoisted(() => ({ spawn: vi.fn(), existsSync: vi.fn() }))
 vi.mock("electron", () => ({ app: { getAppPath: () => "/desktop", getPath: () => "/profile" } }))
-vi.mock("node:fs", () => ({ existsSync: () => true, mkdirSync: vi.fn() }))
+vi.mock("node:fs", () => ({ existsSync: mocks.existsSync, mkdirSync: vi.fn() }))
 vi.mock("node:child_process", () => ({ spawn: mocks.spawn }))
 import { DaemonManager } from "./daemon-manager"
 
 describe("managed daemon startup", () => {
-  beforeEach(() => mocks.spawn.mockReset())
+  beforeEach(() => {
+    mocks.spawn.mockReset()
+    mocks.existsSync.mockReset().mockReturnValue(true)
+  })
 
   it("keeps the client running and allows retry after a spawn error", async () => {
     const failed = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), pid: undefined })
@@ -20,6 +23,7 @@ describe("managed daemon startup", () => {
     expect(manager.getStatus()).toMatchObject({ state: "failed", pid: null })
     await manager.reconnect()
     expect(manager.getStatus()).toMatchObject({ state: "connecting", pid: 1234 })
+    expect(manager.getStatus().agentDesktop.state).toBe("available")
     failed.emit("exit", 1)
     expect(manager.getStatus()).toMatchObject({ state: "connecting", pid: 1234 })
   })
@@ -62,6 +66,23 @@ describe("managed daemon startup", () => {
     child.stderr.emit("data", "connected\n")
     expect(manager.getStatus().state).toBe("connected")
     expect(mocks.spawn.mock.calls[0][2].windowsHide).toBe(true)
+    const env = mocks.spawn.mock.calls[0][2].env
+    const pathKey = Object.keys(env).find(key => process.platform === "win32" ? key.toLowerCase() === "path" : key === "PATH")!
+    expect(env[pathKey]).toContain("agent-desktop")
+    expect(env[pathKey]).toContain(process.env[pathKey])
+    expect(Object.keys(env).filter(key => key.toLowerCase() === "path")).toHaveLength(1)
+  })
+
+  it("keeps command and file access when the desktop companion is missing", async () => {
+    mocks.existsSync.mockImplementation((path: string) => !path.includes("agent-desktop"))
+    const child = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), pid: 1234 })
+    mocks.spawn.mockReturnValue(child)
+    const manager = new DaemonManager()
+    await manager.connect("https://blade.example", { userId: "test", daemonKey: "key" })
+    child.stderr.emit("data", "connected\n")
+    expect(manager.getStatus()).toMatchObject({ state: "connected", agentDesktop: { state: "unavailable" } })
+    expect(manager.getStatus().agentDesktop.detail).toContain("未包含")
+    expect(mocks.spawn.mock.calls[0][2].env).toEqual(process.env)
   })
 
 })

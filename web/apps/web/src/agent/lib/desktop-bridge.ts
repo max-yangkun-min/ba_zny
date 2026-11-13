@@ -1,6 +1,13 @@
 
 import { apiFetch, apiFetchResponse } from "../api/client"
 
+interface DesktopMachineStatus {
+  state: "idle" | "connecting" | "connected" | "disconnected" | "failed"
+  pid: number | null
+  detail?: string
+  agentDesktop?: { state: "available" | "unavailable"; detail: string }
+}
+
 interface DesktopBridgeLike {
   startLogin(): Promise<void>
   cancelLogin(): Promise<void>
@@ -8,7 +15,7 @@ interface DesktopBridgeLike {
   getServer(): Promise<{ url: string; source: "user" | "default" }>
   connectMachine(identity: { userId: string; daemonKey: string }): Promise<void>
   disconnectMachine(): Promise<void>
-  getMachineStatus(): Promise<{ state: "idle" | "connecting" | "connected" | "disconnected" | "failed"; pid: number | null; detail?: string }>
+  getMachineStatus(): Promise<DesktopMachineStatus>
   prepareExtension(zipBytes: Uint8Array): Promise<void>
   getExtensionStatus(): Promise<{ state: string; buildId?: string; detail?: string }>
   openExtensionFolder(): Promise<void>
@@ -22,11 +29,7 @@ interface DesktopBridgeLike {
   onWindowMaximizedChanged(callback: (maximized: boolean) => void): () => void
 }
 
-export async function getDesktopMachineStatus(): Promise<{
-  state: "idle" | "connecting" | "connected" | "disconnected" | "failed"
-  pid: number | null
-  detail?: string
-} | null> {
+export async function getDesktopMachineStatus(): Promise<DesktopMachineStatus | null> {
   const b = bridge()
   return b ? b.getMachineStatus() : null
 }

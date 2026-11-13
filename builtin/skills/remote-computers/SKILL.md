@@ -5,7 +5,7 @@ description: >
   在用户自己的其他电脑上干活的操作手册：通过 `blade remote-computer` 命令
   在用户接入的机器上执行命令、读写文件和查看窗口。当用户说"在我公司那台电脑上…"、
   "去我的 Mac 上跑一下"、"把结果放到我另一台机器上"、"我台式机上有个文件"，
-  或任务需要访问只存在于用户某台机器上的数据、环境、软件时，先读本 skill。
+  "操作我桌面的 WPS"、"帮我点击本机窗口"，或任务需要访问只存在于用户某台机器上的数据、环境、软件时，先读本 skill。
   前提：用户已经把那台电脑接进来了（设置页的“设备与连接”里连接）。
 ---
 
@@ -65,6 +65,36 @@ blade remote-computer info <电脑>
 用 `blade capture --computer <电脑> list` 找窗口，再用 `screenshot --id <窗口> --output <沙盒路径.png>` 获取截图，最后用 Read 看图。截图保存在你的沙盒，不在用户电脑上。
 
 需要让用户持续预览时用 `start`，结束用 `stop`；实时预览不会自动成为你能看到的图片，需要判断当前画面时仍用 screenshot。完整参数看 `blade capture --help`。电脑需要系统屏幕录制权限。
+
+## 用 agent-desktop 操作 Windows 桌面应用
+
+Windows 桌面客户端随 daemon 分发 `agent-desktop`，并把它加入本机 daemon 的 PATH。安装状态不代表权限和窗口已就绪，先确认它可用：
+
+```
+blade remote-computer exec <电脑> -- agent-desktop status
+blade remote-computer exec <电脑> -- agent-desktop version
+```
+
+它通过 Windows UI Automation 读取控件树，不是浏览器工具。代表性低速流程按“观察 → 一次动作 → 再观察 → 核对结果”执行：
+
+```
+blade remote-computer exec <电脑> -- agent-desktop skills get desktop
+blade remote-computer exec <电脑> -- agent-desktop skills get platform
+blade remote-computer exec <电脑> -- agent-desktop list-windows
+blade remote-computer exec <电脑> -- agent-desktop snapshot --window-id <窗口ID> -i
+blade remote-computer exec <电脑> -- "agent-desktop click '<snapshot-ref>'"
+blade remote-computer exec <电脑> -- agent-desktop snapshot --window-id <窗口ID> -i
+```
+
+`exec` 传递的是远端 shell 命令。从沙盒 Bash 调 Windows 时，把含引用、文本或带空格路径的整条命令包在双引号中，保留里面的 PowerShell 单引号；只在 Bash 中单独引用一个 ref，会在传参后丢掉引号，导致 PowerShell 把 `@` 当作表达式。
+
+每次切换窗口、标签页、菜单或弹窗后都要重新 `snapshot` / `find`，引用只属于产生它的 snapshot。`AMBIGUOUS_TARGET` 要按错误详情选择 `--window-id`；`STALE_REF` 表示界面可能已经变化或动作已经送达，先重新观察和核对，不能盲目重试。窗口前台焦点失败时只能先用 `focus-window`，再重新观察；若 `focus-window` 返回 `ACTION_FAILED` 或仍无法确认焦点，必须停止本轮桌面动作并报告，禁止使用 WScript、Win32/PInvoke、PowerShell `AppActivate`、窗口句柄脚本或其他脚本模拟聚焦。控件写入优先使用 `set-value`，`type --headed` 需要确认焦点后再用。
+
+WPS 的编辑页和文件对话框可能属于不同进程（例如主窗口为 `wpsoffice.exe`，另存为由 `wps.exe` 承载）。发出快捷键后先从窗口列表确认真正的弹窗，再对它观察和操作，不能只因原进程中找不到弹窗就重复输入。
+
+按 #4227 交接案例操作 WPS 文字和演示时，完成标题、表格、图片或图表后，必须保存、关闭、重开并核对文件内容与排版。文件拖动要同时核对源文件消失、目标文件存在和内容一致；验证过早时等待后重查，不重新执行已经送达的拖动。WPS 的结果只能说明 WPS，不替代 Microsoft Word / PowerPoint 的结论。
+
+本机 agent-desktop 1.2.0 的已知限制要保留在结果中：窗口焦点和多进程启动可能需要重试；离线游戏可以记录离散按键是否送达，但不能把“能输入”说成“能实时完成目标”；`key-down` / `key-up` 在本轮调用方式下可能返回 `ACTION_NOT_SUPPORTED`，遇到该结果应停止继续尝试并报告限制。不要为了绕过限制改用脚本、Office API 或人工代操作来宣称 agent-desktop 已完成。
 
 ## 搬一整个目录
 

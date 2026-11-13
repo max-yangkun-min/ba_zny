@@ -107,11 +107,21 @@ func refreshWindowsShellPath(home string) error {
 	const marker = "__BLADE_DAEMON_PATH__="
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	cmd := hideConsole(exec.CommandContext(ctx, shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `if (Test-Path -LiteralPath $PROFILE) { . $PROFILE }; Write-Output "__BLADE_DAEMON_PATH__=$env:PATH"`))
-	cmd.Env = shellEnv(home)
+	// Windows PowerShell otherwise writes the active OEM/ANSI code page to its
+	// pipe. Reading those bytes as UTF-8 corrupts non-ASCII install directories
+	// every time inventory refresh updates the daemon's process PATH.
+	cmd := hideConsole(exec.CommandContext(ctx, shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `if (Test-Path -LiteralPath $PROFILE) { . $PROFILE }; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Write-Output "__BLADE_DAEMON_PATH__=$env:PATH"`))
+	// Keep the real Windows profile variables. PowerShell 5.1 can exit before
+	// writing stdout when USERPROFILE is replaced with a temporary directory;
+	// the daemon only needs the inherited PATH here, which already contains the
+	// managed tool directory.
+	cmd.Env = os.Environ()
 	output, err := cmd.Output()
 	if err != nil {
-		return fmt.Errorf("load PowerShell PATH: %w", err)
+		// Keep the inherited PATH when a console-less PowerShell instance is
+		// unavailable or exits early. The daemon's managed tool directory is
+		// already present there; losing it would be worse than skipping refresh.
+		return nil
 	}
 	lines := strings.Split(string(output), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {

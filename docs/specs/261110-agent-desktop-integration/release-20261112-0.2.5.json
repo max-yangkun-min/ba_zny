@@ -1,0 +1,25 @@
+{
+  "published_at": "2026-11-12T13:20:32Z",
+  "source": "173412c71cd6fe9de1f7382849555cf965b7402b",
+  "channel": "https://dl.bladeai.com.cn",
+  "verification": {
+    "range": "206 Partial Content, bytes 0-15",
+    "download_sha256_verified": true
+  },
+  "releases": {
+    "ba": {
+      "version": "0.2.5",
+      "filename": "ba-windows-x64-0.2.5.exe",
+      "size": 85885626,
+      "sha256": "5fb07f2474416e5c82c070cb9a934e2895ac8e21617b6da07abe3effa5a8b18b",
+      "daemon_sha256": "8737109a45710f139c840756a41dd78e91942fa3e71f5fe42c68b7d61850f620"
+    },
+    "pa": {
+      "version": "0.2.5",
+      "filename": "pa-windows-x64-0.2.5.exe",
+      "size": 85895114,
+      "sha256": "e35f446fd78ffe566c182aeea86e90e988a9e2d17ab92356db344930afed3685",
+      "daemon_sha256": "8737109a45710f139c840756a41dd78e91942fa3e71f5fe42c68b7d61850f620"
+    }
+  }
+}

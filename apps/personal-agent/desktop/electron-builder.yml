@@ -16,6 +16,9 @@ extraResources:
   - from: resources/daemon
     to: daemon
     filter: [blade.exe, blade]
+  - from: resources/agent-desktop
+    to: agent-desktop
+    filter: [agent-desktop.exe, agent-desktop, LICENSE]
 mac:
   icon: ../public/avatars/idle.png
   category: public.app-category.productivity

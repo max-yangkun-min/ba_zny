@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron"
+import type { AgentDesktopStatus } from "../main/daemon-manager"
 
 /**
  * 能力桥。主进程按 sender frame 的 origin 校验每条 IPC：
@@ -26,6 +27,7 @@ export interface MachineStatus {
   state: "idle" | "connecting" | "connected" | "disconnected" | "failed"
   pid: number | null
   detail?: string
+  agentDesktop: AgentDesktopStatus
 }
 
 export interface ExtensionStatus {

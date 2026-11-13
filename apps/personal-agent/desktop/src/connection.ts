@@ -1,10 +1,11 @@
 import type { Settings } from './settings';
+import type { AgentDesktopStatus } from '@agent/desktop/daemon-manager';
 
 export interface Pairing { userId: string; baUrl: string; daemonKey: string }
 export interface Daemon {
   connect(url: string, identity: { userId: string; daemonKey: string }): Promise<void>;
   shutdown(): Promise<void>;
-  getStatus(): { state: string; pid: number | null; detail?: string };
+  getStatus(): { state: string; pid: number | null; detail?: string; agentDesktop?: AgentDesktopStatus };
 }
 
 /** Main process owns identity and credentials. All methods are serialized by the IPC host. */
@@ -27,6 +28,7 @@ export class Connection {
       autoConnect: this.settings.autoConnect,
       state: !this.settings.pairedUserId ? 'unpaired' : this.settings.paused ? 'paused' : status.state,
       detail: status.detail,
+      agentDesktop: status.agentDesktop,
     };
   }
 

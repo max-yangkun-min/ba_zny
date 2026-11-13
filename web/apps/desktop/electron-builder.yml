@@ -21,6 +21,12 @@ extraResources:
     filter:
       - "blade.exe"
       - "blade"
+  - from: resources/agent-desktop
+    to: agent-desktop
+    filter:
+      - "agent-desktop.exe"
+      - "agent-desktop"
+      - "LICENSE"
 
 mac:
   icon: assets/icon.png

@@ -3,7 +3,8 @@ export interface DesktopUpdateStatus {
   state: 'unavailable' | 'idle' | 'checking' | 'downloading' | 'ready' | 'current' | 'error';
   version: string; nextVersion?: string; percent?: number; detail?: string; enabled: boolean; available: boolean;
 }
-export interface DesktopStatus { state: string; detail?: string; paired: boolean; loggedIn?: boolean; serverUrl: string; device?: DesktopDevice; updates?: DesktopUpdateStatus }
+export interface DesktopAutomationStatus { state: 'available' | 'unavailable'; detail: string }
+export interface DesktopStatus { state: string; detail?: string; paired: boolean; loggedIn?: boolean; serverUrl: string; device?: DesktopDevice; updates?: DesktopUpdateStatus; agentDesktop?: DesktopAutomationStatus }
 export interface ExtensionFiles { state: 'prepared' | 'updating' | 'idle' | 'failed'; buildId?: string; detail?: string; folder: string }
 
 export interface PersonalAgentDesktop {

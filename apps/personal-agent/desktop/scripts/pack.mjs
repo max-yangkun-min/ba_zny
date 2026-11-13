@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { prepareAgentDesktop } from '../../../../web/apps/desktop/scripts/prepare-agent-desktop.mjs';
 import { resolve } from 'node:path';
 const pnpm = process.platform === 'win32' ? process.env.ComSpec ?? 'cmd.exe' : 'pnpm';
 const prefix = process.platform === 'win32' ? ['/d', '/s', '/c', 'pnpm'] : [];
@@ -18,9 +19,11 @@ if (releaseVersion) {
 }
 const binary = process.env.BLADE_DAEMON_BIN ? resolve(process.env.BLADE_DAEMON_BIN) : resolve(`../../../builtin/clis/blade-cli/dist/${binaryName}`);
 mkdirSync('resources/daemon', { recursive: true });
+mkdirSync('resources/agent-desktop', { recursive: true });
 try {
   run(['run', 'build']);
   copyFileSync(binary, `resources/daemon/${binaryName}`);
+  await prepareAgentDesktop(resolve('.'), !mac);
   const target = mac ? ['--mac', '--arm64', '--config.forceCodeSigning=true'] : ['--win', '--x64'];
   run(['exec', 'electron-builder', '--config', 'electron-builder.yml', ...target, '--publish', 'never']);
 } finally {

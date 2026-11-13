@@ -1,0 +1,43 @@
+{
+  "source": "976b03861729a40389530ff40420681b856a950f",
+  "main": "60525fd14",
+  "branch": "feat/issue-4271-agent-desktop",
+  "pa": {
+    "url": "http://192.168.130.216:3101",
+    "working_directory": "/opt/personal-agent/releases/issue4271-976b0386",
+    "service": "personal-agent-issue4271",
+    "data_directory": "/opt/personal-agent/issue4271-data",
+    "health": 200,
+    "homepage": 200,
+    "unauthenticated_computers": 401,
+    "sqlite_tables": 79,
+    "sqlite_quick_check": "ok",
+    "desktop_installer_sha256": "fd1ff738f661d259912c050962316a203e79bd0d159235bb49efce1279dca7d8",
+    "desktop_installer_bytes": 85895064,
+    "daemon_binary_sha256": "8737109a45710f139c840756a41dd78e91942fa3e71f5fe42c68b7d61850f620",
+    "daemon_path_fallback_fix_pushed": false
+  },
+  "ba_runner": {
+    "active_images": [
+      "blade-agent:dev16-ff16aabff",
+      "blade-runner:dev16-ff16aabff"
+    ],
+    "new_images": [
+      "blade-agent:dev16-976b0386",
+      "blade-runner:dev16-976b0386"
+    ],
+    "new_image_cutover": "rolled back: shared Alembic revision and sandbox proto runtime are older than the new image requirements"
+  },
+  "skill_sha256": "529fedea618c59b9dc53d5b6f381afb4d673df6a95d13a81c139033a8f94cd57",
+  "backup": "/opt/personal-agent/issue4271-backup/final-20261112-976b0386",
+  "local_windows_validation": {
+    "agent_desktop_version": "1.2.0",
+    "permissions": "accessibility granted",
+    "window_listing": "passed",
+    "snapshot_and_set_value": "passed",
+    "save_shortcut": "delivered_unverified; stopped after focus confirmation failure",
+    "native_window_test": "passed",
+    "pa_controls_test": "passed",
+    "environment_note": "C drive full; agent-desktop state redirected to F drive for the test"
+  }
+}

@@ -42,6 +42,10 @@ const daemon = new DaemonManager();
 const extension = new ExtensionManager(join(userData, 'browser-extension'));
 const browserLogin = new BrowserLogin();
 const shutdownAbort = new AbortController();
+// Keep a running Windows client reasonably close to the download feed. The
+// update is still downloaded quietly and only the visible update action asks
+// the user to install it.
+const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 let updates: Updates;
 const updateConfirmation = new UpdateConfirmation({
   status: () => updates.status(),
@@ -395,7 +399,7 @@ else {
     report(() => connection.refresh());
     timer = setInterval(() => { if (!quitting && settings.serverUrl) report(() => connection.refresh()); }, 60000);
     void updates.check();
-    updateTimer = setInterval(() => { if (!quitting) void updates.check(); }, 6 * 60 * 60 * 1000);
+    updateTimer = setInterval(() => { if (!quitting) void updates.check(); }, UPDATE_CHECK_INTERVAL_MS);
     app.on('activate', showMain);
   }).catch(cause => {
     error = cause instanceof Error ? `客户端启动失败：${cause.message}` : '客户端启动失败，请重试';

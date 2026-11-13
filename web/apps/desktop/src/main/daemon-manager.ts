@@ -1,7 +1,7 @@
 import { app } from "electron"
 import { spawn, type ChildProcess } from "node:child_process"
 import { existsSync, mkdirSync } from "node:fs"
-import { join } from "node:path"
+import { delimiter, dirname, join } from "node:path"
 
 
 export interface MachineIdentity {
@@ -13,6 +13,12 @@ export interface MachineStatus {
   state: "idle" | "connecting" | "connected" | "disconnected" | "failed"
   pid: number | null
   detail?: string
+  agentDesktop: AgentDesktopStatus
+}
+
+export interface AgentDesktopStatus {
+  state: "available" | "unavailable"
+  detail: string
 }
 
 function daemonBinary(): string | null {
@@ -30,15 +36,38 @@ function daemonBinary(): string | null {
   return null
 }
 
+/**
+ * agent-desktop is a companion CLI for the managed daemon. Keeping it beside
+ * the daemon and adding that directory to the daemon's PATH lets the existing
+ * remote-computer execution path call it without exposing a second IPC surface
+ * from the Electron renderer.
+ */
+export function agentDesktopBinary(): string | null {
+  const name = process.platform === "win32" ? "agent-desktop.exe" : "agent-desktop"
+  const candidates = [
+    process.env.AGENT_DESKTOP_BIN,
+    join(process.resourcesPath ?? "", "agent-desktop", name),
+    join(app.getAppPath(), "resources", "agent-desktop", name),
+    join(app.getAppPath(), "..", "..", "..", "agent-desktop", name),
+  ].filter((p): p is string => typeof p === "string" && p.length > 0)
+  return candidates.find(candidate => existsSync(candidate)) ?? null
+}
+
+function agentDesktopStatus(binary: string | null): AgentDesktopStatus {
+  return binary
+    ? { state: "available", detail: "本机桌面工具已安装，操作前需检查权限和窗口状态" }
+    : { state: "unavailable", detail: "客户端未包含本机桌面工具，请安装包含该工具的 Windows 测试包" }
+}
+
 export class DaemonManager {
   private child: ChildProcess | null = null
-  private status: MachineStatus = { state: "idle", pid: null }
+  private status: Omit<MachineStatus, "agentDesktop"> = { state: "idle", pid: null }
   private requestGeneration = 0
   private manuallyDisconnected = false
   private lastIdentity: { serverUrl: string; identity: MachineIdentity } | null = null
 
   getStatus(): MachineStatus {
-    return this.status
+    return { ...this.status, agentDesktop: agentDesktopStatus(agentDesktopBinary()) }
   }
 
   async connect(serverUrl: string, identity: MachineIdentity): Promise<void> {
@@ -99,6 +128,7 @@ export class DaemonManager {
       return
     }
     const bin = daemonBinary()
+    const automation = agentDesktopBinary()
     if (!bin) {
       this.status = { state: "failed", pid: null, detail: "未找到 daemon 二进制" }
       return
@@ -110,11 +140,22 @@ export class DaemonManager {
     mkdirSync(cwd, { recursive: true })
 
     this.status = { state: "connecting", pid: null }
+    const env = { ...process.env }
+    if (automation) {
+      const directory = dirname(automation)
+      const pathKey = Object.keys(env).find(key => process.platform === "win32" ? key.toLowerCase() === "path" : key === "PATH") ?? "PATH"
+      const previousPath = env[pathKey]
+      for (const key of Object.keys(env)) {
+        if (key === "PATH" || process.platform === "win32" && key.toLowerCase() === "path") delete env[key]
+      }
+      env[pathKey] = [directory, previousPath].filter(Boolean).join(delimiter)
+    }
     const child = spawn(
       bin,
       ["daemon", "connect", "--backend", serverUrl, "--key", identity.daemonKey, "--managed", "--managed-parent-pid", String(process.pid)],
       {
         cwd,
+        env,
         windowsHide: true,
         stdio: ["ignore", "ignore", "pipe"],
       },

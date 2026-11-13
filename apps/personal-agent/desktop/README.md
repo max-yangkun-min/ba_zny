@@ -6,6 +6,8 @@
 
 安装 `Personal-Agent-<版本>-x64-Setup.exe` 后客户端直接打开默认 PA 服务页面；首次登录 Blade 账号后自动完成本机配对，无需点击连接、复制命令或密钥。默认自动检查并下载更新，首次运行时默认注册 Windows 登录启动；登录 Windows 后客户端只在托盘后台运行，不打断当前工作。
 
+Windows 包随附本机桌面操作工具，配对后可从对话要求操作本机应用。工具需要运行在已登录、未锁定的交互桌面；聊天页显示“已安装”只表示程序存在，实际操作前仍需检查应用、权限与窗口状态。工作方法由共享 remote-computers Skill 提供，窗口焦点、WPS 多进程对话框和保持按键等限制见[本轮验证记录](../../../docs/specs/261110-agent-desktop-integration/validation.md)。
+
 在「客户端设置」中仍可修改 PA 服务地址、暂停本机连接，或关闭自动更新、自动连接和开机启动；这些偏好会保留。关闭窗口只收起界面；从托盘选择「退出」才退出客户端并停止其托管连接。
 
 Windows 默认在后台检查并下载安装包，下载完成后在左侧竖栏突出“更新”入口，不主动弹窗。点击竖栏更新或设置页安装按钮后才询问是否立即更新，提示助手、聊天记录和已有工作原样保留，并说明本机连接会短暂断开。选择“稍后”、关闭提示或正常退出都不会安装；下载包保留，下次根据官方版本信息复核大小与 SHA256，匹配时直接复用。只有确认“立即更新”才退出客户端并启动安装程序。
@@ -29,7 +31,9 @@ pnpm --filter @agent/personal-agent-desktop build
 pnpm --filter @agent/personal-agent-desktop run pack
 ```
 
-产物在 `desktop/release/`；`desktop-windows` workflow 生成两个独立版本的 Windows 包及可发布 bundle。PA Windows 版本维护在 `desktop/package.json`，每 6 小时从 `https://dl.bladeai.com.cn/api/pa/windows-x64/latest.json` 检查一次，后台下载并校验大小与 SHA-256 后在左栏提示，点击并确认才安装。发布步骤见[客户端分发](../../../scripts/client-distribution/README.md)。当前为未签名内部试用包，Windows 真机验收继续见[验收记录](../../../docs/specs/261022-personal-agent-windows/tasks.md)。
+Windows 打包会通过[共享准备脚本](../../../web/apps/desktop/scripts/prepare-agent-desktop.mjs)下载并核对固定的 agent-desktop 归档，再随包分发，客户端运行时无需下载。构建环境无法访问下载源时，可设置 `AGENT_DESKTOP_BIN` 指向已自行核验的 Windows 二进制；工具缺失或默认归档哈希不匹配会使构建失败。
+
+产物在 `desktop/release/`；`desktop-windows` workflow 生成两个独立版本的 Windows 包及可发布 bundle。PA Windows 版本维护在 `desktop/package.json`，启动时并每 5 分钟从 `https://dl.bladeai.com.cn/api/pa/windows-x64/latest.json` 检查一次，后台下载并校验大小与 SHA-256；下载完成后在左侧栏显示升级标志，用户点击并确认后才安装。发布步骤见[客户端分发](../../../scripts/client-distribution/README.md)。当前为未签名内部试用包，Windows 真机验收继续见[验收记录](../../../docs/specs/261022-personal-agent-windows/tasks.md)。
 
 ### macOS ARM64 签名试用包
 

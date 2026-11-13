@@ -634,6 +634,9 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
   const currentComputer = matchingComputers.length === 1 ? matchingComputers[0] : undefined;
   const computerReady = !computers.error && !localDesktop.error && localDesktop.data?.state === 'connected' && currentComputer?.online === true;
   const computerStatus = computerReady ? '已连接' : localDesktop.isPending ? '正在识别' : localDesktop.data?.state === 'connecting' ? '正在连接' : localDesktop.data?.state === 'connected' ? '正在确认连接' : '未连接';
+  const agentDesktopReady = localDesktop.data?.agentDesktop?.state === 'available';
+  const agentDesktopLabel = localDesktop.isPending ? '正在检查桌面工具' : !localDesktop.data?.agentDesktop ? '桌面工具状态未知' : agentDesktopReady ? '桌面工具已安装' : '桌面工具未安装';
+  const agentDesktopStatus = localDesktop.data?.agentDesktop?.detail || (localDesktop.isPending ? '正在检查本机桌面工具…' : '客户端未提供桌面工具状态，请安装包含该工具的 Windows 测试包');
   const customLayout=modsOpen&&!!mod.selection&&page==='chat'&&(!fullArtifact||previewInLayout);
   const panelToolbar = !!fullArtifact&&!previewInLayout&&(!narrow||chatCollapsed) || browserOpen;
   const drawerTrigger = <button type="button" className={`chat-drawer-trigger ${customLayout?'inline':''}`} aria-label="聊天列表" aria-expanded={assistantsOpen} onClick={()=>setAssistantsOpen(true)}><Menu size={18}/><span>聊天</span></button>;
@@ -645,7 +648,7 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
     {page === 'chat' && (!fullArtifact||previewInLayout) && <LayoutSource name="status"><div className={`assistant-profile ${showRight ? 'docked' : 'floating'}`}><button className="assistant-profile-trigger" ref={activityToggle} aria-expanded={showRight} aria-label={showRight ? '收起活动面板' : '展开活动面板'} onClick={() => setShowRight(v => !v)}>
       <Avatar state={avatarState} /><h2>{main?.title||'我的助手'}</h2><div className="connection-label" role="status">{working ? <WorkingDots /> : <span className={reconnecting ? 'offline-dot' : 'online-dot'} />}<span className="assistant-action" title={statusText}>{showRight ? statusText : reconnecting ? '正在重新连接' : focused?.activity?.description || statusText}</span></div>
       {otherCount > 0 && <small>另有 {otherCount} 项任务进行中</small>}
-      </button>{desktop && <span className={`computer-context ${computerReady ? 'ready' : 'not-ready'}`} title={localDesktop.data?.detail || '这是当前客户端所在的电脑；可在消息中说明要操作哪台已连接电脑'}><Monitor size={12} />当前电脑：{currentComputer?.label || localDevice?.hostname || '正在识别'} · {computerStatus}{!computerReady && <button type="button" onClick={() => { void desktop!.openSettings().catch(e => setError(e.message)); }}>连接设置</button>}</span>}
+      </button>{desktop && <span className={`computer-context ${computerReady ? 'ready' : 'not-ready'}`} title={`${localDesktop.data?.detail || '这是当前客户端所在的电脑；可在消息中说明要操作哪台已连接电脑'}；${agentDesktopStatus}`}><Monitor size={12} />当前电脑：{currentComputer?.label || localDevice?.hostname || '正在识别'} · {computerStatus} · {agentDesktopLabel}{!computerReady && <button type="button" onClick={() => { void desktop!.openSettings().catch(e => setError(e.message)); }}>连接设置</button>}</span>}
     </div></LayoutSource>}
     <LayoutSource name="navigation"><nav className="rail" aria-label="应用导航">
       {page !== 'chat' && <button className="brand-mark rail-brand" aria-label="返回聊天" onClick={openChat}><Avatar state={avatarState} /></button>}

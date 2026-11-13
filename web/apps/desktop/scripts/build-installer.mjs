@@ -2,11 +2,12 @@ import { execFileSync } from "node:child_process"
 import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { prepareAgentDesktop } from "./prepare-agent-desktop.mjs"
 
 /**
  * Windows NSIS / macOS ARM64 DMG 构建（--mac 显式选择 macOS）：
  *  1. 编译主进程/preload + 拷贝本地页面（复用 build 脚本）；
- *  2. 把内置 daemon 二进制放到 resources/daemon/；
+ *  2. 把内置 daemon 和 agent-desktop 二进制放到 resources/；
  *  3. electron-builder 打包，macOS 要求 Developer ID 签名。
  *
  * daemon 二进制来源：优先用 BLADE_DAEMON_BIN 环境变量（CI 里现场 go build 后传入），
@@ -49,6 +50,7 @@ if (!found) {
 }
 
 try {
+  await prepareAgentDesktop(root, !mac)
   const target = mac ? ["--mac", "--arm64", "--config.forceCodeSigning=true"] : ["--win"]
   run(pnpm, [...pnpmArgs, "exec", "electron-builder", "--config", "electron-builder.yml", ...target, "--publish", "never"])
 } finally {

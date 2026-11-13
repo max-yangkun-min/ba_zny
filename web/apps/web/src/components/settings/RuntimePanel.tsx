@@ -115,6 +115,9 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
           <div className="mt-1 text-xs text-muted-foreground">
             {localStatus?.detail || "电脑是否在线请查看下方列表；使用时在会话里选择电脑。"}
           </div>
+          <div className="mt-1 text-xs text-muted-foreground">
+            {localStatus?.agentDesktop?.detail || (desktopStatusQuery.isPending ? "正在检查本机桌面工具…" : "客户端未提供桌面工具状态，请安装包含该工具的 Windows 测试包。")}
+          </div>
         </div>
       ) : null}
 
