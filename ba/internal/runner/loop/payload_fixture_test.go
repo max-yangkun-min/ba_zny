@@ -166,7 +166,7 @@ func TestPayloadObservationFixture(t *testing.T) {
 		}
 		tip = entry.ID
 	}
-	_, err = compaction.Run(ctx, workspace, "s1", tip, "manual", serverapi.RunSpec{Provider: serverapi.Provider{Model: "compact", ContextWindow: 64}, CompactionRatio: .5, ArtifactsDir: filepath.Join(workspace, "artifacts")}, credential, model, writer, runner.Redis{})
+	_, err = compaction.Run(ctx, workspace, "s1", tip, "manual", serverapi.RunSpec{Provider: serverapi.Provider{Model: "compact", ContextWindow: 4096}, CompactionRatio: .5, ArtifactsDir: filepath.Join(workspace, "artifacts")}, credential, model, writer, runner.Redis{})
 	writer.Close()
 	if err != nil {
 		t.Fatal(err)

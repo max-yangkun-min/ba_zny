@@ -78,7 +78,7 @@ func TestCompactionKeepsLatestUserTurnAndPersistsRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	model := &summaryModel{}
-	spec := serverapi.RunSpec{CompactionRatio: 0.5, Provider: serverapi.Provider{Model: "test", ContextWindow: 64, RequestTimeoutSeconds: 42, VerifyTLS: new(bool), SupportsStreamUsage: true}}
+	spec := serverapi.RunSpec{CompactionRatio: 0.01, Provider: serverapi.Provider{Model: "test", ContextWindow: 2048, RequestTimeoutSeconds: 42, VerifyTLS: new(bool), SupportsStreamUsage: true}}
 	tip, err := Run(ctx, workspace, "s1", parent, "auto", spec, serverapi.Credential{}, model, w, runner.Redis{})
 	if err != nil || tip == "" || model.calls != 1 {
 		t.Fatalf("compaction tip=%q calls=%d err=%v", tip, model.calls, err)
@@ -127,11 +127,11 @@ func TestProviderUsageBaselineCountsOnlyLaterMessages(t *testing.T) {
 	}
 	active := []sessions.Entry{items[0].entry, items[1].entry, items[2].entry}
 	want := 900 + roughTokensWithVision(items[2:], false)
-	if got := tokensWithUsageBaseline(items, active, false, 100); got != want {
+	if got := tokensWithUsageBaseline(items, active, roughTokensWithVision(items, false)+100, func(later []item) int { return roughTokensWithVision(later, false) }); got != want {
 		t.Fatalf("provider baseline=%d, want %d", got, want)
 	}
 	active = append(active, sessions.Entry{Kind: "tool_result_archive", ID: "archive"})
-	if got := tokensWithUsageBaseline(items, active, false, 100); got != roughTokensWithVision(items, false)+100 {
+	if got := tokensWithUsageBaseline(items, active, roughTokensWithVision(items, false)+100, func(later []item) int { return roughTokensWithVision(later, false) }); got != roughTokensWithVision(items, false)+100 {
 		t.Fatalf("archive must invalidate baseline, got %d", got)
 	}
 }
@@ -495,12 +495,18 @@ func TestSingleTurnCanSummarizeWhenArchiveDoesNotFit(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent := ""
+	// Keep a valid tool pair whose call arguments still exceed the input budget
+	// after the result is archived. A complete summary fits in the real window.
 	for _, entry := range []struct{ id, role, content string }{
 		{"user-1", "user", "task"},
+		{"assistant-1", "assistant", ""},
 		{"tool-1", "tool", strings.Repeat("x", 15000)},
 	} {
 		message, _ := json.Marshal(map[string]any{"role": entry.role, "content": entry.content,
 			"tool_call_id": "call", "name": "Bash"})
+		if entry.role == "assistant" {
+			message, _ = json.Marshal(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "call", "type": "function", "function": map[string]any{"name": "Bash", "arguments": strings.Repeat("x", 1800)}}}})
+		}
 		if _, err := w.Append(ctx, sessions.Entry{Kind: "message", ID: entry.id, ParentID: parent,
 			LoopName: "root", Message: message}); err != nil {
 			t.Fatal(err)
@@ -508,7 +514,7 @@ func TestSingleTurnCanSummarizeWhenArchiveDoesNotFit(t *testing.T) {
 		parent = entry.id
 	}
 	artifacts := t.TempDir()
-	spec := serverapi.RunSpec{CompactionRatio: 0.75, Provider: serverapi.Provider{ContextWindow: 100},
+	spec := serverapi.RunSpec{CompactionRatio: 0.75, Provider: serverapi.Provider{ContextWindow: 1024, MaxTokens: new(512)},
 		ArtifactsDir: artifacts, ArtifactsDisplay: ".agent/artifacts"}
 	_, err = Run(ctx, workspace, "s1", parent, "auto", spec, serverapi.Credential{}, &summaryModel{}, w, runner.Redis{})
 	if err != nil {
@@ -521,7 +527,7 @@ func TestSingleTurnCanSummarizeWhenArchiveDoesNotFit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(history.Entries) != 3 || history.Entries[2].Kind != "compaction" {
+	if len(history.Entries) != 4 || history.Entries[3].Kind != "compaction" {
 		t.Fatalf("expected summary fallback with original history retained: %+v", history.Entries)
 	}
 }

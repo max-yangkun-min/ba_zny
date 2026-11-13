@@ -55,12 +55,12 @@ const summaryInstructions = `必须按以下格式输出：
 ## 关键上下文
 保留路径、函数名、错误消息、ID、数字原文与请求来源归属（区分主人本人要求与外部事件/协作者请求）；聚合重复工具调用。`
 
-// Products choose an intent; token limits stay owned by the runner. Keep the
-// normal policy unchanged, including the provider's reserved output budget.
-func automaticThreshold(spec serverapi.RunSpec, window, outputTokens int, idle bool) int {
-	threshold := min(int(float64(window)*spec.CompactionRatio), window-outputTokens)
+// Products choose an intent; token limits stay owned by the runner. Both the
+// ratio policy and the economic idle headroom share Fit's input ceiling.
+func automaticThreshold(spec serverapi.RunSpec, window, inputLimit int, idle bool) int {
+	threshold := min(int(float64(window)*spec.CompactionRatio), inputLimit)
 	if idle && spec.CompactionPreference == "economical" {
-		threshold = min(int(float64(window)*spec.CompactionRatio)-16000, window-outputTokens, 256000)
+		threshold = min(int(float64(window)*spec.CompactionRatio)-16000, inputLimit, 256000)
 	}
 	return max(1, threshold)
 }
@@ -95,20 +95,24 @@ func (e *compactionEvent) finishError(err error, reason string, persisted bool) 
 	})
 }
 
+// RequestBuilder applies the caller's real message projection (including local
+// images), current system prompt and tools to a candidate durable history.
+type RequestBuilder func([]sessions.Entry) (llm.Request, error)
+
 // Run returns the new summary branch tip. A skipped automatic compaction is
 // normal. A manual skip is recorded as a failed compaction for live/history
 // parity with the existing manual action.
-func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, spec serverapi.RunSpec, credential serverapi.Credential, model Model, writer Writer, queue runner.Redis) (newTip string, runErr error) {
-	return run(ctx, workspace, sessionID, branchTip, trigger, spec, credential, model, writer, queue, false)
+func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, spec serverapi.RunSpec, credential serverapi.Credential, model Model, writer Writer, queue runner.Redis, build ...RequestBuilder) (newTip string, runErr error) {
+	return run(ctx, workspace, sessionID, branchTip, trigger, spec, credential, model, writer, queue, false, build...)
 }
 
 // RunIdle reuses automatic compaction after the owner has finished execution
 // and checked its durable input queue. It never changes in-flight thresholds.
-func RunIdle(ctx context.Context, workspace, sessionID, branchTip string, spec serverapi.RunSpec, credential serverapi.Credential, model Model, writer Writer, queue runner.Redis) (string, error) {
-	return run(ctx, workspace, sessionID, branchTip, "auto", spec, credential, model, writer, queue, true)
+func RunIdle(ctx context.Context, workspace, sessionID, branchTip string, spec serverapi.RunSpec, credential serverapi.Credential, model Model, writer Writer, queue runner.Redis, build ...RequestBuilder) (string, error) {
+	return run(ctx, workspace, sessionID, branchTip, "auto", spec, credential, model, writer, queue, true, build...)
 }
 
-func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, spec serverapi.RunSpec, credential serverapi.Credential, model Model, writer Writer, queue runner.Redis, idle bool) (newTip string, runErr error) {
+func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, spec serverapi.RunSpec, credential serverapi.Credential, model Model, writer Writer, queue runner.Redis, idle bool, build ...RequestBuilder) (newTip string, runErr error) {
 	identity := llm.CallIdentityFromContext(ctx)
 	identity.CallRole = "compaction"
 	if identity.SessionID == "" {
@@ -162,7 +166,7 @@ func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		}
 		spec.CompactionRatio = .75
 	}
-	prepared, err := prepareHistoryBudget(writer, branchTip, spec, credential, idle)
+	prepared, err := prepareHistoryBudget(writer, branchTip, spec, credential, idle, build...)
 	if err != nil {
 		return "", err
 	}
@@ -170,6 +174,8 @@ func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	window, fixedTokens, outputTokens := prepared.window, prepared.fixedTokens, prepared.outputTokens
 	before, threshold, historyThreshold := prepared.before, prepared.threshold, prepared.historyThreshold
 	countTokens := func(entries []item) int { return roughTokensWithVision(entries, spec.Provider.SupportsVision) }
+	measure, initial := prepared.measure, prepared.request
+
 	if trigger == "auto" && before <= threshold {
 		return "", ErrSkipped
 	}
@@ -178,10 +184,20 @@ func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	if err != nil {
 		return "", err
 	}
-	if countTokens(rewritten) > historyThreshold && protected < len(conversation) {
+	rewrittenBudget, err := measure(rewritten)
+	if err != nil {
+		archive.discard()
+		return "", err
+	}
+	if rewrittenBudget.InputTokens > threshold && protected < len(conversation) {
 		archive.discard()
 		archive, rewritten, err = prepareFold(workspace, sessionID, spec, conversation, id, len(conversation))
 		if err != nil {
+			return "", err
+		}
+		rewrittenBudget, err = measure(rewritten)
+		if err != nil {
+			archive.discard()
 			return "", err
 		}
 	}
@@ -191,10 +207,10 @@ func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 			archive.discard()
 		}
 	}()
-	if (len(archive.calls) > 0 || len(archive.supersededContextIDs) > 0) && before > threshold && countTokens(rewritten) <= historyThreshold {
+	if (len(archive.calls) > 0 || len(archive.supersededContextIDs) > 0) && before > threshold && rewrittenBudget.InputTokens <= threshold {
 		events.startEvent(ctx, before)
 		tip, err := commitInlineArchive(ctx, branchTip, id, trigger, startedAt, started,
-			before, countTokens(rewritten)+fixedTokens, archive, writer, failureStatePath(workspace, sessionID))
+			before, rewrittenBudget.InputTokens, archive, writer, failureStatePath(workspace, sessionID))
 		committedArchive = err == nil
 		return tip, err
 	}
@@ -212,6 +228,17 @@ func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 				keep = i
 				break
 			}
+		}
+	}
+	if keep > 0 && keep < len(conversation) {
+		tailBudget, err := measure(rewritten[keep:])
+		if err != nil {
+			return "", err
+		}
+		// A recent exchange that cannot fit on its own must be included in the
+		// durable handoff, rather than left for Fit to summarize on every new run.
+		if tailBudget.InputTokens > initial.InputLimit-min(4096, window/8) {
+			keep = len(conversation)
 		}
 	}
 	if trigger == "forced_retry" && keep < len(conversation) && countTokens(rewritten[keep:]) > window/8 {
@@ -298,7 +325,7 @@ func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		}
 	}
 	cutBaselines := estimateCutBaselines(planned, startID, endID, id, conversation[keep:])
-	buildPostAfter := func(candidateSummary string) int {
+	buildPostAfter := func(candidateSummary string) (int, error) {
 		summaryText := "<compaction-summary>\n" + candidateSummary + conversationSuffix + "\n</compaction-summary>"
 		postHistory := make([]item, 0, 1+len(cutBaselines)+len(rewritten[keep:]))
 		postHistory = append(postHistory, item{message: map[string]any{"role": "user", "content": summaryText}})
@@ -308,38 +335,33 @@ func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 				postHistory = append(postHistory, tailItem)
 			}
 		}
-		rawMsgs := make([]any, 0, len(postHistory))
-		for _, it := range postHistory {
-			rawMsgs = append(rawMsgs, it.message)
-		}
-		if normalized, normErr := llm.NormalizeMessages(rawMsgs, llm.MessageOptions{}); normErr == nil && len(normalized) > 0 {
-			normItems := make([]item, 0, len(normalized))
-			for _, msg := range normalized {
-				if m, ok := msg.(map[string]any); ok {
-					normItems = append(normItems, item{message: m})
-				}
-			}
-			if len(normItems) > 0 {
-				return countTokens(normItems) + fixedTokens
-			}
-		}
-		return countTokens(postHistory) + fixedTokens
+		budget, err := measure(postHistory)
+		return budget.InputTokens, err
 	}
-	after := buildPostAfter(summary)
-	availableBudget := window - outputTokens
+	after, err := buildPostAfter(summary)
+	if err != nil {
+		return "", err
+	}
+	availableBudget := initial.InputLimit
 	if availableBudget > fixedTokens && after > availableBudget && len([]rune(summary)) > 512 {
 		shortenReq := request
 		for attempt := 0; attempt < 2 && after > availableBudget && len([]rune(summary)) > 512; attempt++ {
 			shortenLimit := max(256, min(2048, len([]rune(summary))/(3*(attempt+1))))
-			shortenReq.MaxTokens = &shortenLimit
+			shortenReq = withOutputLimit(shortenReq, shortenLimit)
 			shortened, shortenErr := summarize(ctx, model, shortenReq, summary,
 				summaryInstructions+"\n进一步缩短，保留用户目标、请求来源归属（主人本人 vs 外部事件/协作者）、限制、已完成证据与下一步。", window, 0)
 			if shortenErr != nil || strings.TrimSpace(shortened) == "" {
 				break
 			}
 			summary = shortened
-			after = buildPostAfter(summary)
+			after, err = buildPostAfter(summary)
+			if err != nil {
+				return "", err
+			}
 		}
+	}
+	if after > availableBudget {
+		return "", errors.New("整理后的内容仍超出当前模型窗口，请选择窗口更大的模型")
 	}
 	summary += conversationSuffix
 	content := "<compaction-summary>\n" + summary + "\n</compaction-summary>"
@@ -448,7 +470,7 @@ func roughTokens(entries []item) int {
 	return roughTokensWithVision(entries, true)
 }
 
-func tokensWithUsageBaseline(conversation []item, active []sessions.Entry, supportsVision bool, fixedTokens int) int {
+func tokensWithUsageBaseline(conversation []item, active []sessions.Entry, estimate int, countLater func([]item) int) int {
 	for index := len(conversation) - 1; index >= 0; index-- {
 		entry := conversation[index]
 		if entry.entry.Kind != "message" || entry.message["role"] != "assistant" {
@@ -466,14 +488,14 @@ func tokensWithUsageBaseline(conversation []item, active []sessions.Entry, suppo
 				continue
 			}
 			if found && (later.Kind == "compaction" || later.Kind == "tool_result_archive" || later.Kind == "planning_summary") {
-				return roughTokensWithVision(conversation, supportsVision) + fixedTokens
+				return estimate
 			}
 		}
 		if found {
-			return int(baseline) + roughTokensWithVision(conversation[index+1:], supportsVision)
+			return max(estimate, int(baseline)+countLater(conversation[index+1:]))
 		}
 	}
-	return roughTokensWithVision(conversation, supportsVision) + fixedTokens
+	return estimate
 }
 
 func estimateCutBaselines(planned []sessions.Entry, startID, endID, compactionID string, suffix []item) []item {

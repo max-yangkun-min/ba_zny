@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
 func TestFitRequestUsesTargetBudgetAndPreservesSource(t *testing.T) {
@@ -118,6 +119,61 @@ func TestFitSummaryBudgetRespectsSmallLimitAndProviderDefault(t *testing.T) {
 			if req.MaxTokens == nil || *req.MaxTokens != want {
 				t.Fatalf("summary budget=%v want=%d", req.MaxTokens, want)
 			}
+		}
+	}
+}
+
+func TestBudgetUsesEffectiveOutputAndActualTools(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		request llm.Request
+		output  int
+	}{
+		{name: "default", output: 4096},
+		{name: "provider", request: llm.Request{MaxTokens: new(65536)}, output: 65536},
+		{name: "thinking", request: llm.Request{MaxTokens: new(1000), ThinkingParams: map[string]any{"max_tokens": 65536}}, output: 65536},
+		{name: "credential", request: llm.Request{ThinkingParams: map[string]any{"max_completion_tokens": 1000}, ExtraBody: map[string]any{"max_completion_tokens": 65536}}, output: 65536},
+		{name: "clamped", request: llm.Request{ThinkingParams: map[string]any{"max_tokens": 400000}}, output: 101376},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := tc.request
+			request.Messages = []any{map[string]any{"role": "system", "content": "current task rules"}, map[string]any{"role": "user", "content": "continue"}}
+			request.Tools = []any{map[string]any{"type": "function", "function": map[string]any{"name": "Read", "description": strings.Repeat("tool definition ", 1000)}}}
+			before, _ := json.Marshal(request)
+			fitted, budget := BudgetRequest(request, 202752)
+			if budget.OutputTokens != tc.output || budget.InputLimit != 202752-tc.output-10137 {
+				t.Fatalf("budget=%+v", budget)
+			}
+			_, withoutTools := BudgetRequest(llm.Request{Messages: request.Messages}, 202752)
+			if budget.InputTokens <= withoutTools.InputTokens || budget.FixedTokens <= withoutTools.FixedTokens {
+				t.Fatal("actual tools not counted")
+			}
+			after, _ := json.Marshal(request)
+			if string(before) != string(after) {
+				t.Fatal("budget mutated original request")
+			}
+			if tc.name != "default" {
+				effective := outputTokenBudget(serverapi.Provider{MaxTokens: fitted.MaxTokens, ThinkingParams: fitted.ThinkingParams}, fitted.ExtraBody)
+				if effective != tc.output {
+					t.Fatalf("wire output=%d want=%d", effective, tc.output)
+				}
+			}
+		})
+	}
+}
+
+func TestSplitSummaryPreservesSmallerOutputOverride(t *testing.T) {
+	model := &summaryModel{}
+	request := llm.Request{MaxTokens: new(65536), ExtraBody: map[string]any{"max_tokens": 4096}}
+	if _, err := summarize(context.Background(), model, request, strings.Repeat("history ", 60000), summaryInstructions, 202752, 0); err != nil {
+		t.Fatal(err)
+	}
+	if model.calls < 2 {
+		t.Fatal("fixture did not split")
+	}
+	for _, req := range model.requests {
+		if req.MaxTokens == nil || *req.MaxTokens > 4096 || req.ExtraBody["max_tokens"].(int) > 4096 {
+			t.Fatal("split raised the configured output allowance")
 		}
 	}
 }

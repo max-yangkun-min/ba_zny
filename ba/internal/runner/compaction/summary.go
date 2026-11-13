@@ -22,24 +22,7 @@ func summarize(ctx context.Context, model Model, request llm.Request, text, inst
 		if request.MaxTokens != nil && *request.MaxTokens > 0 {
 			output = min(output, *request.MaxTokens)
 		}
-		request.MaxTokens = &output
-		extra := make(map[string]any, len(request.ExtraBody))
-		for key, value := range request.ExtraBody {
-			if key == "max_tokens" || key == "max_completion_tokens" {
-				var limit float64
-				switch number := value.(type) {
-				case float64:
-					limit = number
-				case int:
-					limit = float64(number)
-				}
-				if limit > float64(output) {
-					value = output
-				}
-			}
-			extra[key] = value
-		}
-		request.ExtraBody = extra
+		request = withOutputLimit(request, output)
 	}
 	if summaryNeedsSplit(request, text, instructions, window) {
 		return splitSummary(ctx, model, request, text, instructions, window, depth)

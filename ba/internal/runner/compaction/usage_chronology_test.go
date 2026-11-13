@@ -106,9 +106,9 @@ func TestAutoCompactionUsageBaselineChronology(t *testing.T) {
 				if tc.postRewriteUsage > 0 {
 					baseline = tc.postRewriteUsage
 				}
-				wantBefore = baseline + roughTokensWithVision(conversation[len(conversation)-1:], false)
+				wantBefore = max(wantBefore, baseline+roughTokensWithVision(conversation[len(conversation)-1:], false))
 			}
-			if got := tokensWithUsageBaseline(conversation, active, false, 0); got != wantBefore {
+			if got := tokensWithUsageBaseline(conversation, active, roughTokensWithVision(conversation, false), func(later []item) int { return roughTokensWithVision(later, false) }); got != wantBefore {
 				t.Fatalf("chronological estimate=%d, want %d", got, wantBefore)
 			}
 			model := &summaryModel{}

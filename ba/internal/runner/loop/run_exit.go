@@ -107,7 +107,7 @@ func (r *runState) finishCompaction() (*runner.RunRequest, error) {
 	if err != nil {
 		return nil, err
 	}
-	needed, err := compaction.NeedsIdle(r.handle, r.branchTip, spec, credential)
+	needed, err := compaction.NeedsIdle(r.handle, r.branchTip, spec, credential, r.compactionRequestBuilder(spec, credential))
 	if err != nil || !needed {
 		return nil, err
 	}

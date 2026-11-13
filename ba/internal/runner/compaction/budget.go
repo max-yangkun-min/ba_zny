@@ -10,73 +10,92 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
-// FitRequest is a model-local projection. Source history is never truncated;
-// callers may cache the completed projection and rebuild it after a crash.
-func FitRequest(ctx context.Context, request llm.Request, window int, model Model) (llm.Request, error) {
-	if window <= 0 {
-		return request, nil
+// RequestBudget measures the actual model request without making an LLM call.
+// InputTokens and InputLimit use the same projection, tools and output reserve
+// for durable compaction and the model-local fallback.
+type RequestBudget struct {
+	InputTokens, InputLimit, FixedTokens, OutputTokens int
+	ExplicitOutput                                     bool
+}
+
+func requestItems(messages []any) []item {
+	result := make([]item, 0, len(messages))
+	for _, raw := range messages {
+		if message, ok := raw.(map[string]any); ok {
+			result = append(result, item{message: message})
+		}
 	}
+	return result
+}
+
+func BudgetRequest(request llm.Request, window int) (llm.Request, RequestBudget) {
 	output := min(4096, max(1, window/4))
-	explicitOutput := false
-	if request.MaxTokens != nil && *request.MaxTokens > 0 {
-		output = min(max(1, window/2), *request.MaxTokens)
-		explicitOutput = true
-	}
-	for _, key := range []string{"max_tokens", "max_completion_tokens"} {
-		limit := 0
-		switch value := request.ExtraBody[key].(type) {
-		case int:
-			limit = value
-		case float64:
-			limit = int(value)
-		}
-		if limit > 0 {
-			output = min(max(1, window/2), limit)
-			explicitOutput = true
-		}
-	}
+	configured := outputTokenBudget(serverapi.Provider{MaxTokens: request.MaxTokens, MaxTokensField: request.MaxTokensField, ThinkingParams: request.ThinkingParams}, request.ExtraBody)
+	explicitOutput := configured > 0
 	if explicitOutput {
-		request.MaxTokens = &output
+		output = min(max(1, window/2), configured)
+		request = withOutputLimit(request, output)
 	}
-	extra := make(map[string]any, len(request.ExtraBody))
-	for key, value := range request.ExtraBody {
-		extra[key] = value
-	}
-	for _, key := range []string{"max_tokens", "max_completion_tokens"} {
-		if _, ok := extra[key]; ok {
-			extra[key] = output
-		}
-	}
-	request.ExtraBody = extra
 	available := window - output - max(64, window/20)
-	items := func(messages []any) []item {
-		result := make([]item, 0, len(messages))
-		for _, raw := range messages {
-			if message, ok := raw.(map[string]any); ok {
-				result = append(result, item{message: message})
-			}
-		}
-		return result
-	}
 	toolTokens := 0
 	for _, tool := range request.Tools {
 		raw, _ := json.Marshal(tool)
 		toolTokens += max(1, len([]rune(string(raw)))/3)
 	}
-	systems := []any{}
-	conversation := []any{}
-	for _, raw := range request.Messages {
+	systems, conversation := splitRequestMessages(request.Messages)
+	fixed := roughTokensWithVision(requestItems(systems), true) + toolTokens
+	return request, RequestBudget{InputTokens: fixed + roughTokensWithVision(requestItems(conversation), true), InputLimit: available, FixedTokens: fixed, OutputTokens: output, ExplicitOutput: explicitOutput}
+}
+
+// withOutputLimit keeps overrides from silently undoing a summary's allowance.
+func withOutputLimit(request llm.Request, output int) llm.Request {
+	if configured := outputTokenBudget(serverapi.Provider{MaxTokens: request.MaxTokens, MaxTokensField: request.MaxTokensField, ThinkingParams: request.ThinkingParams}, request.ExtraBody); configured > 0 {
+		output = min(output, configured)
+	}
+	request.MaxTokens = &output
+	clamp := func(source map[string]any) map[string]any {
+		if source == nil {
+			return nil
+		}
+		copy := make(map[string]any, len(source))
+		for key, value := range source {
+			if key == "max_tokens" || key == "max_completion_tokens" || (request.MaxTokensField != "" && key == request.MaxTokensField) {
+				value = output
+			}
+			copy[key] = value
+		}
+		return copy
+	}
+	request.ExtraBody = clamp(request.ExtraBody)
+	request.ThinkingParams = clamp(request.ThinkingParams)
+	return request
+}
+
+func splitRequestMessages(messages []any) (systems, conversation []any) {
+	for _, raw := range messages {
 		if m, ok := raw.(map[string]any); ok && m["role"] == "system" {
 			systems = append(systems, raw)
 		} else {
 			conversation = append(conversation, raw)
 		}
 	}
-	fixed := roughTokensWithVision(items(systems), true) + toolTokens
+	return
+}
+
+// FitRequest is a model-local projection. Source history is never truncated;
+// callers may cache the completed projection and rebuild it after a crash.
+func FitRequest(ctx context.Context, request llm.Request, window int, model Model) (llm.Request, error) {
+	if window <= 0 {
+		return request, nil
+	}
+	request, budget := BudgetRequest(request, window)
+	output, explicitOutput := budget.OutputTokens, budget.ExplicitOutput
+	available, fixed := budget.InputLimit, budget.FixedTokens
+	systems, conversation := splitRequestMessages(request.Messages)
 	if fixed >= available {
 		return request, errors.New("当前模型的上下文窗口无法容纳任务说明和工具，请选择窗口更大的模型")
 	}
-	count := func(messages []any) int { return roughTokensWithVision(items(messages), true) }
+	count := func(messages []any) int { return roughTokensWithVision(requestItems(messages), true) }
 	if fixed+count(conversation) <= available {
 		return request, nil
 	}
@@ -103,19 +122,18 @@ func FitRequest(ctx context.Context, request llm.Request, window int, model Mode
 	if explicitOutput {
 		summaryOutput = min(summaryOutput, output)
 	}
-	summaryRequest.MaxTokens = &summaryOutput
 	summaryRequest.ExtraBody = make(map[string]any, len(request.ExtraBody))
 	for key, value := range request.ExtraBody {
 		if key != "tool_choice" && key != "messages" && key != "tools" {
 			summaryRequest.ExtraBody[key] = value
 		}
 	}
-	for _, key := range []string{"max_tokens", "max_completion_tokens"} {
-		if _, ok := summaryRequest.ExtraBody[key]; ok {
-			summaryRequest.ExtraBody[key] = summaryOutput
-		}
+	// The default chat reserve is not a configured summary output limit.
+	if !explicitOutput {
+		summaryRequest.MaxTokens = nil
 	}
-	text := serializeConversation(items(conversation[:keep]))
+	summaryRequest = withOutputLimit(summaryRequest, summaryOutput)
+	text := serializeConversation(requestItems(conversation[:keep]))
 	summary, err := summarize(ctx, model, summaryRequest, text, summaryInstructions, window, 0)
 	if err != nil {
 		return request, err
@@ -130,12 +148,7 @@ func FitRequest(ctx context.Context, request llm.Request, window int, model Mode
 			break
 		}
 		summaryOutput = max(1, summaryOutput/2)
-		summaryRequest.MaxTokens = &summaryOutput
-		for _, key := range []string{"max_tokens", "max_completion_tokens"} {
-			if _, ok := summaryRequest.ExtraBody[key]; ok {
-				summaryRequest.ExtraBody[key] = summaryOutput
-			}
-		}
+		summaryRequest = withOutputLimit(summaryRequest, summaryOutput)
 		summary, err = summarize(ctx, model, summaryRequest, summary, summaryInstructions+"\n进一步缩短，保留用户目标、请求来源归属（主人本人 vs 外部事件/协作者）、限制、已完成证据与下一步。", window, 0)
 		if err != nil {
 			return request, err

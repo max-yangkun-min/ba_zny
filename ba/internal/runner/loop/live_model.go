@@ -21,6 +21,12 @@ type modelSource interface {
 
 type liveModelKey struct{}
 type modelMessagesKey struct{}
+
+// Only the root writer can turn a Fit projection into a durable compaction.
+type persistentFitKey struct{}
+
+var errNeedsPersistentCompaction = errors.New("root request needs persistent compaction")
+
 type modelMessages func(serverapi.Provider, serverapi.Credential) ([]any, error)
 
 // One view belongs to the entire run, including all child loops. Changing it
@@ -164,7 +170,7 @@ func (m *liveModel) Complete(ctx context.Context, original llm.Request, onDelta 
 		request := config.Provider.Request(original)
 		request.URL, request.APIKey = config.Credential.LLMAPIBase, config.Credential.LLMAPIKey
 		request.Headers, request.ExtraBody = config.Credential.LLMHeaders, config.Credential.LLMExtraBody
-		if build, ok := ctx.Value(modelMessagesKey{}).(modelMessages); ok {
+		if build, ok := ctx.Value(modelMessagesKey{}).(modelMessages); ok && llm.CallIdentityFromContext(ctx).CallRole != "compaction" {
 			request.Messages, err = build(config.Provider, config.Credential)
 			if err != nil {
 				return llm.Message{}, err
@@ -183,9 +189,17 @@ func (m *liveModel) Complete(ctx context.Context, original llm.Request, onDelta 
 				}
 			}
 			if request.MaxTokens != nil {
-				for _, key := range []string{"max_tokens", "max_completion_tokens"} {
+				for _, key := range []string{"max_tokens", "max_completion_tokens", request.MaxTokensField} {
 					if _, exists := request.ExtraBody[key]; exists {
 						request.ExtraBody[key] = *request.MaxTokens
+					}
+					if _, exists := request.ThinkingParams[key]; exists {
+						params := make(map[string]any, len(request.ThinkingParams))
+						for name, value := range request.ThinkingParams {
+							params[name] = value
+						}
+						params[key] = *request.MaxTokens
+						request.ThinkingParams = params
 					}
 				}
 			}
@@ -209,6 +223,13 @@ func (m *liveModel) Complete(ctx context.Context, original llm.Request, onDelta 
 				cause = context.Cause(callCtx)
 				cancel(nil)
 			}()
+			if allowed, _ := ctx.Value(persistentFitKey{}).(bool); allowed && identity.LoopName == "root" && identity.CallRole != "compaction" && config.Provider.ContextWindow > 0 {
+				_, budget := compaction.BudgetRequest(request, config.Provider.ContextWindow)
+				if budget.InputTokens > budget.InputLimit {
+					callErr = errNeedsPersistentCompaction
+					return
+				}
+			}
 			projectionKey := config.Selection + "|" + identity.LoopName + "|" + identity.CallRole
 			sourceMessages := request.Messages
 			if identity.CallRole != "compaction" {

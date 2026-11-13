@@ -347,7 +347,7 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 	llmCtx = context.WithValue(llmCtx, modelMessagesKey{}, modelMessages(func(p serverapi.Provider, c serverapi.Credential) ([]any, error) {
 		return prepareConversation(r.prompt, r.messages, p, c.LLMAPIBase, e.Workspace, r.lookup.SessionID, r.imageCache)
 	}))
-	answer, err := r.sample(llmCtx, request, onDelta)
+	answer, err := r.sampleRoot(llmCtx, request, onDelta)
 	overflowFailure := ""
 	traceClosed := false
 	for recovery := 0; recovery < 3 && errors.Is(err, llm.ErrContextLengthExceeded) && r.workCtx.Err() == nil; recovery++ {
@@ -375,7 +375,7 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 			llmCtx = context.WithValue(llmCtx, modelMessagesKey{}, modelMessages(func(p serverapi.Provider, c serverapi.Credential) ([]any, error) {
 				return prepareConversation(r.prompt, r.messages, p, c.LLMAPIBase, e.Workspace, r.lookup.SessionID, r.imageCache)
 			}))
-			answer, err = r.sample(llmCtx, request, onDelta)
+			answer, err = r.sampleRoot(llmCtx, request, onDelta)
 			if errors.Is(err, llm.ErrContextLengthExceeded) {
 				overflowFailure = "当前模型暂时未能继续处理，请重试；已有对话仍保留"
 			}
@@ -434,4 +434,30 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 	}
 	finishLLM(map[string]any{"status": "ok", "content_len": len([]rune(answer.Content)), "tool_call_count": len(answer.ToolCalls)})
 	return answer, false, nil
+}
+
+// Automatic persistence succeeds at most once per run, including the handback
+// from a live model switch. Later growth, pending tools and disabled automatic
+// compaction retain FitRequest as a request-local fallback. Provider-reported
+// overflows still have their separate, bounded forced-retry path.
+func (r *runState) sampleRoot(ctx context.Context, request llm.Request, onDelta func(llm.DeltaEvent)) (llm.Message, error) {
+	allowed := !r.compactedThisRun && len(r.pendingTools) == 0 && r.spec.CompactionRatio > 0 && r.spec.CompactionRatio < 1
+	answer, err := r.sample(context.WithValue(ctx, persistentFitKey{}, allowed), request, onDelta)
+	if !errors.Is(err, errNeedsPersistentCompaction) {
+		return answer, err
+	}
+	tip, compactErr := r.compact(r.branchTip, "auto")
+	if compactErr == nil {
+		r.compactedThisRun = true
+		if err := r.rehydrateAfterCompaction(tip); err != nil {
+			return llm.Message{}, err
+		}
+	} else if r.workCtx.Err() != nil {
+		return llm.Message{}, r.workCtx.Err()
+	} else if !errors.Is(compactErr, compaction.ErrSkipped) && r.e.Logger != nil {
+		r.e.Logger.Warn("request budget compaction failed", "session_id", r.lookup.SessionID, "error_type", fmt.Sprintf("%T", compactErr))
+	}
+	// The model message builder reads rehydrated history; failure falls back to
+	// Fit without another automatic compaction attempt in this model call.
+	return r.sample(context.WithValue(ctx, persistentFitKey{}, false), request, onDelta)
 }

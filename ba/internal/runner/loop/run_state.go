@@ -149,12 +149,31 @@ func (r *runState) compactWithPolicy(tip, trigger string, idle bool) (string, er
 	if err != nil {
 		return "", err
 	}
+	build := r.compactionRequestBuilder(spec, credential)
 	if idle {
 		return compaction.RunIdle(r.workCtx, e.Workspace, r.lookup.SessionID, tip,
-			spec, credential, modelForContext(r.workCtx, e.Model), r.handle, e.Redis)
+			spec, credential, modelForContext(r.workCtx, e.Model), r.handle, e.Redis, build)
 	}
 	return compaction.Run(r.workCtx, e.Workspace, r.lookup.SessionID, tip,
-		trigger, spec, credential, modelForContext(r.workCtx, e.Model), r.handle, e.Redis)
+		trigger, spec, credential, modelForContext(r.workCtx, e.Model), r.handle, e.Redis, build)
+}
+
+func (r *runState) compactionRequestBuilder(spec serverapi.RunSpec, credential serverapi.Credential) compaction.RequestBuilder {
+	// Manual and idle maintenance can run before turn input initializes the cache.
+	if r.imageCache == nil {
+		r.imageCache = map[string]string{}
+	}
+	deprecated := deprecatedHistoryIDs(r.history.ActiveBranchEntries())
+	tools := decodeModelTools(spec.Tools)
+	prompt := r.prompt
+	if prompt == "" {
+		prompt = spec.SystemPrompt
+	}
+	return func(entries []sessions.Entry) (llm.Request, error) {
+		messages := repairToolSequences(entriesToMessages(sessions.FilterModelImages(entries), false, deprecated))
+		messages, err := prepareConversation(prompt, messages, spec.Provider, credential.LLMAPIBase, r.e.Workspace, r.lookup.SessionID, r.imageCache)
+		return spec.Provider.Request(llm.Request{Messages: messages, Tools: tools, ExtraBody: credential.LLMExtraBody}), err
+	}
 }
 
 func (r *runState) compactionConfig() (serverapi.RunSpec, serverapi.Credential, error) {
