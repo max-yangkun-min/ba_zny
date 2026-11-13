@@ -793,7 +793,11 @@ export class AgentSession {
           if (controller.signal.aborted) throw controller.signal.reason
           if (error instanceof AgentSessionError && (error.code === "access_denied" || error.code === "license_denied")) throw error
         }
-        if (response?.code === "access_denied" || response?.code === "license_denied") {
+        if (response?.code === "access_denied" || response?.code === "license_denied" || response?.code === "model_catalog_unavailable") {
+          if (response.code === "model_catalog_unavailable" && typeof response.message === "string") {
+            const message = response.message
+            this.update(state => ({ ...state, errorMessage: message }))
+          }
           throw new AgentSessionError(typeof response.message === "string" ? response.message : "提交暂时无法继续，请保留原请求。", response.code)
         }
         if (response?.status === "decision_required" && isRecord(response.replay_mismatch)) {
@@ -812,7 +816,13 @@ export class AgentSession {
         }
         const result = parseQueueAck(response, this.sessionId)
         if (result.snapshot && !this.disposed) this.update(state => withQueue(state, result.snapshot!))
-        if (response?.status === "conflict" || response?.status === "rejected") return { requestId, status: "rejected", message: result.message ?? undefined, ...(result.code ? { code: result.code } : {}) }
+        if (response?.status === "conflict" || response?.status === "rejected") {
+          const message = result.message ?? "输入未被接收"
+          // Admission failure belongs to this input, not the active execution.
+          // Shared chat hosts render errorMessage without marking that run failed.
+          this.update(state => ({ ...state, errorMessage: message }))
+          return { requestId, status: "rejected", message, ...(result.code ? { code: result.code } : {}) }
+        }
         const delivery = response?.delivery
         if (isRecord(delivery) && delivery.status === "accepted") return {
           requestId, status: "accepted", itemId: typeof delivery.item_id === "string" ? delivery.item_id : undefined,

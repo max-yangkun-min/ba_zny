@@ -50,10 +50,16 @@ export class Engine {
     const snapshot = this.store.snapshot(owner, conversationId);
     snapshot.messages = this.feishuBots.projectMessages(owner, snapshot.messages);
     const deliveries = new Map<string, { id: string; error: string }>();
+    type InputError = { id: string; conversation_id: string; message_id: string | null; status: string; error: string };
     const errorRows = conversationId
-      ? this.store.all<{ id: string; conversation_id: string; error: string }>("SELECT id,conversation_id,error FROM commands WHERE owner=? AND conversation_id=? AND status IN ('pending','sent') AND error IS NOT NULL ORDER BY rowid LIMIT 1", owner, conversationId)
-      : this.store.all<{ id: string; conversation_id: string; error: string }>("SELECT id,conversation_id,error FROM commands WHERE owner=? AND status IN ('pending','sent') AND error IS NOT NULL ORDER BY rowid", owner);
-    for (const row of errorRows) if (!deliveries.has(row.conversation_id)) deliveries.set(row.conversation_id, { id: row.id, error: row.error });
+      ? this.store.all<InputError>("SELECT id,conversation_id,json_extract(payload,'$.messageId') message_id,status,error FROM commands WHERE owner=? AND conversation_id=? AND status IN ('pending','sent','failed') AND error IS NOT NULL ORDER BY rowid", owner, conversationId)
+      : this.store.all<InputError>("SELECT id,conversation_id,json_extract(payload,'$.messageId') message_id,status,error FROM commands WHERE owner=? AND status IN ('pending','sent','failed') AND error IS NOT NULL ORDER BY rowid", owner);
+    const messageErrors = new Map<string, string>();
+    for (const row of errorRows) {
+      if (row.message_id) messageErrors.set(row.message_id, row.error);
+      if (row.status !== 'failed' && !deliveries.has(row.conversation_id)) deliveries.set(row.conversation_id, { id: row.id, error: row.error });
+    }
+    snapshot.messages = snapshot.messages.map(message => ({ ...message, ...(messageErrors.has(message.id) ? { deliveryError: messageErrors.get(message.id) } : {}) }));
     snapshot.conversations = snapshot.conversations.map(c => {
       const delivery = deliveries.get(c.id);
       return { ...c, activity: this.activities.get(c.id), configurationError: this.blade.configurationError(c.id), deliveryError: delivery?.error, deliveryCommandId: delivery?.id };

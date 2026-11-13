@@ -103,3 +103,47 @@ func TestPayloadKeepsScopesIsolated(t *testing.T) {
 		t.Fatalf("anonymous=%q alice=%q", anonymous, alice)
 	}
 }
+
+func TestFreshPayloadCoalescesColdReadersAndRefusesExpiredFailure(t *testing.T) {
+	store := testStore(t)
+	store.DB.SetMaxOpenConns(1)
+	var calls atomic.Int32
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var fail atomic.Bool
+	service := NewService(store, func(context.Context, Scope) (string, error) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		if fail.Load() {
+			return "", context.DeadlineExceeded
+		}
+		return `{"models":[{"id":"ready"}]}`, nil
+	})
+	start := make(chan struct{})
+	results := make(chan error, 12)
+	for i := 0; i < 12; i++ {
+		go func() {
+			<-start
+			_, err := service.FreshPayload(context.Background(), "same", Scope{Key: "user"})
+			results <- err
+		}()
+	}
+	close(start)
+	<-entered
+	close(release)
+	for i := 0; i < 12; i++ {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("cold reads probed %d times", calls.Load())
+	}
+	store.now = func() time.Time { return time.Now().Add(time.Minute) }
+	fail.Store(true)
+	if _, err := service.FreshPayload(context.Background(), "same", Scope{Key: "user"}); err == nil {
+		t.Fatal("expired snapshot authorized after refresh failure")
+	}
+}

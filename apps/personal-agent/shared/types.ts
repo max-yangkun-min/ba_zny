@@ -39,6 +39,7 @@ export interface UserMessage {
   createdAt: string;
   replyTo: string | null;
   delivery: DeliveryStatus;
+  deliveryError?: string;
 }
 export interface Task {
   requesterConversationId?: string | null;

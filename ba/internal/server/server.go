@@ -1527,6 +1527,7 @@ func Run(args []string) error {
 		store:        chatqueue.Store{DB: database, Postgres: driver == sessions.PostgreSQL, OnPrepared: confirmPreparedOrigin(pluginDispatcher.Actions)},
 		access:       runnerStreamAccess(sessionReader), broadcast: socketGateway.EmitRoom, workspace: configuration.Workspace,
 		control: control, reconcile: runnerConsumer.Consume, license: socketBusinessLicense,
+		validateModel: runtimeConfigHandler.inputModelValidator(sessionReader),
 		controlHistory: func(ctx context.Context, sid string, history sessions.History) (runnerControlState, error) {
 			return readRunnerControlState(ctx, configuration.Workspace, func(context.Context, string) (sessions.History, error) { return history, nil }, database, driver == sessions.PostgreSQL, runnerStateRequest{SessionID: sid})
 		},

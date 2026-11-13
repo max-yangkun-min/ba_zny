@@ -136,15 +136,20 @@ func (s *Service) logf(format string, args ...any) {
 // next request retries instead of pinning a broken result for a full window.
 func (s *Service) refresh(ctx context.Context, key string, scope Scope) (string, error) {
 	value, err, _ := s.group.Do(key, func() (any, error) {
+		// Another caller may have refreshed between our initial read and
+		// entering singleflight. Reuse that result instead of probing twice.
+		if entry, readErr := s.Store.Load(ctx, key); readErr == nil && s.Store.Fresh(entry) {
+			return entry.Payload, nil
+		}
 		payload, callErr := s.Upstream(ctx, scope)
 		if callErr != nil {
-			s.logf("model catalog refresh failed: key=%s err=%v", key, callErr)
+			s.logf("model catalog refresh failed: err=%v", callErr)
 			return "", callErr
 		}
 		if saveErr := s.Store.Save(ctx, key, payload); saveErr != nil {
 			// Serving a fresh payload without caching it is still correct; the
 			// next request simply refreshes again.
-			s.logf("model catalog refresh not stored: key=%s err=%v", key, saveErr)
+			s.logf("model catalog refresh not stored: err=%v", saveErr)
 		}
 		return payload, nil
 	})
@@ -181,16 +186,31 @@ func (s *Service) schedule(key string, scope Scope) {
 //   - stale entry: serve it, refresh in the background
 //   - no entry: ask Python inline, because a first-time read has nothing to serve
 func (s *Service) Payload(ctx context.Context, key string, scope Scope) (string, error) {
+	return s.payload(ctx, key, scope, true)
+}
+
+// FreshPayload is used before accepting an input. An expired UI snapshot may
+// still be displayed while refreshing, but cannot authorize a new model choice.
+func (s *Service) FreshPayload(ctx context.Context, key string, scope Scope) (string, error) {
+	return s.payload(ctx, key, scope, false)
+}
+
+func (s *Service) payload(ctx context.Context, key string, scope Scope, allowStale bool) (string, error) {
 	entry, err := s.Store.Load(ctx, key)
 	if err != nil {
-		s.logf("model catalog cache read failed: key=%s err=%v", key, err)
+		s.logf("model catalog cache read failed: err=%v", err)
+		if !allowStale {
+			return "", err
+		}
 	}
 	if entry != nil {
 		if s.Store.Fresh(entry) {
 			return entry.Payload, nil
 		}
-		s.schedule(key, scope)
-		return entry.Payload, nil
+		if allowStale {
+			s.schedule(key, scope)
+			return entry.Payload, nil
+		}
 	}
 	return s.refresh(ctx, key, scope)
 }

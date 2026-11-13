@@ -180,6 +180,9 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 				requestID = rid
 			}
 			request := &requestID
+			if rejection, err := c.business.checkNewInputModel(ctx, id, sid, requestID, explicitInputModel(payload)); err != nil || rejection != nil {
+				return rejection, err
+			}
 			queued, err := c.business.enqueueWithMeta(ctx, sid, text, request, nil, inputMeta)
 			if err != nil {
 				return nil, err
@@ -205,6 +208,9 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 	}
 	if busy || snapshot.Paused && state.Status != "waiting_for_input" {
 		if text, ok := queueableChatInput(payload); ok {
+			if rejection, err := c.business.checkNewInputModel(ctx, id, sid, pending.request, explicitInputModel(payload)); err != nil || rejection != nil {
+				return rejection, err
+			}
 			var request *string
 			if pending.request != "" {
 				request = &pending.request
@@ -335,6 +341,12 @@ func extractPayloadInputMeta(payload map[string]json.RawMessage) chatqueue.Input
 }
 
 func boolValue(value *bool) bool { return value != nil && *value }
+
+func explicitInputModel(payload map[string]json.RawMessage) *string {
+	var model *string
+	_ = json.Unmarshal(payload["model"], &model)
+	return model
+}
 
 func queueableChatInput(payload map[string]json.RawMessage) (string, bool) {
 	var enabled bool

@@ -707,7 +707,7 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
                 {message.content && <div className="markdown"><Markdown>{message.content}</Markdown></div>}
               </div>{actions}</article>}
               {documents.map(file => <article className={`message message-file ${message.role}`} key={file.id}><button className="attachment" onClick={() => openArtifact(file)}><div className="file-badge">{file.name.split('.').pop()?.slice(0, 5).toUpperCase() || 'FILE'}</div><div><strong title={file.name}>{file.name}</strong><small>{formatSize(file.size)} · 点击预览</small></div><ArrowUpRight size={17} /></button>{actions}</article>)}
-              {message.role === 'user' && <div className="delivery-status" role="status">{message.delivery !== 'sent' && <>{message.delivery !== 'failed' && <LoaderCircle className="spin" size={11} />}{message.delivery === 'pending' ? '发送中' : '发送未完成'}</>}</div>}
+              {message.role === 'user' && <div className="delivery-status" role="status">{message.delivery !== 'sent' && <>{message.delivery !== 'failed' && <LoaderCircle className="spin" size={11} />}{message.deliveryError ?? (message.delivery === 'pending' ? '发送中' : '发送未完成')}</>}</div>}
             </div>;
           })}
           {showThinking && <div className="thinking-indicator" role="status" aria-label="助手正在处理当前消息"><WorkingDots /></div>}

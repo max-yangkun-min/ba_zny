@@ -94,20 +94,19 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
       const taskText = typeof message === "string" ? message : Array.isArray(message) ? message.map((part) => "text" in part ? part.text : "").join(" ") : ""
       await nameTaskGroup(taskText)
       const session = await client.hub.connect(preparedSessionId)
-      let accepted: boolean
       try {
-        accepted = (await session.send(message, {
+        const receipt = await session.send(message, {
           ...options,
           model: options.model || undefined,
           mode: "executing",
           releaseNativeWait: true,
           receivedAt: capturedTime.receivedAt,
           timeZone: capturedTime.timeZone,
-        })).status === "accepted"
+        })
+        if (receipt.status !== "accepted") throw new Error(receipt.message ?? "发送失败，请稍后重试")
       } finally {
         session.dispose()
       }
-      if (!accepted) throw new Error("发送失败，请稍后重试")
       setSessionId(preparedSessionId)
       await refreshShellState()
       setNotice("已连接当前网页")

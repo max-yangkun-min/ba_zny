@@ -29,6 +29,7 @@ type queueBusiness struct {
 	broadcast      func(context.Context, string, string, any) error
 	workspace      string
 	license        func(context.Context, socketiogateway.Identity) error
+	validateModel  func(context.Context, socketiogateway.Identity, string, *string) error
 	notify         func(context.Context, string) error
 	control        func(context.Context, string) (runnerControlState, error)
 	controlHistory func(context.Context, string, sessions.History) (runnerControlState, error)
@@ -165,6 +166,7 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 					}
 				}
 			}
+			needsLiveModel := true
 			if event == "chat:append" && q.replay != nil {
 				// A lost ACK must recover the immutable accepted intent, even if
 				// playback has advanced or the current page has since changed.
@@ -197,12 +199,22 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 					if preview.Mismatch != nil {
 						return map[string]any{"status": "decision_required", "client_request_id": p.RequestID, "replay_mismatch": preview.Mismatch}, nil
 					}
+					// Recorded playback never prepares or calls a live model.
+					needsLiveModel = !preview.Replay
 					if !preview.Replay && options.ReplayDecision == nil {
 						p.Resolution = "continue_replay"
 					}
 					if len(preview.State) > 0 && string(preview.State) != "null" && q.broadcast != nil {
 						_ = q.broadcast(ctx, "session:updated", p.SessionID, map[string]any{"session_id": p.SessionID, "replay_state": preview.State})
 					}
+				}
+			}
+
+			if event == "chat:append" && needsLiveModel {
+				var options sendQueueOptions
+				_ = json.Unmarshal(p.Options, &options)
+				if rejection, err := q.checkNewInputModel(ctx, identity, p.SessionID, p.RequestID, options.Model); err != nil || rejection != nil {
+					return rejection, err
 				}
 			}
 

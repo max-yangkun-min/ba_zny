@@ -1,0 +1,52 @@
+# 服务端入队前模型校验方案（2026-11-13）
+
+根因链：PA向config.baUrl的/api/config/models读取当前用户目录，保存目录model.id；initialize遇saved直接返回，sendOptions取该保存值；Engine把选项冻结进prepared并落SQLite；SDK仅原样传model；Go chat:append目前只做结构、鉴权与license检查，先持久接收并返回accepted。异步prepare才调用Python用户模型目录校验，故后置422，旧版又隐藏具体原因。accepted目前只表示可靠接收，不表示模型校验成功。新要求把“新输入实际模型当时可用”提升为入队条件。
+
+## 实现归属
+
+Go现有modelcatalog.Service提供入队使用的fresh目录读取：命中未过期缓存直接使用，无Python调用；首次/过期/平台配置变更时复用singleflight刷新一次。UI继续原stale-while-revalidate行为。cache key复用现有“用户scope + 平台模型配置”散列，并把当前credential纳入scope摘要、实际身份传入目录来源，严格不混用户、匿名身份和平台配置；平台配置变化立即换key。模型精确ID必须在models且不在unavailableModelIds。不扫描wire名、不跨Provider猜测；default provider合法裸ID仍按目录精确匹配。冷缓存/过期需调用已有Python目录来源，不能凭空获得当前上游状态；无额外目录重复读取，asyncio.to_thread路径不变。
+
+queueBusiness共享领域入口在鉴权/license之后、任何入队持久化之前调用同一校验器；保留回放复用现有单次replay-preview结果，明确继续播放记录时不依赖实时模型，mismatch仍返回decision_required；转入自主执行或未明确确认回放时照常检查，preview失败不得当回放放行。普通自主执行不增加Python请求。已有accepted request先查receipt，跳过新模型校验，仍进入现有存储不可变intent冲突判断。新request非法模型返回status=rejected、code=model_unavailable、具体message；没有queue item/receipt。SDK已有rejected语义停止重发；PA结算原command为failed。目录读取故障与确定模型不存在分开，故障不产生新队列记录，不宣称模型不存在。
+
+## 入口与消费方
+
+- Socket.IO及应用复用通道的socket/event均经Gateway.dispatch→同一chat:append handler，无另外的HTTP入队入口；创建会话HTTP模型校验已在Python保留。检查SDK Headless/Python SDK旧chat:send：Go busy/paused的纯文本入队路径需用同一新输入模型校验器，idle prepare已校验，不再重复读目录。保留Python capability fallback已有的to_thread模型校验。
+- 显式模型未提供时读取现有会话绑定，未绑定才用目录default，同样校验实际模型，不绕过模型检查；执行准备仍再次检查，覆盖入队后目录变化。
+- SDK/Web/扩展/嵌入宿主沿已有rejected receipt返回具体错误，无新增版本协议。PA目前failed消息仅显示“发送未完成”，需给该消息带具体失败原因，实时snapshot与刷新后同源，不能只保留在Debug/活动中。
+
+## 幂等与边界
+
+已有receipt恢复优先于当下模型可用性；保持原请求内容/显式options对比，不能借校验替换模型或改冻结参数。即使目录在入队后变化，异步prepare继续拒绝并保留原队列身份/具体原因。本次不实现任意历史兼容、不更改现有业务消息、不引入新的状态机/环境变量。
+
+## 验证
+
+Go真实SQLite事件处理验证新非法模型无队列/receipt、当前目录可用精确ID可接受、用户scope隔离、配置改变失效、过期刷新失败不入队、cache热命中零上游、accepted重试在移除模型/目录失败后恢复、改变intent仍冲突；Go旧chat:send忙/暂停入口检查；SDK直接拒绝返回且不重复发送；PA终态消息具体原因实时/重开一致。保留准备时目录变化回归，覆I1/I2/I4/I5；工具/附件路由本身I3不改但真实闭环要执行。
+
+用户最新范围仅为修复分支实现、验证并经PR合入main，不再回移beta86、不再单独发包或部署。beta89已撤回且不可复用。真实链路验收使用已建立隔离助理，原业务消息不动。
+
+## 实现与限制
+
+服务商暂不可读取（unavailableProviderIds）即使带有旧模型快照，也返回可重试目录错误，不把旧快照当可用，不误报模型不存在。缓存读取失败同样不接受输入。省略model保持原省略参数，不把隐式默认写成显式选择，执行前仍按当前绑定校验。
+
+model_catalog_unavailable通过已有ACK的code/message返回，SDK以AgentSessionError结束本次等待，原request/intent不变；PA既有process失败持久化error、pending不终结，由已有三秒调度继续，未新增重试状态机。明确model_unavailable则为rejected，PA按原failed结算并在该消息显示具体原因；刷新重读同一commands.error。
+
+鉴权在缓存/回执恢复之前；token变更不复用旧scope目录。平台模型配置增删禁用/Provider变更修改同一llm.runtime_config，立即更换cache key。上游在同一凭据下静默改变权限或临时故障、没有本地通知的情况无法提前获知，仍有既有目录刷新窗口，执行准备再次检查。本次不承诺每条输入都向所有上游在线探活。
+
+真实PA/BA数据源按BA URL.host隔离；同host的http/https是既有有意共享。模型设置是该部署的共享配置，保存时取所有有效用户目录交集；initialize已有saved直接返回。没有证据证明问题发送客户端把218配置迁入241，不能从现部署容器的设置倒推历史发送方。
+
+## 本地验收记录
+
+Go共享入口/模型目录缓存回归、SDK队列回归、PA投递恢复回归通过。独立进程验证使用真实FastAPI目录准备、Go网关、专用Redis（AOF always）、SQLite与持锁历史、真实runner及PA应用RPC/工具持久发布；仅模型输出、模型目录外部边界与沙盒准备受控。验证无效模型无回执/无runner输入、临时目录故障保留pending及原request/冻结内容、重建Engine后具体错误仍可见、恢复目录只消费一次并发布、下一新输入继续完成。原始证据在本任务/tmp报告与日志。没有更新241正式服务，也未声称该机原业务请求恢复。
+
+消费检查：共享ChatPanel读取SDK既有errorMessage，SDK拒绝时仅更新该原因、不改变运行状态，也不触发执行级error事件（SolutionGeneratePage/SkillCreatorPage监听该事件会重置编辑差异）；扩展侧栏保留receipt.message，后台扩展已沿用具体message。PA逐消息从commands.error构造快照，重开同源。未逐宿主浏览器操作验收。
+
+
+## 匿名会话的模型身份
+
+会话访问和工具始终保留匿名capability。仅入队校验模型时，已完成会话鉴权且anonymous owner的sid等于目标sid，才能沿anonymous_sessions与sessions的owner绑定取得created_by；用创建者的实际模型凭据构造目录scope，不把匿名capability作为Provider凭据。
+
+执行端权威为server/model_request.py的user_model_profile与server/api_keys.py的ApiKeyStore.first_active_v3_plaintext：相同user_id、revoked_at为NULL、plaintext非NULL、key_prefix精确sk-blade-v3-，managed优先再created_at降序，无额外tie-breaker；模型没有expired字段/过期过滤。所选plaintext仍须以v3前缀开头，否则为空。Go模型专用查询逐条件对齐该既有规则，避免普通入队新增Python RPC；不新增通用凭据API，不改变工具身份或其它权限。deps.get_user_model_pat也读取此存储，但可能优先其进程内同步缓存，Go不复制该本地缓存，和执行user_model_profile一样以共享存储为准。
+
+匿名新输入每次在目录缓存前重读注册关系和preferred active PAT，因此撤销/轮换立即改变模型scope，无法命中此前凭据的目录；无PAT不退回anonymous token，current_user目录失败保留可重试错误，fixed_key/none仍沿既有目录语义。creator标识与PAT仅进入现有内存scope和内部目录请求，响应、持久配置和日志不输出PAT或可识别摘要。原accepted receipt仍在鉴权后优先，避免因目录/凭据变化破坏已接受请求恢复。
+
+SQLite与生产PostgreSQL均验证模型身份、managed/时间顺序、撤销/旧v2/NULL/同优先级tie条件、热缓存前注册读取与普通身份不变；SQLite共享入队再验证匿名成功、撤销后新request无receipt/item、已接受request仍恢复。匿名真实供应商/浏览器分享会话本次未端到端操作，保留此限制。

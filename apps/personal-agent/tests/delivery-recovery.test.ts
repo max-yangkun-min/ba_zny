@@ -509,3 +509,24 @@ test('忙碌补跑只处理该会话，不向其它忙碌会话制造新唤醒',
   assert.equal(calls.get(s.main.id), 2); assert.equal(calls.get(other.id), 2);
   await s.engine.drain();
 });
+
+test('入队拒绝的具体原因随原消息持久展示，刷新后可用新请求继续', async t => {
+  const s = setup(t);
+  const messageId = crypto.randomUUID();
+  const caller = createRouter(s.engine).createCaller({ owner: 'alice', engine: s.engine });
+  await caller.send({ requestId: messageId, content: '模型不可用的输入', attachments: [] });
+  s.controls({ accept: false });
+  await s.process();
+  const command = s.store.get<CommandRow>("SELECT * FROM commands WHERE json_extract(payload,'$.messageId')=?", messageId)!;
+  const message = () => s.engine.snapshot('alice').messages.find(message => message.id === messageId)!;
+  assert.equal(message().delivery, 'failed');
+  assert.equal(message().deliveryError, '输入明确被拒绝');
+  assert.equal(s.store.ledger.run(command.id)?.execution_id, null);
+  s.restart();
+  assert.equal(message().deliveryError, '输入明确被拒绝');
+  s.controls({ accept: true });
+  const next = s.input('user');
+  await s.process();
+  assert.equal(s.store.ledger.run(next)?.status, 'completed');
+  assert.equal(s.sent.filter(request => request.requestId === command.id).length, 1, '拒绝后不能把旧请求伪装成成功或重复发送');
+});

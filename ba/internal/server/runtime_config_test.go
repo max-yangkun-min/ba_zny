@@ -11,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/modelcatalog"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/userprefs"
+	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
 
 	_ "modernc.org/sqlite"
 )
@@ -328,5 +330,67 @@ func TestModelsHandlerDoesNotRetryUpstreamOnColdFailure(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("cold failure must call Python once, got %d", calls)
+	}
+}
+
+func TestModelAdmissionUsesCurrentUserAndConfiguration(t *testing.T) {
+	ctx := context.Background()
+	prefs := newTestPrefs(t)
+	store := newCatalogStore(t)
+	calls := 0
+	payload := `{"default":"provider-a::flash","models":[{"id":"provider-a::flash"}]}`
+	service := modelcatalog.NewService(store, func(_ context.Context, scope modelcatalog.Scope) (string, error) {
+		calls++
+		if scope.UserID != "u1" || scope.Token == "" || scope.Header["X-User-ID"] != "u1" {
+			t.Fatalf("scope lost identity %+v", scope)
+		}
+		return payload, nil
+	})
+	h := NewRuntimeConfigHandler(prefs, service, nil)
+	db := sessionHandlerDB(t)
+	reader := sessions.NewReader(db, sessions.SQLite)
+	validate := h.inputModelValidator(reader)
+	identity := socketiogateway.Identity{UserID: "u1", Token: "first"}
+	// An unbound session uses the platform default, then a bound removed model
+	// must be rejected rather than silently falling back to that default.
+	if err := validate(ctx, identity, "owned", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE sessions SET model='removed' WHERE id='owned'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := validate(ctx, identity, "owned", nil); err == nil {
+		t.Fatal("removed session binding accepted")
+	}
+	blank := " "
+	if err := validate(ctx, identity, "owned", &blank); err == nil {
+		t.Fatal("blank override bypassed removed session binding")
+	}
+	explicit := "provider-a::flash"
+	if err := validate(ctx, identity, "owned", &explicit); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("hot admission reread Python: %d", calls)
+	}
+	// The UI and admission share the same credential/configuration key.
+	scope := modelScope(identity.UserID, identity.Token)
+	key, err := h.cacheKey(ctx, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Payload(ctx, key, scope); err != nil || calls != 1 {
+		t.Fatalf("UI missed same scope: calls=%d err=%v", calls, err)
+	}
+	identity.Token = "rotated"
+	if err := validate(ctx, identity, "owned", &explicit); err != nil || calls != 2 {
+		t.Fatalf("credential change reused catalogue: calls=%d err=%v", calls, err)
+	}
+	payload = `{"default":"other","models":[{"id":"other"}]}`
+	if err := prefs.SetPreference(ctx, platformUserID, preferenceRuntimeModelConfig, `{"providers":{"provider-a":{"models":[]}}}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := validate(ctx, identity, "owned", &explicit); err == nil || calls != 3 {
+		t.Fatalf("configuration change reused catalogue: calls=%d err=%v", calls, err)
 	}
 }

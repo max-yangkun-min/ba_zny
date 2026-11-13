@@ -263,8 +263,11 @@ func (h *RuntimeConfigHandler) ModelsHandler() http.Handler {
 			return
 		}
 		scope := h.scope(r)
-		key := h.cacheKey(r.Context(), scope)
-		payload, err := h.catalog.Payload(r.Context(), key, scope)
+		key, err := h.cacheKey(r.Context(), scope)
+		var payload string
+		if err == nil {
+			payload, err = h.catalog.Payload(r.Context(), key, scope)
+		}
 		if err != nil {
 			// Payload already asked Python for an uncached key, so retrying here
 			// would double the round trips on every request while it is down.
@@ -285,27 +288,49 @@ func (h *RuntimeConfigHandler) scope(r *http.Request) modelcatalog.Scope {
 	if h.auth == nil {
 		return modelcatalog.Scope{Key: "anonymous"}
 	}
-	userID, _, err := h.auth.UserIDWithCredential(r.Context(), r)
+	userID, credential, err := h.auth.UserIDWithCredential(r.Context(), r)
 	if err != nil || userID == "" {
 		return modelcatalog.Scope{Key: "anonymous"}
 	}
+	return modelScope(userID, credential.Token)
+}
+
+func modelScope(userID, token string) modelcatalog.Scope {
 	return modelcatalog.Scope{
-		Key:    "user:" + shortScopeHash(userID),
+		Key:    "user:" + shortScopeHash(userID+"\x00"+token),
 		UserID: userID,
+		Token:  token,
 		Header: map[string]string{"X-User-ID": userID},
 	}
+}
+
+func (h *RuntimeConfigHandler) validateInputModel(ctx context.Context, userID, token, model string, explicit bool) error {
+	scope := modelScope(userID, token)
+	key, err := h.cacheKey(ctx, scope)
+	if err != nil {
+		return err
+	}
+	payload, err := h.catalog.FreshPayload(ctx, key, scope)
+	if err != nil {
+		return err
+	}
+	return modelcatalog.ValidateSelection(payload, model, explicit)
 }
 
 // cacheKey mixes the caller's scope with the stored runtime model
 // configuration, so an administrator changing a provider invalidates the entry
 // immediately instead of waiting out the refresh window.
-func (h *RuntimeConfigHandler) cacheKey(ctx context.Context, scope modelcatalog.Scope) string {
+func (h *RuntimeConfigHandler) cacheKey(ctx context.Context, scope modelcatalog.Scope) (string, error) {
 	configuration := ""
-	if raw, ok, err := h.prefs.Preference(ctx, platformUserID, preferenceRuntimeModelConfig); err == nil && ok {
+	raw, ok, err := h.prefs.Preference(ctx, platformUserID, preferenceRuntimeModelConfig)
+	if err != nil {
+		return "", err
+	}
+	if ok {
 		configuration = raw
 	}
 	sum := sha256.Sum256([]byte(scope.Key + "\x00" + configuration))
-	return hex.EncodeToString(sum[:])[:32]
+	return hex.EncodeToString(sum[:])[:32], nil
 }
 
 func shortScopeHash(value string) string {

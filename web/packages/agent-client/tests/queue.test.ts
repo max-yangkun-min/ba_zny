@@ -441,8 +441,16 @@ it("send retries lost ACKs inside SDK with the same frozen intent", async () => 
 it.each(["rejected", "conflict"])("send stops at an explicit BA %s", async status => {
   const emitWithAck = vi.fn(async () => ({ status, message: "Invalid intent", ...(status === "rejected" ? { code: "no_pending_question" } : {}) }))
   const session = new AgentSession("s1", makeRuntime({ emitWithAck }), "connected")
+  session._handleChatStart()
+  const onExecutionError = vi.fn()
+  session.on("error", onExecutionError)
+  const originalStatus = session.getState().status
   const request = savedInput("hello")
   expect(await session.send(request.content, { ...request.options, requestId: request.requestId })).toEqual({ status: "rejected", requestId: request.requestId, message: "Invalid intent", ...(status === "rejected" ? { code: "no_pending_question" } : {}) })
+  expect(session.getState().errorMessage).toBe("Invalid intent")
+  expect(session.getState().status).toBe(originalStatus)
+  expect(originalStatus).toBe("running")
+  expect(onExecutionError).not.toHaveBeenCalled()
   expect(emitWithAck).toHaveBeenCalledTimes(1)
 })
 
@@ -599,4 +607,15 @@ describe("single send replay decisions", () => {
     expect(submit).toHaveBeenCalledOnce()
     session.dispose()
   })
+})
+
+it("preserves the input and reports a retryable model catalogue error", async () => {
+  const emitWithAck = vi.fn().mockResolvedValueOnce({ status: "error", code: "model_catalog_unavailable", message: "暂时无法核验所选模型，原消息已保留，请重试" })
+    .mockResolvedValueOnce({ ...okAck(queueSnapshot(1)), delivery: { status: "accepted", item_id: "model-ready" } })
+  const session = new AgentSession("s1", makeRuntime({ emitWithAck }), "connected")
+  const request = { requestId: "same-model-request", model: "provider-a::flash" }
+  await expect(session.send("original", request)).rejects.toMatchObject({ code: "model_catalog_unavailable", message: "暂时无法核验所选模型，原消息已保留，请重试" })
+  expect(emitWithAck).toHaveBeenCalledTimes(1)
+  expect(await session.send("original", request)).toMatchObject({ status: "accepted", itemId: "model-ready" })
+  expect(emitWithAck.mock.calls[1]).toEqual(emitWithAck.mock.calls[0])
 })

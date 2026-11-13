@@ -22,8 +22,10 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/apprpc"
 	dbconfig "github.com/blade-hq/blade-agent/ba/internal/db"
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
+	"github.com/blade-hq/blade-agent/ba/internal/host/modelcatalog"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/host/userprefs"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
@@ -269,6 +271,41 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 		}, store: chatqueue.Store{DB: db, Postgres: pg}, workspace: workspace, access: runnerStreamAccess(sessions.NewReader(db, readDriver)), broadcast: gateway.EmitRoom, reconcile: c.Consume, control: func(ctx context.Context, sid string) (runnerControlState, error) {
 			return readRunnerControlState(ctx, workspace, readRoot, db, pg, runnerStateRequest{SessionID: sid})
 		}}
+
+		if paWaitFixture() && os.Getenv("BLADE_PA_LATENCY_FIXTURE") == "1" {
+			catalogueStore, err := modelcatalog.NewStore(ctx, db, pg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var offline atomic.Bool
+			upstream := modelsUpstream(query)
+			catalogue := modelcatalog.NewService(catalogueStore, func(ctx context.Context, scope modelcatalog.Scope) (string, error) {
+				if offline.Load() {
+					return "", context.DeadlineExceeded
+				}
+				return upstream(ctx, scope)
+			})
+			catalogue.Start()
+			defer catalogue.Close()
+			config := NewRuntimeConfigHandler(userprefs.NewStore(db, pg), catalogue, nil)
+			business.validateModel = config.inputModelValidator(sessions.NewReader(db, readDriver))
+			public.Handle("GET /api/config/models", config.ModelsHandler())
+			public.HandleFunc("POST /fixture/model-catalogue", func(w http.ResponseWriter, r *http.Request) {
+				var input struct {
+					Offline bool `json:"offline"`
+				}
+				if json.NewDecoder(r.Body).Decode(&input) != nil {
+					http.Error(w, "invalid fixture catalogue", 400)
+					return
+				}
+				offline.Store(input.Offline)
+				if _, err := db.ExecContext(r.Context(), "DELETE FROM model_catalog_cache"); err != nil {
+					http.Error(w, err.Error(), 500)
+					return
+				}
+				w.WriteHeader(204)
+			})
+		}
 		if os.Getenv("BLADE_PA_LATENCY_FIXTURE") == "1" {
 			business.notify = func(ctx context.Context, sid string) error {
 				return queue.Client.Publish(ctx, "runner:queue-pending", sid).Err()
