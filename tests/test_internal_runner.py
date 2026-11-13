@@ -27,7 +27,6 @@ from blade_agent.host.sessions import SessionIndex, SessionManager
 from blade_agent.host.sessions.history import JsonlHistoryStore
 from blade_agent.host.tool_host.workspace import WorkspaceToolProvider
 from blade_agent.core.runtime.types import ToolSpec
-from blade_agent.host.prompting.builtin.runtime import available_web_tools, build_web_capabilities
 
 
 @pytest.mark.usefixtures("offline_model_metadata")
@@ -454,7 +453,6 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
     assert seen["active_skill_id"] == "ledger"
     assert {item.name for item in seen["tools"]} == {"builtin:WebSearch", "builtin:WebFetch"}
     assert set(result["tool_names"].values()) == {"builtin:WebSearch", "builtin:WebFetch"}
-    assert "联网检索：可用。" in build_web_capabilities(available_web_tools(seen["tools"]))
     assert result["context_loop_name"] == "agent:one"
     assert len(result["context_atoms"]) == 1
     assert result["context_atoms"][0]["status"] == "present"

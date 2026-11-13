@@ -213,12 +213,16 @@ func applyEntryMessageTimestamp(entry sessions.Entry, rawMessage, message map[st
 }
 
 func entryModelMessage(entry sessions.Entry) (map[string]any, bool) {
+	if sessions.IsRetiredModelContext(entry) {
+		return nil, false
+	}
 	var rawMessage map[string]any
 	if json.Unmarshal(entry.Message, &rawMessage) != nil || rawMessage == nil {
 		return nil, false
 	}
 	message := modelMessage(rawMessage)
 	if entry.Kind == "context" {
+		message["content"] = sessions.ModelContextContent(entry, message["content"])
 		message["_context"] = true
 	}
 	if entry.ID != "" {

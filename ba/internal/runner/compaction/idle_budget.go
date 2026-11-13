@@ -52,6 +52,9 @@ func prepareHistoryBudget(writer Writer, branchTip string, spec serverapi.RunSpe
 	visible := sessions.ReplaceContextSnapshots(sessions.FoldCompactionEntries(planned))
 	conversation := make([]item, 0)
 	for _, entry := range visible {
+		if sessions.IsRetiredModelContext(entry) {
+			continue
+		}
 		if entry.LoopName != "" && entry.LoopName != "root" {
 			continue
 		}
@@ -100,6 +103,7 @@ func prepareHistoryBudget(writer Writer, branchTip string, spec serverapi.RunSpe
 			continue
 		}
 		message = sessions.RuntimeMessage(message)
+		message["content"] = sessions.ModelContextContent(entry, message["content"])
 		if replacement, ok := archivedReplacements[entry.ID]; ok {
 			message["content"] = replacement
 		}

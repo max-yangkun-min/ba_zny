@@ -310,17 +310,17 @@ async def test_stage5_moves_original_dynamic_text_into_contexts() -> None:
     )
     contexts = {item.name: item.result for item in assembly.contexts}
 
+    assert isinstance(contexts["date-info"], Absent)
+    assert isinstance(contexts["runtime-web-capabilities"], Absent)
     assert isinstance(contexts["skill-catalog"], Present)
     skill_content = contexts["skill-catalog"].value.content
     assert isinstance(skill_content, str)
     assert '<skill id="golden-skill"' in skill_content
     for name, marker in (
         ("platform-network-reach", "<network-reach>"),
-        ("runtime-web-capabilities", "<web-capabilities>"),
         ("runtime-working-directory", "<workspace-info>"),
         ("workspace-directory-tree", "# 工作区目录结构"),
         ("runtime-environment-variables", "<environment-variables>"),
-        ("date-info", "# currentDate"),
         ("user-profile", "Golden user profile."),
     ):
         assert isinstance(contexts[name], Present), name

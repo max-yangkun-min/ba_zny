@@ -225,22 +225,34 @@ async def test_one_change_publishes_only_its_own_atom(tmp_path: Path) -> None:
         item.name for item in first.contexts if isinstance(item.result, Present)
     ]
     assert {
-        "date-info",
-        "runtime-web-capabilities",
         "runtime-environment-variables",
         "runtime-working-directory",
         "skill-catalog",
         "workspace-directory-tree",
     } <= set(present_names)
 
+    # Existing sessions must persist removals, even though model replay already
+    # hides the two retired platform reminders.
+    retired_tip = None
+    for name, kind, key in (("date-info", "date-info", "today"),
+                            ("runtime-web-capabilities", "runtime-context", "web-capabilities")):
+        retired_tip = store.append({
+            "id": f"old:{name}", "kind": "context",
+            "source": {"kind": kind, "key": key, "form": "snapshot"},
+            "data": {"contribution_name": name, "action": "published", "full_content": "old reminder", "revision": "old"},
+            "message": {"role": "user", "content": "old reminder"},
+        }, branch_tip=retired_tip)
     initial = projector.project(
         session_id="session-1",
         context_builder=context_builder,
         expected=first.contexts,
-        branch_tip=None,
+        branch_tip=retired_tip,
     )
-    assert {item.reason for item in initial.projected if item.message} == {"initial"}
-    tip = _append_entries(store, initial.history_entries, None)
+    assert {item.name for item in initial.projected if item.action == "removed"} == {
+        "date-info", "runtime-web-capabilities",
+    }
+    assert {item.reason for item in initial.projected if item.action == "published"} == {"initial"}
+    tip = _append_entries(store, initial.history_entries, retired_tip)
 
     async def _publish_names(**overrides: Any) -> list[str]:
         assembly = await _assemble(builder, **{**baseline_kwargs, **overrides})
@@ -264,7 +276,7 @@ async def test_one_change_publishes_only_its_own_atom(tmp_path: Path) -> None:
     assert await _publish_names(available_env_keys=("DEMO_TOKEN", "EXTRA")) == [
         "runtime-environment-variables"
     ]
-    assert await _publish_names(today=date(2026, 8, 18)) == ["date-info"]
+    assert await _publish_names(today=date(2026, 8, 18)) == []
     assert await _publish_names(
         tools=[
             ToolSpec(
@@ -274,7 +286,7 @@ async def test_one_change_publishes_only_its_own_atom(tmp_path: Path) -> None:
                 parameters={},
             )
         ]
-    ) == ["runtime-web-capabilities"]
+    ) == []
 
 
 @pytest.mark.asyncio

@@ -523,8 +523,12 @@ func estimateCutBaselines(planned []sessions.Entry, startID, endID, compactionID
 	synthesized, _ := sessions.SynthesizeCompactionBaselines(planned, startIdx, endIdx, sessions.Entry{ID: "compact-" + compactionID}, suffixIdentities)
 	out := make([]item, 0, len(synthesized))
 	for _, entry := range synthesized {
+		if sessions.IsRetiredModelContext(entry) {
+			continue
+		}
 		var msg map[string]any
 		if json.Unmarshal(entry.Message, &msg) == nil {
+			msg["content"] = sessions.ModelContextContent(entry, msg["content"])
 			out = append(out, item{entry: entry, message: msg})
 		}
 	}

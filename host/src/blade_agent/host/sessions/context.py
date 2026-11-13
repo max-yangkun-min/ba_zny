@@ -685,6 +685,53 @@ class ContextBuilder:
         return start_entry_id, end_entry_id
 
     @classmethod
+    def _model_context_content(cls, entry: dict[str, Any], content: Any) -> Any:
+        """Render only known platform text; never rewrite persisted state or SDK JSON."""
+        source = entry.get("source")
+        if (entry.get("kind") != "context" or not isinstance(source, dict)
+                or source.get("kind") != "runtime-context" or not isinstance(content, str)
+                or content.startswith("<context_removed ")):
+            return content
+        if source.get("key") == "plugin_catalog":
+            data = entry.get("data") or {}
+            if data.get("action") == "removed":
+                return content
+            raw = data.get("full_content", content)
+            intro = "Available plugin and session MCP sources and discovered tool names (use plugin_inspect for schemas before plugin_run):\n"
+            if not isinstance(raw, str) or intro not in raw:
+                return content
+            raw = raw.split(intro, 1)[1].strip().removesuffix("\n</context_snapshot>")
+            try:
+                sources = json.loads(raw)
+            except ValueError:
+                return content
+            if not isinstance(sources, list) or any(
+                not isinstance(item, dict)
+                or any(item.get(key) is not None and not isinstance(item.get(key), str) for key in ("id", "description", "status"))
+                or item.get("tools") is not None and not isinstance(item.get("tools"), list)
+                or any(not isinstance(tool, str) for tool in (item.get("tools") or []))
+                for item in sources
+            ):
+                return content
+            lines = ["插件与会话工具来源："]
+            for item in sources:
+                line = "- " + (item.get("id") or "")
+                if item.get("status"):
+                    line += "（" + item["status"] + "）"
+                if item.get("description"):
+                    line += "：" + item["description"]
+                lines.append(line)
+                if item.get("tools"):
+                    lines.append("  工具：" + "、".join(item["tools"]))
+            return cls._format_baseline_snapshot(source, data.get("display"), "\n".join(lines))
+        if source.get("key") == "lazy_tool_catalog" and "工具说明版本" in content:
+            old = "工具说明版本变化时，历史中的说明可能已过时，使用前请重新 lazy_tool_search；版本尚未确认的来源也请先搜索。版本未变且说明仍在上下文中时可直接调用。"
+            new = "工具说明更新时目录会自动刷新，历史中的说明可能已过时；若参数或说明不匹配，请重新 lazy_tool_search 获取最新定义。"
+            return "\n".join(line.replace(old, new) for line in content.split("\n")
+                             if not line.lstrip(" +-*").startswith("工具说明版本："))
+        return content
+
+    @classmethod
     def _entries_to_messages(
         cls,
         entries: list[dict[str, Any]],
@@ -725,6 +772,13 @@ class ContextBuilder:
             key = replacement_keys.get(index)
             if key is not None and latest[key] != index:
                 continue
+            source = entry.get("source") or {}
+            if entry.get("kind") == "context" and isinstance(source, dict) and (
+                (source.get("kind"), source.get("key")) in {
+                    ("date-info", "today"), ("runtime-context", "web-capabilities")
+                }
+            ):
+                continue
             message = entry.get("message")
             if isinstance(message, dict):
                 copied = dict(message)
@@ -743,6 +797,7 @@ class ContextBuilder:
                 ):
                     continue
                 if entry.get("kind") == "context":
+                    copied["content"] = cls._model_context_content(entry, copied.get("content"))
                     copied["_context"] = True
                 entry_id = entry.get("id")
                 if isinstance(entry_id, str):

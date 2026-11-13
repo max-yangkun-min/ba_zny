@@ -2,17 +2,15 @@
 
 Every renderer here owns exactly one atomic source. Keeping them separate is
 the point: a change in the working directory must not make the model re-read
-the environment variables, the directory tree or today's date.
+the environment variables or the directory tree.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
-from datetime import date
 from html import escape
 from typing import Any
 
-from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.network_env import NetworkEnv, ServiceInfo
 from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
@@ -25,35 +23,6 @@ from blade_agent.host.prompting.types import (
     Present,
     Unavailable,
 )
-from blade_agent.host.tool_host.registry import llm_visible_tool_name
-
-_WEB_TOOL_NAMES = frozenset({"WebSearch", "WebFetch"})
-
-_DATE_REMINDER_TEMPLATE = """\
-<system-reminder>
-# currentDate
-Today's date is {date}.
-
-IMPORTANT: this context may or may not be relevant to your tasks. You should not respond to this context unless it is highly relevant to your task.
-</system-reminder>"""
-
-
-def available_web_tools(
-    tools: Sequence[ToolSpec | dict[str, Any]],
-) -> frozenset[str]:
-    """Return the web tools actually visible to the model this turn."""
-    found: set[str] = set()
-    for tool in tools:
-        if isinstance(tool, ToolSpec):
-            name = tool.name
-        else:
-            function = tool.get("function")
-            nested = function.get("name") if isinstance(function, dict) else None
-            name = str(tool.get("name") or nested or "")
-        visible = llm_visible_tool_name(name)
-        if visible in _WEB_TOOL_NAMES:
-            found.add(visible)
-    return frozenset(found)
 
 
 def build_network_reach(network_env: NetworkEnv) -> str:
@@ -72,39 +41,6 @@ def build_network_reach(network_env: NetworkEnv) -> str:
             "命令行里的 curl、下载依赖包等都会失败。"
         )
     lines.append("</network-reach>")
-    return "\n".join(lines)
-
-
-def build_web_capabilities(web_tools: Collection[str] = ()) -> str:
-    """Describe the platform-managed search and fetch tools visible this turn."""
-    has_search = "WebSearch" in web_tools
-    has_fetch = "WebFetch" in web_tools
-
-    lines = ["<web-capabilities>"]
-    if has_search or has_fetch:
-        usage = []
-        if has_search:
-            usage.append("用 WebSearch 搜索资料")
-        if has_fetch:
-            usage.append("用 WebFetch 读取具体网页的正文")
-        lines.append("联网检索：可用。" + "，".join(usage) + "。")
-        subject = "这两个工具" if len(usage) > 1 else "它"
-        lines.append(f"{subject}由平台单独接管，机器本身的直连限制不影响。")
-        if has_search:
-            lines.append("搜索结果自带正文片段，多数问题看片段就能回答，不必再逐个读网页。")
-            if not has_fetch:
-                lines.append("当前没有 WebFetch，读不了指定网页的完整正文。")
-        if has_fetch:
-            lines.append(
-                "WebFetch 默认可能返回近期缓存的版本，"
-                "需要确认是不是最新内容时把 fresh 设为 true。"
-            )
-            if not has_search:
-                lines.append("当前没有 WebSearch，只能读你已经知道地址的网页。")
-    else:
-        lines.append("联网检索：当前没有 WebSearch / WebFetch 工具。")
-        lines.append("查不到的信息不要凭印象编造，如实说明。")
-    lines.append("</web-capabilities>")
     return "\n".join(lines)
 
 
@@ -146,8 +82,6 @@ def build_env_keys_hint(env_keys: Sequence[str]) -> str:
     return "\n".join(lines)
 
 
-def build_date_reminder(today: date) -> str:
-    return _DATE_REMINDER_TEMPLATE.format(date=today.strftime("%Y-%m-%d"))
 
 
 def _context(
@@ -213,23 +147,11 @@ render_online_services = _atom(
     error_code="online-services-render-failed",
 )
 
-render_today = _atom(
-    lambda context: build_date_reminder(context.current_date),
-    kind="date-info",
-    form="snapshot",
-    key="today",
-    title="今天日期",
-    error_code="date-info-render-failed",
-)
+def render_retired_reminder(_context: AssembleContext) -> ContextResult:
+    # Keep the registry entries long enough to publish durable removals for
+    # existing sessions. Input/tool timestamps and tool availability remain.
+    return Absent()
 
-render_web_capabilities = _atom(
-    lambda context: build_web_capabilities(available_web_tools(context.tools)),
-    kind="runtime-context",
-    form="snapshot",
-    key="web-capabilities",
-    title="联网检索",
-    error_code="web-capabilities-render-failed",
-)
 
 def _environment_variables_result(env_keys: Sequence[str]) -> ContextResult:
     try:
@@ -334,12 +256,12 @@ async def load_group_workspace(context: ContextLoadContext) -> ContextResult:
 
 
 def register_prompt_sections(registry: PromptRegistry) -> None:
-    registry.context(name="date-info", order=140, render=render_today)
+    registry.context(name="date-info", order=140, render=render_retired_reminder)
     registry.context(name="chat-group-workspace", order=345, load=load_group_workspace, update_format="diff")
     registry.context(
         name="runtime-web-capabilities",
         order=320,
-        render=render_web_capabilities,
+        render=render_retired_reminder,
     )
     registry.context(
         name="runtime-environment-variables",

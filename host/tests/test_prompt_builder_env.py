@@ -96,35 +96,15 @@ def test_runtime_context_international() -> None:
     assert "不能直连互联网" not in prompt
 
 
-def test_runtime_context_keeps_direct_access_and_search_independent() -> None:
-    """直连能力和联网检索互不推导，任一段都不能替另一段下结论。
-
-    混着说已经出过两轮问题：离线时否定掉可用的检索工具，联网时否定掉可用的
-    命令行取数。
-    """
+def test_runtime_context_keeps_direct_access_without_web_reminders() -> None:
     offline_with_search = _build(web_tools=_ALL_WEB_TOOLS)
     assert "不能直连互联网" in offline_with_search
-    assert "联网检索：可用" in offline_with_search
+    assert "<web-capabilities>" not in offline_with_search
 
     online_without_search = _build(network_env=NetworkEnv.INTERNATIONAL)
     assert "全球互联网" in online_without_search
-    assert "没有 WebSearch / WebFetch 工具" in online_without_search
+    assert "<web-capabilities>" not in online_without_search
     assert "命令行" not in online_without_search
-
-
-def test_runtime_context_reports_each_web_tool_separately() -> None:
-    """两个工具各自可能被 Mode 白名单滤掉，不能坍缩成"有/没有"。"""
-    only_search = _build(web_tools=("search:WebSearch",))
-    assert "用 WebSearch 搜索资料" in only_search
-    assert "当前没有 WebFetch" in only_search
-    assert "用 WebFetch" not in only_search.replace("当前没有 WebFetch", "")
-
-    only_fetch = _build(web_tools=("webfetch:WebFetch",))
-    assert "用 WebFetch 读取具体网页的正文" in only_fetch
-    assert "当前没有 WebSearch" in only_fetch
-
-    both = _build(web_tools=_ALL_WEB_TOOLS)
-    assert "当前没有 Web" not in both
 
 
 def test_agents_md_absent_emits_no_tag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

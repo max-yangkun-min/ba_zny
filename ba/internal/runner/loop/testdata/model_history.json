@@ -1676,6 +1676,175 @@
           "_entry_id": "ans-midnight"
         }
       ]
+    },
+    {
+      "name": "known platform legacy text after compaction with suffix and removals",
+      "entries": [
+        {
+          "kind": "context",
+          "id": "legacy-plugin",
+          "loop_name": "root",
+          "source": {
+            "kind": "runtime-context",
+            "key": "plugin_catalog",
+            "form": "diff",
+            "version": "preserved-hash"
+          },
+          "data": {
+            "action": "published",
+            "full_content": "Available plugin and session MCP sources and discovered tool names (use plugin_inspect for schemas before plugin_run):\n[{\"tools\":[\"append_task\",\"delegate_task\",\"send_user_message\",\"stop_task\"],\"id\":\"session:personal-assistant\",\"description\":\"\",\"status\":\"可用\"}]",
+            "revision": "preserved-revision"
+          },
+          "message": {
+            "role": "user",
+            "content": "Available plugin and session MCP sources and discovered tool names (use plugin_inspect for schemas before plugin_run):\n[{\"tools\":[\"append_task\",\"delegate_task\",\"send_user_message\",\"stop_task\"],\"id\":\"session:personal-assistant\",\"description\":\"\",\"status\":\"可用\"}]"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "date",
+          "source": {
+            "kind": "date-info",
+            "key": "today"
+          },
+          "message": {
+            "role": "user",
+            "content": "<system-reminder>Today date</system-reminder>"
+          },
+          "data": {
+            "action": "published",
+            "full_content": "<system-reminder>Today date</system-reminder>",
+            "revision": "historical-revision"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "web",
+          "source": {
+            "kind": "runtime-context",
+            "key": "web-capabilities"
+          },
+          "message": {
+            "role": "user",
+            "content": "<web-capabilities>unavailable</web-capabilities>"
+          },
+          "data": {
+            "action": "published",
+            "full_content": "<web-capabilities>unavailable</web-capabilities>",
+            "revision": "historical-revision"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "cut",
+          "message": {
+            "role": "assistant",
+            "content": "done"
+          }
+        },
+        {
+          "kind": "compaction",
+          "id": "compact",
+          "data": {
+            "summary_range": {
+              "start_entry_id": "legacy-plugin",
+              "end_entry_id": "cut"
+            }
+          },
+          "message": {
+            "role": "user",
+            "content": "<compaction-summary>history</compaction-summary>"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "old-diff",
+          "source": {
+            "kind": "runtime-context",
+            "key": "lazy_tool_catalog"
+          },
+          "message": {
+            "role": "user",
+            "content": "old delta\n-工具说明版本：oldhash\n+工具说明版本：newhash\n+platform:media（可用）"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "sdk",
+          "source": {
+            "kind": "application-text",
+            "key": "custom"
+          },
+          "message": {
+            "role": "user",
+            "content": "{\"id\":\"keep\",\"version\":\"sha256:keep\"}"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "removed",
+          "source": {
+            "kind": "runtime-context",
+            "key": "plugin_catalog",
+            "form": "diff",
+            "version": "preserved-hash"
+          },
+          "data": {
+            "action": "removed",
+            "full_content": "Available plugin and session MCP sources and discovered tool names (use plugin_inspect for schemas before plugin_run):\n[{\"tools\":[\"append_task\",\"delegate_task\",\"send_user_message\",\"stop_task\"],\"id\":\"session:personal-assistant\",\"description\":\"\",\"status\":\"可用\"}]"
+          },
+          "message": {
+            "role": "user",
+            "content": "<context_removed key=\"runtime-context/plugin_catalog\" />"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "user",
+          "received_at": "2026-11-13T10:11:00Z",
+          "time_zone": "Asia/Shanghai",
+          "message": {
+            "role": "user",
+            "content": "continue"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "role": "user",
+          "content": "<compaction-summary>history</compaction-summary>",
+          "_entry_id": "compact"
+        },
+        {
+          "role": "user",
+          "content": "<context_snapshot key=\"runtime-context/plugin_catalog\">\n插件与会话工具来源：\n- session:personal-assistant（可用）\n  工具：append_task、delegate_task、send_user_message、stop_task\n</context_snapshot>",
+          "_context": true,
+          "_entry_id": "ctx:baseline:compact:runtime-context/plugin_catalog"
+        },
+        {
+          "role": "user",
+          "content": "old delta\n+platform:media（可用）",
+          "_context": true,
+          "_entry_id": "old-diff"
+        },
+        {
+          "role": "user",
+          "content": "{\"id\":\"keep\",\"version\":\"sha256:keep\"}",
+          "_context": true,
+          "_entry_id": "sdk"
+        },
+        {
+          "role": "user",
+          "content": "<context_removed key=\"runtime-context/plugin_catalog\" />",
+          "_context": true,
+          "_entry_id": "removed"
+        },
+        {
+          "role": "user",
+          "content": "[2026-11-13T18:11:00+08:00]\ncontinue",
+          "_entry_id": "user"
+        }
+      ]
     }
   ],
   "child": {

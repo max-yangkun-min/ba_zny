@@ -166,6 +166,9 @@ func entriesToMessages(entries []sessions.Entry, includeNonRoot bool, deprecated
 	entries = sessions.ReplaceContextSnapshots(entries)
 	result := make([]any, 0, len(entries))
 	for _, entry := range entries {
+		if sessions.IsRetiredModelContext(entry) {
+			continue
+		}
 		var rawMessage map[string]any
 		if json.Unmarshal(entry.Message, &rawMessage) == nil && rawMessage != nil {
 			message := sessions.RuntimeMessage(rawMessage)
@@ -173,6 +176,7 @@ func entriesToMessages(entries []sessions.Entry, includeNonRoot bool, deprecated
 				continue
 			}
 			if entry.Kind == "context" {
+				message["content"] = sessions.ModelContextContent(entry, message["content"])
 				message["_context"] = true
 			}
 			if entry.ID != "" {
