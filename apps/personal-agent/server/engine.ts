@@ -446,15 +446,17 @@ export class Engine {
       const activity = starting && state.connection === 'connected' && !state.queue.paused
         ? { phase: 'working' as const, description: '正在准备处理', animation: 'thinking' as const }
         : describeActivity(state);
-      const previous = this.activities.get(conversation.id);
+      // Reacquiring a released session must not invent an activity change.
+      const cached = this.activities.get(conversation.id);
+      const previous = cached ?? describeActivity({ status: status === 'running' ? 'running' : status === 'waiting_for_input' ? 'waiting_for_input' : 'completed', connection: 'connected', isStreaming: status === 'running', messages: [], queue: { ...state.queue, items: [], paused: false } });
       let changed = false;
-      if (!previous || previous.phase !== activity.phase || previous.description !== activity.description || previous.detail !== activity.detail || previous.animation !== activity.animation) {
-        this.activities.set(conversation.id, { ...activity, updatedAt: Date.now() });
-        if (conversation.task_id && previous && activity.detail && previous.detail !== activity.detail) {
+      if (previous.phase !== activity.phase || previous.description !== activity.description || previous.detail !== activity.detail || previous.animation !== activity.animation) {
+        if (conversation.task_id && cached && activity.detail && previous.detail !== activity.detail) {
           this.store.run("UPDATE tasks SET updated_at=? WHERE owner=? AND id=? AND status='running'", new Date().toISOString(), conversation.owner, conversation.task_id);
         }
         changed = true;
       }
+      if (!cached || changed) this.activities.set(conversation.id, { ...activity, updatedAt: Date.now() });
       const nextStatus = state.isStreaming ? 'running' : state.status ?? 'created';
       if (status !== nextStatus || error !== state.errorMessage) {
         this.store.run('UPDATE conversations SET status=?,error=? WHERE id=?', nextStatus, state.errorMessage, conversation.id);
@@ -485,7 +487,7 @@ export class Engine {
         preparation = state.preparationError;
         this.store.event(conversation.owner);
       }
-      const ended = (observedStatus === 'waiting_for_input' && state.status !== observedStatus) || (streaming && !state.isStreaming);
+      const ended = (state.status !== observedStatus && (observedStatus === 'waiting_for_input' || !state.isStreaming)) || (streaming && !state.isStreaming);
       observedStatus = state.status; streaming = state.isStreaming;
       if (ended) {
         clearTimeout(this.syncTimers.get(conversation.id)); this.syncTimers.delete(conversation.id);
@@ -495,7 +497,6 @@ export class Engine {
       this.syncTimers.set(conversation.id, setTimeout(() => {
         this.syncTimers.delete(conversation.id);
         flush();
-        if (conversation.task_id && !this.busy.has(conversation.id) && !session.getState().isStreaming) this.wake();
       }, 500));
     };
     const unsubscribe = session.subscribe(update);
@@ -546,10 +547,20 @@ export class Engine {
       if (!pending && payload.taskGeneration === generation) this.store.setTask(conversation.owner, task.id, status, status === 'failed' ? error : null);
     }));
     const state = session.getState();
-    if (state.status === 'waiting_for_input') this.store.setTask(conversation.owner, conversation.task_id, 'waiting');
-    // A send ACK can precede its first snapshot; keep the provider until the durable execution settles.
-    const unsettled = this.store.get("SELECT command_id FROM activity_runs WHERE conversation_id=? AND status IN ('pending','running','waiting_for_input') LIMIT 1", conversation.id);
-    if (release && !unsettled && !state.isStreaming && ['completed','failed','interrupted'].includes(state.status ?? '') && !state.queue.items.some(i => ['pending','claimed','delivering'].includes(i.status)) && !this.store.get("SELECT id FROM commands WHERE conversation_id=? AND status IN ('pending')", conversation.id)) this.releaseConversation(conversation, session);
+    const task = this.store.task(conversation.owner, conversation.task_id);
+    if (state.status === 'waiting_for_input' && task?.status !== 'waiting') this.store.setTask(conversation.owner, conversation.task_id, 'waiting');
+    // A send ACK can precede its first snapshot. Only settle the task after all
+    // owned executions and receipts, queued inputs and questions have settled.
+    const unsettled = this.store.get("SELECT command_id FROM activity_runs WHERE conversation_id=? AND (status IN ('pending','running','waiting_for_input','steered') OR reported=0) LIMIT 1", conversation.id);
+    const pending = this.store.get("SELECT id FROM commands WHERE conversation_id=? AND status='pending' LIMIT 1", conversation.id);
+    const question = this.store.get("SELECT message_id FROM ask_user_questions WHERE conversation_id=? AND status IN ('waiting','submitting') LIMIT 1", conversation.id);
+    const approval = this.store.get("SELECT p.id FROM action_approval_projection p JOIN activity_runs r ON r.owner=p.owner AND r.execution_id=p.execution_id WHERE r.conversation_id=? AND p.state IN ('pending','approved','executing') LIMIT 1", conversation.id);
+    const ended = !unsettled && !pending && !question && !approval && !state.isStreaming && ['completed','failed','interrupted'].includes(state.status ?? '') && !state.queue.items.some(i => ['pending','claimed','delivering'].includes(i.status));
+    if (ended && task && ['running','waiting'].includes(task.status)) {
+      const status = state.status === 'completed' ? 'succeeded' : state.status === 'interrupted' ? 'stopped' : 'failed';
+      this.store.setTask(conversation.owner, task.id, status, status === 'failed' ? state.errorMessage || this.store.conversation(conversation.id)?.error || '执行未能完成，请查看任务记录后重试' : null);
+    }
+    if (release && ended) this.releaseConversation(conversation, session);
   }
   private async captureStoppedRuns(conversation: ConversationRow, session: AgentSession) {
     const commands = this.store.all<CommandRow & { execution_id: string | null }>("SELECT c.*,r.execution_id FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE c.conversation_id=? AND r.status IN ('pending','running','waiting_for_input','steered') ORDER BY c.rowid", conversation.id);
