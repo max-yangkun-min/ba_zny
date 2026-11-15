@@ -837,9 +837,13 @@ chat.renderers = {
 
 `getMessage`、`getHistory`、`resolveNames`、`getChatInfo`、`listChatMembers`、`listChatBots` 与 `downloadResource` 都要求原始 `FeishuBotReferenceScope`。`getDocument` 用调用方明确提供的 owner 办公连接及其来源，机器人不能借用本人的文档授权。接口保留 SW 的 `FeishuBotOperationResult<T>`，消息查询的 `data` 是 `FeishuBotPlatformResult<FeishuBotMessagePage>`，其中包含原生 `FeishuBotRawMessage`；名字查询是 `FeishuBotNames`，群成员是 `FeishuBotMember`。请求类型分别为 `FeishuBotScopedRequest`、`FeishuBotMessageRequest`、`FeishuBotHistoryRequest`、`FeishuBotResourceRequest`，不提供任意 URL 或 operation 调用。
 
+`FeishuMarkdownOptions` 定义可选 `question: FeishuMessageQuestion`（持久问题 id 和选项 id/label）及 `card_callback_enabled`；回调默认关闭，只在核实当前应用回调配置后开启。`text` 直接传 Markdown，由 SW 共用转换。
+
 `sendMessage(id, FeishuBotSendRequest)` 和 `replyMessage(id, FeishuBotReplyRequest)` 要求固定 `idempotency_key`（最多 50 字节）。保存 `FeishuBotReceipt.operation_id`；`unknown` 表示结果未知，应使用 `getReceipt(id, {operation_id, reference_scope})` 查询，不能改编号再发送。文件发送先用 `uploadArtifact(id, blob, filename, requestId)` 暂存，再用 `uploadFile(id, FeishuBotUploadFileRequest)` 或 `uploadImage` 上传平台，最后 `createMessage(id, FeishuBotCreateMessageRequest)`。上传和创建均保留各自原 `request_id`，平台文件标识在回执的 `result.data` 中。
 
 `FeishuBotArtifact` 含临时产物的大小、摘要、来源与下载路径。`downloadArtifact(id, artifactId)` 返回鉴权后的 `Response`，BA 在返回字节前验证大小和 SHA256。路径只用于 BA 同源下载，不是可分享 URL，也不是沙盒内路径；宿主须将字节登记到自己的持久附件链路后供沙盒使用。
+
+`getMessage`、`getHistory` 和 `getForwardedMessages` 默认以机器人身份读取；明确指定办公连接及原 scope 时可传 `identity:"user"` 读取个人消息。`sendMessage` 支持 `user_id` 私聊指定的同应用 open_id。
 
 `getUserInfo` 返回当前机器人可见的 `FeishuBotUser`。`getForwardedMessages` 保留平台消息列表和 `upper_message_id`，由宿主转换库处理合并转发。`getDocumentMetadata` 使用明确指定的办公连接，按 `FeishuDocumentType` 查询 `FeishuDocumentMetadata`；机器人名称直接用连接的 `label`。`getReceipt` 的 `FeishuBotReceiptQuery` 允许三种原身份之一：`operation_id`、文本发送的 `idempotency_key`、文件上传/创建的 `request_id`。HTTP 断连后可用原 key 查回执，无需先取得 operation_id；查询不自动重发。
 
@@ -1105,11 +1109,11 @@ BA 默认提供内置定时任务。应用自行管理定时安排时，可在�
 
 ### 连接器说明书与使用规则
 
-`client.connectors.guide(name)` 读取当前可用连接器的说明书；传第二参数 `"first-connection"` 读取首次引导小节。可传第三参数 `{signal}` 取消读取。断开后不可读。
+`client.connectors.guide(name)` 读取当前可用连接器的说明书；飞书包内的结构化设置定义为 `ConnectorQuestionnaire`，位于响应的 `questionnaire` 中；可传第二参数 `{signal}` 取消读取。断开后不可读。
 
-`client.connectors.rules(name)` 返回 `ConnectorRules`，其中 `groups` 为 `ConnectorRuleGroup[]`；`ConnectorRuleValue` 为 `"allow" | "ask" | "off"`。使用 `client.connectors.updateRules(name, {send: "off"})` 按组部分更新，返回最新完整视图；恢复默认时提交该组的 `default`。设置按当前用户跨会话保存，不改变服务授权。
+`client.connectors.rules(name)` 返回 `ConnectorRules`，其中 `groups` 为 `ConnectorRuleGroup[]`；`ConnectorRuleValue` 为 `"allow" | "off"`。使用 `client.connectors.updateRules(name, {send: "off"})` 按组部分更新，返回最新完整视图；恢复默认时提交该组的 `default`。设置按当前用户跨会话保存，不改变服务授权。
 
-关闭后调用立即被拒绝，本轮搜索缓存允许保留，下一轮执行反映新设置。“问我”在工具描述中提示确认，并由服务端冻结为所有者确认卡；未经批准不调用提供方。未知组或无效值会拒绝整个更新。
+关闭后调用立即被拒绝，本轮搜索缓存允许保留，下一轮执行反映新设置。存量 `ask` 读取为启用，不回写；未保存的删除组默认关闭，其余组默认启用。未知组或无效值会拒绝整个更新。
 
 ### 连接器推送设置
 
@@ -1118,14 +1122,11 @@ BA 默认提供内置定时任务。应用自行管理定时安排时，可在�
 `client.connectors.setPushSettings(name, {group_digest: "1h"}, {expectedConnectionId})` 部分更新频率；飞书也可独立提交 `{ack_reaction:true}`，省略字段保持原值。`ack_reaction_available` 只读，表示机器人回应表情的能力，false仍可保存偏好。开关只适用于私聊机器人/群@机器人，由网关以机器人身份先回表情，不改用户授权或工具规则。凭据由BA保存，宿主通过BladeClient调用。
 
 
-### 外部动作确认与来源
+### 输入来源
 
-`client.approvals` 查询持久确认记录，并以卡片的 revision/digest 提交所有者决定。沙盒运行凭证不能批准或登记本人来源。`client.actionOrigins.bind` 是可信应用后端的一次性根快照登记与输入绑定接口：输入携带不可变 trigger ID 的扁平列表，可同时提供 `ActionOrigin` 快照，不含父链或历史。委派、回执和回答复用根 ID，私人读取影响记在根上，material 仅为触发消息的短摘录。`ActionPlace` 的名称仅供展示，匹配与执行始终使用连接、应用和原始 ID。
+沙盒运行凭证不能写入连接器能力开关和推送设置；可信应用后端应先核验本次持久输入确实来自所有者本人。飞书私聊本人身份以当前办公连接提供的 `owner_open_id` 与平台发送人相等为准，字段缺失时按外部输入处理。
 
-`ApprovalsResource` 提供上述审批操作；`ActionApproval` 是冻结确认快照，`ApprovalDecision` 是本人决定，`PreparedEmailAction` 是邮件预览与附件快照。
-
-“问我”始终要求确认；仅“放行”且可信原处、没有私人数据影响的回复可以免确认。批准不创建新权限，关闭操作仍不能执行。
-`client.approvals.list(sessionId)` 独立返回全部活跃确认记录和有限近期历史。持续跟踪卡片时，使用 `reconcileApprovals(client.approvals, watched, sessionId)` 补查历史窗口之外的原 ID：`watched` 只传仍需跟踪的记录，例如等待决定或执行的卡片、尚未发布结果回执的动作；结果持久保存后停止跟踪。该函数通过已有的精确查询读取最新 revision，保持当前会话范围，不保存跨账号的全局缓存。共享 `ActionApprovals` 已使用它，宿主无需另写补查循环。
+`client.actionOrigins.bind` 是可信应用后端的一次性根快照登记与输入绑定接口：输入携带不可变 trigger ID 的扁平列表，可同时提供 `ActionOrigin` 快照，不含父链或历史。委派、回执和回答保留来源，material 仅为触发消息的短摘录。`ActionPlace` 的名称仅供展示。沙盒运行凭证不能登记本人来源。
 
 ### 百变包与界面清单
 

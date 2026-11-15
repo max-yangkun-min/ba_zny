@@ -208,31 +208,3 @@ func TestFallbackEmailRejectedAndSafetyDeadline(t *testing.T) {
 		t.Fatal("disabled email submitted", e)
 	}
 }
-
-func TestFallbackEmailNativeReceiptKeepsMessageWithoutProviderSecrets(t *testing.T) {
-	s, st := emailFixture(t)
-	ctx := context.Background()
-	key := "private-provider-key"
-	if _, err := s.Configure(ctx, true, &key); err != nil {
-		t.Fatal(err)
-	}
-	in := EmailInput{RequestID: "native", To: []string{"a@example.com"}, Subject: "主题", Body: "正文"}
-	message, err := s.Prepare(ctx, "alice", in, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.SendFrozen(ctx, "alice", in, "digest", message); err != nil {
-		t.Fatal(err)
-	}
-	r, err := s.row(ctx, "alice", "native")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := s.payload("alice", "native", r)
-	if err != nil || p.APIKey != "" || p.Key != "" || p.Message["from"] != message["from"] {
-		t.Fatal("native receipt must retain its message without provider secrets", err)
-	}
-	if _, err = s.SendFrozen(ctx, "alice", in, "digest", message); err != nil || st.callCount() != 1 {
-		t.Fatal("native receipt retried provider send", err, st.callCount())
-	}
-}

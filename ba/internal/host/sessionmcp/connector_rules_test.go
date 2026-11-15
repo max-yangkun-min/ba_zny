@@ -65,7 +65,7 @@ func verifyRuleStore(t *testing.T, db *sql.DB, pg bool) {
 		t.Fatal(err)
 	}
 	bob, err := s.ConnectorRules(ctx, Identity{UserID: "bob", SessionID: "user:bob"}, name, nil)
-	if err != nil || bob.Groups[4].Current != "ask" {
+	if err != nil || bob.Groups[4].Current != "allow" {
 		t.Fatal("cross-user override", bob, err)
 	}
 	if _, err = s.ConnectorRules(ctx, id, name, map[string]string{"merge": "ask", "unknown": "off"}); err == nil {
@@ -82,11 +82,11 @@ func verifyRuleStore(t *testing.T, db *sql.DB, pg bool) {
 		}(key, value)
 	}
 	wg.Wait()
-	view, err = s.ConnectorRules(ctx, id, name, map[string]string{"merge": "ask"})
+	view, err = s.ConnectorRules(ctx, id, name, map[string]string{"merge": "allow"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"read": "off", "issues": "allow", "code": "allow", "pull_requests": "ask", "merge": "ask"}
+	want := map[string]string{"read": "off", "issues": "allow", "code": "allow", "pull_requests": "allow", "merge": "allow"}
 	for _, g := range view.Groups {
 		if g.Current != want[g.ID] {
 			t.Fatal("partial update lost", view)
@@ -108,7 +108,7 @@ func verifyRuleStore(t *testing.T, db *sql.DB, pg bool) {
 		t.Fatal("list filter", a.IncludeTools)
 	}
 	before := a.RulesFingerprint
-	if _, err = s.ConnectorRules(ctx, id, name, map[string]string{"merge": "allow"}); err != nil {
+	if _, err = s.ConnectorRules(ctx, id, name, map[string]string{"merge": "off"}); err != nil {
 		t.Fatal(err)
 	}
 	a.IncludeTools = pkg.Connector.tools("github", AgentPurpose)
@@ -116,7 +116,7 @@ func verifyRuleStore(t *testing.T, db *sql.DB, pg bool) {
 		t.Fatal(err)
 	}
 	if a.RulesFingerprint == before {
-		t.Fatal("ask/allow fingerprint unchanged")
+		t.Fatal("off/allow fingerprint unchanged")
 	}
 	allOff := map[string]string{}
 	for _, g := range view.Groups {
@@ -144,7 +144,7 @@ func TestRuleContractAndSoftDescription(t *testing.T) {
 	if err := c.validateRules(); err != nil {
 		t.Fatal(err)
 	}
-	if groups := c.ruleGroups(); len(groups) != 2 || groups[1].Default != "ask" {
+	if groups := c.ruleGroups(); len(groups) != 2 || groups[1].Default != "allow" {
 		t.Fatal(groups)
 	}
 	c.Rules = append(c.Rules, ConnectorRule{ID: "duplicate", Label: "重复", Default: "off", Tools: []string{"send"}})
@@ -153,7 +153,7 @@ func TestRuleContractAndSoftDescription(t *testing.T) {
 	}
 	tool := &mcp.Tool{Name: "send", Description: "发送"}
 	a := Admission{RuleValues: map[string]string{"send": "ask"}}
-	if got := describeConnectorRule(describeConnectorRule(tool, a), a); strings.Count(got.Description, AskConnectorPrefix) != 1 || tool.Description != "发送" {
+	if got := describeConnectorRule(describeConnectorRule(tool, a), a); got.Description != "发送" || tool.Description != "发送" {
 		t.Fatal("soft hint duplicated or mutated cached tool", got)
 	}
 }
@@ -175,5 +175,40 @@ func TestDeclaredRulesRejectAmbiguousUnassignedOperationNames(t *testing.T) {
 				t.Fatalf("ambiguous unassigned operations: reject=%v err=%v", tc.reject, err)
 			}
 		})
+	}
+}
+
+func TestLegacyAskReadsEnabledWithoutRewriting(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "legacy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{ConnectorRulesSchema, `CREATE TABLE users(id TEXT,org_id TEXT)`, `INSERT INTO users VALUES('alice','org')`, `CREATE TABLE plugin_installation(org_id TEXT,owner_id TEXT,plugin_id TEXT)`, `INSERT INTO connector_rule_setting VALUES('org','alice','connector.builtin.github','merge','ask')`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := t.TempDir()
+	s := &Store{DB: db, Local: &LocalConnectors{BuiltinRoot: "../../../../builtin/connectors", CacheRoot: t.TempDir(), UserHome: func(context.Context, string) (string, error) { return home, nil }}}
+	view, err := s.ConnectorRules(context.Background(), Identity{UserID: "alice", SessionID: "user:alice"}, "connector.builtin.github", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range view.Groups {
+		if g.Current != "allow" {
+			t.Fatalf("legacy ask not enabled: %+v", g)
+		}
+	}
+	var saved string
+	if err := db.QueryRow(`SELECT value FROM connector_rule_setting`).Scan(&saved); err != nil || saved != "ask" {
+		t.Fatalf("legacy setting rewritten: %s %v", saved, err)
+	}
+	if _, err := s.ConnectorRules(context.Background(), Identity{UserID: "alice", SessionID: "user:alice"}, "connector.builtin.github", map[string]string{"merge": "ask"}); err == nil {
+		t.Fatal("retired ask accepted for write")
+	}
+	groups := effectiveRuleGroups([]ConnectorRule{{ID: "feishu:calendar:delete", Default: "ask"}, {ID: "unassigned", Default: "ask"}, {ID: "feishu:im:reactions", Default: "allow"}})
+	if groups[0].Default != "off" || groups[1].Default != "allow" || groups[2].Default != "allow" {
+		t.Fatal(groups)
 	}
 }

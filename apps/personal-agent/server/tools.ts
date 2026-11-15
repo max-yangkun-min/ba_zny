@@ -1,4 +1,3 @@
-import { connectorGuide, finishConnectorGuide, observeConnector, FEISHU } from './connector-guides.js';
 import { subscriptionInput } from './event-subscriptions.js';
 import { isMemoryTool } from './memory.js';
 import { componentDefinition, modConfig, modBinding, modActionInput } from '../shared/mod.js';
@@ -17,6 +16,8 @@ import type { Attachment, Task } from '../shared/types.js';
 import type { ConversationRow } from './store.js';
 import type { BotInput } from './feishu-bots.js';
 import { FeishuBotReadError, readBotSourceHistory } from './feishu-message-provider.js';
+
+export const SETTINGS_WRITE_TOOLS = new Set(['add_rule','update_rule','delete_rule','set_push_frequency','subscription_save','subscription_delete','create_push_endpoint','set_feishu_forwarding']);
 
 const requestId = z.string().min(8).max(160).describe('本次动作唯一 ID，重试原动作时复用同一 ID 和参数');
 const MOD_OPEN_GUIDANCE = '从右上角「切换 Mod」选择界面；选择「默认助手」回到默认对话。';
@@ -64,6 +65,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
             engine.store.debug(current.owner, current.id, 'activity_link_failed', { executionId: context.executionId, requestId: context.requestId, message: engine.safeError(error) });
             return await engine.store.ledger.source.exit(() => handler(schema.parse(input), context.signal, current, context));
           }
+          if (SETTINGS_WRITE_TOOLS.has(name)) engine.store.origins.requireOwnerInput(current.owner, current.id, source.commandId);
           const invoke = () => engine.store.ledger.source.run(source, () => handler(schema.parse(input), context.signal, current, context));
           if (['delegate_task','append_task','schedule_create','schedule_update','schedule_wait','schedule_start','schedule_renew'].includes(name)) {
             return await engine.withExecutionOrigins(current.owner, current.ba_id, context.executionId, invoke);
@@ -266,7 +268,6 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   }, (_input, signal) => result(async () => {
     guard(signal);
     const catalog = connectorCatalog.parse(await engine.blade.client(conversation.owner).connectors.list({ signal }));
-    for (const item of catalog.connectors) observeConnector(engine.store, conversation.owner, item.name, item.available && item.connection.status === 'connected');
     engine.wake();
     return { connectors: catalog.connectors.map(({ name, display_name, description, available, connection }) => ({ name, display_name, description, available, status: connection.status })) };
   }));
@@ -275,7 +276,6 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     inputSchema: { requestId, name: connectorName },
   }, (input, signal) => result(() => execute('request_connector_connection', input, signal, async () => {
     const catalog = connectorCatalog.parse(await engine.blade.client(conversation.owner).connectors.list({ signal }));
-    for (const item of catalog.connectors) observeConnector(engine.store, conversation.owner, item.name, item.available && item.connection.status === 'connected');
     const connector = catalog.connectors.find(item => item.name === input.name && item.available);
     if (!connector) throw new Error('连接器尚未保存或已不可用，请先创建并确认发现。');
     const binding = connector.name === 'connector.builtin.feishu' ? await engine.blade.client(conversation.owner).connectors.authorization(connector.name) : undefined;
@@ -296,8 +296,8 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   })));
   registerTool('send_user_message', {
     annotations: { idempotentHint: true },
-    description: '聊天中通过本工具发布消息和附件；活动详情另外保留本次执行的最终回复。思考、工具原始结果和内部回执只用于调试。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 lazy_tool_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。外部动作是否需要确认由平台决定，调用业务工具后由平台生成确认卡；不要自己用文字或Markdown请求批准或伪造确认卡。发布不表示任务完成，用户回复按消息来源交给管家。',
-    inputSchema: { requestId, content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), messages: z.array(messageItem).min(1).max(20).optional().describe('按顺序发布的消息列表：{content,attachments}，也可使用纯字符串或{name,path}文件对象；与顶层 content/attachments 二选一') },
+    description: '聊天中通过本工具发布消息和附件；活动详情另外保留本次执行的最终回复。思考、工具原始结果和内部回执只用于调试。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 lazy_tool_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。发布不表示任务完成，用户回复按消息来源交给管家。',
+    inputSchema: { requestId, notification: z.enum(['message','decision','completed']).default('message').describe('普通消息用 message；需要本人决定用 decision；任务完成交付用 completed，用于用户选择的飞书同步范围。'), content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), messages: z.array(messageItem).min(1).max(20).optional().describe('按顺序发布的消息列表：{content,attachments}，也可使用纯字符串或{name,path}文件对象；与顶层 content/attachments 二选一') },
   }, (input, signal, current, context) => result(() => execute('send_user_message', input, signal, async () => {
     if (input.messages && (input.content.trim() || input.attachments.length)) throw new Error('messages 与顶层 content/attachments 不能同时使用');
     const messages = input.messages?.map(item => typeof item === 'string' ? { content: item, attachments: [] } : 'name' in item ? { content: '', attachments: [item] } : item) ?? [{ content: input.content, attachments: input.attachments }];
@@ -322,7 +322,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     }
     guard(signal);
     return () => {
-      const messageIds = bubbles.map(bubble => engine.store.insertMessage(conversation.owner, 'assistant', bubble.content, bubble.files, { source: conversation.id }));
+      const messageIds = bubbles.map(bubble => engine.store.insertMessage(conversation.owner, 'assistant', bubble.content, bubble.files, { source: conversation.id, notification: input.notification }));
       engine.store.debug(conversation.owner, conversation.id, 'published_message', { messageIds, attachments: bubbles.flatMap(b => b.files.map(f => f.id)), fileReferences });
       engine.store.event(conversation.owner); return { messageId: messageIds[0], messageIds };
     };
@@ -349,12 +349,10 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     if (!scheduleId || (conversation.task_id && input.id && input.id !== scheduleId)) throw new Error('只能停止当前执行对应的定时安排');
     return { schedule: engine.schedules.update(conversation.owner,scheduleId,{action:'stop'}) };
   })));
-  {
     registerTool('schedule_create', { description: '仅在用户明确要求或已有授权时创建定时安排，时间与工作目录由你根据业务目标填写，不让用户回答技术问题。普通定时工作省略 script，到点唤醒保存的接收者；条件检查才提供 Bash 脚本，成功且 stdout 单独一行输出 SKIPP_THIS_RUN 才跳过，其余情况（含退出0、失败、超时）均交给助手。创建后有效七天，周期安排间隔至少10 分钟，告知首次执行与到期时间；一次性约定用 dueAt。instruction 写工作与交付要求，执行助手通过 mcp_personal-assistant__send_user_message 交付；一次性安排只在保存的到期时间投递一次。', inputSchema:{requestId,...scheduleInput.shape} }, (input,signal) => result(() => execute('schedule_create',input,signal,() => () => {
       const source = engine.store.ledger.source.getStore();
       return { schedule: engine.schedules.create(conversation.owner, { ...input, recipientConversationId: conversation.task_id ? conversation.id : input.recipientConversationId ?? conversation.id, workRefs: { ...(conversation.task_id ? { taskId: conversation.task_id, ...(source ? { activityId: source.activityId } : {}) } : input.workRefs) } }) };
     })));
-  }
   if (!conversation.task_id) {
     registerTool('record_activity', {
       description: '整理当前输入所属活动的标题和展示判断，重复调用更新同一活动。实质请求、追问或需要跟进的外部事件列为活动，无需委派的简短问题也属于实质请求，不以是否委派或制作文件判断；寒暄、致谢、无新增工作的确认，以及无需处理的群聊或后台资料不列出。根据当前输入及明确引用理解承接，不替历史工作重建活动。此工具不创建执行任务，不发送用户消息，不影响执行结果；需答复用户时用 send_user_message 发布，实际工作仍用 delegate_task。',
@@ -386,34 +384,23 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       updatedAt: task.updatedAt,
       error: task.error,
     });
-    registerTool('delegate_task', { description: '委派给与你同等聪明的新执行对话，立即返回 taskId。instruction 带相关用户原话并区分推断，说明目标、必要上下文、授权边界、验收标准及任务轻重和速度预期。业务对象与范围明确时按当前规则直接委派并调用工具，是否需要确认由平台决定，需要时自动生成平台确认卡；不要自己用文字或Markdown请求批准。聊天同意、委派本身不是平台批准。保留用户要求的方法与适用约束，其余方法由 worker 决定，不扩大范围或预设步骤。安排后结束本轮，结果会自动回到本会话，再依据回执验收。执行对话也可直接给用户发布消息。', inputSchema: { requestId, title: z.string().min(1).max(120), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('delegate_task', input, signal, () => () => {
+    registerTool('delegate_task', { description: '委派给与你同等聪明的新执行对话，立即返回 taskId。instruction 带相关用户原话并区分推断，说明目标、必要上下文、授权边界、验收标准及任务轻重和速度预期。缺少必要业务信息时先问清，带上用户原话和业务范围。保留用户要求的方法与适用约束，其余方法由 worker 决定，不扩大范围或预设步骤。安排后结束本轮，结果会自动回到本会话，再依据回执验收。执行对话也可直接给用户发布消息。', inputSchema: { requestId, title: z.string().min(1).max(120), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('delegate_task', input, signal, () => () => {
       const task = engine.delegation.delegate(conversation.owner, { ...input, requesterConversationId: conversation.id });
       return { task: slimTaskReceipt(task) };
     })))
-    registerTool('append_task', { description: '为已有任务追加指令，复用其执行对话。instruction 遵循委派要求，带相关用户原话并区分推断，说明本次目标、边界、验收标准及任务轻重和速度预期，不扩大范围或预设步骤。承接业务澄清时带用户真实答复及已同意范围；平台确认卡等待独立执行回执，不通过追加“用户已同意”代替批准；不要自己用文字或Markdown请求批准。taskId 使用目录的 taskIds 或委派返回的任务 id。允许给已完成或失败的任务追加，已停止任务不能追加。', inputSchema: { requestId, taskId: z.uuid(), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('append_task', input, signal, () => () => {
+    registerTool('append_task', { description: '为已有任务追加指令，复用其执行对话。instruction 遵循委派要求，带相关用户原话并区分推断，说明本次目标、边界、验收标准及任务轻重和速度预期，不扩大范围或预设步骤。补充业务信息时带用户真实答复及业务范围。taskId 使用目录的 taskIds 或委派返回的任务 id。允许给已完成或失败的任务追加，已停止任务不能追加。', inputSchema: { requestId, taskId: z.uuid(), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('append_task', input, signal, () => () => {
       const task = engine.delegation.append(conversation.owner, input.taskId, input.instruction, input.attachments);
       return { task: slimTaskReceipt(task) };
     })))
     registerTool('stop_task', { description: '停止指定任务并取消其尚未执行的输入；taskId 使用目录的 taskIds 或委派返回的任务 id。', inputSchema: { requestId, taskId: z.uuid() } }, (input, signal) => result(() => execute('stop_task', input, signal, () => () => ({ task: slimTaskReceipt(engine.delegation.stop(conversation.owner, input.taskId)) }))))
 
-    registerTool('complete_connector_guide', {
-      description: '结束当前连接引导。先取得用户对摘要的确认、保存同源规则，再调用。reaction=yes 开启飞书网关以机器人身份先回表情（仅私聊机器人或群里 @ 机器人）；no 关闭；skip 或省略保留已有设置。不要为先回表情保存普通规则或修改表情工具组，智能体不用执行表情回应。失败时不要报完成，重试复用 requestId。最后用 send_user_message 发布实际结果。',
-      inputSchema: { requestId, guideId: z.uuid().describe('当前方案中的本次引导标识'), reaction: z.enum(['yes','no','skip']).optional() },
-    }, (input, signal) => result(() => execute('complete_connector_guide', input, signal, async () => {
-      const guide = connectorGuide(engine.store, conversation.owner);
-      if (!guide?.available || guide.pending_id !== input.guideId) throw new Error('当前没有可完成的连接引导，请重新检查连接');
-      if (input.reaction === 'yes' || input.reaction === 'no') {
-        await setPushFrequency(engine,conversation.owner,{connector:FEISHU,ack_reaction:input.reaction==='yes'},signal);
-      }
-      return () => { finishConnectorGuide(engine.store, conversation.owner, input.guideId); return { completed: true, reaction: input.reaction ?? 'skip' }; };
-    })));
     registerTool('list_rules', {
       description: '列出用户已设置的长期规则。用户提到“我之前说过”“按老规矩”之类时先查看；记录新规则前也要先查看，判断能否并入已有规则。',
       inputSchema: { requestId },
     }, (_input, signal) => result(async () => { guard(signal); return { rules: engine.store.rules(conversation.owner) }; }));
     registerTool('add_rule', {
       description: '新增一条长期规则。规则条目很宝贵：调用前先用 list_rules 检查，能用 update_rule 改写、合并已有规则表达的，就不要新增——同一个主题永远只保留一条。只有当用户说的是一个独立的新主题时才用本工具。用户表达“以后遇到……就……”这类跨会话生效的要求时使用；一次性任务不要记录。写入前必须先让用户确认规则内容，得到同意后再调用；用户没同意就不要记。',
-      inputSchema: { requestId, source: connectorName.optional().describe('连接引导生成的规则填写连接器名；用户自己的规则省略'), text: z.string().min(1).max(500).describe('一句话描述规则本身，用用户的原意，不要加执行方案') },
+      inputSchema: { requestId, source: connectorName.optional().describe('连接器偏好规则填写连接器名；用户自己的规则省略'), text: z.string().min(1).max(500).describe('一句话描述规则本身，用用户的原意，不要加执行方案') },
     }, (input, signal) => result(() => execute('add_rule', input, signal, () => () => ({
       rule: engine.store.addRule(conversation.owner, input.text, input.source),
       notice: '已记录，下次收到相关事件时会按这条规则处理。',
@@ -444,6 +431,10 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       }));
       return { endpoints };
     }));
+    registerTool('set_feishu_forwarding', {
+      description: '设置 PA 消息同步到飞书：off 不同步；needed 只同步提问、需要本人决定和任务完成；all 全部同步（默认）。仅本人明确要求时修改。',
+      inputSchema: { requestId, mode: z.enum(['off','needed','all']) },
+    }, (input,signal) => result(() => execute('set_feishu_forwarding',input,signal,()=>()=>engine.feishuForwarding.set(conversation.owner,input.mode))));
     registerTool('set_push_frequency', {
       description: '调整飞书或邮箱向助手推送的频率，主会话可直接调用。先从 list_push_endpoints 读取 connector_name、设置项 id 和 options.value，不猜档位。只改指定项，不影响机器人实时事件。飞书还可通过 ack_reaction 开关“有人找机器人时先回个表情”：仅私聊机器人或群里 @ 机器人，由网关以机器人身份先回“敲键盘”表情，再交给助手；此开关不在items/options内，省略item/value可单独修改。ack_reaction_available=false时仍可保存，但应说明机器人当前不具备添加表情的能力；不自动申请授权或修改工具规则，智能体不用再发表情。不推送会继续接收保存，恢复后不补推。available=false 表示当前环境未提供此能力，用 send_user_message 说明原因并继续其他工作，不循环重试或要求用户配置内部服务。成功后用 send_user_message 回复；实时档说明“收到即推送”，不报告汇总时间；汇总档直接引用 next_push_at_text（PA 部署时区），不要自行换算 next_push_at 时间戳；统一称“预计下一次汇总时间”，暂停或已过期时说明状态，不承诺送达。结果未知时先重新读取核对，不自动重复修改。',
       inputSchema: { requestId, connector: connectorName, item: z.string().min(1).max(100).optional(), value: z.string().min(1).max(100).optional(), ack_reaction: z.boolean().optional().describe('仅飞书：有人找机器人时先回个表情，仅私聊机器人或群里 @ 机器人，true开启/false关闭，省略保留；可与频率同时修改') },
@@ -497,12 +488,12 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
 }
 
 const CONNECTOR_TOOLS = ['list_connectors', 'request_connector_connection'] as const;
-const PUSH_TOOLS = ['list_push_endpoints', 'create_push_endpoint', 'set_push_frequency'] as const;
+const PUSH_TOOLS = ['set_feishu_forwarding', 'list_push_endpoints', 'create_push_endpoint', 'set_push_frequency'] as const;
 // No tool rotates, disables or deletes an address: each of those invalidates a
 // URL an external system is already calling, so those live only in the settings
 // page, where the user sees the consequence firsthand.
 const MOD_TOOLS = ['mod_capabilities', 'mod_organizations','mod_publish','mod_install','mod_data_create','mod_data_read','mod_invoke','mod_list','mod_view_read','mod_component_read','mod_component_save','mod_create','mod_draft','mod_preview','mod_enable','mod_restore','mod_archive'] as const;
 const MANAGED_MOD_TOOLS = ['mod_list', 'mod_restore', 'mod_archive'] as const;
 export const ASSISTANT_TOOLS = ['send_user_message', 'read_feishu_source_messages', ...CONNECTOR_TOOLS] as const;
-export const MAIN_TOOLS = [ 'record_activity', 'record_reflection', 'subscription_list', 'subscription_save', 'subscription_samples', 'memory_read', 'memory_replace', ...MANAGED_MOD_TOOLS, 'query_work_records', 'schedule_check', 'send_user_message', ...CONNECTOR_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_wait', 'schedule_create', 'schedule_update', 'complete_connector_guide', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
+export const MAIN_TOOLS = [ 'record_activity', 'record_reflection', 'subscription_list', 'subscription_save', 'subscription_samples', 'memory_read', 'memory_replace', ...MANAGED_MOD_TOOLS, 'query_work_records', 'schedule_check', 'send_user_message', ...CONNECTOR_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_wait', 'schedule_create', 'schedule_update', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
 export const WORKER_TOOLS = [...MOD_TOOLS, 'send_user_message', ...CONNECTOR_TOOLS, 'schedule_check', 'schedule_create', 'schedule_wait', 'schedule_stop'] as const;

@@ -1,3 +1,5 @@
+import { checkRulesSize } from './rule-context.js';
+import { questionMessage, textParts } from './feishu-rendering.js';
 import { ActionOrigins } from "./action-origins.js";
 import { migrateSchedules } from './schedule-migration.js';
 import { UIEvents } from './ui-events.js';
@@ -11,7 +13,7 @@ import { hasBrowserToolUse } from './browser-use.js';
 import type { MessageOperationTarget } from '../shared/device.js';
 import { Ledger } from './ledger.js';
 import { WorkStore } from './work-store.js';
-import { type Config } from './config.js';
+import type { Config } from './config.js';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, createReadStream } from 'node:fs';
 import { readFile, writeFile, rm } from 'node:fs/promises';
@@ -19,6 +21,7 @@ import { join } from 'node:path';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { messageText } from './message-content.js';
+import { effectiveForwardingMode } from './feishu-forwarding-mode.js';
 import type { Artifact, ArtifactCursor, Attachment, AskUserQuestionCard, ConfirmationCard, ConfirmationDefinition, Conversation, DebugEntry, ModelSettings, Profile, Snapshot, Task, TaskStatus, UserMessage } from '../shared/types.js';
 import { storedEventRaw, storedEventReferences, type InboundEvent } from './event-payload.js';
 
@@ -34,11 +37,6 @@ export const DEFAULT_PUSH_LABEL = '默认推送';
 
 const renderRules = (rules: Pick<Rule, 'text'>[]) => rules.map(rule => rule.text.split('\n')
   .map((line, index) => index === 0 ? `- ${line}` : `  ${line}`).join('\n')).join('\n');
-function checkRulesSize(rules: Pick<Rule, 'text'>[]) {
-  if (Buffer.byteLength(JSON.stringify(renderRules(rules)), 'utf8') > 64_000) {
-    throw new Error('规则总内容过长，请先合并或删除已有规则。');
-  }
-}
 export const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 export interface ConversationRow {
   id: string; owner: string; task_id: string | null; title: string; ba_id: string | null;
@@ -106,15 +104,15 @@ export class Store {
     this.key = readFileSync(keyfile);
     this.db = new DatabaseSync(join(directory, 'assistant.sqlite'));
     chmodSync(join(directory, 'assistant.sqlite'), 0o600);
+    // Concurrent workers may open the same existing database during startup.
+    // Set the wait policy before WAL mode can request a write lock.
+    this.db.exec('PRAGMA busy_timeout=5000');
     this.db.exec(`
-      PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+      PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS model_settings(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, profile TEXT NOT NULL, token TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS user_memory(owner TEXT PRIMARY KEY REFERENCES users(id), body TEXT NOT NULL, revision INTEGER NOT NULL, source_order INTEGER NOT NULL, sources TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_groups(owner TEXT PRIMARY KEY REFERENCES users(id),group_id TEXT NOT NULL UNIQUE);
-      CREATE TABLE IF NOT EXISTS action_approval_projection(owner TEXT NOT NULL,id TEXT PRIMARY KEY,revision INTEGER NOT NULL,snapshot TEXT NOT NULL,message_id TEXT NOT NULL,receipt_command TEXT,execution_id TEXT NOT NULL,state TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS action_approval_unsettled ON action_approval_projection(owner) WHERE state IN ('pending','approved','executing') OR receipt_command IS NULL;
-      CREATE TABLE IF NOT EXISTS action_approval_decisions(owner TEXT NOT NULL,message_id TEXT PRIMARY KEY,approval_id TEXT NOT NULL,revision INTEGER NOT NULL,digest TEXT NOT NULL,approve INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS logins(id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS subaccounts(parent TEXT NOT NULL REFERENCES users(id), oauth_id TEXT NOT NULL, account_id TEXT NOT NULL UNIQUE REFERENCES users(id), PRIMARY KEY(parent,oauth_id));
       CREATE TABLE IF NOT EXISTS conversations(
@@ -141,6 +139,11 @@ export class Store {
         status TEXT NOT NULL DEFAULT 'checking', UNIQUE(schedule_id,scheduled_at));
       CREATE INDEX IF NOT EXISTS schedule_due ON schedules(enabled,deleted,next_at);
       CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS feishu_forwards(
+        message_id TEXT PRIMARY KEY,publication_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,payload TEXT,status TEXT NOT NULL DEFAULT 'pending',
+        remote_message_id TEXT,chat_id TEXT,connection_id TEXT,app_id TEXT,recipient TEXT,error TEXT);
+      CREATE INDEX IF NOT EXISTS feishu_forwards_status ON feishu_forwards(status);
+      CREATE INDEX IF NOT EXISTS feishu_forwards_publication ON feishu_forwards(publication_id);
       CREATE TABLE IF NOT EXISTS messages(
         sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, owner TEXT NOT NULL,
         role TEXT NOT NULL, content TEXT NOT NULL, attachments TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -270,10 +273,6 @@ export class Store {
     if (!loginColumns.some(c => c.name === 'actor')) this.db.exec('ALTER TABLE logins ADD COLUMN actor TEXT REFERENCES users(id)');
     const ruleColumns = this.db.prepare('PRAGMA table_info(rules)').all() as {name:string}[];
     if (!ruleColumns.some(c => c.name === 'source')) this.db.exec('ALTER TABLE rules ADD COLUMN source TEXT');
-    this.db.exec(`CREATE TABLE IF NOT EXISTS connector_guides(
-      owner TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL, available INTEGER NOT NULL,
-      pending_id TEXT, command_id TEXT, revision INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY(owner,name));`);
     const recoveryColumns=this.db.prepare('PRAGMA table_info(connector_card_requirements)').all() as {name:string}[];
     if(!recoveryColumns.some(c=>c.name==='details')) this.db.exec("ALTER TABLE connector_card_requirements ADD COLUMN details TEXT NOT NULL DEFAULT '{}'");
     const previewColumns = this.db.prepare('PRAGMA table_info(browser_cards)').all() as { name: string }[];
@@ -322,6 +321,18 @@ export class Store {
     this.work = new WorkStore(this);
     this.origins = new ActionOrigins(this);
     this.ledger = new Ledger(this);
+    this.transaction(() => {
+    if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='connector_guides'").get()) {
+      this.db.exec(`
+        UPDATE activity_runs SET status='interrupted',reported=1 WHERE command_id IN
+          (SELECT command_id FROM connector_guides WHERE command_id IN
+            (SELECT id FROM commands WHERE status='pending' AND json_type(payload,'$.prepared') IS NULL));
+        UPDATE commands SET status='cancelled' WHERE status='pending' AND json_type(payload,'$.prepared') IS NULL
+          AND id IN (SELECT command_id FROM connector_guides);
+        DROP TABLE connector_guides;
+      `);
+    }
+    });
     this.mods = new ModStore(this);
     this.modData = new ModData(this);
     this.organizations = new ModOrganizations(this);
@@ -421,7 +432,7 @@ export class Store {
       this.run('DELETE FROM tool_receipts WHERE conversation_id IN (SELECT id FROM conversations WHERE owner=?)', owner);
       this.run('UPDATE connector_authorizations SET expires=0 WHERE owner=?', owner);
       this.run('DELETE FROM schedule_messages WHERE message_id IN (SELECT id FROM messages WHERE owner=?)', owner);
-      for (const table of [ 'action_approval_decisions', 'action_approval_projection', 'command_origins', 'ui_events', 'event_decisions', 'event_subscriptions', 'activity_steps', 'activity_publications', 'activity_runs', 'activity_threads', 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
+      for (const table of [ 'command_origins', 'ui_events', 'event_decisions', 'event_subscriptions', 'activity_steps', 'activity_publications', 'activity_runs', 'activity_threads', 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
       return this.main(owner);
     });
     await Promise.all(files.map(async file => {
@@ -462,8 +473,8 @@ export class Store {
   cursor(owner: string) { return this.get<{ n: number }>('SELECT coalesce(max(sequence),0) n FROM events WHERE owner=?', owner)!.n; }
   messages(owner: string, before?: number, limit = 100, conversationId?: string, scheduleMessageIds?: string[]): UserMessage[] {
     const scope = conversationId ? "m.source=?" : "NOT EXISTS(SELECT 1 FROM conversations a WHERE a.id=m.source AND a.role='assistant')";
-    const rows = this.all<any>(`SELECT p.snapshot approval_snapshot,m.*,sm.schedule_id,sm.title schedule_title,sm.run_ids,ms.source mod_source,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status,b.preview_revision,k.name connector_name,k.label connector_label,k.completed connector_completed,t.target operation_target,q.definition confirmation_definition,q.response confirmation_response,a.definition question_definition,a.tool_call_id,a.status question_status,a.answer question_answer FROM messages m LEFT JOIN action_approval_projection p ON p.message_id=m.id AND p.owner=m.owner LEFT JOIN schedule_messages sm ON sm.message_id=m.id LEFT JOIN mod_message_sources ms ON ms.message_id=m.id LEFT JOIN message_operation_targets t ON t.message_id=m.id LEFT JOIN connector_cards k ON k.message_id=m.id LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id LEFT JOIN confirmation_cards q ON q.message_id=m.id LEFT JOIN ask_user_questions a ON a.message_id=m.id WHERE m.owner=? AND ${scope} AND m.sequence<? ${scheduleMessageIds ? 'AND sm.message_id IS NOT NULL AND m.id IN (SELECT value FROM json_each(?))' : ''} ORDER BY m.sequence DESC LIMIT ?`, owner, ...(conversationId ? [conversationId] : []), before ?? Number.MAX_SAFE_INTEGER, ...(scheduleMessageIds ? [JSON.stringify(scheduleMessageIds)] : []), limit);
-    return rows.reverse().map(r => ({ ...(r.approval_snapshot ? { actionApproval: JSON.parse(this.decrypt(r.approval_snapshot)) } : {}), id: r.id, ...(r.schedule_id ? { scheduleRun: { scheduleId: r.schedule_id, title: r.schedule_title, runs: JSON.parse(r.run_ids).map((runId: string) => this.scheduleRun(owner, runId)) } } : {}), sequence: r.sequence, role: r.role, ...(r.mod_source && r.mod_source !== 'null' ? { sourceMod: JSON.parse(r.mod_source) } : {}), content: r.content, attachments: JSON.parse(r.attachments), ...(r.operation_target ? { operationTarget: JSON.parse(r.operation_target) } : {}), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.connector_name ? { connector: { name: r.connector_name, label: r.connector_label, completed: !!r.connector_completed } } : {}), ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status, previewRevision: r.preview_revision } } : {}), ...(r.confirmation_definition ? { confirmation: { ...JSON.parse(r.confirmation_definition), response: r.confirmation_response ? JSON.parse(r.confirmation_response) : null } } : {}), ...(r.question_definition ? { askUserQuestion: { ...JSON.parse(r.question_definition), toolCallId: r.tool_call_id, status: r.question_status, answer: r.question_answer ? JSON.parse(r.question_answer) : null } } : {}) }));
+    const rows = this.all<any>(`SELECT m.*,sm.schedule_id,sm.title schedule_title,sm.run_ids,ms.source mod_source,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status,b.preview_revision,k.name connector_name,k.label connector_label,k.completed connector_completed,t.target operation_target,q.definition confirmation_definition,q.response confirmation_response,a.definition question_definition,a.tool_call_id,a.status question_status,a.answer question_answer FROM messages m LEFT JOIN schedule_messages sm ON sm.message_id=m.id LEFT JOIN mod_message_sources ms ON ms.message_id=m.id LEFT JOIN message_operation_targets t ON t.message_id=m.id LEFT JOIN connector_cards k ON k.message_id=m.id LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id LEFT JOIN confirmation_cards q ON q.message_id=m.id LEFT JOIN ask_user_questions a ON a.message_id=m.id WHERE m.owner=? AND ${scope} AND m.sequence<? ${scheduleMessageIds ? 'AND sm.message_id IS NOT NULL AND m.id IN (SELECT value FROM json_each(?))' : ''} ORDER BY m.sequence DESC LIMIT ?`, owner, ...(conversationId ? [conversationId] : []), before ?? Number.MAX_SAFE_INTEGER, ...(scheduleMessageIds ? [JSON.stringify(scheduleMessageIds)] : []), limit);
+    return rows.reverse().map(r => ({ id: r.id, ...(r.schedule_id ? { scheduleRun: { scheduleId: r.schedule_id, title: r.schedule_title, runs: JSON.parse(r.run_ids).map((runId: string) => this.scheduleRun(owner, runId)) } } : {}), sequence: r.sequence, role: r.role, ...(r.mod_source && r.mod_source !== 'null' ? { sourceMod: JSON.parse(r.mod_source) } : {}), content: r.content, attachments: JSON.parse(r.attachments), ...(r.operation_target ? { operationTarget: JSON.parse(r.operation_target) } : {}), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.connector_name ? { connector: { name: r.connector_name, label: r.connector_label, completed: !!r.connector_completed } } : {}), ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status, previewRevision: r.preview_revision } } : {}), ...(r.confirmation_definition ? { confirmation: { ...JSON.parse(r.confirmation_definition), response: r.confirmation_response ? JSON.parse(r.confirmation_response) : null } } : {}), ...(r.question_definition ? { askUserQuestion: { ...JSON.parse(r.question_definition), toolCallId: r.tool_call_id, status: r.question_status, answer: r.question_answer ? JSON.parse(r.question_answer) : null } } : {}) }));
   }
   scheduleRun(owner: string, runId: string) {
     const run = this.get<{id: string; scheduled_at: string; status: string; error: string | null; command_id: string | null; activity_id: string | null; execution_status: string | null; command_status: string | null; result: string | null}>(`SELECT r.id,r.scheduled_at,r.status,r.error,r.command_id,a.activity_id,a.status execution_status,c.status command_status,a.result FROM schedule_runs r LEFT JOIN activity_runs a ON a.command_id=r.command_id LEFT JOIN commands c ON c.id=r.command_id WHERE r.owner=? AND r.id=?`, owner, runId);
@@ -487,7 +498,7 @@ export class Store {
     return { id: run.id, scheduledAt: run.scheduled_at, status: status as 'running' | 'completed' | 'incomplete', commandId: run.command_id, activityId: run.activity_id, error: run.error ?? result.err_msg ?? result.runtime_error ?? null };
   }
   recordScheduleRun(owner: string, scheduleId: string, title: string, runId: string) {
-    const latest = this.get<{id: string; schedule_id: string | null; run_ids: string | null}>(`SELECT m.id,s.schedule_id,s.run_ids FROM messages m LEFT JOIN action_approval_projection p ON p.message_id=m.id AND p.owner=m.owner LEFT JOIN schedule_messages s ON s.message_id=m.id WHERE m.owner=? AND NOT EXISTS(SELECT 1 FROM conversations c WHERE c.id=m.source AND c.role='assistant') ORDER BY m.sequence DESC LIMIT 1`, owner);
+    const latest = this.get<{id: string; schedule_id: string | null; run_ids: string | null}>(`SELECT m.id,s.schedule_id,s.run_ids FROM messages m LEFT JOIN schedule_messages s ON s.message_id=m.id WHERE m.owner=? AND NOT EXISTS(SELECT 1 FROM conversations c WHERE c.id=m.source AND c.role='assistant') ORDER BY m.sequence DESC LIMIT 1`, owner);
     if (latest?.schedule_id === scheduleId) {
       const runs = JSON.parse(latest.run_ids!) as string[];
       if (!runs.includes(runId)) this.run('UPDATE schedule_messages SET run_ids=? WHERE message_id=?', JSON.stringify([...runs, runId]), latest.id);
@@ -524,7 +535,7 @@ export class Store {
     const row = this.get<{ definition: string; response: string | null }>('SELECT c.definition,c.response FROM confirmation_cards c JOIN messages m ON m.id=c.message_id WHERE m.owner=? AND m.id=?', owner, messageId);
     return row ? { ...JSON.parse(row.definition), response: row.response ? JSON.parse(row.response) : null } : undefined;
   }
-  insertMessage(owner: string, role: 'user' | 'assistant', content: string, attachments: Attachment[], options: { messageId?: string; source?: string; dedupe?: string; replyTo?: string; confirmation?: ConfirmationDefinition; askUserQuestion?: AskUserQuestionCard; operationTarget?: MessageOperationTarget; modContext?: ContextAttachment } = {}) {
+  insertMessage(owner: string, role: 'user' | 'assistant', content: string, attachments: Attachment[], options: { messageId?: string; source?: string; dedupe?: string; replyTo?: string; confirmation?: ConfirmationDefinition; askUserQuestion?: AskUserQuestionCard; notification?: 'message'|'decision'|'completed'; operationTarget?: MessageOperationTarget; modContext?: ContextAttachment } = {}) {
     const messageId = options.messageId ?? id();
     this.run('INSERT INTO messages(id,owner,role,content,attachments,created_at,reply_to,source,dedupe,delivery) VALUES(?,?,?,?,?,?,?,?,?,?)', messageId, owner, role, content, JSON.stringify(attachments), now(), options.replyTo ?? null, options.source ?? null, options.dedupe ?? null, role === 'user' ? 'pending' : 'sent');
     const independent = options.source ? this.conversation(options.source)?.role === 'assistant' : false;
@@ -540,6 +551,17 @@ export class Store {
     }
     const published = this.message(owner, messageId);
     this.ledger.publish(owner, messageId);
+    const forwarding = effectiveForwardingMode(this.userPreferences(owner).feishuMessageSync);
+    // Only owner-facing publications; bot-bound assistants already reply in place.
+    if (role === 'assistant' && options.source && forwarding !== 'off'
+      && (forwarding === 'all' || options.askUserQuestion || options.notification === 'decision' || options.notification === 'completed')
+      && !(this.get("SELECT name FROM sqlite_master WHERE type='table' AND name='feishu_bot_bindings'") && this.get("SELECT id FROM feishu_bot_bindings WHERE owner=? AND assistant_id=? AND status<>'disconnected'", owner, options.source))) {
+      const definition = options.askUserQuestion ? JSON.stringify({questions:options.askUserQuestion.questions}) : undefined;
+      const rendered = questionMessage(messageId, content + (attachments.length ? `\n\n附件请在 PA 查看：${attachments.map(file=>file.name).join('、')}` : ''), definition);
+      for (const [index, part] of textParts(rendered.text).entries()) {
+        this.run('INSERT OR IGNORE INTO feishu_forwards(message_id,publication_id,owner,conversation_id,payload) VALUES(?,?,?,?,?)', index ? `${messageId}:part:${index}` : messageId, messageId, owner, options.source, JSON.stringify({...part,card_callback_enabled:false,...(!index && rendered.question ? {question:rendered.question} : {})}));
+      }
+    }
     if (!independent) this.work.record(owner, `message:${messageId}`, 'message', { sequence: published.sequence, role, content: messageText({ content, confirmation: options.confirmation, askUserQuestion: options.askUserQuestion }), attachments, ...(options.replyTo ? { replyTo: this.message(owner, options.replyTo)?.sequence } : {}) }, published.created_at);
     return messageId;
   }
@@ -663,7 +685,7 @@ export class Store {
   }
   close() { this.statements.clear(); this.db.close(); }
 
-  pushEvent(event: InboundEvent, owner: string, source: string, verifiedPlace = false): { inserted: boolean; id: number } {
+  pushEvent(event: InboundEvent, owner: string, source: string, verifiedPlace = false, ownerInput = false): { inserted: boolean; id: number } {
     const seen = this.get<{ id: number }>(
       'SELECT id FROM channel_events WHERE owner=? AND push_source=? AND message_id=?',
       owner, source, event.messageId);
@@ -675,7 +697,7 @@ export class Store {
       `push:${JSON.stringify([owner, source, event.messageId])}`, event.deliveryId, event.accountId, event.platform, event.chatId,
       event.chatType, event.messageId, event.senderId, event.content, event.origin,
       event.occurredAtMs, event.observedAtMs, event.type, event.mentionsMe ? 1 : 0,
-      JSON.stringify(storedEventRaw(event, verifiedPlace)), owner, source, 'push', now());
+      JSON.stringify(storedEventRaw(event, verifiedPlace, ownerInput)), owner, source, 'push', now());
     const inserted = Number(result.changes) > 0;
     if (inserted) this.event(owner, 'channel');
     return { inserted, id: Number(result.lastInsertRowid) };
@@ -723,6 +745,9 @@ export class Store {
     const raw = typeof row.raw === 'string' ? JSON.parse(row.raw || '{}') : row.raw;
     return {
       ...storedEventReferences(raw),
+      ...(Array.isArray(raw?._pa_personal_messages) ? { personalMessages: raw._pa_personal_messages } : {}),
+      ...(raw?._pa_fragment ? { fragment: raw._pa_fragment } : {}),
+      ...(Array.isArray(raw?.conversionErrors) ? { conversionErrors: raw.conversionErrors } : {}),
       eventUid: row.event_uid, deliveryId: row.delivery_id, accountId: row.account_id,
       platform: row.platform, chatId: row.chat_id, chatType: row.chat_type, messageId: row.message_id,
       senderId: row.sender_id, content: row.content, origin: row.origin,
@@ -836,7 +861,7 @@ export class Store {
   updateRule(owner: string, ruleId: string, text: string, source?: string): Rule | undefined {
     const rules = this.rules(owner);
     if (!rules.some(rule => rule.id === ruleId)) return undefined;
-    checkRulesSize(rules.map(rule => rule.id === ruleId ? { text: text.trim() } : rule));
+    checkRulesSize(rules.map(rule => rule.id === ruleId ? { ...rule, text: text.trim(), source: source ?? rule.source } : rule));
     const changed = this.run('UPDATE rules SET text=?,source=coalesce(?,source),updated_at=? WHERE id=? AND owner=?',
       text.trim(), source ?? null, now(), ruleId, owner);
     if (!Number(changed.changes)) return undefined;

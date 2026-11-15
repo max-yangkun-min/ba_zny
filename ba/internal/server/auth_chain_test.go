@@ -613,3 +613,33 @@ func TestExtensionOwnerEnvelopeAttestsInteractiveInputWithoutPromotingPATs(t *te
 		})
 	}
 }
+
+func TestRuntimeCannotWriteConnectorSettings(t *testing.T) {
+	for _, purpose := range []string{"runtime", "backend", "owner"} {
+		for _, path := range []string{"/api/connectors/connector.builtin.feishu/rules", "/api/connectors/connector.builtin.feishu/push-settings/"} {
+			for _, method := range []string{http.MethodGet, http.MethodPut} {
+				t.Run(purpose+method+path, func(t *testing.T) {
+					chain, _ := newTestChain(t, &fakeVerifier{claims: claimsFor("settings-owner")}, nil)
+					chain.purposeKey = []byte(strings.Repeat("k", 32))
+					token, err := serviceauth.SealCredential(chain.purposeKey, purpose, "settings-token", time.Now().Add(time.Hour))
+					if err != nil {
+						t.Fatal(err)
+					}
+					req := bearer(token)
+					req.Method = method
+					req.URL.Path = path
+					_, err = chain.ResolveUserID(context.Background(), req, false)
+					denied := purpose == "runtime" && method == http.MethodPut
+					if denied {
+						var upstream *auth.UpstreamError
+						if !errors.As(err, &upstream) || upstream.Status != 403 {
+							t.Fatalf("write not denied: %v", err)
+						}
+					} else if err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+		}
+	}
+}

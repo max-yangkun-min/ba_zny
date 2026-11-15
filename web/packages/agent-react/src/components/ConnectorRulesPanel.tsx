@@ -1,14 +1,13 @@
 import type { ConnectorRules, ConnectorRuleValue } from "@blade-hq/agent-client"
-import { ToggleGroup, ToggleGroupItem } from "@blade-hq/ui/composites/toggle-group"
+import { Switch } from "@blade-hq/ui/components/switch"
 import { useEffect, useRef, useState } from "react"
 
 const tones: Record<ConnectorRuleValue, string> = {
  allow: "var(--settings-success, #9cd3b3)",
- ask: "var(--settings-warn, #ddb37d)",
  off: "var(--settings-danger, #f0a0a6)",
 }
 const choices: Array<{value: ConnectorRuleValue; label: string}> = [
-  {value: "allow", label: "放行"}, {value: "ask", label: "问我"}, {value: "off", label: "关"},
+  {value: "allow", label: "启用"}, {value: "off", label: "关闭"},
 ]
 
 function categoryLabel(group: ConnectorRules["groups"][number]) {
@@ -91,11 +90,9 @@ export function ConnectorRulesPanel({ read, update, onCountChange, refresh = 0, 
         <p className="mt-1 break-words text-xs opacity-70">{effect?.description ?? group.description}</p>
         <details className="mt-1.5 text-xs"><summary className="min-h-8 cursor-pointer py-2"><span className="opacity-70">包含 {group.tools.length} 项操作</span>{group.current !== group.default && <span className="connector-rule-changed ml-2" style={{color:"var(--color-accent, currentColor)"}}>· 已修改，默认为{choices.find(choice => choice.value === group.default)?.label}</span>}</summary><ul className="space-y-1 break-words pl-4">{group.tool_details.map(tool => <li key={tool.name}>{tool.label}<span className="ml-2 break-all opacity-60">{tool.name}</span></li>)}</ul></details>
       </div>
-      <ToggleGroup type="single" value={group.current} disabled={busy} aria-label={`${label}使用规则`} className="connector-rule-modes flex shrink-0 rounded-full bg-[color-mix(in_srgb,currentColor_5%,transparent)] p-1" onValueChange={value => { if (value) void save({[group.id]: value as ConnectorRuleValue}) }}>
-        {choices.map(choice => <ToggleGroupItem key={choice.value} value={choice.value} aria-label={`${label}：${choice.label}`} style={{color:group.current === choice.value ? tones[choice.value] : undefined}} className="connector-rule-toggle min-h-10 min-w-12 rounded-full px-3 text-xs data-[state=on]:bg-[color-mix(in_srgb,currentColor_10%,transparent)] data-[state=on]:font-semibold data-[state=on]:shadow-sm disabled:opacity-50">{choice.label}</ToggleGroupItem>)}
-      </ToggleGroup>
+      <Switch checked={group.current === "allow"} disabled={busy} aria-label={`${label}：${group.current === "allow" ? "启用" : "关闭"}`} onCheckedChange={checked => void save({[group.id]: checked ? "allow" : "off"})} />
     </div>})}</div>}
 
-    {groups.length > 0 && <p className="text-xs leading-6 opacity-70">规则只决定要不要先问，能不能做由授权决定。</p>}
+    {groups.length > 0 && <p className="text-xs leading-6 opacity-70">关闭的能力不能使用；启用后按你的规则处理，实际可用范围由授权决定。</p>}
   </section>
 }

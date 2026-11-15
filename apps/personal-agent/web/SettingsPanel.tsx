@@ -1,5 +1,5 @@
 import { DeveloperModeSettings, useDeveloperMode } from './developer-mode';
-import { ConnectorGuideAction } from './ConnectorGuideAction';
+import { ConnectorSetupAction } from './ConnectorSetup';
 import { ConnectorPushFrequency } from './ConnectorPushFrequency';
 import { Button } from '@blade-hq/ui/components/button';
 import { Devices } from './Devices';
@@ -118,7 +118,6 @@ function RulesPane({ onError }: { onError: (message: string) => void }) {
   return <section className="settings-section rules-pane">
     <p className="settings-hint">你希望助手长期遵守的事情。在对话里直接说“以后遇到……就……”也会记在这里，无需手动填写。</p>
 
-    {rules.data?.guideError && <p className="error" role="alert">{rules.data.guideError}</p>}
     <div className="rules-create">
       <input aria-label="新规则" placeholder="例如：领导来了消息就通知我" value={text}
         maxLength={500} disabled={busy} onChange={e => setText(e.target.value)}
@@ -132,7 +131,7 @@ function RulesPane({ onError }: { onError: (message: string) => void }) {
       : rules.error ? <p className="error">读取失败，请重试</p>
       : !sources.length ? <div className="settings-empty"><ListChecks size={32} aria-hidden="true" /><p>还没有规则。告诉助手你的习惯，它会记下来。</p></div>
       : <>{sources.map(source => <section key={source ?? 'mine'} className="rules-source-group">
-        <div className="rules-source-heading"><h3 className="settings-group-title">{source === null ? '我的规则' : source === 'connector.builtin.feishu' ? '飞书' : '连接器规则'}</h3>{source === 'connector.builtin.feishu' && <ConnectorGuideAction name={source} />}</div>
+        <div className="rules-source-heading"><h3 className="settings-group-title">{source === null ? '我的规则' : source === 'connector.builtin.feishu' ? '飞书' : '连接器规则'}</h3>{source === 'connector.builtin.feishu' && <ConnectorSetupAction />}</div>
         <ul className="rules-list">{items.filter(rule => rule.source === source).map(rule => <li key={rule.id}>
         {editing?.id === rule.id
           ? <>

@@ -10,7 +10,7 @@ export function currentFeishuSource(attachments: ContextAttachment[]): ContextAt
   ];
 }
 
-export function feishuSourceContext(input: BotInput, converted: Awaited<ReturnType<typeof convertBotInput>>): ContextAttachment {
+export function feishuSourceContext(input: BotInput, converted: { content?: string; attachments: Awaited<ReturnType<typeof convertBotInput>>['attachments']; metadata: Partial<Awaited<ReturnType<typeof convertBotInput>>['metadata']> }): ContextAttachment {
   const event = JSON.parse(input.payload);
   const metadata = converted.metadata;
   return {

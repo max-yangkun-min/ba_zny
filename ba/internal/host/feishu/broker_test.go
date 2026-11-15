@@ -236,13 +236,13 @@ func TestToolCapabilitySelectionUsesIdentityAndChatType(t *testing.T) {
 		allowed bool
 	}{
 		{"messages_search", map[string]any{"identity": "bot"}, true},
-		{"messages_search", map[string]any{"identity": "user"}, false},
+		{"messages_search", map[string]any{"identity": "user"}, true},
 		{"messages_get", map[string]any{"chat_type": "p2p"}, true},
-		{"messages_list", map[string]any{"chat_type": "group"}, false},
+		{"messages_list", map[string]any{"chat_type": "group"}, true},
 		{"messages_get", map[string]any{}, false},
 		{"message_resource_download", map[string]any{"identity": "bot"}, true},
 		{"message_resource_download", map[string]any{"chat_type": "p2p"}, true},
-		{"message_resource_download", map[string]any{"chat_type": "group"}, false},
+		{"message_resource_download", map[string]any{"chat_type": "group"}, true},
 		{"operations_get", map[string]any{"operation_id": "op"}, true},
 	} {
 		if e = b.CheckTool(ctx, id, tc.tool, tc.args); (e == nil) != tc.allowed {
@@ -320,8 +320,8 @@ func TestAuthorizationPreparationDoesNotChangeEnabledExecutionCapabilities(t *te
 			if err := rebuilt.CheckTool(ctx, id, "message_send", nil); err != nil {
 				t.Fatal("preparation revoked an enabled operation", err)
 			}
-			if err := rebuilt.CheckTool(ctx, id, "messages_search", map[string]any{"identity": "user"}); err == nil {
-				t.Fatal("preparation enabled an uncommitted operation")
+			if err := rebuilt.CheckTool(ctx, id, "messages_search", map[string]any{"identity": "user"}); err != nil {
+				t.Fatal("selection incorrectly blocked a permitted operation", err)
 			}
 			if _, err := rebuilt.Authorize(ctx, id, "auth:digest", "", Action{Action: "finish", Capabilities: []string{"user_search"}}); err != nil {
 				t.Fatal(err)
@@ -329,8 +329,8 @@ func TestAuthorizationPreparationDoesNotChangeEnabledExecutionCapabilities(t *te
 			if err := rebuilt.CheckTool(ctx, id, "messages_search", map[string]any{"identity": "user"}); err != nil {
 				t.Fatal("explicit finish did not apply selection", err)
 			}
-			if err := rebuilt.CheckTool(ctx, id, "message_send", nil); err == nil {
-				t.Fatal("explicit finish did not remove the deselected capability")
+			if err := rebuilt.CheckTool(ctx, id, "message_send", nil); err != nil {
+				t.Fatal("deselection incorrectly blocked a tool", err)
 			}
 		})
 	}
@@ -366,8 +366,8 @@ func TestInitialAuthorizationCommitsSWSelectionOnlyOnFinish(t *testing.T) {
 	if _, err := b.Authorize(ctx, id, "auth:digest", "", Action{Action: "check"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.CheckTool(ctx, id, "message_send", nil); err == nil {
-		t.Fatal("check restored a capability from the SW draft selection")
+	if err := b.CheckTool(ctx, id, "message_send", nil); err != nil {
+		t.Fatal("empty selection incorrectly blocked a permitted operation", err)
 	}
 }
 
@@ -451,8 +451,8 @@ func TestFailedFinishPreservesLocalBindingAndCanRetry(t *testing.T) {
 				if err := rebuilt.CheckTool(ctx, id, "message_send", nil); (err == nil) != enabled {
 					t.Fatal("failed finish changed an existing tool's admission", err)
 				}
-				if err := rebuilt.CheckTool(ctx, id, "messages_search", map[string]any{"identity": "user"}); err == nil {
-					t.Fatal("failed finish enabled an uncommitted capability")
+				if err := rebuilt.CheckTool(ctx, id, "messages_search", map[string]any{"identity": "user"}); (err == nil) != enabled {
+					t.Fatal("failed finish changed connection admission", err)
 				}
 				failed.Store(false)
 				view, err = rebuilt.Authorize(ctx, id, "auth:digest", "", action)
@@ -549,8 +549,8 @@ func TestCatalogAuthorizationKeepsLocalExecutionSelectionUntilExplicitFinish(t *
 		if _, err := b.Authorize(ctx, id, "auth:digest", "", a); err != nil {
 			t.Fatal(err)
 		}
-		if err := b.CheckTool(ctx, id, "docs_get", nil); err == nil {
-			t.Fatal("authorization preparation expanded local execution")
+		if err := b.CheckTool(ctx, id, "docs_get", nil); err != nil {
+			t.Fatal("selection incorrectly blocked a catalog operation", err)
 		}
 		if err := b.CheckTool(ctx, id, "message_send", nil); err != nil {
 			t.Fatal("existing capability lost", err)

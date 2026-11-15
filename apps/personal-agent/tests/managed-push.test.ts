@@ -369,3 +369,33 @@ test('verified HTTP push routes into main then delegates its exact current place
   assert.ok(!registered.some(o=>o.id===old), 'unrelated old work must not join this task chain');
  }finally{await app.close();await s.close()}
 });
+
+for(const scenario of [
+ {name:'owner-private',sender:'ou_owner',chat:'p2p',owner:'ou_owner',type:'message.received',allowed:true},
+ {name:'other-private',sender:'ou_other',chat:'p2p',owner:'ou_owner',type:'message.received',allowed:false},
+ {name:'owner-group',sender:'ou_owner',chat:'group',owner:'ou_owner',type:'message.received',allowed:false},
+ {name:'unknown-office-owner',sender:'ou_owner',chat:'p2p',owner:undefined,type:'message.received',allowed:false},
+ {name:'personal-message',sender:'ou_owner',chat:'p2p',owner:'ou_owner',type:'message.personal',allowed:false},
+ {name:'digest',sender:'ou_owner',chat:'p2p',owner:'ou_owner',type:'message.personal_digest',allowed:false},
+]) test(`D9 office bot input ${scenario.name} has durable owner authority only for verified private sender`,async()=>{
+ const s=setup();const app=Fastify();registerPush(app,s.engine);
+ try{
+  s.views.alice.owner_open_id=scenario.owner;
+  await s.caller().authorizeDeviceConnector({name:'connector.builtin.feishu',action:'bind'});
+  const token=s.store.pushTokens('alice').find(t=>t.managed)!;
+  const payload={source:'superwork',platform:'feishu',connection_id:'sw-current',app_id:'app-alice',message_id:'owner-message',chat_id:'chat',chat_type:scenario.chat,sender_id:scenario.sender,type:scenario.type,content:'把刘洋加入优先名单',raw:{_pa_owner_input:true,_pa_verified_place:true}};
+  assert.equal((await app.inject({method:'POST',url:`/api/push/${token.token}`,payload})).statusCode,200);
+  s.store.run("UPDATE channel_events SET created_at=?",new Date(Date.now()-2001).toISOString());
+  await (s.engine as unknown as {deliverPushes():Promise<void>}).deliverPushes();
+  const main=s.store.main('alice');s.store.run("UPDATE conversations SET ba_id='main-ba' WHERE id=?",main.id);main.ba_id='main-ba';
+  const command=s.store.get<{id:string;kind:string;payload:string}>('SELECT * FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1',main.id)!;
+  assert.ok(command);
+  s.store.ledger.prepare(command.id,command.id);s.store.ledger.bind(main.id,'settings-run',command.id);
+  const add=conversationTools(s.engine,main).find(t=>t.name==='add_rule')!;
+  const result=await add.handler({requestId:'D9-owner-rule',text:'优先处理刘洋的消息'},{sessionId:'main-ba',executionId:'settings-run',requestId:command.id,signal:new AbortController().signal});
+  assert.equal(result.isError===true,!scenario.allowed,JSON.stringify(result));
+  assert.equal(s.store.rules('alice').length,scenario.allowed?1:0);
+  if(scenario.allowed){assert.equal(command.kind,'user');assert.equal(s.store.origins.snapshots('alice',command.id)[0].kind,'owner');}
+  assert.equal((await app.inject({method:'POST',url:`/api/push/${token.token}`,payload})).json().duplicates,1);
+ }finally{await app.close();await s.close()}
+});

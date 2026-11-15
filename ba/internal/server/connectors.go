@@ -130,7 +130,7 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if strings.HasSuffix(r.URL.Path, "/guide") {
-		guide, err := h.store.ReadConnectorGuide(r.Context(), sessionmcp.Identity{UserID: user, SessionID: "user:" + user}, name, r.URL.Query().Get("section"))
+		guide, err := h.store.ReadConnectorGuide(r.Context(), sessionmcp.Identity{UserID: user, SessionID: "user:" + user}, name)
 		if err != nil {
 			writeJSONError(w, 422, err.Error())
 			return

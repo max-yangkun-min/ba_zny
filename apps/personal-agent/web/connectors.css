@@ -115,3 +115,6 @@ body:has(.mod-workspace[data-theme="light"]) :is([data-connector-overlay],.manag
   --muted:210 22% 96%; --muted-foreground:215 13% 44%; --border:213 19% 88%; --primary:210 56% 48%; --primary-foreground:0 0% 100%;
   --settings-success:#2f8f62; --settings-warn:#a8671c; --settings-danger:#c4414b;
 }
+
+.connector-setup-form { display: grid; gap: 20px; padding: 20px; }
+.connector-setup-form input { width: 100%; padding: 10px; border: 1px solid var(--settings-line); border-radius: 6px; }

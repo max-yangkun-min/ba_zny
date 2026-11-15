@@ -22,7 +22,6 @@ export interface ScheduleRunCard {
   runs: { id: string; scheduledAt: string; status: 'running' | 'completed' | 'incomplete'; commandId: string | null; activityId: string | null; error: string | null }[];
 }
 export interface UserMessage {
-  actionApproval?: import("@blade-hq/agent-client").ActionApproval;
   scheduleRun?: ScheduleRunCard;
   feishuSource?: { chatId: string; chatName: string; senderId: string; senderName: string; messageId: string };
   sourceMod?: import('./mod').ModSource | null;

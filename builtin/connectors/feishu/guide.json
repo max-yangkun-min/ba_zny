@@ -1,0 +1,110 @@
+{
+  "questions": [
+    {
+      "id": "response",
+      "title": "飞书消息响应程度",
+      "topic": "响应程度",
+      "default": "active",
+      "options": [
+        {
+          "value": "active",
+          "label": "积极",
+          "rule": "积极；私聊机器人、@机器人、@我的消息都直接处理并回复，需要的资料自己去其他已启用的连接器取。个人消息只能以机器人身份回复；机器人不在的群里回复不了，此时提醒用户。"
+        },
+        {
+          "value": "moderate",
+          "label": "中等",
+          "rule": "中等；私聊机器人、@机器人的消息直接回复；@我的消息提醒我，并附上拟好的回复。个人消息只能以机器人身份回复；机器人不在的群里回复不了，此时提醒用户。"
+        },
+        {
+          "value": "passive",
+          "label": "消极",
+          "rule": "消极；只收不回，在汇总里告诉我。"
+        }
+      ]
+    },
+    {
+      "id": "style",
+      "title": "回复风格",
+      "topic": "回复风格",
+      "default": "friendly",
+      "options": [
+        {
+          "value": "friendly",
+          "label": "简洁友好，偶尔加表情",
+          "rule": "简洁友好，偶尔加表情"
+        },
+        {
+          "value": "formal",
+          "label": "正式，不加表情",
+          "rule": "正式，不加表情"
+        },
+        {
+          "value": "lively",
+          "label": "轻松活泼，多用表情",
+          "rule": "轻松活泼，多用表情"
+        }
+      ]
+    },
+    {
+      "id": "reaction",
+      "title": "发给机器人的消息先回表情",
+      "setting": "ack_reaction",
+      "default": "on",
+      "options": [
+        {
+          "value": "on",
+          "label": "开启",
+          "setting_value": true
+        },
+        {
+          "value": "off",
+          "label": "关闭",
+          "setting_value": false
+        }
+      ]
+    },
+    {
+      "id": "priority",
+      "title": "优先处理的人或群",
+      "topic": "优先处理",
+      "default": "none",
+      "options": [
+        {
+          "value": "none",
+          "label": "暂时没有",
+          "rule": "暂时没有"
+        },
+        {
+          "value": "custom",
+          "label": "填写",
+          "rule": "{text}的消息尽量第一时间回复",
+          "text": true
+        }
+      ]
+    },
+    {
+      "id": "sync",
+      "title": "PA 消息同步到飞书",
+      "setting": "feishuMessageSync",
+      "default": "all",
+      "options": [
+        {
+          "value": "all",
+          "label": "全部同步",
+          "setting_value": "all"
+        },
+        {
+          "value": "needed",
+          "label": "只同步需要我处理的",
+          "setting_value": "needed"
+        },
+        {
+          "value": "off",
+          "label": "不同步",
+          "setting_value": "off"
+        }
+      ]
+    }
+  ]
+}

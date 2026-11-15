@@ -48,7 +48,7 @@ function permissionNoticeKey(name: string, connection: ConnectorAuthorization, p
 }
 
 // All hosts use this surface; callbacks keep authentication and subscription URLs server-side.
-export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelivery = false, onDisable, initialPage = "connection", authorizationCapabilities, autoAuthorize = false, detail }: {
+export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelivery = false, onDisable, initialPage = "connection", authorizationCapabilities, autoAuthorize = false, detail, authorizationDescription, onAuthorizationDismiss }: {
   detail?: ConnectorDetailOptions
   read: () => Promise<ConnectorAuthorization>
   act: (action: ConnectorAuthorizationAction, options?: ConnectorAuthorizationOptions) => Promise<ConnectorAuthorization>
@@ -60,6 +60,10 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
   initialPage?: "connection" | "manage"
   /** A chat recovery opens only the failed operation, without another selection. */
   authorizationCapabilities?: string[]
+  /** Exact business explanation supplied by a recovery card host. */
+  authorizationDescription?: string
+  /** Close a card dialog while its link remains usable in other channels. */
+  onAuthorizationDismiss?: () => void
   /** A user opened the chat connection card; begin the official QR flow. */
   autoAuthorize?: boolean
 }) {
@@ -80,6 +84,18 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
   const linking = useRef(false)
   const newConnection = useRef(false)
 
+  async function readConnection() {
+    // A successful server response can still be delayed or lost in transport.
+    // Bound the loading screen; a late response must not overwrite a retry.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        callbacks.current.read(),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Connection read timed out")), 15000) }),
+      ])
+    } finally { clearTimeout(timer) }
+  }
+
   function accept(value: ConnectorAuthorization) {
     // Once resolved, a later recurrence must not inherit an old collapsed notice.
     if (value.permissions && !value.permissions.some(item => item.app_status === "missing")) {
@@ -99,28 +115,33 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
     if (flow.current && (newConnection.current || flow.current.bootstrap) && value.selected_capabilities !== undefined) {
       flow.current.capabilities = value.selected_capabilities
     }
+    // A PA start may combine several pending cards into this same consent.
+    if (flow.current && value.authorization_url && matchesRequestedAuthorization(value)) {
+      flow.current.capabilities = [...new Set([...flow.current.capabilities, ...(value.authorization_result?.capabilities ?? [])])]
+    }
     if (!initialized.current) {
       initialized.current = true
       setSelected(value.app_id ? value.selected_capabilities ?? [] : defaultCapabilities(value.capabilities ?? []))
       if (!activationKnown) newConnection.current = !value.app_id
       linking.current = value.phase === "app"
-      if (["app", "user", "permissions"].includes(value.phase) && value.authorization_url || value.current_step?.state === "verifying" && value.current_step.action === "poll") flow.current = { enable: newConnection.current || value.enabled !== false, capabilities: value.selected_capabilities ?? [], focus: value.selected_capabilities ?? [], bootstrap: !value.app_id || newConnection.current }
+      if (["app", "user", "permissions"].includes(value.phase) && value.authorization_url || value.current_step?.state === "verifying" && value.current_step.action === "poll") flow.current = { enable: newConnection.current || value.enabled !== false, capabilities: [...new Set([...(value.selected_capabilities ?? []), ...(value.authorization_result?.capabilities ?? [])])], focus: value.authorization_result?.capabilities ?? value.selected_capabilities ?? [], bootstrap: !value.app_id || newConnection.current }
       if (!flow.current && matchesRequestedAuthorization(value) && value.app_id && value.authorization_result && value.authorization_result.status!=="complete" && value.authorization_result.capabilities.length) {const focus=value.authorization_result.capabilities;flow.current={enable:newConnection.current || value.enabled!==false,capabilities:[...new Set([...(value.selected_capabilities??[]),...focus])],focus}}
       if (!value.app_id) setPage("select")
     }
   }
   useEffect(() => {
     live.current = true
-    void callbacks.current.read().then(value => { if (live.current) accept(value) }).catch(() => { if (live.current) setError("读取连接状态失败，请重试。") })
+    void readConnection().then(value => { if (live.current) accept(value) }).catch(() => { if (live.current) setError("读取连接状态失败，请重试。") })
     return () => { live.current = false }
   }, [])
 
-  const matchesRequestedAuthorization = (value: ConnectorAuthorization) => !authorizationCapabilities?.length || !!value.authorization_result && [...value.authorization_result.capabilities].sort().join(" ") === [...authorizationCapabilities].sort().join(" ")
+  const matchesRequestedAuthorization = (value: ConnectorAuthorization) => !authorizationCapabilities?.length || !!value.authorization_result && authorizationCapabilities.every(id => value.authorization_result!.capabilities.includes(id))
   const canCompleteInitial = (value: ConnectorAuthorization) => value.activation_pending === true && !authorizationCapabilities?.length && !!value.app_id && !value.error && (value.capabilities ?? []).some(item => (value.selected_capabilities ?? []).includes(item.id) && item.status === "available")
   const canReceive = (value: ConnectorAuthorization) => (value.capabilities ?? []).some(item =>
     (value.selected_capabilities ?? selected).includes(item.id) && item.id.startsWith("bot_receive_") &&
     (item.status === "available" || item.status === "unknown" && item.evidence === "platform_scope_query"))
-  const isWaiting = (value: ConnectorAuthorization) => matchesRequestedAuthorization(value) && (["app", "user", "permissions"].includes(value.phase) && Boolean(value.authorization_url) || value.current_step?.state === "verifying" && value.current_step.action === "poll")
+  const isExpired = (value: ConnectorAuthorization) => !!value.expires_at && value.expires_at <= Date.now() / 1000
+  const isWaiting = (value: ConnectorAuthorization) => !isExpired(value) && matchesRequestedAuthorization(value) && (["app", "user", "permissions"].includes(value.phase) && Boolean(value.authorization_url) || value.current_step?.state === "verifying" && value.current_step.action === "poll")
   async function changed() {
     try { await callbacks.current.onChanged() }
     catch { if (live.current) setNotice("连接状态已保存，列表刷新失败，请稍后刷新。") }
@@ -165,7 +186,7 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
       await changed()
     } catch {
       if (live.current) setError("本次操作未完成，已有授权继续保留。请重试当前项目，或查看连接帮助。")
-      try { const current = await callbacks.current.read(); if (live.current) accept(current) } catch { /* Keep the last known state. */ }
+      try { const current = await readConnection(); if (live.current) accept(current) } catch { /* Keep the last known state. */ }
     } finally { inFlight.current = false; if (live.current) setBusy(false) }
   }
   const start = (retryIDs?: string[]) => {
@@ -189,7 +210,7 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
   useEffect(() => {
     if ((!authorizationCapabilities?.length && !autoAuthorize) || !view || automaticStarted.current) return
     automaticStarted.current = true
-    if (!isWaiting(view) && !(matchesRequestedAuthorization(view) && view.authorization_result?.mode==="manual")) start(authorizationCapabilities)
+    if (!isWaiting(view) && !(!isExpired(view) && matchesRequestedAuthorization(view) && view.authorization_result?.mode==="manual" && (!authorizationCapabilities?.length || view.authorization_result.capabilities.length===authorizationCapabilities.length))) start(authorizationCapabilities)
   }, [view, authorizationCapabilities, autoAuthorize])
   const initialCompletionStarted = useRef(false)
   useEffect(() => {
@@ -204,7 +225,7 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
   async function refresh() {
     if (inFlight.current) return
     inFlight.current = true; setBusy(true); setError("")
-    try { const value = await callbacks.current.read(); if (live.current) { if (view?.catalog_unavailable && !value.app_id) initialized.current = false; accept(value) } }
+    try { const value = await readConnection(); if (live.current) { if (view?.catalog_unavailable && !value.app_id) initialized.current = false; accept(value) } }
     catch { if (live.current) setError("读取连接状态失败，请重试。") }
     finally { inFlight.current = false; if (live.current) setBusy(false) }
   }
@@ -254,10 +275,10 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
   const preserveDisabled = Boolean(view?.app_id && view.enabled === false && !newConnection.current)
   const back = <button type="button" className="text-xs underline opacity-70" disabled={busy} onClick={() => setPage(view?.app_id ? "connection" : "select")}>返回飞书</button>
   const authorizationContent = <>{(autoAuthorize || authorizationCapabilities?.length) && busy && !waiting && !error && !view?.error ? <output className="block text-sm">正在处理飞书授权…</output> : waiting ? <div className="space-y-4 rounded-xl border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-5 text-center">
-      <h4 className="font-medium">{view?.phase === "app" ? "在飞书选择或创建应用" : view?.phase === "permissions" ? "在飞书确认并开通权限" : "请在飞书确认本次授权"}</h4><p className="text-xs opacity-70">{view?.current_step?.message || "完成当前步骤后自动继续，已有能力始终保留。"}</p>
+      <h4 className="font-medium">{view?.phase === "app" ? "在飞书选择或创建应用" : view?.phase === "permissions" ? "在飞书确认并开通权限" : "请在飞书确认本次授权"}</h4><p className="text-xs opacity-70">{authorizationDescription || view?.current_step?.message || "完成当前步骤后自动继续，已有能力始终保留。"}</p>
       {url ? <>{new TextEncoder().encode(url).length <= 2200 ? <QRCodeSVG value={url} size={180} marginSize={4} title="飞书授权二维码" className="mx-auto rounded-lg bg-white" /> : <p className="text-xs opacity-70">授权项目较多，请打开飞书授权页面继续。</p>}<a href={url} target="_blank" rel="noopener noreferrer" className="block text-sm underline">打开飞书授权页面</a></> : verifying ? <output className="block text-sm">{view?.error ? "核验暂未完成，请点击“我已完成授权”重试。" : "正在核验授权结果，请稍候。"}</output> : <p role="alert" className="text-sm">当前二维码已过期或无法验证，请重试本次授权。</p>}
       {view?.expires_at && <p className="text-xs opacity-70">有效至 {new Date(view.expires_at * 1000).toLocaleTimeString()}</p>}
-      <div className="flex flex-wrap justify-center gap-3"><button type="button" className={button} disabled={busy} onClick={() => void run("poll", view?.attempt_id ? { attempt_id: view.attempt_id } : {})}>{busy ? "正在确认…" : "我已完成授权"}</button><button type="button" className={button} disabled={busy} onClick={() => void run("cancel", view?.attempt_id ? { attempt_id: view.attempt_id } : {})}>暂时取消</button>{!url && !verifying && <button type="button" className={button} disabled={busy} onClick={retryCurrent}>重试本次授权</button>}</div>
+      <div className="flex flex-wrap justify-center gap-3"><button type="button" className={button} disabled={busy} onClick={() => void run("poll", view?.attempt_id ? { attempt_id: view.attempt_id } : {})}>{busy ? "正在确认…" : "我已完成授权"}</button><button type="button" className={button} disabled={busy} onClick={() => onAuthorizationDismiss ? onAuthorizationDismiss() : void run("cancel", view?.attempt_id ? { attempt_id: view.attempt_id } : {})}>暂时取消</button>{!url && !verifying && <button type="button" className={button} disabled={busy} onClick={retryCurrent}>重试本次授权</button>}</div>
       {view?.phase === "permissions" && <button type="button" className="text-xs underline" disabled={busy} onClick={finishExisting}>先使用已开通能力，其他稍后处理</button>}
     </div> : view && page === "select" ? <>
       {view.app_id ? back : <p className="text-sm">首次连接需要扫码两次：先关联飞书应用，再确认本人授权。选已有应用时第二次也不能省，飞书要求你本人同意，助手才能读取你的消息。</p>}<FeishuCapabilitySelection capabilities={capabilities} permissions={view.permissions} operations={view.operations} domains={view.domains} selected={selected} onChange={setSelected} disabled={busy} />
@@ -304,7 +325,7 @@ export function DeviceConnection({ read, act, diagnostics, onChanged, bindDelive
     <div><h3 className="text-lg font-medium">{page === "manage" ? "管理飞书连接" : page === "help" ? "连接帮助" : page === "select" ? "连接飞书" : "飞书"}</h3><p className="mt-1 text-xs opacity-70">按飞书官方推荐权限连接，具体开通结果由企业规则和本人授权决定。</p></div>
     {notice && <output className="block rounded-lg border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-3 text-sm">{notice}</output>}
     {error && <p role="alert" className="rounded-lg border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-3 text-sm">{error}</p>}
-    {view?.error && <div role="alert" className="space-y-1 rounded-lg border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-3 text-sm"><p>{view.error.message}</p>{view.error.next_action && <p>{view.error.next_action}</p>}{!waiting && view.app_id && <div className="flex flex-wrap gap-3"><button type="button" className="text-xs underline" disabled={busy} onClick={retryCurrent}>重试当前授权</button><button type="button" className="text-xs underline" disabled={busy} onClick={finishExisting}>先使用已开通能力，其他稍后处理</button></div>}</div>}
+    {view?.error && <div role="alert" className="space-y-1 rounded-lg border border-[color-mix(in_srgb,currentColor_18%,transparent)] p-3 text-sm"><p>{view.error.message}</p>{view.error.next_action && <p>{view.error.next_action}</p>}{!waiting && view.app_id && <div className="flex flex-wrap gap-3"><button type="button" className="text-xs underline" disabled={busy} onClick={() => view.error?.code === "AUTHORIZATION_IN_PROGRESS" ? start(authorizationCapabilities) : retryCurrent()}>{view.error.code === "AUTHORIZATION_IN_PROGRESS" ? "重新开始本次授权" : "重试当前授权"}</button><button type="button" className="text-xs underline" disabled={busy} onClick={finishExisting}>先使用已开通能力，其他稍后处理</button></div>}</div>}
     {view && !waiting && matchesRequestedAuthorization(view) && <ConnectorAuthorizationProgress result={view.authorization_result} onCheck={() => void run("check")} busy={busy} />}
     {view && !waiting && page !== "help" && <FeishuPermissionStatus permissions={view.permissions ?? []} template={view.permission_template} />}
     {!view && !error && <output className="block text-sm">正在读取飞书连接…</output>}

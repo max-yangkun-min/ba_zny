@@ -1,3 +1,7 @@
+import { cardActionEvent, questionMessage, selectedCardAnswer, textParts } from './feishu-rendering.js';
+import type { CardActionEvent } from './feishu-rendering.js';
+import { currentManagedAuthorization } from './managed-push.js';
+import { isOwnerFeishuInput } from './owner-input.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { BladeApiError } from '@blade-hq/agent-client';
 import type { ConnectorAuthorizationOptions, FeishuBotConnection, FeishuBotAuthorizationAction } from '@blade-hq/agent-client';
@@ -12,24 +16,6 @@ import type { Attachment, UserMessage } from '../shared/types.js';
 import type { FeishuBotOperationResult, FeishuBotReceipt } from '@blade-hq/agent-client';
 
 export const BOT_CAPABILITIES = ['bot_receive_p2p', 'bot_receive_at', 'bot_send'];
-function textParts(text: string): { text: string }[] {
-  const parts: { text: string }[] = [];
-  let start = 0;
-  let offset = 0;
-  let bytes = 0;
-  for (const character of text) {
-    const size = Buffer.byteLength(character, 'utf8');
-    if (bytes + size > 60000) {
-      parts.push({ text: text.slice(start, offset) });
-      start = offset;
-      bytes = 0;
-    }
-    offset += character.length;
-    bytes += size;
-  }
-  if (offset > start) parts.push({ text: text.slice(start) });
-  return parts.filter(part => part.text.trim());
-}
 export class FeishuBotError extends Error {
   constructor(readonly code: 'NOT_FOUND' | 'CONFLICT' | 'BAD_REQUEST', message: string) { super(message); }
 }
@@ -50,6 +36,7 @@ interface BotOutput {
   payload: string; status: string; operation_id: string | null; remote_message_id: string | null;
 }
 const botEvent = z.object({
+  type: z.literal('message.received').default('message.received'),
   platform: z.literal('feishu'), recipient_type: z.literal('bot'),
   connection_id: z.string().min(1), app_id: z.string().min(1), message_id: z.string().min(1),
   chat_id: z.string().min(1), chat_type: z.enum(['p2p', 'group']), sender_id: z.string().min(1),
@@ -240,13 +227,24 @@ export class FeishuBots {
   async receive(token: string, payload: unknown) {
     const binding = this.byToken(token);
     if (!binding) throw new FeishuBotError('NOT_FOUND', '推送地址无效');
-    const events = z.union([botEvent, z.object({ events: z.array(botEvent).min(1).max(50) })]).parse(payload);
-    const items = 'events' in events && Array.isArray(events.events) ? events.events : [events as z.infer<typeof botEvent>];
+    const incoming = z.union([cardActionEvent, botEvent]);
+    const events = z.union([incoming, z.object({ events: z.array(incoming).min(1).max(50) })]).parse(payload);
+    const items = 'events' in events && Array.isArray(events.events) ? events.events : [events as z.infer<typeof incoming>];
     for (const event of items) {
+      if (event.type === 'card.action.trigger') {
+        const action = event as CardActionEvent;
+        if (action.message_id !== `card-action:${action.action.event_id}`) throw new FeishuBotError('BAD_REQUEST', '点击事件身份不匹配');
+        const original = this.store.get<{payload:string;source_payload:string}>(`SELECT o.payload,i.payload AS source_payload FROM feishu_bot_outputs o JOIN feishu_bot_inputs i ON i.id=o.input_id
+          WHERE o.owner=? AND i.connection_id=? AND i.chat_id=? AND o.remote_message_id=? AND o.publication_id=?`, binding.owner, action.connection_id, action.chat_id, action.reply_to_message_id, action.action.question_id);
+        if (!original) throw new FeishuBotError('BAD_REQUEST', '找不到原提问消息');
+        try { selectedCardAnswer(action, JSON.parse(original.payload).question); }
+        catch { throw new FeishuBotError('BAD_REQUEST', '点击与原提问不匹配'); }
+        event.chat_type = JSON.parse(original.source_payload).chat_type;
+      }
       if (event.connection_id !== binding.connection_id || event.app_id !== binding.app_id
         || event.reference_scope.connection_id !== binding.connection_id || event.reference_scope.app_id !== binding.app_id
-        || event.raw.message_id !== event.message_id || event.raw.chat_id !== event.chat_id
-        || event.chat_type === 'group' && !event.mentions_bot) throw new FeishuBotError('BAD_REQUEST', '消息不属于此机器人或不是对机器人的输入');
+        || event.type !== 'card.action.trigger' && ((event as z.infer<typeof botEvent>).raw.message_id !== event.message_id || (event as z.infer<typeof botEvent>).raw.chat_id !== event.chat_id
+        || event.chat_type === 'group' && !event.mentions_bot)) throw new FeishuBotError('BAD_REQUEST', '消息不属于此机器人或不是对机器人的输入');
       const envelope = event.raw_event as { event?: { message?: { message_id?: string; chat_id?: string }; sender?: { sender_type?: string; sender_id?: { open_id?: string } } } } | undefined;
       if (envelope?.event && (envelope.event.message?.message_id !== event.message_id || envelope.event.message?.chat_id !== event.chat_id
         || envelope.event.sender?.sender_type !== 'user' || envelope.event.sender.sender_id?.open_id !== event.sender_id)) throw new FeishuBotError('BAD_REQUEST', '原始消息来源不匹配');
@@ -297,6 +295,7 @@ export class FeishuBots {
         });
       } catch (error) { this.store.run('UPDATE feishu_bot_bindings SET error=?,next_attempt=? WHERE id=?', this.engine.safeError(error), Date.now() + 5000, binding.id); }
     }
+    const officeViews = new Map<string, ReturnType<typeof currentManagedAuthorization>>();
     for (const input of this.store.all<BotInput>(`SELECT i.* FROM feishu_bot_inputs i
       JOIN feishu_bot_bindings b ON b.id=i.binding_id AND b.owner=i.owner AND b.assistant_id=i.assistant_id
       JOIN conversations c ON c.id=i.assistant_id AND c.owner=i.owner
@@ -310,25 +309,34 @@ export class FeishuBots {
           this.engine.wake();
           continue;
         }
-        const converted = input.converted ? JSON.parse(input.converted) as Awaited<ReturnType<typeof convertBotInput>> : await convertBotInput(this.engine, input);
+        const incomingEvent = JSON.parse(input.payload);
+        const converted = incomingEvent.type === 'card.action.trigger' ? { content: String(incomingEvent.content), attachments: [], metadata: {} } : input.converted ? JSON.parse(input.converted) as Awaited<ReturnType<typeof convertBotInput>> : await convertBotInput(this.engine, input);
         this.store.run('UPDATE feishu_bot_inputs SET converted=? WHERE id=?', JSON.stringify(converted), input.id);
         if (!this.active(input)) continue;
         const event = JSON.parse(input.payload);
+        if ((event.chat_type === 'p2p' || event.type === 'card.action.trigger') && !officeViews.has(input.owner)) officeViews.set(input.owner, currentManagedAuthorization(this.engine, input.owner, 'connector.builtin.feishu'));
+        const office = event.chat_type === 'p2p' || event.type === 'card.action.trigger' ? await officeViews.get(input.owner) : undefined;
+        const ownerInput = isOwnerFeishuInput(office, {...event, type:'message.received', connection_id:office?.connection_id});
         const replyTo = event.reply_to_message_id ?? event.raw?.parent_id;
-        const question = typeof replyTo === 'string' ? this.store.get<{publication_id:string}>(`SELECT o.publication_id FROM feishu_bot_outputs o
+        const question = typeof replyTo === 'string' ? this.store.get<{publication_id:string;payload:string;source_payload:string}>(`SELECT o.publication_id,o.payload,i.payload AS source_payload FROM feishu_bot_outputs o
           JOIN feishu_bot_inputs i ON i.id=o.input_id JOIN ask_user_questions q ON q.message_id=o.publication_id
           WHERE i.owner=? AND i.connection_id=? AND i.chat_id=? AND o.remote_message_id=? AND q.status='waiting'`, input.owner, input.connection_id, input.chat_id, replyTo) : undefined;
         const context = feishuSourceContext(input, converted);
         const frozenTime = freezeInputTime(input.time_zone, input.received_at);
+        if (event.type === 'card.action.trigger' && !question) throw new Error('原提问不存在或已回答');
         if (question) {
-          await this.engine.questions.queueAnswer(input.owner, question.publication_id, { selections: {}, custom: { 0: converted.content } },
-            { requestId: input.id, content: converted.content, attachments: converted.attachments, context, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone });
+          const source = JSON.parse(question.source_payload);
+          const ownerMatches = !!office?.owner_open_id && office.app_id === input.app_id && office.owner_open_id === event.sender_id;
+          if (!ownerMatches && source.sender_id !== event.sender_id) throw new Error('只有原会话提问的收件人可以回答');
+          const answer = event.type === 'card.action.trigger' ? selectedCardAnswer(event as CardActionEvent, JSON.parse(question.payload).question) : { selections: {}, custom: { 0: converted.content } };
+          await this.engine.questions.queueAnswer(input.owner, question.publication_id, answer,
+            { ownerInput, requestId: input.id, content: converted.content, attachments: converted.attachments, context, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone });
           const command = this.store.get<{id:string}>("SELECT id FROM commands WHERE owner=? AND kind='answer' AND json_extract(payload,'$.messageId')=?", input.owner, input.id);
           if (!command) throw new Error('原生问题回答尚未持久保存');
           this.store.run("UPDATE feishu_bot_inputs SET command_id=?,status='queued',error=NULL WHERE id=?", command.id, input.id);
         } else this.store.transaction(() => {
           const conversation = this.assistant(input.owner, input.assistant_id);
-          const commandId = queueUserInput(this.store, conversation, { messageId: input.id, content: converted.content, attachments: converted.attachments, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone, contextAttachments: [context] });
+          const commandId = queueUserInput(this.store, conversation, { ownerInput, messageId: input.id, content: converted.content, attachments: converted.attachments, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone, contextAttachments: [context] });
           this.store.run("UPDATE feishu_bot_inputs SET command_id=?,status='queued',error=NULL WHERE id=?", commandId, input.id);
         });
         this.engine.wake();
@@ -368,14 +376,15 @@ export class FeishuBots {
       LEFT JOIN ask_user_questions q ON q.message_id=m.id
       WHERE m.role='assistant' AND NOT EXISTS(SELECT 1 FROM feishu_bot_outputs o WHERE o.publication_id=p.message_id) ORDER BY m.sequence LIMIT 100`)) {
       this.store.transaction(() => {
-        const definition = row.definition ? JSON.parse(row.definition) as {questions:{question:string;multiSelect?:boolean;options:{label:string;description?:string}[]}[]} : undefined;
-        const text = definition ? definition.questions.map(question => [question.question, ...question.options.map(option => `• ${option.label}${option.description ? `：${option.description}` : ''}`), question.multiSelect ? '可选择多项。' : '请选择一项。'].join('\n')).join('\n\n') + '\n\n请引用这条问题消息回复。' : row.content;
-        const parts = [...textParts(text), ...(JSON.parse(row.attachments) as Attachment[]).map(file => ({ fileId: file.id }))];
+        const rendered = questionMessage(row.message_id, row.content, row.definition);
+        const parts = [...textParts(rendered.text).map((part,i)=>({...part, ...(i===0 ? {question:rendered.question,card_callback_enabled:false} : {})})), ...(JSON.parse(row.attachments) as Attachment[]).map(file => ({ fileId: file.id }))];
         for (const [part, payload] of parts.entries()) this.store.run('INSERT OR IGNORE INTO feishu_bot_outputs(id,owner,input_id,publication_id,part,payload) VALUES(?,?,?,?,?,?)', randomUUID(), row.owner, row.input_id, row.message_id, part, JSON.stringify(payload));
       });
     }
   }
   private async deliver(input: BotInput, output: BotOutput) {
+    const event = JSON.parse(input.payload);
+    if (event.type === 'card.action.trigger') input = { ...input, message_id: event.reply_to_message_id };
     const sdk = this.engine.blade.client(input.owner).feishuBots;
     const scope = { connection_id: input.connection_id, app_id: input.app_id };
     let receipt: FeishuBotOperationResult<FeishuBotReceipt>;
@@ -389,10 +398,10 @@ export class FeishuBots {
         return;
       }
     } else {
-      const payload = JSON.parse(output.payload) as { text?: string; fileId?: string };
+      const payload = JSON.parse(output.payload) as { text?: string; fileId?: string; question?: import('@blade-hq/agent-client').FeishuMessageQuestion; card_callback_enabled?: boolean };
       if (payload.fileId) return this.deliverFile(input, output, payload.fileId);
       this.store.run("UPDATE feishu_bot_outputs SET status='unknown' WHERE id=?", output.id);
-      receipt = await sdk.replyMessage(input.connection_id, { reference_scope: scope, message_id: input.message_id, text: payload.text!, idempotency_key: output.id });
+      receipt = await sdk.replyMessage(input.connection_id, { reference_scope: scope, message_id: input.message_id, text: payload.text!, question: payload.question, card_callback_enabled: false, idempotency_key: output.id });
     }
     this.receipt(output, receipt, scope);
   }

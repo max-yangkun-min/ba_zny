@@ -11,6 +11,9 @@ export interface EventReferences {
   chatName?: string;
 }
 
+export interface PersonalMessageSource {
+  messageId: string; chatId?: string; senderId?: string; chatType?: string; chatName?: string; senderName?: string;
+}
 export interface InboundEvent extends EventReferences {
   eventUid: string;
   deliveryId: string | null;
@@ -27,6 +30,9 @@ export interface InboundEvent extends EventReferences {
   type: string;
   mentionsMe: boolean;
   raw: unknown;
+  conversionErrors?: unknown[];
+  personalMessages?: PersonalMessageSource[];
+  fragment?: { messageId: string; index: number; total: number };
 }
 
 export interface EventPayload {
@@ -54,6 +60,9 @@ export interface EventPayload {
   sender_name?: string;
   chat_name?: string;
   raw?: unknown;
+  conversionErrors?: unknown[];
+  personalMessages?: PersonalMessageSource[];
+  fragment?: { messageId: string; index: number; total: number };
 }
 
 export function toInboundEvent(input: EventPayload): InboundEvent | null {
@@ -81,7 +90,9 @@ export function toInboundEvent(input: EventPayload): InboundEvent | null {
       rootMessageId: input.root_message_id,
       senderName: input.sender_name, chatName: input.chat_name,
     }),
-    raw: input.raw ?? {},
+    raw: input.conversionErrors?.length ? { _pa_original: input.raw ?? {}, conversionErrors: input.conversionErrors } : input.raw ?? {},
+    ...(input.conversionErrors?.length ? { conversionErrors: input.conversionErrors } : {}),
+    ...(input.personalMessages ? { personalMessages: input.personalMessages } : {}),
   };
 }
 
@@ -102,13 +113,17 @@ export function eventReferences(input: unknown): EventReferences {
 
 // Reserved storage metadata is built from validated top-level fields. An
 // arbitrary upstream raw payload cannot inject identifiers into Agent Context.
-export function storedEventRaw(event: InboundEvent, verifiedPlace = false): unknown {
+export function storedEventRaw(event: InboundEvent, verifiedPlace = false, ownerInput = false): unknown {
   const references = eventReferences(event);
+  const metadata = { ...(event.personalMessages ? { _pa_personal_messages: event.personalMessages } : {}),
+    ...(event.fragment ? { _pa_fragment: event.fragment } : {}),
+    ...(event.conversionErrors?.length ? { conversionErrors: event.conversionErrors } : {}),
+    _pa_event_references: references, _pa_verified_place: verifiedPlace, _pa_owner_input: verifiedPlace && ownerInput };
   if (!event.raw || typeof event.raw !== 'object' || Array.isArray(event.raw)) {
-    return Object.keys(references).length ? { _pa_event_payload: event.raw ?? {}, _pa_event_references: references, _pa_verified_place: verifiedPlace } : event.raw ?? {};
+    return Object.keys(references).length || event.personalMessages || event.fragment || event.conversionErrors?.length ? { _pa_event_payload: event.raw ?? {}, ...metadata } : event.raw ?? {};
   }
-  const { _pa_event_references: _ignored, _pa_verified_place: _ignoredProof, ...payload } = event.raw as Record<string, unknown>;
-  return { ...payload, _pa_event_references: references, _pa_verified_place: verifiedPlace };
+  const { _pa_event_references: _ignored, _pa_verified_place: _ignoredProof, _pa_owner_input: _ignoredOwner, _pa_personal_messages: _ignoredMessages, _pa_fragment: _ignoredFragment, conversionErrors: _ignoredErrors, ...payload } = event.raw as Record<string, unknown>;
+  return { ...payload, ...metadata };
 }
 
 export function storedEventReferences(raw: unknown): EventReferences {

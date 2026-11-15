@@ -112,10 +112,6 @@ const (
 )
 
 var routes = []route{
-	{path: approvalCancelPath, methods: []string{http.MethodPost}},
-	{path: approvalsPath, methods: []string{http.MethodGet}},
-	{path: approvalPath, methods: []string{http.MethodGet}},
-	{path: approvalPath + "/decision", methods: []string{http.MethodPost}},
 	{path: profilePath, methods: []string{http.MethodGet}},
 	{path: packsPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: packsPath + "/layout", methods: []string{http.MethodPost}},
@@ -922,13 +918,6 @@ func Run(args []string) error {
 		}
 		return emailRead(ctx, id, path)
 	}, builtinKnowledgeConnector(runnerQuery, appToolConnector(appTools, hostGateway.connector(pluginConnector(runnerQuery))))))
-	pluginDispatcher.Actions = &actiongate.Store{DB: database, Postgres: driver == sessions.PostgreSQL, CipherKey: serviceKey}
-	pluginDispatcher.NativeActions = map[string]map[string]sessionmcp.NativeAction{pluginconfig.FallbackEmailName: {"send_email": fallbackEmailAction(emailService, func(ctx context.Context, id sessionmcp.Identity, path string) ([]byte, error) {
-		if emailRead == nil {
-			return nil, errors.New("文件服务尚未就绪")
-		}
-		return emailRead(ctx, id, path)
-	})}}
 
 	managedBrokers := map[string]*managedconnectors.Broker{}
 	pluginStore.ManagedConnectors = map[string]sessionmcp.ManagedConnector{}
@@ -1246,8 +1235,6 @@ func Run(args []string) error {
 	backgroundHandler := &sessionBackground{versions: versionResolver, command: func(user string) runner.BackgroundCommand {
 		return backgroundBSSCommand(database, driver == sessions.PostgreSQL, user)
 	}}
-	approvalHTTP := &actionApprovalHandler{store: pluginDispatcher.Actions, identity: consoleAuth, key: serviceKey}
-	go runActionApprovals(ctx, pluginDispatcher.Actions, pluginDispatcher)
 	originHTTP := &actionOriginHandler{store: &actiongate.Store{DB: database, Postgres: driver == sessions.PostgreSQL}, identity: consoleAuth, key: serviceKey}
 	activeRoutes := cloneRoutes(routes)
 	frontendHandler := NewFrontendHandler(configuration.FrontendDist)
@@ -1257,8 +1244,6 @@ func Run(args []string) error {
 	}
 	for i := range activeRoutes {
 		switch activeRoutes[i].path {
-		case approvalCancelPath, approvalsPath, approvalPath + "/decision", approvalPath:
-			activeRoutes[i].handler = approvalHTTP
 		case actionBindingsPath:
 			activeRoutes[i].handler = originHTTP
 		case backgroundPath, backgroundPath + "/{task_id}", backgroundPath + "/{task_id}/stop":
@@ -1524,7 +1509,7 @@ func Run(args []string) error {
 	queueBusiness := queueBusiness{
 		replay:       maintenanceQuery.SessionMaintenance,
 		backendToken: func(token string) bool { return backendToken(serviceKey, token) },
-		store:        chatqueue.Store{DB: database, Postgres: driver == sessions.PostgreSQL, OnPrepared: confirmPreparedOrigin(pluginDispatcher.Actions)},
+		store:        chatqueue.Store{DB: database, Postgres: driver == sessions.PostgreSQL, OnPrepared: confirmPreparedOrigin(originHTTP.store)},
 		access:       runnerStreamAccess(sessionReader), broadcast: socketGateway.EmitRoom, workspace: configuration.Workspace,
 		control: control, reconcile: runnerConsumer.Consume, license: socketBusinessLicense,
 		validateModel: runtimeConfigHandler.inputModelValidator(sessionReader),
@@ -1539,13 +1524,7 @@ func Run(args []string) error {
 			return runnerQueue.Client.Publish(ctx, "runner:queue-pending", sid).Err()
 		},
 	}
-	runtime := &chatRuntime{cancelApprovals: func(ctx context.Context, sid, execution string) error {
-		var owner string
-		if err := database.QueryRowContext(ctx, "SELECT user_id FROM sessions WHERE id="+sqlBind(driver == sessions.PostgreSQL, 1), sid).Scan(&owner); err != nil {
-			return err
-		}
-		return pluginDispatcher.Actions.CancelExecution(ctx, owner, sid, execution)
-	}, business: queueBusiness, queue: runnerQueue, key: serviceKey, prepare: runnerQuery.PrepareChatInput, selectModelInput: runnerQuery.SelectModel, history: readRoot}
+	runtime := &chatRuntime{business: queueBusiness, queue: runnerQueue, key: serviceKey, prepare: runnerQuery.PrepareChatInput, selectModelInput: runnerQuery.SelectModel, history: readRoot}
 	handlers := queueBusiness.handlers()
 	for event, handler := range runtime.handlers() {
 		handlers[event] = handler

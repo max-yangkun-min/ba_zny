@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 217 个公开声明。
+共 216 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -34,25 +34,6 @@ icon: string | null | undefined
 name: string
 operations: number
 source: "personal" | "builtin"
-```
-
-## `ActionApproval` (interface)
-
-```ts
-actor: string
-call: { owner: string; session: string; request: string; execution: string; tool_call: string; inner_call?: string; adapter: string; source: string; tool: string; arguments: Record<string, unknown>; connection_stamp: string; preview: { title: string; account: string; to?: string[]; to_labels?: string[]; cc?: string[]; bcc?: string[]; subject?: string; body?: string; details?: Record<string, unknown>; }; origin: { ids: string[]; bound: boolean; external: boolean; unresolved?: boolean; private: boolean; materials: string[]; places: ActionPlace[]; }; }
-created_at: number
-digest: string
-dispatch_id: string
-error: string | undefined
-expires_at: number
-id: string
-owner: string
-remote_started: boolean
-result: unknown
-revision: number
-state: "pending" | "approved" | "executing" | "succeeded" | "failed" | "uncertain" | "rejected" | "expired" | "cancelled"
-updated_at: number
 ```
 
 ## `ActionOrigin` (interface)
@@ -89,7 +70,7 @@ compaction_id: string
 failure_reason: string | null | undefined
 fallback_applied: boolean | null | undefined
 saved_ratio: number | null | undefined
-status: "failed" | "streaming" | "completed" | "paused" | "interrupted"
+status: "streaming" | "completed" | "paused" | "failed" | "interrupted"
 summary_full: string | null | undefined
 summary_preview: string | null | undefined
 tokens_after: number | null | undefined
@@ -102,7 +83,7 @@ turn_id: string
 
 ```ts
 description: string
-status: "cancelled" | "running" | "done" | "error" | "awaiting_answer"
+status: "running" | "done" | "error" | "cancelled" | "awaiting_answer"
 toolCallId: string
 workflowRunId: string | undefined
 ```
@@ -205,24 +186,6 @@ runtime: "python" | "executable"
 source: string | Blob | URL
 ```
 
-## `ApprovalDecision` (interface)
-
-```ts
-approve: boolean
-decision_request_id: string
-expected_revision: number
-payload_digest: string
-```
-
-## `ApprovalsResource` (class)
-
-```ts
-cancelExecution: (session: string, execution: string) => Promise<{ ok: boolean; }>
-decide: (id: string, decision: ApprovalDecision) => Promise<ActionApproval>
-get: (id: string) => Promise<ActionApproval>
-list: (sessionId?: string) => Promise<ActionApproval[]>
-```
-
 ## `AskUserAnswerData` (interface)
 
 ```ts
@@ -312,7 +275,6 @@ userMessage: MountRenderer<{ message: ChatMessage; }> | undefined
 
 ```ts
 actionOrigins: ActionOriginsResource
-approvals: ApprovalsResource
 auth: AuthResource
 blob: (method: HttpMethod, path: string) => Promise<Blob>
 buildAuthedUrl: (path: string) => string
@@ -528,7 +490,7 @@ reasoning: string | undefined
 refs: MessageRef[] | undefined
 render_id: string | undefined
 role: "error" | "user" | "assistant" | "tool"
-status: "failed" | "streaming" | "completed" | "paused" | "interrupted" | undefined
+status: "streaming" | "completed" | "paused" | "failed" | "interrupted" | undefined
 timestamp: string | undefined
 tool_calls: ToolCallInfo[] | undefined
 topic_asset_refs: TopicAssetRef[] | undefined
@@ -617,9 +579,10 @@ error: ConnectorAuthorizationFailure | undefined
 expires_at: number | undefined
 label: string | undefined
 operations: ConnectorCapability[] | undefined
+owner_open_id: string | undefined
 permission_template: { id: string; name: string; source: string; } | undefined
 permissions: ConnectorPermission[] | undefined
-phase: "expired" | "user" | "disconnected" | "authorization_required" | "connected" | "app" | "app_ready" | "permissions" | "ready"
+phase: "user" | "disconnected" | "authorization_required" | "connected" | "app" | "app_ready" | "permissions" | "expired" | "ready"
 provider: "feishu" | "qq-mail" | "netease-mail" | undefined
 push_identity: { platform: "feishu" | "email"; connection_id: string; app_id?: string; } | undefined
 reference_scope: { connection_id: string; app_id?: string; } | undefined
@@ -806,6 +769,12 @@ export type ConnectorPushSettingsResult =
   | { available: false; reason: string }
 ```
 
+## `ConnectorQuestionnaire` (interface)
+
+```ts
+questions: { id: string; title: string; topic?: string; setting?: string; default: string; options: Array<{ value: string; label: string; rule?: string; setting_value?: string | boolean; text?: boolean; }>; }[]
+```
+
 ## `ConnectorRuleGroup` (interface)
 
 ```ts
@@ -830,7 +799,7 @@ groups: ConnectorRuleGroup[]
 ## `ConnectorRuleValue` (type)
 
 ```ts
-export type ConnectorRuleValue = "allow" | "ask" | "off"
+export type ConnectorRuleValue = "allow" | "off"
 ```
 
 ## `ConnectorRuntimeDiagnostics` (interface)
@@ -858,7 +827,7 @@ delete: (name: string) => Promise<{ name: string; }>
 diagnostics: (name: string, init?: RequestInit) => Promise<ConnectorDiagnostics>
 disconnect: (name: string) => Promise<ConnectorConnectionView>
 downloadFile: (name: string, artifactId: string) => Promise<Blob>
-guide: (name: string, section?: "first-connection", init?: RequestInit) => Promise<{ description: string; content: string; }>
+guide: (name: string, init?: RequestInit) => Promise<{ description: string; content: string; questionnaire?: ConnectorQuestionnaire; }>
 list: (init?: RequestInit) => Promise<{ connectors: AccountConnector[]; }>
 listForSession: (sessionId: string, init?: RequestInit) => Promise<{ connectors: AccountConnector[]; }>
 pushSettings: (name: string, init?: RequestInit) => Promise<ConnectorPushSettingsResult>
@@ -947,7 +916,7 @@ itemId: string | undefined
 message: string | undefined
 queueStatus: string | undefined
 requestId: string
-status: "rejected" | "unknown" | "accepted" | "not_found"
+status: "unknown" | "accepted" | "not_found" | "rejected"
 ```
 
 ## `ExchangeCodeParams` (interface)
@@ -1017,9 +986,10 @@ error: ConnectorAuthorizationFailure | undefined
 expires_at: number | undefined
 label: string | undefined
 operations: ConnectorCapability[] | undefined
+owner_open_id: string | undefined
 permission_template: { id: string; name: string; source: string; } | undefined
 permissions: ConnectorPermission[] | undefined
-phase: "expired" | "user" | "disconnected" | "authorization_required" | "connected" | "app" | "app_ready" | "permissions" | "ready"
+phase: "user" | "disconnected" | "authorization_required" | "connected" | "app" | "app_ready" | "permissions" | "expired" | "ready"
 provider: "feishu"
 purpose: "bot"
 push_identity: { platform: "feishu" | "email"; connection_id: string; app_id?: string; } | undefined
@@ -1046,6 +1016,7 @@ request_id: string
 ```ts
 chat_id: string
 chat_type: "p2p" | "group"
+identity: "user" | "bot" | undefined
 page_token: string | undefined
 reference_scope: FeishuBotReferenceScope
 ```
@@ -1071,6 +1042,7 @@ page_token: string | undefined
 ```ts
 chat_id: string
 chat_type: "p2p" | "group"
+identity: "user" | "bot" | undefined
 message_id: string
 reference_scope: FeishuBotReferenceScope
 ```
@@ -1088,7 +1060,7 @@ senders: Record<string, string>
 data: T | undefined
 error: ConnectorAuthorizationFailure | undefined
 ok: boolean
-outcome: "failed" | "unknown" | "partial" | "success"
+outcome: "unknown" | "failed" | "partial" | "success"
 reference_scope: FeishuBotReferenceScope
 trace_id: string
 warning: ConnectorAuthorizationFailure | undefined
@@ -1132,7 +1104,7 @@ operation_id: string
 record_reason: string | undefined
 record_status: "failed" | "stored" | "unavailable" | undefined
 result: FeishuBotPlatformResult<T> | undefined
-status: "succeeded" | "rejected" | "unknown" | "retryable_rejected"
+status: "unknown" | "succeeded" | "rejected" | "retryable_rejected"
 ```
 
 ## `FeishuBotReceiptQuery` (type)
@@ -1155,8 +1127,10 @@ connection_id: string
 ## `FeishuBotReplyRequest` (interface)
 
 ```ts
+card_callback_enabled: boolean | undefined
 idempotency_key: string
 message_id: string
+question: FeishuMessageQuestion | undefined
 reference_scope: FeishuBotReferenceScope
 text: string
 ```
@@ -1190,10 +1164,13 @@ reference_scope: FeishuBotReferenceScope
 ## `FeishuBotSendRequest` (interface)
 
 ```ts
-chat_id: string
+card_callback_enabled: boolean | undefined
+chat_id: string | undefined
 idempotency_key: string
+question: FeishuMessageQuestion | undefined
 reference_scope: FeishuBotReferenceScope
 text: string
+user_id: string | undefined
 ```
 
 ## `FeishuBotsResource` (class)
@@ -1259,6 +1236,20 @@ node: { node_token: string; obj_token: string; obj_type: string; title: string; 
 
 ```ts
 export type FeishuDocumentType = "doc" | "docx" | "sheet" | "bitable" | "file" | "slides" | "mindnote" | "wiki"
+```
+
+## `FeishuMarkdownOptions` (interface)
+
+```ts
+card_callback_enabled: boolean | undefined
+question: FeishuMessageQuestion | undefined
+```
+
+## `FeishuMessageQuestion` (interface)
+
+```ts
+id: string
+options: { id: string; label: string; }[]
 ```
 
 ## `FileContentPart` (interface)
@@ -1758,12 +1749,6 @@ ok: boolean
 snapshot: SessionQueueSnapshot | null
 ```
 
-## `reconcileApprovals` (function)
-
-```ts
-reconcileApprovals: (api: Pick<ApprovalsResource, "list" | "get">, watched: readonly ActionApproval[], sessionId?: string) => Promise<ActionApproval[]>
-```
-
 ## `ReplaySnapshot` (interface)
 
 ```ts
@@ -1967,7 +1952,7 @@ shared: boolean | undefined
 solution: Solution | null | undefined
 solution_id: string | null | undefined
 solution_ref: PublishedSolutionRef | null | undefined
-status: "failed" | "completed" | "interrupted" | "running" | "created" | "waiting_for_input"
+status: "completed" | "failed" | "interrupted" | "running" | "created" | "waiting_for_input"
 updated_at: string
 viewer_role: "owner" | "viewer" | undefined
 workspace_path: string | null | undefined
@@ -2037,7 +2022,7 @@ error: string | undefined
 kind: "run_end"
 output: string | undefined
 run_id: string
-status: "failed" | "completed" | "interrupted" | "waiting_for_input"
+status: "completed" | "failed" | "interrupted" | "waiting_for_input"
 structured_result: T | undefined
 ```
 
@@ -2153,13 +2138,13 @@ isStreaming: boolean
 lastRun: { runId: string; status: string; result: unknown; } | null
 loadingOlder: boolean
 messages: ChatMessage[]
-mode: "executing" | "planning" | null
+mode: "planning" | "executing" | null
 nextBefore: string | null
 preparationError: { requestId: string; runId: string; code: string; message: string; } | null | undefined
 queue: SessionQueueSnapshot
 replay: ReplaySnapshot | null
 sessionId: string
-status: "failed" | "completed" | "interrupted" | "running" | "created" | "waiting_for_input" | null
+status: "completed" | "failed" | "interrupted" | "running" | "created" | "waiting_for_input" | null
 timelineRevision: number
 turns: TurnProjection[]
 viewerRole: "owner" | "viewer" | null
@@ -2177,7 +2162,7 @@ SessionStatus = type(
 ## `SessionTurnsPage` (interface)
 
 ```ts
-currentMode: "executing" | "planning"
+currentMode: "planning" | "executing"
 logCursor: { afterLogSeq: number; epoch: number; } | undefined
 nextBefore: string | null
 turns: TurnProjection[]
@@ -2274,7 +2259,7 @@ id: string
 name: string
 pending_question_ref: PendingQuestionRef | null | undefined
 result: unknown
-status: "pending" | "cancelled" | "done" | "error" | "awaiting_answer" | undefined
+status: "done" | "error" | "cancelled" | "awaiting_answer" | "pending" | undefined
 workflow_steps: WorkflowStepInfo[] | null | undefined
 ```
 
@@ -2412,7 +2397,7 @@ export type WorkflowRunEntry =
 ```ts
 entries: WorkflowRunEntry[]
 name: string
-status: "cancelled" | "running" | "done" | "error"
+status: "running" | "done" | "error" | "cancelled"
 toolCallId: string
 ```
 

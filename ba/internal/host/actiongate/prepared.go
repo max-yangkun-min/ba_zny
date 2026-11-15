@@ -2,7 +2,9 @@ package actiongate
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"slices"
 	"sort"
@@ -128,4 +130,10 @@ func (s *Store) ConfirmOwnerPrepared(ctx context.Context, w PreparedWriter, owne
 		return e
 	}
 	return s.ConfirmPrepared(ctx, w, owner, session, request, item)
+}
+
+func Digest(value any) string {
+	raw, _ := json.Marshal(value)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }

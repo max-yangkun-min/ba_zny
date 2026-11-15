@@ -23,6 +23,13 @@ export class ActionOrigins {
     const ids = ownInput ? [commandId] : this.deferred.getStore() ?? (inherited ? this.triggers(owner, source!) : [commandId]);
     this.store.run('INSERT INTO command_origins(owner,command_id,kind,trigger_ids) VALUES(?,?,?,?)', owner, commandId, ownInput ? 'owner' : 'external', JSON.stringify(ids));
   }
+  requireOwnerInput(owner: string, conversationId: string, commandId: string | undefined) {
+    const command = commandId && this.store.get<CommandRow>('SELECT * FROM commands WHERE owner=? AND conversation_id=? AND id=?', owner, conversationId, commandId);
+    const payload = command ? JSON.parse(command.payload) : {};
+    const message = command && ['user','answer'].includes(command.kind) && payload.ownerInput === true && typeof payload.messageId === 'string'
+      && this.store.get("SELECT id FROM messages WHERE owner=? AND id=? AND role='user' AND content=?", owner, payload.messageId, payload.content);
+    if (!message) throw new Error('修改规则需要你本人明确指示，请把请求转告用户');
+  }
   activeSnapshots(owner: string, commandId: string): ActionOrigin[] {
     const ids = this.deferred.getStore();
     return ids ? ids.flatMap(id => this.snapshots(owner, id)) : this.snapshots(owner, commandId);

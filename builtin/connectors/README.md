@@ -37,4 +37,4 @@ ERPNext 不再作为内置连接器预装。原示例包仅保留为 [测试夹�
 
 ## 给智能体的说明书
 
-connector.guide 可声明包内 CONNECTOR.md（含 name/description 的 YAML frontmatter）。连接可用时简介进入 Context，智能体通过该来源的 connector_read_guide 读取。全文在 BA 读取，不复制沙盒；断开后拒绝读取，后续轮次撤下简介。包含行号和 checksum 的输出不超过 20000 Unicode 字符，超限拒绝包。PA 用 SDK connectors.guide(name, "first-connection") 读取「首次连接引导」小节。
+connector.guide 可声明包内 CONNECTOR.md（含 name/description 的 YAML frontmatter）。连接可用时简介进入 Context，智能体通过该来源的 connector_read_guide 读取。全文在 BA 读取，不复制沙盒；断开后拒绝读取，后续轮次撤下简介。包含行号和 checksum 的输出不超过 20000 Unicode 字符，超限拒绝包。飞书包内的 guide.json 提供五题连接设置与默认规则，SDK connectors.guide(name) 返回 questionnaire；PA 页面直接填写，后端按主题保存，不调用模型。

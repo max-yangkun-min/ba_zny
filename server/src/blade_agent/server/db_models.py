@@ -496,7 +496,6 @@ class ActionOriginRow(Base):
     owner_id = sa.Column(sa.Text, primary_key=True)
     id = sa.Column(sa.Text, primary_key=True)
     payload = sa.Column(sa.Text, nullable=False)
-    private_read = sa.Column(sa.Integer, nullable=False, server_default="0")
 
 
 class InputOriginBindingRow(Base):
@@ -511,48 +510,6 @@ class InputOriginBindingRow(Base):
 class ActionOwnerLockRow(Base):
     __tablename__ = "action_owner_locks"
     owner_id = sa.Column(sa.Text, primary_key=True)
-
-
-class ConnectorApprovalRow(Base):
-    __tablename__ = "connector_approvals"
-    __table_args__ = (
-        sa.UniqueConstraint("owner_id", "call_key"),
-        sa.Index("connector_approvals_pending", "owner_id", "state", "created_at"),
-        sa.Index("connector_approvals_session", "owner_id", "session_id", "created_at"),
-        sa.Index("connector_approvals_dispatch", "state", "adapter", "updated_at"),
-    )
-    id = sa.Column(sa.Text, primary_key=True)
-    owner_id = sa.Column(sa.Text, nullable=False)
-    call_key = sa.Column(sa.Text, nullable=False)
-    session_id = sa.Column(sa.Text, nullable=False)
-    request_id = sa.Column(sa.Text, nullable=False)
-    execution_id = sa.Column(sa.Text, nullable=False)
-    adapter = sa.Column(sa.Text, nullable=False)
-    payload = sa.Column(sa.Text, nullable=False)
-    digest = sa.Column(sa.Text, nullable=False)
-    revision = sa.Column(sa.Integer, nullable=False)
-    state = sa.Column(sa.Text, nullable=False)
-    created_at = sa.Column(sa.BigInteger, nullable=False)
-    expires_at = sa.Column(sa.BigInteger, nullable=False)
-    updated_at = sa.Column(sa.BigInteger, nullable=False)
-    decision_request_id = sa.Column(sa.Text, nullable=False, server_default="")
-    actor_id = sa.Column(sa.Text, nullable=False, server_default="")
-    dispatch_id = sa.Column(sa.Text, nullable=False, server_default="")
-    remote_started = sa.Column(sa.Integer, nullable=False, server_default="0")
-    result = sa.Column(sa.Text, nullable=False, server_default="")
-    error = sa.Column(sa.Text, nullable=False, server_default="")
-
-
-class ActionApprovalEventRow(Base):
-    __tablename__ = "action_approval_events"
-    __table_args__ = (sa.UniqueConstraint("approval_id", "revision"),)
-    id = sa.Column(sa.Text, primary_key=True)
-    owner_id = sa.Column(sa.Text, nullable=False)
-    approval_id = sa.Column(sa.Text, nullable=False)
-    revision = sa.Column(sa.Integer, nullable=False)
-    kind = sa.Column(sa.Text, nullable=False)
-    delivered = sa.Column(sa.Integer, nullable=False, server_default="0")
-    created_at = sa.Column(sa.BigInteger, nullable=False)
 
 
 class FallbackEmailIdentityRow(Base):

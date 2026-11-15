@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 func managedConnectorAdmission(broker *managedconnectors.Broker) func(context.Context, pluginconfig.Identity, sessionmcp.Admission, sessionmcp.Purpose) (sessionmcp.Admission, error) {
@@ -32,23 +33,6 @@ func managedConnectorAdmission(broker *managedconnectors.Broker) func(context.Co
 			}
 			if tools != nil {
 				admitted.IncludeTools = tools
-			}
-		}
-		if broker.Policy().Provider == "feishu" {
-			_, state, readErr := broker.Read(ctx, id)
-			if readErr != nil {
-				return admitted, readErr
-			}
-			admitted.ManagedOperationEffects = map[string]string{}
-			for _, op := range state.OperationRoutes {
-				name := op.ToolName
-				if name == "" {
-					name = op.ID
-				}
-				admitted.ManagedOperationEffects[name] = op.Effect
-			}
-			for _, op := range feishu.LegacyOperationRoutes() {
-				admitted.ManagedOperationEffects[op.ToolName] = op.Effect
 			}
 		}
 		admitted.FixedArguments = map[string]any{"connection_id": connectionID}
@@ -129,16 +113,16 @@ func feishuRuleGroups(operations []managedconnectors.OperationRoute) ([]sessionm
 			label = op.Category
 		}
 		category := op.Category
-		value := "ask"
-		if op.Effect == "read" {
-			value = "allow"
-		}
+		value := "allow"
 		if tool == "im_reactions_create" || tool == "im_reactions_delete" {
 			key = "feishu:im:reactions"
 			label = "表情回应"
 			action = ""
 			category = "im"
-			value = "ask"
+			value = "allow"
+		}
+		if strings.HasSuffix(key, ":delete") {
+			value = "off"
 		}
 		if groups[key] == nil {
 			groups[key] = &sessionmcp.ConnectorRule{ID: key, Label: label + action, Description: "使用此类飞书操作", Default: value, Tools: []string{}, ToolLabels: map[string]string{}, Category: category, CategoryName: op.CategoryName}

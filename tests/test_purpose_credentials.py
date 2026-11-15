@@ -67,3 +67,13 @@ def test_credential_purpose_without_verified_record_is_runtime(purpose, monkeypa
     auth = AuthenticatedUser(user_id="owner", username="owner", avatar_url=None,
                              token="unverified-fallback", claims={"sub": "owner"})
     assert auth_setup.credential_purpose(request, auth, interactive="owner") == "runtime"
+
+
+def test_runtime_cannot_write_connector_settings():
+    from blade_agent.server.purpose_credentials import runtime_request_allowed
+
+    for path in ("/api/connectors/connector.builtin.feishu/rules",
+                 "/api/connectors/connector.builtin.feishu/push-settings/"):
+        assert runtime_request_allowed("GET", path)
+        assert not runtime_request_allowed("PUT", path)
+    assert runtime_request_allowed("POST", "/api/plugins/call")

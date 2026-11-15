@@ -51,7 +51,7 @@
             "id": "send",
             "label": "发送邮件",
             "description": "按用户授权发送正文和附件",
-            "default": "ask",
+            "default": "allow",
             "tools": [
               "send_email"
             ]

@@ -6,8 +6,6 @@
 @source "../../../web/packages/agent-react/src/components/ConfigConnection.tsx";
 @source "../../../web/packages/ui/src/composites/tabs.tsx";
 @source "../../../web/packages/ui/src/composites/dropdown-menu.tsx";
-@source "../../../web/packages/agent-react/src/components/ActionApprovals.tsx";
-@source "../../../web/packages/ui/src/components/collapsible.tsx";
 @source "../../../web/packages/ui/src/composites/dialog.tsx";
 @source "../../../web/packages/agent-react/src/components/ConnectorRulesPanel.tsx";
 @source "../../../web/packages/ui/src/composites/toggle-group.tsx";
@@ -574,17 +572,6 @@ body:has(.mod-workspace[data-theme="light"]) .modal[data-slot="dialog-content"] 
 .task-boundary-node { padding-bottom:4px; font-size:13px; line-height:22px; }
 
 .confirmation-card { width:92%; min-width:0; padding:20px; border:1px solid var(--color-line); border-radius:16px; background:var(--color-card); box-shadow:0 3px 12px #00000012; }
-.confirmation-card > .action-approval-card {
-  padding:0; border:0; border-radius:0; background:transparent; box-shadow:none;
-  --color-muted:var(--color-panel);
-  --background:210 6% 7%; --foreground:240 6% 88%;
-  --primary:218 52% 80%; --primary-foreground:222 24% 16%;
-  --secondary:220 6% 18%; --secondary-foreground:240 6% 88%;
-  --border:225 7% 22%; --muted:220 6% 16%; --muted-foreground:228 5% 60%;
-  --popover:220 4% 13%; --popover-foreground:240 6% 88%; --ring:218 52% 80%;
-  --destructive:#e9a4a4;
-  --swf-success:142 52% 62%; --swf-warning:38 92% 66%; --swf-danger:355 75% 74%; --swf-info:214 82% 74%;
-}
 .message.confirmation-message { display:block; }
 .confirmation-message > .message-actions { position:static; top:auto; right:auto; transform:none; justify-content:flex-end; width:92%; margin-top:4px; }
 .confirmation-message > .message-actions button { opacity:1; transform:none; }

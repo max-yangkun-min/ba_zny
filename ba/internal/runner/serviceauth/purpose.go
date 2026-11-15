@@ -98,3 +98,15 @@ func RuntimePathAllowed(path string) bool {
 	}
 	return true
 }
+
+// RuntimeRequestAllowed protects owner settings without blocking normal reads.
+func RuntimeRequestAllowed(method, path string) bool {
+	if !RuntimePathAllowed(path) {
+		return false
+	}
+	path = strings.TrimRight(path, "/")
+	if method != "GET" && method != "HEAD" && strings.HasPrefix(path, "/api/connectors/") && (strings.HasSuffix(path, "/rules") || strings.HasSuffix(path, "/push-settings")) {
+		return false
+	}
+	return true
+}

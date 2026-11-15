@@ -109,6 +109,8 @@ test('重叠执行独立启动，停止不打断已领取的检查，重置不�
 
 test('worker 从实际 schedule_create 工具保存并续接原活动，重复调用只建一个安排',async()=>{
  const s=setup(async()=>{throw new Error('无脚本');});try{
+  // This case checks task attribution, regardless of the machine's current hour.
+  s.store.saveUserPreferences('alice',{quietStart:'00:00',quietEnd:'00:00'});
   const task=s.engine.delegation.delegate('alice',{title:'客户资料复核',instruction:'整理后定时复核'});
   const worker=s.store.get<{id:string}>('SELECT id FROM conversations WHERE task_id=?',task.id)!;
   s.store.run('UPDATE conversations SET ba_id=? WHERE id=?','worker-ba',worker.id);

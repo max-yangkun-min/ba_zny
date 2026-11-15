@@ -519,7 +519,7 @@ PA 等只需要授权界面的宿主可从 `@blade-hq/agent-react/connectors` �
 
 ### 聊天中的飞书连接
 
-`@blade-hq/agent-react/connectors` 的 `DeviceConnection` 可传 `autoAuthorize`：仅在用户主动打开聊天授权卡片时开始准备官方二维码，设置页默认仍手动发起。`authorizationCapabilities` 用于只补当前操作需要的能力；已有有效二维码会继续使用，不重复生成。生成二维码不代表用户授权或企业审核已通过。
+`@blade-hq/agent-react/connectors` 的 `DeviceConnection` 可传 `autoAuthorize`：仅在用户主动打开聊天授权卡片时开始准备官方二维码，设置页默认仍手动发起。`authorizationCapabilities` 用于只补当前操作需要的能力；已有有效二维码会继续使用，不重复生成。生成二维码不代表用户授权或企业审核已通过。 卡片宿主可用 `authorizationDescription` 提供按实际业务能力及身份生成的说明；`onAuthorizationDismiss` 让“暂时取消”只关闭当前窗口，保留其他渠道共用的授权链接。不传关闭回调时仍取消本次授权尝试。
 
 首次连接默认只申请机器人能力；需要本人能力时按操作补充授权。已有连接的选择和授权不受影响。
 
@@ -533,14 +533,11 @@ PA 等只需要授权界面的宿主可从 `@blade-hq/agent-react/connectors` �
 
 ### ConnectorRulesPanel
 
-从 `@blade-hq/agent-react/connectors` 导入 `ConnectorRulesPanel`，传入稳定的 `read` 和 `update` 回调（调用 `client.connectors.rules/updateRules`）。组件展示分组、分类、三档设置与恢复默认；保存成功才替换当前值，失败保留原设置。宿主通过 `className` 与继承主题接入已有样式；`onCountChange` 返回可设置规则组数。详情中的 `compact` 隐藏重复标题，并默认显示第一个业务分类；仍可选择全部及恢复所有分类的默认设置。
+从 `@blade-hq/agent-react/connectors` 导入 `ConnectorRulesPanel`，传入稳定的 `read` 和 `update` 回调（调用 `client.connectors.rules/updateRules`）。组件展示分组、分类、启用/关闭开关与恢复默认；保存成功才替换当前值，失败保留原设置。宿主通过 `className` 与继承主题接入已有样式；`onCountChange` 返回可设置规则组数。详情中的 `compact` 隐藏重复标题，并默认显示第一个业务分类；仍可选择全部及恢复所有分类的默认设置。
 
 连接器宿主可通过 `ConnectorDetailOptions.name` 提供连接器名。飞书待开通权限提醒按连接器名、连接身份与权限集合摘要记忆展开状态；缺失权限归零时清理该连接器的旧记录；直接组合 `ConnectorDetail` 时可用 `noticeStorageKey` 指定本地记忆键。localStorage 不可用时保留内存内交互。
 
 
-### 外部操作确认卡
-
-`ActionApprovals`（`ActionApprovalsProps`）从 SDK 加载持久记录，`ActionApprovalCard`（`ActionApprovalCardProps`）可由宿主放进自己的持久时间线，冲突刷新提示由 `approvalDecisionMessage` 统一生成。三类宿主复用同一卡片；来源中有群名或人名时仅展示名称，缺少名称时展示业务化收件对象，不暴露内部 ID。名称不改变冻结参数，也不参与原处回复权限判断。
 
 ### 平台能力展示
 

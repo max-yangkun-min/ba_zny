@@ -1,15 +1,15 @@
 import { getBrowserCapability, BrowserDisabledError, type ContextAttachment } from '@blade-hq/agent-client';
-import { connectorGuide, FEISHU, observeConnector, restartConnectorGuide } from './connector-guides.js';
+import { FEISHU, readQuestionnaire } from './connector-questionnaire.js';
+import { questionnaireView, saveQuestionnaire, questionnaireAnswers } from './connector-settings.js';
 import { interfaceContext } from './interface-context.js';
 import { subscriptionInput } from './event-subscriptions.js';
 import { ModError } from './mod-store.js';
 import { modConfig, modSelection, modBinding, modActionInput, modView } from '../shared/mod.js';
 import { BladeApiError } from '@blade-hq/agent-client';
-import { ApprovalDecisionError } from './action-approvals.js';
 import { listDevices } from './devices.js';
 import { connectorConnectionFailure } from './connector-errors.js';
 import { deviceContext } from './device-context.js';
-import { readConnectorCard, completeConnectorCard, assertCardAuthorization, refreshCardAuthorization } from './connector-cards.js';
+import { readConnectorCard, completeConnectorCard, startCardAuthorization, assertCardAuthorization, refreshCardAuthorization } from './connector-cards.js';
 import { initTRPC, TRPCError, tracked } from '@trpc/server';
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -30,10 +30,13 @@ const deviceInput = z.object({ hostname: z.string().min(1).max(255), os: z.enum(
 
 export interface Context { owner?: string; actor?: string; sourceVerified?: boolean; engine: Engine }
 const t = initTRPC.context<Context>().create({ sse: { ping: { enabled: true, intervalMs: 10000 }, client: { reconnectAfterInactivityMs: 25000 } } });
+// A logged-in parent switching to a child is a human web operation. I-B checks
+// persistent command provenance in model tools, not actor===owner on web routes.
 const authenticated = t.procedure.use(({ ctx, next }) => {
   if (!ctx.owner) throw new TRPCError({ code: 'UNAUTHORIZED', message: '请先登录' });
   return next({ ctx: { ...ctx, owner: ctx.owner } });
 });
+
 const administrator = authenticated.use(async ({ ctx, next }) => {
   if ((await ctx.engine.blade.client(ctx.owner).auth.getMe({ signal: AbortSignal.timeout(2000) })).is_admin !== true) throw new TRPCError({ code: 'FORBIDDEN', message: '只有管理员可以修改共享设置' });
   return next();
@@ -49,16 +52,6 @@ async function questionResult<T>(action: () => T): Promise<Awaited<T>> {
   try { return await action(); }
   catch (error) {
     if (error instanceof QuestionError) throw new TRPCError({ code: error.code, message: error.message });
-    throw error;
-  }
-}
-async function approvalResult<T>(action: () => Promise<T>): Promise<T> {
-  try { return await action(); }
-  catch (error) {
-    if (error instanceof ApprovalDecisionError) throw new TRPCError({ code: error.code, message: error.message });
-    if (error instanceof BladeApiError && [403, 404, 409].includes(error.status)) {
-      throw new TRPCError({ code: error.status === 409 ? 'CONFLICT' : error.status === 403 ? 'FORBIDDEN' : 'NOT_FOUND', message: error.message });
-    }
     throw error;
   }
 }
@@ -156,10 +149,10 @@ export function createRouter(engine: Engine) {
     archiveMod: authenticated.input(z.object({ id: z.uuid(), archived: z.boolean() })).mutation(({ ctx, input }) => modChange(ctx.owner, '调整归档状态', () => engine.store.mods.archive(ctx.owner, input.id, input.archived), input.id)),
     devices: authenticated.query(({ ctx }) => listDevices(engine.blade.client(ctx.owner))),
     connectorRules: authenticated.input(z.object({ name: connectorName })).query(({ctx,input}) => engine.blade.client(ctx.owner).connectors.rules(input.name)),
-    updateConnectorRules: authenticated.input(z.object({name: connectorName, set: z.record(z.string(), z.enum(['allow','ask','off']))})).mutation(({ctx,input}) => engine.blade.client(ctx.owner).connectors.updateRules(input.name,input.set)),
+    updateConnectorRules: authenticated.input(z.object({name: connectorName, set: z.record(z.string(), z.enum(['allow','off']))})).mutation(({ctx,input}) => engine.blade.client(ctx.owner).connectors.updateRules(input.name,input.set)),
     connectorDeviceAuthorization: authenticated.input(z.object({ name: connectorName })).query(async ({ ctx, input }) => {
       const view = await engine.blade.client(ctx.owner).connectors.authorization(input.name);
-      if (!view.error && typeof view.connected === 'boolean') observeConnector(engine.store, ctx.owner, input.name, view.connected && view.enabled !== false);
+
       engine.wake();
       return view;
     }),
@@ -182,13 +175,13 @@ export function createRouter(engine: Engine) {
     })).mutation(async ({ ctx, input }) => {
       const client = engine.blade.client(ctx.owner);
       const name = input.name;
-      if (name === FEISHU && !connectorGuide(engine.store, ctx.owner)) {
-        const before = await client.connectors.authorization(name);
-        if (!before.error && typeof before.connected === 'boolean') observeConnector(engine.store, ctx.owner, name, before.connected && before.enabled !== false);
-      }
+      if(input.messageId && input.action==='authorize') return startCardAuthorization(engine,ctx.owner,input.messageId,name,{capabilities:input.capabilities,attempt_id:input.attempt_id,enable:input.enable,expected_connection_id:input.expected_connection_id});
       if(input.messageId) {
         const required=await assertCardAuthorization(engine,ctx.owner,input.messageId,input.action==='authorize'||input.action==='permissions'||input.action==='credentials');
         if ((engine.store.get<{name:string}>('SELECT name FROM connector_cards WHERE message_id=?',input.messageId))?.name !== name) throw new TRPCError({code:"BAD_REQUEST",message:"授权任务不属于此连接器"});
+        // A PA card's link is also delivered to Feishu. Closing the web dialog
+        // must leave that consent attempt alive until it expires naturally.
+        if(input.action==='cancel') {engine.wake();return client.connectors.authorization(name);}
         if(required) input.expected_connection_id=required.connection_id;
         if(required && (input.action==='authorize' || input.action==='permissions')) input.capabilities=JSON.parse(required.capabilities);
       }
@@ -224,7 +217,7 @@ export function createRouter(engine: Engine) {
       if(input.messageId && !result.error && input.action==='check') await refreshCardAuthorization(engine,ctx.owner,input.messageId);
       if (input.action==='remove' && input.expected_connection_id && !result.error && result.phase==='disconnected' && !result.connection_id) engine.store.deleteManagedPushToken(ctx.owner,input.expected_connection_id);
       if (input.action==='pause' || input.action==='resume' || input.action==='remove') engine.store.event(ctx.owner,'push');
-      if (!result.error && typeof result.connected === 'boolean') observeConnector(engine.store, ctx.owner, name, result.connected && result.enabled !== false);
+
       engine.wake();
       return result;
     }),
@@ -256,14 +249,13 @@ export function createRouter(engine: Engine) {
       } catch { throw new TRPCError({ code: 'BAD_GATEWAY', message: '登录页面尚未准备好，请重试。' }); }
     }),
     connector: authenticated.input(z.object({ name: connectorName })).query(async ({ ctx, input }) => {
-      try { const view = projectConnection(await engine.blade.client(ctx.owner).json<unknown>('GET', connectionPath(input.name))); observeConnector(engine.store, ctx.owner, input.name, view.connection.status === 'connected'); engine.wake(); return view; }
+      try { const view = projectConnection(await engine.blade.client(ctx.owner).json<unknown>('GET', connectionPath(input.name))); engine.wake(); return view; }
       catch { throw new TRPCError({ code: 'BAD_GATEWAY', message: '无法读取连接信息，请刷新后重试。' }); }
     }),
     connectConnector: authenticated.input(connectorUpdate).mutation(async ({ ctx, input }) => {
       try {
         const client = engine.blade.client(ctx.owner);
         const current = projectConnection(await client.json<unknown>('GET', connectionPath(input.name)));
-        observeConnector(engine.store, ctx.owner, input.name, current.connection.status === 'connected');
         const authorization = input.authorizationId ? engine.store.get<{ ba_id: string }>('SELECT ba_id FROM connector_authorizations WHERE id=? AND owner=? AND name=? AND expires>?', input.authorizationId, ctx.owner, input.name, Date.now()) : undefined;
         if (current.browserAuthorization && !authorization) throw new TRPCError({ code: 'BAD_REQUEST', message: '请在登录窗口中完成网页登录。' });
         if (input.authorizationId && !authorization) throw new TRPCError({ code: 'BAD_REQUEST', message: '登录窗口已过期，请重新连接。' });
@@ -277,7 +269,6 @@ export function createRouter(engine: Engine) {
           engine.store.run('DELETE FROM connector_authorizations WHERE id=?', input.authorizationId!);
           if (previous && previous.ba_id !== authorization.ba_id) queueBrowserCleanup(engine.store, ctx.owner, input.name, previous.ba_id);
         });
-        observeConnector(engine.store, ctx.owner, input.name, true);
         engine.wake();
         return { connected: true };
       } catch (error) {
@@ -289,7 +280,6 @@ export function createRouter(engine: Engine) {
       try {
         const result = await engine.blade.client(ctx.owner).json<{ connection: { status: string } }>('DELETE', connectionPath(input.name));
         if (result.connection.status !== 'disconnected') throw new Error('unconfirmed');
-        observeConnector(engine.store, ctx.owner, input.name, false);
         engine.store.transaction(() => {
           const browser = engine.store.get<{ ba_id: string }>('SELECT ba_id FROM connector_browser_sessions WHERE owner=? AND name=?', ctx.owner, input.name);
           if (browser) { queueBrowserCleanup(engine.store, ctx.owner, input.name, browser.ba_id); engine.store.run('DELETE FROM connector_browser_sessions WHERE owner=? AND name=?', ctx.owner, input.name); }
@@ -326,7 +316,6 @@ export function createRouter(engine: Engine) {
         const response = await engine.blade.client(ctx.owner).json<unknown>('GET', '/api/connectors');
         const catalog = connectorCatalog.parse(response);
         reconcileBrowserSessions(engine.store, ctx.owner, catalog.connectors);
-        for (const item of catalog.connectors) observeConnector(engine.store, ctx.owner, item.name, item.available && item.connection.status === 'connected');
         engine.wake();
         return catalog;
       } catch {
@@ -370,8 +359,6 @@ export function createRouter(engine: Engine) {
         catch (error) { throw new TRPCError({ code: 'BAD_REQUEST', message: engine.safeError(error) }); }
       }),
     }),
-    actionApproval: authenticated.input(z.object({ approvalId:z.string().min(1) }).strict()).query(({ctx,input})=>approvalResult(()=>engine.blade.client(ctx.owner).approvals.get(input.approvalId))),
-    decideAction: authenticated.input(z.object({ messageId:z.uuid(), approvalId:z.string().min(1), revision:z.number().int().positive(),digest:z.string().min(1),requestId:z.uuid(),approve:z.boolean() }).strict()).mutation(({ctx,input})=>approvalResult(()=>engine.approvals.decide(ctx.owner,ctx.actor,ctx.sourceVerified===true,input))),
     snapshot: authenticated.input(z.object({conversationId:z.uuid().optional()}).optional()).query(({ ctx,input }) => { const conversation=chat(ctx.owner,input?.conversationId); if(conversation.role==='main') engine.prepareMain(ctx.owner); return engine.snapshot(ctx.owner,conversation.role==='assistant'?conversation.id:undefined); }),
     retryConfiguration: authenticated.input(z.object({ conversationId: z.uuid() })).mutation(({ ctx, input }) => {
       const conversation = engine.store.conversation(input.conversationId);
@@ -398,7 +385,7 @@ export function createRouter(engine: Engine) {
       const frozenTime = freezeInputTime(input.timeZone);
       const context = await deviceContext(engine.blade.client(ctx.owner), input.device);
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
-      return questionResult(() => engine.questions.queueAnswer(ctx.owner, input.messageId, input.answer, { context, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone, mod: input.mod }));
+      return questionResult(() => engine.questions.queueAnswer(ctx.owner, input.messageId, input.answer, { ownerInput: ctx.sourceVerified === true, context, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone, mod: input.mod }));
     }),
     send: authenticated.input(z.object({ page:z.enum(['chat','artifacts','schedules']).optional(), conversationId:z.uuid().optional(), mod: modSelection.optional(), requestId: z.uuid(), content: z.string().max(64000), attachments: z.array(z.uuid()).max(10).default([]), replyTo: z.uuid().optional(), timeZone: inputTimeZone.optional(), operationTarget: z.discriminatedUnion('kind', [z.object({ kind: z.literal('sandbox') }), z.object({ kind: z.literal('local') }), z.object({ kind: z.literal('computer'), computerId: z.string().min(1).max(255) })]).optional(), device: deviceInput.optional() })).mutation(async ({ ctx, input }) => {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });
@@ -421,11 +408,8 @@ export function createRouter(engine: Engine) {
       if (existing) {
         checkOperationTarget(existing.id);
         if (existing.role !== 'user' || existing.content !== input.content || existing.reply_to !== (input.replyTo ?? null) || JSON.stringify(JSON.parse(existing.attachments).map((f: { id: string }) => f.id)) !== JSON.stringify(input.attachments)) throw new TRPCError({ code: 'CONFLICT', message: '同一发送请求不能变更内容' });
-        if (store.get('SELECT message_id FROM action_approval_decisions WHERE owner=? AND message_id=?', ctx.owner, existing.id)) await engine.approvals.text(ctx.owner,ctx.actor,ctx.sourceVerified===true,{...input,conversationId:target.id});
         return { messageId: existing.id };
       }
-      const decision = await engine.approvals.text(ctx.owner,ctx.actor,ctx.sourceVerified===true,{...input,conversationId:target.id});
-      if (decision) return decision;
       if (!input.content.trim() && !input.attachments.length) throw new TRPCError({ code: 'BAD_REQUEST', message: '请输入消息或选择附件' });
       if (input.replyTo && messageScope(ctx.owner,input.replyTo)!==scope) throw new TRPCError({code:'BAD_REQUEST',message:'请引用当前对话中的消息'});
       if (input.replyTo && !store.message(ctx.owner, input.replyTo)) throw new TRPCError({ code: 'NOT_FOUND', message: '引用的消息不存在' });
@@ -445,9 +429,9 @@ export function createRouter(engine: Engine) {
       }
       if (engine.isResetting(ctx.owner) || !store.conversation(main.id)) throw new TRPCError({ code: 'CONFLICT', message: '助手状态已变化，请重试' });
       const questionId = engine.questions.textTarget(ctx.owner, input.replyTo);
-      if (questionId) return questionResult(() => engine.questions.queueAnswer(ctx.owner, questionId, { selections: {}, custom: { 0: input.content.trim() || '请参考我附上的文件。' } }, { requestId: input.requestId, content: input.content, attachments, context, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone, mod: input.mod }));
+      if (questionId) return questionResult(() => engine.questions.queueAnswer(ctx.owner, questionId, { selections: {}, custom: { 0: input.content.trim() || '请参考我附上的文件。' } }, { ownerInput: ctx.sourceVerified === true, requestId: input.requestId, content: input.content, attachments, context, receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone, mod: input.mod }));
       queueUserInput(store, main, { messageId: input.requestId, content: input.content, attachments, replyTo: input.replyTo,
-        ownerInput: ctx.sourceVerified === true && ctx.actor === ctx.owner, modSource: input.mod, modContext,
+        ownerInput: ctx.sourceVerified === true, modSource: input.mod, modContext,
         receivedAt: frozenTime.receivedAt, timeZone: frozenTime.timeZone,
         operationTarget: context.data?.operationTarget as import('../shared/device.js').MessageOperationTarget | undefined,
         contextAttachments: [interfaceContext(store, ctx.owner, { source: context, replyTo: input.replyTo, modContext, page: input.page })],
@@ -516,15 +500,14 @@ export function createRouter(engine: Engine) {
       return [...steps.values()];
     }),
     channelEvents: authenticated.query(({ ctx }) => engine.store.channelEvents(ctx.owner)),
-    restartConnectorGuide: authenticated.input(z.object({ name: connectorName })).mutation(async ({ctx,input}) => {
-      const view = await engine.blade.client(ctx.owner).connectors.read(input.name);
-      observeConnector(engine.store, ctx.owner, input.name, view.connection.status === 'connected');
-      const guide = restartConnectorGuide(engine.store, ctx.owner, input.name);
-      engine.blade.retryConnectorGuide(ctx.owner);
-      engine.wake();
-      return { guideId: guide.pending_id };
+    feishuForwarding: authenticated.query(({ctx}) => engine.feishuForwarding.status(ctx.owner)),
+    setFeishuForwarding: authenticated.input(z.object({mode:z.enum(['off','needed','all'])})).mutation(({ctx,input})=>engine.feishuForwarding.set(ctx.owner,input.mode)),
+    connectorQuestionnaire: authenticated.input(z.object({ name: z.literal(FEISHU) })).query(async ({ctx}) => {
+      const definition = await readQuestionnaire(engine.blade.client(ctx.owner));
+      return questionnaireView(engine, ctx.owner, definition);
     }),
-    rules: authenticated.query(({ ctx }) => ({ rules: engine.store.rules(ctx.owner), guideError: engine.blade.connectorGuideError(ctx.owner) })),
+    saveConnectorQuestionnaire: authenticated.input(z.object({name:z.literal(FEISHU),answers:questionnaireAnswers})).mutation(({ctx,input,signal}) => saveQuestionnaire(engine,ctx.owner,input.answers,signal)),
+    rules: authenticated.query(({ ctx }) => ({ rules: engine.store.rules(ctx.owner) })),
     addRule: authenticated.input(z.object({ text: z.string().min(1).max(500), source: connectorName.optional() })).mutation(({ ctx, input }) => ({
       rule: engine.store.uiEvents.change(ctx.owner, `用户在设置中新增规则：${input.text}`, () => engine.store.addRule(ctx.owner, input.text, input.source)),
     })),

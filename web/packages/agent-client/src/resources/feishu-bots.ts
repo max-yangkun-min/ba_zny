@@ -51,6 +51,7 @@ export interface FeishuBotRawMessage {
 }
 export interface FeishuBotMessagePage { items: FeishuBotRawMessage[]; has_more?: boolean; page_token?: string }
 export interface FeishuBotHistoryRequest extends FeishuBotScopedRequest {
+  identity?: "bot" | "user"
   chat_id: string
   chat_type: "p2p" | "group"
   page_token?: string
@@ -64,12 +65,15 @@ export interface FeishuBotResourceRequest extends FeishuBotScopedRequest {
   chat_id?: string
   chat_type?: "p2p" | "group"
 }
-export interface FeishuBotSendRequest extends FeishuBotScopedRequest {
-  chat_id: string
+export interface FeishuMessageQuestion { id: string; options: Array<{ id: string; label: string }> }
+export interface FeishuMarkdownOptions { question?: FeishuMessageQuestion; card_callback_enabled?: boolean }
+export interface FeishuBotSendRequest extends FeishuBotScopedRequest, FeishuMarkdownOptions {
+  chat_id?: string
+  user_id?: string
   text: string
   idempotency_key: string
 }
-export interface FeishuBotReplyRequest extends FeishuBotScopedRequest {
+export interface FeishuBotReplyRequest extends FeishuBotScopedRequest, FeishuMarkdownOptions {
   message_id: string
   text: string
   idempotency_key: string
@@ -143,11 +147,11 @@ export class FeishuBotsResource {
   }
 
   getMessage(id: string, request: FeishuBotMessageRequest, init?: RequestInit): Promise<FeishuBotOperationResult<FeishuBotPlatformResult<FeishuBotMessagePage>>> {
-    return this.operation(id, "messages_get", { ...request, identity: "bot" }, init)
+    return this.operation(id, "messages_get", { ...request, identity: request.identity ?? "bot" }, init)
   }
 
   getHistory(id: string, request: FeishuBotHistoryRequest, init?: RequestInit): Promise<FeishuBotOperationResult<FeishuBotPlatformResult<FeishuBotMessagePage>>> {
-    return this.operation(id, "messages_list", { ...request, identity: "bot" }, init)
+    return this.operation(id, "messages_list", { ...request, identity: request.identity ?? "bot" }, init)
   }
 
   getForwardedMessages(id: string, request: FeishuBotMessageRequest, init?: RequestInit): Promise<FeishuBotOperationResult<FeishuBotPlatformResult<FeishuBotMessagePage>>> {

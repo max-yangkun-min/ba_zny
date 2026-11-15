@@ -101,7 +101,7 @@
             "id": "send",
             "label": "发送邮件",
             "description": "发送、回复和转发邮件",
-            "default": "ask",
+            "default": "allow",
             "tools": [
               "message_send",
               "message_reply",

@@ -1,4 +1,4 @@
-// Package actiongate owns trusted input provenance and owner approvals.
+// Package actiongate owns trusted input provenance.
 package actiongate
 
 import (
@@ -14,14 +14,16 @@ import (
 )
 
 const OriginSchema = `
-CREATE TABLE action_origins(owner_id TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,private_read INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(owner_id,id));
-CREATE TABLE input_origin_bindings(owner_id TEXT NOT NULL,session_id TEXT NOT NULL,request_id TEXT NOT NULL,origin_ids TEXT NOT NULL,item_id TEXT NOT NULL DEFAULT '',PRIMARY KEY(owner_id,session_id,request_id));`
+CREATE TABLE action_origins(owner_id TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(owner_id,id));
+CREATE TABLE input_origin_bindings(owner_id TEXT NOT NULL,session_id TEXT NOT NULL,request_id TEXT NOT NULL,origin_ids TEXT NOT NULL,item_id TEXT NOT NULL DEFAULT '',PRIMARY KEY(owner_id,session_id,request_id));
+CREATE TABLE action_owner_locks(owner_id TEXT PRIMARY KEY);`
+
+const Schema = OriginSchema
 
 type Store struct {
-	DB        *sql.DB
-	Postgres  bool
-	CipherKey []byte
-	tx        *sql.Tx
+	DB       *sql.DB
+	Postgres bool
+	tx       *sql.Tx
 }
 
 func (s *Store) b(n int) string {
@@ -54,21 +56,19 @@ type Source struct {
 	Bound      bool     `json:"bound"`
 	External   bool     `json:"external"`
 	Unresolved bool     `json:"unresolved,omitempty"`
-	Private    bool     `json:"private"`
 	Materials  []string `json:"materials"`
 	Places     []Place  `json:"places"`
 }
 
 func (s *Store) origin(ctx context.Context, owner, id string) (Origin, bool, error) {
 	var raw string
-	var private int
 	var o Origin
-	err := s.query().QueryRowContext(ctx, "SELECT payload,private_read FROM action_origins WHERE owner_id="+s.b(1)+" AND id="+s.b(2), owner, id).Scan(&raw, &private)
+	err := s.query().QueryRowContext(ctx, "SELECT payload FROM action_origins WHERE owner_id="+s.b(1)+" AND id="+s.b(2), owner, id).Scan(&raw)
 	if err != nil {
 		return o, false, err
 	}
 	err = json.Unmarshal([]byte(raw), &o)
-	return o, private != 0, err
+	return o, false, err
 }
 func (s *Store) Register(ctx context.Context, owner string, o Origin) error {
 	if owner == "" || o.ID == "" || (o.Kind != "owner" && o.Kind != "external") {
@@ -78,7 +78,7 @@ func (s *Store) Register(ctx context.Context, owner string, o Origin) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.query().ExecContext(ctx, "INSERT INTO action_origins(owner_id,id,payload,private_read) VALUES("+s.b(1)+","+s.b(2)+","+s.b(3)+",0) ON CONFLICT(owner_id,id) DO NOTHING", owner, o.ID, string(raw))
+	_, err = s.query().ExecContext(ctx, "INSERT INTO action_origins(owner_id,id,payload) VALUES("+s.b(1)+","+s.b(2)+","+s.b(3)+") ON CONFLICT(owner_id,id) DO NOTHING", owner, o.ID, string(raw))
 	if err != nil {
 		return err
 	}
@@ -94,7 +94,7 @@ func (s *Store) Register(ctx context.Context, owner string, o Origin) error {
 }
 
 // Bind registers immutable trigger snapshots and their request binding atomically.
-// Repeating it never clears the separately stored private-read flag.
+// Repeating it preserves the immutable trigger snapshot.
 func (s *Store) Bind(ctx context.Context, owner, session, request string, ids []string, origins ...Origin) error {
 	if owner == "" || session == "" || request == "" || len(ids) == 0 {
 		return errors.New("input origin binding required")
@@ -161,16 +161,15 @@ func (s *Store) resolveIDs(ctx context.Context, owner string, ids []string) (Sou
 		args = append(args, id)
 		bindings[i] = s.b(i + 2)
 	}
-	rows, err := s.query().QueryContext(ctx, "SELECT id,payload,private_read FROM action_origins WHERE owner_id="+s.b(1)+" AND id IN ("+strings.Join(bindings, ",")+") ORDER BY id", args...)
+	rows, err := s.query().QueryContext(ctx, "SELECT id,payload FROM action_origins WHERE owner_id="+s.b(1)+" AND id IN ("+strings.Join(bindings, ",")+") ORDER BY id", args...)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, raw string
-		var private int
 		var o Origin
-		if err := rows.Scan(&id, &raw, &private); err != nil {
+		if err := rows.Scan(&id, &raw); err != nil {
 			return out, err
 		}
 		if err := json.Unmarshal([]byte(raw), &o); err != nil {
@@ -179,7 +178,6 @@ func (s *Store) resolveIDs(ctx context.Context, owner string, ids []string) (Sou
 		out.IDs = append(out.IDs, id)
 		out.External = out.External || o.Kind == "external"
 		out.Unresolved = out.Unresolved || o.Kind == "external" && len(o.Places) == 0
-		out.Private = out.Private || private != 0
 		out.Places = append(out.Places, o.Places...)
 		if o.Material != "" {
 			out.Materials = append(out.Materials, o.Material)
@@ -189,34 +187,6 @@ func (s *Store) resolveIDs(ctx context.Context, owner string, ids []string) (Sou
 		out.External, out.Unresolved = true, true
 	}
 	return out, rows.Err()
-}
-func (s *Store) MarkPrivate(ctx context.Context, owner, session, request string, execution ...string) error {
-	return s.locked(ctx, owner, func(scoped *Store) error {
-		if len(execution) > 0 && execution[0] != "" {
-			source, err := scoped.ResolveInvocation(ctx, owner, session, request, execution[0])
-			if err != nil {
-				return err
-			}
-			return scoped.markPrivateIDs(ctx, owner, source.IDs)
-		}
-		return scoped.markPrivate(ctx, owner, session, request)
-	})
-}
-func (s *Store) markPrivate(ctx context.Context, owner, session, request string) error {
-	source, err := s.Resolve(ctx, owner, session, request)
-	if err != nil {
-		return err
-	}
-
-	return s.markPrivateIDs(ctx, owner, source.IDs)
-}
-func (s *Store) markPrivateIDs(ctx context.Context, owner string, ids []string) error {
-	for _, id := range ids {
-		if _, err := s.query().ExecContext(ctx, "UPDATE action_origins SET private_read=1 WHERE owner_id="+s.b(1)+" AND id="+s.b(2)+" AND private_read=0", owner, id); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 type queryer interface {

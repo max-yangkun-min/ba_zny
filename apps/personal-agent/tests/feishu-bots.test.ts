@@ -910,3 +910,27 @@ test('长文本按UTF8字节固定分片，SQLite重启恢复原key且正文完�
     assert.equal(f.store.message('alice',publicationId).content,text);
   } finally { f.close(); }
 });
+
+test('卡片点击绑定原回执、会话和收件人，重复投递不重复回答',async()=>{
+ const f=fixture();try{
+  const bot=await f.bot();const source=await input(f,bot,'card-source');
+  f.store.run('UPDATE conversations SET ba_id=? WHERE id=?','ba-card',bot.assistant.id);
+  f.store.ledger.prepare(source.command_id!,'card-request');
+  f.setHistory([{input_request_id:'card-request',input_run_id:'card-run',message:{tool_calls:[{id:'card-tool'}]}}]);
+  const question=f.store.insertMessage('alice','assistant','**请选择**',[],{source:bot.assistant.id,askUserQuestion:{toolCallId:'card-tool',questions:[{question:'请选择',options:[{label:'继续',description:''}],multiSelect:false}],status:'waiting',answer:null}});
+  await f.engine.feishuBots.tick();
+  const output=f.store.get<{remote_message_id:string;payload:string}>('SELECT * FROM feishu_bot_outputs WHERE publication_id=?',question)!;
+  assert.deepEqual(JSON.parse(output.payload).question,{id:question,options:[{id:'0',label:'继续'}]});
+  assert.equal(JSON.parse(output.payload).card_callback_enabled,false);
+  const click={type:'card.action.trigger',platform:'feishu',recipient_type:'bot',...{connection_id:source.connection_id,app_id:source.app_id},message_id:'card-action:event-click',delivery_id:'delivery-click',chat_id:source.chat_id,sender_id:'ou_stranger',content:'继续',reply_to_message_id:output.remote_message_id,reference_scope:{connection_id:source.connection_id,app_id:source.app_id},action:{event_id:'event-click',message_id:output.remote_message_id,question_id:question,option_id:'0',label:'继续'}};
+  await assert.rejects(f.engine.feishuBots.receive(bot.token,{...click,chat_id:'other-chat'}),/原提问/);
+  await f.engine.feishuBots.receive(bot.token,click);await f.engine.feishuBots.tick();
+  assert.equal(f.store.question('alice',question)?.status,'waiting');
+  click.message_id='card-action:event-owner';click.delivery_id='delivery-owner';click.action.event_id='event-owner';click.sender_id='ou_sender';
+  await f.engine.feishuBots.receive(bot.token,click);await f.engine.feishuBots.tick();
+  assert.equal(f.store.question('alice',question)?.status,'submitting');
+  assert.equal((await f.engine.feishuBots.receive(bot.token,click)).duplicates,1);
+  const answer=f.store.get<{payload:string}>("SELECT payload FROM commands WHERE kind='answer'")!;
+  assert.deepEqual(JSON.parse(answer.payload).answer,{selections:{0:[0]},custom:{}});
+ }finally{f.close()}
+});

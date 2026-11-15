@@ -28,3 +28,14 @@ export function offlineActionOrigins(engine: import('../server/engine.js').Engin
   engine.blade.bindInputOrigins = async () => {};
   engine.blade.executionOrigins = async () => undefined;
 }
+
+/** A real persisted owner message for tests that intentionally change settings. */
+export function ownerToolSource(store: Store, conversationId: string) {
+  const owner = store.conversation(conversationId)!.owner;
+  const content = '请按我本人的要求更新设置';
+  const latest = store.get<{kind:string;payload:string}>('SELECT kind,payload FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1', conversationId);
+  if (latest?.kind === 'user' && JSON.parse(latest.payload).ownerInput === true && JSON.parse(latest.payload).content === content) return toolSource(store, conversationId);
+  const messageId = store.insertMessage(owner, 'user', content, []);
+  store.command(owner, conversationId, 'user', { messageId, content, ownerInput: true });
+  return toolSource(store, conversationId);
+}

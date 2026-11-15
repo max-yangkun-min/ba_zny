@@ -224,7 +224,7 @@ func TestRunnerImportedHistoryDoesNotTaintNextTaskChain(t *testing.T) {
 				t.Fatal(err)
 			}
 			source, err := gate.Resolve(ctx, "u", "s1", "continue")
-			if err != nil || !source.Bound || source.External || source.Private || source.Unresolved {
+			if err != nil || !source.Bound || source.External || source.Unresolved {
 				t.Fatalf("unrelated imported history tainted new task: %+v %v", source, err)
 			}
 		})

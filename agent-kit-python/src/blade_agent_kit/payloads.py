@@ -149,16 +149,3 @@ class InputOriginBindingPayload(TypedDict):
     request_id: str
     origin_ids: list[str]
     origins: NotRequired[list[ActionOriginPayload]]
-
-
-class ApprovalDecisionPayload(TypedDict):
-    """Owner backend only. Arguments and recipients cannot be replaced here."""
-    expected_revision: int
-    payload_digest: str
-    decision_request_id: str
-    approve: bool
-
-
-class ApprovalCancelExecutionPayload(TypedDict):
-    session: str
-    execution: str

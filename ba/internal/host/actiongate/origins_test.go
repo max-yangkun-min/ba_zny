@@ -27,7 +27,7 @@ func fixture(t *testing.T) *Store {
 	}
 	return &Store{DB: d}
 }
-func TestFlatTriggersShareExternalAndPrivateState(t *testing.T) {
+func TestFlatTriggersShareExternalState(t *testing.T) {
 	s := fixture(t)
 	ctx := context.Background()
 	trigger := Origin{ID: "push", Kind: "external", Material: "trigger message", Places: []Place{{Connector: "feishu", Connection: "conn", Conversation: "chat"}}}
@@ -40,24 +40,11 @@ func TestFlatTriggersShareExternalAndPrivateState(t *testing.T) {
 			t.Fatalf("lost trigger: %+v %v", got, err)
 		}
 	}
-	if err := s.MarkPrivate(ctx, "owner", "delegate", "request"); err != nil {
-		t.Fatal(err)
-	}
-	// Re-registration must not reset the runtime private-read mark.
-	if err := s.Bind(ctx, "owner", "main", "request", []string{"push"}, trigger); err != nil {
-		t.Fatal(err)
-	}
-	for _, session := range []string{"main", "delegate", "append", "receipt", "answer"} {
-		got, err := s.Resolve(ctx, "owner", session, "request")
-		if err != nil || !got.Private {
-			t.Fatalf("private read lost: %+v %v", got, err)
-		}
-	}
 	if err := s.Bind(ctx, "owner", "main", "next", []string{"next"}, Origin{ID: "next", Kind: "owner"}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Resolve(ctx, "owner", "main", "next")
-	if err != nil || got.External || got.Private {
+	if err != nil || got.External {
 		t.Fatalf("unrelated chain tainted: %+v %v", got, err)
 	}
 	if err := s.Bind(ctx, "other", "main", "request", []string{"push"}); err == nil {

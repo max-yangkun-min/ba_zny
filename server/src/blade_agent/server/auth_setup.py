@@ -711,7 +711,7 @@ async def authenticate_request(
     token, source = select_request_credential(request, auth.config, allow_query_token)
     if token is None:
         raise HTTPException(401, "Unauthorized")
-    from .purpose_credentials import open_credential, runtime_path_allowed
+    from .purpose_credentials import open_credential, runtime_request_allowed
     from .service_auth import _load_or_create_key
 
     wire_token = token
@@ -719,8 +719,8 @@ async def authenticate_request(
         purpose, token = open_credential(_load_or_create_key(), token) if token.startswith("ba-purpose-v1.") else ("", token)
     except ValueError as exc:
         raise HTTPException(401, "Unauthorized") from exc
-    if purpose == "runtime" and not runtime_path_allowed(request.url.path):
-        raise HTTPException(403, "Sandbox credentials cannot manage credentials or approve actions")
+    if purpose == "runtime" and not runtime_request_allowed(request.method, request.url.path):
+        raise HTTPException(403, "Sandbox credentials cannot change owner settings or manage credentials")
     try:
         if token.startswith(KEY_PREFIX):
             require_current_user_key(token, get_api_key_store())

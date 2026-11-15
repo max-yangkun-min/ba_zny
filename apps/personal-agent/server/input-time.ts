@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { Store } from './store.js';
 import type { ContextAttachment } from '@blade-hq/agent-client';
 
 export const INPUT_TIME_CONTEXT_ID = 'pa:input-time';
@@ -51,4 +52,11 @@ export function inputTimeContext(timeZone = 'UTC', receivedAt = new Date().toISO
   return { id: INPUT_TIME_CONTEXT_ID, label: '本条用户输入的时间', update_format: 'diff',
     content: `用户说这句话时：${localTime}；“今天、昨天、明天”以这个日期理解，界面中留存的旧日期属于旧状态。UTC：${receivedAt}。`,
     data: { timeZone, receivedAt, localDate } };
+}
+
+/** Reuse the owner's persisted input timezone for Feishu, which carries none. */
+export function ownerInputTimeZone(store: Store, owner: string): string {
+  const latest=store.get<{time_zone:string}>("SELECT json_extract(payload,'$.timeZone') AS time_zone FROM commands WHERE owner=? AND kind IN ('user','answer') AND json_extract(payload,'$.ownerInput')=1 AND json_type(payload,'$.timeZone')='text' ORDER BY rowid DESC LIMIT 1",owner);
+  const zone=inputTimeZone.safeParse(latest?.time_zone);
+  return zone.success ? zone.data : 'Asia/Shanghai';
 }

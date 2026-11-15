@@ -50,5 +50,6 @@ func (b *policy) operationRecovery(ctx context.Context, s *managedconnectors.Sta
 			}
 		}
 	}
-	return errors.New("此操作不支持自动补授权；请查看连接器的能力限制，或联系应用管理员，不能通过重复扫码解决")
+	// Selection controls subscriptions, not permission to execute an operation.
+	return nil
 }

@@ -18,3 +18,5 @@ description: 用户要接收外部事件或调整飞书、邮箱推送频率时�
 - 结果未知时先读取核对，不自动重复修改。修改结果通过 send_user_message 告知用户，不把普通模型输出当作已发布。
 
 - 飞书“有人找机器人时先回个表情”仅对私聊机器人或群里 @ 机器人的消息生效：网关以机器人身份先回“敲键盘”表情，再交给助手。用户个人消息不受此开关影响。set_push_frequency 的 ack_reaction=true/false 开启/关闭，省略保留，可不填 item/value 单独修改。它不在频率 options 内；不要写普通规则、修改表情工具组或自行加表情。ack_reaction_available=false 仍可保存偏好，但要说明机器人当前不具备添加表情的能力，不承诺表情已发送，不自动发起授权。
+
+PA 发给本人的消息也可同步到飞书私聊。本人明确要求时，主会话用 set_feishu_forwarding 修改：off 不同步、needed 只同步提问/需要本人决定/任务完成、all 全部同步。默认全部同步，失败原因在连接器「消息推送」中查看；结果待核对时不要另发一遍。发布需要本人决定的消息时用 send_user_message 的 notification=decision，完成交付用 completed；普通沟通用 message，提问继续用原生提问。

@@ -115,7 +115,7 @@ func TestFeishuBotRoutesKeepOwnerInstanceAndUnknownReceipt(t *testing.T) {
 	call("alice", "PATCH", feishuBotsPath+"/bot-a/subscription", `{"enabled":false}`, 200)
 	call("alice", "POST", feishuBotsPath+"/bot-a/disconnect", `{}`, 200)
 	scope := `"reference_scope":{"connection_id":"bot-a","app_id":"app-a"}`
-	unknown := call("alice", "POST", feishuBotsPath+"/bot-a/operations/message_send", `{"chat_id":"oc-a","text":"reply","idempotency_key":"fixed",`+scope+`}`, 200)
+	unknown := call("alice", "POST", feishuBotsPath+"/bot-a/operations/message_send", `{"chat_id":"oc-a","text":"**reply**","idempotency_key":"fixed","question":{"id":"q","options":[{"id":"0","label":"继续"}]},"card_callback_enabled":false,`+scope+`}`, 200)
 	if !strings.Contains(unknown, `"unknown"`) || lastInput["idempotency_key"] != "fixed" {
 		t.Fatal("unknown send result or key changed")
 	}

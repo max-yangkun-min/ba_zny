@@ -119,8 +119,8 @@ func (b *policy) Authorize(ctx context.Context, id pluginconfig.Identity, digest
 			}
 			return current.LocalView(result), errors.New("飞书尚无可启用的能力，请完成至少一项授权")
 		}
-		// Permission planning and SW authorization prepare a selection. Only
-		// explicit BA enablement commits that selection as execution authority.
+		// Explicit finish commits connection enablement and the event selection.
+		// Individual tool permissions remain owned by SW and Feishu.
 		if a.Capabilities != nil {
 			s.Capabilities = append([]string{}, a.Capabilities...)
 		} else if selected, ok := result["selected_capabilities"].([]any); ok {
@@ -170,14 +170,23 @@ func (b *policy) CheckTool(ctx context.Context, id pluginconfig.Identity, tool s
 	capability := map[string]string{"message_send": "bot_send", "message_reply": "bot_send", "contacts_search": "contacts_search", "messages_read_status": "read_status"}[tool]
 	if tool == "messages_search" || tool == "message_resource_download" && args["identity"] == "bot" {
 		if args["identity"] == "bot" {
-			if !slices.Contains(s.Capabilities, "bot_receive_p2p") && !slices.Contains(s.Capabilities, "bot_receive_at") && !slices.Contains(s.Capabilities, "bot_receive_group") {
-				return errors.New("机器人消息接收尚未在 BA 启用")
+			// Reading existing messages does not subscribe to new events.
+			if tool == "message_resource_download" {
+				capability = "bot_read_resources"
+			} else {
+				capability = "bot_read_messages"
 			}
 		} else {
 			capability = "user_search"
 		}
 	}
-	if tool == "messages_get" || tool == "messages_list" || tool == "message_resource_download" && args["identity"] != "bot" {
+	if (tool == "messages_get" || tool == "messages_list") && args["identity"] == "bot" {
+		capability = "bot_read_messages"
+		if tool == "messages_list" && args["chat_type"] == "group" {
+			capability = "bot_read_group_history"
+		}
+	}
+	if (tool == "messages_get" || tool == "messages_list" || tool == "message_resource_download") && args["identity"] != "bot" {
 		switch args["chat_type"] {
 		case "p2p":
 			capability = "user_read_p2p"

@@ -1,7 +1,7 @@
-import { ActionApprovals } from "./action-approvals.js";
+import { rulesContext } from './connector-questionnaire.js';
 import { executionSources, frozenInputAttachments, readExecutionContext } from './execution-context.js';
 import { assistantIdentity } from './assistant-identity.js';
-import { resolveInputTime } from './input-time.js';
+import { resolveInputTime, ownerInputTimeZone } from './input-time.js';
 import { Watchdog } from './watchdog.js';
 import { EventSubscriptions, eventDecision, type EventRoute } from './event-subscriptions.js';
 import { captureConnectorRecovery, reconcileConnectorRecoveries } from './connector-recovery.js';
@@ -9,10 +9,12 @@ import { workerOutcome, type LedgerEntry } from './ledger.js';
 import { AttentionSettings } from './attention-settings.js';
 import { Schedules } from "./schedules.js";
 import type { ActionOrigin, AgentSession, MessageContent, SendOptions, ContextAttachment, DeliveryReceipt } from '@blade-hq/agent-client';
+import { queueUserInput } from './user-input.js';
+import { id } from './store.js';
 import { planPushes } from './push-delivery.js';
 import { conversationTools } from './tools.js';
 import { BladeRuntime } from './blade.js';
-import { Store, type ConversationRow, type CommandRow } from './store.js';
+import type { Store, ConversationRow, CommandRow } from './store.js';
 import { describeActivity } from './activity.js';
 import type { AssistantActivity } from '../shared/types.js';
 import type { Config } from './config.js';
@@ -20,6 +22,7 @@ import { NaiveDelegation, type DelegationPort } from './delegation.js';
 import { ModelSettingsService } from './model-settings.js';
 import { ProfileService } from './profile.js';
 import { QuestionBridge } from './questions.js';
+import { FeishuForwarding } from './feishu-forwarding.js';
 import { FeishuBots } from './feishu-bots.js';
 import { currentFeishuSource } from './feishu-source.js';
 import { z } from 'zod';
@@ -33,6 +36,7 @@ type OutboxInput = { sessionId: string; requestId: string; content: string; opti
 
 export class Engine {
   readonly feishuBots: FeishuBots;
+  readonly feishuForwarding: FeishuForwarding;
   readonly watchdog: Watchdog;
   readonly events: EventSubscriptions;
   readonly questions: QuestionBridge;
@@ -41,7 +45,6 @@ export class Engine {
   readonly blade: BladeRuntime;
   readonly delegation: DelegationPort;
   readonly modelSettings: ModelSettingsService;
-  readonly approvals: ActionApprovals;
   readonly profiles: ProfileService;
   private activities = new Map<string, AssistantActivity>();
   // Bridge accepted main input to its first authoritative execution snapshot.
@@ -92,7 +95,6 @@ export class Engine {
     const conversations = this.store.all<ConversationRow>('SELECT * FROM conversations WHERE owner=?', owner);
     let cleared = false;
     try {
-      for (const conversation of conversations) await this.approvals.cancelConversation(conversation);
       this.feishuBots.stop(owner);
       const main = await this.store.reset(owner);
       cleared = true;
@@ -133,20 +135,24 @@ export class Engine {
     });
     this.attention = new AttentionSettings(store);
     this.questions = new QuestionBridge(this);
-    this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), c => conversationTools(this, c), () => this.wake(), (conversation, args, context) => readExecutionContext(this.store, this.schedules, conversation, args, context));
+    this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), c => conversationTools(this, c), () => this.wake(), async (conversation, args, context) => {
+      const attachments = await readExecutionContext(this.store, this.schedules, conversation, args, context);
+      if (conversation.role !== 'assistant') attachments.push(...await rulesContext(this.store, conversation.owner, this.blade.client(conversation.owner), context.previous));
+      return attachments;
+    });
     this.feishuBots = new FeishuBots(this);
+    this.feishuForwarding = new FeishuForwarding(this);
     this.modelSettings = new ModelSettingsService(store, this.blade);
     this.profiles = new ProfileService(store, this.blade);
-    this.approvals = new ActionApprovals(this);
     this.delegation = new NaiveDelegation(store, () => this.wake());
     this.schedules = new Schedules(store, (owner,script,cwd) => this.blade.client(owner).sandbox.execute({ script,cwd }), this.delegation);
   }
-  start() { this.timer = setInterval(() => { this.wake(); for (const {id} of this.store.all<{id:string}>('SELECT id FROM users')) void this.approvals.sync(id).catch(error=>console.error('PA approval sync failed:',this.safeError(error))); void this.schedules.tick().catch(error => console.error(this.safeError(error))); }, 3000); this.wake(); }
+  start() { this.timer = setInterval(() => { this.wake(); void this.schedules.tick().catch(error => console.error(this.safeError(error))); }, 3000); this.wake(); }
   wake() { this.store.ledger.source.exit(() => this.dispatch()); }
   private dispatch() {
     if (this.closed) return;
     if (!this.botWork) {
-      const work = this.feishuBots.tick().catch(error => console.error('PA bot delivery failed:', this.safeError(error))).finally(() => {
+      const work = Promise.all([this.feishuBots.tick(),this.feishuForwarding.tick()]).then(()=>{}).catch(error => console.error('PA bot delivery failed:', this.safeError(error))).finally(() => {
         this.botWork = undefined; this.inFlight.delete(work);
       });
       this.botWork = work; this.inFlight.add(work);
@@ -207,7 +213,21 @@ export class Engine {
   private async deliverPushes() {
     for (const owner of this.store.pushOwners()) {
       if (this.resetting.has(owner)) continue;
-      const pending = this.store.pendingPushes(owner).filter(item => item.receivedAtMs + 2000 <= Date.now());
+      const received = this.store.pendingPushes(owner).filter(item => item.receivedAtMs + 2000 <= Date.now());
+      const ownerEvents = new Set<number>();
+      for (const item of received) {
+        const proof = this.store.get<{raw:string}>('SELECT raw FROM channel_events WHERE owner=? AND id=?', owner, item.id);
+        const raw = proof && JSON.parse(proof.raw);
+        if (raw?._pa_verified_place !== true || raw?._pa_owner_input !== true) continue;
+        this.store.transaction(() => {
+          const command = queueUserInput(this.store, this.store.main(owner), { messageId:id(), ownerInput:true, content:item.event.content, attachments:[],
+            receivedAt:new Date(item.receivedAtMs).toISOString(), timeZone:ownerInputTimeZone(this.store,owner),
+            contextAttachments:[{id:'pa:feishu-owner-input',label:'飞书本人私聊',content:'本条输入来自已核验的所有者飞书私聊。',data:{connectionId:item.event.connectionId,appId:item.event.appId,chatId:item.event.chatId,messageId:item.event.messageId}}] });
+          this.store.run("UPDATE channel_events SET status='routed',batch_key=?,reason='所有者本人私聊' WHERE owner=? AND id=? AND status='pending'",command,owner,item.id);
+        });
+        ownerEvents.add(item.id);
+      }
+      const pending = received.filter(item=>!ownerEvents.has(item.id));
       const routes = await this.events.routes(owner, pending);
       const groups = new Map<string, EventRoute[]>();
       for (const route of routes) {
@@ -255,7 +275,6 @@ export class Engine {
     if (task?.status === 'stopping') {
       // A tool can wake us before its synchronous transaction commits. Retry from the durable stop request.
       if (this.store.inTransaction) return;
-      await this.approvals.cancelConversation(conversation);
       if (conversation.ba_id) {
         const session = await this.blade.connect(conversation.id);
         // Cancel/stop only inputs owned by this task, never the latest unrelated run.
@@ -314,12 +333,9 @@ export class Engine {
       if (task && ['stopping','stopped'].includes(task.status)) break;
       try {
         if (command.kind === 'answer') { await this.questions.deliver(command, session); continue; }
-        const payload = JSON.parse(command.payload) as { content: string; connectorGuide?: string; contextAttachments?: ContextAttachment[]; messageId?: string; attachments?: string[]; replyTo?: string; receivedAt?: string; timeZone?: string; inputKind?: 'user' | 'external_event'; pushSource?: string; prepared?: OutboxInput };
+        const payload = JSON.parse(command.payload) as { content: string; contextAttachments?: ContextAttachment[]; messageId?: string; attachments?: string[]; replyTo?: string; receivedAt?: string; timeZone?: string; inputKind?: 'user' | 'external_event'; pushSource?: string; prepared?: OutboxInput };
         if (!configurationReady) continue;
         if (!payload.prepared) {
-          if (payload.connectorGuide && !this.blade.connectorGuideReady(conversation)) {
-            void this.blade.prepareConnectorGuide(conversation); continue;
-          }
           const paths: { fileId: string; name: string; path: string }[] = [];
           for (const fileId of payload.attachments ?? []) paths.push({ fileId, name: this.store.file(conversation.owner, fileId)!.name, path: await this.blade.upload(conversation, fileId) });
           const referenced = conversation.role !== 'main' && payload.replyTo ? this.store.messageText(command.owner, payload.replyTo) : undefined;
@@ -331,7 +347,7 @@ export class Engine {
           if (conversation.role === 'assistant') payload.contextAttachments = currentFeishuSource([...(payload.contextAttachments ?? []).filter(item => item.id !== 'pa:assistant-identity'), assistantIdentity(this.store.conversation(conversation.id)!)]);
           const { receivedAt, timeZone } = resolveInputTime(payload, command.created_at, conversation.role === 'main' ? 'Asia/Shanghai' : 'UTC');
           const background = ['instruction','result'].includes(command.kind) && conversation.role !== 'worker' || payload.contextAttachments?.some(item => typeof item.data?.feishuInputId === 'string') === true;
-          const shareBackground = conversation.role === 'main' && ['instruction','result'].includes(command.kind) && !payload.connectorGuide && !payload.contextAttachments?.some(item => item.id.startsWith('schedule:'));
+          const shareBackground = conversation.role === 'main' && ['instruction','result'].includes(command.kind) && !payload.contextAttachments?.some(item => item.id.startsWith('schedule:'));
           payload.prepared = { sessionId: session.sessionId, requestId: command.id, content, options: {
             mode: 'executing', queueWhenRunning: background, ...(shareBackground ? { batchKey: 'pa:background' } : {}), queuePriority: command.kind === 'user' ? 10 : 0,
             ...(['main','assistant'].includes(conversation.role) ? { releaseNativeWait: true } : {}),
@@ -530,8 +546,7 @@ export class Engine {
       const payload = JSON.parse(this.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', run.command_id)!.payload);
       const generation = this.store.get<{generation:number}>('SELECT generation FROM tasks WHERE id=?', task.id)!.generation;
       const superseded = typeof payload.taskGeneration === 'number' && payload.taskGeneration < generation;
-      const approvals = this.store.all<{state:string}>('SELECT state FROM action_approval_projection WHERE owner=? AND execution_id=?', conversation.owner, run.execution_id ?? '');
-      const outcome = workerOutcome(run, approvals.map(a=>a.state));
+      const outcome = workerOutcome(run);
       const error = outcome.error;
       const status = outcome.status;
       const published = this.store.all<{ id: string; sequence: number; attachments: string }>('SELECT m.id,m.sequence,m.attachments FROM activity_publications p JOIN messages m ON m.id=p.message_id WHERE p.owner=? AND p.activity_id=? AND p.command_id=? ORDER BY m.sequence', conversation.owner, run.activity_id, run.command_id);
@@ -554,8 +569,7 @@ export class Engine {
     const unsettled = this.store.get("SELECT command_id FROM activity_runs WHERE conversation_id=? AND (status IN ('pending','running','waiting_for_input','steered') OR reported=0) LIMIT 1", conversation.id);
     const pending = this.store.get("SELECT id FROM commands WHERE conversation_id=? AND status='pending' LIMIT 1", conversation.id);
     const question = this.store.get("SELECT message_id FROM ask_user_questions WHERE conversation_id=? AND status IN ('waiting','submitting') LIMIT 1", conversation.id);
-    const approval = this.store.get("SELECT p.id FROM action_approval_projection p JOIN activity_runs r ON r.owner=p.owner AND r.execution_id=p.execution_id WHERE r.conversation_id=? AND p.state IN ('pending','approved','executing') LIMIT 1", conversation.id);
-    const ended = !unsettled && !pending && !question && !approval && !state.isStreaming && ['completed','failed','interrupted'].includes(state.status ?? '') && !state.queue.items.some(i => ['pending','claimed','delivering'].includes(i.status));
+    const ended = !unsettled && !pending && !question && !state.isStreaming && ['completed','failed','interrupted'].includes(state.status ?? '') && !state.queue.items.some(i => ['pending','claimed','delivering'].includes(i.status));
     if (ended && task && ['running','waiting'].includes(task.status)) {
       const status = state.status === 'completed' ? 'succeeded' : state.status === 'interrupted' ? 'stopped' : 'failed';
       this.store.setTask(conversation.owner, task.id, status, status === 'failed' ? state.errorMessage || this.store.conversation(conversation.id)?.error || '执行未能完成，请查看任务记录后重试' : null);
@@ -684,5 +698,5 @@ export class Engine {
     const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '连接失败';
     return message.replace(/Bearer\s+\S+|sk-[\w-]+/gi, '[凭据已隐藏]').slice(0, 500);
   }
-  close() { this.closed = true; this.approvals.close(); this.schedules.close(); clearInterval(this.timer); for (const observer of this.observations.values()) observer.dispose(); this.blade.dispose(); }
+  close() { this.closed = true; this.schedules.close(); clearInterval(this.timer); for (const observer of this.observations.values()) observer.dispose(); this.blade.dispose(); }
 }

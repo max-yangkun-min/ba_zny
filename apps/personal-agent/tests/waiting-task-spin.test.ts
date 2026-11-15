@@ -74,17 +74,13 @@ test('重新观察相同持久终态不产生状态事件', t => {
   assert.equal(s.store.cursor('alice'), cursor);
 });
 
-for (const blocker of ['waiting_for_input', 'question-waiting', 'question-submitting', 'pending', 'running', 'steered', 'run-waiting', 'command', 'approval', 'queue-pending', 'queue-claimed', 'queue-delivering', 'streaming']) {
+for (const blocker of ['waiting_for_input', 'question-waiting', 'question-submitting', 'pending', 'running', 'steered', 'run-waiting', 'command', 'queue-pending', 'queue-claimed', 'queue-delivering', 'streaming']) {
   test(`合法等待或未结算工作 ${blocker} 不被任务终态兜底覆盖`, async t => {
     const s = setup(t, blocker === 'waiting_for_input' ? blocker : 'completed');
     if (blocker.startsWith('question-')) s.store.insertMessage('alice', 'assistant', '请补充', [], {
       source: s.conversation.id, askUserQuestion: { toolCallId: 'question', questions: [], status: blocker === 'question-waiting' ? 'waiting' : 'submitting', answer: null },
     });
     if (['pending', 'running', 'steered'].includes(blocker)) s.store.run('UPDATE activity_runs SET status=? WHERE command_id=?', blocker, s.command);
-    if (blocker === 'approval') {
-      s.store.run("UPDATE activity_runs SET execution_id='run' WHERE command_id=?", s.command);
-      s.store.run("INSERT INTO action_approval_projection(owner,id,revision,snapshot,message_id,execution_id,state) VALUES('alice','approval',1,'{}','message','run','pending')");
-    }
     if (blocker === 'command') s.store.run("UPDATE commands SET status='pending' WHERE id=?", s.command);
     if (blocker === 'run-waiting') s.store.run("UPDATE activity_runs SET status='waiting_for_input' WHERE command_id=?", s.command);
     if (blocker.startsWith('queue-')) s.state.queue.items.push({ status: blocker.slice(6) } as SessionState['queue']['items'][number]);

@@ -685,26 +685,6 @@
   color: var(--layout-foreground, #24364b);
   border-color: var(--layout-border, #cbd9e8);
 }
-.mod-layout .confirmation-card > .action-approval-card {
-  --color-muted: var(--layout-input, #e1ebf7);
-  --background: 210 33% 98%;
-  --foreground: 212 35% 22%;
-  --primary: 214 78% 42%;
-  --primary-foreground: 0 0% 100%;
-  --secondary: 211 32% 91%;
-  --secondary-foreground: 212 35% 26%;
-  --border: 211 32% 84%;
-  --muted: 211 30% 92%;
-  --muted-foreground: 213 20% 43%;
-  --popover: 0 0% 100%;
-  --popover-foreground: 212 35% 22%;
-  --ring: 214 78% 42%;
-  --destructive: #c43d4b;
-  --swf-success: 140 62% 29%;
-  --swf-warning: 36 92% 31%;
-  --swf-danger: 358 68% 44%;
-  --swf-info: 213 85% 39%;
-}
 .mod-layout .browser-card-open,
 .mod-layout .confirmation-option {
   background: var(--layout-input, #e1ebf7);

@@ -75,7 +75,7 @@ func TestConnectorContextUsesGoForRootAndChild(t *testing.T) {
 			if atom.Order != 532 || atom.Status != "present" || strings.Contains(content, "secret") || !strings.Contains(content, `name="ERP &quot;Z&quot;&#x27;"`) || !strings.Contains(content, "采购 &amp; &lt;订单&gt;") || strings.Index(content, `source="a"`) > strings.Index(content, `source="z"`) {
 				t.Fatalf("invalid connector context: %+v %s", atom, content)
 			}
-			if !strings.Contains(content, `value="allow"`) || !strings.Contains(content, "发送 &amp; &lt;消息&gt;：放行") {
+			if !strings.Contains(content, `value="allow"`) || !strings.Contains(content, "发送 &amp; &lt;消息&gt;：启用") {
 				t.Fatalf("root/child lost current rule settings or escaping: %s", content)
 			}
 			if !strings.Contains(content, "业务说明书") || !strings.Contains(content, "z/connector_read_guide") {

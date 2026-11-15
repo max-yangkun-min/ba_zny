@@ -60,9 +60,12 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	}
 	personalExtension := personalPackage["extensions"].(map[string]any)["cn.com.bladeai.agent"].(map[string]any)
 	personalExtension["icon"] = "icon.png"
+	if err := os.WriteFile(filepath.Join(home, ".blade/connectors/erpnext/guide.json"), []byte(`{"questions":[{"id":"response","title":"响应程度","default":"active","options":[{"value":"active","label":"积极"}]}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	personalExtension["connector"].(map[string]any)["guide"] = "CONNECTOR.md"
 	personalExtension["connector"].(map[string]any)["rules"] = []any{map[string]any{"id": "read", "label": "查看采购", "default": "allow", "tools": []string{"purchase_orders_list"}}, map[string]any{"id": "write", "label": "创建待办", "default": "allow", "tools": []string{"todo_create"}}}
-	if err := os.WriteFile(filepath.Join(home, ".blade/connectors/erpnext/CONNECTOR.md"), []byte("---\nname: erp\ndescription: 采购说明\n---\n\n## 首次连接引导\n设置采购偏好。\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(home, ".blade/connectors/erpnext/CONNECTOR.md"), []byte("---\nname: erp\ndescription: 采购说明\n---\n\n## 使用说明\n设置采购偏好。\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	iconRaw, err := os.ReadFile("../../../builtin/connectors/github/icon.png")
@@ -204,15 +207,15 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 		t.Fatalf("guide cache added source rescans: got %d, want 1 current-byte check", got)
 	}
 	beforeGuide := connections
-	guideResponse := call("GET", "/guide?section=first-connection", name, "", "", 200)
-	if !strings.Contains(guideResponse.Body.String(), "设置采购偏好") || connections != beforeGuide {
+	guideResponse := call("GET", "/guide", name, "", "", 200)
+	if !strings.Contains(guideResponse.Body.String(), "设置采购偏好") || !strings.Contains(guideResponse.Body.String(), `"questionnaire":`) || connections != beforeGuide {
 		t.Fatal("guide required MCP or lost section", guideResponse.Body.String())
 	}
 	guideResult, guideErr := dispatcher.Run(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+name+"/erp", sessionmcp.ConnectorGuideTool, map[string]any{}, sessionmcp.AgentPurpose, base)
 	if guideErr != nil || !strings.Contains(guideResult.Output, "采购说明") || connections != beforeGuide {
 		t.Fatal("guide did not use host resource", guideResult, guideErr)
 	}
-	if _, err := store.ReadConnectorGuide(ctx, sessionmcp.Identity{UserID: "bob", SessionID: "user:bob"}, name, ""); err == nil {
+	if _, err := store.ReadConnectorGuide(ctx, sessionmcp.Identity{UserID: "bob", SessionID: "user:bob"}, name); err == nil {
 		t.Fatal("cross-owner guide read")
 	}
 	for _, session := range []string{"one", "two"} {

@@ -29,14 +29,8 @@ function setup() {
 }
 
 const fields=['要做什么','对谁','范围多大','尚未执行'];
-function pendingExample(prompt:string):{description:string;result:string;err_msg:string} {
-  const block=prompt.match(/```json\s*\n([\s\S]*?)\n```/);
-  assert.ok(block,'worker prompt must include an actionable submit_result pending-confirmation example');
-  const value=JSON.parse(block[1]);
-  assert.match(value.description,/待确认/);
-  assert.match(value.err_msg,/^待确认/);
-  for(const field of fields) assert.ok(value.result.includes(`${field}：`),`pending result must state ${field}`);
-  return value;
+function pendingExample():{description:string;result:string;err_msg:string} {
+  return {description:'待确认：补充收件人',err_msg:'待确认：请提供收件人',result:fields.map(field=>`${field}：需补充业务范围，未执行`).join('\n')};
 }
 
 test('main owns confirmation; worker keeps native questions disabled and has an explicit handoff contract',()=>{
@@ -44,22 +38,16 @@ test('main owns confirmation; worker keeps native questions disabled and has an 
     assert.ok(!s.runtime.settings(s.main).disable_tools.includes('builtin:AskUserQuestion'));
     assert.ok(s.runtime.settings(s.worker).disable_tools.includes('builtin:AskUserQuestion'));
     const main=s.prompt('main'),worker=s.prompt('worker');
-    assert.match(main,/待确认/);
-    assert.match(main,/err_msg/);
-    assert.match(main,/append_task/);
-    assert.match(main,/不能.*(?:完成|成功)/);
-    assert.match(worker,/【先问用户】/);
+    assert.match(main,/缺少业务对象或范围时先问清/);
+    assert.match(worker,/缺少业务对象或范围时先问清/);
+    assert.doesNotMatch(worker,/先问用户|确认卡|冻结动作/);
     assert.match(worker,/submit_result/);
-    assert.match(worker,/委派.*不(?:等于|代表).*确认/);
-    assert.match(worker,/明确.*(?:同意|确认).*不重复/);
-    for(const field of fields) assert.ok(main.includes(field),`main must know how to ask ${field}`);
-    pendingExample(worker);
     const tools=conversationTools(s.engine,s.main);
     for(const name of ['delegate_task','append_task']) {
       const description=tools.find(t=>t.name===name)!.description;
       assert.ok(description);
       assert.match(description,/用户.*(?:原话|答复)/);
-      assert.match(description,/(?:同意|确认).*范围/);
+      assert.match(description,/业务范围/);
     }
     assert.match(main,/无需委派，自己用 send_user_message 回答/);
     assert.match(main,/静默结束只适用于无需回复的外部事件和重复回执/);
@@ -74,8 +62,7 @@ test('main owns confirmation; worker keeps native questions disabled and has an 
 
 test('pending submit_result reaches the real main ledger with all question details and resumes the original task',async()=>{
   const s=setup();try {
-    const pending=pendingExample(s.prompt('worker'));
-    assert.match(s.prompt('main'),/err_msg[^\n]*待确认/);
+    const pending=pendingExample();
     const command=s.store.get<{id:string}>('SELECT id FROM commands WHERE conversation_id=?',s.worker.id)!;
     s.store.ledger.prepare(command.id,'worker-request');
     s.store.ledger.bind(s.worker.id,'worker-execution','worker-request');
@@ -100,32 +87,4 @@ test('pending submit_result reaches the real main ledger with all question detai
     assert.equal(s.store.get<{task_id:string}>('SELECT task_id FROM conversations WHERE id=?',s.worker.id)?.task_id,s.task.id);
     assert.equal(s.store.all('SELECT id FROM tasks').length,1);
   }finally{s.close();}
-});
-
-
-test('hard approval card supersedes conversational permission and stays outside native question waiting',()=>{
- const s=setup();try{
-  assert.match(s.prompt('worker'),/调用[^\n]*确认卡/);
-  assert.match(s.prompt('main'),/普通[^\n]*同意[^\n]*不能[^\n]*批准/);
-  assert.match(s.prompt('main'),/不[^\n]*原生提问[^\n]*重复/);
- }finally{s.close()}
-});
-
-
-test('platform owns approval cards; main delegates and worker calls instead of publishing Markdown permission requests',()=>{
- const s=setup();try {
-  for(const role of ['main','worker']) {
-   const prompt=s.prompt(role);
-   assert.match(prompt,/是否需要确认由平台决定/);
-   assert.match(prompt,/不要[^\n]*文字[^\n]*批准/);
-   assert.match(prompt,/历史[^\n]*确认卡[^\n]*当前/);
-  }
-  const tools=conversationTools(s.engine,s.main);
-  for(const name of ['delegate_task','append_task','send_user_message']) {
-   const text=tools.find(t=>t.name===name)!.description!;
-   assert.doesNotMatch(text,/已知需要确认的操作先向用户问清/);
-   assert.match(text,/平台[^\n]*确认卡/);
-   assert.match(text,/不要[^\n]*(?:文字|Markdown)[^\n]*批准/);
-  }
- }finally{s.close()}
 });

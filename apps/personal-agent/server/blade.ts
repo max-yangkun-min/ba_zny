@@ -1,9 +1,8 @@
-import { connectorGuide, type ConnectorGuide } from './connector-guides.js';
-import { BladeApplicationClient, BladeClient, type AgentSession, type ToolProvider, type ProviderTool, type ToolProviderOptions, type UpdateSessionConfigurationRequest } from '@blade-hq/agent-client';
+import { BladeApplicationClient, type BladeClient, type AgentSession, type ToolProvider, type ProviderTool, type ToolProviderOptions, type UpdateSessionConfigurationRequest } from '@blade-hq/agent-client';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DISABLED_TOOLS, type Config } from './config.js';
-import { Store, hash, type ConversationRow, type CommandRow } from './store.js';
+import { type Store, hash, type ConversationRow, type CommandRow } from './store.js';
 import { MAIN_TOOLS, WORKER_TOOLS, ASSISTANT_TOOLS } from './tools.js';
 
 export class BladeRuntime {
@@ -16,18 +15,8 @@ export class BladeRuntime {
   configurationError(conversationId: string) { return this.configurationFailures.get(conversationId)?.message; }
   retryConfiguration(conversationId: string) {
     this.configurationFailures.delete(conversationId);
-    const conversation = this.store.conversation(conversationId);
-    if (conversation) this.retryConnectorGuide(conversation.owner);
   }
   private configurationSyncs = new Map<string, Promise<boolean>>();
-  private guideContents = new Map<string, { key: string; content: string }>();
-  private guideErrors = new Map<string, string>();
-  connectorGuideError(owner: string) { return this.guideErrors.get(owner); }
-  private disposed = false;
-  private guideControllers = new Set<AbortController>();
-  private guideReads = new Map<string, Promise<boolean>>();
-  private guideRetries = new Map<string, { key: string; delay: number; nextAttempt: number }>();
-  retryConnectorGuide(owner: string) { this.guideRetries.delete(owner); }
   private baseSolutionFiles?: { path: string; content: string }[];
   private groups = new Map<string, Promise<string>>();
   constructor(private store: Store, private config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools?: (conversation: ConversationRow) => ProviderTool[], private wake: () => void = () => {}, private context?: (conversation: ConversationRow, arguments_: Record<string, unknown>, context: Parameters<NonNullable<ToolProviderOptions['getContext']>>[1]) => Promise<import('@blade-hq/agent-client').ContextAttachment[]>) { this.application = new BladeApplicationClient({ baseUrl: config.baUrl }); }
@@ -47,7 +36,6 @@ export class BladeRuntime {
     return this.client(owner).actionOrigins.execution(sessionId, executionId);
   }
   updateToken(owner: string) {
-    this.retryConnectorGuide(owner);
     this.clients.get(owner)?.setToken(this.store.token(owner));
     for (const conversation of this.store.all<ConversationRow>('SELECT * FROM conversations WHERE owner=?', owner)) this.sessions.delete(conversation.id);
   }
@@ -100,7 +88,6 @@ export class BladeRuntime {
     const client = this.client(conversation.owner);
     if (!conversation.ba_id) {
       const groupId = conversation.role === 'assistant' ? undefined : await this.group(conversation.owner);
-      void this.prepareConnectorGuide(conversation);
       const created = await client.sessions.createSessionWithRequest({
         intent: `personal-agent:${conversation.id} ${conversation.title}`,
         ...this.settings(conversation),
@@ -124,79 +111,12 @@ export class BladeRuntime {
     if (!this.store.conversation(conversationId)) { session.dispose(); throw new Error('助手已重置'); }
     return session;
   }
-  private guideKey(guide: ConnectorGuide) { return `${guide.pending_id}:${guide.revision}`; }
-  connectorGuideReady(conversation: ConversationRow): boolean {
-    const guide = connectorGuide(this.store, conversation.owner);
-    return !!(guide?.available && guide.pending_id && this.guideContents.get(conversation.owner)?.key === this.guideKey(guide));
-  }
-  // Background preparation only: callers may observe readiness, never await it on input delivery.
-  async prepareConnectorGuide(conversation: ConversationRow): Promise<boolean> {
-    if (this.disposed) return false;
-    if (conversation.role !== 'main') return true;
-    const guide = connectorGuide(this.store, conversation.owner);
-    if (!guide?.pending_id || !guide.available) { this.guideContents.delete(conversation.owner); this.guideErrors.delete(conversation.owner); this.guideRetries.delete(conversation.owner); return false; }
-    const key = this.guideKey(guide);
-    if (this.guideContents.get(conversation.owner)?.key === key) return true;
-    const readKey = `${conversation.owner}:${key}`;
-    const previous = this.guideReads.get(readKey);
-    if (previous) return previous;
-    const retry = this.guideRetries.get(conversation.owner);
-    if (retry?.key === key && Date.now() < retry.nextAttempt) return false;
-    if (retry?.key !== key) this.guideRetries.delete(conversation.owner);
-    const controller = new AbortController();
-    this.guideControllers.add(controller);
-    const pending = (async () => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let abort!: () => void;
-      try {
-        const cancelled = new Promise<never>((_resolve, reject) => {
-          abort = () => reject(new Error('连接引导读取已取消或超时'));
-          controller.signal.addEventListener('abort', abort, {once:true});
-          timer = setTimeout(() => controller.abort(), 1500);
-        });
-        const section = await Promise.race([
-          this.client(conversation.owner).connectors.guide(guide.name, 'first-connection', {signal:controller.signal}),
-          cancelled,
-        ]);
-        if (this.disposed || !this.store.conversation(conversation.id)) return false;
-        const current = connectorGuide(this.store, conversation.owner);
-        if (!current?.available || this.guideKey(current) !== key) return false;
-        this.guideContents.set(conversation.owner, { key, content: section.content });
-        this.guideRetries.delete(conversation.owner);
-        if (this.guideErrors.delete(conversation.owner)) this.store.event(conversation.owner, 'rules');
-        this.wake();
-        return true;
-      } catch {
-        if (this.disposed || !this.store.conversation(conversation.id)) return false;
-        const current = connectorGuide(this.store, conversation.owner);
-        if (!current?.available || this.guideKey(current) !== key) return false;
-        // One owner/current-guide retry record; a failure never turns each tick into a new request.
-        const prior = this.guideRetries.get(conversation.owner);
-        const delay = Math.min(prior?.key === key ? prior.delay * 2 : 30_000, 600_000);
-        this.guideRetries.set(conversation.owner, { key, delay, nextAttempt: Date.now() + delay });
-        // Only the guide input waits; unrelated user messages must remain usable.
-        const message = '连接引导暂时无法读取，待引导记录已保留。请稍后点“重新设置”重试，其他消息可以继续。';
-        if (!this.guideErrors.has(conversation.owner)) { this.guideErrors.set(conversation.owner, message); this.store.event(conversation.owner, 'rules'); }
-        this.store.debug(conversation.owner, conversation.id, 'connector_guide_error', { message: '连接引导暂时无法读取，待引导记录已保留，请稍后重试。' }, `connector-guide:${key}`);
-        return false;
-      } finally {
-        if (timer) clearTimeout(timer);
-        controller.signal.removeEventListener('abort', abort);
-        this.guideControllers.delete(controller);
-      }
-    })().finally(() => this.guideReads.delete(readKey));
-    this.guideReads.set(readKey, pending);
-    return pending;
-  }
   private rulesState(conversation: ConversationRow) {
     if (['worker', 'assistant'].includes(conversation.role)) return undefined;
-    const guide = connectorGuide(this.store, conversation.owner);
-    const cached = this.guideContents.get(conversation.owner);
-    const guidance = conversation.role === 'main' && guide?.available && guide.pending_id && cached?.key === this.guideKey(guide)
-      ? `\n\n# 待完成的连接引导\n本次引导标识：${guide.pending_id}；规则来源：${guide.name}。\n先 list_rules；用户确认并保存后，调用 complete_connector_guide（guideId 为本次标识）。\n${cached.content}` : '';
-    return { revision: this.store.rulesRevision(conversation.owner), content: this.store.rulesMarkdown(conversation.owner), guidance };
+    // Rules are supplied through the execution-time Context contribution.
+    return { revision: this.store.rulesRevision(conversation.owner), content: '' };
   }
-  private solutionFiles(rules?: { revision: number; content: string; guidance?: string }) {
+  private solutionFiles(rules?: { revision: number; content: string }) {
     const files: { path: string; content: string }[] = [];
     const visit = (directory: string) => {
       for (const entry of readdirSync(resolve('solution', directory), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -209,7 +129,7 @@ export class BladeRuntime {
     if (!this.baseSolutionFiles) { visit(''); this.baseSolutionFiles = files.slice(); }
     else files.push(...this.baseSolutionFiles);
     if (rules !== undefined) {
-      const content = '# 用户设置的规则\n\n用户当次要求优先；以下是当前完整规则，替换此前版本。\n' + (rules.content || '当前没有规则。') + (rules.guidance ?? '');
+      const content = '当前规则通过执行时 Context 提供，以最新完整规则为准。';
       files.push({ path: 'AGENTS.md.j2', content: `{# rules revision ${rules.revision} #}\n{{ ${JSON.stringify(content)} }}` });
     }
     return files;
@@ -253,7 +173,6 @@ export class BladeRuntime {
   private async syncConfiguration(conversation: ConversationRow) {
     if (!conversation.ba_id) return false;
     const client = this.client(conversation.owner);
-    void this.prepareConnectorGuide(conversation);
     const rules = this.rulesState(conversation);
     let version: string | undefined;
     let phase = 'version';
@@ -354,5 +273,5 @@ export class BladeRuntime {
     const uploaded = result.results[0]?.path ?? name;
     return uploaded.startsWith('/') || uploaded.startsWith('uploads/') ? uploaded : `uploads/${uploaded}`;
   }
-  dispose() { this.disposed = true; for (const controller of this.guideControllers) controller.abort(); this.guideControllers.clear(); for (const provider of this.providers.values()) provider.dispose(); this.providers.clear(); for (const client of this.clients.values()) { client.hub.disposeAll(); client.socket().disconnect(); } this.application.dispose(); this.clients.clear(); this.sessions.clear(); this.configured.clear(); this.configurationFailures.clear(); }
+  dispose() { for (const provider of this.providers.values()) provider.dispose(); this.providers.clear(); for (const client of this.clients.values()) { client.hub.disposeAll(); client.socket().disconnect(); } this.application.dispose(); this.clients.clear(); this.sessions.clear(); this.configured.clear(); this.configurationFailures.clear(); }
 }

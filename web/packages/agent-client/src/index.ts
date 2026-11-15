@@ -5,7 +5,7 @@ export { BROWSER_DISABLED_CODE, BrowserDisabledError, getBrowserCapability, isBr
 export type { BrowserCapability } from "./browser-capability"
 export { ConnectorsResource } from "./resources/connectors"
 export * from "./resources/feishu-bots"
-export type { ConnectorRuleValue, ConnectorRuleGroup, ConnectorRules, ConnectorPushSettingsResult, ConnectorPushSettings, ConnectorPushSetting, ConnectorArtifact, ConnectorApprovalStatus, ConnectorDomain, ConnectorAuthorization, ConnectorAuthorizationAction, ConnectorAuthorizationOptions, ConnectorAuthorizationPlan, ConnectorCapability, ConnectorPermission, ConnectorAuthorizationFailure, ConnectorAuthorizationStep, ConnectorDiagnostics, ConnectorRuntimeDiagnostics, ConnectorAuditEvent, AccountConnector, ConnectorDraft, ConnectorConnection, ConnectorConnectionView } from "./resources/connectors"
+export type { ConnectorQuestionnaire, ConnectorRuleValue, ConnectorRuleGroup, ConnectorRules, ConnectorPushSettingsResult, ConnectorPushSettings, ConnectorPushSetting, ConnectorArtifact, ConnectorApprovalStatus, ConnectorDomain, ConnectorAuthorization, ConnectorAuthorizationAction, ConnectorAuthorizationOptions, ConnectorAuthorizationPlan, ConnectorCapability, ConnectorPermission, ConnectorAuthorizationFailure, ConnectorAuthorizationStep, ConnectorDiagnostics, ConnectorRuntimeDiagnostics, ConnectorAuditEvent, AccountConnector, ConnectorDraft, ConnectorConnection, ConnectorConnectionView } from "./resources/connectors"
 export type { BladeClientOptions, UploadProgress } from "./blade-client"
 export { BladeApiError } from "./rest"
 export type { LoginOptions, LoginResult, TokenStorageMode } from "./auth-login"
@@ -142,8 +142,6 @@ export type { PluginFileOpener } from "./resources/plugins"
 
 export type { ActionOrigin, ActionPlace } from "./resources/action-origins"
 
-export { ApprovalsResource, reconcileApprovals } from "./resources/approvals"
-export type { ActionApproval, ApprovalDecision } from "./resources/approvals"
 export { ProfileResource, PacksResource } from "./resources/profile"
 export { PackRecordsResource } from "./resources/pack-records"
 export type { PackRecord, PackRecordQuery } from "./resources/pack-records"

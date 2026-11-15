@@ -123,6 +123,8 @@ export interface ConnectorAuthorizationStep {
 }
 
 export interface ConnectorAuthorization {
+  /** Feishu verified owner identity from the current office connection; absent means unknown. */
+  owner_open_id?: string
   provider?: "feishu" | "qq-mail" | "netease-mail"
   /** Public identity from SW; never a credential or execution authority. */
   push_identity?: { platform: "feishu" | "email"; connection_id: string; app_id?: string }
@@ -258,7 +260,7 @@ export interface ConnectorPushSetting {
   options: { value: string; label: string; interval_seconds?: number }[]
   next_push_at: number | null
 }
-export type ConnectorRuleValue = "allow" | "ask" | "off"
+export type ConnectorRuleValue = "allow" | "off"
 export interface ConnectorRuleGroup {
  id: string
  label: string
@@ -273,6 +275,11 @@ export interface ConnectorRuleGroup {
 }
 export interface ConnectorRules {groups: ConnectorRuleGroup[]}
 
+export interface ConnectorQuestionnaire {
+  questions: Array<{ id: string; title: string; topic?: string; setting?: string; default: string;
+    options: Array<{ value: string; label: string; rule?: string; setting_value?: string | boolean; text?: boolean }> }>;
+}
+
 export class ConnectorsResource {
   constructor(private client: BladeClient) {}
 
@@ -284,8 +291,8 @@ export class ConnectorsResource {
     return this.client.json("PUT", `/api/connectors/${encodeURIComponent(name)}/rules`, {set})
   }
 
-  guide(name: string, section?: "first-connection", init?: RequestInit): Promise<{description: string; content: string}> {
-    return this.client.jsonFromInit(`/api/connectors/${encodeURIComponent(name)}/guide${section ? `?section=${encodeURIComponent(section)}` : ""}`, init)
+  guide(name: string, init?: RequestInit): Promise<{description: string; content: string; questionnaire?: ConnectorQuestionnaire}> {
+    return this.client.jsonFromInit(`/api/connectors/${encodeURIComponent(name)}/guide`, init)
   }
 
   /** Stage an explicit attachment in the current user's SW connection. Reuse requestId on retry. */

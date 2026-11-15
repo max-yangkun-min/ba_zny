@@ -161,7 +161,7 @@
             "id": "issues",
             "label": "议题与评论",
             "description": "创建或修改议题和评论",
-            "default": "ask",
+            "default": "allow",
             "tools": [
               "issue_write",
               "add_issue_comment",
@@ -172,7 +172,7 @@
             "id": "code",
             "label": "提交代码与分支",
             "description": "创建分支、修改文件或提交代码",
-            "default": "ask",
+            "default": "allow",
             "tools": [
               "create_branch",
               "create_or_update_file",
@@ -183,7 +183,7 @@
             "id": "pull_requests",
             "label": "拉取请求与评审",
             "description": "创建、修改拉取请求或提交评审",
-            "default": "ask",
+            "default": "allow",
             "tools": [
               "create_pull_request",
               "update_pull_request",
@@ -194,7 +194,7 @@
             "id": "merge",
             "label": "合并拉取请求",
             "description": "将修改合入目标分支",
-            "default": "ask",
+            "default": "allow",
             "tools": [
               "merge_pull_request"
             ]

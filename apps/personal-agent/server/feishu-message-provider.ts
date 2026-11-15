@@ -42,12 +42,21 @@ function platformData<T>(response: FeishuBotOperationResult<FeishuBotPlatformRes
   return data.data;
 }
 
-function botConverter(engine: Engine, input: BotInput, downloadResources = true) {
-  const sdk = engine.blade.client(input.owner).feishuBots;
+function botConverter(engine: Engine, input: Pick<BotInput, 'owner' | 'connection_id' | 'app_id' | 'chat_id' | 'payload' | 'assistant_id'>, downloadResources = true, office = false, signal?: AbortSignal) {
+  const readFailures: string[] = [];
+  const base = engine.blade.client(input.owner).feishuBots;
+  // Bound every office read to the conversion deadline, including library lookups.
+  const sdk = signal ? new Proxy(base, { get(target, key) {
+    const method = Reflect.get(target, key);
+    return typeof method === 'function' ? async (...args: unknown[]) => {
+      try { signal.throwIfAborted(); return await Reflect.apply(method, target, [...args, { signal }]); }
+      catch (error) { readFailures.push(engine.safeError(error)); throw error; }
+    } : method;
+  } }) : base;
   const scope = { connection_id: input.connection_id, app_id: input.app_id };
   const payload = JSON.parse(input.payload);
   const chatType = payload.chat_type as 'p2p' | 'group';
-  const request = { reference_scope: scope, chat_id: input.chat_id, chat_type: chatType };
+  const request = { reference_scope: scope, chat_id: input.chat_id, chat_type: chatType, identity: office ? 'user' as const : 'bot' as const };
   let sourceFailure: unknown;
   const unavailable: string[] = [];
   const unavailableSources = new Set<string>();
@@ -89,13 +98,13 @@ function botConverter(engine: Engine, input: BotInput, downloadResources = true)
     },
     async getDocMeta(token, type) {
       try {
-        const office = await engine.blade.client(input.owner).connectors.authorization('connector.builtin.feishu');
-        const officeScope = office.reference_scope;
-        if (!office.connection_id || !officeScope?.app_id || officeScope.connection_id !== office.connection_id || office.connection_id === input.connection_id || office.enabled === false) throw new Error('尚无可用的飞书办公连接，保留原文档链接');
+        const officeView = await engine.blade.client(input.owner).connectors.authorization('connector.builtin.feishu', { signal });
+        const officeScope = officeView.reference_scope;
+        if (!officeView.connection_id || !officeScope?.app_id || officeScope.connection_id !== officeView.connection_id || (!office && officeView.connection_id === input.connection_id) || officeView.enabled === false) throw new Error('尚无可用的飞书办公连接，保留原文档链接');
         const referenceScope = { connection_id: officeScope.connection_id, app_id: officeScope.app_id };
         const docTypes: Record<string, FeishuDocumentType> = { docs: 'doc', doc: 'doc', docx: 'docx', sheets: 'sheet', sheet: 'sheet', base: 'bitable', bitable: 'bitable', mindnotes: 'mindnote', mindnote: 'mindnote', wiki: 'wiki', slides: 'slides', file: 'file' };
         if (!docTypes[type]) throw new Error('不支持此文档类型，保留原文档链接');
-        const metadata = platformData(await sdk.getDocumentMetadata(office.connection_id, { type: docTypes[type], token, reference_scope: referenceScope }), referenceScope);
+        const metadata = platformData(await sdk.getDocumentMetadata(officeView.connection_id, { type: docTypes[type], token, reference_scope: referenceScope }), referenceScope);
         const title = metadata.node?.title ?? metadata.metas?.find(item => item.doc_token === token)?.title;
         if (!title) throw new Error('无法读取文档标题，保留原文档链接');
         return { title };
@@ -127,8 +136,15 @@ function botConverter(engine: Engine, input: BotInput, downloadResources = true)
       return { items: page.items as FeishuApiMessage[], hasMore: page.has_more === true, pageToken: page.page_token };
     },
   };
+  const conversionProvider = office ? new Proxy(provider, { get(target, key) {
+    const method = Reflect.get(target, key);
+    return typeof method === 'function' ? async (...args: unknown[]) => {
+      try { return await Reflect.apply(method, target, args); }
+      catch (error) { readFailures.push(engine.safeError(error)); throw error; }
+    } : method;
+  } }) : provider;
   const attachments = new Map<string, Attachment>();
-  const converter = new FeishuMessageConverter({ appId: input.app_id, provider, downloadResources, maxFileSize: 20 * 1024 * 1024,
+  const converter = new FeishuMessageConverter({ appId: input.app_id, provider: conversionProvider, downloadResources, maxFileSize: 20 * 1024 * 1024,
     resourceResolver: async resource => {
       const key = `${input.connection_id}:${resource.messageId}:${resource.type}:${resource.fileKey}`;
       try {
@@ -159,7 +175,7 @@ function botConverter(engine: Engine, input: BotInput, downloadResources = true)
     if (results.some(result => result.conversionErrors?.some(error => !unavailableSources.has(`${error.messageId}:${error.operation}`)))) throw new Error('飞书引用或转发内容尚未获取完整，已保留原消息等待重试');
     if (results.some(result => result.resourceErrors?.some(error => error.code !== 'too_large' && resourceFailures.get(`${error.messageId}:${error.fileKey}`) !== true))) throw new Error('飞书附件尚未获取完整，已保留原消息等待重试');
   };
-  return { converter, provider, attachments, unavailable, check, payload, nameErrors };
+  return { converter, provider, attachments, unavailable, check, payload, nameErrors, readFailures };
 }
 
 export async function convertBotInput(engine: Engine, input: BotInput) {
@@ -200,4 +216,36 @@ export async function readBotSourceHistory(engine: Engine, input: BotInput, page
     hasMore: page.hasMore, nextPageToken: page.nextPageToken, unavailable,
     coverage: '仅为本次接口返回的一页，按消息时间升序；不代表完整群历史。附件未下载，未读取的内容不能作为已读正文。继续读取时沿用 nextPageToken。',
   };
+}
+
+
+/** Personal API items use the same provider and converter as bot receive events.
+ * Any incomplete conversion keeps SW's original content rather than losing text.
+ */
+export async function convertPersonalMessage(engine: Engine, owner: string, item: {
+  content?: string; raw?: unknown; raw_omitted?: string; message_id?: string; chat_id?: string; chat_type?: string;
+  reference_scope?: { connection_id: string; app_id: string }; conversionErrors?: unknown[];
+}, timeoutMs = 3000): Promise<{ content: string; conversionErrors: unknown[] }> {
+  const fallback = item.content ?? '';
+  const errors = [...(item.conversionErrors ?? [])];
+  if (!item.raw || item.raw_omitted) return { content: fallback, conversionErrors: [...errors, item.raw_omitted === 'too_large' ? 'RAW_MESSAGE_TOO_LARGE' : 'RAW_MESSAGE_UNAVAILABLE'] };
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const scope = item.reference_scope;
+    const raw = item.raw as FeishuApiMessage;
+    if (!scope?.connection_id || !scope.app_id || !raw.body?.content || !raw.sender || raw.message_id !== item.message_id || raw.chat_id !== item.chat_id) throw new Error('RAW_MESSAGE_INVALID');
+    const work = async () => {
+      const state = botConverter(engine, { owner, ...scope, chat_id: item.chat_id!, assistant_id: '', payload: JSON.stringify(item) }, false, true, controller.signal);
+      const converted = await state.converter.convertApiMessage(raw, { chatType: item.chat_type === 'group' ? 'group' : 'p2p' });
+      state.check([converted]);
+      if (!converted.bodyMarkdown.trim() || state.unavailable.length || state.nameErrors.size || state.readFailures.length) throw new Error([...state.unavailable, ...state.nameErrors.values(), ...state.readFailures].join('; ') || 'EMPTY_CONVERSION');
+      return converted.markdown;
+    };
+    const content = await Promise.race([work(), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => { controller.abort(); reject(new Error('FEISHU_CONVERSION_TIMEOUT')); }, timeoutMs);
+    })]);
+    return { content, conversionErrors: errors };
+  } catch (error) { return { content: fallback, conversionErrors: [...errors, engine.safeError(error)] }; }
+  finally { clearTimeout(timer); controller.abort(); }
 }

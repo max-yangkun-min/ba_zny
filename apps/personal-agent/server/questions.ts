@@ -143,7 +143,7 @@ export class QuestionBridge {
     return changed;
   }
 
-  async queueAnswer(owner: string, messageId: string, input: AskUserAnswerData, options: { requestId?: string; content?: string; attachments?: Attachment[]; context?: ContextAttachment; inputTime?: ContextAttachment; receivedAt?: string; timeZone?: string; mod?: ModSelection } = {}): Promise<{ messageId: string; question: AskUserQuestionCard }> {
+  async queueAnswer(owner: string, messageId: string, input: AskUserAnswerData, options: { ownerInput?: boolean; requestId?: string; content?: string; attachments?: Attachment[]; context?: ContextAttachment; inputTime?: ContextAttachment; receivedAt?: string; timeZone?: string; mod?: ModSelection } = {}): Promise<{ messageId: string; question: AskUserQuestionCard }> {
     const row = this.row(owner, messageId);
     const card = this.store.question(owner, messageId);
     if (!row || !card) throw new QuestionError('NOT_FOUND', '找不到需要回答的问题');
@@ -177,7 +177,7 @@ export class QuestionBridge {
         // Bind before sending: queued follow-up instructions may be delivered before an answer ACK is recovered.
         const instruction = task ? this.store.get<{ id: string }>("SELECT id FROM commands WHERE conversation_id=? AND kind='instruction' AND (status='sent' OR json_type(payload,'$.prepared')='object') ORDER BY rowid DESC LIMIT 1", row.conversation_id) : undefined;
         this.store.insertMessage(owner, 'user', content, attachments, { messageId: replyId, replyTo: messageId, ...(conversation.role === 'assistant' ? {source:conversation.id} : {}), modContext, operationTarget: options.context?.data?.operationTarget as MessageOperationTarget | undefined });
-        this.store.command(owner, row.conversation_id, 'answer', { questionCommandId: source.commandId, modSource: options.mod ?? null, content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origin, instructionId: instruction?.id, ...(receivedAt ? { receivedAt } : {}), ...(timeZone ? { timeZone } : {}), attachments: attachments.map(file => file.id), contextAttachments: contexts });
+        this.store.command(owner, row.conversation_id, 'answer', { ownerInput: options.ownerInput === true, questionCommandId: source.commandId, modSource: options.mod ?? null, content, messageId: replyId, replyTo: messageId, toolCallId: row.tool_call_id, answer, activityId: origin, instructionId: instruction?.id, ...(receivedAt ? { receivedAt } : {}), ...(timeZone ? { timeZone } : {}), attachments: attachments.map(file => file.id), contextAttachments: contexts });
         this.store.run("UPDATE ask_user_questions SET status='submitting',answer=?,reply_message_id=? WHERE message_id=?", JSON.stringify(answer), replyId, messageId);
         this.store.event(owner);
       });

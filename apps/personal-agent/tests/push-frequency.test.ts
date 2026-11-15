@@ -8,7 +8,7 @@ import {Store} from '../server/store.js';
 import {Engine} from '../server/engine.js';
 import {conversationTools,WORKER_TOOLS} from '../server/tools.js';
 import {createRouter} from '../server/router.js';
-import {testConfig,TEST_BA_URL,toolSource} from './support.js';
+import {testConfig,TEST_BA_URL,ownerToolSource} from './support.js';
 
 const connector='connector.builtin.feishu';
 function setup() {
@@ -32,7 +32,7 @@ function setup() {
  }}) as unknown as BladeClient;
  const main=store.main('alice');store.run('UPDATE conversations SET ba_id=? WHERE id=?','main-ba',main.id);
  const tools=()=>conversationTools(engine,store.conversation(main.id)!);
- const invoke=async(name:string,input:unknown)=>{const tool=tools().find(t=>t.name===name);assert.ok(tool,`${name} must be discoverable in main`);return tool.handler(input as never,{sessionId:'main-ba',...toolSource(store,main.id),signal:new AbortController().signal} as never)};
+ const invoke=async(name:string,input:unknown)=>{const tool=tools().find(t=>t.name===name);assert.ok(tool,`${name} must be discoverable in main`);return tool.handler(input as never,{sessionId:'main-ba',...ownerToolSource(store,main.id),signal:new AbortController().signal} as never)};
  return {store,engine,views,invoke,tools,main,counts:()=>({reads,writes}),fail:(v:boolean)=>{failure=v},unknownWrite:(v:boolean)=>{unknownWrite=v},available:(v:boolean)=>{swAvailable=v},failAuthorization:(v:boolean)=>{authorizationFailure=v},caller:(owner='alice')=>createRouter(engine).createCaller({owner,engine}),close:async()=>{await engine.close();store.close();rmSync(dir,{recursive:true,force:true})}};
 }
 

@@ -1,6 +1,6 @@
 import { useDeveloperMode } from './developer-mode';
 import { ConnectorPushFrequency } from './ConnectorPushFrequency';
-import { ConnectorGuideAction } from './ConnectorGuideAction';
+import { ConnectorSetupAction } from './ConnectorSetup';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ChevronRight, Grid2X2, Link2, LoaderCircle, RefreshCw, Search, X } from 'lucide-react';
@@ -53,15 +53,14 @@ function ConnectorDetails({connector,refresh,onOpenPush,onOpenRules,onChanged,on
 }
 
 function ConnectorPreferences({name,onOpenRules}: {name:string;onOpenRules?:()=>void}) {
- const rules=useQuery({queryKey:['rules'],queryFn:()=>api.rules.query()});
+ const rules=useQuery({queryKey:['connectorQuestionnaire',name],queryFn:()=>api.connectorQuestionnaire.query({name:'connector.builtin.feishu'})});
  const items=rules.data?.rules.filter(rule=>rule.source===name) ?? [];
  return <div className="space-y-4">
   {rules.isPending ? <p role="status">正在读取助手偏好…</p> : rules.error ? <p role="alert">偏好暂时无法读取。<button type="button" onClick={()=>void rules.refetch()}>重试</button></p> : items.length ? <div className="settings-surface">{items.map(rule => {
    const separator = rule.text.search(/[:：]/);
-   return <div key={rule.id} className="border-t border-[var(--settings-line)] py-4 first:border-t-0 first:pt-0 last:pb-0">{separator < 0 ? <p className="m-0 break-words leading-6">{rule.text}</p> : <dl className="m-0 grid grid-cols-[96px_minmax(0,1fr)] gap-4"><dt className="break-words text-xs leading-6 text-[var(--color-subtle)]">{rule.text.slice(0, separator).trim()}</dt><dd className="m-0 break-words leading-6">{rule.text.slice(separator + 1).trim()}</dd></dl>}</div>;
-  })}</div> : <p className="settings-hint">还没有飞书偏好，可以跟助手一起设置。</p>}
-  <p className="settings-hint">这些是规则，可以在「规则」页修改或删除；也可以跟助手重新设置。</p>
-  {rules.data?.guideError && <p role="alert">{rules.data.guideError}</p>}
-  <div className="flex flex-wrap items-center gap-4"><ConnectorGuideAction name={name} />{onOpenRules && <button type="button" className="settings-link" onClick={onOpenRules}>在「规则」里查看全部</button>}</div>
+   return <div key={rule.id} className="border-t border-[var(--settings-line)] py-4 first:border-t-0 first:pt-0 last:pb-0">{separator < 0 ? <p className="m-0 break-words leading-6">{rule.text}</p> : <dl className="m-0 grid grid-cols-[96px_minmax(0,1fr)] gap-4"><dt className="break-words text-xs leading-6 text-[var(--color-subtle)]">{rule.text.slice(0, separator).trim()}{'default' in rule && rule.default ? '（默认）' : ''}</dt><dd className="m-0 break-words leading-6">{rule.text.slice(separator + 1).trim()}</dd></dl>}</div>;
+  })}</div> : <p className="settings-hint">暂时没有可用的飞书偏好。</p>}
+  <p className="settings-hint">这些是规则，可以在「规则」页修改或删除；也可以点「重新设置」填写。</p>
+  <div className="flex flex-wrap items-center gap-4"><ConnectorSetupAction />{onOpenRules && <button type="button" className="settings-link" onClick={onOpenRules}>在「规则」里查看全部</button>}</div>
  </div>;
 }

@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/blade-hq/blade-agent/ba/internal/host/actiongate"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -36,45 +35,43 @@ const (
 // Admission is a fresh authoritative read for this invocation. It must not
 // come from the run's frozen catalog or from a client-provided descriptor.
 type Admission struct {
-	toolsChanged            func()
-	ID                      string
-	Plugin                  string
-	Server                  string
-	Description             string
-	Status                  string
-	Digest                  string
-	Revision                string
-	Generation              string
-	Transport               string
-	URL                     string
-	BearerToken             string
-	Headers                 map[string]string
-	Credentials             map[string]any
-	CredentialRevision      string
-	Files                   map[string]any
-	IncludeTools            []string
-	DisabledTools           []string
-	Environment             map[string]string
-	Definition              *ServerDefinition
-	PackageRoot             string
-	Mentions, Context       *EntityTool
-	Evidence                []EntityTool
-	DisplayName, Icon       string
-	Sensitive               []string
-	ManagedOperationEffects map[string]string
-	RuleGroups              []RuleSetting
-	RuleValues              map[string]string
-	RulesFingerprint        string
-	Guide                   *ConnectorGuide
-	Connector               *ConnectorDefinition
-	ConnectionAccount       string
-	ConnectionState         map[string]any
-	ConnectionDigest        string
-	ConnectionRevision      int64
-	RemoteNetworkPolicy     map[string]any
-	FixedArguments          map[string]any
-	PublicBinding           *PublicBinding
-	DeploymentEndpoint      bool
+	RuleGroups          []RuleSetting
+	toolsChanged        func()
+	ID                  string
+	Plugin              string
+	Server              string
+	Description         string
+	Status              string
+	Digest              string
+	Revision            string
+	Generation          string
+	Transport           string
+	URL                 string
+	BearerToken         string
+	Headers             map[string]string
+	Credentials         map[string]any
+	CredentialRevision  string
+	Files               map[string]any
+	IncludeTools        []string
+	DisabledTools       []string
+	Environment         map[string]string
+	Definition          *ServerDefinition
+	PackageRoot         string
+	Mentions, Context   *EntityTool
+	Evidence            []EntityTool
+	DisplayName, Icon   string
+	Sensitive           []string
+	RuleValues          map[string]string
+	RulesFingerprint    string
+	Guide               *ConnectorGuide
+	Connector           *ConnectorDefinition
+	ConnectionState     map[string]any
+	ConnectionDigest    string
+	ConnectionRevision  int64
+	RemoteNetworkPolicy map[string]any
+	FixedArguments      map[string]any
+	PublicBinding       *PublicBinding
+	DeploymentEndpoint  bool
 	// Supplied only by the trusted managed SW binding, never package metadata.
 	ExpandedToolCatalog  bool
 	ManagedArtifactFiles bool
@@ -127,23 +124,14 @@ type connection struct {
 	err     error
 }
 
-// NativeAction binds host-owned preparation and sending to the same dispatch
-// lock and approval boundary as remote connectors. Frozen data is never parsed
-// from tool arguments or MCP metadata.
-type NativeAction struct {
-	Prepare func(context.Context, Identity, map[string]any, map[string]any) (map[string]any, actiongate.Preview, error)
-	Execute func(context.Context, Identity, map[string]any, map[string]any) (*mcp.CallToolResult, error)
-}
 type Dispatcher struct {
-	NativeActions map[string]map[string]NativeAction
-	Actions       *actiongate.Store
-	Files         FileAccess
-	authority     Authority
-	connect       Connector
-	mu            sync.Mutex
-	connections   map[connectionKey]*connection
-	closed        bool
-	catalogs      *catalogObserver
+	Files       FileAccess
+	authority   Authority
+	connect     Connector
+	mu          sync.Mutex
+	connections map[connectionKey]*connection
+	closed      bool
+	catalogs    *catalogObserver
 }
 
 func NewDispatcher(authority Authority, connector Connector) *Dispatcher {
@@ -473,25 +461,6 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 			return nil, err
 		}
 	}
-	native, nativeOK := d.NativeActions[admitted.Plugin][name]
-	var frozen map[string]any
-	var preview *actiongate.Preview
-	if nativeOK {
-		var original map[string]any
-		if permit := approvedAction(ctx); permit != nil {
-			original = permit.Call.Frozen
-		}
-		var preparedPreview actiongate.Preview
-		frozen, preparedPreview, err = native.Prepare(ctx, identity, arguments, original)
-		if err != nil {
-			return nil, err
-		}
-		preview = &preparedPreview
-	}
-	if pending, e := d.checkAction(ctx, identity, admitted, name, arguments, purpose, frozen, preview); pending != nil || e != nil {
-		return pending, e
-	}
-
 	entry, err := d.acquireForPurpose(ctx, identity, admitted, purpose)
 	if err != nil {
 		return nil, err
@@ -563,16 +532,6 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 		}
 		return nil, errors.New("工具未对当前用途开放")
 	}
-	if nativeOK {
-		d.release(identity, admitted, entry, false)
-		if permit := approvedAction(ctx); permit != nil {
-			if err := d.Actions.StartRemote(ctx, *permit); err != nil {
-				return nil, err
-			}
-		}
-		return native.Execute(ctx, identity, arguments, frozen)
-	}
-
 	if files == nil && hasFileRequest {
 		if d.Files == nil {
 			d.release(identity, admitted, entry, false)
@@ -592,12 +551,6 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 	meta := invocationMeta(identity, admitted)
 	call := InvocationFromContext(ctx)
 	meta["executionId"], meta["requestId"], meta["toolCallId"], meta["innerCallId"] = call.ExecutionID, call.RequestID, call.ToolCallID, call.InnerCallID
-	if permit := approvedAction(ctx); permit != nil {
-		if err := d.Actions.StartRemote(ctx, *permit); err != nil {
-			d.release(identity, admitted, entry, false)
-			return nil, err
-		}
-	}
 	result, err := entry.session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: arguments, Meta: meta})
 	d.release(identity, admitted, entry, err != nil)
 	if err != nil {
@@ -667,10 +620,6 @@ func (d *Dispatcher) ReadResource(ctx context.Context, identity Identity, id, ur
 	}
 	entry, err := d.acquire(ctx, identity, admitted, 20*time.Second)
 	if err != nil {
-		return nil, err
-	}
-	if err := d.markResourcePrivate(ctx, identity, admitted); err != nil {
-		d.release(identity, admitted, entry, false)
 		return nil, err
 	}
 	result, err := entry.session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri, Meta: invocationMeta(identity, admitted)})

@@ -26,7 +26,7 @@ func TestConnectorRuleAskToAllowUpdatesSnapshotAndSurvivesReload(t *testing.T) {
 		case "/api/internal/runner/plugins/catalog-context":
 			w.Write([]byte(`[]`))
 		case "/api/internal/runner/plugins/connector-catalog":
-			value := "ask"
+			value := "off"
 			if allowed.Load() {
 				value = "allow"
 			}
@@ -54,8 +54,8 @@ func TestConnectorRuleAskToAllowUpdatesSnapshotAndSurvivesReload(t *testing.T) {
 		return nil
 	}
 	first, e := contextprojection.Project(load(), sessions.History{})
-	if e != nil || len(first) != 1 || !strings.Contains(string(first[0].Message), `value=\"ask\"`) {
-		t.Fatalf("missing current ask: %+v %v", first, e)
+	if e != nil || len(first) != 1 || !strings.Contains(string(first[0].Message), `value=\"off\"`) {
+		t.Fatalf("missing current off: %+v %v", first, e)
 	}
 	history := sessions.HistoryFromEntries(first)
 	if same, e := contextprojection.Project(load(), history); e != nil || len(same) != 0 {
@@ -63,7 +63,7 @@ func TestConnectorRuleAskToAllowUpdatesSnapshotAndSurvivesReload(t *testing.T) {
 	}
 	allowed.Store(true)
 	atoms := load()
-	if atoms[0].UpdateFormat != "snapshot" || !strings.Contains(atoms[0].Value.Content.(string), `value="allow"`) || strings.Contains(atoms[0].Value.Content.(string), `value="ask"`) {
+	if atoms[0].UpdateFormat != "snapshot" || !strings.Contains(atoms[0].Value.Content.(string), `value="allow"`) || strings.Contains(atoms[0].Value.Content.(string), `value="off"`) {
 		t.Fatalf("stale rule baseline: %+v", atoms[0])
 	}
 	updates, e := contextprojection.Project(atoms, history)
@@ -75,8 +75,8 @@ func TestConnectorRuleAskToAllowUpdatesSnapshotAndSurvivesReload(t *testing.T) {
 		FullContent  string `json:"full_content"`
 	}
 	json.Unmarshal(updates[0].Extra["data"], &data)
-	if data.UpdateFormat != "snapshot" || !strings.Contains(data.FullContent, `value="allow"`) || strings.Contains(data.FullContent, `value="ask"`) {
-		t.Fatalf("allow did not supersede ask: %+v", data)
+	if data.UpdateFormat != "snapshot" || !strings.Contains(data.FullContent, `value="allow"`) || strings.Contains(data.FullContent, `value="off"`) {
+		t.Fatalf("allow did not supersede off: %+v", data)
 	}
 	updates[0].ParentID = first[0].ID
 	encoded, _ := json.Marshal(append(first, updates...))

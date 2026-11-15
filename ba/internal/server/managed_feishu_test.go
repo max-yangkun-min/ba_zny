@@ -140,7 +140,7 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 	if _, err := db.Exec(`UPDATE sessions SET plugin_selection='["connector.builtin.feishu"]' WHERE id='one'`); err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"allow", "off", "ask"} {
+	for _, value := range []string{"off", "allow"} {
 		if _, err := store.ConnectorRules(ctx, identity, feishu.Name, map[string]string{"feishu:im:send": value}); err != nil {
 			t.Fatal(err)
 		}
@@ -272,10 +272,10 @@ func TestFeishuRuleGroupsKeepIDsAcrossCatalogRefresh(t *testing.T) {
 	for _, g := range groups {
 		before[g.ID] = g
 	}
-	if g := before["feishu:im:reactions"]; len(g.Tools) != 2 || g.Default != "ask" {
+	if g := before["feishu:im:reactions"]; len(g.Tools) != 2 || g.Default != "allow" {
 		t.Fatal(g)
 	}
-	if before["feishu:im:read"].Default != "allow" || before["feishu:calendar:delete"].Default != "ask" {
+	if before["feishu:im:read"].Default != "allow" || before["feishu:calendar:delete"].Default != "off" {
 		t.Fatal(groups)
 	}
 	slices.Reverse(operations)

@@ -1,3 +1,4 @@
+import { ConnectorSetup } from './ConnectorSetup';
 import { FormSelect } from './FormSelect';
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -12,9 +13,17 @@ import { connectorForm, fieldType, type Property } from './connector-form';
 type View = Awaited<ReturnType<typeof api.connector.query>>;
 const pointer = (key: string) => '/' + key.replace(/~/g, '~0').replace(/\//g, '~1');
 
-export function ConnectorConnection({ name, label, onChanged, request = false, onRequestClose, initialPage, authorizationCapabilities, authorizationMessageId, detail }: { name: string; label: string; detail?: ConnectorDetailOptions; request?: boolean; onRequestClose?: () => void; onChanged: () => Promise<unknown>; initialPage?: 'manage'; authorizationCapabilities?: string[]; authorizationMessageId?: string }) {
-  const view = useQuery({ queryKey: ['connector', name], queryFn: () => api.connector.query({ name }), retry: false, staleTime: 0 });
+export function ConnectorConnection({ name, label, onChanged, request = false, onRequestClose, initialPage, authorizationCapabilities, authorizationMessageId, authorizationDescription, detail }: { name: string; label: string; detail?: ConnectorDetailOptions; request?: boolean; onRequestClose?: () => void; onChanged: () => Promise<unknown>; initialPage?: 'manage'; authorizationCapabilities?: string[]; authorizationMessageId?: string; authorizationDescription?: string }) {
+  const view = useQuery({ queryKey: ['connector', name], queryFn: () => api.connector.query({ name }, { signal: AbortSignal.timeout(15000) }), retry: false, staleTime: 0 });
   const [showForm, setShowForm] = useState(false);
+  const [showSetup, setShowSetup] = useState(false);
+  const previousConnected = useRef<boolean | undefined>(undefined);
+  useEffect(() => {
+    if (!view.data || name !== 'connector.builtin.feishu') return;
+    const connected = view.data.connection.status === 'connected';
+    if (previousConnected.current === false && connected) setShowSetup(true);
+    previousConnected.current = connected;
+  }, [name, view.data?.connection.status]);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [notice, setNotice] = useState('');
   const [authorization, setAuthorization] = useState<Awaited<ReturnType<typeof api.startConnectorAuthorization.mutate>> | null>(null);
@@ -41,9 +50,9 @@ export function ConnectorConnection({ name, label, onChanged, request = false, o
     {authorization && <ConnectionForm key={authorization.authorizationId} name={name} label={label} view={authorization.view} authorization={authorization} onClose={async () => { await api.cancelConnectorAuthorization.mutate({authorizationId:authorization.authorizationId});setAuthorization(null); }} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => setAuthorization(null)} />}
     {showForm && <ConnectionForm name={name} label={label} view={view.data} onClose={() => setShowForm(false)} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => setShowForm(false)} />}
   </>;
-  return <div className={detail ? "connector-detail-connection" : "connector-manage"}>
+  return <><div className={detail ? "connector-detail-connection" : "connector-manage"}>
     {notice && <p role="status">{notice}</p>}
-    {(view.data.deviceAuthorization || view.data.managedAuthorization) && <SharedConnectorConnection key={name} detail={detail && { ...detail, name }} type={view.data.managedAuthorization ? "managed" : "device"} autoAuthorize={request} authorizationCapabilities={authorizationCapabilities} initialPage={initialPage} read={() => api.connectorDeviceAuthorization.query({ name })} act={(action, options) => api.authorizeDeviceConnector.mutate({ name, action, ...options, ...(authorizationMessageId ? {messageId:authorizationMessageId} : {}) })} plan={capabilities => api.connectorAuthorizationPlan.mutate({ name, capabilities })} diagnostics={() => api.connectorDiagnostics.query({ name })} onChanged={async () => { await Promise.all([view.refetch(), onChanged()]); }} onDisable={() => api.disconnectConnector.mutate({ name })} bindDelivery />}
+    {(view.data.deviceAuthorization || view.data.managedAuthorization) && <SharedConnectorConnection key={name} detail={detail && { ...detail, name }} type={view.data.managedAuthorization ? "managed" : "device"} autoAuthorize={request} authorizationCapabilities={authorizationCapabilities} authorizationDescription={authorizationDescription} onAuthorizationDismiss={authorizationMessageId ? onRequestClose : undefined} initialPage={initialPage} read={() => api.connectorDeviceAuthorization.query({ name }, { signal: AbortSignal.timeout(15000) })} act={(action, options) => api.authorizeDeviceConnector.mutate({ name, action, ...options, ...(authorizationMessageId ? {messageId:authorizationMessageId} : {}) })} plan={capabilities => api.connectorAuthorizationPlan.mutate({ name, capabilities })} diagnostics={() => api.connectorDiagnostics.query({ name })} onChanged={async () => { await Promise.all([view.refetch(), onChanged()]); }} onDisable={() => api.disconnectConnector.mutate({ name })} bindDelivery />}
     {!connected && !view.data.deviceAuthorization && !view.data.managedAuthorization && <>
       <button className="settings-primary" disabled={startAuthorization.isPending || disconnect.isPending} onClick={() => {
         setNotice('');
@@ -56,7 +65,7 @@ export function ConnectorConnection({ name, label, onChanged, request = false, o
 
     {authorization && <ConnectionForm key={authorization.authorizationId} name={name} label={label} view={authorization.view} authorization={authorization} onClose={async () => { await api.cancelConnectorAuthorization.mutate({ authorizationId: authorization.authorizationId }); setAuthorization(null); onRequestClose?.(); }} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => { setAuthorization(null); setNotice('已连接'); }} />}
     {showForm && <ConnectionForm name={name} label={label} view={view.data} onClose={() => { setShowForm(false); onRequestClose?.(); }} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => { setShowForm(false); setNotice('已连接'); }} />}
-  </div>;
+  </div>{showSetup && <ConnectorSetup onClose={()=>setShowSetup(false)} onSaved={setNotice} />}</>;
 }
 
 function ConnectionForm({ name, label, view, inline = false, authorization, onClose, onReload, onConnected }: { inline?: boolean; authorization?: Awaited<ReturnType<typeof api.startConnectorAuthorization.mutate>>; name: string; label: string; view: View; onClose: () => void | Promise<void>; onReload: () => Promise<void>; onConnected: () => void }) {

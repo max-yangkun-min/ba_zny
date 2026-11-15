@@ -52,10 +52,10 @@ func (c *Client) connectorAtom(ctx context.Context, lookup Lookup, disabled ...s
 		if len(entry.Rules) > 0 {
 			identity += "<usage_rules>当前完整使用规则，替换此前同一连接器设置。"
 			for _, rule := range entry.Rules {
-				label := map[string]string{"allow": "放行", "ask": "问我（调用后由平台自动生成确认卡）", "off": "关闭"}[rule.Value]
+				label := map[string]string{"allow": "启用", "off": "关闭"}[rule.Value]
 				identity += fmt.Sprintf(`<rule id="%s" value="%s">%s：%s</rule>`, attribute.Replace(rule.ID), attribute.Replace(rule.Value), text.Replace(rule.Label), label)
 			}
-			identity += "是否需要确认由平台决定；按当前规则调用工具，不要自己用文字请求批准。</usage_rules>"
+			identity += "按当前能力开关和用户规则调用工具，以实际回执核对结果。</usage_rules>"
 		}
 		if entry.GuideDescription != "" {
 			identity += "说明书：" + text.Replace(entry.GuideDescription) + "。使用前先通过 lazy_tool_run 读取 " + text.Replace(lazytools.ID(entry.ID, sessionmcp.ConnectorGuideTool)) + "（参数 {}）。"

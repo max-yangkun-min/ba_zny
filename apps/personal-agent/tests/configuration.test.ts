@@ -1,3 +1,4 @@
+import { rulesContext } from '../server/connector-questionnaire.js';
 import { offlineActionOrigins } from './support.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -136,13 +137,14 @@ test('worker 追加复用会话：空闲升级失败时保留输入，运行中�
 });
 
 
-test('规则通过方案指令稳定身份同步，未变不重复发布，改回空规则也不复用旧版本', async () => {
+test('规则由执行时 Context 提供，方案保持稳定身份且不包含规则正文', async () => {
   const s = setup();
   try {
     const root = () => s.requests.at(-1).session_solution_files.find((file: any) => file.path === 'AGENTS.md.j2').content;
     await s.runtime.ensureConfiguration(s.conversation);
     const initial = s.current().version;
-    assert.match(root(), /当前没有规则/);
+    assert.match((await rulesContext(s.store,'alice',s.client))[0].content, /当前没有规则/);
+    assert.match(root(), /执行时 Context/);
     assert.equal(s.runtime.needsConfigurationSync(s.conversation.id), false);
     await s.runtime.ensureConfiguration(s.conversation);
     assert.equal(s.requests.length, 1);
@@ -155,16 +157,17 @@ test('规则通过方案指令稳定身份同步，未变不重复发布，改�
     assert.equal(await s.runtime.ensureConfiguration(s.conversation), true);
     s.running(false);
     await s.runtime.ensureConfiguration(s.conversation);
-    assert.match(root(), /通知我/);
+    assert.match((await rulesContext(s.store,'alice',s.client))[0].content, /通知我/);
+    assert.ok(!root().includes('通知我'));
     assert.ok(!root().includes('其他用户的规则'));
-    const quoted = /\{\{ (.*) \}\}/.exec(root())![1];
-    assert.match(JSON.parse(quoted), /通知我 \{\{unknown\}\} \{% endraw %\}/);
+    assert.match((await rulesContext(s.store,'alice',s.client))[0].content, /通知我 \{\{unknown\}\} \{% endraw %\}/);
     s.store.updateRule('alice', rule.id, '更新规则');
     await s.runtime.ensureConfiguration(s.conversation);
-    assert.match(root(), /更新规则/);
+    assert.match((await rulesContext(s.store,'alice',s.client))[0].content, /更新规则/);
     s.store.deleteRule('alice', rule.id);
     await s.runtime.ensureConfiguration(s.conversation);
-    assert.match(root(), /当前没有规则/);
+    assert.match((await rulesContext(s.store,'alice',s.client))[0].content, /当前没有规则/);
+    assert.match(root(), /执行时 Context/);
     assert.notEqual(s.current().version, initial);
     assert.equal(new Set(s.requests.map(request => request.version)).size, 4);
     const restarted = new BladeRuntime(s.store, s.config, () => {}); restarted.client = () => s.client;

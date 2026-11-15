@@ -53,3 +53,11 @@ def runtime_path_allowed(path: str) -> bool:
         return True
     return not any(path == p or path.startswith(p + "/") for p in
                    ("/api/auth", "/api/user/api-keys", "/api/user/pat", "/api/admin", "/api/subaccounts"))
+
+
+def runtime_request_allowed(method: str, path: str) -> bool:
+    if not runtime_path_allowed(path):
+        return False
+    path = path.rstrip("/")
+    return not (method not in ("GET", "HEAD") and path.startswith("/api/connectors/")
+                and path.endswith(("/rules", "/push-settings")))

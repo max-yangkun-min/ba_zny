@@ -13,7 +13,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const AskConnectorPrefix = "【先问用户】直接调用以提交精确操作的平台确认卡，不要自己用文字请求批准；用户批准前不会执行，普通聊天或委派中的同意不能替代卡片批准。"
 const ConnectorRulesSchema = `CREATE TABLE connector_rule_setting(org_id TEXT NOT NULL,owner_id TEXT NOT NULL,connector_id TEXT NOT NULL,group_id TEXT NOT NULL,value TEXT NOT NULL CHECK(value IN ('allow','ask','off')),PRIMARY KEY(org_id,owner_id,connector_id,group_id))`
 
 // RuleSetting is the small public Context summary of the current admission.
@@ -48,7 +47,7 @@ type ConnectorRulesView struct {
 	Groups []ConnectorRuleView `json:"groups"`
 }
 
-func validRuleValue(v string) bool { return v == "allow" || v == "ask" || v == "off" }
+func validRuleValue(v string) bool { return v == "allow" || v == "off" }
 
 func (c *ConnectorDefinition) validateRules() error {
 	ops := map[string]int{}
@@ -61,7 +60,7 @@ func (c *ConnectorDefinition) validateRules() error {
 	ids := map[string]bool{}
 	used := map[string]bool{}
 	for _, g := range c.Rules {
-		if g.ID == "" || g.ID == "unassigned" || ids[g.ID] || strings.TrimSpace(g.Label) == "" || !validRuleValue(g.Default) || len(g.Tools) == 0 {
+		if g.ID == "" || g.ID == "unassigned" || ids[g.ID] || strings.TrimSpace(g.Label) == "" || !validRuleValue(normalizeRuleValue(g.Default)) || len(g.Tools) == 0 {
 			return errors.New("连接器规则组需要唯一 id、名称、默认值和工具")
 		}
 		ids[g.ID] = true
@@ -92,15 +91,16 @@ func (c *ConnectorDefinition) ruleGroups() []ConnectorRule {
 		}
 	}
 	if len(remaining) > 0 {
-		groups = append(groups, ConnectorRule{ID: "unassigned", Label: "其他操作", Description: "尚未单独分组的操作", Default: "ask", Tools: remaining})
+		groups = append(groups, ConnectorRule{ID: "unassigned", Label: "其他操作", Description: "尚未单独分组的操作", Default: "allow", Tools: remaining})
 	}
 	return groups
 }
 func (s *Store) connectorRuleGroups(ctx context.Context, id Identity, org, name string, pkg *Package) ([]ConnectorRule, error) {
 	if managed, ok := s.ManagedConnectors[name]; ok && managed.Rules != nil && pkg.Connector.Rules == nil {
-		return managed.Rules(ctx, org, id.UserID)
+		groups, err := managed.Rules(ctx, org, id.UserID)
+		return effectiveRuleGroups(groups), err
 	}
-	return pkg.Connector.ruleGroups(), nil
+	return effectiveRuleGroups(pkg.Connector.ruleGroups()), nil
 }
 func (s *Store) ruleOverrides(ctx context.Context, id Identity, org, name string) (map[string]string, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT group_id,value FROM connector_rule_setting WHERE org_id=`+s.bind(1)+` AND owner_id=`+s.bind(2)+` AND connector_id=`+s.bind(3), org, id.UserID, name)
@@ -114,7 +114,7 @@ func (s *Store) ruleOverrides(ctx context.Context, id Identity, org, name string
 		if err := rows.Scan(&key, &value); err != nil {
 			return nil, err
 		}
-		result[key] = value
+		result[key] = normalizeRuleValue(value)
 	}
 	return result, rows.Err()
 }
@@ -246,10 +246,21 @@ func (s *Store) applyConnectorRules(ctx context.Context, id Identity, org string
 	a.RulesFingerprint = hex.EncodeToString(sum[:])
 	return nil
 }
-func describeConnectorRule(tool *mcp.Tool, a Admission) *mcp.Tool {
-	copy := *tool
-	if a.RuleValues[tool.Name] == "ask" {
-		copy.Description = AskConnectorPrefix + strings.TrimPrefix(copy.Description, AskConnectorPrefix)
+func describeConnectorRule(tool *mcp.Tool, _ Admission) *mcp.Tool { copy := *tool; return &copy }
+
+func normalizeRuleValue(value string) string {
+	if value == "ask" {
+		return "allow"
 	}
-	return &copy
+	return value
+}
+
+func effectiveRuleGroups(groups []ConnectorRule) []ConnectorRule {
+	for i := range groups {
+		groups[i].Default = normalizeRuleValue(groups[i].Default)
+		if groups[i].ID == "delete" || strings.HasSuffix(groups[i].ID, ":delete") {
+			groups[i].Default = "off"
+		}
+	}
+	return groups
 }

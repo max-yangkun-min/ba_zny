@@ -1,3 +1,4 @@
+import {FeishuForwardingSettings} from './FeishuForwardingSettings';
 import {useState} from 'react';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api} from './api';
@@ -19,6 +20,7 @@ export function ConnectorPushFrequency({connector,onError}:{connector:string;onE
   const endpoint=endpoints.data?.tokens.find(item=>item.managed && item.connector_name===connector);
   const readError=endpoints.error?.message || endpoint?.push_settings_error;
   return <>
+    {connector==='connector.builtin.feishu' && <FeishuForwardingSettings/>}
     {endpoints.isPending && <p role="status">正在读取推送频率…</p>}
     {endpoint?.push_settings && <PushFrequencySettings connector={connector} settings={endpoint.push_settings} state={endpoint.managed_state}
       pending={frequency.isPending} onChange={(item,value)=>frequency.mutate({connectionId:endpoint.connection_id!,item,value})}

@@ -102,8 +102,8 @@ func (c *localAuthChain) resolveVerified(
 		if err != nil {
 			return "", credential, nil, &auth.UpstreamError{Status: http.StatusUnauthorized, Detail: "Unauthorized"}
 		}
-		if scoped.Purpose == "runtime" && !serviceauth.RuntimePathAllowed(r.URL.Path) {
-			return "", credential, nil, &auth.UpstreamError{Status: http.StatusForbidden, Detail: "Sandbox credentials cannot manage credentials or approve actions"}
+		if scoped.Purpose == "runtime" && !serviceauth.RuntimeRequestAllowed(r.Method, r.URL.Path) {
+			return "", credential, nil, &auth.UpstreamError{Status: http.StatusForbidden, Detail: "Sandbox credentials cannot change owner settings or manage credentials"}
 		}
 		ownerCredential = scoped.Purpose == "owner"
 		credential.Token = scoped.Token

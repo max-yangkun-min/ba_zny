@@ -7,7 +7,7 @@ import { Engine } from '../server/engine.js';
 import { Store } from '../server/store.js';
 import { EventSubscriptions } from '../server/event-subscriptions.js';
 import type { InboundEvent } from '../server/event-payload.js';
-import { testConfig, toolSource } from './support.js';
+import { testConfig, ownerToolSource } from './support.js';
 import { conversationTools } from '../server/tools.js';
 
 function setup() {
@@ -118,7 +118,7 @@ test('订阅工具返回真实来源，区分入口标签，并反馈未观测�
   s.store.saveUser({id:'bob',name:'Bob',avatar:null},'bob-token');
   s.store.pushEvent({...s.event,messageId:'other-user'},'bob','private-source');
   const tools=conversationTools(s.engine,s.store.conversation(main.id)!);
-  const context={sessionId:'main-ba',...toolSource(s.store,main.id),signal:new AbortController().signal};
+  const context={sessionId:'main-ba',...ownerToolSource(s.store,main.id),signal:new AbortController().signal};
   const call=async(name:string,input:Record<string,unknown>)=>{const r=await tools.find(t=>t.name===name)!.handler(input,context);assert.equal(r.isError,undefined);return r;};
   const listed=await call('subscription_list',{});
   const catalog=JSON.parse((listed.content[0] as {text:string}).text);
@@ -142,7 +142,7 @@ test('订阅代码先试跑同来源真实样本，错误不保存订阅或等�
     s.store.pushEvent({ ...s.event, messageId: 'second', content: '闲聊' }, 'alice', '客户');
     s.store.pushEvent({ ...s.event, messageId: 'other-source' }, 'alice', '其他');
     const tools = conversationTools(s.engine, s.store.conversation(main.id)!);
-    const context = { sessionId: 'main-ba', ...toolSource(s.store, main.id), signal: new AbortController().signal };
+    const context = { sessionId: 'main-ba', ...ownerToolSource(s.store, main.id), signal: new AbortController().signal };
     const call = (input: Record<string, unknown>) => tools.find(t => t.name === 'subscription_save')!.handler(input, context);
     const base = { requestId: 'trial-code', sourceRef: '客户',  condition: { code: '({event}) => event.content.includes("周五")' } };
     const failed = await call({ ...base, condition: { code: '()=>missing.value' } });

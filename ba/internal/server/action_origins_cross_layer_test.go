@@ -64,7 +64,7 @@ func managedPushDelegationCrossLayer(t *testing.T, merged bool) {
 			t.Fatal(err)
 		}
 	}
-	store := &actiongate.Store{DB: users.DB, CipherKey: chain.purposeKey}
+	store := &actiongate.Store{DB: users.DB}
 	origins := &actionOriginHandler{store: store, identity: chain.consoleIdentity, key: chain.purposeKey}
 	mux := http.NewServeMux()
 	mux.Handle(actionBindingsPath, origins)
@@ -95,7 +95,7 @@ func managedPushDelegationCrossLayer(t *testing.T, merged bool) {
 	}
 
 	source, err := store.ResolveInvocation(ctx, owner, "worker-session", "worker-request", "worker-execution")
-	if err != nil || !source.Bound || source.Private || source.Unresolved != merged || len(source.Places) != 1 || source.Places[0].Conversation != "current-chat" {
+	if err != nil || !source.Bound || source.Unresolved != merged || len(source.Places) != 1 || source.Places[0].Conversation != "current-chat" {
 		t.Fatalf("current origin lost: %+v %v", source, err)
 	}
 	if len(source.Materials) != 1 || !strings.Contains(source.Materials[0], "current-chat-message") || strings.Contains(source.Materials[0], "digest") || strings.Contains(source.Materials[0], "old-chat") {
@@ -115,42 +115,13 @@ func managedPushDelegationCrossLayer(t *testing.T, merged bool) {
 	authority := &pushGateAuthority{admission: sessionmcp.Admission{ID: "feishu", Plugin: "connector.builtin.feishu", Server: "feishu", Transport: "streamable-http", URL: remote.URL, Connector: &sessionmcp.ConnectorDefinition{}, DeploymentEndpoint: true, PublicBinding: &sessionmcp.PublicBinding{ConnectionID: "conn", AppID: "app", AccountLabel: "test bot"}, FixedArguments: map[string]any{"connection_id": "conn"}, RuleValues: map[string]string{"message_send": "allow"}}}
 	dispatcher := sessionmcp.NewDispatcher(authority, sessionmcp.HTTPConnector)
 	defer dispatcher.Close()
-	dispatcher.Actions = store
-	for i, tc := range []struct {
-		chat             string
-		private, pending bool
-	}{{"current-chat", false, merged}, {"other-chat", false, true}, {"current-chat", true, true}} {
-		if tc.private {
-			if err = store.MarkPrivate(ctx, owner, "worker-session", "worker-request"); err != nil {
-				t.Fatal(err)
-			}
-		}
-		invocation := sessionmcp.WithInvocation(ctx, sessionmcp.Invocation{RequestID: "worker-request", ExecutionID: "worker-execution", ToolCallID: []string{"original", "cross", "private"}[i]})
-		before := calls.Load()
-		result, e := dispatcher.AdmitAndDispatch(invocation, sessionmcp.Identity{UserID: owner, SessionID: "worker-session"}, "feishu", "message_send", map[string]any{"chat_id": tc.chat, "text": "收到", "idempotency_key": []string{"one", "two", "three"}[i]}, sessionmcp.AgentPurpose)
-		if e != nil || result == nil || result.IsError != tc.pending {
-			t.Fatalf("case %d: %+v %v", i, result, e)
-		}
-		want := before + 1
-		if tc.pending {
-			want = before
-		}
-		if calls.Load() != want {
-			t.Fatalf("case %d provider calls %d want %d", i, calls.Load(), want)
+	for _, chat := range []string{"current-chat", "other-chat"} {
+		result, err := dispatcher.AdmitAndDispatch(ctx, sessionmcp.Identity{UserID: owner, SessionID: "worker-session"}, "feishu", "message_send", map[string]any{"chat_id": chat, "text": "收到"}, sessionmcp.AgentPurpose)
+		if err != nil || result == nil || result.IsError {
+			t.Fatalf("direct send failed: %+v %v", result, err)
 		}
 	}
-	approvals, err := store.List(ctx, owner, "worker-session")
-	wantApprovals := 2
-	if merged {
-		wantApprovals = 3
+	if calls.Load() != 2 {
+		t.Fatalf("provider calls: %d", calls.Load())
 	}
-	if err != nil || len(approvals) != wantApprovals {
-		t.Fatalf("cross/private approval records: %+v %v", approvals, err)
-	}
-	for _, approval := range approvals {
-		if len(approval.Call.Origin.Materials) != 1 || approval.Call.Origin.Materials[0] != source.Materials[0] {
-			t.Fatalf("confirmation card changed trigger materials: %+v", approval.Call.Origin.Materials)
-		}
-	}
-
 }
