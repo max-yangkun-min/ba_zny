@@ -292,6 +292,10 @@ func (m *rootPreviewPorts) Run(ctx context.Context) {
 // this Go route, so a successful acquire never races an asynchronous bind.
 func (m *rootPreviewPorts) Control(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// This boundary parses and may rewrite upstream JSON. The client's
+		// compression preference belongs to the final response, not this hop.
+		r = r.Clone(r.Context())
+		r.Header.Set("Accept-Encoding", "identity")
 		captured := &platformResponseWriter{header: http.Header{}}
 		next.ServeHTTP(captured, r)
 		status := captured.status

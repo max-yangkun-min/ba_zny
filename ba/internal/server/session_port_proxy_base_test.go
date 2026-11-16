@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -218,6 +219,55 @@ func TestRootPreviewSyncFailureCompensatesAcquisition(t *testing.T) {
 				if leases != 1 || json.Unmarshal(response.Body.Bytes(), &retained) != nil || retained.Port != port || !retained.Retained {
 					t.Fatalf("retained lease hidden: %d %s", leases, response.Body.String())
 				}
+			}
+		})
+	}
+}
+
+func TestRootPreviewControlParsesJSONWithClientCompression(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		t.Run(method, func(t *testing.T) {
+			manager, _, port := rootPreviewFixture(t, func(http.ResponseWriter, *http.Request) {
+				t.Error("port control unexpectedly reached the application")
+			})
+			encodings := make(chan string, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				upstreamEncoding := r.Header.Get("Accept-Encoding")
+				encodings <- upstreamEncoding
+				w.Header().Set("Content-Type", "application/json")
+				body := fmt.Sprintf(`{"port":%d,"ports":[{"port":%d,"access_url":"http://localhost:%d/"}]}`, port, port, port)
+				if strings.Contains(upstreamEncoding, "gzip") {
+					w.Header().Set("Content-Encoding", "gzip")
+					compressed := gzip.NewWriter(w)
+					_, _ = io.WriteString(compressed, body)
+					_ = compressed.Close()
+					return
+				}
+				_, _ = io.WriteString(w, body)
+			}))
+			defer upstream.Close()
+			target, err := url.Parse(upstream.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			control := manager.Control(newCORSStrippingReverseProxy(target))
+			path := "/api/sessions/owned/ports"
+			if method == http.MethodPost {
+				path += "/acquire"
+			}
+			request := httptest.NewRequest(method, path, nil)
+			request.Header.Set("Accept-Encoding", "gzip")
+			response := httptest.NewRecorder()
+			control.ServeHTTP(response, request)
+			if response.Code != http.StatusOK || !json.Valid(response.Body.Bytes()) {
+				t.Fatalf("compressed client broke JSON control: %d %s", response.Code, response.Body.String())
+			}
+			upstreamEncoding := <-encodings
+			if upstreamEncoding != "identity" || response.Header().Get("Content-Encoding") != "" {
+				t.Fatalf("upstream=%q response encoding=%q", upstreamEncoding, response.Header().Get("Content-Encoding"))
+			}
+			if request.Header.Get("Accept-Encoding") != "gzip" {
+				t.Fatal("control mutated the caller's compression preference")
 			}
 		})
 	}
