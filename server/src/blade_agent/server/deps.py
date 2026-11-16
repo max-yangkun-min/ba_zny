@@ -77,6 +77,7 @@ from .sdk_authorization import SdkAuthorizationStore
 from .nav_config import NavSettingsStore
 from .phone_connector_config import PhoneConnectorSettingsStore
 from .sentry_config import SentrySettingsStore
+from .feedback_store import FeedbackStore
 from .site_visits_config import SiteVisitsSettingsStore
 from .web_access_config import WebAccessSettingsStore
 from .sdk_version import server_version
@@ -118,6 +119,7 @@ _user_profile_provider: UserProfileProvider | None = None
 _customization_source = CustomizationSource(lambda: get_auth().config.oauth.service_key)
 _agent_board_store: AgentBoardStore | None = None
 _chat_room_store: ChatRoomStore | None = None
+_feedback_store: FeedbackStore | None = None
 _chat_room_file_store: ChatRoomFileStore | None = None
 _api_key_store: ApiKeyStore | None = None
 _sdk_authorization_store: SdkAuthorizationStore | None = None
@@ -443,7 +445,7 @@ def init_deps(
     memory_client: Mem0Client | None = None,
 ) -> None:
     global _engine, _user_db, _user_profile_provider, _agent_board_store
-    global _chat_room_store, _chat_room_file_store
+    global _chat_room_store, _chat_room_file_store, _feedback_store
     global _runtime_env_store, _session_access_host_store
     global _session_message_queue
     global _prod_solution_store
@@ -601,6 +603,7 @@ def init_deps(
     _agent_board_store = agent_board_store
     _chat_room_store = ChatRoomStore(workspace / ".sessions.db")
     _chat_room_file_store = ChatRoomFileStore(workspace / "rooms")
+    _feedback_store = FeedbackStore(workspace / ".sessions.db", workspace / "feedback")
     engine.set_user_profile_subject_resolver(
         _make_user_profile_subject_resolver(engine, agent_board_store)
     )
@@ -925,6 +928,11 @@ def get_chat_room_file_store() -> ChatRoomFileStore:
 def get_chat_room_store() -> ChatRoomStore:
     assert _chat_room_store is not None, "ChatRoomStore not initialized"
     return _chat_room_store
+
+
+def get_feedback_store() -> FeedbackStore:
+    assert _feedback_store is not None, "FeedbackStore not initialized"
+    return _feedback_store
 
 
 def _project_title_callbacks(board_store: AgentBoardStore) -> ProjectTitleCallbacks:

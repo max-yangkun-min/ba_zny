@@ -18,7 +18,12 @@ vi.mock("@/agent", () => ({
   useUiStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({ theme: "light", setTheme: vi.fn() }),
 }))
-vi.mock("@/agent/routes", () => ({ MEMORIES_ROUTE: "/memories" }))
+vi.mock("@/agent/routes", () => ({ MEMORIES_ROUTE: "/memories", FEEDBACK_ROUTE: "/feedback" }))
+const feedbackState = vi.hoisted(() => ({ unread: 0 }))
+// 侧栏只关心"有没有未读"，这里用桩代替真实的网络请求。
+vi.mock("./use-feedback-unread", () => ({
+  useFeedbackUnread: () => feedbackState.unread,
+}))
 vi.mock("@/components/settings/settings-dialog-store", () => ({
   useSettingsDialog: () => ({ openSettings: vi.fn() }),
 }))
@@ -37,6 +42,7 @@ function renderFooter() {
 
 beforeEach(() => {
   authState.user = { display_name: "张三", username: "zhangsan", is_admin: false }
+  feedbackState.unread = 0
 })
 
 describe("侧栏底部账号区", () => {
@@ -65,6 +71,16 @@ describe("侧栏底部账号区", () => {
 
     expect(html).toContain("未登录")
     expect(html).not.toContain("管理员")
+  })
+
+  it("菜单里有问题反馈入口，未读时显示计数", () => {
+    expect(renderFooter()).toContain("问题反馈")
+
+    feedbackState.unread = 2
+
+    const html = renderFooter()
+    expect(html).toContain("问题反馈")
+    expect(html).toContain('aria-label="2 条新回复"')
   })
 
   it("收起态只留头像，没有名字也没有徽标", () => {

@@ -6,10 +6,11 @@ import {
   useRuntimeFeaturesStore,
   useUiStore,
 } from "@/agent"
-import { MEMORIES_ROUTE } from "@/agent/routes"
-import { BookMarked, LogOut, MoreHorizontal, Moon, Settings, Sun } from "lucide-react"
+import { FEEDBACK_ROUTE, MEMORIES_ROUTE } from "@/agent/routes"
+import { BookMarked, LogOut, MessageSquareWarning, MoreHorizontal, Moon, Settings, Sun } from "lucide-react"
 import { useState } from "react"
 import { useLocation } from "wouter"
+import { useFeedbackUnread } from "./use-feedback-unread"
 
 interface SidebarUserFooterProps {
   variant?: "expanded" | "rail"
@@ -25,6 +26,8 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
   const [, navigate] = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   const { openSettings } = useSettingsDialog()
+  // 有未读回复才出现红点；0 条时什么都不渲染，不占宽度。
+  const feedbackUnread = useFeedbackUnread()
 
   const displayName = user?.display_name?.trim() || user?.username?.trim() || "未登录"
   const userInitial = displayName.charAt(0).toUpperCase() || "?"
@@ -75,6 +78,25 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
           我的记忆
         </button>
       ) : null}
+      <button
+        type="button"
+        onClick={() => {
+          setMenuOpen(false)
+          navigate(FEEDBACK_ROUTE)
+        }}
+        className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent"
+      >
+        <MessageSquareWarning size={16} aria-hidden="true" />
+        <span className="flex-1">问题反馈</span>
+        {feedbackUnread > 0 ? (
+          <span
+            className="rounded-full bg-[hsl(var(--destructive))] px-1.5 py-0.5 text-[10px] font-medium leading-none text-white"
+            aria-label={`${feedbackUnread} 条新回复`}
+          >
+            {feedbackUnread}
+          </span>
+        ) : null}
+      </button>
       <button
         type="button"
         onClick={() => {

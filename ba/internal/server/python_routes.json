@@ -696,6 +696,412 @@
     ]
    }
   },
+  "/api/admin/feedback": {
+   "get": {
+    "operationId": "list_all_feedback_api_admin_feedback_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "status",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Status"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AdminThreadList"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "List All Feedback",
+    "tags": [
+     "admin-feedback"
+    ]
+   }
+  },
+  "/api/admin/feedback/webhooks/all": {
+   "get": {
+    "operationId": "list_webhooks_api_admin_feedback_webhooks_all_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/FeedbackWebhookList"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "List Webhooks",
+    "tags": [
+     "admin-feedback"
+    ]
+   },
+   "post": {
+    "operationId": "add_webhook_api_admin_feedback_webhooks_all_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FeedbackWebhookCreate"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/FeedbackWebhookView"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Add Webhook",
+    "tags": [
+     "admin-feedback"
+    ]
+   }
+  },
+  "/api/admin/feedback/webhooks/{webhook_id}": {
+   "delete": {
+    "operationId": "delete_webhook_api_admin_feedback_webhooks__webhook_id__delete",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "webhook_id",
+      "required": true,
+      "schema": {
+       "title": "Webhook Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": {
+          "type": "boolean"
+         },
+         "title": "Response Delete Webhook Api Admin Feedback Webhooks  Webhook Id  Delete",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Delete Webhook",
+    "tags": [
+     "admin-feedback"
+    ]
+   },
+   "patch": {
+    "operationId": "update_webhook_api_admin_feedback_webhooks__webhook_id__patch",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "webhook_id",
+      "required": true,
+      "schema": {
+       "title": "Webhook Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FeedbackWebhookUpdate"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/FeedbackWebhookView"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Update Webhook",
+    "tags": [
+     "admin-feedback"
+    ]
+   }
+  },
+  "/api/admin/feedback/{thread_id}": {
+   "get": {
+    "operationId": "read_feedback_api_admin_feedback__thread_id__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "thread_id",
+      "required": true,
+      "schema": {
+       "title": "Thread Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Read Feedback Api Admin Feedback  Thread Id  Get",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Read Feedback",
+    "tags": [
+     "admin-feedback"
+    ]
+   }
+  },
+  "/api/admin/feedback/{thread_id}/attachments/{attachment_id}": {
+   "get": {
+    "operationId": "read_attachment_api_admin_feedback__thread_id__attachments__attachment_id__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "thread_id",
+      "required": true,
+      "schema": {
+       "title": "Thread Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "attachment_id",
+      "required": true,
+      "schema": {
+       "title": "Attachment Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Read Attachment",
+    "tags": [
+     "admin-feedback"
+    ]
+   }
+  },
+  "/api/admin/feedback/{thread_id}/messages": {
+   "post": {
+    "operationId": "reply_feedback_api_admin_feedback__thread_id__messages_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "thread_id",
+      "required": true,
+      "schema": {
+       "title": "Thread Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FeedbackReplyInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Reply Feedback Api Admin Feedback  Thread Id  Messages Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Reply Feedback",
+    "tags": [
+     "admin-feedback"
+    ]
+   }
+  },
+  "/api/admin/feedback/{thread_id}/status": {
+   "post": {
+    "operationId": "set_feedback_status_api_admin_feedback__thread_id__status_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "thread_id",
+      "required": true,
+      "schema": {
+       "title": "Thread Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FeedbackStatusInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Set Feedback Status Api Admin Feedback  Thread Id  Status Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Set Feedback Status",
+    "tags": [
+     "admin-feedback"
+    ]
+   }
+  },
   "/api/admin/nav": {
    "get": {
     "operationId": "read_nav_config_api_admin_nav_get",
@@ -8559,6 +8965,211 @@
     "summary": "Read Platform Env For User",
     "tags": [
      "env"
+    ]
+   }
+  },
+  "/api/feedback": {
+   "get": {
+    "operationId": "list_my_feedback_api_feedback_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/FeedbackThreadList"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "List My Feedback",
+    "tags": [
+     "feedback"
+    ]
+   },
+   "post": {
+    "operationId": "create_feedback_api_feedback_post",
+    "requestBody": {
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_create_feedback_api_feedback_post"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/FeedbackCreateResult"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Create Feedback",
+    "tags": [
+     "feedback"
+    ]
+   }
+  },
+  "/api/feedback/{thread_id}": {
+   "get": {
+    "operationId": "read_my_feedback_api_feedback__thread_id__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "thread_id",
+      "required": true,
+      "schema": {
+       "title": "Thread Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Read My Feedback Api Feedback  Thread Id  Get",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Read My Feedback",
+    "tags": [
+     "feedback"
+    ]
+   }
+  },
+  "/api/feedback/{thread_id}/attachments/{attachment_id}": {
+   "get": {
+    "operationId": "read_my_attachment_api_feedback__thread_id__attachments__attachment_id__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "thread_id",
+      "required": true,
+      "schema": {
+       "title": "Thread Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "attachment_id",
+      "required": true,
+      "schema": {
+       "title": "Attachment Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Read My Attachment",
+    "tags": [
+     "feedback"
+    ]
+   }
+  },
+  "/api/feedback/{thread_id}/messages": {
+   "post": {
+    "operationId": "reply_my_feedback_api_feedback__thread_id__messages_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "thread_id",
+      "required": true,
+      "schema": {
+       "title": "Thread Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_reply_my_feedback_api_feedback__thread_id__messages_post"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Reply My Feedback Api Feedback  Thread Id  Messages Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Reply My Feedback",
+    "tags": [
+     "feedback"
     ]
    }
   },
@@ -24714,6 +25325,29 @@
    "GET",
    "PUT"
   ],
+  "/api/admin/feedback": [
+   "GET"
+  ],
+  "/api/admin/feedback/webhooks/all": [
+   "GET",
+   "POST"
+  ],
+  "/api/admin/feedback/webhooks/{webhook_id}": [
+   "DELETE",
+   "PATCH"
+  ],
+  "/api/admin/feedback/{thread_id}": [
+   "GET"
+  ],
+  "/api/admin/feedback/{thread_id}/attachments/{attachment_id}": [
+   "GET"
+  ],
+  "/api/admin/feedback/{thread_id}/messages": [
+   "POST"
+  ],
+  "/api/admin/feedback/{thread_id}/status": [
+   "POST"
+  ],
   "/api/admin/nav": [
    "GET",
    "PUT"
@@ -25195,6 +25829,19 @@
   ],
   "/api/env/platform": [
    "GET"
+  ],
+  "/api/feedback": [
+   "GET",
+   "POST"
+  ],
+  "/api/feedback/{thread_id}": [
+   "GET"
+  ],
+  "/api/feedback/{thread_id}/attachments/{attachment_id}": [
+   "GET"
+  ],
+  "/api/feedback/{thread_id}/messages": [
+   "POST"
   ],
   "/api/gis/{session_id}/state": [
    "GET"
@@ -26209,6 +26856,28 @@
    "title": "AddUserMemberRequest",
    "type": "object"
   },
+  "AdminThreadList": {
+   "properties": {
+    "items": {
+     "items": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "title": "Items",
+     "type": "array"
+    },
+    "unread": {
+     "title": "Unread",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "items",
+    "unread"
+   ],
+   "title": "AdminThreadList",
+   "type": "object"
+  },
   "AdminUpdateRequest": {
    "properties": {
     "user_id": {
@@ -26678,6 +27347,26 @@
    "title": "BoardTaskSummary",
    "type": "object"
   },
+  "Body_create_feedback_api_feedback_post": {
+   "properties": {
+    "body": {
+     "default": "",
+     "title": "Body",
+     "type": "string"
+    },
+    "files": {
+     "default": [],
+     "items": {
+      "contentMediaType": "application/octet-stream",
+      "type": "string"
+     },
+     "title": "Files",
+     "type": "array"
+    }
+   },
+   "title": "Body_create_feedback_api_feedback_post",
+   "type": "object"
+  },
   "Body_do_import_project_api_agent_board_projects_import_post": {
    "properties": {
     "file": {
@@ -26821,6 +27510,26 @@
     "file"
    ],
    "title": "Body_preview_import_api_sessions_preview_import_post",
+   "type": "object"
+  },
+  "Body_reply_my_feedback_api_feedback__thread_id__messages_post": {
+   "properties": {
+    "body": {
+     "default": "",
+     "title": "Body",
+     "type": "string"
+    },
+    "files": {
+     "default": [],
+     "items": {
+      "contentMediaType": "application/octet-stream",
+      "type": "string"
+     },
+     "title": "Files",
+     "type": "array"
+    }
+   },
+   "title": "Body_reply_my_feedback_api_feedback__thread_id__messages_post",
    "type": "object"
   },
   "Body_upload_file_api_room_agent_files_post": {
@@ -29456,6 +30165,212 @@
     "cwd"
    ],
    "title": "ExecResponse",
+   "type": "object"
+  },
+  "FeedbackCreateResult": {
+   "properties": {
+    "message_id": {
+     "title": "Message Id",
+     "type": "string"
+    },
+    "thread_id": {
+     "title": "Thread Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "thread_id",
+    "message_id"
+   ],
+   "title": "FeedbackCreateResult",
+   "type": "object"
+  },
+  "FeedbackReplyInput": {
+   "properties": {
+    "body": {
+     "default": "",
+     "maxLength": 8000,
+     "title": "Body",
+     "type": "string"
+    }
+   },
+   "title": "FeedbackReplyInput",
+   "type": "object"
+  },
+  "FeedbackStatusInput": {
+   "properties": {
+    "status": {
+     "pattern": "^(open|closed)$",
+     "title": "Status",
+     "type": "string"
+    }
+   },
+   "required": [
+    "status"
+   ],
+   "title": "FeedbackStatusInput",
+   "type": "object"
+  },
+  "FeedbackThreadList": {
+   "properties": {
+    "items": {
+     "items": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "title": "Items",
+     "type": "array"
+    },
+    "unread": {
+     "title": "Unread",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "items",
+    "unread"
+   ],
+   "title": "FeedbackThreadList",
+   "type": "object"
+  },
+  "FeedbackWebhookCreate": {
+   "properties": {
+    "label": {
+     "default": "",
+     "maxLength": 80,
+     "title": "Label",
+     "type": "string"
+    },
+    "url": {
+     "maxLength": 2000,
+     "minLength": 1,
+     "title": "Url",
+     "type": "string"
+    }
+   },
+   "required": [
+    "url"
+   ],
+   "title": "FeedbackWebhookCreate",
+   "type": "object"
+  },
+  "FeedbackWebhookList": {
+   "properties": {
+    "items": {
+     "items": {
+      "$ref": "#/components/schemas/FeedbackWebhookView"
+     },
+     "title": "Items",
+     "type": "array"
+    }
+   },
+   "required": [
+    "items"
+   ],
+   "title": "FeedbackWebhookList",
+   "type": "object"
+  },
+  "FeedbackWebhookUpdate": {
+   "properties": {
+    "enabled": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Enabled"
+    },
+    "label": {
+     "anyOf": [
+      {
+       "maxLength": 80,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Label"
+    },
+    "url": {
+     "anyOf": [
+      {
+       "maxLength": 2000,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Url"
+    }
+   },
+   "title": "FeedbackWebhookUpdate",
+   "type": "object"
+  },
+  "FeedbackWebhookView": {
+   "properties": {
+    "created_at": {
+     "title": "Created At",
+     "type": "string"
+    },
+    "enabled": {
+     "title": "Enabled",
+     "type": "boolean"
+    },
+    "id": {
+     "title": "Id",
+     "type": "string"
+    },
+    "label": {
+     "title": "Label",
+     "type": "string"
+    },
+    "last_error": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Last Error"
+    },
+    "last_sent_at": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Last Sent At"
+    },
+    "updated_at": {
+     "title": "Updated At",
+     "type": "string"
+    },
+    "url": {
+     "title": "Url",
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "label",
+    "url",
+    "enabled",
+    "created_at",
+    "updated_at",
+    "last_sent_at",
+    "last_error"
+   ],
+   "title": "FeedbackWebhookView",
    "type": "object"
   },
   "FrontendTelemetryPayload": {

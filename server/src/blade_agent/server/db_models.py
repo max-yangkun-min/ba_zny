@@ -531,3 +531,92 @@ class FallbackEmailDeliveryRow(Base):
     created_at = sa.Column(sa.BigInteger, nullable=False)
     provider_id = sa.Column(sa.Text)
     status = sa.Column(sa.Text, nullable=False)
+
+
+class FeedbackThreadRow(Base):
+    """一条用户反馈：用户与管理员围绕同一主题的往来。
+
+    反馈是平台客服记录，不进入智能体会话，也不占用沙盒。读权限只有两类：
+    反馈本人，以及通过 ``resolve_admin`` 判定的管理员。未读计数按"读的人"
+    各自维护，用户看自己的 ``unread_for_user``，管理员看 ``unread_for_admin``。
+    """
+
+    __tablename__ = "feedback_thread"
+    __table_args__ = (
+        sa.Index("idx_feedback_thread_user", "user_id", "created_at"),
+        sa.Index("idx_feedback_thread_admin", "status", "last_message_at"),
+    )
+
+    id = sa.Column(sa.Text, primary_key=True)
+    user_id = sa.Column(sa.Text, nullable=False)
+    user_name = sa.Column(sa.Text, nullable=False, server_default="")
+    title = sa.Column(sa.Text, nullable=False)
+    status = sa.Column(sa.Text, nullable=False, server_default="open")
+    message_count = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
+    unread_for_user = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
+    unread_for_admin = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
+    created_at = sa.Column(sa.Text, nullable=False)
+    last_message_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
+
+
+class FeedbackMessageRow(Base):
+    """反馈线程里的一条消息。``author_role`` 只有 user / admin 两种取值。"""
+
+    __tablename__ = "feedback_message"
+    __table_args__ = (sa.Index("idx_feedback_message_thread", "thread_id", "created_at"),)
+
+    id = sa.Column(sa.Text, primary_key=True)
+    thread_id = sa.Column(
+        sa.Text,
+        sa.ForeignKey("feedback_thread.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    author_id = sa.Column(sa.Text, nullable=False)
+    author_name = sa.Column(sa.Text, nullable=False, server_default="")
+    author_role = sa.Column(sa.Text, nullable=False)
+    body = sa.Column(sa.Text, nullable=False, server_default="")
+    created_at = sa.Column(sa.Text, nullable=False)
+
+
+class FeedbackAttachmentRow(Base):
+    """反馈里的图片。文件落在数据目录下，这里只记元数据和相对存储键。"""
+
+    __tablename__ = "feedback_attachment"
+    __table_args__ = (sa.Index("idx_feedback_attachment_message", "message_id"),)
+
+    id = sa.Column(sa.Text, primary_key=True)
+    thread_id = sa.Column(
+        sa.Text,
+        sa.ForeignKey("feedback_thread.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    message_id = sa.Column(
+        sa.Text,
+        sa.ForeignKey("feedback_message.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    filename = sa.Column(sa.Text, nullable=False)
+    mime = sa.Column(sa.Text, nullable=False)
+    size = sa.Column(sa.Integer, nullable=False)
+    storage_key = sa.Column(sa.Text, nullable=False)
+    created_at = sa.Column(sa.Text, nullable=False)
+
+
+class FeedbackWebhookRow(Base):
+    """管理员配置的反馈推送地址，一条记录一个接收方。
+
+    地址本身是接收端（例如 PA 的 ``/api/push/{token}``）签发的带密钥 URL，
+    等同于凭据，因此只有管理员接口能读写。
+    """
+
+    __tablename__ = "feedback_webhook"
+
+    id = sa.Column(sa.Text, primary_key=True)
+    label = sa.Column(sa.Text, nullable=False, server_default="")
+    url = sa.Column(sa.Text, nullable=False)
+    enabled = sa.Column(sa.Boolean, nullable=False, server_default=sa.true())
+    created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
+    last_sent_at = sa.Column(sa.Text, nullable=True)
+    last_error = sa.Column(sa.Text, nullable=True)

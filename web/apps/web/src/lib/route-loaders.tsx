@@ -173,6 +173,9 @@ export const llmObservationPageRoute = createRouteLoader(["/settings/llm-obs"], 
 export const adminPageRoute = createRouteLoader(["/admin"], () => import("@/pages/AdminPage"), "AdminPage",
 )
 
+export const feedbackPageRoute = createRouteLoader(["/feedback"], () => import("@/pages/FeedbackPage"), "FeedbackPage",
+)
+
 export const agentCliPageRoute = createRouteLoader(
   ["/agent-cli/:daemonId/:runtimeId", "/agent-cli/:daemonId"],
   () => import("@/pages/AgentCliPage"), "AgentCliPage",
