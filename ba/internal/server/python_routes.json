@@ -2371,6 +2371,66 @@
     ]
    }
   },
+  "/api/admin/site-notice": {
+   "get": {
+    "operationId": "read_site_notice_api_admin_site_notice_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SiteNoticeResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Read Site Notice",
+    "tags": [
+     "admin-site-notice"
+    ]
+   },
+   "put": {
+    "operationId": "update_site_notice_api_admin_site_notice_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SiteNoticeInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SiteNoticeResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Update Site Notice",
+    "tags": [
+     "admin-site-notice"
+    ]
+   }
+  },
   "/api/admin/site-visits": {
    "get": {
     "operationId": "read_site_visits_api_admin_site_visits_get",
@@ -25421,6 +25481,10 @@
    "GET",
    "PUT"
   ],
+  "/api/admin/site-notice": [
+   "GET",
+   "PUT"
+  ],
   "/api/admin/site-visits": [
    "GET",
    "PUT"
@@ -35023,6 +35087,57 @@
     "session_id"
    ],
    "title": "ShowRequest",
+   "type": "object"
+  },
+  "SiteNoticeInput": {
+   "properties": {
+    "body": {
+     "default": "",
+     "maxLength": 500,
+     "title": "Body",
+     "type": "string"
+    },
+    "enabled": {
+     "default": false,
+     "title": "Enabled",
+     "type": "boolean"
+    },
+    "title": {
+     "default": "",
+     "maxLength": 60,
+     "title": "Title",
+     "type": "string"
+    }
+   },
+   "title": "SiteNoticeInput",
+   "type": "object"
+  },
+  "SiteNoticeResponse": {
+   "properties": {
+    "body": {
+     "title": "Body",
+     "type": "string"
+    },
+    "enabled": {
+     "title": "Enabled",
+     "type": "boolean"
+    },
+    "notice_id": {
+     "title": "Notice Id",
+     "type": "string"
+    },
+    "title": {
+     "title": "Title",
+     "type": "string"
+    }
+   },
+   "required": [
+    "enabled",
+    "title",
+    "body",
+    "notice_id"
+   ],
+   "title": "SiteNoticeResponse",
    "type": "object"
   },
   "SiteVisitsInput": {

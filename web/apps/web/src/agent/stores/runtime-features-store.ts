@@ -12,6 +12,15 @@ export interface NavTabSetting {
   url?: string
 }
 
+export interface SiteNotice {
+  enabled: boolean
+  title: string
+  body: string
+  notice_id: string
+}
+
+const NO_SITE_NOTICE: SiteNotice = { enabled: false, title: "", body: "", notice_id: "" }
+
 interface RuntimeFeaturesState extends ClientAwareState {
   asrEnabled: boolean
   asrProvider: AsrProvider
@@ -22,6 +31,8 @@ interface RuntimeFeaturesState extends ClientAwareState {
   hubEnabled: boolean
   osEnabled: boolean
   siteVisitsVisible: boolean
+  /** 首页顶部的全站通知条；管理员没开或没有内容时 enabled=false。 */
+  siteNotice: SiteNotice
   setFeatures: (features: {
     asrEnabled?: boolean
     asrProvider?: AsrProvider
@@ -32,6 +43,7 @@ interface RuntimeFeaturesState extends ClientAwareState {
     hubEnabled?: boolean
     osEnabled?: boolean
     siteVisitsVisible?: boolean
+    siteNotice?: SiteNotice
   }) => void
 }
 
@@ -46,6 +58,7 @@ export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
   hubEnabled: false,
   osEnabled: false,
   siteVisitsVisible: false,
+  siteNotice: NO_SITE_NOTICE,
   setFeatures: (features) =>
     set((prev) => ({
       asrEnabled: features.asrEnabled ?? prev.asrEnabled,
@@ -58,5 +71,6 @@ export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
       hubEnabled: features.hubEnabled ?? prev.hubEnabled,
       osEnabled: features.osEnabled ?? prev.osEnabled,
       siteVisitsVisible: features.siteVisitsVisible ?? prev.siteVisitsVisible,
+      siteNotice: features.siteNotice ?? prev.siteNotice,
     })),
 }))

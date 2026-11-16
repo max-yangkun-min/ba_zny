@@ -65,7 +65,7 @@ func TestRuntimeConfigDefaults(t *testing.T) {
 	for _, field := range []string{
 		"sentryDsn", "sentryEnvironment", "asrEnabled", "asrProvider", "gisMapUrl",
 		"bladeOsPath", "publicSharingEnabled", "memoryEnabled", "checkpointsEnabled",
-		"navTabs", "siteVisitsVisible", "hubEnabled", "osEnabled",
+		"navTabs", "siteVisitsVisible", "siteNotice", "hubEnabled", "osEnabled",
 	} {
 		if _, ok := payload[field]; !ok {
 			t.Fatalf("missing field %q in %v", field, payload)
@@ -149,7 +149,7 @@ func TestRuntimeConfigASRAvailabilityByProvider(t *testing.T) {
 
 func TestRuntimeConfigCorruptPreferenceFallsBack(t *testing.T) {
 	prefs := newTestPrefs(t)
-	for _, key := range []string{preferenceNavSettings, preferenceSentrySettings, preferenceASRSettings, preferenceSiteVisits} {
+	for _, key := range []string{preferenceNavSettings, preferenceSentrySettings, preferenceASRSettings, preferenceSiteVisits, preferenceSiteNotice} {
 		setPlatformPreference(t, prefs, key, "{not json")
 	}
 	handler := NewRuntimeConfigHandler(prefs, nil, nil)
@@ -163,6 +163,9 @@ func TestRuntimeConfigCorruptPreferenceFallsBack(t *testing.T) {
 	}
 	if payload["siteVisitsVisible"] != false {
 		t.Fatalf("siteVisitsVisible=%v", payload["siteVisitsVisible"])
+	}
+	if notice, ok := payload["siteNotice"].(map[string]any); !ok || notice["enabled"] != false || notice["notice_id"] != "" {
+		t.Fatalf("siteNotice=%#v", payload["siteNotice"])
 	}
 }
 
@@ -184,6 +187,32 @@ func TestRuntimeConfigNavTabsAndSiteVisits(t *testing.T) {
 	}
 	if payload["siteVisitsVisible"] != true {
 		t.Fatalf("siteVisitsVisible=%v", payload["siteVisitsVisible"])
+	}
+}
+
+func TestRuntimeConfigSiteNotice(t *testing.T) {
+	prefs := newTestPrefs(t)
+	setPlatformPreference(t, prefs, preferenceSiteNotice,
+		`{"schema_version":1,"enabled":true,"title":" 维护通知 ","body":"周五 22:00 停机","notice_id":"abc"}`)
+	handler := NewRuntimeConfigHandler(prefs, nil, nil)
+	handler.env = func(string) string { return "" }
+
+	notice, ok := serveRuntimeConfig(t, handler.Handler())["siteNotice"].(map[string]any)
+	if !ok || notice["enabled"] != true || notice["title"] != "维护通知" ||
+		notice["body"] != "周五 22:00 停机" || notice["notice_id"] != "abc" {
+		t.Fatalf("siteNotice=%#v", notice)
+	}
+
+	// 关闭开关或内容为空时都不展示，前端不必再判一次内容。
+	for _, raw := range []string{
+		`{"schema_version":1,"enabled":false,"title":"维护通知","body":"","notice_id":"abc"}`,
+		`{"schema_version":1,"enabled":true,"title":"  ","body":"","notice_id":"abc"}`,
+	} {
+		setPlatformPreference(t, prefs, preferenceSiteNotice, raw)
+		notice, _ := serveRuntimeConfig(t, handler.Handler())["siteNotice"].(map[string]any)
+		if notice["enabled"] != false {
+			t.Fatalf("siteNotice=%#v for %s", notice, raw)
+		}
 	}
 }
 

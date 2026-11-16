@@ -46,6 +46,15 @@ from blade_agent.server.sentry_filter import sentry_environment
 router = APIRouter(prefix="/api/config", tags=["config"])
 
 
+class SiteNoticePayload(BaseModel):
+    """全站通知条。用户自己选的“不再显示”不进这里，见 user_preferences。"""
+
+    enabled: bool = False
+    title: str = ""
+    body: str = ""
+    notice_id: str = ""
+
+
 class RuntimeConfig(BaseModel):
     sentryDsn: str = ""
     sentryEnvironment: str = ""
@@ -60,6 +69,8 @@ class RuntimeConfig(BaseModel):
     navTabs: list[NavTabSetting] = Field(default_factory=list)
     # Chat 顶部统计条是否展示。默认不展示；访问记录始终开启，不受它影响。
     siteVisitsVisible: bool = False
+    # 首页顶部的全站通知条。enabled=false 或没有内容时前端不渲染。
+    siteNotice: SiteNoticePayload = Field(default_factory=SiteNoticePayload)
     # 是否接入了能力中心（blade_hub）。没接入的部署里，依赖它的导航页签
     # （知识库等）不渲染，避免用户看到一个永远打不开的页面。
     hubEnabled: bool = False

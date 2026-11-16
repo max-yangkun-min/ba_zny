@@ -183,6 +183,7 @@ export const queryKeys = {
     asrSettings: ["asr-settings"] as const,
     sentrySettings: ["sentry-settings"] as const,
     siteVisitsSettings: ["site-visits-settings"] as const,
+    siteNotice: ["site-notice-settings"] as const,
     webAccess: ["web-access"] as const,
     ops: {
       results: ["admin-ops", "results"] as const,

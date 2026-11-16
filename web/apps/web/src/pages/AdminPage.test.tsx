@@ -27,6 +27,9 @@ vi.mock("@/components/settings/WebAccessCard", () => ({ WebAccessCard: () => <p>
 vi.mock("@/components/settings/NavConfigPanel", () => ({
   NavConfigPanel: () => <p>导航页签配置</p>,
 }))
+vi.mock("@/components/settings/SiteNoticePanel", () => ({
+  SiteNoticePanel: () => <p>通知内容配置</p>,
+}))
 vi.mock("./AdminOverviewPage", () => ({
   AdminOverviewPage: () => <p>管理员总览内容</p>,
 }))
@@ -87,6 +90,9 @@ describe("运营中心页面", () => {
 
     routeState.search = "tab=nav"
     expect(await renderPage()).toContain("导航页签配置")
+
+    routeState.search = "tab=notice"
+    expect(await renderPage()).toContain("通知内容配置")
   })
 
   it("普通用户看不到导航配置", async () => {
@@ -94,6 +100,8 @@ describe("运营中心页面", () => {
     routeState.search = "tab=nav"
 
     expect(await renderPage()).not.toContain("导航页签配置")
+    routeState.search = "tab=notice"
+    expect(await renderPage()).not.toContain("通知内容配置")
   })
 
   it("默认展示管理员总览和权限标识", async () => {

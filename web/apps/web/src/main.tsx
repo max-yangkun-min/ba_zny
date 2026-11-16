@@ -106,6 +106,7 @@ async function loadRuntimeConfig() {
       hubEnabled,
       osEnabled,
       siteVisitsVisible,
+      siteNotice,
     } = await client.json<{
       sentryDsn?: string
       sentryEnvironment?: string
@@ -125,6 +126,12 @@ async function loadRuntimeConfig() {
       hubEnabled?: boolean
       osEnabled?: boolean
       siteVisitsVisible?: boolean
+      siteNotice?: {
+        enabled?: boolean
+        title?: string
+        body?: string
+        notice_id?: string
+      }
     }>("GET", "/api/config")
     if (sentryDsn) {
       Sentry.init({
@@ -145,6 +152,12 @@ async function loadRuntimeConfig() {
       hubEnabled: !!hubEnabled,
       osEnabled: !!osEnabled,
       siteVisitsVisible: !!siteVisitsVisible,
+      siteNotice: {
+        enabled: !!siteNotice?.enabled,
+        title: siteNotice?.title ?? "",
+        body: siteNotice?.body ?? "",
+        notice_id: siteNotice?.notice_id ?? "",
+      },
     })
   } catch {
   }

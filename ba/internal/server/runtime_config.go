@@ -28,6 +28,7 @@ const (
 	preferenceNavSettings        = "nav.runtime_config"
 	preferenceSentrySettings     = "sentry.runtime_config"
 	preferenceSiteVisits         = "site_visits.runtime_config"
+	preferenceSiteNotice         = "site_notice.runtime_config"
 
 	// Service endpoints come from the deployment projection, not ad-hoc
 	// variables, so hub/os availability matches what Python reports.
@@ -38,19 +39,30 @@ const (
 // RuntimeConfig is the startup feature-switch payload. Field order and presence
 // match the Python model so the frontend reads the same object.
 type RuntimeConfig struct {
-	SentryDsn            string   `json:"sentryDsn"`
-	SentryEnvironment    string   `json:"sentryEnvironment"`
-	ASREnabled           bool     `json:"asrEnabled"`
-	ASRProvider          string   `json:"asrProvider"`
-	GISMapURL            string   `json:"gisMapUrl"`
-	BladeOSPath          string   `json:"bladeOsPath"`
-	PublicSharingEnabled bool     `json:"publicSharingEnabled"`
-	MemoryEnabled        bool     `json:"memoryEnabled"`
-	CheckpointsEnabled   bool     `json:"checkpointsEnabled"`
-	NavTabs              []NavTab `json:"navTabs"`
-	SiteVisitsVisible    bool     `json:"siteVisitsVisible"`
-	HubEnabled           bool     `json:"hubEnabled"`
-	OSEnabled            bool     `json:"osEnabled"`
+	SentryDsn            string     `json:"sentryDsn"`
+	SentryEnvironment    string     `json:"sentryEnvironment"`
+	ASREnabled           bool       `json:"asrEnabled"`
+	ASRProvider          string     `json:"asrProvider"`
+	GISMapURL            string     `json:"gisMapUrl"`
+	BladeOSPath          string     `json:"bladeOsPath"`
+	PublicSharingEnabled bool       `json:"publicSharingEnabled"`
+	MemoryEnabled        bool       `json:"memoryEnabled"`
+	CheckpointsEnabled   bool       `json:"checkpointsEnabled"`
+	NavTabs              []NavTab   `json:"navTabs"`
+	SiteVisitsVisible    bool       `json:"siteVisitsVisible"`
+	SiteNotice           SiteNotice `json:"siteNotice"`
+	HubEnabled           bool       `json:"hubEnabled"`
+	OSEnabled            bool       `json:"osEnabled"`
+}
+
+// SiteNotice is the administrator-configured banner shown on the home page.
+// notice_id changes whenever the admin saves new content, which is what makes a
+// previously dismissed notice show up again for every user.
+type SiteNotice struct {
+	Enabled  bool   `json:"enabled"`
+	Title    string `json:"title"`
+	Body     string `json:"body"`
+	NoticeID string `json:"notice_id"`
 }
 
 // NavTab is one administrator-configured navigation entry. Every field is
@@ -126,6 +138,7 @@ func (h *RuntimeConfigHandler) runtimeConfig(ctx context.Context) RuntimeConfig 
 		CheckpointsEnabled:   strings.EqualFold(h.env("BLADE_CHECKPOINTS_ENABLED"), "true"),
 		NavTabs:              h.navTabs(ctx),
 		SiteVisitsVisible:    h.siteVisitsVisible(ctx),
+		SiteNotice:           h.siteNotice(ctx),
 		HubEnabled:           h.serviceConfigured(serviceEnvHub),
 		OSEnabled:            h.serviceConfigured(serviceEnvOS),
 	}
@@ -247,6 +260,38 @@ func (h *RuntimeConfigHandler) siteVisitsVisible(ctx context.Context) bool {
 		return false
 	}
 	return stored.Visible
+}
+
+// siteNotice reads the same envelope the admin store writes. A corrupt row
+// degrades to "no notice" rather than failing the request: the frontend
+// swallows errors from GET /api/config, so a 5xx here would hide every other
+// switch as well. Text without content is never considered showable.
+func (h *RuntimeConfigHandler) siteNotice(ctx context.Context) SiteNotice {
+	raw, ok, err := h.prefs.Preference(ctx, platformUserID, preferenceSiteNotice)
+	if err != nil || !ok {
+		return SiteNotice{}
+	}
+	var stored struct {
+		SchemaVersion int    `json:"schema_version"`
+		Enabled       bool   `json:"enabled"`
+		Title         string `json:"title"`
+		Body          string `json:"body"`
+		NoticeID      string `json:"notice_id"`
+	}
+	if json.Unmarshal([]byte(raw), &stored) != nil {
+		return SiteNotice{}
+	}
+	title := strings.TrimSpace(stored.Title)
+	body := strings.TrimSpace(stored.Body)
+	if !stored.Enabled || (title == "" && body == "") {
+		return SiteNotice{}
+	}
+	return SiteNotice{
+		Enabled:  true,
+		Title:    title,
+		Body:     body,
+		NoticeID: strings.TrimSpace(stored.NoticeID),
+	}
 }
 
 // ModelsHandler serves GET /api/config/models from the cache.

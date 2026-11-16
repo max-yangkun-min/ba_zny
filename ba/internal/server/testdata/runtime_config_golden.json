@@ -18,5 +18,6 @@
   "publicSharingEnabled": false,
   "sentryDsn": "",
   "sentryEnvironment": "development",
+  "siteNotice": {"body": "", "enabled": false, "notice_id": "", "title": ""},
   "siteVisitsVisible": false
 }

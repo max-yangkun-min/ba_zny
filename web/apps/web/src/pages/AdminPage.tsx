@@ -1,7 +1,7 @@
 import { useAuthStore } from "@/agent"
 import { apiFetch } from "@/agent/api/client"
 import { requireChunkModule, withChunkLoadTimeout } from "@/lib/stale-chunk-reload"
-import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft, PanelLeft, LayoutDashboard, TrendingUp, MessageSquareWarning } from "lucide-react"
+import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft, PanelLeft, LayoutDashboard, TrendingUp, MessageSquareWarning, Megaphone } from "lucide-react"
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Button } from "@blade-hq/ui/composites/button"
@@ -9,7 +9,7 @@ import { OptionSelect } from "@/components/settings/OptionSelect"
 import { queryKeys } from "@/lib/query-keys"
 import { useLocation, useSearch } from "wouter"
 
-type Section = "overview" | "trends" | "models" | "env" | "runtime" | "capabilities" | "nav" | "sessions" | "admins" | "ops" | "insights" | "feedback"
+type Section = "overview" | "trends" | "models" | "env" | "runtime" | "capabilities" | "nav" | "notice" | "sessions" | "admins" | "ops" | "insights" | "feedback"
 
 const sections: Array<{ id: Section; label: string; icon: typeof Bot }> = [
   { id: "overview", label: "总览", icon: LayoutDashboard },
@@ -19,6 +19,7 @@ const sections: Array<{ id: Section; label: string; icon: typeof Bot }> = [
   { id: "runtime", label: "会话并发", icon: Server },
   { id: "capabilities", label: "平台能力", icon: Globe },
   { id: "nav", label: "导航配置", icon: PanelLeft },
+  { id: "notice", label: "通知配置", icon: Megaphone },
   { id: "sessions", label: "会话控制台", icon: Activity },
   { id: "admins", label: "管理员权限", icon: Users },
   { id: "feedback", label: "用户反馈", icon: MessageSquareWarning },
@@ -75,6 +76,7 @@ const ModelConfigSection = loadSection("ModelConfigPanel", () => import("@/compo
 const PlatformEnvSection = loadSection("PlatformEnvPanel", () => import("@/components/settings/EnvBucketsPanel"))
 const SandboxLimitsSection = loadSection("SandboxLimitsPanel", () => import("@/components/settings/RuntimePanel"))
 const NavConfigSection = loadSection("NavConfigPanel", () => import("@/components/settings/NavConfigPanel"))
+const SiteNoticeSection = loadSection("SiteNoticePanel", () => import("@/components/settings/SiteNoticePanel"))
 const WebAccessSection = loadSection("WebAccessCard", () => import("@/components/settings/WebAccessCard"))
 const AsrSection = loadSection("AsrCard", () => import("@/components/settings/AsrCard"))
 const SentrySection = loadSection("SentryCard", () => import("@/components/settings/SentryCard"))
@@ -102,6 +104,7 @@ function sectionPanel(section: Section) {
   if (section === "runtime") return <div className="mx-auto max-w-3xl p-4"><SandboxLimitsSection /></div>
   if (section === "capabilities") return <div className="mx-auto max-w-3xl space-y-4 p-4"><WebAccessSection /><AsrSection /><SentrySection /><SiteVisitsSection /></div>
   if (section === "nav") return <div className="mx-auto max-w-3xl p-6"><NavConfigSection /></div>
+  if (section === "notice") return <div className="mx-auto max-w-3xl p-6"><SiteNoticeSection /></div>
   if (section === "insights") return <OpsDashboardSection />
   if (section === "feedback") return <AdminFeedbackSection />
   return <AdminsPanel />

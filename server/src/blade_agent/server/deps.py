@@ -73,6 +73,7 @@ from .runtime_model_config import (
     merge_model_config,
 )
 from .runtime_sandbox_limits import RuntimeSandboxLimitsStore
+from .site_notice_config import SiteNoticeSettingsStore
 from .sdk_authorization import SdkAuthorizationStore
 from .nav_config import NavSettingsStore
 from .phone_connector_config import PhoneConnectorSettingsStore
@@ -274,6 +275,7 @@ _runtime_sandbox_limits_store: RuntimeSandboxLimitsStore | None = None
 _web_access_store: WebAccessSettingsStore | None = None
 _sentry_store: SentrySettingsStore | None = None
 _site_visits_store: SiteVisitsSettingsStore | None = None
+_site_notice_store: SiteNoticeSettingsStore | None = None
 _nav_store: NavSettingsStore | None = None
 _phone_connector_store: PhoneConnectorSettingsStore | None = None
 _search_index_runtime: "SearchIndexRuntime | None" = None
@@ -463,6 +465,7 @@ def init_deps(
         _web_access_store, \
         _sentry_store, \
         _site_visits_store, \
+        _site_notice_store, \
         _search_index_runtime
     global _nav_store
     global _phone_connector_store
@@ -490,6 +493,7 @@ def init_deps(
     _phone_connector_store = PhoneConnectorSettingsStore(workspace / ".sessions.db")
     _sentry_store = SentrySettingsStore(user_db)
     _site_visits_store = SiteVisitsSettingsStore(user_db)
+    _site_notice_store = SiteNoticeSettingsStore(user_db)
     _sentry_store.apply(_sentry_store.load(), fail_open=True)
     user_profile_provider = UserProfileProvider(
         user_db.get_user_profile,
@@ -834,6 +838,11 @@ def get_sentry_store() -> SentrySettingsStore:
 def get_site_visits_store() -> SiteVisitsSettingsStore:
     assert _site_visits_store is not None, "SiteVisitsSettingsStore not initialized"
     return _site_visits_store
+
+
+def get_site_notice_store() -> SiteNoticeSettingsStore:
+    assert _site_notice_store is not None, "SiteNoticeSettingsStore not initialized"
+    return _site_notice_store
 
 
 def get_runtime_model_config_store() -> RuntimeModelSettingsStore:
