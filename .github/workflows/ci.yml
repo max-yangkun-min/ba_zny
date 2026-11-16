@@ -74,6 +74,14 @@ jobs:
         run: |
           uv sync --frozen --group dev
           scripts/update_python_routes_export.sh --check
+      # `ba/internal/db/db.go` 的 RequiredRevision 必须等于 Alembic head，否则网关
+      # 等不到数据库（SQLite 无限重试、PG 硬失败）。Go 侧有一致性测试，但它挂在
+      # validate-ba 下，而 validate-ba 依赖的 changes 在 PR 阶段整体跳过——同一个漏
+      # 网已经让这个 bug 复发三次（#2341 / #2575 / #4510）。这里用纯文本解析复核，
+      # 不需要 Go 工具链也不需要应用依赖。
+      - name: Check RequiredRevision matches alembic head
+        if: steps.docs.outputs.only != 'true'
+        run: python3 scripts/check_required_revision.py
 
   changes:
     # 本地按影响范围验证；云端完整回归只在每日或手动运行。
