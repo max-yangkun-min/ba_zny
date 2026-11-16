@@ -333,7 +333,7 @@ func managedArtifactArgs() map[string]any {
 }
 
 func TestManagedFileScopeRejectedBeforeSessionFileIO(t *testing.T) {
-	for _, kind := range []string{"missing", "old app", "other connection", "disabled", "unselected", "foreign user"} {
+	for _, kind := range []string{"missing", "old app", "other connection", "disabled", "foreign user"} {
 		t.Run(kind, func(t *testing.T) {
 			f := managedFiles(t)
 			var resolves atomic.Int32
@@ -358,25 +358,12 @@ func TestManagedFileScopeRejectedBeforeSessionFileIO(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if kind == "unselected" {
-				connection, err := f.config.ReadConnection(context.Background(), id, feishu.Name)
-				if err != nil {
-					t.Fatal(err)
-				}
-				connection.State["capabilities"] = []string{}
-				if err = f.config.SaveConnection(context.Background(), id, feishu.Name, connection, connection.State, "Alice", true); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if kind == "foreign user" {
 				identity.UserID = "bob"
 			}
 			ctx := sessionmcp.WithFileRequest(context.Background(), sessionmcp.FileRequest{Read: []string{"contract.txt"}})
 			if _, err := f.dispatcher.AdmitAndDispatch(ctx, identity, "plugin:"+feishu.Name+"/feishu", "drive_upload", args, sessionmcp.AgentPurpose); err == nil {
 				t.Fatal("invalid scope accepted")
-			}
-			if kind == "unselected" && f.authorizationPlans.Load() != 1 {
-				t.Fatal("missing capability did not query its authorization plan", f.authorizationPlans.Load())
 			}
 			if resolves.Load() != 0 || f.uploads.Load() != 0 || f.toolCalls.Load() != 0 || f.mcpRequests.Load() != 0 {
 				t.Fatal("stale references caused file IO or MCP execution", resolves.Load(), f.uploads.Load(), f.toolCalls.Load())

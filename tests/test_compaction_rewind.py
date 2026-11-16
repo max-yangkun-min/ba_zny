@@ -6,6 +6,8 @@ from typing import Any
 
 import pytest
 
+from tests._helpers.history import without_timestamps
+
 from blade_agent.host.sessions import ContextBuilder, JsonlHistoryStore
 from blade_agent.host.sessions.compaction import CompactionConfig, Compactor
 from blade_agent.host.sessions.compaction.archive import Archiver
@@ -100,7 +102,7 @@ async def test_rewind_before_compaction_branch_rebuilds_full_history_without_com
 
     store.checkout(user2, "before")
     _append_message(store, "user", "新分支问题")
-    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+    context = without_timestamps(ContextBuilder(store).build_llm_context(branch_tip=store.active_branch))
 
     assert result.compaction_id
     assert all("<compaction-summary>" not in str(message.get("content")) for message in context)
@@ -126,7 +128,7 @@ async def test_rewind_after_compaction_branch_keeps_compaction_and_archive_acces
 
     store.checkout(result.new_branch_tip, "turn_end")
     _append_message(store, "user", "沿用整理后的上下文")
-    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+    context = without_timestamps(ContextBuilder(store).build_llm_context(branch_tip=store.active_branch))
     compaction_entry = store.entries(branch_tip=result.new_branch_tip)[-1]
     archived = compaction_entry["data"]["archived_files"]
 

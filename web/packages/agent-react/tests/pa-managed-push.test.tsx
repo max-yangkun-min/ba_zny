@@ -63,7 +63,7 @@ describe("PA connector-owned push addresses", () => {
   it("opens the actual Feishu management page and allows returning to the connector list", async () => {
     await push(); await open("前往连接器管理")
     await screen.findByRole("heading", { name: "飞书" })
-    expect(calls.connector).toHaveBeenCalledWith({ name: "connector.builtin.feishu" })
+    expect(calls.connector).toHaveBeenCalledWith({ name: "connector.builtin.feishu" }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
     fireEvent.mouseDown(screen.getByRole("tab", { name: "消息推送" }), { button: 0, ctrlKey: false })
     expect(screen.getByRole("switch", { name: "向助手推送" }).getAttribute("aria-checked")).toBe("true")
     expect(calls.authorize).not.toHaveBeenCalled()
@@ -113,7 +113,7 @@ it.each([["qq-mail","QQ 邮箱"],["netease-mail","网易邮箱"]])("PA 的 %s �
  await screen.findByRole("heading",{name:label})
  fireEvent.mouseDown(screen.getByRole("tab",{name:"新邮件推送"}),{button:0,ctrlKey:false})
  expect(screen.queryByRole("link")).toBeNull()
- expect(calls.authorization).toHaveBeenCalledWith({name})
+ expect(calls.authorization).toHaveBeenCalledWith({name}, expect.objectContaining({ signal: expect.any(AbortSignal) }))
  expect(calls.authorize).not.toHaveBeenCalled()
  expect(screen.getByRole("button",{name:"恢复推送"})).toBeTruthy()
 })

@@ -77,9 +77,6 @@ func TestPDFDispatchStreamsOriginalInputAndKeepsNativePaths(t *testing.T) {
 			}
 			env := &pdfEnvironment{input: &pdfInput{remaining: size}, size: size, checksum: checksum}
 			spec := serverapi.RunSpec{CWD: tc.cwd, Provider: serverapi.Provider{SupportsVision: true}}
-			if tc.name == "daemon" {
-
-			}
 			d := &Dispatcher{execution: env, spec: spec, api: api, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}}
 			result := d.read(context.Background(), "pdf", map[string]any{"path": tc.path, "pages": "3,1,3"})
 			if result.IsError || result.Interrupted || !received.Load() || !env.input.closed.Load() || env.path != tc.path || len(result.ExtraContent) != 1 || result.Metadata["total_pages"] != 4 || !strings.Contains(result.Output, "共 4 页") {

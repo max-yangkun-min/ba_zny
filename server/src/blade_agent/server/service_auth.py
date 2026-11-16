@@ -22,6 +22,7 @@ _cached_key: bytes | None = None
 
 def configure(workspace: Path) -> None:
     global _key_path, _cached_key
+    workspace.mkdir(parents=True, exist_ok=True)
     _cached_key = None
     _key_path = workspace / ".runner-service-key"
     _cached_key = _load_or_create_key()

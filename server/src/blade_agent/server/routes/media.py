@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -11,6 +12,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from blade_agent.server import deps
+from blade_agent.server.internal_http import shared_verify_context
 
 router = APIRouter(prefix="/api/media", tags=["media"])
 
@@ -51,10 +53,10 @@ def _gateway(user: str):
     return provider.service_config.base_url.rstrip("/"), token
 
 
-async def _call(user: str, method: str, path: str, body: dict | None = None):
+async def _call(user: str, method: str, path: str, body: dict | None = None) -> dict[str, Any] | JSONResponse:
     base, token = await asyncio.to_thread(_gateway, user)
     try:
-        async with httpx.AsyncClient(timeout=180, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=180, follow_redirects=False, verify=shared_verify_context()) as client:
             response = await client.request(
                 method,
                 base + path,
@@ -81,7 +83,7 @@ async def _call(user: str, method: str, path: str, body: dict | None = None):
             payload = response.json()
         except ValueError:
             payload = {}
-        recovery = {"detail": guidance + "；请勿重新提交生成，请用原编号查询。"}
+        recovery: dict[str, Any] = {"detail": guidance + "；请勿重新提交生成，请用原编号查询。"}
         for key, tool, argument in (
             ("request_id", "platform:media/image_query", "request_id"),
             ("id", "platform:media/video_query", "task_id"),
@@ -110,9 +112,11 @@ async def _call(user: str, method: str, path: str, body: dict | None = None):
         raise HTTPException(502, "生成服务返回无效结果；请勿自动重新提交") from exc
 
 
-@router.get("/models")
-async def models(user: str = Depends(deps.get_current_user_id)) -> dict:
+@router.get("/models", response_model=dict)
+async def models(user: str = Depends(deps.get_current_user_id)) -> dict | JSONResponse:
     payload = await _call(user, "GET", "/models")
+    if isinstance(payload, JSONResponse):
+        return payload
     return {
         "data": [
             item
@@ -122,10 +126,10 @@ async def models(user: str = Depends(deps.get_current_user_id)) -> dict:
     }
 
 
-@router.post("/images")
+@router.post("/images", response_model=dict)
 async def image(
     body: ImageRequest, user: str = Depends(deps.get_current_user_id)
-) -> dict:
+) -> dict | JSONResponse:
     return await _call(
         user,
         "POST",
@@ -134,24 +138,24 @@ async def image(
     )
 
 
-@router.post("/videos")
+@router.post("/videos", response_model=dict)
 async def video(
     body: VideoRequest, user: str = Depends(deps.get_current_user_id)
-) -> dict:
+) -> dict | JSONResponse:
     return await _call(
         user, "POST", "/videos/generations", body.model_dump(exclude_none=True)
     )
 
 
-@router.get("/videos/{task_id}")
+@router.get("/videos/{task_id}", response_model=dict)
 async def video_status(
     task_id: str, user: str = Depends(deps.get_current_user_id)
-) -> dict:
+) -> dict | JSONResponse:
     return await _call(user, "GET", "/videos/generations/" + quote(task_id, safe=""))
 
 
-@router.get("/images/{request_id}")
+@router.get("/images/{request_id}", response_model=dict)
 async def image_status(
     request_id: str, user: str = Depends(deps.get_current_user_id)
-) -> dict:
+) -> dict | JSONResponse:
     return await _call(user, "GET", "/images/generations/" + quote(request_id, safe=""))

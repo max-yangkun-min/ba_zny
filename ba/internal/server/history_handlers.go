@@ -94,7 +94,7 @@ func (s ProjectionStore) Entries(branchTip *string) ([]map[string]any, error) {
 	if branchTip != nil {
 		tip = *branchTip
 	}
-	primary, err := branchEntries(s.snapshot.Entries, tip)
+	_, err := branchEntries(s.snapshot.Entries, tip)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +102,7 @@ func (s ProjectionStore) Entries(branchTip *string) ([]map[string]any, error) {
 	// interrupted question cannot become pending again on a history reload.
 	history := sessions.HistoryFromEntries(s.snapshot.Entries)
 	history.ActiveBranch = tip
-	primary = sessions.AnswerBranchEntries(history)
+	primary := sessions.AnswerBranchEntries(history)
 	entries, err := entriesToMaps(primary)
 	if err != nil {
 		return nil, err
@@ -1848,13 +1848,6 @@ func includeLeadingPluginEvidence(turns []projections.TurnProjection, start int)
 		return boundary
 	}
 	return start
-}
-
-func writeHistoryCursorError(w http.ResponseWriter) {
-	writeHistoryJSON(w, http.StatusConflict, map[string]any{"detail": map[string]any{
-		"code":    "cursor_invalid",
-		"message": "History cursor is no longer valid",
-	}})
 }
 
 // BasicHistoryProjector is a deliberately conservative fallback for local

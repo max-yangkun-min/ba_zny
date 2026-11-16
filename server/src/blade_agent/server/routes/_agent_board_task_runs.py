@@ -898,7 +898,7 @@ async def _guarded_board_cleanup(
             if await executor_still_running(
                 redis=_runner_redis_or_none(),
                 database=engine.runner.db,
-                session_id=run.session_id,
+                session_id=session_id,
                 run_id=run.runner_run_id or "",
             ):
                 raise _SessionMovedOn("a newer turn is still running")
@@ -1106,7 +1106,7 @@ async def _cleanup_settled_task_runs() -> int:
 
             try:
                 done = await _guarded_board_cleanup(
-                    run, RunTicket(run.session_id, run.runner_run_id or ""), cleanup,
+                    run, RunTicket(run.session_id or "", run.runner_run_id or ""), cleanup,
                     skip_managed=True,
                 )
             except _SessionMovedOn as moved_on:

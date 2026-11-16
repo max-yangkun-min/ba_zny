@@ -42,7 +42,7 @@ function findPackageRoot(entry, expectedName) {
   throw new Error(`无法定位离线依赖 ${expectedName} 的 package.json`)
 }
 
-function collectDependencyTree(source, collected = new Map()) {
+function collectDependencyTree(source, collected = new Map(), externalPeers = new Set()) {
   const sourceRoot = realpathSync(source)
   const manifestPath = join(sourceRoot, "package.json")
   const pkg = JSON.parse(readFileSync(manifestPath, "utf8"))
@@ -61,6 +61,9 @@ function collectDependencyTree(source, collected = new Map()) {
   const childNames = new Set([
     ...Object.keys(pkg.dependencies ?? {}),
     ...Object.keys(pkg.optionalDependencies ?? {}),
+    ...Object.keys(pkg.peerDependencies ?? {}).filter(
+      (name) => !externalPeers.has(name) && !pkg.peerDependenciesMeta?.[name]?.optional,
+    ),
   ])
   for (const childName of childNames) {
     const nodeModulesRoot = pkg.name.startsWith("@")
@@ -80,7 +83,7 @@ function collectDependencyTree(source, collected = new Map()) {
       }
       childRoot = findPackageRoot(entry, childName)
     }
-    collectDependencyTree(childRoot, collected)
+    collectDependencyTree(childRoot, collected, externalPeers)
   }
   return collected
 }
@@ -166,12 +169,15 @@ for (const pkgName of packageNames) {
     (name) => !["@blade-hq/agent-client", "@blade-hq/agent-context"].includes(name),
   )
   const collectedDependencies = new Map()
+  // Consumers provide the SDK's public peers. Required peers below bundled
+  // packages still belong to the offline runtime/declaration graph.
+  const externalPeers = new Set(Object.keys(pkg.peerDependencies ?? {}))
   for (const name of bundleRoots) {
     const source = join(pkgDir, "node_modules", ...name.split("/"))
     if (!existsSync(source)) {
       throw new Error(`无法打包离线依赖 ${name}：请先在 web 目录执行 pnpm install`)
     }
-    collectDependencyTree(source, collectedDependencies)
+    collectDependencyTree(source, collectedDependencies, externalPeers)
   }
   for (const [name, { sourceRoot }] of collectedDependencies) {
     cpSync(sourceRoot, join(publishDir, "node_modules", ...name.split("/")), {

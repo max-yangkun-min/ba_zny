@@ -16,6 +16,9 @@ func testStore(t *testing.T) *Store {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	// Match the production SQLite pool; parallel connections can race a refresh
+	// write against stale reads and produce SQLITE_BUSY instead of testing deduplication.
+	database.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = database.Close() })
 	store, err := NewStore(context.Background(), database, false)
 	if err != nil {
@@ -106,7 +109,6 @@ func TestPayloadKeepsScopesIsolated(t *testing.T) {
 
 func TestFreshPayloadCoalescesColdReadersAndRefusesExpiredFailure(t *testing.T) {
 	store := testStore(t)
-	store.DB.SetMaxOpenConns(1)
 	var calls atomic.Int32
 	entered := make(chan struct{})
 	release := make(chan struct{})

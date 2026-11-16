@@ -163,7 +163,7 @@ async def test_websocket_scopes_pass_through_untouched():
     assert _socketio_sample_count() == before
 
 
-async def test_endpoint_metric_stays_within_the_gateway_scrape_cap():
+async def test_endpoint_metric_stays_within_the_gateway_scrape_cap(tmp_path):
     """锁住暴露体体积预算。
 
     超限不会在本进程报错：Go 网关（ba/internal/metrics/python.go）把超过
@@ -181,7 +181,7 @@ async def test_endpoint_metric_stays_within_the_gateway_scrape_cap():
     from blade_agent.server.app import create_app
     from blade_agent.server.http_metrics import _STATUS_CLASSES
 
-    app = create_app()
+    app = create_app(workspace=tmp_path / "workspace")
     while not hasattr(app, "routes"):
         app = getattr(app, "app", None) or getattr(app, "other_asgi_app", None)
         assert app is not None
@@ -345,7 +345,7 @@ def test_endpoint_metric_keeps_a_bucket_for_slow_but_finite_requests():
     )
 
 
-async def test_socketio_long_polling_is_not_recorded_as_endpoint_latency():
+async def test_socketio_long_polling_is_not_recorded_as_endpoint_latency(tmp_path):
     """Socket.IO 长轮询不计入逐接口耗时。
 
     它的时长是连接寿命（ping_interval 60s，见 app.py）而不是接口延迟，记进去会
@@ -354,7 +354,7 @@ async def test_socketio_long_polling_is_not_recorded_as_endpoint_latency():
     """
     from blade_agent.server.app import create_app
 
-    app = create_app()
+    app = create_app(workspace=tmp_path / "workspace")
     messages: list[dict] = []
 
     async def receive():
@@ -468,7 +468,7 @@ def _socketio_sample_count() -> float:
     return 0.0
 
 
-async def test_socketio_polling_is_counted_by_the_real_app():
+async def test_socketio_polling_is_counted_by_the_real_app(tmp_path):
     """Socket.IO 的 HTTP 轮询必须被计数。
 
     Socket.IO 由 ``socketio.ASGIApp`` 直接分发、不经过 FastAPI 中间件链，所以
@@ -477,7 +477,7 @@ async def test_socketio_polling_is_counted_by_the_real_app():
     """
     from blade_agent.server.app import create_app
 
-    app = create_app()
+    app = create_app(workspace=tmp_path / "workspace")
 
     async def invoke(path, method):
         messages: list[dict] = []
@@ -596,7 +596,7 @@ def test_endpoint_label_excludes_every_catch_all_route():
         )
 
 
-async def test_session_ids_do_not_become_endpoint_labels():
+async def test_session_ids_do_not_become_endpoint_labels(tmp_path):
     """这是本指标存在的全部意义：模板化后基数不能跟请求次数走。
 
     用原始路径做标签时每来一个新 session 就永久多一条 series，
@@ -604,7 +604,7 @@ async def test_session_ids_do_not_become_endpoint_labels():
     """
     from blade_agent.server.app import create_app
 
-    app = create_app()
+    app = create_app(workspace=tmp_path / "workspace")
 
     async def hit(path):
         messages: list[dict] = []
@@ -639,7 +639,7 @@ async def test_session_ids_do_not_become_endpoint_labels():
     assert "endpoint-probe-two" not in body
 
 
-async def test_unmatched_paths_are_not_reported_as_an_endpoint():
+async def test_unmatched_paths_are_not_reported_as_an_endpoint(tmp_path):
     """兜底路由不能以自身模板入账。
 
     ``/api/{full_path:path}`` 接住所有未命中路径，若按模板记就会变成
@@ -647,7 +647,7 @@ async def test_unmatched_paths_are_not_reported_as_an_endpoint():
     """
     from blade_agent.server.app import create_app
 
-    app = create_app()
+    app = create_app(workspace=tmp_path / "workspace")
     messages: list[dict] = []
 
     async def receive():
@@ -677,11 +677,11 @@ async def test_unmatched_paths_are_not_reported_as_an_endpoint():
     assert 'endpoint="unrouted:other"' in body
 
 
-async def test_endpoint_metric_records_non_success_status():
+async def test_endpoint_metric_records_non_success_status(tmp_path):
     """非 200 也要按状态码分开：慢的 401 和慢的 200 是两回事。"""
     from blade_agent.server.app import create_app
 
-    app = create_app()
+    app = create_app(workspace=tmp_path / "workspace")
     messages: list[dict] = []
 
     async def receive():

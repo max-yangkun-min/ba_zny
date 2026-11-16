@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from pathlib import Path
+from unittest.mock import AsyncMock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -14,6 +16,8 @@ from blade_agent.server.routes import sessions
 class DummyEngine:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
+        self.resources = object()
+        self._workspace = Path("unused")
 
     def create_session(self, intent: str, **kwargs: object) -> str:
         self.calls.append({"intent": intent, **kwargs})
@@ -54,6 +58,9 @@ def _client(
     user_db: DummyUserDB | None = None,
     socket: object | None = None,
 ) -> TestClient:
+    monkeypatch.setattr(
+        "blade_agent.host.resources.default_plugins.enable_default_plugins", AsyncMock(),
+    )
     app = FastAPI()
     app.include_router(sessions.router)
     app.dependency_overrides[deps.get_current_user_id] = lambda: "user-1"

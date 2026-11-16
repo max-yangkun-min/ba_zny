@@ -303,7 +303,9 @@ func TestRunnerStatusReaderKeepsCursorsWithoutTurns(t *testing.T) {
 	if len(records[1]["events"].([]map[string]any)) != 0 {
 		t.Fatal("message cursor should carry empty events")
 	}
-	if records[0]["events"].([]map[string]any)[0]["type"] != "chat:start" || records[2]["events"].([]map[string]any)[0]["type"] != "chat:end" {
+	start := records[0]["events"].([]map[string]any)
+	end := records[2]["events"].([]map[string]any)
+	if start[len(start)-1]["type"] != "chat:start" || end[len(end)-1]["type"] != "chat:end" {
 		t.Fatal("missing controls")
 	}
 }

@@ -3,7 +3,29 @@ from __future__ import annotations
 
 from typing import Any
 from pathlib import Path
+from datetime import datetime
 from blade_agent.host.sessions import JsonlHistoryStore, SessionManager
+
+
+def without_timestamps(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Compare message bodies in tests whose subject is not input timing."""
+    def body(content: Any) -> Any:
+        if isinstance(content, list):
+            if content and content[0].get("type") == "text" and body(content[0].get("text")) == "":
+                return content[1:]
+            return content
+        if not isinstance(content, str):
+            return content
+        first, _, rest = content.partition("\n")
+        if not first.startswith("[") or not first.endswith("]"):
+            return content
+        try:
+            timestamp = datetime.fromisoformat(first[1:-1])
+        except ValueError:
+            return content
+        return rest if timestamp.tzinfo is not None else content
+
+    return [{**message, "content": body(message.get("content"))} for message in messages]
 
 def bind_offline_history(manager: SessionManager, *, maintenance_owner: Any | None = None) -> None:
     """Explicit in-process writer for local replay fixtures, never production."""

@@ -38,6 +38,7 @@ OUTBOUND_MODULES = frozenset(
         "server/asr/qwen.py",
         "server/asr/volcengine.py",
         "server/routes/registry.py",
+        "server/routes/media.py",  # Uses the configured external media gateway.
         "server/routes/llm.py",  # Probes the configured external model provider.
         "server/routes/skill_data.py",
         "server/routes/prod_workspaces.py",

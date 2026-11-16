@@ -11,11 +11,11 @@ import re
 import shlex
 import stat
 import weakref
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -792,7 +792,7 @@ async def _ensure_cli_update_is_idle(engine: Any, session_id: str) -> None:
     # the index's session.status is not maintained and would report an executing
     # session as idle, silently allowing the CLI to be swapped underneath it.
     has_running_chat = getattr(engine, "has_running_chat", None)
-    if callable(has_running_chat) and await has_running_chat(session_id):
+    if callable(has_running_chat) and await cast(Callable[[str], Awaitable[bool]], has_running_chat)(session_id):
         raise HTTPException(409, "Application CLI cannot be updated during an active chat")
     if await _has_running_background_commands(engine, session_id):
         raise HTTPException(

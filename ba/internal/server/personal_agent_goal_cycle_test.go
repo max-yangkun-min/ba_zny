@@ -243,7 +243,9 @@ func TestPersonalAgentGoalCycle(t *testing.T) {
 			t.Fatal("unexpected duplicate background command")
 		}
 	}
-	if !runNext(false) || !runNext(false) {
+	workerRan := runNext(false)
+	resultRan := runNext(false)
+	if !workerRan || !resultRan {
 		t.Fatal("worker/result did not run")
 	}
 	for i := 0; i < 2; i++ {

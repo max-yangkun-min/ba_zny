@@ -182,13 +182,15 @@ def test_unified_diff_publishes_patch_after_full_snapshot() -> None:
     source = ContextSource(kind="doc", form="snapshot", key="main")
     projector = ContextProjector()
     builder = _VisibleHistory()
+    original = "alpha\nbeta\ngamma\n" + "\n".join(f"line {index}" for index in range(20))
+    updated = original.replace("beta", "BETA")
 
     first = AssembledContext(
         name="doc",
         order=100,
         result=Present(
             ContextValue(
-                content="alpha\nbeta\ngamma\n",
+                content=original,
                 source=source,
                 display={"title": "文档"},
             )
@@ -203,10 +205,10 @@ def test_unified_diff_publishes_patch_after_full_snapshot() -> None:
     )
     assert len(first_projection.history_entries) == 1
     first_entry = first_projection.history_entries[0]
-    assert first_entry["data"]["full_content"] == "alpha\nbeta\ngamma\n"
+    assert first_entry["data"]["full_content"] == original
     assert first_entry["data"]["update_format"] == "snapshot"
     assert "alpha" in first_entry["message"]["content"]
-    assert first_entry["data"]["revision"] == context_revision(source, "alpha\nbeta\ngamma\n")
+    assert first_entry["data"]["revision"] == context_revision(source, original)
 
     builder.entries = [first_entry]
     prior = projector.prior_state(
@@ -217,7 +219,7 @@ def test_unified_diff_publishes_patch_after_full_snapshot() -> None:
         order=100,
         result=Present(
             ContextValue(
-                content="alpha\nBETA\ngamma\n",
+                content=updated,
                 source=source,
                 display={"title": "文档"},
             )
@@ -235,11 +237,11 @@ def test_unified_diff_publishes_patch_after_full_snapshot() -> None:
     assert len(second_projection.history_entries) == 1
     entry = second_projection.history_entries[0]
     assert entry["data"]["update_format"] == "diff"
-    assert entry["data"]["full_content"] == "alpha\nBETA\ngamma\n"
+    assert entry["data"]["full_content"] == updated
     assert entry["data"]["baseline_revision"] == first_entry["data"]["revision"]
     content = entry["message"]["content"]
     assert "-beta" in content and "+BETA" in content
-    assert entry["data"]["revision"] == context_revision(source, "alpha\nBETA\ngamma\n")
+    assert entry["data"]["revision"] == context_revision(source, updated)
 
 
 def test_compacted_away_baseline_republishes_full_snapshot() -> None:
@@ -351,7 +353,7 @@ async def test_continuation_reuses_frozen_contexts_without_loading(
 
 
 @pytest.mark.parametrize("changed", [False, True], ids=["same-revision", "new-revision"])
-def test_compacted_diff_without_baseline_is_replaced_by_full_snapshot(
+def test_compacted_diff_uses_rehydrated_full_baseline(
     tmp_path: Path, changed: bool,
 ) -> None:
     store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
@@ -387,10 +389,21 @@ def test_compacted_diff_without_baseline_is_replaced_by_full_snapshot(
     }, branch_tip=store.active_branch)
 
     full = updated.replace("line 15", "updated 15") if changed else updated
-    restored = publish(replace(expected, result=_present(full)))
-
-    assert restored["data"]["update_format"] == "snapshot"
-    assert full in restored["message"]["content"]
+    visible = builder.build_llm_context_entries(branch_tip=store.active_branch)
+    baseline = next(entry for entry in visible if entry.get("data", {}).get("reason") == "compaction_baseline")
+    assert original in baseline["message"]["content"]
+    projection = projector.project(
+        session_id="s1", context_builder=builder,
+        expected=(replace(expected, result=_present(full)),),
+        branch_tip=store.active_branch, raw_entries=store.entries(),
+    )
+    if changed:
+        restored = projection.history_entries[0]
+        assert restored["data"]["update_format"] == "diff"
+        assert restored["data"]["baseline_revision"] == patch["data"]["revision"]
+        assert restored["data"]["full_content"] == full
+    else:
+        assert projection.history_entries == ()
 
 
 @pytest.mark.asyncio

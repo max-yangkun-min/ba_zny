@@ -38,12 +38,6 @@ type AdminModelConfigHandler struct {
 	Upstream adminModelUpstream
 }
 
-// adminVerifier reports whether the caller may use administrator surfaces. It
-// is the session console's existing check, not a second implementation.
-type adminVerifier interface {
-	isAdmin(ctx context.Context, userID string, claims *bladeauth.Claims) (bool, error)
-}
-
 type adminModelUpstream func(ctx context.Context, method, path string, body []byte, headers map[string]string) (int, []byte, error)
 
 // adminForwardHeaders carries the identity Go already verified. Python rebuilds

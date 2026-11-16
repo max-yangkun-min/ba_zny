@@ -85,7 +85,7 @@ type ChatWindow = Window & {
   __chat: HTMLElement & { __ready: unknown[] }
   mountChat: (attrs?: Record<string, string>) => HTMLElement
   BladeAgent: {
-    getChat: (el: Element) => Promise<{ send: (content: unknown) => Promise<boolean> }>
+    getChat: (el: Element) => Promise<{ send: (content: unknown) => Promise<{ status: string }> }>
   }
 }
 
@@ -417,7 +417,8 @@ test("契约·::part 附件与滚动：file-card 是消息里的文件，scroll-
   const send = (content: unknown) =>
     page.evaluate(async (message) => {
       const w = window as never as ChatWindow
-      return (await w.BladeAgent.getChat(w.__chat)).send(message)
+      const receipt = await (await w.BladeAgent.getChat(w.__chat)).send(message)
+      return receipt.status === "accepted"
     }, content)
 
   expect(

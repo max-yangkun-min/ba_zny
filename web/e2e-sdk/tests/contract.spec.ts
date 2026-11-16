@@ -72,7 +72,7 @@ type ContractWindow = Window & {
       onCommand: unknown
       attach: unknown
       insertText: (text: string) => void
-      send: (text: string) => Promise<boolean>
+      send: (text: string) => Promise<{ status: string }>
     }>
   }
 }
@@ -495,7 +495,7 @@ test("契约·getChat().send：直接发出消息，界面显示该消息与回�
     const chat = await w.BladeAgent.getChat(w.__chat)
     return chat.send("这里适合开店吗？")
   })
-  expect(accepted).toBe(true)
+  expect(accepted.status).toBe("accepted")
   const chat = chatLocator(page)
   await expect(chat.getByText("echo: 这里适合开店吗？")).toBeVisible({ timeout: 10_000 })
   const bubbleText = await page.evaluate(
@@ -589,7 +589,7 @@ test("契约·::part：页面用 blade-chat::part(...) 覆盖 user-bubble 等区
 async function chatSends(page: Page, origin: string, sessionId: string): Promise<unknown[]> {
   const response = await page.request.get(`${origin}/__mock/socket-events`)
   const events = (await response.json()) as Array<{ event: string; session_id: string | null }>
-  return events.filter((entry) => entry.event === "chat:send" && entry.session_id === sessionId)
+  return events.filter((entry) => entry.event === "chat:append" && entry.session_id === sessionId)
 }
 
 async function socketHandshakes(page: Page, origin = backendOrigin): Promise<Array<{ token: string | null }>> {

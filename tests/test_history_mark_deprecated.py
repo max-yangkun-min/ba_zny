@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests._helpers.history import without_timestamps
+
 from blade_agent.host.sessions.context import DEPRECATED_PREFIX, ContextBuilder
 from blade_agent.host.sessions.history import JsonlHistoryStore
 
@@ -80,7 +82,7 @@ def test_context_builder_prefixes_deprecated_messages(tmp_path: Path) -> None:
     store.mark_deprecated([eid_old_user, eid_old_asst], "whatif_rerun")
 
     builder = ContextBuilder(store)
-    messages = builder.build_llm_context()
+    messages = without_timestamps(builder.build_llm_context())
 
     assert len(messages) == 3
     assert messages[0]["content"].startswith(DEPRECATED_PREFIX)
@@ -107,7 +109,7 @@ def test_context_builder_prefixes_list_content(tmp_path: Path) -> None:
     )
     store.mark_deprecated([eid], "whatif_rerun")
 
-    messages = ContextBuilder(store).build_llm_context()
+    messages = without_timestamps(ContextBuilder(store).build_llm_context())
     content = messages[0]["content"]
     assert isinstance(content, list)
     assert content[0]["text"].startswith(DEPRECATED_PREFIX)
@@ -138,7 +140,7 @@ def test_branch_scoped_deprecated_ids_excludes_unreachable_marks(tmp_path: Path)
         "rerun 的 mark_deprecated 事件不在该 branch 祖先里，不该影响 eid_reply"
     )
 
-    messages = ContextBuilder(store).build_llm_context(branch_tip=eid_reply)
+    messages = without_timestamps(ContextBuilder(store).build_llm_context(branch_tip=eid_reply))
     reply_msg = next(m for m in messages if m["content"] == "原始回答")
     assert not reply_msg["content"].startswith(DEPRECATED_PREFIX)
 
@@ -159,7 +161,7 @@ def test_branch_scoped_deprecated_ids_applies_when_mark_is_reachable(tmp_path: P
     scoped = store.deprecated_ids(branch_tip=tip)
     assert eid_reply in scoped
 
-    messages = ContextBuilder(store).build_llm_context(branch_tip=tip)
+    messages = without_timestamps(ContextBuilder(store).build_llm_context(branch_tip=tip))
     reply_msg = next(m for m in messages if "旧结论" in m["content"])
     assert reply_msg["content"].startswith(DEPRECATED_PREFIX)
 
@@ -178,7 +180,7 @@ def test_branch_scoped_restore_deprecated_overrides_reachable_mark(tmp_path: Pat
     scoped = store.deprecated_ids(branch_tip=store.active_branch)
     assert eid_reply not in scoped
 
-    messages = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+    messages = without_timestamps(ContextBuilder(store).build_llm_context(branch_tip=store.active_branch))
     old_reply = next(m for m in messages if m["content"] == "旧结论")
     assert not old_reply["content"].startswith(DEPRECATED_PREFIX)
     new_reply = next(m for m in messages if m["content"] == "新结论")

@@ -85,7 +85,8 @@ try {
   const original = JSON.parse(JSON.stringify(saved.prepared));
   assert.equal(saved.environmentBatch, undefined);
   assert.ok(original.options.contextSources.some((source: { source: string }) => source.source === 'session:personal-assistant'));
-  assert.ok(!original.options.contextAttachments.some((item: { id: string }) => ['pa:user-memory', 'pa:current-matters', 'pa:input-interface', 'pa:ui-events'].includes(item.id)));
+  assert.ok(!original.options.contextAttachments.some((item: { id: string; action?: string }) => item.action !== 'remove' && ['pa:user-memory', 'pa:current-matters', 'pa:ui-events', 'pa:interface-business-data'].includes(item.id)));
+  assert.ok(original.options.contextAttachments.some((item: { id: string; content: string }) => item.id === 'pa:input-interface' && item.content.includes('定时任务') && item.content.includes(dataset.id)));
   assert.equal((await facts()).filter(entry => entry.kind === 'message' && entry.client_request_id === queued.id).length, 0, 'ACK or Context is not consumption');
 
   // Change data after acceptance, while the same persistent input is queued.
@@ -106,8 +107,8 @@ try {
   const contexts = entries.filter(entry => entry.kind === 'context' && entry.source?.data?.input_request_id === queued.id);
   assert.ok(contexts.some(entry => entry.source.key === 'session:personal-assistant/pa:user-memory' && JSON.stringify(entry).includes('执行时新记忆')));
   assert.ok(contexts.some(entry => entry.source.key === 'session:personal-assistant/pa:interface-business-data' && JSON.stringify(entry).includes('执行时面包')));
-  const selected = contexts.find(entry => entry.source.key === 'session:personal-assistant/pa:input-interface')!;
-  assert.match(JSON.stringify(selected), /schedules/);
+  const selected = contexts.find(entry => entry.source.key === 'pa:input-interface')!;
+  assert.match(JSON.stringify(selected), /定时任务/);
   assert.match(JSON.stringify(selected), new RegExp(dataset.id));
   assert.doesNotMatch(JSON.stringify(selected), new RegExp(other.id));
   assert.equal(store.mods.get('u', mod.id).revision, 2);

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests._helpers.history import without_timestamps
+
 from blade_agent.host.sessions import ContextBuilder, JsonlHistoryStore
 
 
@@ -63,7 +65,7 @@ def test_context_builder_drops_user_display_content_from_llm_context(tmp_path: P
         }
     )
 
-    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+    context = without_timestamps(ContextBuilder(store).build_llm_context(branch_tip=store.active_branch))
 
     assert context == [
         {
@@ -88,7 +90,7 @@ def test_context_builder_restores_private_runtime_content(tmp_path: Path) -> Non
         }
     )
 
-    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+    context = without_timestamps(ContextBuilder(store).build_llm_context(branch_tip=store.active_branch))
 
     assert context == [
         {
@@ -161,7 +163,7 @@ def test_context_builder_excludes_child_loop_messages_from_root_context(
     context_entries = ContextBuilder(store).build_llm_context_entries(
         branch_tip=store.active_branch
     )
-    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+    context = without_timestamps(ContextBuilder(store).build_llm_context(branch_tip=store.active_branch))
 
     assert {entry.get("loop_name") for entry in context_entries} == {"root"}
     assert [message.get("role") for message in context] == [
@@ -196,7 +198,7 @@ def test_context_builder_removes_orphaned_tool_messages(tmp_path: Path) -> None:
     )
     _append_message(store, "tool", "wrong output", tool_call_id="other-call")
 
-    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+    context = without_timestamps(ContextBuilder(store).build_llm_context(branch_tip=store.active_branch))
 
     assert [message.get("role") for message in context] == ["user", "assistant", "tool"]
     assert context[-1]["tool_call_id"] == "expected-call"
@@ -225,7 +227,7 @@ def test_context_builder_compaction_endpoint_in_child_loop_preserves_root_tail(
     _append_message(store, "user", "root after compaction")
     _append_message(store, "assistant", "root reply")
 
-    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+    context = without_timestamps(ContextBuilder(store).build_llm_context(branch_tip=store.active_branch))
 
     assert [m.get("role") for m in context] == ["user", "user", "assistant"]
     assert context[0]["content"] == "summary of root + child"
@@ -278,7 +280,7 @@ def test_context_builder_scopes_archive_replacement_by_entry_id(tmp_path: Path) 
         }
     )
 
-    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+    context = without_timestamps(ContextBuilder(store).build_llm_context(branch_tip=store.active_branch))
 
     assert context[-2]["content"] == "first"
     assert context[-1]["content"].startswith("[已归档工具结果]")
@@ -292,7 +294,7 @@ def test_context_builder_keeps_only_latest_compaction_when_multiple_exist(tmp_pa
     _append_compaction(store, "<compaction-summary>new</compaction-summary>")
     _append_message(store, "assistant", "after-new")
 
-    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+    context = without_timestamps(ContextBuilder(store).build_llm_context(branch_tip=store.active_branch))
 
     assert [message["content"] for message in context] == [
         "<compaction-summary>new</compaction-summary>",
@@ -315,7 +317,7 @@ def test_context_builder_preserves_kept_tail_and_new_turns_after_compaction(tmp_
     _append_message(store, "user", "new-user")
     _append_message(store, "assistant", "new-assistant")
 
-    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+    context = without_timestamps(ContextBuilder(store).build_llm_context(branch_tip=store.active_branch))
 
     assert [message["content"] for message in context] == [
         "<compaction-summary>summary</compaction-summary>",
@@ -347,7 +349,7 @@ def test_context_builder_uses_latest_compaction_summary_range_when_ranges_overla
         end_entry_id=new_assistant,
     )
 
-    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+    context = without_timestamps(ContextBuilder(store).build_llm_context(branch_tip=store.active_branch))
 
     assert [message["content"] for message in context] == [
         "early-user",
@@ -372,7 +374,7 @@ def test_context_builder_ignores_cancelled_or_skipped_compaction(tmp_path: Path)
         )
         _append_message(store, "user", "after")
 
-        context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+        context = without_timestamps(ContextBuilder(store).build_llm_context(branch_tip=store.active_branch))
 
         assert [message["content"] for message in context] == ["before", "answer", "after"]
 

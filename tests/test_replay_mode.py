@@ -364,7 +364,10 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         for entry in engine.session_manager.history_store(source_id).entries()
         if entry.get("kind") == "context"
     ]
-    assert {"runtime-working-directory", "agent-instructions-workspace-files", "memory", "skill-recommendations"} <= set(baseline_names)
+    assert {"runtime-working-directory", "agent-instructions-workspace-files", "memory"} <= set(baseline_names)
+    # This offline engine has no Hub recommendations. An empty recall is
+    # absent rather than a baseline Context (see load_skill_recommendations).
+    assert "skill-recommendations" not in baseline_names
 
     replay_id = engine.create_replay_session(source_id, user_id="alice")
     next_state = await engine._run_replay_owned(replay_id, "历史提问")

@@ -186,8 +186,8 @@ assert.match(
   "extension authorization should require a server-side confirmation code before issuing an auth code",
 );
 assert.match(
-  extensionAuthPy,
-  /_extension_auth_from_bearer[\s\S]*authorization[\s\S]*bearer[\s\S]*resolve_api_key_user/s,
+  extensionAuthPy.match(/async def _extension_auth_from_bearer[\s\S]*?(?=\n(?:async )?def |$)/)?.[0] ?? "",
+  /authorization[\s\S]*scheme\.lower\(\) != "bearer"[\s\S]*token\.startswith\(\("ba-purpose-v1\.", KEY_V3_PREFIX\)\)[\s\S]*authenticate_request\(request, allow_query_token=False\)/s,
   "extension token refresh should require an existing extension bearer token instead of browser cookie auth",
 );
 assert.doesNotMatch(
@@ -254,10 +254,15 @@ assert.match(
   /extension_chat\.router/,
   "server app should register extension chat routes",
 );
+assert.doesNotMatch(
+  extensionChatPy,
+  /engine\.chat|async def send_extension_chat/,
+  "extension inputs should use the shared SDK rather than a separate Python chat loop",
+);
 assert.match(
   extensionChatPy,
-  /engine\.chat/,
-  "extension chat route should reuse the BA engine chat path",
+  /stop_extension_chat[\s\S]*pause_if_active[\s\S]*engine\.runner\.state[\s\S]*engine\.runner\.stop/s,
+  "extension stop should pause shared input delivery and stop the active runner ticket",
 );
 assert.match(
   baClientJs,
@@ -497,8 +502,8 @@ assert.match(
 );
 assert.match(
   extensionChatPy,
-  /send_extension_chat[\s\S]*not _is_browser_extension_session\(session\)[\s\S]*stop_extension_chat[\s\S]*not _is_browser_extension_session\(session\)/s,
-  "extension chat send and stop routes should reject non-browser-assistant sessions",
+  /stop_extension_chat[\s\S]*user_id[\s\S]*auth\.user_id[\s\S]*not _is_browser_extension_session\(session\)[\s\S]*HTTP_403_FORBIDDEN/s,
+  "extension stop should reject another user or a non-browser-assistant session",
 );
 assert.match(
   extensionChatPy,

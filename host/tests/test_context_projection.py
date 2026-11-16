@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date
+from datetime import date, datetime
 import hashlib
 from pathlib import Path
 from typing import Any
@@ -806,8 +806,9 @@ async def test_chat_orchestrator_opens_contexts_before_user_on_real_jsonl_chain(
     assert chain[1]["parent_id"] == chain[0]["id"]
     assert chain[2]["parent_id"] == chain[1]["id"]
     assert chain[2]["message"]["content"] == "done"
+    input_time = datetime.fromisoformat(chain[1]["timestamp"]).replace(microsecond=0).isoformat()
     assert [message["content"] for message in result["messages"]] == [
-        "system", chain[0]["message"]["content"] + "\n\nhello",
+        "system", chain[0]["message"]["content"] + f"\n\n[{input_time}]\nhello",
     ]
     assert len(assembled) == 1
     trace = asdict(assembled[0].trace)

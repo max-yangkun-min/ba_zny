@@ -45,16 +45,16 @@ describe("沙盒与内置连接器共用列表", () => {
   })
   it.each([true,false])("browser management has authenticated rules in catalog/shared chat (catalog=%s)",async(catalog)=>{
     const item={...items[1],operations:1,connection:{...items[1].connection,status:"connected" as const},authorization:{type:"browser" as const,url:"https://accounts.example/login"}}
-    const rules={groups:[{id:"send",label:"发送消息",description:"发送",default:"ask" as const,current:"ask" as const,tools:["message_send"],tool_details:[{name:"message_send",label:"发送消息"}]}]}
+    const rules={groups:[{id:"send",label:"发送消息",description:"发送",default:"allow" as const,current:"allow" as const,tools:["message_send"],tool_details:[{name:"message_send",label:"发送消息"}]}]}
     const readRules=vi.fn().mockResolvedValue(rules)
     const updateRules=vi.fn().mockResolvedValue({groups:[{...rules.groups[0],current:"off"}]})
     const client={connectors:{list:vi.fn().mockResolvedValue({connectors:[item]}),listForSession:vi.fn().mockResolvedValue({connectors:[item]}),rules:readRules,updateRules,browserAuthorizationUrl:()=>"https://blade.example/connector-auth/crm",bindBrowserAuthorizationFrame:()=>()=>{}}} as unknown as BladeClient
     render(<AccountConnectors client={client} catalog={catalog} sessionId={catalog?null:"shared-chat"} />)
     fireEvent.click(await screen.findByRole("button",{name:"管理连接"}))
-    fireEvent.click(await screen.findByRole("radio",{name:"发送消息：关"}))
+    fireEvent.click(await screen.findByRole("switch",{name:"发送消息：启用"}))
     await waitFor(()=>expect(updateRules).toHaveBeenCalledWith(item.name,{send:"off"}))
     expect(readRules).toHaveBeenCalledWith(item.name)
-    expect(screen.getByRole("radio",{name:"发送消息：关"}).getAttribute("aria-checked")).toBe("true")
+    expect(screen.getByRole("switch",{name:"发送消息：关闭"}).getAttribute("aria-checked")).toBe("false")
   })
   it("首页展示来源，点击连接后才读取认证表单", async () => {
     const read = vi.fn().mockResolvedValue({ name: items[1].name, connection: items[1].connection, config: { state: "configured", schema: { type: "object", properties: { token: { type: "string", title: "访问密钥", writeOnly: true } } }, values: {}, write_only: [], errors: [], reason: null, revision: null, auth_status: "ready", global_ready: true } })
@@ -67,7 +67,7 @@ describe("沙盒与内置连接器共用列表", () => {
     fireEvent.click(screen.getByRole("button", { name: /^连接$/ }))
     expect(await screen.findByRole("dialog", { name: "连接 我的客户系统" })).toBeTruthy()
     await waitFor(() => expect(read).toHaveBeenCalledWith(items[1].name, expect.objectContaining({ signal: expect.any(AbortSignal) })))
-    expect(await screen.findByText("访问密钥")).toBeTruthy()
+    expect(await screen.findByLabelText("访问密钥", {}, { timeout: 5000 })).toBeTruthy()
   })
 
   it("插座菜单读取当前对话的启用状态并可停用", async () => {

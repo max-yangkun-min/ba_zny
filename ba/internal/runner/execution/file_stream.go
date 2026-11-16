@@ -23,8 +23,6 @@ type FileStream struct {
 	SHA256 string
 }
 
-type fileChunkReply = bsspb.RuntimeReadChunkResult
-
 type fileChunkCall func(context.Context, daemonrpc.FileChunkParams) (*bsspb.RuntimeReadChunkResult, error)
 
 type fileStreamReader struct {

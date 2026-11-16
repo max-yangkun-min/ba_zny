@@ -28,7 +28,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -110,16 +109,6 @@ func New(options Options) (*Resolver, error) {
 		HTTPClient:     client,
 		osIDs:          make(map[string]string),
 	}, nil
-}
-
-// NewFromEnv reads the same variables the deployment sets for the rest of the
-// service. workspace is required for the no-Blade-OS layout.
-func NewFromEnv(workspace string) (*Resolver, error) {
-	return New(Options{
-		Workspace:      workspace,
-		OSBaseURL:      os.Getenv("BLADE_SERVICE_OS_URL"),
-		OSServiceToken: os.Getenv("BLADE_OS_SERVICE_TOKEN"),
-	})
 }
 
 // UsesBladeOS reports whether this deployment resolves through Blade OS.

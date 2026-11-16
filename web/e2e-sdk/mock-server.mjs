@@ -359,11 +359,22 @@ export async function startMockServer({ port, staticDir }) {
       })
     })
     socket.on("chat:stop", (_payload, ack) => ack?.({ ok: true, status: "stopped" }))
-    socket.on("chat:send", (payload, ack) => {
+    socket.on("chat:queue:request", (payload, ack) => {
+      const receipt = sessions.get(payload?.session_id)?.deliveries?.get(payload?.client_request_id)
+      ack?.(receipt ?? { status: "not_found" })
+    })
+    const send = (payload, ack) => {
       const sessionId = payload?.session_id
       const record = sessions.get(sessionId) ?? { turns: [] }
       sessions.set(sessionId, record)
-      ack?.({ status: "accepted" })
+      record.deliveries ??= new Map()
+      const requestId = payload?.client_request_id
+      const previous = record.deliveries.get(requestId)
+      if (previous) return ack?.({ status: "accepted", delivery: previous })
+      const executionId = `mock-run-${sessionId}-${record.turns.length}`
+      const delivery = { status: "accepted", item_id: requestId, queue_status: "consumed", execution_id: executionId }
+      if (requestId) record.deliveries.set(requestId, delivery)
+      ack?.({ status: "accepted", delivery })
       const message = typeof payload?.message === "string" ? payload.message : "[多模态消息]"
 
       const userTurn = {
@@ -372,7 +383,7 @@ export async function startMockServer({ port, staticDir }) {
         client_request_id: payload?.client_request_id ?? null,
       }
       record.turns.push(userTurn)
-      socket.emit("chat:start", { session_id: sessionId })
+      socket.emit("chat:start", { session_id: sessionId, chat_run_id: executionId })
       socket.emit("turn:start", userTurn)
       socket.emit("turn:end", userTurn)
 
@@ -395,9 +406,11 @@ export async function startMockServer({ port, staticDir }) {
           socket.emit("turn:end", bridgeTurn)
         }
         socket.emit("turn:end", done)
-        socket.emit("chat:end", { session_id: sessionId, status: "completed" })
+        socket.emit("chat:end", { session_id: sessionId, chat_run_id: executionId, status: "completed" })
       }, 50)
-    })
+    }
+    socket.on("chat:append", send)
+    socket.on("chat:send", send)
   })
 
   await new Promise((resolve) => server.listen(port, resolve))

@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -216,23 +214,4 @@ func (r *sessionVersionPathResolver) homeOptions() userhome.Options {
 			return ""
 		}(),
 	}
-}
-
-func parseOSUserID(raw json.RawMessage) (string, error) {
-	value := strings.TrimSpace(string(raw))
-	if value == "" || value == "null" {
-		return "", errors.New("Blade OS user lookup returned no user id")
-	}
-	if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
-		var text string
-		if err := json.Unmarshal(raw, &text); err != nil {
-			return "", errors.New("Blade OS user lookup returned an invalid user id")
-		}
-		value = text
-	}
-	parsed, err := strconv.ParseUint(value, 10, 64)
-	if err != nil {
-		return "", errors.New("Blade OS user lookup returned an invalid user id")
-	}
-	return strconv.FormatUint(parsed, 10), nil
 }

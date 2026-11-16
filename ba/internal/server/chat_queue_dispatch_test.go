@@ -571,7 +571,6 @@ func TestQueueNotificationBypassesBlockedGlobalScan(t *testing.T) {
 		}
 		if sid == "s2" {
 			close(directed)
-			cancel()
 		}
 		return sessions.History{}, nil
 	}
@@ -590,6 +589,9 @@ func TestQueueNotificationBypassesBlockedGlobalScan(t *testing.T) {
 	case <-ctx.Done():
 		t.Error("notification waited behind global scan")
 	}
+	// Cancel only after observing directed delivery, so success and cancellation
+	// cannot both be ready when the assertion selects its result.
+	cancel()
 	close(release)
 	<-done
 }

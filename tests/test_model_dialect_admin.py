@@ -2084,7 +2084,10 @@ def test_unconfigured_model_does_not_inherit_the_default_model_parameters(
         engine.resolve_model_profile("brand-new-model"),
     ):
         assert unconfigured.dialect == "auto"
-        assert unconfigured.max_tokens is None
+        from blade_agent.host.llm.config import DEFAULT_MAX_OUTPUT_TOKENS
+
+        assert unconfigured.max_tokens == DEFAULT_MAX_OUTPUT_TOKENS
+        assert unconfigured.max_tokens != configured.max_tokens
         assert unconfigured.extra_body == {}
         assert unconfigured.api_base == GATEWAY
         assert unconfigured.api_key == "sk-fixed"

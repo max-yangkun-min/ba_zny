@@ -46,7 +46,11 @@ def query_provider(monkeypatch, tmp_path):
             read_mcp_sources=lambda *args, **kwargs: [],
             mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace(tool_filter=ToolFilter(), model_override=None)),
             get_mode=lambda *args, **kwargs: "executing", get_session_config=lambda _: config,
-            history_store=lambda _: SimpleNamespace(active_branch=""), history_dir=lambda _: tmp_path,
+            history_store=lambda _: SimpleNamespace(
+                active_branch="", raw_entries=lambda: [],
+                entries=lambda **_: [{"kind": "message", "message": {"role": "user", "content": "older input"}}],
+                _materialize_entry=lambda entry: entry,
+            ), history_dir=lambda _: tmp_path,
             artifacts_dir=lambda _: tmp_path / "artifacts", artifacts_display_path=lambda _: Path("/workspace/artifacts"),
             blade_meta_dir=lambda _: tmp_path, bg_logs_dir=lambda _: tmp_path / "bg", runtime_state_display_path=lambda _: Path("/runtime"),
         )
@@ -58,7 +62,7 @@ def query_provider(monkeypatch, tmp_path):
                                   _build_prompt=lambda **kwargs: SimpleNamespace(system_prompt="prompt"))
         engine = SimpleNamespace(
             session_manager=manager, runtime_services=runtime, _profile=default,
-            get_session=lambda _: SimpleNamespace(user_id="u", disable_tools=(), biz_role_id=None, compaction_ratio=None),
+            get_session=lambda _: SimpleNamespace(user_id="u", disable_tools=(), biz_role_id=None, compaction_ratio=None, compaction_preference="default"),
             get_messages=lambda _: [{"kind": "message", "message": {"role": "user", "content": "older input"}}], get_session_solution=lambda _: None,
             resolve_model_profile=lambda model: profile if model else default,
         )
@@ -121,7 +125,7 @@ def test_compaction_wire_preserves_resolved_thinking_and_profile(query_provider,
 def test_compaction_wire_uses_platform_switch_and_target_reasoning_level(query_provider, wire_binary, thinking, default_thinking, target_thinking, expected):
     profile = LLMProfile(model="target-model", enable_thinking=target_thinking, reasoning_level="low",
                          thinking_request_format="openai_reasoning_effort", model_capabilities_resolved=True,
-                         context_window=64, context_window_source="configured")
+                         context_window=128000, context_window_source="configured")
     result = _wire(wire_binary, query_provider(profile, thinking, default_thinking))
     assert result["requests"][0]["reasoning_effort"] == expected
 
@@ -130,7 +134,7 @@ def test_compaction_wire_uses_platform_switch_and_target_reasoning_level(query_p
 @pytest.mark.parametrize("message", ["none-rejected", "reasoning-mandatory"])
 def test_compaction_rejected_thinking_params_hit_provider_once(query_provider, wire_binary, message):
     profile = LLMProfile(model=message, enable_thinking=False, reasoning_level="low",
-                         thinking_request_format="openai_reasoning_effort", model_capabilities_resolved=True, context_window=64)
+                         thinking_request_format="openai_reasoning_effort", model_capabilities_resolved=True, context_window=128000)
     result = _wire(wire_binary, query_provider(profile, False), reject=True)
     assert len(result["requests"]) == 1
     assert "error" in result

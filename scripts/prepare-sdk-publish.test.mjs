@@ -106,3 +106,32 @@ test('environment packages keep independent versions and one explicit core depen
   assert.deepEqual(react.dependencies, {'@blade-hq/agent-context':'0.1.0'})
   assert.deepEqual(react.bundledDependencies, [])
 })
+
+
+test("offline dependency graph includes required nested peers and preserves public peers", (t) => {
+  const source = fixture(t, true)
+  const reactDir = join(source, "web/packages/agent-react")
+  const rootManifest = JSON.parse(readFileSync(join(reactDir, "package.json"), "utf8"))
+  rootManifest.peerDependencies = { react: "^18 || ^19" }
+  writeFileSync(join(reactDir, "package.json"), JSON.stringify(rootManifest))
+  const publicTypes = join(reactDir, "node_modules/fixture-public-types")
+  writeFileSync(join(publicTypes, "package.json"), JSON.stringify({
+    name: "fixture-public-types", version: "1.0.0", types: "index.d.ts",
+    peerDependencies: { "fixture-peer-types": "1.0.0", react: "^18 || ^19", "fixture-optional": "1.0.0" },
+    peerDependenciesMeta: { "fixture-optional": { optional: true } },
+  }))
+  writeFileSync(join(publicTypes, "index.d.ts"), 'import type { Nested } from "fixture-peer-types"; export interface PublicType { nested: Nested }\n')
+  const peerTypes = join(reactDir, "node_modules/fixture-peer-types")
+  mkdirSync(peerTypes)
+  writeFileSync(join(peerTypes, "package.json"), JSON.stringify({ name: "fixture-peer-types", version: "1.0.0", types: "index.d.ts" }))
+  writeFileSync(join(peerTypes, "index.d.ts"), "export interface Nested { value: string }\n")
+  const result = run(source)
+  assert.equal(result.status, 0, result.stderr)
+  const packed = manifest(source)
+  assert.deepEqual(packed.bundledDependencies, ["fixture-peer-types", "fixture-public-types"])
+  assert.equal(packed.dependencies["fixture-peer-types"], "1.0.0")
+  assert.deepEqual(packed.peerDependencies, { react: "^18 || ^19" })
+  assert.equal(packed.dependencies.react, undefined)
+  assert.equal(packed.dependencies["fixture-optional"], undefined)
+  assert.ok(existsSync(join(reactDir, "publish/node_modules/fixture-peer-types/index.d.ts")))
+})

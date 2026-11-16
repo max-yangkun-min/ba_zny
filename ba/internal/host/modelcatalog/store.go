@@ -110,10 +110,3 @@ func (s *Store) Fresh(entry *Entry) bool {
 	}
 	return s.clock().Sub(entry.FetchedAt) < RefreshWindow
 }
-
-// Delete removes one key, used when the cache must not survive a failure.
-func (s *Store) Delete(ctx context.Context, key string) error {
-	_, err := s.DB.ExecContext(ctx, s.query(
-		`DELETE FROM model_catalog_cache WHERE cache_key=?`), key)
-	return err
-}

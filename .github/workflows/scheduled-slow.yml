@@ -52,10 +52,13 @@ jobs:
       - name: Install dependencies
         run: |
           uv sync --frozen --group dev
-          pnpm --dir web --fail-if-no-match --filter @blade-hq/agent-client... install --frozen-lockfile
+          pnpm --dir web --fail-if-no-match --filter @blade-hq/agent-client... --filter @agent/personal-agent... --filter @blade/browser-extension... install --frozen-lockfile
       - name: Prepare Go history parity tests
         working-directory: ba
         run: GOWORK=off go test ./internal/server -run '^$'
+      - name: Build browser background socket client
+        working-directory: browser-extension
+        run: pnpm exec vite build --config vite.socket.config.ts
       - name: Process tests
         run: uv run --no-sync pytest -q -n 0 -m process --run-process --block-external-network --timeout=120 --durations=20
 

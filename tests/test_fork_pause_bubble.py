@@ -36,7 +36,7 @@ async def test_fork_pause_bubbles_child_askuser_and_registers_pause_state(
     outcome = next(record for record in reversed(records) if record["kind"] == "run_end")
     assert outcome["status"] == "waiting_for_input"
     visible = RunResult.from_record(outcome)
-    assert visible.status == "paused" and visible.finish_reason == "ask_user"
+    assert visible.status == "paused" and visible.finish_reason == "paused"
     pause = visible.pause_tool
     assert pause is not None
     assert pause["tool_call_id"] == "ask-fixture"

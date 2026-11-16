@@ -39,7 +39,11 @@ async def test_default_catalog_hides_only_resource_entry():
 
 
 def test_managed_connector_guidance_preserves_reference_ownership():
-    guidance = render_connector_guidance(None)
+    context = PromptBuilder().build_prompt(
+        mode=MODES[ModeId.EXECUTING], base_prompt="base",
+    ).assemble_context
+    guidance = render_connector_guidance(context)
+    assert guidance is not None
     assert "reference_scope" in guidance
     assert "不可给旧 ID 补上当前身份" in guidance
     assert "避免重复发送" in guidance

@@ -13,8 +13,9 @@ from blade_agent.server.routes import media
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("through_proxy", [False, True], ids=["direct", "proxy"])
 async def test_media_routes_use_each_users_pat_and_query_without_resubmitting(
-    monkeypatch,
+    monkeypatch, through_proxy,
 ):
     calls = []
 
@@ -72,11 +73,20 @@ async def test_media_routes_use_each_users_pat_and_query_without_resubmitting(
         target=gateway.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
     )
     thread.start()
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(key, raising=False)
+    gateway_url = f"http://127.0.0.1:{gateway.server_port}"
+    if through_proxy:
+        monkeypatch.setenv("HTTP_PROXY", gateway_url)
+        monkeypatch.setenv("NO_PROXY", "")
+        gateway_url = "http://127.0.0.1:1"  # Only the separate proxy can serve this URL.
+    else:
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     provider = SimpleNamespace(
         enabled=True,
         auth_mode="current_user",
         service_config=SimpleNamespace(
-            base_url=f"http://127.0.0.1:{gateway.server_port}/v1"
+            base_url=gateway_url + "/v1"
         ),
     )
     monkeypatch.setattr(
@@ -93,7 +103,7 @@ async def test_media_routes_use_each_users_pat_and_query_without_resubmitting(
     app.dependency_overrides[media.deps.get_current_user_id] = lambda: "alice"
     try:
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://ba"
+            transport=httpx.ASGITransport(app=app), base_url="http://ba", trust_env=False
         ) as client:
             assert (await client.get("/api/media/models")).json() == {
                 "data": [{"id": "configured-video", "kind": "video"}]
@@ -126,6 +136,9 @@ async def test_media_routes_use_each_users_pat_and_query_without_resubmitting(
                     json={"model": "x", "prompt": "x", "user_id": "alice"},
                 )
             ).status_code == 422
+        if through_proxy:
+            assert all(path.startswith(gateway_url) for _, path, _ in calls)
+            calls = [(method, path.removeprefix(gateway_url), token) for method, path, token in calls]
         assert calls == [
             ("GET", "/v1/models", "Bearer alice-pat"),
             ("POST", "/v1/videos/generations", "Bearer alice-pat"),

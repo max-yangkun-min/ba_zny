@@ -46,6 +46,9 @@ vi.mock("../src/agent/stores/auth-store", () => ({
     getState: () => ({ user: { id: "user-a" }, token: "token", socketAuthToken: null, authEpoch: 1, loggingOut: false }),
   },
 }))
+vi.mock("../src/agent/api/client", () => ({
+  getClient: () => ({ token: "token", plugins: { ensureCatalog: async () => ({ plugins: [] }) } }),
+}))
 vi.mock("wouter", () => ({ useLocation: () => ["/", mocks.navigate] }))
 vi.mock("../src/components/layout/ChatRouteBridge", () => ({ ChatRouteBridge: () => null }))
 

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 const mocks=vi.hoisted(()=>({read:vi.fn(),update:vi.fn()}))
 const connector={name:"connector.personal.crm",display_name:"客户系统",description:"查询客户"}
 const client={connectors:mocks}
-vi.mock("@/agent",()=>({useBladeClient:()=>client}))
+vi.mock("@/agent",()=>({useBladeClient:()=>client,useAuthStore:(select:(state:{user:{is_admin:boolean}})=>unknown)=>select({user:{is_admin:false}})}))
 vi.mock("wouter",()=>({useLocation:()=>["/connectors",vi.fn()]}))
 vi.mock("@blade-hq/agent-react/internal",()=>({AccountConnectors:({onEdit}:{onEdit:(value:typeof connector)=>void})=><button type="button" onClick={()=>onEdit(connector)}>编辑客户</button>}))
 vi.mock("@/lib/connector-conversation",()=>({startConnectorConversation:vi.fn()}))

@@ -23,8 +23,6 @@ const (
 	agentBoardDraftsPath    = "/api/agent-board/drafts"
 )
 
-type agentBoardProjectsResponse []agentboard.Project
-
 type AgentBoardReadHandler struct {
 	store *agentboard.Store
 	auth  *auth.Client

@@ -64,7 +64,7 @@ test.afterAll(async () => {
 type ChatWindow = Window & {
   mountChat: (attrs?: Record<string, string>, styleText?: string) => HTMLElement & { __ready: unknown[] }
   BladeAgent: {
-    getChat: (el: Element) => Promise<{ send: (content: unknown) => Promise<boolean> }>
+    getChat: (el: Element) => Promise<{ send: (content: unknown) => Promise<{ status: string }> }>
   }
 }
 
@@ -101,7 +101,8 @@ async function sendAndSettle(page: Page, id: string, content: unknown, reply: st
   const accepted = await page.evaluate(
     async ([elementId, message]) => {
       const w = window as never as ChatWindow
-      return (await w.BladeAgent.getChat(document.getElementById(elementId) as Element)).send(message)
+      const receipt = await (await w.BladeAgent.getChat(document.getElementById(elementId) as Element)).send(message)
+      return receipt.status === "accepted"
     },
     [id, content] as const,
   )

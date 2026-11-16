@@ -178,12 +178,8 @@ func TestManagedFeishuLoadsSWOperationSchemasAndPreservesBindingOnNativeErrors(t
 		t.Fatal("fixed connection exposed")
 	}
 	args := map[string]any{"document_id": "doc-one", "reference_scope": map[string]any{"connection_id": "sw-alice", "app_id": "app-origin"}}
-	if _, err = d.AdmitAndDispatch(ctx, identity, source, "docs_get", args, sessionmcp.AgentPurpose); err == nil || calls.Load() != 0 {
-		t.Fatal("uncommitted capability executed", err)
-	}
-	if _, err = broker.Authorize(ctx, id, pkg.AuthorizationDigest, "", managedconnectors.Action{Action: "finish", Capabilities: []string{"bot_send", "docs_get"}}); err != nil {
-		t.Fatal(err)
-	}
+	// A connected office integration uses current operation rules. The retired
+	// capability selection is not an additional execution gate.
 	result, err := d.AdmitAndDispatch(ctx, identity, source, "docs_get", args, sessionmcp.AgentPurpose)
 	if err != nil || !result.IsError || calls.Load() != 1 {
 		t.Fatal(result, err)

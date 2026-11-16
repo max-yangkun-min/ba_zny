@@ -153,10 +153,10 @@ func TestServeSettlesInvalidRunSpecAndAcceptsNextRun(t *testing.T) {
 	}
 	last := records[len(records)-1]
 	events := last["events"].([]map[string]any)
-	if len(events) != 1 || events[0]["type"] != "chat:end" {
+	if len(events) != 2 || events[0]["type"] != "chat:preparation" || events[1]["type"] != "chat:end" {
 		t.Fatalf("missing public terminal event: %+v", last)
 	}
-	payload := events[0]["payload"].(map[string]any)
+	payload := events[1]["payload"].(map[string]any)
 	if payload["status"] != "failed" || payload["finish_reason"] != "invalid_request" || payload["chat_run_id"] != "invalid" {
 		t.Fatalf("wrong public terminal event: %+v", payload)
 	}

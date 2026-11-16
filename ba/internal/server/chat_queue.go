@@ -307,10 +307,6 @@ func queueAck(status string, snapshot chatqueue.Snapshot, message string) map[st
 	return v
 }
 
-func (q queueBusiness) enqueue(ctx context.Context, sid, message string, request *string, options json.RawMessage) (chatqueue.Snapshot, error) {
-	return q.enqueueWithMeta(ctx, sid, message, request, options, chatqueue.InputMeta{})
-}
-
 func (q queueBusiness) enqueueWithMeta(ctx context.Context, sid, message string, request *string, options json.RawMessage, meta chatqueue.InputMeta) (chatqueue.Snapshot, error) {
 	snapshot, err := q.store.EnqueueWithMeta(ctx, sid, message, request, options, meta)
 	if err != nil || request == nil {
@@ -321,10 +317,6 @@ func (q queueBusiness) enqueueWithMeta(ctx context.Context, sid, message string,
 		return snapshot, err
 	}
 	return snapshot, updateQueueRequestContext(q.workspace, sid, *request, active)
-}
-
-func (q queueBusiness) enqueueInput(ctx context.Context, sid string, message json.RawMessage, request string, options, captured json.RawMessage, resolution string) (chatqueue.Snapshot, error) {
-	return q.enqueueInputWithMeta(ctx, sid, message, request, options, captured, resolution, chatqueue.InputMeta{})
 }
 
 func (q queueBusiness) enqueueInputWithMeta(ctx context.Context, sid string, message json.RawMessage, request string, options, captured json.RawMessage, resolution string, meta chatqueue.InputMeta) (chatqueue.Snapshot, error) {

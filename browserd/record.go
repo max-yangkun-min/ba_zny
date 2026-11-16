@@ -688,20 +688,6 @@ func clearFinalizeError(session, delivered string) {
 	recordingFinalizeErrMu.Unlock()
 }
 
-func stopAllRecordings(reason string) {
-	recMu.Lock()
-	active := make([]*recorder, 0, len(recActive))
-	for _, r := range recActive {
-		active = append(active, r)
-	}
-	recMu.Unlock()
-	for _, r := range active {
-		if _, err := r.Stop(reason); err != nil {
-			log.Printf("兜底封盘失败 session=%s: %v", r.session, err)
-		}
-	}
-}
-
 // RecordStart 开始录制。前置校验全部在这里做完并立即返回错误——不能先录一堆帧
 // 最后才失败。
 func RecordStart(w http.ResponseWriter, r *http.Request) {

@@ -83,24 +83,23 @@ def test_non_admin_cannot_read_or_write(user_db: UserDB) -> None:
     assert SiteVisitsSettingsStore(user_db).load() == SiteVisitsSettings()
 
 
-def test_runtime_config_exposes_visibility(tmp_path) -> None:
-    """前端只从 `/api/config` 读这个标志，两端必须对得上。"""
+def test_runtime_config_visibility_is_stored_for_go(tmp_path) -> None:
+    """Python persists the preference consumed by Go's runtime config handler."""
     client = _make_client(tmp_path)
-
-    assert client.get("/api/config").json()["siteVisitsVisible"] is False
-
+    assert client.get("/api/config").status_code == 404
+    assert SiteVisitsSettingsStore(get_user_db()).load().visible is False
     headers = _admin_headers()
     assert (
         client.put("/api/admin/site-visits", headers=headers, json={"visible": True}).json()
         == {"visible": True}
     )
-    assert client.get("/api/config").json()["siteVisitsVisible"] is True
+    assert json.loads(get_user_db().get_preference(PLATFORM_USER_ID, SITE_VISITS_CONFIG_KEY)) == {"schema_version": 1, "visible": True}
 
     assert (
         client.put("/api/admin/site-visits", headers=headers, json={"visible": False}).json()
         == {"visible": False}
     )
-    assert client.get("/api/config").json()["siteVisitsVisible"] is False
+    assert json.loads(get_user_db().get_preference(PLATFORM_USER_ID, SITE_VISITS_CONFIG_KEY)) == {"schema_version": 1, "visible": False}
 
 
 @pytest.mark.parametrize(

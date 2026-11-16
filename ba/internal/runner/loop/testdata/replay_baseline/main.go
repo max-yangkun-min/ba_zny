@@ -231,5 +231,25 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// Public replay envelopes intentionally omit raw run/control fields. This
+	// fixture checks both durable facts and their public events independently.
+	for i, record := range records {
+		for _, entry := range history.Entries {
+			if entry.LogSeq != record["log_seq"] {
+				continue
+			}
+			encoded, err := json.Marshal(entry)
+			if err != nil {
+				return err
+			}
+			var raw map[string]any
+			if err = json.Unmarshal(encoded, &raw); err != nil {
+				return err
+			}
+			raw["events"] = record["events"]
+			records[i] = raw
+			break
+		}
+	}
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{"model": model.model, "thinking": model.thinking, "messages": model.messages, "child_messages": model.childMessages, "tools": model.tools, "child_tools": model.childTools, "records": records, "pending_questions": sessions.PendingQuestions(history)})
 }

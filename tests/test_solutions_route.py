@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import BackgroundTasks, FastAPI, HTTPException
@@ -255,6 +256,8 @@ async def test_create_session_uses_owned_session_runtime_snapshot(
     class _Engine:
         def __init__(self) -> None:
             self.create_kwargs: dict[str, object] | None = None
+            self.resources = object()
+            self._workspace = Path("unused")
 
         async def ensure_user_home_async(self, user_id: str) -> None:
             del user_id
@@ -272,6 +275,9 @@ async def test_create_session_uses_owned_session_runtime_snapshot(
             return "copied-session"
 
     engine = _Engine()
+    monkeypatch.setattr(
+        "blade_agent.host.resources.default_plugins.enable_default_plugins", AsyncMock(),
+    )
     monkeypatch.setattr(sessions, "get_engine", lambda: engine)
     monkeypatch.setattr(
         sessions,

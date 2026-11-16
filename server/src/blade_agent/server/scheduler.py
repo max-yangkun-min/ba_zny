@@ -132,7 +132,7 @@ class SchedulerService:
                     "exit_code": exit_code, "script_error": script_error, "script_output": output}
 
             def create_execution() -> str:
-                validate_creation_limits(self._engine, task.user_id, parent_session_id=None, runtime_type="sandbox")
+                validate_creation_limits(self._engine, task.user_id, parent_session_id=None)
                 kwargs = execution_binding(self._engine, task.id, json.loads(task.binding_json or "{}"))
 
                 def bind(session_id: str, _workspace: Any) -> None:

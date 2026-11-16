@@ -17,6 +17,7 @@ from __future__ import annotations
 from contextvars import ContextVar
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.routing import APIRoute
 
 from blade_agent.server import deps, service_auth
 from blade_agent.server.auth import AuthenticatedUser, resolve_admin
@@ -88,6 +89,8 @@ def build_router(model_config_router: APIRouter, probe_router: APIRouter) -> API
     internal = APIRouter(prefix=INTERNAL_ADMIN_MODEL_CONFIG, include_in_schema=False)
     for source in (model_config_router, probe_router):
         for route in source.routes:
+            if not isinstance(route, APIRoute):
+                continue
             internal.add_api_route(
                 route.path,
                 route.endpoint,

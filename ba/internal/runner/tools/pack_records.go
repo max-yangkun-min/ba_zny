@@ -20,7 +20,7 @@ func (d *Dispatcher) packRecords(ctx context.Context, source, tool string, args 
 	method := http.MethodGet
 	query := url.Values{}
 	var body any
-	allowed := map[string]bool{}
+	var allowed map[string]bool
 	switch tool {
 	case "pack_records_query":
 		allowed = map[string]bool{"filter": true, "limit": true, "offset": true}

@@ -1,4 +1,4 @@
-import { FeishuMessageConverter, type FeishuApiMessage, type FeishuDataProvider, type FeishuMessageEvent } from 'feishu-message-for-llm';
+import { FeishuMessageConverter, type FeishuApiMessage, type FeishuDataProvider, type FeishuMessageEvent, type ListChatMessagesParams, type ResourceRequest, type ConversionError, type ResourceError, type ConvertResult } from 'feishu-message-for-llm';
 import type { FeishuBotOperationResult, FeishuBotPlatformResult, FeishuBotReferenceScope, FeishuDocumentType } from '@blade-hq/agent-client';
 import type { Engine } from './engine.js';
 import type { BotInput } from './feishu-bots.js';
@@ -71,18 +71,18 @@ function botConverter(engine: Engine, input: Pick<BotInput, 'owner' | 'connectio
     }
   };
   const provider: FeishuDataProvider = {
-    async getUserInfo(userId) {
+    async getUserInfo(userId: string) {
       try {
         const result = platformData(await sdk.getUserInfo(input.connection_id, { reference_scope: scope, user_id: userId }), scope);
         if (!result.user.name) nameErrors.set(userId, '平台未返回姓名');
         return { name: result.user.name ?? userId };
       } catch (error) { nameErrors.set(userId, engine.safeError(error)); throw error; }
     },
-    async getChatInfo(chatId) {
+    async getChatInfo(chatId: string) {
       const chat = platformData(await sdk.getChatInfo(input.connection_id, { reference_scope: scope, chat_id: chatId }), scope);
       return { name: chat.name ?? chatId };
     },
-    async getMessage(messageId) {
+    async getMessage(messageId: string) {
       return requiredSource(messageId, 'getMessage', async () => {
         const page = platformData(await sdk.getMessage(input.connection_id, { ...request, message_id: messageId }), scope);
         const message = page.items.find(item => item.message_id === messageId);
@@ -90,13 +90,13 @@ function botConverter(engine: Engine, input: Pick<BotInput, 'owner' | 'connectio
         return message as FeishuApiMessage;
       });
     },
-    async getMergeForwardMessages(messageId) {
+    async getMergeForwardMessages(messageId: string) {
       return requiredSource(messageId, 'getMergeForwardMessages', async () => {
         const page = platformData(await sdk.getForwardedMessages(input.connection_id, { ...request, message_id: messageId }), scope);
         return page.items.filter(item => item.message_id !== messageId) as FeishuApiMessage[];
       });
     },
-    async getDocMeta(token, type) {
+    async getDocMeta(token: string, type: string) {
       try {
         const officeView = await engine.blade.client(input.owner).connectors.authorization('connector.builtin.feishu', { signal });
         const officeScope = officeView.reference_scope;
@@ -113,7 +113,7 @@ function botConverter(engine: Engine, input: Pick<BotInput, 'owner' | 'connectio
         throw error;
       }
     },
-    async getChatMemberNames(chatId) {
+    async getChatMemberNames(chatId: string) {
       const members = new Map<string, string>();
       const seen = new Set<string>();
       let pageToken: string | undefined;
@@ -131,7 +131,7 @@ function botConverter(engine: Engine, input: Pick<BotInput, 'owner' | 'connectio
       if (view.connection_id !== scope.connection_id || view.app_id !== scope.app_id) throw new Error('机器人身份已变化');
       return view.label ?? input.app_id;
     },
-    async listChatMessages(chatId, options) {
+    async listChatMessages(chatId: string, options: ListChatMessagesParams) {
       const page = platformData(await sdk.getHistory(input.connection_id, { ...request, chat_id: chatId, page_token: options.pageToken }), scope);
       return { items: page.items as FeishuApiMessage[], hasMore: page.has_more === true, pageToken: page.page_token };
     },
@@ -145,7 +145,7 @@ function botConverter(engine: Engine, input: Pick<BotInput, 'owner' | 'connectio
   } }) : provider;
   const attachments = new Map<string, Attachment>();
   const converter = new FeishuMessageConverter({ appId: input.app_id, provider: conversionProvider, downloadResources, maxFileSize: 20 * 1024 * 1024,
-    resourceResolver: async resource => {
+    resourceResolver: async (resource: ResourceRequest) => {
       const key = `${input.connection_id}:${resource.messageId}:${resource.type}:${resource.fileKey}`;
       try {
       const previous = engine.store.get<{file_id:string}>('SELECT file_id FROM feishu_bot_resources WHERE resource_key=? AND owner=?', key, input.owner);
@@ -172,8 +172,8 @@ function botConverter(engine: Engine, input: Pick<BotInput, 'owner' | 'connectio
   });
   const check = (results: Awaited<ReturnType<FeishuMessageConverter['convert']>>[]) => {
     if (sourceFailure) throw sourceFailure;
-    if (results.some(result => result.conversionErrors?.some(error => !unavailableSources.has(`${error.messageId}:${error.operation}`)))) throw new Error('飞书引用或转发内容尚未获取完整，已保留原消息等待重试');
-    if (results.some(result => result.resourceErrors?.some(error => error.code !== 'too_large' && resourceFailures.get(`${error.messageId}:${error.fileKey}`) !== true))) throw new Error('飞书附件尚未获取完整，已保留原消息等待重试');
+    if (results.some(result => result.conversionErrors?.some((error: ConversionError) => !unavailableSources.has(`${error.messageId}:${error.operation}`)))) throw new Error('飞书引用或转发内容尚未获取完整，已保留原消息等待重试');
+    if (results.some(result => result.resourceErrors?.some((error: ResourceError) => error.code !== 'too_large' && resourceFailures.get(`${error.messageId}:${error.fileKey}`) !== true))) throw new Error('飞书附件尚未获取完整，已保留原消息等待重试');
   };
   return { converter, provider, attachments, unavailable, check, payload, nameErrors, readFailures };
 }
@@ -212,7 +212,7 @@ export async function readBotSourceHistory(engine: Engine, input: BotInput, page
     timeZone: input.time_zone, returnedCount: page.messages.length,
     firstMessageCreateTime: page.messages[0]?.metadata.createTime ?? null,
     lastMessageCreateTime: page.messages.at(-1)?.metadata.createTime ?? null,
-    messages: page.messages.map(message => ({ content: message.markdown, metadata: message.metadata, conversionErrors: message.conversionErrors ?? [] })),
+    messages: page.messages.map((message: ConvertResult) => ({ content: message.markdown, metadata: message.metadata, conversionErrors: message.conversionErrors ?? [] })),
     hasMore: page.hasMore, nextPageToken: page.nextPageToken, unavailable,
     coverage: '仅为本次接口返回的一页，按消息时间升序；不代表完整群历史。附件未下载，未读取的内容不能作为已读正文。继续读取时沿用 nextPageToken。',
   };

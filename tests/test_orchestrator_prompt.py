@@ -11,6 +11,9 @@ from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.orchestrator import PromptBuilder
 from blade_agent.host.orchestrator.runtime_services import WorkspaceTreeScan
 from blade_agent.host.prompting.builtin.connectors import render_connector_guidance
+from blade_agent.host.prompting.builtin.platform import (
+    render_datetime_guidance, render_source_provenance_guidance,
+)
 from blade_agent.host.prompting.builtin.workspace import build_cwd_info
 from blade_agent.host.prompting.types import (
     Absent,
@@ -90,6 +93,8 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
 
     expected_system_parts = [
         "base",
+        render_datetime_guidance(result.assemble_context),
+        render_source_provenance_guidance(result.assemble_context),
         MODES[ModeId.PLANNING].prompt.strip(),
         build_tool_guidance(
             [

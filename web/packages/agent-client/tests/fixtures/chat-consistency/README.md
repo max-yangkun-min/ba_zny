@@ -81,7 +81,7 @@ chat-consistency/
 
 每条路径到达终点后，适配器一路「加载更早一页」（`RuntimeAdapter.loadOlder`，各运行时现有的向上翻页入口）直到没有更早的页，比对的是翻完之后的全量结果。多页样本（声明了 `history.page_size`）另有专门用例 `expectOlderPagesConsistent`：历史路径逐页的游标与服务端全量回合推算的一致，每条路径的游标严格往前、不重复并最终到头，翻完的结果与不分页的历史参照一致（不丢、不重、不乱序）。
 
-四路径、运行中、纯流式三项比对都用同一个语义视图（`harness.ts` 的 `SEMANTIC_FIELDS` / `semanticView`）：**`SessionState` 的全部字段减去排除表 `SESSION_STATE_EXCLUDED`**，不是手挑白名单。当前参与比对：messages、isStreaming、status、mode、errorMessage、askAnswers、agentLoops、activeCompaction、replay、queue（revision、paused、pause_reason，队列项的 id / content / status / version / position / updated_at / target_run_id / error）、workflowRuns、viewerRole、nextBefore、loadingOlder。排除：sessionId（每次运行换新 id）、turns（原始投影，语义由 messages 覆盖）、connection（连接状态，所有会话共享）、historyRevision / timelineRevision（刷新信号计数，进入时机不同天然不同）。agent-client 测试里的完整性断言枚举 `SessionState` 的所有键，新增字段没有归类时失败。内置 Web 一侧在四条路径、运行中与纯流式对照里比较 MessageList 渲染计划。运行中对照有两个停点：含最后一轮收尾批次（内置 Web 此时还没对账），以及收尾批次之前（AgentSession 在收尾批次里的原始 chat:end 上就会对账）。
+四路径、运行中、纯流式三项比对都用同一个语义视图（`harness.ts` 的 `SEMANTIC_FIELDS` / `semanticView`）：**`SessionState` 的全部字段减去排除表 `SESSION_STATE_EXCLUDED`**，不是手挑白名单。字段及排除理由以 `harness.ts` 的定义为准。运行结果回执和执行准备状态独立于聊天投影；准备状态的原请求/运行身份与清除语义由 `hub-host-features.test.ts` 验证。agent-client 测试里的完整性断言枚举 `SessionState` 的所有键，新增字段没有归类时失败。内置 Web 一侧在四条路径、运行中与纯流式对照里比较 MessageList 渲染计划。运行中对照有两个停点：含最后一轮收尾批次（内置 Web 此时还没对账），以及收尾批次之前（AgentSession 在收尾批次里的原始 chat:end 上就会对账）。
 
 比对前的归一化（`harness.ts` 的 `canonical` / `normalizeMessages`）：
 

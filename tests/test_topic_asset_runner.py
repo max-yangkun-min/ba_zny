@@ -41,7 +41,10 @@ def test_runner_resume_freezes_note_and_new_message_clears(tmp_path):
         get_session=lambda _: SimpleNamespace(user_id="alice", is_headless=False),
         session_manager=SimpleNamespace(
             history_dir=lambda _: tmp_path,
-            history_store=lambda _: SimpleNamespace(active_branch=None),
+            history_store=lambda _: SimpleNamespace(
+                active_branch=None,
+                raw_entries=lambda: [json.loads((tmp_path / "session.jsonl").read_text())],
+            ),
         ),
     )
     resumed = _resolve_run_input(

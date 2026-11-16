@@ -74,14 +74,6 @@ type notFound struct {
 	Error string `json:"error"`
 }
 
-func serveRuntimeUnavailable(w http.ResponseWriter, status int, detail string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{
-		"detail": detail,
-	})
-}
-
 type route struct {
 	name                string
 	path                string

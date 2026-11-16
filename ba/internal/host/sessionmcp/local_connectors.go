@@ -170,10 +170,6 @@ func (c *LocalConnectors) resolveWithBudget(ctx context.Context, user, name stri
 	return c.snapshotWithBudget(ctx, root, user, source, slug, budget)
 }
 
-func (c *LocalConnectors) snapshot(ctx context.Context, parent *os.Root, user, source, slug string) (LocalConnector, error) {
-	return c.snapshotWithBudget(ctx, parent, user, source, slug, newConnectorBudget())
-}
-
 func (c *LocalConnectors) snapshotWithBudget(ctx context.Context, parent *os.Root, user, source, slug string, budget *connectorBudget) (LocalConnector, error) {
 	return c.snapshotDirectoryWithBudget(ctx, parent, user, source, slug, slug, budget)
 }

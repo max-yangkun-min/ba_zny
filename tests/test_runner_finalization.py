@@ -101,7 +101,9 @@ async def test_followup_uses_frozen_daemon_plan_and_source_conversation(monkeypa
         return {"title": "经营分析", "suggestions": ["检查趋势"], "feedback_eligible": True}
     monkeypatch.setattr(finalization, "generate_conversation_followup", followup)
     result = await finalization.generate_finalization(fixture_engine(), job())
-    assert seen[0]["content"] == "请详细分析这些经营数据并给出结论"
+    from tests._helpers.history import without_timestamps
+
+    assert without_timestamps(seen)[0]["content"] == "请详细分析这些经营数据并给出结论"
     assert "done=1" in seen[-1]["content"] and "failed=1" in seen[-1]["content"]
     assert result["data"]["title"] == "经营分析"
     assert result["data"]["user_entry_id"] == "user"

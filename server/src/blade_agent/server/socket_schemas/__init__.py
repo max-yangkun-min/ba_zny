@@ -116,12 +116,12 @@ class SendOptions(MessageContext):
     refs: list[PluginRef | SkillRef] = Field(default_factory=list, max_length=20)
     topic_asset_refs: list[TopicAssetRef] = Field(default_factory=list, max_length=20)
     queue_when_running: bool = False
-    queue_priority: int | None = Field(None, ge=-100, le=100)
+    queue_priority: int | None = Field(default=None, ge=-100, le=100)
     release_native_wait: bool | None = None
-    batch_key: str | None = Field(None, max_length=128)
+    batch_key: str | None = Field(default=None, max_length=128)
     input_kind: InputKind | None = None
-    received_at: str | None = Field(None, min_length=1, max_length=64)
-    time_zone: str | None = Field(None, min_length=1, max_length=64)
+    received_at: str | None = Field(default=None, min_length=1, max_length=64)
+    time_zone: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class ChatSend(SendOptions):

@@ -399,6 +399,7 @@ func (f *Finalizer) Drain(ctx context.Context) error {
 	for round := 0; ctx.Err() == nil; round++ {
 		var work errgroup.Group
 		any := false
+	jobsLoop:
 		for _, jobs := range sessions {
 			if round >= len(jobs) {
 				continue
@@ -411,10 +412,7 @@ func (f *Finalizer) Drain(ctx context.Context) error {
 			select {
 			case slots <- struct{}{}:
 			case <-ctx.Done():
-				break
-			}
-			if ctx.Err() != nil {
-				break
+				break jobsLoop
 			}
 			f.lastSession = job[0]
 			work.Go(func() error {

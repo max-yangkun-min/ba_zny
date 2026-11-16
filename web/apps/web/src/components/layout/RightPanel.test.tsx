@@ -44,7 +44,9 @@ vi.mock("@/agent", async () => {
   const sessionStore = await import("@/agent/stores/session-store")
   const uiStore = await import("@/agent/stores/ui-store")
   const runtime = await import("@/agent/runtime")
+  const sdk = await import("@blade-hq/agent-react")
   return {
+    useBladeClient: sdk.useBladeClient,
     useSessionState: runtime.useSessionState,
     useSessionDetail: runtime.useSessionDetail,
     sendSessionMessage: vi.fn(),
@@ -84,7 +86,11 @@ let queryClient: QueryClient
 const bladeClient = new BladeClient({
   baseUrl: "https://blade.test",
   token: "test-token",
-  fetchImpl: async (input) => Response.json(String(input).endsWith("/api/chat-groups") ? [] : { runtime_type: "sandbox", chat_group_id: null }),
+  fetchImpl: async (input) => Response.json(
+    String(input).endsWith("/api/config/capabilities")
+      ? { status: "known", capabilities: ["browser.use"], expires_at: new Date(Date.now() + 60_000).toISOString() }
+      : String(input).endsWith("/api/chat-groups") ? [] : { runtime_type: "sandbox", chat_group_id: null },
+  ),
 })
 
 const seededTurns = new Map<string, TurnProjection[]>()
@@ -163,7 +169,7 @@ describe("浏览器镜像按需连接", () => {
     rememberRightTab("browser")
     seedSession("session-a")
     vi.mocked(apiFetch).mockImplementation(async (path: unknown) => {
-      if (typeof path === "string" && path.includes("/browser/health")) return { data: { alive: false } }
+      if (typeof path === "string" && path.includes("/browser/capability")) return { enabled: true }
       throw new Error("not mocked in RightPanel.test.tsx")
     })
 
@@ -195,7 +201,7 @@ describe("浏览器镜像按需连接", () => {
   it("工作区重挂载保留本会话选择，切会话时不重放旧浏览器页签", async () => {
     seedSession("session-a")
     vi.mocked(apiFetch).mockImplementation(async (path: unknown) => {
-      if (typeof path === "string" && path.includes("/browser/health")) return { data: { alive: false } }
+      if (typeof path === "string" && path.includes("/browser/capability")) return { enabled: true }
       throw new Error("not mocked in RightPanel.test.tsx")
     })
 
@@ -248,7 +254,7 @@ beforeProfileTest(seedOriginalProfile)
 it("隐藏浏览器后立即移除页签、拒绝后续自动跳转与未读", async () => {
   seedSession("hidden-browser")
   vi.mocked(apiFetch).mockImplementation(async (path: unknown) => {
-    if (typeof path === "string" && path.includes("/browser/health")) return { data: { alive: true } }
+    if (typeof path === "string" && path.includes("/browser/capability")) return { enabled: true }
     throw new Error("not mocked")
   })
   await renderPanel()

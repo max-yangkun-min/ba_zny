@@ -555,17 +555,11 @@ func (d *Dispatcher) grep(ctx context.Context, callID string, args map[string]an
 		if line == "" {
 			continue
 		}
-		prefix := ""
-
-		parts := strings.SplitN(line, ":", 3)
-
 		filename, match, ok := strings.Cut(line, "\x00")
 		if !ok {
 			continue
 		}
-		parts = append([]string{filename}, strings.SplitN(match, ":", 2)...)
-
-		parts[0] = prefix + parts[0]
+		parts := append([]string{filename}, strings.SplitN(match, ":", 2)...)
 		if len(parts) != 3 || include != "" && !strings.Contains(parts[0], include) {
 			continue
 		}

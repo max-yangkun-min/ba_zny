@@ -166,7 +166,9 @@ func TestPayloadObservationFixture(t *testing.T) {
 		}
 		tip = entry.ID
 	}
-	_, err = compaction.Run(ctx, workspace, "s1", tip, "manual", serverapi.RunSpec{Provider: serverapi.Provider{Model: "compact", ContextWindow: 4096}, CompactionRatio: .5, ArtifactsDir: filepath.Join(workspace, "artifacts")}, credential, model, writer, runner.Redis{})
+	// This fixture checks attempt persistence; budget splitting is covered by
+	// compaction tests and would make the number of observed attempts vary.
+	_, err = compaction.Run(ctx, workspace, "s1", tip, "manual", serverapi.RunSpec{Provider: serverapi.Provider{Model: "compact", ContextWindow: 128000}, CompactionRatio: .5, ArtifactsDir: filepath.Join(workspace, "artifacts")}, credential, model, writer, runner.Redis{})
 	writer.Close()
 	if err != nil {
 		t.Fatal(err)

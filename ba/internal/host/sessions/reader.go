@@ -583,13 +583,6 @@ func taskIDString(value any) string {
 	return strings.TrimSpace(pycompat.StrOrEmpty(value))
 }
 
-func nullPtr(v sql.NullString) *string {
-	if !v.Valid {
-		return nil
-	}
-	return &v.String
-}
-
 func solutionPrefix(id string) string {
 	prefix := solutionIdentityPrefix(id)
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(prefix)
