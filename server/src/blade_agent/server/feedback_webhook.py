@@ -20,6 +20,7 @@ import httpx
 
 from blade_agent.host.service_endpoints import public_service_url
 
+from . import feedback_share
 from .feedback_store import (
     FeedbackMessage,
     FeedbackStore,
@@ -46,6 +47,12 @@ ROLE_LABELS = {"user": "用户", "admin": "管理员"}
 DEFAULT_LOOPBACK_API_URL = "http://127.0.0.1:8020"
 
 
+def _share_key() -> bytes:
+    from .service_auth import _load_or_create_key
+
+    return _load_or_create_key()
+
+
 def site_base_url() -> str:
     """反馈链接的站点根。沙盒和 BA 常常不同机，不能用 127.0.0.1 硬编码。
 
@@ -70,14 +77,24 @@ def thread_url(thread_id: str, *, base: str | None = None) -> str:
     return f"{root}/admin?tab=feedback&thread={thread_id}"
 
 
-def image_url(thread_id: str, attachment_id: str, *, base: str | None = None) -> str:
-    """一张反馈图片的直链，走管理端接口。
+def image_url(
+    thread_id: str,
+    attachment_id: str,
+    *,
+    base: str | None = None,
+    key: bytes | None = None,
+) -> str:
+    """一张反馈图片的直链，用分享凭据换来的可读地址（#4588）。
 
-    用户侧图片接口按归属校验，管理员打开别人提的反馈会 404；管理端接口对所有
-    管理员开放，和推送接收方一致。
+    这里不能给管理端接口地址：接收方除了管理员，还有沙盒里的智能体和外部 IM，
+    它们没有 cookie，带着账号接口的链接必然 401。分享凭据自证"能读这一张图"，
+    不需要也不携带任何账号身份。
     """
     root = site_base_url() if base is None else base
-    return f"{root}/api/admin/feedback/{thread_id}/attachments/{attachment_id}"
+    credential = feedback_share.issue(
+        thread_id, attachment_id, key=key if key is not None else _share_key()
+    )
+    return f"{root}/api/feedback/share/{credential}"
 
 
 def build_payload(
@@ -87,6 +104,7 @@ def build_payload(
     event_type: str,
     with_links: bool = False,
     base_url: str | None = None,
+    key_bytes: bytes | None = None,
 ) -> dict[str, object]:
     """拼成 PA ``/api/push/{token}`` 认可的单一事件。
 
@@ -108,8 +126,9 @@ def build_payload(
             count = len(message.attachments)
             content_lines.append(f"图片 {count} 张：")
             root = base_url if base_url is not None else ""
+            key = key_bytes if key_bytes is not None else _share_key()
             content_lines.extend(
-                image_url(thread.id, attachment.id, base=root)
+                image_url(thread.id, attachment.id, base=root, key=key)
                 for attachment in message.attachments
             )
         else:
@@ -128,7 +147,10 @@ def build_payload(
         base = base_url if base_url is not None else ""
         content_lines.append("")
         content_lines.append(f"反馈详情：{thread_url(thread.id, base=base)}")
-        content_lines.append("（链接需在已登录 Blade Agent 的浏览器中打开）")
+        # 图片是分享凭据（任何人可读），反馈页仍要登录，所以提示只针对详情链接。
+        content_lines.append(
+            "（图片链接可直接打开；反馈详情需要在已登录的浏览器中打开）"
+        )
     return {
         "source": SOURCE,
         "message_id": message.id,
@@ -163,8 +185,15 @@ async def deliver(
     # site_base_url() 读 endpoints.json 是阻塞的；一条带 N 张图的通知会读 N+1 次。
     # 在线程里解析一次，再交给 build_payload 复用。
     base_url = await asyncio.to_thread(site_base_url) if with_links else None
+    # 读部署密钥也可能落到磁盘，同样放线程里，只读一次。
+    key_bytes = await asyncio.to_thread(_share_key) if with_links else None
     payload = build_payload(
-        thread, message, event_type=event_type, with_links=with_links, base_url=base_url
+        thread,
+        message,
+        event_type=event_type,
+        with_links=with_links,
+        base_url=base_url,
+        key_bytes=key_bytes,
     )
     async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
         await asyncio.gather(

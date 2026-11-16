@@ -9087,6 +9087,47 @@
     ]
    }
   },
+  "/api/feedback/share/{credential}": {
+   "get": {
+    "description": "凭据本身既是身份也是授权范围。",
+    "operationId": "read_shared_attachment_api_feedback_share__credential__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "credential",
+      "required": true,
+      "schema": {
+       "title": "Credential",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Read Shared Attachment",
+    "tags": [
+     "feedback"
+    ]
+   }
+  },
   "/api/feedback/{thread_id}": {
    "get": {
     "operationId": "read_my_feedback_api_feedback__thread_id__get",
@@ -26100,6 +26141,9 @@
   "/api/feedback": [
    "GET",
    "POST"
+  ],
+  "/api/feedback/share/{credential}": [
+   "GET"
   ],
   "/api/feedback/{thread_id}": [
    "GET"

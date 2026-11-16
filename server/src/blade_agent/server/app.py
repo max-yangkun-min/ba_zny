@@ -99,6 +99,7 @@ from .routes import (
     extension_auth,
     extension_chat,
     feedback,
+    feedback_share,
     frontend_config,
     gis,
     health,
@@ -1134,6 +1135,7 @@ def create_app(
     app.include_router(agent_board_favorites.router)
     app.include_router(agent_board.router)
     app.include_router(chat_rooms.router)
+    app.include_router(feedback_share.share_router)
     app.include_router(feedback.router)
     app.include_router(feedback.admin_router)
     app.include_router(chat_room_agent_api.router)

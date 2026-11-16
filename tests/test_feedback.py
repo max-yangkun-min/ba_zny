@@ -19,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from auth_test_utils import get_current_auth_harness
-from blade_agent.server import deps, feedback_webhook
+from blade_agent.server import deps, feedback_share, feedback_webhook
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_user_db
 from blade_agent.server.feedback_store import (
@@ -252,6 +252,128 @@ def test_image_round_trips_and_is_scoped(client: TestClient) -> None:
     )
 
 
+def _shared_attachment(client: TestClient) -> tuple[str, str]:
+    """建一条带图的反馈，返回 (thread_id, attachment_id)。"""
+    created = _create(
+        client, "alice", "截图见附件", images=[("a.png", b"\x89PNG fake", "image/png")]
+    )
+    thread_id = created.json()["thread_id"]
+    detail = client.get(f"/api/feedback/{thread_id}", headers=_auth("alice")).json()
+    return thread_id, detail["messages"][0]["attachments"][0]["id"]
+
+
+def _share_credential(thread_id: str, attachment_id: str) -> str:
+    from blade_agent.server.service_auth import _load_or_create_key
+
+    return feedback_share.issue(thread_id, attachment_id, key=_load_or_create_key())
+
+
+def test_share_credential_reads_the_attachment_without_login(
+    client: TestClient,
+) -> None:
+    """沙盒/IM 接收方没有 cookie：凭据本身就是授权。"""
+    thread_id, attachment_id = _shared_attachment(client)
+
+    response = client.get(
+        f"/api/feedback/share/{_share_credential(thread_id, attachment_id)}"
+    )
+
+    assert response.status_code == 200
+    assert response.content == b"\x89PNG fake"
+    assert response.headers["content-type"] == "image/png"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert "max-age=" in response.headers["cache-control"]
+
+
+def test_share_credential_does_not_grant_account_access(client: TestClient) -> None:
+    """凭据只能读那一张图：不能当身份去读详情、也不能进管理端。"""
+    thread_id, attachment_id = _shared_attachment(client)
+    credential = _share_credential(thread_id, attachment_id)
+
+    assert (
+        client.get(f"/api/feedback/{thread_id}", headers=_auth("bob")).status_code
+        == 404
+    )
+    # 把凭据放进 Authorization 也不会被当成账号 token。
+    assert (
+        client.get(
+            f"/api/feedback/{thread_id}",
+            headers={"Authorization": f"Bearer {credential}"},
+        ).status_code
+        == 401
+    )
+    assert (
+        client.get(
+            f"/api/admin/feedback/{thread_id}",
+            headers={"Authorization": f"Bearer {credential}"},
+        ).status_code
+        == 401
+    )
+
+
+def test_share_credential_only_reaches_its_own_attachment(client: TestClient) -> None:
+    """同一条消息里的别的附件不能被这条凭据读到（凭据写死了 id）。"""
+    thread_id, attachment_id = _shared_attachment(client)
+    credential = _share_credential(thread_id, "another-attachment")
+
+    assert client.get(f"/api/feedback/share/{credential}").status_code == 404
+    # 指向真实附件的那条仍然可用。
+    assert (
+        client.get(
+            f"/api/feedback/share/{_share_credential(thread_id, attachment_id)}"
+        ).status_code
+        == 200
+    )
+
+
+def test_share_endpoint_is_not_shadowed_by_the_thread_route(client: TestClient) -> None:
+    """`/api/feedback/share/...` 不能被 `/api/feedback/{thread_id}` 抢走。"""
+    thread_id, attachment_id = _shared_attachment(client)
+
+    response = client.get(
+        f"/api/feedback/share/{_share_credential(thread_id, attachment_id)}"
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+
+
+@pytest.mark.parametrize(
+    "credential",
+    ["garbage", "ba-purpose-v1.runtime.abc", "blade_sk_abc"],
+)
+def test_non_share_credentials_are_rejected(
+    client: TestClient, credential: str
+) -> None:
+    assert client.get(f"/api/feedback/share/{credential}").status_code == 404
+
+
+def test_expired_share_credential_is_rejected(client: TestClient) -> None:
+    from blade_agent.server.service_auth import _load_or_create_key
+
+    thread_id, attachment_id = _shared_attachment(client)
+    expired = feedback_share.issue(
+        thread_id, attachment_id, key=_load_or_create_key(), ttl_seconds=1, now=1_000
+    )
+
+    assert client.get(f"/api/feedback/share/{expired}").status_code == 404
+
+
+def test_deleted_attachment_invalidates_the_credential(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """凭据不落库：附件没了就必须失效，不能靠凭据自身"记着"。"""
+    thread_id, attachment_id = _shared_attachment(client)
+    credential = _share_credential(thread_id, attachment_id)
+    assert client.get(f"/api/feedback/share/{credential}").status_code == 200
+
+    store = deps.get_feedback_store()
+    attachment, path = store.get_attachment(thread_id, attachment_id)
+    path.unlink()
+
+    assert client.get(f"/api/feedback/share/{credential}").status_code == 404
+
+
 def test_closed_thread_stops_taking_replies(client: TestClient) -> None:
     thread_id = _create(client, "alice", "已经解决").json()["thread_id"]
     client.post(
@@ -334,16 +456,70 @@ def test_webhook_content_carries_thread_link_and_image_links(monkeypatch) -> Non
         )["content"]
     )
 
-    # 接收方是管理员：链接必须走管理端接口，用户侧会按归属 404。
-    assert "https://blade.example.com/api/admin/feedback/t1/attachments/a1" in content
-    assert "https://blade.example.com/api/admin/feedback/t1/attachments/a2" in content
+    # 接收方可能是沙盒里的智能体：图片必须用分享凭据，账号接口会 401。
+    assert "https://blade.example.com/api/feedback/share/ba-share-v1." in content
+    assert "/api/admin/feedback/t1/attachments" not in content
     assert "/api/feedback/t1/attachments" not in content
+    # 两张图各有各的凭据，不能用一条读另一张。
+    urls = [line for line in content.splitlines() if "/api/feedback/share/" in line]
+    assert len(urls) == 2
+    assert urls[0] != urls[1]
     # 站点根末尾的斜杠不能变成双斜杠；链接里也不放 token。
     assert "example.com//" not in content
     assert "token=" not in content
     assert "https://blade.example.com/admin?tab=feedback&thread=t1" in content
     # 只用 bearer token 的场合打不开，正文要说清楚，不能让管理员以为链接坏了。
     assert "已登录" in content
+
+
+def test_webhook_image_links_are_usable_without_any_login(client: TestClient) -> None:
+    """端到端的一条：从通知正文里取出图片链接，裸 curl 式请求就能拿到图。
+
+    这是 #4588 的核心诉求——沙盒智能体和外部 IM 没有 cookie，用账号接口的链接必然 401。
+    """
+    created = _create(
+        client, "alice", "白屏截图", images=[("shot.png", b"\x89PNG body", "image/png")]
+    )
+    thread_id = created.json()["thread_id"]
+    store = deps.get_feedback_store()
+    thread = store.get_thread(thread_id)
+    message = store.list_messages(thread_id)[0]
+
+    content = str(
+        feedback_webhook.build_payload(
+            thread, message, event_type="feedback.created", with_links=True
+        )["content"]
+    )
+    link = next(line for line in content.splitlines() if "/api/feedback/share/" in line)
+    path = link.split("127.0.0.1:8020", 1)[-1] if "127.0.0.1:8020" in link else link
+
+    response = client.get(path)  # 不带任何 header / cookie
+
+    assert response.status_code == 200
+    assert response.content == b"\x89PNG body"
+    assert response.headers["content-type"] == "image/png"
+
+
+def test_webhook_image_links_do_not_carry_account_credentials() -> None:
+    """正文里出现任何账号 token 都是泄露：凭据必须是独立的分享凭据。"""
+    from blade_agent.server.feedback_store import FeedbackAttachment
+
+    message = replace(
+        _message_fixture(),
+        attachments=(
+            FeedbackAttachment(id="a1", filename="x.png", mime="image/png", size=1),
+        ),
+    )
+
+    content = str(
+        feedback_webhook.build_payload(
+            _thread_fixture(), message, event_type="feedback.created", with_links=True
+        )["content"]
+    )
+
+    assert "token=" not in content
+    assert "Bearer" not in content
+    assert "ba-purpose-v1." not in content
 
 
 def test_webhook_content_keeps_the_page_hint_without_links() -> None:
@@ -398,9 +574,13 @@ def test_site_base_url_is_resolved_once_per_delivery(monkeypatch) -> None:
     )
 
     assert calls == 1
-    content = str(payload["content"])
-    for index in range(5):
-        assert f"attachments/a{index}" in content
+    urls = [
+        line
+        for line in str(payload["content"]).splitlines()
+        if "/api/feedback/share/" in line
+    ]
+    assert len(urls) == 5
+    assert len(set(urls)) == 5
 
 
 def test_webhook_failure_is_recorded_not_raised(
