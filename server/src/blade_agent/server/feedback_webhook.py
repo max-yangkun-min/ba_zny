@@ -13,11 +13,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import datetime, timezone
 
 import httpx
 
-from .feedback_store import FeedbackMessage, FeedbackStore, FeedbackThread, FeedbackWebhook
+from blade_agent.host.service_endpoints import public_service_url
+
+from .feedback_store import (
+    FeedbackMessage,
+    FeedbackStore,
+    FeedbackThread,
+    FeedbackWebhook,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -25,15 +33,65 @@ SOURCE = "blade-feedback"
 TIMEOUT_SECONDS = 5.0
 ROLE_LABELS = {"user": "用户", "admin": "管理员"}
 
+# 接收方是**管理员**：推送地址由管理员在运营中心配置，消息也发给管理员。所以链接必须
+# 指向管理端（``/admin?tab=feedback&thread=`` 与 ``/api/admin/feedback/...``）——用用户侧
+# 地址会因为"这条反馈不属于当前账号"直接 404，管理员点了等于白点。
+#
+# 图片链接同样要求登录态。浏览器 cookie 能过；只用 bearer token 的场合打不开，这一点
+# 在正文里写清楚，不靠"把 token 拼进 URL"兜底：那会把登录凭据写进对方的浏览器历史和
+# 转发记录。
+#
+# 站点根地址的顺序和 `deps.compose_blade_cli_env` 保持一致，都是"浏览器能不能打开
+# 这个地址"的判定，不要只依赖本机回环。
+DEFAULT_LOOPBACK_API_URL = "http://127.0.0.1:8020"
+
+
+def site_base_url() -> str:
+    """反馈链接的站点根。沙盒和 BA 常常不同机，不能用 127.0.0.1 硬编码。
+
+    会读 ``endpoints.json``，是**阻塞 IO**：不要在异步路径里反复调用它，一条通知
+    有几张图就会读几次文件。``build_payload`` 只解析一次再复用。
+    """
+    base = os.environ.get("BLADE_PUBLIC_API_URL", "").strip()
+    if not base:
+        base = public_service_url("agent") or ""
+    if not base:
+        base = DEFAULT_LOOPBACK_API_URL
+    return base.rstrip("/")
+
+
+def thread_url(thread_id: str, *, base: str | None = None) -> str:
+    """一条反馈在运营中心里的链接。
+
+    前端路由是 ``/admin?tab=feedback&thread=<id>``：直接落到管理员看这条反馈的页面。
+    链接里不带凭据，权限由管理端页面自己判定。
+    """
+    root = site_base_url() if base is None else base
+    return f"{root}/admin?tab=feedback&thread={thread_id}"
+
+
+def image_url(thread_id: str, attachment_id: str, *, base: str | None = None) -> str:
+    """一张反馈图片的直链，走管理端接口。
+
+    用户侧图片接口按归属校验，管理员打开别人提的反馈会 404；管理端接口对所有
+    管理员开放，和推送接收方一致。
+    """
+    root = site_base_url() if base is None else base
+    return f"{root}/api/admin/feedback/{thread_id}/attachments/{attachment_id}"
+
 
 def build_payload(
-    thread: FeedbackThread, message: FeedbackMessage, *, event_type: str
+    thread: FeedbackThread,
+    message: FeedbackMessage,
+    *,
+    event_type: str,
+    with_links: bool = False,
+    base_url: str | None = None,
 ) -> dict[str, object]:
     """拼成 PA ``/api/push/{token}`` 认可的单一事件。
 
     正文是给人看的完整上下文：接收方不用反查平台就能知道谁报了什么、在第几条反馈、
-    是不是回复。图片只给数量，不传字节——PA 的事件投影有大小预算，而且图片本身
-    在反馈页里看得见。
+    是不是回复。图片不传字节——PA 的事件投影有大小预算——只给可点链接。
     """
     speaker = message.author_name or "用户"
     content_lines = [
@@ -46,12 +104,31 @@ def build_payload(
         content_lines.append(message.body)
     if message.attachments:
         content_lines.append("")
-        content_lines.append(f"附 {len(message.attachments)} 张图片，可在问题反馈页查看。")
+        if with_links:
+            count = len(message.attachments)
+            content_lines.append(f"图片 {count} 张：")
+            root = base_url if base_url is not None else ""
+            content_lines.extend(
+                image_url(thread.id, attachment.id, base=root)
+                for attachment in message.attachments
+            )
+        else:
+            # 没附直链时至少说清楚图片在哪看，不能只说"有 N 张"却不给去处。
+            content_lines.append(
+                f"附 {len(message.attachments)} 张图片，可在问题反馈页查看。"
+            )
     occurred = message.created_at
     try:
         occurred_ms = int(datetime.fromisoformat(occurred).timestamp() * 1000)
     except ValueError:
         occurred_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    if with_links:
+        # 站点根要在 async 回调外就定好：site_base_url() 会读 endpoints.json。
+        # 这里由 deliver() 预先解析并传入，避免每张图都同步读一次文件。
+        base = base_url if base_url is not None else ""
+        content_lines.append("")
+        content_lines.append(f"反馈详情：{thread_url(thread.id, base=base)}")
+        content_lines.append("（链接需在已登录 Blade Agent 的浏览器中打开）")
     return {
         "source": SOURCE,
         "message_id": message.id,
@@ -75,6 +152,7 @@ async def deliver(
     message: FeedbackMessage,
     *,
     event_type: str,
+    with_links: bool = False,
 ) -> None:
     """向所有启用的 webhook 投递同一事件。任何一个失败都不影响其它接收方。"""
     # 同步 SQLAlchemy 和 HTTP 都不该直接跑在事件循环上：SQLite 遇到锁会等满
@@ -82,7 +160,12 @@ async def deliver(
     endpoints = await asyncio.to_thread(store.enabled_webhooks)
     if not endpoints:
         return
-    payload = build_payload(thread, message, event_type=event_type)
+    # site_base_url() 读 endpoints.json 是阻塞的；一条带 N 张图的通知会读 N+1 次。
+    # 在线程里解析一次，再交给 build_payload 复用。
+    base_url = await asyncio.to_thread(site_base_url) if with_links else None
+    payload = build_payload(
+        thread, message, event_type=event_type, with_links=with_links, base_url=base_url
+    )
     async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
         await asyncio.gather(
             *(_post(client, store, endpoint, payload) for endpoint in endpoints),
@@ -117,10 +200,13 @@ async def deliver_in_background(
     message: FeedbackMessage,
     *,
     event_type: str,
+    with_links: bool = False,
 ) -> None:
     """投递失败只记日志，不影响已经完成的反馈写入。"""
     try:
-        await deliver(store, thread, message, event_type=event_type)
+        await deliver(
+            store, thread, message, event_type=event_type, with_links=with_links
+        )
     except Exception:  # noqa: BLE001 - 投递是尽力而为，不能把异常抛回请求
         logger.warning("feedback webhook delivery failed", exc_info=True)
 

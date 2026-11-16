@@ -139,6 +139,8 @@ async def create_feedback(
         thread,
         message,
         event_type="feedback.created",
+        # 反馈页和图片都要登录：接收方用自己的浏览器打开，链接里不带凭据。
+        with_links=True,
     )
     return FeedbackCreateResult(thread_id=thread.id, message_id=message.id)
 
@@ -171,6 +173,7 @@ async def reply_my_feedback(
         thread,
         message,
         event_type="feedback.reply",
+        with_links=True,
     )
     return message.view()
 
@@ -307,6 +310,7 @@ async def reply_feedback(
         thread,
         message,
         event_type="feedback.reply",
+        with_links=True,
     )
     return message.view()
 

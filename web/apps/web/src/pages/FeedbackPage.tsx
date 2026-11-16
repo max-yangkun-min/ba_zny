@@ -2,8 +2,10 @@ import { getAuthedUrl, apiFetch } from "@/agent/api/client"
 import { Button } from "@blade-hq/ui/components/button"
 import { Textarea } from "@blade-hq/ui/components/textarea"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowLeft, ImagePlus, Loader2, MessageSquarePlus, Send, X } from "lucide-react"
+import { ArrowLeft, ImagePlus, Link2, Loader2, MessageSquarePlus, Send, X } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
+import { copyToClipboard } from "@/lib/utils"
+import { toast } from "sonner"
 
 /**
  * 问题反馈。
@@ -65,6 +67,38 @@ function formatTime(value: string) {
     hour: "2-digit",
     minute: "2-digit",
   }).format(new Date(value))
+}
+
+/**
+ * 一条反馈的独立链接。后端通知里发出去的也是同一个形状，打开就落到这条反馈上。
+ *
+ * 链接里不带 token：反馈页要求登录，接收方用自己的浏览器打开即可。
+ */
+export function feedbackThreadUrl(threadId: string): string {
+  return new URL(`/feedback?thread=${encodeURIComponent(threadId)}`, window.location.origin)
+    .toString()
+}
+
+/** 管理员看这条反馈的地址，和通知里发出去的形状一致。 */
+export function adminFeedbackThreadUrl(threadId: string): string {
+  return new URL(
+    `/admin?tab=feedback&thread=${encodeURIComponent(threadId)}`,
+    window.location.origin,
+  ).toString()
+}
+
+function threadFromUrl(): string | null {
+  if (typeof window === "undefined") return null
+  return new URLSearchParams(window.location.search).get("thread")
+}
+
+/** 让地址栏跟上当前打开的反馈，这样刷新、复制地址都还在同一条上。 */
+function syncThreadUrl(threadId: string | null) {
+  if (typeof window === "undefined") return
+  const url = new URL(window.location.href)
+  if (threadId) url.searchParams.set("thread", threadId)
+  else url.searchParams.delete("thread")
+  window.history.replaceState(window.history.state, "", url)
 }
 
 export function feedbackAttachmentUrl(threadId: string, attachmentId: string) {
@@ -182,7 +216,9 @@ export function ImagePicker({
 
 export function FeedbackPage() {
   const client = useQueryClient()
-  const [openId, setOpenId] = useState<string | null>(null)
+  // 支持直接打开某条反馈（/feedback?thread=xxx）：通知里的链接落到这里，
+  // 刷新页面也不会跳回列表。
+  const [openId, setOpenId] = useState<string | null>(() => threadFromUrl())
   const [composing, setComposing] = useState(false)
   const list = useQuery({
     queryKey: ["feedback", "unread"],
@@ -195,6 +231,7 @@ export function FeedbackPage() {
         threadId={openId}
         onBack={() => {
           setOpenId(null)
+          syncThreadUrl(null)
           void client.invalidateQueries({ queryKey: ["feedback", "unread"] })
         }}
       />
@@ -224,6 +261,7 @@ export function FeedbackPage() {
             setComposing(false)
             void client.invalidateQueries({ queryKey: ["feedback", "unread"] })
             setOpenId(threadId)
+            syncThreadUrl(threadId)
           }}
         />
       ) : null}
@@ -406,6 +444,29 @@ export function FeedbackThreadView({
         >
           <ArrowLeft size={16} aria-hidden="true" />
           返回
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="gap-1 text-muted-foreground"
+          onClick={() => {
+            // 复制的是"打开这条反馈"的地址，跟当前所在的视图一致：管理员复制出的是
+            // 运营中心链接，用户复制出的是自己的反馈页，不会把对方引到 404 上。
+            const link = admin
+              ? adminFeedbackThreadUrl(threadId)
+              : feedbackThreadUrl(threadId)
+            // 走公共辅助函数：非 loopback 的 HTTP 部署里 navigator.clipboard 不存在，
+            // 直接调用会在 .catch 之前同步抛错，用户看到的是"点了没反应"。
+            void copyToClipboard(link).then((copied) =>
+              copied
+                ? toast.success("链接已复制")
+                : toast.error(`复制失败，可手动复制：${link}`),
+            )
+          }}
+        >
+          <Link2 size={16} aria-hidden="true" />
+          复制链接
         </Button>
         <h1 className="truncate text-base font-semibold">{detail.data?.title ?? "反馈详情"}</h1>
         {detail.data ? (

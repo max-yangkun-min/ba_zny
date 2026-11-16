@@ -39,9 +39,36 @@ interface WebhookItem {
 
 const WEBHOOKS_QUERY = ["admin", "feedback", "webhooks"] as const
 
+function threadFromUrl(): string | null {
+  if (typeof window === "undefined") return null
+  return new URLSearchParams(window.location.search).get("thread")
+}
+
+/** 打开/关闭某条反馈时同步地址栏，刷新后仍停在这条上。 */
+function syncThreadUrl(threadId: string | null) {
+  if (typeof window === "undefined") return
+  const url = new URL(window.location.href)
+  url.searchParams.set("tab", "feedback")
+  if (threadId) url.searchParams.set("thread", threadId)
+  else url.searchParams.delete("thread")
+  window.history.replaceState(window.history.state, "", url)
+}
+
 export function AdminFeedbackPanel() {
-  const [openId, setOpenId] = useState<string | null>(null)
-  if (openId) return <FeedbackThreadView admin threadId={openId} onBack={() => setOpenId(null)} />
+  // 通知里的链接是 /admin?tab=feedback&thread=<id>，直接落到这条反馈上。
+  const [openId, setOpenId] = useState<string | null>(() => threadFromUrl())
+  if (openId) {
+    return (
+      <FeedbackThreadView
+        admin
+        threadId={openId}
+        onBack={() => {
+          setOpenId(null)
+          syncThreadUrl(null)
+        }}
+      />
+    )
+  }
   return (
     <div className="mx-auto max-w-4xl space-y-8 p-4 sm:p-6">
       <ThreadList onOpen={setOpenId} />

@@ -13,6 +13,8 @@ from __future__ import annotations
 import io
 from pathlib import Path
 
+from dataclasses import replace
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -71,7 +73,10 @@ def _create(client: TestClient, user: str, body: str, images=None):
     return client.post(
         "/api/feedback",
         data={"body": body},
-        files=[("files", (name, io.BytesIO(payload), mime)) for name, payload, mime in files],
+        files=[
+            ("files", (name, io.BytesIO(payload), mime))
+            for name, payload, mime in files
+        ],
         headers=_auth(user),
     )
 
@@ -79,7 +84,7 @@ def _create(client: TestClient, user: str, body: str, images=None):
 def _capture_deliveries(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
     calls: list[dict[str, object]] = []
 
-    async def fake_deliver(store, thread, message, *, event_type):
+    async def fake_deliver(store, thread, message, *, event_type, with_links=False):
         calls.append({"thread": thread, "message": message, "type": event_type})
 
     monkeypatch.setattr(feedback_webhook, "deliver_in_background", fake_deliver)
@@ -125,7 +130,10 @@ def test_oversized_image_leaves_nothing_behind(
         )
 
     assert store.list_threads() == []
-    assert not (tmp_path / "feedback").exists() or list((tmp_path / "feedback").iterdir()) == []
+    assert (
+        not (tmp_path / "feedback").exists()
+        or list((tmp_path / "feedback").iterdir()) == []
+    )
 
 
 def test_svg_is_not_an_accepted_image(tmp_path: Path) -> None:
@@ -228,7 +236,8 @@ def test_image_round_trips_and_is_scoped(client: TestClient) -> None:
     attachment = detail["messages"][0]["attachments"][0]
 
     ok = client.get(
-        f"/api/feedback/{thread_id}/attachments/{attachment['id']}", headers=_auth("alice")
+        f"/api/feedback/{thread_id}/attachments/{attachment['id']}",
+        headers=_auth("alice"),
     )
     assert ok.status_code == 200
     assert ok.content == b"\x89PNG fake"
@@ -286,7 +295,9 @@ def test_create_and_reply_both_notify_webhooks(
 def test_webhook_payload_is_a_single_pa_event() -> None:
     thread = _thread_fixture()
     message = _message_fixture()
-    payload = feedback_webhook.build_payload(thread, message, event_type="feedback.created")
+    payload = feedback_webhook.build_payload(
+        thread, message, event_type="feedback.created"
+    )
 
     # PA 用 source + message_id 去重：每条反馈消息必须有自己的 id。
     assert payload["message_id"] == message.id
@@ -294,6 +305,102 @@ def test_webhook_payload_is_a_single_pa_event() -> None:
     assert payload["thread_id"] == thread.id
     assert "支付之后白屏" in str(payload["content"])
     assert "Alice" in str(payload["content"])
+
+
+def test_webhook_content_carries_thread_link_and_image_links(monkeypatch) -> None:
+    """通知里必须能直接看到图片和这条反馈：只说"附 N 张图"等于把图片弄丢了。"""
+    from blade_agent.server.feedback_store import FeedbackAttachment
+
+    monkeypatch.setenv("BLADE_PUBLIC_API_URL", "https://blade.example.com/")
+    message = replace(
+        _message_fixture(),
+        attachments=(
+            FeedbackAttachment(
+                id="a1", filename="截图 1.png", mime="image/png", size=12
+            ),
+            FeedbackAttachment(
+                id="a2", filename="error.webp", mime="image/webp", size=34
+            ),
+        ),
+    )
+
+    content = str(
+        feedback_webhook.build_payload(
+            _thread_fixture(),
+            message,
+            event_type="feedback.created",
+            with_links=True,
+            base_url="https://blade.example.com",
+        )["content"]
+    )
+
+    # 接收方是管理员：链接必须走管理端接口，用户侧会按归属 404。
+    assert "https://blade.example.com/api/admin/feedback/t1/attachments/a1" in content
+    assert "https://blade.example.com/api/admin/feedback/t1/attachments/a2" in content
+    assert "/api/feedback/t1/attachments" not in content
+    # 站点根末尾的斜杠不能变成双斜杠；链接里也不放 token。
+    assert "example.com//" not in content
+    assert "token=" not in content
+    assert "https://blade.example.com/admin?tab=feedback&thread=t1" in content
+    # 只用 bearer token 的场合打不开，正文要说清楚，不能让管理员以为链接坏了。
+    assert "已登录" in content
+
+
+def test_webhook_content_keeps_the_page_hint_without_links() -> None:
+    """没附链接时也要说清图片在哪看，不能只说"有 N 张图"却不给去处。"""
+    from blade_agent.server.feedback_store import FeedbackAttachment
+
+    message = replace(
+        _message_fixture(),
+        attachments=(
+            FeedbackAttachment(id="a1", filename="x.png", mime="image/png", size=1),
+        ),
+    )
+
+    content = str(
+        feedback_webhook.build_payload(
+            _thread_fixture(), message, event_type="feedback.created"
+        )["content"]
+    )
+
+    assert "可在问题反馈页查看" in content
+    assert "attachments/a1" not in content
+
+
+def test_site_base_url_is_resolved_once_per_delivery(monkeypatch) -> None:
+    """站点根会读 endpoints.json：每张图都重新解析就是每张图一次阻塞文件读。"""
+    from blade_agent.server.feedback_store import FeedbackAttachment
+
+    calls = 0
+
+    def counting_base() -> str:
+        nonlocal calls
+        calls += 1
+        return "https://blade.example.com"
+
+    monkeypatch.setattr(feedback_webhook, "site_base_url", counting_base)
+    message = replace(
+        _message_fixture(),
+        attachments=tuple(
+            FeedbackAttachment(
+                id=f"a{index}", filename=f"{index}.png", mime="image/png", size=1
+            )
+            for index in range(5)
+        ),
+    )
+
+    payload = feedback_webhook.build_payload(
+        _thread_fixture(),
+        message,
+        event_type="feedback.created",
+        with_links=True,
+        base_url=counting_base(),
+    )
+
+    assert calls == 1
+    content = str(payload["content"])
+    for index in range(5):
+        assert f"attachments/a{index}" in content
 
 
 def test_webhook_failure_is_recorded_not_raised(
