@@ -26,6 +26,7 @@ type childSpec struct {
 	Tools                 []json.RawMessage  `json:"tools"`
 	ToolNames             map[string]string  `json:"tool_names"`
 	ToolIntentOnly        map[string]bool    `json:"tool_intent_only,omitempty"`
+	ModelSelection        string             `json:"model_selection,omitempty"`
 	Provider              serverapi.Provider `json:"provider"`
 	ParentTip             string             `json:"parent_tip"`
 	ParentCallID          string             `json:"parent_tool_call_id"`
@@ -70,7 +71,7 @@ func (e *Engine) runChild(ctx context.Context, handle *runner.RunHandle, tool To
 	childRunID := newID("child")
 	startedAt := time.Now().UTC()
 	frozen := childSpec{SessionID: spec.SessionID, UserID: spec.UserID, Description: description, Prompt: prompt, SystemPrompt: resolved.SystemPrompt,
-		Tools: childTools, ToolNames: childNames, ToolIntentOnly: resolved.ToolIntentOnly, Provider: spec.Provider, ParentTip: parentTip, ParentCallID: callID,
+		Tools: childTools, ToolNames: childNames, ToolIntentOnly: resolved.ToolIntentOnly, ModelSelection: spec.Model, Provider: spec.Provider, ParentTip: parentTip, ParentCallID: callID,
 		ParentSummary: parentHistorySummary(parentMessages), MaxTurns: spec.MaxTurns,
 		ParentHistorySnapshot: parentHistorySnapshot(parentMessages),
 		ChildRunID:            childRunID, StartedAt: startedAt, SkillID: skillID,
@@ -273,7 +274,7 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			err = errors.New("模型未返回有效内容，请重试")
 		}
 		if err != nil {
-			if _, partialErr := appendInterruptedAssistant(ctx, handle, loopName, branchTip, "", callID, answer, ctx.Err() != nil); partialErr != nil {
+			if _, partialErr := appendInterruptedAssistant(ctx, handle, loopName, branchTip, "", callID, answer, ctx.Err() != nil, ""); partialErr != nil {
 				return ToolResult{Interrupted: true}
 			}
 			return ToolResult{Output: "子智能体请求失败", IsError: true}

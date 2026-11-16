@@ -32,7 +32,9 @@ func (r *runState) startReview() *planReviewer {
 	p.requests = make(chan reviewRequest, 1)
 	p.done = make(chan struct{})
 	files, trackPlan := r.tool.(plan.Files)
-	trackPlan = trackPlan && r.spec.Mode == "executing" && r.spec.PlanProgressProvider.Model != ""
+	trackPlan = trackPlan && r.spec.Mode == "executing"
+	// Freeze run metadata before the worker starts; only live model snapshots change.
+	spec, credential := r.spec, r.credentials
 	p.track = trackPlan
 	go func() {
 		defer close(p.done)
@@ -44,7 +46,11 @@ func (r *runState) startReview() *planReviewer {
 				return
 			}
 			callCtx, callCancel := context.WithTimeout(reviewCtx, 30*time.Second)
-			record, err := plan.Review(callCtx, files, e.Model, r.spec, r.credentials, request.conversation, request.trigger)
+			currentSpec, currentCredential, err := r.model.runConfig(callCtx, spec, credential)
+			var record *sessions.Entry
+			if err == nil {
+				record, err = plan.Review(callCtx, files, e.Model, currentSpec, currentCredential, request.conversation, request.trigger)
+			}
 			callCancel()
 			if err != nil {
 				if e.Logger != nil {

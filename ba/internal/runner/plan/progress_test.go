@@ -183,3 +183,48 @@ func TestReviewPreservesOpaqueReasoningDetails(t *testing.T) {
 		t.Fatalf("plan replay=%s message=%#v", raw, assistant)
 	}
 }
+
+func TestPersonalPlanReviewUsesMainProviderAndCredentialTogether(t *testing.T) {
+	for _, tracker := range []string{"platform-fast", ""} {
+		t.Run("tracker="+tracker, func(t *testing.T) {
+			files := &memoryPlan{content: []byte("steps:\n- id: '1'\n  label: private-plan\n")}
+			model := &captureModel{}
+			spec := serverapi.RunSpec{Mode: "executing", Provider: serverapi.Provider{Model: "personal-chat", ModelAuthMode: llm.PersonalModelAuthMode}, PlanProgressProvider: serverapi.Provider{Model: tracker}}
+			credential := serverapi.Credential{LLMAPIBase: "https://personal.example/v1", LLMAPIKey: "personal-key", PlanLLMAPIBase: "https://platform.example/v1", PlanLLMAPIKey: "platform-key", PlanLLMHeaders: map[string]string{"X-User-ID": "platform-user"}}
+			if _, e := Review(context.Background(), files, model, spec, credential, []any{map[string]any{"role": "user", "content": "private-conversation"}}); e != nil {
+				t.Fatal(e)
+			}
+			request := model.request
+			if request.ModelAuthMode != llm.PersonalModelAuthMode || request.Model != "personal-chat" || request.URL != credential.LLMAPIBase || request.APIKey != credential.LLMAPIKey || request.Headers["X-User-ID"] != "" {
+				t.Fatalf("personal plan escaped its selected provider: %+v", request)
+			}
+			data, _ := json.Marshal(request.Messages)
+			if !strings.Contains(string(data), "private-plan") || !strings.Contains(string(data), "private-conversation") {
+				t.Fatalf("plan input was replaced: %s", data)
+			}
+		})
+	}
+}
+
+func TestPersonalPlanReviewNeverUsesPlatformCredentialsWhenSnapshotIsIncomplete(t *testing.T) {
+	for _, missing := range []string{"model", "base", "key"} {
+		t.Run(missing, func(t *testing.T) {
+			files := &memoryPlan{content: []byte("steps:\n- id: '1'\n  label: private\n")}
+			model := &captureModel{}
+			spec := serverapi.RunSpec{Mode: "executing", Provider: serverapi.Provider{Model: "personal-chat", ModelAuthMode: llm.PersonalModelAuthMode}, PlanProgressProvider: serverapi.Provider{Model: "platform-fast"}}
+			credential := serverapi.Credential{LLMAPIBase: "https://personal.example/v1", LLMAPIKey: "personal-key", PlanLLMAPIBase: "https://platform.example/v1", PlanLLMAPIKey: "platform-key"}
+			switch missing {
+			case "model":
+				spec.Provider.Model = ""
+			case "base":
+				credential.LLMAPIBase = ""
+			case "key":
+				credential.LLMAPIKey = ""
+			}
+			_, _ = Review(context.Background(), files, model, spec, credential, nil)
+			if model.request.Model != "" || model.request.URL != "" {
+				t.Fatalf("incomplete personal profile called another provider: %+v", model.request)
+			}
+		})
+	}
+}

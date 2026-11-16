@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any, NoReturn
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from blade_agent.server.deps import (
     get_current_user_id,
@@ -706,4 +706,54 @@ async def stop_background_task(
     debug: bool = False,
     user_id: str = Depends(get_current_user_id),
 ):
+    _go_owned_route()
+
+
+# Declarations only; personal model storage and requests are owned by Go.
+class PersonalModel(BaseModel):
+    id: str
+    base_url: str
+    model: str
+    context_window: int
+
+
+class PersonalModelKey(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    api_key: SecretStr
+
+
+class PersonalModelContextWindow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    context_window: int = Field(default=8192, ge=1024, le=10_000_000)
+
+
+class CreatePersonalModel(PersonalModelKey, PersonalModelContextWindow):
+    base_url: str
+    model: str
+
+
+@user_settings_router.get("/api/users/me/personal-models")
+def list_personal_models(user_id: str = Depends(get_current_user_id)) -> list[PersonalModel]:
+    _go_owned_route()
+
+
+@user_settings_router.post("/api/users/me/personal-models", status_code=201)
+def create_personal_model(body: CreatePersonalModel, user_id: str = Depends(get_current_user_id)) -> PersonalModel:
+    _go_owned_route()
+
+
+@user_settings_router.put("/api/users/me/personal-models/{model_id}/key")
+def replace_personal_model_key(model_id: str, body: PersonalModelKey,
+                               user_id: str = Depends(get_current_user_id)) -> PersonalModel:
+    _go_owned_route()
+
+
+@user_settings_router.put("/api/users/me/personal-models/{model_id}/context-window")
+def update_personal_model_window(model_id: str, body: PersonalModelContextWindow,
+                                  user_id: str = Depends(get_current_user_id)) -> PersonalModel:
+    _go_owned_route()
+
+
+@user_settings_router.delete("/api/users/me/personal-models/{model_id}", status_code=204)
+def delete_personal_model(model_id: str, user_id: str = Depends(get_current_user_id)) -> Response:
     _go_owned_route()

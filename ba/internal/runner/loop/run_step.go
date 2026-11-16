@@ -406,8 +406,13 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 		if !traceClosed {
 			finishLLM(map[string]any{"status": "error"})
 		}
+		var windowErr llm.RequestWindowTooSmall
+		guidance := ""
+		if errors.As(err, &windowErr) {
+			guidance = windowErr.Error()
+		}
 		var partialErr error
-		r.branchTip, partialErr = appendInterruptedAssistant(r.ctx, r.handle, "root", r.branchTip, boundary.TurnID, "", answer, r.workCtx.Err() != nil)
+		r.branchTip, partialErr = appendInterruptedAssistant(r.ctx, r.handle, "root", r.branchTip, boundary.TurnID, "", answer, r.workCtx.Err() != nil, guidance)
 		if partialErr != nil {
 			return llm.Message{}, true, errors.Join(err, partialErr)
 		}

@@ -6,6 +6,7 @@ import hashlib
 import json
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -410,8 +411,11 @@ def resolve_new_session_model(
     *,
     user_id: str,
     preferences: UserPreferenceStore,
+    personal_selection: Callable[[str, str], str] | None = None,
 ) -> str | None:
     preferred = preferences.get_preference(user_id, "preferred_model")
+    if preferred and personal_selection is not None and preferred.startswith("personal::"):
+        return personal_selection(user_id, preferred)
     preferred_item = catalog.get(preferred)
     if preferred and preferred_item is not None and preferred_item.chat_available:
         return preferred

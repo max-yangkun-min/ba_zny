@@ -533,6 +533,17 @@ class FallbackEmailDeliveryRow(Base):
     status = sa.Column(sa.Text, nullable=False)
 
 
+class PersonalModelRow(Base):
+    __tablename__ = "personal_models"
+
+    user_id = sa.Column(sa.Text, primary_key=True)
+    id = sa.Column(sa.Text, primary_key=True)
+    base_url = sa.Column(sa.Text, nullable=False)
+    model = sa.Column(sa.Text, nullable=False)
+    encrypted_key = sa.Column(sa.LargeBinary, nullable=False)
+    context_window = sa.Column(sa.Integer, nullable=False, server_default="8192")
+
+
 class FeedbackThreadRow(Base):
     """一条用户反馈：用户与管理员围绕同一主题的往来。
 

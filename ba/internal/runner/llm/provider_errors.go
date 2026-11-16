@@ -64,9 +64,26 @@ func providerErrorCategory(status int, body string) string {
 	}
 }
 
+// RequestWindowTooSmall means the request could not fit even after local preparation.
+type RequestWindowTooSmall struct {
+	Window   int
+	Personal bool
+}
+
+func (e RequestWindowTooSmall) Error() string {
+	if e.Personal {
+		return fmt.Sprintf("当前个人模型的上下文上限（%d tokens）不足。请在「设置 → 我的模型」按服务商公布的上限调整，或选择其他模型。", e.Window)
+	}
+	return "当前模型的上下文上限不足，请选择上下文上限更大的模型。"
+}
+
 // SafeProviderErrorMessage exposes only established user guidance. Raw provider
 // bodies, endpoints and credentials remain outside durable/live user errors.
 func SafeProviderErrorMessage(err error) string {
+	var window RequestWindowTooSmall
+	if errors.As(err, &window) {
+		return window.Error()
+	}
 	if errors.Is(err, ErrImageInputUnsupported) {
 		return ErrImageInputUnsupported.Error()
 	}
@@ -82,6 +99,9 @@ func SafeProviderErrorMessage(err error) string {
 	}
 	switch category {
 	case "authentication":
+		if authMode == PersonalModelAuthMode {
+			return "个人模型身份验证失败，请在设置中检查 API 密钥。"
+		}
 		if authMode == "fixed_key" || authMode == "none" {
 			return "模型服务身份验证失败，请联系管理员检查模型密钥和服务状态。"
 		}

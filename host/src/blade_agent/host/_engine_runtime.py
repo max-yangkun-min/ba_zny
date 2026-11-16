@@ -543,6 +543,9 @@ class EngineRuntimeMixin:
             )
             return None
 
+    def set_session_llm_resolver(self, resolver: Any) -> None:
+        self._session_llm_resolver = resolver
+
     def _get_session_llm(
         self,
         session_id: str,
@@ -550,11 +553,17 @@ class EngineRuntimeMixin:
     ) -> Any:
         from .llm.session_client import SessionScopedLLMClient
         from .sessions.image_assets import ImageAssetLLMClient, ImageAssetStore
-        image_llm = ImageAssetLLMClient(
-            self._llm, ImageAssetStore(self._session_manager.session_root(session_id)),
-        )
         if model is None:
             model = self._session_manager.get_session_config(session_id).model
+        resolver = getattr(self, "_session_llm_resolver", None)
+        scoped_llm = resolver(session_id, model) if resolver is not None else None
+        image_llm = ImageAssetLLMClient(
+            scoped_llm if scoped_llm is not None else self._llm,
+            ImageAssetStore(self._session_manager.session_root(session_id)),
+        )
+        if scoped_llm is not None:
+            # The resolver owns the paired destination, credentials and wire model.
+            return image_llm
         if (
             not self.resolve_model_config(model).gateway_mode
             or self._session_api_key_resolver is None

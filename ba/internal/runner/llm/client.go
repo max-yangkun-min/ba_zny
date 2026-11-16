@@ -461,13 +461,22 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	if req.APIKey != "" {
 		request.Header.Set("Authorization", "Bearer "+req.APIKey)
 	}
-	for name, value := range providerHeaders(ctx, req.Headers) {
-		request.Header.Set(name, value)
+	if req.ModelAuthMode != PersonalModelAuthMode {
+		for name, value := range providerHeaders(ctx, req.Headers) {
+			request.Header.Set(name, value)
+		}
 	}
 	captured.url, captured.id = request.URL.String(), request.Header.Get("x-client-request-id")
-	client, err := c.httpClient(req.VerifyTLS)
-	if err != nil {
-		return Message{}, err
+	client := personalModelHTTP
+	if req.ModelAuthMode == PersonalModelAuthMode {
+		if request.URL.Scheme != "https" || request.URL.User != nil {
+			return Message{}, errors.New("personal model requires a public HTTPS endpoint")
+		}
+	} else {
+		client, err = c.httpClient(req.VerifyTLS)
+		if err != nil {
+			return Message{}, err
+		}
 	}
 	recordDelivery(ctx)
 	response, err := client.Do(request)

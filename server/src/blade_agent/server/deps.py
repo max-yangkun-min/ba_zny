@@ -426,6 +426,8 @@ def _resolve_engine_default_model(
     user_db: UserDB,
     user_id: str,
 ) -> str | None:
+    from . import personal_models
+
     settings = settings_store.load_settings(startup_config)
     model_user = model_user_id(user_id)
     pat = get_user_model_pat(model_user) if model_user else None
@@ -438,6 +440,7 @@ def _resolve_engine_default_model(
         catalog,
         user_id=user_id,
         preferences=user_db,
+        personal_selection=personal_models.validate_selection,
     )
 
 
@@ -743,6 +746,9 @@ def init_deps(
     engine.set_environment_context_reset(_clear_environment_context_snapshot)
     engine.set_environment_context_commit(_commit_environment_context_snapshot)
     engine.set_session_api_key_resolver(_make_session_api_key_resolver(engine))
+    from .personal_models import session_llm
+
+    engine.set_session_llm_resolver(lambda sid, model: session_llm(engine, sid, model))
 
     def _resolve_new_session_model(user_id: str) -> str | None:
         return _resolve_engine_default_model(
@@ -886,7 +892,11 @@ def validate_model_selection(
     按用户令牌鉴权的 Provider 目录因人而异：带上调用者身份读取自己的
     目录快照，否则选择器里能看到的模型会在这里被匿名目录误判为不可用。
     """
+    from . import personal_models
+
     selected = model_id.strip()
+    if selected.startswith(personal_models.PREFIX):
+        return personal_models.validate_selection(user_id, selected)
     _, catalog = _get_effective_model_catalog(user_id)
     selected_item = catalog.get(selected)
     # A queued input can retain a wire name after its session has acquired a
@@ -905,7 +915,11 @@ def validate_model_selection(
 
 def resolve_session_model(model_id: str, user_id: str | None = None) -> str:
     """Preserve the user selection; never silently switch a removed model."""
+    from . import personal_models
+
     selected = model_id.strip()
+    if selected.startswith(personal_models.PREFIX):
+        return personal_models.validate_selection(user_id, selected)
     settings, catalog = _get_effective_model_catalog(user_id)
     selected_item = catalog.get(selected)
     provider_id = (

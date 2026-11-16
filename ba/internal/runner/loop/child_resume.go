@@ -97,7 +97,11 @@ func (e *Engine) resumeChild(ctx context.Context, handle *runner.RunHandle, tool
 	if strings.TrimSpace(answer) == "" {
 		return "", ToolResult{Pause: pause.PauseToolData}, true, nil
 	}
-	modelInput, _ := json.Marshal(map[string]any{"model_override": frozen.Provider.Model})
+	selected := frozen.Provider.Model
+	if frozen.ModelSelection != "" {
+		selected = frozen.ModelSelection
+	}
+	modelInput, _ := json.Marshal(map[string]any{"model_override": selected})
 	var credential serverapi.Credential
 	var err error
 	if live, ok := ctx.Value(liveModelKey{}).(*liveModel); ok {

@@ -3,7 +3,6 @@ package compaction
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
@@ -93,7 +92,7 @@ func FitRequest(ctx context.Context, request llm.Request, window int, model Mode
 	available, fixed := budget.InputLimit, budget.FixedTokens
 	systems, conversation := splitRequestMessages(request.Messages)
 	if fixed >= available {
-		return request, errors.New("当前模型的上下文窗口无法容纳任务说明和工具，请选择窗口更大的模型")
+		return request, llm.RequestWindowTooSmall{Window: window, Personal: request.ModelAuthMode == llm.PersonalModelAuthMode}
 	}
 	count := func(messages []any) int { return roughTokensWithVision(requestItems(messages), true) }
 	if fixed+count(conversation) <= available {
@@ -154,7 +153,7 @@ func FitRequest(ctx context.Context, request llm.Request, window int, model Mode
 			return request, err
 		}
 	}
-	return request, errors.New("整理后的内容仍超出当前模型窗口，请选择窗口更大的模型")
+	return request, llm.RequestWindowTooSmall{Window: window, Personal: request.ModelAuthMode == llm.PersonalModelAuthMode}
 }
 
 func summaryNeedsSplit(request llm.Request, text, instructions string, window int) bool {

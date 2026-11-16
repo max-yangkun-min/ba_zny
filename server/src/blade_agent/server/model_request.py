@@ -3,7 +3,16 @@ from dataclasses import replace
 from typing import Any
 from fastapi import HTTPException
 from blade_agent.host.llm.config import USER_ID_HEADER
-from . import deps
+from . import deps, personal_models
+
+def resolve_user_model_profile(engine: Any, model: str, user_id: str, *, proxy: bool = False) -> Any:
+    if model.startswith(personal_models.PREFIX):
+        try:
+            return personal_models.resolve_profile(user_id, model, proxy=proxy)
+        except LookupError:
+            raise HTTPException(422, personal_models.UNAVAILABLE) from None
+    return user_model_profile(engine.resolve_model_profile(model), user_id)
+
 
 def user_model_profile(profile: Any, user_id: str) -> Any:
     """Resolve auth from shared authority, never a socket worker's PAT cache."""

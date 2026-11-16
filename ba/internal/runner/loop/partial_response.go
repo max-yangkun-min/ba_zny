@@ -17,7 +17,7 @@ func answerMessage(answer llm.Message) map[string]any {
 	return message
 }
 
-func appendInterruptedAssistant(ctx context.Context, handle *runner.RunHandle, loopName, parent, turnID, parentCallID string, answer llm.Message, interrupted bool) (string, error) {
+func appendInterruptedAssistant(ctx context.Context, handle *runner.RunHandle, loopName, parent, turnID, parentCallID string, answer llm.Message, interrupted bool, guidance string) (string, error) {
 	if interrupted && answer.Content == "" && answer.Reasoning == "" && len(answer.ToolCalls) == 0 {
 		return parent, nil
 	}
@@ -29,6 +29,9 @@ func appendInterruptedAssistant(ctx context.Context, handle *runner.RunHandle, l
 	} else {
 		message["_error"] = true
 		message["_error_message"] = "模型请求失败，已保留中断前的内容"
+		if guidance != "" {
+			message["_error_message"] = guidance
+		}
 	}
 	if parentCallID != "" {
 		message["_parent_fork_tool_call_id"] = parentCallID

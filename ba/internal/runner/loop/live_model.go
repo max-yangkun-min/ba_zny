@@ -126,6 +126,20 @@ func (m *liveModel) snapshot(ctx context.Context) (serverapi.ModelConfig, <-chan
 	}
 }
 
+// runConfig applies the same live provider/credential pair to root, compaction
+// and plan requests without changing each consumer's prompt or messages.
+func (m *liveModel) runConfig(ctx context.Context, spec serverapi.RunSpec, credential serverapi.Credential) (serverapi.RunSpec, serverapi.Credential, error) {
+	if m == nil {
+		return spec, credential, nil
+	}
+	config, _, err := m.snapshot(ctx)
+	if err != nil {
+		return spec, credential, err
+	}
+	spec.Model, spec.Provider = config.Selection, config.Provider
+	return spec, config.Credential, nil
+}
+
 func (m *liveModel) watch(ctx context.Context) {
 	var messages <-chan *redis.Message
 	if m.redis != nil {
@@ -225,6 +239,10 @@ func (m *liveModel) Complete(ctx context.Context, original llm.Request, onDelta 
 			}()
 			if allowed, _ := ctx.Value(persistentFitKey{}).(bool); allowed && identity.LoopName == "root" && identity.CallRole != "compaction" && config.Provider.ContextWindow > 0 {
 				_, budget := compaction.BudgetRequest(request, config.Provider.ContextWindow)
+				if budget.FixedTokens >= budget.InputLimit {
+					callErr = llm.RequestWindowTooSmall{Window: config.Provider.ContextWindow, Personal: request.ModelAuthMode == llm.PersonalModelAuthMode}
+					return
+				}
 				if budget.InputTokens > budget.InputLimit {
 					callErr = errNeedsPersistentCompaction
 					return

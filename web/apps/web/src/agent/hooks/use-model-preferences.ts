@@ -1,6 +1,7 @@
 import { type InputModelPreferences, parseModelReasoningLevels } from "@blade-hq/agent-react/internal"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useMemo } from "react"
+import { useAuthStore } from "../stores/auth-store"
 import { getModelsConfig, type ModelOption } from "../api/models"
 import {
   setStartupPreferenceCache,
@@ -12,7 +13,7 @@ import { setUserPreference } from "../api/user-preferences"
 
 const PREFERRED_MODEL_KEY = "preferred_model"
 const MODEL_REASONING_LEVELS_KEY = "llm.model_thinking_preferences"
-const MODEL_CONFIG_QUERY_KEY = ["model-config"] as const
+export const MODEL_CONFIG_QUERY_KEY = ["model-config"] as const
 
 export function useModelConfig(): {
   models: ModelOption[]
@@ -24,9 +25,10 @@ export function useModelConfig(): {
   isFetching: boolean
   refresh: () => Promise<void>
 } {
+  const userId = useAuthStore((state) => state.user?.id)
   const { data, isLoading, isFetching, refetch } = useQuery({
-    queryKey: MODEL_CONFIG_QUERY_KEY,
-    queryFn: () => getModelsConfig(),
+    queryKey: [...MODEL_CONFIG_QUERY_KEY, userId],
+    queryFn: ({ signal }) => getModelsConfig({ signal }),
     staleTime: 0,
     refetchInterval: 30_000,
   })

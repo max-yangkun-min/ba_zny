@@ -7,9 +7,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/modelcatalog"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/userprefs"
@@ -362,6 +364,55 @@ func TestModelsHandlerDoesNotRetryUpstreamOnColdFailure(t *testing.T) {
 	}
 }
 
+type catalogTestIdentity struct{}
+
+func (catalogTestIdentity) ResolveUserID(_ context.Context, r *http.Request, _ bool) (string, error) {
+	return r.Header.Get("X-Test-User"), nil
+}
+
+func TestModelsHandlerIsolatesPersonalModelsAndReadsChangesThroughCache(t *testing.T) {
+	prefs := newTestPrefs(t)
+	if _, err := prefs.DB.Exec(`CREATE TABLE personal_models (user_id TEXT, id TEXT, model TEXT);
+		INSERT INTO personal_models VALUES ('alice','personal::a','alice-model'), ('bob','personal::b','bob-model')`); err != nil {
+		t.Fatal(err)
+	}
+	var upstreamCalls int
+	catalog := modelcatalog.NewService(newCatalogStore(t), func(context.Context, modelcatalog.Scope) (string, error) {
+		upstreamCalls++
+		return `{"default":"platform","models":[{"id":"platform","label":"Platform"}]}`, nil
+	})
+	authClient, err := auth.NewClient("http://unused.invalid", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authClient.UseIdentityResolver(catalogTestIdentity{})
+	handler := NewRuntimeConfigHandler(prefs, catalog, authClient).ModelsHandler()
+	request := func(user string) string {
+		r := httptest.NewRequest(http.MethodGet, modelsConfigPath, nil)
+		r.Header.Set("X-Test-User", user)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	for user, own := range map[string]string{"alice": "personal::a", "bob": "personal::b", "": ""} {
+		body := request(user)
+		for _, id := range []string{"personal::a", "personal::b"} {
+			if strings.Contains(body, id) != (id == own) {
+				t.Fatalf("user %q got %s", user, body)
+			}
+		}
+	}
+	if _, err := prefs.DB.Exec("DELETE FROM personal_models WHERE user_id='alice'"); err != nil {
+		t.Fatal(err)
+	}
+	if body := request("alice"); strings.Contains(body, "personal::a") || upstreamCalls != 3 {
+		t.Fatalf("delete did not update a cached catalog: body=%s upstream=%d", body, upstreamCalls)
+	}
+}
+
 func TestModelAdmissionUsesCurrentUserAndConfiguration(t *testing.T) {
 	ctx := context.Background()
 	prefs := newTestPrefs(t)
@@ -421,5 +472,44 @@ func TestModelAdmissionUsesCurrentUserAndConfiguration(t *testing.T) {
 	}
 	if err := validate(ctx, identity, "owned", &explicit); err == nil || calls != 3 {
 		t.Fatalf("configuration change reused catalogue: calls=%d err=%v", calls, err)
+	}
+}
+
+func TestPersonalModelAdmissionRequiresSessionAndModelOwnership(t *testing.T) {
+	prefs := newTestPrefs(t)
+	if _, err := prefs.DB.Exec(`
+		CREATE TABLE sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL);
+		INSERT INTO sessions VALUES ('alice-session', 'alice'), ('bob-session', 'bob');
+		CREATE TABLE personal_models (user_id TEXT, id TEXT, PRIMARY KEY (user_id, id));
+		INSERT INTO personal_models VALUES ('alice', 'personal::alice'), ('bob', 'personal::bob');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewRuntimeConfigHandler(prefs, nil, nil)
+	validate := handler.inputModelValidator(nil)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, user, session, model string
+		allowed                    bool
+	}{
+		{"owned", "alice", "alice-session", "personal::alice", true},
+		{"other model", "alice", "alice-session", "personal::bob", false},
+		{"other session", "alice", "bob-session", "personal::alice", false},
+		{"anonymous", "anonymous-00112233-4455-4677-8899-aabbccddeeff", "alice-session", "personal::alice", false},
+		{"removed", "alice", "alice-session", "personal::removed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validate(ctx, socketiogateway.Identity{UserID: tc.user}, tc.session, &tc.model)
+			if tc.allowed {
+				if err != nil {
+					t.Fatalf("owned personal model rejected: %v", err)
+				}
+				return
+			}
+			var rejected *modelcatalog.SelectionError
+			if !errors.As(err, &rejected) {
+				t.Fatalf("expected model rejection, got %v", err)
+			}
+		})
 	}
 }

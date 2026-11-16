@@ -298,7 +298,7 @@ func (h *RuntimeConfigHandler) siteNotice(ctx context.Context) SiteNotice {
 //
 // The response body is produced by Python and returned verbatim, so provider
 // probing, override rules, label disambiguation and per-user trimming all stay
-// exactly as before. Go only decides whether to call Python.
+// exactly as before. Go appends the authenticated user’s personal models after the cache lookup.
 func (h *RuntimeConfigHandler) ModelsHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth.ApplyCORS(w, r)
@@ -321,10 +321,52 @@ func (h *RuntimeConfigHandler) ModelsHandler() http.Handler {
 			writeJSONError(w, http.StatusBadGateway, "模型配置暂不可用，请稍后重试")
 			return
 		}
+		if scope.UserID != "" && h.prefs != nil {
+			personal, personalErr := h.prefs.PersonalModels(r.Context(), scope.UserID)
+			if personalErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "个人模型暂不可用，请稍后重试")
+				return
+			}
+			if len(personal) > 0 {
+				payload, err = appendPersonalModels(payload, personal)
+				if err != nil {
+					writeJSONError(w, http.StatusBadGateway, "模型配置暂不可用，请稍后重试")
+					return
+				}
+			}
+		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(payload))
 	})
+}
+
+func appendPersonalModels(payload string, personal []userprefs.PersonalModel) (string, error) {
+	var config map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(payload), &config); err != nil {
+		return "", err
+	}
+	var models []json.RawMessage
+	if err := json.Unmarshal(config["models"], &models); err != nil {
+		return "", err
+	}
+	for _, model := range personal {
+		entry, err := json.Marshal(map[string]any{
+			"id": model.ID, "label": model.Model + "（个人）",
+			"inputModalities": []string{"text"}, "supportsImage": false, "thinkingAvailable": false,
+		})
+		if err != nil {
+			return "", err
+		}
+		models = append(models, entry)
+	}
+	encoded, err := json.Marshal(models)
+	if err != nil {
+		return "", err
+	}
+	config["models"] = encoded
+	encoded, err = json.Marshal(config)
+	return string(encoded), err
 }
 
 // scope identifies the caller. Anonymous and authenticated callers get

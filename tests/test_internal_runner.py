@@ -1110,7 +1110,7 @@ def test_model_selection_resolves_only_new_credentials_off_event_loop(monkeypatc
         runtime_services=SimpleNamespace(config=SimpleNamespace(default_model="old-unavailable")),
     )
     lookup = internal_runner.RunLookup(session_id="s1", user_id="alice", input=internal_runner.ChatInput(model_override="new-model"))
-    monkeypatch.setattr(internal_runner, "_read_get_credential", lambda lookup, engine: {"llm_api_base": "http://new-model", "llm_api_key": "test-key"})
+    monkeypatch.setattr(internal_runner, "_read_get_credential", lambda lookup, engine, profile: {"llm_api_base": "http://new-model", "llm_api_key": "test-key"})
     result = asyncio.run(internal_runner.model_config(lookup, engine=engine))
     assert result["selection"] == result["provider"]["model"] == "new-model"
     assert result["provider"]["context_window"] == 4096

@@ -41,7 +41,8 @@ from blade_agent.host.llm.config import LLMProfile, get_ssl_verify
 from blade_agent.host.llm.errors import LLMError
 from blade_agent.host.llm.model_capabilities import get_model_vision_override_epoch
 from blade_agent.host.orchestrator.multimodal_policy import build_multimodal_policy
-from blade_agent.server.model_request import user_model_profile
+from blade_agent.server.model_request import resolve_user_model_profile, user_model_profile
+from blade_agent.server.personal_models import AUTH_MODE as PERSONAL_MODEL_AUTH_MODE
 from blade_agent.server import deps, service_auth
 from blade_agent.server import runner_validators
 from blade_agent.server.runner_dispatch import ChatInput
@@ -277,7 +278,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
     )
     config = manager.get_session_config(lookup.session_id)
     model = input.model_override or mode.model_override or config.model or runtime_services.config.default_model
-    profile = _runner_request_profile(engine.resolve_model_profile(model), lookup)
+    profile = resolve_user_model_profile(engine, model, lookup.user_id)
     effective_thinking = (input.thinking_override if input.thinking_override is not None
                           else config.enable_thinking)
     if effective_thinking is None:
@@ -369,6 +370,16 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
 def _runner_provider(profile: LLMProfile) -> dict[str, Any]:
     """Freeze one provider policy for root, child, plan and compaction requests."""
     supports_vision = _profile_supports_image_input_fast(profile)
+    if profile.model_auth_mode == PERSONAL_MODEL_AUTH_MODE:
+        return {
+            "model": profile.model,
+            "model_auth_mode": profile.model_auth_mode,
+            "request_timeout_seconds": profile.request_timeout_seconds,
+            "verify_tls": True,
+            "context_window": profile.context_window,
+            "supports_vision": False,
+            "supports_stream_usage": False,
+        }
     compat = _resolve_dialect_for(profile, supports_vision=supports_vision).compat
     try:
         decision = _reasoning_decision(profile, compat)
@@ -810,7 +821,7 @@ def _read_render_system_sections(lookup: SystemSectionsRequest, engine: Any) -> 
     return prompt.system_prompt
 
 
-def _read_get_credential(lookup: RunLookup, engine: Any) -> dict[str, Any]:
+def _read_get_credential(lookup: RunLookup, engine: Any, profile: LLMProfile | None = None) -> dict[str, Any]:
     _owned_session(engine, lookup)
     manager = engine.session_manager
     input = _resolve_run_input(engine, lookup)
@@ -821,7 +832,7 @@ def _read_get_credential(lookup: RunLookup, engine: Any) -> dict[str, Any]:
     runtime_services = engine.runtime_services
     model = (input.model_override
              or mode.model_override or config.model or runtime_services.config.default_model)
-    profile = _runner_request_profile(engine.resolve_model_profile(model), lookup)
+    profile = profile or resolve_user_model_profile(engine, model, lookup.user_id)
     plan_profile = runtime_services.config.plan_progress_profile
     if plan_profile is not None:
         plan_profile = _runner_request_profile(plan_profile, lookup)
@@ -1259,11 +1270,11 @@ async def model_config(
         input = lookup.input or ChatInput()
         config = engine.session_manager.get_session_config(lookup.session_id)
         selected = input.model_override or session.model or engine.runtime_services.config.default_model
-        profile = _runner_request_profile(engine.resolve_model_profile(selected), lookup)
+        profile = resolve_user_model_profile(engine, selected, lookup.user_id)
         thinking = input.thinking_override if input.thinking_override is not None else config.enable_thinking
         profile = profile.with_request(LLMRequestConfig(enable_thinking=thinking, reasoning_level=input.reasoning_level_override))
         effective = lookup.model_copy(update={"input": input.model_copy(update={"model_override": selected})})
-        return {"selection": selected, "provider": _runner_provider(profile), "credential": _read_get_credential(effective, engine)}
+        return {"selection": selected, "provider": _runner_provider(profile), "credential": _read_get_credential(effective, engine, profile)}
     return await asyncio.to_thread(resolve)
 
 

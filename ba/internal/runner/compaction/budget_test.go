@@ -44,9 +44,9 @@ func TestFitRequestUsesTargetBudgetAndPreservesSource(t *testing.T) {
 
 func TestFitRequestRejectsFixedInstructionsThatCannotFit(t *testing.T) {
 	model := &summaryModel{}
-	_, err := FitRequest(context.Background(), llm.Request{Messages: []any{map[string]any{"role": "system", "content": strings.Repeat("instructions", 2000)}}}, 1024, model)
-	if err == nil || model.calls != 0 {
-		t.Fatal("fixed budget overflow must be explicit without sending an invalid request")
+	_, err := FitRequest(context.Background(), llm.Request{ModelAuthMode: llm.PersonalModelAuthMode, Messages: []any{map[string]any{"role": "system", "content": strings.Repeat("instructions", 2000)}}}, 1024, model)
+	if guidance := llm.SafeProviderErrorMessage(err); !strings.Contains(guidance, "1024 tokens") || !strings.Contains(guidance, "我的模型") || model.calls != 0 {
+		t.Fatalf("expected actionable personal-model guidance without an upstream request, got %q (%d calls)", guidance, model.calls)
 	}
 }
 

@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from blade_agent.host.llm.config import get_ssl_verify
 from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.model_request import user_model_profile
+from blade_agent.server.model_request import resolve_user_model_profile
 
 router = APIRouter(prefix="/api/llm", tags=["llm"])
 
@@ -32,7 +32,7 @@ def resolve_profile(model: str, user_id: str):
         selected = deps.validate_model_selection(model, user_id)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    return user_model_profile(deps.get_engine().resolve_model_profile(selected), user_id)
+    return resolve_user_model_profile(deps.get_engine(), selected, user_id, proxy=True)
 
 
 @router.post("/chat/completions", response_model=ChatCompletion)
@@ -48,7 +48,12 @@ async def create_chat_completion(
     headers = {k: v for k, v in profile.extra_headers.items() if k.lower() != "authorization"}
     if profile.api_key:
         headers["Authorization"] = f"Bearer {profile.api_key}"
-    async with httpx.AsyncClient(verify=get_ssl_verify(), timeout=httpx.Timeout(profile.request_timeout_seconds, connect=10), follow_redirects=False) as transport:
+    internal = profile.model_auth_mode == "internal_proxy"
+    async with httpx.AsyncClient(
+        trust_env=not internal,
+        verify=True if internal else get_ssl_verify(),
+        timeout=httpx.Timeout(profile.request_timeout_seconds, connect=10), follow_redirects=False,
+    ) as transport:
         async with AsyncOpenAI(api_key=profile.api_key or "EMPTY", base_url=profile.api_base, http_client=transport, max_retries=0) as client:
             # Override the SDK placeholder too, so auth=none sends no credential.
             async def authenticate(request: httpx.Request) -> None:

@@ -855,6 +855,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         if profile.model_auth_mode == "none":
             request_hooks.insert(0, _strip_provider_auth_header)
         async with httpx.AsyncClient(
+            trust_env=profile.model_auth_mode != "internal_proxy",
             verify=get_ssl_verify(),
             timeout=httpx.Timeout(profile.request_timeout_seconds, connect=10),
             event_hooks={

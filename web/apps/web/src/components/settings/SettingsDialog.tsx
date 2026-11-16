@@ -29,6 +29,7 @@ import {
   TASK_NOTIFY_SYSTEM_PREF_KEY,
 } from "@/agent/sockets/task-notification"
 
+import { PersonalModelsPanel } from "./PersonalModelsPanel"
 import { ApiKeysPanel } from "./ApiKeysPanel"
 import { EnvBucketsPanel } from "./EnvBucketsPanel"
 import { RuntimePanel } from "./RuntimePanel"
@@ -65,6 +66,7 @@ export type SettingsTab =
   | "runtime"
   | "env-buckets"
   | "api-keys"
+  | "personal-models"
   | "advanced"
 
 const SETTINGS_TABS: ReadonlyArray<{ value: SettingsTab; label: string; icon: LucideIcon }> = [
@@ -73,6 +75,7 @@ const SETTINGS_TABS: ReadonlyArray<{ value: SettingsTab; label: string; icon: Lu
   { value: "profile", label: "我的资料", icon: UserRound },
   { value: "runtime", label: "设备与连接", icon: Monitor },
   { value: "env-buckets", label: "环境变量", icon: Variable },
+  { value: "personal-models", label: "我的模型", icon: Settings },
   { value: "api-keys", label: "API 密钥", icon: KeyRound },
   { value: "advanced", label: "关于", icon: Wrench },
 ]
@@ -356,6 +359,9 @@ export function SettingsDialog({
           </TabsContent>
           <TabsContent value="profile" className={TAB_CONTENT_CLASS}>
             {userId ? <UserProfileSettingsPanel key={userId} userId={userId} /> : null}
+          </TabsContent>
+          <TabsContent value="personal-models" className={TAB_CONTENT_CLASS}>
+            {userId ? <PersonalModelsPanel key={userId} userId={userId} /> : null}
           </TabsContent>
           <TabsContent value="api-keys" className={TAB_CONTENT_CLASS}>
             <ApiKeysPanel active />

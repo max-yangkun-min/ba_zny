@@ -54,7 +54,8 @@ func Review(ctx context.Context, files Files, model Model, spec serverapi.RunSpe
 		identity.SessionID, identity.UserID = spec.SessionID, spec.UserID
 	}
 	ctx = llm.WithCallIdentity(ctx, identity)
-	provider := spec.PlanProgressProvider
+	config := spec.PlanModel(credential)
+	provider, credential := config.Provider, config.Credential
 	if files == nil || model == nil || spec.Mode != "executing" || provider.Model == "" {
 		return nil, nil
 	}
@@ -77,6 +78,9 @@ func Review(ctx context.Context, files Files, model Model, spec serverapi.RunSpe
 	_, ok := document["steps"].([]any)
 	if !ok {
 		return nil, nil
+	}
+	if provider.ModelAuthMode == llm.PersonalModelAuthMode && (credential.LLMAPIBase == "" || credential.LLMAPIKey == "") {
+		return nil, errors.New("personal model credentials unavailable")
 	}
 	history := conversation
 	if len(history) > 40 {
@@ -110,16 +114,16 @@ func Review(ctx context.Context, files Files, model Model, spec serverapi.RunSpe
 	} else {
 		messages = append(messages, map[string]any{"role": "user", "content": "根据以上对话进展，判断 plan 中哪些 step 的状态发生了变化。"})
 	}
-	options := provider.MessageOptions(credential.PlanLLMAPIBase)
+	options := provider.MessageOptions(credential.LLMAPIBase)
 	options.SupportsVision = false
 	providerMessages, err := llm.NormalizeMessages(messages, options)
 	if err != nil {
 		return nil, err
 	}
 	response, err := model.Complete(ctx, provider.Request(llm.Request{
-		URL: credential.PlanLLMAPIBase, APIKey: credential.PlanLLMAPIKey,
+		URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,
 		Messages: providerMessages, Tools: []any{statusTool},
-		Headers: credential.PlanLLMHeaders, ExtraBody: credential.PlanLLMExtraBody}), nil)
+		Headers: credential.LLMHeaders, ExtraBody: credential.LLMExtraBody}), nil)
 	if err != nil || len(response.ToolCalls) == 0 {
 		return nil, nil
 	}

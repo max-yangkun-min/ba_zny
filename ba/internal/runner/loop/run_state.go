@@ -177,16 +177,7 @@ func (r *runState) compactionRequestBuilder(spec serverapi.RunSpec, credential s
 }
 
 func (r *runState) compactionConfig() (serverapi.RunSpec, serverapi.Credential, error) {
-	spec, credential := r.spec, r.credentials
-	if r.model != nil {
-		config, _, err := r.model.snapshot(r.workCtx)
-		if err != nil {
-			return spec, credential, err
-		}
-		spec.Model, spec.Provider, credential = config.Selection, config.Provider, config.Credential
-	}
-
-	return spec, credential, nil
+	return r.model.runConfig(r.workCtx, r.spec, r.credentials)
 }
 
 func (r *runState) drainInputs() (int, bool, error) {
