@@ -89,6 +89,41 @@ function ChatQuestionCard({ question, pending, onAnswer }: { question: { toolCal
   );
 }
 
+/** 每个用户自己的开关：这份工作台要不要交给自己的助手管理。 */
+function PaManagementControl({ id }: { id: string }) {
+  const queryClient = useQueryClient();
+  const state = useQuery({ queryKey: ['workbench', 'pa', id], queryFn: () => api.workbench.paManagement.query({ id }) });
+  const [error, setError] = useState('');
+  const refresh = () => { void queryClient.invalidateQueries({ queryKey: ['workbench', 'pa', id] }); };
+  const enable = useMutation({
+    mutationFn: () => api.workbench.enablePaManagement.mutate({ id }),
+    onSuccess: () => { setError(''); refresh(); },
+    onError: (reason: unknown) => setError(reason instanceof Error ? reason.message : '无法交给助手'),
+  });
+  const disable = useMutation({
+    mutationFn: () => api.workbench.disablePaManagement.mutate({ id }),
+    onSuccess: () => { setError(''); refresh(); },
+    onError: (reason: unknown) => setError(reason instanceof Error ? reason.message : '解除失败'),
+  });
+  const enabled = state.data?.enabled ?? false;
+  const busy = enable.isPending || disable.isPending;
+  return (
+    <div className="pa-manage">
+      <label title="勾选后把这份工作台接入你自己的助手，它会在那边记一条规则；取消时把规则删掉">
+        <input
+          type="checkbox"
+          checked={enabled}
+          disabled={busy}
+          onChange={event => { if (event.target.checked) enable.mutate(); else disable.mutate(); }}
+        />
+        由我的 PA 管理
+      </label>
+      {enabled ? <small>已交给你的助手</small> : null}
+      {error ? <small className="pa-manage-error">{error}</small> : null}
+    </div>
+  );
+}
+
 export function WorkbenchOverview({ id, name, memberId, onBack }: { id: string; name: string; memberId: string; onBack: () => void }) {
   const queryClient = useQueryClient();
   const workbench = useQuery({ queryKey: ['workbench', 'mine', id], queryFn: () => api.workbench.getMine.query({ id }) });
@@ -264,6 +299,7 @@ export function WorkbenchOverview({ id, name, memberId, onBack }: { id: string; 
       <main className="dmain runtime-main" style={model ? modSurfaceStyle(availableThemes.length ? modTheme : 'linear', modFont) : undefined}>
       {model ? (
         <div className="runtime-page-actions">
+          <PaManagementControl id={id} />
           {picker}
           <button className="rt-add" type="button" aria-label="手工新建任务" title="手工新建任务" onClick={() => { setCreateOpen(true); setActiveId(null); setError(''); }}>＋</button>
           <button className="rt-flow" type="button" aria-label="查看流程步骤" title="查看流程步骤" onClick={() => setFlowOpen(true)}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="6" rx="1" /><rect x="14" y="15" width="7" height="6" rx="1" /><path d="M6.5 9v3.5A2.5 2.5 0 0 0 9 15h5" /><path d="m12 12 2 3-2 3" /></svg></button>

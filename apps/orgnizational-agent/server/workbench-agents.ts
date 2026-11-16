@@ -5,6 +5,7 @@ import type { Config } from './config.js';
 import type { Store } from './store.js';
 import type { BlueprintRepo } from './blueprints.js';
 import type { RuntimeService, RuntimeItem } from './runtime.js';
+import { accepted } from './delivery.js';
 
 interface AgentRow {
   item_id: string;
@@ -123,8 +124,8 @@ export class WorkbenchAgents {
         '流程执行协议：每轮先读任务；判断当前阶段是否有本人/外部确认卡点。没有卡点就做完本阶段并调用 advance；有卡点就停下等待，不要替用户确认。只有已经是最后阶段且没有下一节点时，才调用 complete。',
       ].filter(Boolean).join('\n');
       this.turnStages.set(itemId, context.item.stageId);
-      const accepted = await session.send(prompt, { mode: 'executing' });
-      if (!accepted) throw new Error('任务消息没有提交成功');
+      const receipt = await session.send(prompt, { mode: 'executing' });
+      if (!accepted(receipt)) throw new Error('任务消息没有提交成功');
     } catch (error) {
       this.store.run("UPDATE workbench_task_agents SET status='error',error=?,updated_at=? WHERE item_id=?", error instanceof Error ? error.message : String(error), new Date().toISOString(), itemId);
       throw error;
@@ -154,10 +155,10 @@ export class WorkbenchAgents {
       throw new Error('原提问已取消，已请助手重新提问，请稍后刷新再回答');
     }
     this.turnStages.set(itemId, context.item.stageId);
-    const accepted = await session.send(formatAskUserAnswer({ questions: attention.questions }, answer), {
+    const receipt = await session.send(formatAskUserAnswer({ questions: attention.questions }, answer), {
       askUserAnswer: { tool_call_id: toolCallId, ...answer },
     });
-    if (!accepted) {
+    if (!accepted(receipt)) {
       this.runtime.clearAttention(itemId);
       await session.send('上一个确认问题已经取消或结束。请重新发起同样的确认问题，等待操作人在工作台回答，不要自行推进。', { mode: 'executing' }).catch(() => false);
       throw new Error('原提问已取消，已请助手重新提问，请稍后刷新再回答');
@@ -183,7 +184,7 @@ export class WorkbenchAgents {
     this.observe(itemId, session);
     const current = this.context(itemId);
     if (current) this.turnStages.set(itemId, current.item.stageId);
-    return session.send(content, { mode: 'executing' });
+    return accepted(await session.send(content, { mode: 'executing' }));
   }
 
   async externalConfirmed(workbenchId: string, pointId: string, itemId: string, payload: unknown): Promise<number> {

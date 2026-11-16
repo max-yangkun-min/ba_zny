@@ -47,6 +47,7 @@ export interface IntegrationMember { id: string; name: string; role: string }
 export interface WorkbenchIntegrationInfo {
   startUrl: string | null;
   membersUrl: string | null;
+  itemsUrl: string | null;
   members: IntegrationMember[];
   confirmations: ConfirmationWebhook[];
   hasToken: boolean;
@@ -126,6 +127,7 @@ export class WorkbenchIntegrations {
     return {
       startUrl: token ? `${base}/api/workbench/${encodeURIComponent(workbenchId)}/start/${encodeURIComponent(token)}` : null,
       membersUrl: token ? `${base}/api/workbench/${encodeURIComponent(workbenchId)}/members/${encodeURIComponent(token)}` : null,
+      itemsUrl: token ? `${base}/api/workbench/${encodeURIComponent(workbenchId)}/items/${encodeURIComponent(token)}` : null,
       members: this.members(workbenchId),
       confirmations: this.confirmationWebhooks(workbenchId),
       hasToken: Boolean(token),

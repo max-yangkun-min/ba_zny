@@ -14,6 +14,8 @@ export interface Config {
   /** 岗位蓝图等组织级数据的租户键；当前单组织部署先用默认值。 */
   organizationId?: string;
   organizationName?: string;
+  /** 用户自己的个人助手地址；用于把工作台接入写进 PA。 */
+  paUrl: string;
   dataDir: string;
 }
 
@@ -42,6 +44,7 @@ export function loadConfig(): Config {
     publicUrl: process.env.OA_PUBLIC_URL ?? 'http://127.0.0.1:5174',
     organizationId: process.env.OA_ORG_ID ?? 'default',
     organizationName: process.env.OA_ORG_NAME ?? '领铄智能',
+    paUrl: (process.env.OA_PA_URL ?? '').replace(/\/$/, ''),
     dataDir: process.env.OA_DATA_DIR ? resolve(root, process.env.OA_DATA_DIR) : join(root, 'data'),
   };
 }

@@ -15,6 +15,8 @@ import { OrgDirectory } from './org.js';
 import { SkillsDirectory } from './skills.js';
 import { backupData, backupDirFor, restoreIfMissing, scheduleBackup } from './backup.js';
 import { WorkbenchIntegrations } from './integrations.js';
+import { WorkbenchPaLinks } from './pa-links.js';
+import { OAuthPatProvider } from './oauth-pat.js';
 import { KnowledgeDirectory } from './knowledge.js';
 import { ConnectorsDirectory } from './connectors.js';
 import { PositionBlueprintRepo } from './position-blueprints.js';
@@ -36,6 +38,7 @@ export async function createApp(config = loadConfig()) {
   blueprints.init();
   backupData(store, config.dataDir, backupDir);
   const integrations = new WorkbenchIntegrations(store, config, blueprints);
+  const paLinks = new WorkbenchPaLinks(store, integrations, blueprints, config);
   const external = new ExternalConfirmations(store, config.publicUrl);
   const org = new OrgDirectory(store, config);
   const skills = new SkillsDirectory(store, config);
@@ -46,7 +49,7 @@ export async function createApp(config = loadConfig()) {
   const runtime = new RuntimeService(store, blueprints, config.baUrl);
   const agents = new WorkbenchAgents(store, config, blueprints, runtime);
   const workbenchChat = new WorkbenchChat(store, config, blueprints, runtime, (itemId, text) => agents.notify(itemId, text));
-  const teams = new TeamsDirectory(store, config);
+  const teams = new TeamsDirectory(config, new OAuthPatProvider(store, config));
   void agents.resumeActive().then(count => { if (count) console.log('[workbench] resumed task agents', count); }).catch(error => console.error('[workbench] resume agents failed', error));
   const patrolTimer = setInterval(() => {
     void agents.patrol().then(count => { if (count) console.log('[workbench] patrol nudged', count); }).catch(error => console.error('[workbench] patrol failed', error));
@@ -113,6 +116,23 @@ export async function createApp(config = loadConfig()) {
     return { members: integrations.members(id) };
   });
 
+  // 只读查看事项；和发起 Webhook 共用同一个 token，不另加权限层。
+  app.get('/api/workbench/:id/items/:token', async (request, reply) => {
+    const { id, token } = request.params as { id: string; token: string };
+    if (!integrations.verify(id, token)) return reply.code(401).send({ error: '工作台接口 Token 无效' });
+    try {
+      const { items } = runtime.list(id);
+      return { items: items.map(item => ({
+        id: item.id, title: item.title, issueKey: item.issueKey, status: item.status,
+        assigneeId: item.assigneeId ?? null, pending: item.pending.kind,
+        updatedAt: item.updatedAt, completedAt: item.completedAt ?? null,
+      })) };
+    } catch (error) {
+      return reply.code(404).send({ error: error instanceof Error ? error.message : '工作台不存在' });
+    }
+  });
+
+
   app.post('/api/workbench/:id/start/:token', async (request, reply) => {
     const { id, token } = request.params as { id: string; token: string };
     if (!integrations.verify(id, token)) return reply.code(401).send({ error: '工作台接口 Token 无效' });
@@ -177,7 +197,7 @@ export async function createApp(config = loadConfig()) {
   await app.register(fastifyTRPCPlugin, {
     prefix: '/api/trpc',
     trpcOptions: {
-      router: createRouter(store, blueprints, builder, external, org, skills, integrations, knowledge, connectors, positions, runtime, agents, workbenchChat, teams),
+      router: createRouter(store, blueprints, builder, external, org, skills, integrations, knowledge, connectors, positions, runtime, agents, workbenchChat, teams, paLinks),
       createContext: ({ req }: CreateFastifyContextOptions) => ({
         store,
         blueprints,
@@ -192,6 +212,7 @@ export async function createApp(config = loadConfig()) {
         agents,
         chat: workbenchChat,
         teams,
+        paLinks,
         memberId: store.authenticate(req.cookies.oa_session),
       }),
       onError: ({ error }: { error: { code: string; message: string } }) => {

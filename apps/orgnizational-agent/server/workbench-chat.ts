@@ -6,6 +6,7 @@ import type { Store } from './store.js';
 import type { BlueprintRepo } from './blueprints.js';
 import type { RuntimeService } from './runtime.js';
 import { approvalNotice } from './runtime.js';
+import { accepted } from './delivery.js';
 
 interface ChatRow {
   workbench_id: string;
@@ -47,8 +48,8 @@ export class WorkbenchChat {
   async send(workbenchId: string, memberId: string, content: string): Promise<{ ok: true }> {
     if (!this.blueprints.get(workbenchId)) throw new Error('工作台不存在');
     const session = await this.ensureSession(workbenchId, memberId);
-    const accepted = await session.send(content, { mode: 'executing' });
-    if (!accepted) throw new Error('助手消息没有提交成功');
+    const receipt = await session.send(content, { mode: 'executing' });
+    if (!accepted(receipt)) throw new Error('助手消息没有提交成功');
     return { ok: true };
   }
 
@@ -95,8 +96,8 @@ export class WorkbenchChat {
     const raw = typeof tool.result === 'string' ? tool.result : tool.result == null ? null : JSON.stringify(tool.result);
     const parsed = parseAskUserQuestion(raw) ?? parseAskUserQuestion(tool.arguments);
     if (!parsed) throw new Error('无法读取问题内容');
-    const accepted = await session.send(formatAskUserAnswer(parsed, answer), { askUserAnswer: { tool_call_id: toolCallId, ...answer } });
-    if (!accepted) throw new Error('回答没有提交成功');
+    const receipt = await session.send(formatAskUserAnswer(parsed, answer), { askUserAnswer: { tool_call_id: toolCallId, ...answer } });
+    if (!accepted(receipt)) throw new Error('回答没有提交成功');
     return { ok: true };
   }
 

@@ -53,6 +53,23 @@ export interface Rule {
   updatedAt: string;
 }
 
+/** 用户交给本助手管理的一个工作台；地址来自工作台勾选时那次请求。 */
+export interface WorkbenchLink {
+  workbenchId: string;
+  name: string;
+  hookUrl: string;
+  itemsUrl: string;
+  viewUrl: string;
+  ruleId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+interface WorkbenchLinkRow {
+  owner: string; workbench_id: string; name: string; hook_url: string;
+  items_url: string; view_url: string; rule_id: string | null;
+  created_at: string; updated_at: string;
+}
+
 export interface ChannelEventView {
   id: number;
   eventUid: string;
@@ -265,6 +282,13 @@ export class Store {
         id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), text TEXT NOT NULL,
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS rule_owner ON rules(owner, created_at);
+      -- 交给本助手管理的工作台。由用户在组织智能体的工作台页面勾选后写入，
+      -- 地址来自那次请求本身；rule_id 指向这里为它维护的那条规则。
+      CREATE TABLE IF NOT EXISTS workbench_links(
+        owner TEXT NOT NULL REFERENCES users(id), workbench_id TEXT NOT NULL, name TEXT NOT NULL,
+        hook_url TEXT NOT NULL, items_url TEXT NOT NULL, view_url TEXT NOT NULL,
+        rule_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        PRIMARY KEY(owner, workbench_id));
       -- Retired workspace metadata must not keep foreign keys to active conversations.
       DROP TABLE IF EXISTS workspace_bindings;
     `);
@@ -373,6 +397,11 @@ export class Store {
   decrypt(value: string) {
     const data = Buffer.from(value, 'base64'); const decipher = createDecipheriv('aes-256-gcm', this.key, data.subarray(0, 12));
     decipher.setAuthTag(data.subarray(-16)); return Buffer.concat([decipher.update(data.subarray(12, -16)), decipher.final()]).toString('utf8');
+  }
+  /** 只有 BA 身份、还没在 PA 登录过的用户；登录后 saveUser 会覆盖这份占位资料。 */
+  ensureUser(profile: Profile) {
+    this.run('INSERT INTO users(id,profile,token) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING',
+      profile.id, JSON.stringify(profile), this.encrypt(''));
   }
   saveUser(profile: Profile, token: string) {
     this.run('INSERT INTO users VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET profile=excluded.profile,token=excluded.token', profile.id, JSON.stringify(profile), this.encrypt(token));
@@ -844,6 +873,33 @@ export class Store {
       'SELECT id,owner FROM push_tokens WHERE token_hash=? AND enabled=1', hash(token));
   }
   touchPushToken(tokenId: string) { this.run('UPDATE push_tokens SET last_used_at=? WHERE id=?', now(), tokenId); }
+
+  workbenchLinks(owner: string): WorkbenchLink[] {
+    return this.all<WorkbenchLinkRow>('SELECT * FROM workbench_links WHERE owner=? ORDER BY updated_at DESC', owner)
+      .map(row => ({
+        workbenchId: row.workbench_id, name: row.name, hookUrl: row.hook_url,
+        itemsUrl: row.items_url, viewUrl: row.view_url,
+        ruleId: row.rule_id, createdAt: row.created_at, updatedAt: row.updated_at,
+      }));
+  }
+  workbenchLink(owner: string, workbenchId: string): WorkbenchLink | undefined {
+    return this.workbenchLinks(owner).find(item => item.workbenchId === workbenchId);
+  }
+  saveWorkbenchLink(owner: string, link: Omit<WorkbenchLink, 'ruleId' | 'createdAt' | 'updatedAt'>, ruleId: string): WorkbenchLink {
+    const at = now();
+    this.run(`INSERT INTO workbench_links(owner,workbench_id,name,hook_url,items_url,view_url,rule_id,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(owner,workbench_id) DO UPDATE SET name=excluded.name, hook_url=excluded.hook_url,
+        items_url=excluded.items_url, view_url=excluded.view_url, rule_id=excluded.rule_id, updated_at=excluded.updated_at`,
+      owner, link.workbenchId, link.name, link.hookUrl, link.itemsUrl, link.viewUrl, ruleId, at, at);
+    return this.workbenchLink(owner, link.workbenchId)!;
+  }
+  deleteWorkbenchLink(owner: string, workbenchId: string): WorkbenchLink | undefined {
+    const link = this.workbenchLink(owner, workbenchId);
+    if (!link) return undefined;
+    this.run('DELETE FROM workbench_links WHERE owner=? AND workbench_id=?', owner, workbenchId);
+    return link;
+  }
 
   addRule(owner: string, text: string, source?: string): Rule {
     const rule: Rule = { id: id(), owner, text: text.trim(), source: source ?? null, createdAt: now(), updatedAt: now() };

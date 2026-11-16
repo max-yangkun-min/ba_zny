@@ -15,6 +15,7 @@ import { approvalNotice } from './runtime.js';
 import type { WorkbenchAgents } from './workbench-agents.js';
 import type { WorkbenchChat } from './workbench-chat.js';
 import type { TeamsDirectory } from './teams.js';
+import type { WorkbenchPaLinks } from './pa-links.js';
 import type { Blueprint } from '../shared/blueprint.js';
 
 export interface Context {
@@ -32,6 +33,7 @@ export interface Context {
   agents: WorkbenchAgents;
   chat: WorkbenchChat;
   teams: TeamsDirectory;
+  paLinks: WorkbenchPaLinks;
   memberId?: string;
 }
 
@@ -97,7 +99,7 @@ const positionInput = z.object({
   memberTags: z.array(z.object({ memberId: z.string().min(1), tags: z.array(z.string().trim().min(1).max(40)).max(20) })).max(500).default([]),
 });
 
-export function createRouter(store: Store, blueprints: BlueprintRepo, builder: BuilderService, external: ExternalConfirmations, org: OrgDirectory, skills: SkillsDirectory, integrations: WorkbenchIntegrations, knowledge: KnowledgeDirectory, connectors: ConnectorsDirectory, positions: PositionBlueprintRepo, runtime: RuntimeService, agents: WorkbenchAgents, chat: WorkbenchChat, teams: TeamsDirectory) {
+export function createRouter(store: Store, blueprints: BlueprintRepo, builder: BuilderService, external: ExternalConfirmations, org: OrgDirectory, skills: SkillsDirectory, integrations: WorkbenchIntegrations, knowledge: KnowledgeDirectory, connectors: ConnectorsDirectory, positions: PositionBlueprintRepo, runtime: RuntimeService, agents: WorkbenchAgents, chat: WorkbenchChat, teams: TeamsDirectory, paLinks: WorkbenchPaLinks) {
   return t.router({
     me: t.procedure.query(({ ctx }) => (ctx.memberId ? store.member(ctx.memberId) ?? null : null)),
     member: authed.query(({ ctx }) => store.member(ctx.memberId!)),
@@ -250,6 +252,18 @@ export function createRouter(store: Store, blueprints: BlueprintRepo, builder: B
       integrationRuns: authed.input(z.object({ id: z.string().min(1) })).query(({ ctx, input }) => { assertCanEdit(ctx, input.id); return integrations.runs(input.id); }),
       rotateToken: authed.input(z.object({ id: z.string().min(1) })).mutation(({ ctx, input }) => { assertCanEdit(ctx, input.id); return integrations.rotate(input.id); }),
       rotateConfirmation: authed.input(z.object({ id: z.string().min(1), pointId: z.string().min(1) })).mutation(({ ctx, input }) => { assertCanEdit(ctx, input.id); return integrations.rotateConfirmation(input.id, input.pointId); }),
+      paManagement: authed.input(z.object({ id: z.string().min(1) })).query(({ ctx, input }) => {
+        assertCanView(ctx, input.id);
+        return paLinks.status(ctx.memberId, input.id);
+      }),
+      enablePaManagement: authed.input(z.object({ id: z.string().min(1) })).mutation(async ({ ctx, input }) => {
+        assertCanView(ctx, input.id);
+        return await paLinks.enable(ctx.memberId, input.id);
+      }),
+      disablePaManagement: authed.input(z.object({ id: z.string().min(1) })).mutation(async ({ ctx, input }) => {
+        assertCanView(ctx, input.id);
+        return await paLinks.disable(ctx.memberId, input.id);
+      }),
       setSkillLevel: authed.input(z.object({ id: z.string().min(1), skillId: z.string().min(1), level: z.literal('workbench') })).mutation(({ ctx, input }) => { assertCanEdit(ctx, input.id); return blueprints.setSkillLevel(input.id, input.skillId, input.level); }),
       setTrigger: authed.input(z.object({ id: z.string().min(1), stageId: z.string().min(1) })).mutation(({ ctx, input }) => {
         const blueprint = assertCanEdit(ctx, input.id);

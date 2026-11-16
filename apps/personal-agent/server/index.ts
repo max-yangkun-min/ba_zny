@@ -16,6 +16,8 @@ import { registerDesktop } from './desktop.js';
 import { mimeFor } from './tools.js';
 import { registerFilePreviews } from './file-previews.js';
 import { registerPush } from './push.js';
+import { registerWorkbenchLinks } from './workbench-links-api.js';
+import { BaIdentity } from './ba-identity.js';
 import { registerBrowser } from './browser.js';
 import { registerAndroid } from './android.js';
 import { registerToolMedia } from './tool-media.js';
@@ -36,7 +38,8 @@ export async function createApp(config = loadConfig()) {
       const expected = request.headers['x-pa-account'] ?? (request.query as { account?:string })?.account;
       if (owner && expected && expected !== owner) return reply.code(409).send({error:'账号已切换，请刷新后重试'});
     }
-    const serverToServer = request.url.startsWith('/api/push/');
+    // 这两个入口由外部系统带 Bearer 调用，没有浏览器 Origin：推送地址和工作台接入。
+    const serverToServer = request.url.startsWith('/api/push/') || request.url.startsWith('/api/workbench-links');
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method) && !serverToServer && request.headers.origin !== config.publicUrl) return reply.code(403).send({ error: '请求来源不匹配' });
   });
   await registerBrowser(app, engine, config);
@@ -45,6 +48,7 @@ export async function createApp(config = loadConfig()) {
   registerModPreviews(app, engine);
   registerDesktop(app, config, engine);
   registerPush(app, engine);
+  registerWorkbenchLinks(app, engine, new BaIdentity(config));
   registerAndroid(app, config, store);
   registerFilePreviews(app, store);
   registerToolMedia(app, engine);

@@ -10,6 +10,7 @@ import type { WorkbenchIntegrations } from './integrations.js';
 import type { SkillsDirectory } from './skills.js';
 import type { KnowledgeDirectory } from './knowledge.js';
 import type { ConnectorsDirectory } from './connectors.js';
+import { accepted } from './delivery.js';
 
 const SOURCE_ID = 'organizational-builder';
 
@@ -120,10 +121,10 @@ export class BuilderService {
     const raw = typeof tool.result === 'string' ? tool.result : tool.result == null ? null : JSON.stringify(tool.result);
     const parsed = parseAskUserQuestion(raw) ?? parseAskUserQuestion(tool.arguments);
     if (!parsed) throw new Error('无法读取问题内容');
-    const accepted = await runtime.session.send(formatAskUserAnswer(parsed, answer), {
+    const receipt = await runtime.session.send(formatAskUserAnswer(parsed, answer), {
       askUserAnswer: { tool_call_id: toolCallId, ...answer },
     });
-    if (!accepted) throw new Error('回答没有提交成功，请重试');
+    if (!accepted(receipt)) throw new Error('回答没有提交成功，请重试');
     await this.snapshot(workbenchId, runtime);
     return { ok: true };
   }
@@ -150,8 +151,8 @@ export class BuilderService {
   async send(workbenchId: string, memberId: string, content: string) {
     const runtime = await this.ensure(workbenchId, memberId);
     if (this.running(runtime.session)) throw new Error('助手还在回复，稍等一下再发。');
-    const sent = await runtime.session.send(content);
-    if (!sent) throw new Error('消息没有发出去，请重试。');
+    const receipt = await runtime.session.send(content);
+    if (!accepted(receipt)) throw new Error('消息没有发出去，请重试。');
     await this.snapshot(workbenchId, runtime);
     return { ok: true };
   }

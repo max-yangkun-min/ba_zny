@@ -1281,6 +1281,12 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .runtime-page-actions { position: absolute; top: 20px; right: 30px; z-index: 60; display: flex; align-items: center; gap: 6px; }
 .runtime-page-actions .mod-picker-trigger, .runtime-page-actions .rt-add, .runtime-page-actions .rt-flow { background: var(--mod-surface, #fff); }
 .runtime-page-actions .mod-picker-pop { top: calc(100% + 7px); }
+.pa-manage { display: flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 7px; background: var(--mod-surface, #fff); border: 1px solid var(--mod-border, #e5e7eb); color: var(--mod-muted, #6b7280); font-size: 11px; white-space: nowrap; max-width: 420px; }
+.pa-manage label { display: flex; align-items: center; gap: 5px; cursor: pointer; flex: none; }
+.pa-manage input { width: 13px; height: 13px; accent-color: #2563eb; }
+.pa-manage small { color: var(--mod-muted, #6b7280); }
+.pa-manage a { color: #2563eb; text-decoration: none; }
+.pa-manage .pa-manage-error { color: #dc2626; }
 .mod-page-hd { display: flex; align-items: flex-end; justify-content: space-between; gap: 22px; padding: 18px 20px 15px; padding-right: 150px; border-bottom: 1px solid var(--mod-border); background: var(--mod-surface); }
 .mod-page-title { min-width: 0; }
 .mod-page-title h1 { margin: 3px 0; color: var(--mod-text); line-height: 1.15; letter-spacing: -.025em; }

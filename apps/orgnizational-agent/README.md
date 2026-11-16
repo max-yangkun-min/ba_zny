@@ -16,7 +16,7 @@ ORGA 独立发布，tag 使用 `orga-YYMM.M.N[-beta.N/-rc.N]`，首个版本为 
 cd apps/orgnizational-agent
 pnpm install
 pnpm dev          # 页面 5174，API 3102；默认连本地 agent.ba.test
-pnpm dev:preview  # 页面 5174，API 3102；连 https://agent.preview.bladeai.com.cn，数据放 /tmp/oa-preview-data
+pnpm dev:preview  # 页面 5174，API 3102；连 https://agent.preview.bladeai.com.cn，数据同样放 <app>/data
 pnpm start:preview # 只跑 3102，构建后直接提供页面；同样连 preview BA
 ./start.sh         # 默认 preview，3102；./start.sh local 切本地 BA
 # 可复制 .env.example 为 .env.local 配置 BA、端口和数据目录
@@ -65,10 +65,12 @@ curl -i http://agent.ba.test/api/version
 | `OA_BA_URL` | `http://agent.ba.test` | BA 网关：token 交换、getMe、后续会话 |
 | `OA_PUBLIC_URL` | `http://127.0.0.1:5174` | 浏览器访问地址，OAuth 的 `client_origin` 必须与它一致 |
 | `OA_DATA_DIR` | `<app>/data` | SQLite 与加密 key，**不进 git**；相对路径按项目根目录解析，不受启动 cwd 影响 |
+| `OA_PA_URL` | 空（`./start.sh` 的 preview 模式默认 preview PA） | 用户自己的个人助手地址；工作台勾选后把接入写进去 |
 | `OA_ALLOWED_ORIGINS` | 空 | 额外的登录来源，逗号分隔；默认允许 `OA_PUBLIC_URL`，开发时自动兼容 `localhost` / `127.0.0.1` 同端口 |
 
 ## 用户与发布
 
+- 团队页（工坊「我的团队」）走 blade-oauth 的团队接口。OA 登录拿到的是 BA 封装的凭据，OAuth 不认，所以首次打开时经 BA `GET/POST /api/user/api-keys/` 取一把 `sk-blade-v3-` PAT，加密存进 `members.oauth_token` 复用；OAuth 拒绝时自动换一把再试。这把凭据和 BA 登录凭据同等级，只留服务端，不下发浏览器。
 - 组织人员来自 BA `GET /api/agent-board/assignable-users`（内部是 `OrgClient.my_members`），只返回同组织的人；服务端缓存到 `org_people`，5 分钟过期，可手动刷新。
 - 管理员/创建者在工坊里按当前工作台编辑技能、规则、连接器、知识库和成员；技能来自 BA 全量技能库，系统连接来自 BA `/api/connectors`，知识库来自 BA `/api/registry/kb`。
 - 新建工作台时**创建人默认加入并成为负责人，且不能移出自己**；发布弹窗默认勾选创建人，其他同组织成员按需选择。确认后写入 `workbench_members`，普通成员登录后先看到「我的工作台」列表，进入具体工作台才是 Desk。
@@ -79,6 +81,7 @@ curl -i http://agent.ba.test/api/version
 - 发起工作：`POST {OA_PUBLIC_URL}/api/workbench/<id>/start/<token>`，JSON 作为输入；可传 `assigneeId` 指定负责人，不传则从此工作台成员中随机分配。成员 ID 列表可通过同 token 的 `GET /api/workbench/<id>/members/<token>` 获取；token 在「系统连接 → 对外接口」里生成/刷新，旧 URL 立即失效。
 - 外部确认 Webhook：`POST {OA_PUBLIC_URL}/api/workbench/<id>/confirm/<token>`；token 在事项抽屉生成，页面链接是 `/external/confirm/<token>`。
 - 创建工作台时自动生成一套接口 token；Webhook URL/token 只在登录后的系统连接界面展示和刷新，不暴露给 AI。
+- 交给自己的助手：工作台页面右上角勾选「由我的 PA 管理」后，OA 直接带当前登录的 BA 凭据调 `OA_PA_URL` 的 `POST /api/workbench-links`，对方核验身份后写入一条规则并返回 `ruleId`，OA 按人保存这个 id；取消勾选调用 `DELETE /api/workbench-links/<workbenchId>` 删除规则。开关按人保存，不影响同一个工作台的其他人；OA 只负责接入和撤销，不替助手发起任务。
 
 ## 删除工作台
 

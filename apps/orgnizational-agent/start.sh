@@ -15,7 +15,9 @@ case "$MODE" in
   preview)
     export OA_BA_URL="${OA_BA_URL:-https://agent.preview.bladeai.com.cn}"
     export OA_PUBLIC_URL="${OA_PUBLIC_URL:-http://localhost:${OA_PORT:-3102}}"
-    export OA_DATA_DIR="${OA_DATA_DIR:-/tmp/oa-preview-data}"
+    export OA_PA_URL="${OA_PA_URL:-https://pa.preview.bladeai.com.cn}"
+    # 不覆盖 OA_DATA_DIR：默认落在 <app>/data，备份落 <app>/.data-backups。
+    # 放在 /tmp 会被系统的 tmp_cleaner 清掉（超过 3 天），且备份就在数据目录旁边，一起没。
     ;;
   local)
     export OA_BA_URL="${OA_BA_URL:-http://agent.ba.test}"

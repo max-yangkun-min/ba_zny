@@ -1,6 +1,6 @@
 import { BladeApiError, BladeClient } from '@blade-hq/agent-client';
 import type { Config } from './config.js';
-import type { Store } from './store.js';
+import type { OAuthPatProvider } from './oauth-pat.js';
 
 export interface TeamSummary {
   id: string;
@@ -42,12 +42,14 @@ interface RawMember {
   joined_at?: string;
 }
 
-/** blade-oauth 的团队接口；使用当前用户的 BA PAT 调用，不保存任何别人的凭据。 */
+/** blade-oauth 的团队接口；凭据是单独取得的 OAuth PAT，不保存别人的任何令牌。 */
 export class TeamsDirectory {
-  constructor(private readonly store: Store, private readonly config: Config) {}
+  constructor(
+    private readonly config: Config,
+    private readonly pats: OAuthPatProvider,
+  ) {}
 
-  private client(memberId: string) {
-    const token = this.store.token(memberId);
+  private client(token: string) {
     if (!token) throw new Error('登录已过期，请重新登录');
     return new BladeClient({ baseUrl: this.config.oauthUrl.replace(/\/$/, ''), token, tokenStorage: 'memory' });
   }
@@ -109,16 +111,28 @@ export class TeamsDirectory {
 
   private async call<T>(memberId: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
     try {
-      return await this.client(memberId).json<T>(method, path, body);
+      return await this.send<T>(await this.pats.token(memberId), method, path, body);
     } catch (error) {
-      if (error instanceof BladeApiError) {
-        if (error.status === 401) throw new Error('登录已过期，请重新登录');
-        if (error.status === 403) throw new Error('你不是这个团队的管理员');
-        if (error.status === 404) throw new Error('团队不存在或已经删除');
-        throw new Error(`团队服务暂时不可用（${error.status}）`);
+      // OAuth 拒绝这把 OAuth PAT 时换一把再试一次；缓存可能已经过期或被撤销。
+      if (!(error instanceof BladeApiError) || error.status !== 401) throw this.mapError(error);
+      try {
+        return await this.send<T>(await this.pats.token(memberId, true), method, path, body);
+      } catch (retryError) {
+        throw this.mapError(retryError);
       }
-      throw error;
     }
+  }
+
+  private async send<T>(token: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
+    return await this.client(token).json<T>(method, path, body);
+  }
+
+  private mapError(error: unknown): unknown {
+    if (!(error instanceof BladeApiError)) return error;
+    if (error.status === 401) return new Error('团队服务暂时不可用：登录凭据没有被接受，请稍后重试');
+    if (error.status === 403) return new Error('你不是这个团队的管理员');
+    if (error.status === 404) return new Error('团队不存在或已经删除');
+    return new Error(`团队服务暂时不可用（${error.status}）`);
   }
 
   private team(raw: RawTeam): TeamSummary {

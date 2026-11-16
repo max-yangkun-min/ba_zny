@@ -71,6 +71,12 @@ export class Store {
         created_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS builder_message_workbench ON builder_messages(workbench_id, id);
     `);
+    // 团队接口要的是 blade-oauth 的 PAT，BA 的凭据它不认。这一列单独存那把
+    // OAuth PAT（加密），为空表示还没取到；登录和 BA 凭据仍各管各的。
+    const memberColumns = this.db.prepare('PRAGMA table_info(members)').all() as unknown as { name: string }[];
+    if (!memberColumns.some(column => column.name === 'oauth_token')) {
+      this.db.exec('ALTER TABLE members ADD COLUMN oauth_token TEXT');
+    }
   }
 
   private statement(sql: string) {
@@ -140,6 +146,17 @@ export class Store {
     const row = this.statement('SELECT token FROM members WHERE id=?').get(id) as { token: string } | undefined;
     if (!row) throw new Error('成员不存在');
     return this.decrypt(row.token);
+  }
+
+  /** blade-oauth 的 PAT；团队接口用它，和 BA 的凭据分开存。 */
+  oauthToken(id: string): string {
+    const row = this.statement('SELECT oauth_token FROM members WHERE id=?').get(id) as { oauth_token: string | null } | undefined;
+    if (!row) throw new Error('成员不存在');
+    return row.oauth_token ? this.decrypt(row.oauth_token) : '';
+  }
+
+  setOauthToken(id: string, token: string): void {
+    this.statement('UPDATE members SET oauth_token=? WHERE id=?').run(token ? this.encrypt(token) : null, id);
   }
 
   /** 浏览器只拿这个随机 cookie，库里存哈希。 */
