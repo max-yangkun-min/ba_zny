@@ -41,6 +41,10 @@ async def test_pa_model_admission_real_path(tmp_path, replay_public_binary):  # 
     await run_pa_path(tmp_path, replay_public_binary, 'pa-model-admission-real-path.ts', latency=True)
 
 
+async def test_pa_model_recovery_real_path(tmp_path, replay_public_binary):  # noqa: F811
+    await run_pa_path(tmp_path, replay_public_binary, 'pa-model-recovery-real-path.ts', latency=True)
+
+
 async def test_pa_schedules_real_path(tmp_path, replay_public_binary):  # noqa: F811
     await run_pa_path(tmp_path, replay_public_binary, 'pa-schedules-real-path.ts')
 

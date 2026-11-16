@@ -140,7 +140,7 @@ func (c *chatRuntime) resumeModelFailure(ctx context.Context, sid, uid, model st
 	}
 	input.ModelOverride, input.StartReason = model, "model-recovery"
 	_, err = c.queue.SubmitRun(ctx, runner.RunRequest{SessionID: sid, UserID: uid, RunID: rid, Kind: "start", ExpectedAdmissionLogSeq: &seq,
-		Input: input, RuntimeEnv: runtimeEnv})
+		Input: input, RuntimeEnv: runtimeEnv, ModelRecoveryFrom: oldID})
 	return err
 }
 

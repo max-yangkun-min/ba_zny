@@ -2,7 +2,7 @@ import { backfillScheduleRuns } from './schedule-run-migration.js';
 import { isMemoryTool } from './memory.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import type { Store, ConversationRow } from './store.js';
+import type { Store, ConversationRow, CommandRow } from './store.js';
 import type { WorkActivity, WorkStep, WorkToolDetail, TaskStatus } from '../shared/types.js';
 import { redactPushUrls } from './tool-results.js';
 
@@ -14,12 +14,15 @@ export function workerOutcome(run: { status: string; result: string }): { status
   const error = submitted.err_msg || (run.status === 'failed' ? submitted.runtime_error || '任务执行失败' : run.status === 'completed' && (typeof submitted.result !== 'string' || typeof submitted.err_msg !== 'string') ? '任务未通过 submit_result 提交结果' : '');
   return { status: run.status === 'completed' && !error ? 'succeeded' : run.status === 'interrupted' ? 'stopped' : 'failed', error };
 }
-export interface LedgerEntry { id?: string; kind: string; input_run_id?: string; input_request_id?: string; client_request_id?: string; run_id?: string; timestamp?: string; status?: string; output?: string; error?: string; structured_result?: { result?: string; err_msg?: string }; result?: unknown; data?: { status?: string; output?: string }; message?: { role?: string; content?: unknown; tool_calls?: { id: string; function?: { name?: string; arguments?: string } }[]; tool_call_id?: string; _error?: boolean } }
+export interface LedgerEntry { id?: string; kind: string; input_run_id?: string; input_request_id?: string; client_request_id?: string; run_id?: string; model_recovery_from?: string; timestamp?: string; status?: string; output?: string; error?: string; structured_result?: { result?: string; err_msg?: string }; result?: unknown; data?: { status?: string; output?: string }; message?: { role?: string; content?: unknown; tool_calls?: { id: string; function?: { name?: string; arguments?: string } }[]; tool_call_id?: string; _error?: boolean } }
 const active = new Set(['pending', 'running', 'waiting']);
 
 /** Associations are written with the command, never inferred from titles or the latest session. */
 export class Ledger {
   readonly source = new AsyncLocalStorage<Source>();
+  private transaction<T>(action: () => T): T {
+    return this.store.inTransaction ? action() : this.store.transaction(action);
+  }
   constructor(private store: Store) {
     store.db.exec(`CREATE TABLE IF NOT EXISTS activity_threads(id TEXT PRIMARY KEY,owner TEXT NOT NULL,title TEXT NOT NULL,source TEXT NOT NULL,created_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS activity_thread_owner ON activity_threads(owner,created_at DESC);
@@ -77,7 +80,7 @@ export class Ledger {
     const current = this.run(commandId);
     if (current && current.execution_id === executionId && current.status !== 'pending' &&
       !this.store.get("SELECT command_id FROM activity_runs WHERE conversation_id=? AND execution_id=? AND status IN ('pending','running','waiting_for_input') AND rowid<(SELECT rowid FROM activity_runs WHERE command_id=?) LIMIT 1", current.conversation_id, executionId, commandId)) return;
-    this.store.transaction(() => {
+    this.transaction(() => {
       if (!current?.execution_id) this.store.run("UPDATE commands SET error=NULL WHERE id=? AND status='sent' AND error IS NOT NULL", commandId);
       this.store.run("UPDATE activity_runs SET execution_id=?,status=CASE WHEN status='pending' THEN 'running' ELSE status END WHERE command_id=?", executionId, commandId);
       const run = this.run(commandId);
@@ -96,6 +99,59 @@ export class Ledger {
     if (!row) throw new Error('原生回答没有对应活动');
     this.store.run('UPDATE activity_runs SET execution_id=? WHERE command_id=?', executionId, row.id);
     return this.bind(conversationId, executionId);
+  }
+  /** Recovery commands retain a flat link to the actual input, within its owner/session. */
+  inputCommand(owner: string, conversationId: string, commandId: string | undefined) {
+    const command = commandId ? this.store.get<CommandRow>('SELECT * FROM commands WHERE owner=? AND conversation_id=? AND id=?', owner, conversationId, commandId) : undefined;
+    const original = command?.kind === 'instruction' ? JSON.parse(command.payload).modelRecoveryFrom : undefined;
+    return typeof original === 'string'
+      ? this.store.get<CommandRow>('SELECT * FROM commands WHERE owner=? AND conversation_id=? AND id=?', owner, conversationId, original) : command;
+  }
+  /** Only BA's persisted recovery edge can create a continuation, never recency. */
+  bindModelRecovery(conversationId: string, executionId: string, entries: LedgerEntry[]): Source {
+    return this.transaction(() => {
+      const chain: string[] = [];
+      let current = executionId;
+      let previous: Run | undefined;
+      while (true) {
+        const input = entries.findLast(e => e.kind === 'message' && e.message?.role === 'user' && e.input_run_id === current && e.client_request_id);
+        previous = input
+          ? this.store.get<Run>('SELECT * FROM activity_runs WHERE conversation_id=? AND request_id=? AND (execution_id IS NULL OR execution_id=?)', conversationId, input.client_request_id!, current)
+          : this.store.get<Run>('SELECT * FROM activity_runs WHERE conversation_id=? AND execution_id=? ORDER BY rowid DESC LIMIT 1', conversationId, current);
+        if (previous) {
+          this.consume(previous.command_id, current);
+          break;
+        }
+        if (chain.includes(current)) throw new Error('模型恢复来源存在循环');
+        const start = entries.find(e => e.kind === 'run_start' && e.run_id === current);
+        if (!start?.model_recovery_from) throw new Error('工具执行来源没有对应活动');
+        chain.push(current);
+        current = start.model_recovery_from;
+      }
+      // Settle the exact failed predecessor even if its PA observer missed chatEnd.
+      // A steer can put several inputs in one physical run; the last consumed
+      // request owns the continuation, not the original request or latest activity.
+      for (const next of chain.reverse()) {
+        const end = entries.findLast(e => e.kind === 'run_end' && e.run_id === current);
+        if (end?.status !== 'failed') throw new Error('模型恢复的原执行尚未失败');
+        this.finish(previous.command_id, current, entries);
+        const conversation = this.store.conversation(conversationId)!;
+        const command = this.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', previous.command_id)!;
+        const payload = JSON.parse(command.payload);
+        const source: Source = { activityId: previous.activity_id, commandId: previous.command_id };
+        const commandId: string = this.source.run(source, () => this.store.command(conversation.owner, conversationId, 'instruction', {
+          activityId: previous!.activity_id, modelRecoveryFrom: payload.modelRecoveryFrom ?? previous!.command_id,
+          resumedFrom: payload.resumedFrom ?? previous!.command_id,
+          taskGeneration: payload.taskGeneration, contextAttachments: payload.contextAttachments,
+        }));
+        // This records already-started work. It must never enter the input outbox.
+        this.store.run("UPDATE commands SET status='sent' WHERE id=?", commandId);
+        this.consume(commandId, next);
+        previous = this.run(commandId)!;
+        current = next;
+      }
+      return { activityId: previous!.activity_id, commandId: previous!.command_id };
+    });
   }
   publish(owner: string, messageId: string) {
     const source = this.source.getStore();
@@ -138,7 +194,7 @@ export class Ledger {
         tool.detail.result = redactPushUrls(tool.detail.name, entry.message?.content ?? entry.result);
       }
     }
-    this.store.transaction(() => {
+    this.transaction(() => {
       this.store.run('UPDATE activity_runs SET execution_id=?,status=?,output=?,result=? WHERE command_id=?', executionId, run.status === 'steered' ? 'interrupted' : end.status!, run.status === 'steered' ? '' : run.task_id ? end.structured_result?.result ?? '' : end.output || (end.status === 'failed' ? end.error ?? '执行失败' : ''), JSON.stringify(run.status === 'steered' ? {} : { ...end.structured_result, runtime_error: end.error }), commandId);
       for (const toolId of tools.keys()) this.store.run("INSERT OR IGNORE INTO activity_publications SELECT q.message_id,?, ?, ? FROM ask_user_questions q WHERE q.conversation_id=? AND q.tool_call_id=?", runOwner(this.store, commandId), run.activity_id, commandId, run.conversation_id, toolId);
       for (const [toolId, tool] of tools) this.store.run('INSERT INTO activity_steps(owner,command_id,tool_id,description,status,created_at,detail) VALUES(?,?,?,?,?,?,?) ON CONFLICT(command_id,tool_id) DO UPDATE SET status=excluded.status,description=excluded.description,detail=excluded.detail', runOwner(this.store, commandId), commandId, toolId, tool.description, tool.status === 'running' ? 'cancelled' : tool.status, tool.at, JSON.stringify(tool.detail));

@@ -360,6 +360,10 @@ export class FeishuBots {
   private fail(table: 'feishu_bot_inputs' | 'feishu_bot_outputs', rowId: string, error: unknown) {
     this.store.run(`UPDATE ${table} SET error=?,next_attempt=? WHERE id=?`, this.engine.safeError(error), Date.now() + 5000, rowId);
   }
+  input(owner: string, assistantId: string, commandId: string | undefined) {
+    const command = this.store.ledger.inputCommand(owner, assistantId, commandId);
+    return command ? this.store.get<BotInput>('SELECT * FROM feishu_bot_inputs WHERE command_id=? AND owner=? AND assistant_id=?', command.id, owner, assistantId) : undefined;
+  }
   private async queuePublications() {
     for (const row of this.store.all<{message_id:string;conversation_id:string;owner:string;tool_call_id:string}>(`SELECT q.message_id,q.conversation_id,c.owner,q.tool_call_id
       FROM ask_user_questions q JOIN conversations c ON c.id=q.conversation_id
@@ -372,7 +376,9 @@ export class FeishuBots {
       } catch (error) { this.store.run('UPDATE feishu_bot_bindings SET error=? WHERE assistant_id=? AND status<>?', this.engine.safeError(error), row.conversation_id, 'disconnected'); }
     }
     for (const row of this.store.all<{input_id:string;message_id:string;owner:string;content:string;attachments:string;definition:string|null}>(`SELECT i.id AS input_id,p.message_id,i.owner,m.content,m.attachments,q.definition FROM activity_publications p
-      JOIN feishu_bot_inputs i ON i.command_id=p.command_id AND i.owner=p.owner JOIN messages m ON m.id=p.message_id
+      JOIN commands c ON c.id=p.command_id AND c.owner=p.owner
+      JOIN feishu_bot_inputs i ON i.command_id=CASE WHEN c.kind='instruction' THEN COALESCE(json_extract(c.payload,'$.modelRecoveryFrom'),c.id) ELSE c.id END AND i.owner=p.owner AND i.assistant_id=c.conversation_id
+      JOIN messages m ON m.id=p.message_id
       LEFT JOIN ask_user_questions q ON q.message_id=m.id
       WHERE m.role='assistant' AND NOT EXISTS(SELECT 1 FROM feishu_bot_outputs o WHERE o.publication_id=p.message_id) ORDER BY m.sequence LIMIT 100`)) {
       this.store.transaction(() => {

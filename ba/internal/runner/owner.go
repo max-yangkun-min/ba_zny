@@ -172,6 +172,9 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	}
 	if claim.Request.Kind == "start" {
 		record.Extra["recovery_request"], _ = json.Marshal(claim.Request)
+		if claim.Request.ModelRecoveryFrom != "" {
+			record.Extra["model_recovery_from"] = quoted(claim.Request.ModelRecoveryFrom)
+		}
 		if _, err = writer.AppendImages(ctx, record); err != nil {
 			return nil, err
 		}

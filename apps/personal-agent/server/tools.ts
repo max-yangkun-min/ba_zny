@@ -14,7 +14,7 @@ import { managedPushEndpoints, setPushFrequency, PushFrequencyUnavailable } from
 import { pushSettingsForTool } from './push-frequency-time.js';
 import type { Attachment, Task } from '../shared/types.js';
 import type { ConversationRow } from './store.js';
-import type { BotInput } from './feishu-bots.js';
+import type { LedgerEntry } from './ledger.js';
 import { FeishuBotReadError, readBotSourceHistory } from './feishu-message-provider.js';
 
 export const SETTINGS_WRITE_TOOLS = new Set(['add_rule','update_rule','delete_rule','set_push_frequency','subscription_save','subscription_delete','create_push_endpoint','set_feishu_forwarding']);
@@ -49,15 +49,31 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
           if (context.signal.aborted) throw new Error('工具调用已取消');
           const current = engine.store.conversation(conversation.id);
           if (!current || current.owner !== conversation.owner || !current.ba_id || current.ba_id !== context.sessionId) throw new Error('会话来源无效或助手已重置');
-          let source;
+          let source: ReturnType<typeof engine.store.ledger.bind>;
           try {
             if (!context.executionId) throw new Error('缺少执行来源');
             try { source = engine.store.ledger.bind(current.id, context.executionId, context.requestId); }
             catch {
-              const entries = await engine.blade.client(current.owner).json<{ kind: string; run_id?: string; data?: { tool_call_id?: string } }[]>('GET', `/api/sessions/${encodeURIComponent(current.ba_id)}/messages?input_run_id=${encodeURIComponent(context.executionId)}`);
+              const entries = await engine.blade.client(current.owner).json<(LedgerEntry & { data?: { tool_call_id?: string } })[]>('GET', `/api/sessions/${encodeURIComponent(current.ba_id)}/messages?input_run_id=${encodeURIComponent(context.executionId)}`);
               const answer = entries.find(e => e.kind === 'ask_user_answer' && e.run_id === context.executionId)?.data?.tool_call_id;
-              if (!answer) throw new Error('工具执行来源没有对应活动');
-              source = engine.store.ledger.bindAnswer(current.id, context.executionId, answer);
+              if (answer) source = engine.store.ledger.bindAnswer(current.id, context.executionId, answer);
+              else if (entries.some(e => e.kind === 'run_start' && e.run_id === context.executionId && e.model_recovery_from)) {
+                const client = engine.blade.client(current.owner);
+                const seen = new Set<string>();
+                let run = context.executionId;
+                while (!seen.has(run)) {
+                  seen.add(run);
+                  const previous = entries.find(e => e.kind === 'run_start' && e.run_id === run)?.model_recovery_from;
+                  if (!previous) break;
+                  const [messages, terminal] = await Promise.all([
+                    client.json<LedgerEntry[]>('GET', `/api/sessions/${encodeURIComponent(current.ba_id)}/messages?input_run_id=${encodeURIComponent(previous)}`),
+                    client.sessions.getRunResult<LedgerEntry['structured_result']>(current.ba_id, previous),
+                  ]);
+                  entries.push(...messages, ...(terminal ? [terminal] : []));
+                  run = previous;
+                }
+                source = engine.store.ledger.bindModelRecovery(current.id, context.executionId, entries);
+              } else throw new Error('工具执行来源没有对应活动');
             }
           } catch (error) {
             if (name !== 'send_user_message') throw error;
@@ -94,7 +110,10 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     const commandId = engine.store.ledger.source.getStore()?.commandId;
     // Publishing retries must keep the same receipt even if activity linking later succeeds.
     const original = commandId ? engine.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', commandId) : undefined;
-    const scope = receiptScope ?? (original ? JSON.parse(original.payload).resumedFrom : undefined) ?? commandId;
+    const payload = original ? JSON.parse(original.payload) : undefined;
+    const publicationOrigin = name === 'send_user_message' && payload?.modelRecoveryFrom
+      ? engine.store.ledger.run(payload.resumedFrom) : undefined;
+    const scope = publicationOrigin?.request_id ?? publicationOrigin?.execution_id ?? receiptScope ?? payload?.resumedFrom ?? commandId;
     const receiptId = scope ? `${scope}:${input.requestId}` : input.requestId;
     const digest = createHash('sha256').update(JSON.stringify({ name, input })).digest('hex');
     const cached = engine.store.get<{ digest: string; result: string }>('SELECT digest,result FROM tool_receipts WHERE conversation_id=? AND request_id=?', conversation.id, receiptId);
@@ -126,7 +145,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     inputSchema: { pageToken: z.string().min(1).optional().describe('上次读取此来源返回的 nextPageToken；首次省略') },
   }, (input, _signal, current) => result(async () => {
     const commandId = engine.store.ledger.source.getStore()?.commandId;
-    const source = engine.store.get<BotInput>('SELECT * FROM feishu_bot_inputs WHERE command_id=? AND owner=? AND assistant_id=?', commandId ?? '', current.owner, current.id);
+    const source = engine.feishuBots.input(current.owner, current.id, commandId);
     if (!source) throw new Error('本次执行没有飞书机器人来源消息；不能沿用其他输入的群或连接。');
     return readBotSourceHistory(engine, source, input.pageToken);
   }));

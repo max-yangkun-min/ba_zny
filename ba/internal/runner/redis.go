@@ -44,6 +44,8 @@ func NewRedisClient(options redis.Options) Redis {
 }
 
 type RunRequest struct {
+	// ModelRecoveryFrom is set by chat:model, never by user input.
+	ModelRecoveryFrom string `json:"model_recovery_from,omitempty"`
 	// Internal policy marker; persisted with the existing recovery request.
 	EconomicalCompaction bool `json:"economical_compaction,omitempty"`
 	// OriginSocketID is minted by the gateway, never taken from chat payloads.

@@ -118,7 +118,8 @@ func (p paWaitTools) Call(ctx context.Context, _ string, name, callID string, ar
 	}
 	id := llm.CallIdentityFromContext(ctx)
 	ctx = sessionmcp.WithInvocation(ctx, sessionmcp.Invocation{ExecutionID: id.RunID, RequestID: id.RequestID, ToolCallID: callID})
-	result, err := p.dispatcher.AdmitAndDispatch(ctx, sessionmcp.Identity{UserID: "u", SessionID: p.sid}, p.source, "send_user_message", args, sessionmcp.AgentPurpose)
+	tool := name[strings.LastIndex(name, ":")+1:]
+	result, err := p.dispatcher.AdmitAndDispatch(ctx, sessionmcp.Identity{UserID: "u", SessionID: p.sid}, p.source, tool, args, sessionmcp.AgentPurpose)
 	if err != nil {
 		return loop.ToolResult{IsError: true, Output: err.Error()}
 	}

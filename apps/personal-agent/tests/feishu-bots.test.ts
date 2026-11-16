@@ -212,6 +212,49 @@ function publish(f: ReturnType<typeof fixture>, row: BotInput, content: string, 
   return f.store.ledger.source.run({commandId:row.command_id!,activityId:run.activity_id},()=>f.store.insertMessage(row.owner,'assistant',content,attachments,{source:row.assistant_id}));
 }
 
+test('连续模型恢复与重启保留原机器人输入：来源读取、回复和附件不串到较新的群', async () => {
+  const f = fixture();
+  try {
+    const bot = await f.bot();
+    const first = await input(f, bot, 'failed-bot-input', 'group-a');
+    await input(f, bot, 'newer-bot-input', 'group-b');
+    f.store.run("UPDATE conversations SET ba_id='ba-recovery' WHERE id=?", bot.assistant.id);
+    f.store.ledger.prepare(first.command_id!, 'bot-request');
+    f.store.ledger.bind(bot.assistant.id, 'failed-bot-run', 'bot-request');
+    const entries = [
+      { kind: 'message', input_run_id: 'failed-bot-run', client_request_id: 'bot-request', message: { role: 'user' } },
+      { kind: 'run_end', run_id: 'failed-bot-run', status: 'failed' },
+      { kind: 'run_start', run_id: 'continued-bot-one', model_recovery_from: 'failed-bot-run' },
+      { kind: 'run_end', run_id: 'continued-bot-one', status: 'failed' },
+      { kind: 'run_start', run_id: 'continued-bot-two', model_recovery_from: 'continued-bot-one' },
+    ];
+    const recovery = f.store.ledger.bindModelRecovery(bot.assistant.id, 'continued-bot-two', entries);
+    assert.notEqual(recovery.commandId, first.command_id);
+    assert.equal(JSON.parse(f.store.get<{payload:string}>('SELECT payload FROM commands WHERE id=?', recovery.commandId)!.payload).modelRecoveryFrom, first.command_id);
+    f.restart();
+    const conversation = f.store.conversation(bot.assistant.id)!;
+    const tools = conversationTools(f.engine, conversation);
+    const context = { sessionId: 'ba-recovery', executionId: 'continued-bot-two', signal: new AbortController().signal };
+    const read = await tools.find(t => t.name === 'read_feishu_source_messages')!.handler({}, context);
+    assert.equal(read.isError, undefined, JSON.stringify(read));
+    assert.equal(f.reads.at(-1)!.chatId, 'group-a');
+    const args = { requestId: 'recovered-bot-publish', content: '恢复后的答复', attachments: [{ name: '恢复.txt', content: '文件内容' }] };
+    const publication = await tools.find(t => t.name === 'send_user_message')!.handler(args, context);
+    assert.equal(publication.isError, undefined, JSON.stringify(publication));
+    await f.engine.feishuBots.tick();
+    await f.engine.feishuBots.tick();
+    assert.equal(f.sends.at(-1)!.message, 'failed-bot-input');
+    assert.equal(f.files.at(-1)!.chat, 'group-a');
+    assert.ok(f.store.all<{input_id:string}>('SELECT input_id FROM feishu_bot_outputs').every(row => row.input_id === first.id));
+    assert.ok(f.store.all<{command_id:string}>('SELECT command_id FROM activity_publications').every(row => row.command_id === recovery.commandId));
+    f.restart();
+    await f.engine.feishuBots.tick();
+    assert.equal(f.sends.length, 1);
+    assert.equal(f.files.length, 1);
+    assert.equal(f.engine.feishuBots.input('another-owner', conversation.id, recovery.commandId), undefined);
+  } finally { f.close(); }
+});
+
 test('飞书来源按持久输入投影，实时历史与重启一致且隔离 owner',async()=>{
   const f = fixture();
   try {

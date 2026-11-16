@@ -1150,7 +1150,7 @@ func TestRunResultReadsDurableOutcomeOutsideMessageBranch(t *testing.T) {
 	}
 	log := `{"kind":"message","id":"m1","message":{"role":"user","content":"work"}}
 {"kind":"run_end","run_id":"old","status":"completed","output":"done","structured_result":{"result":"report","err_msg":""},"workspace_cwd":"/private"}
-{"kind":"run_start","run_id":"new","run_spec":{"secret":"hidden"}}
+{"kind":"run_start","run_id":"new","model_recovery_from":"old","run_spec":{"secret":"hidden"},"recovery_request":{"secret":"hidden"}}
 `
 	if err := os.WriteFile(filepath.Join(root, "session.jsonl"), []byte(log), 0o600); err != nil {
 		t.Fatal(err)
@@ -1163,6 +1163,11 @@ func TestRunResultReadsDurableOutcomeOutsideMessageBranch(t *testing.T) {
 	handler.Messages(messages, requestForHistory("/api/sessions/s1/messages"))
 	if messages.Code != http.StatusOK || strings.Contains(messages.Body.String(), "run_end") {
 		t.Fatalf("messages status=%d body=%s", messages.Code, messages.Body)
+	}
+	recovery := httptest.NewRecorder()
+	handler.Messages(recovery, requestForHistory("/api/sessions/s1/messages?input_run_id=new"))
+	if recovery.Code != http.StatusOK || !strings.Contains(recovery.Body.String(), `"model_recovery_from":"old"`) || strings.Contains(recovery.Body.String(), "hidden") {
+		t.Fatalf("recovery source missing or private spec exposed: %s", recovery.Body)
 	}
 	for _, run := range []string{"old", "new", "missing"} {
 		recorder := httptest.NewRecorder()

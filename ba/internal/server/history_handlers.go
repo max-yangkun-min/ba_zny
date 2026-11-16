@@ -998,6 +998,15 @@ func (h *HistoryHandler) Messages(w http.ResponseWriter, r *http.Request) {
 	if hasInputRunID || hasToolCallID {
 		entries, annotations = filterMessageEntries(entries, annotations, inputRunID, hasInputRunID, toolCallID, hasToolCallID)
 	}
+	// A continuation has no new user input. Expose only its safe, gateway-owned
+	// predecessor on an exact execution lookup; frozen run specs stay private.
+	if hasInputRunID && !hasToolCallID {
+		for _, entry := range snapshot.Entries {
+			if entry.Kind == "run_start" && rawExtraString(entry, "run_id") == inputRunID && rawExtraString(entry, "model_recovery_from") != "" {
+				entries = append(entries, displayHistoryEntry(entry))
+			}
+		}
+	}
 	if isUnmaterialized && len(entries) > 0 {
 		if err := unmaterialized.MaterializeRootEntries(r.Context(), sessionID, entries); err != nil {
 			historyError(w, err)

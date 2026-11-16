@@ -74,6 +74,9 @@ func TestSelectModelResumesOnlyModelFailureAndRetainsRuntimeSettings(t *testing.
 			if len(runs) != 1 || runs[0].RunID == "old" || runs[0].Input.Headless == nil || !(*runs[0].Input.Headless) || len(runs[0].Input.Message) != 0 {
 				t.Fatalf("continuation lost task or repeated input: %+v", runs)
 			}
+			if runs[0].ModelRecoveryFrom != "old" {
+				t.Fatal("continuation lost its exact failed predecessor")
+			}
 			if !strings.Contains(string(runs[0].Input.Refs), "task-reference") || runs[0].Input.RoomNote != "keep original context" || runs[0].Input.ModeOverride != "" {
 				t.Fatal("continuation lost context or replayed a mode transition")
 			}

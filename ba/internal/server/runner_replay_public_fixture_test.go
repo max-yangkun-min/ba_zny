@@ -318,7 +318,7 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 				return readRunnerControlState(ctx, workspace, func(context.Context, string) (sessions.History, error) { return history, nil }, db, pg, runnerStateRequest{SessionID: sid})
 			}
 		}
-		runtime := &chatRuntime{business: business, queue: queue, key: key, prepare: query.PrepareChatInput, history: readRoot}
+		runtime := &chatRuntime{business: business, queue: queue, key: key, prepare: query.PrepareChatInput, selectModelInput: query.SelectModel, history: readRoot}
 		// Match server.go: state/subscribe and chat control use this same
 		// actor-owned root reader, not a second full-file fixture loader.
 		registerRunnerStateHandler(mux, workspace, readRoot, db, pg)

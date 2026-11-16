@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,9 +24,10 @@ import (
 
 type latencyQueryServer struct {
 	replayPublicServer
-	query    *serverapi.Client
-	modelURL string
-	db       *sql.DB
+	query         *serverapi.Client
+	modelURL      string
+	db            *sql.DB
+	streamFailure *atomic.Bool
 }
 
 func (s latencyQueryServer) CanCompactIdle(ctx context.Context, lookup serverapi.Lookup, runID, requestID string) (bool, error) {
@@ -59,6 +61,11 @@ func (s latencyQueryServer) PrepareRun(ctx context.Context, lookup serverapi.Loo
 		}
 	}
 	paWaitSpec(&prepared.Spec, lookup)
+	for _, source := range sources {
+		for _, name := range source.Include {
+			prepared.Spec.ToolNames[name] = source.ID + ":" + name
+		}
+	}
 	if publishTool != "" {
 		prepared.Spec.ToolNames["send_user_message"] = publishTool
 	}
@@ -70,6 +77,9 @@ func (s latencyQueryServer) PrepareRun(ctx context.Context, lookup serverapi.Loo
 	prepared.Credential.LLMAPIBase = s.modelURL + "/v1"
 	prepared.Credential.LLMAPIKey = "fixture"
 	prepared.Credential.LLMExtraBody = map[string]any{"stream": false}
+	if s.streamFailure.Load() {
+		prepared.Credential.LLMExtraBody["stream"] = true
+	}
 	prepared.Spec.Raw, err = json.Marshal(prepared.Spec)
 	return prepared, err
 }
@@ -79,6 +89,7 @@ func configurePALatency(t *testing.T, mux *http.ServeMux, engine *loop.Engine, p
 		return
 	}
 	var mu sync.Mutex
+	streamFailure := configurePAModelRecovery(mux)
 	type call struct {
 		At       int64           `json:"at"`
 		Messages json.RawMessage `json:"messages"`
@@ -107,12 +118,21 @@ func configurePALatency(t *testing.T, mux *http.ServeMux, engine *loop.Engine, p
 		calls = append(calls, call{at, request.Messages})
 		number := len(calls)
 		mu.Unlock()
+		if streamFailure.Load() {
+			w.Header().Set("Content-Type", "text/event-stream")
+			// A real upstream SSE response ends halfway through a JSON frame.
+			_, _ = w.Write([]byte("data: {\"choices\":[\n\n"))
+			return
+		}
 		var messages []any
 		if err := json.Unmarshal(request.Messages, &messages); err != nil {
 			t.Error(err)
 		}
 		identity := llm.CallIdentity{RequestID: time.Now().Format("150405.000000000")}
 		message := paWaitModel(llm.WithCallIdentity(r.Context(), identity), llm.Request{Messages: messages})
+		if recovery, ok := paModelRecoveryMessage(messages); ok {
+			message = recovery
+		}
 		headless := false
 		for _, tool := range request.Tools {
 			if tool.Function.Name == "submit_result" {
@@ -137,7 +157,7 @@ func configurePALatency(t *testing.T, mux *http.ServeMux, engine *loop.Engine, p
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine.Server = latencyQueryServer{query: query, modelURL: endpoint.URL, db: db}
+	engine.Server = latencyQueryServer{query: query, modelURL: endpoint.URL, db: db, streamFailure: streamFailure}
 	engine.Model = llm.New()
 	mux.Handle("GET /fixture/metrics", observability.Handler())
 	mux.HandleFunc("GET /fixture/latency", func(w http.ResponseWriter, r *http.Request) {
