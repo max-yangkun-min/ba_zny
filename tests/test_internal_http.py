@@ -35,6 +35,7 @@ OUTBOUND_MODULES = frozenset(
         "server/deps.py",
         "server/auth_setup.py",
         "server/customization.py",  # Auth is a separately configured service.
+        "server/feedback_webhook.py",  # Administrator-configured external receiver.
         "server/asr/qwen.py",
         "server/asr/volcengine.py",
         "server/routes/registry.py",

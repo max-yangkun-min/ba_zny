@@ -5,6 +5,7 @@ from threading import get_ident
 import httpx
 import pytest
 
+from blade_agent.host.llm.config import LLMProfile
 from blade_agent.server.routes import llm
 
 
@@ -16,7 +17,7 @@ async def test_completion_forwards_tools_with_user_credentials_off_loop(monkeypa
     def resolve(model, user_id):
         assert get_ident() != main_thread
         assert (model, user_id) == ('provider::model', 'alice')
-        return SimpleNamespace(api_base='https://model.test/v1', model='wire-model', api_key=key, extra_headers={'X-User-ID': 'alice'}, extra_body={}, request_timeout_seconds=30)
+        return LLMProfile(api_base='https://model.test/v1', model='wire-model', api_key=key, extra_headers={'X-User-ID': 'alice'}, extra_body={}, request_timeout_seconds=30)
     monkeypatch.setattr(llm, 'resolve_profile', resolve)
     def upstream(request):
         seen.append(json.loads(request.content))

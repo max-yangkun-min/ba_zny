@@ -13,6 +13,7 @@ user_env_bucket 的 updated_at 外一律 Text(应用层 ISO 字符串写入,见�
 from __future__ import annotations
 
 import sqlalchemy as sa
+from sqlalchemy.orm import Mapped, mapped_column
 
 from blade_agent.host.db_models import Base
 
@@ -558,17 +559,17 @@ class FeedbackThreadRow(Base):
         sa.Index("idx_feedback_thread_admin", "status", "last_message_at"),
     )
 
-    id = sa.Column(sa.Text, primary_key=True)
-    user_id = sa.Column(sa.Text, nullable=False)
-    user_name = sa.Column(sa.Text, nullable=False, server_default="")
-    title = sa.Column(sa.Text, nullable=False)
-    status = sa.Column(sa.Text, nullable=False, server_default="open")
-    message_count = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
-    unread_for_user = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
-    unread_for_admin = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
-    created_at = sa.Column(sa.Text, nullable=False)
-    last_message_at = sa.Column(sa.Text, nullable=False)
-    updated_at = sa.Column(sa.Text, nullable=False)
+    id: Mapped[str] = mapped_column(sa.Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    user_name: Mapped[str] = mapped_column(sa.Text, nullable=False, server_default="")
+    title: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    status: Mapped[str] = mapped_column(sa.Text, nullable=False, server_default="open")
+    message_count: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"))
+    unread_for_user: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"))
+    unread_for_admin: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"))
+    created_at: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    last_message_at: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    updated_at: Mapped[str] = mapped_column(sa.Text, nullable=False)
 
 
 class FeedbackMessageRow(Base):
@@ -577,17 +578,17 @@ class FeedbackMessageRow(Base):
     __tablename__ = "feedback_message"
     __table_args__ = (sa.Index("idx_feedback_message_thread", "thread_id", "created_at"),)
 
-    id = sa.Column(sa.Text, primary_key=True)
-    thread_id = sa.Column(
+    id: Mapped[str] = mapped_column(sa.Text, primary_key=True)
+    thread_id: Mapped[str] = mapped_column(
         sa.Text,
         sa.ForeignKey("feedback_thread.id", ondelete="CASCADE"),
         nullable=False,
     )
-    author_id = sa.Column(sa.Text, nullable=False)
-    author_name = sa.Column(sa.Text, nullable=False, server_default="")
-    author_role = sa.Column(sa.Text, nullable=False)
-    body = sa.Column(sa.Text, nullable=False, server_default="")
-    created_at = sa.Column(sa.Text, nullable=False)
+    author_id: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    author_name: Mapped[str] = mapped_column(sa.Text, nullable=False, server_default="")
+    author_role: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    body: Mapped[str] = mapped_column(sa.Text, nullable=False, server_default="")
+    created_at: Mapped[str] = mapped_column(sa.Text, nullable=False)
 
 
 class FeedbackAttachmentRow(Base):
@@ -596,22 +597,22 @@ class FeedbackAttachmentRow(Base):
     __tablename__ = "feedback_attachment"
     __table_args__ = (sa.Index("idx_feedback_attachment_message", "message_id"),)
 
-    id = sa.Column(sa.Text, primary_key=True)
-    thread_id = sa.Column(
+    id: Mapped[str] = mapped_column(sa.Text, primary_key=True)
+    thread_id: Mapped[str] = mapped_column(
         sa.Text,
         sa.ForeignKey("feedback_thread.id", ondelete="CASCADE"),
         nullable=False,
     )
-    message_id = sa.Column(
+    message_id: Mapped[str] = mapped_column(
         sa.Text,
         sa.ForeignKey("feedback_message.id", ondelete="CASCADE"),
         nullable=False,
     )
-    filename = sa.Column(sa.Text, nullable=False)
-    mime = sa.Column(sa.Text, nullable=False)
-    size = sa.Column(sa.Integer, nullable=False)
-    storage_key = sa.Column(sa.Text, nullable=False)
-    created_at = sa.Column(sa.Text, nullable=False)
+    filename: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    mime: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    size: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    storage_key: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    created_at: Mapped[str] = mapped_column(sa.Text, nullable=False)
 
 
 class FeedbackWebhookRow(Base):
@@ -623,11 +624,11 @@ class FeedbackWebhookRow(Base):
 
     __tablename__ = "feedback_webhook"
 
-    id = sa.Column(sa.Text, primary_key=True)
-    label = sa.Column(sa.Text, nullable=False, server_default="")
-    url = sa.Column(sa.Text, nullable=False)
-    enabled = sa.Column(sa.Boolean, nullable=False, server_default=sa.true())
-    created_at = sa.Column(sa.Text, nullable=False)
-    updated_at = sa.Column(sa.Text, nullable=False)
-    last_sent_at = sa.Column(sa.Text, nullable=True)
-    last_error = sa.Column(sa.Text, nullable=True)
+    id: Mapped[str] = mapped_column(sa.Text, primary_key=True)
+    label: Mapped[str] = mapped_column(sa.Text, nullable=False, server_default="")
+    url: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    enabled: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, server_default=sa.true())
+    created_at: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    updated_at: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    last_sent_at: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(sa.Text, nullable=True)

@@ -18,7 +18,7 @@ import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, TypedDict
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -54,6 +54,14 @@ class FeedbackError(RuntimeError):
 
 class FeedbackTooLarge(FeedbackError):
     pass
+
+
+class _SavedImage(TypedDict):
+    id: str
+    filename: str
+    mime: str
+    size: int
+    storage_key: str
 
 
 def _now() -> str:
@@ -469,12 +477,12 @@ class FeedbackStore:
 
     def _write_images(
         self, thread_id: str, images: list[tuple[str, str, BinaryIO]]
-    ) -> list[dict[str, object]]:
+    ) -> list[_SavedImage]:
         """把图片边读边写到线程目录，超过大小立刻中止并清理。
 
         先收完再检查大小，等于让任何人都能用一次超大上传把磁盘写满。
         """
-        saved: list[dict[str, object]] = []
+        saved: list[_SavedImage] = []
         if not images:
             return saved
         directory = self._thread_dir(thread_id)

@@ -138,6 +138,17 @@ def test_legacy_bootstrap_keeps_user_data_and_child_rows(tmp_path, legacy):
         _legacy(path)
     else:
         db.db_models.Base.metadata.create_all(sa.create_engine(f"sqlite:///{path}"))
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "INSERT INTO feedback_thread "
+            "(id,user_id,title,created_at,last_message_at,updated_at) "
+            "VALUES('feedback-1','user','Keep my feedback','2026','2026','2026')"
+        )
+        connection.execute(
+            "INSERT INTO feedback_message "
+            "(id,thread_id,author_id,author_role,body,created_at) "
+            "VALUES('message-1','feedback-1','user','user','Keep my message','2026')"
+        )
     db.get_sessionmaker(path)
     _assert_no_drift(path)
     with sqlite3.connect(path) as connection:
@@ -145,6 +156,12 @@ def test_legacy_bootstrap_keeps_user_data_and_child_rows(tmp_path, legacy):
             connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
             == db.sqlite_target_revision()
         )
+        assert connection.execute(
+            "SELECT title FROM feedback_thread WHERE id='feedback-1'"
+        ).fetchone() == ("Keep my feedback",)
+        assert connection.execute(
+            "SELECT body FROM feedback_message WHERE id='message-1'"
+        ).fetchone() == ("Keep my message",)
         if legacy:
             assert connection.execute(
                 "SELECT comment FROM payload_annotations WHERE id='a1'"

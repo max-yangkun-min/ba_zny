@@ -12,6 +12,15 @@ depends_on = None
 
 
 def upgrade() -> None:
+    if not op.get_context().as_sql:
+        connection = op.get_bind()
+        # Legacy SQLite bootstrap creates all four tables and their indexes
+        # from current metadata before running the versioned migration chain.
+        if connection.dialect.name == "sqlite" and {
+            "feedback_thread", "feedback_message",
+            "feedback_attachment", "feedback_webhook",
+        } <= set(sa.inspect(connection).get_table_names()):
+            return
     op.create_table(
         "feedback_thread",
         sa.Column("id", sa.Text(), nullable=False),

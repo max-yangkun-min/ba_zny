@@ -337,7 +337,7 @@ def set_feedback_status(
 def list_webhooks(auth: AuthenticatedUser = Depends(_require_admin)) -> FeedbackWebhookList:
     del auth
     return FeedbackWebhookList(
-        items=[FeedbackWebhookView(**item.view()) for item in _store().list_webhooks()]
+        items=[FeedbackWebhookView.model_validate(item.view()) for item in _store().list_webhooks()]
     )
 
 
@@ -351,7 +351,7 @@ def add_webhook(
         created = _store().add_webhook(label=payload.label, url=payload.url)
     except FeedbackError as error:
         raise _guard(error) from error
-    return FeedbackWebhookView(**created.view())
+    return FeedbackWebhookView.model_validate(created.view())
 
 
 @admin_router.patch("/webhooks/{webhook_id}")
@@ -367,7 +367,7 @@ def update_webhook(
         )
     except FeedbackError as error:
         raise _guard(error) from error
-    return FeedbackWebhookView(**updated.view())
+    return FeedbackWebhookView.model_validate(updated.view())
 
 
 @admin_router.delete("/webhooks/{webhook_id}")

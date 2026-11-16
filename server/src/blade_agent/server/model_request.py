@@ -2,10 +2,10 @@
 from dataclasses import replace
 from typing import Any
 from fastapi import HTTPException
-from blade_agent.host.llm.config import USER_ID_HEADER
+from blade_agent.host.llm.config import LLMProfile, USER_ID_HEADER
 from . import deps, personal_models
 
-def resolve_user_model_profile(engine: Any, model: str, user_id: str, *, proxy: bool = False) -> Any:
+def resolve_user_model_profile(engine: Any, model: str, user_id: str, *, proxy: bool = False) -> LLMProfile:
     if model.startswith(personal_models.PREFIX):
         try:
             return personal_models.resolve_profile(user_id, model, proxy=proxy)
@@ -14,7 +14,7 @@ def resolve_user_model_profile(engine: Any, model: str, user_id: str, *, proxy: 
     return user_model_profile(engine.resolve_model_profile(model), user_id)
 
 
-def user_model_profile(profile: Any, user_id: str) -> Any:
+def user_model_profile(profile: LLMProfile, user_id: str) -> LLMProfile:
     """Resolve auth from shared authority, never a socket worker's PAT cache."""
     if profile.model_auth_mode == "current_user":
         store = deps._api_key_store

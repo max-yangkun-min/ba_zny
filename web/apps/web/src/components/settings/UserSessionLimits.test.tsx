@@ -158,11 +158,16 @@ it("保存后清空所选用户，选择器不再显示上一个人", async () =
     search.dispatchEvent(new Event("input", { bubbles: true }))
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
-  const option = Array.from(document.querySelectorAll("[cmdk-item]")).find((node) =>
-    node.textContent?.includes("张三"),
-  )
+  const option = await vi.waitFor(async () => {
+    await settle()
+    const item = Array.from(document.querySelectorAll("[cmdk-item]")).find((node) =>
+      node.textContent?.includes("张三"),
+    )
+    expect(item).toBeDefined()
+    return item!
+  })
   await act(async () => {
-    option!.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    option.dispatchEvent(new MouseEvent("click", { bubbles: true }))
   })
   await settle()
 
