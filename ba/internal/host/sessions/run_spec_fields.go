@@ -1,0 +1,279 @@
+package sessions
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+)
+
+// Only recovery needs these fields. All control and business fields stay inline.
+// The marker belongs to the entry, not the spec, so unknown spec fields survive.
+const runSpecFieldsKey = "run_spec_fields"
+
+var frozenFieldNames = []string{"tools", "tool_specs", "system_prompt"}
+var frozenDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+type runSpecFields struct {
+	Version int               `json:"version"`
+	Fields  map[string]string `json:"fields"`
+}
+
+func decodeRunSpecFields(entry Entry) (runSpecFields, error) {
+	var refs runSpecFields
+	if raw := entry.Extra[runSpecFieldsKey]; len(raw) > 0 {
+		if err := json.Unmarshal(raw, &refs); err != nil {
+			return refs, err
+		}
+		if refs.Version != 1 || len(refs.Fields) == 0 {
+			return refs, errors.New("invalid frozen run fields version")
+		}
+		for field, digest := range refs.Fields {
+			if (field != "tools" && field != "tool_specs" && field != "system_prompt") || !frozenDigest.MatchString(digest) {
+				return refs, errors.New("invalid frozen run field reference")
+			}
+		}
+	}
+	return refs, nil
+}
+
+func readRunSpecField(root *os.Root, digest string) (json.RawMessage, error) {
+	if info, err := root.Lstat("run-spec-fields"); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.Join(err, ErrPathOutsideRoot)
+	}
+	name := "run-spec-fields/" + digest + ".json"
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, fmt.Errorf("frozen run field %s: %w", digest, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, ErrNotRegular
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := readAll(file)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != digest || !json.Valid(data) {
+		return nil, errors.New("frozen run field content does not match its digest")
+	}
+	return data, nil
+}
+
+// ResolveRunSpec expands exactly one frozen snapshot beneath its authorized
+// session. Ordinary journal readers deliberately keep references unresolved.
+func ResolveRunSpec(workspace, sessionID string, entry Entry) (json.RawMessage, error) {
+	root, err := openSessionHistoryRoot(workspace, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return resolveRunSpec(root, entry)
+}
+
+func resolveRunSpec(root *os.Root, entry Entry) (json.RawMessage, error) {
+	refs, err := decodeRunSpecFields(entry)
+	if err != nil {
+		return nil, err
+	}
+	raw := entry.Extra["run_spec"]
+	if len(refs.Fields) == 0 {
+		return bytes.Clone(raw), nil
+	}
+	var spec map[string]json.RawMessage
+	if err = json.Unmarshal(raw, &spec); err != nil || spec == nil {
+		return nil, errors.New("frozen run spec is not an object")
+	}
+	for field, digest := range refs.Fields {
+		if _, exists := spec[field]; exists {
+			return nil, errors.New("frozen run field is both inline and referenced")
+		}
+		value, err := readRunSpecField(root, digest)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateFrozenField(field, value); err != nil {
+			return nil, err
+		}
+		spec[field] = value
+	}
+	return json.Marshal(spec)
+}
+
+func validateFrozenField(field string, value json.RawMessage) error {
+	value = bytes.TrimSpace(value)
+	if len(value) == 0 || (field == "system_prompt" && value[0] != '"') ||
+		(field != "system_prompt" && value[0] != '[' && !bytes.Equal(value, []byte("null"))) {
+		return fmt.Errorf("invalid frozen run field type: %s", field)
+	}
+	return nil
+}
+
+func (w *Writer) freezeRunSpecFields(entry *Entry) error {
+	if entry.Kind != "run_start" {
+		return nil
+	}
+	if len(entry.Extra["run_spec"]) == 0 {
+		return nil
+	}
+	if len(entry.Extra[runSpecFieldsKey]) > 0 {
+		_, err := resolveRunSpec(w.root, *entry)
+		return err
+	}
+	var spec map[string]json.RawMessage
+	if err := json.Unmarshal(entry.Extra["run_spec"], &spec); err != nil || spec == nil {
+		return errors.New("run_start requires an object run_spec")
+	}
+	refs := runSpecFields{Version: 1, Fields: map[string]string{}}
+	for _, field := range frozenFieldNames {
+		value, exists := spec[field]
+		if !exists {
+			continue
+		}
+		if err := validateFrozenField(field, value); err != nil {
+			return err
+		}
+		// Canonical object keys share content even if producer key order differs.
+		// Number spellings and array order survive; no changing per-run bundle.
+		decoder := json.NewDecoder(bytes.NewReader(value))
+		decoder.UseNumber()
+		var content any
+		if err := decoder.Decode(&content); err != nil {
+			return err
+		}
+		data, err := json.Marshal(content)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(data)
+		digest := hex.EncodeToString(sum[:])
+		if err := w.root.Mkdir("run-spec-fields", 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		info, err := w.root.Lstat("run-spec-fields")
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.Join(err, ErrPathOutsideRoot)
+		}
+		name := "run-spec-fields/" + digest + ".json"
+		if _, err := w.root.Lstat(name); errors.Is(err, os.ErrNotExist) {
+			if err = atomicImageWrite(w.root, name, data); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		} else if _, err = readRunSpecField(w.root, digest); err != nil {
+			return err
+		}
+		refs.Fields[field] = digest
+		delete(spec, field)
+	}
+	if len(refs.Fields) == 0 {
+		return nil
+	}
+	var err error
+	entry.Extra["run_spec"], err = json.Marshal(spec)
+	if err == nil {
+		entry.Extra[runSpecFieldsKey], err = json.Marshal(refs)
+	}
+	if err == nil {
+		err = syncRootDir(w.root)
+	}
+	return err
+}
+
+func validateFrozenRunFields(root *os.Root, entries []Entry) error {
+	for _, entry := range entries {
+		if len(entry.Extra[runSpecFieldsKey]) > 0 {
+			if _, err := resolveRunSpec(root, entry); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// FrozenRunFieldDigests reads only the reference envelope, never old inline
+// tools. Export uses it on a fixed log prefix to close the asset set.
+func FrozenRunFieldDigests(raw []byte) ([]string, error) {
+	var record struct {
+		Fields json.RawMessage `json:"run_spec_fields"`
+	}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return nil, err
+	}
+	refs, err := decodeRunSpecFields(Entry{Extra: map[string]json.RawMessage{runSpecFieldsKey: record.Fields}})
+	if err != nil {
+		return nil, err
+	}
+	var result []string
+	for _, digest := range refs.Fields {
+		result = append(result, digest)
+	}
+	return result, nil
+}
+
+func ValidateFrozenRunFieldFile(historyRoot, digest string) error {
+	if !frozenDigest.MatchString(digest) {
+		return ErrPathOutsideRoot
+	}
+	file, err := OpenRegularNoFollow(historyRoot, "run-spec-fields/"+digest+".json")
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	data, err := readAll(file)
+	sum := sha256.Sum256(data)
+	if err == nil && (hex.EncodeToString(sum[:]) != digest || !json.Valid(data)) {
+		err = errors.New("invalid exported frozen run field")
+	}
+	return err
+}
+
+// Import is an explicit writer operation. Rebind image assets inside frozen
+// fields just as inline imports did, then publish fresh content references.
+func (w *Writer) normalizeImportedRunFields(data []byte) ([]byte, error) {
+	var output bytes.Buffer
+	for _, line := range bytes.SplitAfter(data, []byte{'\n'}) {
+		if len(bytes.TrimSpace(line)) == 0 || !json.Valid(line) {
+			output.Write(line)
+			continue
+		}
+		var entry Entry
+		if err := json.Unmarshal(line, &entry); err != nil {
+			return nil, err
+		}
+		if len(entry.Extra[runSpecFieldsKey]) == 0 {
+			output.Write(line)
+			continue
+		}
+		spec, err := resolveRunSpec(w.root, entry)
+		if err != nil {
+			return nil, err
+		}
+		entry.Extra["run_spec"] = spec
+		delete(entry.Extra, runSpecFieldsKey)
+		entry, err = w.externalizeImages(entry)
+		if err != nil {
+			return nil, err
+		}
+		if err := w.freezeRunSpecFields(&entry); err != nil {
+			return nil, err
+		}
+		encoded, err := json.Marshal(entry)
+		if err != nil {
+			return nil, err
+		}
+		output.Write(encoded)
+		output.WriteByte('\n')
+	}
+	return output.Bytes(), nil
+}

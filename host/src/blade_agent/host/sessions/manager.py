@@ -141,6 +141,7 @@ class SessionManager:
             OrderedDict()
         )
         self._history_cache_lock = threading.Lock()
+        self._prepare_history_cache: OrderedDict[str, Any] = OrderedDict()
         self._history_cache_generation = 0
         self._history_cache_max = 32
         self._history_cache_budget_bytes = 80_000_000
@@ -170,6 +171,7 @@ class SessionManager:
         with self._history_cache_lock:
             self._history_writer = writer
             self._history_cache.clear()
+            self._prepare_history_cache.clear()
             self._history_cache_generation += 1
 
     def set_default_model(self, model: str) -> None:
@@ -803,6 +805,45 @@ class SessionManager:
         return self.session_root(session_id)
 
     @runner_read
+    def prepare_history_store(self, session_id: str, *, allow_append: bool = False):
+        from .prepare_history import PrepareHistoryStore
+
+        for _ in range(3):
+            with self._history_cache_lock:
+                cached = self._prepare_history_cache.get(session_id)
+                generation = self._history_cache_generation
+            if cached is not None:
+                try:
+                    cached.validate()
+                    return cached
+                except RuntimeError:
+                    pass
+            store = PrepareHistoryStore(
+                self.session_root(session_id), history_dir=self.history_dir(session_id),
+                session_id=session_id, base_store=cached,
+            )
+            try:
+                if allow_append:
+                    store.validate_prefix()
+                else:
+                    store.validate()
+            except RuntimeError:
+                continue
+            with self._history_cache_lock:
+                if generation != self._history_cache_generation:
+                    continue
+                if self._prepare_history_cache.get(session_id) is not cached:
+                    continue
+                self._prepare_history_cache[session_id] = store
+                self._prepare_history_cache.move_to_end(session_id)
+                while (len(self._prepare_history_cache) > self._history_cache_max
+                       or (len(self._prepare_history_cache) > 1
+                           and sum(item._loaded_offset for item in self._prepare_history_cache.values()) > self._history_cache_budget_bytes)):
+                    self._prepare_history_cache.popitem(last=False)
+                return store
+        raise RuntimeError("history changed during preparation")
+
+    @runner_read
     def history_store(self, session_id: str) -> JsonlHistoryStore:
         session_file = self.history_dir(session_id) / "session.jsonl"
         while True:
@@ -862,6 +903,7 @@ class SessionManager:
     def invalidate_history_cache(self, session_id: str) -> None:
         with self._history_cache_lock:
             self._history_cache.pop(session_id, None)
+            self._prepare_history_cache.pop(session_id, None)
             self._history_cache_generation += 1
 
     def import_history(

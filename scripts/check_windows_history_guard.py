@@ -146,6 +146,13 @@ class HistoryGuardInterop(unittest.TestCase):
                 raise RuntimeError("body")
         self.assertEqual(self.probe(), "acquired")
 
+    def test_existing_asset_read_does_not_create_or_lock_files(self):
+        asset = self.history.parent / "run-spec-fields/field.json"
+        asset.parent.mkdir()
+        asset.write_bytes(b'"frozen prompt"')
+        self.assertEqual(guard_module.read_history_file(asset), b'"frozen prompt"')
+        self.assertFalse(asset.with_name(".field.json.lock").exists())
+
     def test_new_directories_are_created_and_junctions_are_rejected(self):
         fresh = self.workspace / "fresh/.blade/history/session.jsonl"
         with guard_module.try_history_guard(fresh) as acquired:
@@ -162,6 +169,8 @@ class HistoryGuardInterop(unittest.TestCase):
                 with guard_module.try_history_guard(link / "session.jsonl"):
                     self.fail("junction accepted")
             self.assertFalse((outside / ".session.jsonl.lock").exists())
+            with self.assertRaisesRegex(ValueError, "reparse"):
+                guard_module.read_history_file(link / "asset.json")
         finally:
             link.rmdir()
 

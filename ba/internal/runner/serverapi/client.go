@@ -350,11 +350,12 @@ func (c *Client) postBinary(ctx context.Context, path string, content io.Reader,
 }
 
 type PreparedRun struct {
-	Spec       RunSpec           `json:"spec"`
-	Credential Credential        `json:"credential"`
-	Env        map[string]string `json:"env"`
-	Configs    []json.RawMessage `json:"configs"`
-	Atoms      []Atom            `json:"atoms"`
+	HistoryVersion string            `json:"history_version,omitempty"`
+	Spec           RunSpec           `json:"spec"`
+	Credential     Credential        `json:"credential"`
+	Env            map[string]string `json:"env"`
+	Configs        []json.RawMessage `json:"configs"`
+	Atoms          []Atom            `json:"atoms"`
 }
 
 // PrepareSandbox keeps skill and CLI publication with the Python resource owner.
@@ -390,6 +391,7 @@ func (c *Client) PrepareSandbox(ctx context.Context, lookup Lookup) (PreparedSan
 func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, error) {
 	var value PreparedRun
 	var response struct {
+		HistoryVersion string            `json:"history_version"`
 		Spec           json.RawMessage   `json:"spec"`
 		Credential     Credential        `json:"credential"`
 		Env            map[string]string `json:"env"`
@@ -404,6 +406,7 @@ func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 		return value, err
 	}
 	value.Spec, err = c.decodeRunSpec(ctx, lookup, response.Spec)
+	value.HistoryVersion = response.HistoryVersion
 	value.Credential, value.Env = response.Credential, response.Env
 	value.Configs = response.Configs
 	if err == nil {

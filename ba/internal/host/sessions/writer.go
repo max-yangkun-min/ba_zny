@@ -307,6 +307,9 @@ func (w *Writer) appendBatchLocked(ctx context.Context, entries []Entry) ([]Entr
 	cachedEntries := make([]Entry, len(entries))
 	var data bytes.Buffer
 	for i := range entries {
+		if err := w.freezeRunSpecFields(&entries[i]); err != nil {
+			return nil, err
+		}
 		entries[i].LogSeq = w.next + uint64(i) + 1
 		entries[i].syntheticLogSeq = false
 		encoded, err := json.Marshal(entries[i])

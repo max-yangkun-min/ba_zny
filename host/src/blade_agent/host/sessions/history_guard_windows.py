@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Iterator
 
 
-def _open_history_lock(path: Path):
+def _open_history_lock(path: Path, *, existing_file: bool = False):
+    """Pin no-reparse parents before opening a lock or an existing asset."""
     import ntsecuritycon
     import pywintypes
     import win32con
@@ -32,6 +33,8 @@ def _open_history_lock(path: Path):
             try:
                 handle = open_directory(directory)
             except pywintypes.error as exc:
+                if existing_file:
+                    raise
                 if exc.winerror not in (winerror.ERROR_FILE_NOT_FOUND, winerror.ERROR_PATH_NOT_FOUND):
                     raise
                 try:
@@ -48,10 +51,11 @@ def _open_history_lock(path: Path):
                 raise ValueError("History lock parent must be a directory")
 
         handle = win32file.CreateFile(
-            str(path.with_name(f".{path.name}.lock")),
-            win32con.GENERIC_READ | win32con.GENERIC_WRITE,
+            str(path if existing_file else path.with_name(f".{path.name}.lock")),
+            win32con.GENERIC_READ if existing_file else win32con.GENERIC_READ | win32con.GENERIC_WRITE,
             win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE | win32con.FILE_SHARE_DELETE,
-            None, win32con.OPEN_ALWAYS, win32file.FILE_FLAG_OPEN_REPARSE_POINT, None,
+            None, win32con.OPEN_EXISTING if existing_file else win32con.OPEN_ALWAYS,
+            win32file.FILE_FLAG_OPEN_REPARSE_POINT, None,
         )
         try:
             attributes = win32file.GetFileInformationByHandle(handle)[0]
@@ -63,6 +67,25 @@ def _open_history_lock(path: Path):
         except BaseException:
             handle.Close()
             raise
+
+
+def read_history_file(path: Path) -> bytes:
+    """Read a bounded existing asset through the same no-reparse boundary."""
+    import win32file
+
+    handle = _open_history_lock(path, existing_file=True)
+    try:
+        remaining = win32file.GetFileSize(handle)
+        chunks = []
+        while remaining:
+            _, data = win32file.ReadFile(handle, min(remaining, 1 << 20))
+            if not data:
+                raise OSError("History asset changed while reading")
+            chunks.append(data)
+            remaining -= len(data)
+        return b"".join(chunks)
+    finally:
+        handle.Close()
 
 
 @contextmanager

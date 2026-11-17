@@ -51,7 +51,7 @@ func TestStartClaimDecisionTable(t *testing.T) {
 			}
 			var handoff uint64
 			if tt.started {
-				start, _ := sessions.RunStartEntry("r1", json.RawMessage(`{"model":"test"}`))
+				start, _ := sessions.RunStartEntry("r1", json.RawMessage(`{"model":"test","tools":[],"tool_specs":[],"system_prompt":"exact frozen prompt"}`))
 				if _, err = w.Append(ctx, start); err != nil {
 					t.Fatal(err)
 				}
@@ -102,11 +102,23 @@ func TestStartClaimDecisionTable(t *testing.T) {
 					t.Fatalf("stale claim: %v %+v", err, claims)
 				}
 			}
-			h, err := r.StartClaim(ctx, workspace, "new", 1, claims[0], json.RawMessage(`{"model":"test"}`))
+			if tt.kind == "resume" && tt.wantHandle {
+				raw, boundary, err := ReadResume(workspace, claims[0])
+				var frozen map[string]any
+				json.Unmarshal(raw, &frozen)
+				if err != nil || boundary == nil || frozen["system_prompt"] != "exact frozen prompt" {
+					t.Fatalf("ReadResume lost frozen fields: %s %v", raw, err)
+				}
+			}
+			h, err := r.StartClaim(ctx, workspace, "new", 1, claims[0], json.RawMessage(`{"model":"test","tools":[],"tool_specs":[],"system_prompt":"exact frozen prompt"}`))
 			if (err != nil) != tt.wantError || (h != nil) != tt.wantHandle {
 				t.Fatalf("handle=%v error=%v", h, err)
 			}
 			if h != nil {
+				var frozen map[string]any
+				if err := json.Unmarshal(h.RunSpec, &frozen); err != nil || frozen["system_prompt"] != "exact frozen prompt" || frozen["tools"] == nil {
+					t.Fatalf("owner did not resolve its exact frozen fields: %s %v", h.RunSpec, err)
+				}
 				if owner, e := r.LeaseOwner(ctx, "s1"); e != nil || owner != "new|u1" {
 					t.Fatalf("lease owner=%q error=%v", owner, e)
 				}
@@ -298,6 +310,43 @@ func TestDrainRunCommandsKeepsFutureStopAndDropsEndedStop(t *testing.T) {
 
 // A rewind queued during a planned handoff is drained by the new owner. The
 // resume must stop instead of continuing from the removed handoff tip.
+func TestMissingFrozenRecoveryFieldLeavesClaimPending(t *testing.T) {
+	ctx := context.Background()
+	r, done := redisFixture(t)
+	defer done()
+	workspace, root := historyFixture(t)
+	w, err := sessions.OpenWriter(workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, _ := sessions.RunStartEntry("r1", json.RawMessage(`{"model":"test","tools":[],"system_prompt":"must survive"}`))
+	if _, err := w.Append(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	step, _ := sessions.StepEntry("step_end", sessions.StepBoundary{RunID: "r1", StepIndex: 1})
+	written, _ := w.Append(ctx, step)
+	w.Close()
+	blobs, _ := os.ReadDir(filepath.Join(root, "run-spec-fields"))
+	os.Remove(filepath.Join(root, "run-spec-fields", blobs[0].Name()))
+	if _, err := r.SubmitRun(ctx, RunRequest{SessionID: "s1", RunID: "r1", UserID: "u1", Kind: "resume", HandoffLogSeq: written.LogSeq}); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := r.ClaimNew(ctx, "owner", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claims=%v %v", claims, err)
+	}
+	if _, _, err := ReadResume(workspace, claims[0]); err == nil {
+		t.Fatal("ReadResume silently ignored a missing frozen field")
+	}
+	if handle, err := r.StartClaim(ctx, workspace, "owner", 1, claims[0], nil); err == nil || handle != nil {
+		t.Fatalf("recovery admitted missing field: handle=%v err=%v", handle, err)
+	}
+	pending, err := r.ClaimStale(ctx, "retry", 0, 1)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("failed recovery ACK'd its claim: %v %v", pending, err)
+	}
+}
+
 func TestResumeStopsWhenDrainedRewindRemovesHandoffTip(t *testing.T) {
 	ctx := context.Background()
 	r, done := redisFixture(t)

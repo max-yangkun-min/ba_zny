@@ -201,6 +201,9 @@ func (r *runState) admit() error {
 	e := r.e
 	var err error
 	r.handle, err = e.Redis.StartClaim(r.ctx, e.Workspace, e.RunnerID, r.sessionLimit, r.claim, r.spec.Raw, func(prepareCtx context.Context, lockedEntries []sessions.Entry) error {
+		if err := sessions.ValidatePrepareVersion(e.Workspace, r.lookup.SessionID, r.prepared.HistoryVersion); err != nil {
+			return &PreclaimError{Err: err}
+		}
 		if !r.resuming {
 			stamp, readErr := sessions.ReadConfigurationStamp(e.Workspace, r.lookup.SessionID)
 			if readErr != nil {

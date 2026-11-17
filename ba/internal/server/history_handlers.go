@@ -1593,7 +1593,7 @@ func displayHistoryEntry(entry sessions.Entry) sessions.Entry {
 	}
 	extra := make(map[string]json.RawMessage, len(entry.Extra))
 	for key, value := range entry.Extra {
-		if key != "run_spec" && key != "recovery_request" {
+		if key != "run_spec" && key != "run_spec_fields" && key != "recovery_request" {
 			extra[key] = value
 		}
 	}

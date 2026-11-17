@@ -36,6 +36,9 @@ func (w *Writer) ImportHistory(ctx context.Context, data []byte, children map[st
 	if err != nil {
 		return Entry{}, err
 	}
+	if err := validateFrozenRunFields(w.root, entries); err != nil {
+		return Entry{}, err
+	}
 	high, epoch := w.next, w.epoch
 	var last uint64
 	for _, entry := range entries {
@@ -57,9 +60,17 @@ func (w *Writer) ImportHistory(ctx context.Context, data []byte, children map[st
 		if filepath.Base(name) != name || strings.ContainsAny(name, `/\`) || !strings.HasPrefix(name, "agent-") || !strings.HasSuffix(name, ".jsonl") {
 			return Entry{}, ErrPathOutsideRoot
 		}
-		if _, err := ReadFrom(bytes.NewReader(raw)); err != nil {
+		childEntries, err := ReadFrom(bytes.NewReader(raw))
+		if err != nil {
 			return Entry{}, fmt.Errorf("child %s: %w", name, err)
 		}
+		if err := validateFrozenRunFields(w.root, childEntries); err != nil {
+			return Entry{}, fmt.Errorf("child %s: %w", name, err)
+		}
+	}
+	data, err = w.normalizeImportedRunFields(data)
+	if err != nil {
+		return Entry{}, err
 	}
 	converted, err := convertImageHistory(w.root, data, w.sessionID)
 	if err != nil {
@@ -83,6 +94,10 @@ func (w *Writer) ImportHistory(ctx context.Context, data []byte, children map[st
 		return Entry{}, openErr
 	}
 	for name, raw := range children {
+		raw, err = w.normalizeImportedRunFields(raw)
+		if err != nil {
+			return Entry{}, err
+		}
 		convertedChild, err := convertImageHistory(w.root, raw, w.sessionID)
 		if err != nil {
 			return Entry{}, err

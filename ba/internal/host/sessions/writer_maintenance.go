@@ -21,8 +21,23 @@ func (w *Writer) ImportAsset(name string, data io.Reader) error {
 		return os.ErrClosed
 	}
 	name = filepath.ToSlash(name)
-	if path.Clean(name) != name || !filepath.IsLocal(name) || strings.Contains(name, "\\") || (!strings.HasPrefix(name, "media/") && !strings.HasPrefix(name, "tool-results/")) || strings.HasSuffix(name, ".lock") {
+	if path.Clean(name) != name || !filepath.IsLocal(name) || strings.Contains(name, "\\") || (!strings.HasPrefix(name, "media/") && !strings.HasPrefix(name, "tool-results/") && !strings.HasPrefix(name, "run-spec-fields/")) || strings.HasSuffix(name, ".lock") {
 		return ErrPathOutsideRoot
+	}
+	if strings.HasPrefix(name, "run-spec-fields/") {
+		digest := strings.TrimSuffix(strings.TrimPrefix(name, "run-spec-fields/"), ".json")
+		if name != "run-spec-fields/"+digest+".json" || !frozenDigest.MatchString(digest) {
+			return ErrPathOutsideRoot
+		}
+		raw, err := io.ReadAll(data)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(raw)
+		if hex.EncodeToString(sum[:]) != digest || !json.Valid(raw) {
+			return errors.New("invalid imported frozen run field")
+		}
+		data = strings.NewReader(string(raw))
 	}
 	parts := strings.Split(name, "/")
 	for i := 1; i < len(parts); i++ {

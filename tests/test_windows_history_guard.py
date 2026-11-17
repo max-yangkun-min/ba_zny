@@ -151,3 +151,32 @@ def test_windows_guard_unlocks_on_body_error(monkeypatch, win32_api):
             assert acquired
             raise RuntimeError("body")
     assert [call[0] for call in win32_api.calls] == ["lock", "unlock", "close"]
+
+
+def test_windows_asset_read_uses_existing_no_reparse_handle(monkeypatch, win32_api):
+    path = PureWindowsPath("C:/work/中文/.blade/history/run-spec-fields/field.json")
+    win32_api.attributes[str(path)] = 0
+    api = sys.modules["win32file"]
+    monkeypatch.setattr(api, "GetFileSize", lambda _: 8, raising=False)
+
+    def read(handle, length):
+        assert handle.path == str(path)
+        assert all(parent.closed for parent in win32_api.handles[:-1])
+        return 0, b'"frozen"'
+
+    monkeypatch.setattr(api, "ReadFile", read, raising=False)
+    assert windows_guard.read_history_file(path) == b'"frozen"'
+    opens = [call for call in win32_api.calls if call[0] == "open"]
+    assert opens[-1][1:] == (str(path), 0x80000000, 7, 3, 0x00200000)
+    assert all(handle.closed for handle in win32_api.handles)
+    assert not any(call[0] == "mkdir" for call in win32_api.calls)
+
+
+@pytest.mark.parametrize("target", ["parent", "leaf"])
+def test_windows_asset_read_rejects_reparse_without_creating_paths(win32_api, target):
+    path = PureWindowsPath("C:/work/history/run-spec-fields/field.json")
+    win32_api.attributes[str(path)] = 0
+    win32_api.attributes[str(path.parent if target == "parent" else path)] = 0x400
+    with pytest.raises(ValueError, match="reparse"):
+        windows_guard.read_history_file(path)
+    assert all(handle.closed for handle in win32_api.handles)

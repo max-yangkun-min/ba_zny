@@ -259,6 +259,12 @@ func (h *ExportShareHandler) export(w http.ResponseWriter, r *http.Request) {
 		writeExportError(w, 400, err.Error())
 		return
 	}
+	files, closeHistory, err := prepareExportHistory(files)
+	if err != nil {
+		writeExportError(w, 400, err.Error())
+		return
+	}
+	defer closeHistory()
 	metadata := map[string]any{"archive_layout": "flat", "solution_snapshot_required": source.RequireSkillSnapshot}
 	solutionID, _ := sessionIdentity(*session)
 	metadata["intent"], metadata["solution_id"], metadata["biz_role_id"] = session.Intent, solutionID, session.BizRoleID
@@ -318,6 +324,7 @@ type exportFile struct {
 	path, archivePath string
 	required          bool
 	root, relative    string
+	snapshot          *os.File
 }
 
 func collectExportFiles(rootName string, source ExportSource) ([]exportFile, error) {
@@ -397,6 +404,10 @@ func walkExportRoot(root, archive string, required, workspace bool, excludedRoot
 		}
 		rel, _ := filepath.Rel(root, path)
 		parts := strings.Split(filepath.ToSlash(rel), "/")
+		if strings.HasPrefix(filepath.ToSlash(rel), "history/run-spec-fields/") &&
+			strings.HasPrefix(entry.Name(), ".image-") && strings.HasSuffix(entry.Name(), ".tmp") {
+			return nil
+		}
 		if len(parts) == 1 && strings.HasSuffix(archive, "/.blade") && strings.HasPrefix(entry.Name(), ".history-import-") && strings.HasSuffix(entry.Name(), ".zip") {
 			if entry.IsDir() {
 				return filepath.SkipDir
@@ -451,11 +462,19 @@ func walkExportRoot(root, archive string, required, workspace bool, excludedRoot
 }
 
 func writeExportFileSafe(zw *zip.Writer, f exportFile) error {
-	src, err := sessions.OpenRegularNoFollow(f.root, f.relative)
+	src := f.snapshot
+	var err error
+	if src == nil {
+		src, err = sessions.OpenRegularNoFollow(f.root, f.relative)
+	} else {
+		_, err = src.Seek(0, io.SeekStart)
+	}
 	if err != nil {
 		return &exportPartialError{err: err}
 	}
-	defer src.Close()
+	if f.snapshot == nil {
+		defer src.Close()
+	}
 	info, err := src.Stat()
 	if err != nil {
 		return &exportPartialError{err: err}

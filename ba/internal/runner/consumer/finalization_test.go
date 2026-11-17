@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -267,12 +268,24 @@ func TestFinalizationKeepsRunEndTimeForMemoryIdleWindow(t *testing.T) {
 	if job.RunEnd.Timestamp != end.Timestamp {
 		t.Fatal("persisted finish time changed in finalization payload")
 	}
-	if string(job.RunSpec) != string(spec) {
-		t.Fatal("complete frozen runtime configuration changed")
+	var frozen map[string]any
+	json.Unmarshal(job.RunSpec, &frozen)
+	if frozen["thinking_override"] != true || frozen["mode"] != "executing" {
+		t.Fatal("finalization lost frozen request settings")
+	}
+	if _, exists := frozen["tools"]; exists {
+		t.Fatal("finalization unnecessarily hydrated frozen tool definitions")
 	}
 	history, err := sessions.ReadRootMetadataAt(c.Workspace, "s1")
-	if err != nil || string(history.Entries[0].Extra["run_spec"]) != string(spec) {
+	if err != nil {
 		t.Fatalf("source history changed: %v", err)
+	}
+	restored, err := sessions.ResolveRunSpec(c.Workspace, "s1", history.Entries[0])
+	var want, got map[string]any
+	json.Unmarshal(spec, &want)
+	json.Unmarshal(restored, &got)
+	if err != nil || !reflect.DeepEqual(want, got) {
+		t.Fatalf("source frozen snapshot changed: %s %v", restored, err)
 	}
 	found := false
 	for _, e := range job.Entries {

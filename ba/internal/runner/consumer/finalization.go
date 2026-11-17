@@ -115,6 +115,7 @@ func finalizationEntries(entries []sessions.Entry) []sessions.Entry {
 		data, _ := json.Marshal(control)
 		result[i].Extra = maps.Clone(entry.Extra)
 		result[i].Extra["run_spec"] = data
+		delete(result[i].Extra, "run_spec_fields")
 	}
 	return result
 }

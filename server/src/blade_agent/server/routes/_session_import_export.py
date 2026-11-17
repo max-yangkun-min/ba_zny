@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import hashlib
 import logging
 import json
 import os
@@ -18,9 +19,11 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, UploadFile
+from pydantic_core import ValidationError
 from starlette.responses import StreamingResponse
 
 from blade_agent.host.sessions import SessionManager
+from blade_agent.host.sessions.frozen_fields import frozen_field_refs_json, read_frozen_field
 from blade_agent.host.solutions import (
     BuiltinSolutionRef,
     CreateFromSessionSnapshot,
@@ -150,6 +153,9 @@ def _collect_session_export_files(export_root: _SessionExportRoot) -> list[Path]
             continue
         for entry in entries:
             file_path = Path(entry.path)
+            if (directory.name == "run-spec-fields" and directory.parent.name == "history"
+                    and entry.name.startswith(".image-") and entry.name.endswith(".tmp")):
+                continue
             if (directory == source_root and export_root.archive_path.endswith("/.blade")
                     and entry.name.startswith(".history-import-") and entry.name.endswith(".zip")):
                 continue
@@ -253,11 +259,97 @@ def _prepare_session_export(
     return files_by_root, explicit_sources
 
 
+def _pin_export_history(files_by_root):
+    """Freeze log prefixes, then include their immutable reference closure."""
+    snapshots = {}
+    try:
+        for export_root, files in files_by_root:
+            if not export_root.archive_path.endswith("/.blade"):
+                continue
+            history_root = export_root.source / "history"
+            for path in tuple(files):
+                rel = path.relative_to(export_root.source).as_posix()
+                if rel != "history/session.jsonl" and not (
+                    rel.startswith("history/subagents/") and rel.endswith(".jsonl")
+                ):
+                    continue
+                snapshot = tempfile.TemporaryFile()
+                snapshots[path] = snapshot
+                with path.open("rb") as source:
+                    remaining = os.fstat(source.fileno()).st_size
+                    length = remaining
+                    first = hashlib.sha256()
+                    while remaining:
+                        block = source.read(min(remaining, 1 << 20))
+                        if not block:
+                            raise RuntimeError("history changed while preparing export")
+                        first.update(block)
+                        snapshot.write(block)
+                        remaining -= len(block)
+                    source.seek(0)
+                    second = hashlib.sha256()
+                    while length:
+                        block = source.read(min(length, 1 << 20))
+                        if not block:
+                            raise RuntimeError("history changed while preparing export")
+                        second.update(block)
+                        length -= len(block)
+                    if first.digest() != second.digest():
+                        raise RuntimeError("history changed while preparing export")
+                snapshot.seek(0)
+                committed = 0
+                for line in snapshot:
+                    try:
+                        refs = frozen_field_refs_json(line)
+                    except ValidationError:
+                        if not line.endswith(b"\n"):
+                            break
+                        committed += len(line)
+                        continue
+                    for digest in refs.values():
+                        asset = history_root / "run-spec-fields" / (digest + ".json")
+                        if asset not in snapshots:
+                            raw = read_frozen_field(history_root, digest)
+                            pinned = tempfile.TemporaryFile()
+                            snapshots[asset] = pinned
+                            pinned.write(raw)
+                            pinned.seek(0)
+                        if asset not in files:
+                            files.append(asset)
+                    committed += len(line)
+                snapshot.truncate(committed)
+                snapshot.seek(0)
+        return snapshots
+    except BaseException:
+        for snapshot in snapshots.values():
+            snapshot.close()
+        raise
+
+
 def _iter_session_export_zip(
     root_name: str,
     metadata: dict[str, Any],
     files_by_root: list[tuple[_SessionExportRoot, list[Path]]],
     explicit_sources: tuple[Path, ...],
+) -> Iterator[bytes]:
+    # This wrapper executes before the response headers are sent.
+    snapshots = _pin_export_history(files_by_root)
+
+    def stream():
+        try:
+            yield from _stream_session_export_zip(root_name, metadata, files_by_root, explicit_sources, snapshots)
+        finally:
+            for snapshot in snapshots.values():
+                snapshot.close()
+    return stream()
+
+
+def _stream_session_export_zip(
+    root_name: str,
+    metadata: dict[str, Any],
+    files_by_root: list[tuple[_SessionExportRoot, list[Path]]],
+    explicit_sources: tuple[Path, ...],
+    snapshots: dict,
 ) -> Iterator[bytes]:
     """边打包边产出 zip 字节流。
 
@@ -289,7 +381,11 @@ def _iter_session_export_zip(
                     continue
                 rel = file_path.relative_to(source_root)
                 try:
-                    src = file_path.open("rb")
+                    src = snapshots.get(file_path)
+                    if src is None:
+                        src = file_path.open("rb")
+                    else:
+                        src.seek(0)
                 except OSError as exc:
                     if export_root.required:
                         raise RuntimeError(
@@ -322,7 +418,8 @@ def _iter_session_export_zip(
                         ) from exc
                     raise
                 finally:
-                    src.close()
+                    if file_path not in snapshots:
+                        src.close()
                 chunk = buf.drain()
                 if chunk:
                     yield chunk

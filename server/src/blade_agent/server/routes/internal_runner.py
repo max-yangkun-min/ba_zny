@@ -21,6 +21,7 @@ from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.host.checkpoints import SKILL_EDITOR_SOLUTION_ID, is_file_checkpoints_enabled
 from blade_agent.host.sessions.history_writes import capture_pending_history_records
 from blade_agent.host.sessions.history import DETACHED_ANNOTATION_KINDS, JsonlHistoryStore
+from blade_agent.host.sessions.prepare_history import PrepareHistoryStore, ProjectedSpec
 from blade_agent.host.orchestrator.tool_registry_setup import build_mode_tool_registry
 from blade_agent.host.orchestrator.headless_setup import build_headless_tool_filter, inject_submit_result_tool
 from blade_agent.host.tool_host.headless import build_submit_result_spec, _validate_arguments
@@ -126,6 +127,20 @@ _RUN_INPUT_FIELDS = {
 }
 
 
+def _prepare_history(engine: Any, session_id: str, *, allow_append: bool = False) -> Any:
+    manager = engine.session_manager
+    reader = getattr(manager, "prepare_history_store", None)
+    return reader(session_id, allow_append=allow_append) if callable(reader) else manager.history_store(session_id)
+
+
+def _prepare_mode(engine: Any, session_id: str, branch_tip: str | None = None, *, allow_append: bool = False) -> str:
+    manager = engine.session_manager
+    reader = getattr(manager, "prepare_history_store", None)
+    if not callable(reader):
+        return manager.get_mode(session_id, branch_tip=branch_tip) if branch_tip is not None else manager.get_mode(session_id)
+    return manager.mode_manager.get_mode(reader(session_id, allow_append=allow_append), branch_tip)
+
+
 def _branch_run_spec(entries: list[dict[str, Any]], branch_tip: str | None, branch_entries: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Select a run by its persisted descendants, not its shared pre-run tip.
 
@@ -204,12 +219,14 @@ def _read_run_input(engine: Any, encoded: str) -> ChatInput:
     supplied = lookup.input.model_dump(exclude_unset=True) if lookup.input else {}
     values: dict[str, Any] = {"headless": bool(getattr(session, "is_headless", False))}
     if supplied.get("message") is None or supplied.get("start_reason", "user") != "user" or "refs" not in supplied:
-        store = engine.session_manager.history_store(lookup.session_id)
+        store = _prepare_history(engine, lookup.session_id)
         branch_tip = supplied.get("branch_tip")
         if branch_tip is None:
             branch_tip = store.active_branch
         entries = store.raw_entries()
         frozen = _branch_run_spec(entries, branch_tip, store.branch_records(branch_tip=branch_tip) if isinstance(store, JsonlHistoryStore) else None)
+        if isinstance(frozen, ProjectedSpec):
+            frozen = store.continuation(frozen, (set(ChatInput.model_fields) - _RUN_INPUT_FIELDS) | {"model", "refs", "plugin_context"})
         continuation = supplied.get("message") is None or supplied.get("start_reason", "user") != "user"
         if "refs" in frozen:
             values["refs"] = (frozen["refs"] if continuation else
@@ -238,18 +255,21 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
     stored_message = None
     if message is None:
         # Resolve external content only for the selected last user message.
-        store = manager.history_store(lookup.session_id)
-        history = store.entries(branch_tip=input.branch_tip, materialize_external=False)
-        stored = next((entry for entry in reversed(history)
-                       if entry.get("kind") == "message" and isinstance(entry.get("message"), dict)
-                       and entry["message"].get("role") == "user"), None)
-        if stored:
-            stored_message = store._materialize_entry(stored)["message"]
+        store = _prepare_history(engine, lookup.session_id)
+        if isinstance(store, PrepareHistoryStore):
+            stored_message = store.last_user(input.branch_tip)
+        else:
+            history = store.entries(branch_tip=input.branch_tip, materialize_external=False)
+            stored = next((entry for entry in reversed(history)
+                           if entry.get("kind") == "message" and isinstance(entry.get("message"), dict)
+                           and entry["message"].get("role") == "user"), None)
+            if stored:
+                stored_message = store._materialize_entry(stored)["message"]
+        if stored_message:
             message = stored_message.get("_runtime_content", stored_message.get("content"))
     if message is None:
         raise HTTPException(409, "会话还没有用户消息")
-    mode_id = "executing" if input.headless else input.mode_override or (manager.get_mode(lookup.session_id, branch_tip=input.branch_tip)
-                                     if input.branch_tip is not None else manager.get_mode(lookup.session_id))
+    mode_id = "executing" if input.headless else input.mode_override or _prepare_mode(engine, lookup.session_id, input.branch_tip)
     mode = manager.mode_manager.get_spec(mode_id)
     runtime_services = engine.runtime_services
     headless = input.headless
@@ -336,7 +356,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
         "max_turns": runtime_services._resolve_max_turns(mode),
         "headless": input.headless,
         "branch_tip": (input.branch_tip if input.branch_tip is not None
-                       else manager.history_store(lookup.session_id).active_branch),
+                       else _prepare_history(engine, lookup.session_id).active_branch),
         "start_reason": input.start_reason,
         "client_request_id": input.client_request_id,
         "input_kind": input.input_kind,
@@ -510,7 +530,7 @@ async def _assemble_context(
     if snapshot is None:
         return await runtime_services._complete_prompt_assembly(prompt), None
     def read_session_context() -> tuple[Any, Any, Any, Any]:
-        history_store = engine.session_manager.history_store(lookup.session_id)
+        history_store = _prepare_history(engine, lookup.session_id, allow_append=loop_name != "root")
         return (
             history_store, engine.get_session_solution(lookup.session_id), _owned_session(engine, lookup),
             engine.session_manager.read_channel_context(
@@ -521,6 +541,8 @@ async def _assemble_context(
     history_store, solution, session, channel_context = await asyncio.to_thread(read_session_context)
     builder = ContextBuilder(history_store)
     prior = (
+        await asyncio.to_thread(history_store.prior_values, branch_tip)
+        if loop_name == "root" and isinstance(history_store, PrepareHistoryStore) else
         await asyncio.to_thread(
             ContextProjector().prior_state,
             context_builder=builder, branch_tip=branch_tip, loop_name=loop_name,
@@ -531,9 +553,13 @@ async def _assemble_context(
              if loop_name == "root" else lookup.input)
     topic_asset_note = TopicAssetSelection.from_dict(input.topic_asset_note) if input and input.topic_asset_note is not None else None
     if loop_name != "root":
-        root_prior = await asyncio.to_thread(
-            ContextProjector().prior_state,
-            context_builder=builder, branch_tip=None, loop_name="root",
+        root_prior = (
+            await asyncio.to_thread(history_store.prior_values, None, frozenset({"agent-identity", "topic-asset-references"}))
+            if isinstance(history_store, PrepareHistoryStore) else
+            await asyncio.to_thread(
+                ContextProjector().prior_state,
+                context_builder=builder, branch_tip=None, loop_name="root",
+            )
         )
         root_identity = root_prior.values.get("agent-identity")
         if root_identity is not None:
@@ -670,7 +696,7 @@ async def get_child_spec(
     def build() -> tuple[Any, list[dict[str, Any]], dict[str, str], list[str]]:
         session = _owned_session(engine, lookup)
         manager = engine.session_manager
-        mode_id = lookup.effective_mode or manager.get_mode(lookup.session_id)
+        mode_id = lookup.effective_mode or _prepare_mode(engine, lookup.session_id, allow_append=True)
         mode = manager.mode_manager.get_spec(mode_id)
         runtime_services = engine.runtime_services
         registry = build_mode_tool_registry(
@@ -730,6 +756,10 @@ async def get_child_spec(
         assembly, _ = await _assemble_context(
             engine, lookup, prompt, lookup.prompt, lookup.loop_name, None, "child-start"
         )
+        reader = getattr(engine.session_manager, "prepare_history_store", None)
+        if callable(reader):
+            store = await asyncio.to_thread(reader, lookup.session_id, allow_append=True)
+            await asyncio.to_thread(store.validate_prefix)
         return {"system_prompt": assembly.system_prompt, "tools": tools,
                 "disable_tools": disabled,
                 "tool_names": tool_names, "context_loop_name": lookup.loop_name,
@@ -804,7 +834,7 @@ class SystemSectionsRequest(RunLookup):
 def _read_render_system_sections(lookup: SystemSectionsRequest, engine: Any) -> str:
     session = _owned_session(engine, lookup)
     manager = engine.session_manager
-    mode = manager.mode_manager.get_spec("executing" if lookup.headless else manager.get_mode(lookup.session_id))
+    mode = manager.mode_manager.get_spec("executing" if lookup.headless else _prepare_mode(engine, lookup.session_id))
     runtime_services = engine.runtime_services
     solution = engine.get_session_solution(lookup.session_id)
     prompt = runtime_services._build_prompt(
@@ -825,8 +855,7 @@ def _read_get_credential(lookup: RunLookup, engine: Any, profile: LLMProfile | N
     _owned_session(engine, lookup)
     manager = engine.session_manager
     input = _resolve_run_input(engine, lookup)
-    mode_id = "executing" if input.headless else input.mode_override or (manager.get_mode(lookup.session_id, branch_tip=input.branch_tip)
-                                     if input.branch_tip is not None else manager.get_mode(lookup.session_id))
+    mode_id = "executing" if input.headless else input.mode_override or _prepare_mode(engine, lookup.session_id, input.branch_tip)
     mode = manager.mode_manager.get_spec(mode_id)
     config = manager.get_session_config(lookup.session_id)
     runtime_services = engine.runtime_services
@@ -878,7 +907,7 @@ async def call_platform_tool(
     def scoped_registry() -> Any:
         session = _owned_session(engine, payload)
         manager = engine.session_manager
-        mode_id = payload.effective_mode or manager.get_mode(payload.session_id)
+        mode_id = payload.effective_mode or _prepare_mode(engine, payload.session_id)
         mode = manager.mode_manager.get_spec(mode_id)
         registry = build_mode_tool_registry(
             engine.runtime_services._tool_registry, mode.tool_filter,
@@ -1106,8 +1135,11 @@ async def prepare_run(
         with scoped_run_registry_token(lookup.session_id, token):
             await engine._pre_chat_resource_sync(lookup.session_id)
     with runner_read_scope():
+        history_reader = getattr(getattr(engine, "session_manager", None), "prepare_history_store", None)
         def read() -> tuple[dict[str, Any], Any, ChatInput | None]:
             _owned_session(engine, lookup)
+            if callable(history_reader):
+                history_reader(lookup.session_id)
             value: dict[str, Any] = {}
             prompt = None
             resolved_input = None
@@ -1149,6 +1181,10 @@ async def prepare_run(
             if "env" in value:
                 lookup = lookup.model_copy(update={"environment_keys": sorted(value["env"])})
             value.update(await load_context_atoms(lookup, engine=engine, prepared=(value["spec"], prompt), resolved_input=resolved_input))
+        if callable(history_reader):
+            store = await asyncio.to_thread(history_reader, lookup.session_id)
+            await asyncio.to_thread(store.validate)
+            value["history_version"] = store.fingerprint if store._identity is not None else "missing"
         return value
 
 

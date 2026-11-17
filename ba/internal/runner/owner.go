@@ -135,6 +135,20 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		writer.Close()
 		return nil, errors.New("resume requires run_start in history")
 	}
+	// Resolve the one recovery snapshot before lease acquisition, durable
+	// recovery markers or ACK. A missing blob must leave the claim recoverable.
+	frozen := spec
+	for _, entry := range entries {
+		var id string
+		_ = json.Unmarshal(entry.Extra["run_id"], &id)
+		if entry.Kind == "run_start" && id == claim.Request.RunID {
+			frozen, err = sessions.ResolveRunSpec(workspace, claim.Request.SessionID, entry)
+			if err != nil {
+				writer.Close()
+				return nil, err
+			}
+		}
+	}
 	var record sessions.Entry
 	if claim.Request.Kind == "start" {
 		record, err = sessions.RunStartEntry(claim.Request.RunID, spec)
@@ -194,14 +208,6 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	if !claim.Request.EconomicalCompaction {
 		_ = r.AckRun(ctx, claim.ID)
 	}
-	frozen := spec
-	for _, entry := range entries {
-		var id string
-		_ = json.Unmarshal(entry.Extra["run_id"], &id)
-		if entry.Kind == "run_start" && id == claim.Request.RunID {
-			frozen = entry.Extra["run_spec"]
-		}
-	}
 	transferred = true
 	handle := &RunHandle{writer: writer, lease: lease, RunSpec: frozen, ResumeFrom: step, runID: claim.Request.RunID, claimID: claim.ID, Recovering: claim.Request.Kind == "recover", economicalCompaction: claim.Request.EconomicalCompaction}
 	if input := claim.Request.Input; input != nil && input.StartReason == "pack-event" {
@@ -225,7 +231,8 @@ func ReadResume(workspace string, claim PendingRun) (json.RawMessage, *sessions.
 		var id string
 		_ = json.Unmarshal(entry.Extra["run_id"], &id)
 		if entry.Kind == "run_start" && id == claim.Request.RunID {
-			return entry.Extra["run_spec"], lastStepEnd(history.Entries, id), nil
+			spec, err := sessions.ResolveRunSpec(workspace, claim.Request.SessionID, entry)
+			return spec, lastStepEnd(history.Entries, id), err
 		}
 	}
 	return nil, nil, errors.New("resume requires run_start in history")
