@@ -219,6 +219,67 @@ test("Vue 宿主：自定义元素直接可用，v-if 卸载不报错", async ({
   expect(errors).toEqual([])
 })
 
+test("Vue 宿主：工具步骤在执行中和结束后都可见，也可手动收起", async ({ page }) => {
+  await seedToken(page, backendOrigin)
+  await page.goto(`${backendOrigin}/vue.html`)
+
+  const chat = chatLocator(page)
+  await chat.evaluate(async (element) => {
+    await (element as Element & { waitForSession: () => Promise<unknown> }).waitForSession()
+  })
+  const input = chat.locator("textarea")
+  await input.fill("运行 pwd 工具测试")
+  await input.press("Enter")
+
+  const row = chat.locator('[part="tool-row"]')
+  await expect(row).toBeVisible()
+  const summary = chat.getByTestId("assistant-execution-summary")
+  await expect(summary).toContainText("正在执行")
+  await expect(summary).toContainText("执行完成")
+  await expect(row).toBeVisible()
+  await expect(summary).toHaveAttribute("aria-expanded", "true")
+  await summary.click()
+  await expect(summary).toHaveAttribute("aria-expanded", "false")
+  await summary.click()
+  await expect(summary).toHaveAttribute("aria-expanded", "true")
+  await expect(row).toBeVisible()
+})
+
+test("Embedded chat uploads and sends a file attachment", async ({ page }) => {
+  const sentFrames: string[] = []
+  page.on("websocket", (socket) => {
+    socket.on("framesent", ({ payload }) => sentFrames.push(payload.toString()))
+  })
+  await seedToken(page, backendOrigin)
+  await page.route("**/api/sessions/*/upload/**", async (route) => {
+    expect(route.request().method()).toBe("POST")
+    expect(route.request().postData()).toContain("report.txt")
+    await route.fulfill({ json: {
+      uploaded: ["report.txt"],
+      failed: [],
+      results: [{ index: 0, path: "report.txt" }],
+    } })
+  })
+  await page.goto(`${backendOrigin}/static.html`)
+  await waitChatReady(page)
+
+  const chat = chatLocator(page)
+  await chat.locator('input[type="file"]').setInputFiles({
+    name: "report.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("A report"),
+  })
+  const pending = chat.getByRole("list", { name: "待发送附件" })
+  await expect(pending).toContainText("report.txt")
+  const send = chat.locator('[part="input-toolbar"]').getByRole("button")
+  await expect(send).toBeEnabled()
+  await send.click()
+  await expect(pending).toBeHidden()
+  await expect.poll(() => sentFrames.some((frame) =>
+    (frame.includes("chat:append") || frame.includes("chat:send")) && frame.includes("report.txt"),
+  )).toBe(true)
+})
+
 test("file:// 裸 HTML：opaque origin 走完弹窗授权并可对话", async ({ page, context }) => {
   const fileUrl = `file://${join(fixtures, "file-local.html")}?backend=${encodeURIComponent(backendOrigin)}`
   await page.goto(fileUrl)

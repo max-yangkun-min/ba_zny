@@ -8,6 +8,7 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path, PurePosixPath
@@ -36,6 +37,19 @@ from .protocol import (
 
 if TYPE_CHECKING:
     from blade_agent.core.events import EventHandler
+
+
+def local_workspace_files(root: Path, paths: list[str]) -> set[str]:
+    root = root.resolve()
+    files = set()
+    for path in paths:
+        try:
+            resolved = (root / path).resolve(strict=True)
+            if resolved.is_relative_to(root) and resolved.is_file():
+                files.add(path)
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return files
 
 
 def _checksum(content: str) -> str:
@@ -403,6 +417,32 @@ class Sandbox:
         end = len(lines) if limit is None else start + max(limit, 0)
         paged = "".join(lines[start:end])
         return ReadResult(content=paged, checksum=_checksum(content), total_lines=len(lines))
+
+    async def workspace_files(
+        self, *, host_root: Path, runtime_root: str, paths: list[str]
+    ) -> set[str]:
+        if not getattr(self._provider, "remote_filesystem", False):
+            return await asyncio.to_thread(local_workspace_files, host_root, paths)
+
+        # Resolve symlinks and check file type inside BSS. Only return indices,
+        # so filenames with shell metacharacters or newlines cannot alter parsing.
+        arguments = shlex.join(paths)
+        command = (
+            'root=$(realpath -e -- . && printf .) || exit 1; root=${root%??}; i=0; '
+            f'for path in {arguments}; do '
+            'if resolved=$(realpath -e -- "$root/$path" 2>/dev/null && printf .); then '
+            'resolved=${resolved%??}; '
+            'case "$resolved" in "${root%/}"/*) '
+            '[ ! -f "$resolved" ] || printf "%s " "$i";; esac; fi; '
+            'i=$((i + 1)); done'
+        )
+        result = await self._provider.execute_command(
+            command, cwd=runtime_root, timeout=10
+        )
+        if result.exit_code != 0:
+            return set()
+        indices = set(result.output.split())
+        return {path for index, path in enumerate(paths) if str(index) in indices}
 
     async def read_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
         norm = self._provider_read_path(path)

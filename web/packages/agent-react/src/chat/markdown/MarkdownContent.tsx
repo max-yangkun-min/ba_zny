@@ -471,7 +471,16 @@ export function MarkdownContent({
     () => ({
       code: environment.MarkdownCode ?? HighlightedCode,
       pre: CodeBlockPre,
-      a: ExternalAnchor,
+      a: (anchorProps: ComponentPropsWithRef<"a">) => {
+        const href = anchorProps.href ?? ""
+        const path = href.split(/[?#]/, 1)[0]
+        if (sessionId && !baseFilePath && /\.docx$/i.test(path) &&
+            !/^(?:[a-z][a-z0-9+.-]*:|[\/#])|\\|(?:^|\/)\.\.(?:\/|$)|%2e|%2f|%5c/i.test(path)) {
+          const downloadUrl = resolveSessionMarkdownAssetUrl(href, sessionId, undefined, buildAuthedUrl)
+          return <a {...anchorProps} href={downloadUrl} download />
+        }
+        return <ExternalAnchor {...anchorProps} />
+      },
       ...(components ?? {}),
       img: (imageProps: ComponentPropsWithRef<"img">) => (
         <img

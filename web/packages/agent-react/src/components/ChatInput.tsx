@@ -1,5 +1,5 @@
 import { ArrowUp, Loader2, Square } from "lucide-react"
-import { useRef, useState, type CSSProperties, type KeyboardEvent } from "react"
+import { useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react"
 import { isQueueShortcut, queueShortcutLabel } from "../lib/message-shortcuts"
 import { cn } from "../lib/utils"
 
@@ -19,6 +19,8 @@ interface Props {
   toolbarClassName?: string
   queueKey?: string
   hasAttachments?: boolean
+  attachmentsBlocked?: boolean
+  attachmentPicker?: ReactNode
   onKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void
 }
 
@@ -61,6 +63,8 @@ export function ChatInput({
   toolbarClassName,
   queueKey,
   hasAttachments = false,
+  attachmentsBlocked = false,
+  attachmentPicker,
   onKeyDown,
 }: Props) {
   const trimmed = value.trim()
@@ -70,7 +74,7 @@ export function ChatInput({
   const [isSending, setIsSending] = useState(false)
   void queueKey
   const canSend =
-    !isSending &&
+    !isSending && !attachmentsBlocked &&
     (trimmed.length > 0 || hasAttachments) &&
     (!isStreaming || (queueWhileRunning && !hasAttachments && !isStopping))
 
@@ -145,6 +149,7 @@ export function ChatInput({
             textareaClassName,
           )}
         />
+        {attachmentPicker}
         <div part="input-toolbar" className={cn("blade-chat-input-toolbar flex shrink-0 items-center gap-2", toolbarClassName)}>
           {isStreaming ? (
             <>

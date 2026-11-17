@@ -38,6 +38,20 @@ function render(markdown: string, mode?: "streaming" | "static") {
 }
 
 describe("MarkdownContent links", () => {
+  it.each(["streaming", "static"] as const)("downloads a relative Word file from the current session in %s mode", (mode) => {
+    act(() => root.render(
+      <MarkdownContent sessionId="replay-session" mode={mode}>
+        {"[下载公文](回放测试公文.docx)"}
+      </MarkdownContent>,
+    ))
+
+    const link = container.querySelector("a")
+    expect(link?.getAttribute("href")).toBe(
+      `/api/sessions/replay-session/files/${encodeURIComponent("回放测试公文.docx")}`,
+    )
+    expect(link?.hasAttribute("download")).toBe(true)
+  })
+
   it("renders safe links for direct opening in a new tab without a dialog", () => {
     render("[查看网站](https://example.com/path)")
 

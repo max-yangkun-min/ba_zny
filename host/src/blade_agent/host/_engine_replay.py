@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Any
 
 from blade_agent.core.events import EventHandler
@@ -136,6 +137,15 @@ class EngineReplayMixin:
         replay_state = dict(session.replay_state or {}) if session is not None else {}
         if replay_state.get("status") != "replay":
             return None
+        async def workspace_files(host_root: Path, runtime_root: str, paths: list[str]) -> set[str]:
+            runtime = self._execution_runtime
+            runtime_for_session = getattr(runtime, "runtime_for_session", None)
+            if callable(runtime_for_session):
+                runtime = await asyncio.to_thread(runtime_for_session, session_id)
+            return await runtime.sandbox.workspace_files(
+                host_root=host_root, runtime_root=runtime_root, paths=paths
+            )
+
         return await run_replay_slice(
             session_manager=self._session_manager,
             tool_registry=self._tool_registry,
@@ -144,5 +154,6 @@ class EngineReplayMixin:
             replay_state=replay_state,
             event_handler=event_handler,
             input_metadata=input_metadata,
+            workspace_files=workspace_files,
             workspace_context=await asyncio.to_thread(self._workspace_context_for_session, session_id),
         )

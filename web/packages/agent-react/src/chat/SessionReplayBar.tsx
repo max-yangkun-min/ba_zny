@@ -19,6 +19,7 @@ export function SessionReplayBar({
   const { isReplay, canControl, speed, setSpeed, exitToAutonomous } = useSessionReplay(sessionId)
   return (
     <ReplayBar
+      key={sessionId}
       isReplay={isReplay}
       speed={speed}
       canControl={canControl}

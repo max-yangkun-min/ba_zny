@@ -313,6 +313,63 @@ async def test_run_replay_slice_writes_actual_user_and_recorded_assistant(tmp_pa
         assert "client_request_id" not in records[0]
 
 
+@pytest.mark.asyncio
+async def test_replay_attaches_existing_files_to_the_replayed_answer(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    _create_session(manager, "replay")
+    source = manager.history_store("source")
+    user_id = source.append({"kind": "message", "message": {"role": "user", "content": "起草公文"}})
+    assistant_id = source.append({"kind": "message", "message": {"role": "assistant", "content": "已起草公文"}})
+    source.append_annotation({
+        "kind": "post_chat_followup",
+        "data": {
+            "assistant_entry_id": assistant_id,
+            "console_cwd": "/agent/sessions/source",
+            "suggestions": ["源会话的建议"],
+            "feedback_eligible": True,
+            "final_artifacts": [
+                {"kind": "file", "target": "/agent/sessions/source/公文.docx", "label": "公文"},
+                {"kind": "file", "target": "公文.docx", "label": "公文"},
+                {"kind": "file", "target": "missing.docx"},
+                {"kind": "file", "target": "../outside.docx"},
+                {"kind": "file", "target": "outside.docx"},
+                {"kind": "link", "target": "https://example.com"},
+            ],
+        },
+    })
+    workspace = manager.sandbox_workspace_for_session("replay")
+    workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "公文.docx").write_bytes(b"test document")
+    outside = tmp_path / "outside.docx"
+    outside.write_bytes(b"other document")
+    (workspace / "outside.docx").symlink_to(outside)
+
+    handler = _CollectingHandler()
+    await run_replay_slice(
+        session_manager=manager,
+        tool_registry=ToolRegistry(),
+        session_id="replay",
+        user_message="起草公文",
+        replay_state={
+            "source_session_id": "source",
+            "status": "replay",
+            "next_source_entry_id": user_id,
+        },
+        event_handler=handler,
+    )
+
+    replay = manager.history_store("replay")
+    replay_id = next(e["id"] for e in replay.entries() if e.get("message", {}).get("role") == "assistant")
+    assert replay_id != assistant_id
+    expected = {
+        "assistant_entry_id": replay_id,
+        "final_artifacts": [{"kind": "file", "target": "公文.docx", "label": "公文"}],
+    }
+    assert [e["data"] for e in replay.annotations() if e["kind"] == "post_chat_followup"] == [expected]
+    assert [e.payload for e in handler.events if e.type == "session:post_chat_followup"] == [expected]
+
+
 @pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.process
 @pytest.mark.asyncio

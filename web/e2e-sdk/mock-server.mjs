@@ -388,8 +388,22 @@ export async function startMockServer({ port, staticDir }) {
       socket.emit("turn:end", userTurn)
 
       const reply = textTurn(sessionId, "assistant", `echo: ${message}`, "streaming")
+      const usesTool = message === "运行 pwd 工具测试"
+      if (usesTool) {
+        reply.tool_calls = [{
+          id: "pwd-tool",
+          tool_name: "Bash",
+          display_name: "执行 pwd",
+          arguments: '{"command":"pwd"}',
+          status: "pending",
+        }]
+      }
       socket.emit("turn:start", reply)
-      const done = { ...reply, status: "completed" }
+      const done = {
+        ...reply,
+        status: "completed",
+        tool_calls: reply.tool_calls.map((tool) => ({ ...tool, status: "done", result: "/work" })),
+      }
       record.turns.push(done)
       setTimeout(() => {
         if (message.includes("bridge")) {
@@ -407,7 +421,7 @@ export async function startMockServer({ port, staticDir }) {
         }
         socket.emit("turn:end", done)
         socket.emit("chat:end", { session_id: sessionId, chat_run_id: executionId, status: "completed" })
-      }, 50)
+      }, usesTool ? 1500 : 50)
     }
     socket.on("chat:append", send)
     socket.on("chat:send", send)

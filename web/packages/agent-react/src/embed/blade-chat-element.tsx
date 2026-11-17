@@ -1,3 +1,4 @@
+import { KeepToolStepsOpenContext } from "../components/ExecutionProcessContext"
 import { BladeClient, type AgentSession, type BladeChatMountRenderers } from "@blade-hq/agent-client"
 import { OverlayRootProvider } from "@blade-hq/ui/lib/overlay-container"
 import { createElement, type FunctionComponent } from "react"
@@ -158,17 +159,21 @@ export class BladeChatElement extends HTMLElement {
           createElement(
           BladeProvider as FunctionComponent<{ client: BladeClient }>,
           { client: clientFor(baseUrl) },
-          createElement(ChatView, {
-            sessionId,
-            theme,
-            createOptions: model ? { model } : undefined,
-            onSessionCreated: (id: string) => {
-              this.autoCreatedSessionId = id
-              this.dispatchEvent(new CustomEvent("blade-session-created", { detail: { sessionId: id } }))
-            },
-            onSessionReady: this.handleSessionReady,
-            renderers: this.currentReactRenderers(),
-          }),
+          createElement(
+            KeepToolStepsOpenContext.Provider,
+            { value: true },
+            createElement(ChatView, {
+              sessionId,
+              theme,
+              createOptions: model ? { model } : undefined,
+              onSessionCreated: (id: string) => {
+                this.autoCreatedSessionId = id
+                this.dispatchEvent(new CustomEvent("blade-session-created", { detail: { sessionId: id } }))
+              },
+              onSessionReady: this.handleSessionReady,
+              renderers: this.currentReactRenderers(),
+            }),
+          ),
           ),
         ),
       ),

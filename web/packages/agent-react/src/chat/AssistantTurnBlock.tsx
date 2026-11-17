@@ -1,3 +1,4 @@
+import { KeepToolStepsOpenContext } from "../components/ExecutionProcessContext"
 import { useOptionalBladeClient } from "../context"
 import { getServerTime } from "@blade-hq/agent-client/internal"
 import { MessageImage } from "../components/MessageImage"
@@ -7,7 +8,7 @@ import {
   Bot,
   ChevronRight,
 } from "lucide-react"
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 import { buildCitationsFromToolCalls } from "./lib/citations"
 import { getFileParts, getImageParts, getTextContent, normalizeMessageContent } from "@blade-hq/agent-client/internal"
 import { isUiMeta } from "./lib/ui-meta"
@@ -401,12 +402,15 @@ function AssistantTurnBlockBase({
         : (displayModeMemoryKey ? turnDisplayModeMemory.get(displayModeMemoryKey) : undefined) ??
           defaultTurnDisplayMode({ forceExpanded, hasActionableToolCall, isStreaming }),
   )
+  const [userSelectedMode, setUserSelectedMode] = useState(false)
+  const keepToolStepsOpen = useContext(KeepToolStepsOpenContext)
   const wasStreamingRef = useRef(isStreaming)
   useEffect(() => {
     if (
       wasStreamingRef.current &&
       !isStreaming &&
       !forceExpanded &&
+      !userSelectedMode &&
       !(displayModeMemoryKey && turnDisplayModeMemory.has(displayModeMemoryKey))
     ) {
       setDisplayMode(
@@ -414,7 +418,7 @@ function AssistantTurnBlockBase({
       )
     }
     wasStreamingRef.current = isStreaming
-  }, [displayModeMemoryKey, forceExpanded, hasActionableToolCall, isStreaming])
+  }, [displayModeMemoryKey, forceExpanded, hasActionableToolCall, isStreaming, userSelectedMode])
   const persistentAskUserQuestions = useMemo(
     () => getPersistentAskUserQuestions(assistantTurnMessages),
     [assistantTurnMessages],
@@ -475,7 +479,15 @@ function AssistantTurnBlockBase({
       : [],
     [finalMessage],
   )
-  const effectiveMode = resolveTurnDisplayMode({ isStreaming, displayMode })
+  const useExpandedToolDefault =
+    keepToolStepsOpen &&
+    !userSelectedMode &&
+    !(displayModeMemoryKey && turnDisplayModeMemory.has(displayModeMemoryKey)) &&
+    (detailToolCalls.length > 0 || workflowRunToolCalls.length > 0)
+  const effectiveMode = resolveTurnDisplayMode({
+    isStreaming,
+    displayMode: useExpandedToolDefault ? "detail" : displayMode,
+  })
   const compactOrderedToolIds = useMemo(
     () => new Set(
       effectiveMode === "compact" && finalOrderedParts.length > 0
@@ -560,7 +572,8 @@ function AssistantTurnBlockBase({
             <button
               type="button"
               onClick={() => {
-                const nextMode = displayMode === "detail" ? "compact" : "detail"
+                setUserSelectedMode(true)
+                const nextMode = effectiveMode === "detail" ? "compact" : "detail"
                 setDisplayMode(nextMode)
                 if (displayModeMemoryKey) turnDisplayModeMemory.set(displayModeMemoryKey, nextMode)
               }}

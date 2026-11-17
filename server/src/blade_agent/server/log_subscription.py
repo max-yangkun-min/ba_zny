@@ -27,6 +27,7 @@ class ReplayPlaybackObserver:
         "chat:end": "replay:end",
         "session:updated": "replay:state",
     }
+    # The durable log delivers post-chat followups as turn snapshots.
     _OVERLAYS = {
         "loop:turn",
         "llm:content:delta",

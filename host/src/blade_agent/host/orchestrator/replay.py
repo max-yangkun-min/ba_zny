@@ -4,18 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.runtime.types import ToolCallContext, workspace_changed_paths
 
+from ..sandbox.sandbox import local_workspace_files
 from ..sessions import SessionManager, SessionStatus
 from ..tool_host.registry import MutableLoopToolRegistry, ToolRegistry
 from .chat_types import WorkspaceRuntimeContext
+
+
+log = logging.getLogger(__name__)
 
 
 class ReplayModeError(ValueError):
@@ -167,6 +174,7 @@ async def run_replay_slice(
     event_handler: EventHandler | None,
     workspace_context: WorkspaceRuntimeContext | None = None,
     input_metadata: dict[str, Any] | None = None,
+    workspace_files: Callable[[Path, str, list[str]], Awaitable[set[str]]] | None = None,
 ) -> dict[str, object] | None:
     replay_slice = await asyncio.to_thread(get_next_replay_slice, session_manager, replay_state)
     if replay_slice is None:
@@ -205,6 +213,7 @@ async def run_replay_slice(
             and isinstance(message.get("_evidence"), list)
         }
         current_mode = str(replay_state.get("mode") or "executing")
+        last_assistant_ids: tuple[str, str] | None = None
         for entry in replay_slice.following_entries:
             kind = str(entry.get("kind") or "message")
             if kind == "mode_change":
@@ -220,6 +229,7 @@ async def run_replay_slice(
                 role = str(message.get("role") or "")
                 if role == "assistant":
                     turn_id = f"turn:replay:{uuid.uuid4().hex}"
+                    last_assistant_ids = (str(entry.get("id") or ""), turn_id)
                     await _replay_assistant_message(
                         session_id=session_id,
                         message=message,
@@ -269,6 +279,46 @@ async def run_replay_slice(
                 appended_entry_id = await _complete_replay_write(history.append, _copy_history_entry(entry))
                 _emit_replayed_entry(session_id, entry, event_handler, entry_id=appended_entry_id)
 
+        if last_assistant_ids is not None:
+            source_turn_id, replay_turn_id = last_assistant_ids
+            candidates = await asyncio.to_thread(
+                _recorded_file_artifacts,
+                session_manager,
+                str(replay_state["source_session_id"]),
+                source_turn_id,
+            )
+            artifact_data = []
+            if candidates:
+                try:
+                    if workspace_context is None:
+                        root = await asyncio.to_thread(session_manager.sandbox_workspace_for_session, session_id)
+                        existing = await asyncio.to_thread(local_workspace_files, root, list(candidates))
+                    elif workspace_files is None:
+                        existing = await asyncio.to_thread(
+                            local_workspace_files, workspace_context.host_path, list(candidates)
+                        )
+                    else:
+                        existing = await workspace_files(
+                            workspace_context.host_path, workspace_context.tool_cwd, list(candidates)
+                        )
+                    artifact_data = [artifact for path, artifact in candidates.items() if path in existing]
+                except Exception:
+                    log.warning("Could not verify replay files for session %s", session_id, exc_info=True)
+            if artifact_data:
+                followup = {
+                    "assistant_entry_id": replay_turn_id,
+                    "final_artifacts": artifact_data,
+                }
+                await _complete_replay_write(
+                    history.append_annotation,
+                    {
+                        "kind": "post_chat_followup",
+                        "loop_name": "root",
+                        "data": followup,
+                    },
+                )
+                emit(event_handler, "session:post_chat_followup", session_id, **followup)
+
         next_state = {
             **replay_state,
             "mode": current_mode,
@@ -306,6 +356,45 @@ async def run_replay_slice(
             status="interrupted",
         )
         raise
+
+
+def _recorded_file_artifacts(
+    session_manager: SessionManager,
+    source_session_id: str,
+    source_turn_id: str,
+) -> dict[str, dict[str, str]]:
+    history = session_manager.history_store(source_session_id)
+    artifacts_by_path: dict[str, dict[str, str]] = {}
+    for entry in history.annotations():
+        if entry.get("kind") != "post_chat_followup":
+            continue
+        data = entry.get("data")
+        if not isinstance(data, dict) or data.get("assistant_entry_id") != source_turn_id:
+            continue
+        artifacts = data.get("final_artifacts")
+        if not isinstance(artifacts, list):
+            continue
+        source_cwd = PurePosixPath(str(data.get("console_cwd") or ""))
+        for artifact in artifacts:
+            if not isinstance(artifact, dict) or artifact.get("kind") != "file":
+                continue
+            target = artifact.get("target")
+            if not isinstance(target, str) or not target or "\x00" in target:
+                continue
+            relative = PurePosixPath(target)
+            if relative.is_absolute():
+                if not source_cwd.is_absolute() or not relative.is_relative_to(source_cwd):
+                    continue
+                relative = relative.relative_to(source_cwd)
+            if not relative.parts or ".." in relative.parts:
+                continue
+            path = relative.as_posix()
+            artifacts_by_path[path] = {
+                "kind": "file",
+                "target": path,
+                "label": str(artifact.get("label") or ""),
+            }
+    return artifacts_by_path
 
 
 def _emit_replayed_entry(

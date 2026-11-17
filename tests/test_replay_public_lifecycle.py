@@ -20,6 +20,7 @@ import uvicorn
 
 from blade_agent.host.sessions import SessionManager
 from blade_agent.server import deps, runner_maintenance, runner_input, service_auth, socketio_chat_handlers as chat, socketio_handlers as handlers
+from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.server.routes import sessions, app_cli
 from blade_agent.server.runner_adapter import RunnerAdapter
 from blade_agent.server.runner_client import RunnerInternalClient
@@ -48,14 +49,51 @@ async def replay_public(tmp_path, monkeypatch, replay_public_binary, request):
     manager.create_session("source01", "source", user_id="u")
     history = manager.history_store("source01")
     history.append({"kind": "message", "message": {"role": "user", "content": "hello"}})
-    answer = "recorded answer " * (1 if getattr(request, "param", None) == "short" else 150)
-    history.append({"kind": "message", "message": {"role": "assistant", "content": answer}})
+    scenario = getattr(request, "param", None)
+    answer = "recorded answer " * (1 if scenario in {"short", "artifact", "remote-artifact"} else 150)
+    assistant_id = history.append({"kind": "message", "message": {"role": "assistant", "content": answer}})
+    if scenario in {"artifact", "remote-artifact"}:
+        history.append_annotation({
+            "kind": "post_chat_followup",
+            "data": {
+                "assistant_entry_id": assistant_id,
+                "final_artifacts": [
+                    {"kind": "file", "target": "公文.docx", "label": "公文"},
+                    {"kind": "file", "target": "link.docx"},
+                    {"kind": "file", "target": "missing.docx"},
+                    {"kind": "file", "target": "folder.docx"},
+                ],
+            },
+        })
     engine = make_context_engine(tmp_path, manager)
     monkeypatch.setattr(engine, "ensure_user_home_async", AsyncMock())
     monkeypatch.setattr(deps, "get_registry_pat_for_user", lambda *args, **kwargs: None)
     monkeypatch.setattr(app_cli, "reconcile_app_background_refs", AsyncMock())
     monkeypatch.setattr(app_cli, "get_app_cli_runtime", lambda *args, **kwargs: {})
     replay_id = engine.create_replay_session("source01", user_id="u", speed=1)
+    if scenario in {"artifact", "remote-artifact"}:
+        host_workspace = manager.sandbox_workspace_for_session(replay_id)
+        workplace = tmp_path / "bss-workspace" if scenario == "remote-artifact" else host_workspace
+        workplace.mkdir(parents=True, exist_ok=True)
+        (workplace / "公文.docx").write_bytes(b"test document")
+        (workplace / "folder.docx").mkdir()
+        outside = tmp_path / "outside.docx"
+        outside.write_bytes(b"not in workspace")
+        (workplace / "link.docx").symlink_to(outside)
+        if scenario == "remote-artifact":
+            assert not (host_workspace / "公文.docx").exists()
+            provider = engine._execution_runtime.sandbox.provider
+            monkeypatch.setattr(provider, "remote_filesystem", True, raising=False)
+
+            async def run_remote_check(command, *, cwd, timeout):
+                assert cwd == manager.workspace_display_path(replay_id)
+                process = await asyncio.create_subprocess_shell(
+                    command, cwd=workplace, stdout=asyncio.subprocess.PIPE,
+                )
+                stdout, _ = await asyncio.wait_for(process.communicate(), timeout)
+                return ExecuteResult(exit_code=process.returncode, output=stdout.decode())
+
+            monkeypatch.setattr(provider, "execute_command", run_remote_check)
     background = {}
     queue = SessionMessageQueueService(SessionMessageQueueStore(manager.workspace / ".sessions.db"))
 
@@ -303,6 +341,43 @@ async def test_unknown_stop_keeps_accepted_task_until_real_owner_finishes(replay
         while fixture.sid in fixture.background:
             await asyncio.sleep(.01)
     assert not (await fixture.adapter.state(fixture.sid)).busy
+
+
+@pytest.mark.parametrize("replay_public", ["artifact", "remote-artifact"], indirect=True)
+async def test_replay_publishes_download_card_in_live_turn_and_history(replay_public):
+    fixture = replay_public
+    response = await fixture.wire.call("chat:append", {
+        "session_id": fixture.sid,
+        "message": "hello",
+        "client_request_id": "replay-document",
+        "options": {},
+    }, timeout=3)
+    assert response["delivery"]["status"] == "accepted", response
+
+    async with asyncio.timeout(10):
+        while True:
+            events = [
+                event
+                for record in fixture.events if record["type"] == "log:record"
+                for event in record["payload"].get("events", [])
+            ]
+            turns = [
+                event["payload"]["turn"] for event in events
+                if event["type"] == "turn:snapshot" and event["payload"]["turn"].get("post_chat_followup")
+            ]
+            if turns and any(event["type"] == "chat:end" for event in events):
+                break
+            await asyncio.sleep(.01)
+    artifact = {"kind": "file", "target": "公文.docx", "label": "公文"}
+    assert turns[-1]["post_chat_followup"]["final_artifacts"] == [artifact]
+
+    async with httpx.AsyncClient(base_url=fixture.url) as client:
+        response = await client.get(f"/api/sessions/{fixture.sid}/turns")
+        response.raise_for_status()
+    historical_turn = next(
+        turn for turn in response.json()["turns"] if turn["turn_id"] == turns[-1]["turn_id"]
+    )
+    assert historical_turn["post_chat_followup"]["final_artifacts"] == [artifact]
 
 
 @pytest.mark.parametrize("resolution", ["keep_replay", "continue_replay"])
