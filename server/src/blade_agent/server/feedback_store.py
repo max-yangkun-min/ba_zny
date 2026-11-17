@@ -263,27 +263,61 @@ class FeedbackStore:
         return thread
 
     def list_threads(
-        self, *, status: str | None = None, limit: int = 200
+        self,
+        *,
+        status: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
     ) -> list[FeedbackThread]:
         with self._sessionmaker() as s:
-            stmt = sa.select(FeedbackThreadRow).order_by(
-                FeedbackThreadRow.last_message_at.desc()
-            ).limit(limit)
+            stmt = self._ordered_threads().limit(limit).offset(offset)
             if status in THREAD_STATUSES:
                 stmt = stmt.where(FeedbackThreadRow.status == status)
             return [self._thread_view(row) for row in s.execute(stmt).scalars()]
 
+    def count_threads(self, *, status: str | None = None) -> int:
+        with self._sessionmaker() as s:
+            stmt = sa.select(sa.func.count()).select_from(FeedbackThreadRow)
+            if status in THREAD_STATUSES:
+                stmt = stmt.where(FeedbackThreadRow.status == status)
+            return int(s.execute(stmt).scalar_one())
+
     def list_user_threads(
-        self, user_id: str, *, limit: int = 200
+        self,
+        user_id: str,
+        *,
+        limit: int = 200,
+        offset: int = 0,
     ) -> list[FeedbackThread]:
         with self._sessionmaker() as s:
             stmt = (
-                sa.select(FeedbackThreadRow)
+                self._ordered_threads()
                 .where(FeedbackThreadRow.user_id == user_id)
-                .order_by(FeedbackThreadRow.last_message_at.desc())
                 .limit(limit)
+                .offset(offset)
             )
             return [self._thread_view(row) for row in s.execute(stmt).scalars()]
+
+    def count_user_threads(self, user_id: str) -> int:
+        with self._sessionmaker() as s:
+            return int(
+                s.execute(
+                    sa.select(sa.func.count())
+                    .select_from(FeedbackThreadRow)
+                    .where(FeedbackThreadRow.user_id == user_id)
+                ).scalar_one()
+            )
+
+    @staticmethod
+    def _ordered_threads():
+        """最新的在前；同一时刻的多条按 id 排，翻页时顺序才稳定。
+
+        只按 ``last_message_at`` 排序时，两条时间相同的线程在相邻两页之间的相对
+        顺序由数据库决定，翻页会出现重复或漏掉。
+        """
+        return sa.select(FeedbackThreadRow).order_by(
+            FeedbackThreadRow.last_message_at.desc(), FeedbackThreadRow.id.desc()
+        )
 
     def unread_for_user(self, user_id: str) -> int:
         with self._sessionmaker() as s:

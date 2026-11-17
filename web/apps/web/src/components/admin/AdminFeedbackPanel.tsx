@@ -1,30 +1,13 @@
 import { apiFetch } from "@/agent/api/client"
-import { FeedbackThreadView } from "@/pages/FeedbackPage"
+import { FeedbackWorkspace } from "@/pages/FeedbackPage"
 import { Button } from "@blade-hq/ui/components/button"
 import { Input } from "@blade-hq/ui/components/input"
 import { Switch } from "@blade-hq/ui/composites/switch"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ChevronRight, Loader2, Plus, Trash2, Webhook } from "lucide-react"
+import { Loader2, Plus, Trash2, Webhook } from "lucide-react"
 import { useState } from "react"
 
 /** 运营中心的「用户反馈」：看全部反馈、回复，以及配置推送到 PA 的地址。 */
-
-interface AdminThread {
-  id: string
-  user_id: string
-  user_name: string
-  title: string
-  status: "open" | "closed"
-  message_count: number
-  unread_for_admin: number
-  created_at: string
-  last_message_at: string
-}
-
-interface AdminThreadList {
-  items: AdminThread[]
-  unread: number
-}
 
 interface WebhookItem {
   id: string
@@ -39,131 +22,23 @@ interface WebhookItem {
 
 const WEBHOOKS_QUERY = ["admin", "feedback", "webhooks"] as const
 
-function threadFromUrl(): string | null {
-  if (typeof window === "undefined") return null
-  return new URLSearchParams(window.location.search).get("thread")
-}
-
-/** 打开/关闭某条反馈时同步地址栏，刷新后仍停在这条上。 */
-function syncThreadUrl(threadId: string | null) {
-  if (typeof window === "undefined") return
-  const url = new URL(window.location.href)
-  url.searchParams.set("tab", "feedback")
-  if (threadId) url.searchParams.set("thread", threadId)
-  else url.searchParams.delete("thread")
-  window.history.replaceState(window.history.state, "", url)
-}
-
 export function AdminFeedbackPanel() {
-  // 通知里的链接是 /admin?tab=feedback&thread=<id>，直接落到这条反馈上。
-  const [openId, setOpenId] = useState<string | null>(() => threadFromUrl())
-  if (openId) {
-    return (
-      <FeedbackThreadView
-        admin
-        threadId={openId}
-        onBack={() => {
-          setOpenId(null)
-          syncThreadUrl(null)
-        }}
-      />
-    )
-  }
   return (
-    <div className="mx-auto max-w-4xl space-y-8 p-4 sm:p-6">
-      <ThreadList onOpen={setOpenId} />
-      <WebhookSettings />
-    </div>
-  )
-}
-
-function ThreadList({ onOpen }: { onOpen: (id: string) => void }) {
-  const [status, setStatus] = useState<"" | "open" | "closed">("")
-  const query = useQuery({
-    queryKey: ["admin", "feedback", "threads", status],
-    queryFn: () =>
-      apiFetch<AdminThreadList>(`/api/admin/feedback${status ? `?status=${status}` : ""}`),
-  })
-  const items = query.data?.items ?? []
-
-  return (
-    <section className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="text-lg font-semibold">用户反馈</h2>
-          <p className="mt-1 text-sm text-muted-foreground">所有用户提交的问题，点开可以直接回复。</p>
-        </div>
-        <div className="flex gap-1" role="tablist" aria-label="按状态筛选">
-          {(
-            [
-              ["", "全部"],
-              ["open", "处理中"],
-              ["closed", "已关闭"],
-            ] as const
-          ).map(([value, label]) => (
-            <Button
-              key={value || "all"}
-              type="button"
-              role="tab"
-              aria-selected={status === value}
-              size="sm"
-              variant={status === value ? "secondary" : "ghost"}
-              onClick={() => setStatus(value)}
-            >
-              {label}
-            </Button>
-          ))}
-        </div>
+    <div className="flex h-[calc(100vh-3rem-var(--desktop-titlebar-height))] min-h-0 flex-col gap-3 px-4 py-4 sm:px-6">
+      <div className="min-h-0 flex-1">
+        {/* 与用户反馈页同一套「左列表 + 右预览 + 分页」布局，只是数据源和身份不同。 */}
+        <FeedbackWorkspace admin />
       </div>
-
-      {query.isPending ? (
-        <p className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 size={15} className="animate-spin" aria-hidden="true" />
-          加载中…
-        </p>
-      ) : query.isError ? (
-        <p role="alert" className="text-sm">
-          读取失败：{query.error.message}
-        </p>
-      ) : items.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-          还没有反馈。
-        </p>
-      ) : (
-        <ul className="divide-y rounded-lg border border-border">
-          {items.map((item) => (
-            <li key={item.id}>
-              <button
-                type="button"
-                onClick={() => onOpen(item.id)}
-                className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-accent"
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-2">
-                    <span className="truncate text-sm font-medium">{item.title}</span>
-                    {item.unread_for_admin > 0 ? (
-                      <span className="shrink-0 rounded-full bg-[hsl(var(--destructive))] px-1.5 py-0.5 text-[10px] font-medium leading-none text-white">
-                        {item.unread_for_admin}
-                      </span>
-                    ) : null}
-                    {item.status === "closed" ? (
-                      <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground">
-                        已关闭
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className="mt-0.5 block text-xs text-muted-foreground">
-                    {item.user_name || item.user_id} · {item.message_count} 条 · 最近{" "}
-                    {new Date(item.last_message_at).toLocaleString("zh-CN", { hour12: false })}
-                  </span>
-                </span>
-                <ChevronRight size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+      {/* 推送设置默认收起：它是偶发配置，不该挤占列表和预览的空间。 */}
+      <details className="shrink-0 rounded-lg border border-border bg-card">
+        <summary className="cursor-pointer px-4 py-2 text-sm font-medium">
+          推送到个人助手（Webhook）
+        </summary>
+        <div className="border-t border-border px-4 py-3">
+          <WebhookSettings />
+        </div>
+      </details>
+    </div>
   )
 }
 

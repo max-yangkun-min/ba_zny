@@ -3,7 +3,9 @@ import { Button } from "@blade-hq/ui/components/button"
 import { Textarea } from "@blade-hq/ui/components/textarea"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowLeft, ImagePlus, Link2, Loader2, MessageSquarePlus, Send, X } from "lucide-react"
-import { useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { useIsMobile } from "@/hooks/use-is-mobile"
+import { feedbackKeys } from "@/lib/feedback-keys"
 import { copyToClipboard } from "@/lib/utils"
 import { toast } from "sonner"
 
@@ -54,11 +56,103 @@ export interface FeedbackThreadDetail extends FeedbackThread {
 interface FeedbackList {
   items: FeedbackThread[]
   unread: number
+  total: number
+  page: number
+  page_size: number
 }
+
+//: 一页多少条。与后端默认值一致；分页在服务端做，所以这个数字改了不会截断数据。
+const PAGE_SIZE = 20
+
+// 列表、详情、侧栏徽标三支 key 的定义与理由见 lib/feedback-keys.ts。
+const feedbackListKey = feedbackKeys.list
+const feedbackDetailKey = feedbackKeys.detail
 
 const MAX_IMAGES = 5
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 const ACCEPTED_IMAGE_TYPES = "image/jpeg,image/png,image/gif,image/webp"
+
+function pageWindow(current: number, totalPages: number): Array<number | "gap"> {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, index) => index + 1)
+  }
+  const wanted = [...new Set([1, totalPages, current - 1, current, current + 1])]
+    .filter((page) => page >= 1 && page <= totalPages)
+    .sort((a, b) => a - b)
+  const result: Array<number | "gap"> = []
+  let previous = 0
+  for (const page of wanted) {
+    if (previous && page - previous > 1) result.push("gap")
+    result.push(page)
+    previous = page
+  }
+  return result
+}
+
+/** 列表底部翻页。条数与当前页都来自服务端，不在前端猜还剩多少。 */
+function FeedbackPager({
+  page,
+  pageSize,
+  total,
+  onPage,
+}: {
+  page: number
+  pageSize: number
+  total: number
+  onPage: (page: number) => void
+}) {
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+  const pagerButton =
+    "grid h-7 min-w-7 place-items-center rounded border border-border px-2 text-xs disabled:opacity-40"
+  return (
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+      <span>
+        共 {total} 条 · 第 {page} / {totalPages} 页
+      </span>
+      <nav className="flex items-center gap-1" aria-label="反馈分页">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className={pagerButton}
+          disabled={page <= 1}
+          onClick={() => onPage(page - 1)}
+        >
+          上一页
+        </Button>
+        {pageWindow(page, totalPages).map((item, index) =>
+          item === "gap" ? (
+            <span key={`gap-${index}`} className="px-1">
+              …
+            </span>
+          ) : (
+            <Button
+              key={item}
+              type="button"
+              variant={item === page ? "secondary" : "ghost"}
+              size="sm"
+              aria-current={item === page ? "page" : undefined}
+              className={pagerButton}
+              onClick={() => onPage(item)}
+            >
+              {item}
+            </Button>
+          ),
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className={pagerButton}
+          disabled={page >= totalPages}
+          onClick={() => onPage(page + 1)}
+        >
+          下一页
+        </Button>
+      </nav>
+    </div>
+  )
+}
 
 function formatTime(value: string) {
   return new Intl.DateTimeFormat("zh-CN", {
@@ -93,9 +187,10 @@ function threadFromUrl(): string | null {
 }
 
 /** 让地址栏跟上当前打开的反馈，这样刷新、复制地址都还在同一条上。 */
-function syncThreadUrl(threadId: string | null) {
+function syncThreadUrl(threadId: string | null, admin = false) {
   if (typeof window === "undefined") return
   const url = new URL(window.location.href)
+  if (admin) url.searchParams.set("tab", "feedback")
   if (threadId) url.searchParams.set("thread", threadId)
   else url.searchParams.delete("thread")
   window.history.replaceState(window.history.state, "", url)
@@ -214,109 +309,251 @@ export function ImagePicker({
   )
 }
 
-export function FeedbackPage() {
+/**
+ * 反馈工作区：左侧列表 + 右侧预览，两边共用一套分页与选中状态。
+ *
+ * 用户页和运营中心用的是同一份布局，差别只有取数地址、状态筛选和回复身份。
+ * 窄屏没有第二栏的余地，退回"列表 → 详情（带返回）"的单栏流。
+ */
+export function FeedbackWorkspace({ admin = false }: { admin?: boolean }) {
   const client = useQueryClient()
-  // 支持直接打开某条反馈（/feedback?thread=xxx）：通知里的链接落到这里，
-  // 刷新页面也不会跳回列表。
-  const [openId, setOpenId] = useState<string | null>(() => threadFromUrl())
+  const isMobile = useIsMobile()
+  const [page, setPage] = useState(1)
+  const [status, setStatus] = useState<"" | "open" | "closed">("")
+  const [selected, setSelected] = useState<string | null>(() => threadFromUrl())
   const [composing, setComposing] = useState(false)
-  const list = useQuery({
-    queryKey: ["feedback", "unread"],
-    queryFn: () => apiFetch<FeedbackList>("/api/feedback"),
+
+  const listQuery = useQuery({
+    queryKey: [...feedbackListKey(admin), ...(admin ? [status] : []), page],
+    queryFn: () => {
+      if (!admin) return apiFetch<FeedbackList>(`/api/feedback?page=${page}&page_size=${PAGE_SIZE}`)
+      const query = new URLSearchParams({ page: String(page), page_size: String(PAGE_SIZE) })
+      if (status) query.set("status", status)
+      return apiFetch<FeedbackList>(`/api/admin/feedback?${query.toString()}`)
+    },
   })
 
-  if (openId) {
-    return (
-      <FeedbackThreadView
-        threadId={openId}
-        onBack={() => {
-          setOpenId(null)
-          syncThreadUrl(null)
-          void client.invalidateQueries({ queryKey: ["feedback", "unread"] })
-        }}
-      />
-    )
+  const items = listQuery.data?.items ?? []
+  const total = listQuery.data?.total ?? 0
+  const unread = listQuery.data?.unread ?? 0
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+
+  // 关掉列表里最后一条（或换筛选后条数变少）会让当前页超出范围，页面变成空白、
+  // 只剩翻页器。这里把页码收回最后一页，不要留一个"看起来没有数据"的界面。
+  useEffect(() => {
+    if (listQuery.isSuccess && page > totalPages) setPage(totalPages)
+  }, [listQuery.isSuccess, page, totalPages])
+
+  const select = (threadId: string | null) => {
+    setSelected(threadId)
+    syncThreadUrl(threadId, admin)
   }
 
-  const items = list.data?.items ?? []
-  return (
-    <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-4 p-6">
-      <header className="flex items-center justify-between">
-        <div>
-          <h1 className="text-lg font-semibold">问题反馈</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            遇到问题或想提建议，写在这里。我们会在这里回复你。
+  const listPane = (
+    <section className={`flex min-h-0 flex-col gap-3 ${isMobile ? "flex-1" : "w-[22rem] shrink-0"}`}>
+      <header className="flex shrink-0 items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h1 className="flex items-center gap-2 text-base font-semibold">
+            {admin ? "用户反馈" : "问题反馈"}
+            {unread > 0 ? (
+              <span
+                className="rounded-full bg-[hsl(var(--destructive))] px-1.5 py-0.5 text-[10px] font-medium leading-none text-white"
+                aria-label={`${unread} 条未读`}
+              >
+                {unread}
+              </span>
+            ) : null}
+          </h1>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {admin ? "所有用户提交的问题，选中即可回复。" : "遇到问题或想提建议，写在这里。"}
           </p>
         </div>
-        <Button type="button" size="sm" className="gap-1.5" onClick={() => setComposing(true)}>
-          <MessageSquarePlus size={16} aria-hidden="true" />
-          反馈问题
-        </Button>
+        {admin ? null : (
+          <Button
+            type="button"
+            size="sm"
+            className="shrink-0 gap-1.5"
+            onClick={() => {
+              setComposing(true)
+              select(null)
+            }}
+          >
+            <MessageSquarePlus size={16} aria-hidden="true" />
+            反馈问题
+          </Button>
+        )}
       </header>
 
-      {composing ? (
-        <NewFeedbackForm
-          onCancel={() => setComposing(false)}
-          onCreated={(threadId) => {
-            setComposing(false)
-            void client.invalidateQueries({ queryKey: ["feedback", "unread"] })
-            setOpenId(threadId)
-            syncThreadUrl(threadId)
-          }}
-        />
+      {admin ? (
+        <div className="flex shrink-0 gap-1" role="tablist" aria-label="按状态筛选">
+          {(
+            [
+              ["", "全部"],
+              ["open", "处理中"],
+              ["closed", "已关闭"],
+            ] as const
+          ).map(([value, label]) => (
+            <Button
+              key={value || "all"}
+              type="button"
+              role="tab"
+              aria-selected={status === value}
+              size="sm"
+              variant={status === value ? "secondary" : "ghost"}
+              onClick={() => {
+                setStatus(value)
+                // 换筛选条件后页码重新从第一页算，否则会停在一个可能不存在的页上。
+                setPage(1)
+              }}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
       ) : null}
 
-      {list.isPending ? (
-        <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 size={15} className="animate-spin" aria-hidden="true" />
-          正在读取
-        </div>
-      ) : list.isError ? (
-        <div role="alert" className="flex items-center gap-3 text-sm">
-          读取失败。
-          <Button type="button" variant="ghost" onClick={() => void list.refetch()}>
-            重试
-          </Button>
-        </div>
-      ) : items.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-          还没有反馈。
-        </p>
-      ) : (
-        <ul className="flex flex-col gap-2">
-          {items.map((item) => (
-            <li key={item.id}>
-              <button
-                type="button"
-                onClick={() => setOpenId(item.id)}
-                className="flex w-full items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 text-left hover:bg-accent"
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-2">
-                    <span className="truncate text-sm font-medium">{item.title}</span>
-                    {item.unread_for_user > 0 ? (
-                      <span
-                        className="shrink-0 rounded-full bg-[hsl(var(--destructive))] px-1.5 py-0.5 text-[10px] font-medium leading-none text-white"
-                        aria-label={`${item.unread_for_user} 条新回复`}
-                      >
-                        {item.unread_for_user}
-                      </span>
-                    ) : null}
-                    {item.status === "closed" ? (
-                      <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground">
-                        已关闭
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className="mt-0.5 block text-xs text-muted-foreground">
-                    {item.message_count} 条消息 · 最近 {formatTime(item.last_message_at)}
-                  </span>
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {listQuery.isPending ? (
+          <p className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
+            <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+            正在读取
+          </p>
+        ) : listQuery.isError ? (
+          <div role="alert" className="flex items-center gap-3 py-4 text-sm">
+            读取失败。
+            <Button type="button" variant="ghost" size="sm" onClick={() => void listQuery.refetch()}>
+              重试
+            </Button>
+          </div>
+        ) : items.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+            {admin ? "还没有反馈。" : "还没有反馈。"}
+          </p>
+        ) : (
+          <ul className="flex flex-col gap-1.5">
+            {items.map((item) => (
+              <li key={item.id}>
+                <FeedbackListRow
+                  thread={item}
+                  admin={admin}
+                  active={item.id === selected}
+                  onSelect={() => {
+                    setComposing(false)
+                    select(item.id)
+                  }}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <FeedbackPager page={page} pageSize={PAGE_SIZE} total={total} onPage={setPage} />
+    </section>
+  )
+
+  const detailPane = composing ? (
+    <div className={isMobile ? "min-h-0 flex-1 overflow-y-auto" : "min-w-0 flex-1 overflow-y-auto"}>
+      <NewFeedbackForm
+        onCancel={() => setComposing(false)}
+        onCreated={(threadId) => {
+          setComposing(false)
+          void client.invalidateQueries({ queryKey: feedbackListKey(admin) })
+          // 新建的反馈排在最前面：回到第一页，它才会出现在列表里。
+          setPage(1)
+          select(threadId)
+        }}
+      />
+    </div>
+  ) : selected ? (
+    <div className={isMobile ? "min-h-0 flex-1" : "min-w-0 flex-1"}>
+      <FeedbackThreadView
+        // 换了反馈就换实例：回复草稿、附件选择和错误提示都只属于原来那条，
+        // 不能像现在这样被带到下一条上。
+        key={selected}
+        threadId={selected}
+        admin={admin}
+        pane
+        onBack={
+          isMobile
+            ? () => {
+                select(null)
+                void client.invalidateQueries({ queryKey: feedbackListKey(admin) })
+              }
+            : undefined
+        }
+      />
+    </div>
+  ) : (
+    <div className="hidden min-w-0 flex-1 items-center justify-center rounded-lg border border-dashed border-border text-sm text-muted-foreground md:flex">
+      {admin ? "在左侧选中一条反馈查看并回复。" : "在左侧选中一条反馈，或新建一条。"}
+    </div>
+  )
+
+  // 窄屏一次只显示一栏：选中的详情/表单优先，否则是列表。
+  if (isMobile) {
+    return <div className="flex h-full min-h-0 flex-col gap-3">{selected || composing ? detailPane : listPane}</div>
+  }
+
+  return (
+    <div className="flex h-full min-h-0 gap-4">
+      {listPane}
+      {detailPane}
+    </div>
+  )
+}
+
+function FeedbackListRow({
+  thread,
+  admin,
+  active,
+  onSelect,
+}: {
+  thread: FeedbackThread
+  admin: boolean
+  active: boolean
+  onSelect: () => void
+}) {
+  const unread = admin ? thread.unread_for_admin : thread.unread_for_user
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      aria-current={active ? "true" : undefined}
+      className={`flex w-full items-start gap-2 rounded-lg border px-3 py-2 text-left ${
+        active ? "border-primary/50 bg-accent" : "border-border bg-card hover:bg-accent/60"
+      }`}
+    >
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-1.5">
+          <span className="truncate text-sm font-medium">{thread.title}</span>
+          {unread > 0 ? (
+            <span
+              className="shrink-0 rounded-full bg-[hsl(var(--destructive))] px-1.5 py-0.5 text-[10px] font-medium leading-none text-white"
+              aria-label={`${unread} 条未读`}
+            >
+              {unread}
+            </span>
+          ) : null}
+          {thread.status === "closed" ? (
+            <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground">
+              已关闭
+            </span>
+          ) : null}
+        </span>
+        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+          {admin ? `${thread.user_name || thread.user_id} · ` : ""}
+          {thread.message_count} 条 · 最近 {formatTime(thread.last_message_at)}
+        </span>
+      </span>
+    </button>
+  )
+}
+
+export function FeedbackPage() {
+  return (
+    <div className="h-[calc(100vh-var(--desktop-titlebar-height))] min-h-0 w-full px-4 py-4 sm:px-6">
+      <FeedbackWorkspace />
     </div>
   )
 }
@@ -380,19 +617,36 @@ export function FeedbackThreadView({
   threadId,
   onBack,
   admin = false,
+  pane = false,
 }: {
   threadId: string
-  onBack: () => void
+  /** 窄屏是"列表 → 详情"，需要返回；桌面两栏里没有可返回的地方，不传。 */
+  onBack?: () => void
   admin?: boolean
+  /** 作为右侧预览区渲染：不再自带页面级留白与宽度上限。 */
+  pane?: boolean
 }) {
   const client = useQueryClient()
   const [body, setBody] = useState("")
   const [files, setFiles] = useState<File[]>([])
   const base = admin ? "/api/admin/feedback" : "/api/feedback"
   const detail = useQuery({
-    queryKey: ["feedback", admin ? "admin" : "unread", threadId],
+    queryKey: [...feedbackDetailKey(admin), threadId],
     queryFn: () => apiFetch<FeedbackThreadDetail>(`${base}/${threadId}`),
+    // 隔一会儿再点回同一条时要看到最新对话和状态，也顺便把未读清掉；
+    // 全局 30s staleTime 会让它直接命中旧缓存。
+    staleTime: 0,
   })
+  // 详情接口会把这边的未读清零，列表里的行徽标和顶部合计都得跟着更新。
+  // 这里只失效列表 key，详情不在同一前缀下，不会自我重拉。
+  const markedRead = detail.dataUpdatedAt
+  useEffect(() => {
+    if (!markedRead) return
+    void client.invalidateQueries({ queryKey: feedbackListKey(admin) })
+    // 侧栏那个未读徽标是独立 key，不跟着列表一起失效就会一直显示成未读。
+    if (!admin) void client.invalidateQueries({ queryKey: feedbackKeys.badge })
+  }, [markedRead, admin, client])
+
   const [error, setError] = useState("")
   const reply = useMutation({
     mutationFn: async () => {
@@ -409,7 +663,9 @@ export function FeedbackThreadView({
       setBody("")
       setFiles([])
       setError("")
-      void client.invalidateQueries({ queryKey: ["feedback", admin ? "admin" : "unread"] })
+      void client.invalidateQueries({ queryKey: feedbackListKey(admin) })
+      // 列表只显示摘要；右栏的对话来自详情查询，必须一并失效，否则刚发的话看不见。
+      void client.invalidateQueries({ queryKey: [...feedbackDetailKey(admin), threadId] })
     },
     onError: (cause) => setError(cause.message),
   })
@@ -423,7 +679,9 @@ export function FeedbackThreadView({
       }),
     onSuccess: () => {
       setError("")
-      void client.invalidateQueries({ queryKey: ["feedback", "admin"] })
+      void client.invalidateQueries({ queryKey: feedbackListKey(true) })
+      // 状态标签、关闭/重开按钮和"已关闭"提示都读详情，不失效就会一直显示旧状态。
+      void client.invalidateQueries({ queryKey: [...feedbackDetailKey(true), threadId] })
     },
     onError: (cause) => setError(cause.message),
   })
@@ -433,18 +691,26 @@ export function FeedbackThreadView({
   const closed = detail.data?.status === "closed"
 
   return (
-    <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-3 p-6">
+    <div
+      className={
+        pane
+          ? "flex h-full min-h-0 flex-col gap-3"
+          : "mx-auto flex h-full w-full max-w-3xl flex-col gap-3 p-6"
+      }
+    >
       <header className="flex items-center gap-2">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="gap-1 text-muted-foreground"
-          onClick={onBack}
-        >
-          <ArrowLeft size={16} aria-hidden="true" />
-          返回
-        </Button>
+        {onBack ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="shrink-0 gap-1 text-muted-foreground"
+            onClick={onBack}
+          >
+            <ArrowLeft size={16} aria-hidden="true" />
+            返回
+          </Button>
+        ) : null}
         <Button
           type="button"
           variant="ghost"

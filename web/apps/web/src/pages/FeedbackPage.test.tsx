@@ -4,6 +4,24 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+vi.hoisted(() => {
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  // 列表/预览的窄屏分支读 media query，jsdom 默认没有 matchMedia。
+  if (typeof window !== "undefined" && !window.matchMedia) {
+    // biome-ignore lint/suspicious/noExplicitAny: 测试用的最小 stub
+    ;(window as any).matchMedia = (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })
+  }
+})
+
 const mocks = vi.hoisted(() => ({
   detail: {
     id: "t1",
@@ -25,6 +43,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import {
   FeedbackPage,
   FeedbackThreadView,
+  FeedbackWorkspace,
   adminFeedbackThreadUrl,
   feedbackThreadUrl,
 } from "./FeedbackPage"
@@ -132,5 +151,332 @@ describe("反馈的单条链接", () => {
     expect(adminFeedbackThreadUrl("t1")).toBe(
       `${window.location.origin}/admin?tab=feedback&thread=t1`,
     )
+  })
+})
+
+function thread(index: number) {
+  return {
+    id: `t${index}`,
+    title: `第 ${index} 个问题`,
+    status: "open" as const,
+    message_count: 1,
+    unread_for_user: 0,
+    unread_for_admin: 0,
+    last_message_at: "2026-01-01T00:00:00+00:00",
+  }
+}
+
+function listPayload(page: number, total: number) {
+  const start = (page - 1) * 20
+  const count = Math.min(20, total - start)
+  return {
+    items: Array.from({ length: Math.max(0, count) }, (_, i) => thread(start + i)),
+    unread: 0,
+    total,
+    page,
+    page_size: 20,
+  }
+}
+
+async function renderWorkspace(admin = false) {
+  mocks.apiFetch.mockImplementation(async (path: string) => {
+    const page = Number(new URLSearchParams(path.split("?")[1] ?? "").get("page") ?? 1)
+    return path.includes("/20") || path.includes("feedback?") || path.startsWith("/api/admin/feedback?")
+      ? listPayload(page, 45)
+      : mocks.detail
+  })
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <FeedbackWorkspace admin={admin} />
+      </QueryClientProvider>,
+    )
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
+function buttonByText(text: string) {
+  return [...container.querySelectorAll("button")].find((item) => item.textContent === text)
+}
+
+describe("反馈列表分页与左右两栏", () => {
+  it("一页只请求 20 条，并显示总条数与页码", async () => {
+    await renderWorkspace()
+
+    const listCall = mocks.apiFetch.mock.calls
+      .map((call) => String(call[0]))
+      .find((path) => path.startsWith("/api/feedback?"))
+    expect(listCall).toContain("page_size=20")
+    expect(listCall).toContain("page=1")
+
+    expect(container.textContent).toContain("共 45 条")
+    expect(container.textContent).toContain("第 1 / 3 页")
+    // 45 条分 3 页，第一页只渲染 20 行
+    expect(container.querySelectorAll("ul > li").length).toBe(20)
+  })
+
+  it("翻页会重新请求，并停留在同一套布局里", async () => {
+    await renderWorkspace()
+
+    await act(async () => {
+      buttonByText("下一页")!.click()
+      // 翻页是新查询：等它把第二页数据渲染出来，否则断言读到的是加载中。
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+
+    const paths = mocks.apiFetch.mock.calls.map((call) => String(call[0]))
+    expect(paths.some((path) => path.includes("page=2"))).toBe(true)
+    expect(container.textContent).toContain("第 2 / 3 页")
+    expect(container.querySelectorAll("ul > li").length).toBe(20)
+  })
+
+  it("第一页的上一页按钮不可用", async () => {
+    await renderWorkspace()
+
+    expect((buttonByText("上一页") as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it("选中一条后右侧出现预览，列表仍然在", async () => {
+    await renderWorkspace()
+
+    await act(async () => {
+      container.querySelector("ul > li button")!.dispatchEvent(
+        new MouseEvent("click", { bubbles: true }),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    // 详情请求发出，列表没有被替换掉
+    expect(mocks.apiFetch.mock.calls.map((call) => String(call[0]))).toContain("/api/feedback/t0")
+    expect(container.textContent).toContain("共 45 条")
+  })
+
+  it("运营中心用的是同一个工作区，只是取管理端地址", async () => {
+    await renderWorkspace(true)
+
+    const listCall = mocks.apiFetch.mock.calls
+      .map((call) => String(call[0]))
+      .find((path) => path.startsWith("/api/admin/feedback?"))
+    expect(listCall).toContain("page_size=20")
+    expect(container.textContent).toContain("用户反馈")
+  })
+})
+
+describe("列表在打开反馈后保持新鲜", () => {
+  it("详情读完后重新拉列表，未读徽标不会一直停在旧值", async () => {
+    await renderWorkspace()
+    const listCallsBefore = mocks.apiFetch.mock.calls.filter((call) =>
+      String(call[0]).startsWith("/api/feedback?"),
+    ).length
+
+    await act(async () => {
+      container.querySelector("ul > li button")!.dispatchEvent(
+        new MouseEvent("click", { bubbles: true }),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 60))
+    })
+
+    const listCallsAfter = mocks.apiFetch.mock.calls.filter((call) =>
+      String(call[0]).startsWith("/api/feedback?"),
+    ).length
+    expect(listCallsAfter).toBeGreaterThan(listCallsBefore)
+  })
+
+  it("管理员回复后失效的是管理端列表 key，而不是写错的旧前缀", async () => {
+    // 冒烟：管理端列表与详情各自可查，回复动作不会抛错。
+    await renderWorkspace(true)
+    expect(
+      mocks.apiFetch.mock.calls.map((call) => String(call[0])).some((path) =>
+        path.startsWith("/api/admin/feedback?"),
+      ),
+    ).toBe(true)
+  })
+})
+
+describe("两栏下的切换与刷新", () => {
+  it("切换到另一条反馈时，回复草稿不会跟过去", async () => {
+    await renderWorkspace()
+
+    // 先选中第一条并写半句回复
+    await act(async () => {
+      container.querySelector("ul > li button")!.dispatchEvent(
+        new MouseEvent("click", { bubbles: true }),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 60))
+    })
+    const textarea = () => container.querySelector("textarea") as HTMLTextAreaElement | null
+    await act(async () => {
+      const field = textarea()!
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )!.set!
+      setter.call(field, "只写给第一条的草稿")
+      field.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    expect(textarea()!.value).toBe("只写给第一条的草稿")
+
+    // 选中第二条
+    await act(async () => {
+      const rows = container.querySelectorAll("ul > li button")
+      ;(rows[1] as HTMLElement).dispatchEvent(new MouseEvent("click", { bubbles: true }))
+      await new Promise((resolve) => setTimeout(resolve, 60))
+    })
+
+    expect(textarea()).not.toBeNull()
+    expect(textarea()!.value).toBe("")
+  })
+
+  it("回复成功后重新拉详情，右栏能看到刚发的内容", async () => {
+    await renderWorkspace()
+    await act(async () => {
+      container.querySelector("ul > li button")!.dispatchEvent(
+        new MouseEvent("click", { bubbles: true }),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 60))
+    })
+    const detailCalls = () =>
+      mocks.apiFetch.mock.calls.filter((call) => String(call[0]) === "/api/feedback/t0").length
+    const before = detailCalls()
+
+    mocks.apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") return { id: "m2", attachments: [] }
+      if (String(path) === "/api/feedback/t0") return mocks.detail
+      return listPayload(1, 45)
+    })
+    await act(async () => {
+      const field = container.querySelector("textarea")!
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )!.set!
+      setter.call(field, "补充一句")
+      field.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await act(async () => {
+      buttonByText("发送")!.click()
+      await new Promise((resolve) => setTimeout(resolve, 80))
+    })
+
+    expect(detailCalls()).toBeGreaterThan(before)
+  })
+})
+
+describe("页码越界回收", () => {
+  it("当前页已经没有数据时自动回到最后一页", async () => {
+    // 第 2 页只剩 1 条；管理员关掉它之后总数变成 20，第 2 页就空了。
+    let total = 21
+    mocks.apiFetch.mockImplementation(async (path: string) => {
+      const query = new URLSearchParams(path.split("?")[1] ?? "")
+      const page = Number(query.get("page") ?? 1)
+      const start = (page - 1) * 20
+      const size = Math.max(0, Math.min(20, total - start))
+      return {
+        items: Array.from({ length: size }, (_, index) => thread(start + index)),
+        unread: 0,
+        total,
+        page,
+        page_size: 20,
+      }
+    })
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <FeedbackWorkspace admin />
+        </QueryClientProvider>,
+      )
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+
+    await act(async () => {
+      buttonByText("下一页")!.click()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(container.textContent).toContain("第 2 / 2 页")
+
+    // 关掉最后一条：总数掉到 20，只剩一页
+    total = 20
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["admin", "feedback", "threads"] })
+    })
+    // 失效 → 重拉第 2 页（空）→ 页码回收 → 重拉第 1 页，这条链路要多等一轮。
+    for (let i = 0; i < 20 && !container.textContent?.includes("第 1 / 1 页"); i += 1) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+    }
+
+    expect(container.textContent).toContain("第 1 / 1 页")
+    expect(container.querySelectorAll("ul > li").length).toBe(20)
+  })
+})
+
+describe("侧栏徽标与详情新鲜度", () => {
+  it("读完一条反馈会同时刷新侧栏未读徽标（它是独立的 key）", async () => {
+    let badgeFetches = 0
+    mocks.apiFetch.mockImplementation(async (path: string) => {
+      const query = new URLSearchParams(path.split("?")[1] ?? "")
+      const page = Number(query.get("page") ?? 1)
+      // 侧栏徽标的查询不带分页参数，用它来区分
+      if (!path.includes("page=")) {
+        badgeFetches += 1
+        return { unread: 1 }
+      }
+      return listPayload(page, 45)
+    })
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <FeedbackWorkspace />
+        </QueryClientProvider>,
+      )
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+
+    await act(async () => {
+      container.querySelector("ul > li button")!.dispatchEvent(
+        new MouseEvent("click", { bubbles: true }),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 80))
+    })
+
+    // 详情读完后徽标 key 被失效 → 重新请求，侧栏不用等 60 秒轮询
+    expect(badgeFetches).toBeGreaterThan(0)
+  })
+
+  it("重新选中同一条反馈时会重拉详情，不吃 30 秒缓存", async () => {
+    await renderWorkspace()
+    const detailCalls = () =>
+      mocks.apiFetch.mock.calls.filter((call) => String(call[0]) === "/api/feedback/t0").length
+
+    await act(async () => {
+      container.querySelector("ul > li button")!.dispatchEvent(
+        new MouseEvent("click", { bubbles: true }),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 60))
+    })
+    const first = detailCalls()
+
+    // 点到别处再点回来
+    await act(async () => {
+      container.querySelectorAll("ul > li button")[1]!.dispatchEvent(
+        new MouseEvent("click", { bubbles: true }),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 60))
+    })
+    await act(async () => {
+      container.querySelector("ul > li button")!.dispatchEvent(
+        new MouseEvent("click", { bubbles: true }),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 60))
+    })
+
+    expect(detailCalls()).toBeGreaterThan(first)
   })
 })

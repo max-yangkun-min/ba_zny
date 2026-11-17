@@ -80,9 +80,23 @@ def _display_name(auth: AuthenticatedUser) -> str:
 # ------------------------------------------------------------------- 用户侧
 
 
+#: 反馈列表一页的条数。分页放在服务端：客户端的条数上限只会安静地截断，
+#: 用户看不到"还有更多"，也没法翻到更早的反馈。
+DEFAULT_PAGE_SIZE = 20
+MAX_PAGE_SIZE = 100
+
+
+def _paging(page: int, page_size: int) -> tuple[int, int]:
+    """把 1 起的页码换成 (limit, offset)。"""
+    return page_size, (page - 1) * page_size
+
+
 class FeedbackThreadList(BaseModel):
     items: list[dict[str, Any]]
     unread: int
+    total: int = 0
+    page: int = 1
+    page_size: int = DEFAULT_PAGE_SIZE
 
 
 class FeedbackCreateResult(BaseModel):
@@ -92,11 +106,23 @@ class FeedbackCreateResult(BaseModel):
 
 @router.get("")
 def list_my_feedback(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
     auth: AuthenticatedUser = Depends(deps.get_current_auth),
 ) -> FeedbackThreadList:
     store = _store()
-    items = [thread.view() for thread in store.list_user_threads(auth.user_id)]
-    return FeedbackThreadList(items=items, unread=store.unread_for_user(auth.user_id))
+    limit, offset = _paging(page, page_size)
+    items = [
+        thread.view()
+        for thread in store.list_user_threads(auth.user_id, limit=limit, offset=offset)
+    ]
+    return FeedbackThreadList(
+        items=items,
+        unread=store.unread_for_user(auth.user_id),
+        total=store.count_user_threads(auth.user_id),
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.get("/{thread_id}")
@@ -204,6 +230,9 @@ def read_my_attachment(
 class AdminThreadList(BaseModel):
     items: list[dict[str, Any]]
     unread: int
+    total: int = 0
+    page: int = 1
+    page_size: int = DEFAULT_PAGE_SIZE
 
 
 class FeedbackReplyInput(BaseModel):
@@ -239,13 +268,22 @@ class FeedbackWebhookUpdate(BaseModel):
 @admin_router.get("")
 def list_all_feedback(
     status: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
     auth: AuthenticatedUser = Depends(_require_admin),
 ) -> AdminThreadList:
     del auth
     store = _store()
+    limit, offset = _paging(page, page_size)
     return AdminThreadList(
-        items=[thread.view() for thread in store.list_threads(status=status)],
+        items=[
+            thread.view()
+            for thread in store.list_threads(status=status, limit=limit, offset=offset)
+        ],
         unread=store.unread_for_admin(),
+        total=store.count_threads(status=status),
+        page=page,
+        page_size=page_size,
     )
 
 

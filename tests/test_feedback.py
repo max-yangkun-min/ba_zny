@@ -374,6 +374,86 @@ def test_deleted_attachment_invalidates_the_credential(
     assert client.get(f"/api/feedback/share/{credential}").status_code == 404
 
 
+def test_user_list_is_paginated(client: TestClient) -> None:
+    """分页在服务端：客户端拿到 20 条之外还得知道总共有多少条。"""
+    for index in range(25):
+        _create(client, "alice", f"第 {index} 个问题")
+
+    first = client.get("/api/feedback?page=1", headers=_auth("alice")).json()
+    second = client.get("/api/feedback?page=2", headers=_auth("alice")).json()
+
+    assert first["total"] == 25
+    assert first["page_size"] == 20
+    assert len(first["items"]) == 20
+    assert len(second["items"]) == 5
+    assert {item["id"] for item in first["items"]}.isdisjoint(
+        {item["id"] for item in second["items"]}
+    )
+
+
+def test_admin_list_is_paginated_and_keeps_the_status_filter(
+    client: TestClient,
+) -> None:
+    for index in range(22):
+        _create(client, "alice", f"第 {index} 个问题")
+    closed_id = client.get("/api/admin/feedback", headers=_admin()).json()["items"][0][
+        "id"
+    ]
+    client.post(
+        f"/api/admin/feedback/{closed_id}/status",
+        json={"status": "closed"},
+        headers=_admin(),
+    )
+
+    page = client.get("/api/admin/feedback?page=2", headers=_admin()).json()
+    assert page["total"] == 22
+    assert len(page["items"]) == 2
+
+    closed = client.get("/api/admin/feedback?status=closed", headers=_admin()).json()
+    assert closed["total"] == 1
+    assert [item["id"] for item in closed["items"]] == [closed_id]
+
+
+def test_page_bounds_are_enforced(client: TestClient) -> None:
+    """页码/条数越界要报错，不能安静地当成第一页或无限大。"""
+    headers = _auth("alice")
+
+    assert client.get("/api/feedback?page=0", headers=headers).status_code == 422
+    assert client.get("/api/feedback?page_size=0", headers=headers).status_code == 422
+    assert client.get("/api/feedback?page_size=101", headers=headers).status_code == 422
+
+
+def test_pages_do_not_repeat_threads_with_equal_timestamps(
+    client: TestClient,
+) -> None:
+    """同一时刻的多条线程：翻页不能重复或漏掉（排序要带稳定的第二键）。"""
+    import sqlalchemy as sa
+
+    from blade_agent.server.db_models import FeedbackThreadRow
+
+    for index in range(6):
+        _create(client, "alice", f"同一时刻 {index}")
+
+    store = deps.get_feedback_store()
+    with store._sessionmaker() as s:  # noqa: SLF001 - 测试要造"时间完全相同"的数据
+        s.execute(
+            sa.update(FeedbackThreadRow).values(
+                last_message_at="2026-01-01T00:00:00+00:00"
+            )
+        )
+        s.commit()
+
+    seen: list[str] = []
+    for page in (1, 2, 3):
+        payload = client.get(
+            f"/api/feedback?page={page}&page_size=2", headers=_auth("alice")
+        ).json()
+        seen.extend(item["id"] for item in payload["items"])
+
+    assert len(seen) == 6
+    assert len(set(seen)) == 6
+
+
 def test_closed_thread_stops_taking_replies(client: TestClient) -> None:
     thread_id = _create(client, "alice", "已经解决").json()["thread_id"]
     client.post(

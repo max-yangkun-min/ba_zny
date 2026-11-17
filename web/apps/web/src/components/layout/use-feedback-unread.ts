@@ -1,4 +1,5 @@
 import { apiFetch } from "@/agent/api/client"
+import { feedbackKeys } from "@/lib/feedback-keys"
 import { useQuery } from "@tanstack/react-query"
 
 /**
@@ -10,7 +11,7 @@ import { useQuery } from "@tanstack/react-query"
  */
 export function useFeedbackUnread(): number {
   const query = useQuery({
-    queryKey: ["feedback", "unread"],
+    queryKey: feedbackKeys.badge,
     queryFn: () => apiFetch<{ unread: number }>("/api/feedback"),
     refetchInterval: 60_000,
     refetchOnWindowFocus: true,

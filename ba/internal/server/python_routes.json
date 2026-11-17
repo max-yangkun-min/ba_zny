@@ -715,6 +715,29 @@
        ],
        "title": "Status"
       }
+     },
+     {
+      "in": "query",
+      "name": "page",
+      "required": false,
+      "schema": {
+       "default": 1,
+       "minimum": 1,
+       "title": "Page",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "page_size",
+      "required": false,
+      "schema": {
+       "default": 20,
+       "maximum": 100,
+       "minimum": 1,
+       "title": "Page Size",
+       "type": "integer"
+      }
      }
     ],
     "responses": {
@@ -9031,6 +9054,31 @@
   "/api/feedback": {
    "get": {
     "operationId": "list_my_feedback_api_feedback_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "page",
+      "required": false,
+      "schema": {
+       "default": 1,
+       "minimum": 1,
+       "title": "Page",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "page_size",
+      "required": false,
+      "schema": {
+       "default": 20,
+       "maximum": 100,
+       "minimum": 1,
+       "title": "Page Size",
+       "type": "integer"
+      }
+     }
+    ],
     "responses": {
      "200": {
       "content": {
@@ -9041,6 +9089,16 @@
        }
       },
       "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
      }
     },
     "summary": "List My Feedback",
@@ -27190,6 +27248,21 @@
      "title": "Items",
      "type": "array"
     },
+    "page": {
+     "default": 1,
+     "title": "Page",
+     "type": "integer"
+    },
+    "page_size": {
+     "default": 20,
+     "title": "Page Size",
+     "type": "integer"
+    },
+    "total": {
+     "default": 0,
+     "title": "Total",
+     "type": "integer"
+    },
     "unread": {
      "title": "Unread",
      "type": "integer"
@@ -30577,6 +30650,21 @@
      },
      "title": "Items",
      "type": "array"
+    },
+    "page": {
+     "default": 1,
+     "title": "Page",
+     "type": "integer"
+    },
+    "page_size": {
+     "default": 20,
+     "title": "Page Size",
+     "type": "integer"
+    },
+    "total": {
+     "default": 0,
+     "title": "Total",
+     "type": "integer"
     },
     "unread": {
      "title": "Unread",
