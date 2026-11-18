@@ -100,6 +100,22 @@ personal_models(user_id, id, base_url, model, encrypted_key, context_window)
 
 `personal_models.model` 参与 AAD 绑定（`store.go:46` `binding()`），不能删除该列。
 
+### 4.2.1 preview 环境核实（2026-11-18）
+
+在 preview 环境（`box-ba` 容器，SQLite `/app/workspace/.sessions.db`）核实：
+
+```
+personal_models 表：EXISTS
+用户数：90
+personal_models 行数：0
+```
+
+结论：表已由既有迁移创建，但没有任何用户配置过个人模型。因此：
+
+- 下线 `personal::` 前缀不需要数据迁移。
+- **不需要新增建表迁移**，但若调整列结构仍必须写迁移——SQLite 旧库由 `create_all` 先按当前 metadata 建表，迁移需按 `f3d21c8a9b57_feedback_page_url.py` 的做法先检查列是否存在。
+- preview 该部署 `BLADE_AGENT_DATABASE_URL` 为空，使用 SQLite；生产使用 PostgreSQL，表结构改动仍需在 PG 上验证。
+
 ### 4.3 模型标识
 
 下线 `personal::`。用户模型使用 `make_model_config_id(provider_id, model_id)`（`runtime_model_config.py:222`）产出的 `providerId::modelName`，与管理员一致。
