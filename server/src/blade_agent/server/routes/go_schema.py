@@ -738,7 +738,11 @@ class PersonalModelContextWindow(BaseModel):
     context_window: int = Field(default=8192, ge=1024, le=10_000_000)
 
 
-class CreatePersonalModel(PersonalModelKey, PersonalModelContextWindow):
+class CreatePersonalModel(PersonalModelContextWindow):
+    """Creation requires the destination; credential rotation may omit it."""
+
+    model_config = ConfigDict(extra="forbid")
+    api_key: SecretStr
     base_url: str
     model: str
 

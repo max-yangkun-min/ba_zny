@@ -29471,6 +29471,7 @@
   },
   "CreatePersonalModel": {
    "additionalProperties": false,
+   "description": "Creation requires the destination; credential rotation may omit it.",
    "properties": {
     "api_key": {
      "format": "password",

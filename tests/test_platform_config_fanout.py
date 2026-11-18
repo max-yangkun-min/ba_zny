@@ -60,7 +60,11 @@ from blade_agent.server.web_access_config import WebAccessSettingsStore
 
 @pytest.fixture(autouse=True)
 def _clean_worker_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """worker 身份全部来自 env，用例之间必须互不残留。"""
+    """worker 身份和启动配置不得继承前序应用夹具的进程全局状态。"""
+    # These units inject their own Engine; _current_settings also reads the
+    # process startup singleton, outside FastAPI's dependency overrides.
+    monkeypatch.setattr(deps, "_runtime_model_config_store", None)
+    monkeypatch.setattr(deps, "_startup_model_config", None)
     for name in (
         "BLADE_AGENT_PYTHON_WORKERS",
         "BLADE_AGENT_INTERNAL_PORT",

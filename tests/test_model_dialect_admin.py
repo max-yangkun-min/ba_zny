@@ -33,6 +33,10 @@ GATEWAY = "https://gateway.internal/v1"
 @pytest.fixture(autouse=True)
 def _ignore_local_model_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("API_KEY", raising=False)
+    # These route units provide a local Engine; do not borrow the startup
+    # snapshot of an application constructed by an earlier test in this worker.
+    monkeypatch.setattr(deps, "_runtime_model_config_store", None)
+    monkeypatch.setattr(deps, "_startup_model_config", None)
 
 
 def test_model_input_normalizes_text_null_reasoning_effort() -> None:

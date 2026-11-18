@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
 from blade_agent.host.llm.config import EngineConfig
 from blade_agent.server import deps, personal_models
@@ -21,6 +22,9 @@ from blade_agent.server.routes.user_model_config import (
 from blade_agent.server.runtime_model_config import RuntimeModelSettingsStore
 
 from .test_runtime_model_config import _auth, _engine
+
+
+pytestmark = pytest.mark.usefixtures("offline_model_metadata")
 
 
 def _lookup_for(user_id: str):
@@ -245,7 +249,7 @@ def test_one_key_serves_every_model_on_the_provider(monkeypatch) -> None:
     assert profile.model == "second-model"
 
 
-def test_user_model_options_are_marked_personal(user_db: UserDB, monkeypatch) -> None:
+def test_user_model_options_are_marked_personal(user_db: UserDB, monkeypatch, offline_model_metadata) -> None:
     """The composer labels a user's own models so they are not mistaken for
     platform-provided ones."""
     from blade_agent.host.llm.config import EngineConfig
@@ -278,15 +282,7 @@ def test_user_model_options_are_marked_personal(user_db: UserDB, monkeypatch) ->
         )
     )
     monkeypatch.setattr(deps, "get_runtime_model_config_store", lambda: store)
-    # Resolving the profile asks Go for the destination and credential.
-    from unittest.mock import Mock
-
-    client = Mock(base_url="http://127.0.0.1:18021/api/internal/runner/")
-    client.request_sync.return_value = {
-        "id": "provider-1::chat", "base_url": "https://alice.example/v1",
-        "model": "chat", "context_window": 8192,
-    }
-    monkeypatch.setattr(deps, "get_runner_internal_client", lambda: client)
+    offline_model_metadata.catalog = {"data": [{"id": "chat"}]}
 
     options = _user_model_options("alice")
     assert options, "the saved model should be listed"
