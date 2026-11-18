@@ -1483,13 +1483,15 @@ func Run(args []string) error {
 	if err != nil {
 		return err
 	}
+	sessionOwner := func(r *http.Request, sessionID, userID string) bool {
+		var owner sql.NullString
+		err := database.QueryRowContext(r.Context(), "SELECT user_id FROM sessions WHERE id="+sqlBind(driver == sessions.PostgreSQL, 1), sessionID).Scan(&owner)
+		return err == nil && owner.Valid && owner.String == userID
+	}
 	runnerMux.Handle("POST /api/internal/runner/platform-api", platformAPIHandler(
-		platformRouter, consoleAuth,
-		func(r *http.Request, sessionID, userID string) bool {
-			var owner sql.NullString
-			err := database.QueryRowContext(r.Context(), "SELECT user_id FROM sessions WHERE id="+sqlBind(driver == sessions.PostgreSQL, 1), sessionID).Scan(&owner)
-			return err == nil && owner.Valid && owner.String == userID
-		}))
+		platformRouter, consoleAuth, sessionOwner))
+	runnerMux.Handle("POST /api/internal/runner/feedback", feedbackRunnerHandler(
+		platformRouter, consoleAuth, sessionOwner))
 	runnerMux.HandleFunc("POST /api/internal/runner/plugins/publish", pluginInternal.publish)
 	maintenanceQuery := retainedRunnerMaintenance{Fallback: retainedWorker, Key: serviceKey}
 	RegisterRunnerHistoryHandlers(runnerMux, runnerWrites, runnerConsumer, maintenanceQuery)

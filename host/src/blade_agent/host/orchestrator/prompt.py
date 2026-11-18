@@ -63,6 +63,9 @@ def _build_common_base_prompt(
             common_lines.append(
                 "- 需要按需工具时先用 `lazy_tool_search` 全局搜索用途，获取完整 tool 标识和调用参数，再用 `lazy_tool_run` 按 schema 调用"
             )
+        common_lines.append(
+            "- 用户反馈产品自身的问题（报错、功能不可用、结果明显错误）时，先收集问题页面地址、复现步骤、期望与实际、错误原文和必要截图，征得用户同意后用 `lazy_tool_search` 找到 `feedback/create` 提交一次，不要重复提交"
+        )
     if not bg_disabled:
         common_lines.append(
             "- 需要启动服务、监听日志、运行 watch/dev server 或其他长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令，否则系统无法追踪状态和日志"

@@ -168,6 +168,11 @@ func (d *Dispatcher) runPlatform(ctx context.Context, domain, tool string, args 
 			method = "POST"
 			endpoint = "/api/packs/reset"
 		}
+	case "feedback":
+		if tool != "create" {
+			return nil, fmt.Errorf("未知平台工具: feedback.%s", tool)
+		}
+		return d.platformFeedback(ctx, args)
 	case "schedule":
 		endpoint = "/api/scheduled-tasks"
 		if tool != "list" && tool != "create" {
