@@ -273,31 +273,3 @@ def _user_settings_profile(user_id: str, model_id: str, row: dict[str, Any]) -> 
     if configured is None:
         return fallback
     return replace(configured, model=wire_model)
-
-
-def session_llm(engine: Any, session_id: str, model: str | None) -> Any:
-    """Bind all session background calls to the owner, never to the platform fallback.
-
-    A model that looks provider-qualified but does not belong to this session's
-    owner must fail loudly. Returning None would let titles, followups and memory
-    fall back to the platform model, which silently sends the conversation to a
-    different service than the one the user chose.
-    """
-    if not model:
-        return None
-    owner = engine._resolve_session_user_id(session_id)
-    if not owner:
-        raise LookupError(UNAVAILABLE)
-    if owns_model(owner, model):
-        from blade_agent.host.llm import OpenAICompatLLMClient
-
-        return OpenAICompatLLMClient(resolve_profile(owner, model, proxy=True))
-    if _looks_provider_qualified(model):
-        raise LookupError(UNAVAILABLE)
-    return None
-
-
-def _looks_provider_qualified(model: str) -> bool:
-    """A ``provider::model`` id can only come from a saved provider configuration."""
-    provider_id, _, wire_model = model.partition("::")
-    return bool(provider_id and wire_model)

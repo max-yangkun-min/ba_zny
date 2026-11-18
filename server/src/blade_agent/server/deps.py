@@ -746,7 +746,7 @@ def init_deps(
     engine.set_environment_context_reset(_clear_environment_context_snapshot)
     engine.set_environment_context_commit(_commit_environment_context_snapshot)
     engine.set_session_api_key_resolver(_make_session_api_key_resolver(engine))
-    from .personal_models import session_llm
+    from .model_request import session_llm
 
     engine.set_session_llm_resolver(lambda sid, model: session_llm(engine, sid, model))
 

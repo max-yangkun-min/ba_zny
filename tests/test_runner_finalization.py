@@ -43,10 +43,15 @@ async def test_memory_finalization_keeps_session_model_and_identity(
     owners = {}
     calls = []
 
-    def resolve_pat(sid):
+    from blade_agent.server import deps, model_request, personal_models
+
+    def resolve_pat(owner):
         assert threading.get_ident() != event_thread
         assert session_auth == "current_user"
-        return f"pat-{owners[sid]}"
+        return f"pat-{owner}"
+
+    monkeypatch.setattr(deps, "_api_key_store", SimpleNamespace(first_active_v3_plaintext=resolve_pat))
+    monkeypatch.setattr(personal_models, "owns_model", lambda *_: False)
 
     async def complete(client, messages, *, config=None, **kwargs):
         profile = client._resolve_profile(config)
@@ -54,7 +59,8 @@ async def test_memory_finalization_keeps_session_model_and_identity(
         calls.append(profile)
         return {"role": "assistant", "content": "[]"}
 
-    engine.set_session_api_key_resolver(resolve_pat)
+    engine.set_session_api_key_resolver(lambda _: pytest.fail("BA runtime credential is not a model key"))
+    engine.set_session_llm_resolver(lambda sid, model: model_request.session_llm(engine, sid, model))
     monkeypatch.setattr(OpenAICompatLLMClient, "complete", complete)
     for owner in ("alice", "bob"):
         sid = engine.create_session("记忆验证", user_id=owner, model="provider::selected")
@@ -423,3 +429,72 @@ async def test_memory_finalization_reuses_compaction_and_archive_projection(monk
     ))
     assert len(sent[0]) < 5000
     assert source == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_app_runtime")
+async def test_server_background_model_uses_runner_pat_not_runtime_envelope(tmp_path, monkeypatch):
+    """Exercise init_deps wiring: a raw-PAT fake resolver used to hide this bug."""
+    import asyncio
+    from blade_agent.host.llm import EngineConfig
+    from blade_agent.host.llm.client import OpenAICompatLLMClient
+    from blade_agent.host.llm.errors import ProviderLLMError
+    from blade_agent.host.sessions.anonymous import AnonymousSessionStore, OWNER_PREFIX
+    from blade_agent.server import deps, model_request, service_auth
+    from blade_agent.server.app import create_app
+    from blade_agent.server.purpose_credentials import open_credential
+
+    profiles = []
+
+    async def complete(client, messages, *, config=None, **kwargs):
+        profiles.append(client._resolve_profile(config))
+        return {"role": "assistant", "content": "ok"}
+
+    monkeypatch.setattr(OpenAICompatLLMClient, "complete", complete)
+    monkeypatch.setenv("SERVER_LOG_PATH", str(tmp_path / "server.log"))
+    monkeypatch.setattr(service_auth, "_load_or_create_key", lambda: b"k" * 32)
+    create_app(workspace=tmp_path / "workspace")
+    engine = deps.get_engine()
+    configured = EngineConfig(
+        model="wire-model", model_auth_mode="current_user", base_url="https://model.example/v1",
+        provider_headers={"Authorization": "Bearer stale", "X-User-ID": "stale"},
+    )
+    engine.apply_model_configs((configured, configured.model_copy(
+        update={"model_config_id": "platform::wire-model"},
+    )), default_model="wire-model")
+    monkeypatch.setattr(deps, "_get_or_refresh_token", lambda *_, **__: "raw-pat")
+    monkeypatch.setattr(deps, "_api_key_store", SimpleNamespace(
+        first_active_v3_plaintext=lambda owner: "raw-pat" if owner == "alice" else None,
+    ))
+    session = engine.create_session("background", user_id="alice", model="wire-model")
+    anonymous = "00000000-0000-4000-8000-000000000001"
+    engine.session_manager.create_session(anonymous, "anonymous", user_id=OWNER_PREFIX + anonymous,
+                                          model="platform::wire-model")
+    AnonymousSessionStore(engine._workspace / ".sessions.db").register(anonymous, "alice")
+    for sid in (session, anonymous):
+        runtime_key = await asyncio.to_thread(engine._resolve_session_api_key, sid)
+        assert runtime_key.startswith("ba-purpose-v1.runtime.")
+        assert open_credential(b"k" * 32, runtime_key) == ("runtime", "raw-pat")
+        client = await asyncio.to_thread(engine._get_session_llm, sid)
+        selected = engine.session_manager.get_session_config(sid).model
+        await client.complete([{"role": "user", "content": "fixture"}],
+                              config=finalization.LLMRequestConfig(model=selected, extra_headers={
+                                  "x-user-id": "stale-owner", "X-Eval-Role": "meta:memory",
+                              }))
+        profile = profiles[-1]
+        runner_profile = model_request.resolve_user_model_profile(engine, selected,
+                                                                   engine._resolve_session_user_id(sid))
+        assert profile.api_key == runner_profile.api_key
+        assert profile.extra_headers["X-Eval-Role"] == "meta:memory"
+        assert [(key, value) for key, value in profile.extra_headers.items()
+                if key.lower() == "x-user-id"] == [("X-User-ID", "alice")]
+        assert profile.api_key == "raw-pat"
+        assert profile.api_base == "https://model.example/v1"
+        assert profile.model == "wire-model"
+        assert profile.extra_headers["X-User-ID"] == "alice"
+        assert "Authorization" not in profile.extra_headers
+    monkeypatch.setattr(deps, "_api_key_store", SimpleNamespace(first_active_v3_plaintext=lambda _: None))
+    with pytest.raises(ProviderLLMError) as error:
+        await asyncio.to_thread(engine._get_session_llm, session)
+    assert error.value.category == "authentication"
+    assert error.value.retryable is False

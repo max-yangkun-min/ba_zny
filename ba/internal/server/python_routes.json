@@ -32049,12 +32049,23 @@
   },
   "PersonalModelKey": {
    "additionalProperties": false,
+   "description": "The encrypted credential for one provider.\n\nModel configuration lives in the user's own settings, so the record may not\nexist when the key is first written. ``base_url`` and ``model`` describe the\nservice the credential belongs to and are bound into the ciphertext, which is\nwhy they travel with the key.",
    "properties": {
     "api_key": {
      "format": "password",
      "title": "Api Key",
      "type": "string",
      "writeOnly": true
+    },
+    "base_url": {
+     "default": "",
+     "title": "Base Url",
+     "type": "string"
+    },
+    "model": {
+     "default": "",
+     "title": "Model",
+     "type": "string"
     }
    },
    "required": [

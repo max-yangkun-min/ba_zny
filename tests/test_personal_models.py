@@ -4,7 +4,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-from blade_agent.server import deps, personal_models, service_auth
+from blade_agent.server import deps, model_request, personal_models, service_auth
 from blade_agent.server.auth import AuthenticatedUser
 
 
@@ -130,16 +130,23 @@ def test_shared_background_session_client_uses_go_owner_outlet(tmp_path, authori
             pytest.fail("Personal model must never resolve the platform config")
 
     engine = Engine()
-    engine.set_session_llm_resolver(lambda sid, model: personal_models.session_llm(engine, sid, model))
+    engine.set_session_llm_resolver(lambda sid, model: model_request.session_llm(engine, sid, model))
     client = engine._get_session_llm("session", selected)
     # Same factory used by titles, followup and memory, with credentials to the Go service only.
-    profile = client._inner._profile
+    profile = client._inner._inner._profile_for(None)
     assert profile.api_base == "http://127.0.0.1:18021/api/internal/runner/personal-models/alice/provider-1"
     assert profile.api_key == (b"s" * 32).hex()
     assert profile.model_auth_mode == "internal_proxy"
     engine._resolve_session_user_id = lambda _: "bob"
-    with pytest.raises(LookupError, match="个人模型不可用"):
+    from fastapi import HTTPException
+
+    engine.resolve_model_profile = lambda model: SimpleNamespace(config_id="")
+    with pytest.raises(HTTPException, match="个人模型不可用") as error:
         engine._get_session_llm("session", selected)
+    assert error.value.status_code == 422
+    with pytest.raises(HTTPException) as error:
+        model_request.resolve_user_model_profile(engine, MODEL_ID, "bob")
+    assert error.value.status_code == 422
     engine._llm.complete.assert_not_called()
 
 
