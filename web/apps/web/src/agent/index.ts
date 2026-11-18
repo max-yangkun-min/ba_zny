@@ -22,6 +22,11 @@ export * as gisApi from "./api/gis-api"
 export * as modelsApi from "./api/models"
 export * as modelConfigApi from "./api/model-config"
 export {
+  ADMIN_MODEL_CONFIG_BASE,
+  USER_MODEL_CONFIG_BASE,
+  userModelConfigApi,
+} from "./api/model-config"
+export {
   applyModelProbeSuite,
   createModelProbeRun,
   dryRunModelRequest,

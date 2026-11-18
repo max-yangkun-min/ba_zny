@@ -240,10 +240,9 @@ var routes = []route{
 	{name: "session_share_revoke", path: "/api/sessions/{session_id}/share/{token}", methods: []string{http.MethodDelete}, publicSharing: true},
 	{name: "public_share", path: "/api/share/{token}", methods: []string{http.MethodGet}, publicSharing: true},
 	{name: "public_share_image", path: "/api/share/{token}/media/{asset_id}", methods: []string{http.MethodGet}, publicSharing: true},
-	{name: "personal_models", path: personalModelsPath, methods: []string{http.MethodGet, http.MethodPost}},
-	{name: "personal_model", path: personalModelsPath + "/{model_id}", methods: []string{http.MethodDelete}},
+	// Only the credential write survives: model configuration moved to
+	// /api/users/me/model-config, and Go keeps owning the encrypted key.
 	{name: "personal_model_key", path: personalModelsPath + "/{model_id}/key", methods: []string{http.MethodPut}},
-	{name: "personal_model_context", path: personalModelsPath + "/{model_id}/context-window", methods: []string{http.MethodPut}},
 	{name: "user_preferences", path: userPreferencesPath, methods: []string{http.MethodGet}},
 	{name: "user_preference", path: userPreferencePath, methods: []string{http.MethodGet, http.MethodPut}},
 	{name: "session_background_list", path: backgroundPath, methods: []string{http.MethodGet}},
@@ -1351,7 +1350,7 @@ func Run(args []string) error {
 			activeRoutes[i].handler = packEventHTTP
 		case packRecordsPath, packRecordPath:
 			activeRoutes[i].handler = packRecordHTTP
-		case personalModelsPath, personalModelsPath + "/{model_id}", personalModelsPath + "/{model_id}/key", personalModelsPath + "/{model_id}/context-window":
+		case personalModelsPath + "/{model_id}/key":
 			activeRoutes[i].handler = personalHTTP.public()
 		case userPreferencesPath:
 			activeRoutes[i].handler = preferenceHandlers.PreferencesHandler()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Annotated, Any
@@ -32,8 +33,8 @@ from blade_agent.host.llm.model_capabilities import (
     clear_model_capability_overrides,
     fetch_model_capabilities,
 )
-from blade_agent.server import deps
-from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server import deps, personal_models
+from blade_agent.server.auth import PLATFORM_USER_ID, AuthenticatedUser
 from blade_agent.server.model_catalog import (
     EffectiveModel,
     EffectiveModelCatalog,
@@ -47,6 +48,7 @@ from blade_agent.server.platform_config_fanout import (
 )
 from blade_agent.server.model_options import parse_model_aliases
 from blade_agent.server.runtime_model_config import (
+    DEFAULT_PROVIDER_ID,
     ModelAuthMode,
     RuntimeModelOverride,
     RuntimeModelSettings,
@@ -58,7 +60,47 @@ from blade_agent.server.runtime_model_config import (
 
 from .admin_env import _require_admin
 
-router = APIRouter(prefix="/api/admin/model-config", tags=["admin-model-config"])
+logger = logging.getLogger(__name__)
+
+
+class ModelConfigScope:
+    """Which configuration a request reads and writes.
+
+    The administrator surface uses ``PLATFORM_USER_ID``. The per-user router
+    overrides this dependency so the same handlers serve one caller's settings.
+    Keeping it a dependency rather than a handler argument means no handler can
+    pass an arbitrary owner.
+    """
+
+    def __init__(self, owner: str = PLATFORM_USER_ID) -> None:
+        self.owner = owner
+
+
+def get_model_config_scope() -> ModelConfigScope:
+    return ModelConfigScope()
+
+
+def get_model_config_auth(
+    auth: AuthenticatedUser = Depends(_require_admin),
+) -> AuthenticatedUser:
+    """Administrator gate for the platform surface.
+
+    The per-user router replaces this dependency with the caller's own identity,
+    so the handlers below stay identical for both surfaces.
+    """
+    return auth
+
+
+def get_model_config_store(
+    scope: ModelConfigScope = Depends(get_model_config_scope),
+    platform_store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+) -> RuntimeModelSettingsStore:
+    if platform_store.owner == scope.owner:
+        return platform_store
+    return platform_store.bound_to(scope.owner)
+
+ADMIN_MODEL_CONFIG_PREFIX = "/api/admin/model-config"
+router = APIRouter(prefix=ADMIN_MODEL_CONFIG_PREFIX, tags=["admin-model-config"])
 
 PROVIDER_NAMES = {
     "openai": "OpenAI",
@@ -591,18 +633,65 @@ def _current_settings(
     store: RuntimeModelSettingsStore,
     engine: Engine | None = None,
 ) -> RuntimeModelSettings:
+    """The settings this store sees.
+
+    The platform has a startup configuration to fall back to. A user does not:
+    having saved nothing means owning no providers at all, and borrowing the
+    platform's configuration would put its service in the user's list as if they
+    had configured it.
+    """
+    if store.owner != PLATFORM_USER_ID and not store.has_saved_config():
+        return _empty_model_settings()
     try:
         global_store = deps.get_runtime_model_config_store()
+        same_store = global_store is store or (
+            store.owner == PLATFORM_USER_ID and global_store.owner == PLATFORM_USER_ID
+        )
         startup = (
             deps.get_startup_model_config()
-            if global_store is store
+            if same_store
             else engine._config
             if engine is not None
             else EngineConfig()
         )
     except AssertionError:
         startup = engine._config if engine is not None else EngineConfig()
-    return store.load_settings(startup)
+    settings = store.load_settings(startup)
+    if store.owner != PLATFORM_USER_ID:
+        settings = _without_stale_placeholder(settings)
+    return settings
+
+
+def _without_stale_placeholder(settings: RuntimeModelSettings) -> RuntimeModelSettings:
+    """Drop the empty stand-in an earlier build saved into user configurations.
+
+    It was written next to the user's first real provider. New configurations no
+    longer contain it, but the records already on disk do.
+    """
+    kept = tuple(
+        item
+        for item in settings.providers
+        if item.service_config.base_url.strip() or len(settings.providers) == 1
+    )
+    if len(kept) == len(settings.providers):
+        return settings
+    active = next(
+        (item for item in kept if item.id == settings.active_provider_id),
+        kept[0] if kept else None,
+    )
+    if active is None:
+        return _empty_model_settings()
+    return replace(
+        settings,
+        providers=kept,
+        active_provider_id=active.id,
+        service_config=active.service_config,
+        auth_mode=active.auth_mode,
+        model_overrides=tuple(
+            item for item in settings.model_overrides
+            if item.provider_id in {p.id for p in kept}
+        ),
+    )
 
 
 def _ensure_unique_override(settings: RuntimeModelSettings, model: str) -> None:
@@ -776,6 +865,16 @@ def _save_and_apply(
     register_provider_ids: set[str] | None = None,
     required_provider_ids: set[str] | None = None,
 ) -> tuple[RuntimeModelSettings, EffectiveModelCatalog]:
+    if store.owner != PLATFORM_USER_ID:
+        # A user's provider must not replace the platform snapshot, and an
+        # unreachable service is not a reason to reject the save: the models list
+        # simply stays empty until the connection works.
+        return _save_user_settings(
+            settings,
+            store=store,
+            catalog_service=catalog_service,
+            user_auth=user_auth,
+        )
     clear_model_capability_overrides()
     refresh_provider_ids = (
         required_provider_ids
@@ -872,6 +971,149 @@ def _save_and_apply(
     return settings, catalog
 
 
+def _empty_model_settings() -> RuntimeModelSettings:
+    """A user who has configured nothing.
+
+    No providers and no service address: the platform's startup configuration is
+    not theirs, and representing the empty state with a stand-in provider made it
+    appear in the list and get saved alongside the first real one.
+    """
+    blank = EngineConfig(base_url="", api_key="", model="")
+    return RuntimeModelSettings(
+        service_config=blank,
+        auth_mode="none",
+        providers=(),
+        allow_no_providers=True,
+    )
+
+
+def _empty_collection_response() -> ModelConfigCollectionResponse:
+    """The collection for a user who has no providers of their own.
+
+    ``RuntimeModelSettings`` always carries at least one provider, so the empty
+    case is rendered directly rather than through that type.
+    """
+    # ``EngineConfig()`` still reads BASE_URL from the environment, so the empty
+    # state has to be built explicitly.
+    blank = EngineConfig(base_url="", api_key="", model="")
+    return ModelConfigCollectionResponse(
+        service=_service_response(blank, "none"),
+        providers=[],
+        active_provider_id="default",
+        items=[],
+        dialects=_dialect_options(),
+        default_model_id="",
+        default_source="none",
+        admin_default_model_id=None,
+        admin_default_available=False,
+        source="saved",
+        catalog_incomplete=False,
+        catalog_stale=False,
+    )
+
+
+# Storage budgets, not product rules. Defined here because the reused user
+# handlers are the ones that enforce them.
+MAX_USER_PROVIDERS = 8
+MAX_USER_MODELS = 50
+
+
+def _check_user_budget(
+    store: RuntimeModelSettingsStore,
+    *,
+    providers: int = 0,
+    models: int = 0,
+) -> None:
+    """Keep one caller's configuration from growing without bound.
+
+    These are storage budgets, not product rules: the administrator surface has no
+    limit, and a user is refused only when the stored record would get large
+    enough to slow every read of their own configuration.
+    """
+    if store.owner == PLATFORM_USER_ID:
+        return
+    if providers > MAX_USER_PROVIDERS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"最多只能添加 {MAX_USER_PROVIDERS} 个模型服务，请先删除不再使用的",
+        )
+    if models > MAX_USER_MODELS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"最多只能添加 {MAX_USER_MODELS} 个模型，请先删除不再使用的",
+        )
+
+
+def _forget_provider_credential(owner: str, provider_id: str) -> None:
+    """Best effort: drop the encrypted key Go holds for this provider.
+
+    A leftover credential is inert once the provider is gone, so a failure here
+    must not block the delete the user asked for.
+    """
+    if owner == PLATFORM_USER_ID:
+        return
+    personal_models.forget_key(owner, provider_id)
+
+
+def _save_user_settings(
+    settings: RuntimeModelSettings,
+    *,
+    store: RuntimeModelSettingsStore,
+    catalog_service: Any,
+    user_auth: tuple[str, dict[str, str]] | None,
+) -> tuple[RuntimeModelSettings, Any]:
+    """Persist one user's providers without touching the process-wide engine.
+
+    A user's service must never replace the platform provider snapshot, so this
+    path deliberately skips ``apply_runtime_model_settings``. It also skips
+    ``publish_reload``: that signal re-reads the platform configuration, which
+    this write does not change.
+
+    Unlike the platform surface there is no default model to resolve — a user's
+    catalog only feeds their model picker — so an empty catalog is stored as-is
+    and surfaces to the caller as an incomplete catalog.
+    """
+    if not settings.providers:
+        # Nothing to save: a user with no providers has no configuration.
+        store.clear()
+        empty = _empty_model_settings()
+        return empty, catalog_service.get(empty, user_auth=user_auth)
+    # A key that arrived with this request is moved to Go's encrypted store and
+    # stripped here. Left in place it would sit in the user's preferences in
+    # clear text, and execution — which reads the credential from Go — would keep
+    # using the previous key after a rotation.
+    newly_keyed = {p.id: p.service_config.api_key.strip() for p in settings.providers if p.service_config.api_key.strip()}
+    if newly_keyed:
+        settings = replace(
+            settings,
+            providers=tuple(
+                replace(p, service_config=merge_model_config(p.service_config, {"api_key": ""}))
+                if p.id in newly_keyed
+                else p
+                for p in settings.providers
+            ),
+            service_config=(
+                merge_model_config(settings.service_config, {"api_key": ""})
+                if settings.active_provider_id in newly_keyed
+                else settings.service_config
+            ),
+        )
+    with config_apply_lock("model"):
+        store.save_settings(settings)
+    for provider_id, api_key in newly_keyed.items():
+        provider = settings.get_provider(provider_id)
+        if provider is not None:
+            personal_models.write_key(store.owner, provider_id, api_key, provider.service_config.base_url)
+    # The catalog cache keys on base_url and credential, not on the owner, so a
+    # changed connection must drop this provider's snapshot explicitly.
+    for provider in settings.providers:
+        base_url = provider.service_config.base_url.strip()
+        if base_url:
+            catalog_service.invalidate(base_url)
+    refreshed = catalog_service.get(settings, user_auth=user_auth)
+    return settings, refreshed
+
+
 def _draft_config(
     body: ModelProbeRequest,
     *,
@@ -925,11 +1167,15 @@ def _draft_service_config(
 
 @router.get("")
 def read_model_configs(
-    auth: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(get_model_config_auth),
     engine: Engine = Depends(deps.get_engine),
-    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    store: RuntimeModelSettingsStore = Depends(get_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
 ) -> ModelConfigCollectionResponse:
+    if store.owner != PLATFORM_USER_ID and not store.has_saved_config():
+        # Nothing saved means nothing to show. The platform's startup service is
+        # not the user's, and presenting it would look like a model they can use.
+        return _empty_collection_response()
     settings = _current_settings(store, engine)
     catalog = catalog_service.get(settings, user_auth=_user_catalog_auth(auth))
     source = "saved" if store.has_saved_config() else "startup"
@@ -941,6 +1187,7 @@ def _provider_from_input(
     body: ProviderConfigInput,
     *,
     base: EngineConfig,
+    allow_missing_key: bool = False,
 ) -> RuntimeProviderSpec:
     service = _service_config_from_body(body.service, base=base)
     service = merge_model_config(
@@ -950,7 +1197,14 @@ def _provider_from_input(
             "model_auth_mode": body.service.auth_mode,
         },
     )
-    if body.service.auth_mode == "fixed_key" and not service.api_key.strip():
+    # A user's key lives in Go's encrypted store, not in this configuration, so
+    # the user surface creates the provider first and writes the key after. The
+    # administrator surface keeps the strict check.
+    if (
+        not allow_missing_key
+        and body.service.auth_mode == "fixed_key"
+        and not service.api_key.strip()
+    ):
         raise HTTPException(status_code=422, detail="固定密钥模式必须填写 API Key")
     return RuntimeProviderSpec(
         id=provider_id,
@@ -966,19 +1220,33 @@ def _provider_from_input(
 @router.post("/providers")
 def create_provider_config(
     body: ProviderConfigInput,
-    auth: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(get_model_config_auth),
     engine: Engine = Depends(deps.get_engine),
-    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    store: RuntimeModelSettingsStore = Depends(get_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
 ) -> ModelConfigCollectionResponse:
     current = _current_settings(store, engine)
+    _check_user_budget(store, providers=len(current.providers) + 1)
     provider_id = f"provider-{uuid4().hex[:10]}"
     provider = _provider_from_input(
         provider_id,
         body,
         base=current.service_config,
+        allow_missing_key=store.owner != PLATFORM_USER_ID,
     )
-    updated = replace(current, providers=(*current.providers, provider))
+    updated = replace(
+        current,
+        providers=(*current.providers, provider),
+        # A user starts with no providers at all, so this is the first one and
+        # must also become the active service.
+        active_provider_id=(
+            provider_id if not current.active_provider_id else current.active_provider_id
+        ),
+        service_config=(
+            provider.service_config if not current.active_provider_id else current.service_config
+        ),
+        auth_mode=provider.auth_mode if not current.active_provider_id else current.auth_mode,
+    )
     updated, catalog = _save_and_apply(
         updated,
         store=store,
@@ -994,9 +1262,9 @@ def create_provider_config(
 def update_provider_config(
     provider_id: str,
     body: ProviderConfigInput,
-    auth: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(get_model_config_auth),
     engine: Engine = Depends(deps.get_engine),
-    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    store: RuntimeModelSettingsStore = Depends(get_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
 ) -> ModelConfigCollectionResponse:
     current = _current_settings(store, engine)
@@ -1007,6 +1275,7 @@ def update_provider_config(
         provider_id,
         body,
         base=existing.service_config,
+        allow_missing_key=store.owner != PLATFORM_USER_ID,
     )
     updated = replace(
         current,
@@ -1037,15 +1306,19 @@ def update_provider_config(
         user_auth=_user_catalog_auth(auth),
         register_provider_ids={provider_id},
     )
+    # The stored credential is bound to the service address, so a moved provider
+    # needs sealing again; otherwise requests keep going to the old destination.
+    if provider.service_config.base_url != existing.service_config.base_url:
+        personal_models.reseal_destination(store.owner, provider_id, provider.service_config.base_url)
     return _collection_response(updated, catalog, source="saved")
 
 
 @router.post("/providers/{provider_id}/sync")
 def sync_provider_config(
     provider_id: str,
-    auth: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(get_model_config_auth),
     engine: Engine = Depends(deps.get_engine),
-    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    store: RuntimeModelSettingsStore = Depends(get_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
 ) -> ModelConfigCollectionResponse:
     current = _current_settings(store, engine)
@@ -1064,9 +1337,9 @@ def sync_provider_config(
 
 @router.post("/providers/sync-all")
 def sync_all_provider_configs(
-    auth: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(get_model_config_auth),
     engine: Engine = Depends(deps.get_engine),
-    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    store: RuntimeModelSettingsStore = Depends(get_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
 ) -> ModelConfigCollectionResponse:
     current = _current_settings(store, engine)
@@ -1092,12 +1365,16 @@ def sync_all_provider_configs(
 @router.delete("/providers/{provider_id}")
 def delete_provider_config(
     provider_id: str,
-    auth: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(get_model_config_auth),
     engine: Engine = Depends(deps.get_engine),
-    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    store: RuntimeModelSettingsStore = Depends(get_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
 ) -> ModelConfigCollectionResponse:
     current = _current_settings(store, engine)
+    if store.owner != PLATFORM_USER_ID and provider_id == DEFAULT_PROVIDER_ID:
+        # "default" is the platform service's id. A user never owns it, so a
+        # delete aimed at it comes from a client that rendered a placeholder.
+        raise HTTPException(status_code=404, detail="Provider 不存在")
     if current.get_provider(provider_id) is None:
         raise HTTPException(status_code=404, detail="Provider 不存在")
     if any(
@@ -1111,6 +1388,13 @@ def delete_provider_config(
         item for item in current.providers if item.id != provider_id
     )
     if not remaining_providers:
+        if store.owner != PLATFORM_USER_ID:
+            # A user has no platform service to fall back to: having no providers
+            # simply means they use only the models the platform offers.
+            for provider in current.providers:
+                _forget_provider_credential(store.owner, provider.id)
+            store.clear()
+            return _empty_collection_response()
         raise HTTPException(status_code=422, detail="至少需要保留一个 Provider")
     remaining_overrides = tuple(
         item for item in current.model_overrides if item.provider_id != provider_id
@@ -1147,6 +1431,9 @@ def delete_provider_config(
         providers=remaining_providers,
         model_overrides=remaining_overrides,
     )
+    # Removing one of several providers used to leave its encrypted key behind,
+    # reachable again by a later provider reusing the id.
+    _forget_provider_credential(store.owner, provider_id)
     updated, catalog = _save_and_apply(
         updated,
         store=store,
@@ -1160,9 +1447,9 @@ def delete_provider_config(
 @router.put("/service")
 def update_model_service(
     body: ModelServiceInput,
-    auth: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(get_model_config_auth),
     engine: Engine = Depends(deps.get_engine),
-    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    store: RuntimeModelSettingsStore = Depends(get_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
 ) -> ModelConfigCollectionResponse:
     current = _current_settings(store, engine)
@@ -1196,9 +1483,9 @@ def update_model_service(
 @router.post("")
 def create_model_config(
     body: ModelConfigInput,
-    auth: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(get_model_config_auth),
     engine: Engine = Depends(deps.get_engine),
-    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    store: RuntimeModelSettingsStore = Depends(get_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
 ) -> ModelConfigCollectionResponse:
     current = _current_settings(store, engine)
@@ -1207,6 +1494,7 @@ def create_model_config(
     if provider is None or not provider.service_config.base_url.strip():
         raise HTTPException(status_code=422, detail="请先保存 Provider 连接")
     config_id = make_model_config_id(provider_id, body.model.id)
+    _check_user_budget(store, models=len(current.model_overrides) + 1)
     _ensure_unique_override(current, config_id)
     new_override = _model_override_from_body(
         body.model,
@@ -1235,9 +1523,9 @@ def create_model_config(
 def update_model_config(
     model_id: str,
     body: ModelConfigInput,
-    auth: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(get_model_config_auth),
     engine: Engine = Depends(deps.get_engine),
-    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    store: RuntimeModelSettingsStore = Depends(get_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
 ) -> ModelConfigCollectionResponse:
     current = _current_settings(store, engine)
@@ -1297,9 +1585,9 @@ def update_model_config(
 @router.delete("/models/{model_id:path}")
 def delete_model_config(
     model_id: str,
-    auth: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(get_model_config_auth),
     engine: Engine = Depends(deps.get_engine),
-    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    store: RuntimeModelSettingsStore = Depends(get_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
 ) -> ModelConfigCollectionResponse:
     current = _current_settings(store, engine)
@@ -1324,9 +1612,9 @@ def delete_model_config(
 @router.put("/default")
 def set_default_model_config(
     body: ModelProbeRequest,
-    auth: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(get_model_config_auth),
     engine: Engine = Depends(deps.get_engine),
-    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    store: RuntimeModelSettingsStore = Depends(get_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
 ) -> ModelConfigCollectionResponse:
     model_id = body.model_id
@@ -1356,9 +1644,9 @@ def set_default_model_config(
 
 @router.put("/default/reset")
 def clear_default_model_config(
-    auth: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(get_model_config_auth),
     engine: Engine = Depends(deps.get_engine),
-    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    store: RuntimeModelSettingsStore = Depends(get_model_config_store),
     catalog_service: ModelCatalogService = Depends(deps.get_model_catalog_service),
 ) -> ModelConfigCollectionResponse:
     updated = replace(
@@ -1378,9 +1666,9 @@ def clear_default_model_config(
 @router.post("/candidates")
 def list_model_candidates(
     body: ModelCandidatesRequest,
-    auth: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(get_model_config_auth),
     engine: Engine = Depends(deps.get_engine),
-    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    store: RuntimeModelSettingsStore = Depends(get_model_config_store),
 ) -> ModelCandidatesResponse:
     config = _draft_service_config(body, engine=engine, store=store)
     api_key, headers = _catalog_auth(body.service.auth_mode, config, auth)
@@ -1407,9 +1695,9 @@ def list_model_candidates(
 @router.post("/detect-context-window")
 def detect_context_window(
     body: ModelProbeRequest,
-    auth: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(get_model_config_auth),
     engine: Engine = Depends(deps.get_engine),
-    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    store: RuntimeModelSettingsStore = Depends(get_model_config_store),
 ) -> ContextWindowDetectionResponse:
     config = _draft_config(body, engine=engine, store=store)
     settings = _current_settings(store, engine)
@@ -1448,9 +1736,9 @@ def detect_context_window(
 @router.post("/test")
 def test_model_config(
     body: ModelProbeRequest,
-    auth: AuthenticatedUser = Depends(_require_admin),
+    auth: AuthenticatedUser = Depends(get_model_config_auth),
     engine: Engine = Depends(deps.get_engine),
-    store: RuntimeModelSettingsStore = Depends(deps.get_runtime_model_config_store),
+    store: RuntimeModelSettingsStore = Depends(get_model_config_store),
 ) -> ModelConfigTestResponse:
     config = _draft_config(body, engine=engine, store=store)
     settings = _current_settings(store, engine)

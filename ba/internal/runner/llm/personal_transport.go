@@ -6,86 +6,95 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"time"
 )
 
 const PersonalModelAuthMode = "personal_key"
 
+// blockedModelNetworks lists the destinations a user's model service may not
+// reach.
+//
+// The service address is the user's own choice, so a wrong or hostile address is
+// their own risk: private ranges, non-standard ports and plain HTTP are all
+// allowed. What stays blocked is the machine this process runs on — loopback,
+// link-local and the host aliases — because reaching those turns a user's form
+// field into a way to probe the platform's own network and internal endpoints.
+//
+// 169.254.169.254 is the cloud metadata address, which would hand out instance
+// credentials; it is link-local and therefore covered below.
 var blockedModelNetworks = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("2001::/23"),
-	netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("2002::/16"),
-	netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("fe80::/10"),
 }
 
-var publicModelIPv6 = netip.MustParsePrefix("2000::/3")
-
-func PublicModelAddress(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
-		return false
+// PrivateModelHost reports whether a host name or address points at this machine
+// or its immediate network, which a user's service must never reach.
+func PrivateModelHost(host string) bool {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return blockedModelAddress(ip)
 	}
-	if ip.Is6() && !publicModelIPv6.Contains(ip) {
-		return false
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	return host == "localhost" ||
+		strings.HasSuffix(host, ".localhost") ||
+		host == "host.docker.internal" ||
+		host == "gateway.docker.internal"
+}
+
+func blockedModelAddress(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+		return true
 	}
 	for _, network := range blockedModelNetworks {
 		if network.Contains(ip) {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func dialPersonalModel(ctx context.Context, network, target string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(target)
-	if err != nil || port != "443" {
-		return nil, errors.New("personal model requires HTTPS on port 443")
+	if err != nil {
+		return nil, err
+	}
+	if PrivateModelHost(host) {
+		return nil, errors.New("不能把模型服务指向本机或平台内部地址")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	dialer := &net.Dialer{}
+	// An IP literal is dialled as given; a name is resolved here so every address
+	// it yields can be checked before connecting.
+	if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
+		return dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+	}
 	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
 		return nil, err
 	}
-	dialer := &net.Dialer{}
-	return dialPublicModelAddresses(ctx, network, port, addresses, dialer.DialContext)
-}
-
-func dialPublicModelAddresses(ctx context.Context, network, port string, addresses []netip.Addr,
-	dial func(context.Context, string, string) (net.Conn, error),
-) (net.Conn, error) {
-	var public []netip.Addr
-	for _, ip := range addresses {
-		if PublicModelAddress(ip) {
-			public = append(public, ip)
+	var lastErr error
+	for _, address := range addresses {
+		if blockedModelAddress(address) {
+			lastErr = errors.New("不能把模型服务指向本机或平台内部地址")
+			continue
 		}
-	}
-	deadline, _ := ctx.Deadline()
-	for i, ip := range public {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		// Leave a share of the remaining dial budget for each fallback.
-		attempt, cancel := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(public)-i))
-		conn, err := dial(attempt, network, net.JoinHostPort(ip.String(), port))
-		cancel()
-		if err == nil {
+		conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(address.Unmap().String(), port))
+		if dialErr == nil {
 			return conn, nil
 		}
+		lastErr = dialErr
 	}
-	return nil, errors.New("cannot connect to a public model address")
+	if lastErr == nil {
+		lastErr = errors.New("模型服务地址无法解析")
+	}
+	return nil, lastErr
 }
 
 var personalModelHTTP = &http.Client{
+	// Redirects are still refused: following one would let a user's service move
+	// the request to a destination the dial guard above never saw.
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	Transport: &http.Transport{
 		DialContext:         dialPersonalModel,

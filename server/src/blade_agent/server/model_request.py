@@ -6,7 +6,7 @@ from blade_agent.host.llm.config import LLMProfile, USER_ID_HEADER
 from . import deps, personal_models
 
 def resolve_user_model_profile(engine: Any, model: str, user_id: str, *, proxy: bool = False) -> LLMProfile:
-    if model.startswith(personal_models.PREFIX):
+    if personal_models.owns_model(user_id, model):
         try:
             return personal_models.resolve_profile(user_id, model, proxy=proxy)
         except LookupError:

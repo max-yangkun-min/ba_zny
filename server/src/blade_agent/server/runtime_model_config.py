@@ -147,10 +147,15 @@ class RuntimeModelSettings:
     model_overrides: tuple[RuntimeModelOverride, ...] = ()
     active_provider_id: str = DEFAULT_PROVIDER_ID
     providers: tuple[RuntimeProviderSpec, ...] = ()
+    # The platform always has a service, so an empty provider list is filled from
+    # the startup configuration. A user has no such fallback: having added none
+    # means owning none, and borrowing the platform's service would present it as
+    # theirs.
+    allow_no_providers: bool = False
 
     def __post_init__(self) -> None:
         providers = self.providers
-        if not providers:
+        if not providers and not self.allow_no_providers:
             providers = (
                 RuntimeProviderSpec(
                     id=self.active_provider_id,
@@ -160,6 +165,9 @@ class RuntimeModelSettings:
                 ),
             )
             object.__setattr__(self, "providers", providers)
+        if not providers:
+            object.__setattr__(self, "active_provider_id", "")
+            return
         provider_ids = [item.id for item in providers]
         if len(provider_ids) != len(set(provider_ids)):
             raise ValueError("每个 Provider ID 只能保存一条配置")
@@ -241,16 +249,36 @@ def startup_model_auth_mode(api_key: str) -> ModelAuthMode:
 
 
 class RuntimeModelSettingsStore:
-    """Persist the administrator's sparse model-service settings."""
+    """Persist sparse model-service settings per owner.
 
-    def __init__(self, user_db: UserDB) -> None:
+    Administrators read and write the platform-wide configuration stored under
+    ``PLATFORM_USER_ID``; a user's own providers live under that user's id. The
+    payload shape is identical for both, so a field added for the administrator
+    is immediately available to user-level configuration.
+
+    Routes receive an owner-bound instance (see ``bound_to``), so handlers never
+    pass an owner and cannot widen access by mistake.
+    """
+
+    def __init__(self, user_db: UserDB, owner: str = PLATFORM_USER_ID) -> None:
         self._user_db = user_db
+        self._owner = owner
 
-    def has_saved_config(self) -> bool:
-        return self._read_raw() is not None
+    @property
+    def owner(self) -> str:
+        return self._owner
 
-    def load_settings(self, fallback: EngineConfig) -> RuntimeModelSettings:
-        raw = self._read_raw()
+    def bound_to(self, owner: str) -> "RuntimeModelSettingsStore":
+        """A view over the same database scoped to one owner."""
+        return RuntimeModelSettingsStore(self._user_db, owner)
+
+    def has_saved_config(self, *, owner: str | None = None) -> bool:
+        return self._read_raw(owner=owner) is not None
+
+    def load_settings(
+        self, fallback: EngineConfig, *, owner: str | None = None
+    ) -> RuntimeModelSettings:
+        raw = self._read_raw(owner=owner)
         if raw is None:
             return _startup_settings(fallback)
         try:
@@ -266,7 +294,9 @@ class RuntimeModelSettingsStore:
             )
             return _startup_settings(fallback)
 
-    def save_settings(self, settings: RuntimeModelSettings) -> None:
+    def save_settings(
+        self, settings: RuntimeModelSettings, *, owner: str | None = None
+    ) -> None:
         payload: dict[str, Any] = {
             "schema_version": 2,
             "active_provider_id": settings.active_provider_id,
@@ -318,13 +348,24 @@ class RuntimeModelSettingsStore:
             },
         }
         self._user_db.set_preference(
-            PLATFORM_USER_ID,
+            owner or self._owner,
             RUNTIME_MODEL_CONFIG_KEY,
             json.dumps(payload, ensure_ascii=False),
         )
 
-    def _read_raw(self) -> str | None:
-        return self._user_db.get_preference(PLATFORM_USER_ID, RUNTIME_MODEL_CONFIG_KEY)
+    def clear(self) -> None:
+        """Forget this owner's configuration entirely.
+
+        A user removing their last provider has no models of their own; there is
+        no meaningful "empty provider list" to store, because the collection
+        always carries at least one. Deleting the record is that state.
+        """
+        self._user_db.delete_preference(self._owner, RUNTIME_MODEL_CONFIG_KEY)
+
+    def _read_raw(self, *, owner: str | None = None) -> str | None:
+        return self._user_db.get_preference(
+            owner or self._owner, RUNTIME_MODEL_CONFIG_KEY
+        )
 
 
 def _settings_from_v2_payload(

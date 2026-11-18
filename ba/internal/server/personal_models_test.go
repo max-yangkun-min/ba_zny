@@ -27,29 +27,46 @@ func personalFixture(t *testing.T) *personalModelHandlers {
 	}
 	return &personalModelHandlers{store: store, auth: extraAuthClient(t, "alice")}
 }
-func TestPersonalModelManagementDoesNotExposeSecretsOrCrossOwners(t *testing.T) {
+func TestPersonalModelCredentialManagementDoesNotCrossOwners(t *testing.T) {
+	// Model configuration moved to /api/users/me/model-config; Go keeps only the
+	// encrypted credential, so this covers exactly what the route still owns:
+	// a caller cannot replace another owner's key, and no response leaks it.
 	h := personalFixture(t)
 	handler := h.public()
-	body := `{"base_url":"https://model.example/v1/","model":"chat","api_key":"secret"}`
-	invalid := call(t, handler, "POST", personalModelsPath, strings.Replace(body, `"chat"`, `[]`, 1), nil)
-	if invalid.Code != 422 || strings.Contains(invalid.Body.String(), "secret") {
+	created, e := h.store.Create(context.Background(), "alice", personalmodels.Model{
+		BaseURL: "https://model.example/v1", Model: "chat", ContextWindow: 8192,
+	}, "secret")
+	if e != nil {
+		t.Fatal(e)
+	}
+
+	invalid := call(t, handler, "PUT", personalModelsPath+"/"+created.ID,
+		`{"api_key":"has space","base_url":"https://model.example/v1","model":"chat"}`, map[string]string{"model_id": created.ID, "field": "key"})
+	if invalid.Code != 422 || strings.Contains(invalid.Body.String(), "has space") {
 		t.Fatalf("invalid=%d %s", invalid.Code, invalid.Body)
 	}
-	created := call(t, handler, "POST", personalModelsPath, body, nil)
-	var model personalmodels.Model
-	_ = json.Unmarshal(created.Body.Bytes(), &model)
-	if created.Code != 201 || model.ID == "" || strings.Contains(created.Body.String(), "secret") {
-		t.Fatalf("created=%d %s", created.Code, created.Body)
-	}
-	if listed := call(t, handler, "GET", personalModelsPath, "", nil); listed.Code != 200 || strings.Contains(listed.Body.String(), "secret") {
-		t.Fatalf("listed=%d %s", listed.Code, listed.Body)
-	}
+
+	// Another user writing the same id creates their own record; alice's
+	// credential is untouched. Provider ids are opaque, so this is not a way to
+	// reach someone else's key.
 	h.auth = extraAuthClient(t, "bob")
-	for _, method := range []string{"PUT", "DELETE"} {
-		response := call(t, handler, method, personalModelsPath+"/"+model.ID, `{"api_key":"replacement"}`, map[string]string{"model_id": model.ID, "field": "key"})
-		if response.Code != 404 {
-			t.Fatalf("foreign %s=%d %s", method, response.Code, response.Body)
+	foreign := call(t, handler, "PUT", personalModelsPath+"/"+created.ID,
+		`{"api_key":"replacement","base_url":"https://model.example/v1","model":"chat"}`, map[string]string{"model_id": created.ID, "field": "key"})
+	if foreign.Code != 200 || strings.Contains(foreign.Body.String(), "replacement") {
+		t.Fatalf("foreign write=%d %s", foreign.Code, foreign.Body)
+	}
+	if _, key, e := h.store.Resolve(context.Background(), "alice", created.ID); e != nil || key != "secret" {
+		t.Fatalf("alice key changed: %q %v", key, e)
+	}
+
+	// The removed management routes are gone.
+	for _, method := range []string{"GET", "POST"} {
+		if response := call(t, handler, method, personalModelsPath, "", nil); response.Code != 405 {
+			t.Fatalf("%s collection=%d", method, response.Code)
 		}
+	}
+	if response := call(t, handler, "DELETE", personalModelsPath+"/"+created.ID, "", map[string]string{"model_id": created.ID}); response.Code != 405 {
+		t.Fatalf("DELETE=%d", response.Code)
 	}
 }
 
@@ -72,7 +89,9 @@ func TestPersonalCompletionUsesStoredOwnerDestinationAndNeverPlatformHeaders(t *
 			t.Fatalf("wrong outbound destination or credential")
 		}
 		var body map[string]any
-		if e := json.NewDecoder(r.Body).Decode(&body); e != nil || body["model"] != "wire-model" {
+		// The caller names the model it selected. One credential covers every model
+		// on the provider, so the stored name must not replace the request's.
+		if e := json.NewDecoder(r.Body).Decode(&body); e != nil || body["model"] != "platform-id" {
 			t.Fatalf("wire body %v %v", body, e)
 		}
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader("data: result\n\n"))}, nil
@@ -110,20 +129,29 @@ func TestPersonalCompletionUsesStoredOwnerDestinationAndNeverPlatformHeaders(t *
 	}
 }
 
-func TestPersonalManagementRejectsPATOnIdentityBridge(t *testing.T) {
+func TestPersonalCredentialWriteRejectsPATOnIdentityBridge(t *testing.T) {
 	h := personalFixture(t)
-	r := httptest.NewRequest("GET", personalModelsPath, nil)
-	r.Header.Set("Authorization", "Bearer sk-blade-v3-personal-token")
-	w := httptest.NewRecorder()
-	h.public().ServeHTTP(w, r)
-	if w.Code != 403 {
-		t.Fatalf("PAT management=%d", w.Code)
+	created, e := h.store.Create(context.Background(), "alice", personalmodels.Model{
+		BaseURL: "https://model.example/v1", Model: "chat", ContextWindow: 8192,
+	}, "secret")
+	if e != nil {
+		t.Fatal(e)
 	}
-	r = httptest.NewRequest("GET", personalModelsPath, nil)
-	r.Header.Set("Authorization", "Bearer sk-blade-v3-web-browser-token")
-	w = httptest.NewRecorder()
-	h.public().ServeHTTP(w, r)
-	if w.Code != 200 {
-		t.Fatalf("web management=%d", w.Code)
+	attempt := func(token string) int {
+		r := httptest.NewRequest("PUT", personalModelsPath+"/"+created.ID+"/key",
+			strings.NewReader(`{"api_key":"replacement","base_url":"https://model.example/v1","model":"chat"}`))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.SetPathValue("model_id", created.ID)
+		r.SetPathValue("field", "key")
+		w := httptest.NewRecorder()
+		h.public().ServeHTTP(w, r)
+		return w.Code
+	}
+	// Personal access tokens may use a credential but must not replace it.
+	if code := attempt("sk-blade-v3-personal-token"); code != 403 {
+		t.Fatalf("PAT credential write=%d", code)
+	}
+	if code := attempt("sk-blade-v3-web-browser-token"); code != 200 {
+		t.Fatalf("web credential write=%d", code)
 	}
 }

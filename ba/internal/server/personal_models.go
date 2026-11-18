@@ -5,11 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/personalmodels"
@@ -81,71 +80,13 @@ func (h *personalModelHandlers) public() http.Handler {
 			writeJSONError(w, 403, "请登录网页管理个人模型")
 			return
 		}
+		// Only credential replacement remains here. Model configuration moved to
+		// /api/users/me/model-config, which reuses the administrator handlers.
 		id := r.PathValue("model_id")
-		if id == "" {
-			switch r.Method {
-			case http.MethodGet:
-				models, e := h.store.List(r.Context(), user)
-				if e != nil {
-					h.fail(w, e)
-					return
-				}
-				writeUserJSON(w, 200, models)
-			case http.MethodPost:
-				var body struct {
-					BaseURL       string `json:"base_url"`
-					Model         string `json:"model"`
-					APIKey        string `json:"api_key"`
-					ContextWindow *int   `json:"context_window"`
-				}
-				if !decodePersonalBody(w, r, &body) {
-					return
-				}
-				base, e := personalmodels.NormalizeURL(strings.TrimSpace(body.BaseURL))
-				if e != nil {
-					writeJSONError(w, 422, e.Error())
-					return
-				}
-				model, key := strings.TrimSpace(body.Model), strings.TrimSpace(body.APIKey)
-				window := 8192
-				if body.ContextWindow != nil {
-					window = *body.ContextWindow
-				}
-				printable := true
-				for _, r := range model {
-					if !unicode.IsPrint(r) {
-						printable = false
-					}
-				}
-				if model == "" || utf8.RuneCountInString(model) > 256 || !printable || !validPersonalKey(key) || !validPersonalWindow(window) {
-					writeJSONError(w, 422, "请检查个人模型配置")
-					return
-				}
-				m, e := h.store.Create(r.Context(), user, personalmodels.Model{BaseURL: base, Model: model, ContextWindow: window}, key)
-				if e != nil {
-					h.fail(w, e)
-					return
-				}
-				writeUserJSON(w, 201, m)
-			default:
-				methodNotAllowed(w, r.Method)
-			}
-			return
-		}
-		if r.Method == http.MethodDelete {
-			if err = h.store.Delete(r.Context(), user, id); err != nil {
-				h.fail(w, err)
-				return
-			}
-			w.WriteHeader(204)
-			return
-		}
-		if r.Method != http.MethodPut {
+		if id == "" || r.Method != http.MethodPut {
 			methodNotAllowed(w, r.Method)
 			return
 		}
-		var key *string
-		var window *int
 		field := r.PathValue("field")
 		if field == "" {
 			field = strings.TrimPrefix(r.URL.Path, personalModelsPath+"/"+id+"/")
@@ -153,7 +94,9 @@ func (h *personalModelHandlers) public() http.Handler {
 		switch field {
 		case "key":
 			var body struct {
-				APIKey string `json:"api_key"`
+				APIKey  string `json:"api_key"`
+				BaseURL string `json:"base_url"`
+				Model   string `json:"model"`
 			}
 			if !decodePersonalBody(w, r, &body) {
 				return
@@ -163,43 +106,88 @@ func (h *personalModelHandlers) public() http.Handler {
 				writeJSONError(w, 422, "请输入有效的 API 密钥")
 				return
 			}
-			key = &value
-		case "context-window":
-			var body struct {
-				ContextWindow int `json:"context_window"`
-			}
-			if !decodePersonalBody(w, r, &body) {
+			// The record may not exist yet: configuration lives in the user's own
+			// settings, and this table only holds the encrypted credential. The
+			// service it belongs to is part of the authentication data.
+			base, e := personalmodels.NormalizeURL(strings.TrimSpace(body.BaseURL))
+			if e != nil {
+				writeJSONError(w, 422, e.Error())
 				return
 			}
-			if !validPersonalWindow(body.ContextWindow) {
-				writeJSONError(w, 422, "请检查上下文上限")
+			m, e := h.store.UpsertKey(r.Context(), user, personalmodels.Model{
+				ID: id, BaseURL: base, Model: strings.TrimSpace(body.Model), ContextWindow: 8192,
+			}, value)
+			if e != nil {
+				h.fail(w, e)
 				return
 			}
-			window = &body.ContextWindow
+			writeUserJSON(w, 200, m)
+			return
 		default:
 			http.NotFound(w, r)
 			return
 		}
-		m, e := h.store.Update(r.Context(), user, id, key, window)
-		if e != nil {
-			h.fail(w, e)
-			return
-		}
-		writeUserJSON(w, 200, m)
 	})
 }
 
 // Internal operations are registered only behind runnerServiceAuth. Metadata
 // never reads a credential; resolve is for the runner's immutable provider snapshot.
 func (h *personalModelHandlers) registerInternal(mux *http.ServeMux) {
-	for _, operation := range []string{"metadata", "resolve"} {
+	for _, operation := range []string{"metadata", "resolve", "delete", "reseal", "upsert-key"} {
 		mux.HandleFunc("POST /api/internal/runner/personal-models/"+operation, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			var body struct {
 				UserID  string `json:"user_id"`
 				ModelID string `json:"model_id"`
+				BaseURL string `json:"base_url"`
+				APIKey  string `json:"api_key"`
+				Model   string `json:"model"`
 			}
 			if !decodePersonalBody(w, r, &body) {
+				return
+			}
+			if operation == "upsert-key" {
+				// A key submitted with the configuration has to reach the store that
+				// actually sends requests; otherwise a rotation is silently ignored.
+				// An existing record keeps its address, so the ciphertext stays bound
+				// to the destination the configuration was saved with.
+				e := h.store.RotateKey(r.Context(), body.UserID, body.ModelID, body.APIKey)
+				if errors.Is(e, personalmodels.ErrUnavailable) {
+					base, nerr := personalmodels.NormalizeURL(body.BaseURL)
+					if nerr != nil {
+						writeJSONError(w, 422, nerr.Error())
+						return
+					}
+					_, e = h.store.UpsertKey(r.Context(), body.UserID, personalmodels.Model{
+						ID: body.ModelID, BaseURL: base, Model: body.Model, ContextWindow: 8192,
+					}, body.APIKey)
+				}
+				if e != nil {
+					h.fail(w, e)
+					return
+				}
+				w.WriteHeader(204)
+				return
+			}
+			if operation == "reseal" {
+				// The service address is authentication data, so a provider whose
+				// address changed keeps its old ciphertext until it is sealed again.
+				// Skipping this left requests going to the previous destination.
+				if e := h.store.ChangeDestination(r.Context(), body.UserID, body.ModelID, body.BaseURL); e != nil && !errors.Is(e, personalmodels.ErrUnavailable) {
+					h.fail(w, e)
+					return
+				}
+				w.WriteHeader(204)
+				return
+			}
+			if operation == "delete" {
+				// Only the credential is removed here: model configuration lives
+				// in the user's own settings record.
+				if e := h.store.Delete(r.Context(), body.UserID, body.ModelID); e != nil && !errors.Is(e, personalmodels.ErrUnavailable) {
+					h.fail(w, e)
+					return
+				}
+				w.WriteHeader(204)
 				return
 			}
 			if operation == "metadata" {
@@ -222,6 +210,23 @@ func (h *personalModelHandlers) registerInternal(mux *http.ServeMux) {
 			}{m, key})
 		})
 	}
+	mux.HandleFunc("POST /api/internal/runner/personal-models/check-url", func(w http.ResponseWriter, r *http.Request) {
+		// The same policy that guards a stored credential has to guard the draft
+		// addresses the setup form probes, or that form becomes a way to reach
+		// services the user's own model could never talk to.
+		w.Header().Set("Cache-Control", "no-store")
+		var body struct {
+			BaseURL string `json:"base_url"`
+		}
+		if !decodePersonalBody(w, r, &body) {
+			return
+		}
+		if _, e := personalmodels.NormalizeURL(body.BaseURL); e != nil {
+			writeJSONError(w, 422, e.Error())
+			return
+		}
+		w.WriteHeader(204)
+	})
 	mux.HandleFunc("POST /api/internal/runner/personal-models/{user_id}/{model_id}/chat/completions", h.complete)
 }
 
@@ -245,7 +250,12 @@ func (h *personalModelHandlers) complete(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, 422, "请检查模型请求")
 		return
 	}
-	body["model"], _ = json.Marshal(m.Model)
+	// The caller names the model it selected. One credential covers every model
+	// on a provider, so the stored name is only the first one and rewriting the
+	// body with it sent requests for other models to the wrong destination model.
+	if _, ok := body["model"]; !ok {
+		body["model"], _ = json.Marshal(m.Model)
+	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		writeJSONError(w, 422, "请检查模型请求")
@@ -262,12 +272,17 @@ func (h *personalModelHandlers) complete(w http.ResponseWriter, r *http.Request)
 	client.Timeout = 5 * time.Minute
 	response, err := client.Do(req)
 	if err != nil {
-		writeJSONError(w, 502, "无法连接模型服务")
+		// The transport refuses non-public addresses. A local proxy that resolves
+		// the service to a reserved range lands here, and "cannot connect" alone
+		// sent people looking for a wrong key. Say what actually failed.
+		log.Printf("personal model connect failed: host=%s err=%v", req.URL.Host, err)
+		writeJSONError(w, 502, "无法连接模型服务："+err.Error())
 		return
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		writeJSONError(w, 502, "个人模型服务返回错误")
+		log.Printf("personal model returned %d: host=%s", response.StatusCode, req.URL.Host)
+		writeJSONError(w, 502, "个人模型服务返回错误："+response.Status)
 		return
 	}
 	w.Header().Set("Content-Type", response.Header.Get("Content-Type"))

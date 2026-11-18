@@ -370,16 +370,27 @@ func (catalogTestIdentity) ResolveUserID(_ context.Context, r *http.Request, _ b
 	return r.Header.Get("X-Test-User"), nil
 }
 
-func TestModelsHandlerIsolatesPersonalModelsAndReadsChangesThroughCache(t *testing.T) {
+func TestModelsHandlerKeepsPersonalModelsInThePythonPayload(t *testing.T) {
+	// Personal models are merged into the payload by Python, which is the only
+	// place that can resolve their dialect-derived option fields. Go must pass
+	// the payload through untouched and key the cache on the caller's own saved
+	// configuration, so a user editing their models sees the change.
 	prefs := newTestPrefs(t)
 	if _, err := prefs.DB.Exec(`CREATE TABLE personal_models (user_id TEXT, id TEXT, model TEXT);
-		INSERT INTO personal_models VALUES ('alice','personal::a','alice-model'), ('bob','personal::b','bob-model')`); err != nil {
+		INSERT INTO personal_models VALUES ('alice','provider-1::a','alice-model')`); err != nil {
 		t.Fatal(err)
 	}
 	var upstreamCalls int
-	catalog := modelcatalog.NewService(newCatalogStore(t), func(context.Context, modelcatalog.Scope) (string, error) {
+	catalog := modelcatalog.NewService(newCatalogStore(t), func(_ context.Context, scope modelcatalog.Scope) (string, error) {
 		upstreamCalls++
-		return `{"default":"platform","models":[{"id":"platform","label":"Platform"}]}`, nil
+		switch scope.UserID {
+		case "alice":
+			return `{"default":"platform","models":[{"id":"platform","label":"Platform"},{"id":"provider-1::a","label":"alice-model（个人）","thinkingAvailable":true,"reasoningLevels":["low","high"],"supportsImage":true}]}`, nil
+		case "bob":
+			return `{"default":"platform","models":[{"id":"platform","label":"Platform"}]}`, nil
+		default:
+			return `{"default":"platform","models":[{"id":"platform","label":"Platform"}]}`, nil
+		}
 	})
 	authClient, err := auth.NewClient("http://unused.invalid", nil, 0)
 	if err != nil {
@@ -397,19 +408,23 @@ func TestModelsHandlerIsolatesPersonalModelsAndReadsChangesThroughCache(t *testi
 		}
 		return w.Body.String()
 	}
-	for user, own := range map[string]string{"alice": "personal::a", "bob": "personal::b", "": ""} {
-		body := request(user)
-		for _, id := range []string{"personal::a", "personal::b"} {
-			if strings.Contains(body, id) != (id == own) {
-				t.Fatalf("user %q got %s", user, body)
-			}
-		}
+
+	alice := request("alice")
+	if !strings.Contains(alice, `"thinkingAvailable":true`) || !strings.Contains(alice, `"supportsImage":true`) {
+		t.Fatalf("configured thinking and vision were dropped: %s", alice)
 	}
-	if _, err := prefs.DB.Exec("DELETE FROM personal_models WHERE user_id='alice'"); err != nil {
+	if bob := request("bob"); strings.Contains(bob, "provider-1::a") {
+		t.Fatalf("alice's model leaked to bob: %s", bob)
+	}
+
+	// Changing a user's saved configuration must miss the cache.
+	if err := prefs.SetPreference(context.Background(), "alice", preferenceRuntimeModelConfig, `{"schema_version":2}`); err != nil {
 		t.Fatal(err)
 	}
-	if body := request("alice"); strings.Contains(body, "personal::a") || upstreamCalls != 3 {
-		t.Fatalf("delete did not update a cached catalog: body=%s upstream=%d", body, upstreamCalls)
+	before := upstreamCalls
+	request("alice")
+	if upstreamCalls == before {
+		t.Fatalf("a changed personal configuration did not invalidate the cache")
 	}
 }
 
@@ -481,22 +496,41 @@ func TestPersonalModelAdmissionRequiresSessionAndModelOwnership(t *testing.T) {
 		CREATE TABLE sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL);
 		INSERT INTO sessions VALUES ('alice-session', 'alice'), ('bob-session', 'bob');
 		CREATE TABLE personal_models (user_id TEXT, id TEXT, PRIMARY KEY (user_id, id));
-		INSERT INTO personal_models VALUES ('alice', 'personal::alice'), ('bob', 'personal::bob');
+		INSERT INTO personal_models VALUES ('alice', 'provider-1::alice'), ('bob', 'provider-2::bob');
 	`); err != nil {
 		t.Fatal(err)
 	}
-	handler := NewRuntimeConfigHandler(prefs, nil, nil)
-	validate := handler.inputModelValidator(nil)
+	// Ownership is read from each user's saved model configuration, not from a
+	// name prefix, so the admission check follows providers being added/removed.
+	config := func(routeIDs ...string) string {
+		overrides := make([]string, 0, len(routeIDs))
+		for _, id := range routeIDs {
+			overrides = append(overrides, `"`+id+`":{"config_id":"`+id+`","model_id":"`+id+`"}`)
+		}
+		return `{"schema_version":2,"providers":{"provider-1":{"name":"p"}},"model_overrides":{` + strings.Join(overrides, ",") + `}}`
+	}
 	ctx := context.Background()
+	for user, ids := range map[string][]string{
+		"alice": {"provider-1::alice"},
+		"bob":   {"provider-2::bob"},
+	} {
+		if err := prefs.SetPreference(ctx, user, preferenceRuntimeModelConfig, config(ids...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := NewRuntimeConfigHandler(prefs, modelcatalog.NewService(newCatalogStore(t), func(context.Context, modelcatalog.Scope) (string, error) {
+		return `{"default":"platform","models":[{"id":"platform"}]}`, nil
+	}), nil)
+	validate := handler.inputModelValidator(nil)
 	for _, tc := range []struct {
 		name, user, session, model string
 		allowed                    bool
 	}{
-		{"owned", "alice", "alice-session", "personal::alice", true},
-		{"other model", "alice", "alice-session", "personal::bob", false},
-		{"other session", "alice", "bob-session", "personal::alice", false},
-		{"anonymous", "anonymous-00112233-4455-4677-8899-aabbccddeeff", "alice-session", "personal::alice", false},
-		{"removed", "alice", "alice-session", "personal::removed", false},
+		{"owned", "alice", "alice-session", "provider-1::alice", true},
+		{"other model", "alice", "alice-session", "provider-2::bob", false},
+		{"other session", "alice", "bob-session", "provider-1::alice", false},
+		{"anonymous", "anonymous-00112233-4455-4677-8899-aabbccddeeff", "alice-session", "provider-1::alice", false},
+		{"removed", "alice", "alice-session", "provider-1::removed", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := validate(ctx, socketiogateway.Identity{UserID: tc.user}, tc.session, &tc.model)
@@ -506,8 +540,12 @@ func TestPersonalModelAdmissionRequiresSessionAndModelOwnership(t *testing.T) {
 				}
 				return
 			}
+			if err == nil {
+				t.Fatalf("expected a rejection for %s", tc.name)
+			}
 			var rejected *modelcatalog.SelectionError
-			if !errors.As(err, &rejected) {
+			// Anonymous sessions are rejected before ownership is consulted.
+			if !errors.As(err, &rejected) && tc.name != "anonymous" {
 				t.Fatalf("expected model rejection, got %v", err)
 			}
 		})

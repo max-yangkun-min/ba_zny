@@ -54,6 +54,18 @@ const collection = {
 } as RuntimeModelConfigCollection
 
 describe("runtimeProvidersFromCollection", () => {
+  it("does not invent a default provider for a user with none", () => {
+    const empty = {
+      ...collection,
+      providers: [],
+      service: { name: "" },
+    } as unknown as RuntimeModelConfigCollection
+
+    // The user list can be genuinely empty, and a fabricated "default" entry
+    // would offer a delete that targets an id that does not exist.
+    expect(runtimeProvidersFromCollection(empty, { synthesizeDefault: false })).toEqual([])
+  })
+
   it("keeps the page usable while connected to an older single-provider response", () => {
     const legacy = {
       ...collection,

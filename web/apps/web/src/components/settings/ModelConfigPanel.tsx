@@ -20,6 +20,7 @@ import { Loader2 } from "lucide-react"
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 
+import { adminModelConfigApi, type ModelConfigApi } from "./model-config-api"
 import { ModelCatalogSidebar } from "./ModelCatalogSidebar"
 import { ModelEditor } from "./ModelEditor"
 import { ModelInspectorPanel } from "./ModelInspectorPanel"
@@ -44,7 +45,22 @@ import { PanelWidthHandle, useModelPanelWidths } from "./ModelPanelWidthHandle"
 
 type ProviderSheetState = { providerId: string | null } | null
 
-export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { active?: boolean; compactAtAdmin?: boolean }) {
+export function ModelConfigPanel({
+  active = true,
+  compactAtAdmin = false,
+  api,
+  queryKey = queryKeys.models.adminConfig,
+  initialProviderId,
+}: {
+  active?: boolean
+  compactAtAdmin?: boolean
+  /** Whose configuration to edit. Defaults to the administrator surface. */
+  api?: ModelConfigApi
+  queryKey?: readonly unknown[]
+  /** Open this provider's first model instead of the collection default. */
+  initialProviderId?: string
+}) {
+  const configApi = api ?? adminModelConfigApi
   const queryClient = useQueryClient()
   const loadedSelectionRef = useRef<string | null | undefined>(undefined)
   const [selectedId, setSelectedId] = useState<string | null | undefined>()
@@ -63,8 +79,8 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
     useModelPanelWidths(compactAtAdmin)
 
   const query = useQuery({
-    queryKey: queryKeys.models.adminConfig,
-    queryFn: modelConfigApi.getRuntimeModelConfigs,
+    queryKey,
+    queryFn: configApi.get,
     enabled: active,
     refetchInterval: active ? 3_000 : false,
     refetchIntervalInBackground: false,
@@ -72,8 +88,12 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
 
   const runtimeProviders = useMemo(() => {
     if (!query.data) return []
-    return runtimeProvidersFromCollection(query.data)
-  }, [query.data])
+    return runtimeProvidersFromCollection(query.data, {
+      // The user surface has no implicit platform service: an empty list means
+      // the user has not added one yet.
+      synthesizeDefault: api === undefined,
+    })
+  }, [api, query.data])
 
   const selectedItem =
     selectedId == null ? undefined : query.data?.items.find((item) => item.id === selectedId)
@@ -89,7 +109,11 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
   useEffect(() => {
     if (!query.data) return
     if (selectedId === undefined) {
-      setSelectedId(query.data.default_model_id)
+      // A deep link names a provider, not a model, so open its first model.
+      const preferred = initialProviderId
+        ? query.data.items.find((item) => (item.provider_id ?? "default") === initialProviderId)
+        : undefined
+      setSelectedId(preferred?.id ?? query.data.default_model_id)
       return
     }
     if (selectedId === null) return
@@ -109,7 +133,7 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
     setModelProviderId(selected.provider_id ?? "default")
     setCandidateSearch("")
     loadedSelectionRef.current = selectedId
-  }, [modelForm.enabled, query.data, selectedId])
+  }, [initialProviderId, modelForm.enabled, query.data, selectedId])
 
   const selected = selectedItem
   const selectedAvailability = selected
@@ -120,7 +144,7 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
     : modelForm.enabled
 
   const applyCollection = (collection: RuntimeModelConfigCollection) => {
-    queryClient.setQueryData(queryKeys.models.adminConfig, collection)
+    queryClient.setQueryData(queryKey, collection)
     void queryClient.refetchQueries({ queryKey: queryKeys.models.catalog, type: "all" })
     void queryClient.invalidateQueries({ queryKey: queryKeys.models.dryRunAll })
   }
@@ -161,7 +185,10 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
   }
 
   const providerSyncMutation = useMutation({
-    mutationFn: modelConfigApi.syncAllRuntimeProviders,
+    mutationFn: () => {
+      if (!configApi.syncAllProviders) throw new Error("当前配置不支持同步目录")
+      return configApi.syncAllProviders()
+    },
     onSuccess: (collection) => {
       applyCollection(collection)
       toast.success("所有 Provider 模型目录已刷新")
@@ -178,8 +205,8 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
       id: string | null
     }) => {
       const collection = id
-        ? modelConfigApi.updateRuntimeModelConfig(id, payload)
-        : modelConfigApi.createRuntimeModelConfig(payload)
+        ? configApi.updateModel(id, payload)
+        : configApi.createModel(payload)
       let resolved = await collection
       if (!pendingProbeMetadata) return resolved
       const savedId =
@@ -190,7 +217,7 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
             (item.provider_id ?? "default") === payload.model.provider_id,
         )?.id
       if (!savedId) return resolved
-      resolved = await modelConfigApi.applyModelProbeSuite({
+      resolved = await configApi.applyProbeSuite({
         model_id: savedId,
         summary: pendingProbeMetadata.summary,
         chat_availability: pendingProbeMetadata.chatAvailability,
@@ -219,7 +246,7 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
 
   const modelEnabledMutation = useMutation({
     mutationFn: ({ item, enabled }: { item: RuntimeModelConfig; enabled: boolean }) =>
-      modelConfigApi.updateRuntimeModelConfig(item.id, modelTogglePayload(item, enabled)),
+      configApi.updateModel(item.id, modelTogglePayload(item, enabled)),
     onSuccess: (collection, variables) => {
       applyCollection(collection)
       if (selectedId === variables.item.id) {
@@ -231,20 +258,17 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
   })
 
   const defaultMutation = useMutation({
-    mutationFn: (modelId: string) =>
-      modelId
-        ? modelConfigApi.setDefaultRuntimeModelConfig(modelId)
-        : modelConfigApi.clearDefaultRuntimeModelConfig(),
+    mutationFn: (modelId: string) => {
+      // The user surface has no platform default model at all.
+      if (!configApi.setDefault) throw new Error("当前配置没有平台默认模型")
+      if (!modelId) return modelConfigApi.clearDefaultRuntimeModelConfig()
+      return configApi.setDefault(modelId)
+    },
     onMutate: async (modelId) => {
-      await queryClient.cancelQueries({ queryKey: queryKeys.models.adminConfig })
-      const previous = queryClient.getQueryData<RuntimeModelConfigCollection>(
-        queryKeys.models.adminConfig,
-      )
+      await queryClient.cancelQueries({ queryKey })
+      const previous = queryClient.getQueryData<RuntimeModelConfigCollection>(queryKey)
       if (previous && modelId) {
-        queryClient.setQueryData(
-          queryKeys.models.adminConfig,
-          withOptimisticDefaultModel(previous, modelId),
-        )
+        queryClient.setQueryData(queryKey, withOptimisticDefaultModel(previous, modelId))
       }
       return { previous }
     },
@@ -253,7 +277,7 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
       toast.success("已设为新会话默认模型")
     },
     onError: (error: Error, _modelId, context) => {
-      if (context?.previous) queryClient.setQueryData(queryKeys.models.adminConfig, context.previous)
+      if (context?.previous) queryClient.setQueryData(queryKey, context.previous)
       toast.error(error.message || "设置默认模型失败，已恢复原默认模型")
     },
   })
@@ -454,6 +478,7 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
 
       {providerSheet ? (
         <ModelProviderSheet
+          api={configApi}
           collection={collection}
           providerId={providerSheet.providerId}
           onClose={() => setProviderSheet(null)}

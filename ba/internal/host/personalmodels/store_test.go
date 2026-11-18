@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -141,15 +140,97 @@ func TestModelCredentialsAndDeletionStayWithOwner(t *testing.T) {
 	}
 }
 func TestNormalizePersonalServiceURL(t *testing.T) {
-	for _, value := range []string{"http://model.example/v1", "https://127.0.0.1/v1", "https://[::ffff:10.0.0.1]", "https://100.100.100.200", "https://user:secret@model.example/v1", "https://model.example:8443/v1", "https://model.example/v1?secret=key", "https://model.example/v1#x", "https://model.example:invalid", "https://model.local/v1"} {
+	// The destination is the user's own choice: plain HTTP, private ranges and
+	// non-standard ports are allowed. Only an address that reaches this machine
+	// is refused, since that attacks the platform rather than the user.
+	for _, value := range []string{
+		"https://127.0.0.1/v1", "http://localhost:8080/v1", "https://[::1]/v1",
+		"http://169.254.169.254/latest/meta-data", "https://host.docker.internal:11434/v1",
+		"https://model.example/v1?secret=key", "https://model.example/v1#x",
+		"https://model.example:invalid", "ftp://model.example/v1",
+		"https://user:secret@model.example/v1",
+	} {
 		if _, e := NormalizeURL(value); e == nil {
 			t.Errorf("unsafe URL accepted %q", value)
 		}
 	}
-	for _, value := range []string{"https://model.example/v1/", "https://model.example/"} {
-		normalized, e := NormalizeURL(value)
-		if e != nil || normalized != strings.TrimRight(value, "/") {
-			t.Errorf("normalized %q=%q %v", value, normalized, e)
+	for _, value := range []string{
+		"https://model.example/v1/", "https://model.example/",
+		"http://model.example/v1", "https://10.0.0.5:8443/v1",
+		"http://192.168.1.10:8000/v1", "https://198.18.1.48/v1",
+	} {
+		if _, e := NormalizeURL(value); e != nil {
+			t.Errorf("allowed URL rejected %q: %v", value, e)
 		}
+	}
+	if normalized, e := NormalizeURL("https://model.example/v1/"); e != nil || normalized != "https://model.example/v1" {
+		t.Errorf("normalized=%q %v", normalized, e)
+	}
+}
+
+func TestChangeDestinationKeepsTheCredentialUsable(t *testing.T) {
+	for _, postgres := range []bool{false, true} {
+		t.Run(fmt.Sprint("postgres=", postgres), func(t *testing.T) {
+			s := modelStore(t, postgres)
+			ctx := context.Background()
+			model := Model{ID: "provider-1", BaseURL: "https://old.example/v1", Model: "chat", ContextWindow: 8192}
+			if _, e := s.UpsertKey(ctx, "alice", model, "secret"); e != nil {
+				t.Fatal(e)
+			}
+
+			// Editing the address in the configuration must also move the sealed
+			// credential, or every request keeps going to the old service.
+			if e := s.ChangeDestination(ctx, "alice", model.ID, "https://new.example/v1/"); e != nil {
+				t.Fatal(e)
+			}
+			moved, key, e := s.Resolve(ctx, "alice", model.ID)
+			if e != nil || key != "secret" {
+				t.Fatalf("resolve=%q %v", key, e)
+			}
+			if moved.BaseURL != "https://new.example/v1" {
+				t.Fatalf("base_url=%q", moved.BaseURL)
+			}
+
+			// Changing it again proves the ciphertext was re-sealed rather than
+			// left bound to the address it was first written with.
+			if e = s.ChangeDestination(ctx, "alice", model.ID, "https://third.example/v1"); e != nil {
+				t.Fatal(e)
+			}
+			if _, key, e = s.Resolve(ctx, "alice", model.ID); e != nil || key != "secret" {
+				t.Fatalf("resolve=%q %v", key, e)
+			}
+		})
+	}
+}
+
+func TestUpsertKeyCreatesThenReplacesTheCredential(t *testing.T) {
+	for _, postgres := range []bool{false, true} {
+		t.Run(fmt.Sprint("postgres=", postgres), func(t *testing.T) {
+			s := modelStore(t, postgres)
+			ctx := context.Background()
+			model := Model{ID: "provider-1", BaseURL: "https://model.example/v1", Model: "chat", ContextWindow: 8192}
+
+			// Model configuration lives in the user's own settings, so the
+			// credential record may not exist when the key is first written.
+			if _, e := s.UpsertKey(ctx, "alice", model, "first-secret"); e != nil {
+				t.Fatal(e)
+			}
+			_, key, e := s.Resolve(ctx, "alice", model.ID)
+			if e != nil || key != "first-secret" {
+				t.Fatalf("resolve=%q %v", key, e)
+			}
+
+			if _, e = s.UpsertKey(ctx, "alice", model, "second-secret"); e != nil {
+				t.Fatal(e)
+			}
+			if _, key, e = s.Resolve(ctx, "alice", model.ID); e != nil || key != "second-secret" {
+				t.Fatalf("replace resolve=%q %v", key, e)
+			}
+
+			// Another owner never sees it.
+			if _, _, e = s.Resolve(ctx, "bob", model.ID); !errors.Is(e, ErrUnavailable) {
+				t.Fatalf("foreign resolve: %v", e)
+			}
+		})
 	}
 }

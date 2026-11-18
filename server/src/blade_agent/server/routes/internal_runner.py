@@ -44,7 +44,6 @@ from blade_agent.host.llm.errors import LLMError
 from blade_agent.host.llm.model_capabilities import get_model_vision_override_epoch
 from blade_agent.host.orchestrator.multimodal_policy import build_multimodal_policy
 from blade_agent.server.model_request import resolve_user_model_profile, user_model_profile
-from blade_agent.server.personal_models import AUTH_MODE as PERSONAL_MODEL_AUTH_MODE
 from blade_agent.server import deps, service_auth
 from blade_agent.server import runner_validators
 from blade_agent.server.runner_dispatch import ChatInput
@@ -99,6 +98,13 @@ def models_config_payload(
 
     The route exists so Go can hold one cache instead of every worker keeping
     its own, without Go re-implementing any catalogue rule.
+
+    The caller's own models are merged into ``models`` here rather than appended
+    by Go. Before this existed Go wrote ``thinkingAvailable: false`` and
+    ``supportsImage: false`` for every personal model, which silently hid the
+    thinking levels and image support a user had configured: the composer reads
+    those fields from this payload, so the settings page and the composer
+    disagreed with no error anywhere.
     """
     from blade_agent.server.routes.config import _clear_direct_service, get_models_config
 
@@ -108,7 +114,67 @@ def models_config_payload(
     config = get_models_config(user_auth=user_auth)
     if not lookup.user_id:
         _clear_direct_service(config)
-    return {"payload": config.model_dump(mode="json")}
+    user_models = _user_model_options(lookup.user_id) if lookup.user_id else []
+    if user_models:
+        # Merge the caller's own models into the same list so Go needs no extra
+        # field: the cache and every consumer already handle ``models``.
+        config.models = [*config.models, *user_models]
+        config.thinkingAvailable = config.thinkingAvailable or any(
+            item.thinkingAvailable for item in config.models
+        )
+    payload = config.model_dump(mode="json")
+    if user_models:
+        # Marked after serialisation so the platform payload keeps its existing
+        # shape: a missing flag reads as a platform model.
+        by_id = {option.id for option in user_models}
+        for entry in payload.get("models", []):
+            if entry.get("id") in by_id:
+                entry["personal"] = True
+    return {"payload": payload}
+
+
+def _user_model_options(user_id: str) -> list[Any]:
+    """The caller's own models, rendered like platform catalogue entries."""
+    from blade_agent.host.llm.config import EngineConfig
+    from blade_agent.server.routes.config import _build_runtime_models_config
+    from blade_agent.server.model_catalog import ModelCatalogService
+
+    try:
+        store = deps.get_runtime_model_config_store().bound_to(user_id)
+    except AssertionError:
+        return []
+    if not store.has_saved_config():
+        return []
+    settings = store.load_settings(EngineConfig())
+    if not settings.providers:
+        return []
+    catalog = ModelCatalogService().get(settings)
+    profiles = tuple(
+        _personal_profile(user_id, item) for item in settings.model_overrides
+    )
+    resolved = [profile for profile in profiles if profile is not None]
+    rendered = _build_runtime_models_config(
+        "",
+        catalog,
+        tuple(resolved),
+        service_provider_id=settings.active_provider_id,
+    )
+    return list(rendered.models)
+
+
+def _personal_profile(user_id: str, override: Any) -> Any:
+    """Render one configured model; a failing model must not hide the others.
+
+    Reads the saved configuration only. A missing credential means the model
+    cannot run yet, but it still belongs in the picker — hiding it made the whole
+    feature look broken whenever one provider's key was absent.
+    """
+    from blade_agent.server import personal_models
+
+    try:
+        return personal_models.configured_profile(user_id, override.route_id)
+    except (LookupError, ValueError):
+        return None
 
 
 @router.post("/browser-heal")
@@ -394,18 +460,14 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
 
 
 def _runner_provider(profile: LLMProfile) -> dict[str, Any]:
-    """Freeze one provider policy for root, child, plan and compaction requests."""
+    """Freeze one provider policy for root, child, plan and compaction requests.
+
+    Personal models go through the same dialect resolution as platform models.
+    Their restricted transport is selected in the Go runner by
+    ``model_auth_mode == personal_key``, not by the shape of this snapshot, so
+    thinking, multimodal and sampling fields must be filled in here too.
+    """
     supports_vision = _profile_supports_image_input_fast(profile)
-    if profile.model_auth_mode == PERSONAL_MODEL_AUTH_MODE:
-        return {
-            "model": profile.model,
-            "model_auth_mode": profile.model_auth_mode,
-            "request_timeout_seconds": profile.request_timeout_seconds,
-            "verify_tls": True,
-            "context_window": profile.context_window,
-            "supports_vision": False,
-            "supports_stream_usage": False,
-        }
     compat = _resolve_dialect_for(profile, supports_vision=supports_vision).compat
     try:
         decision = _reasoning_decision(profile, compat)

@@ -1,9 +1,8 @@
-import {
-  modelConfigApi,
-  type ModelAuthMode,
-  type RuntimeModelConfigCollection,
-  type UpdateRuntimeModelService,
-  type UpdateRuntimeProvider,
+import type {
+  ModelAuthMode,
+  RuntimeModelConfigCollection,
+  UpdateRuntimeModelService,
+  UpdateRuntimeProvider,
 } from "@/agent"
 import {
   AlertDialog,
@@ -18,6 +17,7 @@ import { Eye, EyeOff, Loader2, Server, Trash2, X } from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
 import { ActionButton, Field, SwitchRow, ThinkingFormatField } from "./ModelConfigFields"
+import type { ModelConfigApi } from "./model-config-api"
 import { OptionSelect } from "./OptionSelect"
 import type { ServiceFormState } from "./model-config-logic"
 import { isValidJsonObject } from "./model-request-params"
@@ -31,6 +31,7 @@ const AUTH_MODE_OPTIONS: Array<{ value: ModelAuthMode; label: string }> = [
 export function ModelProviderSheet({
   collection,
   providerId,
+  api,
   onClose,
   onCollection,
   onSaved,
@@ -39,6 +40,8 @@ export function ModelProviderSheet({
 }: {
   collection: RuntimeModelConfigCollection
   providerId: string | null
+  /** Whose configuration to edit. Defaults to the administrator surface. */
+  api: ModelConfigApi
   onClose: () => void
   onCollection: (collection: RuntimeModelConfigCollection) => void
   onSaved: (providerId: string) => void
@@ -112,7 +115,7 @@ export function ModelProviderSheet({
   }
 
   const serviceTestMutation = useMutation({
-    mutationFn: modelConfigApi.listModelCandidates,
+    mutationFn: api.listCandidates,
     onSuccess: (result) => {
       onCandidates(result)
       setServiceMessage(`连接正常，已读取 ${result.models.length} 个模型`)
@@ -126,8 +129,8 @@ export function ModelProviderSheet({
   const serviceSaveMutation = useMutation({
     mutationFn: ({ id, payload }: { id: string | null; payload: UpdateRuntimeProvider }) =>
       id
-        ? modelConfigApi.updateRuntimeProvider(id, payload)
-        : modelConfigApi.createRuntimeProvider(payload),
+        ? api.updateProvider(id, payload)
+        : api.createProvider(payload),
     onSuccess: (saved, variables) => {
       onCollection(saved)
       const savedProvider = variables.id
@@ -141,7 +144,7 @@ export function ModelProviderSheet({
   })
 
   const providerDeleteMutation = useMutation({
-    mutationFn: modelConfigApi.deleteRuntimeProvider,
+    mutationFn: api.deleteProvider,
     onSuccess: (next) => {
       onCollection(next)
       onDeleted(next)

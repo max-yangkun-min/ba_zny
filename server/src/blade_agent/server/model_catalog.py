@@ -24,6 +24,13 @@ from .runtime_model_config import (
 )
 
 
+def _owns_personal_model(user_id: str, model_id: str) -> bool:
+    """Local import: ``personal_models`` imports deps, which imports this module."""
+    from . import personal_models
+
+    return personal_models.owns_model(user_id, model_id)
+
+
 def is_batch_only_model_id(model_id: str) -> bool:
     """Return whether a provider model id denotes a Batch-only route."""
     return model_id.strip().lower().endswith(":batch")
@@ -414,7 +421,7 @@ def resolve_new_session_model(
     personal_selection: Callable[[str, str], str] | None = None,
 ) -> str | None:
     preferred = preferences.get_preference(user_id, "preferred_model")
-    if preferred and personal_selection is not None and preferred.startswith("personal::"):
+    if preferred and personal_selection is not None and _owns_personal_model(user_id, preferred):
         return personal_selection(user_id, preferred)
     preferred_item = catalog.get(preferred)
     if preferred and preferred_item is not None and preferred_item.chat_available:

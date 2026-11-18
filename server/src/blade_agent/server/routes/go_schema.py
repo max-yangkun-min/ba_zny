@@ -719,8 +719,18 @@ class PersonalModel(BaseModel):
 
 
 class PersonalModelKey(BaseModel):
+    """The encrypted credential for one provider.
+
+    Model configuration lives in the user's own settings, so the record may not
+    exist when the key is first written. ``base_url`` and ``model`` describe the
+    service the credential belongs to and are bound into the ciphertext, which is
+    why they travel with the key.
+    """
+
     model_config = ConfigDict(extra="forbid")
     api_key: SecretStr
+    base_url: str = ""
+    model: str = ""
 
 
 class PersonalModelContextWindow(BaseModel):

@@ -895,7 +895,7 @@ def validate_model_selection(
     from . import personal_models
 
     selected = model_id.strip()
-    if selected.startswith(personal_models.PREFIX):
+    if personal_models.owns_model(user_id, selected):
         return personal_models.validate_selection(user_id, selected)
     _, catalog = _get_effective_model_catalog(user_id)
     selected_item = catalog.get(selected)
@@ -918,7 +918,7 @@ def resolve_session_model(model_id: str, user_id: str | None = None) -> str:
     from . import personal_models
 
     selected = model_id.strip()
-    if selected.startswith(personal_models.PREFIX):
+    if personal_models.owns_model(user_id, selected):
         return personal_models.validate_selection(user_id, selected)
     settings, catalog = _get_effective_model_catalog(user_id)
     selected_item = catalog.get(selected)

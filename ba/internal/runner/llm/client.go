@@ -468,11 +468,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	}
 	captured.url, captured.id = request.URL.String(), request.Header.Get("x-client-request-id")
 	client := personalModelHTTP
-	if req.ModelAuthMode == PersonalModelAuthMode {
-		if request.URL.Scheme != "https" || request.URL.User != nil {
-			return Message{}, errors.New("personal model requires a public HTTPS endpoint")
-		}
-	} else {
+	if req.ModelAuthMode != PersonalModelAuthMode {
 		client, err = c.httpClient(req.VerifyTLS)
 		if err != nil {
 			return Message{}, err

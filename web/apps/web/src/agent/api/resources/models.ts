@@ -11,6 +11,8 @@ export const ModelOption = type({
   "unavailableModelIds?": "string[]",
   "reasoningLevels?": "string[]",
   "defaultReasoningLevel?": "string",
+  /** A model from the user's own service, not one the platform provides. */
+  "personal?": "boolean",
 })
 export type ModelOption = typeof ModelOption.infer
 

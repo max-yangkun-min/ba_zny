@@ -322,17 +322,13 @@ func (h *RuntimeConfigHandler) ModelsHandler() http.Handler {
 			return
 		}
 		if scope.UserID != "" && h.prefs != nil {
-			personal, personalErr := h.prefs.PersonalModels(r.Context(), scope.UserID)
-			if personalErr != nil {
+			// A user's own models are merged into the payload by Python (see
+			// /internal/runner/models-config). Go used to append them here with
+			// hardcoded thinkingAvailable/supportsImage=false, which silently hid
+			// whatever the user configured.
+			if _, personalErr := h.prefs.PersonalModels(r.Context(), scope.UserID); personalErr != nil {
 				writeJSONError(w, http.StatusServiceUnavailable, "个人模型暂不可用，请稍后重试")
 				return
-			}
-			if len(personal) > 0 {
-				payload, err = appendPersonalModels(payload, personal)
-				if err != nil {
-					writeJSONError(w, http.StatusBadGateway, "模型配置暂不可用，请稍后重试")
-					return
-				}
 			}
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -341,33 +337,6 @@ func (h *RuntimeConfigHandler) ModelsHandler() http.Handler {
 	})
 }
 
-func appendPersonalModels(payload string, personal []userprefs.PersonalModel) (string, error) {
-	var config map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(payload), &config); err != nil {
-		return "", err
-	}
-	var models []json.RawMessage
-	if err := json.Unmarshal(config["models"], &models); err != nil {
-		return "", err
-	}
-	for _, model := range personal {
-		entry, err := json.Marshal(map[string]any{
-			"id": model.ID, "label": model.Model + "（个人）",
-			"inputModalities": []string{"text"}, "supportsImage": false, "thinkingAvailable": false,
-		})
-		if err != nil {
-			return "", err
-		}
-		models = append(models, entry)
-	}
-	encoded, err := json.Marshal(models)
-	if err != nil {
-		return "", err
-	}
-	config["models"] = encoded
-	encoded, err = json.Marshal(config)
-	return string(encoded), err
-}
 
 // scope identifies the caller. Anonymous and authenticated callers get
 // different payloads, so they must never share a cache entry.
@@ -416,7 +385,20 @@ func (h *RuntimeConfigHandler) cacheKey(ctx context.Context, scope modelcatalog.
 	if ok {
 		configuration = raw
 	}
-	sum := sha256.Sum256([]byte(scope.Key + "\x00" + configuration))
+	// The payload now carries the caller's own providers, so their saved
+	// configuration is part of what makes it. Without this a user editing their
+	// models would keep reading a cached payload until the TTL expired.
+	personal := ""
+	if scope.UserID != "" {
+		saved, exists, readErr := h.prefs.Preference(ctx, scope.UserID, preferenceRuntimeModelConfig)
+		if readErr != nil {
+			return "", readErr
+		}
+		if exists {
+			personal = saved
+		}
+	}
+	sum := sha256.Sum256([]byte(scope.Key + "\x00" + configuration + "\x00" + personal))
 	return hex.EncodeToString(sum[:])[:32], nil
 }
 

@@ -2396,3 +2396,30 @@ def test_user_catalog_cannot_restore_revoked_models_from_overrides_or_stale_cach
     assert revoked.ids == ()
     assert not revoked.incomplete
     assert all(item["force_refresh"] for item in seen)
+
+
+def test_settings_store_isolates_owners(user_db: UserDB) -> None:
+    from blade_agent.server.auth import PLATFORM_USER_ID
+
+    admin = RuntimeModelSettingsStore(user_db)
+    alice = admin.bound_to("alice")
+    bob = admin.bound_to("bob")
+    clean = EngineConfig(model="shared-model", base_url="")
+
+    alice.save_settings(
+        RuntimeModelSettings(
+            service_config=EngineConfig(
+                model="alice-model", base_url="https://alice.example/v1"
+            ),
+            auth_mode="fixed_key",
+        )
+    )
+    assert alice.has_saved_config() is True
+    assert bob.has_saved_config() is False
+    assert admin.has_saved_config() is False
+    assert alice.load_settings(clean).service_config.base_url == "https://alice.example/v1"
+    # Another owner's saved config never leaks into reads or the platform default;
+    # they fall back to the startup configuration instead.
+    assert bob.load_settings(clean).service_config.base_url == ""
+    assert admin.load_settings(clean).service_config.base_url == ""
+    assert admin.owner == PLATFORM_USER_ID

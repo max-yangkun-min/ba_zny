@@ -14,8 +14,14 @@ import (
 
 var hostname = regexp.MustCompile(`^[a-z0-9-]+(?:\.[a-z0-9-]+)+$`)
 
+// NormalizeURL accepts any HTTP(S) model service address the user chooses.
+//
+// The address is their own configuration, so a wrong or hostile destination is
+// their own risk: plain HTTP, private ranges and non-standard ports are allowed.
+// The one thing refused is an address that points at this machine, because that
+// would turn a form field into a way to reach the platform's own services.
 func NormalizeURL(value string) (string, error) {
-	invalid := errors.New("请输入公网 HTTPS 模型服务地址")
+	invalid := errors.New("请输入有效的模型服务地址")
 	if len(value) > 2048 || strings.ContainsAny(value, `\?#`) {
 		return "", invalid
 	}
@@ -25,19 +31,18 @@ func NormalizeURL(value string) (string, error) {
 		}
 	}
 	u, err := url.Parse(value)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil {
 		return "", invalid
 	}
 	host := strings.ToLower(u.Hostname())
-	if ip, e := netip.ParseAddr(host); e == nil {
-		if !llm.PublicModelAddress(ip) {
-			return "", invalid
-		}
-		if ip.Is6() {
-			host = "[" + host + "]"
-		}
-	} else if !hostname.MatchString(host) || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
-		return "", invalid
+	if llm.PrivateModelHost(host) {
+		return "", errors.New("不能把模型服务指向本机或平台内部地址")
+	}
+	if ip, e := netip.ParseAddr(host); e == nil && ip.Is6() {
+		host = "[" + host + "]"
+	}
+	if port := u.Port(); port != "" {
+		host += ":" + port
 	}
 	// A colon without a valid numeric port must not be silently normalized.
 	if strings.Contains(u.Host, ":") && u.Port() == "" && net.ParseIP(u.Hostname()) == nil {

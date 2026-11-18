@@ -119,6 +119,97 @@ func (s *Store) Update(ctx context.Context, user, id string, key *string, window
 	}
 	return m, err
 }
+// ChangeDestination re-seals the stored credential for a new service address.
+//
+// The address is part of the authentication data, so changing it invalidates the
+// ciphertext: the key has to be decrypted with the old binding and sealed again
+// with the new one. Without this, editing a provider's address left requests
+// going to the previous destination.
+func (s *Store) ChangeDestination(ctx context.Context, user, id, baseURL string) error {
+	m, key, err := s.Resolve(ctx, user, id)
+	if err != nil {
+		return err
+	}
+	base, err := NormalizeURL(baseURL)
+	if err != nil {
+		return err
+	}
+	if m.BaseURL == base {
+		return nil
+	}
+	updated := Model{ID: m.ID, BaseURL: base, Model: m.Model, ContextWindow: m.ContextWindow}
+	encrypted, err := s.seal(user, updated, key)
+	if err != nil {
+		return err
+	}
+	result, err := s.prefs.DB.ExecContext(ctx,
+		"UPDATE personal_models SET base_url=$1, encrypted_key=$2 WHERE user_id=$3 AND id=$4",
+		base, encrypted, user, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+// RotateKey replaces the credential of a provider that already exists.
+//
+// The address and model name are kept as they are: they belong to the record the
+// current destination was sealed against, and rewriting them from a caller that
+// only knows the new key would move the provider somewhere nobody asked for.
+func (s *Store) RotateKey(ctx context.Context, user, id, key string) error {
+	existing, _, err := s.Resolve(ctx, user, id)
+	if err != nil {
+		return err
+	}
+	encrypted, err := s.seal(user, existing, key)
+	if err != nil {
+		return err
+	}
+	result, err := s.prefs.DB.ExecContext(ctx,
+		"UPDATE personal_models SET encrypted_key=$1 WHERE user_id=$2 AND id=$3",
+		encrypted, user, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+// UpsertKey stores the credential for one provider, creating the record when it
+// does not exist yet.
+//
+// Model configuration lives in the user's own settings record, so this table is
+// only the encrypted credential. BaseURL and Model still take part in the
+// authentication data (see binding), so the caller must supply them on create;
+// they describe the service the key belongs to.
+func (s *Store) UpsertKey(ctx context.Context, user string, m Model, key string) (Model, error) {
+	if existing, err := s.Get(ctx, user, m.ID); err == nil {
+		encrypted, e := s.seal(user, existing, key)
+		if e != nil {
+			return existing, e
+		}
+		_, e = s.prefs.DB.ExecContext(ctx,
+			"UPDATE personal_models SET encrypted_key=$1 WHERE user_id=$2 AND id=$3",
+			encrypted, user, m.ID)
+		return existing, e
+	} else if !errors.Is(err, ErrUnavailable) {
+		return m, err
+	}
+	encrypted, err := s.seal(user, m, key)
+	if err != nil {
+		return m, err
+	}
+	_, err = s.prefs.DB.ExecContext(ctx,
+		"INSERT INTO personal_models(user_id,id,base_url,model,encrypted_key,context_window) VALUES($1,$2,$3,$4,$5,$6)",
+		user, m.ID, m.BaseURL, m.Model, encrypted, m.ContextWindow)
+	return m, err
+}
+
 func (s *Store) Delete(ctx context.Context, user, id string) error {
 	tx, err := s.prefs.DB.BeginTx(ctx, nil)
 	if err != nil {

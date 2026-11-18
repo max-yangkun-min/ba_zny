@@ -139,7 +139,14 @@ function ModelCatalogPopoverBody({
                 }`}
                 title={title}
               >
-                <span className="min-w-0 truncate">{model.label}</span>
+                <span className="min-w-0 truncate">
+                  {model.label}
+                  {model.personal ? (
+                    <span className="ml-1.5 rounded bg-muted px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
+                      我的
+                    </span>
+                  ) : null}
+                </span>
                 <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
                   {inputLabel}
                   {model.id === value ? (

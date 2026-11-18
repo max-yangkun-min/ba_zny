@@ -1,207 +1,638 @@
-import { apiFetch } from "@/agent/api/client"
-import { setStartupPreferenceCache, startupPreferencesQueryKey, type StartupPreferences } from "@/agent/api/startup-preferences"
-import { MODEL_CONFIG_QUERY_KEY } from "@/agent/hooks/use-model-preferences"
+import type {
+  RuntimeModelConfig,
+  RuntimeProviderConfig,
+  UpdateRuntimeProvider,
+} from "@/agent"
 import { Button } from "@blade-hq/ui/components/button"
 import { Input } from "@blade-hq/ui/components/input"
-import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@blade-hq/ui/components/input-group"
 import { Label } from "@blade-hq/ui/components/label"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { ArrowRight, Loader2, Pencil, Plus, RefreshCw } from "lucide-react"
 import { type FormEvent, useId, useState } from "react"
+import { useLocation } from "wouter"
 
-const endpoint = "/api/users/me/personal-models"
-const completionPath = "/chat/completions"
-const modelFieldClass = "border-foreground/50 bg-background"
+import { personalModelConfigApi } from "./model-config-api"
+import { useSettingsDialogStore } from "./settings-dialog-store"
 
-interface PersonalModel {
-  id: string
-  base_url: string
-  model: string
-  context_window: number
-}
+/**
+ * The short form for adding one of the user's own model services.
+ *
+ * Only the fields a first attempt needs live here. Thinking maps, request
+ * parameters and per-model capability overrides are edited on the full page at
+ * ``/settings/models/:providerId``, which reuses the administrator editor.
+ *
+ * Saving writes two records: the provider and model configuration through
+ * ``/api/users/me/model-config``, and the API key through the Go route that owns
+ * the encrypted key. They are written in that order so a failed key write leaves
+ * a provider that can be repaired instead of a key with no owner.
+ */
+export const PERSONAL_MODELS_QUERY_KEY = ["personal-models"] as const
+
+const CONFIG_PATH = (providerId: string) => `/settings/models/${encodeURIComponent(providerId)}`
 
 export function PersonalModelsPanel({ userId }: { userId: string }) {
   const formId = useId()
+  const [, navigate] = useLocation()
+  const closeSettings = useSettingsDialogStore((state) => state.setOpen)
   const queryClient = useQueryClient()
-  const queryKey = ["personal-models", userId] as const
-  const models = useQuery({
-    queryKey,
-    queryFn: ({ signal }) => apiFetch<PersonalModel[]>(endpoint, { signal }),
+  const collection = useQuery({
+    queryKey: [...PERSONAL_MODELS_QUERY_KEY, userId],
+    queryFn: () => personalModelConfigApi.get(),
   })
-  const [editing, setEditing] = useState<{ id: string; field: "key" | "context-window" } | null>(null)
-  const [removing, setRemoving] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
+  // Model names the service reported; empty means the service has no /models
+  // endpoint and the user types the name instead.
+  const [candidates, setCandidates] = useState<string[]>([])
+  const [selectedModels, setSelectedModels] = useState<string[]>([])
+  const [discovering, setDiscovering] = useState(false)
 
-  function selectAction(edit: typeof editing, removeId: string | null = null) {
-    setEditing(edit)
-    setRemoving(removeId)
+  const providers = collection.data?.providers ?? []
+  const modelsByProvider = new Map<string, RuntimeModelConfig[]>()
+  for (const item of collection.data?.items ?? []) {
+    const providerId = item.provider_id ?? "default"
+    modelsByProvider.set(providerId, [...(modelsByProvider.get(providerId) ?? []), item])
+  }
+
+  /**
+   * Ask the service which models it offers.
+   *
+   * Read before saving rather than after: the form does not know the provider id
+   * yet, and a typo in the address or key is much easier to fix here than from a
+   * failed conversation.
+   */
+  async function discover(form: HTMLFormElement | null) {
+    if (!form) return
+    const data = new FormData(form)
+    const baseUrl = String(data.get("base_url") ?? "").trim()
+    const apiKey = String(data.get("api_key") ?? "").trim()
     setError("")
     setNotice("")
+    if (!baseUrl) {
+      setError("请先填写服务地址")
+      return
+    }
+    setDiscovering(true)
+    try {
+      const result = await personalModelConfigApi.listCandidates({
+        service: {
+          base_url: baseUrl,
+          api_key: apiKey,
+          thinking_request_format: "auto",
+          auth_mode: apiKey ? "fixed_key" : "none",
+        },
+      })
+      const names = result.models ?? []
+      setCandidates(names)
+      setSelectedModels(names)
+      setNotice(names.length > 0 ? `读取到 ${names.length} 个模型` : "服务没有返回模型，请直接填写模型名")
+    } catch (failure) {
+      setCandidates([])
+      setSelectedModels([])
+      setError(
+        failure instanceof Error
+          ? `无法读取模型列表：${failure.message}。可以跳过这一步，直接填写模型名。`
+          : "无法读取模型列表，可以跳过这一步，直接填写模型名",
+      )
+    } finally {
+      setDiscovering(false)
+    }
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = event.currentTarget
     const data = new FormData(form)
-    const key = String(data.get("api_key") ?? "").trim()
-    const contextWindow = Number(data.get("context_window"))
-    if (editing?.field !== "context-window" && !key) return
-    const path = editing ? `${endpoint}/${encodeURIComponent(editing.id)}/${editing.field}` : endpoint
-    const body = editing?.field === "key"
-      ? { api_key: key }
-      : editing
-        ? { context_window: contextWindow }
-        : { api_key: key, base_url: data.get("base_url"), model: data.get("model"), context_window: contextWindow }
-    const saved = await save(
-      () => apiFetch(path, {
-        method: editing ? "PUT" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      }),
-      editing ? "已更新个人模型" : "已添加个人模型",
-    )
-    if (saved) form.reset()
-  }
-
-  async function save(action: () => Promise<unknown>, message: string) {
-    setBusy(true)
+    const baseUrl = String(data.get("base_url") ?? "").trim()
+    const apiKey = String(data.get("api_key") ?? "").trim()
+    // Either the list was read and one or more entries are ticked, or the user
+    // typed a name because the service has no /models endpoint.
+    const typed = String(data.get("model") ?? "").trim()
+    const models = candidates.length > 0 ? selectedModels : typed ? [typed] : []
+    const contextWindow = Number(data.get("context_window") ?? 8192)
+    const supportsImage = data.get("supports_image") === "on"
     setError("")
     setNotice("")
+    if (!baseUrl || models.length === 0) {
+      setError("请填写服务地址并选择至少一个模型")
+      return
+    }
+    setBusy(true)
     try {
-      await action()
-      selectAction(null)
-      setNotice(message)
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey }),
-        queryClient.invalidateQueries({ queryKey: MODEL_CONFIG_QUERY_KEY }),
-      ])
-      return true
-    } catch {
-      setError("操作失败。请检查配置后重试。")
-      return false
+      const host = (() => {
+        try {
+          return new URL(baseUrl).hostname
+        } catch {
+          return "我的模型"
+        }
+      })()
+      const provider: UpdateRuntimeProvider = {
+        name: host,
+        // The key is stored separately; the configuration only records that this
+        // provider authenticates with a fixed key (or none, when left blank).
+        service: {
+          base_url: baseUrl,
+          api_key: "",
+          thinking_request_format: "auto",
+          auth_mode: apiKey ? "fixed_key" : "none",
+        },
+        headers: {},
+        enabled: true,
+      }
+      const saved = await personalModelConfigApi.createProvider(provider)
+      const providerId = saved.providers?.[saved.providers.length - 1]?.id
+      if (!providerId) throw new Error("服务商创建后未返回标识")
+      for (const model of models) {
+        await personalModelConfigApi.createModel({
+          model: {
+            id: model,
+            provider_id: providerId,
+            display_name: model,
+            enabled: true,
+            context_window: Number.isFinite(contextWindow) ? contextWindow : 8192,
+            supports_vision: supportsImage,
+          },
+        })
+      }
+      // The credential is stored once per provider, not per model.
+      if (apiKey) await writeKey(providerId, apiKey, { baseUrl, model: models[0] })
+      form.reset()
+      setCandidates([])
+      setSelectedModels([])
+      setNotice(
+        models.length > 1
+          ? `已添加 ${models.length} 个模型。可以在对话框里选择它们了。`
+          : "已添加。可以在对话框里选择这个模型了。",
+      )
+      await queryClient.invalidateQueries({ queryKey: [...PERSONAL_MODELS_QUERY_KEY, userId] })
+      await queryClient.invalidateQueries({ queryKey: ["model-config"] })
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "添加失败，请检查配置后重试")
     } finally {
       setBusy(false)
     }
   }
 
-  async function removeModel(id: string) {
-    await save(async () => {
-      await apiFetch(`${endpoint}/${encodeURIComponent(id)}`, { method: "DELETE" })
-      await queryClient.cancelQueries({ queryKey: startupPreferencesQueryKey })
-      const preferences = queryClient.getQueryData<StartupPreferences>(startupPreferencesQueryKey)
-      if (preferences?.preferred_model === id) {
-        setStartupPreferenceCache(queryClient, "preferred_model", null)
-      }
-      await queryClient.invalidateQueries({ queryKey: startupPreferencesQueryKey })
-    }, "已删除个人模型")
+  /**
+   * Edit one model in place.
+   *
+   * The short form is where users land first; sending them to the full page just
+   * to change an output limit would be a detour. Everything else — thinking maps,
+   * request parameters — stays on that page.
+   */
+  async function saveModel(
+    item: RuntimeModelConfig,
+    changes: { context_window: number; supports_vision: boolean; display_name: string },
+  ) {
+    setError("")
+    setNotice("")
+    setBusy(true)
+    try {
+      await personalModelConfigApi.updateModel(item.id, {
+        model: {
+          id: item.model.id,
+          provider_id: item.provider_id,
+          display_name: changes.display_name || item.model.id,
+          context_window: changes.context_window,
+          supports_vision: changes.supports_vision,
+        },
+      })
+      setNotice("已保存")
+      await queryClient.invalidateQueries({ queryKey: [...PERSONAL_MODELS_QUERY_KEY, userId] })
+      await queryClient.invalidateQueries({ queryKey: ["model-config"] })
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "保存失败，请稍后重试")
+    } finally {
+      setBusy(false)
+    }
   }
 
-  const editingModel = models.data?.find((model) => model.id === editing?.id)
+  async function removeModel(item: RuntimeModelConfig) {
+    setError("")
+    setBusy(true)
+    try {
+      await personalModelConfigApi.deleteModel(item.id)
+      setNotice("已删除模型")
+      await queryClient.invalidateQueries({ queryKey: [...PERSONAL_MODELS_QUERY_KEY, userId] })
+      await queryClient.invalidateQueries({ queryKey: ["model-config"] })
+    } catch {
+      setError("删除失败，请稍后重试")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function removeProvider(providerId: string) {
+    setError("")
+    setBusy(true)
+    try {
+      await personalModelConfigApi.deleteProvider(providerId)
+      setNotice("已删除")
+      await queryClient.invalidateQueries({ queryKey: [...PERSONAL_MODELS_QUERY_KEY, userId] })
+      await queryClient.invalidateQueries({ queryKey: ["model-config"] })
+    } catch {
+      setError("删除失败，请稍后重试")
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <div className="space-y-5 overflow-y-auto p-4">
       <div>
         <h2 className="text-sm font-medium">我的模型</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          添加支持 OpenAI Chat Completions 的公网 HTTPS 服务。选择个人模型后，对话内容会发送给该服务。
+          添加自己的模型服务。添加后可以在对话中选择它，详细设置可以进入配置页调整。
         </p>
       </div>
-      {models.isLoading && <p className="text-sm text-muted-foreground">正在加载模型…</p>}
-      {models.isError && (
-        <Button type="button" variant="outline" onClick={() => void models.refetch()}>
+
+      {collection.isLoading ? <p className="text-sm text-muted-foreground">正在加载模型…</p> : null}
+      {collection.isError ? (
+        <Button type="button" variant="outline" onClick={() => void collection.refetch()}>
           加载失败，重试
         </Button>
-      )}
-      {models.data?.map((model) => (
-        <div key={model.id} className="space-y-2 rounded-lg border p-3">
-          <div className="break-all text-sm font-medium">{model.model}</div>
-          <div className="break-all text-xs text-muted-foreground">{model.base_url}</div>
-          {removing === model.id ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm">删除后，使用此模型的对话需要重新选择模型。</span>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
+      ) : null}
+
+      {providers.map((provider) => (
+        <ProviderCard
+          key={provider.id}
+          provider={provider}
+          models={modelsByProvider.get(provider.id) ?? []}
+          busy={busy}
+          onOpen={() => {
+            // The full page replaces the dialog; leaving it open would stack two
+            // editors over the page the user just navigated to.
+            closeSettings(false)
+            navigate(CONFIG_PATH(provider.id))
+          }}
+          onRemove={() => void removeProvider(provider.id)}
+          onSaveModel={(item, changes) => void saveModel(item, changes)}
+          onRemoveModel={(item) => void removeModel(item)}
+        />
+      ))}
+
+      <form className="space-y-3" onSubmit={(event) => void submit(event)}>
+        <h3 className="text-sm font-medium">添加模型</h3>
+        <div className="space-y-1.5">
+          <Label htmlFor={`${formId}-base_url`}>服务地址</Label>
+          <Input
+            id={`${formId}-base_url`}
+            name="base_url"
+            type="url"
+            required
+            placeholder="https://api.example.com/v1"
+            maxLength={2048}
+            disabled={busy}
+          />
+          <span className="block text-xs text-muted-foreground">
+            请填写服务商的基础地址，包含 /v1 时一并填写。
+          </span>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor={`${formId}-api_key`}>API 密钥</Label>
+          <Input
+            id={`${formId}-api_key`}
+            name="api_key"
+            type="password"
+            autoComplete="new-password"
+            maxLength={4096}
+            disabled={busy}
+          />
+          <span className="block text-xs text-muted-foreground">
+            服务不需要密钥时可以留空。
+          </span>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-medium">选择模型</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy || discovering}
+              onClick={(event) => void discover(event.currentTarget.form)}
+            >
+              {discovering ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+              {discovering ? "正在读取…" : "读取可用模型"}
+            </Button>
+          </div>
+          {candidates.length > 0 ? (
+            <>
+              <div className="max-h-56 space-y-1 overflow-y-auto rounded-lg border border-border p-2">
+                {candidates.map((name) => (
+                  <label key={name} className="flex cursor-pointer items-center gap-2 rounded px-1 py-1 text-sm hover:bg-accent">
+                    <input
+                      type="checkbox"
+                      checked={selectedModels.includes(name)}
+                      disabled={busy}
+                      onChange={(event) =>
+                        setSelectedModels((current) =>
+                          event.target.checked
+                            ? [...current, name]
+                            : current.filter((item) => item !== name),
+                        )
+                      }
+                      className="size-4 rounded border-border"
+                    />
+                    <span className="truncate font-mono text-xs">{name}</span>
+                  </label>
+                ))}
+              </div>
+              <span className="block text-xs text-muted-foreground">
+                已选 {selectedModels.length} 个。可以逐个添加，也可以只挑常用的几个。
+              </span>
+            </>
+          ) : (
+            <>
+              <Input
+                id={`${formId}-model`}
+                name="model"
+                required
+                maxLength={256}
+                placeholder="读取不到列表时可以直接填写，例如 deepseek-chat"
                 disabled={busy}
-                onClick={() => void removeModel(model.id)}
-              >
+              />
+              <span className="block text-xs text-muted-foreground">
+                服务支持模型列表时点上面的按钮读取；不支持时直接填写模型名。
+              </span>
+            </>
+          )}
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor={`${formId}-context_window`}>最大回复长度（tokens）</Label>
+          <Input
+            id={`${formId}-context_window`}
+            name="context_window"
+            type="number"
+            min={1024}
+            max={10000000}
+            defaultValue={8192}
+            disabled={busy}
+          />
+        </div>
+        <label className="flex items-center gap-2 text-sm" htmlFor={`${formId}-supports_image`}>
+          <input
+            id={`${formId}-supports_image`}
+            name="supports_image"
+            type="checkbox"
+            disabled={busy}
+            className="size-4 rounded border-border"
+          />
+          这些模型支持图片输入
+        </label>
+        <div className="flex gap-2">
+          <Button type="submit" disabled={busy || (candidates.length > 0 && selectedModels.length === 0)}>
+            {busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
+            {busy ? "正在保存…" : candidates.length > 0 ? `添加 ${selectedModels.length} 个模型` : "添加"}
+          </Button>
+        </div>
+      </form>
+
+      {error ? (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      ) : null}
+      {notice ? <output className="text-sm text-muted-foreground">{notice}</output> : null}
+    </div>
+  )
+}
+
+function ProviderCard({
+  provider,
+  models,
+  busy,
+  onOpen,
+  onRemove,
+  onSaveModel,
+  onRemoveModel,
+}: {
+  provider: RuntimeProviderConfig
+  models: RuntimeModelConfig[]
+  busy: boolean
+  onOpen: () => void
+  onRemove: () => void
+  onSaveModel: (
+    item: RuntimeModelConfig,
+    changes: { context_window: number; supports_vision: boolean; display_name: string },
+  ) => void
+  onRemoveModel: (item: RuntimeModelConfig) => void
+}) {
+  const [confirming, setConfirming] = useState(false)
+  return (
+    <div className="space-y-2 rounded-lg border p-3">
+      {/* The name is what the user recognises the service by; the address only
+          helps tell two services apart when the name alone is ambiguous. */}
+      <div className="break-all text-sm font-medium">{provider.name}</div>
+      {provider.service?.base_url ? (
+        <div className="break-all font-mono text-xs text-muted-foreground">
+          {provider.service.base_url}
+        </div>
+      ) : null}
+      {models.length > 0 ? (
+        <div className="space-y-1">
+          {models.map((item) => (
+            <ModelRow
+              key={item.id}
+              item={item}
+              busy={busy}
+              onSave={(changes) => onSaveModel(item, changes)}
+              onRemove={() => onRemoveModel(item)}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="text-xs text-muted-foreground">还没有模型</div>
+      )}
+      {confirming ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm">删除后，使用这些模型的对话需要重新选择模型。</span>
+          <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={onRemove}>
+            确认删除
+          </Button>
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setConfirming(false)}>
+            取消
+          </Button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={onOpen}>
+            详细配置
+            <ArrowRight size={13} />
+          </Button>
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setConfirming(true)}>
+            删除
+          </Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * One model, editable in place.
+ *
+ * Clicking the row opens the three settings that differ most between services.
+ * Everything else — thinking maps, request parameters — lives on the full page,
+ * reached from the button above.
+ */
+function ModelRow({
+  item,
+  busy,
+  onSave,
+  onRemove,
+}: {
+  item: RuntimeModelConfig
+  busy: boolean
+  onSave: (changes: { context_window: number; supports_vision: boolean; display_name: string }) => void
+  onRemove: () => void
+}) {
+  const [editing, setEditing] = useState(false)
+  const [confirmingRemove, setConfirmingRemove] = useState(false)
+  const [name, setName] = useState(item.model.display_name || item.model.id)
+  const [contextWindow, setContextWindow] = useState(String(item.model.context_window || 8192))
+  const [supportsVision, setSupportsVision] = useState(Boolean(item.model.supports_vision))
+  const fieldId = useId()
+
+  const reset = () => {
+    setName(item.model.display_name || item.model.id)
+    setContextWindow(String(item.model.context_window || 8192))
+    setSupportsVision(Boolean(item.model.supports_vision))
+  }
+
+  return (
+    <div className="rounded-md border border-border/60">
+      <button
+        type="button"
+        onClick={() => setEditing((value) => !value)}
+        aria-expanded={editing}
+        className="flex w-full items-center gap-2 px-2 py-1.5 text-left hover:bg-accent"
+      >
+        <span className="min-w-0 flex-1 truncate text-xs font-medium">
+          {item.model.display_name || item.model.id}
+        </span>
+        {!item.model.enabled ? (
+          <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground">已停用</span>
+        ) : null}
+        <Pencil size={12} className="shrink-0 text-muted-foreground" />
+      </button>
+      {editing ? (
+        <div className="space-y-2 border-t border-border/60 p-2">
+          <div className="space-y-1">
+            <Label htmlFor={`${fieldId}-name`} className="text-xs">
+              显示名称
+            </Label>
+            <Input
+              id={`${fieldId}-name`}
+              value={name}
+              maxLength={256}
+              disabled={busy}
+              onChange={(event) => setName(event.target.value)}
+              className="h-8 text-xs"
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${fieldId}-window`} className="text-xs">
+              最大回复长度（tokens）
+            </Label>
+            <Input
+              id={`${fieldId}-window`}
+              type="number"
+              min={1024}
+              max={10000000}
+              value={contextWindow}
+              disabled={busy}
+              onChange={(event) => setContextWindow(event.target.value)}
+              className="h-8 text-xs"
+            />
+          </div>
+          <label className="flex items-center gap-2 text-xs" htmlFor={`${fieldId}-vision`}>
+            <input
+              id={`${fieldId}-vision`}
+              type="checkbox"
+              checked={supportsVision}
+              disabled={busy}
+              onChange={(event) => setSupportsVision(event.target.checked)}
+              className="size-3.5 rounded border-border"
+            />
+            支持图片输入
+          </label>
+          {confirmingRemove ? (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span>删除后，用到它的对话需要重新选择模型。</span>
+              <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={onRemove}>
                 确认删除
               </Button>
-              <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => selectAction(null)}>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmingRemove(false)}>
                 取消
               </Button>
             </div>
           ) : (
-            <div className="flex gap-2">
-              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => selectAction({ id: model.id, field: "key" })}>
-                更换密钥
-              </Button>
-              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => selectAction({ id: model.id, field: "context-window" })}>
-                修改上下文上限
-              </Button>
-              <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => selectAction(null, model.id)}>
-                删除
-              </Button>
-            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="mr-auto text-destructive"
+              disabled={busy}
+              onClick={() => setConfirmingRemove(true)}
+            >
+              删除这个模型
+            </Button>
           )}
-        </div>
-      ))}
-      {!removing && (
-        <form key={editing ? `${editing.id}-${editing.field}` : "new"} className="space-y-3" onSubmit={(event) => void submit(event)}>
-          <h3 className="text-sm font-medium">{editingModel ? `${editingModel.model} · ${editing?.field === "key" ? "更换密钥" : "修改上下文上限"}` : "添加模型"}</h3>
-          {!editing && (
-            <>
-              <div className="space-y-1.5">
-                <Label htmlFor={`${formId}-base_url`}>服务基础地址</Label>
-                <InputGroup className={modelFieldClass}>
-                  <InputGroupInput
-                    id={`${formId}-base_url`}
-                    name="base_url"
-                    type="url"
-                    required
-                    placeholder="https://api.example.com/v1"
-                    maxLength={2048}
-                    disabled={busy}
-                    aria-describedby={`${formId}-base-url-help`}
-                  />
-                  <InputGroupAddon align="inline-end" className="shrink-0 border-l border-foreground/30 bg-muted">
-                    <InputGroupText className="text-foreground">{completionPath}</InputGroupText>
-                  </InputGroupAddon>
-                </InputGroup>
-                <p id={`${formId}-base-url-help`} className="text-xs text-muted-foreground">
-                  如果服务商的基础地址包含 /v1，请一并填写。BA 发送请求时只追加 {completionPath}。
-                </p>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor={`${formId}-model`}>模型名</Label>
-                <Input className={modelFieldClass} id={`${formId}-model`} name="model" required maxLength={256} disabled={busy} />
-              </div>
-            </>
-          )}
-          {editing?.field !== "key" && (
-            <div className="space-y-1.5">
-              <Label htmlFor={`${formId}-context_window`}>上下文上限（tokens）</Label>
-              <Input className={modelFieldClass} id={`${formId}-context_window`} name="context_window" type="number" required min={1024} max={10000000} defaultValue={editingModel?.context_window ?? 8192} disabled={busy} />
-              <span className="block text-xs text-muted-foreground">请填写服务商公布的上下文上限。任务说明、工具、对话和回复都计入此上限。</span>
-            </div>
-          )}
-          {editing?.field !== "context-window" && (
-            <div className="space-y-1.5">
-              <Label htmlFor={`${formId}-api_key`}>API 密钥</Label>
-              <Input className={modelFieldClass} id={`${formId}-api_key`} name="api_key" type="password" autoComplete="new-password" required maxLength={4096} disabled={busy} />
-            </div>
-          )}
-          <div className="flex gap-2">
-            <Button type="submit" disabled={busy}>{busy ? "正在保存…" : "保存"}</Button>
-            {editing && (
-              <Button type="button" variant="ghost" disabled={busy} onClick={() => selectAction(null)}>取消</Button>
-            )}
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                reset()
+                setEditing(false)
+              }}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                onSave({
+                  display_name: name.trim(),
+                  context_window: Number(contextWindow) || 8192,
+                  supports_vision: supportsVision,
+                })
+                setEditing(false)
+              }}
+            >
+              保存
+            </Button>
           </div>
-        </form>
-      )}
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      {notice && <output className="text-sm text-muted-foreground">{notice}</output>}
+        </div>
+      ) : null}
     </div>
   )
+}
+
+/**
+ * Writes the encrypted key through the route Go owns.
+ *
+ * The service address and model name travel with it: the credential record is
+ * created on first write, and Go binds the ciphertext to the service it belongs
+ * to.
+ */
+async function writeKey(
+  providerId: string,
+  apiKey: string,
+  service: { baseUrl: string; model: string },
+): Promise<void> {
+  const { apiFetch } = await import("@/agent/api/client")
+  await apiFetch(`/api/users/me/personal-models/${encodeURIComponent(providerId)}/key`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ api_key: apiKey, base_url: service.baseUrl, model: service.model }),
+  })
 }

@@ -1,5 +1,9 @@
 import { apiFetch } from "./client"
 
+/** Administrator surface. The user's own configuration mirrors the same routes. */
+export const ADMIN_MODEL_CONFIG_BASE = "/api/admin/model-config"
+export const USER_MODEL_CONFIG_BASE = "/api/users/me/model-config"
+
 export type ThinkingRequestFormat =
   | "auto"
   | "none"
@@ -250,13 +254,13 @@ export interface ModelConfigTestResult {
 }
 
 export function getRuntimeModelConfigs(): Promise<RuntimeModelConfigCollection> {
-  return apiFetch<RuntimeModelConfigCollection>("/api/admin/model-config")
+  return apiFetch<RuntimeModelConfigCollection>(ADMIN_MODEL_CONFIG_BASE)
 }
 
 export function updateRuntimeModelService(
   service: UpdateRuntimeModelService,
 ): Promise<RuntimeModelConfigCollection> {
-  return apiFetch<RuntimeModelConfigCollection>("/api/admin/model-config/service", {
+  return apiFetch<RuntimeModelConfigCollection>(`${ADMIN_MODEL_CONFIG_BASE}/service`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(service),
@@ -266,7 +270,7 @@ export function updateRuntimeModelService(
 export function createRuntimeProvider(
   provider: UpdateRuntimeProvider,
 ): Promise<RuntimeModelConfigCollection> {
-  return apiFetch<RuntimeModelConfigCollection>("/api/admin/model-config/providers", {
+  return apiFetch<RuntimeModelConfigCollection>(`${ADMIN_MODEL_CONFIG_BASE}/providers`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(provider),
@@ -278,7 +282,7 @@ export function updateRuntimeProvider(
   provider: UpdateRuntimeProvider,
 ): Promise<RuntimeModelConfigCollection> {
   return apiFetch<RuntimeModelConfigCollection>(
-    `/api/admin/model-config/providers/${encodeURIComponent(providerId)}`,
+    `${ADMIN_MODEL_CONFIG_BASE}/providers/${encodeURIComponent(providerId)}`,
     {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -291,14 +295,14 @@ export function syncRuntimeProvider(
   providerId: string,
 ): Promise<RuntimeModelConfigCollection> {
   return apiFetch<RuntimeModelConfigCollection>(
-    `/api/admin/model-config/providers/${encodeURIComponent(providerId)}/sync`,
+    `${ADMIN_MODEL_CONFIG_BASE}/providers/${encodeURIComponent(providerId)}/sync`,
     { method: "POST" },
   )
 }
 
 export function syncAllRuntimeProviders(): Promise<RuntimeModelConfigCollection> {
   return apiFetch<RuntimeModelConfigCollection>(
-    "/api/admin/model-config/providers/sync-all",
+    `${ADMIN_MODEL_CONFIG_BASE}/providers/sync-all`,
     { method: "POST" },
   )
 }
@@ -307,7 +311,7 @@ export function deleteRuntimeProvider(
   providerId: string,
 ): Promise<RuntimeModelConfigCollection> {
   return apiFetch<RuntimeModelConfigCollection>(
-    `/api/admin/model-config/providers/${encodeURIComponent(providerId)}`,
+    `${ADMIN_MODEL_CONFIG_BASE}/providers/${encodeURIComponent(providerId)}`,
     { method: "DELETE" },
   )
 }
@@ -315,7 +319,7 @@ export function deleteRuntimeProvider(
 export function createRuntimeModelConfig(
   config: UpdateRuntimeModelConfig,
 ): Promise<RuntimeModelConfigCollection> {
-  return apiFetch<RuntimeModelConfigCollection>("/api/admin/model-config", {
+  return apiFetch<RuntimeModelConfigCollection>(ADMIN_MODEL_CONFIG_BASE, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(config),
@@ -327,7 +331,7 @@ export function updateRuntimeModelConfig(
   config: UpdateRuntimeModelConfig,
 ): Promise<RuntimeModelConfigCollection> {
   return apiFetch<RuntimeModelConfigCollection>(
-    `/api/admin/model-config/models/${encodeURIComponent(configId)}`,
+    `${ADMIN_MODEL_CONFIG_BASE}/models/${encodeURIComponent(configId)}`,
     {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -338,7 +342,7 @@ export function updateRuntimeModelConfig(
 
 export function deleteRuntimeModelConfig(configId: string): Promise<RuntimeModelConfigCollection> {
   return apiFetch<RuntimeModelConfigCollection>(
-    `/api/admin/model-config/models/${encodeURIComponent(configId)}`,
+    `${ADMIN_MODEL_CONFIG_BASE}/models/${encodeURIComponent(configId)}`,
     { method: "DELETE" },
   )
 }
@@ -346,7 +350,7 @@ export function deleteRuntimeModelConfig(configId: string): Promise<RuntimeModel
 export function setDefaultRuntimeModelConfig(
   configId: string,
 ): Promise<RuntimeModelConfigCollection> {
-  return apiFetch<RuntimeModelConfigCollection>("/api/admin/model-config/default", {
+  return apiFetch<RuntimeModelConfigCollection>(`${ADMIN_MODEL_CONFIG_BASE}/default`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ model_id: configId }),
@@ -354,7 +358,7 @@ export function setDefaultRuntimeModelConfig(
 }
 
 export function clearDefaultRuntimeModelConfig(): Promise<RuntimeModelConfigCollection> {
-  return apiFetch<RuntimeModelConfigCollection>("/api/admin/model-config/default/reset", {
+  return apiFetch<RuntimeModelConfigCollection>(`${ADMIN_MODEL_CONFIG_BASE}/default/reset`, {
     method: "PUT",
   })
 }
@@ -362,7 +366,7 @@ export function clearDefaultRuntimeModelConfig(): Promise<RuntimeModelConfigColl
 export function detectContextWindow(
   config: ModelConfigProbe,
 ): Promise<ContextWindowDetectionResult> {
-  return apiFetch<ContextWindowDetectionResult>("/api/admin/model-config/detect-context-window", {
+  return apiFetch<ContextWindowDetectionResult>(`${ADMIN_MODEL_CONFIG_BASE}/detect-context-window`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(config),
@@ -372,7 +376,7 @@ export function detectContextWindow(
 export function listModelCandidates(
   config: ModelCandidatesRequest,
 ): Promise<ModelCandidatesResult> {
-  return apiFetch<ModelCandidatesResult>("/api/admin/model-config/candidates", {
+  return apiFetch<ModelCandidatesResult>(`${ADMIN_MODEL_CONFIG_BASE}/candidates`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(config),
@@ -380,7 +384,7 @@ export function listModelCandidates(
 }
 
 export function testRuntimeModelConfig(config: ModelConfigProbe): Promise<ModelConfigTestResult> {
-  return apiFetch<ModelConfigTestResult>("/api/admin/model-config/test", {
+  return apiFetch<ModelConfigTestResult>(`${ADMIN_MODEL_CONFIG_BASE}/test`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(config),
@@ -388,7 +392,7 @@ export function testRuntimeModelConfig(config: ModelConfigProbe): Promise<ModelC
 }
 
 export function runModelProbeSuite(config: ModelConfigProbe): Promise<ProbeReport> {
-  return apiFetch<ProbeReport>("/api/admin/model-config/probe-suite", {
+  return apiFetch<ProbeReport>(`${ADMIN_MODEL_CONFIG_BASE}/probe-suite`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(config),
@@ -396,7 +400,7 @@ export function runModelProbeSuite(config: ModelConfigProbe): Promise<ProbeRepor
 }
 
 export function createModelProbeRun(config: ModelConfigProbe): Promise<ProbeRun> {
-  return apiFetch<ProbeRun>("/api/admin/model-config/probe-runs", {
+  return apiFetch<ProbeRun>(`${ADMIN_MODEL_CONFIG_BASE}/probe-runs`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(config),
@@ -404,13 +408,13 @@ export function createModelProbeRun(config: ModelConfigProbe): Promise<ProbeRun>
 }
 
 export function getModelProbeRun(runId: string): Promise<ProbeRun> {
-  return apiFetch<ProbeRun>(`/api/admin/model-config/probe-runs/${encodeURIComponent(runId)}`)
+  return apiFetch<ProbeRun>(`${ADMIN_MODEL_CONFIG_BASE}/probe-runs/${encodeURIComponent(runId)}`)
 }
 
 export function applyModelProbeSuite(
   request: ApplyProbeRequest,
 ): Promise<RuntimeModelConfigCollection> {
-  return apiFetch<RuntimeModelConfigCollection>("/api/admin/model-config/probe-suite/apply", {
+  return apiFetch<RuntimeModelConfigCollection>(`${ADMIN_MODEL_CONFIG_BASE}/probe-suite/apply`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request),
@@ -422,9 +426,93 @@ export interface DryRunRequest extends ModelConfigProbe {
 }
 
 export function dryRunModelRequest(config: DryRunRequest): Promise<DryRunResult> {
-  return apiFetch<DryRunResult>("/api/admin/model-config/dry-run", {
+  return apiFetch<DryRunResult>(`${ADMIN_MODEL_CONFIG_BASE}/dry-run`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(config),
   })
+}
+
+/**
+ * The user's own model configuration. The routes mirror the administrator's, so
+ * each call reuses the same shape and only swaps the base path.
+ */
+export const userModelConfigApi = {
+  base: USER_MODEL_CONFIG_BASE,
+  // The collection is mounted as a sub-application root, so it only answers at
+  // the trailing-slash path. Without it the request 404s after a redirect.
+  get: (): Promise<RuntimeModelConfigCollection> =>
+    apiFetch<RuntimeModelConfigCollection>(`${USER_MODEL_CONFIG_BASE}/`),
+  createProvider: (provider: UpdateRuntimeProvider): Promise<RuntimeModelConfigCollection> =>
+    apiFetch<RuntimeModelConfigCollection>(`${USER_MODEL_CONFIG_BASE}/providers`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(provider),
+    }),
+  updateProvider: (
+    providerId: string,
+    provider: UpdateRuntimeProvider,
+  ): Promise<RuntimeModelConfigCollection> =>
+    apiFetch<RuntimeModelConfigCollection>(
+      `${USER_MODEL_CONFIG_BASE}/providers/${encodeURIComponent(providerId)}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(provider),
+      },
+    ),
+  deleteProvider: (providerId: string): Promise<RuntimeModelConfigCollection> =>
+    apiFetch<RuntimeModelConfigCollection>(
+      `${USER_MODEL_CONFIG_BASE}/providers/${encodeURIComponent(providerId)}`,
+      { method: "DELETE" },
+    ),
+  // Same trailing-slash rule as `get`: POST to the slashless path is redirected
+  // and arrives as a GET, so the model would never be created.
+  createModel: (model: UpdateRuntimeModelConfig): Promise<RuntimeModelConfigCollection> =>
+    apiFetch<RuntimeModelConfigCollection>(`${USER_MODEL_CONFIG_BASE}/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(model),
+    }),
+  updateModel: (
+    modelId: string,
+    model: UpdateRuntimeModelConfig,
+  ): Promise<RuntimeModelConfigCollection> =>
+    apiFetch<RuntimeModelConfigCollection>(
+      `${USER_MODEL_CONFIG_BASE}/models/${encodeURIComponent(modelId)}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(model),
+      },
+    ),
+  deleteModel: (modelId: string): Promise<RuntimeModelConfigCollection> =>
+    apiFetch<RuntimeModelConfigCollection>(
+      `${USER_MODEL_CONFIG_BASE}/models/${encodeURIComponent(modelId)}`,
+      { method: "DELETE" },
+    ),
+  listCandidates: (config: ModelCandidatesRequest): Promise<ModelCandidatesResult> =>
+    apiFetch<ModelCandidatesResult>(`${USER_MODEL_CONFIG_BASE}/candidates`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(config),
+    }),
+  test: (config: ModelConfigProbe): Promise<ModelConfigTestResult> =>
+    apiFetch<ModelConfigTestResult>(`${USER_MODEL_CONFIG_BASE}/test`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(config),
+    }),
+  runProbeSuite: (config: ModelConfigProbe): Promise<ProbeReport> =>
+    apiFetch<ProbeReport>(`${USER_MODEL_CONFIG_BASE}/probe-suite`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(config),
+    }),
+  applyProbeSuite: (request: ApplyProbeRequest): Promise<RuntimeModelConfigCollection> =>
+    apiFetch<RuntimeModelConfigCollection>(`${USER_MODEL_CONFIG_BASE}/probe-suite/apply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+    }),
 }

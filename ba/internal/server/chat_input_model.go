@@ -8,7 +8,6 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/modelcatalog"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
-	"github.com/blade-hq/blade-agent/ba/internal/host/userprefs"
 	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
 )
@@ -54,9 +53,15 @@ func (h *RuntimeConfigHandler) inputModelValidator(reader *sessions.Reader) func
 			}
 		}
 		model = strings.TrimSpace(model)
-		if strings.HasPrefix(model, userprefs.PersonalModelPrefix) {
-			// Personal credentials belong to the session owner. Anonymous
-			// sessions must not inherit the creator's personal models.
+		// Personal credentials belong to the session owner. Anonymous sessions
+		// must not inherit the creator's personal models. Membership is read from
+		// the owner's saved model configuration rather than a name prefix, so it
+		// follows providers being added or removed.
+		personal, personalErr := h.prefs.UsesPersonalModel(ctx, identity.UserID, model)
+		if personalErr != nil {
+			return personalErr
+		}
+		if personal {
 			if identity.UserID == "" || sessioncap.SessionID(identity.UserID) != "" {
 				return &modelcatalog.SelectionError{Model: model}
 			}

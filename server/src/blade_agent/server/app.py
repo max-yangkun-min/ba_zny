@@ -1095,6 +1095,29 @@ def create_app(
     app.include_router(
         build_router(admin_model_config.router, admin_model_probe.router)
     )
+    # The same handlers serve a user's own providers. Go does not relay these yet;
+    # the web client and the built-in settings plugin call Python directly.
+    from .routes.user_model_config import (
+        USER_MODEL_CONFIG_PREFIX,
+        build_user_app,
+        collection_redirect,
+    )
+
+    app.mount(
+        USER_MODEL_CONFIG_PREFIX,
+        build_user_app(admin_model_config.router, admin_model_probe.router),
+    )
+    # A mount only matches its "/"-suffixed root, and the later
+    # /api/{full_path:path} catch-all would otherwise answer the slashless
+    # collection with 404. Registered before it, 307 keeps method and body, so a
+    # POST that creates a model survives the redirect.
+    for _method in ("GET", "POST"):
+        app.add_api_route(
+            USER_MODEL_CONFIG_PREFIX,
+            collection_redirect,
+            methods=[_method],
+            include_in_schema=False,
+        )
     app.include_router(admin_sandbox_limits.router)
     app.include_router(admin_nav.router)
     app.include_router(admin_web_access.router)

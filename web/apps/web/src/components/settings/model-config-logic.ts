@@ -223,8 +223,14 @@ export function modelFormFromConfig(config: RuntimeModelConfig): ModelFormState 
 
 export function runtimeProvidersFromCollection(
   collection: RuntimeModelConfigCollection,
+  { synthesizeDefault = true }: { synthesizeDefault?: boolean } = {},
 ): RuntimeProviderConfig[] {
   if (collection.providers?.length) return collection.providers
+  // The platform configuration always has a service to show even before it is
+  // saved. A user's own list can be genuinely empty, and fabricating a
+  // "default" provider there produces an entry whose delete call targets an id
+  // that does not exist.
+  if (!synthesizeDefault) return []
   return [
     {
       id: "default",

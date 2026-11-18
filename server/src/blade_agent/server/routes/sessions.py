@@ -872,10 +872,11 @@ def _validate_anonymous_solution(resolved: _ResolvedSessionSolution) -> None:
 
 
 async def _prepare_anonymous_model(engine: Any, model: str | None, auth: AuthenticatedUser) -> None:
-    from ..personal_models import PREFIX
+    if model:
+        from .. import personal_models
 
-    if model and model.startswith(PREFIX):
-        raise HTTPException(422, "匿名会话无法使用个人模型，请选择平台模型")
+        if personal_models.owns_model(auth.user_id, model):
+            raise HTTPException(422, "匿名会话无法使用个人模型，请选择平台模型")
     profile = await asyncio.to_thread(engine.resolve_model_profile, model)
     if profile.model_auth_mode != "current_user":
         return
@@ -2227,13 +2228,15 @@ def get_session_context_stats(
     session = _get_readable_session(engine, session_id, user_id)
     from .. import personal_models
 
-    if session.model and session.model.startswith(personal_models.PREFIX):
+    if session.model and personal_models.owns_model(session.user_id, session.model):
         try:
             context_window = personal_models.get_context_window(session.user_id, session.model)
         except LookupError:
             raise HTTPException(422, personal_models.UNAVAILABLE) from None
+        profile = personal_models.resolve_profile(session.user_id, session.model)
         return engine.get_context_stats(
-            session_id, context_window=context_window, supports_vision=False,
+            session_id, context_window=context_window,
+            supports_vision=profile.supports_vision,
         )
     return engine.get_context_stats(session_id)
 
