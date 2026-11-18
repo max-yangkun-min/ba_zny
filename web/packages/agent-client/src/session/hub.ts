@@ -348,6 +348,7 @@ export class SessionHub {
     const payload = (sessionId: string) => ({
       session_id: sessionId,
       mode: "status",
+      event_format: "log",
       ...this.statusCursor(sessionId).subscription(),
     })
     if (sessionIds.length === 1) {

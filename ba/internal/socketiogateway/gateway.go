@@ -54,6 +54,8 @@ type peer struct {
 	generation      atomic.Value
 	deliveryPending sync.Map
 	runnerWrite     sync.Mutex
+	runnerOutput    map[string]runnerOutput
+	rawWarning      bool
 	session         map[string]any
 	owners          map[string]string
 	lifetime        time.Time

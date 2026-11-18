@@ -116,6 +116,7 @@ class SessionQueryItem(BaseModel):
     updated_at: str
     plan_summary: str | None
     user_id: str | None
+    template_id: None = Field(default=None, deprecated=True)
     solution_id: str | None
     solution_ref: dict[str, Any] | None
     biz_role_id: str | None

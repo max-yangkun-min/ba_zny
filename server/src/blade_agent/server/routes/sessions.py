@@ -171,6 +171,14 @@ class McpSourceRequest(BaseModel):
         return value
 
 
+@functools.lru_cache(maxsize=6)
+def _warn_deprecated_create_parameter(parameter: str) -> None:
+    logging.getLogger(__name__).warning(
+        "Deprecated session create parameter %s; use Solution references and sandbox execution",
+        parameter,
+    )
+
+
 class CreateSessionRequest(BaseModel):
     model_config = {"extra": "forbid"}
     intent: str = ""
@@ -197,6 +205,40 @@ class CreateSessionRequest(BaseModel):
     compaction_preference: Literal["default", "economical"] = "default"
     chat_group_id: str | None = None
     parent_session_id: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_legacy_parameters(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        body = dict(value)
+        if isinstance(body.get("solution_id"), str) and body["solution_id"].strip() == "default":
+            _warn_deprecated_create_parameter("solution_id=default")
+            body["solution_id"] = "general_chat"
+        for name in ("runtime_type", "daemon_id", "agent_runtime_id", "primary_skill_id"):
+            if name not in body:
+                continue
+            legacy = body.pop(name)
+            _warn_deprecated_create_parameter(name)
+            if name == "runtime_type":
+                if legacy not in (None, "sandbox"):
+                    raise ValueError("runtime_type 已废弃；智能体仅支持 sandbox，请通过远程电脑工具访问 Daemon")
+            elif legacy not in (None, ""):
+                raise ValueError(f"{name} 已废弃，无法保持旧执行语义，请改用 Solution 和沙盒工具")
+        if "template_id" in body:
+            template = body.pop("template_id")
+            _warn_deprecated_create_parameter("template_id")
+            if template not in (None, ""):
+                aliases = {"default": "general_chat", "skill_editor": "skill_editor"}
+                if not isinstance(template, str) or template.strip() not in aliases:
+                    raise ValueError("template_id 已废弃且无等价 Solution，请指定 solution_ref")
+                if any(body.get(name) is not None for name in (
+                    "solution_ref", "solution_id", "session_solution_asset_id",
+                    "session_solution_files", "solution_snapshot_session_id",
+                )):
+                    raise ValueError("template_id 不能与其他 Solution 来源同时填写")
+                body["solution_ref"] = {"source": "builtin", "name": aliases[template.strip()]}
+        return body
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:

@@ -299,7 +299,7 @@ class EventSubscription:
     def _subscribe_payload(self, *, resume: bool = False) -> dict[str, Any]:
         payload = {
             "session_id": self.session_id,
-            "event_format": "raw",
+            "event_format": "log",
             "after_sequence": self._last_stream_sequence,
         }
         if resume:

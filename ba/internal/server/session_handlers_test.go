@@ -478,3 +478,39 @@ func TestSessionDetailHistoryBusy(t *testing.T) {
 	}
 	next.Close()
 }
+
+func TestSessionHandlerLegacyTemplatePrefixAndResponse(t *testing.T) {
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`UPDATE sessions SET solution_identity_json='{"solution_id":"general_chat","source_ref":{"name":"general_chat","source":"builtin"}}' WHERE id='owned'`); err != nil {
+		t.Fatal(err)
+	}
+	h := NewSessionHandler(db, sessionHandlerAuth(t, "u1"))
+	for _, tc := range []struct {
+		query         string
+		status, total int
+	}{
+		{"?template_id_prefix=default", 200, 1},
+		{"?template_id_prefix=skill_editor", 200, 0},
+		{"?template_id_prefix=", 200, 1},
+		{"?template_id_prefix=default&solution_id=general_chat", 422, 0},
+	} {
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/sessions"+tc.query, nil))
+		if response.Code != tc.status {
+			t.Fatalf("query=%s status=%d body=%s", tc.query, response.Code, response.Body.String())
+		}
+		if tc.status != 200 {
+			continue
+		}
+		value := decodeSessionHandlerJSON(t, response)
+		if value["total"] != float64(tc.total) {
+			t.Fatalf("query=%s total=%v", tc.query, value["total"])
+		}
+		for _, item := range value["items"].([]any) {
+			payload := item.(map[string]any)
+			if field, exists := payload["template_id"]; !exists || field != nil {
+				t.Fatalf("legacy response=%v", payload)
+			}
+		}
+	}
+}

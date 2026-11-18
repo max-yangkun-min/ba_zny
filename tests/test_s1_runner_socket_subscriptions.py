@@ -13,7 +13,8 @@ from blade_agent.server import socketio_handlers as handlers
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("batch", [False, True])
-async def test_runner_subscribe_authorization_cursor_and_state(monkeypatch, batch):
+@pytest.mark.parametrize("event_format", [None, "log"])
+async def test_runner_subscribe_authorization_cursor_and_state(monkeypatch, batch, event_format):
     sio = BusinessSocketStub(async_mode="asgi")
 
     control = AsyncMock(return_value=True)
@@ -44,6 +45,8 @@ async def test_runner_subscribe_authorization_cursor_and_state(monkeypatch, batc
     sio.get_session = AsyncMock(return_value={})
     handlers.register_handlers(sio)
     item = {"session_id": "session01", "after_log_seq": 41}
+    if event_format:
+        item.update(event_format=event_format, resume=True)
     name = "session:subscribe_batch" if batch else "session:subscribe"
     data = {"sessions": [item]} if batch else item
     await sio.handlers["/"][name]("socket1", data)
@@ -58,6 +61,8 @@ async def test_runner_subscribe_authorization_cursor_and_state(monkeypatch, batc
         "socket1",
         session_id="session01",
         after_log_seq=41,
+        event_format=event_format or "raw",
+        resume=bool(event_format),
         include_context=False,
         mode="full",
         stream_tokens=True,

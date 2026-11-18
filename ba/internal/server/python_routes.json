@@ -34135,6 +34135,11 @@
      "title": "Status",
      "type": "string"
     },
+    "template_id": {
+     "deprecated": true,
+     "title": "Template Id",
+     "type": "null"
+    },
     "updated_at": {
      "title": "Updated At",
      "type": "string"
@@ -34483,6 +34488,11 @@
     "status": {
      "title": "Status",
      "type": "string"
+    },
+    "template_id": {
+     "deprecated": true,
+     "title": "Template Id",
+     "type": "null"
     },
     "updated_at": {
      "title": "Updated At",

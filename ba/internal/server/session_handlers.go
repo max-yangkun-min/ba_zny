@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
@@ -369,6 +370,8 @@ func (h *SessionHandler) authenticate(r *http.Request) (string, int, string, htt
 	return "", status, detail, nil
 }
 
+var warnLegacyTemplatePrefix sync.Once
+
 func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 	userID, status, detail, authHeaders := h.authenticate(r)
 	if status != 0 {
@@ -394,12 +397,24 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	legacyRaw, legacyPresent := queryValue(r, "template_id_prefix")
+	var legacyPrefix *string
+	if legacyPresent {
+		warnLegacyTemplatePrefix.Do(func() { slog.Warn("Deprecated template_id_prefix; use solution_id or solution_registry_id") })
+		if normalized := strings.TrimSpace(legacyRaw); normalized != "" {
+			legacyPrefix = &normalized
+		}
+	}
 	solutionRaw, solutionPresent := queryValue(r, "solution_id")
 	registryRaw, _ := queryValue(r, "solution_registry_id")
 	searchRaw, _ := queryValue(r, "q")
 	chatRaw, chatPresent := queryValue(r, "chat_group_id")
 	solutionID := optionalTrimmedQuery(solutionRaw, solutionPresent)
 	registryID := strings.TrimSpace(registryRaw)
+	if legacyPrefix != nil && (solutionPresent || registryID != "") {
+		writeProblem(w, http.StatusUnprocessableEntity, "template_id_prefix cannot be combined with Solution filters")
+		return
+	}
 	search := strings.TrimSpace(searchRaw)
 	if queryRunes := []rune(search); len(queryRunes) > 200 {
 		search = string(queryRunes[:200])
@@ -416,11 +431,12 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 
 	viewer := userID
 	options := sessions.ListOptions{
-		ViewerUserID: &viewer,
-		ChatGroupID:  chatGroupID,
-		SolutionID:   solutionID,
-		Limit:        limit,
-		Offset:       offset,
+		ViewerUserID:         &viewer,
+		ChatGroupID:          chatGroupID,
+		SolutionID:           solutionID,
+		LegacyTemplatePrefix: legacyPrefix,
+		Limit:                limit,
+		Offset:               offset,
 	}
 	if registryID != "" {
 		identity, err := formalSolutionIdentity(registryID)
@@ -571,6 +587,7 @@ func (h *SessionHandler) sessionPayload(ctx context.Context, session sessions.Se
 		"updated_at":       formatAPITime(session.UpdatedAt),
 		"plan_summary":     stringPtrAny(session.PlanSummary),
 		"user_id":          nil,
+		"template_id":      nil,
 		"solution_id":      solutionID,
 		"solution_ref":     solutionRef,
 		"biz_role_id":      stringPtrAny(session.BizRoleID),

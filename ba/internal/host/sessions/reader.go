@@ -227,6 +227,24 @@ func (r *Reader) sessionFilters(o ListOptions) ([]string, []any) {
 		args = append(args, *o.SolutionID, prefix, prefix)
 		w = append(w, "(solution_id = "+r.bind(len(args)-2)+" OR substr(solution_identity_json,1,length("+r.bind(len(args)-1)+")) = "+r.bind(len(args))+")")
 	}
+	if o.LegacyTemplatePrefix != nil {
+		var alternatives []string
+		for _, alias := range []struct{ template, solution string }{{"default", "general_chat"}, {"skill_editor", "skill_editor"}} {
+			if !strings.HasPrefix(alias.template, *o.LegacyTemplatePrefix) {
+				continue
+			}
+			identity, _ := CanonicalJSONMarshal(map[string]any{
+				"solution_id": alias.solution, "source_ref": map[string]string{"source": "builtin", "name": alias.solution},
+			})
+			args = append(args, string(identity), alias.solution)
+			alternatives = append(alternatives, "(solution_identity_json = "+r.bind(len(args)-1)+" OR ((solution_identity_json IS NULL OR solution_identity_json = '') AND solution_id = "+r.bind(len(args))+"))")
+		}
+		if len(alternatives) == 0 {
+			w = append(w, "1 = 0")
+		} else {
+			w = append(w, "("+strings.Join(alternatives, " OR ")+")")
+		}
+	}
 	if o.SolutionIdentityJSON != nil {
 		add("solution_identity_json = ", *o.SolutionIdentityJSON)
 	}

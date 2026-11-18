@@ -292,3 +292,52 @@ func TestScheduledSessionIsTaskOwnedAndExcludedFromList(t *testing.T) {
 		t.Fatalf("search allowed=%v err=%v", allowed, err)
 	}
 }
+
+func TestLegacyTemplatePrefixFiltersListCountAndSearch(t *testing.T) {
+	db := fixture(t)
+	defer db.Close()
+	_, err := db.Exec(`UPDATE sessions SET user_id='u1', solution_identity_json='{"solution_id":"skill_editor","source_ref":{"name":"skill_editor","source":"builtin"}}' WHERE id='s2'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := NewReader(db, SQLite)
+	viewer := "u1"
+	for _, tc := range []struct{ prefix, want string }{{"default", "s1"}, {"skill_", "s2"}, {"skill%", ""}, {"ship_attack", ""}} {
+		t.Run(tc.prefix, func(t *testing.T) {
+			opts := ListOptions{ViewerUserID: &viewer, LegacyTemplatePrefix: &tc.prefix, Limit: 1}
+			rows, err := reader.List(context.Background(), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			count, err := reader.Count(context.Background(), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			search, err := reader.SearchList(context.Background(), t.TempDir(), "o", opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantCount := 0
+			if tc.want != "" {
+				wantCount = 1
+			}
+			if count != wantCount || len(rows) != wantCount || search.Total != wantCount || len(search.Hits) != wantCount {
+				t.Fatalf("rows=%v count=%d search=%+v", rows, count, search)
+			}
+			if wantCount == 1 && rows[0].ID != tc.want {
+				t.Fatalf("id=%s want=%s", rows[0].ID, tc.want)
+			}
+			opts.Offset = 1
+			page, err := reader.List(context.Background(), opts)
+			if err != nil || len(page) != 0 {
+				t.Fatalf("offset page=%v err=%v", page, err)
+			}
+		})
+	}
+	other := "u2"
+	prefix := "default"
+	count, err := reader.Count(context.Background(), ListOptions{ViewerUserID: &other, LegacyTemplatePrefix: &prefix})
+	if err != nil || count != 0 {
+		t.Fatalf("other viewer count=%d err=%v", count, err)
+	}
+}

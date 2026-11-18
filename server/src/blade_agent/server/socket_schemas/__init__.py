@@ -178,7 +178,7 @@ class ChatModel(BaseModel):
 class SessionSubscribe(BaseModel):
     session_id: str = Field(min_length=1)
     mode: Literal["full", "status"] = "full"
-    event_format: Literal["raw"] = "raw"
+    event_format: Literal["raw", "log"] = "raw"
     after_sequence: int = Field(default=0, ge=0)
     after_log_seq: int | None = Field(default=None, ge=0)
     resume: bool = False

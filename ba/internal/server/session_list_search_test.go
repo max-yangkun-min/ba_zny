@@ -32,6 +32,10 @@ func TestSessionListSearchPythonResponseFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range cases {
+		// The historical fixture predates the restored nullable SDK field.
+		for _, item := range c.Expected["items"].([]any) {
+			item.(map[string]any)["template_id"] = nil
+		}
 		t.Run(c.Name, func(t *testing.T) {
 			db := sessionHandlerDB(t)
 			if _, err := db.Exec("DELETE FROM sessions"); err != nil {

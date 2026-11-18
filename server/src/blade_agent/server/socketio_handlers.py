@@ -488,6 +488,8 @@ def register_handlers(sio: BusinessSocket) -> None:
             sid,
             session_id=session_id,
             after_log_seq=item.after_log_seq or 0,
+            event_format=item.event_format,
+            resume=item.resume,
             include_context=access_level == "owner",
             mode=item.mode,
             stream_tokens=item.internal_stream_tokens,

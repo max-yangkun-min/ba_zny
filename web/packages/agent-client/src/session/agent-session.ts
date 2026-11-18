@@ -619,7 +619,7 @@ export class AgentSession {
       "session:subscribe",
       {
         session_id: this.sessionId,
-        event_format: "raw",
+        event_format: "log",
         ...(this.joinedStreamTokens === null ? {} : { internal_stream_tokens: this.joinedStreamTokens }),
       },
       5_000,
@@ -2202,7 +2202,7 @@ export class AgentSession {
         "session:subscribe",
         {
           session_id: this.sessionId,
-          event_format: "raw",
+          event_format: "log",
           resume: true,
           ...this.logCursor.subscription(),
           ...(streamTokens === null ? {} : { internal_stream_tokens: streamTokens }),

@@ -227,7 +227,7 @@ describe("状态订阅与 Hub 级事件", () => {
 
     expect(socket.emitted).toContainEqual({
       event: "session:subscribe",
-      data: { session_id: "bg-1", mode: "status" },
+      data: { session_id: "bg-1", mode: "status", event_format: "log" },
     })
     socket.fire("chat:end", { session_id: "bg-1", status: "completed", chat_run_id: "run-1" })
     expect(ended).toHaveBeenCalledWith({
@@ -245,7 +245,7 @@ describe("状态订阅与 Hub 级事件", () => {
     socket.fire("disconnect")
     socket.emitted = []
     socket.connect()
-    expect(socket.emitted).toContainEqual({ event: "session:subscribe", data: { session_id: "bg-2", mode: "status" } })
+    expect(socket.emitted).toContainEqual({ event: "session:subscribe", data: { session_id: "bg-2", mode: "status", event_format: "log" } })
   })
 
   it("完整订阅的会话释放后，若仍有状态订阅则补回状态房间", async () => {
@@ -259,7 +259,7 @@ describe("状态订阅与 Hub 级事件", () => {
     const tail = socket.emitted.slice(-2)
     expect(tail).toEqual([
       { event: "session:unsubscribe", data: { session_id: "both-1" } },
-      { event: "session:subscribe", data: { session_id: "both-1", mode: "status" } },
+      { event: "session:subscribe", data: { session_id: "both-1", mode: "status", event_format: "log" } },
     ])
   })
 
@@ -269,12 +269,12 @@ describe("状态订阅与 Hub 级事件", () => {
     const first = await hub.connect("again-1")
     hub.watchStatus("again-1")
     first.dispose()
-    expect(socket.emitted.at(-1)).toEqual({ event: "session:subscribe", data: { session_id: "again-1", mode: "status" } })
+    expect(socket.emitted.at(-1)).toEqual({ event: "session:subscribe", data: { session_id: "again-1", mode: "status", event_format: "log" } })
 
     await hub.connect("again-1")
     const full = socket.subscribes("again-1").filter((entry) => (entry.data as { mode?: string }).mode === undefined)
     expect(full).toHaveLength(2)
-    expect(full.every((entry) => (entry.data as { event_format?: string }).event_format === "raw")).toBe(true)
+    expect(full.every((entry) => (entry.data as { event_format?: string }).event_format === "log")).toBe(true)
   })
 
   it("session:updated 与运行开始 / 出错都以 Hub 级事件送出，并照常路由给会话实例", async () => {
@@ -563,8 +563,8 @@ describe("runner log subscriptions (production Python events have no cursor)", (
     socket.fire("connect")
     const batch = socket.emitted.filter((entry) => entry.event === "session:subscribe_batch").at(-1)
     expect(batch?.data).toEqual({ sessions: [
-      { session_id: "log-a", mode: "status", after_log_seq: 12 },
-      { session_id: "log-b", mode: "status", after_log_seq: 30 },
+      { session_id: "log-a", mode: "status", event_format: "log", after_log_seq: 12 },
+      { session_id: "log-b", mode: "status", event_format: "log", after_log_seq: 30 },
     ] })
   })
 })

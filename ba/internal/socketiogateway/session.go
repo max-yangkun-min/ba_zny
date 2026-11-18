@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/redis/go-redis/v9"
 	"github.com/zishang520/socket.io/servers/socket/v3"
+	"log"
 	"strings"
 	"time"
 
@@ -28,6 +29,7 @@ func (g *Gateway) ConfigureSession(options runnerstream.Factory, access runnerst
 		}
 	})
 }
+
 // The public edge closes the whole WebSocket with 1009 (message too big) when
 // one frame crosses its message limit; a long session replay used to be a
 // single turn:events frame. Split at event boundaries with room for the
@@ -80,23 +82,40 @@ func (g *Gateway) sendRunner(ctx context.Context, sid, id string, events []map[s
 		case <-tick.C:
 		}
 	}
-	frames := splitRunnerEvents(events)
-	for index, frame := range frames {
-		payload := map[string]any{"session_id": id, "events": frame, "replayed": replayed, "server_time": time.Now().UTC().Format(time.RFC3339Nano)}
-		final := index == len(frames)-1
-		if delivered == nil || !final {
-			if err := p.emit("turn:events", payload); err != nil {
+	output := p.runnerOutput[id]
+	if output.format != "log" && !p.rawWarning {
+		p.rawWarning = true
+		log.Printf("deprecated_socket_api event_format=raw replacement=log")
+	}
+	packets := runnerPackets(id, events, replayed, output)
+	if len(packets) == 0 {
+		return nil
+	}
+	ackIndex := len(packets) - 1
+	if output.format != "log" {
+		ackIndex = -1
+		for index, packet := range packets {
+			if packet.event == "turn:events" {
+				ackIndex = index
+			}
+		}
+	}
+	for index, packet := range packets {
+		payload := packet.data
+		payload["server_time"] = time.Now().UTC().Format(time.RFC3339Nano)
+		if delivered == nil || index != ackIndex {
+			if err := p.emit(packet.event, payload); err != nil {
 				return err
 			}
 			continue
 		}
 		if _, pending := p.deliveryPending.LoadOrStore(id, struct{}{}); pending {
-			if err := p.emit("turn:events", payload); err != nil {
+			if err := p.emit(packet.event, payload); err != nil {
 				return err
 			}
 			continue
 		}
-		err := p.emitAck(30*time.Second, "turn:events", payload, socket.Ack(func(values []any, err error) {
+		err := p.emitAck(30*time.Second, packet.event, payload, socket.Ack(func(values []any, err error) {
 			p.deliveryPending.Delete(id)
 			if err != nil {
 				return

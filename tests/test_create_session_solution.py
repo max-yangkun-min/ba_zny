@@ -528,3 +528,48 @@ def test_new_session_awaits_host_default_activation(monkeypatch, group_id):
     assert response.status_code == 200
     activate.assert_awaited_once()
     assert activate.call_args.args == (engine.resources, engine._workspace / ".sessions.db", "session-1", "user-1")
+
+
+def test_beta4_sandbox_and_default_template_use_existing_solution(monkeypatch) -> None:
+    engine = _FakeEngine()
+    with _client(engine, monkeypatch) as client:
+        response = client.post("/api/sessions", json={
+            "intent": "legacy", "runtime_type": "sandbox", "template_id": "default",
+            "daemon_id": None, "agent_runtime_id": None, "primary_skill_id": None,
+        })
+    assert response.status_code == 200
+    assert engine.create_kwargs[0]["solution_input"].solution_ref == BuiltinSolutionRef("general_chat")
+
+
+@pytest.mark.parametrize("payload", [
+    {"runtime_type": "native"}, {"runtime_type": "daemon"},
+    {"daemon_id": "remote"}, {"agent_runtime_id": "remote"},
+    {"primary_skill_id": "old-skill"}, {"template_id": "ship_attack"},
+    {"template_id": "default", "solution_ref": {"source": "builtin", "name": "general_chat"}},
+    {"runtime_typo": "sandbox"},
+])
+def test_beta4_unsafe_or_ambiguous_fields_fail_before_creation(monkeypatch, payload) -> None:
+    engine = _FakeEngine()
+    with _client(engine, monkeypatch) as client:
+        response = client.post("/api/sessions", json=payload)
+    assert response.status_code == 422
+    assert engine.calls == []
+
+
+def test_beta4_create_parameter_warning_is_once_per_field(caplog) -> None:
+    sessions._warn_deprecated_create_parameter.cache_clear()
+    with caplog.at_level("WARNING"):
+        for _ in range(3):
+            sessions.CreateSessionRequest.model_validate({"runtime_type": "sandbox"})
+    assert sum("Deprecated session create parameter runtime_type" in record.message for record in caplog.records) == 1
+    sessions._warn_deprecated_create_parameter.cache_clear()
+
+
+def test_beta4_skill_editor_template_resolves_builtin_identity() -> None:
+    body = sessions.CreateSessionRequest.model_validate({"template_id": "skill_editor"})
+    assert sessions._create_request_solution_ref(body, builtin_names={"skill_editor"}) == BuiltinSolutionRef("skill_editor")
+
+
+def test_beta4_default_solution_alias_resolves_builtin_identity() -> None:
+    body = sessions.CreateSessionRequest.model_validate({"solution_id": "default"})
+    assert sessions._create_request_solution_ref(body, builtin_names={"general_chat"}) == BuiltinSolutionRef("general_chat")

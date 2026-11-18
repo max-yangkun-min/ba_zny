@@ -46,6 +46,7 @@ type IndexMigration struct {
 }
 
 type ListOptions struct {
+	LegacyTemplatePrefix            *string
 	UserID, ChatGroupID, SolutionID *string
 	// SolutionIdentityJSON is an exact source-backed identity filter used by
 	// the ``solution_registry_id`` API parameter.  It is deliberately kept

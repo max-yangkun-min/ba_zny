@@ -123,7 +123,7 @@ async def test_reconnect_uses_durable_cursor_and_flattens_all_events_once():
     fake.raw("s1", delta, delta)
     await client._socket._restore_subscriptions()
     assert fake.emits[-1] == ("session:subscribe", {
-        "session_id": "s1", "event_format": "raw", "after_sequence": 0, "after_log_seq": 10, "resume": True,
+        "session_id": "s1", "event_format": "log", "after_sequence": 0, "after_log_seq": 10, "resume": True,
     })
     fake.raw("s1", record(9, "message", {"type": "duplicate", "payload": {}}), delta, replayed=True)
     fake.end("s1", 12, "run-1", result={"result": "done"})
@@ -516,7 +516,7 @@ async def test_shared_session_reconnect_uses_oldest_observer_cursor():
     before = len(fake.emits)
     await client._socket._restore_subscriptions()
     assert fake.emits[before:] == [("session:subscribe", {
-        "session_id": "s1", "event_format": "raw", "after_sequence": 0, "after_log_seq": 5, "resume": True,
+        "session_id": "s1", "event_format": "log", "after_sequence": 0, "after_log_seq": 5, "resume": True,
     })]
     await first.close()
     assert not any(name == "session:unsubscribe" for name, _ in fake.emits)

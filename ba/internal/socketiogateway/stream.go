@@ -28,6 +28,8 @@ type record struct {
 	Worker      string    `json:"worker"`
 	SessionID   string    `json:"session_id"`
 	After       uint64    `json:"after_log_seq"`
+	Format      string    `json:"event_format"`
+	Resume      bool      `json:"resume"`
 	Context     bool      `json:"include_context"`
 	Mode        string    `json:"mode"`
 	Tokens      bool      `json:"stream_tokens"`
@@ -238,6 +240,12 @@ func (g *Gateway) control(r record) {
 		if p == nil || g.runner == nil {
 			ok = false
 		} else {
+			p.runnerWrite.Lock()
+			if p.runnerOutput == nil {
+				p.runnerOutput = map[string]runnerOutput{}
+			}
+			p.runnerOutput[r.SessionID] = runnerOutput{format: r.Format, resume: r.Resume}
+			p.runnerWrite.Unlock()
 			ctx, cancel := context.WithTimeout(g.ctx, 4*time.Second)
 			wait, err := g.runner.BeginSubscribe(ctx, r.SID, p.user, r.SessionID, runnerstream.Scope{Context: r.Context, Status: r.Mode == "status", Tokens: r.Tokens}, r.After)
 			if err == nil {
@@ -256,6 +264,11 @@ func (g *Gateway) control(r record) {
 	case "runner_unsubscribe":
 		if g.runner != nil {
 			g.runner.Unsubscribe(r.SID, r.SessionID)
+		}
+		if p != nil {
+			p.runnerWrite.Lock()
+			delete(p.runnerOutput, r.SessionID)
+			p.runnerWrite.Unlock()
 		}
 		data = true
 	case "participants":

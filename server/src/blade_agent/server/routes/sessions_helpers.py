@@ -124,6 +124,7 @@ def _session_to_dict(
         "updated_at": session.updated_at,
         "plan_summary": session.plan_summary,
         "user_id": session.user_id if is_owner else None,
+        "template_id": None,
         "solution_id": getattr(session, "solution_id", None),
         "solution_ref": (
             solution_ref_to_dict(session.solution_ref)
