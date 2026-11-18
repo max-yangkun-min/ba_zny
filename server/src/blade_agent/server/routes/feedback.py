@@ -16,7 +16,16 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    UploadFile,
+)
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -61,7 +70,9 @@ def _gather_images(files: list[UploadFile]) -> list[tuple[str, str, Any]]:
     return images
 
 
-def _thread_view(store: FeedbackStore, thread: Any, *, include_messages: bool) -> dict[str, Any]:
+def _thread_view(
+    store: FeedbackStore, thread: Any, *, include_messages: bool
+) -> dict[str, Any]:
     view = thread.view()
     if include_messages:
         view["messages"] = [item.view() for item in store.list_messages(thread.id)]
@@ -143,6 +154,9 @@ def read_my_feedback(
 async def create_feedback(
     background: BackgroundTasks,
     body: str = Form(default=""),
+    # 出问题的页面地址，选填。写成 Form 而不是 JSON：一次提交就是"文字 + 图片 + 地址"，
+    # 不该为了让一个可选字段进来而拆成两种请求体。
+    page_url: str = Form(default=""),
     files: list[UploadFile] = File(default=[]),
     auth: AuthenticatedUser = Depends(deps.get_current_auth),
 ) -> FeedbackCreateResult:
@@ -155,6 +169,7 @@ async def create_feedback(
             user_name=name,
             body=body,
             images=_gather_images(files),
+            page_url=page_url,
         )
     except FeedbackError as error:
         raise _guard(error) from error
@@ -181,7 +196,9 @@ async def reply_my_feedback(
 ) -> dict[str, Any]:
     store = _store()
     try:
-        thread = await asyncio.to_thread(store.get_thread_for_user, thread_id, auth.user_id)
+        thread = await asyncio.to_thread(
+            store.get_thread_for_user, thread_id, auth.user_id
+        )
         message = await asyncio.to_thread(
             store.append_message,
             thread.id,
@@ -372,10 +389,15 @@ def set_feedback_status(
 
 
 @admin_router.get("/webhooks/all")
-def list_webhooks(auth: AuthenticatedUser = Depends(_require_admin)) -> FeedbackWebhookList:
+def list_webhooks(
+    auth: AuthenticatedUser = Depends(_require_admin),
+) -> FeedbackWebhookList:
     del auth
     return FeedbackWebhookList(
-        items=[FeedbackWebhookView.model_validate(item.view()) for item in _store().list_webhooks()]
+        items=[
+            FeedbackWebhookView.model_validate(item.view())
+            for item in _store().list_webhooks()
+        ]
     )
 
 

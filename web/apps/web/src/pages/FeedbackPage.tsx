@@ -1,5 +1,6 @@
 import { getAuthedUrl, apiFetch } from "@/agent/api/client"
 import { Button } from "@blade-hq/ui/components/button"
+import { Input } from "@blade-hq/ui/components/input"
 import { Textarea } from "@blade-hq/ui/components/textarea"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowLeft, ImagePlus, Link2, Loader2, MessageSquarePlus, Send, X } from "lucide-react"
@@ -47,6 +48,8 @@ export interface FeedbackThread {
   created_at: string
   last_message_at: string
   updated_at: string
+  /** 出问题的页面地址，选填；没填时是空串。 */
+  page_url: string
 }
 
 export interface FeedbackThreadDetail extends FeedbackThread {
@@ -154,6 +157,16 @@ function FeedbackPager({
   )
 }
 
+/** 只把 http(s) 当可点链接：后端也做同样校验，这里避免把 javascript: 渲染成链接。 */
+function isHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+  } catch {
+    return false
+  }
+}
+
 function formatTime(value: string) {
   return new Intl.DateTimeFormat("zh-CN", {
     month: "numeric",
@@ -205,17 +218,19 @@ export function adminFeedbackAttachmentUrl(threadId: string, attachmentId: strin
 }
 
 /** 表单提交统一走 FormData：一条反馈就是"文字 + 若干图片"，不需要额外协议。 */
-function feedbackForm(body: string, files: File[]) {
+function feedbackForm(body: string, files: File[], pageUrl = "") {
   const form = new FormData()
   form.append("body", body)
+  // 选填：空串也发过去，服务端按"没填"处理，省得两边对空值的含义有分歧。
+  form.append("page_url", pageUrl)
   for (const file of files) form.append("files", file, file.name)
   return form
 }
 
-export async function createFeedback(body: string, files: File[]) {
+export async function createFeedback(body: string, files: File[], pageUrl = "") {
   return apiFetch<{ thread_id: string; message_id: string }>("/api/feedback", {
     method: "POST",
-    body: feedbackForm(body, files),
+    body: feedbackForm(body, files, pageUrl),
   })
 }
 
@@ -567,18 +582,21 @@ function NewFeedbackForm({
 }) {
   const [body, setBody] = useState("")
   const [files, setFiles] = useState<File[]>([])
+  const [pageUrl, setPageUrl] = useState("")
   const create = useMutation({
-    mutationFn: () => createFeedback(body.trim(), files),
+    mutationFn: () => createFeedback(body.trim(), files, pageUrl.trim()),
     onSuccess: (result) => onCreated(result.thread_id),
   })
   const canSubmit = (body.trim().length > 0 || files.length > 0) && !create.isPending
+  // 先在前端挡一次明显写错的地址，省得填完一大段内容才被服务端退回。
+  const pageUrlInvalid = pageUrl.trim().length > 0 && !isHttpUrl(pageUrl.trim())
 
   return (
     <form
       className="flex flex-col gap-2 rounded-lg border border-border bg-card p-4"
       onSubmit={(event) => {
         event.preventDefault()
-        if (canSubmit) create.mutate()
+        if (canSubmit && !pageUrlInvalid) create.mutate()
       }}
     >
       <label className="text-sm font-medium" htmlFor="feedback-body">
@@ -594,6 +612,23 @@ function NewFeedbackForm({
         placeholder="说清楚你操作了什么、看到了什么，最好附一张截图。"
         onChange={(event) => setBody(event.target.value)}
       />
+      <label className="text-sm font-medium" htmlFor="feedback-page-url">
+        出问题的页面 <span className="font-normal text-muted-foreground">（选填）</span>
+      </label>
+      <Input
+        id="feedback-page-url"
+        value={pageUrl}
+        disabled={create.isPending}
+        maxLength={2048}
+        placeholder="把出问题那个页面的地址粘贴进来，方便我们复现"
+        aria-invalid={pageUrlInvalid}
+        onChange={(event) => setPageUrl(event.target.value)}
+      />
+      {pageUrlInvalid ? (
+        <p className="text-xs text-[hsl(var(--destructive))]" role="alert">
+          页面地址需要以 http:// 或 https:// 开头
+        </p>
+      ) : null}
       <ImagePicker files={files} onChange={setFiles} disabled={create.isPending} />
       {create.error ? (
         <p className="text-sm text-[hsl(var(--destructive))]" role="alert">
@@ -604,7 +639,12 @@ function NewFeedbackForm({
         <Button type="button" variant="ghost" disabled={create.isPending} onClick={onCancel}>
           取消
         </Button>
-        <Button type="submit" size="sm" className="gap-1.5" disabled={!canSubmit}>
+        <Button
+          type="submit"
+          size="sm"
+          className="gap-1.5"
+          disabled={!canSubmit || pageUrlInvalid}
+        >
           {create.isPending ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
           提交反馈
         </Button>
@@ -757,6 +797,25 @@ export function FeedbackThreadView({
           </span>
         ) : null}
       </header>
+
+      {detail.data?.page_url ? (
+        <p className="flex shrink-0 items-center gap-1.5 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+          <Link2 size={13} aria-hidden="true" className="shrink-0" />
+          问题页面：
+          {isHttpUrl(detail.data.page_url) ? (
+            <a
+              href={detail.data.page_url}
+              target="_blank"
+              rel="noreferrer"
+              className="min-w-0 truncate underline underline-offset-2 hover:text-foreground"
+            >
+              {detail.data.page_url}
+            </a>
+          ) : (
+            <span className="min-w-0 truncate">{detail.data.page_url}</span>
+          )}
+        </p>
+      ) : null}
 
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
         {detail.isPending ? (

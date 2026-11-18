@@ -117,6 +117,9 @@ def build_payload(
         f"来自：{speaker}（{ROLE_LABELS.get(message.author_role, message.author_role)}）",
         f"反馈编号：{thread.id}",
     ]
+    if thread.page_url:
+        # 用户填的问题页面：管理员收到通知就能直接去那个页面复现，不用先问用户。
+        content_lines.append(f"问题页面：{thread.page_url}")
     if message.body:
         content_lines.append("")
         content_lines.append(message.body)

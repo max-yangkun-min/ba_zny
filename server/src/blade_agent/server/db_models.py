@@ -80,7 +80,9 @@ class SessionComputerRow(Base):
 class OAuthAccount(Base):
     __tablename__ = "oauth_accounts"
     __table_args__ = (
-        sa.UniqueConstraint("provider", "provider_user_id", name="uq_oauth_provider_sub"),
+        sa.UniqueConstraint(
+            "provider", "provider_user_id", name="uq_oauth_provider_sub"
+        ),
         sa.Index("idx_oauth_accounts_user_id", "user_id"),
         sa.Index("idx_oauth_accounts_union_id", "union_id"),
     )
@@ -215,7 +217,9 @@ class ProdSolutionRow(Base):
     name = sa.Column(sa.Text, nullable=False)
     description = sa.Column(sa.Text, nullable=True)
     status = sa.Column(sa.Text, nullable=False, server_default="draft")
-    current_dag_version = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
+    current_dag_version = sa.Column(
+        sa.Integer, nullable=False, server_default=sa.text("0")
+    )
     current_architecture_version = sa.Column(
         sa.Integer, nullable=False, server_default=sa.text("0")
     )
@@ -227,14 +231,20 @@ class ProdSolutionRow(Base):
     flow_session_id = sa.Column(sa.Text, nullable=True)
     flow_ai_assist = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
     architecture_session_id = sa.Column(sa.Text, nullable=True)
-    architecture_ai_assist = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
+    architecture_ai_assist = sa.Column(
+        sa.Boolean, nullable=False, server_default=sa.false()
+    )
 
 
 class ProdSolutionDag(Base):
     __tablename__ = "prod_solution_dag"
     __table_args__ = (
-        sa.UniqueConstraint("prod_solution_id", "version", name="uq_prod_solution_dag_version"),
-        sa.Index("idx_prod_solution_dag_solution_version", "prod_solution_id", "version"),
+        sa.UniqueConstraint(
+            "prod_solution_id", "version", name="uq_prod_solution_dag_version"
+        ),
+        sa.Index(
+            "idx_prod_solution_dag_solution_version", "prod_solution_id", "version"
+        ),
     )
 
     id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
@@ -258,7 +268,9 @@ class ProdSolutionArchitecture(Base):
             "prod_solution_id", "version", name="uq_prod_solution_architecture_version"
         ),
         sa.Index(
-            "idx_prod_solution_architecture_solution_version", "prod_solution_id", "version"
+            "idx_prod_solution_architecture_solution_version",
+            "prod_solution_id",
+            "version",
         ),
     )
 
@@ -345,7 +357,9 @@ class QueuedChatMessageRow(Base):
         sa.UniqueConstraint(
             "session_id", "client_request_id", name="uq_queued_chat_messages_request"
         ),
-        sa.Index("idx_queued_chat_messages_session", "session_id", "status", "position"),
+        sa.Index(
+            "idx_queued_chat_messages_session", "session_id", "status", "position"
+        ),
         sa.Index("queued_chat_messages_execution", "session_id", "execution_id"),
         sa.Index("queued_chat_messages_target_run", "session_id", "target_run_id"),
     )
@@ -388,9 +402,7 @@ class AdminTrendDailyUser(Base):
     """某天发起过 LLM 调用的用户集合——周/月的活跃用户是并集去重，日计数不可相加。"""
 
     __tablename__ = "admin_trend_daily_user"
-    __table_args__ = (
-        sa.Index("idx_admin_trend_daily_user_user", "user_id"),
-    )
+    __table_args__ = (sa.Index("idx_admin_trend_daily_user_user", "user_id"),)
 
     day = sa.Column(sa.Text, primary_key=True)
     user_id = sa.Column(sa.Text, primary_key=True)
@@ -452,7 +464,9 @@ class ScheduledTaskRow(Base):
     user_id = sa.Column(sa.Text, nullable=False)
     title = sa.Column(sa.Text, nullable=False)
     prompt = sa.Column(sa.Text, nullable=False)
-    script = sa.Column(sa.Text, nullable=True)  # NULL wakes the agent directly, without a script check.
+    script = sa.Column(
+        sa.Text, nullable=True
+    )  # NULL wakes the agent directly, without a script check.
     description = sa.Column(sa.Text, nullable=False, server_default="")
     workdir = sa.Column(sa.Text, nullable=False, server_default="/root")
     binding_json = sa.Column(sa.Text, nullable=True)
@@ -564,19 +578,29 @@ class FeedbackThreadRow(Base):
     user_name: Mapped[str] = mapped_column(sa.Text, nullable=False, server_default="")
     title: Mapped[str] = mapped_column(sa.Text, nullable=False)
     status: Mapped[str] = mapped_column(sa.Text, nullable=False, server_default="open")
-    message_count: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"))
-    unread_for_user: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"))
-    unread_for_admin: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"))
+    message_count: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0")
+    )
+    unread_for_user: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0")
+    )
+    unread_for_admin: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0")
+    )
     created_at: Mapped[str] = mapped_column(sa.Text, nullable=False)
     last_message_at: Mapped[str] = mapped_column(sa.Text, nullable=False)
     updated_at: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    # 用户填的问题页面地址（选填）。空串和 NULL 都表示没填。
+    page_url: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
 
 
 class FeedbackMessageRow(Base):
     """反馈线程里的一条消息。``author_role`` 只有 user / admin 两种取值。"""
 
     __tablename__ = "feedback_message"
-    __table_args__ = (sa.Index("idx_feedback_message_thread", "thread_id", "created_at"),)
+    __table_args__ = (
+        sa.Index("idx_feedback_message_thread", "thread_id", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(sa.Text, primary_key=True)
     thread_id: Mapped[str] = mapped_column(
@@ -627,7 +651,9 @@ class FeedbackWebhookRow(Base):
     id: Mapped[str] = mapped_column(sa.Text, primary_key=True)
     label: Mapped[str] = mapped_column(sa.Text, nullable=False, server_default="")
     url: Mapped[str] = mapped_column(sa.Text, nullable=False)
-    enabled: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, server_default=sa.true())
+    enabled: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, server_default=sa.true()
+    )
     created_at: Mapped[str] = mapped_column(sa.Text, nullable=False)
     updated_at: Mapped[str] = mapped_column(sa.Text, nullable=False)
     last_sent_at: Mapped[str | None] = mapped_column(sa.Text, nullable=True)

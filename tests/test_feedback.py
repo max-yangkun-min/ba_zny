@@ -454,6 +454,96 @@ def test_pages_do_not_repeat_threads_with_equal_timestamps(
     assert len(set(seen)) == 6
 
 
+def test_page_url_is_optional_and_round_trips(client: TestClient) -> None:
+    """问题页面是选填项：不填照常提交，填了就跟着线程一起返回。"""
+    without = _create(client, "alice", "没填页面的问题").json()["thread_id"]
+    assert (
+        client.get(f"/api/feedback/{without}", headers=_auth("alice")).json()[
+            "page_url"
+        ]
+        == ""
+    )
+
+    created = client.post(
+        "/api/feedback",
+        data={
+            "body": "在发布页点保存报错",
+            "page_url": "https://blade.example.com/apps/42/edit",
+        },
+        headers=_auth("alice"),
+    )
+    thread_id = created.json()["thread_id"]
+
+    detail = client.get(f"/api/feedback/{thread_id}", headers=_auth("alice")).json()
+    assert detail["page_url"] == "https://blade.example.com/apps/42/edit"
+    # 管理员侧看到的是同一个值
+    assert (
+        client.get(f"/api/admin/feedback/{thread_id}", headers=_admin()).json()[
+            "page_url"
+        ]
+        == "https://blade.example.com/apps/42/edit"
+    )
+
+
+@pytest.mark.parametrize(
+    "page_url",
+    [
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "blade.example.com/apps",
+        "https://",
+        "https://example.com/a b",
+        "http://[",
+        "https://example.com:bad",
+        "https://example.com:99999",
+        "https://@",
+        "https://user@",
+        "https://:80",
+        "https://%zz",
+    ],
+)
+def test_page_url_rejects_non_http_values(client: TestClient, page_url: str) -> None:
+    """这个值会变成可点链接和推送正文，伪协议必须在入库前挡掉。"""
+    response = client.post(
+        "/api/feedback",
+        data={"body": "问题", "page_url": page_url},
+        headers=_auth("alice"),
+    )
+
+    assert response.status_code == 400
+
+
+def test_page_url_accepts_unicode_host(client: TestClient) -> None:
+    """浏览器接受中文域名，校验不能把它当成非法地址。"""
+    response = client.post(
+        "/api/feedback",
+        data={"body": "问题", "page_url": "https://例え.jp/a"},
+        headers=_auth("alice"),
+    )
+
+    assert response.status_code == 200
+    detail = client.get(
+        f"/api/feedback/{response.json()['thread_id']}", headers=_auth("alice")
+    ).json()
+    assert detail["page_url"] == "https://例え.jp/a"
+
+
+def test_webhook_content_carries_the_page_url() -> None:
+    from dataclasses import replace
+
+    thread = replace(
+        _thread_fixture(), page_url="https://blade.example.com/apps/42/edit"
+    )
+
+    content = str(
+        feedback_webhook.build_payload(
+            thread, _message_fixture(), event_type="feedback.created"
+        )["content"]
+    )
+
+    assert "问题页面：https://blade.example.com/apps/42/edit" in content
+
+
 def test_closed_thread_stops_taking_replies(client: TestClient) -> None:
     thread_id = _create(client, "alice", "已经解决").json()["thread_id"]
     client.post(

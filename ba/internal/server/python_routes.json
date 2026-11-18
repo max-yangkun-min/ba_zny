@@ -27759,6 +27759,11 @@
      },
      "title": "Files",
      "type": "array"
+    },
+    "page_url": {
+     "default": "",
+     "title": "Page Url",
+     "type": "string"
     }
    },
    "title": "Body_create_feedback_api_feedback_post",

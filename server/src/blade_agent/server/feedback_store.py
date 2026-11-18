@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO, TypedDict
+from urllib.parse import SplitResult, urlsplit
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -33,6 +34,7 @@ from .db_models import (
 
 MAX_BODY_CHARS = 8_000
 MAX_TITLE_CHARS = 120
+MAX_PAGE_URL_CHARS = 2_048
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_IMAGES_PER_MESSAGE = 5
 ALLOWED_IMAGE_MIMES = {
@@ -120,6 +122,8 @@ class FeedbackThread:
     created_at: str
     last_message_at: str
     updated_at: str
+    #: 问题页面的地址（选填）。没填时是空串，前端据此决定要不要显示这一行。
+    page_url: str = ""
 
     def view(self) -> dict[str, object]:
         return asdict(self)
@@ -157,6 +161,62 @@ def validate_body(text: str) -> str:
     return body
 
 
+_HEX_DIGITS = set("0123456789abcdefABCDEF")
+
+
+def _has_valid_percent_encoding(text: str) -> bool:
+    """文本里的每个 ``%`` 后面都跟着两位十六进制（浏览器对域名就是这么判的）。"""
+    index = 0
+    while True:
+        index = text.find("%", index)
+        if index < 0:
+            return True
+        chunk = text[index + 1 : index + 3]
+        if len(chunk) < 2 or any(ch not in _HEX_DIGITS for ch in chunk):
+            return False
+        index += 3
+
+
+def _host_is_usable(parsed: SplitResult) -> bool:
+    """地址里是否有一个浏览器认得出来的域名。
+
+    ``https://@``、``https://:80`` 这类地址 ``netloc`` 非空但 ``hostname`` 为空；
+    ``https://%zz`` 的域名百分号编码不合法。浏览器 ``new URL()`` 对这几种都直接
+    抛错，前端只能把它们渲染成不可点文本，所以在服务端提前挡掉。
+    """
+    host = parsed.hostname
+    return bool(host) and _has_valid_percent_encoding(host)
+
+
+def validate_page_url(raw: str) -> str:
+    """问题页面地址（选填）。
+
+    只收 http/https：这个值会变成反馈详情里的可点链接和推送正文，``javascript:``
+    之类的伪协议必须在入库前挡掉，而不是指望每个展示方都记得过滤。
+    """
+    url = (raw or "").strip()
+    if not url:
+        return ""
+    if len(url) > MAX_PAGE_URL_CHARS:
+        raise FeedbackError(f"页面地址最多 {MAX_PAGE_URL_CHARS} 个字符")
+    if "\x00" in url or any(ch.isspace() for ch in url):
+        raise FeedbackError("页面地址不能包含空格")
+    try:
+        parsed = urlsplit(url)
+        # 访问 .port 会顺带校验端口：https://example.com:bad 这类地址在这里抛
+        # ValueError，而不是被当成"有 netloc 就合法"存进库、最后前端渲染成不可点文本。
+        port_ok = parsed.port is None or 0 < parsed.port <= 65535
+    except ValueError as exc:
+        raise FeedbackError("页面地址格式不正确") from exc
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise FeedbackError("页面地址需要以 http:// 或 https:// 开头")
+    if not port_ok:
+        raise FeedbackError("页面地址的端口不正确")
+    if not _host_is_usable(parsed):
+        raise FeedbackError("页面地址缺少有效的域名")
+    return url
+
+
 def image_suffix(mime: str) -> str:
     suffix = ALLOWED_IMAGE_MIMES.get(mime)
     if suffix is None:
@@ -178,6 +238,7 @@ class FeedbackStore:
         user_name: str,
         body: str,
         images: list[tuple[str, str, BinaryIO]],
+        page_url: str = "",
     ) -> FeedbackThread:
         """新开一条反馈。
 
@@ -185,6 +246,7 @@ class FeedbackStore:
         把已经写下的文件删掉，不留下无人引用的孤儿图片。
         """
         text = validate_body(body)
+        url = validate_page_url(page_url)
         if not text and not images:
             raise FeedbackError("请填写问题，或至少上传一张图片")
         if len(images) > MAX_IMAGES_PER_MESSAGE:
@@ -211,6 +273,7 @@ class FeedbackStore:
                         created_at=at,
                         last_message_at=at,
                         updated_at=at,
+                        page_url=url or None,
                     )
                 )
                 # 线程行必须先落库：消息和图片都对它挂外键。
@@ -322,15 +385,18 @@ class FeedbackStore:
     def unread_for_user(self, user_id: str) -> int:
         with self._sessionmaker() as s:
             total = s.execute(
-                sa.select(sa.func.coalesce(sa.func.sum(FeedbackThreadRow.unread_for_user), 0))
-                .where(FeedbackThreadRow.user_id == user_id)
+                sa.select(
+                    sa.func.coalesce(sa.func.sum(FeedbackThreadRow.unread_for_user), 0)
+                ).where(FeedbackThreadRow.user_id == user_id)
             ).scalar_one()
             return int(total or 0)
 
     def unread_for_admin(self) -> int:
         with self._sessionmaker() as s:
             total = s.execute(
-                sa.select(sa.func.coalesce(sa.func.sum(FeedbackThreadRow.unread_for_admin), 0))
+                sa.select(
+                    sa.func.coalesce(sa.func.sum(FeedbackThreadRow.unread_for_admin), 0)
+                )
             ).scalar_one()
             return int(total or 0)
 
@@ -379,9 +445,7 @@ class FeedbackStore:
                     .order_by(FeedbackMessageRow.created_at, FeedbackMessageRow.id)
                 ).scalars()
             )
-            attachments = self._attachments_by_message(
-                s, [row.id for row in rows]
-            )
+            attachments = self._attachments_by_message(s, [row.id for row in rows])
         return [
             FeedbackMessage(
                 id=row.id,
@@ -557,7 +621,9 @@ class FeedbackStore:
                 )
         except BaseException:
             for item in saved:
-                self._media_root.joinpath(str(item["storage_key"])).unlink(missing_ok=True)
+                self._media_root.joinpath(str(item["storage_key"])).unlink(
+                    missing_ok=True
+                )
             raise
         return saved
 
@@ -603,6 +669,7 @@ class FeedbackStore:
             created_at=row.created_at,
             last_message_at=row.last_message_at,
             updated_at=row.updated_at,
+            page_url=row.page_url or "",
         )
 
     # ---------------------------------------------------------------- webhook

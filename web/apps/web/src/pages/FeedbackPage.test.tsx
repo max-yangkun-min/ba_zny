@@ -480,3 +480,155 @@ describe("侧栏徽标与详情新鲜度", () => {
     expect(detailCalls()).toBeGreaterThan(first)
   })
 })
+
+describe("反馈的问题页面地址（选填）", () => {
+  it("不填也能提交，并明确把空值发给服务端", async () => {
+    const calls: Array<{ path: string; body?: FormData }> = []
+    mocks.apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        calls.push({ path: String(path), body: init.body as FormData })
+        return { thread_id: "t9", message_id: "m9" }
+      }
+      return { items: [], unread: 0, total: 0, page: 1, page_size: 20 }
+    })
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <FeedbackWorkspace />
+        </QueryClientProvider>,
+      )
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    // 打开新建表单
+    await act(async () => {
+      buttonByText("反馈问题")!.click()
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    // 填内容后提交
+    await act(async () => {
+      const textarea = container.querySelector("textarea")!
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        textarea,
+        "有个问题",
+      )
+      textarea.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await act(async () => {
+      buttonByText("提交反馈")!.click()
+      await new Promise((resolve) => setTimeout(resolve, 60))
+    })
+
+    const post = calls.find((call) => call.path === "/api/feedback")
+    expect(post).toBeTruthy()
+    expect((post!.body as FormData).get("page_url")).toBe("")
+  })
+
+  it("填了地址就带进 FormData", async () => {
+    const calls: FormData[] = []
+    mocks.apiFetch.mockImplementation(async (_path: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        calls.push(init.body as FormData)
+        return { thread_id: "t9", message_id: "m9" }
+      }
+      return { items: [], unread: 0, total: 0, page: 1, page_size: 20 }
+    })
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <FeedbackWorkspace />
+        </QueryClientProvider>,
+      )
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    await act(async () => {
+      buttonByText("反馈问题")!.click()
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    await act(async () => {
+      const textarea = container.querySelector("textarea")!
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        textarea,
+        "发布页报错",
+      )
+      textarea.dispatchEvent(new Event("input", { bubbles: true }))
+      const input = container.querySelector("#feedback-page-url") as HTMLInputElement
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "https://blade.example.com/apps/42/edit",
+      )
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await act(async () => {
+      buttonByText("提交反馈")!.click()
+      await new Promise((resolve) => setTimeout(resolve, 60))
+    })
+
+    expect(calls[0].get("page_url")).toBe("https://blade.example.com/apps/42/edit")
+  })
+
+  it("地址写得不像网址时拦住提交并说明原因", async () => {
+    mocks.apiFetch.mockImplementation(async () => ({
+      items: [],
+      unread: 0,
+      total: 0,
+      page: 1,
+      page_size: 20,
+    }))
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <FeedbackWorkspace />
+        </QueryClientProvider>,
+      )
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    await act(async () => {
+      buttonByText("反馈问题")!.click()
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    await act(async () => {
+      const textarea = container.querySelector("textarea")!
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        textarea,
+        "有个问题",
+      )
+      textarea.dispatchEvent(new Event("input", { bubbles: true }))
+      const input = container.querySelector("#feedback-page-url") as HTMLInputElement
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "javascript:alert(1)",
+      )
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+
+    expect(container.textContent).toContain("页面地址需要以 http:// 或 https:// 开头")
+  })
+
+  it("详情里把问题页面渲染成链接，非 http 地址只当文本", async () => {
+    mocks.apiFetch.mockResolvedValue({
+      ...mocks.detail,
+      page_url: "https://blade.example.com/apps/42/edit",
+    })
+    await renderThread("t1")
+    const link = container.querySelector("a[href='https://blade.example.com/apps/42/edit']")
+    expect(link).not.toBeNull()
+    expect(link!.getAttribute("rel")).toBe("noreferrer")
+
+    await act(async () => root.unmount())
+    container.remove()
+    container = document.createElement("div")
+    document.body.appendChild(container)
+    root = createRoot(container)
+    mocks.apiFetch.mockResolvedValue({ ...mocks.detail, page_url: "javascript:alert(1)" })
+    await renderThread("t1")
+
+    expect(container.querySelector("a[href^='javascript:']")).toBeNull()
+    expect(container.textContent).toContain("javascript:alert(1)")
+  })
+})
