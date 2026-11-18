@@ -19,7 +19,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Callable
-from typing import Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 import sqlalchemy as sa
 import yaml
@@ -59,6 +59,10 @@ from ..solutions import (
     solution_ref_from_dict,
     solution_ref_manifest_id,
 )
+
+
+if TYPE_CHECKING:
+    from .prepare_history import PrepareHistoryStore
 
 
 CURRENT_WORKSPACE_VERSION = 1
@@ -141,7 +145,7 @@ class SessionManager:
             OrderedDict()
         )
         self._history_cache_lock = threading.Lock()
-        self._prepare_history_cache: OrderedDict[str, Any] = OrderedDict()
+        self._prepare_history_cache: OrderedDict[str, PrepareHistoryStore] = OrderedDict()
         self._history_cache_generation = 0
         self._history_cache_max = 32
         self._history_cache_budget_bytes = 80_000_000
@@ -805,7 +809,7 @@ class SessionManager:
         return self.session_root(session_id)
 
     @runner_read
-    def prepare_history_store(self, session_id: str, *, allow_append: bool = False):
+    def prepare_history_store(self, session_id: str, *, allow_append: bool = False) -> PrepareHistoryStore:
         from .prepare_history import PrepareHistoryStore
 
         for _ in range(3):

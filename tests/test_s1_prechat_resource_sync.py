@@ -109,7 +109,8 @@ async def test_first_run_query_syncs_hooks_before_building_real_spec(
         prepared = await internal_runner.prepare_run(internal_runner.PrepareLookup.model_validate(_lookup().model_dump(exclude_unset=True)), None, engine)
         spec = prepared["spec"]
         hooks = {"configs": prepared["configs"]}
-        assert set(prepared) == {"spec", "credential", "env", "configs", "atoms", "contexts_frozen"}
+        assert set(prepared) == {"spec", "credential", "env", "configs", "atoms", "contexts_frozen", "history_version"}
+        assert prepared["history_version"] == engine.session_manager.prepare_history_store("s1").fingerprint
         assert "credential" not in spec and "env" not in spec
         assert spec["session_id"] == "s1" and spec["tools"] and spec["system_prompt"]
         assert snapshots == [hooks["configs"]]
@@ -132,7 +133,8 @@ async def test_first_run_query_syncs_hooks_before_building_real_spec(
         manual.input = manual.input.model_copy(update={"start_reason": "manual-compaction"})
         prepared = await internal_runner.prepare_run(manual, None, engine)
         assert prepared["spec"]["start_reason"] == "manual-compaction"
-        assert set(prepared) == {"spec", "credential", "env"}
+        assert set(prepared) == {"spec", "credential", "env", "history_version"}
+        assert prepared["history_version"] == engine.session_manager.prepare_history_store("s1").fingerprint
     finally:
         await engine._resources.sync.cancel("s1")
 

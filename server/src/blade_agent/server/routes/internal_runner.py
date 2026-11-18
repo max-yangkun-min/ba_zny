@@ -6,11 +6,12 @@ import asyncio
 import errno
 import hashlib
 import json
+from collections.abc import Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, replace
 from pathlib import Path
 import tempfile
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -47,6 +48,10 @@ from blade_agent.server.personal_models import AUTH_MODE as PERSONAL_MODEL_AUTH_
 from blade_agent.server import deps, service_auth
 from blade_agent.server import runner_validators
 from blade_agent.server.runner_dispatch import ChatInput
+
+if TYPE_CHECKING:
+    from blade_agent.host.sessions.manager import SessionManager
+
 
 router = APIRouter(prefix="/internal/runner", include_in_schema=False)
 
@@ -127,10 +132,11 @@ _RUN_INPUT_FIELDS = {
 }
 
 
-def _prepare_history(engine: Any, session_id: str, *, allow_append: bool = False) -> Any:
-    manager = engine.session_manager
-    reader = getattr(manager, "prepare_history_store", None)
-    return reader(session_id, allow_append=allow_append) if callable(reader) else manager.history_store(session_id)
+def _prepare_history(engine: Any, session_id: str, *, allow_append: bool = False) -> JsonlHistoryStore:
+    manager: SessionManager = engine.session_manager
+    if callable(getattr(manager, "prepare_history_store", None)):
+        return manager.prepare_history_store(session_id, allow_append=allow_append)
+    return manager.history_store(session_id)
 
 
 def _prepare_mode(engine: Any, session_id: str, branch_tip: str | None = None, *, allow_append: bool = False) -> str:
@@ -141,7 +147,7 @@ def _prepare_mode(engine: Any, session_id: str, branch_tip: str | None = None, *
     return manager.mode_manager.get_mode(reader(session_id, allow_append=allow_append), branch_tip)
 
 
-def _branch_run_spec(entries: list[dict[str, Any]], branch_tip: str | None, branch_entries: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def _branch_run_spec(entries: Sequence[dict[str, Any]], branch_tip: str | None, branch_entries: Sequence[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Select a run by its persisted descendants, not its shared pre-run tip.
 
     The single Go writer serializes run intervals. Rewind/truncate retain their
@@ -225,7 +231,7 @@ def _read_run_input(engine: Any, encoded: str) -> ChatInput:
             branch_tip = store.active_branch
         entries = store.raw_entries()
         frozen = _branch_run_spec(entries, branch_tip, store.branch_records(branch_tip=branch_tip) if isinstance(store, JsonlHistoryStore) else None)
-        if isinstance(frozen, ProjectedSpec):
+        if isinstance(store, PrepareHistoryStore) and isinstance(frozen, ProjectedSpec):
             frozen = store.continuation(frozen, (set(ChatInput.model_fields) - _RUN_INPUT_FIELDS) | {"model", "refs", "plugin_context"})
         continuation = supplied.get("message") is None or supplied.get("start_reason", "user") != "user"
         if "refs" in frozen:
@@ -756,9 +762,9 @@ async def get_child_spec(
         assembly, _ = await _assemble_context(
             engine, lookup, prompt, lookup.prompt, lookup.loop_name, None, "child-start"
         )
-        reader = getattr(engine.session_manager, "prepare_history_store", None)
-        if callable(reader):
-            store = await asyncio.to_thread(reader, lookup.session_id, allow_append=True)
+        manager: SessionManager = engine.session_manager
+        if callable(getattr(manager, "prepare_history_store", None)):
+            store = await asyncio.to_thread(manager.prepare_history_store, lookup.session_id, allow_append=True)
             await asyncio.to_thread(store.validate_prefix)
         return {"system_prompt": assembly.system_prompt, "tools": tools,
                 "disable_tools": disabled,
@@ -1135,7 +1141,10 @@ async def prepare_run(
         with scoped_run_registry_token(lookup.session_id, token):
             await engine._pre_chat_resource_sync(lookup.session_id)
     with runner_read_scope():
-        history_reader = getattr(getattr(engine, "session_manager", None), "prepare_history_store", None)
+        manager: SessionManager | None = getattr(engine, "session_manager", None)
+        history_reader = (manager.prepare_history_store
+                          if manager is not None and callable(getattr(manager, "prepare_history_store", None))
+                          else None)
         def read() -> tuple[dict[str, Any], Any, ChatInput | None]:
             _owned_session(engine, lookup)
             if callable(history_reader):

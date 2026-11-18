@@ -63,7 +63,7 @@ for (const [label, width, height] of [["desktop", 1440, 1000], ["mobile", 390, 8
     await expect(row).toContainText("执行程序")
     advanceSampleSession(sample.session_id, normalized.frames.length)
     await expect(page.locator("blade-chat")).toContainText("工作区里有两份报表")
-    await page.locator("blade-chat").getByRole("button", { name: "展开执行过程" }).click()
+    await expect(page.locator("blade-chat").getByRole("button", { name: "收起执行过程" })).toHaveAttribute("aria-expanded", "true")
     await row.locator("button[aria-expanded]").first().click()
     await expect(row).toContainText("analyzed")
     await expect(row).toContainText("10000")
@@ -72,7 +72,7 @@ for (const [label, width, height] of [["desktop", 1440, 1000], ["mobile", 390, 8
     await page.evaluate(([url, id]) => {
       (window as unknown as { mountChat(attrs: Record<string, string>): void }).mountChat({ "base-url": url, "session-id": id })
     }, [origin, sample.session_id])
-    await page.locator("blade-chat").getByRole("button", { name: "展开执行过程" }).click()
+    await expect(page.locator("blade-chat").getByRole("button", { name: "收起执行过程" })).toHaveAttribute("aria-expanded", "true")
     await expect(row).toContainText("执行程序")
     await row.locator("button[aria-expanded]").first().click()
     await expect(row).toContainText("10000")
@@ -117,8 +117,7 @@ test("confirmed cancellation keeps completed actions and audit references in str
   await mount(page,"code-mode-canceled")
   advanceSampleSession("code-mode-canceled",normalized.frames.length)
   async function inspect(){
-    const expand=page.locator("blade-chat").getByRole("button",{name:"展开执行过程"})
-    if(await expand.isVisible())await expand.click()
+    await expect(page.locator("blade-chat").getByRole("button",{name:"收起执行过程"})).toHaveAttribute("aria-expanded","true")
     const row=page.locator('blade-chat [part~="tool-row"]').first()
     await expect(row).toContainText("执行程序")
     const toggle=row.locator("button[aria-expanded]").first()

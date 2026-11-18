@@ -336,14 +336,14 @@ def test_group_delete_keeps_files_when_a_member_joins_during_cleanup(tmp_path, m
     assert client.get("/api/chat-groups", headers=_auth()).json()[0]["id"] == group["id"]
 
 
-def test_rest_create_rejects_retired_template_parameter(tmp_path):
+def test_rest_create_legacy_skill_editor_still_cannot_join_group(tmp_path):
     client = _make_client(tmp_path)
     group = _group(client)
     response = client.post("/api/sessions", headers=_auth(), json={
         "chat_group_id": group["id"], "template_id": "skill_editor"
     })
     assert response.status_code == 422, response.text
-    assert any(error["loc"][-1] == "template_id" and error["type"] == "extra_forbidden" for error in response.json()["detail"])
+    assert response.json()["detail"] == "工厂/Solution 会话不能加入工作空间"
     assert not get_engine().session_manager.index.list(user_id="u1", chat_group_id=group["id"])
 
 

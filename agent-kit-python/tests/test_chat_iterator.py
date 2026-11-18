@@ -96,7 +96,7 @@ async def test_chat_iterator_yields_until_chat_end() -> None:
     assert [event.kind for event in events] == ["loop:turn", "chat:end"]
     assert (
         "session:subscribe",
-        {"session_id": "s1", "event_format": "raw", "after_sequence": 0},
+        {"session_id": "s1", "event_format": "log", "after_sequence": 0},
     ) in fake.emits
     assert ("chat:send", {"session_id": "s1", "message": "hi"}) in fake.emits
     assert not any(name == "chat:stop" for name, _ in fake.emits)
@@ -250,7 +250,7 @@ async def test_transport_reconnect_resubscribes_and_deduplicates_replay() -> Non
         "session:subscribe",
         {
             "session_id": "s1",
-            "event_format": "raw",
+            "event_format": "log",
             "after_sequence": 1,
             "resume": True,
         },

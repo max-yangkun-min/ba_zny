@@ -300,6 +300,7 @@ async def test_replay_writes_await_receipts_in_order_off_event_loop(monkeypatch)
     records = []
     events = []
     statuses = []
+    history_reads = []
 
     def append(entry):
         assert threading.get_ident() != owner_thread
@@ -312,7 +313,8 @@ async def test_replay_writes_await_receipts_in_order_off_event_loop(monkeypatch)
 
     def history_store(sid):
         assert threading.get_ident() != owner_thread
-        return SimpleNamespace(append=append)
+        history_reads.append(sid)
+        return SimpleNamespace(append=append, annotations=lambda: [])
 
     def merge(sid, change):
         assert threading.get_ident() != owner_thread
@@ -346,7 +348,7 @@ async def test_replay_writes_await_receipts_in_order_off_event_loop(monkeypatch)
     )
     result = await replay.run_replay_slice(
         session_manager=manager, tool_registry=ToolRegistry(), session_id="s",
-        user_message="current", replay_state={"mode": "planning", "speed": 5},
+        user_message="current", replay_state={"source_session_id": "source", "mode": "planning", "speed": 5},
         event_handler=SimpleNamespace(on_event=events.append),
     )
     assert [entry["kind"] for entry in records] == ["message", "message", "message", "mode_change", "ask_user_answer"]
@@ -354,6 +356,7 @@ async def test_replay_writes_await_receipts_in_order_off_event_loop(monkeypatch)
     assert [status.value for status in statuses] == ["running", "completed"]
     assert result["status"] == "autonomous"
     assert result["speed"] == 3
+    assert history_reads == ["s", "source"]
     answer = next(event for event in events if event.type == "loop:ask_user_answer")
     assert answer.payload["entry_id"] == "persisted-5"
 

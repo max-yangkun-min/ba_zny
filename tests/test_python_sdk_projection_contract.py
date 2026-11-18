@@ -15,9 +15,9 @@ class _SocketRelay:
     """Minimal bidirectional relay joining the real bridge and Python SDK dispatcher.
 
     Only dispatches server-to-client events from rooms the SDK would actually
-    join.  The Python SDK subscribes with ``event_format="raw"`` and consumes
-    batched ``turn:events`` from the main room.  Typed control events such as
-    ``chat:end`` remain on that room as well.
+    join. The current Python SDK requests ``event_format="log"`` for runner
+    output; this relay checks that auxiliary Python bridge events and typed
+    controls such as ``chat:end`` remain consumable on the same main room.
     """
 
     def __init__(self, session_id: str) -> None:
@@ -64,7 +64,7 @@ class _SocketRelay:
 
 
 @pytest.mark.asyncio
-async def test_server_raw_events_match_python_sdk_contract() -> None:
+async def test_server_bridge_events_match_python_sdk_contract() -> None:
     relay = _SocketRelay("session-1")
     socket_client = SocketClient("http://contract.test", token="sk-test")
     socket_client._sio = relay
@@ -79,7 +79,7 @@ async def test_server_raw_events_match_python_sdk_contract() -> None:
 
     task = asyncio.create_task(collect())
     await asyncio.wait_for(relay.chat_sent.wait(), timeout=1)
-    assert relay.event_format == "raw"
+    assert relay.event_format == "log"
 
     bridge = SocketBridge(relay, "session-1")
     bridge.on_event(Event(type="loop:turn", session_id="session-1", payload={}))

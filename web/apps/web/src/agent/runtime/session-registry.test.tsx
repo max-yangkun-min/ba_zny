@@ -146,7 +146,7 @@ describe("会话登记表", () => {
       await settle()
     })
     expect(emitted).toContainEqual({ event: "session:unsubscribe", data: { session_id: "r2" } })
-    expect(emitted).toContainEqual({ event: "session:subscribe", data: { session_id: "r2", mode: "status" } })
+    expect(emitted).toContainEqual({ event: "session:subscribe", data: { session_id: "r2", mode: "status", event_format: "log" } })
     expect(sessionRegistry.get("r2")).toBeUndefined()
     expect(sessionRegistry.get("r1")).toBeDefined()
   })

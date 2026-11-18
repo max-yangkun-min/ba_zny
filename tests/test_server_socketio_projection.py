@@ -35,7 +35,7 @@ async def test_authorized_subscribe_passes_private_cursor_to_go(runner_socket, o
     result = await f.sio.handlers["/"]["session:subscribe"]("owner", {"session_id": "session01", "after_log_seq": 10, **options})
     assert result["ok"]
     assert f.entered == [("owner", "session01")]
-    f.sio.control.assert_awaited_once_with("runner_subscribe", "owner", session_id="session01", after_log_seq=10, include_context=True, mode="full", stream_tokens=tokens)
+    f.sio.control.assert_awaited_once_with("runner_subscribe", "owner", session_id="session01", after_log_seq=10, event_format="raw", resume=False, include_context=True, mode="full", stream_tokens=tokens)
 
 
 @pytest.mark.asyncio
