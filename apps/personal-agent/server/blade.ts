@@ -8,7 +8,9 @@ import { MAIN_TOOLS, WORKER_TOOLS, ASSISTANT_TOOLS } from './tools.js';
 export class BladeRuntime {
   private application: BladeApplicationClient;
   private providers = new Map<string, ToolProvider>();
+  private legacyProviders = new Map<string, ToolProvider>();
   private clients = new Map<string, BladeClient>();
+  private statusWatches = new Map<string, () => void>();
   private sessions = new Map<string, Promise<AgentSession>>();
   private configured = new Map<string, string>();
   private configurationFailures = new Map<string, { rules: string; message: string }>();
@@ -19,10 +21,20 @@ export class BladeRuntime {
   private configurationSyncs = new Map<string, Promise<boolean>>();
   private baseSolutionFiles?: { path: string; content: string }[];
   private groups = new Map<string, Promise<string>>();
-  constructor(private store: Store, private config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools?: (conversation: ConversationRow) => ProviderTool[], private wake: () => void = () => {}, private context?: (conversation: ConversationRow, arguments_: Record<string, unknown>, context: Parameters<NonNullable<ToolProviderOptions['getContext']>>[1]) => Promise<import('@blade-hq/agent-client').ContextAttachment[]>) { this.application = new BladeApplicationClient({ baseUrl: config.baUrl }); }
+  constructor(private store: Store, private config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools?: (owner: string) => ProviderTool[], private onStatus: (conversation: ConversationRow, executionId?: string) => void = () => {}, private context?: (conversation: ConversationRow, arguments_: Record<string, unknown>, context: Parameters<NonNullable<ToolProviderOptions['getContext']>>[1]) => Promise<import('@blade-hq/agent-client').ContextAttachment[]>) { this.application = new BladeApplicationClient({ baseUrl: config.baUrl }); }
   client(owner: string) {
     let client = this.clients.get(owner);
-    if (!client) { client = this.application.forUser(owner, { token: this.store.token(owner), tokenStorage: 'memory' }); this.clients.set(owner, client); }
+    if (!client) {
+      client = this.application.forUser(owner, { token: this.store.token(owner), tokenStorage: 'memory' });
+      const changed = ({ sessionId, chatRunId }: { sessionId: string; chatRunId?: string }) => {
+        const conversation = this.store.sessionConversation(owner, sessionId);
+        if (conversation && this.statusWatches.has(conversation.id)) this.onStatus(conversation, chatRunId);
+      };
+      client.hub.on('runStarted', changed);
+      client.hub.on('runEnded', changed);
+      client.hub.on('runError', changed);
+      this.clients.set(owner, client);
+    }
     return client;
   }
   bindInputOrigins(command: CommandRow, request: { sessionId: string; requestId: string }, signal?: AbortSignal) {
@@ -36,8 +48,19 @@ export class BladeRuntime {
     return this.client(owner).actionOrigins.execution(sessionId, executionId);
   }
   updateToken(owner: string) {
+    const conversations = this.store.all<ConversationRow>('SELECT * FROM conversations WHERE owner=?', owner);
+    for (const conversation of conversations) {
+      this.configurationSyncs.delete(conversation.id);
+      this.releaseLegacyProvider(conversation.id);
+    }
     this.clients.get(owner)?.setToken(this.store.token(owner));
-    for (const conversation of this.store.all<ConversationRow>('SELECT * FROM conversations WHERE owner=?', owner)) this.sessions.delete(conversation.id);
+    for (const conversation of conversations) {
+      this.sessions.delete(conversation.id);
+      this.statusWatches.get(conversation.id)?.();
+      this.statusWatches.delete(conversation.id);
+      this.watchStatus(conversation);
+    }
+    if (this.tools) void this.ensureProvider(owner).catch(() => {});
   }
   private group(owner: string): Promise<string> {
     const saved = this.store.get<{ group_id: string }>('SELECT group_id FROM workspace_groups WHERE owner=?', owner);
@@ -56,18 +79,37 @@ export class BladeRuntime {
     }
     return pending;
   }
-  async ensureProvider(conversation: ConversationRow) {
-    let provider = this.providers.get(conversation.id);
+  async ensureProvider(owner: string) {
+    let provider = this.providers.get(owner);
     if (!provider) {
-      if (!this.tools) throw new Error('应用工具未注册');
-      provider = this.client(conversation.owner).connectToolProvider({ providerId: conversation.id, capability: this.store.decrypt(conversation.capability), tools: this.tools(conversation), getContext: this.context ? (args, context) => {
-        const current = this.store.conversation(conversation.id);
-        if (!current || current.ba_id !== context.sessionId) throw new Error('上下文会话已失效');
-        return this.context!(current, args, context);
-      } : undefined });
-      this.providers.set(conversation.id, provider);
+      provider = this.registerProvider(owner, this.store.providerRoute(owner));
+      this.providers.set(owner, provider);
     }
     await provider.ready();
+  }
+  private registerProvider(owner: string, route: { providerId: string; capability: string }, conversation?: ConversationRow) {
+    if (!this.tools) throw new Error('应用工具未注册');
+    const tools = this.tools(owner);
+    const scopedTools = conversation ? tools.map(tool => ({
+      ...tool,
+      handler: async (args: Record<string, unknown>, context: Parameters<ProviderTool['handler']>[1]) => {
+        if (context.sessionId !== conversation.ba_id) throw new Error('会话来源无效');
+        return tool.handler(args, context);
+      },
+    })) : tools;
+    return this.client(owner).connectToolProvider({ ...route, tools: scopedTools, getContext: this.context ? (args, context) => {
+      const current = this.store.sessionConversation(owner, context.sessionId);
+      if (!current || (conversation && current.id !== conversation.id)) throw new Error('该会话在个人助手中不存在或已重置，无法调用助手工具');
+      return this.context!(current, args, context);
+    } : undefined });
+  }
+  private releaseLegacyProvider(conversationId: string) {
+    this.legacyProviders.get(conversationId)?.dispose();
+    this.legacyProviders.delete(conversationId);
+  }
+  watchStatus(conversation: ConversationRow) {
+    if (!conversation.ba_id || conversation.archived || !['main', 'assistant', 'worker'].includes(conversation.role) || this.statusWatches.has(conversation.id)) return;
+    this.statusWatches.set(conversation.id, this.client(conversation.owner).hub.watchStatus(conversation.ba_id));
   }
   peek(conversation: ConversationRow): AgentSession | undefined {
     return conversation.ba_id ? this.clients.get(conversation.owner)?.hub.peek(conversation.ba_id) : undefined;
@@ -75,7 +117,7 @@ export class BladeRuntime {
   async connect(conversationId: string) {
     const conversation = this.store.conversation(conversationId);
     if (!conversation) throw new Error('助手已重置');
-    await this.ensureProvider(conversation);
+    await this.ensureProvider(conversation.owner);
     let promise = this.sessions.get(conversationId);
     if (!promise) {
       promise = this.open(conversationId).catch(error => { this.sessions.delete(conversationId); throw error; });
@@ -104,7 +146,7 @@ export class BladeRuntime {
       conversation = current;
     }
     if (!this.store.conversation(conversationId)) throw new Error('助手已重置');
-    if (!this.store.conversation(conversationId)) throw new Error('助手已重置');
+    this.watchStatus(conversation);
     const session = await client.hub.connect(conversation.ba_id!, { setup: s => this.observe(conversation, s) });
     if (!this.store.conversation(conversationId)) { session.dispose(); throw new Error('助手已重置'); }
     await this.ensureConfiguration(conversation);
@@ -137,13 +179,14 @@ export class BladeRuntime {
   private settings(conversation: ConversationRow) {
     const tools = conversation.role === 'assistant' ? [...ASSISTANT_TOOLS] : conversation.task_id ? [...WORKER_TOOLS] : [...MAIN_TOOLS];
     const disabledTools = ['main', 'assistant'].includes(conversation.role) ? [...DISABLED_TOOLS] : [...DISABLED_TOOLS, 'builtin:AskUserQuestion'];
+    const route = tools.length ? this.store.providerRoute(conversation.owner) : undefined;
     return {
       biz_role_id: conversation.role,
       memory_enabled: false,
       compaction_preference: conversation.role === 'main' ? 'economical' as const : 'default' as const,
       skip_confirmations: true,
       disable_tools: disabledTools,
-      mcp_sources: tools.length ? [{ id: 'personal-assistant', url: `blade-rpc://${conversation.id}`, bearer_token: this.store.decrypt(conversation.capability),
+      mcp_sources: route ? [{ id: 'personal-assistant', url: `blade-rpc://${route.providerId}`, bearer_token: route.capability,
         description: '个人助手的消息、任务、定时安排与长期目标管理',
         exposure: 'eager' as const, include_tools: tools,
 
@@ -165,24 +208,31 @@ export class BladeRuntime {
     if (!this.needsConfigurationSync(conversation.id)) return Promise.resolve(true);
     let pending = this.configurationSyncs.get(conversation.id);
     if (!pending) {
-      pending = this.syncConfiguration(conversation).finally(() => this.configurationSyncs.delete(conversation.id));
+      const isCurrent = () => this.configurationSyncs.get(conversation.id) === pending;
+      pending = this.syncConfiguration(conversation, isCurrent).finally(() => {
+        if (isCurrent()) this.configurationSyncs.delete(conversation.id);
+      });
       this.configurationSyncs.set(conversation.id, pending);
     }
     return pending;
   }
-  private async syncConfiguration(conversation: ConversationRow) {
+  private async syncConfiguration(conversation: ConversationRow, isCurrent: () => boolean) {
     if (!conversation.ba_id) return false;
     const client = this.client(conversation.owner);
     const rules = this.rulesState(conversation);
     let version: string | undefined;
     let phase = 'version';
+    let legacyRoute = false;
     try {
       version = this.configurationVersion(conversation, rules);
       phase = 'query';
       const current = await client.sessions.getSessionConfiguration(conversation.ba_id);
+      if (!isCurrent()) return false;
       if (current.version !== version) {
+        legacyRoute = current.configuration.mcp_sources.some(source => source.url === `blade-rpc://${conversation.id}`);
         phase = 'read-status';
         const status = (await client.sessions.getSession(conversation.ba_id)).status;
+        if (!isCurrent()) return false;
         // A live execution keeps its admitted configuration. BA owns whether
         // this input supplements it or waits; retry the configuration upgrade later.
         if (status === 'running') return true;
@@ -195,12 +245,14 @@ export class BladeRuntime {
         const applied = await client.sessions.updateSessionConfiguration(conversation.ba_id, request);
         if (applied.version !== version) throw new Error('BA 未确认目标配置版本');
       }
-      if (!this.store.conversation(conversation.id)) return false;
+      if (!isCurrent() || !this.store.conversation(conversation.id)) return false;
+      legacyRoute = false;
+      this.releaseLegacyProvider(conversation.id);
       this.configured.set(conversation.id, JSON.stringify(rules ?? null));
       this.store.debug(conversation.owner, conversation.id, 'configuration_applied', { version }, `configuration:${version}`);
       return true;
     } catch (error) {
-      if (this.store.conversation(conversation.id)) {
+      if (isCurrent() && this.store.conversation(conversation.id)) {
         const status = typeof error === 'object' && error !== null && 'status' in error ? Number(error.status) : null;
         const detail = error instanceof Error ? error.message : '';
         if (status === 422 && /(?:Solution.*快照|运行技能不可用|运行技能副本|本地运行副本|运行副本含符号链接)/s.test(detail)) {
@@ -216,21 +268,26 @@ export class BladeRuntime {
         }, `configuration-error:${version}:${phase}:${status}`);
       }
       return false;
+    } finally {
+      if (legacyRoute && isCurrent() && this.tools && !this.legacyProviders.has(conversation.id)) {
+        const current = this.store.conversation(conversation.id);
+        if (current && !current.archived && current.ba_id === conversation.ba_id) {
+          this.legacyProviders.set(conversation.id, this.registerProvider(conversation.owner, {
+            providerId: conversation.id, capability: this.store.decrypt(current.capability),
+          }, current));
+        }
+      }
     }
   }
-  releaseProvider(conversationId: string) {
-    this.providers.get(conversationId)?.dispose();
-    this.providers.delete(conversationId);
-  }
   releaseSession(conversationId: string, session: AgentSession) {
-    this.releaseProvider(conversationId);
     this.sessions.delete(conversationId);
-    this.configured.delete(conversationId);
-    this.configurationFailures.delete(conversationId);
     session.dispose();
   }
   async retire(conversation: ConversationRow) {
-    this.releaseProvider(conversation.id);
+    this.configurationSyncs.delete(conversation.id);
+    this.releaseLegacyProvider(conversation.id);
+    this.statusWatches.get(conversation.id)?.();
+    this.statusWatches.delete(conversation.id);
     const connected = this.sessions.get(conversation.id);
     this.sessions.delete(conversation.id);
     this.configured.delete(conversation.id);
@@ -273,5 +330,18 @@ export class BladeRuntime {
     const uploaded = result.results[0]?.path ?? name;
     return uploaded.startsWith('/') || uploaded.startsWith('uploads/') ? uploaded : `uploads/${uploaded}`;
   }
-  dispose() { for (const provider of this.providers.values()) provider.dispose(); this.providers.clear(); for (const client of this.clients.values()) { client.hub.disposeAll(); client.socket().disconnect(); } this.application.dispose(); this.clients.clear(); this.sessions.clear(); this.configured.clear(); this.configurationFailures.clear(); }
+  dispose() {
+    this.configurationSyncs.clear();
+    for (const id of this.legacyProviders.keys()) this.releaseLegacyProvider(id);
+    for (const release of this.statusWatches.values()) release();
+    this.statusWatches.clear();
+    for (const provider of this.providers.values()) provider.dispose();
+    this.providers.clear();
+    for (const client of this.clients.values()) { client.hub.disposeAll(); client.socket().disconnect(); }
+    this.application.dispose();
+    this.clients.clear();
+    this.sessions.clear();
+    this.configured.clear();
+    this.configurationFailures.clear();
+  }
 }

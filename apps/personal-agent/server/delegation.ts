@@ -57,7 +57,7 @@ export class NaiveDelegation implements DelegationPort {
   append(owner: string, taskId: string, instruction: string, attachments: string[] = [], activityId?: string) {
     this.requireFiles(owner, attachments);
     const task = this.require(owner, taskId);
-    if (task.status === 'stopping' || task.status === 'stopped') throw new Error('任务已停止，不能追加');
+    if (task.status === 'stopping') throw new Error('任务正在停止，不能追加');
     const conversation = this.store.get<{ id: string }>('SELECT id FROM conversations WHERE owner=? AND task_id=?', owner, taskId)!;
     this.store.run('UPDATE tasks SET generation=generation+1,status=?,error=NULL,updated_at=? WHERE owner=? AND id=?', 'queued', now(), owner, taskId);
     const contextAttachments = this.inputContext(owner);

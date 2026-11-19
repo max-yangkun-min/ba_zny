@@ -222,7 +222,7 @@ func (s *Session) relay() {
 			select {
 			case item.slots <- struct{}{}:
 			default:
-				s.publish(input, Message{JSONRPC: "2.0", ID: input.Message.ID, Error: &RPCError{-32002, "应用工具调用繁忙"}})
+				s.publish(input, Message{JSONRPC: "2.0", ID: input.Message.ID, Error: &RPCError{-32003, "应用工具调用繁忙"}})
 				continue
 			}
 			ctx, cancel := context.WithDeadline(item.ctx, time.UnixMilli(input.Deadline))

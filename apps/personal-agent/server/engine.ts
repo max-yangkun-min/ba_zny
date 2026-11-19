@@ -12,7 +12,7 @@ import type { ActionOrigin, AgentSession, MessageContent, SendOptions, ContextAt
 import { queueUserInput } from './user-input.js';
 import { id } from './store.js';
 import { planPushes } from './push-delivery.js';
-import { conversationTools } from './tools.js';
+import { providerTools } from './tools.js';
 import { BladeRuntime } from './blade.js';
 import type { Store, ConversationRow, CommandRow } from './store.js';
 import { describeActivity } from './activity.js';
@@ -86,6 +86,8 @@ export class Engine {
   }
   private busy = new Set<string>();
   private reschedule = new Set<string>();
+  private historyChecks = new Set<string>();
+  private recoveryChecks = new Map<string, Set<string>>();
   private inFlight = new Set<Promise<unknown>>();
   private submissionWaits = new Map<string, AbortController>();
   private resetting = new Set<string>();
@@ -101,6 +103,8 @@ export class Engine {
       for (const conversation of conversations) {
         this.observations.get(conversation.id)?.dispose();
         this.reschedule.delete(conversation.id);
+        this.historyChecks.delete(conversation.id);
+        this.recoveryChecks.delete(conversation.id);
         this.activities.delete(conversation.id);
         this.startingInputs.delete(conversation.id);
       }
@@ -135,7 +139,16 @@ export class Engine {
     });
     this.attention = new AttentionSettings(store);
     this.questions = new QuestionBridge(this);
-    this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), c => conversationTools(this, c), () => this.wake(), async (conversation, args, context) => {
+    this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), owner => providerTools(this, owner), (conversation, executionId) => {
+      if (!this.timer || this.closed) return;
+      this.historyChecks.add(conversation.id);
+      if (executionId && !this.store.ledger.resolve(conversation, undefined, executionId)) {
+        const executions = this.recoveryChecks.get(conversation.id) ?? new Set<string>();
+        executions.add(executionId);
+        this.recoveryChecks.set(conversation.id, executions);
+      }
+      this.store.ledger.source.exit(() => this.processConversation(conversation));
+    }, async (conversation, args, context) => {
       const attachments = await readExecutionContext(this.store, this.schedules, conversation, args, context);
       if (conversation.role !== 'assistant') attachments.push(...await rulesContext(this.store, conversation.owner, this.blade.client(conversation.owner), context.previous));
       return attachments;
@@ -147,7 +160,18 @@ export class Engine {
     this.delegation = new NaiveDelegation(store, () => this.wake());
     this.schedules = new Schedules(store, (owner,script,cwd) => this.blade.client(owner).sandbox.execute({ script,cwd }), this.delegation);
   }
-  start() { this.timer = setInterval(() => { this.wake(); void this.schedules.tick().catch(error => console.error(this.safeError(error))); }, 3000); this.wake(); }
+  start() {
+    for (const { id: owner } of this.store.all<{ id: string }>('SELECT id FROM users')) {
+      if (this.store.token(owner)) void this.blade.ensureProvider(owner).catch(error => console.error('PA tool provider:', this.safeError(error)));
+    }
+    for (const conversation of this.store.all<ConversationRow>("SELECT * FROM conversations WHERE ba_id IS NOT NULL AND archived=0 AND role IN ('main','assistant','worker')")) {
+      if (!this.store.token(conversation.owner)) continue;
+      this.blade.watchStatus(conversation);
+      this.historyChecks.add(conversation.id);
+    }
+    this.timer = setInterval(() => { this.wake(); void this.schedules.tick().catch(error => console.error(this.safeError(error))); }, 3000);
+    this.wake();
+  }
   wake() { this.store.ledger.source.exit(() => this.dispatch()); }
   private dispatch() {
     if (this.closed) return;
@@ -179,8 +203,8 @@ export class Engine {
       UNION SELECT c.* FROM activity_runs r JOIN commands q ON q.id=r.command_id JOIN conversations c ON c.id=r.conversation_id WHERE r.task_id IS NOT NULL AND r.reported=0)
       WHERE archived=0 AND role IN ('main','worker','title','display','assistant')`);
     const selected = new Set(conversations.map(c => c.id));
-    for (const main of this.store.all<ConversationRow>("SELECT * FROM conversations WHERE role IN ('main','assistant') AND archived=0 AND ba_id IS NOT NULL")) {
-      if (this.blade.needsConfigurationSync(main.id) && !selected.has(main.id)) conversations.push(main);
+    for (const conversation of this.store.all<ConversationRow>("SELECT * FROM conversations WHERE role IN ('main','assistant','worker') AND archived=0 AND ba_id IS NOT NULL")) {
+      if ((this.blade.needsConfigurationSync(conversation.id) || this.historyChecks.has(conversation.id)) && !selected.has(conversation.id)) conversations.push(conversation);
     }
     // A task stop must release a local delivery wait before the next process
     // can reconcile/cancel the original BA request. The durable intent remains.
@@ -194,7 +218,7 @@ export class Engine {
     if (this.busy.has(conversation.id)) { this.reschedule.add(conversation.id); return; }
     this.busy.add(conversation.id);
     const work = this.process(conversation).catch(error => {
-      if (this.store.conversation(conversation.id)) {
+      if (!this.closed && this.store.conversation(conversation.id)) {
         const message = this.safeError(error);
         this.store.debug(conversation.owner, conversation.id, 'connection_error', { message }, 'connection_error');
         this.store.run("UPDATE commands SET error=? WHERE conversation_id=? AND status='pending'", message, conversation.id);
@@ -308,13 +332,22 @@ export class Engine {
         this.store.run("UPDATE activity_runs SET status=CASE WHEN status IN ('pending','running','waiting_for_input','steered') THEN 'interrupted' ELSE status END,reported=1 WHERE conversation_id=?", conversation.id);
       });
       this.questions.closeConversation(conversation.id);
-      this.blade.releaseProvider(conversation.id);
       this.store.run("UPDATE conversations SET status='interrupted' WHERE id=?", conversation.id);
       this.store.debug(conversation.owner, conversation.id, 'stopped', { taskId: task.id }); return;
     }
+    if (this.historyChecks.delete(conversation.id)) {
+      try { await this.adoptHistory(conversation); }
+      catch (error) { this.historyChecks.add(conversation.id); throw error; }
+    }
+    task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
     if (task?.status === 'stopped') {
       this.store.run("UPDATE activity_runs SET status=CASE WHEN status IN ('pending','running','waiting_for_input','steered') THEN 'interrupted' ELSE status END,reported=1 WHERE conversation_id=? AND (status IN ('pending','running','waiting_for_input','steered') OR reported=0)", conversation.id);
-      this.questions.closeConversation(conversation.id); this.blade.releaseProvider(conversation.id); return;
+    }
+    if (conversation.ba_id && task && ['stopped','succeeded','failed'].includes(task.status) && !this.blade.peek(conversation) && !this.store.get(
+      "SELECT 1 FROM activity_runs r JOIN commands c ON c.id=r.command_id WHERE r.conversation_id=? AND c.status='sent' AND (r.status IN ('pending','running','waiting_for_input','steered') OR r.reported=0)", conversation.id)) {
+      await this.blade.ensureProvider(conversation.owner);
+      await this.blade.ensureConfiguration(conversation);
+      return;
     }
     const session = await this.blade.connect(conversation.id).catch(async error => { await this.settleLedger(conversation); throw error; });
     this.questions.sync(conversation, session);
@@ -375,11 +408,95 @@ export class Engine {
     return { contextSources: executionSources(conversation, command), contextAttachments: frozenInputAttachments(conversation, attachments) };
   }
   /** Activity attribution remains one command; security inherits the whole run. */
-  async withExecutionOrigins<T>(owner: string, sessionId: string, executionId: string | null | undefined, action: () => T): Promise<T> {
-    let roots: ActionOrigin[] | undefined;
-    try { if (executionId) roots = await this.blade.executionOrigins(owner, sessionId, executionId); }
-    catch { /* Unavailable provenance never upgrades derived work to owner input. */ }
-    return this.store.origins.inheritSnapshots(owner, roots?.length ? roots : [{ id: `unknown-execution:${owner}:${sessionId}:${executionId ?? 'unknown'}`, kind: 'external' }], action);
+  async withExecutionOrigins<T>(owner: string, sessionId: string, executionId: string | null | undefined, action: () => T, prior?: string[]): Promise<T> {
+    const roots = await this.executionRoots(owner, sessionId, executionId, prior);
+    return this.store.origins.inheritSnapshots(owner, roots, action);
+  }
+  private async executionRoots(owner: string, sessionId: string, executionId?: string | null, prior: string[] = []): Promise<ActionOrigin[]> {
+    const read = async (run?: string | null): Promise<ActionOrigin[]> => {
+      const roots = run ? await this.blade.executionOrigins(owner, sessionId, run).catch(() => undefined) : undefined;
+      return roots?.length ? roots : [{ id: `unknown-execution:${owner}:${sessionId}:${run ?? 'unknown'}`, kind: 'external' }];
+    };
+    return (await Promise.all([...new Set([executionId, ...prior])].map(read))).flat();
+  }
+  async requireSettingsSource(conversation: ConversationRow, commandId: string | undefined, executionId?: string) {
+    const command = commandId && this.store.get<CommandRow>('SELECT * FROM commands WHERE id=? AND owner=? AND conversation_id=?', commandId, conversation.owner, conversation.id);
+    const payload = command ? JSON.parse(command.payload) : {};
+    if (!payload.baObserved) {
+      this.store.origins.requireOwnerInput(conversation.owner, conversation.id, commandId);
+      return;
+    }
+    const roots = [
+      ...await this.executionRoots(conversation.owner, conversation.ba_id!, executionId, payload.baPreviousExecutions),
+      ...(payload.baPreviousCommand ? this.store.origins.snapshots(conversation.owner, payload.baPreviousCommand) : []),
+    ];
+    if (roots.some(root => root.kind !== 'owner')) throw new Error('修改规则需要你本人明确指示，请把请求转告用户');
+  }
+  async resolveToolSource(conversation: ConversationRow, context: { requestId?: string; executionId?: string }) {
+    const { requestId, executionId } = context;
+    const existing = this.store.ledger.resolve(conversation, requestId, executionId);
+    if (existing || !conversation.ba_id || !executionId) return existing;
+    const entries = await this.readDeliveryHistory(conversation.owner, conversation.ba_id, DELIVERY_READ_TIMEOUT_MS, executionId);
+    if (entries.some(entry => entry.kind === 'ask_user_answer' && entry.run_id === executionId && (!requestId || entry.client_request_id === requestId))) {
+      await this.adoptHistory(conversation);
+      return this.store.ledger.resolve(conversation, requestId, executionId);
+    }
+    return this.adoptInput(conversation, entries, requestId, executionId);
+  }
+  private async adoptInput(conversation: ConversationRow, entries: LedgerEntry[], requestId?: string, executionId?: string) {
+    const answer = entries.find(entry => entry.kind === 'ask_user_answer' && entry.run_id === executionId &&
+      (!requestId || entry.client_request_id === requestId));
+    const previous = entries.find(entry => entry.kind === 'run_start' && entry.run_id === executionId)?.model_recovery_from;
+    if (previous && executionId && !answer) {
+      const client = this.blade.client(conversation.owner);
+      const history = [...entries];
+      const seen = new Set([executionId]);
+      let predecessor: string | undefined = previous;
+      while (predecessor && !seen.has(predecessor)) {
+        seen.add(predecessor);
+        const [messages, terminal]: [LedgerEntry[], LedgerEntry | null] = await Promise.all([
+          this.readDeliveryHistory(conversation.owner, conversation.ba_id!, DELIVERY_READ_TIMEOUT_MS, predecessor),
+          client.sessions.getRunResult<LedgerEntry['structured_result']>(conversation.ba_id!, predecessor),
+        ]);
+        history.push(...messages, ...(terminal ? [terminal] : []));
+        if (this.store.ledger.resolve(conversation, undefined, predecessor)) {
+          return this.store.ledger.bindModelRecovery(conversation.id, executionId, history, requestId);
+        }
+        predecessor = messages.find(entry => entry.kind === 'run_start' && entry.run_id === predecessor)?.model_recovery_from;
+      }
+      return this.store.ledger.adopt(conversation, { requestId, executionId, priorExecutionId: previous });
+    }
+    const prior = answer?.data?.tool_call_id ? await this.questions.publicationSource(conversation.owner, conversation, answer.data.tool_call_id).catch(() => undefined) : undefined;
+    const input = entries.find(entry => entry.kind === 'message' && entry.message?.role === 'user' && entry.client_request_id === requestId && entry.input_run_id === executionId);
+    if (!input && !answer) return;
+    const content = input?.message?.content;
+    const roots = executionId ? await this.blade.executionOrigins(conversation.owner, conversation.ba_id!, executionId).catch(() => undefined) : undefined;
+    const adopt = () => this.store.ledger.adopt(conversation, { requestId, executionId, prior, priorExecutionId: answer ? prior?.executionId ?? 'unknown-question-source' : undefined, content: typeof content === 'string' ? content : undefined });
+    return roots?.length && !prior ? this.store.origins.inheritSnapshots(conversation.owner, roots, adopt) : adopt();
+  }
+  private async adoptHistory(conversation: ConversationRow) {
+    if (!conversation.ba_id) return;
+    const entries = await this.readDeliveryHistory(conversation.owner, conversation.ba_id);
+    for (const entry of entries) {
+      const answer = entry.kind === 'ask_user_answer';
+      if (!answer && (entry.kind !== 'message' || entry.message?.role !== 'user')) continue;
+      const executionId = answer ? entry.run_id : entry.input_run_id;
+      const requestId = entry.client_request_id;
+      if (!executionId || !requestId && !answer) continue;
+      if (!this.store.ledger.resolve(conversation, requestId, executionId)) {
+        await this.adoptInput(conversation, entries, requestId, executionId);
+      }
+    }
+    const executions = this.recoveryChecks.get(conversation.id);
+    if (!executions) return;
+    for (const executionId of executions) {
+      if (!this.store.ledger.resolve(conversation, undefined, executionId)) {
+        const history = await this.readDeliveryHistory(conversation.owner, conversation.ba_id, DELIVERY_READ_TIMEOUT_MS, executionId);
+        await this.adoptInput(conversation, history, undefined, executionId);
+      }
+      executions.delete(executionId);
+    }
+    if (!executions.size) this.recoveryChecks.delete(conversation.id);
   }
   async submitInput(command: CommandRow, session: AgentSession, content: MessageContent, options: SendOptions) {
     if (this.closed) throw new Error('服务正在关闭，原输入保留待恢复');
@@ -546,7 +663,7 @@ export class Engine {
       const payload = JSON.parse(this.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', run.command_id)!.payload);
       const generation = this.store.get<{generation:number}>('SELECT generation FROM tasks WHERE id=?', task.id)!.generation;
       const superseded = typeof payload.taskGeneration === 'number' && payload.taskGeneration < generation;
-      const outcome = workerOutcome(run);
+      const outcome = workerOutcome(run, payload.baObserved === true);
       const error = outcome.error;
       const status = outcome.status;
       const published = this.store.all<{ id: string; sequence: number; attachments: string }>('SELECT m.id,m.sequence,m.attachments FROM activity_publications p JOIN messages m ON m.id=p.message_id WHERE p.owner=? AND p.activity_id=? AND p.command_id=? ORDER BY m.sequence', conversation.owner, run.activity_id, run.command_id);

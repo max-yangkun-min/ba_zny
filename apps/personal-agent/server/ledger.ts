@@ -9,12 +9,12 @@ import { redactPushUrls } from './tool-results.js';
 interface Source { activityId: string; commandId: string }
 interface Run { command_id: string; activity_id: string; conversation_id: string; task_id: string | null; request_id: string | null; execution_id: string | null; status: string; output: string; reported: number; result: string }
 /** A provider send receipt cannot replace the worker's persisted business result. */
-export function workerOutcome(run: { status: string; result: string }): { status: TaskStatus; error: string } {
+export function workerOutcome(run: { status: string; result: string }, browserInput = false): { status: TaskStatus; error: string } {
   const submitted = JSON.parse(run.result) as { result?: string; err_msg?: string; runtime_error?: string };
-  const error = submitted.err_msg || (run.status === 'failed' ? submitted.runtime_error || '任务执行失败' : run.status === 'completed' && (typeof submitted.result !== 'string' || typeof submitted.err_msg !== 'string') ? '任务未通过 submit_result 提交结果' : '');
+  const error = submitted.err_msg || (run.status === 'failed' ? submitted.runtime_error || '任务执行失败' : run.status === 'completed' && !browserInput && (typeof submitted.result !== 'string' || typeof submitted.err_msg !== 'string') ? '任务未通过 submit_result 提交结果' : '');
   return { status: run.status === 'completed' && !error ? 'succeeded' : run.status === 'interrupted' ? 'stopped' : 'failed', error };
 }
-export interface LedgerEntry { id?: string; kind: string; input_run_id?: string; input_request_id?: string; client_request_id?: string; run_id?: string; model_recovery_from?: string; timestamp?: string; status?: string; output?: string; error?: string; structured_result?: { result?: string; err_msg?: string }; result?: unknown; data?: { status?: string; output?: string }; message?: { role?: string; content?: unknown; tool_calls?: { id: string; function?: { name?: string; arguments?: string } }[]; tool_call_id?: string; _error?: boolean } }
+export interface LedgerEntry { id?: string; kind: string; input_run_id?: string; input_request_id?: string; client_request_id?: string; run_id?: string; model_recovery_from?: string; timestamp?: string; status?: string; output?: string; error?: string; structured_result?: { result?: string; err_msg?: string }; result?: unknown; data?: { status?: string; output?: string; tool_call_id?: string }; message?: { role?: string; content?: unknown; tool_calls?: { id: string; function?: { name?: string; arguments?: string } }[]; tool_call_id?: string; _error?: boolean } }
 const active = new Set(['pending', 'running', 'waiting']);
 
 /** Associations are written with the command, never inferred from titles or the latest session. */
@@ -94,6 +94,44 @@ export class Ledger {
     this.consume(run.command_id, executionId);
     return { activityId: run.activity_id, commandId: run.command_id };
   }
+  resolve(conversation: ConversationRow, requestId?: string, executionId?: string): Source | undefined {
+    const run = requestId
+      ? this.store.get<Run>('SELECT * FROM activity_runs WHERE conversation_id=? AND request_id=? AND (? IS NULL OR execution_id IS NULL OR execution_id=?) ORDER BY rowid DESC LIMIT 1', conversation.id, requestId, executionId ?? null, executionId ?? null)
+      : executionId ? this.store.get<Run>('SELECT * FROM activity_runs WHERE conversation_id=? AND execution_id=? ORDER BY rowid DESC LIMIT 1', conversation.id, executionId) : undefined;
+    if (!run) return;
+    if (executionId) this.consume(run.command_id, executionId);
+    return { activityId: run.activity_id, commandId: run.command_id };
+  }
+  adopt(conversation: ConversationRow, evidence: {
+    requestId?: string; executionId?: string; content?: string; prior?: Source; priorExecutionId?: string;
+  }): Source | undefined {
+    return this.transaction(() => {
+      const { owner, id, task_id } = conversation;
+      if (!this.store.conversation(id) || task_id && this.store.task(owner, task_id)?.status === 'stopping') return;
+      const { requestId, executionId, content, prior, priorExecutionId } = evidence;
+      const existing = this.resolve(conversation, requestId, executionId);
+      if (existing || !requestId && !executionId) return existing;
+      const previous = prior && this.store.get<CommandRow>('SELECT * FROM commands WHERE id=? AND owner=? AND conversation_id=?', prior.commandId, owner, id);
+      const original = previous ? JSON.parse(previous.payload) : {};
+      const record = () => this.store.command(owner, id, 'instruction', {
+        content: content ?? original.content ?? '在 Blade 工作台继续对话',
+        title: content?.slice(0, 60) || conversation.title,
+        baObserved: true,
+        ...(previous ? { activityId: prior.activityId, resumedFrom: previous.id, taskGeneration: original.taskGeneration,
+          contextAttachments: original.contextAttachments, baPreviousCommand: previous.id } : {}),
+        ...(priorExecutionId ? { baPreviousExecutions: [...new Set([priorExecutionId, ...(original.baPreviousExecutions ?? [])])] } : {}),
+      });
+      const commandId = prior ? this.source.run(prior, record) : this.source.exit(record);
+      this.store.run("UPDATE commands SET status='sent' WHERE id=?", commandId);
+      if (requestId) this.prepare(commandId, requestId);
+      if (executionId) this.consume(commandId, executionId);
+      if (task_id && ['stopped','succeeded','failed'].includes(this.store.task(owner, task_id)?.status ?? '')) {
+        const generation = this.store.get<{ generation: number }>('SELECT generation FROM tasks WHERE owner=? AND id=?', owner, task_id)?.generation;
+        if (original.taskGeneration === undefined || original.taskGeneration === generation) this.store.setTask(owner, task_id, 'running');
+      }
+      return { activityId: this.run(commandId)!.activity_id, commandId };
+    });
+  }
   bindAnswer(conversationId: string, executionId: string, toolCallId: string) {
     const row = this.store.get<{ id: string }>("SELECT c.id FROM commands c JOIN activity_runs r ON r.command_id=c.id WHERE c.conversation_id=? AND c.kind='answer' AND json_extract(c.payload,'$.toolCallId')=? ORDER BY c.rowid DESC LIMIT 1", conversationId, toolCallId);
     if (!row) throw new Error('原生回答没有对应活动');
@@ -108,7 +146,7 @@ export class Ledger {
       ? this.store.get<CommandRow>('SELECT * FROM commands WHERE owner=? AND conversation_id=? AND id=?', owner, conversationId, original) : command;
   }
   /** Only BA's persisted recovery edge can create a continuation, never recency. */
-  bindModelRecovery(conversationId: string, executionId: string, entries: LedgerEntry[]): Source {
+  bindModelRecovery(conversationId: string, executionId: string, entries: LedgerEntry[], requestId?: string): Source {
     return this.transaction(() => {
       const chain: string[] = [];
       let current = executionId;
@@ -143,9 +181,13 @@ export class Ledger {
           activityId: previous!.activity_id, modelRecoveryFrom: payload.modelRecoveryFrom ?? previous!.command_id,
           resumedFrom: payload.resumedFrom ?? previous!.command_id,
           taskGeneration: payload.taskGeneration, contextAttachments: payload.contextAttachments,
+          ...(payload.baObserved ? {
+            baObserved: true, baPreviousExecutions: [...new Set([current, ...(payload.baPreviousExecutions ?? [])])],
+          } : {}),
         }));
         // This records already-started work. It must never enter the input outbox.
         this.store.run("UPDATE commands SET status='sent' WHERE id=?", commandId);
+        if (next === executionId && requestId) this.prepare(commandId, requestId);
         this.consume(commandId, next);
         previous = this.run(commandId)!;
         current = next;
@@ -195,7 +237,9 @@ export class Ledger {
       }
     }
     this.transaction(() => {
-      this.store.run('UPDATE activity_runs SET execution_id=?,status=?,output=?,result=? WHERE command_id=?', executionId, run.status === 'steered' ? 'interrupted' : end.status!, run.status === 'steered' ? '' : run.task_id ? end.structured_result?.result ?? '' : end.output || (end.status === 'failed' ? end.error ?? '执行失败' : ''), JSON.stringify(run.status === 'steered' ? {} : { ...end.structured_result, runtime_error: end.error }), commandId);
+      const payload = this.store.get<{payload: string}>('SELECT payload FROM commands WHERE id=?', commandId);
+      const browserInput = payload && JSON.parse(payload.payload).baObserved === true;
+      this.store.run('UPDATE activity_runs SET execution_id=?,status=?,output=?,result=? WHERE command_id=?', executionId, run.status === 'steered' ? 'interrupted' : end.status!, run.status === 'steered' ? '' : run.task_id && !browserInput ? end.structured_result?.result ?? '' : end.structured_result?.result ?? end.output ?? (end.status === 'failed' ? end.error ?? '执行失败' : ''), JSON.stringify(run.status === 'steered' ? {} : { ...end.structured_result, runtime_error: end.error }), commandId);
       for (const toolId of tools.keys()) this.store.run("INSERT OR IGNORE INTO activity_publications SELECT q.message_id,?, ?, ? FROM ask_user_questions q WHERE q.conversation_id=? AND q.tool_call_id=?", runOwner(this.store, commandId), run.activity_id, commandId, run.conversation_id, toolId);
       for (const [toolId, tool] of tools) this.store.run('INSERT INTO activity_steps(owner,command_id,tool_id,description,status,created_at,detail) VALUES(?,?,?,?,?,?,?) ON CONFLICT(command_id,tool_id) DO UPDATE SET status=excluded.status,description=excluded.description,detail=excluded.detail', runOwner(this.store, commandId), commandId, toolId, tool.description, tool.status === 'running' ? 'cancelled' : tool.status, tool.at, JSON.stringify(tool.detail));
     });

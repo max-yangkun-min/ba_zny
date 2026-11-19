@@ -5,7 +5,7 @@ class Socket extends EventTarget {
   static OPEN = 1
   static instances: Socket[] = []
   readyState = 0
-  sent: Array<{ id?: string; params?: Record<string, unknown>; result?: { tools?: Array<Omit<ProviderTool, "handler">>; content?: ProviderToolResult["content"] } }> = []
+  sent: Array<{ id?: string; method?: string; error?: { code: number; message: string }; params?: Record<string, unknown>; result?: { tools?: Array<Omit<ProviderTool, "handler">>; content?: ProviderToolResult["content"] } }> = []
   constructor(readonly url: URL, readonly protocols: string[]) { super(); Socket.instances.push(this) }
   send(text: string) { this.sent.push(JSON.parse(text)) }
   open() { this.readyState = 1; this.dispatchEvent(new Event("open")) }
@@ -54,6 +54,28 @@ it("disconnect aborts active work and reconnect never replays it", async () => {
   next.open(); next.receive({ id: "register", result: { registered: true } })
   expect(handler).toHaveBeenCalledTimes(1); expect(next.sent).toHaveLength(1)
   s.provider.dispose(); await vi.advanceTimersByTimeAsync(30_000); expect(Socket.instances).toHaveLength(2)
+})
+
+it("keeps the direct socket alive and redacts handler errors", async () => {
+  vi.useFakeTimers()
+  const s = setup(vi.fn<ProviderTool["handler"]>(async () => {
+    throw new Error(`could not save owner-token source-secret-123456 Bearer other-token ${"x".repeat(600)}`)
+  }))
+  try {
+    s.socket.open()
+    s.socket.receive({ id: "register", result: { registered: true } })
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(s.socket.sent.at(-1)).toEqual({ jsonrpc: "2.0", method: "ping" })
+    s.socket.receive({ method: "pong" })
+    s.socket.receive({ id: "call", method: "tools/call", params: { name: "publish", arguments: {}, sessionId: "session" } })
+    await vi.advanceTimersByTimeAsync(0)
+    const reply = s.socket.sent.at(-1)!
+    expect(reply.error?.code).toBe(-32000)
+    expect(reply.error?.message).toHaveLength(500)
+    expect(reply.error?.message).toMatch(/^could not save \[redacted\] \[redacted\] \[redacted\]/)
+  } finally { s.provider.dispose() }
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(s.socket.sent.filter(frame => frame.method === "ping")).toHaveLength(1)
 })
 
 it("publishes the declared structured output contract for Code Mode discovery", async () => {

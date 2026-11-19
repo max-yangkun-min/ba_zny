@@ -155,7 +155,7 @@ test('任务会话遵循工具白名单，停止后不能发布；不能操作�
   } finally { await s.close(); }
 });
 
-test('已完成任务可追加且复用执行会话；已停止任务不能追加', async () => {
+test('已完成或已停止任务可追加且复用执行会话，停止完成前不能追加', async () => {
   const s = await setup();
   try {
     const task = s.engine.delegation.delegate('alice', { title: '任务', instruction: '第一轮' });
@@ -165,7 +165,10 @@ test('已完成任务可追加且复用执行会话；已停止任务不能追�
     assert.equal(appended.status, 'queued');
     assert.equal(s.store.get<{ id: string }>('SELECT id FROM conversations WHERE task_id=?', task.id)!.id, before);
     s.engine.delegation.stop('alice', task.id);
-    assert.throws(() => s.engine.delegation.append('alice', task.id, '不能追加'), /任务已停止/);
+    assert.throws(() => s.engine.delegation.append('alice', task.id, '不能追加'), /任务正在停止/);
+    s.store.setTask('alice', task.id, 'stopped');
+    assert.equal(s.engine.delegation.append('alice', task.id, '继续同一个任务').status, 'queued');
+    assert.equal(s.store.get<{ id: string }>('SELECT id FROM conversations WHERE task_id=?', task.id)!.id, before);
   } finally { await s.close(); }
 });
 
@@ -425,7 +428,7 @@ test('重置仅清空当前用户、撤销旧能力并用当前方案立即创�
       json: async (method: string, path: string) => { calls.push(`${method} ${path}`); return {}; },
       chatGroups: { list: async () => [], create: async () => ({ id: 'alice-group' }) },
       sessions: { createSessionWithRequest: async (body: any) => { created = body; return { session_id: 'new-main' }; } },
-      hub: { connect: async (baId: string) => ({
+      hub: { watchStatus: () => () => {}, connect: async (baId: string) => ({
         getState: () => ({ queue: { items: baId === 'new-main' ? [] : [{ id: 'pending', version: 1, status: 'pending' }] } }),
         cancelQueuedMessage: async () => { calls.push(`cancel ${baId}`); return { ok: true }; },
         subscribe: () => {}, on: () => {}, dispose: () => {},

@@ -21,8 +21,13 @@ export function frozenInputAttachments(conversation: ConversationRow, attachment
 
 export async function readExecutionContext(store: Store, _schedules: Schedules, conversation: ConversationRow, args: Record<string, unknown>, context: Parameters<ReadContext>[1]): Promise<ContextAttachment[]> {
   const command = typeof args.commandId === 'string' ? store.get<CommandRow>('SELECT * FROM commands WHERE id=? AND owner=? AND conversation_id=?', args.commandId, conversation.owner, conversation.id) : undefined;
-  if (!command || context.requestId !== command.id || context.sessionId !== conversation.ba_id) throw new Error('输入的上下文来源不匹配');
+  if (context.sessionId !== conversation.ba_id || command && context.requestId !== command.id) throw new Error('输入的上下文来源不匹配');
   if (conversation.role === 'assistant') return [];
+  if (!command) {
+    const originalExists = typeof args.commandId === 'string' && store.get('SELECT id FROM commands WHERE id=?', args.commandId);
+    if (originalExists) throw new Error('输入的上下文来源不匹配');
+    return conversation.role === 'main' ? [store.memory.context(conversation.owner)] : [];
+  }
   const payload = JSON.parse(command.payload) as { contextAttachments?: ContextAttachment[]; receivedAt?: string; timeZone?: string };
   const { timeZone } = resolveInputTime({ receivedAt: context.receivedAt ?? payload.receivedAt, timeZone: context.timeZone ?? payload.timeZone }, command.created_at, conversation.role === 'main' ? 'Asia/Shanghai' : 'UTC');
   const original = inputContextSource(payload.contextAttachments ?? []);

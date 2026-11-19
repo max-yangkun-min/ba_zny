@@ -108,7 +108,6 @@ export function createRouter(engine: Engine) {
       engine.feishuBots.stop(ctx.owner, conversation.id);
       await engine.blade.retire(conversation);
       engine.questions.closeConversation(conversation.id);
-      engine.blade.releaseProvider(conversation.id);
       engine.store.transaction(()=>{
         engine.store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND status IN ('pending','sent')",conversation.id);
         engine.store.run("UPDATE activity_runs SET status='interrupted',reported=1 WHERE conversation_id=? AND status IN ('pending','running','waiting_for_input','steered')",conversation.id);

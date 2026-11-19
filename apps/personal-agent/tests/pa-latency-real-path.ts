@@ -31,8 +31,9 @@ const main = taskId ? store.createConversation('u', 'Latency worker', taskId) : 
 store.run("UPDATE conversations SET ba_id='pa-wait01' WHERE id=?", main.id);
 const meta = join(workspace, '.resource-meta', 'pa-wait01');
 mkdirSync(meta, { recursive: true });
-writeFileSync(join(meta, 'mcp-sources.json'), JSON.stringify([{ id: 'pa', url: `blade-rpc://${main.id}`, include_tools: ['send_user_message'] }]));
-writeFileSync(join(meta, 'mcp-credentials.json'), JSON.stringify({ pa: store.decrypt(main.capability) }));
+const route = store.providerRoute('u');
+writeFileSync(join(meta, 'mcp-sources.json'), JSON.stringify([{ id: 'pa', url: `blade-rpc://${route.providerId}`, include_tools: ['send_user_message'] }]));
+writeFileSync(join(meta, 'mcp-credentials.json'), JSON.stringify({ pa: route.capability }));
 const caller = createRouter(engine).createCaller({ owner: 'u', engine });
 const processMain = async () => {
   try { await (engine as any).process(store.conversation(main.id)!); }

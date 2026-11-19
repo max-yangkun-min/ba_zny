@@ -169,6 +169,7 @@ class ApplicationChannel {
   private socket?: WebSocket
   private opening?: Promise<void>
   private timer?: ReturnType<typeof setTimeout>
+  private heartbeat?: ReturnType<typeof setInterval>
   private stopped = false
   private attempts = 0
   private controlCount = 0
@@ -257,6 +258,15 @@ class ApplicationChannel {
         if (this.socket !== socket || this.stopped) return
         clearTimeout(timeout)
         this.attempts = 0
+        this.heartbeat = setInterval(() => {
+          if (this.socket === socket && socket.readyState === WebSocket.OPEN) {
+            try {
+              socket.send(JSON.stringify({ method: "ping" }))
+            } catch {
+              socket.close()
+            }
+          }
+        }, 20_000)
         resolve()
         for (const user of this.users.values()) user.restore()
       })
@@ -276,6 +286,7 @@ class ApplicationChannel {
         clearTimeout(timeout)
         reject(new Error("Application connection closed"))
         if (this.socket !== socket) return
+        clearInterval(this.heartbeat)
         this.socket = undefined
         for (const request of this.pending.values()) {
           clearTimeout(request.timer)
@@ -303,6 +314,7 @@ class ApplicationChannel {
     )
   }
   private receive(frame: Frame) {
+    if (frame.method === "pong") return
     if (frame.id) {
       const request = this.pending.get(frame.id)
       if (!request || request.user !== frame.user) return
@@ -360,6 +372,7 @@ class ApplicationChannel {
   }
   dispose() {
     this.stopped = true
+    clearInterval(this.heartbeat)
     clearTimeout(this.timer)
     this.timer = undefined
     for (const user of this.users.values()) user.lost()

@@ -316,6 +316,11 @@ func (a *applicationConnection) fail(frame applicationFrame, code, message strin
 	}
 }
 func (a *applicationConnection) receive(frame applicationFrame) {
+	if frame.Method == "ping" && frame.User == "" && frame.ID == "" {
+		_ = a.conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+		_ = a.send(applicationFrame{Method: "pong"})
+		return
+	}
 	if len(frame.ID) > 128 || !apprpc.ValidProvider(frame.User) {
 		a.cancel()
 		return

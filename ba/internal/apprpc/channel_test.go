@@ -61,6 +61,13 @@ func TestCrossGatewayCallsIsolationAndDuplicateRegistration(t *testing.T) {
 	if accepted.Error != nil {
 		t.Fatal(accepted.Error)
 	}
+	if err := conn.WriteJSON(Message{JSONRPC: "2.0", Method: "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	var pong Message
+	if err := conn.ReadJSON(&pong); err != nil || pong.Method != "pong" || pong.JSONRPC != "2.0" {
+		t.Fatalf("heartbeat reply: %+v, %v", pong, err)
+	}
 	duplicate, rejected := register(t, address, "alice")
 	_ = duplicate.Close()
 	if rejected.Error == nil {

@@ -18,15 +18,16 @@ const main = store.main('u');
 store.run("UPDATE conversations SET ba_id='pa-wait01' WHERE id=?", main.id);
 const meta = join(workspace, '.resource-meta', 'pa-wait01');
 mkdirSync(meta, { recursive: true });
-writeFileSync(join(meta, 'mcp-sources.json'), JSON.stringify([{ id: 'personal-assistant', url: `blade-rpc://${main.id}`, include_tools: ['record_activity', 'set_feishu_forwarding', 'send_user_message'] }]));
-writeFileSync(join(meta, 'mcp-credentials.json'), JSON.stringify({ 'personal-assistant': store.decrypt(main.capability) }));
+const route = store.providerRoute('u');
+writeFileSync(join(meta, 'mcp-sources.json'), JSON.stringify([{ id: 'personal-assistant', url: `blade-rpc://${route.providerId}`, include_tools: ['record_activity', 'set_feishu_forwarding', 'send_user_message'] }]));
+writeFileSync(join(meta, 'mcp-credentials.json'), JSON.stringify({ 'personal-assistant': route.capability }));
 const engine = new Engine(store, config);
 engine.wake = () => {};
 engine.prepareMain = () => {};
 engine.blade.ensureConfiguration = async () => true; // Fixture owns provisioning only.
 const caller = createRouter(engine).createCaller({ owner: 'u', engine, sourceVerified: true });
 const processMain = () => (engine as unknown as { process(c: typeof main): Promise<void> }).process(store.conversation(main.id)!);
-const facts = async () => (await (await fetch(`${baseUrl}/fixture/facts?session_id=pa-wait01`)).json()).entries as Array<LedgerEntry & { model: string; finish_reason?: string }>;
+const facts = async (sessionId = 'pa-wait01') => (await (await fetch(`${baseUrl}/fixture/facts?session_id=${sessionId}`)).json()).entries as Array<LedgerEntry & { model: string; finish_reason?: string }>;
 async function until(check: () => boolean | Promise<boolean>, label: string) {
   const deadline = Date.now() + 25000;
   while (!await check()) {
@@ -80,9 +81,12 @@ try {
   // Feishu transport is replaced; receive -> outbox -> runner -> tools is real.
   await until(() => !session.getState().isStreaming, 'next input live state settles');
   const assistant = store.createConversation('u', '恢复验证机器人', null, 'assistant');
-  store.run("UPDATE conversations SET ba_id='pa-wait01' WHERE id=?", assistant.id);
-  writeFileSync(join(meta, 'mcp-sources.json'), JSON.stringify([{ id: 'personal-assistant', url: `blade-rpc://${assistant.id}`, include_tools: ['read_feishu_source_messages', 'send_user_message'] }]));
-  writeFileSync(join(meta, 'mcp-credentials.json'), JSON.stringify({ 'personal-assistant': store.decrypt(assistant.capability) }));
+  const botSessionId = 'pa-bot-recovery01';
+  store.run('UPDATE conversations SET ba_id=? WHERE id=?', botSessionId, assistant.id);
+  const botMeta = join(workspace, '.resource-meta', botSessionId);
+  mkdirSync(botMeta, { recursive: true });
+  writeFileSync(join(botMeta, 'mcp-sources.json'), JSON.stringify([{ id: 'personal-assistant', url: `blade-rpc://${route.providerId}`, include_tools: ['read_feishu_source_messages', 'send_user_message'] }]));
+  writeFileSync(join(botMeta, 'mcp-credentials.json'), JSON.stringify({ 'personal-assistant': route.capability }));
   const scope = { connection_id: 'recovery-bot', app_id: 'recovery-app' };
   const authorization: FeishuBotConnection = { ...scope, provider: 'feishu', purpose: 'bot', reference_scope: scope, phase: 'ready', user_authorized: false, delivery_bound: true, subscription_state: 'enabled' };
   const sdk = engine.blade.client('u').feishuBots;
@@ -127,6 +131,6 @@ try {
   assert.equal(store.ledger.run(botInput.command_id!)!.status, 'failed');
   await engine.feishuBots.tick();
   assert.equal(replies.length, 1);
-  writeFileSync(join(directory, 'bot-model-recovery-evidence.json'), JSON.stringify({ input: botInput.id, original: store.ledger.run(botInput.command_id!), continuation: store.ledger.run(botRecovery.command_id), reads, replies, outputs: store.all('SELECT * FROM feishu_bot_outputs'), history: await facts() }, null, 2));
+  writeFileSync(join(directory, 'bot-model-recovery-evidence.json'), JSON.stringify({ input: botInput.id, original: store.ledger.run(botInput.command_id!), continuation: store.ledger.run(botRecovery.command_id), reads, replies, outputs: store.all('SELECT * FROM feishu_bot_outputs'), history: await facts(botSessionId) }, null, 2));
   console.log('REAL_BOT_MODEL_RECOVERY_PASSED', JSON.stringify({ reads, replies, continuation: store.ledger.run(botRecovery.command_id) }));
 } finally { await engine.drain(); engine.close(); store.close(); }

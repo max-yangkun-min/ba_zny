@@ -87,6 +87,7 @@ class Socket extends EventTarget {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   Socket.instances = []
 })
@@ -112,6 +113,24 @@ async function pendingBind() {
   )
   return socket
 }
+
+it("sends a single heartbeat per physical socket with multiple logical providers", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+  const { application, client } = setup()
+  const providers = ["first", "second"].map(providerId => client.connectToolProvider({
+    providerId, capability: "source-secret-123456", tools: [],
+  }))
+  try {
+    const socket = await pendingBind()
+    socket.releaseBind()
+    await Promise.all(providers.map(provider => provider.ready()))
+    vi.advanceTimersByTime(20_000)
+    expect(socket.sent.filter(frame => frame.method === "ping")).toEqual([{ method: "ping" }])
+    expect(socket.sent.filter(frame => frame.method === "tool/result")).toEqual([])
+    socket.receive({ method: "pong" })
+    expect(application.connectionCount).toBe(1)
+  } finally { application.dispose() }
+})
 
 it.each(["logout", "provider disposal"])(
   "releases a late bind after %s",

@@ -23,8 +23,9 @@ store.run("UPDATE conversations SET ba_id='pa-wait01' WHERE id=?", main.id);
 const current = () => store.conversation(main.id)!;
 const meta = join(workspace, '.resource-meta', 'pa-wait01');
 mkdirSync(meta, { recursive: true });
-writeFileSync(join(meta, 'mcp-sources.json'), JSON.stringify([{ id: 'personal-assistant', url: `blade-rpc://${main.id}`, include_tools: ['send_user_message'] }]));
-writeFileSync(join(meta, 'mcp-credentials.json'), JSON.stringify({ 'personal-assistant': store.decrypt(main.capability) }));
+const route = store.providerRoute('u');
+writeFileSync(join(meta, 'mcp-sources.json'), JSON.stringify([{ id: 'personal-assistant', url: `blade-rpc://${route.providerId}`, include_tools: ['send_user_message'] }]));
+writeFileSync(join(meta, 'mcp-credentials.json'), JSON.stringify({ 'personal-assistant': route.capability }));
 const caller = createRouter(engine).createCaller({ owner: 'u', engine });
 const processMain = () => (engine as unknown as { process(c: typeof main): Promise<void> }).process(current());
 async function until(check: () => boolean | Promise<boolean>, label: string) {

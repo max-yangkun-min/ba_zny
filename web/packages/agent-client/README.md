@@ -948,7 +948,7 @@ await account.sessions.deleteAnonymousSession(retained[0].id)
 
 工具包含 `name`、`description`、`inputSchema` 与异步 `handler(arguments, { sessionId, signal })`；结果为 `content`、可选 `structuredContent` 与 `isError`。sessionId 来自 BA 已授权调用，应用还应校验它对应自身业务会话。AbortSignal 表示取消请求，不保证业务回滚。连接恢复不重放调用；业务动作应使用应用自己的幂等 ID。`provider.dispose()` 关闭连接。SDK 退出登录/更换后端也会关闭来源。
 
-连接使用 `/api/app-tools/connect`，HTTP 后端对应 ws，HTTPS 对应 wss；不要求应用暴露回调地址。需要支持此入口的 BA，未加入 SDK/Server 版本校验。
+直连使用 `/api/app-tools/connect`，HTTP 后端对应 ws，HTTPS 对应 wss。应用主动连接 BA，每 20 秒发送一次文本心跳，无需暴露回调地址。BA 确认请求尚未投递时会短暂等待应用重连，最长 8 秒。投递结果未知时，仅声明 `annotations.idempotentHint` 的工具允许 BA 重试。业务处理函数可以返回 `isError`，抛出的 `Error` 会以脱敏后的短消息反馈。
 
 ### 可恢复的统一发送
 
@@ -1003,7 +1003,7 @@ await session.send(input.content, input.options)
 
 ## 后端应用共享连接
 
-PA 等后端服务使用 `BladeApplicationClient`，全部用户共享两条按需建立的 WebSocket。
+PA 等后端服务使用 `BladeApplicationClient`，全部用户共享按需建立的 `/api/app-channels/connect` WebSocket。心跳在这条物理连接上发送一次，同一连接上的工具注册共用它。
 每个用户仍使用自己的 bearer token；REST 请求和会话权限按用户隔离。
 
 ```ts

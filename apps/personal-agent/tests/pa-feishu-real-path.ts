@@ -16,8 +16,9 @@ const assistant = store.createConversation('u', '群聊小 P', null, 'assistant'
 store.run("UPDATE conversations SET ba_id='pa-wait01' WHERE id=?", assistant.id);
 const meta = join(workspace, '.resource-meta', 'pa-wait01');
 mkdirSync(meta, { recursive: true });
-writeFileSync(join(meta, 'mcp-sources.json'), JSON.stringify([{ id: 'personal-assistant', url: `blade-rpc://${assistant.id}`, include_tools: ['send_user_message'] }]));
-writeFileSync(join(meta, 'mcp-credentials.json'), JSON.stringify({ 'personal-assistant': store.decrypt(assistant.capability) }));
+const route = store.providerRoute('u');
+writeFileSync(join(meta, 'mcp-sources.json'), JSON.stringify([{ id: 'personal-assistant', url: `blade-rpc://${route.providerId}`, include_tools: ['send_user_message'] }]));
+writeFileSync(join(meta, 'mcp-credentials.json'), JSON.stringify({ 'personal-assistant': route.capability }));
 const scope = { connection_id: 'feishu-test-bot', app_id: 'cli_test_bot' };
 const authorization: FeishuBotConnection = {
   ...scope, provider: 'feishu', purpose: 'bot', reference_scope: scope, phase: 'ready',
@@ -107,9 +108,8 @@ try {
   assert.ok(store.all<{ source: string }>("SELECT source FROM messages WHERE role='assistant'").every(message => message.source === assistant.id));
   // Owner-facing forwarding crosses the same real SDK/queue/runner/app RPC path.
   engine.close(); engine=connectEngine();
+  store.run('UPDATE conversations SET archived=1 WHERE id=?', assistant.id);
   const main=store.main('u');store.run("UPDATE conversations SET ba_id='pa-wait01' WHERE id=?",main.id);
-  writeFileSync(join(meta,'mcp-sources.json'),JSON.stringify([{id:'personal-assistant',url:`blade-rpc://${main.id}`,include_tools:['send_user_message']}]));
-  writeFileSync(join(meta,'mcp-credentials.json'),JSON.stringify({'personal-assistant':store.decrypt(main.capability)}));
   engine.feishuForwarding.set('u','needed');
   const caller=createRouter(engine).createCaller({owner:'u',actor:'u',sourceVerified:true,engine});
   const processMain=()=> (engine as unknown as {process(c:typeof main):Promise<void>}).process(store.conversation(main.id)!);

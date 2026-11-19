@@ -25,7 +25,7 @@ test('主助手、worker 与 display 新建时共用用户分组，并发创建�
     sessions: { createSessionWithRequest: async ({ chat_group_id }: { chat_group_id: string }) => {
       const id = `ba-${created.length}`; created.push({ id, groupId: chat_group_id }); return { session_id: id };
     } },
-    hub: { connect: async () => ({ dispose() {} }) },
+    hub: { watchStatus: () => () => {}, connect: async () => ({ dispose() {} }) },
   }) as unknown as BladeClient;
   try {
     for (const id of ['alice', 'bob']) store.saveUser({ id, name: id, avatar: null }, 'token');

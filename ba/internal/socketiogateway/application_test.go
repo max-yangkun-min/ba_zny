@@ -92,6 +92,13 @@ func TestApplicationTransportDisconnectReleasesSharedRouting(t *testing.T) {
 			}
 			defer conn.Close()
 			_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			if err := conn.WriteJSON(applicationFrame{Method: "ping"}); err != nil {
+				t.Fatal(err)
+			}
+			var pong applicationFrame
+			if err := conn.ReadJSON(&pong); err != nil || pong.Method != "pong" || pong.User != "" {
+				t.Fatalf("heartbeat reply: %+v, %v", pong, err)
+			}
 			for i := 0; i < 20; i++ {
 				if err := conn.WriteJSON(applicationFrame{ID: fmt.Sprint(i), User: fmt.Sprintf("invalid-%d", i), Method: "user/bind", Params: json.RawMessage(`{"token":"alice","user_id":"bob"}`)}); err != nil {
 					t.Fatal(err)

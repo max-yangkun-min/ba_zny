@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/redis/go-redis/v9"
 )
 
 func TestRegisteredCatalogAndIdempotentDeliveryRecoverAfterLostReply(t *testing.T) {
@@ -132,5 +133,97 @@ func TestIdempotentDeliveryHonorsDeadlineWhileProviderIsOffline(t *testing.T) {
 	err = caller.Call(ctx, "alice", "provider", capability, "tools/call", map[string]any{"name": "publish"}, &result)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("deadline lost: %v", err)
+	}
+}
+
+func TestUnmarkedCallWaitsForAnUndeliveredRoute(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		t.Run(map[bool]string{false: "missing route", true: "no subscribers"}[stale], func(t *testing.T) {
+			gateway, caller, _ := setup(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			registry := key("alice", "provider", capability)
+			if stale {
+				if err := gateway.redis.Set(ctx, registry, "stale", 0).Err(); err != nil {
+					t.Fatal(err)
+				}
+				if err := caller.callRoute(ctx, "stale", "tools/call", nil, nil); !errors.Is(err, errUndelivered) {
+					t.Fatalf("zero subscribers: %v", err)
+				}
+			}
+			var calls atomic.Int32
+			var session *Session
+			session, _ = gateway.NewSession(func(handle string, message Message) error {
+				calls.Add(1)
+				session.Receive(handle, Message{JSONRPC: "2.0", ID: message.ID, Result: json.RawMessage(`{"ok":true}`)})
+				return nil
+			})
+			defer session.Close()
+			disconnected, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+			defer stop()
+			var output map[string]bool
+			first := make(chan error, 1)
+			go func() { first <- caller.Call(ctx, "alice", "provider", capability, "tools/call", nil, &output) }()
+			select {
+			case err := <-first:
+				t.Fatalf("call returned before registration: %v", err)
+			case <-disconnected.Done():
+			}
+			if err := gateway.redis.Del(ctx, registry).Err(); err != nil {
+				t.Fatal(err)
+			}
+			if err := session.Register(ctx, "fresh", "alice", "provider", capability, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-first; err != nil || !output["ok"] || calls.Load() != 1 {
+				t.Fatalf("call: %v, output: %v, count: %d", err, output, calls.Load())
+			}
+		})
+	}
+}
+
+type lostPublishReply struct {
+	attempts atomic.Int32
+}
+
+func (hook *lostPublishReply) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (hook *lostPublishReply) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+func (hook *lostPublishReply) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, command redis.Cmder) error {
+		err := next(ctx, command)
+		if command.Name() == "publish" {
+			hook.attempts.Add(1)
+			if err == nil {
+				return errors.New("publish acknowledgement lost")
+			}
+		}
+		return err
+	}
+}
+
+func TestUnmarkedCallDoesNotRetryWhenPublishReplyIsLost(t *testing.T) {
+	gateway, caller, _ := setup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	hook := &lostPublishReply{}
+	caller.redis.AddHook(hook)
+	handled := make(chan struct{}, 1)
+	provider, err := gateway.NewSession(func(string, Message) error { handled <- struct{}{}; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer provider.Close()
+	if err := provider.Register(ctx, "handle", "alice", "provider", capability, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := caller.Call(ctx, "alice", "provider", capability, "tools/call", nil, nil); !errors.Is(err, ErrOffline) || hook.attempts.Load() != 1 {
+		t.Fatalf("result: %v, publish attempts: %d", err, hook.attempts.Load())
+	}
+	select {
+	case <-handled:
+	case <-ctx.Done():
+		t.Fatal("publish did not reach the provider")
 	}
 }

@@ -13,8 +13,9 @@ let store=new Store(directory,config);
 store.saveUser({id:'u',name:'User',avatar:null},'fixture');
 const main=store.main('u');store.run("UPDATE conversations SET ba_id='pa-wait01' WHERE id=?",main.id);
 const meta=join(workspace,'.resource-meta','pa-wait01');mkdirSync(meta,{recursive:true});
-writeFileSync(join(meta,'mcp-sources.json'),JSON.stringify([{id:'personal-assistant',url:`blade-rpc://${main.id}`,include_tools:['send_user_message']}]));
-writeFileSync(join(meta,'mcp-credentials.json'),JSON.stringify({'personal-assistant':store.decrypt(main.capability)}));
+const route = store.providerRoute('u');
+writeFileSync(join(meta,'mcp-sources.json'),JSON.stringify([{id:'personal-assistant',url:`blade-rpc://${route.providerId}`,include_tools:['send_user_message']}]));
+writeFileSync(join(meta,'mcp-credentials.json'),JSON.stringify({'personal-assistant':route.capability}));
 function connect(){const e=new Engine(store,config);e.wake=()=>{};e.prepareMain=()=>{};e.blade.ensureConfiguration=async()=>true;e.modelSettings.sendOptions=async()=>({});return e;}
 let engine=connect();
 const processMain=()=> (engine as unknown as {process(c:typeof main):Promise<void>}).process(store.conversation(main.id)!);

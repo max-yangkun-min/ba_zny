@@ -27,7 +27,7 @@ function setup() {
   const requests: any[] = [];
   const client = {
     sessions: {
-      getSessionConfiguration: async () => ({ ...current }),
+      getSessionConfiguration: async () => ({ ...current, configuration: { mcp_sources: [] } }),
       getSession: async () => ({ status: waiting ? 'waiting_for_input' : running ? 'running' : 'completed' }),
       updateSessionConfiguration: async (_id: string, body: any) => {
         requests.push(body);

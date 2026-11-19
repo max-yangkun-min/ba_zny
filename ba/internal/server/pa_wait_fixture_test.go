@@ -40,6 +40,12 @@ func paWaitSpec(spec *serverapi.RunSpec, lookup serverapi.Lookup) {
 	spec.Raw, _ = json.Marshal(raw)
 	spec.MaxTurns = 5
 	spec.ToolNames = map[string]string{"AskUserQuestion": "builtin:AskUserQuestion", "send_user_message": "personal-assistant:send_user_message"}
+	if os.Getenv("BLADE_PA_CONTINUITY_FIXTURE") == "1" {
+		spec.ToolNames["add_rule"] = "personal-assistant:add_rule"
+		if spec.Headless {
+			spec.ToolNames["submit_result"] = "headless:submit_result"
+		}
+	}
 	paEmailSpec(spec, lookup)
 }
 func paWaitModel(ctx context.Context, req llm.Request) llm.Message {
@@ -57,6 +63,7 @@ func paWaitModel(ctx context.Context, req llm.Request) llm.Message {
 	}
 	_ = json.Unmarshal(raw, &messages)
 	text := ""
+	content := ""
 	ask := false
 	twice := false
 	questions := 0
@@ -71,13 +78,46 @@ func paWaitModel(ctx context.Context, req llm.Request) llm.Message {
 			lastUser = i
 			b, _ := json.Marshal(m.Content)
 			text = string(b)
-			content, _ := m.Content.(string)
+			content, _ = m.Content.(string)
 			// Context records and the received-at stamp precede the actual input.
 			ask = content == "ask" || strings.HasSuffix(content, "\nask")
 			twice = twice || content == "ask-twice" || strings.HasSuffix(content, "\nask-twice")
 		}
 	}
 	ask = ask || twice && questions < 2
+	if os.Getenv("BLADE_PA_CONTINUITY_FIXTURE") == "1" {
+		if strings.Contains(content, "执行助手已返回结果，请依据持久结果") || strings.Contains(content, "用户已明确停止工作") {
+			return llm.Message{Role: "assistant", Content: "receipt noted"}
+		}
+		if strings.Contains(content, "continuity-zero") {
+			return llm.Message{Role: "assistant", Content: "zero-tool reply: " + content}
+		}
+		var priorRule, priorPublish, priorQuestion bool
+		for i := lastUser + 1; i < len(messages); i++ {
+			for _, call := range messages[i].ToolCalls {
+				priorRule = priorRule || call.Function.Name == "add_rule"
+				priorPublish = priorPublish || call.Function.Name == "send_user_message"
+				priorQuestion = priorQuestion || call.Function.Name == "AskUserQuestion"
+			}
+		}
+		ask = ask || strings.Contains(content, "continuity-ask") && !priorQuestion
+		id := llm.CallIdentityFromContext(ctx).RequestID
+		callTool := func(name, prefix, arguments string) llm.Message {
+			call := llm.ToolCall{ID: prefix + id, Type: "function"}
+			call.Function.Name, call.Function.Arguments = name, arguments
+			return llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}}
+		}
+		switch {
+		case (strings.Contains(content, "continuity-rule") || strings.Contains(content, "continuity-ask-rule") && priorQuestion) && !priorRule:
+			args, _ := json.Marshal(map[string]any{"requestId": "rule-" + id, "text": content})
+			return callTool("add_rule", "rule-", string(args))
+		case strings.Contains(content, "continuity-pa") && priorPublish:
+			return callTool("submit_result", "submit-", `{"result":"PA resumed Worker","description":"完成","err_msg":""}`)
+		case !priorPublish && (priorRule && strings.Contains(content, "continuity-") || priorQuestion && strings.Contains(content, "continuity-ask") && !strings.Contains(content, "continuity-ask-rule")):
+			args, _ := json.Marshal(map[string]any{"requestId": "publish-" + id, "content": "received:" + content})
+			return callTool("send_user_message", "publish-", string(args))
+		}
+	}
 	if len(messages) > 0 && messages[len(messages)-1].Role == "tool" && lastUser < len(messages)-2 {
 		return llm.Message{Role: "assistant", Content: "done"}
 	}

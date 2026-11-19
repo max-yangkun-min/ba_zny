@@ -23,6 +23,11 @@ async def test_pa_event_releases_native_wait(tmp_path, replay_public_binary):  #
     await run_pa_path(tmp_path, replay_public_binary, 'pa-wait-real-path.ts')
 
 
+async def test_pa_session_continuity_real_path(tmp_path, replay_public_binary):  # noqa: F811
+    await run_pa_path(tmp_path, replay_public_binary, 'pa-session-continuity-real-path.ts',
+                      extra_sessions=('pa-worker01', 'pa-other01', 'pa-reset02'), continuity=True)
+
+
 async def test_pa_context_revocation_real_path(tmp_path, replay_public_binary):  # noqa: F811
     await run_pa_path(tmp_path, replay_public_binary, 'pa-context-revocation-real-path.ts', seed_board=True)
 
@@ -42,7 +47,7 @@ async def test_pa_model_admission_real_path(tmp_path, replay_public_binary):  # 
 
 
 async def test_pa_model_recovery_real_path(tmp_path, replay_public_binary):  # noqa: F811
-    await run_pa_path(tmp_path, replay_public_binary, 'pa-model-recovery-real-path.ts', latency=True)
+    await run_pa_path(tmp_path, replay_public_binary, 'pa-model-recovery-real-path.ts', latency=True, extra_sessions=('pa-bot-recovery01',))
 
 
 async def test_pa_schedules_real_path(tmp_path, replay_public_binary):  # noqa: F811
@@ -72,7 +77,7 @@ async def test_pa_economical_compaction_real_path(tmp_path, replay_public_binary
     await run_pa_path(tmp_path, replay_public_binary, 'pa-economical-real-path.ts', extra_sessions=('economic-wait01',))
 
 
-async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extra_sessions=(), latency=False, history_path=None, worker=False, samples=3, profile=False, production=False):
+async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extra_sessions=(), latency=False, history_path=None, worker=False, samples=3, profile=False, production=False, continuity=False):
     root = Path(__file__).parents[1]
     manager = SessionManager(tmp_path / 'workspace')
     bind_offline_history(manager)
@@ -108,11 +113,12 @@ async def run_pa_path(tmp_path, public_binary, script, *, seed_board=False, extr
     logs = []
     try:
         for name, command, extra in [
-            ('worker', [sys.executable, '-m', 'tests._helpers.session_topology_worker', str(manager.workspace), str(ready), str(port), *(['latency'] if latency else [])], {}),
+            ('worker', [sys.executable, '-m', 'tests._helpers.session_topology_worker', str(manager.workspace), str(ready), str(port), *(['latency'] if latency or continuity else [])], {}),
             ('go', [str(public_binary), '-test.run=^TestReplayPublicFixtureServer$', '-test.v', *([f'-test.cpuprofile={tmp_path / "go-cpu.pprof"}'] if profile else [])], {
                 'BLADE_REPLAY_WORKSPACE': str(manager.workspace), 'BLADE_REPLAY_PYTHON_URL': url,
                 'BLADE_REPLAY_READY': str(ready), 'BLADE_TOPOLOGY_WORKERS': url, 'BLADE_PA_WAIT_FIXTURE': '1',
                 **({'BLADE_PA_LATENCY_FIXTURE': '1'} if latency else {}),
+                **({'BLADE_PA_CONTINUITY_FIXTURE': '1'} if continuity else {}),
             }),
         ]:
             log = (tmp_path / f'{name}.log').open('wb')

@@ -46,7 +46,7 @@ function setup() {
       if (method === 'POST' && path.endsWith('/stop')) stopped.push(path);
       return { asset_id: 'asset' };
     },
-    hub: { connect: async (_id: string, options?: { setup: (s: AgentSession) => void }) => { options?.setup(session); return session; } },
+    hub: { watchStatus: () => () => {}, connect: async (_id: string, options?: { setup: (s: AgentSession) => void }) => { options?.setup(session); return session; } },
   } as unknown as BladeClient;
   engine.blade.client = () => client;
   engine.modelSettings.sendOptions = async () => ({});

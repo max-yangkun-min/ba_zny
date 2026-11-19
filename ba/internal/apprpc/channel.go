@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -24,6 +25,7 @@ const prefix = "blade:app-tools:"
 
 var providerName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 var ErrOffline = errors.New("应用工具连接不可用，请确认应用已启动")
+var errUndelivered = errors.New("应用工具请求尚未投递")
 
 type Authenticate func(context.Context, *http.Request) (string, error)
 type Message struct {
@@ -63,7 +65,9 @@ type Gateway struct {
 
 func New(ctx context.Context, options *redis.Options, auth Authenticate) *Gateway {
 	ctx, cancel := context.WithCancel(ctx)
-	return &Gateway{redis: redis.NewClient(options), auth: auth, ctx: ctx, cancel: cancel, sessions: map[*Session]bool{}}
+	redisOptions := *options
+	redisOptions.MaxRetries = -1
+	return &Gateway{redis: redis.NewClient(&redisOptions), auth: auth, ctx: ctx, cancel: cancel, sessions: map[*Session]bool{}}
 }
 func (g *Gateway) Close() {
 	g.cancel()
@@ -101,7 +105,9 @@ func (g *Gateway) Call(ctx context.Context, user, provider, capability, method s
 	if method == "tools/call" {
 		_ = json.Unmarshal(data, &call)
 	}
-	retrying := false
+	registry := key(user, provider, capability)
+	var graceDeadline time.Time
+	var uncertain error
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -109,9 +115,11 @@ func (g *Gateway) Call(ctx context.Context, user, provider, capability, method s
 		if g.ctx.Err() != nil {
 			return ErrOffline
 		}
-		registry := key(user, provider, capability)
 		route, routeErr := g.redis.Get(ctx, registry).Result()
 		online := routeErr == nil
+		if !online && !errors.Is(routeErr, redis.Nil) {
+			return fmt.Errorf("%w（%s）", ErrOffline, provider)
+		}
 		var catalog mcp.ListToolsResult
 		raw, catalogErr := g.redis.Get(ctx, registry+":catalog").Result()
 		if catalogErr == nil {
@@ -124,8 +132,8 @@ func (g *Gateway) Call(ctx context.Context, user, provider, capability, method s
 		} else if !errors.Is(catalogErr, redis.Nil) {
 			return ErrOffline
 		}
-		if !online && catalogErr != nil {
-			return ErrOffline
+		if !online && method == "tools/list" {
+			return fmt.Errorf("%w（%s）", ErrOffline, provider)
 		}
 		retryable := false
 		for _, tool := range catalog.Tools {
@@ -133,22 +141,37 @@ func (g *Gateway) Call(ctx context.Context, user, provider, capability, method s
 				retryable = true
 			}
 		}
-		if retrying && !retryable {
-			return err
+		if uncertain != nil && !retryable {
+			return uncertain
 		}
-		if !online && !retryable {
-			return ErrOffline
+		if uncertain == nil && !graceDeadline.IsZero() && !time.Now().Before(graceDeadline) {
+			return fmt.Errorf("%w（%s）", ErrOffline, provider)
 		}
 		if online {
 			attempt, stop := context.WithTimeout(ctx, 25*time.Second)
 			err = g.callRoute(attempt, route, method, data, output)
 			stop()
-			if err == nil || !retryable || (!errors.Is(err, ErrOffline) && !errors.Is(err, context.DeadlineExceeded)) {
+			switch {
+			case err == nil:
+				return err
+			case errors.Is(err, errUndelivered):
+			case errors.Is(err, ErrOffline), errors.Is(err, context.DeadlineExceeded):
+				uncertain = fmt.Errorf("应用工具 %s 的调用结果未知，动作可能已执行：%w", provider, err)
+				if !retryable {
+					return uncertain
+				}
+			default:
 				return err
 			}
-			retrying = true
 		}
-		timer := time.NewTimer(500 * time.Millisecond)
+		if graceDeadline.IsZero() {
+			graceDeadline = time.Now().Add(8 * time.Second)
+		}
+		delay := 250 * time.Millisecond
+		if uncertain == nil {
+			delay = min(delay, time.Until(graceDeadline))
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -167,12 +190,15 @@ func (g *Gateway) callRoute(ctx context.Context, route, method string, data json
 	sub := g.redis.Subscribe(ctx, reply)
 	defer sub.Close()
 	if _, err := sub.Receive(ctx); err != nil {
-		return ErrOffline
+		return errUndelivered
 	}
 	deadline, _ := ctx.Deadline()
 	req := relay{Message: Message{JSONRPC: "2.0", ID: id, Method: method, Params: data}, Reply: reply, Deadline: deadline.UnixMilli()}
 	encoded, _ := json.Marshal(req)
 	count, err := g.redis.Publish(ctx, prefix+"route:"+route, encoded).Result()
+	if err == nil && count == 0 {
+		return errUndelivered
+	}
 	if err != nil || count != 1 {
 		return ErrOffline
 	}
@@ -357,6 +383,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var message Message
 		if conn.ReadJSON(&message) != nil {
 			return
+		}
+		if message.JSONRPC == "2.0" && message.Method == "ping" && message.ID == "" {
+			_ = conn.SetReadDeadline(time.Now().Add(lease))
+			if err := session.send("provider", Message{JSONRPC: "2.0", Method: "pong"}); err != nil {
+				return
+			}
+			continue
 		}
 		session.Receive("provider", message)
 	}

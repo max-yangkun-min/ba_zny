@@ -128,6 +128,7 @@ export class Store {
       PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS model_settings(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, profile TEXT NOT NULL, token TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS provider_routes(owner TEXT PRIMARY KEY REFERENCES users(id), provider_id TEXT UNIQUE NOT NULL, capability TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS user_memory(owner TEXT PRIMARY KEY REFERENCES users(id), body TEXT NOT NULL, revision INTEGER NOT NULL, source_order INTEGER NOT NULL, sources TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_groups(owner TEXT PRIMARY KEY REFERENCES users(id),group_id TEXT NOT NULL UNIQUE);
       CREATE TABLE IF NOT EXISTS logins(id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL);
@@ -307,7 +308,7 @@ export class Store {
     if (!columns.some(c => c.name === 'role')) {
       this.db.exec("ALTER TABLE conversations ADD COLUMN role TEXT NOT NULL DEFAULT 'main'; UPDATE conversations SET role='worker' WHERE task_id IS NOT NULL;");
     }
-    this.db.exec("DROP INDEX IF EXISTS one_main; CREATE UNIQUE INDEX one_main ON conversations(owner) WHERE role='main'; CREATE UNIQUE INDEX IF NOT EXISTS one_display ON conversations(owner) WHERE role='display'; CREATE INDEX IF NOT EXISTS conversations_owner_active ON conversations(owner,archived,role,created_at); CREATE INDEX IF NOT EXISTS conversations_role_active ON conversations(role,id) WHERE archived=0;");
+    this.db.exec("DROP INDEX IF EXISTS one_main; CREATE UNIQUE INDEX one_main ON conversations(owner) WHERE role='main'; CREATE UNIQUE INDEX IF NOT EXISTS one_display ON conversations(owner) WHERE role='display'; CREATE INDEX IF NOT EXISTS conversations_owner_active ON conversations(owner,archived,role,created_at); CREATE INDEX IF NOT EXISTS conversations_role_active ON conversations(role,id) WHERE archived=0; CREATE INDEX IF NOT EXISTS conversations_ba_active ON conversations(owner,ba_id) WHERE archived=0 AND ba_id IS NOT NULL;");
     // Accounts that already exist are not new users, so record them as handled
     // without giving them a default address. This runs exactly once, on the
     // start that first adds the created_at column, which is the schema marker —
@@ -429,6 +430,15 @@ export class Store {
     this.run(initialize ? 'INSERT OR IGNORE INTO model_settings VALUES(1,?)' : 'INSERT INTO model_settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value', JSON.stringify(settings));
   }
   token(owner: string) { return this.decrypt(this.get<{ token: string }>('SELECT token FROM users WHERE id=?', owner)!.token); }
+  providerRoute(owner: string) {
+    const select = () => this.get<{ provider_id: string; capability: string }>('SELECT provider_id,capability FROM provider_routes WHERE owner=?', owner);
+    let route = select();
+    if (!route) {
+      this.run('INSERT INTO provider_routes VALUES(?,?,?) ON CONFLICT(owner) DO NOTHING', owner, `pa-${id()}`, this.encrypt(randomBytes(32).toString('base64url')));
+      route = select()!;
+    }
+    return { providerId: route.provider_id, capability: this.decrypt(route.capability) };
+  }
   login(owner: string, actor = owner, sourceVerified = false) {
     const cookie = randomBytes(32).toString('base64url');
     this.run('INSERT INTO logins(id,owner,expires,actor,source_verified) VALUES(?,?,?,?,?)', hash(cookie), owner, Date.now() + 30 * 86400_000, actor, sourceVerified ? 1 : 0);
@@ -471,6 +481,10 @@ export class Store {
     return main;
   }
   conversation(conversationId: string) { return this.get<ConversationRow>('SELECT * FROM conversations WHERE id=? AND archived=0', conversationId); }
+  sessionConversation(owner: string, sessionId: string) {
+    const matches = this.all<ConversationRow>("SELECT * FROM conversations WHERE owner=? AND ba_id=? AND archived=0 AND role IN ('main','assistant','worker') LIMIT 2", owner, sessionId);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
   assistants(owner: string) {
     return this.all<Pick<ConversationRow, 'id' | 'title' | 'status'>>(
       "SELECT id,title,status FROM conversations WHERE owner=? AND role='assistant' AND archived=0 ORDER BY created_at,id", owner);

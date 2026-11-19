@@ -41,6 +41,7 @@ export class ToolProvider {
   private socket?: WebSocket
   private timer?: ReturnType<typeof setTimeout>
   private registrationTimer?: ReturnType<typeof setTimeout>
+  private heartbeat?: ReturnType<typeof setInterval>
   private disposed = false
   private registered = false
   private attempts = 0
@@ -70,6 +71,7 @@ export class ToolProvider {
   }
   private reset(): void {
     clearTimeout(this.registrationTimer)
+    clearInterval(this.heartbeat)
     this.registered = false
     const socket = this.socket
     this.socket = undefined
@@ -128,10 +130,22 @@ export class ToolProvider {
         this.fail(new Error(message.error?.message ?? "Tool provider registration rejected")); socket.close(); return
       }
       this.registered = true; this.attempts = 0
+      if (!this.client.options.applicationTransport) {
+        this.heartbeat = setInterval(() => {
+          if (this.socket === socket && socket.readyState === WebSocket.OPEN) {
+            try {
+              socket.send(JSON.stringify({ jsonrpc: "2.0", method: "ping" }))
+            } catch {
+              socket.close()
+            }
+          }
+        }, 20_000)
+      }
       for (const waiter of this.waiters) waiter.resolve()
       this.waiters.clear(); return
     }
     if (!this.registered) throw new Error("Provider not registered")
+    if (message.method === "pong" && !message.id) return
     if (message.method === "notifications/cancelled") {
       this.calls.get(String(message.params?.requestId))?.abort(); return
     }
@@ -155,8 +169,17 @@ export class ToolProvider {
       } else {
         response.error = { code: -32601, message: "Method not found" }
       }
-    } catch {
-      response = { jsonrpc: "2.0", id: message.id, error: { code: -32000, message: "Application tool execution failed" } }
+    } catch (error) {
+      let detail = error instanceof Error ? error.message : ""
+      for (const secret of [this.options.capability, this.client.token]) {
+        if (secret) detail = detail.replaceAll(secret, "[redacted]")
+      }
+      detail = detail
+        .replace(/\bBearer\s+[^\s,;]+|\bsk-[\w-]+|([?&](?:token|key|secret|password|api[_-]?key)=)[^&#\s]+/gi, "$1[redacted]")
+        .replace(/\p{Cc}/gu, " ")
+        .trim()
+        .slice(0, 500)
+      response = { jsonrpc: "2.0", id: message.id, error: { code: -32000, message: detail || "Application tool execution failed" } }
     } finally { this.calls.delete(message.id) }
     if (this.socket === socket && socket.readyState === WebSocket.OPEN && !controller.signal.aborted) socket.send(JSON.stringify(response))
   }

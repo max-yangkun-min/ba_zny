@@ -71,7 +71,7 @@ test('终态回执落库后释放 SDK 会话和观察者，追加沿用 BA ID �
     const fakes: ReturnType<typeof fakeSession>[] = [];
     s.engine.blade.ensureProvider = async () => {};
     s.engine.blade.ensureConfiguration = async () => true;
-    s.engine.blade.client = () => ({ hub: { connect: async (id: string, options: { setup: (s: AgentSession) => void }) => {
+    s.engine.blade.client = () => ({ hub: { watchStatus: () => () => {}, connect: async (id: string, options: { setup: (s: AgentSession) => void }) => {
       opened.push(id);
       const state = sessionState(); state.status = 'completed'; state.isStreaming = false;
       state.lastRun = { runId: 'worker-run', status: 'completed', result: { result: `result-${opened.length}`, err_msg: '' } };
@@ -134,7 +134,7 @@ test('调度只领取运行、待输入、待投递与待停止会话，多个�
       s.store.run('UPDATE commands SET status=? WHERE conversation_id=?', commandStatus, conversation.id);
       s.store.run('UPDATE tasks SET status=? WHERE id=?', taskStatus, task.id);
       if (taskStatus === 'succeeded') s.store.run("UPDATE activity_runs SET status='completed',reported=1 WHERE conversation_id=?", conversation.id);
-      else expected.push(conversation.id);
+      expected.push(conversation.id);
     }
     const selected: string[] = [];
     // biome-ignore lint/complexity/useLiteralKeys: Capture actual dispatch without starting a BA session.

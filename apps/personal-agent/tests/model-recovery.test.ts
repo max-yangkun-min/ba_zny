@@ -27,7 +27,7 @@ test('模型恢复保留失败执行、原活动与发布回执；连续恢复�
       { kind: 'run_end', run_id: 'failed-run', status: 'failed', error: 'stream interrupted' },
       { kind: 'run_start', run_id: 'recovery-one', model_recovery_from: 'failed-run' },
     ];
-    engine.blade.client = () => ({ json: async () => [...entries], sessions: { getRunResult: async (_session: string, run: string) => entries.find(e => e.kind === 'run_end' && e.run_id === run) ?? null } }) as never;
+    engine.blade.client = () => ({ jsonFromInit: async () => [...entries], sessions: { getRunResult: async (_session: string, run: string) => entries.find(e => e.kind === 'run_end' && e.run_id === run) ?? null } }) as never;
     const tool = conversationTools(engine, store.conversation(main.id)!).find(t => t.name === 'send_user_message')!;
     const context = (executionId: string) => ({ sessionId: 'main-ba', executionId, signal: new AbortController().signal });
     const args = { requestId: 'publish-recovery', content: '继续交付' };

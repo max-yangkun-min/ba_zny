@@ -91,7 +91,7 @@ test('发布消息不依赖活动关联，关联恢复后的重试仍只发送�
     const s = setup(); try {
       const a = s.input('发布调查结论');
       const originalClient = s.engine.blade.client;
-      s.engine.blade.client = (() => ({ json: async () => {
+      s.engine.blade.client = (() => ({ jsonFromInit: async () => {
         if (failure === 'history-unavailable') throw new Error('历史服务暂不可用');
         return failure === 'missing-answer-command' ? [{ kind: 'ask_user_answer', run_id: 'continued-run', data: { tool_call_id: 'unknown-question' } }] : [];
       } })) as unknown as typeof originalClient;
@@ -104,15 +104,15 @@ test('发布消息不依赖活动关联，关联恢复后的重试仍只发送�
       const first = await publish.handler(input, context);
       assert.equal(first.isError, undefined, failure);
       assert.equal(s.store.all('SELECT id FROM messages').length, before + 2);
-      assert.equal(s.store.all('SELECT * FROM activity_publications').length, 0, '不能猜测活动归属');
-      assert.equal(s.store.debugEntries('alice', s.main.id).some(e => e.kind === 'activity_link_failed'), true);
+      const linked = failure === 'missing-execution' ? 2 : 0;
+      assert.equal(s.store.all('SELECT * FROM activity_publications').length, linked, '缺执行时仍可按精确请求关联');
       s.engine.blade.client = originalClient;
       const retry = await publish.handler(input, { ...context, executionId: a.executionId, requestId: a.requestId });
       assert.deepEqual(retry, first, '来源恢复后仍复用发布回执');
       assert.equal(s.store.all('SELECT id FROM messages').length, before + 2);
       const fresh = await publish.handler({ requestId: 'publish-followup', content: '补充说明' }, { ...context, executionId: a.executionId, requestId: a.requestId });
       assert.equal(fresh.isError, undefined);
-      assert.equal(s.store.all('SELECT * FROM activity_publications').length, 1, '正常来源继续关联活动');
+      assert.equal(s.store.all('SELECT * FROM activity_publications').length, linked + 1, '正常来源继续关联活动');
       const denied = await publish.handler({ requestId: 'publish-invalid', content: '不能发送' }, { ...context, sessionId: 'other-session' });
       assert.equal(denied.isError, true);
       const controller = new AbortController(); controller.abort();
@@ -753,6 +753,9 @@ test('停止含 steered 执行的 worker 会收敛账本并移出调度，历史
       sessions: { getRunResult: async () => ({ kind: 'run_end', run_id: 'shared-run', status: 'interrupted' }) },
       json: async () => [],
     }) as any;
+    s.engine.blade.needsConfigurationSync = () => false;
+    s.engine.blade.ensureProvider = async () => {};
+    s.engine.blade.ensureConfiguration = async () => true;
 
     s.engine.delegation.stop('alice', task.id);
     await (s.engine as any).process(s.store.conversation(worker.id));

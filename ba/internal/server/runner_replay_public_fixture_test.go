@@ -20,7 +20,9 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/blade-hq/blade-agent/ba/internal/apprpc"
+	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	dbconfig "github.com/blade-hq/blade-agent/ba/internal/db"
+	"github.com/blade-hq/blade-agent/ba/internal/host/actiongate"
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/modelcatalog"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
@@ -33,6 +35,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
 	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
+	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -201,6 +204,21 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 		return replayPublicTools{}, nil
 	}, Redis: queue, Workspace: workspace, RunnerID: "fixture", ServiceKey: key, UserLimit: 2, Model: replayPublicModel{calls: &modelCalls, wait: waitModel}, Server: replayPublicServer{maintenance: maintenance}}
 	public := http.NewServeMux()
+	continuity := os.Getenv("BLADE_PA_CONTINUITY_FIXTURE") == "1"
+	var actions *actiongate.Store
+	if continuity {
+		actions = &actiongate.Store{DB: db, Postgres: pg}
+		token, err := serviceauth.SealCredential(key, "backend", "fixture", time.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		public.HandleFunc("GET /fixture/pa-credential", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, 200, map[string]string{"token": token})
+		})
+		public.Handle(actionBindingsPath, &actionOriginHandler{store: actions, key: key, identity: func(context.Context, *http.Request) (string, *bladeauth.Claims, error) {
+			return "u", nil, nil
+		}})
+	}
 	var paRPC *apprpc.Gateway
 	if paWaitFixture() {
 		application, err := serverapi.NewGateway(api.URL, key)
@@ -238,7 +256,11 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	if raw := os.Getenv("BLADE_TOPOLOGY_WORKERS"); raw != "" {
 		workers = strings.Split(raw, ",")
 	}
-	gateway, err := socketiogateway.New(ctx, redisOptions, workers, key, func(context.Context, *http.Request) (socketiogateway.Identity, error) {
+	gateway, err := socketiogateway.New(ctx, redisOptions, workers, key, func(_ context.Context, r *http.Request) (socketiogateway.Identity, error) {
+		if continuity {
+			token := auth.SelectCredential(r, "", true).Token
+			return socketiogateway.Identity{UserID: "u", Token: token, TrustedOwner: token == "fixture-web-owner"}, nil
+		}
 		return socketiogateway.Identity{UserID: "u", Token: "fixture"}, nil
 	}, nil)
 	if err != nil {
@@ -271,6 +293,10 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 		}, store: chatqueue.Store{DB: db, Postgres: pg}, workspace: workspace, access: runnerStreamAccess(sessions.NewReader(db, readDriver)), broadcast: gateway.EmitRoom, reconcile: c.Consume, control: func(ctx context.Context, sid string) (runnerControlState, error) {
 			return readRunnerControlState(ctx, workspace, readRoot, db, pg, runnerStateRequest{SessionID: sid})
 		}}
+		if continuity {
+			business.store.OnPrepared = confirmPreparedOrigin(actions)
+			business.backendToken = func(token string) bool { return backendToken(key, token) }
+		}
 
 		if paWaitFixture() && os.Getenv("BLADE_PA_LATENCY_FIXTURE") == "1" {
 			catalogueStore, err := modelcatalog.NewStore(ctx, db, pg)

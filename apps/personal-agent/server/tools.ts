@@ -14,7 +14,6 @@ import { managedPushEndpoints, setPushFrequency, PushFrequencyUnavailable } from
 import { pushSettingsForTool } from './push-frequency-time.js';
 import type { Attachment, Task } from '../shared/types.js';
 import type { ConversationRow } from './store.js';
-import type { LedgerEntry } from './ledger.js';
 import { FeishuBotReadError, readBotSourceHistory } from './feishu-message-provider.js';
 
 export const SETTINGS_WRITE_TOOLS = new Set(['add_rule','update_rule','delete_rule','set_push_frequency','subscription_save','subscription_delete','create_push_endpoint','set_feishu_forwarding']);
@@ -33,14 +32,49 @@ const message = z.object({ content: z.string().max(64000).default(''), attachmen
 const messageItem = z.union([z.string().min(1).max(64000), attachment, message]);
 export const mimeFor = (name: string) => ({ html: 'text/html', htm: 'text/html', md: 'text/markdown', txt: 'text/plain', json: 'application/json', pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', csv: 'text/csv', tsv: 'text/tab-separated-values', svg: 'image/svg+xml', gif: 'image/gif', avif: 'image/avif', bmp: 'image/bmp', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', ogv: 'video/ogg', m4v: 'video/mp4', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac' }[name.split('.').pop()!.toLowerCase()] ?? 'application/octet-stream');
 const executions = new WeakMap<Engine, Map<string, Promise<Record<string, unknown>>>>();
+export function providerTools(engine: Engine, owner: string): ProviderTool[] {
+  const definitions = new Map<string, ProviderTool>();
+  for (const role of ['main', 'worker', 'assistant'] as const) {
+    for (const tool of buildTools(engine, role)) {
+      if (!definitions.has(tool.name)) definitions.set(tool.name, tool);
+    }
+  }
+  return [...definitions.values()].map(({ handler: _handler, ...definition }) => ({
+    ...definition,
+    async handler(input, context) {
+      const current = engine.store.sessionConversation(owner, context.sessionId);
+      if (!current) return toolError('该会话在个人助手中不存在或已重置，无法调用助手工具');
+      const [tool] = buildTools(engine, current.role, current, definition.name);
+      return tool ? tool.handler(input, context) : toolError('工具未对当前会话开放');
+    },
+  }));
+}
+
+function toolError(text: string): ProviderToolResult {
+  return { isError: true, content: [{ type: 'text', text }] };
+}
+
 export function conversationTools(engine: Engine, conversation: ConversationRow): ProviderTool[] {
-  if (conversation.role === 'title' || conversation.role === 'display') return [];
+  return buildTools(engine, conversation.role).map(({ handler: _handler, ...definition }) => ({
+    ...definition,
+    async handler(input, context) {
+      const current = engine.store.conversation(conversation.id);
+      if (!current || current.owner !== conversation.owner) return toolError('会话来源无效或助手已重置');
+      const [tool] = buildTools(engine, current.role, current, definition.name);
+      return tool ? tool.handler(input, context) : toolError('工具未对当前会话开放');
+    },
+  }));
+}
+
+function buildTools(engine: Engine, role: ConversationRow['role'], currentConversation?: ConversationRow, selectedTool?: string): ProviderTool[] {
+  if (role === 'title' || role === 'display') return [];
+  const conversation = currentConversation!;
+  const allowed: readonly string[] = role === 'assistant' ? ASSISTANT_TOOLS : role === 'worker' ? WORKER_TOOLS : MAIN_TOOLS;
   let inFlight = executions.get(engine);
   if (!inFlight) { inFlight = new Map(); executions.set(engine, inFlight); }
   const tools: ProviderTool[] = [];
   function registerTool<T extends z.ZodRawShape>(name: string, definition: { description: string; inputSchema: T; annotations?: ProviderTool['annotations'] }, handler: (input: z.output<z.ZodObject<T>>, signal: AbortSignal, current: ConversationRow, context: Parameters<ProviderTool['handler']>[1]) => Promise<ProviderToolResult>) {
-    if (conversation.role === 'assistant' && !(ASSISTANT_TOOLS as readonly string[]).includes(name)) return;
-    if ((conversation.role === 'main') && !(MAIN_TOOLS as readonly string[]).includes(name)) return;
+    if (selectedTool && selectedTool !== name || !allowed.includes(name)) return;
     const schema = z.object(definition.inputSchema);
     tools.push({ name, description: definition.description, annotations: definition.annotations,
       inputSchema: z.toJSONSchema(schema, { target: 'draft-2020-12', io: 'input', unrepresentable: 'any' }),
@@ -49,42 +83,18 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
           if (context.signal.aborted) throw new Error('工具调用已取消');
           const current = engine.store.conversation(conversation.id);
           if (!current || current.owner !== conversation.owner || !current.ba_id || current.ba_id !== context.sessionId) throw new Error('会话来源无效或助手已重置');
-          let source: ReturnType<typeof engine.store.ledger.bind>;
-          try {
-            if (!context.executionId) throw new Error('缺少执行来源');
-            try { source = engine.store.ledger.bind(current.id, context.executionId, context.requestId); }
-            catch {
-              const entries = await engine.blade.client(current.owner).json<(LedgerEntry & { data?: { tool_call_id?: string } })[]>('GET', `/api/sessions/${encodeURIComponent(current.ba_id)}/messages?input_run_id=${encodeURIComponent(context.executionId)}`);
-              const answer = entries.find(e => e.kind === 'ask_user_answer' && e.run_id === context.executionId)?.data?.tool_call_id;
-              if (answer) source = engine.store.ledger.bindAnswer(current.id, context.executionId, answer);
-              else if (entries.some(e => e.kind === 'run_start' && e.run_id === context.executionId && e.model_recovery_from)) {
-                const client = engine.blade.client(current.owner);
-                const seen = new Set<string>();
-                let run = context.executionId;
-                while (!seen.has(run)) {
-                  seen.add(run);
-                  const previous = entries.find(e => e.kind === 'run_start' && e.run_id === run)?.model_recovery_from;
-                  if (!previous) break;
-                  const [messages, terminal] = await Promise.all([
-                    client.json<LedgerEntry[]>('GET', `/api/sessions/${encodeURIComponent(current.ba_id)}/messages?input_run_id=${encodeURIComponent(previous)}`),
-                    client.sessions.getRunResult<LedgerEntry['structured_result']>(current.ba_id, previous),
-                  ]);
-                  entries.push(...messages, ...(terminal ? [terminal] : []));
-                  run = previous;
-                }
-                source = engine.store.ledger.bindModelRecovery(current.id, context.executionId, entries);
-              } else throw new Error('工具执行来源没有对应活动');
-            }
-          } catch (error) {
-            if (name !== 'send_user_message') throw error;
-            if (engine.feishuBots.binding(current.owner, current.id)) throw error;
+          if (current.task_id && engine.store.task(current.owner, current.task_id)?.status === 'stopping') throw new Error('任务正在停止');
+          const source = await engine.resolveToolSource(current, context).catch(error => {
             engine.store.debug(current.owner, current.id, 'activity_link_failed', { executionId: context.executionId, requestId: context.requestId, message: engine.safeError(error) });
-            return await engine.store.ledger.source.exit(() => handler(schema.parse(input), context.signal, current, context));
-          }
-          if (SETTINGS_WRITE_TOOLS.has(name)) engine.store.origins.requireOwnerInput(current.owner, current.id, source.commandId);
-          const invoke = () => engine.store.ledger.source.run(source, () => handler(schema.parse(input), context.signal, current, context));
+            return undefined;
+          });
+          if (SETTINGS_WRITE_TOOLS.has(name)) await engine.requireSettingsSource(current, source?.commandId, context.executionId);
+          if (!source && name === 'send_user_message' && engine.feishuBots.binding(current.owner, current.id)) throw new Error('无法确认发布对应的来源消息');
+          const invokeHandler = () => handler(schema.parse(input), context.signal, current, context);
+          const invoke = () => source ? engine.store.ledger.source.run(source, invokeHandler) : engine.store.ledger.source.exit(invokeHandler);
           if (['delegate_task','append_task','schedule_create','schedule_update','schedule_wait','schedule_start','schedule_renew'].includes(name)) {
-            return await engine.withExecutionOrigins(current.owner, current.ba_id, context.executionId, invoke);
+            const row = source && engine.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', source.commandId);
+            return await engine.withExecutionOrigins(current.owner, current.ba_id, context.executionId, invoke, row ? JSON.parse(row.payload).baPreviousExecutions : undefined);
           }
           return await invoke();
         } catch (error) {
@@ -97,16 +107,16 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       },
     });
   }
-  const guard = (signal: AbortSignal) => {
+  const guard = (current: ConversationRow, signal: AbortSignal) => {
     if (signal.aborted) throw new Error('工具调用已取消');
-    if (!engine.store.conversation(conversation.id)) throw new Error('助手已重置，旧会话不能继续操作');
-    if (conversation.task_id) {
-      const task = engine.store.task(conversation.owner, conversation.task_id);
+    if (!current.ba_id || engine.store.conversation(current.id)?.ba_id !== current.ba_id) throw new Error('助手已重置，旧会话不能继续操作');
+    if (current.task_id) {
+      const task = engine.store.task(current.owner, current.task_id);
       if (!task || task.status === 'stopped' || task.status === 'stopping') throw new Error('任务已停止，不能继续发布');
     }
   };
-  const execute = async (name: string, input: { requestId: string }, signal: AbortSignal, action: () => Promise<() => Record<string, unknown>> | (() => Record<string, unknown>), receiptScope?: string): Promise<Record<string, unknown>> => {
-    guard(signal);
+  const executeCurrent = async (current: ConversationRow, name: string, input: { requestId: string }, signal: AbortSignal, action: () => Promise<() => Record<string, unknown>> | (() => Record<string, unknown>), receiptScope?: string): Promise<Record<string, unknown>> => {
+    guard(current, signal);
     const commandId = engine.store.ledger.source.getStore()?.commandId;
     // Publishing retries must keep the same receipt even if activity linking later succeeds.
     const original = commandId ? engine.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', commandId) : undefined;
@@ -116,23 +126,25 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     const scope = publicationOrigin?.request_id ?? publicationOrigin?.execution_id ?? receiptScope ?? payload?.resumedFrom ?? commandId;
     const receiptId = scope ? `${scope}:${input.requestId}` : input.requestId;
     const digest = createHash('sha256').update(JSON.stringify({ name, input })).digest('hex');
-    const cached = engine.store.get<{ digest: string; result: string }>('SELECT digest,result FROM tool_receipts WHERE conversation_id=? AND request_id=?', conversation.id, receiptId);
+    const cached = engine.store.get<{ digest: string; result: string }>('SELECT digest,result FROM tool_receipts WHERE conversation_id=? AND request_id=?', current.id, receiptId);
     if (cached) { if (cached.digest !== digest) throw new Error('requestId 已用于另一动作'); return JSON.parse(cached.result); }
-    const key = `${conversation.id}:${receiptId}`;
+    const key = `${current.id}:${receiptId}`;
     const previous = inFlight!.get(key);
-    if (previous) { await previous; return execute(name, input, signal, action, receiptScope); }
+    if (previous) { await previous; return executeCurrent(current, name, input, signal, action, receiptScope); }
     const work = (async () => {
       const commit = await action();
       return engine.store.transaction(() => {
-        guard(signal);
+        guard(current, signal);
         const result = commit();
-        engine.store.run('INSERT INTO tool_receipts VALUES(?,?,?,?,?)', conversation.id, receiptId, name, digest, JSON.stringify(result));
+        engine.store.run('INSERT INTO tool_receipts VALUES(?,?,?,?,?)', current.id, receiptId, name, digest, JSON.stringify(result));
         return result;
       });
     })();
     inFlight!.set(key, work);
     try { return await work; } finally { inFlight!.delete(key); }
   };
+  const execute = (...args: Parameters<typeof executeCurrent> extends [ConversationRow, ...infer Args] ? Args : never) =>
+    executeCurrent(conversation, ...args);
   const result = async (fn: () => Promise<Record<string, unknown>>) => {
     try { const value = await fn(); return { content: [{ type: 'text' as const, text: JSON.stringify(value) }], structuredContent: value }; }
     catch (error) {
@@ -140,7 +152,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       return { isError: true, content: [{ type: 'text' as const, text: engine.safeError(error) }] };
     }
   };
-  if (conversation.role === 'assistant') registerTool('read_feishu_source_messages', {
+  if (role === 'assistant') registerTool('read_feishu_source_messages', {
     description: '以收到本条消息的机器人身份，读取本次输入来源群或私聊的一页消息。来源由当前执行的持久请求确定，无需办公飞书连接。返回真实消息时间、来源、hasMore 和 nextPageToken；有更多时可继续分页，不把一页当完整历史。权限错误只说明此机器人本次读取失败，不代表办公未连接，不自动申请授权。附件不下载，引用与转发由消息转换库展开。',
     inputSchema: { pageToken: z.string().min(1).optional().describe('上次读取此来源返回的 nextPageToken；首次省略') },
   }, (input, _signal, current) => result(async () => {
@@ -149,7 +161,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     if (!source) throw new Error('本次执行没有飞书机器人来源消息；不能沿用其他输入的群或连接。');
     return readBotSourceHistory(engine, source, input.pageToken);
   }));
-  if (conversation.role === 'main') {
+  if (role === 'main') {
     registerTool('record_reflection', { description: '根据真实交付、失败或等待变化记录方法调整。写清适用范围、预期与实际、后续方法，并引用原工作证据。定时任务进展用 schedule_check 保存。', inputSchema: { requestId, taskId: z.uuid().optional(), commandId: z.uuid(), executionId: z.string().min(1).max(200), problem: z.string().min(1).max(2000), expected: z.string().min(1).max(2000), actual: z.string().min(1).max(4000), adjustment: z.string().min(1).max(2000), scope: z.string().min(1).max(1000) } }, (input, signal) => result(() => execute('record_reflection', input, signal, () => () => {
       if (!engine.store.get('SELECT command_id FROM activity_runs WHERE owner=? AND command_id=? AND execution_id=? AND (? IS NULL OR task_id=?)', conversation.owner, input.commandId, input.executionId, input.taskId ?? null, input.taskId ?? null)) throw new Error('执行证据不存在');
       if (input.taskId && !engine.store.task(conversation.owner, input.taskId)) throw new Error('工作证据不存在');
@@ -157,20 +169,20 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       return { recorded: true };
     })));
   }
-  if (conversation.role === 'main') {
+  if (role === 'main') {
     registerTool('subscription_list', { description: '读取可用消息来源 sources 和订阅 subscriptions。sourceRef 使用 sources 中的原值；接收入口名称仅是入口标签，不能当消息来源。', inputSchema: {} }, async () => ({ content: [{ type: 'text', text: JSON.stringify({ sources: engine.events.sources(conversation.owner), subscriptions: engine.events.list(conversation.owner) }) }] }));
-    registerTool('subscription_save', { description: '创建或完整更新事件订阅，sourceRef 从 subscription_list.sources 选择，条件保留用户原意。返回 sourceObserved 表示该来源是否已有消息，false 时核对 sources 或等待来源接入。enabled=false 暂停，true 恢复。接收者为管家；通过 schedule_wait 保存等待并关联 workRefs.waitId；可关联已有工作。能按事件字段明确判断的条件用代码筛选，需要理解内容的条件用 semantic。代码条件是受限纯函数，以 {event, condition} 为输入，返回 boolean 或 {match,reason}；保存前用同来源最近最多五条真实事件试跑，报错拒绝保存，成功返回逐条命中结果，无样本时说明；semantic 按需调用模型。修改须传原 revision。', inputSchema: { requestId, id: z.uuid().optional(), revision: z.number().int().nonnegative().default(0), ...subscriptionInput.shape, recipientConversationId: z.uuid().default(conversation.id) } }, (input, signal) => result(() => execute('subscription_save', input, signal, async () => {
-      const trial = await engine.events.trial(conversation.owner, input.sourceRef, input.condition, signal);
+    registerTool('subscription_save', { description: '创建或完整更新事件订阅，sourceRef 从 subscription_list.sources 选择，条件保留用户原意。返回 sourceObserved 表示该来源是否已有消息，false 时核对 sources 或等待来源接入。enabled=false 暂停，true 恢复。接收者为管家；通过 schedule_wait 保存等待并关联 workRefs.waitId；可关联已有工作。能按事件字段明确判断的条件用代码筛选，需要理解内容的条件用 semantic。代码条件是受限纯函数，以 {event, condition} 为输入，返回 boolean 或 {match,reason}；保存前用同来源最近最多五条真实事件试跑，报错拒绝保存，成功返回逐条命中结果，无样本时说明；semantic 按需调用模型。修改须传原 revision。', inputSchema: { requestId, id: z.uuid().optional(), revision: z.number().int().nonnegative().default(0), ...subscriptionInput.shape, recipientConversationId: z.uuid().optional() } }, (input, signal, current) => result(() => executeCurrent(current, 'subscription_save', input, signal, async () => {
+      const trial = await engine.events.trial(current.owner, input.sourceRef, input.condition, signal);
       return () => {
       const workRefs = input.workRefs;
-      const subscription = engine.events.save(conversation.owner, { ...input, workRefs }, input.id, input.revision);
-      const sources = engine.events.sources(conversation.owner);
+      const subscription = engine.events.save(current.owner, { ...input, recipientConversationId: input.recipientConversationId ?? current.id, workRefs }, input.id, input.revision);
+      const sources = engine.events.sources(current.owner);
       return { subscription, ...(trial ? { trial } : {}), sourceObserved: sources.some(source => source.sourceRef === input.sourceRef), sources };
       };
     })));
     registerTool('subscription_samples', { description: '读取最近来源事件和过滤决定，核对所用条件修订、依据与投递命令。', inputSchema: { id: z.uuid().optional() } }, async input => ({ content: [{ type: 'text', text: JSON.stringify({ events: engine.store.channelEvents(conversation.owner, 20), decisions: engine.events.decisions(conversation.owner, input.id) }) }] }));
   }
-  if (conversation.role === 'main') {
+  if (role === 'main') {
     registerTool('memory_read', { description: '内部维护：读取当前用户背景正文和修订；不向用户展示或播报。', inputSchema: {} }, async () => {
       const { body, revision } = engine.store.memory.read(conversation.owner);
       return { content: [{ type: 'text', text: JSON.stringify({ body, revision }) }] };
@@ -188,17 +200,17 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     });
   }
 
-  if ((conversation.role === 'main') || conversation.role === 'worker') {
+  if (role === 'main' || role === 'worker') {
     registerTool('mod_capabilities', { description: '读取当前运行版本的 Mod 能力和精确输入契约。开发前用 overview；组件、布局或业务动作结构不明确时读取对应 schema。示例在 mod-development 技能的 references 中。', inputSchema: { area: z.enum(['overview','component','layout','action']).default('overview') } }, async input => ({ content: [{ type: 'text', text: JSON.stringify(input.area === 'overview'
       ? { tools: MOD_TOOLS, contracts: ['component','layout','action'], examples: ['references/persistent-list.md','references/layout.md','references/data-and-demo.md'], workflow: ['读取当前固定版本','保存组件与草稿','在真实预览操作并刷新','启用并按原实例继续修改'] }
       : z.toJSONSchema(input.area === 'component' ? componentDefinition : input.area === 'layout' ? modConfig : modActionInput, { unrepresentable: 'any' })) }] }));
     registerTool('mod_data_create', { description: '创建独立持久业务数据源，返回 ID 后在目标组件实例的 dataSource 绑定；不会复制或修改已有数据。', inputSchema: { requestId, name: z.string().min(1).max(100), format: z.string().min(1).max(50).default('1') } }, (input, signal) => result(() => execute('mod_data_create', input, signal, () => () => ({ dataset: engine.store.modData.create(conversation.owner, input.name, input.format) }))));
     registerTool('mod_data_read', { description: '读取明确 Mod/版本/实例绑定的业务数据；不根据用户当前打开的 Mod 猜目标。草稿读取独立预览数据；可按 operationRequestId 追溯指定动作。', inputSchema: { binding: modBinding, operationRequestId: z.string().min(8).max(160).optional() } }, async input => ({ content: [{ type: 'text', text: JSON.stringify(engine.store.modData.snapshot(conversation.owner, input.binding,input.operationRequestId)) }] }));
     registerTool('mod_invoke', { description: '通过与界面相同的契约执行指定组件业务动作。来源必须使用请求中的固定 Mod/实例/版本；重试复用 requestId。写权限、冲突与数据结果由平台验证。', inputSchema: modActionInput.shape }, (input, signal) => result(() => engine.store.modData.invoke(conversation.owner, input, signal)));
-    registerTool('mod_list', { description: MOD_OPEN_GUIDANCE + ((conversation.role === 'main') ? '读取可用 Mod 的名称、版本和归档状态；找回已归档界面时传 includeArchived。界面开发委派给 worker，由其查询完整配置与草稿。' : '读取可用 Mod 与其草稿；仅找回已归档界面时传 includeArchived。开发组件前读取 mod-development 技能，不需要改动时复用组件。'), inputSchema: { includeArchived: z.boolean().default(false) } }, async input => {
-      const mods=engine.store.mods.list(conversation.owner).filter(mod=>input.includeArchived||!mod.archived);
+    registerTool('mod_list', { description: MOD_OPEN_GUIDANCE + '读取可用 Mod；找回已归档界面时传 includeArchived。开发时可查询完整配置与草稿。', inputSchema: { includeArchived: z.boolean().default(false) } }, async (input, _signal, current) => {
+      const mods=engine.store.mods.list(current.owner).filter(mod=>input.includeArchived||!mod.archived);
       const ids=new Set(mods.map(mod=>mod.id));
-      const listing=(conversation.role === 'main') ? {mods:mods.map(mod=>({id:mod.id,name:mod.config.name,revision:mod.revision,archived:mod.archived}))} : {mods,drafts:engine.store.mods.drafts(conversation.owner).filter(draft=>ids.has(draft.modId))};
+      const listing=(current.role === 'main') ? {mods:mods.map(mod=>({id:mod.id,name:mod.config.name,revision:mod.revision,archived:mod.archived}))} : {mods,drafts:engine.store.mods.drafts(current.owner).filter(draft=>ids.has(draft.modId))};
       return {content:[{type:'text',text:JSON.stringify({...listing,guidance:MOD_OPEN_GUIDANCE})}]};
     });
     registerTool('mod_organizations', { description: '读取我所在的组织；指定 organizationId 时读取该组织的已发布 Mod。组织名称或目标不明确时先读取，不猜组织标识。', inputSchema: { organizationId: z.uuid().optional() } }, async input => result(async () => input.organizationId ? { organization: engine.store.organizations.member(conversation.owner,input.organizationId), publications: engine.store.organizations.publications(conversation.owner,input.organizationId) } : { organizations: engine.store.organizations.list(conversation.owner) }));
@@ -231,12 +243,12 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     registerTool('mod_archive', { description: '归档或找回指定 Mod，保留代码、业务数据与历史。找回时先用 mod_list includeArchived 定位原界面，再传 archived=false；不创建副本。', inputSchema: { requestId, modId: z.uuid(), archived: z.boolean() } }, (input, signal) => result(() => execute('mod_archive', input, signal, () => () => { engine.store.mods.archive(conversation.owner,input.modId,input.archived);return { mod: engine.store.mods.get(conversation.owner,input.modId) }; })));
     registerTool('mod_restore', { description: '回退指定 Mod 的配置/代码版本，保留业务数据和已经执行的外部动作；不兼容则拒绝且保留现状。', inputSchema: { requestId, modId: z.uuid(), revision: z.number().int().positive(), target: z.number().int().positive() } }, (input, signal) => result(() => execute('mod_restore', input, signal, () => () => ({ mod: engine.store.mods.restore(conversation.owner, input.modId, input.revision, input.target) }))));
   }
-  if (conversation.role === 'main') {
+  if (role === 'main') {
     registerTool('query_work_records', {
       description: '按业务引用读取工作、时间线、消息、步骤、执行会话或 Mod 业务数据。mod-data 使用当前界面实例的 dataSource 作为 id；scope 为 live（正式）或 preview:草稿编号（预览），只读且仍按数据源权限核验。已在 Context 提供的目录与增量无需重复查询。directory 列出 activityId（工作记录）和 taskIds（具体执行任务）；task/append_task/stop_task 使用 taskId。历史按 offset/limit 分页；ui-events 查询界面操作，before/limit 向前分页，id 为单条事件编号；指定 id 时 offset 按 Unicode 字符偏移读取详情，nextOffset 继续，textLength 为完整长度。',
       inputSchema: { kind: z.enum(['directory', 'activity', 'message', 'step', 'task', 'main-history', 'ui-events', 'conversation', 'recovery', 'schedules', 'schedule', 'schedule-runs', 'subscriptions', 'mod-data']), scope: z.string().max(200).default('live'), id: z.string().optional(), query: z.string().max(200).default(''), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(50).default(20), before: z.number().int().positive().optional() },
     }, async (input, signal) => {
-      guard(signal);
+      guard(conversation, signal);
       const store = engine.store;
       let text = '';
       if (input.kind === 'mod-data') text = JSON.stringify(store.modData.read(conversation.owner, input.id ?? '', input.scope));
@@ -273,7 +285,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
         const source = input.kind === 'conversation' ? store.get<ConversationRow>("SELECT * FROM conversations WHERE owner=? AND id=? AND role<>'display'", conversation.owner, input.id ?? '') : input.kind === 'main-history' ? store.main(conversation.owner) : store.get<ConversationRow>('SELECT * FROM conversations WHERE owner=? AND task_id=?', conversation.owner, input.id ?? '');
         if (!source?.ba_id) throw new Error('执行对话不存在');
         const history = await engine.blade.client(conversation.owner).sessions.getSessionHistory(source.ba_id, { signal });
-        guard(signal);
+        guard(conversation, signal);
         const entries = history.nodes.filter(node => ['user', 'assistant', 'tool'].includes(node.role) && node.kind !== 'context' && !node.is_deprecated);
         text = entries.slice(input.offset, input.offset + input.limit).map(node => `${node.role} · ${node.timestamp}\n${getTextContent(node.content)}${node.tool_calls?.length ? '\n' + node.tool_calls.map(t => { try { return JSON.parse(t.function?.arguments ?? '{}').description ?? t.function?.name ?? ''; } catch { return t.function?.name ?? ''; } }).join('\n') : ''}`).join('\n\n');
         text += `\n\n下一页 offset=${input.offset + input.limit}；共 ${entries.length} 条`;
@@ -285,7 +297,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     description: '列出当前用户可用的办公连接器及连接状态。小 P 接收消息的来源机器人是独立连接，其读取能力用 read_feishu_source_messages 核验，不能从本列表推断来源机器人未连接。需要已有应用能力或生成连接器后调用；不返回账号凭据。',
     inputSchema: {},
   }, (_input, signal) => result(async () => {
-    guard(signal);
+    guard(conversation, signal);
     const catalog = connectorCatalog.parse(await engine.blade.client(conversation.owner).connectors.list({ signal }));
     engine.wake();
     return { connectors: catalog.connectors.map(({ name, display_name, description, available, connection }) => ({ name, display_name, description, available, status: connection.status })) };
@@ -317,7 +329,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     annotations: { idempotentHint: true },
     description: '聊天中通过本工具发布消息和附件；活动详情另外保留本次执行的最终回复。思考、工具原始结果和内部回执只用于调试。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 lazy_tool_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。发布不表示任务完成，用户回复按消息来源交给管家。',
     inputSchema: { requestId, notification: z.enum(['message','decision','completed']).default('message').describe('普通消息用 message；需要本人决定用 decision；任务完成交付用 completed，用于用户选择的飞书同步范围。'), content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), messages: z.array(messageItem).min(1).max(20).optional().describe('按顺序发布的消息列表：{content,attachments}，也可使用纯字符串或{name,path}文件对象；与顶层 content/attachments 二选一') },
-  }, (input, signal, current, context) => result(() => execute('send_user_message', input, signal, async () => {
+  }, (input, signal, current, context) => result(() => executeCurrent(current, 'send_user_message', input, signal, async () => {
     if (input.messages && (input.content.trim() || input.attachments.length)) throw new Error('messages 与顶层 content/attachments 不能同时使用');
     const messages = input.messages?.map(item => typeof item === 'string' ? { content: item, attachments: [] } : 'name' in item ? { content: '', attachments: [item] } : item) ?? [{ content: input.content, attachments: input.attachments }];
     if (messages.some(m => !m.content.trim() && !m.attachments.length)) throw new Error('消息与附件不能同时为空');
@@ -329,21 +341,21 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       for (const file of message.attachments) {
         let stored: Attachment;
         if (file.fileId) {
-          const owned = engine.store.file(conversation.owner, file.fileId); if (!owned) throw new Error('附件不存在'); stored = owned;
+          const owned = engine.store.file(current.owner, file.fileId); if (!owned) throw new Error('附件不存在'); stored = owned;
         } else {
           const bytes = file.path ? await engine.blade.file(current, file.path, signal) : Buffer.from(file.content!, 'utf8');
-          guard(signal);
-          stored = await engine.store.saveFile(conversation.owner, basename(file.name).replace(/[\r\n\x00]/g, '_'), file.mime ?? mimeFor(file.name), bytes, conversation.id);
+          guard(current, signal);
+          stored = await engine.store.saveFile(current.owner, basename(file.name).replace(/[\r\n\x00]/g, '_'), file.mime ?? mimeFor(file.name), bytes, current.id);
         }
         bubbles.push({ content: '', files: [stored] });
         if (file.path && current.ba_id) fileReferences.push({ name: stored.name, session_id: current.ba_id, path: file.path });
       }
     }
-    guard(signal);
+    guard(current, signal);
     return () => {
-      const messageIds = bubbles.map(bubble => engine.store.insertMessage(conversation.owner, 'assistant', bubble.content, bubble.files, { source: conversation.id, notification: input.notification }));
-      engine.store.debug(conversation.owner, conversation.id, 'published_message', { messageIds, attachments: bubbles.flatMap(b => b.files.map(f => f.id)), fileReferences });
-      engine.store.event(conversation.owner); return { messageId: messageIds[0], messageIds };
+      const messageIds = bubbles.map(bubble => engine.store.insertMessage(current.owner, 'assistant', bubble.content, bubble.files, { source: current.id, notification: input.notification }));
+      engine.store.debug(current.owner, current.id, 'published_message', { messageIds, attachments: bubbles.flatMap(b => b.files.map(f => f.id)), fileReferences });
+      engine.store.event(current.owner); return { messageId: messageIds[0], messageIds };
     };
   }, context.requestId ?? context.executionId)));
   registerTool('schedule_wait', {
@@ -372,7 +384,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       const source = engine.store.ledger.source.getStore();
       return { schedule: engine.schedules.create(conversation.owner, { ...input, recipientConversationId: conversation.task_id ? conversation.id : input.recipientConversationId ?? conversation.id, workRefs: { ...(conversation.task_id ? { taskId: conversation.task_id, ...(source ? { activityId: source.activityId } : {}) } : input.workRefs) } }) };
     })));
-  if (!conversation.task_id) {
+  if (role === 'main') {
     registerTool('record_activity', {
       description: '整理当前输入所属活动的标题和展示判断，重复调用更新同一活动。实质请求、追问或需要跟进的外部事件列为活动，无需委派的简短问题也属于实质请求，不以是否委派或制作文件判断；寒暄、致谢、无新增工作的确认，以及无需处理的群聊或后台资料不列出。根据当前输入及明确引用理解承接，不替历史工作重建活动。此工具不创建执行任务，不发送用户消息，不影响执行结果；需答复用户时用 send_user_message 发布，实际工作仍用 delegate_task。',
       inputSchema: { requestId, title: z.string().trim().min(1).max(120).describe('用用户语言概括工作，8 词以内，不使用来源编号'), showInActivities: z.boolean().describe('是否作为独立事项显示在最近活动') },
@@ -407,7 +419,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       const task = engine.delegation.delegate(conversation.owner, { ...input, requesterConversationId: conversation.id });
       return { task: slimTaskReceipt(task) };
     })))
-    registerTool('append_task', { description: '为已有任务追加指令，复用其执行对话。instruction 遵循委派要求，带相关用户原话并区分推断，说明本次目标、边界、验收标准及任务轻重和速度预期，不扩大范围或预设步骤。补充业务信息时带用户真实答复及业务范围。taskId 使用目录的 taskIds 或委派返回的任务 id。允许给已完成或失败的任务追加，已停止任务不能追加。', inputSchema: { requestId, taskId: z.uuid(), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('append_task', input, signal, () => () => {
+    registerTool('append_task', { description: '为已有任务追加指令，复用其执行对话。instruction 遵循委派要求，带相关用户原话并区分推断，说明本次目标、边界、验收标准及任务轻重和速度预期，不扩大范围或预设步骤。补充业务信息时带用户真实答复及业务范围。taskId 使用目录的 taskIds 或委派返回的任务 id。用户再次要求时可续开已停止的任务，正在停止的任务请等停止完成。', inputSchema: { requestId, taskId: z.uuid(), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('append_task', input, signal, () => () => {
       const task = engine.delegation.append(conversation.owner, input.taskId, input.instruction, input.attachments);
       return { task: slimTaskReceipt(task) };
     })))
@@ -416,7 +428,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     registerTool('list_rules', {
       description: '列出用户已设置的长期规则。用户提到“我之前说过”“按老规矩”之类时先查看；记录新规则前也要先查看，判断能否并入已有规则。',
       inputSchema: { requestId },
-    }, (_input, signal) => result(async () => { guard(signal); return { rules: engine.store.rules(conversation.owner) }; }));
+    }, (_input, signal) => result(async () => { guard(conversation, signal); return { rules: engine.store.rules(conversation.owner) }; }));
     registerTool('add_rule', {
       description: '新增一条长期规则。规则条目很宝贵：调用前先用 list_rules 检查，能用 update_rule 改写、合并已有规则表达的，就不要新增——同一个主题永远只保留一条。只有当用户说的是一个独立的新主题时才用本工具。用户表达“以后遇到……就……”这类跨会话生效的要求时使用；一次性任务不要记录。写入前必须先让用户确认规则内容，得到同意后再调用；用户没同意就不要记。',
       inputSchema: { requestId, source: connectorName.optional().describe('连接器偏好规则填写连接器名；用户自己的规则省略'), text: z.string().min(1).max(500).describe('一句话描述规则本身，用用户的原意，不要加执行方案') },
@@ -443,7 +455,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       description: '查看用户已有的外部推送地址，以及飞书、邮箱托管连接的当前推送频率和可选档位；修改频率前先读这里，不猜档位。回复汇总时间时直接引用 next_push_at_text（PA 部署时区），不要自行换算 next_push_at 时间戳；实时档不报告汇总时间。用户没有主动问推送时不要提起这件事。',
       inputSchema: {},
     }, (input, signal) => result(async () => {
-      guard(signal);
+      guard(conversation, signal);
       const endpoints = (await managedPushEndpoints(engine,conversation.owner)).map(item => ({
         label:item.label,enabled:item.enabled,lastUsedAt:item.lastUsedAt,url:item.url,
         ...(item.managed ? {managed:true,source:item.source,connector_name:item.connector_name,connection_id:item.connection_id,managed_state:item.managed_state,push_settings:item.push_settings ? pushSettingsForTool(item.push_settings) : undefined,push_settings_error:item.push_settings_error,management_hint:'专用地址由连接器管理；频率可用 set_push_frequency 调整。'} : {}),
@@ -465,7 +477,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
         });
       } catch (error) {
         if (!(error instanceof PushFrequencyUnavailable)) throw error;
-        guard(signal);
+        guard(conversation, signal);
         // No mutation took place: don't persist an action receipt for missing capability.
         return {available:false,reason:error.message};
       }
@@ -478,7 +490,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       // the generic execute() path writes: tool_receipts is plaintext, and
       // push_tokens.token_secret is encrypted. The receipt keeps only the token
       // id and a retry reads the URL back from the encrypted column.
-      guard(signal);
+      guard(conversation, signal);
       const digest = createHash('sha256').update(JSON.stringify({ name: 'create_push_endpoint', input })).digest('hex');
       const cached = engine.store.get<{ digest: string; result: string }>('SELECT digest,result FROM tool_receipts WHERE conversation_id=? AND request_id=?', conversation.id, input.requestId);
       if (cached) {
@@ -487,7 +499,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
         if (!token) throw new Error('推送地址已被删除');
         return { endpoint: { label: token.label, url: pushUrl(engine, token.token) } };
       }
-      guard(signal);
+      guard(conversation, signal);
       const created = engine.store.transaction(() => {
         const token = engine.store.createPushToken(conversation.owner, input.label);
         engine.store.run('INSERT INTO tool_receipts VALUES(?,?,?,?,?)', conversation.id, input.requestId, 'create_push_endpoint', digest, JSON.stringify({ tokenId: token.id }));
@@ -499,10 +511,6 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   // A tool registered but not named here exists, is never listed by BA, and
   // therefore fails silently — exactly how the rule tools once shipped
   // invisible. Fail loudly at request time instead of hiding the tool.
-  const allowed: readonly string[] = conversation.role === 'assistant' ? ASSISTANT_TOOLS : conversation.task_id ? WORKER_TOOLS : MAIN_TOOLS;
-  for (const tool of tools) {
-    if (!allowed.includes(tool.name)) throw new Error(`工具 ${tool.name} 未列入 ${conversation.task_id ? 'worker' : 'main'} 的 MCP 白名单`);
-  }
   return tools;
 }
 
