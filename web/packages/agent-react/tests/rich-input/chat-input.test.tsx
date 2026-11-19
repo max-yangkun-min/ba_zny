@@ -215,7 +215,8 @@ describe("富输入模型选择", () => {
         refresh: async () => {},
       }),
       useModelPreferences: () => ({
-        preferredModel: "removed-model",
+        // 选中的模型属于那个不可用的 provider，与后端 resolve_session_model 的服务故障语义一致。
+        preferredModel: "legacy-provider::removed-model",
         setPreferredModel,
         reasoningLevels: {},
         setReasoningLevel: () => {},
@@ -240,6 +241,126 @@ describe("富输入模型选择", () => {
       option?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
     })
     expect(setPreferredModel).toHaveBeenCalledWith("deepseek-v4")
+  })
+
+  it("用户偏好指向的管理员禁用模型退出列表后，不报“模型服务暂时不可用”", () => {
+    const services: RichInputServices = {
+      useConnection: connected,
+      useModelCatalog: () => ({
+        models: [{ id: "deepseek-v4", label: "DeepSeek V4" }],
+        defaultModel: "deepseek-v4",
+        thinkingAvailable: false,
+        // provider 本身正常，只是有模型被管理员禁用了。
+        unavailableProviderIds: [],
+        unavailableModelIds: ["blade-pro", "blade-max", "glm-5.3-flash", "rr/gpt-6-luna"],
+        isLoading: false,
+        isFetching: false,
+        refresh: async () => {},
+      }),
+      useModelPreferences: () => ({
+        // 用户之前选过 blade-pro，现在被管理员禁用了。
+        preferredModel: "blade-pro",
+        setPreferredModel: () => {},
+        reasoningLevels: {},
+        setReasoningLevel: () => {},
+      }),
+    }
+    render(
+      <ChatInput onSend={() => true} onStop={() => {}} isStreaming={false} inputLabel="输入消息" />,
+      services,
+    )
+
+    expect(container.textContent).not.toContain("模型服务暂时不可用")
+    expect(container.textContent).toContain("已选模型当前不可用，请重新选择模型")
+  })
+
+  it("无关 provider 不可用不影响选中模型被禁用时的提示", () => {
+    const services: RichInputServices = {
+      useConnection: connected,
+      useModelCatalog: () => ({
+        models: [{ id: "deepseek-v4", label: "DeepSeek V4" }],
+        defaultModel: "deepseek-v4",
+        thinkingAvailable: false,
+        // 另一个无关的 provider 挂了，但选中的模型不属于它。
+        unavailableProviderIds: ["legacy-provider"],
+        unavailableModelIds: ["other-provider::blade-pro"],
+        isLoading: false,
+        isFetching: false,
+        refresh: async () => {},
+      }),
+      useModelPreferences: () => ({
+        preferredModel: "other-provider::blade-pro",
+        setPreferredModel: () => {},
+        reasoningLevels: {},
+        setReasoningLevel: () => {},
+      }),
+    }
+    render(
+      <ChatInput onSend={() => true} onStop={() => {}} isStreaming={false} inputLabel="输入消息" />,
+      services,
+    )
+
+    expect(container.textContent).not.toContain("模型服务暂时不可用")
+    expect(container.textContent).toContain("已选模型当前不可用，请重新选择模型")
+  })
+
+  it("不带 provider 前缀的模型归 default provider，default 不可用时报服务故障", () => {
+    const services: RichInputServices = {
+      useConnection: connected,
+      useModelCatalog: () => ({
+        models: [{ id: "deepseek-v4", label: "DeepSeek V4" }],
+        defaultModel: "deepseek-v4",
+        thinkingAvailable: false,
+        unavailableProviderIds: ["default"],
+        unavailableModelIds: [],
+        isLoading: false,
+        isFetching: false,
+        refresh: async () => {},
+      }),
+      useModelPreferences: () => ({
+        // 不带 `::` 前缀，属于 default provider（对齐后端 DEFAULT_PROVIDER_ID）。
+        preferredModel: "deepseek-v4-pro",
+        setPreferredModel: () => {},
+        reasoningLevels: {},
+        setReasoningLevel: () => {},
+      }),
+    }
+    render(
+      <ChatInput onSend={() => true} onStop={() => {}} isStreaming={false} inputLabel="输入消息" />,
+      services,
+    )
+
+    expect(container.textContent).toContain("模型服务暂时不可用，请稍后重试或重新选择模型")
+  })
+
+  it("目录为空且存在不可用 provider 时报服务故障，而不是没有可用模型", () => {
+    const services: RichInputServices = {
+      useConnection: connected,
+      useModelCatalog: () => ({
+        // 唯一配置的 provider 目录请求失败，没有返回任何模型。
+        models: [],
+        defaultModel: "",
+        thinkingAvailable: false,
+        unavailableProviderIds: ["only-provider"],
+        unavailableModelIds: [],
+        isLoading: false,
+        isFetching: false,
+        refresh: async () => {},
+      }),
+      useModelPreferences: () => ({
+        preferredModel: null,
+        setPreferredModel: () => {},
+        reasoningLevels: {},
+        setReasoningLevel: () => {},
+      }),
+    }
+    render(
+      <ChatInput onSend={() => true} onStop={() => {}} isStreaming={false} inputLabel="输入消息" />,
+      services,
+    )
+
+    expect(container.textContent).toContain("模型服务暂时不可用，请稍后重试或重新选择模型")
+    expect(container.textContent).not.toContain("没有可用于文本对话的模型")
   })
 })
 
