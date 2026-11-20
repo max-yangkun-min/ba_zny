@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+import { BladeClient } from "../src/blade-client"
 import { phoneState, sortPhones, type PhoneDevice } from "../src/resources/phones"
 
 function phone(overrides: Partial<PhoneDevice> = {}): PhoneDevice {
@@ -45,4 +46,18 @@ describe("sortPhones", () => {
     ])
     expect(sorted.map((p) => p.id)).toEqual(["a", "b"])
   })
+})
+
+it("通过会话电脑接口读取安卓设备并更新启用状态", async () => {
+  const android = phone({ id: "android/1", os: "Android 15", enabled: false })
+  const updated = { ...android, enabled: true }
+  const client = new BladeClient({ baseUrl: "https://blade.example" })
+  const json = vi.spyOn(client, "json")
+    .mockResolvedValueOnce({ computers: [android, phone({ os: "linux" }), phone({ os: null })] })
+    .mockResolvedValueOnce(updated)
+
+  await expect(client.phones.listForSession("chat/1")).resolves.toEqual({ phones: [android] })
+  await expect(client.phones.setEnabled("chat/1", android.id, true)).resolves.toEqual(updated)
+  expect(json).toHaveBeenNthCalledWith(1, "GET", "/api/sessions/chat%2F1/computers")
+  expect(json).toHaveBeenNthCalledWith(2, "PUT", "/api/sessions/chat%2F1/computers/android%2F1/enabled", { enabled: true })
 })

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -18,61 +19,56 @@ type PreparedWriter interface {
 // ConfirmPrepared runs in the queue transaction, only for an authenticated
 // backend producer after the immutable prepared payload was accepted/matched.
 func (s *Store) ConfirmPrepared(ctx context.Context, writer PreparedWriter, owner, session, request, item string) error {
-	_, err := writer.ExecContext(ctx, "UPDATE input_origin_bindings SET item_id="+s.b(1)+" WHERE owner_id="+s.b(2)+" AND session_id="+s.b(3)+" AND request_id="+s.b(4)+" AND (item_id='' OR item_id="+s.b(5)+")", item, owner, session, request, item)
+	query := fmt.Sprintf(`
+		UPDATE input_origin_bindings SET item_id=%s
+		WHERE owner_id=%s AND session_id=%s AND request_id=%s
+		  AND (item_id='' OR item_id=%s)`, s.b(1), s.b(2), s.b(3), s.b(4), s.b(5))
+	_, err := writer.ExecContext(ctx, query, item, owner, session, request, item)
 	return err
 }
 
 // executionIDs joins immutable accepted inputs, including co-consumed batch
 // followers and later supplements. Missing bindings get external sentinel roots.
-func (s *Store) executionIDs(ctx context.Context, owner, session, execution, request string) ([]string, bool, error) {
-	rows, err := s.query().QueryContext(ctx, "SELECT q.id,COALESCE(q.client_request_id,''),COALESCE(b.origin_ids,'') FROM queued_chat_messages q LEFT JOIN prepared_chat_requests p ON p.item_id=q.id AND p.session_id=q.session_id LEFT JOIN input_origin_bindings b ON b.owner_id="+s.b(1)+" AND b.session_id=p.session_id AND b.request_id=p.client_request_id AND b.item_id=q.id WHERE (q.session_id="+s.b(2)+" AND q.execution_id="+s.b(3)+") OR (q.session_id="+s.b(4)+" AND q.target_run_id="+s.b(5)+")", owner, session, execution, session, execution)
+func (s *Store) executionIDs(ctx context.Context, owner, session, execution string) ([]string, error) {
+	query := fmt.Sprintf(`
+		SELECT q.id, COALESCE(b.origin_ids,'')
+		FROM queued_chat_messages q
+		LEFT JOIN prepared_chat_requests p ON p.item_id=q.id AND p.session_id=q.session_id
+		LEFT JOIN input_origin_bindings b
+		  ON b.owner_id=%s AND b.session_id=p.session_id
+		  AND b.request_id=p.client_request_id AND b.item_id=q.id
+		WHERE (q.session_id=%s AND q.execution_id=%s)
+		   OR (q.session_id=%s AND q.target_run_id=%s)`,
+		s.b(1), s.b(2), s.b(3), s.b(4), s.b(5))
+	rows, err := s.DB.QueryContext(ctx, query, owner, session, execution, session, execution)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	defer rows.Close()
 	ids := []string{}
-	bound := false
 	for rows.Next() {
-		var item, input, raw string
-		if err := rows.Scan(&item, &input, &raw); err != nil {
-			return nil, false, err
+		var item, raw string
+		if err := rows.Scan(&item, &raw); err != nil {
+			return nil, err
 		}
 		if raw == "" {
 			ids = append(ids, "unknown-input-"+Digest([]string{owner, session, item}))
 		} else {
 			var roots []string
 			if err := json.Unmarshal([]byte(raw), &roots); err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			ids = append(ids, roots...)
-			if input == request {
-				bound = true
-			}
 		}
 	}
 	sort.Strings(ids)
-	return slices.Compact(ids), bound, rows.Err()
-}
-
-// ResolveInvocation proves consumption of a prepared item. A visible or
-// caller-selected request ID is never an owner credential.
-func (s *Store) ResolveInvocation(ctx context.Context, owner, session, request, execution string) (Source, error) {
-	ids, bound, err := s.executionIDs(ctx, owner, session, execution, request)
-	if err != nil {
-		return Source{}, err
-	}
-	source, err := s.resolveIDs(ctx, owner, ids)
-	source.Bound = bound && request != "" && execution != ""
-	if !source.Bound {
-		source.External = true
-	}
-	return source, err
+	return slices.Compact(ids), rows.Err()
 }
 
 // ExecutionOrigins lets the authenticated PA inherit the complete flat root set
 // when it delegates a co-consumed execution. Unknown inputs remain external.
 func (s *Store) ExecutionOrigins(ctx context.Context, owner, session, execution string) ([]Origin, error) {
-	ids, _, err := s.executionIDs(ctx, owner, session, execution, "")
+	ids, err := s.executionIDs(ctx, owner, session, execution)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +82,7 @@ func (s *Store) ExecutionOrigins(ctx context.Context, owner, session, execution 
 		args = append(args, id)
 		binds[i] = s.b(i + 2)
 	}
-	rows, err := s.query().QueryContext(ctx, "SELECT payload FROM action_origins WHERE owner_id="+s.b(1)+" AND id IN ("+strings.Join(binds, ",")+")", args...)
+	rows, err := s.DB.QueryContext(ctx, "SELECT payload FROM action_origins WHERE owner_id="+s.b(1)+" AND id IN ("+strings.Join(binds, ",")+")", args...)
 	if err != nil {
 		return nil, err
 	}

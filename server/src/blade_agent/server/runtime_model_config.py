@@ -130,6 +130,9 @@ class RuntimeProviderSpec:
     enabled: bool = True
     last_synced_at: str | None = None
     last_sync_error: str | None = None
+    encrypted_api_key: str = ""
+    proxy_url: str = ""
+    verify_ssl: bool = True
 
     def __post_init__(self) -> None:
         if not self.id.strip():
@@ -313,6 +316,9 @@ class RuntimeModelSettingsStore:
                     "enabled": provider.enabled,
                     "last_synced_at": provider.last_synced_at,
                     "last_sync_error": provider.last_sync_error,
+                    "encrypted_api_key": provider.encrypted_api_key,
+                    "proxy_url": provider.proxy_url,
+                    "verify_ssl": provider.verify_ssl,
                 }
                 for provider in settings.providers
             },
@@ -487,6 +493,9 @@ def _provider_from_payload(
         enabled=bool(value.get("enabled", True)),
         last_synced_at=_optional_str(value.get("last_synced_at")),
         last_sync_error=_optional_str(value.get("last_sync_error")),
+        encrypted_api_key=_optional_str(value.get("encrypted_api_key")) or "",
+        proxy_url=_optional_str(value.get("proxy_url")) or "",
+        verify_ssl=value.get("verify_ssl") is not False,
     )
 
 

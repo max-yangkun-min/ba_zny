@@ -1,4 +1,4 @@
-import { useUiBridgeStore } from "../stores/ui-bridge-store"
+import { composerChannels } from "@blade-hq/agent-react/internal"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -46,7 +46,7 @@ export function resourceBridgeDispatch({
     return false
   }
 
-  const bridgeStore = useUiBridgeStore.getState()
+  const bridgeStore = composerChannels
 
   if (action === "addContext") {
     if (!isRecord(payload)) return false

@@ -723,8 +723,10 @@ class TaskRunStoreMixin:
                         [state.value for state in TERMINAL_TASK_RUN_STATES]
                     ),
                     sa.or_(
-                        AgentBoardTaskRunRow.cleanup_state
-                        == AgentBoardRunCleanupState.PENDING.value,
+                        AgentBoardTaskRunRow.cleanup_state.in_([
+                            AgentBoardRunCleanupState.PENDING.value,
+                            AgentBoardRunCleanupState.BLOCKED.value,
+                        ]),
                         sa.and_(
                             AgentBoardTaskRunRow.cleanup_state
                             == AgentBoardRunCleanupState.RUNNING.value,
@@ -806,8 +808,7 @@ class TaskRunStoreMixin:
 
         ``pending`` is the normal case. ``running`` with an expired lease is a
         process that died mid-teardown — the work is still owed, so it is due as
-        well. ``blocked`` and ``done`` are not: one must never run again and the
-        other already finished.
+        well. Legacy ``blocked`` runs go through the ownership fence again.
         """
         now_iso = _now_iso()
         with self._lock, self._sessionmaker() as s:
@@ -818,8 +819,10 @@ class TaskRunStoreMixin:
                         [state.value for state in TERMINAL_TASK_RUN_STATES]
                     ),
                     sa.or_(
-                        AgentBoardTaskRunRow.cleanup_state
-                        == AgentBoardRunCleanupState.PENDING.value,
+                        AgentBoardTaskRunRow.cleanup_state.in_([
+                            AgentBoardRunCleanupState.PENDING.value,
+                            AgentBoardRunCleanupState.BLOCKED.value,
+                        ]),
                         sa.and_(
                             AgentBoardTaskRunRow.cleanup_state
                             == AgentBoardRunCleanupState.RUNNING.value,

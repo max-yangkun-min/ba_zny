@@ -1,9 +1,10 @@
 """Narrow JSON schemas: skipped payloads never become Python object trees."""
 
+import json
 from functools import lru_cache
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, GetPydanticSchema
+from pydantic import BaseModel, Field, GetPydanticSchema, ValidationError
 from pydantic_core import SchemaValidator, core_schema
 
 # A present null differs from a present value and an absent field. The default
@@ -72,7 +73,13 @@ class _Record(BaseModel):
 
 
 def record_metadata(line: bytes) -> dict[str, Any]:
-    return _Record.model_validate_json(line).model_dump(
+    try:
+        record = _Record.model_validate_json(line)
+    except ValidationError as exc:
+        if not _nesting_limit(exc):
+            raise
+        record = _Record.model_validate(json.loads(line))
+    return record.model_dump(
         exclude_unset=True, by_alias=True, warnings=False,
     )
 
@@ -89,4 +96,16 @@ def _continuation_validator(names: frozenset[str]) -> SchemaValidator:
 
 
 def continuation_fields(line: bytes, names: set[str]) -> dict[str, Any]:
-    return _continuation_validator(frozenset(names)).validate_json(line)["run_spec"]
+    try:
+        return _continuation_validator(frozenset(names)).validate_json(line)["run_spec"]
+    except ValidationError as exc:
+        if not _nesting_limit(exc):
+            raise
+        return {name: value for name, value in json.loads(line)["run_spec"].items() if name in names}
+
+
+def _nesting_limit(exc: ValidationError) -> bool:
+    return any(
+        error.get("ctx", {}).get("error", "").startswith("recursion limit exceeded")
+        for error in exc.errors(include_url=False, include_input=False)
+    )

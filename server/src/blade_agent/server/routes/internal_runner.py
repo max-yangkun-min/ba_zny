@@ -26,7 +26,6 @@ from blade_agent.host.sessions.prepare_history import PrepareHistoryStore, Proje
 from blade_agent.host.orchestrator.tool_registry_setup import build_mode_tool_registry
 from blade_agent.host.orchestrator.headless_setup import build_headless_tool_filter, inject_submit_result_tool
 from blade_agent.host.tool_host.headless import build_submit_result_spec, _validate_arguments
-from blade_agent.host.tool_host.bash import enforce_no_space_paths
 from blade_agent.host.resources.hooks import discover_hook_files
 from blade_agent.host._engine_compaction import resolve_compaction_ratio
 from blade_agent.host.topic_assets import TopicAssetSelection, normalize_topic_asset_refs, resolve_topic_asset_refs
@@ -99,8 +98,8 @@ def models_config_payload(
     The route exists so Go can hold one cache instead of every worker keeping
     its own, without Go re-implementing any catalogue rule.
 
-    The caller's own models are merged into ``models`` here rather than appended
-    by Go. Before this existed Go wrote ``thinkingAvailable: false`` and
+    The caller's own models are merged into ``models`` here. Before this
+    existed Go wrote ``thinkingAvailable: false`` and
     ``supportsImage: false`` for every personal model, which silently hid the
     thinking levels and image support a user had configured: the composer reads
     those fields from this payload, so the settings page and the composer
@@ -116,9 +115,8 @@ def models_config_payload(
         _clear_direct_service(config)
     user_models = _user_model_options(lookup.user_id) if lookup.user_id else []
     if user_models:
-        # Merge the caller's own models into the same list so Go needs no extra
-        # field: the cache and every consumer already handle ``models``.
-        config.models = [*config.models, *user_models]
+        # The platform default is already resolved independently of display order.
+        config.models = [*user_models, *config.models]
         config.thinkingAvailable = config.thinkingAvailable or any(
             item.thinkingAvailable for item in config.models
         )
@@ -137,7 +135,6 @@ def _user_model_options(user_id: str) -> list[Any]:
     """The caller's own models, rendered like platform catalogue entries."""
     from blade_agent.host.llm.config import EngineConfig
     from blade_agent.server.routes.config import _build_runtime_models_config
-    from blade_agent.server.model_catalog import ModelCatalogService
 
     try:
         store = deps.get_runtime_model_config_store().bound_to(user_id)
@@ -148,7 +145,7 @@ def _user_model_options(user_id: str) -> list[Any]:
     settings = store.load_settings(EngineConfig())
     if not settings.providers:
         return []
-    catalog = ModelCatalogService().get(settings)
+    catalog = deps.get_model_catalog_service().get(settings, refresh_provider_ids=set())
     profiles = tuple(
         _personal_profile(user_id, item) for item in settings.model_overrides
     )
@@ -403,7 +400,6 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
         "message": message,
         "model": model,
         "provider": provider,
-        "enforce_no_space_paths": enforce_no_space_paths(),
         "system_prompt": prompt.system_prompt,
         "disable_tools": list(getattr(session, "disable_tools", ()) or ()),
         "tools": tool_schemas,
@@ -494,7 +490,7 @@ def _runner_provider(profile: LLMProfile) -> dict[str, Any]:
         "replay_assistant_reasoning_content": compat.replay_assistant_reasoning_content,
         "replay_reasoning_details": compat.replay_reasoning_details,
         "request_timeout_seconds": profile.request_timeout_seconds,
-        "verify_tls": get_ssl_verify(),
+        "verify_tls": get_ssl_verify() and profile.verify_ssl,
         "context_window": profile.context_window,
         "supports_vision": supports_vision,
         "vision_override_epoch": get_model_vision_override_epoch(profile.api_base, profile.model),
@@ -937,6 +933,7 @@ def _read_get_credential(lookup: RunLookup, engine: Any, profile: LLMProfile | N
     return {
         "llm_api_key": profile.api_key,
         "llm_api_base": profile.api_base,
+        "llm_proxy_url": profile.proxy_url,
         "llm_headers": dict(profile.extra_headers),
         "llm_extra_body": _runner_extra_body(profile),
         "plan_llm_api_key": plan_profile.api_key if plan_profile else None,
@@ -1021,26 +1018,6 @@ async def call_platform_tool(
 
 class WorkspaceCommit(RunLookup):
     record_id: str = Field(min_length=1)
-
-
-class BashEnrichment(RunLookup):
-    command: str
-    tool_call_id: str
-    payload: dict[str, Any]
-
-
-@router.post("/enrich-bash-result")
-async def enrich_bash_result(
-    request: BashEnrichment,
-    _service: None = Depends(service_auth.require_service_auth),
-    engine: Any = Depends(deps.get_engine),
-) -> dict[str, Any]:
-    await asyncio.to_thread(_owned_session, engine, request)
-    workspace = await asyncio.to_thread(
-        lambda: engine.runtime_services._workspace_context(request.session_id),
-    )
-    result = dict(request.payload)
-    return {"payload": result, "current_cwd": workspace.tool_cwd}
 
 
 class SubmitResultValidation(RunLookup):

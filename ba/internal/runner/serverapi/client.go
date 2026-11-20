@@ -103,7 +103,6 @@ type RunSpec struct {
 	CompactionPreference   string              `json:"compaction_preference,omitempty"`
 	DisableTools           []string            `json:"disable_tools,omitempty"`
 	SandboxServiceSpec     *SandboxServiceSpec `json:"sandbox_service_spec,omitempty"`
-	EnforceNoSpacePaths    *bool               `json:"enforce_no_space_paths,omitempty"`
 	FileCheckpointsEnabled bool                `json:"file_checkpoints_enabled"`
 	ClientRequestID        string              `json:"client_request_id"`
 	StartReason            string              `json:"start_reason"`
@@ -224,6 +223,7 @@ type Provider struct {
 type Credential struct {
 	LLMAPIKey        string            `json:"llm_api_key"`
 	LLMAPIBase       string            `json:"llm_api_base"`
+	LLMProxyURL      string            `json:"llm_proxy_url"`
 	LLMHeaders       map[string]string `json:"llm_headers"`
 	LLMExtraBody     map[string]any    `json:"llm_extra_body"`
 	PlanLLMAPIKey    string            `json:"plan_llm_api_key"`
@@ -651,21 +651,6 @@ func (c *Client) ConvertRichFile(ctx context.Context, lookup Lookup, content io.
 		"X-Runner-Content-SHA256": checksum,
 	}, &value)
 	return value, err
-}
-
-func (c *Client) EnrichBashResult(ctx context.Context, lookup Lookup, command, callID string, payload map[string]any) (map[string]any, string, error) {
-	timeout := 15 * time.Second
-	callCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	var result struct {
-		Payload    map[string]any `json:"payload"`
-		CurrentCWD string         `json:"current_cwd"`
-	}
-	err := c.post(callCtx, "/internal/runner/enrich-bash-result", map[string]any{
-		"session_id": lookup.SessionID, "user_id": lookup.UserID,
-		"command": command, "tool_call_id": callID, "payload": payload,
-	}, &result)
-	return result.Payload, result.CurrentCWD, err
 }
 
 func (c *Client) ValidateSubmitResult(ctx context.Context, lookup Lookup, arguments map[string]any, schema json.RawMessage) (string, error) {

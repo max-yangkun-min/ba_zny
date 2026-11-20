@@ -11,7 +11,10 @@ import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dial
 import { Suspense, lazy } from "react"
 const SessionPluginConfigForm = lazy(() => import("./SessionPluginConfigForm").then(module => ({ default: module.SessionPluginConfigForm })))
 
-const actionBaseClass = "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-50"
+const actionInteractionClass = "inline-flex shrink-0 items-center justify-center border font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-50"
+const neutralActionClass = "border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
+const actionBaseClass = `${actionInteractionClass} h-8 gap-1.5 rounded-lg text-xs ${neutralActionClass}`
+const compactActionBaseClass = `${actionInteractionClass} h-6 gap-1 rounded-md px-2 text-[11px]`
 const actionClass = `${actionBaseClass} px-3`
 const iconActionClass = `${actionBaseClass} w-8 p-0`
 
@@ -154,12 +157,15 @@ export function AccountConnectors({ client, query = "", sessionId = null, pendin
         const connected = item.connection.status === "connected"
         const label = item.display_name || item.name
         const ConnectIcon = connected ? RefreshCw : Plug
-        const connectionClass = `${actionClass} ${!connected ? "border-transparent bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] hover:bg-[hsl(var(--primary)/0.9)]" : ""}`
+        const rowActionClass = catalog ? actionClass : `${compactActionBaseClass} ${neutralActionClass}`
+        const connectionClass = connected ? rowActionClass : catalog
+          ? `${actionClass} border-transparent bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] hover:bg-[hsl(var(--primary)/0.9)]`
+          : `${compactActionBaseClass} border-[hsl(var(--primary)/0.3)] bg-[hsl(var(--primary)/0.1)] text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary)/0.16)]`
         const connectAction = (
-          <button type="button" disabled={busy || item.available === false} className={connectionClass} onClick={() => { setFailure(null); setEditing(item) }}><ConnectIcon size={14} aria-hidden="true" />{["device", "managed"].includes(item.authorization?.type ?? "") ? "管理授权" : connected ? "管理连接" : "连接"}</button>
+          <button type="button" disabled={busy || item.available === false} className={connectionClass} onClick={() => { setFailure(null); setEditing(item) }}><ConnectIcon size={catalog ? 14 : 12} aria-hidden="true" />{["device", "managed"].includes(item.authorization?.type ?? "") ? "管理授权" : connected ? "管理连接" : "连接"}</button>
         )
         const useAction = onUse && (item.active || connected && item.operations > 0) ? (
-          <button type="button" disabled={busy || Boolean(disabledReason)} title={disabledReason ?? undefined} className={actionClass} onClick={async () => {
+          <button type="button" disabled={busy || Boolean(disabledReason)} title={disabledReason ?? undefined} className={rowActionClass} onClick={async () => {
             const scope = lifetime.current
             setBusy(true)
             setFailure(null)
@@ -171,18 +177,18 @@ export function AccountConnectors({ client, query = "", sessionId = null, pendin
               if (scope === lifetime.current && !scope?.signal.aborted) setFailure(message)
             }
             finally { if (scope === lifetime.current && !scope?.signal.aborted) setBusy(false) }
-          }}>{item.active ? <Check size={14} aria-hidden="true" /> : null}{item.active ? "已启用" : "使用"}</button>
+          }}>{item.active ? <Check size={catalog ? 14 : 12} aria-hidden="true" /> : null}{item.active ? "已启用" : "使用"}</button>
         ) : null
         return (
           <div key={item.name} className={catalog ? "flex flex-col rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5" : "px-3 py-1.5"}>
             <div className={`flex items-center gap-2 ${catalog ? "text-sm" : "text-[11px]"}`}>
               <SessionPluginIcon client={client} sessionId={null} plugin={{ name: item.name, icon: item.icon ?? null }} size={catalog ? 32 : 20} />
               <span className="min-w-0 flex-1 truncate font-medium" title={label}>{label}</span>
-              <span className="shrink-0 rounded-md bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">{item.source === "builtin" ? "内置" : "我创建的"}</span>
+              {catalog || item.source !== "builtin" ? <span className="shrink-0 rounded-md bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">{item.source === "builtin" ? "内置" : "我创建的"}</span> : null}
               {!catalog ? <>{connectAction}{useAction}</> : null}
             </div>
             {catalog ? <p className="mt-2 flex-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">{item.description}</p> : null}
-            <div className="mt-3 flex items-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
+            <div className={`flex items-center gap-1.5 text-[hsl(var(--muted-foreground))] ${catalog ? "mt-3 text-[11px]" : "mt-1 text-[10px]"}`}>
               <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${connected ? "bg-emerald-500" : "bg-[hsl(var(--muted-foreground)/0.4)]"}`} />
               {connected ? `已连接${item.connection.account_label ? ` · ${item.connection.account_label}` : ""}${item.name === "connector.builtin.feishu" ? "，按已开通能力提供操作" : item.operations === 0 ? "，尚未配置业务操作" : ""}` : item.connection.status === "auth_required" ? "需要重新认证" : "未连接"}
             </div>

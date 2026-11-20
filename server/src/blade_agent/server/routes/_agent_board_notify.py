@@ -2,22 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-import logging
 from typing import Any
 
-from blade_agent.host.runner_port import RunBusyError, RunRejectedError, is_busy_rejection
 from blade_agent.host.agent_board.models import AgentBoardTask, AgentBoardTaskStatus
 
 from ..deps import (
-    append_pending_user_message,
     get_agent_board_store,
     get_engine,
+    get_session_message_queue,
 )
 from ._agent_board_runtime import task_runtime_summary
-
-logger = logging.getLogger(__name__)
-
 
 def _latest_task_cycle_events(task: AgentBoardTask) -> list[Any]:
     if task.active_run_id is None:
@@ -146,59 +142,44 @@ def build_task_notification_message(
 async def notify_origin_session(
     task: AgentBoardTask,
     exclude_session_id: str | None,
-) -> None:
+    *,
+    request_id: str | None = None,
+) -> bool:
     store = get_agent_board_store()
-    project = store.get(task.project_id)
+    project = await asyncio.to_thread(store.get, task.project_id)
     if project is None:
-        return
+        return False
 
     engine = get_engine()
 
     target_sid = task.origin_session_id
-    if target_sid and target_sid != exclude_session_id:
-        target_session = engine.session_manager.index.get(target_sid)
-        if (
-            target_session is None
-            or not store.is_member(project.id, target_session.user_id)
-            or target_session.is_headless
-        ):
-            target_sid = None
-    else:
-        target_sid = None
-
-    if not target_sid:
-        return
-
-    session = engine.session_manager.index.get(target_sid)
-    if session is None:
-        return
+    if not target_sid or target_sid == exclude_session_id:
+        return False
+    session = await asyncio.to_thread(engine.session_manager.index.get, target_sid)
+    if (
+        session is None
+        or session.is_headless
+        or not await asyncio.to_thread(store.is_member, project.id, session.user_id)
+    ):
+        return False
 
     task_session = (
-        engine.session_manager.index.get(task.session_id) if task.session_id else None
+        await asyncio.to_thread(engine.session_manager.index.get, task.session_id)
+        if task.session_id else None
     )
     session_failed = task_session is not None and task_session.status.value in {
         "failed",
         "error",
     }
 
-    runtime_summary = task_runtime_summary(task)
-    message = build_task_notification_message(
+    runtime_summary = await asyncio.to_thread(task_runtime_summary, task)
+    message = await asyncio.to_thread(
+        build_task_notification_message,
         task,
         runtime_summary,
         session_failed=session_failed,
-        stopped=_task_was_stopped(task),
+        stopped=await asyncio.to_thread(_task_was_stopped, task),
     )
 
-    if (await engine.runner.state(target_sid)).running:
-        await append_pending_user_message(target_sid, message)
-        return
-
-    try:
-        await engine.chat(target_sid, message, start_reason="background")
-    except (RunBusyError, RunRejectedError) as exc:
-        if is_busy_rejection(exc):
-            await append_pending_user_message(target_sid, message)
-        else:
-            logger.exception("notify origin session %s failed", target_sid)
-    except Exception:
-        logger.exception("notify origin session %s failed", target_sid)
+    await get_session_message_queue().append_notification(target_sid, message, request_id=request_id)
+    return True

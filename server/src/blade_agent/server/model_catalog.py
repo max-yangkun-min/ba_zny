@@ -161,7 +161,8 @@ class ModelCatalogService:
             with self._lock:
                 cached = self._snapshots.get(key)
             may_refresh = (
-                refresh_provider_ids is None or provider.id in refresh_provider_ids
+                not settings.allow_no_providers
+                and (refresh_provider_ids is None or provider.id in refresh_provider_ids)
             )
             should_refresh = (
                 may_refresh

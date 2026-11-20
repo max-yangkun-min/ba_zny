@@ -413,7 +413,7 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	}
 	call("PUT", "/connection", name, "", `{"set":[],"remove":[]}`, 200)
 	cleared := call("DELETE", "/connection", name, "", "", 200)
-	call("GET", "/guide", name, "", "", 422)
+	call("GET", "/guide", name, "", "", 200)
 	if _, err := dispatcher.Run(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+name+"/erp", sessionmcp.ConnectorGuideTool, map[string]any{}, sessionmcp.AgentPurpose, base); err == nil {
 		t.Fatal("cached guide still readable after disconnect")
 	}

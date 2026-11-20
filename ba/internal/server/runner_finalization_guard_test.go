@@ -27,7 +27,7 @@ func effectsFinalizerFixture(t *testing.T, pg bool, task string, wrap ...func(dr
 	}
 	if task == "memory" {
 		f := NewRunnerFinalizer(c, writes, func(context.Context, consumer.Finalization) (consumer.FinalizationResult, error) {
-			return consumer.FinalizationResult{NextTask: "memory"}, nil
+			return consumer.FinalizationResult{NextTask: "memory", ImmediateMemory: true}, nil
 		})
 		if err := f.Process(ctx, "s1", "r1"); err != nil {
 			t.Fatal(err)

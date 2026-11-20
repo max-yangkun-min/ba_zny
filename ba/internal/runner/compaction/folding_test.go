@@ -92,7 +92,7 @@ func TestFoldSingleUserLongTaskPreservesRecentThreePairs(t *testing.T) {
 					t.Fatalf("original missing: %v", err)
 				}
 			}
-			if !strings.Contains(string(history.Entries[len(history.Entries)-2].Message), strings.Repeat(map[bool]string{false: "x", true: "y"}[oversized], 100)) {
+			if !strings.Contains(string(history.Entries[len(history.Entries)-3].Message), strings.Repeat(map[bool]string{false: "x", true: "y"}[oversized], 100)) {
 				t.Fatal("raw history changed")
 			}
 		})

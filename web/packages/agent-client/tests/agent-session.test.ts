@@ -1328,28 +1328,97 @@ describe("AgentSession + SessionHub", () => {
     })
   })
 
-  it("手动整理占位期间仍由 BA 接收新输入", async () => {
+  it("手动整理等待 ACK 时仍可提交输入，开始状态来自日志", async () => {
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")
-
     const compacting = session.compact()
-    expect(session.getState().activeCompaction).toMatchObject({
-      status: "streaming",
-      trigger: "manual",
-    })
-    expect(await session.send("整理期间仍可接收")).toMatchObject({ status: "accepted" })
-    expect(socket.emittedEvents("chat:append")).toHaveLength(1)
-
-    await expect(compacting).resolves.toMatchObject({ status: "accepted" })
-    expect(session.getState().activeCompaction).toBeNull()
     expect(session.getState().compactionPending).toBe(true)
-    socket.fire("turn:events", {
-      session_id: "s1",
-      events: [{ type: "compaction:end", payload: { compaction_id: "cmp-1", trigger: "manual", run_id: "manual-run-1" } }],
-    })
+    expect(session.getState().activeCompaction).toBeNull()
+    expect(await session.send("整理期间仍可接收")).toMatchObject({ status: "accepted" })
+    await expect(compacting).resolves.toMatchObject({ status: "accepted" })
     expect(session.getState().compactionPending).toBe(false)
-    await session.send("整理结束后可以发送")
-    expect(socket.emittedEvents("chat:append")).toHaveLength(2)
+    socket.fire("turn:events", { session_id: "s1", events: [{
+      type: "log:record", log_seq: 1, payload: { kind: "run_start", events: [{
+        type: "compaction:start", payload: { compaction_id: "manual-run-1", trigger: "manual", durable: true },
+      }] },
+    }] })
+    expect(session.getState().activeCompaction?.compaction_id).toBe("manual-run-1")
+    expect(await session.send("整理开始后仍可接收")).toMatchObject({ status: "accepted" })
+    session.dispose()
+  })
+
+  it.each(["root", "agent:child"])("log questions stay paused until %s resumes", async (loopName) => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const replay: RawEvent[] = []
+    const send = (events: RawEvent[]) => {
+      replay.push(...events)
+      socket.fire("turn:events", { session_id: "s1", events })
+    }
+    const record = (log_seq: number, kind: string, events: RawEvent[]) =>
+      ({ type: "log:record", log_seq, payload: { kind, events } })
+    const snapshot = (turn: TurnProjection) => ({ type: "turn:snapshot", payload: { turn } })
+    const control = (type: string, status: string, chat_run_id: string) =>
+      ({ type, payload: { status, chat_run_id } })
+    const call = {
+      id: "ask", tool_name: "AskUserQuestion", display_name: "AskUserQuestion", arguments: "{}",
+    }
+    const question = makeTurn({
+      loop_id: loopName, tool_calls: [{ ...call, status: "awaiting_answer" }],
+    })
+    const child = loopName !== "root"
+    send([record(1, "run_start", [control("chat:start", "running", "run1")])])
+    expect(session.getState()).toMatchObject({ status: "running", isStreaming: true })
+    if (child) {
+      send([{ type: "log:delta", step_log_seq: 2, delta_seq: 1, payload: { events: [{
+        type: "loop:child_pause",
+        payload: { loop_name: "root", child_loop_name: loopName, child_pause_tool_call_id: "ask" },
+      }] } }])
+    }
+    send([record(2, child ? "child_pause" : "run_end", [
+      snapshot(question),
+      ...(child ? [] : [control("chat:end", "paused", "run1")]),
+    ])])
+    const waiting = { status: "waiting_for_input", isStreaming: false }
+    expect(session.getState()).toMatchObject(waiting)
+    send([{ type: "log:delta", step_log_seq: 3, delta_seq: 1, payload: { events: [
+      { type: "llm:content:delta", payload: { loop_name: loopName, content: "in flight" } },
+    ] } }])
+    expect(session.getState()).toMatchObject(waiting)
+
+    send([record(3, "ask_user_answer", [
+      snapshot({ ...question, tool_calls: [{ ...call, status: "done" }] }),
+      snapshot(makeTurn({ loop_id: loopName, sequence: 2, blocks: [{
+        type: "ask_user_answer", content: { answer: "yes" }, tool_call_id: "ask",
+      }] })),
+    ])])
+    if (!child) {
+      expect(session.getState()).toMatchObject(waiting)
+      send([record(4, "run_start", [control("chat:start", "running", "run2")])])
+    }
+    const running = { status: "running", isStreaming: true, errorMessage: null }
+    expect(session.getState()).toMatchObject(running)
+    send([
+      record(5, "message", [snapshot(makeTurn({
+        loop_id: loopName, sequence: 3, tool_calls: [{
+          ...call, id: "plan", tool_name: "update_plan", display_name: "update_plan", status: "done",
+        }],
+      }))]),
+      { type: "log:delta", step_log_seq: 6, delta_seq: 1, payload: { events: [
+        { type: "llm:content:delta", payload: { loop_name: loopName, content: "continuing" } },
+      ] } },
+    ])
+    expect(session.getState()).toMatchObject(running)
+    const replayed = AgentSession.fromTurns("replayed", [])
+    replayed._handleTurnEvents(replay, true)
+    expect(replayed.getState()).toMatchObject(running)
+    replay.push(record(7, "run_end", [control("chat:end", "completed", child ? "run1" : "run2")]))
+    const completed = AgentSession.fromTurns("completed", [])
+    completed._handleTurnEvents(replay, true)
+    expect(completed.getState()).toMatchObject({ status: "completed", isStreaming: false })
+    replayed.dispose()
+    completed.dispose()
+    session.dispose()
   })
 
   it("durable runner snapshots replace only their temporary turn before chat:end", async () => {
@@ -1711,18 +1780,6 @@ describe("AgentSession + SessionHub", () => {
     session.dispose()
   })
 
-  it("runner 日志订阅的整理结束通知同样解除手动整理占位", async () => {
-    const socket = new FakeSocket()
-    const session = await new SessionHub(makeClient(socket)).connect("s1")
-
-    await expect(session.compact()).resolves.toMatchObject({ status: "accepted" })
-    expect(session.getState().compactionPending).toBe(true)
-    socket.fire("turn:events", { session_id: "s1", events: [{ type: "log:record", log_seq: 5, payload: { events: [
-      { type: "log:notification", payload: { event: { type: "compaction:end", payload: { compaction_id: "cmp-1", run_id: "manual-run-1" } } } },
-    ] } }] })
-    expect(session.getState().compactionPending).toBe(false)
-  })
-
   it.each(["compaction:end", "compaction:error", "compaction:abort"])(
     "manual %s before the ACK is matched to its accepted run",
     async (type) => {
@@ -1746,111 +1803,11 @@ describe("AgentSession + SessionHub", () => {
     },
   )
 
-  it.each(["compaction:end", "compaction:error", "compaction:abort"])(
-    "manual %s after the ACK ignores unrelated runs and repeated replay",
-    async (type) => {
-      const socket = new FakeSocket()
-      const session = await new SessionHub(makeClient(socket)).connect("s1")
-      let seq = 0
-      const deliver = (runId?: string, replayed = false, repeat = false) => socket.fire("turn:events", {
-        session_id: "s1", replayed, events: [{ type: "log:record", log_seq: repeat ? seq : ++seq,
-          payload: { kind: "run_end", events: [{ type: "log:notification", payload: { event: {
-            type, payload: { run_id: runId, trigger: "manual", compaction_id: "independent-summary-id" },
-          } } }] } }],
-      })
-      await session.compact()
-      deliver("another-client-run")
-      deliver()
-      expect(session.getState().compactionPending).toBe(true)
-      deliver("manual-run-1")
-      expect(session.getState().compactionPending).toBe(false)
-      socket.ackResponses["chat:compact"] = { status: "accepted", run_id: "manual-run-2" }
-      socket.beforeAck = (event) => {
-        if (event === "chat:compact") deliver("manual-run-1", true)
-      }
-      await session.compact()
-      expect(session.getState().compactionPending).toBe(true)
-      deliver("manual-run-1", true, true)
-      expect(session.getState().compactionPending).toBe(true)
-      deliver("manual-run-2", true)
-      expect(session.getState().compactionPending).toBe(false)
-      session.dispose()
-    },
-  )
-
-  it("two clients compacting the same session settle only their own ticket", async () => {
-    const left = new FakeSocket()
-    const right = new FakeSocket()
-    right.ackResponses["chat:compact"] = { status: "accepted", run_id: "manual-run-2" }
-    const first = await new SessionHub(makeClient(left)).connect("s1")
-    const second = await new SessionHub(makeClient(right)).connect("s1")
-    await Promise.all([first.compact(), second.compact()])
-    const deliver = (runId: string, seq: number) => {
-      for (const socket of [left, right]) socket.fire("turn:events", { session_id: "s1", events: [{
-        type: "log:record", log_seq: seq, payload: { kind: "run_rejected", events: [{
-          type: "log:notification", payload: { event: {
-            type: "compaction:error", payload: { run_id: runId, reason: "busy", trigger: "manual" },
-          } },
-        }] },
-      }] })
-    }
-    deliver("manual-run-1", 1)
-    expect(first.getState().compactionPending).toBe(false)
-    expect(second.getState().compactionPending).toBe(true)
-    deliver("manual-run-2", 2)
-    expect(second.getState().compactionPending).toBe(false)
-    first.dispose()
-    second.dispose()
-  })
-
   it("can stop an explicit execution without a session-wide cancel", async () => {
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")
     await session.stop("old-execution")
     expect(socket.emittedEvents("chat:stop")[0]?.data).toEqual({ session_id: "s1", chat_run_id: "old-execution" })
-    session.dispose()
-  })
-
-  it("a terminal before the manual ACK makes its waiting cancel idle", async () => {
-    const socket = new FakeSocket()
-    const session = await new SessionHub(makeClient(socket)).connect("s1")
-    socket.beforeAck = (event) => {
-      if (event !== "chat:compact") return
-      socket.fire("turn:events", { session_id: "s1", events: [{
-        type: "compaction:end", payload: { run_id: "manual-run-1", compaction_id: "summary-id" },
-      }] })
-    }
-    const compacting = session.compact()
-    const stopping = session.stop()
-    await compacting
-    await expect(stopping).resolves.toEqual({ status: "idle" })
-    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
-    expect(session.getState().compactionPending).toBe(false)
-    session.dispose()
-  })
-
-  it("reconnect resumes the durable cursor while manual admission is pending", async () => {
-    const socket = new FakeSocket()
-    const session = await new SessionHub(makeClient(socket)).connect("s1")
-    await session.compact()
-    socket.fire("turn:events", { session_id: "s1", events: [
-      { type: "log:record", log_seq: 8, payload: { kind: "message", events: [] } },
-    ] })
-    socket.beforeAck = (event, data) => {
-      if (event !== "session:subscribe") return
-      expect(data).toMatchObject({ after_log_seq: 8 })
-      socket.fire("turn:events", { session_id: "s1", replayed: true, events: [{
-        type: "log:record", log_seq: 9, payload: { kind: "run_rejected", events: [{
-          type: "log:notification", payload: { event: {
-            type: "compaction:error", payload: { run_id: "manual-run-1", trigger: "manual", reason: "busy" },
-          } },
-        }] },
-      }] })
-    }
-    socket.fire("disconnect")
-    expect(session.getState().compactionPending).toBe(true)
-    socket.fire("connect")
-    await vi.waitFor(() => expect(session.getState().compactionPending).toBe(false))
     session.dispose()
   })
 
@@ -1868,22 +1825,22 @@ describe("AgentSession + SessionHub", () => {
     expect(socket.emittedEvents("chat:stop")[0]?.data).toEqual({ session_id: "s1", chat_run_id: "manual-run-1" })
     socket.flushNextAck()
     await expect(stopping).resolves.toEqual({ status: "idle" })
-    expect(session.getState().compactionPending).toBe(true)
-    socket.fire("turn:events", { session_id: "s1", events: [{
-      type: "compaction:abort", payload: { run_id: "manual-run-1", compaction_id: "summary-id" },
-    }] })
     expect(session.getState().compactionPending).toBe(false)
     session.dispose()
   })
 
-  it.each(["accepted", "idle", "error"])("stop ACK %s cannot finalize manual compaction", async (status) => {
+  it.each(["accepted", "idle", "error"])("stop ACK %s leaves the durable compaction active", async (status) => {
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")
-    await session.compact()
+    socket.fire("turn:events", { session_id: "s1", events: [{
+      type: "log:record", log_seq: 1, payload: { kind: "run_start", events: [{
+        type: "compaction:start", payload: { compaction_id: "manual-run-1", trigger: "manual", durable: true },
+      }] },
+    }] })
     socket.ackResponses["chat:stop"] = { status }
     await session.stop()
-    expect(socket.emittedEvents("chat:stop")[0]?.data).toMatchObject({ chat_run_id: "manual-run-1" })
-    expect(session.getState().compactionPending).toBe(true)
+    expect(socket.emittedEvents("chat:stop")[0]?.data).toEqual({ session_id: "s1" })
+    expect(session.getState().activeCompaction?.compaction_id).toBe("manual-run-1")
     session.dispose()
   })
 
@@ -2561,249 +2518,56 @@ describe("topic asset message scope", () => {
 
 })
 
-describe("历史对齐临时压缩 (#4321)", () => {
-  function makeCompactionClient(socket: FakeSocket, turns: Record<string, TurnProjection[]> = {}, busy: boolean | undefined = false) {
-    return makeClient(socket, turns, {}, {}, { s1: busy })
-  }
-  const user = makeTurn({ turn_id: "u1", sequence: 1, role: "user", blocks: [textBlock("分析日志")] })
-  const completed = (id: string) => makeTurn({
-    turn_id: `compaction:${id}`, sequence: 2, kind: "compaction", compaction_id: id,
-    status: "completed", summary_preview: "持久摘要", summary_full: "持久摘要", trigger: "auto",
-  })
-  function start(socket: FakeSocket, id: string, replayed = false) {
-    socket.fire("turn:events", { session_id: "s1", replayed, events: [{
-      type: "compaction:start", payload: { compaction_id: id, tokens_before: 8000, trigger: "auto" },
-    }] })
-  }
-
-  it.each(["absent", "empty_anchor", "durable"])("终态丢失后刷新历史并同步清理缓存：%s", async mode => {
+describe("持久压缩记录", () => {
+  it.each(["completed", "failed", "interrupted"] as const)("从历史恢复丢失的整理终态 %s", async (status) => {
     const socket = new FakeSocket()
-    const turns = mode === "empty_anchor" ? [] : [user]
-    const client = makeCompactionClient(socket, { s1: turns })
+    const started = makeTurn({
+      turn_id: "compaction:run", sequence: 2, kind: "compaction", compaction_id: "run",
+      status: "streaming", trigger: "auto",
+    })
+    const turns = [started]
+    const client = makeClient(socket, { s1: turns })
     const session = await new SessionHub(client).connect("s1")
-    start(socket, "lost")
-    expect(session.getState().activeCompaction?.compaction_id).toBe("lost")
-    turns.splice(0, turns.length, user, ...(mode === "durable" ? [completed("lost")] : []))
-    socket.fire("chat:end", { session_id: "s1", status: "completed" })
-    await vi.waitFor(() => expect(session.getState().historyRevision).toBeGreaterThan(1))
+    expect(session.getState().activeCompaction?.compaction_id).toBe("run")
+    vi.mocked(client.sessions.getSession).mockClear()
+    turns[0] = { ...started, status }
+    await session.reloadHistory()
     expect(session.getState().activeCompaction).toBeNull()
-    expect(vi.mocked(client.sessions.getSessionTurnsPage).mock.calls.at(-1)?.[1]?.fromEntryId)
-      .not.toBe("compaction:lost")
-
-    // Later materialization must not restore the removed overlay or invent a summary.
-    socket.fire("turn:events", { session_id: "s1", events: [
-      { type: "loop:turn", payload: { loop_name: "root", turn_id: "a2" } },
-      { type: "llm:content:delta", payload: { loop_name: "root", content: "继续" } },
-    ] })
-    expect(session.getState().activeCompaction).toBeNull()
-    const history = AgentSession.fromTurns("s1", turns)
-    expect(session.getState().messages.filter(m => m.kind === "compaction"))
-      .toEqual(history.getState().messages.filter(m => m.kind === "compaction"))
-    history.dispose()
+    expect(session.getState().turns).toEqual([turns[0]])
+    expect(client.sessions.getSession).not.toHaveBeenCalled()
     session.dispose()
   })
 
-  it("两个压缩 ID 中的旧残留只在历史对齐时删除", async () => {
+  it("重连从现有游标补齐空闲手动整理的终态", async () => {
     const socket = new FakeSocket()
-    const turns = [user]
-    const session = await new SessionHub(makeCompactionClient(socket, { s1: turns })).connect("s1")
-    start(socket, "old")
-    start(socket, "new")
+    const started = makeTurn({
+      turn_id: "compaction:manual-run-1", sequence: 1, kind: "compaction", compaction_id: "manual-run-1",
+      status: "streaming", trigger: "manual",
+    })
+    const turns = [started]
+    const client = makeClient(socket, { s1: turns })
+    const session = await new SessionHub(client).connect("s1")
     socket.fire("turn:events", { session_id: "s1", events: [{
-      type: "compaction:end", payload: { compaction_id: "new", summary: "持久摘要" },
+      type: "log:record", log_seq: 1, payload: { kind: "run_start", events: [{
+        type: "turn:snapshot", payload: { turn: started },
+      }] },
     }] })
-    expect(session.getState().activeCompaction?.compaction_id).toBe("old")
-    turns.push(completed("new"))
-    await session.reloadHistory()
-    expect(session.getState().activeCompaction).toBeNull()
-    expect(session.getState().turns.filter(t => t.kind === "compaction").map(t => t.compaction_id)).toEqual(["new"])
-    const history = AgentSession.fromTurns("s1", turns)
-    expect(session.getState().messages).toEqual(history.getState().messages)
-    history.dispose()
-    session.dispose()
-  })
-
-  it.each(["in_flight", "after_resolve"])("旧 start 晚于历史请求的 replay 不覆盖历史：%s", async timing => {
-    for (const durable of [false, true]) {
-      const socket = new FakeSocket()
-      const client = makeCompactionClient(socket)
-      const session = await new SessionHub(client).connect("s1")
-      start(socket, "old")
-      let release!: () => void
-      const page = new Promise<void>(resolve => { release = resolve })
-      const fetchPage = vi.mocked(client.sessions.getSessionTurnsPage).mockImplementation(async () => {
-        await page
-        return projectedPage([user, ...(durable ? [completed("old")] : [])])
-      })
-      socket.fire("disconnect")
-      socket.fire("connect")
-      await vi.waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2))
-      const revision = session.getState().historyRevision
-      if (timing === "in_flight") start(socket, "old", true)
-      release()
-      await vi.waitFor(() => expect(session.getState().historyRevision).toBeGreaterThan(revision))
-      if (timing === "after_resolve") start(socket, "old", true)
-      await vi.waitFor(() => expect(session.getState().activeCompaction).toBeNull())
-      expect(session.getState().turns.some(t => t.compaction_id === "old")).toBe(durable)
-      session.dispose()
-    }
-  })
-
-  it("刷新失败保留状态，下一次历史刷新恢复后才清理", async () => {
-    const socket = new FakeSocket()
-    const client = makeCompactionClient(socket, { s1: [user] })
-    const session = await new SessionHub(client).connect("s1")
-    start(socket, "lost")
-    vi.mocked(client.sessions.getSessionTurnsPage).mockRejectedValueOnce(new Error("502"))
-    expect(await session.reloadHistory()).toBe(false)
-    expect(session.getState().activeCompaction?.compaction_id).toBe("lost")
-    expect(await session.reloadHistory()).toBe(true)
-    expect(session.getState().activeCompaction).toBeNull()
-    session.dispose()
-  })
-
-  it.each(["separate_frame", "same_batch", "anchor_gone"])("保留 run_end 后才 start 的真实压缩：%s", async delivery => {
-    const socket = new FakeSocket()
-    const client = makeCompactionClient(socket, { s1: [user] })
-    const session = await new SessionHub(client).connect("s1")
-    let release!: () => void
-    const page = new Promise<void>(resolve => { release = resolve })
-    vi.mocked(client.sessions.getSessionTurnsPage).mockImplementation(async () => {
-      await page
-      return projectedPage([user, completed("previous")])
-    })
-    if (delivery === "anchor_gone") {
-      vi.mocked(client.sessions.getSessionTurnsPage).mockImplementationOnce(async () => {
-        await page
-        throw Object.assign(new Error("entry gone"), { status: 404 })
-      })
-    }
-    vi.mocked(client.sessions.getSession).mockResolvedValue({ history_busy: true } as never)
-    start(socket, "previous")
-    const revision = session.getState().historyRevision
-    const end = { type: "chat:end", payload: { status: "completed", chat_run_id: "run-1" } }
-    const compaction = { type: "compaction:start", payload: { compaction_id: "post-run", trigger: "auto" } }
-    if (delivery === "same_batch") {
-      socket.fire("turn:events", { session_id: "s1", events: [end, compaction] })
-    } else {
-      socket.fire("chat:end", { session_id: "s1", ...end.payload })
-      start(socket, "post-run")
-    }
-    release()
-    await vi.waitFor(() => expect(session.getState().historyRevision).toBeGreaterThan(revision))
-    expect(session.getState().activeCompaction?.compaction_id).toBe("post-run")
-    // Automatic failures use log:notification, with no durable failure snapshot.
-    socket.fire("turn:events", { session_id: "s1", events: [{ type: "log:notification", payload: {
-      event: { type: "compaction:error", payload: { compaction_id: "post-run", reason: "cancelled" } },
-    } }] })
-    expect(session.getState().activeCompaction).toBeNull()
-    session.dispose()
-  })
-
-  it("手动压缩终态丢失后按持久 run_id 结算 pending，未结束的请求保持 pending", async () => {
-    const socket = new FakeSocket()
-    const turns = [user]
-    const client = makeCompactionClient(socket, { s1: turns })
-    const getRunResult = vi.fn(async (_sessionId: string, _runId: string) =>
-      null as { kind: "run_end"; run_id: string; status: "completed" } | null)
-    client.sessions.getRunResult = getRunResult
-    const session = await new SessionHub(client).connect("s1")
-    await session.compact()
-    start(socket, "manual")
-    await session.reloadHistory()
-    expect(session.getState().compactionPending).toBe(true)
-    getRunResult.mockResolvedValue({ kind: "run_end", run_id: "manual-run-1", status: "completed" })
-    turns.push(completed("manual"))
-    socket.fire("disconnect")
-    socket.fire("connect")
-    await vi.waitFor(() => expect(session.getState().compactionPending).toBe(false))
-    expect(getRunResult).toHaveBeenLastCalledWith("s1", "manual-run-1")
-    expect(session.getState().activeCompaction).toBeNull()
-    expect(session.getState().turns.find(t => t.compaction_id === "manual")?.summary_preview).toBe("持久摘要")
-    session.dispose()
-  })
-})
-
-describe("reconnect compaction writer observation (#4476)", () => {
-  it.each([true, undefined])("preserves a replayed ongoing start when history_busy=%s, then accepts its terminal", async busy => {
-    const socket = new FakeSocket()
-    const client = makeClient(socket, {}, {}, {}, { s1: busy })
-    const session = await new SessionHub(client).connect("s1")
-    const revision = session.getState().historyRevision
-    const observedIds: Array<string | undefined> = []
-    vi.mocked(client.sessions.getSession).mockImplementation(async () => {
-      observedIds.push(session.getState().activeCompaction?.compaction_id)
-      return { history_busy: busy } as never
-    })
-    socket.beforeAck = event => {
+    expect(session.getState().activeCompaction?.compaction_id).toBe("manual-run-1")
+    const terminal = { ...started, status: "interrupted" as const }
+    turns[0] = terminal
+    socket.beforeAck = (event, data) => {
       if (event !== "session:subscribe") return
+      expect(data).toMatchObject({ after_log_seq: 1 })
       socket.fire("turn:events", { session_id: "s1", replayed: true, events: [{
-        type: "compaction:start", payload: { compaction_id: "ongoing", trigger: "auto" },
+        type: "log:record", log_seq: 2, payload: { kind: "run_end", events: [{
+          type: "turn:snapshot", payload: { turn: terminal },
+        }] },
       }] })
     }
     socket.fire("disconnect")
     socket.fire("connect")
-    await vi.waitFor(() => expect(session.getState().historyRevision).toBeGreaterThan(revision))
-    expect(observedIds).toEqual(["ongoing"])
-    expect(session.getState().activeCompaction?.compaction_id).toBe("ongoing")
-    socket.fire("turn:events", { session_id: "s1", events: [{
-      type: "compaction:error", payload: { compaction_id: "ongoing", reason: "cancelled" },
-    }] })
+    await vi.waitFor(() => expect(session.getState().turns).toEqual([terminal]))
     expect(session.getState().activeCompaction).toBeNull()
-    session.dispose()
-  })
-
-  it("still refreshes reconnect status when history fails, preserving an occupied compaction", async () => {
-    const socket = new FakeSocket()
-    const client = makeClient(socket, {}, {}, {}, { s1: true })
-    const session = await new SessionHub(client).connect("s1")
-    socket.fire("chat:start", { session_id: "s1" })
-    socket.fire("turn:events", { session_id: "s1", events: [{ type: "compaction:start", payload: { compaction_id: "ongoing" } }] })
-    vi.mocked(client.sessions.getSessionTurnsPage).mockRejectedValueOnce(new Error("502"))
-    vi.mocked(client.sessions.getSession).mockResolvedValue({ status: "completed", history_busy: true } as never)
-    await session._rejoinAfterReconnect()
-    expect(session.getState().status).toBe("completed")
-    expect(session.getState().activeCompaction?.compaction_id).toBe("ongoing")
-    session.dispose()
-  })
-
-  it("honors the terminal in the same replay batch even while the writer is occupied", async () => {
-    const socket = new FakeSocket()
-    const client = makeClient(socket, {}, {}, {}, { s1: true })
-    const session = await new SessionHub(client).connect("s1")
-    socket.beforeAck = event => {
-      if (event === "session:subscribe") socket.fire("turn:events", { session_id: "s1", replayed: true, events: [
-        { type: "compaction:start", payload: { compaction_id: "done" } },
-        { type: "compaction:abort", payload: { compaction_id: "done" } },
-      ] })
-    }
-    await session._rejoinAfterReconnect()
-    expect(session.getState().activeCompaction).toBeNull()
-    session.dispose()
-  })
-
-  it.each(["new", "old"])("retains start %s arriving after the fresh observation request", async id => {
-    const socket = new FakeSocket()
-    const client = makeClient(socket, {}, {}, {}, { s1: false })
-    const session = await new SessionHub(client).connect("s1")
-    const start = (compactionId: string) => socket.fire("turn:events", { session_id: "s1", replayed: true, events: [{
-      type: "compaction:start", payload: { compaction_id: compactionId },
-    }] })
-    // A normal live start has no independent replay refresh in flight.
-    socket.fire("turn:events", { session_id: "s1", events: [{ type: "compaction:start", payload: { compaction_id: "old" } }] })
-    let release!: (detail: never) => void
-    let requested!: () => void
-    const observed = new Promise<void>(resolve => { requested = resolve })
-    vi.mocked(client.sessions.getSession).mockImplementation(() => {
-      requested()
-      return new Promise(resolve => { release = resolve })
-    })
-    const refresh = session.reloadHistory()
-    await observed
-    start(id)
-    release({ history_busy: false } as never)
-    await refresh
-    expect(session.getState().activeCompaction?.compaction_id).toBe(id)
     session.dispose()
   })
 })

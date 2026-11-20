@@ -191,7 +191,7 @@ func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, ar
 	}
 	switch local {
 	case "Bash":
-		return d.bash(ctx, callID, args)
+		return d.bash(ctx, args)
 	case "BgBash":
 		return d.bgBash(ctx, args)
 	case "Read":
@@ -282,8 +282,8 @@ func fileArg(args map[string]any) string {
 	}
 	return textArg(args, "path")
 }
-func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]any) loop.ToolResult {
-	command, cwd, env, err := d.bashInput(ctx, args)
+func (d *Dispatcher) bash(ctx context.Context, args map[string]any) loop.ToolResult {
+	command, cwd, env, err := d.bashInput(args)
 	if err != nil {
 		return environmentError(err)
 	}
@@ -308,25 +308,7 @@ func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]an
 		"command": command, "cwd": cwd, "exit_code": result.ExitCode,
 		"output": completedOutput(result.Output, output.String()), "truncated": result.Truncated, "timed_out": result.TimedOut,
 	}
-	previousCWD := d.cwd()
 	sanitizeMCPResult(payload)
-	if d.api != nil {
-		enriched, currentCWD, queryErr := d.api.EnrichBashResult(ctx, d.lookup, command, callID, payload)
-		if queryErr == nil {
-			if enriched != nil {
-				payload = enriched
-			}
-			if currentCWD != "" {
-				if d.cwdState != nil {
-					d.cwdState.Set(currentCWD)
-				} else {
-					d.spec.CWD = currentCWD
-				}
-			}
-		} else {
-			payload["cwd_refresh_error"] = "当前工作目录暂时无法确认，命令结果已保留"
-		}
-	}
 
 	if cwd != d.cwd() {
 		payload["cwd_reset"] = d.cwd()
@@ -339,7 +321,7 @@ func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]an
 		return toolError(err.Error())
 	}
 	return loop.ToolResult{Output: strings.TrimSuffix(encoded.String(), "\n"), IsError: result.TimedOut || result.ExitCode != nil && *result.ExitCode != 0,
-		Metadata: map[string]any{"exit_code": result.ExitCode, "workspace_changed": previousCWD != d.cwd()}}
+		Metadata: map[string]any{"exit_code": result.ExitCode, "workspace_changed": cwd != d.cwd()}}
 }
 
 func sanitizeMCPResult(payload map[string]any) {

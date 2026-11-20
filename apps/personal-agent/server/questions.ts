@@ -65,7 +65,9 @@ export class QuestionBridge {
       : resumed?.data?.tool_call_id
         ? this.store.all<{ activity_id: string; command_id: string }>("SELECT r.activity_id,r.command_id FROM activity_runs r JOIN commands c ON c.id=r.command_id WHERE r.owner=? AND r.conversation_id=? AND c.kind='answer' AND json_extract(c.payload,'$.toolCallId')=?", owner, conversation.id, resumed.data.tool_call_id)
         : source?.input_run_id
-          ? this.store.all<{ activity_id: string; command_id: string }>('SELECT DISTINCT activity_id,command_id FROM activity_runs WHERE owner=? AND conversation_id=? AND execution_id=?', owner, conversation.id, source.input_run_id)
+          ? this.store.all<{ activity_id: string; command_id: string }>(`SELECT activity_id,command_id FROM activity_runs
+              WHERE owner=? AND conversation_id=? AND execution_id=? AND status<>'pending'
+              ORDER BY status IN ('running','waiting_for_input') DESC, rowid DESC LIMIT 1`, owner, conversation.id, source.input_run_id)
           : [];
     if (origins.length !== 1) throw new QuestionError('CONFLICT', '暂时无法确认问题所属活动，请稍后重试');
     return { activityId: origins[0].activity_id, commandId: origins[0].command_id, executionId: source?.input_run_id };

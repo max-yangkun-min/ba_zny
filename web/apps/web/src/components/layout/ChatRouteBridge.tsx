@@ -5,7 +5,7 @@ import {
   sendSessionMessage,
   useConnectionStore,
   useSessionStore,
-  useUiBridgeStore,
+  composerChannels,
 } from "@/agent"
 import { getConnectionPrompt, parseConnectionProvider } from "@/agent/lib/connection-prompts"
 import { useIsMobile } from "@/hooks/use-is-mobile"
@@ -203,7 +203,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
           draftAppend?: string | null
           send?: boolean | null
         }
-        const bridgeStore = useUiBridgeStore.getState()
+        const bridgeStore = composerChannels
         if (acceptContext && data.context) {
           bridgeStore.addPendingContext(sessionId, data.context)
         }

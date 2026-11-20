@@ -3,7 +3,6 @@ import { useAgentAppearance } from "@/agent/api/public-config"
 import { useEffect, useState } from "react"
 import { GreetingHeader } from "../home/GreetingHeader"
 import { HomeInput } from "../home/HomeInput"
-import { PendingConnectorConfigHost } from "../home/PendingConnectorConfigHost"
 import { useCreateSession } from "../home/use-create-session"
 import { SiteNoticeBanner } from "../home/SiteNoticeBanner"
 import { SiteVisitsBadge } from "../layout/SiteVisitsBadge"
@@ -59,14 +58,11 @@ export function MobileHomePage({ lite = false }: { lite?: boolean }) {
               thinkingEnabled,
               reasoningLevel,
               onUploadProgress,
-              refs: extras?.refs,
-              topicAssetRefs: extras?.topicAssetRefs,
-              chatGroupId: extras?.chatGroupId,
+              ...extras,
             })
           }
         />
       </div>
-      <PendingConnectorConfigHost />
     </MobileShell>
   )
 }

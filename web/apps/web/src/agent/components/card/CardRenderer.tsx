@@ -1,4 +1,4 @@
-import { Component, type ErrorInfo, type ReactNode } from "react"
+import { Component, type ErrorInfo, type ReactNode, Suspense } from "react"
 import { type Card, CardJSON, cardRegistry } from "../../lib/card-registry"
 import { useUiStore } from "../../stores/ui-store"
 import { useCardContext } from "@blade-hq/agent-react/internal"
@@ -134,7 +134,9 @@ export function CardRenderer({ raw, blockPosition, isCodeFenceIncomplete }: Prop
                 />
               }
             >
-              <CardComponent card={card} sendMessage={sendMessage} sessionId={sessionId} />
+              <Suspense fallback={<CardLoadingState content="" />}>
+                <CardComponent card={card} sendMessage={sendMessage} sessionId={sessionId} />
+              </Suspense>
               <OpenInPreviewButton card={card} />
             </CardErrorBoundary>
           </div>

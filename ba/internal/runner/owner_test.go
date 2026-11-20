@@ -83,6 +83,16 @@ func TestStartClaimDecisionTable(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			lostCompaction := tt.reclaimed && tt.kind == "start" && tt.ended
+			if lostCompaction {
+				_, err = w.Append(ctx, sessions.Entry{Kind: "compaction", Extra: map[string]json.RawMessage{
+					"run_id": json.RawMessage(`"r1"`),
+					"data":   json.RawMessage(`{"compaction_id":"auto-1","status":"streaming","trigger":"auto"}`),
+				}})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err = w.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -136,8 +146,11 @@ func TestStartClaimDecisionTable(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var starts, ends int
+			var starts, ends, interruptedCompactions int
 			for _, entry := range entries {
+				if entry.Kind == "compaction" && strings.Contains(string(entry.Extra["data"]), `"status":"interrupted"`) {
+					interruptedCompactions++
+				}
 				if entry.Kind == "run_start" {
 					starts++
 				}
@@ -151,6 +164,9 @@ func TestStartClaimDecisionTable(t *testing.T) {
 						}
 					}
 				}
+			}
+			if lostCompaction && interruptedCompactions != 1 {
+				t.Fatalf("interrupted compactions=%d, want 1", interruptedCompactions)
 			}
 			wantStarts := 0
 			if tt.started || tt.kind == "start" && tt.wantHandle {

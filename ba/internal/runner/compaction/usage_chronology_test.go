@@ -124,7 +124,7 @@ func TestAutoCompactionUsageBaselineChronology(t *testing.T) {
 				}
 				return
 			}
-			if runErr != nil || tip == "" || model.calls != 1 || len(after.Entries) != len(history.Entries)+1 {
+			if runErr != nil || tip == "" || model.calls != 1 || len(after.Entries) != len(history.Entries)+2 {
 				t.Fatalf("valid high usage must trigger compaction: tip=%q calls=%d err=%v entries=%d", tip, model.calls, runErr, len(after.Entries))
 			}
 			var data struct {

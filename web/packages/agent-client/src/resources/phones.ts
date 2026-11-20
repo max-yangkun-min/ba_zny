@@ -125,19 +125,15 @@ export class PhonesResource {
   }
 
   /** 本次会话能用的手机 + 账号下的其他手机。 */
-  listForSession(sessionId: string): Promise<PhoneList> {
-    return this.client.json<PhoneList>(
-      "GET",
-      `/api/sessions/${encodeURIComponent(sessionId)}/phones`,
-    )
+  async listForSession(sessionId: string): Promise<PhoneList> {
+    const { computers } = await this.client.computers.list(sessionId)
+    return {
+      phones: computers.filter((item) => String(item.os ?? "").toLowerCase().startsWith("android")),
+    }
   }
 
   setEnabled(sessionId: string, phoneId: string, enabled: boolean): Promise<PhoneDevice> {
-    return this.client.json<PhoneDevice>(
-      "PUT",
-      `/api/sessions/${encodeURIComponent(sessionId)}/phones/${encodeURIComponent(phoneId)}/enabled`,
-      { enabled },
-    )
+    return this.client.computers.setEnabled(sessionId, phoneId, enabled)
   }
 
   health(sessionId: string, phoneId: string): Promise<PhoneHealth> {

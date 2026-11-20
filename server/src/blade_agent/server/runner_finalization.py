@@ -204,16 +204,22 @@ async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, A
             result["data"]["feedback_eligible"] = followup.get("feedback_eligible") is True
     if engine._memory_store is None or not session.memory_enabled or await asyncio.to_thread(is_low_value_session, messages):
         return result
+    def has_explicit_request() -> bool:
+        return has_explicit_memory_request([
+            _memory_visible_message(entry["message"]) for entry in entries
+            if isinstance(entry.get("message"), dict)
+            and entry.get("log_seq", 0) > job.get("run_start_log_seq", 0)
+        ])
+
     if job.get("task") != "memory":
         result["next_task"] = "memory"
+        if await asyncio.to_thread(has_explicit_request):
+            result["immediate_memory"] = True
         return result
+
     def memory_decision():
         pending = {"messages": messages, "last_user_message_at": end.get("timestamp"),
-                   "force_review": has_explicit_memory_request([
-                       _memory_visible_message(entry["message"]) for entry in entries
-                       if isinstance(entry.get("message"), dict)
-                       and entry.get("log_seq", 0) > job.get("run_start_log_seq", 0)
-                   ])}
+                   "force_review": has_explicit_request()}
         return should_start_memory_review(pending)
 
     decision = await asyncio.to_thread(memory_decision)
@@ -336,7 +342,7 @@ def create_finalization_router() -> Any:
     async def generate(payload: dict[str, Any], request: Request) -> dict[str, Any]:
         if (not payload.get("session_id") or not payload.get("run_id")
                 or payload.get("run_end", {}).get("run_id") != payload["run_id"]
-                or payload.get("task", "") not in {"", "memory"}):
+                or payload.get("task", "") not in {"", "followup", "memory"}):
             raise HTTPException(422, "Invalid finalization source")
         try:
             return await _until_disconnect(request, generate_finalization(deps.get_engine(), payload))

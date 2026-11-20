@@ -392,7 +392,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 	if name == ConnectorGuideTool && admitted.Guide != nil {
 		return readGuideResult(admitted, arguments)
 	}
-	if admitted.Connector != nil {
+	if admitted.Connector != nil && (admitted.Transport == "stdio" || admitted.Transport == "builtin") {
 		if locker, ok := d.authority.(interface {
 			LockConnectorDispatch(context.Context, Identity, string) (func(), error)
 		}); ok {

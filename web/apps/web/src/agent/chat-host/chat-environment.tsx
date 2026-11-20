@@ -7,11 +7,14 @@ import {
 } from "@blade-hq/agent-react/internal"
 import { ChatInput } from "@blade-hq/agent-react/rich-input"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { type ComponentType, type ReactNode, useMemo } from "react"
-import { DeveloperMessageList } from "../components/chat/DeveloperMessageList"
+import { type ComponentType, lazy, type ReactNode, Suspense, useMemo } from "react"
 import { markdownEnvironment } from "./markdown-environment"
 import { ReasoningMarkdown } from "./ReasoningMarkdown"
 import { ResourceIframe } from "./ResourceIframe"
+
+const DeveloperMessageList = lazy(async () => ({
+  default: (await import("../components/chat/DeveloperMessageList")).DeveloperMessageList,
+}))
 
 function useChatVirtualizer(options: ChatVirtualizerOptions): ChatVirtualizer {
   const { onChange, ...rest } = options
@@ -26,7 +29,11 @@ const runtimeEnvironment: ChatEnvironment = {
   useVirtualizer: useChatVirtualizer,
   ReasoningMarkdown,
   ToolUiCard: ResourceIframe,
-  DeveloperMessageList,
+  DeveloperMessageList: (props) => (
+    <Suspense fallback={null}>
+      <DeveloperMessageList {...props} />
+    </Suspense>
+  ),
   Composer: ChatInput,
 }
 

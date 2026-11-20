@@ -36,8 +36,10 @@ func (s *runnerStreamSource) refreshRoot() (bool, error) {
 	if !replaced {
 		for _, entry := range s.reader.entries[previous:] {
 			switch entry.Kind {
-			case "rewind_marker", "truncate", "compaction", "tool_result_archive":
+			case "rewind_marker", "truncate", "tool_result_archive":
 				replaced = true
+			case "compaction":
+				replaced = replaced || entry.ID != ""
 			}
 		}
 	}

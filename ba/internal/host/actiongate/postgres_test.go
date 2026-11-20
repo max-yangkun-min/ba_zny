@@ -27,7 +27,7 @@ func TestOriginsPostgreSQLConcurrentWorkers(t *testing.T) {
 	defer cancel()
 	owner := fmt.Sprintf("origin-test-%d", time.Now().UnixNano())
 	defer func() {
-		for _, table := range []string{"input_origin_bindings", "action_origins", "action_owner_locks"} {
+		for _, table := range []string{"input_origin_bindings", "action_origins"} {
 			_, _ = d.Exec("DELETE FROM "+table+" WHERE owner_id=$1", owner)
 		}
 	}()
@@ -38,7 +38,7 @@ func TestOriginsPostgreSQLConcurrentWorkers(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			if e := s.Bind(ctx, owner, fmt.Sprintf("worker-%d", i), "req", []string{"root"}, Origin{ID: "root", Kind: "external", Material: "test", Places: []Place{{Connector: "feishu", Connection: "conn", Conversation: "current-chat"}}}); e != nil {
+			if e := s.Bind(ctx, owner, fmt.Sprintf("worker-%d", i), "req", []string{"root"}, Origin{ID: "root", Kind: "external", Material: "test"}); e != nil {
 				errs <- e
 				return
 			}
@@ -53,9 +53,10 @@ func TestOriginsPostgreSQLConcurrentWorkers(t *testing.T) {
 		}
 	}
 	for i := 0; i < 5; i++ {
-		source, e := s.Resolve(ctx, owner, fmt.Sprintf("worker-%d", i), "req")
-		if e != nil || !source.External || len(source.IDs) != 1 || len(source.Places) != 1 || source.Places[0].Conversation != "current-chat" {
-			t.Fatalf("worker %d: %+v %v", i, source, e)
+		var roots string
+		e := d.QueryRowContext(ctx, "SELECT origin_ids FROM input_origin_bindings WHERE owner_id=$1 AND session_id=$2 AND request_id='req'", owner, fmt.Sprintf("worker-%d", i)).Scan(&roots)
+		if e != nil || roots != `["root"]` {
+			t.Fatalf("worker %d: %s %v", i, roots, e)
 		}
 	}
 }

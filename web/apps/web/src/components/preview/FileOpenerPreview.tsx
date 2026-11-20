@@ -1,6 +1,6 @@
 import { useBladeClient, useSessionStore } from "@/agent"
 import { notifyWorkspaceFilesChanged } from "@/agent/runtime/session-effects"
-import { useUiBridgeStore } from "@/agent/stores/ui-bridge-store"
+import { composerChannels } from "@blade-hq/agent-react/internal"
 import { BladeApiError } from "@blade-hq/agent-client"
 import type { FileOpenerInstance } from "@blade-hq/agent-client/internal"
 import { McpAppFrame, type McpAppFrameProps } from "@blade-hq/agent-react/internal"
@@ -224,7 +224,7 @@ export function FileOpenerPreview({ file: sessionFile, options, children }: {
     if (JSON.stringify(content).length > 65536 || content.some((part) => part.type !== "text")) throw new Error("消息过长或包含不支持的内容，请缩短文字后重试")
     const text = content.map((part) => part.type === "text" ? part.text : "").join("\n")
     if (!text.trim()) throw new Error("请先填写消息内容")
-    useUiBridgeStore.getState().addPendingContext(sessionId, { label: option!.pluginLabel, content: text })
+    composerChannels.addPendingContext(sessionId, { label: option!.pluginLabel, content: text })
     lifetime.messages.add(id)
     return {}
   }

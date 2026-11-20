@@ -96,7 +96,7 @@
   [hidden] { display:none !important; }
 }
 @layer components {
-  .workspace { @apply relative grid h-dvh; grid-template-rows:minmax(0,1fr); grid-template-columns:var(--rail-width) minmax(0,1fr); --activity-width:clamp(300px,35vw,380px); --rail-width:62px; --chat-width:680px; --composer-width:732px; }
+  .workspace { @apply relative grid h-dvh; grid-template-rows:minmax(0,1fr); grid-template-columns:var(--rail-width) minmax(0,1fr); --rail-width:62px; --chat-width:680px; --composer-width:732px; }
   .pa-windows .workspace { padding-top:var(--window-titlebar-height); }
   /* Keep the native titlebar area visually separate from the client surface.
      The divider belongs to the drag layer so the whole strip remains draggable. */
@@ -115,7 +115,7 @@
   .chat-header:hover .chat-ba-link,.chat-ba-link:focus-visible { @apply opacity-100; }
   .header-actions { @apply flex items-center gap-3; }
   .header-actions > button { display:grid; place-items:center; width:32px; height:32px; padding:0; border:0; }
-  .mobile-activity { display:none; color:#96979c; border-radius:50%; }
+  .mobile-activity { color:#96979c; border-radius:50%; }
   .conversation { @apply flex-1 overflow-auto pb-4; padding-top:124px; scroll-padding-top:124px; padding-inline:clamp(20px,3vw,36px); overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#3b3e44 transparent; }
   .message-list { @apply mx-auto; max-width:var(--chat-width); } .time-divider { @apply mb-7 text-center text-[11px] text-[#747780]; }
   .message { @apply mb-3 flex items-center gap-2; } .message.user { @apply flex flex-col items-end; }
@@ -259,8 +259,8 @@
 .spin { animation:spin 1s linear infinite; } @keyframes spin { to { transform:rotate(360deg); } }
 @media(min-width:1600px) { .workspace{--rail-width:66px} }
 @media(max-width:960px) { .workspace{--rail-width:52px} }
-@media(max-width:700px), (pointer:coarse) and (orientation:landscape) and (max-height:600px) { .workspace.panel-open{--activity-width:calc(100vw - var(--rail-width));grid-template-columns:minmax(0,1fr)}.panel-open .chat{display:none}.right-panel{grid-column:1;grid-row:1}.mobile-activity{display:grid}.composer-wrap{padding-inline:20px} }
-@media(max-width:960px) { .pa-windows .workspace.panel-open{--activity-width:calc(100vw - var(--rail-width));grid-template-columns:var(--rail-width) minmax(0,1fr)}.pa-windows .panel-open .chat{display:none}.pa-windows .right-panel{grid-column:2;grid-row:1}.pa-windows .mobile-activity{display:grid}.pa-windows .composer-wrap{padding-inline:20px} }
+@media(max-width:700px), (pointer:coarse) and (orientation:landscape) and (max-height:600px) { .workspace.panel-open{--activity-width:calc(100vw - var(--rail-width));grid-template-columns:minmax(0,1fr)}.panel-open .chat{display:none}.right-panel{grid-column:1;grid-row:1}.composer-wrap{padding-inline:20px} }
+@media(max-width:960px) { .pa-windows .workspace.panel-open{--activity-width:calc(100vw - var(--rail-width));grid-template-columns:var(--rail-width) minmax(0,1fr)}.pa-windows .panel-open .chat{display:none}.pa-windows .right-panel{grid-column:2;grid-row:1}.pa-windows .composer-wrap{padding-inline:20px} }
 @media(max-width:640px) { .workspace{--rail-width:48px}.assistant-profile.floating{top:calc(var(--window-titlebar-height) + 12px)}.chat-header{top:12px;right:15px}.conversation{padding:124px 16px 24px}.message-bubble{max-width:100%;padding:10px 14px;font-size:16px}.user .message-bubble{max-width:94%}.composer-wrap{padding:10px 14px 14px}.rail{gap:17px;padding:16px 0}.brand-mark{width:29px;height:29px}.rail .icon-button{width:32px;height:32px}.message-actions button{opacity:1;font-size:0}.message-actions button svg{width:18px;height:18px}.trace{padding:12px}.trace-header{font-size:11px}.modal{padding:18px} }
 @keyframes working-dot { 0%,80%,100%{transform:translateY(0);opacity:.4}40%{transform:translateY(-3px);opacity:1} }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important} }
@@ -306,7 +306,7 @@
 .preview-content .image-preview { max-height:100%; }
 .secondary-button:disabled,.empty button:disabled,.load-older:disabled { opacity:.5; }
 select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
-@media(pointer:coarse) { .composer textarea{font-size:16px}.attach-button,.send-button,.composer-quote button,.pending-files button,.modal > header button,.panel-close{min-width:40px;min-height:40px}.header-actions > button{width:40px;height:40px}.mobile-activity{display:grid} }
+@media(pointer:coarse) { .composer textarea{font-size:16px}.attach-button,.send-button,.composer-quote button,.pending-files button,.modal > header button,.panel-close{min-width:40px;min-height:40px}.header-actions > button{width:40px;height:40px} }
 @media(max-height:600px) and (max-width:960px) { .assistant-profile.floating{top:calc(var(--window-titlebar-height) + 12px)}.assistant-profile.floating .connection-label{display:none}.conversation-empty{padding-top:140px}.composer-wrap{padding-top:8px;padding-bottom:max(8px,env(safe-area-inset-bottom))} }
 @media(pointer:coarse) { .message-actions button{width:36px;height:40px}.assistant .message-bubble{max-width:calc(100% - 84px)} }
 .quoted-message { overflow-wrap:anywhere; white-space:normal; }
@@ -758,7 +758,7 @@ body:has(.mod-workspace[data-theme="light"]) .modal[data-slot="dialog-content"] 
 @media(max-width:600px){.mod-switch-trigger{right:10px;top:max(10px,env(safe-area-inset-top));font-size:12px;padding:7px 10px}.mod-bar{gap:8px}.mod-bar-actions{gap:4px}.mod-bar-actions button{font-size:11px;padding:6px}.mod-current-name{font-size:12px}}
 
 /* Floating corner controls do not reserve a row; the visible Mod toolbar below does. */
-:root{--pa-controls-height:max(52px,calc(env(safe-area-inset-top) + 46px))}
+:root{--pa-controls-height:max(52px,calc(env(safe-area-inset-top) + 46px));--activity-width:clamp(300px,35vw,380px)}
 .workspace{padding-top:var(--window-titlebar-height,0px)}
 .mod-switch-fixed,.layout-zoom-exit{top:calc(var(--window-titlebar-height,0px) + max(10px,env(safe-area-inset-top)));app-region:no-drag;-webkit-app-region:no-drag}
 .right-panel{position:relative}
@@ -768,6 +768,9 @@ body:has(.mod-workspace[data-theme="light"]) .modal[data-slot="dialog-content"] 
 body:has(.modal,.layout-dialog) .mod-switch-fixed,body:has(.modal,.layout-dialog) .layout-zoom-exit{visibility:hidden}
 
 .platform-controls{position:fixed;right:18px;top:calc(var(--window-titlebar-height,0px) + max(10px,env(safe-area-inset-top)));z-index:2147483647;display:flex;align-items:center;gap:12px;app-region:no-drag;-webkit-app-region:no-drag}
+body:has(.workspace.panel-open:not(.custom-layout)) .platform-controls:not(.mod-header){right:calc(var(--activity-width) + 18px)}
+@media(max-width:700px),(pointer:coarse) and (orientation:landscape) and (max-height:600px){body:has(.workspace.panel-open:not(.custom-layout)) .platform-controls:not(.mod-header){visibility:hidden}}
+@media(max-width:960px){body.pa-windows:has(.workspace.panel-open:not(.custom-layout)) .platform-controls:not(.mod-header){visibility:hidden}}
 .platform-controls .mod-switch-fixed{position:static;box-shadow:none;white-space:nowrap}
 .mod-switch-trigger:hover{background:#ffffff09;color:#eeeef0}
 body:has(.modal,.layout-dialog,.assistant-drawer) .platform-controls{visibility:hidden}

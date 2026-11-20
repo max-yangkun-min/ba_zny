@@ -2,7 +2,7 @@ import {
   buildHtmlElementSelectionContext,
   getAuthedUrl,
   useSessionStore,
-  useUiBridgeStore,
+  composerChannels,
 } from "@/agent"
 import { useResourceIframeBridge } from "@/agent/lib/use-resource-iframe-bridge"
 import { Code, Crosshair, Eye, ExternalLink, RotateCw, X } from "lucide-react"
@@ -91,7 +91,7 @@ export function HtmlPreview({
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const requestIdRef = useRef<string | null>(null)
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const addPendingContext = useUiBridgeStore((state) => state.addPendingContext)
+  const { addPendingContext } = composerChannels
   const manualRefresh = useManualPreviewRefresh()
   const headerToolsHost = usePreviewHeaderToolsHost()
   const fileKey = getFileKey(explicitFileKey ?? filePath, title)

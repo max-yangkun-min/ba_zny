@@ -321,22 +321,11 @@ func (h *RuntimeConfigHandler) ModelsHandler() http.Handler {
 			writeJSONError(w, http.StatusBadGateway, "模型配置暂不可用，请稍后重试")
 			return
 		}
-		if scope.UserID != "" && h.prefs != nil {
-			// A user's own models are merged into the payload by Python (see
-			// /internal/runner/models-config). Go used to append them here with
-			// hardcoded thinkingAvailable/supportsImage=false, which silently hid
-			// whatever the user configured.
-			if _, personalErr := h.prefs.PersonalModels(r.Context(), scope.UserID); personalErr != nil {
-				writeJSONError(w, http.StatusServiceUnavailable, "个人模型暂不可用，请稍后重试")
-				return
-			}
-		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(payload))
 	})
 }
-
 
 // scope identifies the caller. Anonymous and authenticated callers get
 // different payloads, so they must never share a cache entry.
@@ -366,7 +355,7 @@ func (h *RuntimeConfigHandler) validateInputModel(ctx context.Context, userID, t
 	if err != nil {
 		return err
 	}
-	payload, err := h.catalog.FreshPayload(ctx, key, scope)
+	payload, err := h.catalog.Payload(ctx, key, scope)
 	if err != nil {
 		return err
 	}

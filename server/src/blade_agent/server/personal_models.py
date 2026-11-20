@@ -1,15 +1,13 @@
-"""Thin adapter to Go's user-owned model and credential authority.
-
-Synchronous lookups run in the caller's worker thread. Go owns storage,
-credential encryption, destination policy and all personal-model HTTP egress.
-"""
+"""Resolve encrypted credentials and request policy for user-owned models."""
 from __future__ import annotations
 
+import os
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from dataclasses import replace
 from typing import Any
-from urllib.parse import quote
-
-import httpx
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from blade_agent.host.llm.config import LLMProfile
 
@@ -24,108 +22,34 @@ MISSING_KEY = "这个模型还没有填写 API 密钥，请在设置 → 我的�
 _SETTINGS_CACHE: dict[tuple[str, str], Any] = {}
 
 
-def provider_id_of(model_id: str) -> str:
-    """The provider half of a ``providerId::modelName`` route id.
+def _credential_cipher() -> AESGCM:
+    key = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=None,
+        info=b"blade-agent/personal-model-key/v2",
+    ).derive(service_auth._load_or_create_key())
+    return AESGCM(key)
 
-    The encrypted credential is stored once per provider, because one API key
-    covers every model on that service. Callers holding a model route id must
-    reduce it to the provider before asking Go for the key.
-    """
+
+def encrypt_key(owner: str, provider_id: str, api_key: str) -> str:
+    nonce = os.urandom(12)
+    associated = f"{owner}\0{provider_id}".encode()
+    sealed = _credential_cipher().encrypt(nonce, api_key.encode(), associated)
+    return urlsafe_b64encode(nonce + sealed).decode()
+
+
+def decrypt_key(owner: str, provider_id: str, encrypted: str) -> str:
+    if not encrypted:
+        return ""
+    sealed = urlsafe_b64decode(encrypted)
+    associated = f"{owner}\0{provider_id}".encode()
+    return _credential_cipher().decrypt(sealed[:12], sealed[12:], associated).decode()
+
+
+def provider_id_of(model_id: str) -> str:
     provider_id, separator, _ = model_id.partition("::")
     return provider_id if separator else model_id
-
-
-def _lookup(user_id: str, model_id: str, *, credentials: bool = False) -> dict[str, Any]:
-    try:
-        return deps.get_runner_internal_client().request_sync(
-            "personal-models/resolve" if credentials else "personal-models/metadata",
-            {"user_id": user_id, "model_id": provider_id_of(model_id)},
-        )
-    except httpx.HTTPStatusError as error:
-        if error.response.status_code == 404:
-            raise LookupError(UNAVAILABLE) from None
-        raise
-
-
-def write_key(user_id: str, provider_id: str, api_key: str, base_url: str, model: str = "") -> None:
-    """Move a key submitted with the configuration into Go's encrypted store.
-
-    The configuration form is where a user edits the key, but execution reads the
-    credential from Go. Writing it anywhere else would leave a rotation ineffective
-    and keep a copy of the secret in the user's preferences.
-    """
-    if not api_key:
-        return
-    deps.get_runner_internal_client().request_sync(
-        "personal-models/upsert-key",
-        {
-            "user_id": user_id,
-            "model_id": provider_id,
-            "api_key": api_key,
-            "base_url": base_url,
-            "model": model,
-        },
-    )
-
-
-def forget_key(user_id: str, provider_id: str) -> None:
-    """Drop the credential of a provider the user removed.
-
-    Without this the encrypted key outlives the provider it belonged to, and a
-    later provider reusing the id would inherit it.
-    """
-    try:
-        deps.get_runner_internal_client().request_sync(
-            "personal-models/delete", {"user_id": user_id, "model_id": provider_id}
-        )
-    except Exception:
-        # Best effort: a leftover credential is inert once the provider is gone,
-        # so a failure here must not block the delete the user asked for.
-        return
-
-
-def check_destination(base_url: str) -> str | None:
-    """Reject a service address the platform must not call, or return the reason.
-
-    Only addresses pointing at this machine are refused; a private or plain-HTTP
-    destination is the user's own choice. The rule lives in Go so that a draft
-    address checked by the setup form and a stored address used for real requests
-    cannot drift apart.
-    """
-    if not base_url:
-        return None
-    try:
-        deps.get_runner_internal_client().request_sync(
-            "personal-models/check-url", {"base_url": base_url}
-        )
-    except httpx.HTTPStatusError as error:
-        if error.response.status_code == 422:
-            detail = error.response.json().get("detail")
-            return detail if isinstance(detail, str) and detail else "请检查模型服务地址"
-        return "暂时无法校验这个地址，请稍后再试"
-    except (httpx.HTTPError, LookupError):
-        return "暂时无法校验这个地址，请稍后再试"
-    return None
-
-
-def reseal_destination(user_id: str, provider_id: str, base_url: str) -> None:
-    """Keep the stored credential valid after the provider address changes.
-
-    Go seals the key together with the address, so an edit that only touches the
-    saved configuration would leave the ciphertext bound to the old destination
-    and requests would keep going there. Providers without a stored credential
-    have nothing to re-seal and are skipped.
-    """
-    if not base_url:
-        return
-    try:
-        deps.get_runner_internal_client().request_sync(
-            "personal-models/reseal",
-            {"user_id": user_id, "model_id": provider_id, "base_url": base_url},
-        )
-    except (httpx.HTTPError, LookupError):
-        # No credential stored yet, or Go has no record for this provider.
-        return
 
 
 def _saved_settings(user_id: str) -> Any:
@@ -175,45 +99,36 @@ def validate_selection(user_id: str | None, model_id: str) -> str:
     A saved but unkeyed model is a different failure from a model that is gone:
     "reconfigure it" would send the user looking for a mistake they did not make.
     """
-    if not user_id or _saved_settings(user_id) is None or not owns_model(user_id, model_id):
+    if not user_id or not owns_model(user_id, model_id):
         raise ValueError(UNAVAILABLE)
-    try:
-        _lookup(user_id, model_id)
-    except LookupError:
-        raise ValueError(MISSING_KEY) from None
+    settings = _saved_settings(user_id)
+    provider = settings.get_provider(provider_id_of(model_id))
+    if provider is None or not provider.enabled:
+        raise ValueError(UNAVAILABLE)
+    if provider.auth_mode != "none" and not provider.encrypted_api_key:
+        raise ValueError(MISSING_KEY)
     return model_id
 
 
 def get_context_window(user_id: str, model_id: str) -> int:
-    return _lookup(user_id, model_id)["context_window"]
+    profile = configured_profile(user_id, model_id)
+    if profile is None:
+        raise LookupError(UNAVAILABLE)
+    return profile.context_window
 
 
-def resolve_profile(user_id: str, model_id: str, *, proxy: bool = False) -> LLMProfile:
-    """Build the execution profile for one of a user's own models.
-
-    The destination and credential come from Go, which owns the encrypted key and
-    the public-address policy. Capability and request parameters come from the
-    user's own ``RuntimeModelSettings``, the same record the settings page edits,
-    so a configured thinking map or vision flag reaches the runner.
-
-    ``model_capabilities_resolved`` is set because the user's settings are the
-    authority: no ``/models`` round trip is spent re-deriving what the user has
-    already declared. A runtime text-only mark still overrides this later.
-    """
-    row = _lookup(user_id, model_id, credentials=not proxy)
-    if proxy:
-        client = deps.get_runner_internal_client()
-        base = client.base_url + "personal-models/" + quote(user_id, safe="") + "/" + quote(provider_id_of(model_id), safe="")
-        key = service_auth._load_or_create_key().hex()
-    else:
-        base, key = row["base_url"], row["api_key"]
-    profile = _user_settings_profile(user_id, model_id, row)
-    return replace(
-        profile,
-        api_base=base,
-        api_key=key,
-        model_auth_mode="internal_proxy" if proxy else AUTH_MODE,
-    )
+def resolve_profile(user_id: str, model_id: str) -> LLMProfile:
+    try:
+        validate_selection(user_id, model_id)
+    except ValueError as error:
+        raise LookupError(str(error)) from error
+    settings = _saved_settings(user_id)
+    provider = settings.get_provider(provider_id_of(model_id))
+    profile = configured_profile(user_id, model_id)
+    if provider is None or profile is None:
+        raise LookupError(UNAVAILABLE)
+    key = "" if provider.auth_mode == "none" else decrypt_key(user_id, provider.id, provider.encrypted_api_key)
+    return replace(profile, api_key=key)
 
 
 def configured_profile(user_id: str, model_id: str) -> LLMProfile | None:
@@ -237,39 +152,22 @@ def configured_profile(user_id: str, model_id: str) -> LLMProfile | None:
     values = dict(override.request_params()) if override is not None else {}
     if override is not None and override.context_window:
         values["context_window"] = override.context_window
-    config = merge_model_config(provider.service_config, values)
+    if override is not None and override.supports_vision is not None:
+        values["supports_vision"] = override.supports_vision
+    if override is not None and override.supports_reasoning is not None:
+        values["enable_thinking"] = override.supports_reasoning
+    headers = {
+        name: value for name, value in provider.headers.items()
+        if name.lower() not in {"x-user-id", "proxy-authorization"} and not name.lower().startswith("x-eval-")
+    }
+    config = merge_model_config(provider.service_config, {**values, "provider_headers": headers})
     profile = config.create_profile()
     return replace(
         profile,
         model=override.model_id if override is not None else model_id,
         config_id=model_id,
+        proxy_url=provider.proxy_url,
+        verify_ssl=provider.verify_ssl,
         model_auth_mode=AUTH_MODE,
         model_capabilities_resolved=True,
     )
-
-
-def _user_settings_profile(user_id: str, model_id: str, row: dict[str, Any]) -> LLMProfile:
-    """The user's own configuration, or a conservative default when absent.
-
-    A model may exist in Go's credential store before any settings were saved for
-    it (the simple settings form writes only base URL, key and context window).
-    Falling back to the Go row keeps that case working; thinking stays off until
-    the user configures it.
-    """
-
-    # The wire model name comes from the route the caller selected, never from
-    # the credential record: one key covers every model on a provider, so the
-    # stored value is whichever model happened to be first and would send a
-    # request for model B to model A.
-    wire_model = model_id.partition("::")[2] or row["model"]
-    fallback = LLMProfile(
-        model=wire_model, config_id=model_id, api_base=row["base_url"],
-        model_auth_mode=AUTH_MODE, context_window=int(row.get("context_window") or 8192),
-        supports_vision=False, enable_thinking=False, thinking_request_format="none",
-        supports_stream_usage=False, supports_reasoning_effort=False, max_tokens=None,
-        model_capabilities_resolved=True,
-    )
-    configured = configured_profile(user_id, model_id)
-    if configured is None:
-        return fallback
-    return replace(configured, model=wire_model)

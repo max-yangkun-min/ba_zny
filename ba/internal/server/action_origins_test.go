@@ -56,7 +56,7 @@ func TestOnlyBackendCredentialCanRegisterOwnerOrigin(t *testing.T) {
 			t.Fatal("unknown execution elevated", w.Body.String())
 		}
 	}
-	if _, err = h.store.Resolve(context.Background(), owner, "unbound", "unbound"); err != nil {
+	if _, err = h.store.ExecutionOrigins(context.Background(), owner, "unbound", "unbound"); err != nil {
 		t.Fatal(err)
 	}
 }

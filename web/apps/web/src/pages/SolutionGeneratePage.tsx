@@ -6,7 +6,7 @@ import {
   sessionsApi,
   useSessionHandle,
   useSessionStore,
-  useUiBridgeStore,
+  composerChannels,
   useUiStore,
 } from "@/agent"
 import {
@@ -115,7 +115,7 @@ export function SolutionGenerateWorkspace({
           context?: { label: string; content: string }
           draftAppend?: string | null
         }
-        const bridgeStore = useUiBridgeStore.getState()
+        const bridgeStore = composerChannels
         if (data.context) {
           bridgeStore.addPendingContext(sessionId, data.context)
         }

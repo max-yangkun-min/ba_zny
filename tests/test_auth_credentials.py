@@ -286,7 +286,3 @@ async def test_pat_me_and_sdk_serializer_use_display_name(tmp_path, monkeypatch,
     assert response.json()["username"] == username
     user = user_db.get_by_id(user.id)
     assert user.display_name == ((claim_name or "").strip() or stored_name)
-    request = Request({"type": "http", "headers": []})
-    serialized = auth_setup._build_me_serializer(user_db)(user, claims, request)
-    assert serialized["display_name"] == expected
-    assert serialized["username"] == username

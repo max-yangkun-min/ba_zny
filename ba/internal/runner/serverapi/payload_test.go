@@ -158,7 +158,7 @@ func TestPayloadObservationNeverSendsCredentialHeadersOrSecretURL(t *testing.T) 
 			t.Fatalf("observation leaked %s", secret)
 		}
 	}
-	if received["request_url"] != provider.URL || received["error"] == nil || received["request_body"] == nil || received["source"] != "sdk" {
+	if received["request_url"] != provider.URL+"/chat/completions" || received["error"] == nil || received["request_body"] == nil || received["source"] != "sdk" {
 		t.Fatalf("observation=%v", received)
 	}
 }

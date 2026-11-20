@@ -153,6 +153,9 @@ export interface CreateSessionRequest {
   compaction_ratio?: number | null
   compaction_preference?: CompactionPreference
   chat_group_id?: string | null
+  enabled_plugin_ids?: string[]
+  disabled_plugin_ids?: string[]
+  excluded_computers?: string[]
 }
 
 export interface McpSourceConfig {

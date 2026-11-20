@@ -8,8 +8,7 @@ vi.mock("@/agent", () => ({
   getAuthedUrl: (path: string) => path,
   useSessionStore: (selector: (state: { activeSessionId: string }) => unknown) =>
     selector({ activeSessionId: "session-1" }),
-  useUiBridgeStore: (selector: (state: { addPendingContext: () => void }) => unknown) =>
-    selector({ addPendingContext: vi.fn() }),
+  composerChannels: { addPendingContext: vi.fn() },
 }))
 
 vi.mock("@/agent/lib/use-resource-iframe-bridge", () => ({

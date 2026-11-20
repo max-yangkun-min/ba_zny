@@ -173,7 +173,7 @@ def schedule_task_run(run: AgentBoardTaskRun) -> None:
         try:
             await _dispatch_task_run(run.id)
         except asyncio.CancelledError:
-            current = get_agent_board_store().get_task_run(run.id)
+            current = await asyncio.to_thread(get_agent_board_store().get_task_run, run.id)
             if (
                 current is not None
                 and current.state == AgentBoardTaskRunState.STOPPING
@@ -190,7 +190,7 @@ def schedule_task_run(run: AgentBoardTaskRun) -> None:
                 run.id,
                 run.task_id,
             )
-            current = get_agent_board_store().get_task_run(run.id)
+            current = await asyncio.to_thread(get_agent_board_store().get_task_run, run.id)
             if current is not None:
                 await _settle_run(
                     current,
@@ -211,11 +211,11 @@ def schedule_task_run(run: AgentBoardTaskRun) -> None:
 
 async def _dispatch_task_run(run_id: int) -> None:
     store = get_agent_board_store()
-    run = store.claim_task_run(run_id)
+    run = await asyncio.to_thread(store.claim_task_run, run_id)
     if run is None:
         return
-    task = store.get_task(run.task_id, run.project_id)
-    project = store.get(run.project_id)
+    task = await asyncio.to_thread(store.get_task, run.task_id, run.project_id)
+    project = await asyncio.to_thread(store.get, run.project_id)
     if task is None or project is None:
         raise RuntimeError("看板任务或项目不存在")
     project = await align_container_with_owner(project)
@@ -264,10 +264,10 @@ async def _dispatch_task_run(run_id: int) -> None:
             {}
         ),
     )
-    bound = store.bind_task_run_session(run.id, session_id=session_id)
+    bound = await asyncio.to_thread(store.bind_task_run_session, run.id, session_id=session_id)
     if bound is None:
         await engine.delete_session_async(session_id)
-        current = store.get_task_run(run.id)
+        current = await asyncio.to_thread(store.get_task_run, run.id)
         if (
             current is not None
             and current.state == AgentBoardTaskRunState.STOPPING
@@ -279,7 +279,8 @@ async def _dispatch_task_run(run_id: int) -> None:
             )
         return
     run = bound
-    store.add_session(
+    await asyncio.to_thread(
+        store.add_session,
         project_id=project.id,
         session_id=session_id,
         session_type="agent_board_task",
@@ -290,7 +291,7 @@ async def _dispatch_task_run(run_id: int) -> None:
         board_task_origin_session_id=run.origin_session_id,
     )
     engine.session_manager.clear_standalone_workspace_path(session_id)
-    refreshed_task = store.get_task(task.id, project.id)
+    refreshed_task = await asyncio.to_thread(store.get_task, task.id, project.id)
     if refreshed_task is not None:
         await emit_board_task_changed(project.id, refreshed_task, "updated")
     await _start_run_background(
@@ -372,7 +373,7 @@ async def _start_run_background(
         interrupted = False
         try:
             store = get_agent_board_store()
-            project = store.get(run.project_id)
+            project = await asyncio.to_thread(store.get, run.project_id)
             if project is None:
                 raise RuntimeError("看板项目不存在")
             task_workspace = await _load_run_workspace(
@@ -396,7 +397,8 @@ async def _start_run_background(
                         project_id=project.id,
                         task_id=task.id,
                     )
-                updated_run = store.update_task_run_workspace(
+                updated_run = await asyncio.to_thread(
+                    store.update_task_run_workspace,
                     run.id,
                     execution_json=task_workspace.to_json(),
                 )
@@ -407,10 +409,10 @@ async def _start_run_background(
             if initialize_solution:
                 await engine.run_deferred_solution_init(session_id)
 
-            running = store.mark_task_run_running(run.id)
+            running = await asyncio.to_thread(store.mark_task_run_running, run.id)
             if running is None:
                 raise asyncio.CancelledError
-            running_task = store.get_task(task.id, task.project_id)
+            running_task = await asyncio.to_thread(store.get_task, task.id, task.project_id)
             if running_task is None:
                 raise RuntimeError("看板任务不存在")
             await emit_board_task_changed(
@@ -462,7 +464,7 @@ async def _start_run_background(
                 session_id,
             )
         finally:
-            current = get_agent_board_store().get_task_run(run.id)
+            current = await asyncio.to_thread(get_agent_board_store().get_task_run, run.id)
             if current is not None:
                 if interrupted and current.state != AgentBoardTaskRunState.STOPPING:
                     await _settle_run(
@@ -798,16 +800,11 @@ def board_run_after_settle(
             if session_id and get_background_sessions().get(session_id) is background:
                 get_background_sessions().pop(session_id, None)
             if not cleaned:
-                # The fence refused: this run is no longer the task's active
-                # generation, so its teardown will never become eligible. Retrying
-                # it would mean every future startup picks the row up and refuses
-                # again. BLOCKED is the honest state — and releasing matters, or
-                # the claim stays RUNNING until its lease expires and the scan
-                # keeps reclaiming it.
                 await asyncio.to_thread(
                     store.release_task_run_cleanup, run_id,
-                    state=AgentBoardRunCleanupState.BLOCKED, claim=claim,
+                    state=AgentBoardRunCleanupState.PENDING, claim=claim,
                 )
+                _schedule_cleanup_retry(run_id)
                 return
             # The teardown succeeded, but the run is not finished until its side
             # effects are out. Recording completion first would mean a failure
@@ -823,8 +820,7 @@ def board_run_after_settle(
                 run_id, moved_on.newer_run_id,
             )
             await asyncio.to_thread(
-                store.release_task_run_cleanup, run_id,
-                state=AgentBoardRunCleanupState.BLOCKED, claim=claim,
+                store.mark_task_run_cleaned, run_id, claim=claim,
             )
         except BaseException:
             logger.warning(
@@ -879,18 +875,18 @@ async def _guarded_board_cleanup(
         session_id = run.session_id
         if not session_id:
             if not await asyncio.to_thread(still_owned):
-                return False
+                raise _SessionMovedOn("ownership changed")
             await cleanup()
             return True
         async with idle_user_histories(session_id, lambda _: [
             (session_id, engine.runner.history_path(session_id)),
         ]) as idle:
             if not idle:
-                raise RuntimeError("board session is busy; retry cleanup after its writer releases")
+                return False
             if skip_managed and _has_local_settlement(session_id):
                 return False
             if not await asyncio.to_thread(still_owned):
-                return False
+                raise _SessionMovedOn("ownership changed")
             # A newer turn may have started and not ended yet: then there is no
             # terminal row to compare with, and the lease is the only evidence
             # that the session is in use. Without this check the teardown would
@@ -901,11 +897,9 @@ async def _guarded_board_cleanup(
                 session_id=session_id,
                 run_id=run.runner_run_id or "",
             ):
-                raise _SessionMovedOn("a newer turn is still running")
+                return False
             moved_on = await session_moved_on(run)
             if moved_on:
-                # Do not raise: retrying would delete the newer turn's work. The
-                # caller records BLOCKED so nobody comes back for it.
                 raise _SessionMovedOn(moved_on)
             await cleanup()
             return True
@@ -1014,22 +1008,21 @@ def _schedule_cleanup_retry(run_id: int, attempt: int = 0) -> None:
 
     async def retry() -> None:
         await asyncio.sleep(delay)
-        if _has_local_settlement(_session_for_retry(run_id)):
+        if _has_local_settlement(await asyncio.to_thread(_session_for_retry, run_id)):
             # Some other path is already working on this session.
             _schedule_cleanup_retry(run_id, attempt + 1)
             return
         try:
-            cleaned = await _cleanup_settled_task_runs()
+            await _cleanup_settled_task_runs(retry_run_id=run_id)
         except Exception:
             logger.warning(
                 "[agent-board] cleanup retry failed: run=%d", run_id, exc_info=True,
             )
             _schedule_cleanup_retry(run_id, attempt + 1)
             return
-        if cleaned == 0:
-            run = get_agent_board_store().get_task_run(run_id)
-            if run is not None and run.cleanup_state == AgentBoardRunCleanupState.PENDING:
-                _schedule_cleanup_retry(run_id, attempt + 1)
+        run = await asyncio.to_thread(get_agent_board_store().get_task_run, run_id)
+        if run is not None and run.cleanup_state == AgentBoardRunCleanupState.PENDING:
+            _schedule_cleanup_retry(run_id, attempt + 1)
 
     with suppress(RuntimeError):
         task = asyncio.get_running_loop().create_task(retry())
@@ -1045,14 +1038,13 @@ def _session_for_retry(run_id: int) -> str | None:
     return run.session_id if run is not None else None
 
 
-async def _cleanup_settled_task_runs() -> int:
+async def _cleanup_settled_task_runs(*, retry_run_id: int | None = None) -> int:
     """Finish teardown for terminal runs whose cleanup is still owed.
 
     The resumable fact is ``cleanup_state``: ``pending`` is a teardown that never
     started or was handed back after a failure, and ``running`` with an expired
-    lease is one whose process died. Both are due. ``blocked`` is deliberately
-    not — that run must never be torn down, and retrying it would destroy a newer
-    turn's work.
+    lease is one whose process died. Legacy ``blocked`` runs pass through the
+    same ownership and writer checks before any teardown.
 
     Each run is claimed with a conditional update before anything destructive, so
     two workers scanning at once cannot both stop the session and delete the same
@@ -1061,6 +1053,8 @@ async def _cleanup_settled_task_runs() -> int:
     store = get_agent_board_store()
     cleaned = 0
     for candidate in await asyncio.to_thread(store.list_runs_awaiting_cleanup):
+        if retry_run_id is not None and candidate.id != retry_run_id:
+            continue
         if not candidate.session_id or not _task_run_owned_by_current_service(candidate):
             continue
         if _has_local_settlement(candidate.session_id):
@@ -1114,13 +1108,12 @@ async def _cleanup_settled_task_runs() -> int:
                     "[agent-board] abandon stale cleanup: run=%d newer=%s",
                     run.id, moved_on.newer_run_id,
                 )
-                await hand_back(AgentBoardRunCleanupState.BLOCKED)
+                await asyncio.to_thread(store.mark_task_run_cleaned, run.id, claim=claim)
                 continue
             if not done:
-                # The fence refused: this run is no longer the active generation,
-                # so its teardown can never become eligible. Marking it pending
-                # would have every later scan pick it up and refuse again.
-                await hand_back(AgentBoardRunCleanupState.BLOCKED)
+                await hand_back(AgentBoardRunCleanupState.PENDING)
+                if retry_run_id is None:
+                    _schedule_cleanup_retry(run.id)
                 continue
             # The teardown is done but the run is not finished until its side
             # effects are out. Replaying them here is the whole point of
@@ -1147,7 +1140,8 @@ async def _cleanup_settled_task_runs() -> int:
                 )
             # The row is pending again; arrange for something to look at it
             # without waiting for a restart.
-            _schedule_cleanup_retry(run.id)
+            if retry_run_id is None:
+                _schedule_cleanup_retry(run.id)
     return cleaned
 
 
@@ -1164,63 +1158,24 @@ async def _publish_settled_run_effects(run: AgentBoardTaskRun) -> None:
         return
     await asyncio.to_thread(sync_task_runtime_events, task)
     await emit_board_task_changed(task.project_id, task, "updated")
-    # Starting a turn in the origin session is not idempotent: replaying it would
-    # send the user a second notification and start a second run. Two markers keep
-    # that from happening without also losing a notification:
-    #
-    #   origin_notify_started   taken before the attempt, so two workers cannot
-    #                           both start a turn
-    #   origin_notified         written only after the turn is accepted, which is
-    #                           the fact a replay must honour
-    #
-    # A single "started" marker cannot serve both: a process that dies after
-    # taking it but before sending would make the replay skip the notification
-    # for good.
     notified = f"origin_notified:{run.id}"
     if await asyncio.to_thread(
         store.task_event_exists,
         task_id=run.task_id, session_id=run.session_id or "board", source_id=notified,
     ):
         return
-    started = f"origin_notify_started:{run.id}"
-    if not await asyncio.to_thread(
-        store.claim_task_event,
-        project_id=run.project_id,
-        task_id=run.task_id,
-        session_id=run.session_id or "board",
-        source_id=started,
-        kind="origin_notify_started",
-        description="正在通知发起会话",
+    if await notify_origin_session(
+        task, exclude_session_id=task.session_id, request_id=f"board-notify:{run.id}",
     ):
-        # A previous attempt took this marker and never wrote `notified`: it died
-        # before the turn was accepted. Clearing it makes the notification owed
-        # again, so the next attempt sends it instead of skipping it forever.
         await asyncio.to_thread(
-            store.drop_task_event,
-            task_id=run.task_id, session_id=run.session_id or "board",
-            source_id=started,
+            store.claim_task_event,
+            task_id=run.task_id,
+            project_id=run.project_id,
+            session_id=run.session_id or "board",
+            source_id=notified,
+            kind="origin_notified",
+            description="已通知发起会话",
         )
-        return
-    try:
-        await notify_origin_session(task, exclude_session_id=task.session_id)
-    except BaseException:
-        # The turn was not started, so the marker must not stand — otherwise the
-        # retry would skip the notification entirely.
-        await asyncio.to_thread(
-            store.drop_task_event,
-            task_id=run.task_id, session_id=run.session_id or "board",
-            source_id=started,
-        )
-        raise
-    await asyncio.to_thread(
-        store.claim_task_event,
-        project_id=run.project_id,
-        task_id=run.task_id,
-        session_id=run.session_id or "board",
-        source_id=notified,
-        kind="origin_notified",
-        description="已通知发起会话",
-    )
 
 
 def _is_elite_design_run(run: AgentBoardTaskRun) -> bool:
@@ -1297,7 +1252,8 @@ async def _reconcile_terminal_session(
                 git=git,
                 user_home=runtime.host_home,
             )
-        updated = get_agent_board_store().update_task_run_workspace(
+        updated = await asyncio.to_thread(
+            get_agent_board_store().update_task_run_workspace,
             run.id,
             execution_json=workspace.to_json(),
         )
@@ -1370,29 +1326,31 @@ async def stop_task_run(
     """
     store = get_agent_board_store()
     if fence_by_run_session:
-        active = store.get_active_task_run(task.id, task.project_id)
+        active = await asyncio.to_thread(store.get_active_task_run, task.id, task.project_id)
         claim = (
-            store.fence_task_run_stop(active.id) if active is not None else None
+            await asyncio.to_thread(store.fence_task_run_stop, active.id) if active is not None else None
         )
     else:
-        claim = store.request_task_run_stop(
+        claim = await asyncio.to_thread(
+            store.request_task_run_stop,
             task.id,
             task.project_id,
             requester_session_id=requester_session_id,
         )
     if claim is None:
-        current_run = store.get_active_task_run(task.id, task.project_id)
+        current_run = await asyncio.to_thread(store.get_active_task_run, task.id, task.project_id)
         if (
             current_run is None
             or current_run.state.is_terminal
         ):
-            return store.get_task(task.id, task.project_id) or task
+            return await asyncio.to_thread(store.get_task, task.id, task.project_id) or task
         if current_run.state != AgentBoardTaskRunState.STOPPING:
             raise RuntimeError("任务当前不能停止")
         run = current_run
     else:
         run, _previous_state = claim
-        _record_run_event(
+        await asyncio.to_thread(
+            _record_run_event,
             run,
             kind="stop_requested",
             description="来源会话请求停止智能体任务",
@@ -1423,7 +1381,7 @@ async def stop_task_run(
         ),
     )
 
-    current = store.get_task(task.id, task.project_id)
+    current = await asyncio.to_thread(store.get_task, task.id, task.project_id)
     if current is None:
         raise RuntimeError("看板任务不存在")
     return current
@@ -1446,7 +1404,8 @@ async def align_container_with_owner(project: AgentBoardProject) -> AgentBoardPr
     if engine.session_manager.index.get(owner_session_id) is None:
         raise RuntimeError("任务所属的对话已删除")
     await session_runtime(owner_session_id, project.user_id)
-    return get_agent_board_store().get_or_create_session_container(
+    return await asyncio.to_thread(
+        get_agent_board_store().get_or_create_session_container,
         owner_session_id,
         user_id=project.user_id,
         name=project.name,
@@ -1483,10 +1442,10 @@ async def stop_container_board_work(
     store = get_agent_board_store()
     stopped = 0
     failed = 0
-    for task in store.list_tasks(container_id):
+    for task in await asyncio.to_thread(store.list_tasks, container_id):
         if task.assignee_type != "agent":
             continue
-        run = store.get_active_task_run(task.id, container_id)
+        run = await asyncio.to_thread(store.get_active_task_run, task.id, container_id)
         if _has_local_settlement(run.session_id if run is not None else task.session_id):
             failed += 1
             continue
@@ -1506,7 +1465,7 @@ async def stop_container_board_work(
             )
             failed += 1
             continue
-        current = store.get_task_run(run.id)
+        current = await asyncio.to_thread(store.get_task_run, run.id)
         if (current is None or not current.state.is_terminal
                 or _has_local_settlement(current.session_id)):
             failed += 1
@@ -1615,11 +1574,11 @@ async def recover_task_runs() -> dict[str, int]:
     stopped = 0
     reconciled = 0
     deferred = 0
-    for run in store.list_open_task_runs():
+    for run in await asyncio.to_thread(store.list_open_task_runs):
         if not _task_run_owned_by_current_service(run):
             continue
-        task = store.get_task(run.task_id, run.project_id)
-        project = store.get(run.project_id)
+        task = await asyncio.to_thread(store.get_task, run.task_id, run.project_id)
+        project = await asyncio.to_thread(store.get, run.project_id)
         if task is None or project is None:
             continue
         background = (

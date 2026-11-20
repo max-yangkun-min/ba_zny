@@ -5,10 +5,9 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"unicode"
 )
 
-func (d *Dispatcher) bashInput(ctx context.Context, args map[string]any) (string, string, map[string]string, error) {
+func (d *Dispatcher) bashInput(args map[string]any) (string, string, map[string]string, error) {
 	command := textArg(args, "command")
 	if command == "" {
 		return "", "", nil, fmt.Errorf("command 参数必填")
@@ -29,56 +28,79 @@ func (d *Dispatcher) bashInput(ctx context.Context, args map[string]any) (string
 	} else {
 		cwd = d.resolvePathWithEnv(cwd, env)
 	}
-	if d.qwenPathRepairEnabled() {
-		command, err = d.repairQuotedPaths(ctx, command, cwd)
-		if err != nil {
-			return "", "", nil, err
-		}
-	}
-	if (d.spec.EnforceNoSpacePaths == nil || *d.spec.EnforceNoSpacePaths) && mkdirPathWithSpace(command) {
-		return "", "", nil, fmt.Errorf("该平台禁止文件目录包含空格。")
-	}
 	return command, cwd, env, nil
 }
 
-func mkdirPathWithSpace(command string) bool {
-	words, err := shellWords(command, false, false)
-	if err != nil {
-		return false
-	}
-	control := func(word string) bool {
-		return word == ";" || word == "&&" || word == "||" || word == "|"
-	}
-	expectCommand := true
-	for i, word := range words {
-		if control(word) {
-			expectCommand = true
+type heredoc struct {
+	delimiter string
+	stripTabs bool
+}
+
+var heredocWord = regexp.MustCompile(`^(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([^ \t\r\n;&|<>()'"]+))`)
+
+func unquotedBackground(command string) bool {
+	var quote byte
+	var documents []heredoc
+	for offset := 0; offset < len(command); offset++ {
+		current := command[offset]
+		if current == '\\' && quote != '\'' {
+			offset++
 			continue
 		}
-		if !expectCommand {
+		if quote != 0 {
+			if current == quote {
+				quote = 0
+			}
 			continue
 		}
-		expectCommand = false
-		if word != "mkdir" && !strings.HasSuffix(word, "/mkdir") {
-			continue
-		}
-		skipNext := false
-		for _, argument := range words[i+1:] {
-			if control(argument) {
-				break
+		switch current {
+		case '\'', '"', '`':
+			quote = current
+		case '#':
+			if offset == 0 || strings.ContainsRune(" \t\n;|&()", rune(command[offset-1])) {
+				end := strings.IndexByte(command[offset:], '\n')
+				if end == -1 {
+					return false
+				}
+				offset += end - 1
 			}
-			if skipNext {
-				skipNext = false
+		case '<':
+			if strings.HasPrefix(command[offset:], "<<<") {
+				offset += 2
+			} else if strings.HasPrefix(command[offset:], "<<") {
+				match := heredocWord.FindStringSubmatch(command[offset+2:])
+				if match != nil {
+					documents = append(documents, heredoc{
+						delimiter: match[2] + match[3] + match[4],
+						stripTabs: match[1] == "-",
+					})
+					offset += len(match[0]) + 1
+				}
+			}
+		case '\n':
+			for _, document := range documents {
+				for {
+					line, _, hasNext := strings.Cut(command[offset+1:], "\n")
+					if !hasNext {
+						return false
+					}
+					offset += len(line) + 1
+					line = strings.TrimSuffix(line, "\r")
+					if document.stripTabs {
+						line = strings.TrimLeft(line, "\t")
+					}
+					if line == document.delimiter {
+						break
+					}
+				}
+			}
+			documents = nil
+		case '&':
+			if offset+1 < len(command) && (command[offset+1] == '&' || command[offset+1] == '>') {
+				offset++
 				continue
 			}
-			if argument == "-m" {
-				skipNext = true
-				continue
-			}
-			if strings.HasPrefix(argument, "-") {
-				continue
-			}
-			if strings.ContainsFunc(argument, func(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }) {
+			if offset == 0 || !strings.ContainsRune("|><", rune(command[offset-1])) {
 				return true
 			}
 		}
@@ -86,125 +108,8 @@ func mkdirPathWithSpace(command string) bool {
 	return false
 }
 
-func unquotedBackground(command string) bool {
-	var quote byte
-	escaped := false
-	for i := 0; i < len(command); i++ {
-		c := command[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if c == '\\' && quote != '\'' {
-			escaped = true
-			continue
-		}
-		if c == '\'' || c == '"' {
-			if quote == 0 {
-				quote = c
-			} else if quote == c {
-				quote = 0
-			}
-			continue
-		}
-		if c != '&' || quote != 0 {
-			continue
-		}
-		if i+1 < len(command) && (command[i+1] == '&' || command[i+1] == '>') {
-			i++
-			continue
-		}
-		if i > 0 && strings.ContainsRune("|><", rune(command[i-1])) {
-			continue
-		}
-		return true
-	}
-	return false
-}
-
-func shellWords(command string, punctuation, comments bool) ([]string, error) {
-	var words []string
-	var word strings.Builder
-	var quote rune
-	active := false
-	chars := []rune(command)
-	flush := func() {
-		if active {
-			words = append(words, word.String())
-			word.Reset()
-			active = false
-		}
-	}
-	for i := 0; i < len(chars); i++ {
-		c := chars[i]
-		if quote == '\'' {
-			if c == quote {
-				quote = 0
-			} else {
-				word.WriteRune(c)
-			}
-			continue
-		}
-		if c == '\\' {
-			if i+1 == len(chars) {
-				return nil, fmt.Errorf("unterminated escape")
-			}
-			i++
-			next := chars[i]
-			if quote == '"' && next != '"' && next != '\\' {
-				word.WriteRune('\\')
-			}
-			word.WriteRune(next)
-			active = true
-			continue
-		}
-		if quote == '"' {
-			if c == quote {
-				quote = 0
-			} else {
-				word.WriteRune(c)
-			}
-			continue
-		}
-		if c == '\'' || c == '"' {
-			quote = c
-			active = true
-			continue
-		}
-		if strings.ContainsRune(" \t\r\n", c) {
-			flush()
-			continue
-		}
-		if c == '#' && comments {
-			for i+1 < len(chars) && chars[i+1] != '\n' {
-				i++
-			}
-			continue
-		}
-		if punctuation && strings.ContainsRune(";&|<>()", c) {
-			flush()
-			var punctuation strings.Builder
-			punctuation.WriteRune(c)
-			for i+1 < len(chars) && strings.ContainsRune(";&|<>()", chars[i+1]) {
-				i++
-				punctuation.WriteRune(chars[i])
-			}
-			words = append(words, punctuation.String())
-			continue
-		}
-		active = true
-		word.WriteRune(c)
-	}
-	if quote != 0 {
-		return nil, fmt.Errorf("unterminated quote")
-	}
-	flush()
-	return words, nil
-}
-
 var cjkSpaceLatin = regexp.MustCompile(`([\x{4e00}-\x{9fff}\x{3400}-\x{4dbf}\x{3000}-\x{303f}\x{ff00}-\x{ffef}]) +([a-zA-Z0-9])`)
 var latinSpaceCJK = regexp.MustCompile(`([a-zA-Z0-9]) +([\x{4e00}-\x{9fff}\x{3400}-\x{4dbf}\x{3000}-\x{303f}\x{ff00}-\x{ffef}])`)
-var quotedPath = regexp.MustCompile(`"[^"]*[/][^"]*"|'[^']*[/][^']*'`)
 
 func (d *Dispatcher) qwenPathRepairEnabled() bool {
 	model := d.spec.Provider.Model
@@ -214,54 +119,13 @@ func (d *Dispatcher) qwenPathRepairEnabled() bool {
 	return strings.Contains(strings.ToLower(model), "qwen3.5")
 }
 
-func (d *Dispatcher) repairPath(ctx context.Context, value, cwd string) (string, error) {
-	fixed := latinSpaceCJK.ReplaceAllString(cjkSpaceLatin.ReplaceAllString(value, "${1}${2}"), "${1}${2}")
-	if fixed == value {
-		return value, nil
-	}
-	original := value
-	absolute := strings.HasPrefix(value, "/")
-	if !absolute && !strings.HasPrefix(value, "$") && !strings.HasPrefix(value, "~") {
-		separator := "/"
-
-		original = strings.TrimRight(cwd, `/\`) + separator + value
-	}
-	info, err := d.execution.Stat(ctx, d.resolvePath(original))
-	if err != nil {
-		return "", err
-	}
-	if info.Exists {
-		return value, nil
-	}
-	return fixed, nil
-}
-
-func (d *Dispatcher) repairQuotedPaths(ctx context.Context, command, cwd string) (string, error) {
-	var out strings.Builder
-	last := 0
-	for _, span := range quotedPath.FindAllStringIndex(command, -1) {
-		full := command[span[0]:span[1]]
-		fixed, err := d.repairPath(ctx, full[1:len(full)-1], cwd)
-		if err != nil {
-			return "", err
-		}
-		out.WriteString(command[last:span[0]])
-		out.WriteByte(full[0])
-		out.WriteString(fixed)
-		out.WriteByte(full[len(full)-1])
-		last = span[1]
-	}
-	out.WriteString(command[last:])
-	return out.String(), nil
-}
-
 func (d *Dispatcher) repairFileArgs(ctx context.Context, local string, args map[string]any) (map[string]any, error) {
 	if !d.qwenPathRepairEnabled() {
 		return args, nil
 	}
 	key := "path"
 	switch local {
-	case "Read", "Write", "Edit":
+	case "Read", "Edit":
 		if textArg(args, "file_path") != "" {
 			key = "file_path"
 		}
@@ -270,16 +134,27 @@ func (d *Dispatcher) repairFileArgs(ctx context.Context, local string, args map[
 		return args, nil
 	}
 	value := textArg(args, key)
-	fixed, err := d.repairPath(ctx, value, d.cwd())
-	if err != nil {
-		return nil, err
-	}
+	fixed := latinSpaceCJK.ReplaceAllString(cjkSpaceLatin.ReplaceAllString(value, "${1}${2}"), "${1}${2}")
 	if fixed == value {
 		return args, nil
 	}
+	original, err := d.execution.Stat(ctx, d.resolvePath(value))
+	if err != nil {
+		return nil, err
+	}
+	if original.Exists {
+		return args, nil
+	}
+	repaired, err := d.execution.Stat(ctx, d.resolvePath(fixed))
+	if err != nil {
+		return nil, err
+	}
+	if !repaired.Exists {
+		return args, nil
+	}
 	copy := make(map[string]any, len(args))
-	for k, v := range args {
-		copy[k] = v
+	for name, argument := range args {
+		copy[name] = argument
 	}
 	copy[key] = fixed
 	return copy, nil

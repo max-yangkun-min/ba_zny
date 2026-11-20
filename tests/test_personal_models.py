@@ -1,7 +1,7 @@
 from types import SimpleNamespace
+from dataclasses import replace
 from unittest.mock import Mock
 
-import httpx
 import pytest
 
 from blade_agent.server import deps, model_request, personal_models, service_auth
@@ -9,6 +9,21 @@ from blade_agent.server.auth import AuthenticatedUser
 
 
 MODEL_ID = "provider-1::chat"
+
+
+def test_personal_proxy_uses_environment_only_and_trusts_configured_sidecar(monkeypatch):
+    from blade_agent.host.llm import personal_transport
+
+    monkeypatch.setattr(personal_transport, "getproxies_environment", lambda: {
+        "https": "127.0.0.1:7890",
+        "no": "direct.example",
+    })
+    assert str(personal_transport._proxy("https://model.example/v1", "")) == "http://127.0.0.1:7890"
+    assert personal_transport._proxy("https://direct.example/v1", "") is None
+    with pytest.raises(ValueError, match="不能指向本机"):
+        personal_transport._proxy("https://model.example/v1", "http://127.0.0.1:7890")
+    with pytest.raises(ValueError, match="不能指向本机"):
+        personal_transport._proxy("https://169.254.169.254", "")
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +46,7 @@ def settings_store(monkeypatch, tmp_path):
     )
 
     store = RuntimeModelSettingsStore(UserDB(tmp_path / "models.db"))
+    monkeypatch.setattr(service_auth, "_load_or_create_key", lambda: b"s" * 32)
     service = EngineConfig(model="chat", base_url="https://model.example.com/v1")
     store.bound_to("alice").save_settings(
         RuntimeModelSettings(
@@ -41,6 +57,7 @@ def settings_store(monkeypatch, tmp_path):
                 RuntimeProviderSpec(
                     id="provider-1", name="alice-service",
                     service_config=service, auth_mode="fixed_key",
+                    encrypted_api_key=personal_models.encrypt_key("alice", "provider-1", "personal-secret"),
                 ),
             ),
             model_overrides=(
@@ -57,26 +74,15 @@ def settings_store(monkeypatch, tmp_path):
 
 @pytest.fixture
 def authority(monkeypatch, settings_store):
-    client = Mock(base_url="http://127.0.0.1:18021/api/internal/runner/")
-    row = {"id": "provider-1", "base_url": "https://model.example.com/v1",
-           "model": "chat", "context_window": 4096, "api_key": "personal-secret"}
-
-    def request(operation, body):
-        if body["user_id"] != "alice" or body["model_id"] != row["id"]:
-            response = httpx.Response(404, request=httpx.Request("POST", "http://internal"))
-            raise httpx.HTTPStatusError("missing", request=response.request, response=response)
-        return {k: v for k, v in row.items() if k != "api_key" or operation.endswith("resolve")}
-
-    client.request_sync.side_effect = request
-    monkeypatch.setattr(deps, "get_runner_internal_client", lambda: client)
-    monkeypatch.setattr(service_auth, "_load_or_create_key", lambda: b"s" * 32)
-    return client
+    decrypt = Mock(wraps=personal_models.decrypt_key)
+    monkeypatch.setattr(personal_models, "decrypt_key", decrypt)
+    return decrypt
 
 
 def test_personal_model_resolution_is_owned_and_stats_never_read_credentials(authority):
     assert personal_models.validate_selection("alice", MODEL_ID) == MODEL_ID
     assert personal_models.get_context_window("alice", MODEL_ID) == 4096
-    assert all(call.args[0].endswith("metadata") for call in authority.request_sync.call_args_list)
+    authority.assert_not_called()
     profile = personal_models.resolve_profile("alice", MODEL_ID)
     assert profile.api_key == "personal-secret"
     assert profile.api_base == "https://model.example.com/v1"
@@ -115,7 +121,7 @@ async def test_anonymous_session_cannot_select_personal_model(settings_store):
 
 
 @pytest.mark.parametrize("selected", [None, MODEL_ID])
-def test_shared_background_session_client_uses_go_owner_outlet(tmp_path, authority, settings_store, selected):
+def test_shared_background_session_client_resolves_owner_profile(tmp_path, authority, settings_store, selected):
     from blade_agent.host._engine_runtime import EngineRuntimeMixin
 
     class Engine(EngineRuntimeMixin):
@@ -132,11 +138,10 @@ def test_shared_background_session_client_uses_go_owner_outlet(tmp_path, authori
     engine = Engine()
     engine.set_session_llm_resolver(lambda sid, model: model_request.session_llm(engine, sid, model))
     client = engine._get_session_llm("session", selected)
-    # Same factory used by titles, followup and memory, with credentials to the Go service only.
     profile = client._inner._inner._profile_for(None)
-    assert profile.api_base == "http://127.0.0.1:18021/api/internal/runner/personal-models/alice/provider-1"
-    assert profile.api_key == (b"s" * 32).hex()
-    assert profile.model_auth_mode == "internal_proxy"
+    assert profile.api_base == "https://model.example.com/v1"
+    assert profile.api_key == "personal-secret"
+    assert profile.model_auth_mode == "personal_key"
     engine._resolve_session_user_id = lambda _: "bob"
     from fastapi import HTTPException
 
@@ -167,12 +172,7 @@ def test_shared_session_context_stats_use_owner_limit(authority, monkeypatch):
     stats = sessions.get_session_context_stats("session", "bob")
     assert stats["context_window"] == 4096
     assert stats["tokens_used"] == 0
-    # Context stats read metadata, then resolve the profile for the vision flag.
-    operations = [call.args[0] for call in authority.request_sync.call_args_list]
-    assert operations[-2:] == ["personal-models/metadata", "personal-models/resolve"]
-    assert authority.request_sync.call_args_list[-2].args[1] == {
-        "user_id": "alice", "model_id": "provider-1",
-    }
+    authority.assert_not_called()
 
 
 def test_personal_profile_reads_the_owners_thinking_and_vision_settings(monkeypatch, tmp_path):
@@ -188,6 +188,7 @@ def test_personal_profile_reads_the_owners_thinking_and_vision_settings(monkeypa
     from blade_agent.server.auth import UserDB
 
     store = RuntimeModelSettingsStore(UserDB(tmp_path / "personal.db"))
+    monkeypatch.setattr(service_auth, "_load_or_create_key", lambda: b"s" * 32)
     model_id = "provider-1::chat"
     service = EngineConfig(
         model="chat",
@@ -206,6 +207,7 @@ def test_personal_profile_reads_the_owners_thinking_and_vision_settings(monkeypa
                     name="alice-service",
                     service_config=service,
                     auth_mode="fixed_key",
+                    encrypted_api_key=personal_models.encrypt_key("alice", "provider-1", "secret"),
                 ),
             ),
             model_overrides=(
@@ -221,12 +223,6 @@ def test_personal_profile_reads_the_owners_thinking_and_vision_settings(monkeypa
         )
     )
 
-    client = Mock(base_url="http://127.0.0.1:18021/api/internal/runner/")
-    client.request_sync.return_value = {
-        "id": "provider-1", "base_url": "https://model.example/v1",
-        "model": "chat", "context_window": 8192, "api_key": "secret",
-    }
-    monkeypatch.setattr(deps, "get_runner_internal_client", lambda: client)
     monkeypatch.setattr(deps, "get_runtime_model_config_store", lambda: store)
 
     profile = personal_models.resolve_profile("alice", model_id)
@@ -275,23 +271,17 @@ def test_runner_provider_fills_thinking_and_multimodal_for_personal_models():
     assert "thinking_params" in provider
 
 
-def test_listing_shows_a_model_whose_key_is_not_written_yet(authority, settings_store):
+def test_listing_shows_a_model_whose_key_is_not_written_yet(settings_store):
     """A saved model belongs in the picker before its key exists.
 
     Reading the credential while rendering the list made one missing key hide
     every configured model, which looked like the feature was broken.
     """
-    from unittest.mock import Mock
+    from blade_agent.host.llm.config import EngineConfig
 
-    client = Mock(base_url="http://127.0.0.1:18021/api/internal/runner/")
-
-    def missing(operation, body):
-        response = httpx.Response(404, request=httpx.Request("POST", "http://internal"))
-        raise httpx.HTTPStatusError("missing", request=response.request, response=response)
-
-    client.request_sync.side_effect = missing
-    deps.get_runner_internal_client = lambda: client
-    personal_models._SETTINGS_CACHE.clear()
+    store = settings_store.bound_to("alice")
+    settings = store.load_settings(EngineConfig())
+    store.save_settings(replace(settings, providers=(replace(settings.providers[0], encrypted_api_key=""),)))
 
     profile = personal_models.configured_profile("alice", MODEL_ID)
     assert profile is not None
@@ -303,9 +293,7 @@ def test_listing_shows_a_model_whose_key_is_not_written_yet(authority, settings_
 
 
 def test_credentials_are_looked_up_by_provider_not_model_route_id():
-    """One API key covers every model on a service, so Go stores it once per
-    provider. A model route id must be reduced before the lookup, or every model
-    reports a missing key."""
+    """A model route identifies a credential shared by its provider."""
     assert personal_models.provider_id_of("provider-1::chat") == "provider-1"
     assert personal_models.provider_id_of("provider-1::chat-large") == "provider-1"
     # A route id from the platform's own provider has no separator.

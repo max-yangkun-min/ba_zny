@@ -14,12 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
-	"github.com/redis/go-redis/v9"
 )
 
 type summaryModel struct {
@@ -93,11 +91,11 @@ func TestCompactionKeepsLatestUserTurnAndPersistsRange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if history.ActiveBranch != tip || len(history.Entries) != 6 || history.Entries[4].Kind != "run_end" || history.Entries[5].Kind != "compaction" {
+	if history.ActiveBranch != tip || len(history.Entries) != 7 || history.Entries[4].Kind != "run_end" || !sessions.IsCompactionAnnotation(history.Entries[5]) || history.Entries[6].Kind != "compaction" {
 		t.Fatalf("history order=%+v", history.Entries)
 	}
 	var data map[string]any
-	if err := json.Unmarshal(history.Entries[5].Extra["data"], &data); err != nil {
+	if err := json.Unmarshal(history.Entries[6].Extra["data"], &data); err != nil {
 		t.Fatal(err)
 	}
 	rangeData, _ := data["summary_range"].(map[string]any)
@@ -527,18 +525,21 @@ func TestSingleTurnCanSummarizeWhenArchiveDoesNotFit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(history.Entries) != 4 || history.Entries[3].Kind != "compaction" {
+	if len(history.Entries) != 5 || history.Entries[4].Kind != "compaction" {
 		t.Fatalf("expected summary fallback with original history retained: %+v", history.Entries)
 	}
 }
 
 type rejectingCompactionWriter struct{ *sessions.Writer }
 
-func (rejectingCompactionWriter) Append(context.Context, sessions.Entry) (sessions.Entry, error) {
+func (writer rejectingCompactionWriter) Append(ctx context.Context, entry sessions.Entry) (sessions.Entry, error) {
+	if writer.Writer != nil && sessions.IsCompactionAnnotation(entry) {
+		return writer.Writer.Append(ctx, entry)
+	}
 	return sessions.Entry{}, errors.New("append failed")
 }
 
-func TestFailedInlineArchiveTerminatesTransientStart(t *testing.T) {
+func TestFailedInlineArchivePersistsTerminal(t *testing.T) {
 	ctx := context.Background()
 	workspace := t.TempDir()
 	for _, path := range []string{filepath.Join(workspace, "s1", ".blade", "history"), filepath.Join(workspace, "s1", "workspace")} {
@@ -566,29 +567,28 @@ func TestFailedInlineArchiveTerminatesTransientStart(t *testing.T) {
 		parent = item.id
 	}
 	defer writer.Close()
-	redisServer := miniredis.RunT(t)
-	queue := runner.Redis{Client: redis.NewClient(&redis.Options{Addr: redisServer.Addr()})}
-	defer queue.Client.Close()
 	_, err = Run(ctx, workspace, "s1", parent, "auto", serverapi.RunSpec{CompactionRatio: 0.75,
 		Provider: serverapi.Provider{ContextWindow: 5000}, ArtifactsDir: t.TempDir(), ArtifactsDisplay: ".agent/artifacts"},
-		serverapi.Credential{}, &summaryModel{}, rejectingCompactionWriter{writer}, queue)
+		serverapi.Credential{}, &summaryModel{}, rejectingCompactionWriter{writer}, runner.Redis{})
 	if err == nil {
 		t.Fatal("inline append unexpectedly succeeded")
 	}
-	messages, err := queue.Client.XRange(ctx, "sess:{s1}:evt", "-", "+").Result()
+	entries, err := writer.Entries()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var kinds []string
-	for _, message := range messages {
-		value, _ := message.Values["payload"].(string)
-		var event runner.Event
-		if json.Unmarshal([]byte(value), &event) == nil {
-			kinds = append(kinds, event.Kind)
+	var statuses []string
+	for _, entry := range entries {
+		if sessions.IsCompactionAnnotation(entry) {
+			var data struct{ Status string }
+			if err := json.Unmarshal(entry.Extra["data"], &data); err != nil {
+				t.Fatal(err)
+			}
+			statuses = append(statuses, data.Status)
 		}
 	}
-	if len(kinds) != 2 || kinds[0] != "compaction:start" || kinds[1] != "compaction:error" {
-		t.Fatalf("unpaired inline compaction events: %v", kinds)
+	if len(statuses) != 2 || statuses[0] != "streaming" || statuses[1] != "failed" {
+		t.Fatalf("unpaired inline compaction records: %v", statuses)
 	}
 }
 

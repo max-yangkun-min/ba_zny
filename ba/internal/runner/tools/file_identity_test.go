@@ -49,7 +49,7 @@ func TestSandboxSkillAliasesValidateCanonicalTargetBeforeMutation(t *testing.T) 
 				canonical := "/workspace/skill_data/SKILL.md"
 				env := &fileIdentityEnvironment{planWriteEnv: planWriteEnv{content: []byte(valid)}, canonical: map[string]string{requested: canonical}}
 				d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: "/workspace", WorkspaceRoot: "/workspace"}}
-				args := map[string]any{"path": alias, "content": "invalid", "edits": []any{map[string]any{"old_text": "## 何时使用", "new_text": "## 使用说明"}}}
+				args := map[string]any{"path": alias, "content": "invalid", "edits": []any{map[string]any{"old_text": "description: useful", "new_text": "description: null"}}}
 				result := d.Call(context.Background(), "root", tool, "invalid", args)
 				if !result.IsError || env.writes != 0 || string(env.content) != valid || result.Metadata != nil {
 					t.Fatalf("invalid alias mutated: result=%+v writes=%d", result, env.writes)

@@ -9,7 +9,7 @@ import { ModelSelector } from "../../src/rich-input/ModelSelector"
 
 const refresh = vi.fn(async () => {})
 
-const services: RichInputServices = {
+const services = {
   useModelCatalog: () => ({
     models: [{ id: "available-model", label: "可用模型", supportsImage: false }],
     defaultModel: "available-model",
@@ -20,10 +20,10 @@ const services: RichInputServices = {
     isFetching: false,
     refresh,
   }),
-}
+} satisfies RichInputServices
 
-function withServices(node: ReactNode) {
-  return <RichInputServicesProvider value={services}>{node}</RichInputServicesProvider>
+function withServices(node: ReactNode, inputServices: RichInputServices = services) {
+  return <RichInputServicesProvider value={inputServices}>{node}</RichInputServicesProvider>
 }
 
 vi.hoisted(() => {
@@ -46,6 +46,43 @@ afterEach(() => {
 })
 
 describe("ModelSelector", () => {
+  it("keeps personal models ahead of platform models before and after filtering", () => {
+    const models = [
+      { id: "platform-b", label: "Match platform B" },
+      { id: "personal-b", label: "Match personal B", personal: true },
+      { id: "other", label: "Other personal", personal: true },
+      { id: "platform-a", label: "Match platform A" },
+      { id: "personal-a", label: "Match personal A", personal: true },
+    ]
+    const inputServices = {
+      useModelCatalog: () => ({ ...services.useModelCatalog(), models }),
+    }
+    act(() => {
+      root.render(withServices(
+        <ModelSelector value="personal-b" onValueChange={vi.fn()} />,
+        inputServices,
+      ))
+    })
+    act(() => container.querySelector("button")?.click())
+
+    const labels = () => [...document.body.querySelectorAll("[data-state] button[title$='支持输入：文本']")]
+      .filter((button) => !container.contains(button))
+      .map((button) => button.firstElementChild?.textContent)
+    expect(labels()).toEqual([
+      "Match personal B我的", "Other personal我的", "Match personal A我的",
+      "Match platform B", "Match platform A",
+    ])
+
+    const filter = document.querySelector<HTMLInputElement>("input[placeholder='筛选模型...']")!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(filter, "match")
+      filter.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    expect(labels()).toEqual([
+      "Match personal B我的", "Match personal A我的", "Match platform B", "Match platform A",
+    ])
+  })
+
   it("does not change an unavailable model merely by expanding the list", () => {
     const onValueChange = vi.fn()
     act(() => {

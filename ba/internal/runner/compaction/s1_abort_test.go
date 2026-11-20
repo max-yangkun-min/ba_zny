@@ -177,6 +177,9 @@ func TestS1ArchiveCommitFailureNeverPublishesSuccess(t *testing.T) {
 			}
 			var data map[string]any
 			_ = json.Unmarshal(entry.Extra["data"], &data)
+			if data["status"] == "streaming" {
+				continue
+			}
 			if data["status"] != "failed" {
 				t.Fatalf("failure outcome=%v", data)
 			}

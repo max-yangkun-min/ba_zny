@@ -802,6 +802,7 @@ export function withTurns(state: SessionState, turns: TurnProjection[]): Session
     askAnswers,
     mode: latestMode ?? state.mode,
     status: isWaitingForInput ? "waiting_for_input" : state.status,
+    isStreaming: !isWaitingForInput && state.isStreaming,
   }
 }
 

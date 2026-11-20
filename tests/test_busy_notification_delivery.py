@@ -53,43 +53,28 @@ async def test_room_admission_race(monkeypatch, failure):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["busy", "adapter-busy", "other-rejection", "exception"])
-async def test_board_admission_race(monkeypatch, failure):
-    error = (RuntimeError("transport failed") if failure == "exception" else
-             RunRejectedError(RunTicket("s", "r"), reason="busy" if failure == "busy" else "unavailable"))
+async def test_board_notification_keeps_first_payload_on_replay(monkeypatch, tmp_path):
+    from blade_agent.server.session_message_queue import SessionMessageQueueService, SessionMessageQueueStore
+
+    queue_store = SessionMessageQueueStore(tmp_path / "queue.db")
+    service = SessionMessageQueueService(queue_store)
+    monkeypatch.setattr(service, "request_dispatch", Mock())
     session = SimpleNamespace(user_id="u", is_headless=False)
     engine = SimpleNamespace(session_manager=SimpleNamespace(index=SimpleNamespace(get=lambda sid: session)),
-                             runner=SimpleNamespace(state=AsyncMock(return_value=SimpleNamespace(running=False))),
-                             chat=AsyncMock(side_effect=error))
-    if failure == "adapter-busy":
-        adapter = RunnerAdapter(engine, object(), SimpleNamespace(request=AsyncMock(side_effect=[
-            {"status": "completed"}, {"status": "running", "busy": True},
-        ])), object())
-        engine.runner = adapter
-        async def chat(session_id, message, **kwargs):
-            await adapter.submit(RunnerRequest(session_id, "u", {"message": message}))
-        engine.chat = AsyncMock(side_effect=chat)
-    pending = AsyncMock()
-    log_exception = Mock()
+                             chat=AsyncMock())
     monkeypatch.setattr(board_notify, "get_engine", lambda: engine)
     monkeypatch.setattr(board_notify, "get_agent_board_store", lambda: SimpleNamespace(
         get=lambda pid: SimpleNamespace(id=pid), is_member=lambda *args: True))
-    monkeypatch.setattr(board_notify, "append_pending_user_message", pending)
+    monkeypatch.setattr(board_notify, "get_session_message_queue", lambda: service)
     monkeypatch.setattr(board_notify, "task_runtime_summary", lambda task: {})
     monkeypatch.setattr(board_notify, "_task_was_stopped", lambda task: False)
     monkeypatch.setattr(board_notify, "build_task_notification_message", lambda *args, **kwargs: "board message")
-    monkeypatch.setattr(board_notify.logger, "exception", log_exception)
     task = SimpleNamespace(project_id="p", origin_session_id="s", session_id=None)
-    await board_notify.notify_origin_session(task, None)
-    if failure in {"busy", "adapter-busy"}:
-        pending.assert_awaited_once_with("s", "board message")
-        log_exception.assert_not_called()
-    else:
-        pending.assert_not_awaited()
-        log_exception.assert_called_once_with("notify origin session %s failed", "s")
-    if failure == "adapter-busy":
-        assert adapter.client.request.await_count == 2
-        assert adapter.client.request.await_args_list[-1].args == ("state", {"session_id": "s", "include_pending": True})
-    else:
-        engine.runner.state.assert_awaited_once_with("s")
-    engine.chat.assert_awaited_once_with("s", "board message", start_reason="background")
+    await board_notify.notify_origin_session(task, None, request_id="board-notify:1")
+    monkeypatch.setattr(board_notify, "build_task_notification_message", lambda *args, **kwargs: "updated summary")
+    await board_notify.notify_origin_session(task, None, request_id="board-notify:1")
+    assert [(item.client_request_id, item.content) for item in queue_store.snapshot("s").items] == [
+        ("board-notify:1", "board message"),
+    ]
+    service.request_dispatch.assert_called_with("s")
+    engine.chat.assert_not_awaited()

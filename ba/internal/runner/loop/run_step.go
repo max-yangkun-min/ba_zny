@@ -325,6 +325,7 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 	var deltaSeq uint64
 	request := r.spec.Provider.Request(llm.Request{
 		URL: r.credentials.LLMAPIBase, APIKey: r.credentials.LLMAPIKey,
+		ProxyURL: r.credentials.LLMProxyURL,
 		Messages: conversation, Tools: tools,
 		Headers: r.credentials.LLMHeaders, ExtraBody: r.credentials.LLMExtraBody,
 		PayloadImageRefs: payloadImageRefs(r.lookup.SessionID, r.imageCache),

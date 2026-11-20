@@ -5,10 +5,10 @@ from fastapi import HTTPException
 from blade_agent.host.llm.config import LLMProfile, USER_ID_HEADER
 from . import deps, personal_models
 
-def resolve_user_model_profile(engine: Any, model: str | None, user_id: str, *, proxy: bool = False) -> LLMProfile:
+def resolve_user_model_profile(engine: Any, model: str | None, user_id: str) -> LLMProfile:
     if model and personal_models.owns_model(user_id, model):
         try:
-            return personal_models.resolve_profile(user_id, model, proxy=proxy)
+            return personal_models.resolve_profile(user_id, model)
         except LookupError:
             raise HTTPException(422, personal_models.UNAVAILABLE) from None
     profile = engine.resolve_model_profile(model)
@@ -47,7 +47,7 @@ def session_llm(engine: Any, session_id: str, model: str | None) -> Any:
     if not owner:
         raise LookupError(personal_models.UNAVAILABLE)
     try:
-        profile = resolve_user_model_profile(engine, model, owner, proxy=True)
+        profile = resolve_user_model_profile(engine, model, owner)
     except HTTPException as error:
         if error.status_code != 409:
             raise

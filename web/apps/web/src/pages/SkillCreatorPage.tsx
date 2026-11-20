@@ -1,20 +1,14 @@
 import {
-  apiFetch,
-  getAgentSession,
-  listSkillOrgs,
   type MessageContent,
   type MessageContentPart,
-  publishSkill,
   sendSessionMessage,
   sessionRegistry,
   sessionsApi,
   skillDisplayName,
-  useAgents,
-  useDataSources,
   useRuntimeFeaturesStore,
   useSessionHandle,
   useSessionStore,
-  useUiBridgeStore,
+  composerChannels,
   useUiStore,
 } from "@/agent"
 import {
@@ -185,7 +179,7 @@ export function SkillCreatorWorkspace({
           context?: { label: string; content: string }
           draftAppend?: string | null
         }
-        const bridgeStore = useUiBridgeStore.getState()
+        const bridgeStore = composerChannels
         if (data.context) {
           bridgeStore.addPendingContext(sessionId, data.context)
         }

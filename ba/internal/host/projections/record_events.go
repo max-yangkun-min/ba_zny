@@ -63,8 +63,12 @@ func EventsFromRecord(entry map[string]any) []Event {
 	event := func(name string, payload map[string]any) Event {
 		return Event{Type: name, Payload: payload, Timestamp: at}
 	}
-	if (kind == "run_start" || kind == "run_end") && entry["economical_compaction"] == true {
-		payload := map[string]any{"compaction_id": entry["run_id"], "run_id": entry["run_id"], "loop_name": "root", "trigger": "auto", "durable": true}
+	if IsCompactionRunControl(entry) {
+		trigger := "manual"
+		if entry["economical_compaction"] == true {
+			trigger = "auto"
+		}
+		payload := map[string]any{"compaction_id": entry["run_id"], "run_id": entry["run_id"], "loop_name": "root", "trigger": trigger, "durable": true}
 		if kind == "run_start" {
 			payload["started_at"] = entry["timestamp"]
 			return []Event{event("compaction:start", payload)}
@@ -207,14 +211,18 @@ func EventsFromRecord(entry map[string]any) []Event {
 		}
 		failed := data["status"] == "failed" || data["fallback_applied"] == true
 		interrupted := data["status"] == "interrupted"
+		streaming := data["status"] == "streaming"
 		message := mapValue(entry["message"])
-		if kind == "compaction" && message == nil && !failed && !interrupted {
+		if kind == "compaction" && message == nil && !failed && !interrupted && !streaming {
 			return nil
 		}
 		payload := cloneObject(data)
 		payload["loop_name"] = loop
 		payload["durable"] = true
 		payload["compaction_id"] = firstNonEmpty(asString(data["compaction_id"]), asString(entry["id"]))
+		if entry["run_id"] != nil {
+			payload["run_id"] = entry["run_id"]
+		}
 		if message != nil {
 			payload["content"] = message["content"]
 		}
@@ -231,7 +239,9 @@ func EventsFromRecord(entry map[string]any) []Event {
 			}
 		}
 		name := "compaction:end"
-		if interrupted {
+		if streaming {
+			name = "compaction:start"
+		} else if interrupted {
 			name = "compaction:abort"
 		} else if failed {
 			name = "compaction:error"
@@ -270,6 +280,12 @@ func EventsFromRecord(entry map[string]any) []Event {
 		return []Event{event("mode:change", base)}
 	}
 	return nil
+}
+
+func IsCompactionRunControl(entry map[string]any) bool {
+	kind := asString(entry["kind"])
+	return (kind == "run_start" || kind == "run_end") &&
+		(entry["economical_compaction"] == true || entry["compaction_run"] == true)
 }
 
 func tasksFromPlan(content string) []map[string]any {

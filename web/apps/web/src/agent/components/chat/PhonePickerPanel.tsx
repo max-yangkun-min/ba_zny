@@ -1,14 +1,13 @@
 import { phoneState, sortPhones, type PhoneDevice, type PhoneState } from "@blade-hq/agent-client/internal"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Loader2, MonitorSmartphone, Plus, Smartphone } from "lucide-react"
-import { useMemo } from "react"
 import { getClient } from "../../api/client"
 import { useUiStore } from "../../stores/ui-store"
 
 /**
  * 输入框「连接」浮层里的手机分区。
  *
- * 与「连接电脑」并列：电脑是用户自己接进来的机器，手机是接进沙盒的一台 adb 设备，
+ * 与「连接电脑」并列：电脑是用户自己接进来的机器，手机是用户通过手机连接器接入的设备，
  * 但用户在同一个地方决定"这段对话能用哪些设备"。数据与状态判定都来自 SDK
  * （`client.phones` / `phoneState`），这里只负责排版——判定各写一份必然分叉。
  */
@@ -45,10 +44,13 @@ export function PhonePickerPanel({
     queryFn: () => getClient().phones.listAccount(),
   })
 
+  const accountRows = account.data?.phones ?? []
+
+  const hasSessionDevices = Boolean(sessionId) && accountRows.length > 0
   const session = useQuery({
     queryKey: sessionPhonesKey(sessionId ?? ""),
     queryFn: () => getClient().phones.listForSession(sessionId ?? ""),
-    enabled: Boolean(sessionId),
+    enabled: hasSessionDevices,
   })
 
   const toggle = useMutation({
@@ -62,22 +64,15 @@ export function PhonePickerPanel({
     },
   })
 
-  const phones = useMemo(() => {
-    const accountRows = account.data?.phones ?? []
-    if (!sessionId) return sortPhones(accountRows)
-    const sessionRows = session.data?.phones ?? []
-    if (sessionRows.length > 0) return sortPhones(sessionRows)
-    return sortPhones(accountRows)
-  }, [account.data, session.data, sessionId])
+  const canToggleSession = hasSessionDevices && session.isSuccess
+  const phones = sortPhones(canToggleSession ? session.data?.phones ?? [] : accountRows)
 
   const needle = query.trim().toLowerCase()
   const visible = needle
     ? phones.filter((phone) => phone.label.toLowerCase().includes(needle))
     : phones
 
-  const authoritative = sessionId ? session : account
-  const usingSession = Boolean(sessionId) && (session.data?.phones?.length ?? 0) > 0
-  if (authoritative.isPending || (sessionId && !usingSession && account.isPending)) {
+  if (account.isPending) {
     return (
       <PanelNote>
         <Loader2 size={12} className="mr-1 inline animate-spin" />
@@ -85,8 +80,7 @@ export function PhonePickerPanel({
       </PanelNote>
     )
   }
-  const failed = sessionId ? session.isError && !usingSession : account.isError
-  if (failed) {
+  if (account.isError && !account.data) {
     return (
       <PanelNote tone="error">
         <span>读取手机列表失败。</span>
@@ -109,7 +103,7 @@ export function PhonePickerPanel({
     <div className="py-0.5">
       {visible.length > 0 ? (
         <div className="px-3 pb-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-          {sessionId ? "勾选本次对话可以使用的手机" : "勾选后，这段对话可以使用这些手机（发送时生效）"}
+          {sessionId ? canToggleSession ? "勾选本次对话可以使用的手机" : "暂时无法调整本次对话的手机" : "勾选后，这段对话可以使用这些手机（发送时生效）"}
         </div>
       ) : null}
       {visible.length === 0 ? (
@@ -120,7 +114,7 @@ export function PhonePickerPanel({
       ) : null}
       {visible.map((phone) => {
         const state = phoneState(phone)
-        const checked = sessionId ? phone.enabled : (pendingSelection ?? []).includes(phone.id)
+        const checked = sessionId ? Boolean(phone.enabled) : (pendingSelection ?? []).includes(phone.id)
         const hint = STATE_HINT[state]
         return (
           <label
@@ -130,7 +124,7 @@ export function PhonePickerPanel({
             <input
               type="checkbox"
               checked={checked}
-              disabled={toggle.isPending}
+              disabled={toggle.isPending || (Boolean(sessionId) && !canToggleSession)}
               aria-label={`${phone.label} 本次对话可用`}
               onChange={(event) => {
                 if (!sessionId) {
@@ -150,7 +144,7 @@ export function PhonePickerPanel({
             <span className="min-w-0 flex-1 truncate text-[11px]" title={phone.label}>
               {phone.label}
             </span>
-            {sessionId && phone.online ? (
+            {sessionId && canToggleSession && phone.online ? (
               // 在线才给「显示」：手机没连上时点开会是一个空面板，比没有按钮
               // 更让人困惑。勾选与显示是两件事——勾选决定智能体能不能用它，
               // 显示只是让我自己看一眼屏幕。

@@ -4,7 +4,7 @@ import { getBootstrappedClient } from "../bootstrap"
 import { resolveBrowserResourceUri, type UiMeta } from "../lib/ui-meta"
 import { useResourceIframeBridge } from "../lib/use-resource-iframe-bridge"
 import { useSessionStore } from "../stores/session-store"
-import { useUiBridgeStore } from "../stores/ui-bridge-store"
+import { composerChannels } from "@blade-hq/agent-react/internal"
 
 export function ResourceIframe({ ui, card, sessionId }: { ui?: UiMeta; card?: UiMeta; sessionId: string }) {
   const resolved = ui ?? card
@@ -12,7 +12,7 @@ export function ResourceIframe({ ui, card, sessionId }: { ui?: UiMeta; card?: Ui
   if (resolved.mcpApp) return <McpAppCard sessionId={sessionId} sourceId={resolved.mcpApp.sourceId}
     client={getBootstrappedClient()} onMessage={({ label, content }) => {
       if (useSessionStore.getState().activeSessionId !== sessionId) throw new Error("会话已切换")
-      useUiBridgeStore.getState().addPendingContext(sessionId, { label, content })
+      composerChannels.addPendingContext(sessionId, { label, content })
     }} />
   return <LegacyResourceIframe ui={resolved} sessionId={sessionId} />
 }

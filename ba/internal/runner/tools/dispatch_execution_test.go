@@ -135,7 +135,7 @@ func TestCompletedOutputDoesNotDuplicateStreamedChunks(t *testing.T) {
 	if result := d.command(ctx, "echo test", "", time.Second); result.Output != "complete" {
 		t.Fatalf("command output=%q", result.Output)
 	}
-	if result := d.bash(ctx, "call", map[string]any{"description": "fixture command", "command": "echo test"}); !strings.Contains(result.Output, `"output":"complete"`) || strings.Contains(result.Output, "streamed") {
+	if result := d.bash(ctx, map[string]any{"description": "fixture command", "command": "echo test"}); !strings.Contains(result.Output, `"output":"complete"`) || strings.Contains(result.Output, "streamed") {
 		t.Fatalf("Bash output=%q", result.Output)
 	}
 	_, result, err := d.ExecuteHook(ctx, "echo test", `{}`, time.Second)

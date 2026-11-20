@@ -136,9 +136,9 @@ export function ConnectorAccountsSection({ query, closePanel }: { query: string;
     query: string,
   ) => {
     const needle = query.trim().toLowerCase()
-    const visible = needle
-      ? connectors.filter((connector) => connector.label.toLowerCase().includes(needle))
-      : connectors
+    const visible = connectors.filter((connector) =>
+      connector.provider && connector.label.toLowerCase().includes(needle),
+    )
     if (visible.length === 0) return null
     return (
       <div className="px-3 py-1">
@@ -148,23 +148,16 @@ export function ConnectorAccountsSection({ query, closePanel }: { query: string;
         </div>
         <div className="mt-0.5 flex flex-wrap items-center gap-1">
           {visible.map((connector) => {
-            const available = Boolean(connector.provider)
             const busy = connector.provider === openingProvider
-            const label = available ? "连接 / 管理" : "敬请期待"
             return (
               <button
                 key={connector.id}
                 type="button"
-                title={`${connector.label}：${label}`}
-                aria-label={`${connector.label}：${label}`}
-                aria-disabled={!available}
-                disabled={available && Boolean(openingProvider)}
+                title={`${connector.label}：连接 / 管理`}
+                aria-label={`${connector.label}：连接 / 管理`}
+                disabled={Boolean(openingProvider)}
                 onClick={() => connector.provider && void openConnectionSession(connector.provider)}
-                className={`flex h-6 shrink-0 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-1.5 transition-colors ${
-                  available
-                    ? "cursor-pointer hover:bg-[hsl(var(--accent))] disabled:cursor-wait"
-                    : "cursor-default opacity-55 grayscale"
-                }`}
+                className="flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[hsl(var(--border))] px-1.5 transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-wait"
               >
                 <span
                   aria-hidden="true"
@@ -183,7 +176,7 @@ export function ConnectorAccountsSection({ query, closePanel }: { query: string;
                     connector.shortLabel
                   )}
                 </span>
-                <span className="text-[10px] text-[hsl(var(--muted-foreground))]">{label}</span>
+                <span className="text-[10px] text-[hsl(var(--muted-foreground))]">{connector.label}</span>
               </button>
             )
           })}

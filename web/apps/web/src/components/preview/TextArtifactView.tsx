@@ -3,7 +3,7 @@ import {
   apiFetch,
   type PreviewTarget,
   useSessionStore,
-  useUiBridgeStore,
+  composerChannels,
   useUiStore,
 } from "@/agent"
 import { Loader2, MessageSquareQuote, Pencil, Save } from "lucide-react"
@@ -71,7 +71,7 @@ export function TextArtifactView({
   compactLayout = false,
 }: TextArtifactViewProps) {
   const activeSessionId = useSessionStore((sessionState) => sessionState.activeSessionId)
-  const addPendingContext = useUiBridgeStore((bridgeState) => bridgeState.addPendingContext)
+  const { addPendingContext } = composerChannels
   const upsertArtifact = useUiStore((uiState) => uiState.upsertArtifact)
   const filePreviewMode = useUiStore((uiState) => uiState.filePreviewMode)
   const setFilePreviewMode = useUiStore((uiState) => uiState.setFilePreviewMode)

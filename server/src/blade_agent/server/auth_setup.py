@@ -18,7 +18,7 @@ import math
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable
+from typing import Callable
 
 import httpx
 
@@ -47,8 +47,6 @@ from .auth import (
     User,
     UserDB,
     claims_to_dict,
-    platform_admin_claim,
-    resolve_display_name,
 )
 from .deps_license import enforce_license
 from .http_admission import require_http_user_capacity
@@ -196,8 +194,12 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
         self._user_db = user_db
         self._api_key_store = ApiKeyStore(user_db._db_path)
         self._is_mock_mode = is_mock_mode
+        self._postgres = user_db._sessionmaker.kw["bind"].dialect.name == "postgresql"
         self._provision_lock = asyncio.Lock()
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="auth-provision")
+        workers = 4 if self._postgres else 1
+        self._pg_slots = asyncio.Semaphore(workers)
+        self._pg_work: dict[str, tuple[ProvisionFingerprint | None, asyncio.Task[User]]] = {}
+        self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="auth-provision")
         self._closed = False
         self._cancelled: threading.Event | None = None
         self.cache = ProvisionCache()
@@ -209,6 +211,8 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
         cached = self.cache.get(fingerprint)
         if cached is not None:
             return cached
+        if self._postgres:
+            return await self._provision_postgres(claims, fingerprint)
         deadline = time.monotonic() + 0.5
         cancelled = threading.Event()
         acquired = False
@@ -250,9 +254,53 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
         if not work.cancelled():
             work.exception()
 
+    async def _provision_postgres(self, claims: CasdoorClaims, fingerprint: ProvisionFingerprint | None) -> User:
+        deadline = asyncio.get_running_loop().time() + 0.5
+        try:
+            async with asyncio.timeout_at(deadline):
+                while not self._closed:
+                    existing = self._pg_work.get(claims.sub)
+                    if existing is None:
+                        task = asyncio.create_task(self._run_postgres_provision(claims, fingerprint, deadline))
+                        self._pg_work[claims.sub] = (fingerprint, task)
+                        task.add_done_callback(lambda work: work.exception() if not work.cancelled() else None)
+                        return await asyncio.shield(task)
+                    active_fingerprint, task = existing
+                    if active_fingerprint == fingerprint:
+                        return await asyncio.shield(task)
+                    try:
+                        await asyncio.shield(task)
+                    except HTTPException:
+                        pass
+        except TimeoutError as exc:
+            raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"}) from exc
+        raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"})
+
+    async def _run_postgres_provision(
+        self, claims: CasdoorClaims, fingerprint: ProvisionFingerprint | None, deadline: float,
+    ) -> User:
+        acquired = False
+        try:
+            async with asyncio.timeout_at(deadline):
+                await self._pg_slots.acquire()
+                acquired = True
+            if self._closed:
+                raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"})
+            user = await asyncio.get_running_loop().run_in_executor(self._executor, self._provision_user_sync, claims)
+            self.cache.put(fingerprint, user)
+            return user
+        except (TimeoutError, UserProvisionBusy) as exc:
+            raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"}) from exc
+        finally:
+            if acquired:
+                self._pg_slots.release()
+            self._pg_work.pop(claims.sub, None)
+
     async def aclose(self) -> None:
         """Stop admission and drain the actual DB job before DB disposal."""
         self._closed = True
+        if self._pg_work:
+            await asyncio.gather(*(task for _, task in self._pg_work.values()), return_exceptions=True)
         if self._cancelled is not None:
             self._cancelled.set()
         # Acquiring the same lock also waits for a timed-out/cancelled caller's
@@ -495,7 +543,6 @@ def _build_auth(user_db: UserDB) -> BladeAuth[User]:
             user_db,
             is_mock_mode=bool(getattr(config.oauth, "mock", False)),
         ),
-        me_serializer=_build_me_serializer(user_db),
         http_client=_get_auth_http_client(),
     )
 
@@ -509,31 +556,6 @@ def _get_auth_http_client() -> httpx.AsyncClient:
             event_hooks={"response": [_preserve_auth_upstream_error]},
         )
     return _auth_http_client
-
-
-def _build_me_serializer(user_db: UserDB):
-    def _serialize_me(user: User, claims: CasdoorClaims | None, request: Request) -> dict[str, Any]:
-        email = getattr(claims, "email", None)
-        is_admin = user_db.ensure_admin_from_env_or_bootstrap(
-            user.id,
-            email=email,
-            platform_admin=platform_admin_claim(claims),
-        )
-        return {
-            "id": user.id,
-            "username": user.username,
-            "display_name": resolve_display_name(user, claims),
-            "avatar_url": user.avatar_url or getattr(claims, "picture", None),
-            # The SDK router records its verified wire token in blade_auth_token.
-            "token": getattr(
-                request.state, "blade_auth_wire_token",
-                getattr(request.state, "blade_auth_token", None),
-            ),
-            "auth_type": "casdoor",
-            "is_admin": is_admin,
-        }
-
-    return _serialize_me
 
 
 def load_auth_config() -> AuthConfig:
@@ -723,10 +745,8 @@ async def authenticate_request(
         raise HTTPException(403, "Sandbox credentials cannot change owner settings or manage credentials")
     try:
         if token.startswith(KEY_PREFIX):
-            require_current_user_key(token, get_api_key_store())
+            await asyncio.to_thread(require_current_user_key, token, get_api_key_store())
         user, claims = await verify_and_provision(token)
-        if token.startswith(KEY_PREFIX):
-            require_current_user_key(token, get_api_key_store())
     except (InvalidTokenError, HTTPException) as exc:
         if isinstance(exc, HTTPException) and exc.status_code != 401:
             raise

@@ -4,7 +4,6 @@ import sqlalchemy as sa
 
 from blade_agent.server.routes._board_run_lease import (
     executor_still_running,
-    recorded_terminal,
     session_lease_holder,
 )
 
@@ -194,21 +193,6 @@ def test_unreadable_redis_still_waits_despite_a_recorded_end(tmp_path):
     assert asyncio.run(executor_still_running(
         redis=redis, database=engine, session_id="s1", run_id="r1",
     )) is True
-
-
-# A database without the table (older deployment) reports "no recorded end"
-# rather than raising: the caller then consults the lease, which is the only
-# other signal available.
-def test_missing_terminal_table_is_not_an_error(tmp_path):
-    engine = sa.create_engine(f"sqlite:///{tmp_path / 'empty.db'}")
-    assert recorded_terminal(engine, "s1", "r1") is None
-
-
-def test_terminal_status_is_returned(tmp_path):
-    engine = _database(tmp_path)
-    _record(engine, "s1", "r1", "failed")
-    assert recorded_terminal(engine, "s1", "r1") == "failed"
-    assert recorded_terminal(engine, "s1", "other") is None
 
 
 def test_lease_reads_the_runners_key_format():

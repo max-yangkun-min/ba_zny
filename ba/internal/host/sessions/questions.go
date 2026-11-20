@@ -27,7 +27,7 @@ func AnswerBranchEntries(history History) []Entry {
 		}
 	}
 	starts := make(map[string]uint64)
-	economicalStarts := make(map[string]bool)
+	compactionStarts := make(map[string]bool)
 	for _, entry := range history.Entries {
 		if entry.Kind != "run_start" {
 			continue
@@ -37,22 +37,24 @@ func AnswerBranchEntries(history History) []Entry {
 			BranchTip string `json:"branch_tip"`
 		}
 		_ = json.Unmarshal(entry.Extra["run_id"], &runID)
-		var economical bool
-		_ = json.Unmarshal(entry.Extra["economical_compaction"], &economical)
-		if economical {
+		compaction := IsCompactionRunControl(entry)
+		if compaction {
 			spec.BranchTip = entry.ParentID
 		} else {
 			_ = json.Unmarshal(entry.Extra["run_spec"], &spec)
 		}
 		if runID != "" && (spec.BranchTip == "" || activeIDs[spec.BranchTip]) {
 			starts[runID] = entry.LogSeq
-			if economical {
-				economicalStarts[runID] = true
+			if compaction {
+				compactionStarts[runID] = true
 				active = append(active, entry)
 			}
 		}
 	}
 	for _, entry := range history.Entries {
+		if IsCompactionAnnotation(entry) && (entry.ParentID == "" || activeIDs[entry.ParentID]) {
+			active = append(active, entry)
+		}
 		if entry.Kind != "run_end" {
 			continue
 		}
@@ -62,7 +64,7 @@ func AnswerBranchEntries(history History) []Entry {
 		if !ok {
 			continue
 		}
-		if economicalStarts[runID] {
+		if compactionStarts[runID] {
 			active = append(active, entry)
 			continue
 		}
@@ -75,6 +77,15 @@ func AnswerBranchEntries(history History) []Entry {
 	}
 	sort.SliceStable(active, func(i, j int) bool { return active[i].LogSeq < active[j].LogSeq })
 	return active
+}
+
+func IsCompactionRunControl(entry Entry) bool {
+	return (entry.Kind == "run_start" || entry.Kind == "run_end") &&
+		(string(entry.Extra["compaction_run"]) == "true" || string(entry.Extra["economical_compaction"]) == "true")
+}
+
+func IsCompactionAnnotation(entry Entry) bool {
+	return entry.Kind == "compaction" && entry.ID == ""
 }
 
 // PendingQuestions uses one branch and run-end decision for both server answer

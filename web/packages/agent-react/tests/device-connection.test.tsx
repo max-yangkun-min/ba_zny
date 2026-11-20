@@ -598,7 +598,7 @@ describe("connector management detail", () => {
     fireEvent.keyDown(screen.getByRole("button", { name: "更多操作" }), { key: "ArrowDown" })
     await screen.findByRole("menuitem", { name: "在此助手中停用" })
     expect(screen.getByRole("menuitem", { name: "飞书官方推荐权限" }).textContent).toContain("查看全部权限及开通情况")
-    expect(screen.getByRole("menuitem", { name: "移除连接并重新连接" }).textContent).toContain("清除 SW 中的凭据并停止收消息")
+    expect(screen.getByRole("menuitem", { name: "移除连接并重新连接" }).textContent).toContain("清除连接凭据并停止接收消息")
     fireEvent.click(screen.getByRole("menuitem", { name: "在此助手中停用" }))
     expect(disable).not.toHaveBeenCalled()
     const dialog = await screen.findByRole("alertdialog")

@@ -39,7 +39,7 @@ export class ActionOrigins {
       for (const origin of origins) {
         // BA supplies immutable snapshots under a backend-only credential.
         const current = this.store.get<{snapshot: string | null}>('SELECT snapshot FROM command_origins WHERE owner=? AND command_id=?', owner, origin.id);
-        if (current?.snapshot && current.snapshot !== JSON.stringify(origin)) throw new Error('触发来源快照已变化');
+        if (current?.snapshot && JSON.parse(current.snapshot).kind !== origin.kind) throw new Error('触发来源身份已变化');
         if (!current) this.store.run('INSERT INTO command_origins(owner,command_id,kind,trigger_ids,snapshot) VALUES(?,?,?,?,?)', owner, origin.id, origin.kind, JSON.stringify([origin.id]), JSON.stringify(origin));
         else if (!current.snapshot) this.store.run('UPDATE command_origins SET snapshot=? WHERE owner=? AND command_id=? AND snapshot IS NULL', JSON.stringify(origin), owner, origin.id);
       }

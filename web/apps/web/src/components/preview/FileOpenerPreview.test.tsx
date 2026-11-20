@@ -21,8 +21,10 @@ vi.mock("@/agent", () => {
   return { useBladeClient: () => client, useSessionStore: { getState: () => ({ activeSessionId: state.sessionId }) } }
 })
 vi.mock("@/agent/runtime/session-effects", () => ({ notifyWorkspaceFilesChanged: state.notifyChanged }))
-vi.mock("@/agent/stores/ui-bridge-store", () => ({ useUiBridgeStore: { getState: () => ({ addPendingContext: state.addContext }) } }))
-vi.mock("@blade-hq/agent-react/internal", () => ({ McpAppFrame: (props: McpAppFrameProps) => { useEffect(() => { state.mountFrame(); return state.unmountFrame }, []); state.frame = props; return <p>应用内容</p> } }))
+vi.mock("@blade-hq/agent-react/internal", () => ({
+  composerChannels: { addPendingContext: state.addContext },
+  McpAppFrame: (props: McpAppFrameProps) => { useEffect(() => { state.mountFrame(); return state.unmountFrame }, []); state.frame = props; return <p>应用内容</p> },
+}))
 vi.mock("@blade-hq/ui/composites/select", () => ({
   Select: ({ value, disabled, onValueChange, children }: { value: string; disabled: boolean; onValueChange: (value: string) => void; children: ReactNode }) => <select aria-label="打开方式" value={value} disabled={disabled} onChange={(event) => onValueChange(event.target.value)}>{children}</select>,
   SelectTrigger: () => null,

@@ -25147,209 +25147,6 @@
     ]
    }
   },
-  "/api/users/me/personal-models": {
-   "get": {
-    "operationId": "list_personal_models_api_users_me_personal_models_get",
-    "responses": {
-     "200": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "items": {
-          "$ref": "#/components/schemas/PersonalModel"
-         },
-         "title": "Response List Personal Models Api Users Me Personal Models Get",
-         "type": "array"
-        }
-       }
-      },
-      "description": "Successful Response"
-     }
-    },
-    "summary": "List Personal Models",
-    "tags": [
-     "user-settings"
-    ]
-   },
-   "post": {
-    "operationId": "create_personal_model_api_users_me_personal_models_post",
-    "requestBody": {
-     "content": {
-      "application/json": {
-       "schema": {
-        "$ref": "#/components/schemas/CreatePersonalModel"
-       }
-      }
-     },
-     "required": true
-    },
-    "responses": {
-     "201": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/PersonalModel"
-        }
-       }
-      },
-      "description": "Successful Response"
-     },
-     "422": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/HTTPValidationError"
-        }
-       }
-      },
-      "description": "Validation Error"
-     }
-    },
-    "summary": "Create Personal Model",
-    "tags": [
-     "user-settings"
-    ]
-   }
-  },
-  "/api/users/me/personal-models/{model_id}": {
-   "delete": {
-    "operationId": "delete_personal_model_api_users_me_personal_models__model_id__delete",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "model_id",
-      "required": true,
-      "schema": {
-       "title": "Model Id",
-       "type": "string"
-      }
-     }
-    ],
-    "responses": {
-     "204": {
-      "description": "Successful Response"
-     },
-     "422": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/HTTPValidationError"
-        }
-       }
-      },
-      "description": "Validation Error"
-     }
-    },
-    "summary": "Delete Personal Model",
-    "tags": [
-     "user-settings"
-    ]
-   }
-  },
-  "/api/users/me/personal-models/{model_id}/context-window": {
-   "put": {
-    "operationId": "update_personal_model_window_api_users_me_personal_models__model_id__context_window_put",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "model_id",
-      "required": true,
-      "schema": {
-       "title": "Model Id",
-       "type": "string"
-      }
-     }
-    ],
-    "requestBody": {
-     "content": {
-      "application/json": {
-       "schema": {
-        "$ref": "#/components/schemas/PersonalModelContextWindow"
-       }
-      }
-     },
-     "required": true
-    },
-    "responses": {
-     "200": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/PersonalModel"
-        }
-       }
-      },
-      "description": "Successful Response"
-     },
-     "422": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/HTTPValidationError"
-        }
-       }
-      },
-      "description": "Validation Error"
-     }
-    },
-    "summary": "Update Personal Model Window",
-    "tags": [
-     "user-settings"
-    ]
-   }
-  },
-  "/api/users/me/personal-models/{model_id}/key": {
-   "put": {
-    "operationId": "replace_personal_model_key_api_users_me_personal_models__model_id__key_put",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "model_id",
-      "required": true,
-      "schema": {
-       "title": "Model Id",
-       "type": "string"
-      }
-     }
-    ],
-    "requestBody": {
-     "content": {
-      "application/json": {
-       "schema": {
-        "$ref": "#/components/schemas/PersonalModelKey"
-       }
-      }
-     },
-     "required": true
-    },
-    "responses": {
-     "200": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/PersonalModel"
-        }
-       }
-      },
-      "description": "Successful Response"
-     },
-     "422": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/HTTPValidationError"
-        }
-       }
-      },
-      "description": "Validation Error"
-     }
-    },
-    "summary": "Replace Personal Model Key",
-    "tags": [
-     "user-settings"
-    ]
-   }
-  },
   "/api/users/me/preferences/sandbox.persistent_default": {
    "get": {
     "description": "Read whether new sandboxes default to persistent.",
@@ -27101,19 +26898,6 @@
   ],
   "/api/users/me/config/{key}": [
    "GET"
-  ],
-  "/api/users/me/personal-models": [
-   "GET",
-   "POST"
-  ],
-  "/api/users/me/personal-models/{model_id}": [
-   "DELETE"
-  ],
-  "/api/users/me/personal-models/{model_id}/context-window": [
-   "PUT"
-  ],
-  "/api/users/me/personal-models/{model_id}/key": [
-   "PUT"
   ],
   "/api/users/me/preferences/sandbox.persistent_default": [
    "GET",
@@ -29469,40 +29253,6 @@
    "title": "CreateBoardTaskRequest",
    "type": "object"
   },
-  "CreatePersonalModel": {
-   "additionalProperties": false,
-   "description": "Creation requires the destination; credential rotation may omit it.",
-   "properties": {
-    "api_key": {
-     "format": "password",
-     "title": "Api Key",
-     "type": "string",
-     "writeOnly": true
-    },
-    "base_url": {
-     "title": "Base Url",
-     "type": "string"
-    },
-    "context_window": {
-     "default": 8192,
-     "maximum": 10000000.0,
-     "minimum": 1024.0,
-     "title": "Context Window",
-     "type": "integer"
-    },
-    "model": {
-     "title": "Model",
-     "type": "string"
-    }
-   },
-   "required": [
-    "api_key",
-    "base_url",
-    "model"
-   ],
-   "title": "CreatePersonalModel",
-   "type": "object"
-  },
   "CreateProdAgentRequest": {
    "properties": {
     "instructions": {
@@ -29750,6 +29500,13 @@
      ],
      "title": "Disable Tools"
     },
+    "disabled_plugin_ids": {
+     "items": {
+      "type": "string"
+     },
+     "title": "Disabled Plugin Ids",
+     "type": "array"
+    },
     "enable_thinking": {
      "anyOf": [
       {
@@ -29760,6 +29517,13 @@
       }
      ],
      "title": "Enable Thinking"
+    },
+    "enabled_plugin_ids": {
+     "items": {
+      "type": "string"
+     },
+     "title": "Enabled Plugin Ids",
+     "type": "array"
     },
     "env": {
      "anyOf": [
@@ -29774,6 +29538,13 @@
       }
      ],
      "title": "Env"
+    },
+    "excluded_computers": {
+     "items": {
+      "type": "string"
+     },
+     "title": "Excluded Computers",
+     "type": "array"
     },
     "initiator": {
      "default": "sdk",
@@ -32004,75 +31775,6 @@
     "session_id"
    ],
    "title": "PendingMembersRequest",
-   "type": "object"
-  },
-  "PersonalModel": {
-   "properties": {
-    "base_url": {
-     "title": "Base Url",
-     "type": "string"
-    },
-    "context_window": {
-     "title": "Context Window",
-     "type": "integer"
-    },
-    "id": {
-     "title": "Id",
-     "type": "string"
-    },
-    "model": {
-     "title": "Model",
-     "type": "string"
-    }
-   },
-   "required": [
-    "id",
-    "base_url",
-    "model",
-    "context_window"
-   ],
-   "title": "PersonalModel",
-   "type": "object"
-  },
-  "PersonalModelContextWindow": {
-   "additionalProperties": false,
-   "properties": {
-    "context_window": {
-     "default": 8192,
-     "maximum": 10000000.0,
-     "minimum": 1024.0,
-     "title": "Context Window",
-     "type": "integer"
-    }
-   },
-   "title": "PersonalModelContextWindow",
-   "type": "object"
-  },
-  "PersonalModelKey": {
-   "additionalProperties": false,
-   "description": "The encrypted credential for one provider.\n\nModel configuration lives in the user's own settings, so the record may not\nexist when the key is first written. ``base_url`` and ``model`` describe the\nservice the credential belongs to and are bound into the ciphertext, which is\nwhy they travel with the key.",
-   "properties": {
-    "api_key": {
-     "format": "password",
-     "title": "Api Key",
-     "type": "string",
-     "writeOnly": true
-    },
-    "base_url": {
-     "default": "",
-     "title": "Base Url",
-     "type": "string"
-    },
-    "model": {
-     "default": "",
-     "title": "Model",
-     "type": "string"
-    }
-   },
-   "required": [
-    "api_key"
-   ],
-   "title": "PersonalModelKey",
    "type": "object"
   },
   "PhoneConnectorConfig": {

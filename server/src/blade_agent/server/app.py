@@ -981,7 +981,8 @@ def create_app(
         if api_key_user is not None:
             api_key_claims = getattr(request.state, "api_key_claims", None)
             claims_map = api_key_claims if isinstance(api_key_claims, dict) else {}
-            is_admin = resolve_admin(
+            is_admin = await asyncio.to_thread(
+                resolve_admin,
                 get_user_db(),
                 AuthenticatedUser(
                     user_id=api_key_user.id,
@@ -1007,7 +1008,7 @@ def create_app(
             from .auth import resolve_admin
 
             claims_map = auth_user.claims if isinstance(auth_user.claims, dict) else {}
-            is_admin = resolve_admin(get_user_db(), auth_user)
+            is_admin = await asyncio.to_thread(resolve_admin, get_user_db(), auth_user)
             await ensure_user_pat_async(
                 auth_user.user_id,
                 bearer_token=auth_user.token,

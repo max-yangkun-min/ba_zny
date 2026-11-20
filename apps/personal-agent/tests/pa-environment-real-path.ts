@@ -46,7 +46,7 @@ async function finish(session: AgentSession, command: CommandRow, marker: string
 }
 try {
   let session = await engine.blade.connect(main.id);
-  let caller = createRouter(engine).createCaller({ owner: 'u', engine });
+  let caller = createRouter(engine).createCaller({ owner: 'u', engine, sourceVerified: true });
   const dataset = store.modData.create('u', '原业务范围');
   const other = store.modData.create('u', '后来界面范围');
   const component = store.mods.saveComponent('u', { name: '清单', view: '()=>({html:"清单"})', stateFormat: '1', dataFormat: '1', actions: { add: { write: true, description: '添加', code: '({args})=>({changes:[{op:"put",collection:"items",key:args.key,value:args}]})' } } });

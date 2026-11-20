@@ -5,8 +5,12 @@ import { INTERFACE_CONTEXT_ID, inputContextSource } from './interface-context.js
 import { contextSummary, modelContextAttachments, prepareContextAttachments } from './context-summary.js';
 import { resolveInputTime } from './input-time.js';
 import type { Schedules } from './schedules.js';
+import { workbenchContext } from './workbench-links-api.js';
 
-const dynamicIds = new Set(['pa:user-memory', 'pa:current-matters', 'pa:ui-events', 'pa:interface-business-data']);
+const dynamicIds = new Set([
+  'pa:user-memory', 'pa:current-matters', 'pa:ui-events',
+  'pa:interface-business-data', 'pa:workbench-links',
+]);
 type ReadContext = NonNullable<ToolProviderOptions['getContext']>;
 
 export function executionSources(conversation: ConversationRow, command: CommandRow): ContextSource[] {
@@ -26,7 +30,11 @@ export async function readExecutionContext(store: Store, _schedules: Schedules, 
   if (!command) {
     const originalExists = typeof args.commandId === 'string' && store.get('SELECT id FROM commands WHERE id=?', args.commandId);
     if (originalExists) throw new Error('输入的上下文来源不匹配');
-    return conversation.role === 'main' ? [store.memory.context(conversation.owner)] : [];
+    if (conversation.role !== 'main') return [];
+    const sources = [store.memory.context(conversation.owner)];
+    const workbench = workbenchContext(store, conversation.owner);
+    if (workbench.action !== 'remove' || context.previous?.[workbench.id]) sources.push(workbench);
+    return sources;
   }
   const payload = JSON.parse(command.payload) as { contextAttachments?: ContextAttachment[]; receivedAt?: string; timeZone?: string };
   const { timeZone } = resolveInputTime({ receivedAt: context.receivedAt ?? payload.receivedAt, timeZone: context.timeZone ?? payload.timeZone }, command.created_at, conversation.role === 'main' ? 'Asia/Shanghai' : 'UTC');
@@ -35,6 +43,8 @@ export async function readExecutionContext(store: Store, _schedules: Schedules, 
   if (conversation.role === 'main') {
     const after = context.previous?.['pa:ui-events']?.through;
     sources.push(store.memory.context(command.owner), store.uiEvents.executionContext(command.owner, timeZone, typeof after === 'number' && Number.isSafeInteger(after) && after >= 0 ? after : 0));
+    const workbench = workbenchContext(store, command.owner);
+    if (workbench.action !== 'remove' || context.previous?.[workbench.id]) sources.push(workbench);
   }
   // Frozen input metadata is already in the send; the dynamic query owns only
   // execution-time business state and must not remove that frozen source.

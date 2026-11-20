@@ -73,7 +73,14 @@ func TestFinalizationTransactionRecoveryAndWaiterExclusion(t *testing.T) {
 	if err := json.Unmarshal([]byte(payload), &job); err != nil {
 		t.Fatal(err)
 	}
-	if job.RunID != "r1" || job.BranchTip != "r1-assistant" || string(job.RunEnd.Extra["plan_statuses"]) != `{"1":"done"}` {
+	if job.Version != 2 || len(job.Entries) != 0 || len(job.RunSpec) != 0 || len(payload) > 200 {
+		t.Fatalf("expected compact finalization pointer: %s", payload)
+	}
+	finalizer := Finalizer{Consumer: c}
+	if found, err := finalizer.loadFinalization(&job); err != nil || !found {
+		t.Fatalf("frozen source found=%t err=%v", found, err)
+	}
+	if job.RunID != "r1" || job.Task != "" || job.BranchTip != "r1-assistant" || string(job.RunEnd.Extra["plan_statuses"]) != `{"1":"done"}` {
 		t.Fatalf("snapshot=%+v", job)
 	}
 	if err := c.DB.QueryRow(`SELECT COUNT(*) FROM session_pending_finalization`).Scan(&count); err != nil || count != 1 {
@@ -265,8 +272,12 @@ func TestFinalizationKeepsRunEndTimeForMemoryIdleWindow(t *testing.T) {
 	if err = json.Unmarshal([]byte(payload), &job); err != nil {
 		t.Fatal(err)
 	}
-	if job.RunEnd.Timestamp != end.Timestamp {
+	if job.LastUserTS != end.Timestamp {
 		t.Fatal("persisted finish time changed in finalization payload")
+	}
+	finalizer := Finalizer{Consumer: c}
+	if found, err := finalizer.loadFinalization(&job); err != nil || !found {
+		t.Fatalf("frozen source found=%t err=%v", found, err)
 	}
 	var frozen map[string]any
 	json.Unmarshal(job.RunSpec, &frozen)

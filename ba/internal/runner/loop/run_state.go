@@ -149,6 +149,9 @@ func (r *runState) compactWithPolicy(tip, trigger string, idle bool) (string, er
 	if err != nil {
 		return "", err
 	}
+	if input := r.claim.Request.Input; input != nil && input.StartReason == "manual-compaction" {
+		spec.StartReason = input.StartReason
+	}
 	build := r.compactionRequestBuilder(spec, credential)
 	if idle {
 		return compaction.RunIdle(r.workCtx, e.Workspace, r.lookup.SessionID, tip,

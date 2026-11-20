@@ -16,7 +16,6 @@ import { useConnectionStore } from "./stores/connection-store"
 import { useGisStore } from "./stores/gis-store"
 import { useRuntimeFeaturesStore } from "./stores/runtime-features-store"
 import { useSessionStore } from "./stores/session-store"
-import { useUiBridgeStore } from "./stores/ui-bridge-store"
 import { useUiStore } from "./stores/ui-store"
 
 
@@ -33,7 +32,6 @@ const stores = {
   runtimeFeatures: useRuntimeFeaturesStore,
   session: useSessionStore,
   ui: useUiStore,
-  uiBridge: useUiBridgeStore,
 }
 
 let attachedClient: BladeClient | null = null

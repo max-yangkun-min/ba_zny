@@ -3,7 +3,7 @@
  * 模型选择与推理强度、`/` 菜单、`@` 知识库、技能状态、后台任务、连接器（插件开关）都用富输入基于
  * BladeClient 的默认实现；语音不开（侧栏没有语音配置入口，与原来一致）。
  */
-import type { BladeClient, MessageContent } from "@blade-hq/agent-client"
+import type { AgentSession, BladeClient, MessageContent } from "@blade-hq/agent-client"
 import { type BladeHost, BladeProvider, useAgentSession, useBladeClient } from "@blade-hq/agent-react"
 import {
   type ChatEnvironment,
@@ -15,7 +15,7 @@ import {
   useSingleSessionSource,
 } from "@blade-hq/agent-react/internal"
 import { ChatInput, type ChatSendOptions } from "@blade-hq/agent-react/rich-input"
-import { type ReactNode, useEffect, useMemo, useState } from "react"
+import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { toast } from "sonner"
 
 function buildHost(client: BladeClient): BladeHost {
@@ -62,21 +62,30 @@ function useBackendEpoch(client: BladeClient): number {
 
 export function ExtensionChat(props: ExtensionChatProps) {
   const epoch = useBackendEpoch(useBladeClient())
+  if (props.connectedSession) return <ExtensionChatPanel {...props} session={props.connectedSession} error={null} />
   return <ExtensionChatSession key={epoch} {...props} />
 }
 
 interface ExtensionChatProps {
   sessionId: string
+  connectedSession?: AgentSession
   onBeforeSend: (content: MessageContent) => Promise<MessageContent>
   onCommand: (commandId: string) => void
 }
 
-function ExtensionChatSession({
-  sessionId,
-  onBeforeSend,
-  onCommand,
-}: ExtensionChatProps) {
-  const { session, state, error } = useAgentSession(sessionId)
+function ExtensionChatSession(props: ExtensionChatProps) {
+  const { session, error } = useAgentSession(props.sessionId)
+  return <ExtensionChatPanel {...props} session={session} error={error} />
+}
+
+function ExtensionChatPanel({
+  sessionId, onBeforeSend, onCommand, session, error,
+}: ExtensionChatProps & { session: AgentSession | null; error: Error | null }) {
+  const store = useMemo(() => ({
+    subscribe: (listener: () => void) => session?.subscribe(listener) ?? (() => {}),
+    getSnapshot: () => session?.getState().mode ?? null,
+  }), [session])
+  const sessionMode = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
   useEffect(() => {
     if (!session) return
     return session.on("replayMismatch", (event) => {
@@ -84,12 +93,11 @@ function ExtensionChatSession({
     })
   }, [session])
   const [modeOverride, setModeOverride] = useState<"planning" | "executing" | null>(null)
-  const sessionMode = state?.mode ?? null
   useEffect(() => {
     setModeOverride(null)
   }, [sessionMode])
   const mode = modeOverride ?? sessionMode ?? "executing"
-  const source = useSingleSessionSource(session, !session || state === null)
+  const source = useSingleSessionSource(session, !session)
   return (
     <SessionSourceProvider source={source}>
       <ChatPanel

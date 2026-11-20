@@ -167,7 +167,6 @@ class AuthHarness:
         auth = BladeAuth(
             self.config,
             provisioner=_TestProvisioner(user_db),
-            me_serializer=auth_setup_module._build_me_serializer(user_db),
         )
         auth._verifier = self.verifier  # type: ignore[attr-defined]
         auth._oidc = self.oidc_client  # type: ignore[attr-defined]

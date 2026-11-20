@@ -159,6 +159,9 @@ export interface UpdateRuntimeProvider {
   service: UpdateRuntimeModelService
   headers?: Record<string, string>
   enabled?: boolean
+  proxy_url?: string
+  verify_ssl?: boolean
+  models?: UpdateRuntimeModelConfig["model"][]
 }
 
 export type ProbeStatus = "pass" | "fail" | "warn" | "skip"
@@ -234,6 +237,8 @@ export interface ModelCandidatesRequest {
   service: UpdateRuntimeModelService
   headers?: Record<string, string>
   provider_id?: string | null
+  proxy_url?: string
+  verify_ssl?: boolean
 }
 
 export interface ModelCandidatesResult {

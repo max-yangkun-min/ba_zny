@@ -99,7 +99,7 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			}
 			continue
 		}
-		if kind == "compaction" || kind == "tool_result_archive" || ((kind == "run_start" || kind == "run_end") && entry["economical_compaction"] == true) {
+		if kind == "compaction" || kind == "tool_result_archive" || IsCompactionRunControl(entry) {
 			for _, event := range EventsFromRecord(entry) {
 				result, err := b.OnEventWithError(event)
 				if err != nil {

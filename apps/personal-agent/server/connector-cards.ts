@@ -29,16 +29,18 @@ async function recoveryStatus(engine: Engine, owner: string, messageId: string, 
  const same = view.connection_id === required.connection_id && view.app_id === required.app_id;
  const capabilities: string[] = JSON.parse(required.capabilities);
  const items=requirementItems(required.details);
- const exact=items.length>0 && items.every(details=>details.capabilities.every(id=>view.capabilities?.some(cap=>cap.id===id&&cap.identity===details.identity&&[...cap.scopes].sort().join(' ')===[...details.required_scopes].sort().join(' '))));
- const available=(id:string)=>view.capabilities?.some(cap=>cap.id===id&&cap.status==='available');
- const automaticItems=exact?items.filter(item=>item.mode==='automatic'&&!item.capabilities.every(available)):[];
+ const exact=items.length>0 && items.every(details=>details.capabilities.every(id=>view.capabilities?.some(cap=>cap.id===id&&cap.identity===details.identity)));
+ const automaticItems=exact?items.filter(item=>item.mode==='automatic'&&!requirementAvailable(view,item)):[];
  const automaticCapabilities=[...new Set(automaticItems.flatMap(item=>item.capabilities))];
  // Application registration needs the owner even when a user item came first.
  const identity=(automaticItems.find(item=>item.identity==='bot')??automaticItems[0]??items[0])?.identity||'';
  const mode=!exact?'manual' as const:automaticCapabilities.length?'automatic' as const:items.some(item=>item.mode==='manual')?'manual' as const:items[0]?.mode||'manual' as const;
  const nextAction=!exact?'本次卡片缺少可核验的精确权限信息，或权限要求已变化。请重新发起原操作；暂不生成二维码。':[...new Set(items.map(item=>item.next_action))].join('；');
- const ready = same && exact && view.enabled !== false && capabilities.every(available);
+ const ready = same && exact && view.enabled !== false && items.every(item=>requirementAvailable(view,item));
  return {requirementDetails:required.details,authorizationRequired:true as const,mode,nextAction,identity,scopes:items.flatMap(item=>item.scopes),requiredScopes:items.flatMap(item=>item.required_scopes),manualURL:items[0]?.manual_url||'',exact,capabilities,automaticCapabilities,ready,connectionChanged:!same, reason:!same?'连接已更换，请重新发起原任务。':view.enabled===false?'连接已停用，请先在连接器中启用。':view.capabilities?.filter(cap=>capabilities.includes(cap.id)&&cap.status!=='available').map(cap=>cap.reason||cap.next_action||cap.name).join('；')||'',view};
+}
+function requirementAvailable(view: ConnectorAuthorization, item: ReturnType<typeof requirementItems>[number]) {
+ return item.capabilities.every(id=>view.capabilities?.some(cap=>cap.id===id&&cap.identity===item.identity&&cap.status==='available'));
 }
 export async function readConnectorCard(engine: Engine, owner: string, messageId: string) {
  const card = ownedCard(engine,owner,messageId);
@@ -143,6 +145,7 @@ async function completeCards(engine: Engine, owner: string, messageId: string) {
   const recovery=await recoveryStatus(engine,owner,messageId,true);
   if (recovery && !recovery.ready) throw new TRPCError({code:'CONFLICT',message:'本次操作所需权限尚未开通，请先完成补充授权。'+(recovery.reason||'')});
   const group=[{card,recovery}];
+  let finished: ConnectorAuthorization | undefined;
   if(recovery) {
     const required=cardRequirement(engine,messageId)!;
     const original=recoveryRequirement.parse(JSON.parse(required.details));
@@ -153,7 +156,7 @@ async function completeCards(engine: Engine, owner: string, messageId: string) {
       const status=await recoveryStatus(engine,owner,peer.message_id,false,recovery.view);
       if(status?.ready)group.push({card:peer,recovery:status});
     }
-    const finished=await engine.blade.client(owner).connectors.authorize(card.name,'finish',undefined,{capabilities:[...new Set([...(recovery.view.selected_capabilities??[]),...group.flatMap(item=>item.recovery?.capabilities??[])])],enable:recovery.view.enabled,expected_connection_id:required.connection_id});
+    finished=await engine.blade.client(owner).connectors.authorize(card.name,'finish',undefined,{capabilities:[...new Set([...(recovery.view.selected_capabilities??[]),...group.flatMap(item=>item.recovery?.capabilities??[])])],enable:recovery.view.enabled,expected_connection_id:required.connection_id});
     if(finished.error||finished.connection_id!==required.connection_id||finished.app_id!==required.app_id||finished.enabled===false) throw new TRPCError({code:'CONFLICT',message:'本次补授权尚未确认完成，请重试。'});
   }
   const view = await connection(engine, owner, card.name);
@@ -164,16 +167,19 @@ async function completeCards(engine: Engine, owner: string, messageId: string) {
     const current = ownedCard(engine, owner, messageId);
     if (current.completed) return;
     source(engine, owner, card);
-    // The card may have collected another tool failure while finish/check was
-    // in flight. Only the exact requirements checked above may be completed.
-    if(group.some(item=>item.recovery && cardRequirement(engine,item.card.message_id)?.details!==item.recovery.requirementDetails)) {
-      throw new TRPCError({code:'CONFLICT',message:'补充权限已更新，请重新核验后继续原任务。'});
-    }
     const requests = new Map<string, {origin:{activityId:string;commandId:string};items:ReturnType<typeof requirementItems>}>();
-    if(recovery) for(const item of group.flatMap(entry=>requirementItems(cardRequirement(engine,entry.card.message_id)!.details))) {
-      const key=JSON.stringify([item.execution_id,item.request_id]);
-      if(!requests.has(key)) requests.set(key,{origin:engine.store.ledger.bind(conversation.id,item.execution_id,item.request_id),items:[]});
-      requests.get(key)!.items.push(item);
+    if(finished) for(const entry of group) {
+      const required=cardRequirement(engine,entry.card.message_id);
+      const items=required?requirementItems(required.details):[];
+      if(!required || required.connection_id!==finished.connection_id || required.app_id!==finished.app_id || !items.length) {
+        throw new TRPCError({code:'CONFLICT',message:'权限要求已更新，请重新核验。'});
+      }
+      for(const item of items) {
+        if(!requirementAvailable(finished,item)) throw new TRPCError({code:'CONFLICT',message:'权限要求已更新，请重新核验。'});
+        const key=JSON.stringify([item.execution_id,item.request_id]);
+        if(!requests.has(key)) requests.set(key,{origin:engine.store.ledger.bind(conversation.id,item.execution_id,item.request_id),items:[]});
+        requests.get(key)!.items.push(item);
+      }
     }
     const publication = engine.store.get<{ activity_id: string; command_id: string }>('SELECT activity_id,command_id FROM activity_publications WHERE owner=? AND message_id=?', owner, messageId);
     const resume = (items:ReturnType<typeof requirementItems>) => {

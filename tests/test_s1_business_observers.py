@@ -208,18 +208,14 @@ async def test_notify_preserves_busy_append_without_bridge(monkeypatch, busy):
     pending = AsyncMock()
     monkeypatch.setattr(notify, "get_engine", lambda: engine)
     monkeypatch.setattr(notify, "get_agent_board_store", lambda: store)
-    monkeypatch.setattr(notify, "append_pending_user_message", pending)
+    monkeypatch.setattr(notify, "get_session_message_queue", lambda: SimpleNamespace(append_notification=pending))
     monkeypatch.setattr(notify, "task_runtime_summary", lambda task: {})
     monkeypatch.setattr(notify, "build_task_notification_message", lambda *args, **kwargs: "original notice")
     monkeypatch.setattr(notify, "_task_was_stopped", lambda task: False)
     task = SimpleNamespace(project_id=1, origin_session_id="s", session_id=None)
     await notify.notify_origin_session(task, None)
-    if busy:
-        pending.assert_awaited_once_with("s", "original notice")
-        engine.chat.assert_not_awaited()
-    else:
-        engine.chat.assert_awaited_once_with("s", "original notice", start_reason="background")
-        engine.take_pending_memory_extraction.assert_not_called()
+    pending.assert_awaited_once_with("s", "original notice", request_id=None)
+    engine.chat.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from blade_agent.host.llm.config import EngineConfig
-from blade_agent.server import deps, personal_models
+from blade_agent.server import deps, personal_models, service_auth
 from blade_agent.server.auth import UserDB
 from blade_agent.server.model_catalog import ModelCatalogService
 from blade_agent.server.routes import admin_model_config, admin_model_probe
@@ -138,20 +138,8 @@ def test_user_save_does_not_touch_the_platform_engine(user_db: UserDB) -> None:
 
 
 def test_user_api_key_goes_to_the_credential_store(user_db: UserDB, monkeypatch) -> None:
-    """The form is where a key is typed, but execution reads it from Go.
-
-    Saving it only into the configuration left a rotation ineffective and kept a
-    copy of the secret in the user's preferences.
-    """
     store = RuntimeModelSettingsStore(user_db)
-    written: list[dict[str, str]] = []
-    monkeypatch.setattr(
-        personal_models,
-        "write_key",
-        lambda user_id, provider_id, api_key, base_url: written.append(
-            {"user": user_id, "provider": provider_id, "key": api_key, "base_url": base_url}
-        ),
-    )
+    monkeypatch.setattr(service_auth, "_load_or_create_key", lambda: b"s" * 32)
 
     client = _user_app(user_db=user_db, store=store, user_id="alice")
     response = client.post(
@@ -170,29 +158,18 @@ def test_user_api_key_goes_to_the_credential_store(user_db: UserDB, monkeypatch)
     )
 
     assert response.status_code == 200, response.text
-    assert written == [
-        {
-            "user": "alice",
-            "provider": response.json()["providers"][0]["id"],
-            "key": "secret-key",
-            "base_url": "https://alice.example/v1",
-        }
-    ]
-    # The saved configuration must not carry the secret itself.
-    saved = RuntimeModelSettingsStore(user_db).bound_to("alice")._read_raw()
+    assert response.json()["providers"][0]["service"]["api_key_configured"]
+    settings = store.bound_to("alice").load_settings(EngineConfig())
+    provider = settings.providers[0]
+    assert personal_models.decrypt_key("alice", provider.id, provider.encrypted_api_key) == "secret-key"
+    assert provider.encrypted_api_key not in response.text
+    saved = store.bound_to("alice")._read_raw()
     assert saved is not None
     assert "secret-key" not in saved
 
 
-def test_removing_one_provider_forgets_its_credential(user_db: UserDB, monkeypatch) -> None:
-    """A leftover key would be inherited by a later provider reusing the id."""
+def test_removing_one_provider_preserves_the_other(user_db: UserDB) -> None:
     store = RuntimeModelSettingsStore(user_db)
-    forgotten: list[str] = []
-    monkeypatch.setattr(
-        personal_models,
-        "forget_key",
-        lambda user_id, provider_id: forgotten.append(provider_id),
-    )
     client = _user_app(user_db=user_db, store=store, user_id="alice")
     created = [
         client.post(
@@ -215,44 +192,30 @@ def test_removing_one_provider_forgets_its_credential(user_db: UserDB, monkeypat
     response = client.delete(f"{USER_MODEL_CONFIG_PREFIX}/providers/{created[0]}")
 
     assert response.status_code == 200, response.text
-    assert forgotten == [created[0]]
+    assert [provider["id"] for provider in response.json()["providers"]] == [created[1]]
 
 
-def test_one_key_serves_every_model_on_the_provider(monkeypatch) -> None:
-    """The stored model name must not decide which model a request reaches.
-
-    A key is stored once per provider; the model comes from the route the caller
-    selected, so a second model on the same provider stays reachable.
-    """
-    from blade_agent.host.llm.config import EngineConfig as _Config
-
-    monkeypatch.setattr(
-        personal_models,
-        "_lookup",
-        lambda user_id, model_id, *, credentials=False: {
-            "base_url": "https://service.example/v1",
-            "model": "first-model",
-            "context_window": 8192,
-            "api_key": "secret",
-        },
-    )
-    monkeypatch.setattr(
-        personal_models,
-        "configured_profile",
-        lambda user_id, model_id: _Config(
-            base_url="https://service.example/v1", api_key="", model=model_id
-        ).create_profile(),
-    )
-
-    profile = personal_models.resolve_profile("alice", "provider-a::second-model")
-
+def test_one_key_serves_every_model_on_the_provider(user_db: UserDB, monkeypatch) -> None:
+    store = RuntimeModelSettingsStore(user_db)
+    monkeypatch.setattr(service_auth, "_load_or_create_key", lambda: b"s" * 32)
+    client = _user_app(user_db=user_db, store=store, user_id="alice")
+    response = client.post(f"{USER_MODEL_CONFIG_PREFIX}/providers", json={
+        "name": "alice-service",
+        "service": {"base_url": "https://alice.example/v1", "api_key": "secret", "auth_mode": "fixed_key"},
+        "models": [{"id": name, "context_window": 8192} for name in ("first-model", "second-model")],
+    })
+    assert response.status_code == 200, response.text
+    provider_id = response.json()["providers"][0]["id"]
+    monkeypatch.setattr(deps, "get_runtime_model_config_store", lambda: store)
+    profile = personal_models.resolve_profile("alice", f"{provider_id}::second-model")
     assert profile.model == "second-model"
+    assert profile.api_key == "secret"
 
 
-def test_user_model_options_are_marked_personal(user_db: UserDB, monkeypatch, offline_model_metadata) -> None:
-    """The composer labels a user's own models so they are not mistaken for
-    platform-provided ones."""
+def test_user_model_options_come_first_without_changing_default(user_db: UserDB, monkeypatch, offline_model_metadata) -> None:
     from blade_agent.host.llm.config import EngineConfig
+    from blade_agent.server.model_options import build_model_options
+    from blade_agent.server.routes import config
     from blade_agent.server.routes.internal_runner import _user_model_options, models_config_payload
     from blade_agent.server.runtime_model_config import (
         RuntimeModelOverride,
@@ -278,18 +241,36 @@ def test_user_model_options_are_marked_personal(user_db: UserDB, monkeypatch, of
                     model_id="chat", config_id="provider-1::chat",
                     provider_id="provider-1", context_window=8192,
                 ),
+                RuntimeModelOverride(
+                    model_id="chat-2", config_id="provider-1::chat-2",
+                    provider_id="provider-1", context_window=8192,
+                ),
             ),
         )
     )
     monkeypatch.setattr(deps, "get_runtime_model_config_store", lambda: store)
-    offline_model_metadata.catalog = {"data": [{"id": "chat"}]}
+    monkeypatch.setattr(deps, "_model_catalog_service", ModelCatalogService())
+    offline_model_metadata.catalog = {"data": [{"id": "chat"}, {"id": "chat-2"}]}
+    platform_ids = ["platform-b", "platform-a"]
+    monkeypatch.setattr(
+        config,
+        "get_models_config",
+        lambda **_: config.ModelsConfig(
+            default=platform_ids[0], models=build_model_options(platform_ids)
+        ),
+    )
 
     options = _user_model_options("alice")
-    assert options, "the saved model should be listed"
+    assert {"provider-1::chat", "provider-1::chat-2"} <= {option.id for option in options}
 
     payload = models_config_payload(_lookup_for("alice"), None)["payload"]
-    marked = [entry for entry in payload["models"] if entry.get("personal")]
-    assert marked, "the user's own model should carry the personal flag"
+    assert [entry["id"] for entry in payload["models"]] == [
+        *(option.id for option in options), *platform_ids
+    ]
+    assert [entry.get("personal", False) for entry in payload["models"]] == [
+        *([True] * len(options)), False, False
+    ]
+    assert payload["default"] == platform_ids[0]
 
     # Bob has no models of his own; the flag never leaks between owners.
     assert _user_model_options("bob") == []

@@ -8,8 +8,6 @@ import json
 import os
 from typing import Any
 
-from pydantic import ValidationError
-
 from blade_agent.host.runner_reads import runner_read
 from blade_agent.host.prompting.context_projector import (
     PriorContextState, _context_value_from_entry, _index_context_entries,
@@ -83,7 +81,7 @@ class PrepareHistoryStore(JsonlHistoryStore):
                     digest.update(line)
                     try:
                         metadata = record_metadata(line)
-                    except (ValueError, RecursionError) as exc:
+                    except (ValueError, RecursionError):
                         # The narrow parser reports encoding failures as
                         # ValueError too. Match the old reader's UTF-8 boundary:
                         # only an unfinished final character can be ignored.
@@ -94,16 +92,6 @@ class PrepareHistoryStore(JsonlHistoryStore):
                                 offset += len(line)
                                 continue
                             raise encoding_error from None
-                        # A parser limit does not establish malformed JSON.
-                        # Fail explicitly rather than select an older run/user;
-                        # decoding all skipped payloads would defeat projection.
-                        if isinstance(exc, RecursionError) or (
-                            isinstance(exc, ValidationError) and any(
-                                error.get("ctx", {}).get("error", "").startswith("recursion limit exceeded")
-                                for error in exc.errors(include_url=False, include_input=False)
-                            )
-                        ):
-                            raise RuntimeError("history exceeds prepare JSON nesting limit") from None
                         offset += len(line)
                         continue
                     if metadata.get("kind") == "run_start" and isinstance(metadata.get("run_spec"), dict):
@@ -114,7 +102,9 @@ class PrepareHistoryStore(JsonlHistoryStore):
                         self._locations[metadata["id"]] = (offset, len(line))
                     offset += len(line)
                 self._loaded_offset = offset
-                self._identity = (initial.st_dev, initial.st_ino, initial.st_size, initial.st_mtime_ns)
+                self._identity = (
+                    initial.st_dev, initial.st_ino, initial.st_size, initial.st_mtime_ns, initial.st_ctime_ns,
+                )
         except FileNotFoundError:
             self._identity = None
         self.fingerprint = digest.hexdigest()
@@ -122,16 +112,12 @@ class PrepareHistoryStore(JsonlHistoryStore):
         return self._identity is not None
 
     def validate(self) -> None:
-        digest = hashlib.sha256()
         try:
-            with self._session_file.open("rb") as handle:
-                stat = os.fstat(handle.fileno())
-                identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
-                for chunk in iter(lambda: handle.read(1 << 20), b""):
-                    digest.update(chunk)
+            stat = self._session_file.stat()
+            identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
         except FileNotFoundError:
             identity = None
-        if identity != self._identity or digest.hexdigest() != self.fingerprint:
+        if identity != self._identity:
             raise RuntimeError("history changed during preparation")
 
     def validate_prefix(self) -> None:
@@ -142,6 +128,8 @@ class PrepareHistoryStore(JsonlHistoryStore):
         digest = hashlib.sha256()
         with self._session_file.open("rb") as handle:
             stat = os.fstat(handle.fileno())
+            if (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) == self._identity:
+                return
             if (stat.st_dev, stat.st_ino) != self._identity[:2] or stat.st_size < self._loaded_offset:
                 raise RuntimeError("history changed during preparation")
             remaining = self._loaded_offset

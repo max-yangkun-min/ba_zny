@@ -58,7 +58,7 @@ func TestCommandToolsShareBoundedBSSExecution(t *testing.T) {
 	d := &Dispatcher{spec: spec, execution: exec, workspace: t.TempDir()}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	result := d.bash(ctx, "bash", map[string]any{"command": "noisy", "description": "read output"})
+	result := d.bash(ctx, map[string]any{"command": "noisy", "description": "read output"})
 	var payload struct {
 		Output    string
 		Truncated bool

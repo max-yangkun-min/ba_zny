@@ -94,15 +94,22 @@ func managedPushDelegationCrossLayer(t *testing.T, merged bool) {
 		t.Fatal(err)
 	}
 
-	source, err := store.ResolveInvocation(ctx, owner, "worker-session", "worker-request", "worker-execution")
-	if err != nil || !source.Bound || source.Unresolved != merged || len(source.Places) != 1 || source.Places[0].Conversation != "current-chat" {
+	source, err := store.ExecutionOrigins(ctx, owner, "worker-session", "worker-execution")
+	wantRoots := 1
+	if merged {
+		wantRoots++
+	}
+	if err != nil || len(source) != wantRoots {
 		t.Fatalf("current origin lost: %+v %v", source, err)
 	}
-	if len(source.Materials) != 1 || !strings.Contains(source.Materials[0], "current-chat-message") || strings.Contains(source.Materials[0], "digest") || strings.Contains(source.Materials[0], "old-chat") {
-		t.Fatalf("source materials must contain trigger messages only: %+v", source.Materials)
+	var materials []string
+	for _, origin := range source {
+		if origin.Material != "" {
+			materials = append(materials, origin.Material)
+		}
 	}
-	if source.Places[0].ConversationName != "验收测试群" {
-		t.Fatalf("name lost: %+v", source.Places)
+	if len(materials) != 1 || !strings.Contains(materials[0], "current-chat-message") || strings.Contains(materials[0], "digest") || strings.Contains(materials[0], "old-chat") {
+		t.Fatalf("source materials must contain trigger messages only: %+v", materials)
 	}
 	var calls atomic.Int32
 	provider := mcp.NewServer(&mcp.Implementation{Name: "test-provider", Version: "1"}, nil)

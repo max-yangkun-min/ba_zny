@@ -8,6 +8,7 @@ vi.mock("../../api/client", () => ({
   apiFetch: vi.fn(),
   getClient: () => ({ computers: { listAccount: async () => ({ computers: [
     { id: "remote", label: "远程电脑", online: true, created_at: "2026-10-09", os: "linux" },
+    { id: "phone", label: "Pixel", online: true, created_at: "2026-10-09", os: "Android 15" },
   ] }) } }),
 }))
 import { ComputerPickerPanel } from "./ComputerPickerPanel"
@@ -30,6 +31,7 @@ it("enables account computers by default and records explicit exclusions", async
       await act(async () => {})
       expect(container.querySelector("input")).not.toBeNull()
     })
+    expect(container.textContent).not.toContain("Pixel")
     expect(onChange).not.toHaveBeenCalled()
     const checkbox = container.querySelector("input") as HTMLInputElement
     expect(checkbox.checked).toBe(true)

@@ -548,13 +548,6 @@ func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id 
 	if taskID != "" {
 		payload["scheduled_task_id"] = taskID
 	}
-	// Sample after detail reads; never hold the writer lock while building a response.
-	// Missing/unreadable history leaves the optional observation unknown.
-	if h.workspace != "" {
-		if busy, err := sessions.HistoryBusy(h.workspace, id); err == nil {
-			payload["history_busy"] = busy
-		}
-	}
 	writeSessionJSON(w, http.StatusOK, payload)
 }
 

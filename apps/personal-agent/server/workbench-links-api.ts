@@ -1,7 +1,9 @@
 import type { FastifyInstance } from 'fastify';
+import type { ContextAttachment } from '@blade-hq/agent-client';
 import { z } from 'zod';
 import type { BaIdentity } from './ba-identity.js';
 import type { Engine } from './engine.js';
+import type { Store } from './store.js';
 
 const linkInput = z.object({
   workbenchId: z.string().min(1).max(200),
@@ -13,6 +15,14 @@ const linkInput = z.object({
 
 export function workbenchRuleText(name: string, hookUrl: string, itemsUrl: string) {
   return `工作台「${name}」交给助手管理：有需要它推进的事，向 ${hookUrl} POST JSON 发起任务；事项、阶段和卡点用 ${itemsUrl} 只读查看。`;
+}
+
+export function workbenchContext(store: Store, owner: string): ContextAttachment {
+  const content = store.workbenchLinks(owner)
+    .map(link => workbenchRuleText(link.name, link.hookUrl, link.itemsUrl)).join('\n');
+  return content
+    ? { id: 'pa:workbench-links', label: '已接入工作台', content, update_format: 'diff' }
+    : { id: 'pa:workbench-links', label: '已接入工作台', content: '', action: 'remove' };
 }
 
 /**
@@ -32,21 +42,13 @@ export function registerWorkbenchLinks(app: FastifyInstance, engine: Engine, ide
     const input = parsed.data;
     // 用户可能还没在这个 PA 上登录过；先把最小用户行补上，规则才有归属。
     engine.store.ensureUser({ id: owner, name: user.name, avatar: null });
-    const existing = engine.store.workbenchLink(owner, input.workbenchId);
-    const text = workbenchRuleText(input.name, input.hookUrl, input.itemsUrl);
-    // 重复接入改写同一条规则，不新增条目。
-    const rule = existing?.ruleId
-      ? engine.store.updateRule(owner, existing.ruleId, text) ?? engine.store.addRule(owner, text)
-      : engine.store.addRule(owner, text);
-    const link = engine.store.saveWorkbenchLink(owner, {
-      workbenchId: input.workbenchId,
-      name: input.name,
-      hookUrl: input.hookUrl,
-      itemsUrl: input.itemsUrl,
-      viewUrl: input.viewUrl,
-    }, rule.id);
+    const link = engine.store.transaction(() => {
+      const existing = engine.store.workbenchLink(owner, input.workbenchId);
+      if (existing?.ruleId) engine.store.deleteRule(owner, existing.ruleId);
+      return engine.store.saveWorkbenchLink(owner, input);
+    });
     engine.store.event(owner, 'workbench');
-    return { workbenchId: link.workbenchId, ruleId: rule.id };
+    return { workbenchId: link.workbenchId };
   });
 
   app.delete('/api/workbench-links/:workbenchId', async (request, reply) => {

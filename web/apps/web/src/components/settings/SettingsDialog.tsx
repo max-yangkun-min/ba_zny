@@ -81,6 +81,7 @@ const SETTINGS_TABS: ReadonlyArray<{ value: SettingsTab; label: string; icon: Lu
 ]
 
 const TAB_CONTENT_CLASS = "flex min-h-0 flex-1 flex-col overflow-hidden"
+const developerTabs = new Set<SettingsTab>(["env-buckets", "api-keys"])
 
 interface SettingsDialogProps {
   open: boolean
@@ -106,6 +107,7 @@ export function SettingsDialog({
   const setShowBuiltinSkills = useRenderModeStore((state) => state.setShowBuiltinSkills)
 
   const [tab, setTab] = useState<SettingsTab>("general")
+  const [developerSettingsOpen, setDeveloperSettingsOpen] = useState(false)
   const [browserUrlDraft, setBrowserUrlDraft] = useState("")
   const [memoryDefaultEnabled, setMemoryDefaultEnabled] = useState(true)
   const [hideTodo, setHideTodo] = useState(false)
@@ -303,7 +305,7 @@ export function SettingsDialog({
             aria-label="设置分类"
             className="flex w-full shrink-0 gap-0.5 overflow-x-auto border-b border-border bg-card p-2 sm:w-44 sm:flex-col sm:overflow-x-visible sm:border-b-0 sm:border-r"
           >
-            {SETTINGS_TABS.map(({ value, label, icon: Icon }) => (
+            {SETTINGS_TABS.filter(({ value }) => !developerTabs.has(value)).map(({ value, label, icon: Icon }) => (
               <TabsTrigger
                 key={value}
                 value={value}
@@ -320,6 +322,26 @@ export function SettingsDialog({
                 {label}
               </TabsTrigger>
             ))}
+            <details
+              open={developerSettingsOpen || developerTabs.has(tab)}
+              onToggle={(event) => setDeveloperSettingsOpen(event.currentTarget.open)}
+              className="shrink-0 px-3 py-2 text-xs text-muted-foreground"
+            >
+              <summary className="cursor-pointer">高级设置</summary>
+              <div className="mt-1 flex gap-0.5 sm:flex-col">
+                {SETTINGS_TABS.filter(({ value }) => developerTabs.has(value)).map(({ value, label, icon: Icon }) => (
+                  <TabsTrigger
+                    key={value}
+                    value={value}
+                    ref={(element) => { tabTriggerRefs.current[value] = element }}
+                    className="flex items-center gap-2 rounded-md px-2 py-2 hover:bg-accent data-[state=active]:bg-accent"
+                  >
+                    <Icon size={13} />
+                    {label}
+                  </TabsTrigger>
+                ))}
+              </div>
+            </details>
           </TabsList>
 
           <TabsContent value="packs" className={TAB_CONTENT_CLASS}>

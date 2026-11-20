@@ -44,6 +44,7 @@ from blade_agent.host.skills import SessionSkillFile
 from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.host.tool_host.session_mcp import discover_session_mcp_catalog
 from blade_agent.host.sessions.mcp_sources import eager_mcp_sources
+from blade_agent.host.resources.store import ResourceStore
 from blade_agent.host.sandbox.listener_probe import (
     LISTENER_PROBE_COMMAND,
     PortListener,
@@ -79,6 +80,7 @@ from blade_agent.server.bridge import (
     broadcast_user_session_created,
 )
 from blade_agent.server.deps import get_current_auth, get_current_user_id, get_agent_board_store, get_agent_board_store_optional, get_background_sessions, get_engine, get_registry_pat_for_user_async, get_runtime_env_store, get_session_message_queue, get_socketio_server, get_session_access_host_store, get_sandbox_port_pool, get_user_db, validate_model_selection
+from blade_agent.server.deps import get_daemon_store, get_session_computer_store
 from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.session_guards import guard_session_creation, record_sandbox_session
 from blade_agent.server.routes._session_import_export import (
@@ -205,6 +207,9 @@ class CreateSessionRequest(BaseModel):
     compaction_preference: Literal["default", "economical"] = "default"
     chat_group_id: str | None = None
     parent_session_id: str | None = None
+    enabled_plugin_ids: list[str] = Field(default_factory=list)
+    disabled_plugin_ids: list[str] = Field(default_factory=list)
+    excluded_computers: list[str] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -922,6 +927,8 @@ async def create_session(
     from blade_agent.host.sessions.anonymous import AnonymousSessionStore, AnonymousSessionLimitError, OWNER_PREFIX
 
     creator_id = auth.user_id
+    if body.anonymous and (body.enabled_plugin_ids or body.disabled_plugin_ids or body.excluded_computers):
+        raise HTTPException(422, "匿名会话不能配置个人插件或电脑")
     anonymous_id = str(uuid4()) if body.anonymous else None
     user_id = OWNER_PREFIX + anonymous_id if anonymous_id else creator_id
     engine = get_engine()
@@ -959,6 +966,13 @@ async def create_session(
         if anonymous_id:
             _validate_anonymous_solution(resolved_solution)
         create_kwargs = _base_create_kwargs(body, user_id, selected_model)
+        if body.enabled_plugin_ids or body.disabled_plugin_ids:
+            enabled = {ResourceStore.validate_resource_name("plugins", name) for name in body.enabled_plugin_ids}
+            disabled = {ResourceStore.validate_resource_name("plugins", name) for name in body.disabled_plugin_ids}
+            create_kwargs["enabled_plugin_ids"] = tuple(sorted(
+                name for name in enabled - disabled
+                if name.startswith(("connector.builtin.", "connector.personal."))
+            ))
         if anonymous_id:
             create_kwargs["session_id"] = anonymous_id
         if resolved_solution.session_input is not None:
@@ -984,6 +998,11 @@ async def create_session(
             if anonymous_id:
                 AnonymousSessionStore(engine._workspace / ".sessions.db").register(sid, creator_id)
             port_pool.ensure_user_block(user_id)
+            if body.excluded_computers:
+                excluded = set(body.excluded_computers)
+                for computer in get_daemon_store().list_instances(user_id):
+                    if computer.id in excluded:
+                        get_session_computer_store().set_enabled(sid, computer.id, user_id, False)
 
         create_kwargs["pre_init_hook"] = _prepare_session_resources
 
@@ -1041,6 +1060,8 @@ async def create_session(
         await enable_default_plugins(
             engine.resources, engine._workspace / ".sessions.db", session_id, user_id,
             registry_token_for=lambda: _registry_token(auth),
+            enabled_plugin_ids=frozenset(body.enabled_plugin_ids),
+            disabled_plugin_ids=frozenset(body.disabled_plugin_ids),
         )
     await broadcast_user_session_created(user_id, session_id)
 
@@ -2229,13 +2250,11 @@ def get_session_context_stats(
     from .. import personal_models
 
     if session.model and personal_models.owns_model(session.user_id, session.model):
-        try:
-            context_window = personal_models.get_context_window(session.user_id, session.model)
-        except LookupError:
-            raise HTTPException(422, personal_models.UNAVAILABLE) from None
-        profile = personal_models.resolve_profile(session.user_id, session.model)
+        profile = personal_models.configured_profile(session.user_id, session.model)
+        if profile is None:
+            raise HTTPException(422, personal_models.UNAVAILABLE)
         return engine.get_context_stats(
-            session_id, context_window=context_window,
+            session_id, context_window=profile.context_window,
             supports_vision=profile.supports_vision,
         )
     return engine.get_context_stats(session_id)

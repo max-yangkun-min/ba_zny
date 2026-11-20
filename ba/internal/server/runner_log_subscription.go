@@ -74,13 +74,15 @@ func (r *RunnerLogReader) Refresh() (bool, error) {
 			r.businessStart = entry.LogSeq
 		}
 		switch entry.Kind {
-		case "rewind_marker", "truncate", "compaction", "tool_result_archive":
+		case "rewind_marker", "truncate", "tool_result_archive":
 			replaced = true
+		case "compaction":
+			replaced = replaced || entry.ID != ""
 		}
 		if entry.ActivateBranch != nil && !*entry.ActivateBranch {
 			replaced = true
 		}
-		isNode := !sessions.IsDetachedAnnotation(entry.Kind)
+		isNode := !sessions.IsDetachedAnnotation(entry.Kind) && !sessions.IsCompactionAnnotation(entry)
 		switch entry.Kind {
 		case "session_header", "run_start", "step_start", "step_end", "loop_started", "loop_ended", "run_end", "truncate", "rewind_marker":
 			isNode = false
@@ -291,7 +293,7 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 	// recovery specs before branch projection to avoid decoding frozen prompts.
 	var selectedMaintenance map[uint64]bool
 	for _, entry := range entries {
-		if (entry.Kind == "run_start" || entry.Kind == "run_end") && string(entry.Extra["economical_compaction"]) == "true" {
+		if sessions.IsCompactionRunControl(entry) || entry.Kind == "compaction" || entry.Kind == "tool_result_archive" {
 			selectedMaintenance = make(map[uint64]bool)
 			view := make([]sessions.Entry, len(r.entries))
 			for i, item := range r.entries {
@@ -304,7 +306,10 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		}
 	}
 	for _, entry := range entries {
-		if (entry.Kind == "run_start" || entry.Kind == "run_end") && string(entry.Extra["economical_compaction"]) == "true" && !selectedMaintenance[entry.LogSeq] {
+		var runID string
+		_ = json.Unmarshal(entry.Extra["run_id"], &runID)
+		legacyManualEnd := entry.Kind == "run_end" && p.manualRuns[runID]
+		if (sessions.IsCompactionRunControl(entry) || sessions.IsCompactionAnnotation(entry)) && !selectedMaintenance[entry.LogSeq] && !legacyManualEnd {
 			records = append(records, durableRecord{kind: entry.Kind, logSeq: entry.LogSeq})
 			continue
 		}
@@ -333,14 +338,13 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		record["log_seq"] = entry.LogSeq
 		var control map[string]any
 
-		runID, _ := record["run_id"].(string)
 		if entry.Kind == "run_start" {
 			p.activeManualRun = ""
 			var spec struct {
 				StartReason string `json:"start_reason"`
 			}
 			_ = json.Unmarshal(entry.Extra["run_spec"], &spec)
-			if spec.StartReason == "manual-compaction" {
+			if spec.StartReason == "manual-compaction" && !sessions.IsCompactionRunControl(entry) {
 				p.manualRuns[runID] = true
 				p.activeManualRun = runID
 			}
@@ -351,6 +355,15 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 					event.Payload["run_id"] = p.activeManualRun
 					p.manualTerminals[p.activeManualRun] = true
 					control = notification(event.Type, event.Payload)
+				}
+			}
+		}
+		if entry.Kind == "compaction" || entry.Kind == "tool_result_archive" {
+			for _, event := range projections.EventsFromRecord(record) {
+				if event.Type != "compaction:start" {
+					if id, ok := event.Payload["compaction_id"].(string); ok && id != "" {
+						p.manualTerminals[id] = true
+					}
 				}
 			}
 		}
@@ -400,15 +413,28 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		}
 		// Economic maintenance has a durable identity even before a summary
 		// exists. Replay its standard lifecycle to status-only consumers too.
-		if record["economical_compaction"] == true && (entry.Kind == "run_start" || entry.Kind == "run_end") {
+		maintenanceControl := sessions.IsCompactionRunControl(entry) && !legacyManualEnd
+		if maintenanceControl && entry.Kind == "run_end" && p.manualTerminals[runID] {
+			maintenanceControl = false
+		}
+		if maintenanceControl || sessions.IsCompactionAnnotation(entry) {
 			for _, event := range projections.EventsFromRecord(record) {
 				events = append(events, map[string]any{"type": event.Type, "payload": event.Payload})
+			}
+		}
+		if r.StatusOnly && selectedMaintenance[entry.LogSeq] && entry.ID != "" &&
+			(entry.Kind == "compaction" || entry.Kind == "tool_result_archive") {
+			for _, event := range projections.EventsFromRecord(record) {
+				events = append(events, map[string]any{"type": event.Type, "payload": map[string]any{
+					"compaction_id": event.Payload["compaction_id"], "trigger": event.Payload["trigger"],
+					"reason": event.Payload["reason"], "durable": true,
+				}})
 			}
 		}
 		id, _ := record["id"].(string)
 		visible := !initial || visibleIDs[id]
 		if !r.StatusOnly {
-			if visible {
+			if visible && !sessions.IsCompactionAnnotation(entry) && !sessions.IsCompactionRunControl(entry) {
 				for _, event := range projections.EventsFromRecord(record) {
 					switch event.Type {
 					case "loop:tool_bridge":

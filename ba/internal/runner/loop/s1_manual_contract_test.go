@@ -90,11 +90,11 @@ func TestS1ManualCompactionHasOneSanitizedTerminalNotification(t *testing.T) {
 					if event["type"] == "chat:start" || event["type"] == "chat:end" {
 						t.Fatal("maintenance emitted business chat lifecycle")
 					}
-					if event["type"] != "log:notification" {
-						continue
+					inner := event
+					if event["type"] == "log:notification" {
+						outer := event["payload"].(map[string]any)
+						inner = outer["event"].(map[string]any)
 					}
-					outer := event["payload"].(map[string]any)
-					inner := outer["event"].(map[string]any)
 					if inner["type"] == want {
 						events++
 					}

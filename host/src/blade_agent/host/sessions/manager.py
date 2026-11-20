@@ -1035,6 +1035,7 @@ class SessionManager:
         sandbox_version: str | None = None,
         chat_group_id: str | None = None,
         scheduled_task: dict[str, Any] | None = None,
+        enabled_plugin_ids: tuple[str, ...] = (),
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
         self.user_workspace(session_id).mkdir(parents=True, exist_ok=True)
         self.blade_meta_dir(session_id).mkdir(parents=True, exist_ok=True)
@@ -1065,6 +1066,7 @@ class SessionManager:
             sandbox_version=sandbox_version,
             chat_group_id=chat_group_id,
             scheduled_task=scheduled_task,
+            enabled_plugin_ids=enabled_plugin_ids,
         )
         self.heal_session_layout(session_id)
         if materialize_workspace:

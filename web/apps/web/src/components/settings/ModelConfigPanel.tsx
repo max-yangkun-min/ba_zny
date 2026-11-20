@@ -82,8 +82,6 @@ export function ModelConfigPanel({
     queryKey,
     queryFn: configApi.get,
     enabled: active,
-    refetchInterval: active ? 3_000 : false,
-    refetchIntervalInBackground: false,
   })
 
   const runtimeProviders = useMemo(() => {

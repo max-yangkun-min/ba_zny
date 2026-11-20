@@ -48,6 +48,7 @@ from .errors import (
     normalize_provider_error,
 )
 from .messages import merge_reasoning_detail_fragments, prepare_messages_for_request
+from .personal_transport import async_transport, endpoint
 from .repair import Repair
 from .model_capabilities import (
     fetch_model_capabilities,
@@ -852,11 +853,36 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         finish_reason: str | None = None
 
         request_hooks = [_capture_provider_http_request]
-        if profile.model_auth_mode == "none":
-            request_hooks.insert(0, _strip_provider_auth_header)
+        personal = profile.model_auth_mode == "personal_key"
+        explicit_auth = (
+            next(
+                (value for key, value in profile.extra_headers.items() if key.lower() == "authorization"),
+                None,
+            )
+            if personal
+            else None
+        )
+        if profile.model_auth_mode == "none" or (personal and not profile.api_key):
+            if explicit_auth is not None:
+                async def _apply_explicit_auth(request: httpx.Request) -> None:
+                    request.headers["Authorization"] = explicit_auth
+
+                request_hooks.insert(0, _apply_explicit_auth)
+            else:
+                request_hooks.insert(0, _strip_provider_auth_header)
+        if personal:
+            target = endpoint(profile.api_base, "/chat/completions")
+
+            async def set_personal_endpoint(request: httpx.Request) -> None:
+                request.url = target
+
+            request_hooks.insert(0, set_personal_endpoint)
+        verify = get_ssl_verify() and profile.verify_ssl
+        transport = async_transport(profile.api_base, profile.proxy_url, verify) if personal else None
         async with httpx.AsyncClient(
-            trust_env=profile.model_auth_mode != "internal_proxy",
-            verify=get_ssl_verify(),
+            trust_env=not personal and profile.model_auth_mode != "internal_proxy",
+            verify=verify,
+            transport=transport,
             timeout=httpx.Timeout(profile.request_timeout_seconds, connect=10),
             event_hooks={
                 "request": request_hooks,

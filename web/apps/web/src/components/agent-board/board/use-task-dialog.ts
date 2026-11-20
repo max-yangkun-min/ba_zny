@@ -117,11 +117,14 @@ export function useTaskDialog({
     queryKey: queryKeys.agentBoard.boardTaskReport(projectId, activeTaskSessionId),
     queryFn: async () => {
       if (!activeTaskSessionId) return ""
-      const turns = await sessionsApi.getSessionTurns(activeTaskSessionId)
-      const lastAssistantTurn = [...turns]
-        .reverse()
-        .find((turn) => turn.role === "assistant" && turn.status === "completed")
-      return lastAssistantTurn ? extractTurnText(lastAssistantTurn.blocks) : ""
+      let before: string | undefined
+      do {
+        const page = await sessionsApi.getSessionTurnsPage(activeTaskSessionId, { before })
+        const turn = [...page.turns].reverse().find((item) => item.role === "assistant" && item.status === "completed")
+        if (turn) return extractTurnText(turn.blocks)
+        before = page.nextBefore ?? undefined
+      } while (before !== undefined)
+      return ""
     },
     enabled: !!projectId && !!activeTaskSessionId,
   })

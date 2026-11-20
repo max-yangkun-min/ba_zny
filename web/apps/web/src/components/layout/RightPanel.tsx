@@ -139,16 +139,34 @@ export function RightPanel({
     : extraTabs?.some((item) => item.id === "board")
       ? "board"
       : null
-  const { data: appDevBoardProject } = useQuery({
+  const { data: appDevBoardProject, refetch: refetchBoardProject } = useQuery({
     queryKey: appDevBoardProjectQueryKey(activeSessionId ?? ""),
     queryFn: () => fetchAppDevBoardProject(activeSessionId!),
     enabled: Boolean(activeSessionId && appDevBoardTabId),
     staleTime: 60_000,
-    // 还没有看板时要接着探：智能体是在对话进行中用 kanban lazy 工具 建的第一张卡，
-    // 那一刻前端还没订阅这块看板，没有任何东西会让这个 key 失效；全局 query
-    // client 又关了 focus refetch，光靠 staleTime 不会再发请求，页签就一直不出现。
-    refetchInterval: (query) => (query.state.data ? false : 15_000),
   })
+  const latestBoardWrite = useSessionState(activeSessionId, (state) => {
+    for (const turn of state.turns.slice().reverse()) {
+      const call = turn.tool_calls.find(
+        (item) =>
+          item.status === "done" &&
+          /(?:platform:)?kanban\/(create|update)|elite-design\s+create/.test(item.arguments ?? ""),
+      )
+      if (call) return call.id
+    }
+    return null
+  })
+  const wasStreamingRef = useRef(false)
+  useEffect(() => {
+    if (activeSessionId && appDevBoardTabId && latestBoardWrite) void refetchBoardProject()
+  }, [activeSessionId, appDevBoardTabId, latestBoardWrite, refetchBoardProject])
+  useEffect(() => {
+    const ended = wasStreamingRef.current && !isStreaming
+    wasStreamingRef.current = isStreaming
+    if (ended && activeSessionId && appDevBoardTabId && !appDevBoardProject) {
+      void refetchBoardProject()
+    }
+  }, [activeSessionId, appDevBoardProject, appDevBoardTabId, isStreaming, refetchBoardProject])
 
   const hasBrowserMirror = useBrowserMirrorAvailable(activeSessionId)
   // 本会话启用了手机时右侧才有「手机」页签；手机掉线时页签留着，点进去能看到原因。
@@ -250,9 +268,9 @@ export function RightPanel({
     />
   )
 
-  if (!profile) return profileError
-    ? <EmptyState icon={PanelRightOpen} title="界面设置暂时无法加载" description="请稍后重试，也可以在设置中恢复原版。" />
-    : <PanelLoading label="加载界面设置..." />
+  if (!profile && profileError && !isPlainChat) {
+    return <EmptyState icon={PanelRightOpen} title="界面设置暂时无法加载" description="请稍后重试，也可以在设置中恢复原版。" />
+  }
   if (tabs.length === 0 && !isPlainChat) return <div className="h-full" />
 
   if (isPlainChat && activeSessionId) {

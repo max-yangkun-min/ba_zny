@@ -63,34 +63,6 @@ def _lease_keys(session_id: str) -> tuple[str, str]:
     return f"sess:{{{session_id}}}:lease", "runner:{"
 
 
-def recorded_terminal(database: Any, session_id: str, run_id: str) -> str | None:
-    """The recorded end status for a run, or None while it has not ended.
-
-    A deployment older than the table, or a database without it, reports None:
-    absence of the row must never be read as "it ended".
-    """
-    if not session_id or not run_id:
-        return None
-    import sqlalchemy as sa
-
-    try:
-        with database.connect() as conn:
-            row = conn.execute(sa.text(
-                "SELECT status FROM session_run_terminals "
-                "WHERE session_id=:sid AND run_id=:rid"
-            ), {"sid": session_id, "rid": run_id}).first()
-    except Exception:
-        logger.debug(
-            "run terminal lookup unavailable: session=%s run=%s", session_id, run_id,
-            exc_info=True,
-        )
-        return None
-    if row is None:
-        return None
-    status = str(row.status or "").strip()
-    return status or None
-
-
 # The connection pool only bounds how long acquiring a connection may take; a
 # command against a black-holed Redis can hang indefinitely. The dispatcher
 # checks pending settlements one after another, so a single hung read would stop

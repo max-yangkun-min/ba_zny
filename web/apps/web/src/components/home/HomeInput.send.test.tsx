@@ -29,48 +29,31 @@ const modelState = vi.hoisted(() => ({
   loading: false,
   available: true,
   availabilityMessage: "",
+  preferredModel: null as string | null,
 }))
 
-vi.mock("@/agent", async () => {
-  const actual = await vi.importActual<Record<string, unknown>>("@/agent")
-  return {
-    ...actual,
-    useRuntimeFeaturesStore: <T,>(selector: (state: { asrEnabled: boolean }) => T) =>
-      selector({ asrEnabled: false }),
-    useGlobalSkillStats: () => ({
-      data: { installed_skill_count: 0, remote_configured: false, remote_connected: false },
-      loading: false,
-      error: null,
-    }),
-    useKnowledgeBases: () => ({ data: [], loading: false, error: null }),
-    fetchKnowledgeBases: vi.fn(async () => []),
-    getUserHomeSuggestionItems: vi.fn(async () => []),
-    getSlashSuggestions: vi.fn(async () => []),
-    useModelConfig: () => ({ isLoading: modelState.loading }),
-    usePreferredModel: () => ({ preferredModel: null, setPreferredModel: vi.fn() }),
-    useReasoningLevelPreference: () => ({
-      reasoningLevelPreference: null,
-      setReasoningLevelPreference: vi.fn(),
-    }),
-    useResolvedModel: () => ({
-      resolvedModel: "test-model",
-      isLoading: modelState.loading,
-      hasAvailableModel: modelState.available,
-      thinkingAvailable: false,
-      reasoningLevels: [],
-      defaultReasoningLevel: "",
-      modelAvailabilityMessage: modelState.availabilityMessage,
-    }),
-  }
-})
+vi.mock("../../agent/hooks/use-model-preferences", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../agent/hooks/use-model-preferences")>(),
+  useModelConfig: () => ({
+    models: modelState.available ? [{ id: "test-model", name: "测试模型" }] : [],
+    defaultModel: "test-model",
+    isLoading: modelState.loading,
+    unavailableProviderIds: modelState.available ? [] : ["default"],
+  }),
+  useInputModelPreferences: () => ({
+    preferredModel: modelState.preferredModel, setPreferredModel: vi.fn(), reasoningLevels: {}, setReasoningLevel: vi.fn(),
+  }),
+}))
 
+const route = vi.hoisted(() => ({ search: "", navigate: vi.fn() }))
 vi.mock("wouter", () => ({
-  useLocation: () => ["/", vi.fn()],
-  useSearch: () => "",
+  useLocation: () => ["/chat", route.navigate],
+  useSearch: () => route.search,
 }))
 
 import { bootstrapBladeClient } from "../../agent/bootstrap"
 import { BladeClientProvider } from "../../agent/provider"
+import { useAuthStore } from "../../agent/stores/auth-store"
 import { HomeInput } from "./HomeInput"
 
 const testClient = bootstrapBladeClient({ baseUrl: "http://localhost" })
@@ -90,6 +73,8 @@ beforeEach(() => {
   })
   window.sessionStorage.clear()
   modelState.loading = false
+  modelState.preferredModel = null
+  route.search = ""
   modelState.available = true
   modelState.availabilityMessage = ""
   vi.spyOn(testClient.chatGroups, "list").mockResolvedValue([{ id: "g1", name: "季度计划", instructions: "", created_at: "", updated_at: "", session_count: 0, member_count: 1, role: "viewer", initiator: "ui", workspace_path: "" }])
@@ -111,8 +96,11 @@ function ControlledInput({ onSend, ...props }: { onSend: OnSend } & Partial<Omit
   return <HomeInput onSend={onSend} value={value} onValueChange={setValue} {...props} />
 }
 
-async function renderInput(onSend: OnSend, props: Partial<Omit<ComponentProps<typeof HomeInput>, "onSend">> = {}) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+async function renderInput(
+  onSend: OnSend,
+  props: Partial<Omit<ComponentProps<typeof HomeInput>, "onSend">> = {},
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   await act(async () => {
     root.render(
       <BladeClientProvider>
@@ -146,6 +134,21 @@ async function selectTopic() {
 }
 
 describe("HomeInput 回车发送", () => {
+  it("旧偏好不可用时使用平台默认模型发送", async () => {
+    modelState.preferredModel = "removed-model"
+    const onSend = vi.fn<OnSend>(async () => undefined)
+    await pressEnter(await renderInput(onSend))
+    expect(onSend.mock.calls[0]?.[4]).toBe("test-model")
+  })
+
+  it("从链接预填知识库和技能引用并移除已消费参数", async () => {
+    route.search = "library=42&library_name=参考资料&skill=demo&skill_name=示例技能&installed=0&keep=1"
+    const editor = await renderInput(vi.fn<OnSend>(async () => undefined))
+    expect(editor.textContent).toContain("参考资料")
+    expect(editor.textContent).toContain("示例技能")
+    expect(route.navigate).toHaveBeenCalledWith("/chat?keep=1", { replace: true })
+  })
+
   it("模型配置加载中按回车：不发送、提示稍后再发，草稿保留", async () => {
     modelState.loading = true
     const info = vi.spyOn(toast, "info").mockImplementation(() => "")
@@ -213,9 +216,11 @@ it("工作空间页插入资产时保留草稿和原药丸，固定工作空间�
 
 it("home @ queries the shared fixed sources and retains mixed candidate identities", async () => {
   vi.spyOn(testClient.plugins, "catalog").mockResolvedValue({ plugins: [] })
-  vi.spyOn(testClient, "json").mockResolvedValue({ items: [], errors: [] })
-  const { getUserHomeSuggestionItems } = await import("@/agent")
-  vi.mocked(getUserHomeSuggestionItems).mockResolvedValueOnce([{ name: "同名", path: "/root/report.md", is_dir: false, created_at: 0 }])
+  const request = vi.spyOn(testClient, "json").mockImplementation(async (_method, path) =>
+    path.startsWith("/api/agent-board/ls/")
+      ? [{ name: "report.md", path: "/root/report.md", is_dir: false }]
+      : { items: [], errors: [] },
+  )
   vi.spyOn(testClient.chatGroups, "listAssets").mockResolvedValue({ items: [{ path: "report.md", is_dir: false }] } as Awaited<ReturnType<typeof testClient.chatGroups.listAssets>>)
   const element = await renderInput(vi.fn<OnSend>(async () => undefined))
   await selectTopic()
@@ -224,17 +229,43 @@ it("home @ queries the shared fixed sources and retains mixed candidate identiti
   const items = await suggestion.items({ query: "report" })
   expect(items).toEqual([
     { kind: "topicAsset", topic_id: "g1", path: "report.md", name: "report.md" },
-    { name: "同名", path: "/root/report.md", is_dir: false, created_at: 0 },
+    { name: "report.md", path: "/root/report.md", is_dir: false, created_at: 0 },
   ])
-  expect(getUserHomeSuggestionItems).toHaveBeenLastCalledWith(testClient, "report")
+  expect(request).toHaveBeenCalledWith("GET", expect.stringContaining("/api/agent-board/ls/"))
 })
 
 it("模型不可用提示条右侧直接提供「选择模型」按钮", async () => {
   modelState.available = false
   modelState.availabilityMessage = "模型服务暂时不可用，请稍后重试或重新选择模型"
-  await renderInput(vi.fn<OnSend>(async () => undefined))
+  const onSend = vi.fn<OnSend>(async () => undefined)
+  const editor = await renderInput(onSend)
   expect(container.textContent).toContain("模型服务暂时不可用，请稍后重试或重新选择模型")
   const pickerButton = container.querySelector<HTMLButtonElement>('button[aria-label="选择模型"]')
   expect(pickerButton).not.toBeNull()
   expect(pickerButton?.textContent).toContain("选择模型")
+  await pressEnter(editor)
+  expect(onSend).not.toHaveBeenCalled()
+})
+
+it("默认启用的插件需要配置时打开弹窗并保留首条消息", async () => {
+  const catalog = {
+    plugins: [{ name: "remote-demo", display_name: "示例插件", icon: null, installed: true, default_enabled: true }],
+  }
+  const queryClient = new QueryClient()
+  queryClient.setQueryData(["home-plugin-catalog", useAuthStore.getState().authEpoch], catalog)
+  vi.spyOn(testClient.plugins, "ensureCatalog").mockResolvedValue(catalog)
+  const config = {
+    state: "required" as const, reason: null, schema: null, values: {}, write_only: [], revision: null, errors: [],
+  }
+  const prepare = vi.spyOn(testClient.sessions, "prepareSessionPluginConfig").mockResolvedValue({ plugin: "remote-demo", config })
+  vi.spyOn(testClient.sessions, "getSessionPluginConfig").mockResolvedValue({ plugin: "remote-demo", config })
+  const onSend = vi.fn<OnSend>(async () => undefined)
+  const editor = await renderInput(onSend, {}, queryClient)
+
+  await pressEnter(editor)
+
+  expect(prepare).toHaveBeenCalledWith("_account", "remote-demo")
+  expect(container.querySelector('dialog[open][aria-label="示例插件 配置"]')).not.toBeNull()
+  expect(onSend).not.toHaveBeenCalled()
+  expect(editor.textContent).toBe("帮我整理本周的报销单")
 })

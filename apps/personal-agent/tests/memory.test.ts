@@ -22,7 +22,7 @@ function setup() {
   const engine = new Engine(store, config); offlineActionOrigins(engine); engine.wake = () => {};
   function input(text: string, kind: 'user' | 'result' = 'user') {
     const messageId = store.insertMessage('alice', 'user', text, []);
-    const commandId = store.command('alice', main.id, kind, { content: text, messageId });
+    const commandId = store.command('alice', main.id, kind, { content: text, messageId, ownerInput: kind === 'user' });
     const requestId = `request-${commandId}`, executionId = `run-${commandId}`;
     store.ledger.prepare(commandId, requestId);
     store.ledger.bind(main.id, executionId, requestId);
@@ -48,10 +48,32 @@ test('持久记忆隔离、码点容量、冲突与事务失败保留旧正文�
     s.store.db.exec("CREATE TRIGGER memory_failure BEFORE UPDATE ON user_memory BEGIN SELECT RAISE(ABORT,'injected'); END");
     assert.throws(() => s.store.memory.replace('alice', s.main.id, b.commandId, 2, ''));
     assert.equal(s.store.memory.read('alice').body, '喜欢咖啡；喜欢猫');
-    assert.equal(JSON.parse(s.store.memory.read('alice').sources)[1].text, '现在更喜欢咖啡');
+    assert.deepEqual(JSON.parse(s.store.memory.read('alice').sources), []);
     assert.equal(s.store.memory.context('alice').update_format, 'diff');
     assert.ok(s.store.memory.context('bob').content.length > 0);
   } finally { s.close(); }
+});
+
+test('BA 网页续聊仅允许本人执行更新记忆', async () => {
+  const fixture = setup();
+  try {
+    const conversation = fixture.store.conversation(fixture.main.id)!;
+    const tool = conversationTools(fixture.engine, conversation).find(candidate => candidate.name === 'memory_replace')!;
+    for (const kind of ['owner', 'external'] as const) {
+      const requestId = `ba-web-${kind}`;
+      const executionId = `execution-${kind}`;
+      fixture.store.ledger.adopt(conversation, { requestId, executionId, content: '请更新偏好' });
+      fixture.engine.blade.executionOrigins = async () => [{ id: executionId, kind }];
+      await tool.handler(
+        { requestId: `memory-${kind}`, revision: kind === 'owner' ? 0 : 1, body: kind },
+        { requestId, executionId, sessionId: 'ba-main', signal: new AbortController().signal },
+      );
+      assert.equal(fixture.store.memory.read('alice').body, 'owner');
+      assert.equal(fixture.store.memory.read('alice').revision, 1);
+    }
+  } finally {
+    fixture.close();
+  }
 });
 
 test('main 工具绑定当前输入、幂等、失败静默且历史/实时投影不泄露维护', async () => {

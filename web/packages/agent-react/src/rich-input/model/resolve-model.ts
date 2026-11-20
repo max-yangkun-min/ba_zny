@@ -52,12 +52,14 @@ export function resolveModelChoice({
   defaultModel,
   models,
   isLoading,
+  fallbackFromUnavailablePreference = false,
 }: {
   activeSessionModel?: string | null
   preferredModel?: string | null
   defaultModel: string
   models: readonly { id: string }[]
   isLoading: boolean
+  fallbackFromUnavailablePreference?: boolean
   unavailableProviderIds?: readonly string[]
   /**
    * @deprecated 不参与可选性判定，也不该被当成「服务不可用」的依据。
@@ -86,7 +88,7 @@ export function resolveModelChoice({
   if (inList(preferredModel)) {
     return { resolvedModel: preferredModel, hasAvailableModel: true, isLoading }
   }
-  if (preferredModel) {
+  if (preferredModel && !fallbackFromUnavailablePreference) {
     return { resolvedModel: preferredModel, hasAvailableModel: false, isLoading }
   }
   if (inList(defaultModel)) {
@@ -99,7 +101,7 @@ export function resolveModelChoice({
   return { resolvedModel: "", hasAvailableModel: false, isLoading }
 }
 
-export function useResolvedModel(activeSessionModel?: string | null): {
+export function useResolvedModel(activeSessionModel?: string | null, fallbackFromUnavailablePreference = false): {
   resolvedModel: string
   hasAvailableModel: boolean
   thinkingAvailable: boolean
@@ -119,10 +121,11 @@ export function useResolvedModel(activeSessionModel?: string | null): {
       defaultModel,
       models,
       isLoading,
+      fallbackFromUnavailablePreference,
       unavailableProviderIds,
       unavailableModelIds,
     })
-  }, [activeSessionModel, preferredModel, defaultModel, models, isLoading, unavailableProviderIds, unavailableModelIds])
+  }, [activeSessionModel, preferredModel, defaultModel, models, isLoading, fallbackFromUnavailablePreference, unavailableProviderIds, unavailableModelIds])
 
   const selectedThinkingAvailable =
     models.find((model) => model.id === resolved.resolvedModel)?.thinkingAvailable ??

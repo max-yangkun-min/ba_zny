@@ -11,18 +11,33 @@ export class Memory {
     return this.store.get<{ body: string; revision: number; source_order: number; sources: string; updated_at: string }>('SELECT * FROM user_memory WHERE owner=?', owner)
       ?? { body: '', revision: 0, source_order: 0, sources: '[]', updated_at: '' };
   }
-  replace(owner: string, conversationId: string, commandId: string, revision: number, body: string) {
+  replace(owner: string, conversationId: string, commandId: string, revision: number, body: string, ownerVerified = false) {
     const inputCommandId = this.store.ledger.inputCommand(owner, conversationId, commandId)?.id ?? commandId;
     const commit = () => {
-      const source = this.store.get<{ source_order: number; payload: string }>(`SELECT m.sequence AS source_order,c.payload FROM commands c JOIN conversations v ON v.id=c.conversation_id JOIN activity_runs r ON r.command_id=c.id JOIN messages m ON m.id=json_extract(c.payload,'$.messageId') AND m.owner=c.owner AND m.role='user' AND m.content=json_extract(c.payload,'$.content')
-        WHERE c.id=? AND c.owner=? AND v.owner=? AND v.id=? AND v.role='main' AND c.kind IN ('user','answer') AND r.execution_id IS NOT NULL`, inputCommandId, owner, owner, conversationId);
-      if (!source) throw new Error('Memory source must be the bound user input');
+      const source = this.store.get<{ source_order: number; payload: string; kind: string }>(`
+        SELECT c.rowid AS source_order,c.payload,c.kind
+        FROM commands c JOIN conversations v ON v.id=c.conversation_id
+        JOIN activity_runs r ON r.command_id=c.id
+        WHERE c.id=? AND c.owner=? AND v.owner=? AND v.id=?
+          AND v.role='main' AND r.execution_id IS NOT NULL`, inputCommandId, owner, owner, conversationId);
+      const observed = source && JSON.parse(source.payload).baObserved === true;
+      if (!source || (!observed && source.kind !== 'user' && source.kind !== 'answer')) {
+        throw new Error('Memory source must be the bound user input');
+      }
+      const roots = this.store.origins.activeSnapshots(owner, inputCommandId);
+      const verifiedObserved = observed && ownerVerified;
+      const hasExternalRoot = roots.some(root => root.kind !== 'owner' && !(verifiedObserved && root.id === inputCommandId));
+      if (hasExternalRoot || (!roots.length && !verifiedObserved)) {
+        throw new Error('Memory requires an owner input');
+      }
       const current = this.read(owner);
-      if (current.revision !== revision || source.source_order < current.source_order) throw new Error('Memory changed; do not retry this input');
+      const lastSource = JSON.parse(current.sources).at(-1)?.commandId as string | undefined;
+      const previousOrder = lastSource
+        ? this.store.get<{ sequence: number }>('SELECT rowid AS sequence FROM commands WHERE id=? AND owner=?', lastSource, owner)?.sequence ?? 0
+        : current.source_order;
+      if (current.revision !== revision || source.source_order < previousOrder) throw new Error('Memory changed; do not retry this input');
       if ([...body].length > MEMORY_CHAR_LIMIT || body.includes('\0')) throw new Error('Memory exceeds capacity or contains invalid text');
-      const payload = JSON.parse(source.payload);
-      const sources = [...JSON.parse(current.sources), { commandId: inputCommandId, text: payload.content, revision: revision + 1 }];
-      this.store.run('INSERT INTO user_memory VALUES(?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET body=excluded.body,revision=excluded.revision,source_order=excluded.source_order,sources=excluded.sources,updated_at=excluded.updated_at', owner, body, revision + 1, source.source_order, JSON.stringify(sources), new Date().toISOString());
+      this.store.run('INSERT INTO user_memory VALUES(?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET body=excluded.body,revision=excluded.revision,source_order=excluded.source_order,sources=excluded.sources,updated_at=excluded.updated_at', owner, body, revision + 1, source.source_order, '[]', new Date().toISOString());
       return { revision: revision + 1 };
     };
     return this.store.inTransaction ? commit() : this.store.transaction(commit);

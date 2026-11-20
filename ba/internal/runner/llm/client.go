@@ -75,6 +75,7 @@ type Request struct {
 	VisionOverrideEpoch string
 	ModelAuthMode       string
 	URL                 string
+	ProxyURL            string
 	APIKey              string
 	Model               string
 	Messages            []any
@@ -439,7 +440,13 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		},
 		GotFirstResponseByte: progress,
 	})
-	request, err := http.NewRequestWithContext(streamCtx, http.MethodPost, strings.TrimRight(req.URL, "/")+"/chat/completions", bytes.NewReader(body))
+	endpoint, err := url.Parse(req.URL)
+	if err != nil {
+		return Message{}, err
+	}
+	endpoint.RawPath = strings.TrimRight(endpoint.EscapedPath(), "/") + "/chat/completions"
+	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/chat/completions"
+	request, err := http.NewRequestWithContext(streamCtx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
 	if err != nil {
 		return Message{}, err
 	}
@@ -465,14 +472,27 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		for name, value := range providerHeaders(ctx, req.Headers) {
 			request.Header.Set(name, value)
 		}
+	} else {
+		for name, value := range req.Headers {
+			lower := strings.ToLower(name)
+			if lower != "x-user-id" && lower != "proxy-authorization" && !strings.HasPrefix(lower, "x-eval-") {
+				request.Header.Set(name, value)
+			}
+		}
 	}
 	captured.url, captured.id = request.URL.String(), request.Header.Get("x-client-request-id")
-	client := personalModelHTTP
-	if req.ModelAuthMode != PersonalModelAuthMode {
-		client, err = c.httpClient(req.VerifyTLS)
-		if err != nil {
-			return Message{}, err
+	var client *http.Client
+	if req.ModelAuthMode == PersonalModelAuthMode {
+		var release func()
+		client, release, err = personalClient(req.ProxyURL, req.VerifyTLS == nil || *req.VerifyTLS)
+		if err == nil {
+			defer release()
 		}
+	} else {
+		client, err = c.httpClient(req.VerifyTLS)
+	}
+	if err != nil {
+		return Message{}, err
 	}
 	recordDelivery(ctx)
 	response, err := client.Do(request)

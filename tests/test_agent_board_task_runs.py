@@ -1573,7 +1573,7 @@ async def test_recovered_cleanup_spares_a_session_that_moved_on(tmp_path, monkey
     The recovery path only knew the session id, so after a crash it could stop
     the background work of — and delete the worktree containing — a turn the user
     started *after* the crashed run. With the runner run id recorded it can tell
-    that apart, and the cleanup is recorded as blocked rather than retried.
+    that apart, and the cleanup is recorded as done.
     """
 
     owned = _crashed_settled_board(tmp_path, monkeypatch)
@@ -1600,9 +1600,8 @@ async def test_recovered_cleanup_spares_a_session_that_moved_on(tmp_path, monkey
     owned.engine.stop_all_background_tasks.assert_not_awaited()
     assert owned.root.exists()
     finished = owned.store.get_task_run(owned.run.id)
-    # Blocked, not pending: retrying on every startup would eventually delete it.
-    assert finished.cleanup_state == AgentBoardRunCleanupState.BLOCKED
-    assert finished.cleaned_at is None
+    assert finished.cleanup_state == AgentBoardRunCleanupState.DONE
+    assert finished.cleaned_at is not None
 
 
 @pytest.mark.asyncio
@@ -1724,7 +1723,7 @@ async def test_a_failed_cleanup_is_handed_back_for_retry(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_live_cleanup_is_claimed_before_it_runs(tmp_path, monkeypatch):
-    """The live path must claim too, or its BLOCKED lands on nothing.
+    """The live path must claim before recording skipped cleanup.
 
     Without a claim the row is still `pending` when the fence trips, so the
     release matches no row: the run stays eligible for every later scan and only
@@ -1750,7 +1749,7 @@ async def test_live_cleanup_is_claimed_before_it_runs(tmp_path, monkeypatch):
         ))
     await task_run_routes.board_run_after_settle(owned.run.id, ticket=owned.ticket)()
     finished = owned.store.get_task_run(owned.run.id)
-    assert finished.cleanup_state == AgentBoardRunCleanupState.BLOCKED
+    assert finished.cleanup_state == AgentBoardRunCleanupState.DONE
     assert owned.engine.stop_all_background_tasks.assert_not_awaited() is None
     assert owned.root.exists()
 
@@ -1777,13 +1776,13 @@ async def test_a_failed_live_cleanup_hands_the_claim_back(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_a_superseded_generation_is_blocked_not_retried(tmp_path, monkeypatch):
+async def test_a_superseded_generation_is_done(tmp_path, monkeypatch):
     """A run that is no longer the active generation can never clean up.
 
     Leaving it pending means every future startup reclaims it and refuses again;
     leaving the claim RUNNING means the scan keeps reclaiming it until a lease
     expires over and over. Either way a teardown that can never happen is retried
-    forever, so it is recorded as blocked instead.
+    forever, so it is recorded as done.
     """
     owned = _crashed_settled_board(tmp_path, monkeypatch)
     assert owned.store.create_task_run(
@@ -1791,7 +1790,7 @@ async def test_a_superseded_generation_is_blocked_not_retried(tmp_path, monkeypa
     )
     await task_run_routes.board_run_after_settle(owned.run.id, ticket=owned.ticket)()
     run = owned.store.get_task_run(owned.run.id)
-    assert run.cleanup_state == AgentBoardRunCleanupState.BLOCKED
+    assert run.cleanup_state == AgentBoardRunCleanupState.DONE
     assert run.cleanup_lease_until is None
     # And the scan does not pick it up again.
     assert await task_run_routes._cleanup_settled_task_runs() == 0
@@ -1865,25 +1864,22 @@ async def test_cleanup_waits_for_a_newer_turn_that_has_not_ended(tmp_path, monke
     assert await task_run_routes._cleanup_settled_task_runs() == 0
     owned.engine.stop_all_background_tasks.assert_not_awaited()
     assert owned.root.exists()
-    assert owned.store.get_task_run(owned.run.id).cleanup_state == AgentBoardRunCleanupState.BLOCKED
+    assert owned.store.get_task_run(owned.run.id).cleanup_state == AgentBoardRunCleanupState.PENDING
 
 
 @pytest.mark.asyncio
-async def test_origin_notification_is_sent_at_most_once(tmp_path, monkeypatch):
-    """Replaying the side effects must not start a second turn for the user.
-
-    `notify_origin_session` has no idempotency of its own: it appends a message
-    or starts a run in the origin session. The durable marker is what makes a
-    replay after a crash safe.
-    """
+async def test_origin_notification_records_delivery_once(tmp_path, monkeypatch):
     owned = _crashed_settled_board(tmp_path, monkeypatch)
     task_run_routes.notify_origin_session.reset_mock()
     await task_run_routes._cleanup_settled_task_runs()
     assert task_run_routes.notify_origin_session.await_count == 1
-    # Drive the effects again directly: this is what a replay after a crash looks
-    # like, and the marker is the only thing that stops the second turn.
     await task_run_routes._publish_settled_run_effects(owned.store.get_task_run(owned.run.id))
-    assert task_run_routes.notify_origin_session.await_count == 1
+    task_run_routes.notify_origin_session.assert_awaited_once()
+    assert task_run_routes.notify_origin_session.await_args.kwargs["request_id"] == f"board-notify:{owned.run.id}"
+    assert owned.store.task_event_exists(
+        task_id=owned.run.task_id, session_id=owned.run.session_id,
+        source_id=f"origin_notified:{owned.run.id}",
+    )
 
 
 @pytest.mark.asyncio
@@ -1897,6 +1893,7 @@ async def test_a_failed_origin_notification_can_be_retried(tmp_path, monkeypatch
         calls += 1
         if calls == 1:
             raise RuntimeError("origin session is busy")
+        return True
 
     monkeypatch.setattr(task_run_routes, "notify_origin_session", flaky)
     assert await task_run_routes._cleanup_settled_task_runs() == 0
@@ -1951,17 +1948,7 @@ async def test_a_crash_before_the_notification_does_not_drop_it(tmp_path, monkey
     )
     task_run_routes.notify_origin_session.reset_mock()
     await task_run_routes._publish_settled_run_effects(store.get_task_run(owned.run.id))
-    # Not sent twice by this attempt, but not silently skipped either: the
-    # stale "started" marker must not be read as delivery, so the row is still
-    # owed the notification and the attempt clears it for the next one.
-    assert not store.task_event_exists(
-        task_id=owned.run.task_id, session_id=owned.run.session_id,
-        source_id=f"origin_notified:{owned.run.id}",
-    )
-    assert not store.task_event_exists(
-        task_id=owned.run.task_id, session_id=owned.run.session_id,
-        source_id=f"origin_notify_started:{owned.run.id}",
-    )
+    assert task_run_routes.notify_origin_session.await_args.kwargs["request_id"] == f"board-notify:{owned.run.id}"
 
 
 @pytest.mark.asyncio
@@ -1969,7 +1956,11 @@ async def test_a_delivered_notification_is_not_repeated(tmp_path, monkeypatch):
     """Once the turn is accepted, a replay must not start a second one."""
     owned = _crashed_settled_board(tmp_path, monkeypatch)
     store = owned.store
-    await task_run_routes._publish_settled_run_effects(store.get_task_run(owned.run.id))
+    store.claim_task_event(
+        project_id=owned.run.project_id, task_id=owned.run.task_id,
+        session_id=owned.run.session_id, source_id=f"origin_notified:{owned.run.id}",
+        kind="origin_notified", description="已通知发起会话",
+    )
     task_run_routes.notify_origin_session.reset_mock()
     await task_run_routes._publish_settled_run_effects(store.get_task_run(owned.run.id))
     task_run_routes.notify_origin_session.assert_not_awaited()

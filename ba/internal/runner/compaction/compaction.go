@@ -65,36 +65,6 @@ func automaticThreshold(spec serverapi.RunSpec, window, inputLimit int, idle boo
 	return max(1, threshold)
 }
 
-type compactionEvent struct {
-	queue                             runner.Redis
-	sessionID, id, trigger, startedAt string
-	started                           time.Time
-	open                              bool
-}
-
-func (e *compactionEvent) startEvent(ctx context.Context, tokensBefore int) {
-	publish(e.queue, ctx, e.sessionID, "compaction:start", map[string]any{
-		"compaction_id": e.id, "tokens_before": tokensBefore, "trigger": e.trigger, "started_at": e.startedAt,
-	})
-	e.open = true
-}
-
-func (e *compactionEvent) finishError(err error, reason string, persisted bool) {
-	if err == nil || persisted || (!e.open && e.trigger != "manual") {
-		return
-	}
-	kind := "compaction:error"
-	if errors.Is(err, context.Canceled) {
-		kind = "compaction:abort"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	publish(e.queue, ctx, e.sessionID, kind, map[string]any{
-		"compaction_id": e.id, "reason": reason, "fallback_applied": false,
-		"trigger": e.trigger, "started_at": e.startedAt, "duration_ms": time.Since(e.started).Milliseconds(),
-	})
-}
-
 // RequestBuilder applies the caller's real message projection (including local
 // images), current system prompt and tools to a candidate durable history.
 type RequestBuilder func([]sessions.Entry) (llm.Request, error)
@@ -102,17 +72,17 @@ type RequestBuilder func([]sessions.Entry) (llm.Request, error)
 // Run returns the new summary branch tip. A skipped automatic compaction is
 // normal. A manual skip is recorded as a failed compaction for live/history
 // parity with the existing manual action.
-func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, spec serverapi.RunSpec, credential serverapi.Credential, model Model, writer Writer, queue runner.Redis, build ...RequestBuilder) (newTip string, runErr error) {
-	return run(ctx, workspace, sessionID, branchTip, trigger, spec, credential, model, writer, queue, false, build...)
+func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, spec serverapi.RunSpec, credential serverapi.Credential, model Model, writer Writer, _ runner.Redis, build ...RequestBuilder) (newTip string, runErr error) {
+	return run(ctx, workspace, sessionID, branchTip, trigger, spec, credential, model, writer, false, build...)
 }
 
 // RunIdle reuses automatic compaction after the owner has finished execution
 // and checked its durable input queue. It never changes in-flight thresholds.
-func RunIdle(ctx context.Context, workspace, sessionID, branchTip string, spec serverapi.RunSpec, credential serverapi.Credential, model Model, writer Writer, queue runner.Redis, build ...RequestBuilder) (string, error) {
-	return run(ctx, workspace, sessionID, branchTip, "auto", spec, credential, model, writer, queue, true, build...)
+func RunIdle(ctx context.Context, workspace, sessionID, branchTip string, spec serverapi.RunSpec, credential serverapi.Credential, model Model, writer Writer, _ runner.Redis, build ...RequestBuilder) (string, error) {
+	return run(ctx, workspace, sessionID, branchTip, "auto", spec, credential, model, writer, true, build...)
 }
 
-func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, spec serverapi.RunSpec, credential serverapi.Credential, model Model, writer Writer, queue runner.Redis, idle bool, build ...RequestBuilder) (newTip string, runErr error) {
+func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, spec serverapi.RunSpec, credential serverapi.Credential, model Model, writer Writer, idle bool, build ...RequestBuilder) (newTip string, runErr error) {
 	identity := llm.CallIdentityFromContext(ctx)
 	identity.CallRole = "compaction"
 	if identity.SessionID == "" {
@@ -120,16 +90,35 @@ func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	}
 	ctx = llm.WithCallIdentity(ctx, identity)
 	id := newID()
-	if idle && spec.StartReason == "manual-compaction" && identity.RunID != "" {
+	admittedCompaction := spec.StartReason == "manual-compaction" && identity.RunID != ""
+	if admittedCompaction {
 		id = identity.RunID
 	}
 	started := time.Now()
 	startedAt := started.UTC().Format(time.RFC3339Nano)
-	events := compactionEvent{queue: queue, sessionID: sessionID, id: id, trigger: trigger, startedAt: startedAt, started: started}
-	failedPersisted := false
+	open := false
+	writeStatus := func(recordCtx context.Context, status string, details map[string]any) error {
+		details["compaction_id"], details["status"] = id, status
+		details["trigger"], details["started_at"] = trigger, startedAt
+		data, _ := json.Marshal(details)
+		runID, _ := json.Marshal(identity.RunID)
+		_, err := writer.Append(recordCtx, sessions.Entry{Kind: "compaction",
+			ParentID: branchTip, LoopName: "root", Timestamp: startedAt,
+			Extra: map[string]json.RawMessage{"data": data, "run_id": runID}})
+		return err
+	}
+	startCompaction := func(tokensBefore int) error {
+		if !admittedCompaction {
+			if err := writeStatus(ctx, "streaming", map[string]any{"tokens_before": tokensBefore}); err != nil {
+				return err
+			}
+		}
+		open = true
+		return nil
+	}
 	failureReason := "摘要生成失败，稍后会自动重试"
 	defer func() {
-		if runErr == nil {
+		if runErr == nil || (!open && trigger != "manual") {
 			return
 		}
 		interrupted := errors.Is(runErr, context.Canceled)
@@ -140,22 +129,17 @@ func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		if interrupted {
 			reason = "user_cancel"
 		}
-		if trigger == "manual" || (idle && spec.StartReason == "manual-compaction" && !errors.Is(runErr, ErrSkipped)) {
-			status := "failed"
-			if interrupted {
-				status = "interrupted"
-			}
-			data, _ := json.Marshal(map[string]any{"compaction_id": id, "status": status,
-				"reason": reason, "fallback_applied": false, "trigger": trigger,
-				"started_at": startedAt, "duration_ms": time.Since(started).Milliseconds()})
-			recordCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			_, appendErr := writer.Append(recordCtx, sessions.Entry{Kind: "compaction", ID: "compact-" + id,
-				ParentID: branchTip, LoopName: "root", Extra: map[string]json.RawMessage{"data": data}})
-			failedPersisted = appendErr == nil
+		status := "failed"
+		if interrupted {
+			status = "interrupted"
 		}
-		events.finishError(runErr, reason, failedPersisted)
-
+		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := writeStatus(recordCtx, status, map[string]any{
+			"reason": reason, "fallback_applied": false, "duration_ms": time.Since(started).Milliseconds(),
+		}); err != nil {
+			runErr = errors.Join(runErr, err)
+		}
 	}()
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -208,7 +192,9 @@ func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		}
 	}()
 	if (len(archive.calls) > 0 || len(archive.supersededContextIDs) > 0) && before > threshold && rewrittenBudget.InputTokens <= threshold {
-		events.startEvent(ctx, before)
+		if err := startCompaction(before); err != nil {
+			return "", err
+		}
 		tip, err := commitInlineArchive(ctx, branchTip, id, trigger, startedAt, started,
 			before, rewrittenBudget.InputTokens, archive, writer, failureStatePath(workspace, sessionID))
 		committedArchive = err == nil
@@ -265,7 +251,9 @@ func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	if startID == "" || endID == "" {
 		return "", ErrSkipped
 	}
-	events.startEvent(ctx, before)
+	if err := startCompaction(before); err != nil {
+		return "", err
+	}
 	if err := archive.saveConversation(conversation[:keep]); err != nil {
 		return "", err
 	}
@@ -308,7 +296,8 @@ func run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	}
 	request := spec.Provider.Request(llm.Request{
 		URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,
-		Headers: headers, ExtraBody: credential.LLMExtraBody})
+		ProxyURL: credential.LLMProxyURL,
+		Headers:  headers, ExtraBody: credential.LLMExtraBody})
 	if outputTokens == 0 {
 		// Provider defaults can be only 8K; reserve output explicitly for a full summary.
 		output := min(128*1024, max(1, window/2))
@@ -487,7 +476,7 @@ func tokensWithUsageBaseline(conversation []item, active []sessions.Entry, estim
 				found = true
 				continue
 			}
-			if found && (later.Kind == "compaction" || later.Kind == "tool_result_archive" || later.Kind == "planning_summary") {
+			if found && ((later.Kind == "compaction" && len(later.Message) > 0) || later.Kind == "tool_result_archive" || later.Kind == "planning_summary") {
 				return estimate
 			}
 		}
@@ -662,14 +651,6 @@ func planningActive(entries []sessions.Entry) bool {
 		}
 	}
 	return depth > 0
-}
-
-func publish(queue runner.Redis, ctx context.Context, sessionID, kind string, value any) {
-	if queue.Client == nil {
-		return
-	}
-	payload, _ := json.Marshal(value)
-	_ = queue.Publish(ctx, runner.Event{SessionID: sessionID, Kind: kind, Payload: payload})
 }
 
 func asString(value any) string { text, _ := value.(string); return text }

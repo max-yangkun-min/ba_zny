@@ -1083,13 +1083,17 @@ class SessionMessageQueueService:
             )
         await self._broadcast(snapshot)
 
-    async def append_notification(self, session_id: str, message: str) -> None:
+    async def append_notification(
+        self, session_id: str, message: str, *, request_id: str | None = None,
+    ) -> None:
         """A notification has a durable owner before checking the current run."""
-        request_id = "notification:" + uuid.uuid4().hex
+        request_id = request_id or "notification:" + uuid.uuid4().hex
         snapshot = await run_sync_cancellation_safe(
             self._store.enqueue, session_id, message, client_request_id=request_id,
         )
-        item = next(item for item in snapshot.items if item.client_request_id == request_id)
+        item = next((item for item in snapshot.items if item.client_request_id == request_id), None)
+        if item is None:
+            return
         await self._broadcast(snapshot)
         try:
             await self.deliver(session_id, item.id, expected_version=item.version)

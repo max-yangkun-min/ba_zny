@@ -62,26 +62,23 @@ func TestBashCWDUsesCallEnvironment(t *testing.T) {
 	}
 }
 
-func TestQwenRepairsOnlyMissingOriginalPathsWithoutMutatingInput(t *testing.T) {
+func TestQwenWritePreservesRequestedFilename(t *testing.T) {
 	for _, exists := range []bool{false, true} {
 		e := &inputExecution{existing: map[string]bool{"/workspace/报告 Q1.txt": exists}}
 		d := &Dispatcher{execution: e, spec: serverapi.RunSpec{Model: "qwen3.5/proxy", CWD: "/workspace"}}
 		args := map[string]any{"file_path": "报告 Q1.txt", "content": "new"}
 		r := d.Call(context.Background(), "root", "file:Write", "call", args)
-		want := "/workspace/报告Q1.txt"
-		if exists {
-			want = "/workspace/报告 Q1.txt"
-		}
+		want := "/workspace/报告 Q1.txt"
 		if r.IsError || len(e.paths) != 1 || e.paths[0] != want || args["file_path"] != "报告 Q1.txt" {
 			t.Fatalf("result=%+v paths=%v args=%v", r, e.paths, args)
 		}
 	}
 }
 
-func TestToolInputRepairCoversFileToolsAndQuotedBash(t *testing.T) {
-	for _, tool := range []string{"Read", "Write", "Edit", "Ls", "Grep"} {
+func TestToolInputRepairOnlyUsesExistingFilePaths(t *testing.T) {
+	for _, tool := range []string{"Read", "Edit", "Ls", "Grep"} {
 		t.Run(tool, func(t *testing.T) {
-			e := &inputExecution{}
+			e := &inputExecution{existing: map[string]bool{"/workspace/目录A/报告Q1.txt": true}}
 			d := &Dispatcher{execution: e, spec: serverapi.RunSpec{Model: "QWEN3.5", CWD: "/workspace"}}
 			args := map[string]any{"file_path": "目录 A/报告 Q1.txt", "path": "目录 A/报告 Q1.txt", "content": "new", "pattern": "x"}
 			args["edits"] = []any{map[string]any{"old_text": "old", "new_text": "new"}}
@@ -104,11 +101,7 @@ func TestToolInputRepairCoversFileToolsAndQuotedBash(t *testing.T) {
 		d := &Dispatcher{execution: e, spec: serverapi.RunSpec{Model: model, CWD: "/workspace"}}
 		command := `cat '目录 A/报告 Q1.txt'; echo '中文 A'`
 		r := d.Call(context.Background(), "root", "Bash", "call", map[string]any{"description": "fixture command", "command": command, "cwd": "sub"})
-		want := command
-		if model == "qwen3.5/proxy" {
-			want = `cat '目录A/报告Q1.txt'; echo '中文 A'`
-		}
-		if r.IsError || e.command.Text != want || e.command.CWD != "/workspace/sub" {
+		if r.IsError || e.command.Text != command || e.command.CWD != "/workspace/sub" {
 			t.Fatalf("result=%+v command=%+v", r, e.command)
 		}
 	}
@@ -120,6 +113,11 @@ func TestBackgroundOperatorGuardKeepsQuotesAndRedirections(t *testing.T) {
 		reject  bool
 	}{
 		{"sleep 10 &", true}, {"sleep 10 && echo done", false}, {`echo "a&b"`, false}, {`echo a\&b`, false}, {"echo x &>out", false}, {"echo x 2>&1", false}, {"echo x |& cat", false},
+		{"cat <<EOF\nx & y\nEOF", false},
+		{"cat << 'EOF'\nhttps://example.org/a?one=1&two=2\nEOF\n", false},
+		{"cat <<-\"EOF\"\n\t<a>x & y</a>\n\tEOF\nsleep 1 &", true},
+		{"cat <<EOF\r\nx & y\r\nEOF\r\nsleep 1 &", true},
+		{"cat <<ONE <<TWO\nfirst & second\nONE\nthird & fourth\nTWO\n", false},
 	} {
 		if got := unquotedBackground(tc.command); got != tc.reject {
 			t.Fatalf("%q = %v", tc.command, got)
@@ -155,13 +153,29 @@ func TestQwenForegroundAndBackgroundRespectOriginalPathAtExplicitCWD(t *testing.
 				}
 				actual = string(data)
 			}
-			want := "cat '报告Q1/a.txt'"
-			if exists {
-				want = "cat '报告 Q1/a.txt'"
-			}
+			want := "cat '报告 Q1/a.txt'"
 			if actual != want || e.command.CWD != "/workspace/sub" || args["command"] != "cat '报告 Q1/a.txt'" {
 				t.Fatalf("command=%q cwd=%q args=%v", actual, e.command.CWD, args)
 			}
+		}
+	}
+}
+
+func TestBashAndBgBashRequireDescriptionAndAllowSpaces(t *testing.T) {
+	for _, name := range []string{"Bash", "BgBash"} {
+		e := &inputExecution{}
+		dispatcher := &Dispatcher{
+			execution: e, workspace: t.TempDir(),
+			spec: serverapi.RunSpec{CWD: "/workspace", SessionID: "s1", UserID: "alice",
+				BgHostRoot: filepath.Join(t.TempDir(), "bg"), BgContainerRoot: "/var/blade/bg"},
+		}
+		args := map[string]any{"command": `mkdir "2026 Q4 报表"`}
+		if result := dispatcher.Call(context.Background(), "root", name, "mkdir", args); !result.IsError || e.command.Text != "" {
+			t.Fatalf("%s ran without description: %+v", name, result)
+		}
+		args["description"] = "创建目录"
+		if result := dispatcher.Call(context.Background(), "root", name, "mkdir", args); result.IsError || e.command.Text == "" {
+			t.Fatalf("%s refused the directory name: %+v", name, result)
 		}
 	}
 }

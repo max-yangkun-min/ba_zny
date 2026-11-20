@@ -296,6 +296,7 @@ export class Store {
     const loginColumns = this.db.prepare('PRAGMA table_info(logins)').all() as {name:string}[];
     if (!loginColumns.some(c => c.name === 'source_verified')) this.db.exec('ALTER TABLE logins ADD COLUMN source_verified INTEGER NOT NULL DEFAULT 0');
     if (!loginColumns.some(c => c.name === 'actor')) this.db.exec('ALTER TABLE logins ADD COLUMN actor TEXT REFERENCES users(id)');
+    this.run('UPDATE logins SET actor=owner,source_verified=1 WHERE actor IS NULL AND expires>?', Date.now());
     const ruleColumns = this.db.prepare('PRAGMA table_info(rules)').all() as {name:string}[];
     if (!ruleColumns.some(c => c.name === 'source')) this.db.exec('ALTER TABLE rules ADD COLUMN source TEXT');
     const recoveryColumns=this.db.prepare('PRAGMA table_info(connector_card_requirements)').all() as {name:string}[];
@@ -899,13 +900,13 @@ export class Store {
   workbenchLink(owner: string, workbenchId: string): WorkbenchLink | undefined {
     return this.workbenchLinks(owner).find(item => item.workbenchId === workbenchId);
   }
-  saveWorkbenchLink(owner: string, link: Omit<WorkbenchLink, 'ruleId' | 'createdAt' | 'updatedAt'>, ruleId: string): WorkbenchLink {
+  saveWorkbenchLink(owner: string, link: Omit<WorkbenchLink, 'ruleId' | 'createdAt' | 'updatedAt'>): WorkbenchLink {
     const at = now();
     this.run(`INSERT INTO workbench_links(owner,workbench_id,name,hook_url,items_url,view_url,rule_id,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?)
       ON CONFLICT(owner,workbench_id) DO UPDATE SET name=excluded.name, hook_url=excluded.hook_url,
         items_url=excluded.items_url, view_url=excluded.view_url, rule_id=excluded.rule_id, updated_at=excluded.updated_at`,
-      owner, link.workbenchId, link.name, link.hookUrl, link.itemsUrl, link.viewUrl, ruleId, at, at);
+      owner, link.workbenchId, link.name, link.hookUrl, link.itemsUrl, link.viewUrl, null, at, at);
     return this.workbenchLink(owner, link.workbenchId)!;
   }
   deleteWorkbenchLink(owner: string, workbenchId: string): WorkbenchLink | undefined {
@@ -924,7 +925,9 @@ export class Store {
     return rule;
   }
   rules(owner: string): Rule[] {
-    return this.all<any>('SELECT id,owner,text,source,created_at,updated_at FROM rules WHERE owner=? ORDER BY created_at', owner)
+    return this.all<any>(`SELECT id,owner,text,source,created_at,updated_at FROM rules
+      WHERE owner=? AND NOT EXISTS (SELECT 1 FROM workbench_links w WHERE w.owner=rules.owner AND w.rule_id=rules.id)
+      ORDER BY created_at`, owner)
       .map(r => ({ id: r.id as string, owner: r.owner as string, text: r.text as string, source: r.source as string | null,
         createdAt: r.created_at as string, updatedAt: r.updated_at as string }));
   }

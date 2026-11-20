@@ -886,8 +886,11 @@ chat_group_id: string | null | undefined
 compaction_preference: CompactionPreference | undefined
 compaction_ratio: number | null | undefined
 disable_tools: string[] | null | undefined
+disabled_plugin_ids: string[] | undefined
 enable_thinking: boolean | null | undefined
+enabled_plugin_ids: string[] | undefined
 env: Record<string, string> | undefined
+excluded_computers: string[] | undefined
 initiator: "ui" | "sdk" | undefined
 intent: string | undefined
 mcp_sources: McpSourceConfig[] | undefined

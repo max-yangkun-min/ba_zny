@@ -38,9 +38,9 @@ vi.mock("./preview-loaders", async () => ({
   LazyDocxPreview: () => null, LazyPptPreview: () => null, LazyExcelPreview: () => null,
 }))
 vi.mock("./ManualHtmlPreview", () => ({ isHtmlFilePreview: () => false, ManualHtmlPreview: () => null }))
-vi.mock("@/agent/stores/ui-bridge-store", () => ({ useUiBridgeStore: { getState: () => ({ addPendingContext: vi.fn() }) } }))
 vi.mock("@blade-hq/agent-react/internal", async (importOriginal) => ({
   ...await importOriginal<typeof import("@blade-hq/agent-react/internal")>(),
+  composerChannels: { addPendingContext: vi.fn() },
   McpAppFrame: () => <p>应用内容</p>,
 }))
 vi.mock("@blade-hq/ui/composites/select", () => ({

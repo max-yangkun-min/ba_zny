@@ -1064,6 +1064,9 @@ func TestProviderOverflowCompactsAndRetriesWithinPairedStep(t *testing.T) {
 	}
 	counts := map[string]int{}
 	for _, entry := range entries {
+		if sessions.IsCompactionAnnotation(entry) {
+			continue
+		}
 		counts[entry.Kind]++
 	}
 	if counts["step_start"] != 1 || counts["step_end"] != 1 || counts["compaction"] != 1 || counts["run_end"] != 1 {

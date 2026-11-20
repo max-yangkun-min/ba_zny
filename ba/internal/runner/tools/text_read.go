@@ -10,6 +10,8 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
 )
 
+const maxReadTextChars = 20_000
+
 func (d *Dispatcher) readPlainPage(ctx context.Context, path string, args map[string]any) loop.ToolResult {
 	offset, limit := 1, 2000
 	if value, ok := args["offset"].(float64); ok && value > 0 {
@@ -40,7 +42,7 @@ func formatTextPage(path string, page execution.TextPage, offset, limit int) loo
 	suffix += "\n\n[checksum: " + page.Checksum + "]"
 	chars := page.ContentChars + utf8.RuneCountInString(suffix)
 	output := page.Content + suffix
-	if chars > 20000 {
+	if chars > maxReadTextChars {
 		guidance := largeTextGuidanceSize(path, output, page.TotalLines, chars, false)
 		return *guidance
 	}

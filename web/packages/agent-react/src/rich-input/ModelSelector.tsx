@@ -68,8 +68,8 @@ function ModelCatalogPopoverBody({
 
   const filteredModels = useMemo(() => {
     const normalized = query.trim().toLowerCase()
-    if (!normalized) return models
-    return models.filter((model) => {
+    const matches = models.filter((model) => {
+      if (!normalized) return true
       const inputLabel = formatInputModalities(model).toLowerCase()
       return (
         model.id.toLowerCase().includes(normalized) ||
@@ -77,6 +77,10 @@ function ModelCatalogPopoverBody({
         inputLabel.includes(normalized)
       )
     })
+    return [
+      ...matches.filter((model) => model.personal === true),
+      ...matches.filter((model) => model.personal !== true),
+    ]
   }, [models, query])
 
   return (
@@ -142,7 +146,7 @@ function ModelCatalogPopoverBody({
                 <span className="min-w-0 truncate">
                   {model.label}
                   {model.personal ? (
-                    <span className="ml-1.5 rounded bg-muted px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
+                    <span className="ml-1.5 rounded border border-border/70 bg-background/80 px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
                       我的
                     </span>
                   ) : null}

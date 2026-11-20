@@ -544,7 +544,14 @@ function AddContextDialog({
     setImportingId(sid)
     setIsImportProcessing(false)
     try {
-      const turns = await client.sessions.getSessionTurns(sid)
+      const pages = []
+      let before: string | undefined
+      do {
+        const page = await client.sessions.getSessionTurnsPage(sid, { before })
+        pages.push(page.turns)
+        before = page.nextBefore ?? undefined
+      } while (before !== undefined)
+      const turns = pages.reverse().flat()
       const session = sessions.find((s) => s.id === sid)
       const nextLabel = session?.intent || "导入的会话"
       const folder = sanitizeContextFolderName(nextLabel)

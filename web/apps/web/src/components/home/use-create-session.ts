@@ -16,7 +16,6 @@ import { useCallback, useRef } from "react"
 import { useLocation } from "wouter"
 import { GENERAL_CHAT_SOLUTION_ID } from "../session/session-list-utils"
 import type { HomeAttachment } from "./HomeInput"
-import { usePendingConnectorsStore } from "./pending-connectors"
 
 interface InternalCreateSessionRequest {
   intent: string
@@ -24,13 +23,14 @@ interface InternalCreateSessionRequest {
   enable_thinking?: boolean
   solution_id: string
   chat_group_id?: string
+  enabled_plugin_ids?: string[]
+  disabled_plugin_ids?: string[]
+  excluded_computers?: string[]
 }
 
 interface CreateProjectResponse {
   initialization_session_id: string
 }
-
-const DEFAULT_PLUGINS_WAIT_MS = 3000
 
 export interface CreateSessionParams {
   text: string
@@ -44,11 +44,13 @@ export interface CreateSessionParams {
   refs?: import("@blade-hq/agent-client").MessageRef[]
   topicAssetRefs?: TopicAssetRef[]
   chatGroupId?: string
+  enabledPluginIds?: string[]
+  disabledPluginIds?: string[]
+  excludedComputers?: string[]
 }
 
 export type CreateSessionOutcome =
   | { status: "sent"; sessionId: string }
-  | { status: "deferred"; sessionId: string }
   | { status: "discarded" }
 
 interface CreateIdentity {
@@ -145,12 +147,19 @@ export function useCreateSession() {
       refs,
       topicAssetRefs,
       chatGroupId,
+      enabledPluginIds = [],
+      disabledPluginIds = [],
+      excludedComputers = [],
     }: CreateSessionParams) => {
       const identity = captureCreateIdentity()
       if (!identity) return { status: "discarded" as const }
       const intent = ""
       const mode = isPlanningMode ? "planning" : "executing"
-      const key = JSON.stringify([draftKey(text, attachments), chatGroupId ?? null, topicAssetRefs ?? [], refs ?? []])
+      const enabled = [...new Set([...enabledPluginIds, ...(refs ?? []).flatMap((ref) => ref.provider === "plugin" ? [ref.plugin] : [])])]
+      const disabled = disabledPluginIds.filter((id) => !enabled.includes(id))
+      const key = JSON.stringify([
+        draftKey(text, attachments), chatGroupId, topicAssetRefs, refs, enabled, disabled, excludedComputers, isAppDevMode,
+      ])
       const reusable =
         staged.current?.key === key &&
         staged.current.identity.userId === identity.userId &&
@@ -174,7 +183,7 @@ export function useCreateSession() {
           form.set("description", "")
           form.set("original_requirement", finalText)
           form.set("refs", JSON.stringify(refs ?? []))
-          form.set("excluded_computers", JSON.stringify(usePendingConnectorsStore.getState().excludedComputers))
+          form.set("excluded_computers", JSON.stringify(excludedComputers))
           form.set("initial_mode", mode)
           if (reasoningLevel) form.set("reasoning_level", reasoningLevel)
           form.set("model", model || "")
@@ -209,6 +218,9 @@ export function useCreateSession() {
             enable_thinking: thinkingEnabled,
             solution_id: GENERAL_CHAT_SOLUTION_ID,
             chat_group_id: chatGroupId,
+            enabled_plugin_ids: enabled,
+            disabled_plugin_ids: disabled,
+            excluded_computers: excludedComputers,
           })
           ensureCreateIdentity(identity)
           sessionId = result.session_id
@@ -231,23 +243,34 @@ export function useCreateSession() {
           )
         }
 
-        let uploadedFilePaths = reusable?.uploadedFilePaths ?? new Map<string, string>()
-
-        if (!reusable && !bootstrapStarted && attachments.length > 0) {
+        if (bootstrapStarted) {
+          staged.current = null
+          navigate(sessionPath)
+          return { status: "sent" as const, sessionId }
+        }
+        const uploadedFilePaths = reusable?.uploadedFilePaths ?? new Map<string, string>()
+        staged.current = { key, sessionId, sessionPath, uploadedFilePaths, identity }
+        const newAttachments = attachments.filter((attachment) => !uploadedFilePaths.has(attachment.id))
+        if (newAttachments.length > 0) {
           const result = await uploadFiles(
             sessionId,
             ".",
-            attachments.map((attachment) => attachment.file),
+            newAttachments.map((attachment) => attachment.file),
             {
               onProgress: (progress) => {
                 if (typeof progress.percent === "number") {
-                  onUploadProgress?.(progress.percent)
+                  onUploadProgress?.(progress.percent * 100)
                 }
               },
             },
           )
           ensureCreateIdentity(identity)
-          uploadedFilePaths = uploadedPathsById(attachments, result.results)
+          for (const [id, path] of uploadedPathsById(newAttachments, result.results)) {
+            uploadedFilePaths.set(id, path)
+          }
+          if (uploadedFilePaths.size !== attachments.length) {
+            throw new Error("部分附件未上传，请重试")
+          }
         }
 
         const finalText = text
@@ -263,51 +286,6 @@ export function useCreateSession() {
         patchSessionCaches(sessionId, { intent })
         setMode(sessionId, mode)
 
-        if (!reusable) {
-          staged.current = { key, sessionId, sessionPath, uploadedFilePaths, identity }
-        }
-
-        if (!bootstrapStarted) {
-          // Optional catalog metadata: wait briefly, then continue with known
-          // selections and persisted exclusions so a slow Hub cannot stall sending.
-          await Promise.race([
-            usePendingConnectorsStore.getState().loadDefaultPlugins(),
-            new Promise((resolve) => setTimeout(resolve, DEFAULT_PLUGINS_WAIT_MS)),
-          ])
-          ensureCreateIdentity(identity)
-        }
-        const connectors = usePendingConnectorsStore.getState()
-        if (!bootstrapStarted && (reusable || connectors.excludedComputers.length > 0)) {
-          await connectors.applyExcludedComputers(sessionId)
-        }
-        ensureCreateIdentity(identity)
-        const pendingPluginsToApply = bootstrapStarted ? [] : [...connectors.pendingPlugins]
-        for (const ref of refs ?? []) {
-          if (ref.provider !== "plugin") continue
-          if (!pendingPluginsToApply.some((item) => item.name === ref.plugin)) pendingPluginsToApply.push({ name: ref.plugin, displayName: null, icon: null, iconSource: "account" })
-        }
-        if (!bootstrapStarted) {
-          const ready = await connectors.prepareForFirstMessage(sessionId, pendingPluginsToApply)
-          ensureCreateIdentity(identity)
-          if (!ready) {
-            return { status: "deferred" as const, sessionId }
-          }
-        }
-
-        if (bootstrapStarted) {
-          staged.current = null
-          navigate(sessionPath)
-          return { status: "sent" as const, sessionId }
-        }
-        if (pendingPluginsToApply.length > 0) {
-          await connectors.activateForFirstMessage(
-            sessionId,
-            pendingPluginsToApply.map((entry) => entry.name),
-          )
-          ensureCreateIdentity(identity)
-          usePendingConnectorsStore.setState({ pendingPlugins: [] })
-          connectors.syncDefaultPlugins(connectors.defaultPlugins)
-        }
         ensureCreateIdentity(identity)
         const accepted = await sendSessionMessage(sessionId, message, mode, undefined, {
           model: model || undefined,

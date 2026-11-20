@@ -72,7 +72,7 @@ func TestPersistentCompactionAcrossFreshRuns(t *testing.T) {
 		}
 		found := false
 		for _, entry := range history.Entries {
-			if entry.Kind == "compaction" {
+			if entry.Kind == "compaction" && entry.ID != "" {
 				persisted[run]++
 			}
 			if entry.ID == "large" {
@@ -203,7 +203,7 @@ func TestRootFitAfterModelSwitchPersists(t *testing.T) {
 			}
 		}
 
-		if entry.Kind == "compaction" {
+		if entry.Kind == "compaction" && entry.ID != "" {
 			records++
 			compactSeq = entry.LogSeq
 		}
@@ -264,7 +264,7 @@ func TestPersistentCompactionOncePerRunWithLaterGrowth(t *testing.T) {
 	}
 	records := 0
 	for _, entry := range history.Entries {
-		if entry.Kind == "compaction" || entry.Kind == "tool_result_archive" {
+		if (entry.Kind == "compaction" && entry.ID != "") || entry.Kind == "tool_result_archive" {
 			records++
 		}
 	}

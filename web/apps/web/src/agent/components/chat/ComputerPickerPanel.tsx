@@ -9,11 +9,10 @@ import {
   type SessionComputer,
 } from "@blade-hq/agent-client/internal"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useMemo } from "react"
 import { Loader2, Plus } from "lucide-react"
 import { queryKeys } from "@/lib/query-keys"
 import { OSIcon } from "./OSIcon"
-import { apiFetch, getClient } from "../../api/client"
+import { getClient } from "../../api/client"
 
 
 export const ACCOUNT_COMPUTERS_QUERY_KEY = queryKeys.computers.accountComputers
@@ -26,6 +25,10 @@ const STATE_HINT: Record<ComputerState, string> = {
   enabled: "",
   offline: "离线",
   idle: "",
+}
+
+function isDesktopComputer(computer: AccountComputer): boolean {
+  return !String(computer.os ?? "").toLowerCase().startsWith("android")
 }
 
 function asSessionComputer(computer: AccountComputer): SessionComputer {
@@ -68,42 +71,34 @@ export function ComputerPickerPanel({
     queryFn: () => getClient().computers.listAccount(),
   })
 
+  const accountRows = (account.data?.computers ?? []).filter(isDesktopComputer)
+
+  const hasSessionDevices = Boolean(sessionId) && accountRows.length > 0
   const session = useQuery({
     queryKey: sessionComputersKey(sessionId ?? ""),
-    queryFn: () =>
-      apiFetch<{ computers: SessionComputer[] }>(
-        `/api/sessions/${encodeURIComponent(sessionId ?? "")}/computers`,
-      ),
-    enabled: Boolean(sessionId),
+    queryFn: () => getClient().computers.list(sessionId ?? ""),
+    enabled: hasSessionDevices,
   })
 
   const toggle = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
-      apiFetch<SessionComputer>(
-        `/api/sessions/${encodeURIComponent(sessionId ?? "")}/computers/${encodeURIComponent(id)}/enabled`,
-        { method: "PUT", body: JSON.stringify({ enabled }) },
-      ),
+      getClient().computers.setEnabled(sessionId ?? "", id, enabled),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: sessionComputersKey(sessionId ?? "") })
     },
   })
 
-  const computers = useMemo(() => {
-    const accountRows = account.data?.computers ?? []
-    if (!sessionId) return sortComputers(accountRows.map(asSessionComputer))
-    const sessionRows = session.data?.computers ?? []
-    if (sessionRows.length > 0) return sortComputers(sessionRows)
-    return sortComputers(accountRows.map(asSessionComputer))
-  }, [account.data, session.data, sessionId])
+  const canToggleSession = hasSessionDevices && session.isSuccess
+  const computers = sortComputers(canToggleSession
+    ? (session.data?.computers ?? []).filter(isDesktopComputer)
+    : accountRows.map(asSessionComputer))
 
   const needle = query.trim().toLowerCase()
   const visible = needle
     ? computers.filter((computer) => computer.label.toLowerCase().includes(needle))
     : computers
 
-  const authoritative = sessionId ? session : account
-  const usingSession = Boolean(sessionId) && (session.data?.computers?.length ?? 0) > 0
-  if (authoritative.isPending || (sessionId && !usingSession && account.isPending)) {
+  if (account.isPending) {
     return (
       <PanelNote>
         <Loader2 size={12} className="mr-1 inline animate-spin" />
@@ -111,8 +106,7 @@ export function ComputerPickerPanel({
       </PanelNote>
     )
   }
-  const failed = sessionId ? session.isError && !usingSession : account.isError
-  if (failed) {
+  if (account.isError && !account.data) {
     return (
       <PanelNote tone="error">
         <span>读取电脑列表失败。</span>
@@ -135,7 +129,7 @@ export function ComputerPickerPanel({
     <div className="py-0.5">
       {visible.length > 0 ? (
         <div className="px-3 pb-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-          {sessionId ? "勾选本次对话可以使用的电脑" : "默认可用，取消勾选的电脑不会参与这段对话（发送时生效）"}
+          {sessionId ? canToggleSession ? "勾选本次对话可以使用的电脑" : "暂时无法调整本次对话的电脑" : "默认可用，取消勾选的电脑不会参与这段对话（发送时生效）"}
         </div>
       ) : null}
       {visible.length === 0 ? (
@@ -147,7 +141,7 @@ export function ComputerPickerPanel({
       {visible.map((computer) => {
         const state = computerState(computer)
         const version = computerDaemonVersion(computer)
-        const checked = sessionId ? computer.enabled : !(excludedSelection ?? []).includes(computer.id)
+        const checked = sessionId ? canToggleSession && computer.enabled : !(excludedSelection ?? []).includes(computer.id)
         const hint = STATE_HINT[state]
         return (
           <label
@@ -157,7 +151,7 @@ export function ComputerPickerPanel({
             <input
               type="checkbox"
               checked={checked}
-              disabled={toggle.isPending}
+              disabled={toggle.isPending || (Boolean(sessionId) && !canToggleSession)}
               aria-label={`${computer.label} 本次对话可用`}
               onChange={(event) => {
                 if (!sessionId) {

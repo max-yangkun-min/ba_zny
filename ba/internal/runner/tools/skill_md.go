@@ -2,17 +2,11 @@ package tools
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
-
-var skillMermaidBlock = regexp.MustCompile("(?s)```mermaid\\s*\\n(.*?)```")
-var skillFlowchart = regexp.MustCompile(`^flowchart\s+(?:TB|TD|BT|LR|RL)`)
-var skillQuotedNode = regexp.MustCompile(`[\[({][^\])}\n]*"[^\])}\n]*[\])}]`)
 
 func validateSkillMD(content string) (string, error) {
 	content = strings.ReplaceAll(content, "\r\n", "\n")
@@ -61,38 +55,13 @@ func validateSkillMD(content string) (string, error) {
 	if strings.TrimSpace(description) == "" {
 		return "", fmt.Errorf("SKILL.md frontmatter 中的 description 必须是非空字符串。")
 	}
-	if _, ok := skillSection(content, "何时使用"); !ok {
-		return "", fmt.Errorf("SKILL.md 缺少必选章节：## 何时使用。")
+	text := strings.TrimSuffix(content, "\n")
+	lineCount := strings.Count(text, "\n") + 1
+	checksumChars := len("\n\n[checksum: ]") + len(checksum(text))
+	if utf8.RuneCountInString(text)+7*lineCount+checksumChars > maxReadTextChars {
+		return "", fmt.Errorf("SKILL.md 含行号与校验值后超过 Read 的 20000 字符上限，请把细节移到单独的参考文件。")
 	}
-	workflow, ok := skillSection(content, "执行流程")
-	if !ok {
-		return "", fmt.Errorf("SKILL.md 缺少必选章节：## 执行流程。")
-	}
-	blocks := skillMermaidBlock.FindAllStringSubmatch(workflow, -1)
-	if len(blocks) == 0 {
-		return "", fmt.Errorf("SKILL.md 的 ## 执行流程 章节必须包含 Mermaid 代码块。")
-	}
-	for _, match := range blocks {
-		firstLine := ""
-		for _, line := range strings.Split(match[1], "\n") {
-			if firstLine = strings.TrimSpace(line); firstLine != "" {
-				break
-			}
-		}
-		direction := skillFlowchart.FindString(firstLine)
-		if direction == "" {
-			continue
-		}
-		// Python's word boundary is Unicode-aware; Go regexp's is ASCII-only.
-		if next, _ := utf8.DecodeRuneInString(firstLine[len(direction):]); next == '_' || unicode.IsLetter(next) || unicode.IsNumber(next) {
-			continue
-		}
-		if skillQuotedNode.MatchString(match[1]) {
-			return "", fmt.Errorf("SKILL.md 的 Mermaid 节点文本不能直接包含英文双引号。请改用中文引号（如 B[回复“喵”]），或去掉引号。")
-		}
-		return fmt.Sprintf("解析结果: 技能名称 %s\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid %s", strings.TrimSpace(name), firstLine), nil
-	}
-	return "", fmt.Errorf("SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。")
+	return fmt.Sprintf("解析结果: 技能名称 %s", strings.TrimSpace(name)), nil
 }
 
 type skillYAMLString string
@@ -123,19 +92,4 @@ func checkSkillYAMLTags(node *yaml.Node) error {
 		}
 	}
 	return nil
-}
-
-func skillSection(content, title string) (string, bool) {
-	lines := strings.Split(content, "\n")
-	for i, line := range lines {
-		if strings.TrimRightFunc(line, unicode.IsSpace) != "## "+title || i == len(lines)-1 {
-			continue
-		}
-		end := i + 1
-		for end < len(lines) && !strings.HasPrefix(lines[end], "## ") {
-			end++
-		}
-		return strings.Join(lines[i+1:end], "\n"), true
-	}
-	return "", false
 }

@@ -39,6 +39,10 @@ func (h *UserPreferenceHandlers) PreferenceHandler() http.Handler {
 			return
 		}
 		key := r.PathValue("key")
+		if key == userprefs.RuntimeModelConfigKey {
+			writeJSONError(w, http.StatusNotFound, http.StatusText(http.StatusNotFound))
+			return
+		}
 		switch r.Method {
 		case http.MethodGet:
 			h.getPreference(w, r, userID, key, false)
@@ -85,6 +89,12 @@ func (h *UserPreferenceHandlers) PreferencesHandler() http.Handler {
 		if len(keys) > maxPreferenceBatchKeys {
 			writeJSONError(w, http.StatusUnprocessableEntity, "key 参数过多")
 			return
+		}
+		for _, key := range keys {
+			if key == userprefs.RuntimeModelConfigKey {
+				writeJSONError(w, http.StatusNotFound, http.StatusText(http.StatusNotFound))
+				return
+			}
 		}
 		stored, err := h.store.Preferences(r.Context(), userID, keys)
 		if err != nil {

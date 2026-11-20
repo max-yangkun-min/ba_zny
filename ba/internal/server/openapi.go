@@ -99,8 +99,19 @@ func openAPIPath(pattern string) (string, []string) {
 	return "/" + strings.Join(out, "/"), params
 }
 
-// APIDocument renders the OpenAPI document for this deployment.
+var cachedAPIDocument = [2]func() ([]byte, error){
+	sync.OnceValues(func() ([]byte, error) { return buildAPIDocument(apiDocumentOptions{}) }),
+	sync.OnceValues(func() ([]byte, error) { return buildAPIDocument(apiDocumentOptions{publicSharing: true}) }),
+}
+
 func APIDocument(options apiDocumentOptions) ([]byte, error) {
+	if options.publicSharing {
+		return cachedAPIDocument[1]()
+	}
+	return cachedAPIDocument[0]()
+}
+
+func buildAPIDocument(options apiDocumentOptions) ([]byte, error) {
 	python, err := loadPythonExport()
 	if err != nil {
 		return nil, err

@@ -24,41 +24,13 @@ vi.hoisted(() => {
 
 const runtimeFeatures = vi.hoisted(() => ({ asrEnabled: true }))
 
-vi.mock("@/agent", async () => {
-  const actual = await vi.importActual<Record<string, unknown>>("@/agent")
-  return {
-    ...actual,
-    useRuntimeFeaturesStore: <T,>(selector: (state: { asrEnabled: boolean }) => T) =>
-      selector({ asrEnabled: runtimeFeatures.asrEnabled }),
-    useGlobalSkillStats: () => ({
-      data: { installed_skill_count: 2, remote_configured: false, remote_connected: false },
-      loading: false,
-      error: null,
-    }),
-    useKnowledgeBases: () => ({ data: [], loading: false, error: null }),
-    fetchKnowledgeBases: vi.fn(async () => []),
-    getUserHomeSuggestionItems: vi.fn(async () => []),
-    getSlashSuggestions: vi.fn(async () => []),
-    useInputHistory: () => ({
-      addEntry: vi.fn(),
-      navigateUp: vi.fn(() => null),
-      navigateDown: vi.fn(() => null),
-      isNavigating: false,
-    }),
-    useModelConfig: () => ({ data: null, loading: false }),
-    usePreferredModel: () => [null, vi.fn()],
-    useReasoningLevelPreference: () => [null, vi.fn()],
-    useResolvedModel: () => ({
-      model: null,
-      isLoading: false,
-      hasAvailableModel: true,
-      thinkingAvailable: false,
-      reasoningLevels: [],
-      defaultReasoningLevel: "",
-      modelAvailabilityMessage: "",
-    }),
-  }
-})
+vi.mock("../../agent/stores/runtime-features-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../agent/stores/runtime-features-store")>(),
+  useRuntimeFeaturesStore: Object.assign(
+    <T,>(selector: (state: { asrEnabled: boolean }) => T) => selector(runtimeFeatures),
+    { getState: () => ({ setClient: () => {} }) },
+  ),
+}))
 
 vi.mock("wouter", () => ({
   useLocation: () => ["/", vi.fn()],

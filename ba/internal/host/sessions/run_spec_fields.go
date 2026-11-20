@@ -134,6 +134,7 @@ func (w *Writer) freezeRunSpecFields(entry *Entry) error {
 		return errors.New("run_start requires an object run_spec")
 	}
 	refs := runSpecFields{Version: 1, Fields: map[string]string{}}
+	wroteField := false
 	for _, field := range frozenFieldNames {
 		value, exists := spec[field]
 		if !exists {
@@ -168,6 +169,7 @@ func (w *Writer) freezeRunSpecFields(entry *Entry) error {
 			if err = atomicImageWrite(w.root, name, data); err != nil {
 				return err
 			}
+			wroteField = true
 		} else if err != nil {
 			return err
 		} else if _, err = readRunSpecField(w.root, digest); err != nil {
@@ -184,7 +186,7 @@ func (w *Writer) freezeRunSpecFields(entry *Entry) error {
 	if err == nil {
 		entry.Extra[runSpecFieldsKey], err = json.Marshal(refs)
 	}
-	if err == nil {
+	if err == nil && wroteField {
 		err = syncRootDir(w.root)
 	}
 	return err

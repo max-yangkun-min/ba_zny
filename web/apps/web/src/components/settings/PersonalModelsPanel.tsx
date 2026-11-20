@@ -7,33 +7,43 @@ import { Button } from "@blade-hq/ui/components/button"
 import { Input } from "@blade-hq/ui/components/input"
 import { Label } from "@blade-hq/ui/components/label"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowRight, Loader2, Pencil, Plus, RefreshCw } from "lucide-react"
+import { Loader2, Pencil, Plus, RefreshCw } from "lucide-react"
 import { type FormEvent, useId, useState } from "react"
-import { useLocation } from "wouter"
 
 import { personalModelConfigApi } from "./model-config-api"
-import { useSettingsDialogStore } from "./settings-dialog-store"
 
-/**
- * The short form for adding one of the user's own model services.
- *
- * Only the fields a first attempt needs live here. Thinking maps, request
- * parameters and per-model capability overrides are edited on the full page at
- * ``/settings/models/:providerId``, which reuses the administrator editor.
- *
- * Saving writes two records: the provider and model configuration through
- * ``/api/users/me/model-config``, and the API key through the Go route that owns
- * the encrypted key. They are written in that order so a failed key write leaves
- * a provider that can be repaired instead of a key with no owner.
- */
 export const PERSONAL_MODELS_QUERY_KEY = ["personal-models"] as const
+const DEFAULT_CONTEXT_WINDOW = 128_000
+const MAX_MODEL_TOKENS = 10_000_000
 
-const CONFIG_PATH = (providerId: string) => `/settings/models/${encodeURIComponent(providerId)}`
+type ModelEdits = {
+  display_name: string
+  context_window: number
+  max_tokens: number | null
+  supports_vision: boolean
+}
+
+function networkSettings(data: FormData) {
+  const raw = String(data.get("headers") ?? "").trim()
+  let headers: unknown = {}
+  try {
+    if (raw) headers = JSON.parse(raw)
+  } catch {
+    throw new Error("请求头格式不正确，请填写有效的 JSON 对象")
+  }
+  if (!headers || typeof headers !== "object" || Array.isArray(headers) ||
+      Object.values(headers).some((value) => typeof value !== "string")) {
+    throw new Error("请求头须为 JSON 对象，且每个值都是字符串")
+  }
+  return {
+    headers: headers as Record<string, string>,
+    proxy_url: String(data.get("proxy_url") ?? "").trim(),
+    verify_ssl: data.get("skip_verify") !== "on",
+  }
+}
 
 export function PersonalModelsPanel({ userId }: { userId: string }) {
   const formId = useId()
-  const [, navigate] = useLocation()
-  const closeSettings = useSettingsDialogStore((state) => state.setOpen)
   const queryClient = useQueryClient()
   const collection = useQuery({
     queryKey: [...PERSONAL_MODELS_QUERY_KEY, userId],
@@ -76,6 +86,7 @@ export function PersonalModelsPanel({ userId }: { userId: string }) {
     setDiscovering(true)
     try {
       const result = await personalModelConfigApi.listCandidates({
+        ...networkSettings(data),
         service: {
           base_url: baseUrl,
           api_key: apiKey,
@@ -85,7 +96,7 @@ export function PersonalModelsPanel({ userId }: { userId: string }) {
       })
       const names = result.models ?? []
       setCandidates(names)
-      setSelectedModels(names)
+      setSelectedModels([])
       setNotice(names.length > 0 ? `读取到 ${names.length} 个模型` : "服务没有返回模型，请直接填写模型名")
     } catch (failure) {
       setCandidates([])
@@ -110,7 +121,8 @@ export function PersonalModelsPanel({ userId }: { userId: string }) {
     // typed a name because the service has no /models endpoint.
     const typed = String(data.get("model") ?? "").trim()
     const models = candidates.length > 0 ? selectedModels : typed ? [typed] : []
-    const contextWindow = Number(data.get("context_window") ?? 8192)
+    const contextWindow = Number(data.get("context_window") || 128000)
+    const maxTokens = String(data.get("max_tokens") ?? "").trim()
     const supportsImage = data.get("supports_image") === "on"
     setError("")
     setNotice("")
@@ -128,35 +140,25 @@ export function PersonalModelsPanel({ userId }: { userId: string }) {
         }
       })()
       const provider: UpdateRuntimeProvider = {
+        ...networkSettings(data),
         name: host,
-        // The key is stored separately; the configuration only records that this
-        // provider authenticates with a fixed key (or none, when left blank).
         service: {
           base_url: baseUrl,
-          api_key: "",
+          api_key: apiKey,
           thinking_request_format: "auto",
           auth_mode: apiKey ? "fixed_key" : "none",
         },
-        headers: {},
         enabled: true,
+        models: models.map((model) => ({
+          id: model,
+          display_name: model,
+          enabled: true,
+          context_window: contextWindow,
+          max_tokens: maxTokens ? Number(maxTokens) : undefined,
+          supports_vision: supportsImage,
+        })),
       }
-      const saved = await personalModelConfigApi.createProvider(provider)
-      const providerId = saved.providers?.[saved.providers.length - 1]?.id
-      if (!providerId) throw new Error("服务商创建后未返回标识")
-      for (const model of models) {
-        await personalModelConfigApi.createModel({
-          model: {
-            id: model,
-            provider_id: providerId,
-            display_name: model,
-            enabled: true,
-            context_window: Number.isFinite(contextWindow) ? contextWindow : 8192,
-            supports_vision: supportsImage,
-          },
-        })
-      }
-      // The credential is stored once per provider, not per model.
-      if (apiKey) await writeKey(providerId, apiKey, { baseUrl, model: models[0] })
+      await personalModelConfigApi.createProvider(provider)
       form.reset()
       setCandidates([])
       setSelectedModels([])
@@ -174,16 +176,9 @@ export function PersonalModelsPanel({ userId }: { userId: string }) {
     }
   }
 
-  /**
-   * Edit one model in place.
-   *
-   * The short form is where users land first; sending them to the full page just
-   * to change an output limit would be a detour. Everything else — thinking maps,
-   * request parameters — stays on that page.
-   */
   async function saveModel(
     item: RuntimeModelConfig,
-    changes: { context_window: number; supports_vision: boolean; display_name: string },
+    changes: ModelEdits,
   ) {
     setError("")
     setNotice("")
@@ -194,7 +189,9 @@ export function PersonalModelsPanel({ userId }: { userId: string }) {
           id: item.model.id,
           provider_id: item.provider_id,
           display_name: changes.display_name || item.model.id,
+          enabled: item.model.enabled,
           context_window: changes.context_window,
+          max_tokens: changes.max_tokens,
           supports_vision: changes.supports_vision,
         },
       })
@@ -243,7 +240,7 @@ export function PersonalModelsPanel({ userId }: { userId: string }) {
       <div>
         <h2 className="text-sm font-medium">我的模型</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          添加自己的模型服务。添加后可以在对话中选择它，详细设置可以进入配置页调整。
+          添加自己的模型服务，之后可在对话中选择。
         </p>
       </div>
 
@@ -260,11 +257,31 @@ export function PersonalModelsPanel({ userId }: { userId: string }) {
           provider={provider}
           models={modelsByProvider.get(provider.id) ?? []}
           busy={busy}
-          onOpen={() => {
-            // The full page replaces the dialog; leaving it open would stack two
-            // editors over the page the user just navigated to.
-            closeSettings(false)
-            navigate(CONFIG_PATH(provider.id))
+          onSaveKey={async (key) => {
+            if (!key) return false
+            setBusy(true)
+            setError("")
+            try {
+              await personalModelConfigApi.updateProvider(provider.id, {
+                name: provider.name,
+                enabled: provider.enabled,
+                headers: provider.headers,
+                service: {
+                  base_url: provider.service.base_url,
+                  thinking_request_format: provider.service.thinking_request_format,
+                  auth_mode: "fixed_key",
+                  api_key: key,
+                },
+              })
+              await queryClient.invalidateQueries({ queryKey: [...PERSONAL_MODELS_QUERY_KEY, userId] })
+              await queryClient.invalidateQueries({ queryKey: ["model-config"] })
+              return true
+            } catch (failure) {
+              setError(failure instanceof Error ? failure.message : "无法保存 API Key")
+              return false
+            } finally {
+              setBusy(false)
+            }
           }}
           onRemove={() => void removeProvider(provider.id)}
           onSaveModel={(item, changes) => void saveModel(item, changes)}
@@ -362,17 +379,32 @@ export function PersonalModelsPanel({ userId }: { userId: string }) {
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor={`${formId}-context_window`}>最大回复长度（tokens）</Label>
+          <Label htmlFor={`${formId}-context_window`}>上下文窗口（tokens）</Label>
           <Input
             id={`${formId}-context_window`}
             name="context_window"
             type="number"
             min={1024}
             max={10000000}
-            defaultValue={8192}
+            defaultValue={128000}
             disabled={busy}
           />
         </div>
+        <div className="space-y-1.5">
+          <Label htmlFor={`${formId}-max_tokens`}>最大回复长度（tokens，选填）</Label>
+          <Input id={`${formId}-max_tokens`} name="max_tokens" type="number" min={1} disabled={busy} />
+        </div>
+        <details className="space-y-2">
+          <summary className="cursor-pointer text-sm">网络与高级设置</summary>
+          <Label htmlFor={`${formId}-proxy`}>代理地址</Label>
+          <Input id={`${formId}-proxy`} name="proxy_url" placeholder="https://proxy.example.com" disabled={busy} />
+          <Label htmlFor={`${formId}-headers`}>自定义请求头（JSON）</Label>
+          <Input id={`${formId}-headers`} name="headers" disabled={busy} />
+          <label className="flex items-center gap-2 text-sm">
+            <input name="skip_verify" type="checkbox" disabled={busy} />
+            跳过 HTTPS 证书校验
+          </label>
+        </details>
         <label className="flex items-center gap-2 text-sm" htmlFor={`${formId}-supports_image`}>
           <input
             id={`${formId}-supports_image`}
@@ -400,12 +432,11 @@ export function PersonalModelsPanel({ userId }: { userId: string }) {
     </div>
   )
 }
-
 function ProviderCard({
   provider,
   models,
   busy,
-  onOpen,
+  onSaveKey,
   onRemove,
   onSaveModel,
   onRemoveModel,
@@ -413,11 +444,11 @@ function ProviderCard({
   provider: RuntimeProviderConfig
   models: RuntimeModelConfig[]
   busy: boolean
-  onOpen: () => void
+  onSaveKey: (key: string) => Promise<boolean>
   onRemove: () => void
   onSaveModel: (
     item: RuntimeModelConfig,
-    changes: { context_window: number; supports_vision: boolean; display_name: string },
+    changes: ModelEdits,
   ) => void
   onRemoveModel: (item: RuntimeModelConfig) => void
 }) {
@@ -432,6 +463,21 @@ function ProviderCard({
           {provider.service.base_url}
         </div>
       ) : null}
+        <details>
+          <summary className="cursor-pointer text-xs">
+            {provider.service.api_key_configured ? "更新 API Key" : "填写 API Key"}
+          </summary>
+          <form className="mt-2 flex gap-2" onSubmit={(event) => {
+            event.preventDefault()
+            const form = event.currentTarget
+            void onSaveKey(String(new FormData(form).get("api_key") ?? "").trim()).then((saved) => {
+              if (saved) form.reset()
+            })
+          }}>
+            <Input name="api_key" type="password" aria-label="API Key" required disabled={busy} />
+            <Button type="submit" size="sm" disabled={busy}>保存</Button>
+          </form>
+        </details>
       {models.length > 0 ? (
         <div className="space-y-1">
           {models.map((item) => (
@@ -459,10 +505,6 @@ function ProviderCard({
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={onOpen}>
-            详细配置
-            <ArrowRight size={13} />
-          </Button>
           <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setConfirming(true)}>
             删除
           </Button>
@@ -472,13 +514,6 @@ function ProviderCard({
   )
 }
 
-/**
- * One model, editable in place.
- *
- * Clicking the row opens the three settings that differ most between services.
- * Everything else — thinking maps, request parameters — lives on the full page,
- * reached from the button above.
- */
 function ModelRow({
   item,
   busy,
@@ -487,19 +522,25 @@ function ModelRow({
 }: {
   item: RuntimeModelConfig
   busy: boolean
-  onSave: (changes: { context_window: number; supports_vision: boolean; display_name: string }) => void
+  onSave: (changes: ModelEdits) => void
   onRemove: () => void
 }) {
   const [editing, setEditing] = useState(false)
   const [confirmingRemove, setConfirmingRemove] = useState(false)
   const [name, setName] = useState(item.model.display_name || item.model.id)
-  const [contextWindow, setContextWindow] = useState(String(item.model.context_window || 8192))
+  const [contextWindow, setContextWindow] = useState(String(item.model.context_window || DEFAULT_CONTEXT_WINDOW))
+  const [maxTokens, setMaxTokens] = useState(String(item.model.max_tokens ?? ""))
   const [supportsVision, setSupportsVision] = useState(Boolean(item.model.supports_vision))
   const fieldId = useId()
+  const windowSize = Number(contextWindow) || DEFAULT_CONTEXT_WINDOW
+  const replyLimit = maxTokens === "" ? null : Number(maxTokens)
+  const validLimits = Number.isInteger(windowSize) && windowSize >= 1024 && windowSize <= MAX_MODEL_TOKENS
+    && (replyLimit === null || (Number.isInteger(replyLimit) && replyLimit >= 1 && replyLimit <= MAX_MODEL_TOKENS))
 
   const reset = () => {
     setName(item.model.display_name || item.model.id)
-    setContextWindow(String(item.model.context_window || 8192))
+    setContextWindow(String(item.model.context_window || DEFAULT_CONTEXT_WINDOW))
+    setMaxTokens(String(item.model.max_tokens ?? ""))
     setSupportsVision(Boolean(item.model.supports_vision))
   }
 
@@ -536,16 +577,32 @@ function ModelRow({
           </div>
           <div className="space-y-1">
             <Label htmlFor={`${fieldId}-window`} className="text-xs">
-              最大回复长度（tokens）
+              上下文窗口（tokens）
             </Label>
             <Input
               id={`${fieldId}-window`}
               type="number"
               min={1024}
-              max={10000000}
+              max={MAX_MODEL_TOKENS}
               value={contextWindow}
               disabled={busy}
               onChange={(event) => setContextWindow(event.target.value)}
+              className="h-8 text-xs"
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${fieldId}-max-tokens`} className="text-xs">
+              最大回复长度（tokens）
+            </Label>
+            <Input
+              id={`${fieldId}-max-tokens`}
+              type="number"
+              min={1}
+              max={MAX_MODEL_TOKENS}
+              value={maxTokens}
+              placeholder="可选"
+              disabled={busy}
+              onChange={(event) => setMaxTokens(event.target.value)}
               className="h-8 text-xs"
             />
           </div>
@@ -598,11 +655,12 @@ function ModelRow({
             <Button
               type="button"
               size="sm"
-              disabled={busy}
+              disabled={busy || !validLimits}
               onClick={() => {
                 onSave({
                   display_name: name.trim(),
-                  context_window: Number(contextWindow) || 8192,
+                  context_window: windowSize,
+                  max_tokens: replyLimit,
                   supports_vision: supportsVision,
                 })
                 setEditing(false)
@@ -615,24 +673,4 @@ function ModelRow({
       ) : null}
     </div>
   )
-}
-
-/**
- * Writes the encrypted key through the route Go owns.
- *
- * The service address and model name travel with it: the credential record is
- * created on first write, and Go binds the ciphertext to the service it belongs
- * to.
- */
-async function writeKey(
-  providerId: string,
-  apiKey: string,
-  service: { baseUrl: string; model: string },
-): Promise<void> {
-  const { apiFetch } = await import("@/agent/api/client")
-  await apiFetch(`/api/users/me/personal-models/${encodeURIComponent(providerId)}/key`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_key: apiKey, base_url: service.baseUrl, model: service.model }),
-  })
 }

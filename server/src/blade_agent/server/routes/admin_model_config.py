@@ -31,8 +31,10 @@ from blade_agent.host.llm.compat import (
 from blade_agent.host.llm.config import EngineConfig, get_ssl_verify
 from blade_agent.host.llm.model_capabilities import (
     clear_model_capability_overrides,
+    extract_model_capabilities,
     fetch_model_capabilities,
 )
+from blade_agent.host.llm.personal_transport import endpoint, sync_transport, validate_url
 from blade_agent.server import deps, personal_models
 from blade_agent.server.auth import PLATFORM_USER_ID, AuthenticatedUser
 from blade_agent.server.model_catalog import (
@@ -247,6 +249,9 @@ class ProviderConfigInput(BaseModel):
     service: ModelServiceInput
     headers: dict[str, str] = Field(default_factory=dict)
     enabled: bool = True
+    proxy_url: str | None = None
+    verify_ssl: bool | None = None
+    models: list[ModelDetailsInput] = Field(default_factory=list)
 
     @field_validator("name")
     @classmethod
@@ -356,6 +361,8 @@ class ModelProbeRequest(BaseModel):
 class ModelCandidatesRequest(BaseModel):
     service: ModelServiceInput
     headers: dict[str, str] = Field(default_factory=dict)
+    proxy_url: str = ""
+    verify_ssl: bool = True
     # 编辑已保存 Provider 时传入其 ID：草稿没带密钥时才能复用该 Provider
     # 已保存的密钥，而不是错用默认 Provider 的。
     provider_id: Annotated[str | None, Field(max_length=100)] = None
@@ -447,13 +454,14 @@ def _user_catalog_auth(auth: AuthenticatedUser) -> tuple[str, dict[str, str]] | 
 def _service_response(
     config: EngineConfig,
     auth_mode: ModelAuthMode,
+    encrypted_api_key: str = "",
 ) -> ModelServiceResponse:
     compat = _compat(config)
     suggestion = suggest_dialect(config.model, config.base_url, config.llm_backend)
     return ModelServiceResponse(
         name=PROVIDER_NAMES.get(compat.family, "自定义服务"),
         base_url=config.base_url,
-        api_key_configured=bool(config.api_key),
+        api_key_configured=bool(config.api_key or encrypted_api_key),
         thinking_request_format=config.thinking_request_format,
         effective_thinking_request_format=compat.thinking_request_format,
         thinking_off_mode=compat.off_mode,
@@ -604,7 +612,7 @@ def _collection_response(
             ProviderConfigResponse(
                 id=provider.id,
                 name=provider.name,
-                service=_service_response(provider.service_config, provider.auth_mode),
+                service=_service_response(provider.service_config, provider.auth_mode, provider.encrypted_api_key),
                 enabled=provider.enabled,
                 headers=provider.headers,
                 model_count=model_counts.get(provider.id, 0),
@@ -658,6 +666,7 @@ def _current_settings(
         startup = engine._config if engine is not None else EngineConfig()
     settings = store.load_settings(startup)
     if store.owner != PLATFORM_USER_ID:
+        settings = replace(settings, allow_no_providers=True)
         settings = _without_stale_placeholder(settings)
     return settings
 
@@ -745,7 +754,9 @@ def _model_override_from_body(
         if gateway_item is not None
         else "unknown"
     )
-    enabled = body.enabled and availability not in {"unsupported", "unhealthy"}
+    if body.enabled and availability == "unhealthy":
+        availability = "unknown"
+    enabled = body.enabled and availability != "unsupported"
     manually_disabled = existing is not None and existing.enabled and not body.enabled
     return RuntimeModelOverride(
         model_id=body.id,
@@ -864,6 +875,7 @@ def _save_and_apply(
     user_auth: tuple[str, dict[str, str]] | None = None,
     register_provider_ids: set[str] | None = None,
     required_provider_ids: set[str] | None = None,
+    allow_manual_catalog: bool = False,
 ) -> tuple[RuntimeModelSettings, EffectiveModelCatalog]:
     if store.owner != PLATFORM_USER_ID:
         # A user's provider must not replace the platform snapshot, and an
@@ -892,7 +904,7 @@ def _save_and_apply(
         if refresh_provider_ids is not None
         else frozenset()
     )
-    if failed_provider_ids:
+    if failed_provider_ids and not allow_manual_catalog:
         failed_names = [
             provider.name
             for provider_id in sorted(failed_provider_ids)
@@ -955,7 +967,9 @@ def _save_and_apply(
         catalog = catalog_service.get(settings, user_auth=user_auth)
     default_model, _ = resolve_platform_default(settings, catalog)
     if not default_model:
-        if catalog.models and not any(item.chat_available for item in catalog.models):
+        if allow_manual_catalog or (
+            catalog.models and not any(item.chat_available for item in catalog.models)
+        ):
             with config_apply_lock("model"):
                 store.save_settings(settings)
             publish_reload("model")
@@ -1044,17 +1058,6 @@ def _check_user_budget(
         )
 
 
-def _forget_provider_credential(owner: str, provider_id: str) -> None:
-    """Best effort: drop the encrypted key Go holds for this provider.
-
-    A leftover credential is inert once the provider is gone, so a failure here
-    must not block the delete the user asked for.
-    """
-    if owner == PLATFORM_USER_ID:
-        return
-    personal_models.forget_key(owner, provider_id)
-
-
 def _save_user_settings(
     settings: RuntimeModelSettings,
     *,
@@ -1078,16 +1081,16 @@ def _save_user_settings(
         store.clear()
         empty = _empty_model_settings()
         return empty, catalog_service.get(empty, user_auth=user_auth)
-    # A key that arrived with this request is moved to Go's encrypted store and
-    # stripped here. Left in place it would sit in the user's preferences in
-    # clear text, and execution — which reads the credential from Go — would keep
-    # using the previous key after a rotation.
     newly_keyed = {p.id: p.service_config.api_key.strip() for p in settings.providers if p.service_config.api_key.strip()}
     if newly_keyed:
         settings = replace(
             settings,
             providers=tuple(
-                replace(p, service_config=merge_model_config(p.service_config, {"api_key": ""}))
+                replace(
+                    p,
+                    service_config=merge_model_config(p.service_config, {"api_key": ""}),
+                    encrypted_api_key=personal_models.encrypt_key(store.owner, p.id, newly_keyed[p.id]),
+                )
                 if p.id in newly_keyed
                 else p
                 for p in settings.providers
@@ -1100,10 +1103,6 @@ def _save_user_settings(
         )
     with config_apply_lock("model"):
         store.save_settings(settings)
-    for provider_id, api_key in newly_keyed.items():
-        provider = settings.get_provider(provider_id)
-        if provider is not None:
-            personal_models.write_key(store.owner, provider_id, api_key, provider.service_config.base_url)
     # The catalog cache keys on base_url and credential, not on the owner, so a
     # changed connection must drop this provider's snapshot explicitly.
     for provider in settings.providers:
@@ -1189,6 +1188,8 @@ def _provider_from_input(
     base: EngineConfig,
     allow_missing_key: bool = False,
 ) -> RuntimeProviderSpec:
+    if allow_missing_key:
+        _validate_personal_input(body.service, body.proxy_url or "")
     service = _service_config_from_body(body.service, base=base)
     service = merge_model_config(
         service,
@@ -1197,9 +1198,6 @@ def _provider_from_input(
             "model_auth_mode": body.service.auth_mode,
         },
     )
-    # A user's key lives in Go's encrypted store, not in this configuration, so
-    # the user surface creates the provider first and writes the key after. The
-    # administrator surface keeps the strict check.
     if (
         not allow_missing_key
         and body.service.auth_mode == "fixed_key"
@@ -1213,6 +1211,8 @@ def _provider_from_input(
         auth_mode=body.service.auth_mode,
         headers=dict(body.headers),
         enabled=body.enabled,
+        proxy_url=body.proxy_url or "",
+        verify_ssl=body.verify_ssl is not False,
         last_synced_at=datetime.now(timezone.utc).isoformat(),
     )
 
@@ -1247,6 +1247,20 @@ def create_provider_config(
         ),
         auth_mode=provider.auth_mode if not current.active_provider_id else current.auth_mode,
     )
+    if body.models:
+        _check_user_budget(store, models=len(current.model_overrides) + len(body.models))
+        for model in body.models:
+            config_id = make_model_config_id(provider_id, model.id)
+            _ensure_unique_override(updated, config_id)
+            override = _model_override_from_body(
+                model,
+                current=updated,
+                catalog_service=catalog_service,
+                user_auth=_user_catalog_auth(auth),
+                config_id=config_id,
+                provider_id=provider_id,
+            )
+            updated = replace(updated, model_overrides=(*updated.model_overrides, override))
     updated, catalog = _save_and_apply(
         updated,
         store=store,
@@ -1254,6 +1268,7 @@ def create_provider_config(
         catalog_service=catalog_service,
         user_auth=_user_catalog_auth(auth),
         register_provider_ids={provider_id},
+        allow_manual_catalog=True,
     )
     return _collection_response(updated, catalog, source="saved")
 
@@ -1276,6 +1291,12 @@ def update_provider_config(
         body,
         base=existing.service_config,
         allow_missing_key=store.owner != PLATFORM_USER_ID,
+    )
+    provider = replace(
+        provider,
+        encrypted_api_key=existing.encrypted_api_key if provider.auth_mode == "fixed_key" else "",
+        proxy_url=existing.proxy_url if body.proxy_url is None else provider.proxy_url,
+        verify_ssl=existing.verify_ssl if body.verify_ssl is None else provider.verify_ssl,
     )
     updated = replace(
         current,
@@ -1305,11 +1326,8 @@ def update_provider_config(
         catalog_service=catalog_service,
         user_auth=_user_catalog_auth(auth),
         register_provider_ids={provider_id},
+        allow_manual_catalog=True,
     )
-    # The stored credential is bound to the service address, so a moved provider
-    # needs sealing again; otherwise requests keep going to the old destination.
-    if provider.service_config.base_url != existing.service_config.base_url:
-        personal_models.reseal_destination(store.owner, provider_id, provider.service_config.base_url)
     return _collection_response(updated, catalog, source="saved")
 
 
@@ -1391,8 +1409,6 @@ def delete_provider_config(
         if store.owner != PLATFORM_USER_ID:
             # A user has no platform service to fall back to: having no providers
             # simply means they use only the models the platform offers.
-            for provider in current.providers:
-                _forget_provider_credential(store.owner, provider.id)
             store.clear()
             return _empty_collection_response()
         raise HTTPException(status_code=422, detail="至少需要保留一个 Provider")
@@ -1431,9 +1447,6 @@ def delete_provider_config(
         providers=remaining_providers,
         model_overrides=remaining_overrides,
     )
-    # Removing one of several providers used to leave its encrypted key behind,
-    # reachable again by a later provider reusing the id.
-    _forget_provider_credential(store.owner, provider_id)
     updated, catalog = _save_and_apply(
         updated,
         store=store,
@@ -1515,6 +1528,7 @@ def create_model_config(
         catalog_service=catalog_service,
         user_auth=_user_catalog_auth(auth),
         required_provider_ids={provider_id},
+        allow_manual_catalog=new_override.custom,
     )
     return _collection_response(updated, catalog, source="saved")
 
@@ -1670,15 +1684,32 @@ def list_model_candidates(
     engine: Engine = Depends(deps.get_engine),
     store: RuntimeModelSettingsStore = Depends(get_model_config_store),
 ) -> ModelCandidatesResponse:
+    if store.owner != PLATFORM_USER_ID:
+        _validate_personal_input(body.service, body.proxy_url)
     config = _draft_service_config(body, engine=engine, store=store)
-    api_key, headers = _catalog_auth(body.service.auth_mode, config, auth)
-    headers = {**body.headers, **headers}
-    capabilities = fetch_model_capabilities(
-        base_url=config.base_url,
-        api_key=api_key,
-        timeout=10,
-        extra_headers=headers,
-    )
+    if store.owner == PLATFORM_USER_ID:
+        api_key, headers = _catalog_auth(body.service.auth_mode, config, auth)
+        capabilities = fetch_model_capabilities(
+            base_url=config.base_url,
+            api_key=api_key,
+            timeout=10,
+            extra_headers={**body.headers, **headers},
+        )
+    else:
+        provider = _current_settings(store, engine).get_provider(body.provider_id)
+        api_key = config.api_key
+        if not api_key and provider and body.service.auth_mode == "fixed_key":
+            if provider.service_config.base_url == config.base_url:
+                api_key = personal_models.decrypt_key(store.owner, provider.id, provider.encrypted_api_key)
+        with _personal_http(config.base_url, body.proxy_url, body.verify_ssl, timeout=10) as client:
+            try:
+                response = client.get(
+                    endpoint(config.base_url, "/models"),
+                    headers=_personal_headers(body.headers, api_key),
+                )
+                capabilities = extract_model_capabilities(response.json()) if response.is_success else None
+            except (httpx.HTTPError, ValueError):
+                capabilities = None
     if capabilities is None:
         raise HTTPException(
             status_code=422,
@@ -1692,6 +1723,36 @@ def list_model_candidates(
     )
 
 
+def _validate_personal_input(service: ModelServiceInput, proxy: str) -> None:
+    if service.auth_mode == "current_user":
+        raise HTTPException(status_code=422, detail="个人模型不能使用平台访问令牌")
+    try:
+        validate_url(service.base_url)
+        if proxy:
+            validate_url(proxy)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+def _personal_http(base: str, proxy: str, verify: bool, *, timeout: float) -> httpx.Client:
+    try:
+        transport = sync_transport(base, proxy, get_ssl_verify() and verify)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return httpx.Client(transport=transport, trust_env=False, timeout=timeout)
+
+
+def _personal_headers(headers: dict[str, str], api_key: str) -> dict[str, str]:
+    result = {
+        name: value
+        for name, value in headers.items()
+        if name.lower() not in {"x-user-id", "proxy-authorization"} and not name.lower().startswith("x-eval-")
+    }
+    if api_key:
+        result.setdefault("Authorization", f"Bearer {api_key}")
+    return result
+
+
 @router.post("/detect-context-window")
 def detect_context_window(
     body: ModelProbeRequest,
@@ -1702,14 +1763,22 @@ def detect_context_window(
     config = _draft_config(body, engine=engine, store=store)
     settings = _current_settings(store, engine)
     provider, _ = _model_target(settings, body.model_id)
-    api_key, headers = _catalog_auth(provider.auth_mode, config, auth)
-    headers = {**provider.headers, **headers}
-    capabilities = fetch_model_capabilities(
-        base_url=config.base_url,
-        api_key=api_key,
-        timeout=10,
-        extra_headers=headers,
-    )
+    if store.owner == PLATFORM_USER_ID:
+        api_key, headers = _catalog_auth(provider.auth_mode, config, auth)
+        capabilities = fetch_model_capabilities(
+            base_url=config.base_url,
+            api_key=api_key,
+            timeout=10,
+            extra_headers={**provider.headers, **headers},
+        )
+    else:
+        api_key = personal_models.decrypt_key(store.owner, provider.id, provider.encrypted_api_key)
+        with _personal_http(config.base_url, provider.proxy_url, provider.verify_ssl, timeout=10) as client:
+            try:
+                response = client.get(endpoint(config.base_url, "/models"), headers=_personal_headers(provider.headers, api_key))
+                capabilities = extract_model_capabilities(response.json()) if response.is_success else None
+            except (httpx.HTTPError, ValueError):
+                capabilities = None
     if capabilities is None:
         raise HTTPException(
             status_code=422,
@@ -1745,7 +1814,11 @@ def test_model_config(
     provider, _ = _model_target(settings, body.model_id)
     headers = {"Content-Type": "application/json"}
     headers.update(provider.headers)
-    if provider.auth_mode == "current_user":
+    personal = store.owner != PLATFORM_USER_ID
+    if personal:
+        key = personal_models.decrypt_key(store.owner, provider.id, provider.encrypted_api_key)
+        headers = _personal_headers(headers, key)
+    elif provider.auth_mode == "current_user":
         user_pat = deps.get_user_model_pat(auth.user_id)
         if not user_pat:
             raise HTTPException(
@@ -1757,17 +1830,22 @@ def test_model_config(
     elif provider.auth_mode == "fixed_key" and config.api_key:
         headers["Authorization"] = f"Bearer {config.api_key}"
     try:
-        response = httpx.post(
-            f"{config.base_url.rstrip('/')}/chat/completions",
-            headers=headers,
-            json={
-                "model": config.model,
-                "messages": [{"role": "user", "content": "只回复 OK"}],
-                "stream": False,
-            },
-            timeout=30,
-            verify=get_ssl_verify(),
-        )
+        payload = {
+            "model": config.model,
+            "messages": [{"role": "user", "content": "只回复 OK"}],
+            "stream": False,
+        }
+        if personal:
+            with _personal_http(config.base_url, provider.proxy_url, provider.verify_ssl, timeout=30) as client:
+                response = client.post(endpoint(config.base_url, "/chat/completions"), headers=headers, json=payload)
+        else:
+            response = httpx.post(
+                f"{config.base_url.rstrip('/')}/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=30,
+                verify=get_ssl_verify(),
+            )
     except httpx.RequestError as exc:
         raise HTTPException(
             status_code=422,

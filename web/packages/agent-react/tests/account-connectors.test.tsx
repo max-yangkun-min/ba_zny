@@ -192,3 +192,14 @@ it.each([true, false])("管理卡片和输入框连接器行显示包图标（ca
   fireEvent.click(screen.getByRole("button", { name: "使用" }))
   await waitFor(() => expect(onUse).toHaveBeenCalledWith(item.name, "GitHub", true, icon))
 })
+
+it.each([true, false])("连接按钮尺寸匹配所在入口（catalog=%s）", async (catalog) => {
+  const item = { ...items[1], source: "builtin" }
+  const client = { connectors: { list: vi.fn().mockResolvedValue({ connectors: [item] }) } } as unknown as BladeClient
+  render(<AccountConnectors client={client} catalog={catalog} />)
+  const button = await screen.findByRole("button", { name: "连接" })
+
+  expect(button.classList.contains(catalog ? "h-8" : "h-6")).toBe(true)
+  expect(button.classList.contains("bg-[hsl(var(--primary))]")).toBe(catalog)
+  expect(Boolean(screen.queryByText("内置"))).toBe(catalog)
+})

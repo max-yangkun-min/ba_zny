@@ -53,7 +53,7 @@ func (r *runState) prepareRuntime() error {
 		}
 		r.lookup.Input = encoded
 	}
-	if r.recovering || r.claim.Request.Kind == "resume" {
+	if r.recovering {
 		if source, ok := e.Server.(modelSource); ok {
 			choice, err := source.ModelChoice(r.ctx, r.lookup)
 			if err != nil {

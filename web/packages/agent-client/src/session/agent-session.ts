@@ -311,12 +311,6 @@ export function sessionStatusFromChatEnd(status: string | undefined): SessionSta
   return "completed"
 }
 
-interface ManualCompactionRequest {
-  runId: string | null
-  finishedBeforeAck: Set<string>
-  ack: Promise<Record<string, unknown>>
-}
-
 function isCompactionFinished(type: string): boolean {
   return type === "compaction:end" || type === "compaction:error" || type === "compaction:abort"
 }
@@ -386,33 +380,11 @@ export class AgentSession {
   private disposed = false
   private getAppContext: AttachAppOptions["getContext"] | null = null
   private readonly submissionWaits = new Set<AbortController>()
-  private manualCompactionRequest: ManualCompactionRequest | null = null
+  private compactionAck: Promise<Record<string, unknown>> | null = null
   private epochReloadRequested = 0
   private epochReloadDone = 0
   private epochReloadRunning = false
 
-  private async reconcileManualCompaction(): Promise<void> {
-    const request = this.manualCompactionRequest
-    if (!request?.runId || !this.runtime.fetchRunResult) return
-    const result = await this.runtime.fetchRunResult(this.sessionId, request.runId)
-    if (!this.disposed && this.manualCompactionRequest === request && result?.run_id === request.runId) {
-      this.setManualCompactionRequest(null)
-    }
-  }
-
-  private setManualCompactionRequest(request: ManualCompactionRequest | null): void {
-    this.manualCompactionRequest = request
-    const pending = request !== null
-    if (this.state.compactionPending !== pending) this.update((s) => ({ ...s, compactionPending: pending }))
-  }
-
-  private handleManualCompactionFinished(event: RawEvent): void {
-    const request = this.manualCompactionRequest
-    const runId = event.payload.run_id
-    if (!request || !isCompactionFinished(event.type) || typeof runId !== "string" || !runId) return
-    if (request.runId === null) request.finishedBeforeAck.add(runId)
-    else if (request.runId === runId) this.setManualCompactionRequest(null)
-  }
   private readonly workflowRunToolCalls = new Map<string, string>()
   private desiredStreamTokens: boolean | null = null
   private joinedStreamTokens: boolean | null = null
@@ -993,72 +965,42 @@ export class AgentSession {
 
   /** 停止当前回复。 */
   async stop(executionId?: string): Promise<Record<string, unknown>> {
+    let targetId = executionId
     if (!executionId) for (const pending of this.submissionWaits) pending.abort(new AgentSessionError("已停止本地提交等待；原请求的接收状态仍须核对。", "send_stopped"))
-    const request = this.manualCompactionRequest
-    if (request && !executionId) {
-      const ack = await request.ack
+    if (this.compactionAck && !executionId) {
+      const ack = await this.compactionAck
       if (ack.status !== "accepted") return ack
-      if (this.manualCompactionRequest !== request) return { status: "idle" }
-      return await this.runtime.emitWithAck("chat:stop", {
-        session_id: this.sessionId,
-        chat_run_id: request.runId,
-      }, 35_000) ?? {}
+      if (typeof ack.run_id === "string") targetId = ack.run_id
     }
-    const response = await this.runtime.emitWithAck("chat:stop", { session_id: this.sessionId, ...(executionId ? { chat_run_id: executionId } : {}) }, 35_000) ?? {}
+    const response = await this.runtime.emitWithAck("chat:stop", {
+      session_id: this.sessionId,
+      ...(targetId ? { chat_run_id: targetId } : {}),
+    }, 35_000) ?? {}
     return response
   }
 
   /** 手动触发上下文压缩。 */
   compact(): Promise<Record<string, unknown>> {
-    if (this.state.isStreaming || this.state.activeCompaction || this.manualCompactionRequest) {
+    if (this.state.isStreaming || this.state.activeCompaction || this.compactionAck) {
       return Promise.resolve({
         status: "error",
         message: "当前回复尚未结束或对话正在整理，请稍后再试。",
       })
     }
-    const request: ManualCompactionRequest = {
-      runId: null,
-      finishedBeforeAck: new Set(),
-      ack: Promise.resolve()
-        .then(() => this.runtime.emitWithAck("chat:compact", { session_id: this.sessionId }, 30_000))
-        .then((response) => {
-          const result = response ?? {}
-          if (result.status !== "accepted") {
-            if (this.manualCompactionRequest === request) this.setManualCompactionRequest(null)
-            return result
-          }
-          if (typeof result.run_id !== "string" || !result.run_id) {
-            throw new AgentSessionError("整理请求确认缺少 run_id，无法确认运行状态")
-          }
-          request.runId = result.run_id
-          if (request.finishedBeforeAck.has(request.runId) && this.manualCompactionRequest === request) {
-            this.setManualCompactionRequest(null)
-          }
-          request.finishedBeforeAck.clear()
-          return result
-        })
-        .catch((error) => {
-          if (this.manualCompactionRequest === request) this.setManualCompactionRequest(null)
-          throw error
-        })
-        .finally(() => {
-          if ((!this.manualCompactionRequest || this.manualCompactionRequest === request) &&
-              this.state.activeCompaction?.compaction_id === "pending-manual-compaction") {
-            this.update((state) => ({ ...state, activeCompaction: null }))
-          }
-        }),
-    }
-    this.setManualCompactionRequest(request)
-    this.update((state) => ({
-      ...state,
-      activeCompaction: {
-        turn_id: "pending-manual-compaction",
-        compaction_id: "pending-manual-compaction",
-        status: "streaming",
-        trigger: "manual",
-      },
-    }))
-    return request.ack
+    this.compactionAck = Promise.resolve()
+      .then(() => this.runtime.emitWithAck("chat:compact", { session_id: this.sessionId }, 30_000))
+      .then((response) => {
+        if (response?.status === "accepted" && (typeof response.run_id !== "string" || !response.run_id)) {
+          throw new AgentSessionError("整理请求确认缺少 run_id，无法确认运行状态")
+        }
+        return response ?? {}
+      })
+      .finally(() => {
+        this.compactionAck = null
+        this.update((state) => ({ ...state, compactionPending: false }))
+      })
+    this.update((state) => ({ ...state, compactionPending: true }))
+    return this.compactionAck
   }
 
   /**
@@ -1154,11 +1096,13 @@ export class AgentSession {
           this.subscriptionReplaySource = null
           this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
         }
-        const replaced = await this.refreshAuthoritativeHistory({
-          liveRevisionAtStart: reconnectLiveRevision,
-          modeRevisionAtStart: reconnectModeRevision,
-        })
-        if (!replaced) await this.syncSessionFromDetail({ fresh: true })
+        await Promise.all([
+          this.refreshAuthoritativeHistory({
+            liveRevisionAtStart: reconnectLiveRevision,
+            modeRevisionAtStart: reconnectModeRevision,
+          }),
+          this.syncSessionFromDetail({ fresh: true }),
+        ])
       } catch {
       }
     })
@@ -1205,20 +1149,11 @@ export class AgentSession {
 
   private async syncSessionFromDetail(options: { fresh: boolean }): Promise<void> {
     const statusRevisionAtRequest = this.statusRevision
-    const compactionRevision = this.liveRevision
     const epoch = this.timelineEpoch
     try {
       const info = await this.runtime.fetchSessionInfo(this.sessionId, options)
       if (this.disposed || epoch !== this.timelineEpoch) return
       this.applySessionDetail(info, statusRevisionAtRequest)
-      if (options.fresh && info.history_busy === false) {
-        // Only this fresh idle observation proves pre-request overlays have ended.
-        this.update(state => withTurns(state, state.turns.filter(turn =>
-          turn.kind !== "compaction" || turn.status !== "streaming" ||
-          (this.liveRevisions.get(turn.turn_id) ?? 0) > compactionRevision,
-        )))
-        this.projectionBuilder._seedTurns(this.state.turns)
-      }
     } catch {
     }
   }
@@ -1346,9 +1281,7 @@ export class AgentSession {
       }
       if (event.type === "log:notification") {
         const notification = event.payload.event as RawEvent
-        if (isCompactionFinished(notification.type)) {
-          this.handleManualCompactionFinished(notification)
-        } else if (notification.type === "artifact:created" || notification.type === "artifact:updated") {
+        if (notification.type === "artifact:created" || notification.type === "artifact:updated") {
           this._handleArtifact(notification.payload, notification.type === "artifact:created" ? "created" : "updated", replayed)
         } else if (notification.type === "workspace:changed") {
           const change = notification.payload.workspace_change as { to?: unknown } | undefined
@@ -1379,7 +1312,13 @@ export class AgentSession {
       }
     }
     events = events.flatMap(event => {
-      if (event.type === "turn:snapshot" || event.type.startsWith("replay:")) return []
+      if (event.type === "turn:snapshot") {
+        // A child resumes inside the same run, so its durable answer replaces chat:start.
+        const turn = event.payload.turn as unknown as TurnProjection
+        return turn.loop_id !== "root" && turn.blocks.some((block) => block.type === "ask_user_answer")
+          ? [event] : []
+      }
+      if (event.type.startsWith("replay:")) return []
       if (event.type !== "log:notification") {
         if (event.type === "compaction:start") activeCompactionIds.add(String(event.payload.compaction_id))
         return [event]
@@ -1410,16 +1349,8 @@ export class AgentSession {
 
   private processRawEventSlice(events: RawEvent[], replayed: boolean): void {
     if (!events.length) return
-    for (const event of events) this.handleManualCompactionFinished(event)
     this.dispatchRawCommands(events)
     const terminalChatEndStatus = extractTerminalChatEndStatus(events)
-    if (
-      !terminalChatEndStatus &&
-      hasChatRunEvent(events) &&
-      this.state.status !== "waiting_for_input"
-    ) {
-      this.markRunningIfIdle()
-    }
     this.projectionBuilder._seedTurns(this.state.turns)
     const updates = this.projectionBuilder.processBatch(events)
     for (const update of updates) {
@@ -1436,17 +1367,32 @@ export class AgentSession {
       }
     }
     this.applyWorkflowEvents(events)
-    if (events.some((event) => event.type === "loop:child_pause")) {
-      this.noteLiveStatus()
-      this.finishStreaming("paused")
-    } else if (events.some((event) => event.type === "loop:ask_user_answer")) {
-      this.markRunningIfIdle()
-    }
     if (
       terminalChatEndStatus ||
       acceptedPostChatFollowupCompletesLatestRun(events, updates)
     ) {
       this.completeChat(terminalChatEndStatus ?? "completed", replayed)
+      return
+    }
+
+    const lastControl = events.reduce<string | undefined>((control, { type }) => (
+      type === "chat:start" || type === "loop:child_pause" ||
+      type === "loop:ask_user_answer" || type === "turn:snapshot" ? type : control
+    ), undefined)
+    if (lastControl === "loop:child_pause") {
+      this.noteLiveStatus()
+      this.finishStreaming("paused")
+    } else if (!this.hasPendingQuestion()) {
+      if (lastControl === "chat:start") {
+        this._handleChatStart()
+      } else if (
+        lastControl === "loop:ask_user_answer" ||
+        (this.state.status === "waiting_for_input"
+          ? lastControl === "turn:snapshot"
+          : hasChatRunEvent(events.filter((event) => event.type !== "turn:snapshot")))
+      ) {
+        this.markRunningIfIdle()
+      }
     }
   }
 
@@ -1614,11 +1560,14 @@ export class AgentSession {
     })
   }
 
-  _applyRunningState(isRunning: boolean, liveRevisionAtJoin = this.liveRevision): void {
-    const hasPendingQuestion = this.state.turns.some((turn) =>
+  private hasPendingQuestion(): boolean {
+    return this.state.turns.some((turn) =>
       turn.tool_calls.some((call) => call.status === "awaiting_answer"),
     )
-    if (isRunning && !hasPendingQuestion) {
+  }
+
+  _applyRunningState(isRunning: boolean, liveRevisionAtJoin = this.liveRevision): void {
+    if (isRunning && !this.hasPendingQuestion()) {
       this.noteLiveStatus()
       this.update((s) => ({ ...s, status: "running", isStreaming: true }))
     } else if (this.state.isStreaming) {
@@ -2053,14 +2002,6 @@ export class AgentSession {
           })
           this.pruneOptimisticLiveRevisions()
           this.projectionBuilder._seedTurns(this.state.turns)
-          // Read fresh details after replay/history; absence alone cannot settle an overlay.
-          if (this.joined) await this.syncSessionFromDetail({ fresh: true })
-          try {
-            await this.reconcileManualCompaction()
-          } catch (error) {
-            options.onError?.(error)
-            if (options.suppressErrors === false) throw error
-          }
           this.update((state) => ({ ...state, historyRevision: state.historyRevision + 1 }))
           return true
         } catch (error) {

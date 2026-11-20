@@ -68,10 +68,13 @@ func TestPluginConfigHTTPAuthorityAndSecretRedaction(t *testing.T) {
 	if w := call("alice", "bob-session", "personal", "GET", ""); w.Code != 403 {
 		t.Fatal(w.Code, w.Body)
 	}
+	if w := call("admin", "_account", "global", "GET", ""); w.Code != 403 {
+		t.Fatal(w.Code, w.Body)
+	}
 	if w := call("admin", "admin-session", "global", "PUT", `{"set":[{"path":"/key","value":"shared-secret"}]}`); w.Code != 200 || strings.Contains(w.Body.String(), "shared-secret") {
 		t.Fatal(w.Code, w.Body)
 	}
-	if w := call("alice", "alice-session", "personal", "PUT", `{"set":[{"path":"/password","value":"personal-secret"}]}`); w.Code != 200 || strings.Contains(w.Body.String(), "personal-secret") || strings.Contains(w.Body.String(), "shared-secret") {
+	if w := call("alice", "_account", "personal", "PUT", `{"set":[{"path":"/password","value":"personal-secret"}]}`); w.Code != 200 || strings.Contains(w.Body.String(), "personal-secret") || strings.Contains(w.Body.String(), "shared-secret") {
 		t.Fatal(w.Code, w.Body)
 	}
 	if w := call("alice", "alice-session", "personal", "PUT", `{"set":[{"path":"/key","value":"evil"}]}`); w.Code != 403 {

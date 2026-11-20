@@ -30,22 +30,14 @@ func fixture(t *testing.T) *Store {
 func TestFlatTriggersShareExternalState(t *testing.T) {
 	s := fixture(t)
 	ctx := context.Background()
-	trigger := Origin{ID: "push", Kind: "external", Material: "trigger message", Places: []Place{{Connector: "feishu", Connection: "conn", Conversation: "chat"}}}
+	trigger := Origin{ID: "push", Kind: "external", Material: "trigger message"}
 	for _, session := range []string{"main", "delegate", "append", "receipt", "answer"} {
 		if err := s.Bind(ctx, "owner", session, "request", []string{"push"}, trigger); err != nil {
 			t.Fatal(err)
 		}
-		got, err := s.Resolve(ctx, "owner", session, "request")
-		if err != nil || !got.External || len(got.IDs) != 1 || len(got.Materials) != 1 {
-			t.Fatalf("lost trigger: %+v %v", got, err)
-		}
 	}
 	if err := s.Bind(ctx, "owner", "main", "next", []string{"next"}, Origin{ID: "next", Kind: "owner"}); err != nil {
 		t.Fatal(err)
-	}
-	got, err := s.Resolve(ctx, "owner", "main", "next")
-	if err != nil || got.External {
-		t.Fatalf("unrelated chain tainted: %+v %v", got, err)
 	}
 	if err := s.Bind(ctx, "other", "main", "request", []string{"push"}); err == nil {
 		t.Fatal("cross-owner trigger inherited")
@@ -61,17 +53,20 @@ func TestFlatTriggersShareExternalState(t *testing.T) {
 func TestFlatMergedRootsAndUnknownRemainConservative(t *testing.T) {
 	s := fixture(t)
 	ctx := context.Background()
-	roots := []Origin{{ID: "own", Kind: "owner"}, {ID: "push", Kind: "external", Places: []Place{{Connector: "feishu", Connection: "conn", Conversation: "chat"}}}, {ID: "unknown", Kind: "external"}}
+	roots := []Origin{{ID: "own", Kind: "owner"}, {ID: "push", Kind: "external"}, {ID: "unknown", Kind: "external"}}
 	if err := s.Bind(ctx, "owner", "main", "request", []string{"push", "unknown", "own", "push"}, roots...); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.Resolve(ctx, "owner", "main", "request")
-	if err != nil || !got.Bound || !got.External || !got.Unresolved || len(got.IDs) != 3 || len(got.Places) != 1 {
-		t.Fatalf("merged roots lost: %+v %v", got, err)
+	if _, err := s.DB.Exec(`INSERT INTO prepared_chat_requests VALUES('main','request','item','{}');
+		INSERT INTO queued_chat_messages VALUES('item','main','request','run',NULL)`); err != nil {
+		t.Fatal(err)
 	}
-	got, err = s.Resolve(ctx, "owner", "main", "unbound")
-	if err != nil || got.Bound || !got.External {
-		t.Fatalf("unbound source authorized: %+v %v", got, err)
+	if err := s.ConfirmPrepared(ctx, s.DB, "owner", "main", "request", "item"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ExecutionOrigins(ctx, "owner", "main", "run")
+	if err != nil || len(got) != 3 || got[0].Kind != "owner" || got[1].Kind != "external" || got[2].Kind != "external" {
+		t.Fatalf("merged roots lost: %+v %v", got, err)
 	}
 	if err = s.Bind(ctx, "owner", "main", "bad", []string{"new", "missing"}, Origin{ID: "new", Kind: "owner"}); err == nil {
 		t.Fatal("missing root accepted")
@@ -84,8 +79,8 @@ func TestFlatMergedRootsAndUnknownRemainConservative(t *testing.T) {
 	if _, err = s.DB.Exec("DELETE FROM action_origins WHERE id='unknown'"); err != nil {
 		t.Fatal(err)
 	}
-	got, err = s.Resolve(ctx, "owner", "main", "request")
-	if err != nil || !got.External || !got.Unresolved {
+	got, err = s.ExecutionOrigins(ctx, "owner", "main", "run")
+	if err != nil || len(got) != 3 || got[2].Kind != "external" {
 		t.Fatalf("missing stored root authorized: %+v %v", got, err)
 	}
 }

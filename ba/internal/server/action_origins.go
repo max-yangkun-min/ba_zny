@@ -51,10 +51,13 @@ func (h *actionOriginHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var input struct {
-		SessionID string              `json:"session_id"`
-		RequestID string              `json:"request_id"`
-		OriginIDs []string            `json:"origin_ids"`
-		Origins   []actiongate.Origin `json:"origins"`
+		SessionID string   `json:"session_id"`
+		RequestID string   `json:"request_id"`
+		OriginIDs []string `json:"origin_ids"`
+		Origins   []struct {
+			actiongate.Origin
+			Places json.RawMessage `json:"places"`
+		} `json:"origins"`
 	}
 	if r.Method == http.MethodGet {
 		input.SessionID = r.URL.Query().Get("session_id")
@@ -78,7 +81,11 @@ func (h *actionOriginHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, 200, origins)
 		return
 	}
-	err = h.store.Bind(r.Context(), owner, input.SessionID, input.RequestID, input.OriginIDs, input.Origins...)
+	origins := make([]actiongate.Origin, 0, len(input.Origins))
+	for _, item := range input.Origins {
+		origins = append(origins, item.Origin)
+	}
+	err = h.store.Bind(r.Context(), owner, input.SessionID, input.RequestID, input.OriginIDs, origins...)
 	if err != nil {
 		writeJSONError(w, 409, "来源资料不可用或已固定")
 		return

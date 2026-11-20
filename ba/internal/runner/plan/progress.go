@@ -79,7 +79,7 @@ func Review(ctx context.Context, files Files, model Model, spec serverapi.RunSpe
 	if !ok {
 		return nil, nil
 	}
-	if provider.ModelAuthMode == llm.PersonalModelAuthMode && (credential.LLMAPIBase == "" || credential.LLMAPIKey == "") {
+	if provider.ModelAuthMode == llm.PersonalModelAuthMode && credential.LLMAPIBase == "" {
 		return nil, errors.New("personal model credentials unavailable")
 	}
 	history := conversation
@@ -122,6 +122,7 @@ func Review(ctx context.Context, files Files, model Model, spec serverapi.RunSpe
 	}
 	response, err := model.Complete(ctx, provider.Request(llm.Request{
 		URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,
+		ProxyURL: credential.LLMProxyURL,
 		Messages: providerMessages, Tools: []any{statusTool},
 		Headers: credential.LLMHeaders, ExtraBody: credential.LLMExtraBody}), nil)
 	if err != nil || len(response.ToolCalls) == 0 {

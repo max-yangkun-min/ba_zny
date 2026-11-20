@@ -7,7 +7,6 @@ import { sessionRegistry } from "../runtime/session-registry"
 import { useSessionState } from "../runtime/use-agent-session"
 import { useCardStateStore } from "./card-state-store"
 import { createClientActions, type ClientAwareState } from "./client-aware"
-import { useUiBridgeStore } from "./ui-bridge-store"
 import { useUiStore } from "./ui-store"
 
 export type SessionMode = ModeId
@@ -38,7 +37,7 @@ export const useSessionStore = create<SessionUiState>()((set, get) => ({
         useUiStore.getState().clearBrowserSelection()
       }
       if (previous) {
-        useUiBridgeStore.getState().clearSession(previous)
+        composerChannels.clearSession(previous)
         sessionRegistry.get(previous)?.cancelPendingLocate()
       }
       useUiStore.getState().clearArtifacts()
@@ -51,7 +50,7 @@ export const useSessionStore = create<SessionUiState>()((set, get) => ({
   clearActiveSession: () => {
     const previous = get().activeSessionId
     useUiStore.getState().clearBrowserSelection()
-    if (previous) useUiBridgeStore.getState().clearSession(previous)
+    if (previous) composerChannels.clearSession(previous)
     set({ activeSessionId: null })
   },
 

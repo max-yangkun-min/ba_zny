@@ -16,7 +16,7 @@ import type { Attachment, Task } from '../shared/types.js';
 import type { ConversationRow } from './store.js';
 import { FeishuBotReadError, readBotSourceHistory } from './feishu-message-provider.js';
 
-export const SETTINGS_WRITE_TOOLS = new Set(['add_rule','update_rule','delete_rule','set_push_frequency','subscription_save','subscription_delete','create_push_endpoint','set_feishu_forwarding']);
+export const SETTINGS_WRITE_TOOLS = new Set(['add_rule','update_rule','delete_rule','set_push_frequency','subscription_save','subscription_delete','create_push_endpoint','set_feishu_forwarding','memory_replace']);
 
 const requestId = z.string().min(8).max(160).describe('本次动作唯一 ID，重试原动作时复用同一 ID 和参数');
 const MOD_OPEN_GUIDANCE = '从右上角「切换 Mod」选择界面；选择「默认助手」回到默认对话。';
@@ -194,7 +194,7 @@ function buildTools(engine: Engine, role: ConversationRow['role'], currentConver
       const value = await execute('memory_replace', input, signal, () => () => {
         const commandId = engine.store.ledger.source.getStore()?.commandId;
         if (!commandId) throw new Error('Missing memory source');
-        return engine.store.memory.replace(conversation.owner, conversation.id, commandId, input.revision, input.body);
+        return engine.store.memory.replace(conversation.owner, conversation.id, commandId, input.revision, input.body, true);
       });
       return { content: [{ type: 'text', text: JSON.stringify(value) }] };
     });
@@ -415,7 +415,7 @@ function buildTools(engine: Engine, role: ConversationRow['role'], currentConver
       updatedAt: task.updatedAt,
       error: task.error,
     });
-    registerTool('delegate_task', { description: '委派给与你同等聪明的新执行对话，立即返回 taskId。instruction 带相关用户原话并区分推断，说明目标、必要上下文、授权边界、验收标准及任务轻重和速度预期。缺少必要业务信息时先问清，带上用户原话和业务范围。保留用户要求的方法与适用约束，其余方法由 worker 决定，不扩大范围或预设步骤。安排后结束本轮，结果会自动回到本会话，再依据回执验收。执行对话也可直接给用户发布消息。', inputSchema: { requestId, title: z.string().min(1).max(120), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('delegate_task', input, signal, () => () => {
+    registerTool('delegate_task', { description: '委派给新的 worker 执行，立即返回 taskId。联网调研、多步耗时工作或预计连续调用超过 3 次工具的工作均交 worker，保持主会话持续响应用户。instruction 带相关用户原话并区分推断，说明目标、必要上下文、授权边界、验收标准及任务轻重和速度预期。缺少必要业务信息时先问清，带上用户原话和业务范围。保留用户要求的方法与适用约束，其余方法由 worker 决定，不扩大范围或预设步骤。安排后结束本轮，结果会自动回到本会话，再依据回执验收。执行对话也可直接给用户发布消息。', inputSchema: { requestId, title: z.string().min(1).max(120), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('delegate_task', input, signal, () => () => {
       const task = engine.delegation.delegate(conversation.owner, { ...input, requesterConversationId: conversation.id });
       return { task: slimTaskReceipt(task) };
     })))

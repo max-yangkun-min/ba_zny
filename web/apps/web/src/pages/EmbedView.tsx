@@ -1,4 +1,4 @@
-import { registerCreatedSession, sessionsApi, useSessionStore, useUiBridgeStore } from "@/agent"
+import { composerChannels, registerCreatedSession, sessionsApi, useSessionStore } from "@/agent"
 import { ChatView } from "@/agent/chat-host/ChatView"
 import { Button } from "@blade-hq/ui/composites/button"
 import { useEffect, useRef, useState } from "react"
@@ -34,7 +34,7 @@ export function EmbedView({ sessionId: initialSessionId }: { sessionId: string |
     autostartedRef.current = true
     void createAndActivateSession(intent)
       .then((id) => {
-        useUiBridgeStore.getState().addDraftAppend(id, intent)
+        composerChannels.addDraftAppend(id, intent)
         setSessionId(id)
       })
       .catch(() => {
@@ -78,7 +78,7 @@ function CreateSessionView({
     setError(null)
     try {
       const id = await createAndActivateSession(intent ?? undefined)
-      if (intent) useUiBridgeStore.getState().addDraftAppend(id, intent)
+      if (intent) composerChannels.addDraftAppend(id, intent)
       onCreated(id)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)

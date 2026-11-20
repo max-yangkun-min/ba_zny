@@ -14,7 +14,7 @@ import { useHideTodoPreference } from "../hooks/use-todo-preference"
 import { buildToolUiPreviewTarget, isAppDevApplicationPreview } from "../lib/ui-meta"
 import { MEMORIES_ROUTE } from "../routes"
 import { findCachedSession, useSessionDetail } from "../runtime/session-cache"
-import { useUiBridgeStore } from "../stores/ui-bridge-store"
+import { composerChannels } from "@blade-hq/agent-react/internal"
 import { useUiStore } from "../stores/ui-store"
 import { builtinHost } from "./host"
 import { useBuiltinInputServices } from "./input-services"
@@ -50,10 +50,10 @@ const staticEnvironment: Omit<ChatEnvironment, "renderMode"> = {
     uiStore.revealRightTab("situation")
   },
   appendToComposer: (sessionId, text, separate) => {
-    useUiBridgeStore.getState().addDraftAppend(sessionId, text, separate)
+    composerChannels.addDraftAppend(sessionId, text, separate)
   },
   addComposerContext: (sessionId, context) => {
-    useUiBridgeStore.getState().addPendingContext(sessionId, context)
+    composerChannels.addPendingContext(sessionId, context)
   },
 }
 

@@ -49,7 +49,10 @@ test('main owns confirmation; worker keeps native questions disabled and has an 
       assert.match(description,/用户.*(?:原话|答复)/);
       assert.match(description,/业务范围/);
     }
-    assert.match(main,/无需委派，自己用 send_user_message 回答/);
+    assert.match(main,/无需外部抓取且预计连续调用不超过 3 次工具的即时只读核对，才无需委派，自己用 send_user_message 回答/);
+    assert.match(main,/用 delegate_task 或 append_task 交 worker.*联网检索.*多步排查分析.*预计连续调用超过 3 次工具/);
+    const delegateDesc=tools.find(t=>t.name==='delegate_task')!.description ?? '';
+    assert.match(delegateDesc,/联网调研、多步耗时工作或预计连续调用超过 3 次工具的工作均交 worker/);
     assert.match(main,/静默结束只适用于无需回复的外部事件和重复回执/);
     assert.doesNotMatch(main,/直接回答/);
     assert.doesNotMatch(main,/是否需要工具/);

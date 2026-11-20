@@ -101,7 +101,7 @@ func TestAudit_PublicWriteIsBlocked(t *testing.T) {
 	}
 }
 
-func TestAudit_AnyAuthUpdateAndDeleteAreBlocked(t *testing.T) {
+func TestAudit_AnyAuthUpdateAndDeleteWarn(t *testing.T) {
 	for _, mutation := range []string{"update", "delete"} {
 		t.Run(mutation, func(t *testing.T) {
 			c := ownerScoped("notes")
@@ -111,17 +111,17 @@ func TestAudit_AnyAuthUpdateAndDeleteAreBlocked(t *testing.T) {
 				c.DeleteRule = rule(`@request.auth.id != ""`)
 			}
 			r := auditCollections([]pbclient.Collection{c}, nil)
-			if !r.Blocked {
-				t.Fatalf("any-auth %s should block, got %+v", mutation, r)
+			if r.Blocked {
+				t.Fatalf("any-auth %s should warn, got %+v", mutation, r)
 			}
 			found := false
 			for _, finding := range r.Findings {
-				if finding.Rule == mutation && finding.Severity == "block" {
+				if finding.Rule == mutation && finding.Severity == "warn" {
 					found = true
 				}
 			}
 			if !found {
-				t.Fatalf("missing block finding for %s: %+v", mutation, r)
+				t.Fatalf("missing warning for %s: %+v", mutation, r)
 			}
 		})
 	}
@@ -157,12 +157,12 @@ func TestAudit_PublicSubmitCleanWhenReadLocked(t *testing.T) {
 	}
 }
 
-func TestAudit_AnyAuthReadIsBlocked(t *testing.T) {
+func TestAudit_AnyAuthReadWarns(t *testing.T) {
 	c := ownerScoped("notes")
 	c.ListRule = rule(`@request.auth.id != ""`)
 	r := auditCollections([]pbclient.Collection{c}, nil)
-	if !r.Blocked || !hasFinding(r, "notes", "block") {
-		t.Fatalf("any-auth read should block, got %+v", r)
+	if r.Blocked || !hasFinding(r, "notes", "warn") {
+		t.Fatalf("any-auth read should warn, got %+v", r)
 	}
 }
 
@@ -381,31 +381,31 @@ func TestPocketBasePublicFlagAttestsRateLimiting(t *testing.T) {
 	}
 }
 
-func TestAudit_AuthAnyAuthReadBlocked(t *testing.T) {
+func TestAudit_AuthAnyAuthReadWarns(t *testing.T) {
 	c := pbclient.Collection{Name: "appusers", Type: "auth", ListRule: rule(`@request.auth.id != ""`)}
 	r := auditCollections([]pbclient.Collection{c}, nil)
-	if !r.Blocked || !hasFinding(r, "appusers", "block") {
-		t.Fatalf("auth 表 any-auth 读应 block, got %+v", r)
+	if r.Blocked || !hasFinding(r, "appusers", "warn") {
+		t.Fatalf("auth 表 any-auth 读应提醒, got %+v", r)
 	}
 }
 
-func TestAudit_SensitiveFieldAnyAuthReadBlocked(t *testing.T) {
+func TestAudit_SensitiveFieldAnyAuthReadWarns(t *testing.T) {
 	c := pbclient.Collection{Name: "keys", Type: "base",
 		Fields:   []pbclient.Field{{Name: "api_key", Type: "text"}, {Name: "owner", Type: "text"}},
 		ListRule: rule(`@request.auth.id != ""`)}
 	r := auditCollections([]pbclient.Collection{c}, nil)
-	if !r.Blocked {
-		t.Fatalf("含敏感字段的 any-auth 读应 block, got %+v", r)
+	if r.Blocked || !hasFinding(r, "keys", "warn") {
+		t.Fatalf("含敏感字段的 any-auth 读应提醒, got %+v", r)
 	}
 }
 
-func TestAudit_PlainAnyAuthReadBlocked(t *testing.T) {
+func TestAudit_PlainAnyAuthReadWarns(t *testing.T) {
 	c := pbclient.Collection{Name: "posts", Type: "base",
 		Fields:   []pbclient.Field{{Name: "title", Type: "text"}},
 		ListRule: rule(`@request.auth.id != ""`)}
 	r := auditCollections([]pbclient.Collection{c}, nil)
-	if !r.Blocked || !hasFinding(r, "posts", "block") {
-		t.Fatalf("普通表 any-auth 读应 block, got %+v", r)
+	if r.Blocked || !hasFinding(r, "posts", "warn") {
+		t.Fatalf("普通表 any-auth 读应提醒, got %+v", r)
 	}
 }
 

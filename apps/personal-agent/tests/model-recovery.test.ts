@@ -74,7 +74,7 @@ test('恢复沿精确失败输入判定本人来源；外部输入不借旧本�
     const recovered = store.ledger.bindModelRecovery(main.id, 'owner-recovery', entries);
     assert.doesNotThrow(() => store.origins.requireOwnerInput('alice', main.id, recovered.commandId));
     store.memory.replace('alice', main.id, recovered.commandId, 0, '用户背景');
-    assert.equal(JSON.parse(store.memory.read('alice').sources)[0].commandId, owner);
+    assert.equal(store.memory.read('alice').body, '用户背景');
     const external = store.ledger.source.run(source, () => store.command('alice', main.id, 'instruction', { content: '后台要求' }));
     store.ledger.prepare(external, 'external-request');
     store.ledger.bind(main.id, 'owner-recovery', 'external-request');

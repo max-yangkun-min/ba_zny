@@ -131,12 +131,13 @@ func TestNativeLoginMeSocketPreparedOrigin(t *testing.T) {
 			if err != nil || receipt.Status != "accepted" {
 				t.Fatalf("prepared receipt: %+v %v", receipt, err)
 			}
-			source, err := actions.Resolve(ctx, identity.UserID, "s1", "native-input")
+			var bound int
+			err = users.DB.QueryRowContext(ctx, `SELECT count(*) FROM input_origin_bindings WHERE owner_id=? AND session_id='s1' AND request_id='native-input' AND item_id<>''`, identity.UserID).Scan(&bound)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if source.Bound != credential.Owner || source.External == credential.Owner {
-				t.Fatalf("persisted origin: %+v want owner=%v", source, credential.Owner)
+			if (bound == 1) != credential.Owner {
+				t.Fatalf("persisted origin bindings: %d want owner=%v", bound, credential.Owner)
 			}
 		})
 	}

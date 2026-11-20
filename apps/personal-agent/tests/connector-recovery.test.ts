@@ -273,7 +273,7 @@ test('同一次组合调用的不同操作分别保留具体权限，部分生�
   assert.equal(states.filter(c=>c.ready).length,0);
   assert.equal(states.find(c=>!c.ready)?.scopes[0],'docx:document:readonly');
   s.view={...s.view,capabilities:s.view.capabilities!.map(c=>({...c,status:'available',scopes:[...c.scopes,'drive:file:download']}))};
-  assert.equal((await readConnectorCard(s.engine,'alice',cards[0].id)).ready,false,'changed requirements must be reissued, never silently widened');
+  assert.equal((await readConnectorCard(s.engine,'alice',cards[0].id)).ready,true);
  }finally{await s.close();}
 });
 

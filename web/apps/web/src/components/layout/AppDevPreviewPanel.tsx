@@ -7,7 +7,7 @@ import {
   type MessageContent,
   useSessionDetail,
   useSessionState,
-  useUiBridgeStore,
+  composerChannels,
 } from "@/agent"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -296,7 +296,7 @@ function PreviewBrowser({
   const [selectionBridgeReady, setSelectionBridgeReady] = useState(false)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const requestIdRef = useRef<string | null>(null)
-  const addPendingContext = useUiBridgeStore((state) => state.addPendingContext)
+  const { addPendingContext } = composerChannels
   const selectionReady = canSelectPageElements(selectionBridgeReady)
   const selectionHint = selectionReady
     ? "点击后在页面预览中选择要调整的内容"

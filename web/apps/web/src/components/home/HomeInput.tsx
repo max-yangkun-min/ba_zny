@@ -68,7 +68,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react"
-import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
@@ -81,9 +81,11 @@ import {
   useReferenceCandidates,
   useDismissSkillSuggestionsOnModeChange,
 } from "@blade-hq/agent-react/rich-input"
+import { isLocalConnectorName } from "@blade-hq/agent-client/internal"
+import { SessionPluginConfigDialog, type PluginConnectorSelection } from "@blade-hq/agent-react/internal"
+import { useAuthStore } from "@/agent/stores/auth-store"
 import { CreateChatGroupDialog } from "../chat-groups/create-chat-group"
 import { CreateAnonymousSessionButton } from "./CreateAnonymousSessionButton"
-import { usePendingConnectorsStore } from "./pending-connectors"
 import type { CreateSessionOutcome } from "./use-create-session"
 import { useLocation, useSearch } from "wouter"
 import { resolveSkillVisibilityMode, useRenderModeStore } from "../../stores/render-mode-store"
@@ -166,6 +168,9 @@ export interface HomeSendExtras {
   refs?: import("@blade-hq/agent-client").MessageRef[]
   topicAssetRefs?: TopicAssetRef[]
   chatGroupId?: string
+  enabledPluginIds?: string[]
+  disabledPluginIds?: string[]
+  excludedComputers?: string[]
 }
 
 const GUIDING_PLACEHOLDERS = [
@@ -217,7 +222,7 @@ export function HomeInput({
     reasoningLevels,
     defaultReasoningLevel,
     modelAvailabilityMessage,
-  } = useResolvedModel()
+  } = useResolvedModel(null, true)
   const { reasoningLevelPreference, setReasoningLevelPreference } =
     useReasoningLevelPreference(selectedModel)
   const selectedReasoningLevel =
@@ -227,24 +232,83 @@ export function HomeInput({
     (reasoningLevels.includes(defaultReasoningLevel)
       ? defaultReasoningLevel
       : reasoningLevels[0] || "")
-  const pendingPlugins = usePendingConnectorsStore((state) => state.pendingPlugins)
-  useEffect(() => {
-    if (isAppDevMode) return
-    let current = true
-    const token = client.token
-    const sync = () => {
-      if (client.token !== token) return
-      const catalog = client.plugins.getCatalogSnapshot()
-      if (current && catalog) usePendingConnectorsStore.getState().syncDefaultPlugins(catalog)
+  const authEpoch = useAuthStore((state) => state.authEpoch)
+  const [pluginSelectionState, setPluginSelectionState] = useState<{
+    epoch: number
+    items: PluginConnectorSelection[]
+  } | null>(null)
+  const verifiedPlugins = useMemo(() => ({ epoch: authEpoch, names: new Set<string>() }), [authEpoch]).names
+  const [checkingPlugin, setCheckingPlugin] = useState(false)
+  const [configuringPluginState, setConfiguringPluginState] = useState<{
+    epoch: number
+    plugin: PluginConnectorSelection
+  } | null>(null)
+  const [excludedComputersState, setExcludedComputersState] = useState<{
+    epoch: number
+    items: string[]
+  }>({ epoch: authEpoch, items: [] })
+  const catalog = useQuery({
+    queryKey: ["home-plugin-catalog", authEpoch],
+    queryFn: () => client.plugins.ensureCatalog(),
+    enabled: !isAppDevMode,
+  })
+  const defaultPlugins = (catalog.data?.plugins ?? [])
+    .filter((plugin) => plugin.installed && plugin.default_enabled)
+    .map((plugin): PluginConnectorSelection => ({
+      name: plugin.name,
+      displayName: plugin.display_name,
+      icon: plugin.icon,
+      iconSource: "account",
+    }))
+  const pendingPlugins =
+    pluginSelectionState?.epoch === authEpoch ? pluginSelectionState.items : defaultPlugins
+  const configuringPlugin =
+    configuringPluginState?.epoch === authEpoch ? configuringPluginState.plugin : null
+  const excludedComputers =
+    excludedComputersState.epoch === authEpoch ? excludedComputersState.items : []
+  const setExcludedComputers = (items: string[]) =>
+    setExcludedComputersState({ epoch: authEpoch, items })
+  const selectPlugins = async (next: PluginConnectorSelection[]) => {
+    const epoch = authEpoch
+    const added = next.find(
+      (plugin) => !pendingPlugins.some((current) => current.name === plugin.name),
+    )
+    if (!added || isLocalConnectorName(added.name)) {
+      setPluginSelectionState({ epoch, items: next })
+      return
     }
-    const unsubscribe = client.plugins.subscribeCatalog(sync)
-    void client.plugins.ensureCatalog().then(sync).catch(() => {})
-    return () => { current = false; unsubscribe() }
-  }, [client, client.token, isAppDevMode])
+    setCheckingPlugin(true)
+    try {
+      const { config } = await client.sessions.prepareSessionPluginConfig("_account", added.name)
+      if (useAuthStore.getState().authEpoch !== epoch) return
+      if (config.state === "required") setConfiguringPluginState({ epoch, plugin: added })
+      else if (config.state === "configured" || config.state === "not_required") {
+        verifiedPlugins.add(added.name)
+        setPluginSelectionState({ epoch, items: next })
+      } else {
+        toast.error(`「${added.displayName || added.name}」的配置暂不可用`)
+      }
+    } catch {
+      if (useAuthStore.getState().authEpoch === epoch) {
+        toast.error(`无法检查「${added.displayName || added.name}」的配置，请重试`)
+      }
+    } finally {
+      setCheckingPlugin(false)
+    }
+  }
+  const pendingPluginKey = pendingPlugins.map((plugin) => plugin.name).join(",")
   const referenceCandidates = useReferenceCandidates(
-    () => [client, client.token, usePendingConnectorsStore.getState().pendingPlugins, topicId],
+    () => [client, client.token, pendingPluginKey, topicId],
     {
-      plugins: isAppDevMode ? undefined : (query) => getPluginSuggestionItems(client, null, query, usePendingConnectorsStore.getState().pendingPlugins.map((plugin) => plugin.name)),
+      plugins: isAppDevMode
+        ? undefined
+        : (query) =>
+            getPluginSuggestionItems(
+              client,
+              null,
+              query,
+              pendingPlugins.map((plugin) => plugin.name),
+            ),
       topics: getTopicSuggestions,
       files: (query) => getUserHomeSuggestionItems(client, query),
     },
@@ -643,56 +707,59 @@ export function HomeInput({
   }, [editor, insertion, onInsertionConsumed])
 
   const search = useSearch()
-
-
-  const libraryParam = new URLSearchParams(search).get("library")
-  const libraryPrefillRef = useRef<string | null>(null)
+  const [location, navigate] = useLocation()
+  const prefillKeyRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!editor || !libraryParam || !/^[1-9]\d*$/.test(libraryParam) || libraryPrefillRef.current === libraryParam) return
-    libraryPrefillRef.current = libraryParam
-    editor.chain().insertContentAt(0, [
-      { type: "pluginMention", attrs: { provider: "plugin", plugin: "knowledge-library", server: "library",
-        id: libraryParam, label: new URLSearchParams(search).get("library_name") || "知识库" } },
-      { type: "text", text: " " },
-    ]).focus("end").run()
-  }, [editor, libraryParam, search])
-
-  const skillParam = new URLSearchParams(search).get("skill")
-  const skillPrefillStateRef = useRef<{ param: string; done: boolean } | null>(null)
-  useEffect(() => {
-    if (!editor || !skillParam) return
-    if (skillPrefillStateRef.current?.param !== skillParam) {
-      skillPrefillStateRef.current = { param: skillParam, done: false }
-    }
-    const state = skillPrefillStateRef.current
-    if (state.done) return
-    state.done = true
+    if (!editor || !search) return
     const params = new URLSearchParams(search)
-    editor
-      .chain()
-      .insertContentAt(0, [
+    const library = params.get("library")
+    const skill = params.get("skill")
+    const validLibrary = library && /^[1-9]\d*$/.test(library) ? library : null
+    if (!validLibrary && !skill) return
+    const key = `${validLibrary ?? ""}:${skill ?? ""}`
+    if (prefillKeyRef.current === key) return
+    prefillKeyRef.current = key
+    const mentions = []
+    if (validLibrary) {
+      mentions.push(
+        {
+          type: "pluginMention",
+          attrs: {
+            provider: "plugin",
+            plugin: "knowledge-library",
+            server: "library",
+            id: validLibrary,
+            label: params.get("library_name") || "知识库",
+          },
+        },
+        { type: "text", text: " " },
+      )
+    }
+    if (skill) {
+      mentions.push(
         {
           type: "skillMention",
           attrs: {
-            skillId: skillParam,
-            displayName: params.get("skill_name") || skillParam,
+            skillId: skill,
+            displayName: params.get("skill_name") || skill,
             description: "",
             local: false,
             installed: params.get("installed") !== "0",
           },
         },
         { type: "text", text: " " },
-      ])
-      .focus("end")
-      .run()
-  }, [editor, skillParam, search])
+      )
+    }
+    editor.chain().insertContentAt(0, mentions).focus("end").run()
+    for (const name of ["library", "library_name", "skill", "skill_name", "installed"]) {
+      params.delete(name)
+    }
+    const query = params.toString()
+    navigate(query ? `${location}?${query}` : location, { replace: true })
+  }, [editor, location, navigate, search])
 
   const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
   const asrEnabled = useRuntimeFeaturesStore((s) => s.asrEnabled)
-  const setPendingPlugins = usePendingConnectorsStore((state) => state.setPendingPlugins)
-  const excludedComputers = usePendingConnectorsStore((state) => state.excludedComputers)
-  const setExcludedComputers = usePendingConnectorsStore((state) => state.setExcludedComputers)
-  const [, navigate] = useLocation()
   const [actionSubmenu, setActionSubmenu] = useState<string | null>(null)
   const setSubmenuOpen = (name: string, open: boolean) => {
     setActionSubmenu((current) => open ? name : current === name ? null : current)
@@ -742,7 +809,7 @@ export function HomeInput({
   }, [lite])
 
   const handleSend = async () => {
-    if (isSubmitting) {
+    if (isSubmitting || (!isAppDevMode && (checkingPlugin || configuringPlugin))) {
       return
     }
 
@@ -771,6 +838,22 @@ export function HomeInput({
     setIsSubmitting(true)
     setUploadProgress(attachments.length > 0 ? 0 : null)
     try {
+      if (!isAppDevMode) {
+        for (const plugin of pendingPlugins) {
+          if (isLocalConnectorName(plugin.name) || verifiedPlugins.has(plugin.name)) continue
+          const { config } = await client.sessions.prepareSessionPluginConfig("_account", plugin.name)
+          if (useAuthStore.getState().authEpoch !== authEpoch) return
+          if (config.state === "required") {
+            setConfiguringPluginState({ epoch: authEpoch, plugin })
+            toast.info(`请先完成「${plugin.displayName || plugin.name}」的配置`)
+            return
+          }
+          if (config.state === "configured" || config.state === "not_required") {
+            verifiedPlugins.add(plugin.name)
+          }
+        }
+      }
+      const enabledPluginIds = pendingPlugins.map((plugin) => plugin.name)
       const outcome = await onSend(
         text,
         attachments,
@@ -780,13 +863,18 @@ export function HomeInput({
         thinkingAvailable && selectedReasoningLevel ? true : undefined,
         thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
         (progress) => setUploadProgress(progress),
-        { refs, topicAssetRefs: topicAssetRefs.length > 0 ? topicAssetRefs : undefined, chatGroupId: topicId || undefined },
+        {
+          refs,
+          topicAssetRefs: topicAssetRefs.length > 0 ? topicAssetRefs : undefined,
+          chatGroupId: topicId || undefined,
+          enabledPluginIds,
+          disabledPluginIds: defaultPlugins
+            .map((plugin) => plugin.name)
+            .filter((id) => !enabledPluginIds.includes(id)),
+          excludedComputers,
+        },
       )
       if (outcome?.status === "discarded") return
-      if (outcome?.status === "deferred") {
-        toast.info("先完成待选插件的配置，再发送")
-        return
-      }
       if (text) {
         inputHistory.addEntry(json)
       }
@@ -1045,9 +1133,13 @@ export function HomeInput({
                         setSubmenuOpen("connectors", open)
                       }}
                       pendingPlugins={pendingPlugins}
-                      onPendingPluginsChange={setPendingPlugins}
+                      onPendingPluginsChange={(next) => void selectPlugins(next)}
                       pendingPluginsDisabledReason={
-                        isAppDevMode ? "软件工厂会先启动项目，本次用不了待选插件" : null
+                        isAppDevMode
+                          ? "软件工厂会先启动项目，本次用不了待选插件"
+                          : checkingPlugin || configuringPlugin
+                            ? "正在检查插件配置"
+                            : null
                       }
                       excludedComputers={excludedComputers}
                       onExcludedComputersChange={setExcludedComputers}
@@ -1244,6 +1336,30 @@ export function HomeInput({
           </div>
         ) : null}
       </div>
+      {configuringPlugin ? (
+        <SessionPluginConfigDialog
+          client={client}
+          sessionId="_account"
+          plugin={{
+            name: configuringPlugin.name,
+            display_name: configuringPlugin.displayName,
+            icon: null,
+          }}
+          onSaved={(config) => {
+            if (config.state === "configured") {
+              verifiedPlugins.add(configuringPlugin.name)
+              if (!pendingPlugins.some((plugin) => plugin.name === configuringPlugin.name)) {
+                setPluginSelectionState({
+                  epoch: authEpoch,
+                  items: [...pendingPlugins, configuringPlugin],
+                })
+              }
+              setConfiguringPluginState(null)
+            }
+          }}
+          onClose={() => setConfiguringPluginState(null)}
+        />
+      ) : null}
       <CreateChatGroupDialog
         open={createWorkspaceOpen}
         onOpenChange={setCreateWorkspaceOpen}

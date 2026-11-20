@@ -99,12 +99,12 @@ describe("home session auto title", () => {
       })
     })
 
-    expect(mocks.createSessionWithRequest).toHaveBeenCalledWith({
+    expect(mocks.createSessionWithRequest).toHaveBeenCalledWith(expect.objectContaining({
       intent: "",
       model: null,
       enable_thinking: undefined,
       solution_id: "general_chat",
-    })
+    }))
     expect(mocks.registerCreatedSession).toHaveBeenCalledWith(
       expect.objectContaining({ id: "session-1", intent: "" }),
       "executing",

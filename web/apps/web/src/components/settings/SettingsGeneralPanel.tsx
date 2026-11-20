@@ -184,10 +184,10 @@ function AdvancedDisplaySettings({
   disabled: boolean
 }) {
   return (
-    <div className="space-y-2">
-      <div className="text-[11px] font-medium tracking-wide text-muted-foreground">
-        高级显示偏好
-      </div>
+    <details className="space-y-2">
+      <summary className="cursor-pointer text-sm font-medium text-muted-foreground">
+        开发者显示设置
+      </summary>
       <label className="flex items-start justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2">
         <span>
           <span className="block text-sm text-foreground">在输入框下方显示用量统计</span>
@@ -218,7 +218,7 @@ function AdvancedDisplaySettings({
           className="mt-0.5 h-4 w-4 shrink-0 rounded border-border"
         />
       </label>
-    </div>
+    </details>
   )
 }
 

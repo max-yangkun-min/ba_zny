@@ -267,6 +267,7 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 		}))
 		answer, err := modelForContext(ctx, e.Model).Complete(callCtx, frozen.Provider.Request(llm.Request{
 			URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,
+			ProxyURL: credential.LLMProxyURL,
 			Messages: conversation, Tools: tools, Headers: credential.LLMHeaders,
 			PayloadImageRefs: payloadImageRefs(frozen.SessionID, imageCache),
 			ExtraBody:        credential.LLMExtraBody}), nil)

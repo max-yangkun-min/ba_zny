@@ -217,15 +217,13 @@ func TestRunnerImportedHistoryDoesNotTaintNextTaskChain(t *testing.T) {
 			}
 			gate := actiongate.Store{DB: c.DB, Postgres: pg}
 			ctx := context.Background()
-			if err := gate.Register(ctx, "u", actiongate.Origin{ID: "next", Kind: "owner"}); err != nil {
+			if err := gate.Bind(ctx, "u", "s1", "continue", []string{"next"}, actiongate.Origin{ID: "next", Kind: "owner"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := gate.Bind(ctx, "u", "s1", "continue", []string{"next"}); err != nil {
-				t.Fatal(err)
-			}
-			source, err := gate.Resolve(ctx, "u", "s1", "continue")
-			if err != nil || !source.Bound || source.External || source.Unresolved {
-				t.Fatalf("unrelated imported history tainted new task: %+v %v", source, err)
+			var roots string
+			err := c.DB.QueryRowContext(ctx, `SELECT origin_ids FROM input_origin_bindings WHERE owner_id='u' AND session_id='s1' AND request_id='continue'`).Scan(&roots)
+			if err != nil || roots != `["next"]` {
+				t.Fatalf("unrelated imported history tainted new task: %s %v", roots, err)
 			}
 		})
 	}

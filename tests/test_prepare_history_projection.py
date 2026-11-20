@@ -71,7 +71,7 @@ def test_prepare_preserves_json_skip_and_unfinished_utf8_tail(tmp_path, tail):
     assert projected.last_user(None)["content"] == "old"
 
 
-def test_prepare_fails_explicitly_when_skipped_tools_exceed_parser_depth(tmp_path, monkeypatch):
+def test_prepare_projects_metadata_when_skipped_tools_exceed_parser_depth(tmp_path):
     path = tmp_path / "session.jsonl"
     _write(path, [{"kind": "run_start", "run_id": "old", "run_spec": {"model": "old"}}])
     with path.open("ab") as stream:
@@ -80,12 +80,9 @@ def test_prepare_fails_explicitly_when_skipped_tools_exceed_parser_depth(tmp_pat
     full = JsonlHistoryStore(tmp_path, history_dir=tmp_path)
     assert [entry["run_id"] for entry in full.raw_entries()] == ["old", "new"]
 
-    def forbidden_loads(*args, **kwargs):
-        pytest.fail("prepare must not hydrate deep tools as a fallback")
-
-    monkeypatch.setattr(json, "loads", forbidden_loads)
-    with pytest.raises(RuntimeError, match="prepare JSON nesting limit"):
-        PrepareHistoryStore(tmp_path, history_dir=tmp_path)
+    projected = PrepareHistoryStore(tmp_path, history_dir=tmp_path)
+    assert [entry["run_id"] for entry in projected.raw_entries()] == ["old", "new"]
+    assert "tools" not in projected.raw_entries()[-1]["run_spec"]
 
 
 @pytest.mark.parametrize("status", ["completed", "failed", "interrupted"])

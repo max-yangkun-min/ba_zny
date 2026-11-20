@@ -351,7 +351,7 @@ export { type ConnectionStatus, useConnectionStore } from "./stores/connection-s
 export { useRuntimeFeaturesStore, type NavTabSetting } from "./stores/runtime-features-store"
 export { getSessionMode, useSessionMode, useSessionStore } from "./stores/session-store"
 export { useGisStore } from "./stores/gis-store"
-export { useUiBridgeStore } from "./stores/ui-bridge-store"
+export { composerChannels, useComposerChannels } from "@blade-hq/agent-react/internal"
 export {
   readStoredRightTab,
   rememberRightTab,

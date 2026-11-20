@@ -36,7 +36,7 @@ func newPbAuditCmd() *cobra.Command {
 	var publicCols []string
 	c := &cobra.Command{
 		Use:   "audit [schema.json]",
-		Short: "发布前确定性安全审计：明确公开、canonical 宽权限等高危配置阻止发布",
+		Short: "发布前安全审计：阻止匿名读写等高危配置，提醒登录用户共享范围",
 		Long: `对业务数据表和账号表做确定性安全审计。
 
 不指定文件时，从 POCKETBASE_URL 的运行实例读取当前 collection；
@@ -262,7 +262,6 @@ func validateCollections(cols []pbclient.Collection) error {
 	return nil
 }
 
-
 type auditFinding struct {
 	Severity   string `json:"severity"` // block | warn
 	Collection string `json:"collection"`
@@ -327,7 +326,7 @@ func auditCollections(cols []pbclient.Collection, publicCols []string) auditRepo
 			case ruleIsOpen(rr.rule):
 				add("block", c.Name, rr.name, "公开可读：规则为空串，PocketBase 允许匿名读取")
 			case ruleIsAnyAuth(rr.rule):
-				add("block", c.Name, rr.name, "任何登录用户可读全部记录，缺少 owner/角色范围约束")
+				add("warn", c.Name, rr.name, "任何登录用户可读全部记录，请确认共享范围符合预期")
 			}
 		}
 
@@ -348,10 +347,10 @@ func auditCollections(cols []pbclient.Collection, publicCols []string) auditRepo
 		}{{"create", c.CreateRule}, {"update", c.UpdateRule}, {"delete", c.DeleteRule}} {
 			if (rr.name == "update" || rr.name == "delete") && ruleIsAnyAuth(rr.rule) {
 				add(
-					"block",
+					"warn",
 					c.Name,
 					rr.name,
-					"任何登录用户均可修改或删除全部匹配记录，缺少 owner/角色范围约束",
+					"任何登录用户均可修改或删除全部匹配记录，请确认共享范围符合预期",
 				)
 				continue
 			}

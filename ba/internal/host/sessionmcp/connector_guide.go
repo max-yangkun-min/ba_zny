@@ -123,7 +123,6 @@ func formatConnectorGuide(content string) string {
 	return strings.Join(lines, "\n") + "\n\n[checksum: " + hex.EncodeToString(sum[:]) + "]"
 }
 
-// ReadConnectorGuide uses the current account/package admission, never sandbox files.
 func (s *Store) ReadConnectorGuide(ctx context.Context, id Identity, name string) (*ConnectorGuide, error) {
 	if !ValidConnectorName(name) {
 		return nil, domainError("连接器名称无效")
@@ -132,16 +131,14 @@ func (s *Store) ReadConnectorGuide(ctx context.Context, id Identity, name string
 	if err != nil {
 		return nil, err
 	}
-	sources, err := s.pluginSources(ctx, id, name, org, AgentPurpose)
+	_, _, pkg, err := s.PackageFor(ctx, id.UserID, org, name)
 	if err != nil {
 		return nil, err
 	}
-	for _, source := range sources {
-		if source.Status == "可用" && source.Guide != nil {
-			return &ConnectorGuide{Description: source.Guide.Description, Content: source.Guide.Content, Questionnaire: source.Guide.Questionnaire}, nil
-		}
+	if pkg.Guide != nil {
+		return &ConnectorGuide{Description: pkg.Guide.Description, Content: pkg.Guide.Content, Questionnaire: pkg.Guide.Questionnaire}, nil
 	}
-	return nil, domainError("连接器说明书不可用，请先连接账号")
+	return nil, domainError("连接器说明书不可用")
 }
 
 func guideTool(admitted Admission) *mcp.Tool {

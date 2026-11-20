@@ -43,7 +43,7 @@ func writeBackgroundFile(root *os.Root, name string, content []byte, mode os.Fil
 
 func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolResult {
 
-	command, cwd, env, err := d.bashInput(ctx, args)
+	command, cwd, env, err := d.bashInput(args)
 	if err != nil {
 		return environmentError(err)
 	}

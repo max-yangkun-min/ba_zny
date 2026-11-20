@@ -410,13 +410,6 @@ class RunnerLifecycle:
                 await self._wait_python_ready()
                 await cleanup_analytics_session(self.adapter.engine, ticket.session_id)
             return cleanup
-        if owner.startswith("board:"):
-            from .routes._agent_board_task_runs import board_run_after_settle
-            callback = board_run_after_settle(int(owner.removeprefix("board:")), ticket=ticket)
-            async def cleanup_board():
-                await self._wait_python_ready()
-                await callback()
-            return cleanup_board
         return None
 
     async def _wait_go_available(self) -> None:

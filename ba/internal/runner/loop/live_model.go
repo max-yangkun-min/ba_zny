@@ -183,6 +183,7 @@ func (m *liveModel) Complete(ctx context.Context, original llm.Request, onDelta 
 		}
 		request := config.Provider.Request(original)
 		request.URL, request.APIKey = config.Credential.LLMAPIBase, config.Credential.LLMAPIKey
+		request.ProxyURL = config.Credential.LLMProxyURL
 		request.Headers, request.ExtraBody = config.Credential.LLMHeaders, config.Credential.LLMExtraBody
 		if build, ok := ctx.Value(modelMessagesKey{}).(modelMessages); ok && llm.CallIdentityFromContext(ctx).CallRole != "compaction" {
 			request.Messages, err = build(config.Provider, config.Credential)

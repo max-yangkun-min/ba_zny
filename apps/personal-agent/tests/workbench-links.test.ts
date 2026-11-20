@@ -7,7 +7,7 @@ import Fastify from 'fastify';
 import { Store } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 import { BaIdentity } from '../server/ba-identity.js';
-import { registerWorkbenchLinks } from '../server/workbench-links-api.js';
+import { registerWorkbenchLinks, workbenchContext } from '../server/workbench-links-api.js';
 import { testConfig } from './support.js';
 
 function setup(verify: () => Response = () => Response.json({ id: 'alice' })) {
@@ -39,22 +39,21 @@ test('凭据无效或缺失时不写任何东西', async () => {
   } finally { await s.close(); }
 });
 
-test('接入工作台会写一条规则并返回 ruleId，重复接入改写同一条', async () => {
+test('工作台地址只进入工作台上下文，重复接入更新原链接', async () => {
   const s = setup();
   try {
     const first = await s.app.inject({ method: 'POST', url: '/api/workbench-links', payload: link, headers: { authorization: 'Bearer good' } });
     assert.equal(first.statusCode, 200);
-    const { ruleId } = first.json() as { ruleId: string };
-    assert.ok(ruleId);
-    assert.equal(s.store.rules('alice').length, 1);
-    assert.match(s.store.rules('alice')[0]!.text, /华东销售/);
-    assert.match(s.store.rules('alice')[0]!.text, /start\/t/);
+    assert.equal(first.json().workbenchId, link.workbenchId);
+    assert.equal(s.store.rules('alice').length, 0);
+    assert.match(workbenchContext(s.store, 'alice').content!, /start\/t/);
 
     const second = await s.app.inject({ method: 'POST', url: '/api/workbench-links', payload: { ...link, name: '华东销售（改）' }, headers: { authorization: 'Bearer good' } });
     assert.equal(second.statusCode, 200);
-    assert.equal((second.json() as { ruleId: string }).ruleId, ruleId);
-    assert.equal(s.store.rules('alice').length, 1);
-    assert.equal(s.store.workbenchLink('alice', 'bp-east-sales')?.ruleId, ruleId);
+    assert.equal(second.json().workbenchId, link.workbenchId);
+    assert.equal(s.store.workbenchLinks('alice').length, 1);
+    assert.equal(s.store.rules('alice').length, 0);
+    assert.match(workbenchContext(s.store, 'alice').content!, /华东销售（改）/);
   } finally { await s.close(); }
 });
 

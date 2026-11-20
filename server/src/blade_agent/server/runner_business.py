@@ -50,11 +50,6 @@ def settle_board_run(
         AgentBoardTaskRunState.FAILED: "run_failed",
         AgentBoardTaskRunState.STOPPED: "stopped",
     }[state]
-    # Release the runner waiter this run registered at delivery. The board no
-    # longer waits on it, but leaving it at 'waiting' means startup recovery sees
-    # an interrupted owner for a run that already settled, and schedules a second
-    # settlement for it. Marking it settled here keeps the two mechanisms from
-    # disagreeing about the same run.
     if run.session_id:
         conn.execute(sa.text(
             "UPDATE session_run_waiters SET state='settled' "
@@ -75,19 +70,7 @@ def interrupt_business(conn: sa.Connection, owner: str, ticket: RunTicket) -> No
     kind, separator, record_id = owner.partition(":")
     if not separator or not record_id:
         raise ValueError(f"invalid runner business owner: {owner!r}")
-    if kind == "board":
-        state = conn.execute(sa.select(AgentBoardTaskRun.state).where(
-            AgentBoardTaskRun.id == int(record_id),
-            AgentBoardTaskRun.session_id == ticket.session_id,
-        )).scalar_one_or_none()
-        if state is not None:
-            settle_board_run(
-                conn, int(record_id),
-                state=(AgentBoardTaskRunState.STOPPED if state == AgentBoardTaskRunState.STOPPING
-                       else AgentBoardTaskRunState.FAILED),
-                description="服务重启，智能体任务已中断", error="服务重启，智能体任务已中断",
-            )
-    elif kind == "scheduler":
+    if kind == "scheduler":
         user_id = conn.execute(sa.select(ScheduledTaskRun.user_id).where(
             ScheduledTaskRun.id == record_id, ScheduledTaskRun.session_id == ticket.session_id,
         )).scalar_one_or_none()
@@ -99,7 +82,7 @@ def interrupt_business(conn: sa.Connection, owner: str, ticket: RunTicket) -> No
         OperationsAnalyticsStore.finish_batch_in_transaction(
             conn, record_id, status="interrupted", error="服务重启恢复",
         )
-    elif kind != "headless":
+    elif kind not in {"headless", "board"}:
         raise ValueError(f"unknown runner business owner: {owner!r}")
 
 

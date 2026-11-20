@@ -1,7 +1,6 @@
 import { useSessionStore } from "@/agent"
 import { useEffect } from "react"
 import { HomeContent } from "../components/home/HomeContent"
-import { PendingConnectorConfigHost } from "../components/home/PendingConnectorConfigHost"
 import { SiteNoticeBanner } from "../components/home/SiteNoticeBanner"
 import { useCreateSession } from "../components/home/use-create-session"
 import { SiteVisitsBadge } from "../components/layout/SiteVisitsBadge"
@@ -50,15 +49,12 @@ export function HomePage() {
                 thinkingEnabled,
                 reasoningLevel,
                 onUploadProgress,
-                refs: extras?.refs,
-                topicAssetRefs: extras?.topicAssetRefs,
-                chatGroupId: extras?.chatGroupId,
+                ...extras,
               })
             }
           />
         </div>
       </main>
-      <PendingConnectorConfigHost />
     </>
   )
 }

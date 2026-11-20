@@ -21,6 +21,10 @@ var ErrFinalizationDeferred = errors.New("finalization is waiting for the existi
 // Finalization freezes the source branch and plan snapshot. Generation must
 // use these records, never the next run's conversation or the server's PLAN.yaml.
 type Finalization struct {
+	Version        int              `json:"v,omitempty"`
+	RunEndLogSeq   uint64           `json:"run_end_log_seq,omitempty"`
+	LastUserTS     string           `json:"last_user_ts,omitempty"`
+	Immediate      bool             `json:"immediate,omitempty"`
 	RunStartLogSeq uint64           `json:"run_start_log_seq"`
 	RunSpec        json.RawMessage  `json:"run_spec"`
 	SessionID      string           `json:"session_id"`
@@ -89,13 +93,32 @@ func (c Consumer) enqueueFinalization(ctx context.Context, tx *sql.Tx, sid strin
 	if !contributed {
 		return nil
 	}
-	job := Finalization{SessionID: sid, RunID: runID, BranchTip: source.ActiveBranch, RunEnd: end, RunSpec: start.Extra["run_spec"], RunStartLogSeq: start.LogSeq, Entries: finalizationEntries(active)}
-	data, err := json.Marshal(job)
+	job := Finalization{
+		Version: 2, SessionID: sid, RunID: runID, BranchTip: source.ActiveBranch,
+		RunEndLogSeq: end.LogSeq, LastUserTS: end.Timestamp,
+	}
+	data, err := encodeFinalization(job)
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO session_pending_finalization(session_id,run_id,payload) VALUES (`+c.bind(1)+`,`+c.bind(2)+`,`+c.bind(3)+`) ON CONFLICT(session_id,run_id) DO NOTHING`, sid, runID, string(data))
 	return err
+}
+
+func encodeFinalization(job Finalization) ([]byte, error) {
+	if job.Version == 2 {
+		return json.Marshal(struct {
+			Version      int    `json:"v"`
+			SessionID    string `json:"session_id"`
+			RunID        string `json:"run_id"`
+			Task         string `json:"task,omitempty"`
+			BranchTip    string `json:"branch_tip"`
+			RunEndLogSeq uint64 `json:"run_end_log_seq"`
+			LastUserTS   string `json:"last_user_ts"`
+			Immediate    bool   `json:"immediate,omitempty"`
+		}{job.Version, job.SessionID, job.RunID, job.Task, job.BranchTip, job.RunEndLogSeq, job.LastUserTS, job.Immediate})
+	}
+	return json.Marshal(job)
 }
 
 func finalizationEntries(entries []sessions.Entry) []sessions.Entry {
@@ -162,9 +185,10 @@ func (c Consumer) pruneFinalizations(ctx context.Context, tx *sql.Tx, sid string
 // Record command IDs are deterministic so a crash between log/Redis and SQL
 // commit cannot append a second copy. Empty results are also persisted.
 type FinalizationResult struct {
-	Records  []sessions.Entry `json:"records,omitempty"`
-	NextTask string           `json:"next_task,omitempty"`
-	Data     json.RawMessage  `json:"data,omitempty"`
+	Records         []sessions.Entry `json:"records,omitempty"`
+	NextTask        string           `json:"next_task,omitempty"`
+	ImmediateMemory bool             `json:"immediate_memory,omitempty"`
+	Data            json.RawMessage  `json:"data,omitempty"`
 	// ApplyState is prepared under the history guard, outside the SQL transaction.
 	ApplyState any `json:"-"`
 }
@@ -204,6 +228,11 @@ func (f *Finalizer) Process(ctx context.Context, sid, runID string) error {
 		return err
 	}
 	if job.Task == "memory" {
+		if !ready && job.Version == 2 && !job.Immediate {
+			if started, err := time.Parse(time.RFC3339Nano, job.LastUserTS); err == nil && f.now().Before(started.Add(10*time.Minute)) {
+				return ErrFinalizationDeferred
+			}
+		}
 		f.memoryMu.Lock()
 		defer f.memoryMu.Unlock()
 	}
@@ -256,7 +285,8 @@ func (f *Finalizer) Process(ctx context.Context, sid, runID string) error {
 	if output.NextTask == "memory" && job.Task != "memory" {
 		next := job
 		next.Task = "memory"
-		nextPayload, err = json.Marshal(next)
+		next.Immediate = output.ImmediateMemory
+		nextPayload, err = encodeFinalization(next)
 		if err != nil {
 			return err
 		}
@@ -343,9 +373,14 @@ func (f *Finalizer) generateResult(ctx context.Context, job Finalization, payloa
 	}
 	generationCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	output, err := f.Generate(generationCtx, job)
-	if err != nil {
+	var output FinalizationResult
+	if found, err := f.loadFinalization(&job); err != nil {
 		return errors.Join(err, f.recordGenerationFailure(job, attempts, lease, err))
+	} else if found {
+		output, err = f.Generate(generationCtx, job)
+		if err != nil {
+			return errors.Join(err, f.recordGenerationFailure(job, attempts, lease, err))
+		}
 	}
 	data, err := json.Marshal(output)
 	if err != nil {
@@ -353,6 +388,40 @@ func (f *Finalizer) generateResult(ctx context.Context, job Finalization, payloa
 	}
 	_, err = f.DB.ExecContext(ctx, `UPDATE session_pending_finalization SET result=`+f.bind(1)+` WHERE session_id=`+f.bind(2)+` AND run_id=`+f.bind(3)+` AND payload=`+f.bind(4)+` AND result=''`, string(data), job.SessionID, job.RunID, payload)
 	return err
+}
+
+func (f *Finalizer) loadFinalization(job *Finalization) (bool, error) {
+	if job.Version != 2 {
+		return true, nil
+	}
+	history, err := sessions.ReadRootMetadataAt(f.Workspace, job.SessionID)
+	if err != nil {
+		return false, err
+	}
+	for index, entry := range history.Entries {
+		if entry.LogSeq > job.RunEndLogSeq {
+			break
+		}
+		var runID string
+		_ = json.Unmarshal(entry.Extra["run_id"], &runID)
+		if runID != job.RunID {
+			continue
+		}
+		if entry.Kind == "run_start" {
+			job.RunStartLogSeq = entry.LogSeq
+			job.RunSpec = entry.Extra["run_spec"]
+		}
+		if entry.Kind == "run_end" && entry.LogSeq == job.RunEndLogSeq && len(job.RunSpec) != 0 {
+			job.RunEnd = entry
+			prefix := sessions.HistoryFromEntries(history.Entries[:index+1])
+			if prefix.ActiveBranch != job.BranchTip {
+				return false, nil
+			}
+			job.Entries = finalizationEntries(prefix.ActiveBranchEntries())
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Drain is a startup/periodic unit driven by the Go service after activation.

@@ -207,7 +207,7 @@ func TestPersonalPlanReviewUsesMainProviderAndCredentialTogether(t *testing.T) {
 }
 
 func TestPersonalPlanReviewNeverUsesPlatformCredentialsWhenSnapshotIsIncomplete(t *testing.T) {
-	for _, missing := range []string{"model", "base", "key"} {
+	for _, missing := range []string{"model", "base"} {
 		t.Run(missing, func(t *testing.T) {
 			files := &memoryPlan{content: []byte("steps:\n- id: '1'\n  label: private\n")}
 			model := &captureModel{}
@@ -218,8 +218,6 @@ func TestPersonalPlanReviewNeverUsesPlatformCredentialsWhenSnapshotIsIncomplete(
 				spec.Provider.Model = ""
 			case "base":
 				credential.LLMAPIBase = ""
-			case "key":
-				credential.LLMAPIKey = ""
 			}
 			_, _ = Review(context.Background(), files, model, spec, credential, nil)
 			if model.request.Model != "" || model.request.URL != "" {

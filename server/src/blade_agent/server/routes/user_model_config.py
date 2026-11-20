@@ -22,14 +22,11 @@ Two behaviours deliberately differ from the administrator surface:
 
 from __future__ import annotations
 
-import functools
-from typing import Any
-
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import RedirectResponse
 from fastapi.routing import APIRoute
 
-from blade_agent.server import deps, personal_models
+from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.runtime_model_config import RuntimeModelSettingsStore
 
@@ -42,11 +39,6 @@ from .admin_model_config import (
 
 USER_MODEL_CONFIG_PREFIX = "/api/users/me/model-config"
 
-# These handlers send a request to whatever address the caller puts in the body,
-# so on the user surface they are only reachable once the same destination policy
-# that guards a stored credential has accepted that address.
-_GUARDED_SUFFIXES = ("/candidates", "/test")
-
 # Suffixes, relative to the administrator prefix, that only address the
 # platform-wide configuration. The bare collection ("") is intentionally absent:
 # users read their own collection there.
@@ -58,6 +50,9 @@ _UNAVAILABLE_SUFFIXES = (
     "/providers/sync",
     "/providers/sync-all",
     "/providers/{provider_id}/sync",
+    "/probe-runs",
+    "/probe-suite",
+    "/dry-run",
 )
 
 
@@ -100,9 +95,7 @@ def build_user_app(model_config_router, probe_router) -> FastAPI:
             path = route.path.removeprefix(ADMIN_MODEL_CONFIG_PREFIX) or "/"
             app.add_api_route(
                 path,
-                _guarded(path, route.endpoint),
-                # Replacing the endpoint rather than adding a dependency keeps
-                # the reused handler's own signature intact.
+                route.endpoint,
                 methods=list(route.methods or []),
                 response_model=route.response_model,
                 status_code=route.status_code,
@@ -110,22 +103,6 @@ def build_user_app(model_config_router, probe_router) -> FastAPI:
                 dependencies=[Depends(get_user_auth)],
             )
     return app
-
-
-def _guarded(path: str, endpoint: Any) -> Any:
-    """Refuse draft service addresses that point at the platform itself."""
-    suffix = path.removeprefix(ADMIN_MODEL_CONFIG_PREFIX).rstrip("/")
-    if suffix not in _GUARDED_SUFFIXES:
-        return endpoint
-
-    @functools.wraps(endpoint)
-    async def guarded(body: Any, *args: Any, **kwargs: Any) -> Any:
-        reason = personal_models.check_destination(getattr(body.service, "base_url", ""))
-        if reason:
-            raise HTTPException(status_code=422, detail=reason)
-        return await endpoint(body, *args, **kwargs)
-
-    return guarded
 
 
 def _is_unavailable(path: str) -> bool:

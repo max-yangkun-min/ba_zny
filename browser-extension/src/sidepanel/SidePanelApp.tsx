@@ -1,4 +1,4 @@
-import { captureClientInputTime, type MessageContent } from "@blade-hq/agent-client/internal"
+import { captureClientInputTime, type AgentSession, type MessageContent } from "@blade-hq/agent-client/internal"
 import { useBladeClient } from "@blade-hq/agent-react"
 import type { ChatSendOptions } from "@blade-hq/agent-react/rich-input"
 import { useCallback, useEffect, useRef, useState } from "react"
@@ -32,6 +32,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
   const prepareSession = useRef(createBrowserSessionPreparer()).current
   const [isControlBusy, setIsControlBusy] = useState(false)
   const [sessionId, setSessionId] = useState<string | null>(initialSessionId)
+  const [firstSession, setFirstSession] = useState<AgentSession | null>(null)
   const [extensionState, setExtensionState] = useState<ExtensionSidePanelState | null>(null)
   const [currentPage, setCurrentPage] = useState<BrowserPageContext | null>(null)
   const [groupContext, setGroupContext] = useState<GroupAssistantContext | null>(null)
@@ -67,13 +68,19 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
     })
     const timer = window.setInterval(() => {
       void refreshShellState().catch(() => {})
-    }, 1500)
+    }, 30_000)
     return () => {
       ++refreshSequence.current
       unsubscribe()
       window.clearInterval(timer)
     }
   }, [refreshShellState])
+
+  useEffect(() => () => firstSession?.dispose(), [firstSession])
+  useEffect(() => {
+    if (firstSession && firstSession.sessionId !== sessionId) setFirstSession(null)
+  }, [firstSession, sessionId])
+  useEffect(() => client.onSocketReplaced(() => setFirstSession(null)), [client])
 
   const sendFirstMessage = useCallback(async (message: MessageContent, options: BrowserSendOptions = {}) => {
     if (isSendingFirstMessage) return false
@@ -82,7 +89,6 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
     setIsSendingFirstMessage(true)
     try {
       const current = await getCurrentPageContext()
-      if (current.tabId !== currentPage?.tabId) throw new Error("网页已切换，请在当前网页重新操作")
       const context = await getCurrentGroupAssistantContext(current)
       if (!context?.groupId || !context.activeTabId) {
         throw new Error("请先在当前网页点击 Blade Agent 图标打开助手")
@@ -104,9 +110,11 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
           timeZone: capturedTime.timeZone,
         })
         if (receipt.status !== "accepted") throw new Error(receipt.message ?? "发送失败，请稍后重试")
-      } finally {
+      } catch (error) {
         session.dispose()
+        throw error
       }
+      setFirstSession(session)
       setSessionId(preparedSessionId)
       await refreshShellState()
       setNotice("已连接当前网页")
@@ -117,17 +125,16 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
     } finally {
       setIsSendingFirstMessage(false)
     }
-  }, [client, prepareSession, isSendingFirstMessage, refreshShellState, currentPage?.tabId])
+  }, [client, prepareSession, isSendingFirstMessage, refreshShellState])
 
   const beforeSend = useCallback(
     async (content: MessageContent) => {
       const context = await getCurrentGroupAssistantContext(await getCurrentPageContext())
       if (!context?.sessionId || context.sessionId !== sessionId) throw new Error("当前标签已离开此任务，请在所属任务组内继续")
-      if (context.activeTabId !== currentPage?.tabId) throw new Error("网页已切换，请在当前网页重新操作")
       await prepareSession(context)
       return content
     },
-    [sessionId, prepareSession, currentPage?.tabId],
+    [sessionId, prepareSession],
   )
 
   const login = useCallback(async () => {
@@ -303,6 +310,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
           <ExtensionChat
             key={sessionId}
             sessionId={sessionId}
+            connectedSession={firstSession?.sessionId === sessionId ? firstSession : undefined}
             onBeforeSend={beforeSend}
             onCommand={(commandId) => {
               if (commandId === "stop-control" && sessionId) void changeControl("pauseControl")

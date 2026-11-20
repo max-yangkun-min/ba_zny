@@ -32,7 +32,7 @@ vi.mock("@/agent", () => ({
     (selector: (state: typeof mocks.sessionStore) => unknown) => selector(mocks.sessionStore),
     { getState: () => mocks.sessionStore },
   ),
-  useUiBridgeStore: {},
+  composerChannels: {},
   useUiStore: {},
 }))
 vi.mock("wouter", () => ({ useLocation: () => [mocks.location, mocks.navigate] }))

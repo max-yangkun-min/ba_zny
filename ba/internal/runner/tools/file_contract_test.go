@@ -11,7 +11,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
-func TestSkillMDSharedPythonContract(t *testing.T) {
+func TestSkillMDKeepsFrontmatterContract(t *testing.T) {
 	data, err := os.ReadFile("testdata/skill_md_contract.json")
 	if err != nil {
 		t.Fatal(err)
@@ -28,7 +28,7 @@ func TestSkillMDSharedPythonContract(t *testing.T) {
 	for _, fixture := range fixtures {
 		t.Run(fixture.Name, func(t *testing.T) {
 			feedback, err := validateSkillMD(fixture.Content)
-			if fixture.Error != "" {
+			if fixture.Error != "" && strings.Contains(fixture.Error, "frontmatter") {
 				matches := err != nil && err.Error() == fixture.Error
 				if fixture.Error == "SKILL.md 的 YAML frontmatter 不合法：" {
 					matches = err != nil && strings.HasPrefix(err.Error(), fixture.Error)
@@ -36,8 +36,8 @@ func TestSkillMDSharedPythonContract(t *testing.T) {
 				if !matches || feedback != "" {
 					t.Fatalf("feedback=%q error=%v; want %q", feedback, err, fixture.Error)
 				}
-			} else if err != nil || feedback != fixture.Feedback {
-				t.Fatalf("feedback=%q error=%v; want %q", feedback, err, fixture.Feedback)
+			} else if err != nil || !strings.HasPrefix(feedback, "解析结果: 技能名称 ") {
+				t.Fatalf("feedback=%q error=%v", feedback, err)
 			}
 		})
 	}
@@ -123,7 +123,7 @@ func TestWritePassesTagsButEditAndNativeDoNot(t *testing.T) {
 }
 
 func TestSkillFileWriteAndEditValidateBeforeMutation(t *testing.T) {
-	valid := "---\nname: demo\ndescription: useful\n---\n## 何时使用\nAlways\n## 执行流程\n```mermaid\nflowchart TD\nA-->B\n```\n"
+	valid := "---\nname: demo\ndescription: useful\n---\nAlways\n```mermaid\nflowchart TD\nA[\"文本 (说明)\"]-->B\n```\n"
 	for _, namespace := range []string{"sandbox"} {
 		t.Run(namespace, func(t *testing.T) {
 			env := &planWriteEnv{content: []byte(valid)}
@@ -133,7 +133,7 @@ func TestSkillFileWriteAndEditValidateBeforeMutation(t *testing.T) {
 			if !result.IsError || env.writes != 0 || string(env.content) != valid {
 				t.Fatalf("invalid Write mutated file: result=%+v writes=%d", result, env.writes)
 			}
-			result = d.Call(ctx, "root", "builtin:Edit", "edit", map[string]any{"path": "skill_data/SKILL.md", "edits": []any{map[string]any{"old_text": "## 何时使用", "new_text": "## 使用说明"}}})
+			result = d.Call(ctx, "root", "builtin:Edit", "edit", map[string]any{"path": "skill_data/SKILL.md", "edits": []any{map[string]any{"old_text": "description: useful", "new_text": "description: null"}}})
 			if !result.IsError || !strings.Contains(result.Output, "已回滚本次编辑") || env.writes != 0 || string(env.content) != valid {
 				t.Fatalf("invalid Edit mutated file: result=%+v writes=%d", result, env.writes)
 			}

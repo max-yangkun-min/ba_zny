@@ -11,6 +11,7 @@ from openai.types.chat import ChatCompletion
 from pydantic import BaseModel, ConfigDict, Field
 
 from blade_agent.host.llm.config import get_ssl_verify
+from blade_agent.host.llm.personal_transport import async_transport, endpoint
 from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.model_request import resolve_user_model_profile
@@ -32,7 +33,7 @@ def resolve_profile(model: str, user_id: str):
         selected = deps.validate_model_selection(model, user_id)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    return resolve_user_model_profile(deps.get_engine(), selected, user_id, proxy=True)
+    return resolve_user_model_profile(deps.get_engine(), selected, user_id)
 
 
 @router.post("/chat/completions", response_model=ChatCompletion)
@@ -45,13 +46,20 @@ async def create_chat_completion(
     if not profile.api_base:
         raise HTTPException(503, "模型服务地址未配置")
     payload = {**profile.extra_body, **body.model_dump(exclude_none=True), "model": profile.model, "stream": False}
-    headers = {k: v for k, v in profile.extra_headers.items() if k.lower() != "authorization"}
+    headers = dict(profile.extra_headers)
     if profile.api_key:
+        headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
         headers["Authorization"] = f"Bearer {profile.api_key}"
-    internal = profile.model_auth_mode == "internal_proxy"
+    personal = profile.model_auth_mode == "personal_key"
+    verify = get_ssl_verify() and profile.verify_ssl
+    try:
+        guarded = async_transport(profile.api_base, profile.proxy_url, verify) if personal else None
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     async with httpx.AsyncClient(
-        trust_env=not internal,
-        verify=True if internal else get_ssl_verify(),
+        trust_env=not personal,
+        verify=verify,
+        transport=guarded,
         timeout=httpx.Timeout(profile.request_timeout_seconds, connect=10), follow_redirects=False,
     ) as transport:
         async with AsyncOpenAI(api_key=profile.api_key or "EMPTY", base_url=profile.api_base, http_client=transport, max_retries=0) as client:
@@ -61,7 +69,8 @@ async def create_chat_completion(
                 request.headers.update(headers)
             transport.event_hooks["request"] = [authenticate]
             try:
-                return await client.post("/chat/completions", cast_to=ChatCompletion, body=payload)
+                target = str(endpoint(profile.api_base, "/chat/completions")) if personal else "/chat/completions"
+                return await client.post(target, cast_to=ChatCompletion, body=payload)
             except APIStatusError as error:
                 raise HTTPException(502, f"模型服务返回错误（HTTP {error.status_code}）") from error
             except APIConnectionError as error:

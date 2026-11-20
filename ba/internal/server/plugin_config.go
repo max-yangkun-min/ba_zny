@@ -110,10 +110,19 @@ func (h *pluginConfigHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		auth.WriteAuthFailure(w, err)
 		return
 	}
-	var owner sql.NullString
-	if err = h.database.QueryRowContext(r.Context(), `SELECT user_id FROM sessions WHERE id=$1`, r.PathValue("session_id")).Scan(&owner); err != nil || !owner.Valid || owner.String != user {
-		writeJSONError(w, 403, "只能配置自己的插件")
-		return
+	sessionID := r.PathValue("session_id")
+	accountConfig := sessionID == "_account"
+	if accountConfig {
+		if strings.HasSuffix(r.URL.Path, "/host") || (r.URL.Query().Get("scope") != "" && r.URL.Query().Get("scope") != "personal") {
+			configFailure(w, pluginconfig.ErrForbidden)
+			return
+		}
+	} else {
+		var owner sql.NullString
+		if err = h.database.QueryRowContext(r.Context(), `SELECT user_id FROM sessions WHERE id=$1`, sessionID).Scan(&owner); err != nil || !owner.Valid || owner.String != user {
+			writeJSONError(w, 403, "只能配置自己的插件")
+			return
+		}
 	}
 	id, err := h.identityForUser(r.Context(), user)
 	if err != nil {
@@ -223,7 +232,12 @@ func (h *pluginConfigHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		configFailure(w, err)
 		return
 	}
-	writeUserJSON(w, 200, map[string]any{"plugin": name, "config": state, "can_configure_global": id.Admin && contract.HasScope("global"), "host": h.hostSummary(r.Context(), id.OrgID, name, root)})
+	result := map[string]any{"plugin": name, "config": state}
+	if !accountConfig {
+		result["can_configure_global"] = id.Admin && contract.HasScope("global")
+		result["host"] = h.hostSummary(r.Context(), id.OrgID, name, root)
+	}
+	writeUserJSON(w, 200, result)
 }
 
 func (h *pluginConfigHandler) activation(w http.ResponseWriter, r *http.Request) {

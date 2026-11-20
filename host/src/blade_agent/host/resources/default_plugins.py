@@ -38,6 +38,8 @@ async def enable_default_plugins(
     user_id: str,
     *,
     registry_token_for: Callable[[], Awaitable[str | None]],
+    enabled_plugin_ids: frozenset[str] = frozenset(),
+    disabled_plugin_ids: frozenset[str] = frozenset(),
 ) -> None:
     """Await normal activation, with one budget for discovery and preparation.
 
@@ -60,7 +62,9 @@ async def enable_default_plugins(
 
     async def prepare() -> None:
         try:
-            plugins, needs_catalog = await asyncio.to_thread(read_default_plugins, db_path, user_id)
+            plugins, needs_catalog = await asyncio.to_thread(
+                read_default_plugins, db_path, user_id, enabled_plugin_ids, disabled_plugin_ids
+            )
             async def discover() -> None:
                 # SDK/PA can create without ever opening the Web catalog. Reuse
                 # its cold discovery/cache publication before reading defaults.
@@ -69,7 +73,9 @@ async def enable_default_plugins(
                     await resources.plugin_catalog.list_for_user(
                         user_id, token=await registry_token_for(),
                     )
-                    discovered, _ = await asyncio.to_thread(read_default_plugins, db_path, user_id)
+                    discovered, _ = await asyncio.to_thread(
+                        read_default_plugins, db_path, user_id, enabled_plugin_ids, disabled_plugin_ids
+                    )
                     known = {item.name for item, _ in plugins}
                     await asyncio.gather(
                         *(activate(item, package) for item, package in discovered if item.name not in known),
@@ -101,7 +107,12 @@ async def enable_default_plugins(
 
 
 
-def read_default_plugins(db_path: Path, user_id: str) -> tuple[list[tuple[InstalledItem, Path]], bool]:
+def read_default_plugins(
+    db_path: Path,
+    user_id: str,
+    enabled_plugin_ids: frozenset[str] = frozenset(),
+    disabled_plugin_ids: frozenset[str] = frozenset(),
+) -> tuple[list[tuple[InstalledItem, Path]], bool]:
     """Read cached defaults and whether the account needs cold discovery.
 
     An empty installation mirror or missing package needs the existing catalog
@@ -118,6 +129,8 @@ def read_default_plugins(db_path: Path, user_id: str) -> tuple[list[tuple[Instal
     defaults = []
     needs_catalog = not rows
     for name, digest, root in rows:
+        if name in disabled_plugin_ids:
+            continue
         if not root:
             needs_catalog = True
             continue
@@ -126,7 +139,7 @@ def read_default_plugins(db_path: Path, user_id: str) -> tuple[list[tuple[Instal
             raw = read_manifest_bytes(package / "plugin.json", LIMITS.workflow_manifest_bytes)
             if raw is None:
                 needs_catalog = True
-            elif read_plugin_display(raw).default_enabled:
+            elif name in enabled_plugin_ids or read_plugin_display(raw).default_enabled:
                 defaults.append((InstalledItem("plugins", name, digest, {}), package))
         except (OSError, ValueError):
             needs_catalog = True

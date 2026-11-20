@@ -65,6 +65,12 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		writer.Close()
 		return nil, err
 	}
+	if claim.Reclaimed {
+		if err = interruptLostCompaction(ctx, writer, entries, claim.Request.RunID); err != nil {
+			writer.Close()
+			return nil, err
+		}
+	}
 	if claim.Request.NotificationID != "" && started && claim.Request.Kind != "recover" {
 		_, appendErr := appendBackgroundInput(ctx, writer, workspace, claim.Request)
 		if appendErr != nil {
@@ -152,8 +158,13 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	var record sessions.Entry
 	if claim.Request.Kind == "start" {
 		record, err = sessions.RunStartEntry(claim.Request.RunID, spec)
+		if err == nil && claim.Request.Input != nil && claim.Request.Input.StartReason == "manual-compaction" {
+			record.Extra["compaction_run"] = json.RawMessage(`true`)
+		}
 		if err == nil && claim.Request.EconomicalCompaction {
 			record.Extra["economical_compaction"] = json.RawMessage(`true`)
+		}
+		if err == nil && (claim.Request.EconomicalCompaction || string(record.Extra["compaction_run"]) == "true") {
 			record.ParentID = sessions.HistoryFromEntries(entries).ActiveBranch
 		}
 		if err != nil {
@@ -245,6 +256,40 @@ func onActiveBranch(entries []sessions.Entry, id string) bool {
 		}
 	}
 	return false
+}
+
+func interruptLostCompaction(ctx context.Context, writer *sessions.Writer, entries []sessions.Entry, runID string) error {
+	terminal := make(map[string]bool)
+	for index := len(entries) - 1; index >= 0; index-- {
+		entry := entries[index]
+		if entry.Kind != "compaction" && entry.Kind != "tool_result_archive" {
+			continue
+		}
+		var data map[string]any
+		if json.Unmarshal(entry.Extra["data"], &data) != nil {
+			continue
+		}
+		id, _ := data["compaction_id"].(string)
+		if id == "" {
+			continue
+		}
+		if data["status"] != "streaming" {
+			terminal[id] = true
+			continue
+		}
+		var owner string
+		_ = json.Unmarshal(entry.Extra["run_id"], &owner)
+		if owner != runID || terminal[id] {
+			continue
+		}
+		data["status"] = "interrupted"
+		data["reason"] = "runner_lost"
+		entry.LogSeq = 0
+		entry.Extra["data"], _ = json.Marshal(data)
+		_, err := writer.Append(ctx, entry)
+		return err
+	}
+	return nil
 }
 
 func waitingForAnswer(entries []sessions.Entry) bool {

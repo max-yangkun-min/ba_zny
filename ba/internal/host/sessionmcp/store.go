@@ -37,18 +37,16 @@ type Store struct {
 	BuiltinKnowledgeRoot   string
 	BuiltinKnowledgeDigest string
 
-	ManagedConnectors  map[string]ManagedConnector
-	connectorLockOnce  sync.Once
-	connectorLockSlots chan struct{}
-	packageMu          sync.Mutex
-	packages           map[packageKey]*Package
-	DB                 *sql.DB
-	Postgres           bool
-	Workspace          string
-	Config             ConfigProvider
-	Hosted             func(context.Context, string, Admission) Admission
-	Connections        *pluginconfig.Store
-	Local              *LocalConnectors
+	ManagedConnectors map[string]ManagedConnector
+	packageMu         sync.Mutex
+	packages          map[packageKey]*Package
+	DB                *sql.DB
+	Postgres          bool
+	Workspace         string
+	Config            ConfigProvider
+	Hosted            func(context.Context, string, Admission) Admission
+	Connections       *pluginconfig.Store
+	Local             *LocalConnectors
 }
 
 func (s *Store) bind(n int) string {

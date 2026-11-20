@@ -13,7 +13,7 @@ import { resolveSessionFilePreviewTarget } from "@/agent/lib/session-file-previe
 vi.mock("@/agent", () => ({
   getAuthedUrl: (path: string) => path,
   useSessionStore: () => "s1",
-  useUiBridgeStore: () => undefined,
+  composerChannels: {},
   buildHtmlElementSelectionContext: vi.fn(),
 }))
 

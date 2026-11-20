@@ -219,6 +219,8 @@ class LLMProfile:
     config_id: str = ""
     api_base: str = ""
     api_key: str = ""
+    proxy_url: str = ""
+    verify_ssl: bool = True
     model_auth_mode: str = "auto"
     extra_headers: dict[str, str] = field(default_factory=dict)
     drop_params: bool = False

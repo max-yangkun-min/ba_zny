@@ -161,6 +161,7 @@ class SessionIndex:
         ba_version: str | None = None,
         sandbox_version: str | None = None,
         scheduled_task: dict[str, Any] | None = None,
+        enabled_plugin_ids: tuple[str, ...] = (),
     ) -> SessionInfo:
         now = _now()
         now_str = now.isoformat()
@@ -237,6 +238,7 @@ class SessionIndex:
                     ba_version=_clean_optional(ba_version),
                     sandbox_version=_clean_optional(sandbox_version),
                     chat_group_id=chat_group_value,
+                    plugin_selection=json.dumps(enabled_plugin_ids, ensure_ascii=False),
                 )
             )
             if scheduled_task is not None:

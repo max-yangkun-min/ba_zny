@@ -95,12 +95,12 @@ def test_an_expired_lease_can_be_taken_over(store: AgentBoardStore) -> None:
     assert taken[0].cleanup_attempts == 2
 
 
-def test_blocked_runs_are_never_handed_out(store: AgentBoardStore) -> None:
+def test_legacy_blocked_runs_are_reclaimed(store: AgentBoardStore) -> None:
     run = _terminal_run(store)
     store.claim_task_run_cleanup(run.id, lease_seconds=180)
     store.release_task_run_cleanup(run.id, state=AgentBoardRunCleanupState.BLOCKED)
-    assert store.claim_task_run_cleanup(run.id, lease_seconds=180) is None
-    assert store.get_task_run(run.id).cleanup_state == AgentBoardRunCleanupState.BLOCKED
+    assert [candidate.id for candidate in store.list_runs_awaiting_cleanup()] == [run.id]
+    assert store.claim_task_run_cleanup(run.id, lease_seconds=180) is not None
 
 
 def test_done_runs_are_not_awaiting_cleanup(store: AgentBoardStore) -> None:

@@ -260,10 +260,15 @@ func TestManualRecoveryKeepsAdmissionBoundary(t *testing.T) {
 					terminal := 0
 					for _, record := range records {
 						for _, event := range record["events"].([]map[string]any) {
-							if event["type"] != "log:notification" {
+							inner := event
+							if event["type"] == "log:notification" {
+								inner = event["payload"].(map[string]any)["event"].(map[string]any)
+							}
+							switch inner["type"] {
+							case "compaction:end", "compaction:error", "compaction:abort":
+							default:
 								continue
 							}
-							inner := event["payload"].(map[string]any)["event"].(map[string]any)
 							payload := inner["payload"].(map[string]any)
 							if payload["run_id"] == "ticket" {
 								terminal++
