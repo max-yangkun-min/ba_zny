@@ -55,8 +55,10 @@ func providerErrorCategory(status int, body string) string {
 		return "capability_required"
 	case status == http.StatusPaymentRequired || strings.Contains(message, "insufficient balance") || strings.Contains(message, "quota") && strings.Contains(message, "exceed"):
 		return "billing"
-	case status == http.StatusNotFound || strings.Contains(code, "model_not_found") || strings.Contains(message, "model not found"):
+	case strings.Contains(code, "model_not_found") || strings.Contains(message, "model not found"):
 		return "model_not_found"
+	case status == http.StatusNotFound:
+		return "resource_not_found"
 	case status == http.StatusTooManyRequests || strings.Contains(message, "rate limit") || strings.Contains(message, "cooldown"):
 		return "rate_limit"
 	default:
@@ -112,6 +114,8 @@ func SafeProviderErrorMessage(err error) string {
 		return "当前模型服务余额不足，请联系管理员补充余额或切换其他模型。"
 	case "model_not_found":
 		return "当前模型未开放或不存在，请重新选择可用模型。"
+	case "resource_not_found":
+		return "模型服务找不到请求的资源，请检查模型服务地址或模型名称。"
 	case "rate_limit":
 		return "当前模型请求过于频繁，请稍后重试。"
 	case "upstream_unavailable":

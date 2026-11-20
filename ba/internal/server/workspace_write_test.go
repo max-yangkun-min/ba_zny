@@ -496,3 +496,22 @@ func TestDaemonUploadAcceptsBodyAboveTheFormerDaemonLimit(t *testing.T) {
 		t.Fatal("delegate never received the upload body")
 	}
 }
+
+func TestUploadSpoolFailureIsNotReportedAsInvalidUpload(t *testing.T) {
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/sessions/s1/upload/.", &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	request = request.WithContext(auth.WithUserIdentityForTest(request.Context(), "u1", "u1"))
+	response := httptest.NewRecorder()
+	(&WorkspaceWriteHandlers{}).upload(response, request)
+
+	if response.Code != http.StatusInternalServerError ||
+		response.Body.String() != "{\"detail\":\"暂存上传文件失败\"}\n" {
+		t.Fatalf("status=%d response=%s", response.Code, response.Body.String())
+	}
+}

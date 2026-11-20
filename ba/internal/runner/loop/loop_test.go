@@ -946,7 +946,7 @@ func TestHeadlessFailuresPersistStructuredResult(t *testing.T) {
 		model                Model
 	}{
 		{"max turns", "max_turns", "未通过 submit_result", toolOnlyModel{}},
-		{"model error", "model_error", "服务暂时不可用", errorModel{}},
+		{"model error", "model_error", "原因未知", errorModel{}},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			ctx := context.Background()

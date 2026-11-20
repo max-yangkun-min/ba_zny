@@ -1,3 +1,4 @@
+import { BladeApiError } from "@blade-hq/agent-client"
 import {
   apiFetch,
   deleteSessionEverywhere,
@@ -280,7 +281,7 @@ export function SkillEditorLanding() {
       setLocation(`/sol/skill_editor/sess/${encodeURIComponent(sessionId)}`)
     } catch (error) {
       console.error("Failed to create skill editor session:", error)
-      toast.error("创建技能编辑会话失败")
+      toast.error(error instanceof BladeApiError ? error.message : "无法打开技能编辑会话")
     } finally {
       setIsCreating(false)
     }

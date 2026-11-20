@@ -200,8 +200,15 @@ def _read_solution_file(solution: Solution, file_path: str) -> PlainTextResponse
             resolved.read_text(encoding="utf-8"),
             media_type=media_type,
         )
-    except OSError as exc:
+    except (FileNotFoundError, NotADirectoryError) as exc:
         raise HTTPException(404, f"solution file not found: {file_path}") from exc
+    except PermissionError as exc:
+        raise HTTPException(403, "无权读取方案文件") from exc
+    except UnicodeDecodeError as exc:
+        raise HTTPException(422, "方案文件无法按 UTF-8 文本读取") from exc
+    except OSError as exc:
+        logger.exception("Could not read solution file")
+        raise HTTPException(500, "读取方案文件失败") from exc
 
 
 def _get_solution(solution_id: str) -> Solution:

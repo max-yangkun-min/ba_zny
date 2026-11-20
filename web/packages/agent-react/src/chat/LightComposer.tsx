@@ -1,7 +1,7 @@
 import { Paperclip, X } from "lucide-react"
 import { buildMessageContent } from "@blade-hq/agent-client/internal"
 import { useEffect, useRef, useState } from "react"
-import { normalizePluginRefs, type PluginRef } from "@blade-hq/agent-client"
+import { BladeApiError, normalizePluginRefs, type PluginRef } from "@blade-hq/agent-client"
 import { useBladeClient } from "../context"
 import { getPluginSuggestionItems, pluginRefsForSend } from "../rich-input/lib/plugin-suggestions"
 import type { PluginSuggestionItem, PluginSuggestionError } from "../rich-input/extensions/plugin-mention"
@@ -122,9 +122,10 @@ export function LightComposer({
           ? { ...file, path: outcome.path }
           : { ...file, error: outcome?.error || "上传失败，请移除后重新选择" }
       }))
-    } catch {
+    } catch (error) {
+      const message = error instanceof BladeApiError ? error.message : "上传失败"
       setFiles((previous) => previous.map((file) => indices.has(file.id)
-        ? { ...file, error: "上传失败，请移除后重新选择" }
+        ? { ...file, error: message }
         : file))
     }
   }

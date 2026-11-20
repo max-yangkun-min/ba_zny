@@ -303,13 +303,13 @@ func readUploadMultipartWithLimitsInDir(
 				if errors.Is(copyErr, errMultipartBodyLimit) {
 					return nil, nil, false, errUploadFileTooLarge
 				}
-				return nil, nil, false, errors.New("invalid multipart file")
+				return nil, nil, false, copyErr
 			}
 			closeErr := file.Close()
 			if closeErr != nil {
 				abortUploadRequest(r)
 				cleanup()
-				return nil, nil, false, errors.New("invalid multipart file")
+				return nil, nil, false, closeErr
 			}
 			totalRawBytes += rawWritten
 			fileCount++
@@ -758,6 +758,11 @@ func (h *WorkspaceWriteHandlers) upload(w http.ResponseWriter, r *http.Request) 
 			writeDetailError(w, http.StatusRequestEntityTooLarge,
 				fmt.Sprintf("Upload exceeds request limits: at most %d files, %s per file, and %s in total",
 					maxUploadMultipartFiles, humanBytes(maxUploadPerFile), humanBytes(maxUploadMultipartBytes)))
+			return
+		}
+		var storageErr *os.PathError
+		if errors.As(err, &storageErr) {
+			writeDetailError(w, http.StatusInternalServerError, "暂存上传文件失败")
 			return
 		}
 		writeDetailError(w, 400, "Invalid upload")

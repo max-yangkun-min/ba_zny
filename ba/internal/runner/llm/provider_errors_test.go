@@ -20,6 +20,7 @@ func TestProviderErrorCategoryPrioritizesServiceFailures(t *testing.T) {
 		{400, `{"error":{"type":"authentication_error","message":"rate limit"}}`, "authentication"},
 		{500, `{"error":{"code":"authentication_error","message":"rate limit"}}`, "upstream_unavailable"},
 		{429, `{"error":{"message":"insufficient balance; rate limit"}}`, "billing"},
+		{404, `{"error":{"message":"unknown API endpoint"}}`, "resource_not_found"},
 		{403, `{"error":{"code":"model_not_found","message":"cooldown"}}`, "model_not_found"},
 		{413, `{"error":{"code":"context_length_exceeded","message":"rate limit"}}`, ""},
 		{401, `{"error":{"code":"context_length_exceeded","message":"unauthorized"}}`, ""},

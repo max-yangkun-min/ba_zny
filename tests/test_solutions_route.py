@@ -849,3 +849,23 @@ def test_session_layout_asset_rejects_build_from_other_snapshot(
 
     assert exc_info.value.status_code == 404
     assert resolve_calls == []
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "detail"),
+    [
+        (FileNotFoundError("internal"), 404, "solution file not found: ui.json"),
+        (PermissionError("internal"), 403, "无权读取方案文件"),
+        (OSError("internal"), 500, "读取方案文件失败"),
+    ],
+    ids=["missing", "permission", "io"],
+)
+def test_read_solution_file_distinguishes_io_failures(tmp_path, monkeypatch, error, status, detail):
+    def fail_read(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(Path, "read_text", fail_read)
+    with pytest.raises(HTTPException) as caught:
+        solutions._read_solution_file(SimpleNamespace(source_dir=tmp_path), "ui.json")
+
+    assert (caught.value.status_code, caught.value.detail) == (status, detail)

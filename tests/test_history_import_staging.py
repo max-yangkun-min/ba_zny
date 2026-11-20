@@ -5,9 +5,11 @@ import io
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 import zipfile
 
 import pytest
+from fastapi import HTTPException
 
 from blade_agent.host.sessions import SessionManager
 from blade_agent.server.routes._session_import_export import (
@@ -172,3 +174,74 @@ def test_history_selection_keeps_root_absent_and_duplicate_semantics(tmp_path, h
     import_session_zip(Engine(), path, user_id="user")
     assert len(calls) == int(has_root)
     assert not list(manager.blade_meta_dir("s").glob(".history-import-*"))
+
+
+def test_history_writer_failure_is_not_reported_as_extraction_failure(tmp_path):
+    manager = _manager(tmp_path / "sessions")
+    path = tmp_path / "input.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("old/.blade/history/session.jsonl", "root")
+
+    deleted = []
+
+    def write(session_id, operation, _payload):
+        if operation == "delete":
+            deleted.append(session_id)
+            return {"deleted": True}
+        raise RuntimeError("private writer diagnostic")
+
+    manager.set_history_writer(write)
+
+    class Engine:
+        session_manager = manager
+
+        def create_session(self, *_args, **_kwargs):
+            return "s"
+
+        def get_session_sandbox(self, _sid):
+            return tmp_path / "workspace"
+
+    with pytest.raises(HTTPException) as caught:
+        import_session_zip(Engine(), path, user_id="user")
+
+    assert caught.value.status_code == 500
+    assert caught.value.detail == "导入会话失败"
+    assert deleted == ["s"]
+
+
+@pytest.mark.parametrize(
+    ("member", "detail"),
+    [
+        ("old//invalid.txt", "zip 包含非法路径"),
+        ("old/.blade/history/subagents/invalid.jsonl", "zip 包含非法子会话历史路径"),
+    ],
+    ids=["archive-path", "child-history-path"],
+)
+def test_import_rejects_invalid_archive_paths(tmp_path, monkeypatch, member, detail):
+    path = tmp_path / "input.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("old/partial.txt", "written before the invalid entry")
+        archive.writestr(member, "invalid entry")
+    deleted = []
+    manager = _manager(tmp_path / "sessions")
+    workspace = tmp_path / "workspace"
+    monkeypatch.setattr(manager, "default_workspace_for_session", lambda _sid: workspace)
+
+    def write(session_id, operation, _payload):
+        assert operation == "delete"
+        deleted.append(session_id)
+        return {"deleted": True}
+
+    manager.set_history_writer(write)
+    engine = SimpleNamespace(
+        session_manager=manager,
+        create_session=lambda *_args, **_kwargs: "s",
+        get_session_sandbox=lambda _sid: workspace,
+    )
+
+    with pytest.raises(HTTPException) as caught:
+        import_session_zip(engine, path, user_id="user")
+
+    assert (caught.value.status_code, caught.value.detail) == (400, detail)
+    assert deleted == ["s"]
+    assert not workspace.exists()

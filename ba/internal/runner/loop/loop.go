@@ -404,7 +404,7 @@ func headlessEndResult(output string, schema json.RawMessage, diagnostic string)
 func headlessExceptionResult(err error, schema json.RawMessage) json.RawMessage {
 	message := llm.SafeProviderErrorMessage(err)
 	if message == "" {
-		message = "服务暂时不可用，请稍后重试。"
+		message = "执行失败，原因未知。"
 	}
 	if errors.Is(err, llm.ErrContextLengthExceeded) {
 		message = "当前对话超出模型上下文限制，请开启新会话"

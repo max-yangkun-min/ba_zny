@@ -138,3 +138,18 @@ it.each([false, true])("分组会话登记保留归属，已离开页面=%s", as
   else expect(enter).toHaveBeenCalledWith("s1")
   expect(mock.send).not.toHaveBeenCalled()
 })
+
+it("服务器报告附件过大时提示缩小文件", async () => {
+  const file = new File(["content"], "report.txt", { type: "text/plain" })
+  mock.upload.mockResolvedValue({
+    uploaded: [],
+    failed: [file.name],
+    results: [{ index: 0, error: "too_large" }],
+  })
+
+  await expect(submit({
+    ...draft,
+    attachments: [{ id: "a1", kind: "file", name: file.name, mimeType: file.type, size: file.size, file }],
+  })).rejects.toThrow("有附件超过大小限制，请缩小文件后再上传")
+  expect(mock.send).not.toHaveBeenCalled()
+})

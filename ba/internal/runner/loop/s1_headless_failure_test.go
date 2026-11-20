@@ -37,7 +37,7 @@ func TestHeadlessFailureNeverPersistsProviderSecrets(t *testing.T) {
 			found = true
 			var result map[string]any
 			_ = json.Unmarshal(entry.Extra["structured_result"], &result)
-			if result["err_msg"] != "服务暂时不可用，请稍后重试。" {
+			if result["err_msg"] != "执行失败，原因未知。" {
 				t.Fatalf("unsafe or missing public failure: %v", result)
 			}
 		}

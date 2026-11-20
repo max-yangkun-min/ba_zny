@@ -503,8 +503,10 @@ func (c *Client) handleStatus(code int, rawBody string) error {
 	switch {
 	case code >= 200 && code < 300:
 		return nil
-	case code == 401 || code == 403:
+	case code == 401:
 		return newError(ErrAuth, "auth failed (status %d): %s", code, body)
+	case code == 403:
+		return newError(ErrAuth, "request denied (status %d): %s", code, body)
 	case code >= 400 && code < 500:
 		return newError(ErrInput, "request rejected (status %d): %s", code, body)
 	case code >= 500:

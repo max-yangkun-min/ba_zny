@@ -78,7 +78,8 @@ func TestProviderSafeGuidanceReachesDurableAndHeadlessOutcome(t *testing.T) {
 			{"admin-auth", 401, "fixed_key", `{"error":{"message":"raw-private-diagnostic"}}`, "管理员检查模型密钥"},
 			{"no-auth", 401, "none", `{"error":{"message":"raw-private-diagnostic"}}`, "管理员检查模型密钥"},
 			{"billing", 402, "", `{"error":{"message":"raw-private-diagnostic"}}`, "余额不足"},
-			{"model", 404, "", `{"error":{"message":"raw-private-diagnostic"}}`, "模型未开放或不存在"},
+			{"resource", 404, "", `{"error":{"message":"raw-private-diagnostic"}}`, "模型服务找不到请求的资源"},
+			{"model", 404, "", `{"error":{"code":"model_not_found","message":"raw-private-diagnostic"}}`, "模型未开放或不存在"},
 			{"image", 400, "", `{"error":{"message":"does not support image input; raw-private-diagnostic"}}`, "不支持图片输入"},
 		} {
 			t.Run(fmt.Sprintf("%s/headless=%v", tc.name, headless), func(t *testing.T) {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -344,3 +345,18 @@ async def test_file_tool_provider_mutates_and_searches_paths_outside_workspace(
     ]
     assert file_system.list_calls == [str(outside)]
     assert file_system.grep_calls == [("three", str(outside), None)]
+
+
+@pytest.mark.asyncio
+async def test_read_binary_attribute_error_is_not_reported_as_unsupported(tmp_path: Path) -> None:
+    class BrokenBinaryReader(_FakeFileSystem):
+        async def read_file_bytes(self, path: str) -> bytes:
+            raise AttributeError("private backend diagnostic")
+
+    provider = FileToolProvider(BrokenBinaryReader())
+    workspace = _user_workspace(tmp_path)
+    (workspace / "image.png").touch()
+    result = await provider.call_tool("Read", {"file_path": "image.png"}, context=_context(workspace))
+
+    assert result.is_error
+    assert json.loads(result.output) == {"error": "读取文件失败"}

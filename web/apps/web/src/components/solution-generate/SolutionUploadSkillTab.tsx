@@ -1,3 +1,4 @@
+import { BladeApiError } from "@blade-hq/agent-client"
 import { sendSessionMessage, uploadFiles } from "@/agent"
 import { useQueryClient } from "@tanstack/react-query"
 import { Check, FileText, Loader2, Upload } from "lucide-react"
@@ -66,7 +67,7 @@ export function SolutionUploadSkillTab({ sessionId }: { sessionId: string }) {
       setUploadedFiles(result.uploaded || [])
     } catch (error) {
       console.error("Upload failed:", error)
-      toast.error("上传失败，请重试")
+      toast.error(error instanceof BladeApiError ? error.message : "上传失败")
     } finally {
       setUploading(false)
     }

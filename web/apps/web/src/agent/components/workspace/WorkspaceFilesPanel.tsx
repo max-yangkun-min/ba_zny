@@ -1,3 +1,4 @@
+import { BladeApiError } from "@blade-hq/agent-client"
 import { useQueryClient } from "@tanstack/react-query"
 import { Eye, EyeOff, FileText, FolderTree, FolderUp, Loader2, PanelRightOpen, RefreshCw, Upload } from "lucide-react"
 import {
@@ -209,7 +210,7 @@ export function WorkspaceFilesPanel({
       }
     } catch (error) {
       console.error("Upload files failed", error)
-      toast.error("上传文件失败")
+      toast.error(error instanceof BladeApiError ? error.message : "上传文件失败")
     } finally {
       setIsUploading(false)
       setUploadProgress(null)

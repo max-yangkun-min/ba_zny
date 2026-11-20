@@ -703,14 +703,15 @@ def _import_session_zip_file(
             shutil.copytree(archived_skill_snapshot_dir, restored_skill_root)
             engine.skill_registry.invalidate_session_skills(restored_skill_root)
 
-    session_root = engine.get_session_sandbox(session_id).resolve()
-    session_root.mkdir(parents=True, exist_ok=True)
-    session_metadata_root = engine.session_manager.blade_meta_dir(session_id)
     imported_history: str | None = None
     imported_children: dict[str, str] = {}
     imported_assets: dict[str, str] = {}
+    session_root: Path | None = None
 
     try:
+        session_root = engine.get_session_sandbox(session_id).resolve()
+        session_root.mkdir(parents=True, exist_ok=True)
+        session_metadata_root = engine.session_manager.blade_meta_dir(session_id)
         for member in all_names:
             rel = (
                 member[len(strip_prefix) :]
@@ -758,7 +759,7 @@ def _import_session_zip_file(
                     elif history_rel.startswith("subagents/") and history_rel.endswith(".jsonl"):
                         child = history_rel[len("subagents/"):]
                         if "/" in child or not child.startswith("agent-"):
-                            raise ValueError("Invalid child history path")
+                            raise HTTPException(400, "zip 包含非法子会话历史路径")
                         imported_children[child] = member
                     else:
                         imported_assets[history_rel] = member
@@ -783,7 +784,27 @@ def _import_session_zip_file(
                     assets={name: sources.enter_context(zf.open(member)) for name, member in imported_assets.items()},
                 )
     except Exception as exc:
-        raise HTTPException(500, f"解压失败: {exc}") from exc
+        try:
+            workspace = engine.session_manager.default_workspace_for_session(session_id)
+            if (
+                workspace is not None
+                and not workspace.is_symlink()
+                and workspace.is_dir()
+                and workspace.resolve() == session_root
+            ):
+                shutil.rmtree(workspace)
+        except Exception:
+            logger.exception("Could not clean up workspace for failed session import %s", session_id)
+        try:
+            engine.session_manager.delete_session(session_id)
+        except Exception:
+            logger.exception("Could not clean up failed session import %s", session_id)
+        if isinstance(exc, HTTPException):
+            raise
+        if isinstance(exc, zipfile.BadZipFile):
+            raise HTTPException(400, "会话归档损坏，无法导入") from exc
+        logger.exception("Could not import session archive")
+        raise HTTPException(500, "导入会话失败") from exc
     finally:
         zf.close()
 

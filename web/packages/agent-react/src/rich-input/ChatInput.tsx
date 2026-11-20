@@ -1,3 +1,4 @@
+import { BladeApiError } from "@blade-hq/agent-client"
 import { ComposerControls, ComposerControlMenu, hasCustomComposerPlacement, type ComposerPlacement } from "./ComposerControls"
 import { isQueueShortcut, queueShortcutLabel } from "../lib/message-shortcuts"
 import { PluginMention, isPluginSuggestionItem } from "./extensions/plugin-mention"
@@ -1802,7 +1803,8 @@ export function ChatInput({
               if (result.uploaded.length > 0) {
                 invalidation.filesUploaded(uploadSessionId)
               }
-            } catch {
+            } catch (error) {
+              notifyChat(environment, "error", error instanceof BladeApiError ? error.message : "附件上传失败")
               setComposerAttachments((prev) =>
                 prev.map((a) =>
                   pendingFiles.some((pending) => pending.id === a.id) &&

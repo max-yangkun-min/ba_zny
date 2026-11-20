@@ -706,10 +706,10 @@ class FileToolProvider:
                 or document_kind == "pdf"
             )
             if should_export_for_local_reader:
+                byte_reader = getattr(self._file_system, "read_file_bytes", None)
+                if not callable(byte_reader):
+                    return json_error("当前文件系统不支持从沙盒导出二进制文件")
                 try:
-                    byte_reader = getattr(self._file_system, "read_file_bytes")
-                    if not callable(byte_reader):
-                        raise AttributeError("read_file_bytes")
                     with activation_scope(self._file_system, context.session_id):
                         sandbox_file_bytes = await byte_reader(runtime_path)
                     with tempfile.NamedTemporaryFile(
@@ -720,7 +720,8 @@ class FileToolProvider:
                         temp_reader_path = Path(tmp.name)
                         reader_host_path = temp_reader_path
                 except AttributeError:
-                    return json_error("当前文件系统不支持从沙盒导出二进制文件")
+                    logger.exception("Could not read binary file")
+                    return json_error("读取文件失败")
                 except Exception as exc:
                     return json_error(
                         scrub_host_path(str(exc), context.cwd)

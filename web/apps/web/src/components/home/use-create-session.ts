@@ -269,7 +269,8 @@ export function useCreateSession() {
             uploadedFilePaths.set(id, path)
           }
           if (uploadedFilePaths.size !== attachments.length) {
-            throw new Error("部分附件未上传，请重试")
+            const tooLarge = result.results.some((file) => file.error === "too_large")
+            throw new Error(tooLarge ? "有附件超过大小限制，请缩小文件后再上传" : "部分附件未上传")
           }
         }
 

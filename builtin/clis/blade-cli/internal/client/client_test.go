@@ -147,3 +147,11 @@ func TestSnippetKeepsHeadAndTailWhenOversized(t *testing.T) {
 		t.Fatal("truncation must not split a UTF-8 rune")
 	}
 }
+
+func TestForbiddenPreservesBusinessReason(t *testing.T) {
+	err := (&Client{}).handleStatus(http.StatusForbidden, `{"detail":"当前工作区为只读"}`)
+	typed := AsTypedError(err)
+	if typed == nil || typed.Kind != ErrAuth || err.Error() != "request denied (status 403): 当前工作区为只读" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}

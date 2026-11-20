@@ -1,3 +1,4 @@
+import { BladeApiError, extractErrorDetail } from "../rest"
 import { isLocalConnectorName } from "./connectors"
 import type { BackgroundTask, BackgroundTaskStopResult } from "../schemas/background"
 import type { TurnProjection } from "../schemas/projection"
@@ -1216,7 +1217,16 @@ export class SessionsResource {
       formData,
       { expectOk: false, onUploadProgress: options.onProgress },
     )
-    return response.json()
+    if (response.ok) return response.json()
+    // A per-file size failure can share a 413 response with successful uploads.
+    if (response.status === 413) {
+      const batch = await response.clone().json().catch(() => null)
+      if (Array.isArray(batch?.uploaded) && Array.isArray(batch.failed) && Array.isArray(batch.results)) {
+        return batch
+      }
+    }
+    const detail = response.status < 500 ? await extractErrorDetail(response) : "上传文件失败"
+    throw new BladeApiError(response, detail)
   }
 
   /** 把应用自己的业务 CLI 安装到会话沙盒，并保留开发者声明的命令名。 */
