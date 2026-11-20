@@ -308,5 +308,9 @@ export function useNavEntries(): NavEntry[] {
   const profile = usePackProfileStore((state) => state.profile)
   const tabs = useNavTabs(profile)
   const urlMode = useRenderModeStore(state=>state.urlRenderMode)
-  return useMemo(() => resolveNavEntries(tabs, profile, urlMode ? `?render_mode=${urlMode}` : ""), [tabs, profile, urlMode])
+  // A locally saved pre-style "lite" mode hid navigation. Keep that for existing
+  // users until they change style (which clears it); URL and developer view win.
+  const legacyLite = useRenderModeStore((state) => !state.developerView && state.legacyLite)
+  const mode = urlMode ?? (legacyLite ? "lite" : null)
+  return useMemo(() => resolveNavEntries(tabs, profile, mode ? `?render_mode=${mode}` : ""), [tabs, profile, mode])
 }
