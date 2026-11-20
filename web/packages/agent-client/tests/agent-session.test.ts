@@ -2497,3 +2497,232 @@ describe("持久压缩记录", () => {
     session.dispose()
   })
 })
+
+describe("沙盒 OOM 判定与流式/历史一致性 (#4518)", () => {
+  it("普通 Read/Bash 输出含退出码 137、非 OOM 或 JSON exit_code=137 时，流式与历史均不误报沙盒 OOM", async () => {
+    const opsReport =
+      "     1\t另有12个已退出容器…退出码137、非OOM…常态化回收\n     2\t{\"exit_code\": 137, \"note\": \"example\"}\n     3\tOut of memory: Killed process 99 (log sample)"
+    const bashStdoutJson = JSON.stringify({
+      command: "echo 'exit code 137'",
+      cwd: "/workspace",
+      exit_code: 0,
+      output: "exit code 137\nExitedWith 137",
+      timed_out: false,
+      truncated: false,
+    })
+
+    const liveSocket = new FakeSocket()
+    const liveClient = makeClient(liveSocket, { s1: [] })
+    const liveSession = await new SessionHub(liveClient).connect("s1")
+    const oomEvents: string[] = []
+    liveSession.on("sandboxOom", ({ toolCallId }) => oomEvents.push(toolCallId))
+
+    liveSocket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        { type: "chat:start", payload: {} },
+        { type: "loop:turn", payload: { loop_name: "root", turn_id: "a-read" } },
+        {
+          type: "llm:response:done",
+          payload: {
+            loop_name: "root",
+            content: "",
+            tool_calls: [
+              { id: "tc-read", function: { name: "file_ops:Read", arguments: '{"file_path":"ops.md"}' } },
+              { id: "tc-bash", function: { name: "Bash", arguments: '{"command":"echo 137"}' } },
+            ],
+          },
+        },
+        {
+          type: "tool:result:delta",
+          payload: { loop_name: "root", tool_call_id: "tc-read", content: opsReport },
+        },
+        {
+          type: "tool:result:done",
+          payload: { loop_name: "root", tool_call_id: "tc-read", content: opsReport, is_error: false },
+        },
+        {
+          type: "tool:result:done",
+          payload: { loop_name: "root", tool_call_id: "tc-bash", content: bashStdoutJson, is_error: false },
+        },
+      ],
+    })
+
+    const persistedTurns = liveSession.getState().turns.map((turn) => ({
+      ...turn,
+      status: "completed" as const,
+    }))
+    vi.mocked(liveClient.sessions.getSessionTurnsPage).mockResolvedValue(projectedPage(persistedTurns))
+    liveSocket.fire("turn:events", {
+      session_id: "s1",
+      events: [{ type: "chat:end", payload: { status: "completed" } }],
+    })
+    await vi.waitFor(() => expect(liveSession.getState().status).toBe("completed"))
+
+    expect(oomEvents).toEqual([])
+    expect(liveSession.getState().messages.filter((m) => m.role === "error")).toEqual([])
+    expect(liveSession.getState().errorMessage).toBeNull()
+
+    const historySocket = new FakeSocket()
+    const historyClient = makeClient(historySocket, { s1: persistedTurns })
+    const historySession = await new SessionHub(historyClient).connect("s1")
+
+    expect(historySession.getState().messages.filter((m) => m.role === "error")).toEqual([])
+    expect(historySession.getState().errorMessage).toBeNull()
+    expect(historySession.getState().messages).toEqual(liveSession.getState().messages)
+
+    liveSession.dispose()
+    historySession.dispose()
+  })
+
+  it("带工具错误态（is_error / status=error）但仅以退出码 137 失败的命令不误判为沙盒 OOM", async () => {
+    const failedBashPayload = JSON.stringify({
+      command: "sh -c 'exit 137'",
+      cwd: "/workspace",
+      exit_code: 137,
+      output: "进程被终止，退出码: 137",
+      timed_out: false,
+      truncated: false,
+    })
+
+    const liveSocket = new FakeSocket()
+    const liveClient = makeClient(liveSocket, { s1: [] })
+    const liveSession = await new SessionHub(liveClient).connect("s1")
+    const oomEvents: string[] = []
+    liveSession.on("sandboxOom", ({ toolCallId }) => oomEvents.push(toolCallId))
+
+    liveSocket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        { type: "chat:start", payload: {} },
+        { type: "loop:turn", payload: { loop_name: "root", turn_id: "a-err-137" } },
+        {
+          type: "llm:response:done",
+          payload: {
+            loop_name: "root",
+            content: "",
+            tool_calls: [{ id: "tc-kill", function: { name: "Bash", arguments: '{"command":"exit 137"}' } }],
+          },
+        },
+        {
+          type: "tool:result:done",
+          payload: { loop_name: "root", tool_call_id: "tc-kill", content: failedBashPayload, is_error: true },
+        },
+      ],
+    })
+
+    const persistedTurns = liveSession.getState().turns.map((turn) => ({
+      ...turn,
+      status: "completed" as const,
+    }))
+    vi.mocked(liveClient.sessions.getSessionTurnsPage).mockResolvedValue(projectedPage(persistedTurns))
+    liveSocket.fire("turn:events", {
+      session_id: "s1",
+      events: [{ type: "chat:end", payload: { status: "completed" } }],
+    })
+    await vi.waitFor(() => expect(liveSession.getState().status).toBe("completed"))
+
+    expect(oomEvents).toEqual([])
+    expect(liveSession.getState().messages.filter((m) => m.role === "error")).toEqual([])
+    expect(liveSession.getState().errorMessage).toBeNull()
+
+    const historySocket = new FakeSocket()
+    const historyClient = makeClient(historySocket, { s1: persistedTurns })
+    const historySession = await new SessionHub(historyClient).connect("s1")
+
+    expect(historySession.getState().messages).toEqual(liveSession.getState().messages)
+    expect(historySession.getState().errorMessage).toBeNull()
+
+    liveSession.dispose()
+    historySession.dispose()
+  })
+
+  it("真实沙盒 OOM（结构化 oom_killed=true 或确认 OOM 的回合错误）仍能识别，且流式与 REST 历史一致", async () => {
+    const confirmedOomToolResult = JSON.stringify({
+      command: "python train.py",
+      cwd: "/workspace",
+      exit_code: 137,
+      oom_killed: true,
+      output: "",
+      timed_out: false,
+      truncated: false,
+    })
+
+    const liveSocket = new FakeSocket()
+    const turnsStore: TurnProjection[] = []
+    const liveClient = makeClient(liveSocket, { s1: turnsStore })
+    const liveSession = await new SessionHub(liveClient).connect("s1")
+    const oomEvents: string[] = []
+    liveSession.on("sandboxOom", ({ toolCallId }) => oomEvents.push(toolCallId))
+
+    liveSocket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        { type: "chat:start", payload: {} },
+        { type: "loop:turn", payload: { loop_name: "root", turn_id: "a-real-oom" } },
+        {
+          type: "llm:response:done",
+          payload: {
+            loop_name: "root",
+            content: "",
+            tool_calls: [{ id: "tc-oom", function: { name: "Bash", arguments: '{"command":"python train.py"}' } }],
+          },
+        },
+        {
+          type: "tool:result:done",
+          payload: { loop_name: "root", tool_call_id: "tc-oom", content: confirmedOomToolResult, is_error: true },
+        },
+      ],
+    })
+
+    expect(oomEvents).toEqual(["tc-oom"])
+    const liveErrors = liveSession.getState().messages.filter((m) => m.role === "error")
+    expect(liveErrors).toHaveLength(1)
+    expect(liveErrors[0]?.content).toContain("沙盒内存使用超出限制")
+    expect(liveErrors[0]?.content).not.toContain("已自动重启")
+
+    turnsStore.push(...liveSession.getState().turns.map((turn) => ({ ...turn, status: "completed" as const })))
+    const historySocket = new FakeSocket()
+    const historyClient = makeClient(historySocket, { s1: turnsStore })
+    const historySession = await new SessionHub(historyClient).connect("s1")
+
+    expect(historySession.getState().messages.filter((m) => m.role === "error")).toEqual(liveErrors)
+
+    liveSession.dispose()
+    historySession.dispose()
+
+    const sysErrSocket = new FakeSocket()
+    const sysErrClient = makeClient(sysErrSocket, { s2: [] })
+    const sysErrSession = await new SessionHub(sysErrClient).connect("s2")
+    sysErrSocket.fire("turn:events", {
+      session_id: "s2",
+      events: [
+        { type: "chat:start", payload: {} },
+        { type: "loop:turn", payload: { loop_name: "root", turn_id: "a-sys-oom" } },
+      ],
+    })
+    sysErrSocket.fire("system:error", {
+      session_id: "s2",
+      message: "memory cgroup out of memory: Killed process 88",
+    })
+
+    const failedTurn = makeTurn({
+      turn_id: "a-sys-oom",
+      sequence: 1,
+      status: "failed",
+      blocks: [],
+      error_message: "memory cgroup out of memory: Killed process 88",
+    })
+    const sysErrHistorySocket = new FakeSocket()
+    const sysErrHistoryClient = makeClient(sysErrHistorySocket, { s2: [failedTurn] })
+    const sysErrHistorySession = await new SessionHub(sysErrHistoryClient).connect("s2")
+
+    expect(sysErrSession.getState().errorMessage).toBe(sysErrHistorySession.getState().errorMessage)
+    expect(sysErrSession.getState().messages.filter((m) => m.role === "error")).toEqual(
+      sysErrHistorySession.getState().messages.filter((m) => m.role === "error"),
+    )
+
+    sysErrSession.dispose()
+    sysErrHistorySession.dispose()
+  })
+})

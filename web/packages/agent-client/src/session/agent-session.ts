@@ -31,7 +31,12 @@ import {
   type QueueOperationResult,
 } from "./queue"
 import { isEntryGoneError } from "../resources/sessions"
-import { isOomText, OOM_MESSAGE, userFacingErrorText } from "../shared/oom"
+import {
+  isSandboxOomToolBlock,
+  isSandboxOomToolCall,
+  OOM_MESSAGE,
+  userFacingErrorText,
+} from "../shared/oom"
 import { isRecord } from "../shared/type-guards"
 import {
   buildToolUiCardKey,
@@ -228,36 +233,6 @@ function describeSessionError(
   }
   if (error instanceof Error && error.message) return { message: error.message }
   return { message: fallback }
-}
-
-function parseJsonRecord(value: unknown): Record<string, unknown> | null {
-  if (isRecord(value)) return value
-  if (typeof value !== "string") return null
-  try {
-    const parsed = JSON.parse(value)
-    return isRecord(parsed) ? parsed : null
-  } catch {
-    return null
-  }
-}
-
-function isOomResult(value: unknown): boolean {
-  if (Array.isArray(value)) {
-    return value.some((part) => isOomResult(part))
-  }
-  if (typeof value === "object" && value !== null) {
-    const record = value as Record<string, unknown>
-    if (record.exit_code === 137) return true
-    if (typeof record.text === "string" && isOomText(record.text)) return true
-    if (typeof record.content === "string" && isOomText(record.content)) return true
-    return false
-  }
-  if (typeof value === "string") {
-    const parsed = parseJsonRecord(value)
-    if (parsed?.exit_code === 137) return true
-    return isOomText(value)
-  }
-  return false
 }
 
 function isToolBridgeContent(value: unknown): value is ToolBridgeContent {
@@ -1661,8 +1636,8 @@ export class AgentSession {
     }
 
     for (const block of turn.blocks) {
-      if (block.type === "tool_result" && isOomResult(block.content)) {
-        this.notifySandboxOom(block.tool_call_id ?? turn.id)
+      if (isSandboxOomToolBlock(turn, block)) {
+        this.notifySandboxOom(block.tool_call_id ?? turn.id, turn.turn_id)
       }
       if (block.type === "tool_bridge" && isToolBridgeContent(block.content)) {
         this.dispatchCommand(turn, block)
@@ -1720,8 +1695,8 @@ export class AgentSession {
       if (finished && !this.finishedToolCallIds.has(toolCall.id)) {
         this.finishedToolCallIds.add(toolCall.id)
         this.emitter.emit("toolResult", { toolCall: info, turn, source })
-        if (isOomResult(toolCall.result)) {
-          this.notifySandboxOom(toolCall.id)
+        if (isSandboxOomToolCall(toolCall)) {
+          this.notifySandboxOom(toolCall.id, turn.turn_id)
         }
       }
     }
@@ -1784,10 +1759,13 @@ export class AgentSession {
     this.commands.dispatch(action, payload, meta)
   }
 
-  private notifySandboxOom(key: string): void {
+  private notifySandboxOom(key: string, turnId: string): void {
     if (this.oomNotifiedKeys.has(key)) return
     this.oomNotifiedKeys.add(key)
-    this.update((s) => addErrorMessage(s, OOM_MESSAGE))
+    const latestTurnId = this.state.turns[this.state.turns.length - 1]?.turn_id ?? null
+    if (latestTurnId === null || latestTurnId === turnId) {
+      this.update((s) => addErrorMessage(s, OOM_MESSAGE))
+    }
     this.emitter.emit("sandboxOom", { toolCallId: key })
   }
 

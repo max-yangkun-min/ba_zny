@@ -5,7 +5,7 @@ import type { ContentBlock, TurnProjection } from "../schemas/projection"
 import { contextProjectionData } from "../schemas/context"
 import type { ReplaySpeed, ReplayState, SessionStatus } from "../schemas/session"
 import { isRecord } from "../shared/type-guards"
-import { userFacingErrorText } from "../shared/oom"
+import { hasTurnSandboxOom, OOM_MESSAGE, userFacingErrorText } from "../shared/oom"
 import { EMPTY_SESSION_QUEUE, shouldApplySnapshot, type SessionQueueSnapshot } from "./queue"
 import {
   applyWorkflowEvent,
@@ -766,11 +766,15 @@ export function withTurns(state: SessionState, turns: TurnProjection[]): Session
   })
   const latestTurn = orderedTurns[orderedTurns.length - 1]
   const historyError =
-    latestTurn?.status === "failed" && latestTurn.error_message ? userFacingErrorText(latestTurn.error_message) : null
-  const errorMessages = historyError
-    ? preservedErrors.some((message) => message.content === historyError)
+    latestTurn?.status === "failed" && latestTurn.error_message
+      ? userFacingErrorText(latestTurn.error_message)
+      : null
+  const bubbleError =
+    historyError ?? (latestTurn && hasTurnSandboxOom(latestTurn) ? OOM_MESSAGE : null)
+  const errorMessages = bubbleError
+    ? preservedErrors.some((message) => message.content === bubbleError)
       ? preservedErrors
-      : [{ role: "error" as const, content: historyError, loop_name: "root", entry_id: `${ERROR_ANCHOR_PREFIX}${lastTurnId}:0` }]
+      : [{ role: "error" as const, content: bubbleError, loop_name: "root", entry_id: `${ERROR_ANCHOR_PREFIX}${lastTurnId}:0` }]
     : preservedErrors
   const mergedMessages = [...messagesWithRenderIds, ...errorMessages]
   const latestMode = [...orderedTurns]

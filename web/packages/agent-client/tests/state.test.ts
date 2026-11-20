@@ -738,7 +738,7 @@ describe("markInterrupted / markFailed", () => {
 })
 
 describe("失败回合的错误说明从历史恢复", () => {
-  it("内存超限的原始报错与实时 system:error 一样换成友好说明", () => {
+  it("确认内存超限的原始报错与实时 system:error 一样换成友好说明", () => {
     const state = withTurns(createInitialSessionState("s-oom"), [
       makeTurn({ turn_id: "u1", role: "user", sequence: 1, blocks: [textBlock("跑一下")] }),
       makeTurn({
@@ -746,11 +746,29 @@ describe("失败回合的错误说明从历史恢复", () => {
         sequence: 2,
         status: "failed",
         blocks: [],
-        error_message: "sandbox command failed: exit_code 137",
+        error_message: "sandbox container OOMKilled (exit_code 137)",
       }),
     ])
     const errors = state.messages.filter((message) => message.role === "error")
     expect(errors.map((message) => message.content)).toEqual([OOM_MESSAGE])
+    expect(state.errorMessage).toBe(OOM_MESSAGE)
+  })
+
+  it("仅提及退出码 137 或非 OOM 的错误说明保持原样，不误报沙盒内存超限", () => {
+    const rawError = "sandbox command failed: exit_code 137"
+    const state = withTurns(createInitialSessionState("s-exit-137"), [
+      makeTurn({ turn_id: "u1", role: "user", sequence: 1, blocks: [textBlock("跑一下")] }),
+      makeTurn({
+        turn_id: "a1",
+        sequence: 2,
+        status: "failed",
+        blocks: [],
+        error_message: rawError,
+      }),
+    ])
+    const errors = state.messages.filter((message) => message.role === "error")
+    expect(errors.map((message) => message.content)).toEqual([rawError])
+    expect(state.errorMessage).toBe(rawError)
   })
 })
 

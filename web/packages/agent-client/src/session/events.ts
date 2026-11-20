@@ -132,7 +132,7 @@ export interface AgentSessionEvents {
     expectedMessage?: string
     respond: (decision: "keep_replay" | "continue_replay") => void
   }
-  /** 沙盒内存超限自动重启。 */
+  /** 平台确认沙盒发生内存超限。 */
   sandboxOom: { toolCallId: string }
   /** session.attach() 被调用，渲染层（ChatView/useChat）应把它显示为输入框附件。 */
   attachRequested: { label: string; content: string }
