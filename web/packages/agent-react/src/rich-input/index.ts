@@ -55,3 +55,5 @@ export { collectPluginMentions, collectMessageMentions } from "./lib/composer-co
 
 export * from "./InputActionSubmenu"
 export * from "./SkillActionMenu"
+
+export * from "./ComposerControls"

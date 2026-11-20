@@ -86,11 +86,16 @@ func (s Store) Admit(ctx context.Context, user, name, key, kind string, payload 
 	}
 	err := s.Write(ctx, user, name, func(q packstate.SQL) error {
 		p, err := s.enabled(ctx, q, user, name)
-		if err != nil {
+		inactive := errors.Is(err, packstate.ErrStyleInactive)
+		if err != nil && !inactive {
 			return err
 		}
+		status, reason := "pending", ""
+		if inactive {
+			status, reason = "skipped", "风格未启用"
+		}
 		id := uuid.NewString()
-		_, err = q.ExecContext(ctx, s.Bind(`INSERT INTO pack_event(id,user_id,pack,version,dedupe_key,type,payload,status,reason,planned,created_at) VALUES(?,?,?,?,?,?,?,'pending','',?,?) ON CONFLICT(user_id,pack,dedupe_key) DO NOTHING`), id, user, name, p.Manifest.Version, key, kind, string(payload), false, time.Now().UTC().Format(time.RFC3339Nano))
+		_, err = q.ExecContext(ctx, s.Bind(`INSERT INTO pack_event(id,user_id,pack,version,dedupe_key,type,payload,status,reason,planned,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,pack,dedupe_key) DO NOTHING`), id, user, name, p.Manifest.Version, key, kind, string(payload), status, reason, inactive, time.Now().UTC().Format(time.RFC3339Nano))
 		if err != nil {
 			return err
 		}
@@ -201,7 +206,11 @@ func (s Store) Plan(ctx context.Context, event Event, history func(context.Conte
 		}
 		p, err := s.enabled(ctx, q, e.User, e.Pack)
 		if errors.Is(err, ErrUnavailable) {
-			return s.finish(ctx, q, e, "skipped", "百变包已停用")
+			reason := "百变包已停用"
+			if errors.Is(err, packstate.ErrStyleInactive) {
+				reason = "风格未启用"
+			}
+			return s.finish(ctx, q, e, "skipped", reason)
 		}
 		if err != nil {
 			return err
@@ -483,16 +492,19 @@ func (s Store) BindRoute(ctx context.Context, user, name, tag, sid string) error
 // client-supplied queue options. Disabled packs cannot start new queued runs.
 func (s Store) SourceForRequest(ctx context.Context, user, sid, request string) (*Source, error) {
 	var raw string
-	var enabled bool
-	var currentVersion, eventVersion, deliveryStatus, eventStatus string
-	err := s.DB.QueryRowContext(ctx, s.Bind(`SELECT d.source,i.enabled,i.version,e.version,d.status,e.status FROM pack_delivery d JOIN pack_event e ON e.id=d.event_id JOIN pack_install i ON i.user_id=e.user_id AND i.name=e.pack WHERE e.user_id=? AND d.session_id=? AND d.request_id=?`), user, sid, request).Scan(&raw, &enabled, &currentVersion, &eventVersion, &deliveryStatus, &eventStatus)
+	var name, eventVersion, deliveryStatus, eventStatus string
+	err := s.DB.QueryRowContext(ctx, s.Bind(`SELECT d.source,e.pack,e.version,d.status,e.status FROM pack_delivery d JOIN pack_event e ON e.id=d.event_id WHERE e.user_id=? AND d.session_id=? AND d.request_id=?`), user, sid, request).Scan(&raw, &name, &eventVersion, &deliveryStatus, &eventStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if !enabled || currentVersion != eventVersion || deliveryStatus == "skipped" || eventStatus == "skipped" {
+	p, err := s.enabled(ctx, s.DB, user, name)
+	if err != nil {
+		return nil, err
+	}
+	if p.Manifest.Version != eventVersion || deliveryStatus == "skipped" || eventStatus == "skipped" {
 		return nil, ErrUnavailable
 	}
 	var source Source
@@ -607,6 +619,9 @@ func (s Store) Deliver(ctx context.Context, e Event, queue chatqueue.Store, crea
 		status, reason := "delivered", ""
 		if consumed == 0 {
 			status, reason = "skipped", "百变包已停用或消息已取消"
+			if _, lookupErr := s.enabled(ctx, s.DB, e.User, e.Pack); errors.Is(lookupErr, packstate.ErrStyleInactive) {
+				reason = "风格未启用"
+			}
 		}
 		_, err = s.DB.ExecContext(ctx, s.Bind(`UPDATE pack_event SET status=?,reason=? WHERE id=? AND status='pending'`), status, reason, e.ID)
 	}

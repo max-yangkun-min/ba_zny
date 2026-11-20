@@ -61,8 +61,11 @@ func Sources(packages []pack.Package, schemas bool) []lazytools.Source {
 }
 
 func (s Store) Sources(ctx context.Context, user string, schemas bool) ([]lazytools.Source, error) {
-	ps := pack.Store{DB: s.DB, Postgres: s.Postgres}
-	packages, err := ps.List(ctx, user)
+	ps := s.Packs
+	if ps == nil {
+		ps = &pack.Store{DB: s.DB, Postgres: s.Postgres}
+	}
+	packages, err := ps.ActivePackages(ctx, user)
 	if err != nil {
 		return nil, err
 	}

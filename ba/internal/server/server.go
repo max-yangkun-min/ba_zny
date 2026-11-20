@@ -105,6 +105,10 @@ const (
 
 var routes = []route{
 	{path: profilePath, methods: []string{http.MethodGet}},
+	{path: stylesPath, methods: []string{http.MethodGet}},
+	{path: styleSelectPath, methods: []string{http.MethodPost}},
+	{path: stylesPath + "/reset", methods: []string{http.MethodPost}},
+	{path: styleFilesPath, methods: []string{http.MethodGet}},
 	{path: packsPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: packsPath + "/layout", methods: []string{http.MethodPost}},
 	{path: packsPath + "/reset", methods: []string{http.MethodPost}},
@@ -945,7 +949,7 @@ func Run(args []string) error {
 	if err = packfn.Warmup(ctx); err != nil {
 		return fmt.Errorf("prepare pack functions: %w", err)
 	}
-	packEventStore := packevents.Store{Store: packstate.Store{DB: database, Postgres: driver == sessions.PostgreSQL}}
+	packEventStore := packevents.Store{Store: packstate.Store{DB: database, Postgres: driver == sessions.PostgreSQL, Packs: packStore}}
 	packEventHTTP := &packEventService{store: packEventStore, auth: authClient}
 	packRecordStore := packrecords.Store{Store: packEventStore.Store}
 	packRecordHTTP := &packRecordHandler{store: packRecordStore, auth: authClient}
@@ -1337,7 +1341,7 @@ func Run(args []string) error {
 			activeRoutes[i].handler = exportHandler.PublicImagesHandler(configuration.Workspace)
 		case "/api/share/{token}":
 			activeRoutes[i].handler = exportHandler.PublicShareHandler()
-		case profilePath, packsPath, packsPath + "/layout", packsPath + "/reset", packsPath + "/import", packActionPath, packFilesPath:
+		case stylesPath, styleSelectPath, stylesPath + "/reset", styleFilesPath, profilePath, packsPath, packsPath + "/layout", packsPath + "/reset", packsPath + "/import", packActionPath, packFilesPath:
 			activeRoutes[i].handler = packHTTP
 		case packEventsPath, packEventPath, packSessionByTagPath:
 			activeRoutes[i].handler = packEventHTTP

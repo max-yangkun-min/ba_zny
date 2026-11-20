@@ -7,14 +7,19 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"os"
 	"path"
+	"strings"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/pack"
 )
 
+const stylesPath = "/api/styles"
+const styleSelectPath = "/api/styles/{name}/select"
+const styleFilesPath = "/api/styles/{name}/files/{path...}"
 const profilePath = "/api/profile"
 const packsPath = "/api/packs"
 const packActionPath = "/api/packs/{name}/{action}"
@@ -43,6 +48,17 @@ func (h *packHandler) serve(w http.ResponseWriter, r *http.Request) {
 	var p pack.Profile
 	var e error
 	switch {
+	case r.URL.Path == stylesPath:
+		var items []pack.StyleSummary
+		items, e = h.store.ListStyles(r.Context(), user)
+		if e == nil {
+			writeSearchJSON(w, 200, map[string]any{"items": items})
+			return
+		}
+	case r.URL.Path == stylesPath+"/reset":
+		p, e = h.store.Reset(r.Context(), user)
+	case strings.HasPrefix(r.URL.Path, stylesPath+"/") && r.PathValue("path") == "":
+		p, e = h.store.SelectStyle(r.Context(), user, r.PathValue("name"))
 	case r.URL.Path == profilePath:
 		p, e = h.store.Profile(r.Context(), user)
 	case r.URL.Path == packsPath && r.Method == http.MethodGet:
@@ -73,7 +89,7 @@ func (h *packHandler) serve(w http.ResponseWriter, r *http.Request) {
 			p, e = h.store.ApplyLayout(r.Context(), user, in.Ops)
 		}
 	case r.URL.Path == packsPath+"/reset":
-		p, e = h.store.Reset(r.Context(), user)
+		p, e = h.store.RestoreLayout(r.Context(), user)
 	case r.URL.Path == packsPath+"/import":
 		if os.Getenv("BLADE_ENV") == "production" {
 			writeSearchProblem(w, 404, "此入口仅用于开发与测试")
@@ -106,13 +122,17 @@ func (h *packHandler) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	case r.PathValue("path") != "":
 		var content string
-		content, e = h.store.File(r.Context(), user, r.PathValue("name"), r.PathValue("path"))
+		if strings.HasPrefix(r.URL.Path, stylesPath+"/") {
+			content, e = h.store.StyleFile(r.PathValue("name"), r.PathValue("path"))
+		} else {
+			content, e = h.store.File(r.Context(), user, r.PathValue("name"), r.PathValue("path"))
+		}
 		if e == nil {
 			w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-ancestors 'self'")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			if path.Ext(r.PathValue("path")) == ".html" {
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if contentType := mime.TypeByExtension(path.Ext(r.PathValue("path"))); contentType != "" {
+				w.Header().Set("Content-Type", contentType)
 			}
 			_, _ = w.Write([]byte(content))
 			return

@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { seedOriginalProfile } from "@/agent/test/pack-profile-fixture"
+
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
@@ -38,6 +40,8 @@ const mocks = vi.hoisted(() => ({
     return Object.fromEntries(keys.map((key, index) => [key, values[index]]))
   }),
 }))
+
+vi.mock("@/agent/api/client", () => ({ getClient: () => ({ profile: { get: async () => (await import("@/agent/test/pack-profile-fixture")).originalProfile() } }) }))
 
 vi.mock("@/stores/config-store", () => ({
   useConfigStore: (selector: (state: Record<string, unknown>) => unknown) =>
@@ -122,8 +126,8 @@ vi.mock("@/agent", () => {
       runProbeSuite: vi.fn(),
       applyProbeSuite: vi.fn(),
     },
-    useAuthStore: (selector: (state: Record<string, unknown>) => unknown) =>
-      selector({ user: { id: "user-1", is_admin: false } }),
+    useAuthStore: Object.assign((selector: (state: Record<string, unknown>) => unknown) =>
+      selector({ user: { id: "user-1", is_admin: false } }), { getState: () => ({ user: { id: "user-1" } }) }),
     useSessionStore,
   }
 })
@@ -189,6 +193,7 @@ function Harness() {
 }
 
 beforeEach(() => {
+  seedOriginalProfile()
   // React 19 的 act 需要这个全局标记；单独取名，避免对 globalThis 做内联断言式访问。
   const reactTestEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   reactTestEnvironment.IS_REACT_ACT_ENVIRONMENT = true
@@ -222,7 +227,7 @@ describe("设置弹窗定位", () => {
       await nextFrame()
     })
 
-    expect(document.body.textContent).toContain("个人电脑配置")
+    await vi.waitFor(() => expect(document.body.textContent).toContain("个人电脑配置"))
     expect(document.activeElement).toBe(findTab("设备与连接"))
   })
 
@@ -233,10 +238,10 @@ describe("设置弹窗定位", () => {
     await act(async () => {
       await nextFrame()
     })
-    expect(document.body.textContent).toContain("浏览器固定网址")
+    await vi.waitFor(() => expect(document.body.textContent).toContain("任务完成时提醒我"))
 
     act(() => selectTab("我的资料"))
-    expect(document.body.textContent).toContain("个人资料")
+    await vi.waitFor(() => expect(document.body.textContent).toContain("个人资料"))
 
     act(() => {
       useSettingsDialogStore.getState().openSettings("runtime")
@@ -245,7 +250,7 @@ describe("设置弹窗定位", () => {
       await nextFrame()
     })
 
-    expect(document.body.textContent).toContain("个人电脑配置")
+    await vi.waitFor(() => expect(document.body.textContent).toContain("个人电脑配置"))
     expect(document.activeElement).toBe(findTab("设备与连接"))
   })
 
@@ -283,7 +288,6 @@ describe("设置弹窗定位", () => {
     expect(written).toEqual([
       "memory.enabled",
       "ui.hide_todo",
-      "ui.nav_store_group",
       "ui.notify_task_done",
       "ui.notify_task_done.system",
     ])
@@ -298,14 +302,16 @@ describe("设置弹窗定位", () => {
       await nextFrame()
     })
 
-    const store = preferenceCheckboxes()[2]
+    await act(async () => selectTab("高级"))
+    await vi.waitFor(() => expect(document.body.textContent).toContain("不让助手使用待办工具"))
+    const store = [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].at(-1)!
     act(() => store.click())
     act(() => findButton("保存").click())
     await act(async () => {
       await nextFrame()
     })
 
-    expect(mocks.setUserPreference).toHaveBeenCalledWith("ui.nav_store_group", "true")
+    expect(mocks.setUserPreference).toHaveBeenCalledWith("ui.hide_todo", "true")
     expect(mocks.setUserPreference).toHaveBeenCalledTimes(1)
   })
 
@@ -318,9 +324,11 @@ describe("设置弹窗定位", () => {
       await nextFrame()
     })
 
-    const store = preferenceCheckboxes()[2]
+    await act(async () => selectTab("高级"))
+    await vi.waitFor(() => expect(document.body.textContent).toContain("不让助手使用待办工具"))
+    const store = [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].at(-1)!
     act(() => store.click())
-    expect(preferenceCheckboxes()[2].checked).toBe(true)
+    expect(store.checked).toBe(true)
 
     act(() => useSettingsDialogStore.getState().setOpen(false))
     await act(async () => {
@@ -334,7 +342,9 @@ describe("设置弹窗定位", () => {
       await nextFrame()
     })
 
-    expect(preferenceCheckboxes()[2].checked).toBe(false)
+    await act(async () => selectTab("高级"))
+    await vi.waitFor(() => expect(document.body.textContent).toContain("不让助手使用待办工具"))
+    expect([...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].at(-1)!.checked).toBe(false)
   })
 
   it("启动偏好缓存还新鲜时，再次打开设置不重复请求", async () => {
@@ -430,4 +440,35 @@ it.each(["granted", "denied", "default"])("系统通知授权等待期间显示�
     mocks.systemSupported = false
     vi.unstubAllGlobals()
   }
+})
+
+it("moved settings retain their deep-link identity and focus inside advanced", async () => {
+ const { originalProfile } = await import("@/agent/test/pack-profile-fixture")
+ const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
+ const profile = originalProfile()
+ const runtime = profile.regions.settings.find((c) => c.id === "settings.runtime")!
+ profile.regions.settings = profile.regions.settings.filter((c) => c.id !== runtime.id)
+ profile.regions["settings.advanced"] = [runtime]
+ act(() => { usePackProfileStore.setState({ profile }); useSettingsDialogStore.getState().openSettings("runtime") })
+ await act(async () => { await nextFrame() })
+ await vi.waitFor(() => expect(document.body.textContent).toContain("个人电脑配置"))
+ expect(findTab("高级").getAttribute("aria-selected")).toBe("true")
+ expect(Array.from(document.body.querySelectorAll('[role="tab"]')).some((node) => node.textContent === "设备与连接")).toBe(false)
+ const trigger = document.body.querySelector<HTMLButtonElement>('[data-slot="accordion-trigger"]')!
+ expect(trigger.getAttribute("aria-expanded")).toBe("true")
+ await vi.waitFor(() => expect(document.activeElement).toBe(trigger))
+})
+
+it("an open settings panel follows a profile move without closing the dialog", async () => {
+ const { originalProfile } = await import("@/agent/test/pack-profile-fixture")
+ const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
+ act(() => useSettingsDialogStore.getState().openSettings("runtime"))
+ await act(async () => { await nextFrame() })
+ const profile = originalProfile()
+ profile.regions["settings.advanced"] = profile.regions.settings.filter((c) => c.id === "settings.runtime")
+ profile.regions.settings = profile.regions.settings.filter((c) => c.id !== "settings.runtime")
+ await act(async () => { usePackProfileStore.setState({ profile }) })
+ expect(useSettingsDialogStore.getState().open).toBe(true)
+ expect(findTab("高级").getAttribute("aria-selected")).toBe("true")
+ expect(document.body.textContent).toContain("个人电脑配置")
 })

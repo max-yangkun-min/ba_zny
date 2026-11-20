@@ -35,7 +35,7 @@ func registerRunnerPythonQueries(mux *http.ServeMux, query *serverapi.Client, re
 	}
 	if len(packs) > 0 {
 		handler = packPrepareHandler(handler, packs[0])
-		handler = packEventPrepareHandler(handler, packevents.Store{Store: packstate.Store{DB: packs[0].DB, Postgres: packs[0].Postgres}}, history)
+		handler = packEventPrepareHandler(handler, packevents.Store{Store: packstate.Store{DB: packs[0].DB, Postgres: packs[0].Postgres, Packs: packs[0]}}, history)
 	}
 	mux.Handle(serverapi.GatewayPythonPrefix+"/", http.StripPrefix(serverapi.GatewayPythonPrefix, handler))
 	return handler, nil

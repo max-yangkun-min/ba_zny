@@ -199,3 +199,41 @@ func TestPackFrozenPersonaIsNotReplaced(t *testing.T) {
 		t.Fatal("frozen persona replaced", w.Code, w.Body.String())
 	}
 }
+
+func TestStyleHooksFollowSelectionInRunnerPreparation(t *testing.T) {
+	s := newPackPreparationStore(t)
+	ctx := context.Background()
+	s.Styles["business"] = pack.Package{Enabled: true, Source: "builtin", Manifest: pack.Manifest{Name: "business", Title: "业务台", Kind: "style", Version: "1", Persona: "role.md", Hooks: map[string][]pack.HookRule{"ChatStart": {{Hooks: []pack.HookEntry{{Command: "printf guard"}}}}}}, Files: map[string]string{"role.md": "Use clear business language"}}
+	handler := packPrepareHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeSearchJSON(w, 200, map[string]any{"configs": []any{}, "atoms": []any{}})
+	}), s)
+	for _, name := range []string{"business", "full", "business"} {
+		if _, err := s.SelectStyle(ctx, "alice", name); err != nil {
+			t.Fatal(err)
+		}
+		for _, user := range []string{"alice", "bob"} {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest("POST", "/internal/runner/prepare", strings.NewReader(`{"user_id":"`+user+`"}`)))
+			var preparation struct {
+				Configs []json.RawMessage `json:"configs"`
+				Atoms   []serverapi.Atom  `json:"atoms"`
+			}
+			if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &preparation) != nil {
+				t.Fatal(response.Code, response.Body)
+			}
+			executor := &packHookExecutor{}
+			hooks.New(preparation.Configs, executor).Run(ctx, hooks.Event{Name: "ChatStart"})
+			expected := 0
+			if name == "business" && user == "alice" {
+				expected = 1
+			}
+			if executor.calls != expected {
+				t.Fatal("style hook selection mismatch", name, user, executor.calls)
+			}
+			entries, err := runnercontext.Project(preparation.Atoms, sessions.History{})
+			if err != nil || len(entries) != expected {
+				t.Fatal("style persona selection mismatch", name, user, len(entries), err)
+			}
+		}
+	}
+}

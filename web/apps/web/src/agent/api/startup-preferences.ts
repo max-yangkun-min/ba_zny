@@ -4,7 +4,6 @@ import { getUserPreferences } from "./user-preferences"
 export const STARTUP_PREFERENCE_KEYS = [
   "preferred_model",
   "llm.model_thinking_preferences",
-  "ui.nav_store_group",
   "ui.hide_todo",
   "ui.notify_task_done",
   "ui.notify_task_done.system",

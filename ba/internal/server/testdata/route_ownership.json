@@ -502,5 +502,37 @@
     "development": "python",
     "runtime": "python",
     "upgrade": false
+  },
+  {
+    "name": "styles-list",
+    "method": "GET",
+    "uri": "/api/styles",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "style-select",
+    "method": "POST",
+    "uri": "/api/styles/full/select",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "styles-reset",
+    "method": "POST",
+    "uri": "/api/styles/reset",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "style-preview",
+    "method": "GET",
+    "uri": "/api/styles/clean/files/preview.png",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
   }
 ]

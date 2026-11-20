@@ -1,3 +1,4 @@
+import { StyleLandingRoute } from "./components/layout/StyleLandingRoute"
 import { usePackProfileSync } from "./agent/hooks/use-pack-profile-sync"
 import { useSceneBranding } from "@/hooks/use-scene-branding"
 import { usePageViewTracking } from "@/hooks/use-page-view-tracking"
@@ -227,9 +228,6 @@ function ChatProjectRedirectRoute({ params }: { params: { projectId?: string } }
   return <RedirectRoute to={`/chat/groups/${params.projectId}${window.location.search}`} />
 }
 
-function RootRedirectRoute() {
-  return <RedirectRoute to={`/chat${window.location.search}`} />
-}
 
 function ShareRoute() {
   const { token } = useParams<{ token: string }>()
@@ -277,7 +275,7 @@ function MainApp() {
         <Route path="/chat/projects/:projectId" component={ChatProjectRedirectRoute} />
         <Route path="/chat/:sessionId" component={ChatSessionRoute} />
         <Route path="/chat" component={HomePage} />
-        <Route path="/" component={RootRedirectRoute} />
+        <Route path="/" component={StyleLandingRoute} />
         <Route component={NotFoundPage} />
       </Switch>
     </ShellFrame>

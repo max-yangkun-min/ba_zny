@@ -60,7 +60,24 @@ type Limits struct {
 	DailyWakeups          int `json:"daily_wakeups"`
 	ConsecutiveEventTurns int `json:"consecutive_event_turns"`
 }
+type Appearance struct {
+	Theme  string `json:"theme"`
+	Detail string `json:"detail"`
+}
+type Style struct {
+	Name  string `json:"name"`
+	Title string `json:"title"`
+}
+type Landing struct {
+	Component string `json:"component"`
+	Href      string `json:"href"`
+}
 type Manifest struct {
+	Kind        string                `json:"kind,omitempty"`
+	Summary     string                `json:"summary,omitempty"`
+	Preview     string                `json:"preview,omitempty"`
+	Appearance  *Appearance           `json:"appearance,omitempty"`
+	Landing     string                `json:"landing,omitempty"`
 	Name        string                `json:"name"`
 	Version     string                `json:"version"`
 	Title       string                `json:"title"`
@@ -99,15 +116,28 @@ type Agent struct {
 	Persona     []Persona    `json:"persona"`
 	Collections []Collection `json:"collections"`
 }
+type Adjustment struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Visible bool   `json:"visible"`
+	Region  string `json:"region"`
+}
 type Profile struct {
-	Version  string                 `json:"version"`
-	Regions  map[string][]Component `json:"regions"`
-	Hidden   []string               `json:"hidden"`
-	Packs    []Summary              `json:"packs"`
-	Agent    Agent                  `json:"agent"`
-	Warnings []string               `json:"warnings"`
+	Adjustments []Adjustment           `json:"adjustments"`
+	Style       Style                  `json:"style"`
+	Appearance  Appearance             `json:"appearance"`
+	Landing     Landing                `json:"landing"`
+	Version     string                 `json:"version"`
+	Regions     map[string][]Component `json:"regions"`
+	Hidden      []string               `json:"hidden"`
+	Packs       []Summary              `json:"packs"`
+	Agent       Agent                  `json:"agent"`
+	Warnings    []string               `json:"warnings"`
 }
 
+func validName(name string) bool {
+	return namePattern.MatchString(name) || strings.HasPrefix(name, "my-layout.") && namePattern.MatchString(strings.TrimPrefix(name, "my-layout."))
+}
 func FilePath(p string) bool {
 	return p != "" && p != "." && !strings.HasPrefix(p, "/") && path.Clean(p) == p && p != ".." && !strings.HasPrefix(p, "../") && !strings.ContainsAny(p, "\\\x00")
 }
@@ -119,16 +149,25 @@ func Parse(raw []byte, files map[string]string, builtin bool) (Manifest, error) 
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return m, fmt.Errorf("百变包清单格式错误: %w", err)
 	}
-	if !namePattern.MatchString(m.Name) || strings.TrimSpace(m.Version) == "" || len(m.Version) > 100 || m.Title == "" {
+	if !validName(m.Name) || strings.TrimSpace(m.Version) == "" || len(m.Version) > 100 || m.Title == "" {
 		return m, fmt.Errorf("请填写有效的包名称、版本和标题")
 	}
 	if !builtin && (m.Name == "original" || len(m.Regions) > 0) {
 		return m, fmt.Errorf("只有原版可以声明基础区域")
 	}
+	if m.Kind != "" && (m.Kind != "style" || !builtin) {
+		return m, fmt.Errorf("只有内置风格可以声明 kind: style")
+	}
+	if m.Appearance != nil && (!slices.Contains([]string{"default", "military", "win98"}, m.Appearance.Theme) || !slices.Contains([]string{"normal", "lite"}, m.Appearance.Detail)) {
+		return m, fmt.Errorf("风格外观设置无效")
+	}
+	if m.Preview != "" && !FilePath(m.Preview) {
+		return m, fmt.Errorf("风格预览路径无效")
+	}
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &fields)
 	known := map[string]bool{}
-	for _, k := range []string{"name", "version", "title", "layout", "components", "regions", "persona", "hooks", "collections", "triggers", "limits"} {
+	for _, k := range []string{"kind", "summary", "preview", "appearance", "landing", "name", "version", "title", "layout", "components", "regions", "persona", "hooks", "collections", "triggers", "limits"} {
 		known[k] = true
 	}
 	for k := range fields {
@@ -204,11 +243,51 @@ func Parse(raw []byte, files map[string]string, builtin bool) (Manifest, error) 
 }
 
 func Resolve(original Manifest, packages []Package) Profile {
-	return resolve(original, packages, nil)
+	p := resolve(original, packages)
+	// The choices come from the style before personal changes, so a hidden choice
+	// remains restorable and style-hidden entries cannot be added by the user.
+	defaults := resolve(original, withoutPersonal(packages))
+	p.Adjustments = []Adjustment{}
+	regions := make([]string, 0, len(defaults.Regions))
+	for region := range defaults.Regions {
+		if region != "fixed" {
+			regions = append(regions, region)
+		}
+	}
+	sort.Strings(regions)
+	seen := map[string]bool{}
+	for _, region := range regions {
+		for _, c := range defaults.Regions[region] {
+			if c.Reserved || seen[c.ID] {
+				continue
+			}
+			seen[c.ID] = true
+			visible := false
+			for _, cs := range p.Regions {
+				if slices.ContainsFunc(cs, func(v Component) bool { return v.ID == c.ID }) {
+					visible = true
+					break
+				}
+			}
+			p.Adjustments = append(p.Adjustments, Adjustment{c.ID, c.Title, visible, region})
+		}
+	}
+	// Store grouping is an optional original control, even when initially off.
+	if slices.ContainsFunc(defaults.Regions["nav"], func(c Component) bool {
+		return slices.Contains([]string{"nav.skills", "nav.knowledge", "nav.apps"}, c.ID)
+	}) && !seen["nav.store"] {
+		visible := slices.ContainsFunc(p.Regions["nav"], func(c Component) bool { return c.ID == "nav.store" })
+		p.Adjustments = append(p.Adjustments, Adjustment{"nav.store", "商店分组", visible, "nav"})
+	}
+	p.Version = ""
+	raw, _ := json.Marshal(p)
+	sum := sha256.Sum256(raw)
+	p.Version = hex.EncodeToString(sum[:])[:12]
+	return p
 }
 
-func resolve(original Manifest, packages []Package, operationWarning func(Package, int, string)) Profile {
-	p := Profile{Regions: map[string][]Component{}, Hidden: []string{}, Packs: []Summary{}, Agent: Agent{Hooks: []HookConfig{}, Persona: []Persona{}, Collections: []Collection{}}, Warnings: []string{}}
+func resolve(original Manifest, packages []Package) Profile {
+	p := Profile{Style: Style{"clean", "清爽版"}, Appearance: Appearance{"default", "normal"}, Landing: Landing{Href: "/chat"}, Regions: map[string][]Component{}, Hidden: []string{}, Packs: []Summary{}, Agent: Agent{Hooks: []HookConfig{}, Persona: []Persona{}, Collections: []Collection{}}, Warnings: []string{}}
 	catalog := map[string]Component{}
 	for _, c := range original.Components {
 		catalog[c.ID] = c
@@ -224,7 +303,7 @@ func resolve(original Manifest, packages []Package, operationWarning func(Packag
 	sort.Slice(packages, func(i, j int) bool {
 		a, b := packages[i], packages[j]
 		// Account adjustments always run after every other user package.
-		aLast, bLast := a.Source == "user" && a.Manifest.Name == "my-layout", b.Source == "user" && b.Manifest.Name == "my-layout"
+		aLast, bLast := a.Source == "user" && strings.HasPrefix(a.Manifest.Name, "my-layout."), b.Source == "user" && strings.HasPrefix(b.Manifest.Name, "my-layout.")
 		if aLast != bLast {
 			return !aLast
 		}
@@ -233,12 +312,20 @@ func resolve(original Manifest, packages []Package, operationWarning func(Packag
 		}
 		return a.Manifest.Name < b.Manifest.Name
 	})
+	landing := ""
 	hidden := map[string]bool{}
 	for _, pkg := range packages {
 		if !pkg.Enabled {
 			continue
 		}
 		m := pkg.Manifest
+		if m.Kind == "style" {
+			p.Style = Style{m.Name, m.Title}
+			if m.Appearance != nil {
+				p.Appearance = *m.Appearance
+			}
+			landing = m.Landing
+		}
 		p.Packs = append(p.Packs, Summary{m.Name, m.Version, m.Title})
 		p.Warnings = append(p.Warnings, m.Warnings...)
 		for _, c := range m.Components {
@@ -249,7 +336,7 @@ func resolve(original Manifest, packages []Package, operationWarning func(Packag
 			c.Pack = m.Name
 			catalog[c.ID] = c
 		}
-		for index, op := range m.Layout {
+		for _, op := range m.Layout {
 			id := op.Target
 			if id == "" {
 				id = op.Component
@@ -258,9 +345,6 @@ func resolve(original Manifest, packages []Package, operationWarning func(Packag
 			warn := func(s string) {
 				message := m.Name + ": " + s + " (" + id + ")"
 				p.Warnings = append(p.Warnings, message)
-				if operationWarning != nil {
-					operationWarning(pkg, index, message)
-				}
 			}
 			if !ok {
 				warn("未知组件，已跳过")
@@ -283,7 +367,7 @@ func resolve(original Manifest, packages []Package, operationWarning func(Packag
 					region = c.Regions[0]
 				}
 			}
-			if region != "nav" && region != "right" {
+			if _, exists := original.Regions[region]; !exists || region == "fixed" {
 				warn("此区域暂不支持调整")
 				continue
 			}
@@ -313,6 +397,14 @@ func resolve(original Manifest, packages []Package, operationWarning func(Packag
 			delete(hidden, id)
 			cs := p.Regions[region]
 			at := len(cs)
+			if id == "nav.store" && op.Op == "show" && op.After == "" {
+				for i, v := range cs {
+					if slices.Contains([]string{"nav.skills", "nav.knowledge", "nav.apps"}, v.ID) {
+						at = i
+						break
+					}
+				}
+			}
 			if op.After != "" {
 				for i, v := range cs {
 					if v.ID == op.After {
@@ -337,8 +429,17 @@ func resolve(original Manifest, packages []Package, operationWarning func(Packag
 		p.Hidden = append(p.Hidden, id)
 	}
 	sort.Strings(p.Hidden)
-	raw, _ := json.Marshal(p)
-	sum := sha256.Sum256(raw)
-	p.Version = hex.EncodeToString(sum[:])[:12]
+	if landing != "" {
+		c, ok := catalog[landing]
+		href := map[string]string{"nav.home": "/chat", "nav.chats": "/chat", "nav.connectors": "/connectors", "nav.skills": "/skills", "nav.knowledge": "/knowledge", "nav.apps": "/app-market", "nav.factory": "/projects", "nav.group-chat": "/group-chat"}[landing]
+		if ok && c.Kind == "iframe" && c.Pack == p.Style.Name {
+			href = "/pack/" + c.Pack + "/" + c.ID
+		}
+		if !ok || href == "" {
+			p.Warnings = append(p.Warnings, "风格打开页面不存在，已返回首页 ("+landing+")")
+		} else {
+			p.Landing = Landing{landing, href}
+		}
+	}
 	return p
 }

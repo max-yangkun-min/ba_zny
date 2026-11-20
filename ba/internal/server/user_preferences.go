@@ -7,6 +7,7 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/userprefs"
+	"github.com/blade-hq/blade-agent/ba/internal/pack"
 )
 
 const (
@@ -176,6 +177,10 @@ func (h *UserPreferenceHandlers) getPreference(
 func (h *UserPreferenceHandlers) setPreference(
 	w http.ResponseWriter, r *http.Request, userID, key string, boolean bool,
 ) {
+	if key == pack.CurrentStyleKey {
+		writeJSONError(w, http.StatusUnprocessableEntity, "请在设置 → 风格中更换风格")
+		return
+	}
 	value, ok := decodePreferenceBody(w, r)
 	if !ok {
 		return

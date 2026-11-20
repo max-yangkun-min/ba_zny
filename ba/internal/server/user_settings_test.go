@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
@@ -356,5 +357,23 @@ func TestPreferencesBatchReadsOnlyTheNamedKeys(t *testing.T) {
 	}
 	if response := call(t, handler, http.MethodGet, tooMany, "", nil); response.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("oversized batch -> %d, want 422", response.Code)
+	}
+}
+
+func TestStylePreferenceRejectsGenericWritesAndKeepsReads(t *testing.T) {
+	store := userSettingsFixture(t)
+	if err := store.SetPreference(context.Background(), "u1", "style.current", "full"); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewUserPreferenceHandlers(store, extraAuthClient(t, "u1")).PreferenceHandler()
+	for _, value := range []string{"chat-only", "missing"} {
+		res := call(t, handler, "PUT", "/api/user/preferences/style.current", `{"value":"`+value+`"}`, map[string]string{"key": "style.current"})
+		if res.Code != 422 || !strings.Contains(res.Body.String(), "风格") {
+			t.Fatal(res.Code, res.Body)
+		}
+	}
+	res := call(t, handler, "GET", "/api/user/preferences/style.current", "", map[string]string{"key": "style.current"})
+	if res.Code != 200 || !strings.Contains(res.Body.String(), `"full"`) {
+		t.Fatal(res.Code, res.Body)
 	}
 }

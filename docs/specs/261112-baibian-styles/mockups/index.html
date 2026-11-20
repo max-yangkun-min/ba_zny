@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>百变BA · 风格设计图</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#f1f0ec;color:#2b2a26;font:14px/1.55 -apple-system,"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+.page{max-width:1320px;margin:0 auto;padding:28px 20px 60px}
+.page h1{font-size:22px;font-weight:650;letter-spacing:.01em}
+.page .lede{color:#6b6962;margin-top:6px;max-width:70ch}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin:22px 0 14px;position:sticky;top:0;background:#f1f0ec;padding:8px 0;z-index:5}
+.tabs button{padding:7px 14px;border-radius:999px;border:1px solid #d9d7cf;background:#fff;font-size:13px}
+.tabs button.on{background:#2b2a26;color:#fff;border-color:#2b2a26}
+.tabs .sep{width:1px;background:#d0cec6;margin:4px 6px}
+.head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.head h2{font-size:18px;font-weight:650}
+.head .tag{font-size:12px;padding:2px 8px;border-radius:4px;background:#e4e2da;color:#55534c}
+.head .one{color:#6b6962}
+.screens{display:flex;gap:6px;margin-bottom:10px}
+.screens button{padding:4px 12px;border-radius:6px;font-size:12.5px;color:#6b6962;border:1px solid transparent}
+.screens button.on{background:#fff;border-color:#d9d7cf;color:#2b2a26}
+.stage{overflow-x:auto;border-radius:12px;border:1px solid #d5d3cb;background:#dcdad2;padding:14px}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin-top:16px}
+.note{background:#fff;border:1px solid #dedcd4;border-radius:10px;padding:14px 16px}
+.note h3{font-size:12.5px;font-weight:650;color:#6b6962;margin-bottom:6px;letter-spacing:.04em}
+.note ul{padding-left:18px}
+.note li{margin:3px 0}
+.foot{margin-top:26px;color:#8a887f;font-size:12.5px}
+
+/* ============ 应用模型 ============ */
+.app{--bg:#f7f7f7;--side:#f0f0ee;--card:#fff;--fg:#33312c;--mut:#6c6a65;--line:#e6e5e1;--pri:#0061e6;--prifg:#fff;--soft:#eeeeeb;--act:#e6e6e2;--r:10px;--rs:7px;--user:#e9f1fe;
+ width:1240px;height:720px;display:grid;grid-template-columns:216px 1fr;background:var(--bg);color:var(--fg);border-radius:10px;overflow:hidden;font-size:13px;position:relative;box-shadow:0 8px 30px rgba(0,0,0,.14)}
+.app.has-right{grid-template-columns:216px 1fr 300px}
+.app.no-side{grid-template-columns:1fr}
+.side{background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.brand{display:flex;align-items:center;gap:8px;padding:14px 14px 10px;font-weight:650}
+.logo{width:22px;height:22px;border-radius:6px;background:var(--pri);display:grid;place-items:center;color:var(--prifg);font-size:12px;font-weight:700}
+.newchat{margin:4px 12px 10px;padding:8px 10px;border-radius:var(--rs);border:1px solid var(--line);background:var(--card);text-align:left;display:flex;gap:8px;align-items:center}
+.nav{padding:0 8px}
+.nav .it{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:var(--rs);color:var(--fg)}
+.nav .it.on{background:var(--act);font-weight:600}
+.ico{width:15px;height:15px;border-radius:4px;border:1.6px solid currentColor;opacity:.7;flex:none}
+.ico.dot{border-radius:50%}
+.sec{padding:14px 16px 4px;font-size:11.5px;color:var(--mut);letter-spacing:.06em;display:flex;justify-content:space-between}
+.sess{padding:0 8px;overflow:hidden;flex:1}
+.sess .it{padding:6px 8px;border-radius:var(--rs);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--fg)}
+.sess .it.on{background:var(--act)}
+.sess .it small{color:var(--mut);margin-left:6px}
+.userrow{border-top:1px solid var(--line);padding:10px 12px;display:flex;align-items:center;gap:8px}
+.av{width:24px;height:24px;border-radius:50%;background:var(--pri);color:var(--prifg);display:grid;place-items:center;font-size:11px;font-weight:650;flex:none}
+.badge{font-size:10.5px;color:var(--mut);border:1px solid var(--line);border-radius:4px;padding:0 5px;margin-left:auto}
+.badge+.badge{margin-left:4px}
+.gear{margin-left:auto;width:22px;height:22px;border-radius:6px;border:1px solid var(--line);display:grid;place-items:center;font-size:12px;color:var(--mut)}
+.badge~.gear{margin-left:6px}
+.main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.topbar{height:44px;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 18px;gap:10px;font-weight:600}
+.topbar .sp{flex:1}
+.topbar .mini{font-weight:400;font-size:12px;color:var(--mut);border:1px solid var(--line);border-radius:var(--rs);padding:3px 9px;background:var(--card)}
+.home{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 60px;gap:22px}
+.home h3{font-size:25px;font-weight:600;letter-spacing:.01em}
+.chips{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.chip{padding:6px 13px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--mut)}
+.composer{width:100%;max-width:680px;background:var(--card);border:1px solid var(--line);border-radius:calc(var(--r) + 4px);padding:12px 12px 10px;box-shadow:0 2px 10px rgba(0,0,0,.04)}
+.composer .ph{color:var(--mut);padding:2px 4px 16px}
+.ctl{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ctl .c{padding:4px 9px;border-radius:var(--rs);border:1px solid var(--line);font-size:12px;color:var(--mut);background:var(--bg)}
+.ctl .sp{flex:1}
+.send{width:30px;height:30px;border-radius:50%;background:var(--pri);color:var(--prifg);display:grid;place-items:center;font-size:14px}
+.chat{flex:1;overflow:hidden;padding:20px 0 0;display:flex;flex-direction:column;align-items:center;gap:14px}
+.chat>*{width:100%;max-width:680px}
+.msg.u{align-self:center;display:flex;justify-content:flex-end}
+.msg.u span{background:var(--user);padding:9px 13px;border-radius:var(--r);max-width:78%}
+.msg.a p{margin-bottom:8px}
+.steps{border:1px solid var(--line);border-radius:var(--r);background:var(--card);margin-bottom:10px}
+.steps div{padding:7px 12px;border-bottom:1px solid var(--line);color:var(--mut);display:flex;gap:8px;align-items:center}
+.steps div:last-child{border-bottom:0}
+.ok{width:13px;height:13px;border-radius:50%;background:#2f9e61;flex:none}
+.filecard{display:inline-flex;align-items:center;gap:10px;border:1px solid var(--line);background:var(--card);border-radius:var(--r);padding:9px 13px}
+.filecard b{font-weight:600}
+.fic{width:26px;height:32px;border-radius:4px;background:var(--pri);opacity:.85}
+.dock{padding:14px 0 18px;display:flex;justify-content:center}
+.right{border-left:1px solid var(--line);background:var(--card);display:flex;flex-direction:column;min-height:0}
+.rtabs{display:flex;gap:2px;padding:8px 8px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.rtabs span{padding:6px 9px;border-radius:var(--rs) var(--rs) 0 0;color:var(--mut);font-size:12.5px}
+.rtabs span.on{color:var(--fg);font-weight:600;box-shadow:inset 0 -2px 0 var(--pri)}
+.rbody{padding:12px;display:flex;flex-direction:column;gap:8px}
+.frow{display:flex;gap:9px;align-items:center;padding:7px 8px;border-radius:var(--rs);border:1px solid var(--line)}
+.frow small{color:var(--mut);margin-left:auto}
+.srccard{border:1px dashed var(--line);border-radius:var(--r);padding:8px 12px;color:var(--mut);background:var(--card)}
+
+/* 案件台 */
+.desk{flex:1;padding:18px 22px;overflow:hidden;display:flex;flex-direction:column;gap:14px}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:10px 14px}
+.kpi b{font-size:21px;font-weight:650;display:block}
+.kpi span{color:var(--mut);font-size:12px}
+.tbl{background:var(--card);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.tr{display:grid;grid-template-columns:150px 1fr 120px 110px 90px;padding:9px 14px;border-bottom:1px solid var(--line);align-items:center}
+.tr:last-child{border-bottom:0}
+.tr.h{color:var(--mut);font-size:12px;background:var(--soft)}
+.pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11.5px;border:1px solid var(--line)}
+.pill.warn{background:#fdf0d5;border-color:#efd9a6;color:#8a5a00}
+.pill.sim{color:var(--mut)}
+.lnk{color:var(--pri)}
+.simbar{display:flex;gap:8px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:9px 12px}
+.btn{padding:5px 12px;border-radius:var(--rs);border:1px solid var(--line);background:var(--card);font-size:12.5px}
+.btn.p{background:var(--pri);color:var(--prifg);border-color:var(--pri)}
+.hook{display:grid;grid-template-columns:1fr auto;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:10px 14px;align-items:center}
+.hook code{font:12px ui-monospace,Menlo,monospace;background:var(--soft);padding:3px 8px;border-radius:5px;color:var(--fg)}
+
+/* 讨论室 */
+.room{flex:1;display:grid;grid-template-columns:210px 1fr 200px;min-height:0}
+.rooms{border-right:1px solid var(--line);padding:10px 8px}
+.rooms .it{padding:8px 9px;border-radius:var(--rs)}
+.rooms .it.on{background:var(--act)}
+.rooms .it small{display:block;color:var(--mut);font-size:11.5px}
+.talk{display:flex;flex-direction:column;min-width:0}
+.tmsgs{flex:1;padding:16px 20px;display:flex;flex-direction:column;gap:13px;overflow:hidden}
+.tm{display:flex;gap:9px}
+.tm .av{width:28px;height:28px}
+.tm b{font-weight:600;font-size:12.5px}
+.tm b small{font-weight:400;color:var(--mut);margin-left:6px}
+.tm p{margin-top:2px}
+.members{border-left:1px solid var(--line);padding:12px}
+.members h5{font-size:11.5px;color:var(--mut);font-weight:500;letter-spacing:.06em;margin:4px 0 8px}
+.members .m{display:flex;align-items:center;gap:8px;padding:5px 0}
+.members .m small{color:var(--mut);margin-left:auto}
+
+/* 设置弹层 */
+.veil{position:absolute;inset:0;background:rgba(20,20,18,.38);display:grid;place-items:center}
+.dlg{width:900px;height:676px;background:var(--card);border-radius:14px;display:grid;grid-template-columns:170px 1fr;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.3)}
+.dnav{background:var(--side);border-right:1px solid var(--line);padding:16px 8px}
+.dnav h4{font-size:14px;padding:0 10px 12px}
+.dnav .it{padding:7px 10px;border-radius:var(--rs);display:flex;gap:8px;align-items:center}
+.dnav .it.on{background:var(--act);font-weight:600}
+.dbody{padding:18px 24px;overflow:hidden}
+.dbody h4{font-size:15px;font-weight:650}
+.dbody .sub{color:var(--mut);margin:2px 0 14px}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.sc{border:1px solid var(--line);border-radius:10px;padding:8px;text-align:left;background:var(--card);position:relative;display:block;width:100%}
+.sc:hover{border-color:#b9b7af}
+.sc.cur{border-color:var(--pri);box-shadow:0 0 0 2px color-mix(in srgb,var(--pri) 22%,transparent)}
+.sc .cur-t{position:absolute;top:6px;right:6px;font-size:10.5px;background:var(--pri);color:var(--prifg);padding:0 6px;border-radius:999px}
+.sc b{display:block;font-size:13px;margin-top:7px}
+.sc small{color:var(--mut);font-size:11.5px;display:block;line-height:1.35}
+.th{height:58px;border-radius:6px;display:grid;grid-template-columns:22% 1fr;overflow:hidden;border:1px solid rgba(0,0,0,.08)}
+.th i{display:block}
+.th .tc{padding:7px;display:flex;flex-direction:column;gap:4px;justify-content:flex-end}
+.th .tc u{display:block;height:5px;border-radius:3px;text-decoration:none}
+.tweaks{margin-top:8px;display:grid;grid-template-columns:1fr 1fr;gap:6px 26px}
+.tw{display:flex;align-items:center;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)}
+.sw{width:30px;height:17px;border-radius:999px;background:var(--pri);position:relative;flex:none}
+.sw::after{content:"";position:absolute;top:2px;left:15px;width:13px;height:13px;border-radius:50%;background:#fff}
+.sw.off{background:#cfcdc6}.sw.off::after{left:2px}
+.dfoot{margin-top:14px;display:flex;gap:8px;align-items:center;color:var(--mut);font-size:12px}
+.dfoot .sp{flex:1}
+.confirm{width:430px;background:var(--card);border-radius:14px;padding:22px 24px;box-shadow:0 20px 60px rgba(0,0,0,.3)}
+.confirm h4{font-size:16px;margin-bottom:10px}
+.confirm li{margin:5px 0 5px 18px}
+.confirm .row{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+.menu{position:absolute;left:12px;bottom:54px;width:190px;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.18);padding:6px}
+.menu div{padding:7px 10px;border-radius:6px}
+.menu div.on{background:var(--act);font-weight:600}
+.callout{position:absolute;left:214px;bottom:131px;background:#2b2a26;color:#fff;padding:7px 12px;border-radius:8px;font-size:12.5px;white-space:nowrap}
+.callout::before{content:"";position:absolute;left:-6px;top:11px;border:6px solid transparent;border-right-color:#2b2a26;border-left:0}
+
+/* ============ 军旅风 ============ */
+.app.t-mil{--bg:#e8e4d3;--side:#36422b;--card:#f3f0e3;--fg:#262b1d;--mut:#6a6b55;--line:#c3bd9f;--pri:#55662c;--prifg:#f3f0e3;--soft:#dcd7c0;--act:#4a5a37;--r:3px;--rs:2px;--user:#d8dcbd;
+ font-family:"DIN Alternate","Bahnschrift","PingFang SC","Microsoft YaHei",sans-serif;letter-spacing:.02em}
+.t-mil .side{color:#e9e5cf;border-right:3px solid #b08a2e}
+.t-mil .side .it,.t-mil .side .newchat{color:#e9e5cf}
+.t-mil .side .newchat{background:transparent;border:1px solid #6b7a52}
+.t-mil .side .sec,.t-mil .side .badge{color:#b6b594;border-color:#5b6a44}
+.t-mil .side .userrow{border-color:#5b6a44}
+.t-mil .side .gear{border-color:#6b7a52;color:#e9e5cf}
+.t-mil .logo{background:#b08a2e;border-radius:2px;color:#262b1d}
+.t-mil .brand::after{content:"★";color:#b08a2e;margin-left:auto;font-size:12px}
+.t-mil .topbar{background:repeating-linear-gradient(135deg,transparent 0 10px,rgba(85,102,44,.07) 10px 20px);text-transform:none;border-bottom:2px solid var(--line)}
+.t-mil .home h3{letter-spacing:.14em;font-weight:700}
+.t-mil .home h3::before{content:"▌";color:#b08a2e;margin-right:8px}
+.t-mil .chip,.t-mil .pill{border-radius:2px}
+.t-mil .send{border-radius:2px}
+.t-mil .composer{border:2px solid var(--line);box-shadow:none}
+.t-mil .av{border-radius:2px;background:#b08a2e;color:#262b1d}
+.t-mil .rtabs span.on{box-shadow:inset 0 -3px 0 #b08a2e}
+.t-mil .sec{letter-spacing:.2em}
+.t-mil .fic{background:#55662c}
+
+/* ============ Windows 98 风 ============ */
+.app.t-98{--bg:#c0c0c0;--side:#c0c0c0;--card:#c0c0c0;--fg:#000;--mut:#3a3a3a;--line:#808080;--pri:#000080;--prifg:#fff;--soft:#c0c0c0;--act:#000080;--r:0px;--rs:0px;--user:#fff;
+ font-family:"MS Sans Serif","Microsoft Sans Serif",Tahoma,"SimSun","PingFang SC",sans-serif;font-size:12.5px;border-radius:0;gap:3px;padding:3px;background:#008080}
+.t-98 .side,.t-98 .main,.t-98 .right{border:2px solid;border-color:#fff #404040 #404040 #fff;background:#c0c0c0;box-shadow:inset -1px -1px 0 #808080,inset 1px 1px 0 #dfdfdf}
+.t-98 .brand,.t-98 .topbar,.t-98 .rtitle{background:linear-gradient(90deg,#000080,#1084d0);color:#fff;font-weight:700;height:24px;padding:0 6px;margin:2px;border:0}
+.t-98 .brand .logo{width:14px;height:14px;background:#c0c0c0;color:#000080;font-size:9px;border-radius:0}
+.t-98 .brand::after,.t-98 .topbar::after{content:"_ □ ×";margin-left:auto;background:#c0c0c0;color:#000;font-size:10px;padding:0 5px;border:1px solid;border-color:#fff #404040 #404040 #fff;letter-spacing:2px;font-weight:700}
+.t-98 .topbar .sp{display:none}.t-98 .topbar .mini{display:none}
+.t-98 .newchat,.t-98 .btn,.t-98 .ctl .c,.t-98 .chip,.t-98 .gear,.t-98 .mini{background:#c0c0c0;color:#000;border:2px solid;border-color:#fff #404040 #404040 #fff;border-radius:0;box-shadow:inset -1px -1px 0 #808080}
+.t-98 .btn.p,.t-98 .send{background:#c0c0c0;color:#000;border:2px solid;border-color:#fff #000 #000 #fff;border-radius:0;outline:1px dotted #000;outline-offset:-5px}
+.t-98 .send{width:54px;height:26px;font-size:12px}
+.t-98 .send::before{content:"发送"}
+.t-98 .send span{display:none}
+.t-98 .nav .it.on,.t-98 .sess .it.on,.t-98 .rooms .it.on,.t-98 .dnav .it.on{background:#000080;color:#fff;font-weight:400}
+.t-98 .nav .it.on .ico{opacity:1}
+.t-98 .sess,.t-98 .composer,.t-98 .steps,.t-98 .tbl,.t-98 .frow,.t-98 .filecard,.t-98 .msg.u span{background:#fff;border:2px solid;border-color:#808080 #fff #fff #808080;box-shadow:inset 1px 1px 0 #404040;border-radius:0}
+.t-98 .sess{margin:0 6px 6px}
+.t-98 .composer{box-shadow:inset 1px 1px 0 #404040}
+.t-98 .home h3{font-size:20px;font-weight:700}
+.t-98 .userrow{border-top:2px groove #fff}
+.t-98 .av{border-radius:0;background:#008080}
+.t-98 .rtabs{border-bottom:0;padding:4px 4px 0;gap:0}
+.t-98 .rtabs span{border:2px solid;border-color:#fff #404040 #c0c0c0 #fff;margin-right:-1px;color:#000;padding:3px 9px}
+.t-98 .rtabs span.on{box-shadow:none;position:relative;top:-2px;padding-bottom:6px;font-weight:400}
+.t-98 .rbody{border-top:2px solid #fff}
+.t-98 .ok{border-radius:0;background:#008000}
+.t-98 .fic{background:#000080;border-radius:0}
+.t-98 .badge{border:1px solid #808080;border-radius:0}
+.t-98 .chat{background:#c0c0c0}
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>百变BA · 风格设计图</h1>
+  <p class="lede">七个预设风格各长什么样，以及在哪里更换。这是用来对齐产品逻辑的示意图，布局与内容以它为准，像素级的视觉细节留到实现时再定。</p>
+  <div class="tabs" id="tabs"></div>
+  <div class="head" id="head"></div>
+  <div class="screens" id="screens"></div>
+  <div class="stage"><div id="mock"></div></div>
+  <div class="notes" id="notes"></div>
+  <p class="foot">对应规格：docs/specs/261112-baibian-styles/ · 总任务 #4459</p>
+</div>
+
+<script>
+const NAV = {
+  connectors:"连接器", skills:"技能", knowledge:"知识库", apps:"应用市场", factory:"软件工厂",
+  desk:"案件台", room:"讨论空间"
+};
+const SESS = ["三季度费用分析 <small>昨天</small>","供应商合同审查","周报草稿","差旅报销政策问答","竞品信息整理"];
+
+function side(o){
+  const nav = (o.nav||[]).map(k=>`<div class="it ${o.active===k?'on':''}"><i class="ico"></i>${NAV[k]}</div>`).join("");
+  const sess = (o.sess||SESS).map((s,i)=>`<div class="it ${o.sessOn===i?'on':''}">${s}</div>`).join("");
+  const badges = o.badges ? `<span class="badge">v2612</span><span class="badge">访问 1.2万</span>` : "";
+  return `<aside class="side">
+    <div class="brand"><span class="logo">B</span>Blade AI</div>
+    <button class="newchat"><i class="ico dot"></i>新建对话</button>
+    ${nav?`<div class="nav">${nav}</div>`:""}
+    <div class="sec"><span>${o.sessTitle||"对话"}</span><span>${o.viewMenu?"⋯":""}</span></div>
+    <div class="sess">${sess}</div>
+    <div class="userrow"><span class="av">张</span>张律师${badges}<span class="gear">⚙</span></div>
+  </aside>`;
+}
+function composer(o,ph){
+  const more = o.composerFull
+    ? `<span class="c">模型 ▾</span><span class="c">模式 ▾</span><span class="c">工作空间 ▾</span>`
+    : `<span class="c">更多 ▾</span>`;
+  return `<div class="composer"><div class="ph">${ph||"描述你想完成的任务"}</div>
+    <div class="ctl"><span class="c">＋ 上传</span><span class="c">@ 引用 / 技能</span><span class="c">语音</span>${more}<span class="sp"></span><span class="send"><span>↑</span></span></div></div>`;
+}
+function home(o){
+  return `<main class="main"><div class="home"><h3>今天有什么工作需要帮忙</h3>${composer(o)}
+    <div class="chips"><span class="chip">合同审查</span><span class="chip">数据分析</span><span class="chip">报告撰写</span><span class="chip">信息检索</span></div></div></main>`;
+}
+function chat(o){
+  const steps = o.lite ? "" : `<div class="steps"><div><i class="ok"></i>读取 三季度费用明细.xlsx</div><div><i class="ok"></i>按部门汇总并计算同比</div><div><i class="ok"></i>生成分析报告</div></div>`;
+  const src = o.src ? `<div class="srccard">来自「案件台」的事件 · 法院来函（2026）京0105民初1234号</div>` : "";
+  const q = o.src ? "" : `<div class="msg u"><span>帮我分析一下三季度各部门的费用，和去年同期比一下</span></div>`;
+  const body = o.src
+    ? `<p>收到法院来函：本案定于 11 月 26 日 9:30 开庭，举证期限至 11 月 19 日。我已更新案件台里的下次期限，并整理了需要准备的材料清单。</p>`
+    : `<p>三季度总费用 482 万元，同比上升 6.3%。市场部增幅最大（+18%），主要来自展会支出；研发部下降 4%。</p>`;
+  const file = o.src ? "举证材料清单.docx" : "三季度费用分析.docx";
+  return `<main class="main"><div class="topbar">${o.title||"三季度费用分析"}<span class="sp"></span>${o.planBtn?`<span class="mini">规划模式</span>`:""}</div>
+    <div class="chat">${src}${q}<div class="msg a">${steps}${body}<div class="filecard"><i class="fic"></i><div><b>${file}</b><br><span style="color:var(--mut);font-size:12px">点击查看</span></div></div></div></div>
+    <div class="dock">${composer(o,"继续说点什么")}</div></main>`;
+}
+function right(tabs,on){
+  return `<aside class="right"><div class="rtabs">${tabs.map(t=>`<span class="${t===on?'on':''}">${t}</span>`).join("")}</div>
+    <div class="rbody"><div class="frow"><i class="ico"></i>三季度费用分析.docx<small>刚刚</small></div><div class="frow"><i class="ico"></i>三季度费用明细.xlsx<small>10:21</small></div><div class="frow"><i class="ico"></i>同比图表.png<small>10:24</small></div></div></aside>`;
+}
+function desk(o){
+  return `<main class="main"><div class="topbar">案件台<span class="sp"></span><span class="mini">清除模拟数据</span></div><div class="desk">
+    <div class="kpis"><div class="kpi"><b>6</b><span>在办案件</span></div><div class="kpi"><b>2</b><span>7 天内到期</span></div><div class="kpi"><b>3</b><span>今天新来函</span></div><div class="kpi"><b>18 / 50</b><span>今天已自动处理 / 上限</span></div></div>
+    <div class="simbar"><b>模拟来函</b><span style="color:var(--mut)">没有真实来函时，用它看整条流程怎么跑</span><span style="flex:1"></span><button class="btn">发一条</button><button class="btn p">连续模拟 · 运行中</button></div>
+    <div class="tbl"><div class="tr h"><span>案号</span><span>案件</span><span>下次期限</span><span>状态</span><span></span></div>
+      <div class="tr"><span>京0105民初1234</span><span>某科技公司 买卖合同纠纷 <span class="pill sim">模拟</span></span><span><span class="pill warn">11-19 举证</span></span><span>待开庭</span><span class="lnk">打开对话</span></div>
+      <div class="tr"><span>沪0115民初5678</span><span>某物流公司 运输合同纠纷 <span class="pill sim">模拟</span></span><span><span class="pill warn">11-21 答辩</span></span><span>已立案</span><span class="lnk">打开对话</span></div>
+      <div class="tr"><span>粤0304民初9012</span><span>某物业公司 租赁合同纠纷 <span class="pill sim">模拟</span></span><span>12-03 开庭</span><span>待开庭</span><span class="lnk">打开对话</span></div>
+      <div class="tr"><span>浙0106民初3456</span><span>某贸易公司 借款合同纠纷 <span class="pill sim">模拟</span></span><span>12-10 调解</span><span>调解中</span><span class="lnk">打开对话</span></div></div>
+    <div class="hook"><div><b>消息接入地址</b> <span style="color:var(--mut)">外部系统带密钥往这里推消息，效果和来函一样</span><br><code>POST https://ba.example.com/api/hooks/packs/case-desk/events</code></div><div><button class="btn">复制调用示例</button> <button class="btn">重新生成密钥</button></div></div>
+  </div></main>`;
+}
+function room(){
+  const m=(c,n,r,t,p)=>`<div class="tm"><span class="av" style="background:${c}">${n[0]}</span><div><b>${n}<small>${r} · ${t}</small></b><p>${p}</p></div></div>`;
+  return `<main class="main"><div class="room">
+    <div class="rooms"><div class="it on">新品定价讨论<small>4 人 · 3 个助手</small></div><div class="it">季度复盘<small>昨天</small></div><div class="it">供应商评审<small>周一</small></div><button class="btn" style="margin-top:10px;width:100%">＋ 新建讨论</button></div>
+    <div class="talk"><div class="topbar">新品定价讨论<span class="sp"></span><span class="mini">拉人 / 拉助手</span></div><div class="tmsgs">
+      ${m("#0061e6","张律师","我","10:02","新品想定 299，大家看看有没有问题？")}
+      ${m("#2f9e61","市场分析助手","助手","10:02","同价位有三款竞品，249–329。299 在中位，但我们的续航指标领先，可以支撑。")}
+      ${m("#b0562e","财务助手","助手","10:03","按 299 测算毛利率 31%，低于公司 35% 的目标线。若定 319 可达 35.4%。")}
+      ${m("#7a4ad1","李经理","同事","10:05","渠道那边反馈 319 会掉出促销档，建议 299 配合首发赠品。")}
+      ${m("#55534c","主持助手","助手","10:05","目前两种方案：① 299 + 赠品，毛利约 29%；② 319，无促销档。需要我整理成对比表吗？")}
+    </div><div class="dock">${composer({}, "发言，或 @ 某位助手")}</div></div>
+    <div class="members"><h5>成员</h5><div class="m"><span class="av">张</span>张律师<small>我</small></div><div class="m"><span class="av" style="background:#7a4ad1">李</span>李经理</div><h5 style="margin-top:14px">助手</h5><div class="m"><span class="av" style="background:#2f9e61">市</span>市场分析助手</div><div class="m"><span class="av" style="background:#b0562e">财</span>财务助手</div><div class="m"><span class="av" style="background:#55534c">主</span>主持助手</div><h5 style="margin-top:14px">文件</h5><div class="m"><i class="ico"></i>定价测算.xlsx</div></div>
+  </div></main>`;
+}
+
+/* ---- 风格定义 ---- */
+const CLEAN = {nav:["skills","knowledge","connectors"], rtabs:["文件","规划","浏览器"]};
+const STYLES = [
+ {id:"clean", name:"清爽版", tag:"新用户默认", one:"只留下干活要用的。",
+  screens:[["首页",o=>shell(o,home(o))],["对话中",o=>shell({...o,sessOn:0},chat(o),right(o.rtabs,"文件"))]], opt:CLEAN,
+  notes:[["界面上有什么",["导航：对话、技能、知识库、连接器","右侧栏：文件、规划、浏览器（用到才出现）","输入框：上传、引用与技能、语音、发送；其余收进「更多」"]],
+         ["收起了什么",["应用市场、软件工厂、协同","设置里的设备与连接、环境变量、API 密钥、关于 → 合成「高级」","侧栏的版本号、访问量","脉络、手机页签"]],
+         ["要点",["收起的功能都没删，换成完整版就能看到","「回到原版」就是回到这里"]]]},
+ {id:"full", name:"完整版", tag:"存量用户保持", one:"升级前的界面，功能一个不少。",
+  screens:[["首页",o=>shell(o,home(o))],["对话中",o=>shell({...o,sessOn:0},chat({...o,planBtn:true}),right(o.rtabs,"文件"))]],
+  opt:{nav:["connectors","skills","knowledge","apps","factory"], rtabs:["规划","脉络","文件","浏览器","手机"], composerFull:true, badges:true, viewMenu:true},
+  notes:[["界面上有什么",["全部导航项","右侧栏全部页签","输入框直接显示模型、模式、工作空间","侧栏显示版本号、访问量、对话列表设置"]],
+         ["谁会在这里",["升级时已经在用 BA 的用户，自动保持在这里，界面不变","需要软件工厂、应用市场的用户"]],
+         ["要点",["它就是现在的界面，只是有了名字"]]]},
+ {id:"chat-only", name:"纯聊天", tag:"做减法", one:"除了对话，什么都没有。",
+  screens:[["首页",o=>shell(o,home(o))],["对话中",o=>shell({...o,sessOn:0},chat({...o,lite:true}))]], opt:{nav:[]},
+  notes:[["界面上有什么",["左边只有对话列表","对话里只显示消息文字、最终成果和推荐内容","有文件时才出现「文件」入口"]],
+         ["去掉了什么",["全部导航页签","右侧栏（文件除外）","助手的工具步骤、思考过程"]],
+         ["要点",["原来设置里的「精简」显示模式并到这里","助手能力不变，只是不展示过程"]]]},
+ {id:"case-desk", name:"案件台", tag:"事件驱动", one:"来函自动归到对应案件，助手替你盯期限。",
+  screens:[["案件台（打开就是它）",o=>shell({...o,active:"desk"},desk(o))],["案件对话",o=>shell({...o,sessOn:0},chat({...o,src:true,title:"（2026）京0105民初1234号 案件"}),right(["文件","规划"],"文件"))]],
+  opt:{nav:["desk","skills","knowledge","connectors"],sessTitle:"案件与对话",sess:["（2026）京0105民初1234号 案件","（2026）沪0115民初5678号 案件","（2026）粤0304民初9012号 案件","供应商合同审查","周报草稿"]},
+  notes:[["怎么运转",["来函进来 → 识别案号 → 送进这个案件的对话（没有就新建）","助手处理后更新案件台，页面自动刷新","同一封来函只处理一次；每天自动处理有上限"]],
+         ["没有真实来函时",["「发一条」：投一条模拟来函，走真实流程","「连续模拟」：持续发来不同案件的来函，关掉页面即停","模拟的案件带标记，可一键清除"]],
+         ["真实接入",["页面给出接入地址和密钥，外部系统或脚本往里推消息","邮箱、飞书以后作为来源接到这个地址","换到别的风格：数据保留，自动处理暂停"]]]},
+ {id:"discussion-room", name:"讨论室", tag:"多人多助手", one:"把几个助手和同事拉到一起讨论一件事。",
+  screens:[["讨论空间（打开就是它）",o=>shell({...o,active:"room"},room())]],
+  opt:{nav:["room","skills","knowledge","connectors"]},
+  notes:[["界面上有什么",["导航第一项是讨论空间，打开 BA 直接进来","左：讨论列表；中：发言；右：成员、助手、文件"]],
+         ["怎么运转",["每个助手看到发言后自己决定回不回","需要有序讨论时放一个主持助手","同事不需要也选讨论室，他们用自己的风格也能参与"]],
+         ["要点",["复用现有的协同空间，不是新做一套群聊"]]]},
+ {id:"military", name:"军旅风", tag:"整套外观", one:"橄榄绿与卡其，硬朗的直角和标识线。",
+  screens:[["首页",o=>shell(o,home(o))],["对话中",o=>shell({...o,sessOn:0},chat(o),right(o.rtabs,"文件"))]], opt:{...CLEAN,theme:"t-mil"},
+  notes:[["换了什么",["配色：橄榄绿、卡其、黄铜色点缀","字体更硬朗，标题加宽字距","圆角变直角，分隔线加粗"]],
+         ["没换什么",["布局和功能与清爽版相同","单位配置的 logo 和产品名保留"]],
+         ["要点",["提供浅色和深色两套","主要靠换颜色和字体实现，工作量可控"]]]},
+ {id:"win98", name:"Windows 98 风", tag:"整套外观", one:"灰色窗口、立体按钮、蓝色标题栏。",
+  screens:[["首页",o=>shell(o,home(o))],["对话中",o=>shell({...o,sessOn:0},chat(o),right(o.rtabs,"文件"))]], opt:{...CLEAN,theme:"t-98"},
+  notes:[["换了什么",["每个区域是一个带标题栏的窗口","按钮和输入框有立体边框","直角、灰底、经典配色"]],
+         ["没换什么",["布局和功能与清爽版相同","只有浅色；选中时不显示深浅色开关"]],
+         ["要点",["比军旅风重：按钮、输入框、弹窗等基础组件要逐个支持","没覆盖到的组件按直角灰底显示，会列出差异清单"]]]},
+];
+
+function shell(o,center,rightHtml){
+  const cls=["app",o.theme||"",rightHtml?"has-right":""].join(" ");
+  return `<div class="${cls}">${side(o)}${center}${rightHtml||""}</div>`;
+}
+
+/* ---- 「在哪里切换」 ---- */
+const THUMB = {
+  clean:["#f0f0ee","#fff","#0061e6","#d8d7d2"], full:["#f0f0ee","#fff","#0061e6","#bdbcb6"], "chat-only":["#fff","#fff","#0061e6","#e4e3de"],
+  "case-desk":["#f0f0ee","#fff","#c98a12","#d8d7d2"], "discussion-room":["#f0f0ee","#fff","#7a4ad1","#d8d7d2"],
+  military:["#36422b","#e8e4d3","#b08a2e","#c3bd9f"], win98:["#c0c0c0","#c0c0c0","#000080","#808080"]
+};
+function thumb(id){const [s,b,p,l]=THUMB[id];return `<div class="th" style="background:${b}"><i style="background:${s}"></i><div class="tc"><u style="background:${l};width:70%"></u><u style="background:${l};width:45%"></u><u style="background:${p};width:30%"></u></div></div>`}
+function styleCards(cur){
+  return `<div class="cards">${STYLES.map(s=>`<button class="sc ${s.id===cur?'cur':''}" data-go="${s.id}">${s.id===cur?'<span class="cur-t">当前</span>':''}${thumb(s.id)}<b>${s.name}</b><small>${s.one}</small></button>`).join("")}</div>`;
+}
+function settings(){
+  const tw=(n,off)=>`<div class="tw"><span>${n}</span><i class="sw ${off?'off':''}"></i></div>`;
+  return `<div class="veil"><div class="dlg">
+    <div class="dnav"><h4>设置</h4><div class="it on"><i class="ico"></i>风格</div><div class="it"><i class="ico"></i>我的资料</div><div class="it"><i class="ico"></i>通知</div><div class="it"><i class="ico"></i>高级</div></div>
+    <div class="dbody"><h4>风格</h4><p class="sub">选一个你喜欢的样子。更换后，对话和数据都会保留。</p>
+      ${styleCards("clean")}
+      <h4 style="margin-top:18px;font-size:13.5px">我的小改动 <span style="font-weight:400;color:var(--mut);font-size:12px">· 关掉用不上的。只是不显示，不影响助手使用工具的能力</span></h4>
+      <div class="tweaks">${tw("技能")}${tw("文件")}${tw("知识库")}${tw("规划")}${tw("连接器")}${tw("浏览器",true)}${tw("商店分组",true)}${tw("语音输入")}</div>
+      <div class="dfoot">小改动只对当前风格生效<span class="sp"></span><button class="btn">恢复默认</button><button class="btn">回到清爽版</button></div>
+    </div></div></div>`;
+}
+function confirmDlg(){
+  return `<div class="veil"><div class="confirm"><h4>更换为「案件台」？</h4><ul><li>所有对话都会保留，随时可以继续</li><li>已有的数据会保留，换回来还在</li><li>更换后，来函会自动送到对应案件的对话并由助手处理</li></ul><div class="row"><button class="btn">取消</button><button class="btn p">更换</button></div></div></div>`;
+}
+const SWITCH = {id:"switch", name:"在哪里切换", tag:"入口", one:"只有一个入口：设置里的「风格」。日常界面上没有切换器。",
+  screens:[
+    ["① 从用户菜单进设置",()=>shell({...CLEAN,sessOn:0},chat(CLEAN),right(CLEAN.rtabs,"文件")).replace(/<\/div>$/,`<div class="menu"><div>我的记忆</div><div class="on">设置</div><div>切换到深色模式</div><div>退出登录</div></div><div class="callout">左下角 → 设置 → 风格</div></div>`)],
+    ["② 设置 · 风格",()=>shell({...CLEAN,sessOn:0},chat(CLEAN),right(CLEAN.rtabs,"文件")).replace(/<\/div>$/,settings()+"</div>")],
+    ["③ 更换前确认",()=>shell({...CLEAN,sessOn:0},chat(CLEAN),right(CLEAN.rtabs,"文件")).replace(/<\/div>$/,confirmDlg()+"</div>")],
+  ],
+  notes:[["怎么换",["左下角用户菜单 → 设置 → 风格","点一个风格卡片 → 确认 → 界面当场整体更换","换设备登录仍是你选的风格"]],
+         ["只想去掉一两样",["风格卡片下面是「我的小改动」开关","也可以直接对助手说「把右边的浏览器去掉」","只能关掉已有的，不能加新的；小改动跟着风格走"]],
+         ["两个保底按钮",["「恢复默认」：清掉当前风格下的小改动","「回到清爽版」：任何风格下都在，外观再怎么换也点得到"]]]};
+
+/* ---- 渲染 ---- */
+const ALL=[SWITCH,...STYLES]; let cur="switch", scr=1;
+const $=id=>document.getElementById(id);
+function render(){
+  const s=ALL.find(x=>x.id===cur);
+  $("tabs").innerHTML=ALL.map((x,i)=>`${i===1?'<span class="sep"></span>':''}<button class="${x.id===cur?'on':''}" data-tab="${x.id}">${x.name}</button>`).join("");
+  $("head").innerHTML=`<h2>${s.name}</h2><span class="tag">${s.tag}</span><span class="one">${s.one}</span>`;
+  $("screens").innerHTML=s.screens.length>1?s.screens.map((x,i)=>`<button class="${i===scr?'on':''}" data-scr="${i}">${x[0]}</button>`).join(""):"";
+  $("mock").innerHTML=s.screens[scr][1](s.opt||{});
+  $("notes").innerHTML=s.notes.map(([h,li])=>`<div class="note"><h3>${h}</h3><ul>${li.map(l=>`<li>${l}</li>`).join("")}</ul></div>`).join("");
+}
+document.addEventListener("click",e=>{
+  const t=e.target.closest("[data-tab],[data-scr],[data-go]"); if(!t) return;
+  if(t.dataset.tab){cur=t.dataset.tab; scr=cur==="switch"?1:0}
+  else if(t.dataset.scr){scr=+t.dataset.scr}
+  else if(t.dataset.go){cur=t.dataset.go; scr=0; window.scrollTo({top:0})}
+  render();
+});
+(function(){const h=decodeURIComponent(location.hash.slice(1)).split("/");if(ALL.some(x=>x.id===h[0])){cur=h[0];scr=+(h[1]||(cur==="switch"?1:0))}})();
+render();
+</script>
+</body>
+</html>

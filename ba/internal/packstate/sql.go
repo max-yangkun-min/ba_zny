@@ -22,11 +22,25 @@ type SQL interface {
 type Store struct {
 	DB       *sql.DB
 	Postgres bool
+	Packs    *pack.Store
 }
 
 var ErrUnavailable = errors.New("百变包未启用或不存在")
+var ErrStyleInactive = fmt.Errorf("%w: 风格未启用", ErrUnavailable)
 
 func (s Store) Package(ctx context.Context, q SQL, user, name string) (pack.Package, error) {
+	if s.Packs != nil {
+		if p, ok := s.Packs.Styles[name]; ok {
+			current, err := s.Packs.CurrentStyle(ctx, q, user)
+			if err != nil {
+				return pack.Package{}, err
+			}
+			if current != name {
+				return p, ErrStyleInactive
+			}
+			return p, nil
+		}
+	}
 	var raw, files string
 	var p pack.Package
 	err := q.QueryRowContext(ctx, s.Bind(`SELECT v.manifest,v.files FROM pack_install i JOIN pack_version v ON i.name=v.name AND i.version=v.version WHERE i.user_id=? AND i.name=? AND i.enabled=?`), user, name, true).Scan(&raw, &files)

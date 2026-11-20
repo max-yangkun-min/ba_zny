@@ -1,0 +1,12 @@
+{
+  "name": "full",
+  "kind": "style",
+  "version": "1",
+  "title": "完整版",
+  "summary": "显示完整的导航、设置与输入选项。",
+  "preview": "preview.svg",
+  "appearance": {
+    "theme": "default",
+    "detail": "normal"
+  }
+}

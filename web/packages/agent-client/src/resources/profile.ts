@@ -17,7 +17,34 @@ export interface PackLayoutOperation {
   component?: string
   after?: string
 }
+export interface PersonalLayoutOperation {
+  op: "hide" | "show"
+  target: string
+}
+export interface ProfileAdjustment {
+  region: string
+  id: string
+  title: string
+  visible: boolean
+}
+export interface StyleAppearance {
+  theme: "default" | "military" | "win98"
+  detail: "normal" | "lite"
+}
+export interface StyleSummary {
+  name: string
+  title: string
+  summary: string
+  preview: string
+  current: boolean
+  has_triggers: boolean
+}
 export interface PackManifest {
+  kind?: "style"
+  summary?: string
+  preview?: string
+  appearance?: StyleAppearance
+  landing?: string
   name: string
   version: string
   title: string
@@ -38,6 +65,10 @@ export interface InstalledPack {
 }
 /** The server computes composition. Hosts only select available renderers. */
 export interface PackProfile {
+  adjustments: ProfileAdjustment[]
+  style: { name: string; title: string }
+  appearance: StyleAppearance
+  landing: { component: string; href: string }
   version: string
   regions: Record<string, ProfileComponent[]>
   hidden: string[]
@@ -89,8 +120,24 @@ export class PacksResource {
   disable(name: string): Promise<PackProfile> {
     return this.client.json("POST", `/api/packs/${encodeURIComponent(name)}/disable`)
   }
+  /** Restore defaults of the current style, keeping other styles and extensions. */
   reset(): Promise<PackProfile> { return this.client.json("POST", "/api/packs/reset") }
+  applyLayout(ops: PersonalLayoutOperation[]): Promise<PackProfile> {
+    return this.client.json("POST", "/api/packs/layout", { ops })
+  }
   file(name: string, path: string, init?: RequestInit): Promise<string> {
     return this.client.textFromInit(`/api/packs/${encodeURIComponent(name)}/files/${path.split("/").map(encodeURIComponent).join("/")}`, init)
+  }
+}
+
+export class StylesResource {
+  constructor(private readonly client: BladeClient) {}
+  list(): Promise<{ items: StyleSummary[] }> { return this.client.json("GET", "/api/styles") }
+  select(name: string): Promise<PackProfile> {
+    return this.client.json("POST", `/api/styles/${encodeURIComponent(name)}/select`)
+  }
+  reset(): Promise<PackProfile> { return this.client.json("POST", "/api/styles/reset") }
+  file(name: string, path: string, init?: RequestInit): Promise<string> {
+    return this.client.textFromInit(`/api/styles/${encodeURIComponent(name)}/files/${path.split("/").map(encodeURIComponent).join("/")}`, init)
   }
 }

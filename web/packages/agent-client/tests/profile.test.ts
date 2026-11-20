@@ -10,16 +10,22 @@ describe("account pack profile", () => {
       return String(url).includes("/files/") ? new Response("<h1>案件台</h1>") : Response.json({ version: "123", items: [] })
     } })
     await client.profile.get()
+    await client.styles.list()
+    await client.styles.select("full")
+    await client.styles.reset()
+    expect(await client.styles.file("clean", "preview.png")).toBe("<h1>案件台</h1>")
     await client.packs.list()
     await client.packs.save({ name: "clean", title: "清爽", version: "1" })
     await client.packs.enable("clean")
     await client.packs.disable("clean")
     await client.packs.reset()
+    await client.packs.applyLayout([{ op: "hide", target: "right.browser" }])
     expect(await client.packs.file("cases", "ui/board.html")).toBe("<h1>案件台</h1>")
     expect(calls.map((c) => [c.init?.method, c.path])).toEqual([
-      ["GET", "/api/profile"], ["GET", "/api/packs"], ["POST", "/api/packs"],
+      ["GET", "/api/profile"], ["GET", "/api/styles"], ["POST", "/api/styles/full/select"],
+      ["POST", "/api/styles/reset"], ["GET", "/api/styles/clean/files/preview.png"], ["GET", "/api/packs"], ["POST", "/api/packs"],
       ["POST", "/api/packs/clean/enable"], ["POST", "/api/packs/clean/disable"],
-      ["POST", "/api/packs/reset"], ["GET", "/api/packs/cases/files/ui/board.html"],
+      ["POST", "/api/packs/reset"], ["POST", "/api/packs/layout"], ["GET", "/api/packs/cases/files/ui/board.html"],
     ])
   })
   it("refreshes on changes/reconnect, rebinds a replaced socket, and cleans up", () => {

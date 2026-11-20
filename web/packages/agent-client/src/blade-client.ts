@@ -19,7 +19,7 @@ import {
   decorateAuthError,
   extractErrorDetail,
 } from "./rest"
-import { ProfileResource, PacksResource } from "./resources/profile"
+import { ProfileResource, PacksResource, StylesResource } from "./resources/profile"
 import { AuthResource } from "./resources/auth"
 import { HeadlessResource } from "./resources/headless"
 import { ComputersResource } from "./resources/computers"
@@ -72,6 +72,7 @@ export class BladeClient {
   private readonly socketReplacementListeners = new Set<() => void>()
   private runtimeToken: string | null | undefined = undefined
   readonly options: BladeClientOptions
+  readonly styles: StylesResource
   readonly profile: ProfileResource
   readonly packs: PacksResource
   readonly sandbox: SandboxResource
@@ -106,6 +107,7 @@ export class BladeClient {
       ...options,
       baseUrl: normalizeBaseUrl(options.baseUrl),
     }
+    this.styles = new StylesResource(this)
     this.profile = new ProfileResource(this)
     this.packs = new PacksResource(this)
     this.sandbox = new SandboxResource(this)

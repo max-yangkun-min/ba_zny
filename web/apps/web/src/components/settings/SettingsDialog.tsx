@@ -16,12 +16,11 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react"
-import { lazy, Suspense, useEffect, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useRef, useState, useTransition, type ReactNode } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { useRenderModeStore } from "@/stores/render-mode-store"
 import { HIDE_TODO_PREFERENCE_KEY } from "@/agent/hooks/use-todo-preference"
-import { NAV_STORE_GROUP_PREFERENCE_KEY } from "@/agent/hooks/use-nav-store-group"
 import {
   configureTaskNotifications,
   requestSystemNotifyPermission,
@@ -29,20 +28,24 @@ import {
   TASK_NOTIFY_SYSTEM_PREF_KEY,
 } from "@/agent/sockets/task-notification"
 
-import { PersonalModelsPanel } from "./PersonalModelsPanel"
-import { ApiKeysPanel } from "./ApiKeysPanel"
-import { EnvBucketsPanel } from "./EnvBucketsPanel"
-import { RuntimePanel } from "./RuntimePanel"
-import { AdvancedPanel } from "./SettingsAboutPanel"
-import {
-  ConnectionPanel,
-} from "./SettingsComputerPanels"
-import { GeneralPanel } from "./SettingsGeneralPanel"
-import { UserProfileSettingsPanel } from "./UserProfileSettingsPanel"
+import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@blade-hq/ui/components/accordion"
+import { settingsRegions, type SettingsTab, type SettingsPanelTab } from "./settings-regions"
+export type { SettingsTab } from "./settings-regions"
+
+const ApiKeysPanel = lazy(() => import("./ApiKeysPanel").then((m) => ({ default: m.ApiKeysPanel })))
+const EnvBucketsPanel = lazy(() => import("./EnvBucketsPanel").then((m) => ({ default: m.EnvBucketsPanel })))
+const RuntimePanel = lazy(() => import("./RuntimePanel").then((m) => ({ default: m.RuntimePanel })))
+const AdvancedPanel = lazy(() => import("./SettingsAboutPanel").then((m) => ({ default: m.AdvancedPanel })))
+const ConnectionPanel = lazy(() => import("./SettingsComputerPanels").then((m) => ({ default: m.ConnectionPanel })))
+const AdvancedPreferences = lazy(() => import("./SettingsGeneralPanel").then((m) => ({ default: m.AdvancedPreferences })))
+const GeneralPanel = lazy(() => import("./SettingsGeneralPanel").then((m) => ({ default: m.GeneralPanel })))
+const UserProfileSettingsPanel = lazy(() => import("./UserProfileSettingsPanel").then((m) => ({ default: m.UserProfileSettingsPanel })))
+const PersonalModelsPanel = lazy(() => import("./PersonalModelsPanel").then((m) => ({ default: m.PersonalModelsPanel })))
 
 const PackSettingsPanel = lazy(() => import("./PackSettingsPanel").then((m) => ({ default: m.PackSettingsPanel })))
 
-type PreferenceField = "memory" | "hideTodo" | "storeGroup" | "taskNotify" | "systemNotify"
+type PreferenceField = "memory" | "hideTodo" | "taskNotify" | "systemNotify"
 
 interface PreferenceFieldState {
   read: boolean
@@ -53,35 +56,17 @@ function freshPreferenceState(): Record<PreferenceField, PreferenceFieldState> {
   return {
     memory: { read: false, touched: false },
     hideTodo: { read: false, touched: false },
-    storeGroup: { read: false, touched: false },
     taskNotify: { read: false, touched: false },
     systemNotify: { read: false, touched: false },
   }
 }
 
-export type SettingsTab =
-  | "packs"
-  | "general"
-  | "profile"
-  | "runtime"
-  | "env-buckets"
-  | "api-keys"
-  | "personal-models"
-  | "advanced"
-
-const SETTINGS_TABS: ReadonlyArray<{ value: SettingsTab; label: string; icon: LucideIcon }> = [
-  { value: "packs", label: "我的百变", icon: Settings },
-  { value: "general", label: "偏好", icon: Settings },
-  { value: "profile", label: "我的资料", icon: UserRound },
-  { value: "runtime", label: "设备与连接", icon: Monitor },
-  { value: "env-buckets", label: "环境变量", icon: Variable },
-  { value: "personal-models", label: "我的模型", icon: Settings },
-  { value: "api-keys", label: "API 密钥", icon: KeyRound },
-  { value: "advanced", label: "关于", icon: Wrench },
-]
+const PANEL_ICONS: Record<SettingsTab, LucideIcon> = {
+ packs: Settings, general: Settings, profile: UserRound, runtime: Monitor,
+ "env-buckets": Variable, "api-keys": KeyRound, "personal-models": Settings, advanced: Wrench, more: Wrench,
+}
 
 const TAB_CONTENT_CLASS = "flex min-h-0 flex-1 flex-col overflow-hidden"
-const developerTabs = new Set<SettingsTab>(["env-buckets", "api-keys"])
 
 interface SettingsDialogProps {
   open: boolean
@@ -106,12 +91,16 @@ export function SettingsDialog({
   const currentShowBuiltinSkills = useRenderModeStore((state) => Boolean(state.showBuiltinSkills))
   const setShowBuiltinSkills = useRenderModeStore((state) => state.setShowBuiltinSkills)
 
+  const profile = usePackProfileStore((state) => state.profile)
+  const regions = settingsRegions(profile)
+  const [isOpening, startOpening] = useTransition()
   const [tab, setTab] = useState<SettingsTab>("general")
-  const [developerSettingsOpen, setDeveloperSettingsOpen] = useState(false)
+  const inAdvanced = regions.advanced.some((entry) => entry.value === tab)
+  const activeTab: SettingsTab = inAdvanced || tab === "more" ? "more" : regions.tabs.some((entry) => entry.value === tab) ? tab : "packs"
+  const navigation = [...regions.tabs, { value: "more" as const, label: "高级" }]
   const [browserUrlDraft, setBrowserUrlDraft] = useState("")
   const [memoryDefaultEnabled, setMemoryDefaultEnabled] = useState(true)
   const [hideTodo, setHideTodo] = useState(false)
-  const [groupNavIntoStore, setGroupNavIntoStore] = useState(false)
   const [taskNotifyEnabled, setTaskNotifyEnabled] = useState(true)
   const [systemNotifyEnabled, setSystemNotifyEnabled] = useState(false)
   const [requestingSystemNotify, setRequestingSystemNotify] = useState(false)
@@ -139,7 +128,7 @@ export function SettingsDialog({
     if (!open || !requestedTab) return
     setTab(requestedTab)
     const frame = requestAnimationFrame(() => {
-      tabTriggerRefs.current[requestedTab]?.focus({ preventScroll: true })
+      ;(tabTriggerRefs.current[requestedTab] ?? tabTriggerRefs.current.more)?.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(frame)
   }, [open, requestedTab, focusNonce])
@@ -186,9 +175,6 @@ export function SettingsDialog({
     settle("hideTodo", startupValue(HIDE_TODO_PREFERENCE_KEY), (value) =>
       setHideTodo(value === "true"),
     )
-    settle("storeGroup", startupValue(NAV_STORE_GROUP_PREFERENCE_KEY), (value) =>
-      setGroupNavIntoStore(value === "true"),
-    )
     settle("taskNotify", startupValue(TASK_NOTIFY_PREF_KEY), (value) =>
       setTaskNotifyEnabled(value !== "false"),
     )
@@ -214,12 +200,6 @@ export function SettingsDialog({
         await userPreferencesApi.setUserPreference(
           HIDE_TODO_PREFERENCE_KEY,
           hideTodo ? "true" : "false",
-        )
-      }
-      if (shouldSavePreference("storeGroup")) {
-        await userPreferencesApi.setUserPreference(
-          NAV_STORE_GROUP_PREFERENCE_KEY,
-          groupNavIntoStore ? "true" : "false",
         )
       }
       if (shouldSavePreference("taskNotify")) {
@@ -266,6 +246,56 @@ export function SettingsDialog({
     }
   }
 
+  const renderPreferences = (section: "notifications" | "preferences") => (<GeneralPanel section={section}
+              browserUrlDraft={browserUrlDraft}
+              setBrowserUrlDraft={setBrowserUrlDraft}
+              memoryDefaultEnabled={memoryDefaultEnabled}
+              setMemoryDefaultEnabled={(value) =>
+                markPreferenceTouched("memory", value, setMemoryDefaultEnabled)
+              }
+              taskNotifyEnabled={taskNotifyEnabled}
+              setTaskNotifyEnabled={(value) =>
+                markPreferenceTouched("taskNotify", value, setTaskNotifyEnabled)
+              }
+              systemNotifyEnabled={systemNotifyEnabled}
+              requestingSystemNotify={requestingSystemNotify}
+              onSystemNotifyChange={handleSystemNotifyChange}
+              showComposerStatsDraft={showComposerStatsDraft}
+              setShowComposerStatsDraft={setShowComposerStatsDraft}
+              showBuiltinSkillsDraft={showBuiltinSkillsDraft}
+              setShowBuiltinSkillsDraft={setShowBuiltinSkillsDraft}
+              isSavingConfig={isSavingConfig}
+              configLoading={configLoading}
+              onSave={() => void handleSavePreferences()}
+              onCancel={() => onOpenChange(false)}
+              onEnterPressed={() => void handleSavePreferences()}
+            />)
+
+  const renderPanel = (value: SettingsPanelTab): ReactNode => {
+    switch (value) {
+      case "packs": return (<PackSettingsPanel />)
+      case "profile": return (userId ? <UserProfileSettingsPanel key={userId} userId={userId} /> : null)
+      case "personal-models": return (userId ? <PersonalModelsPanel key={userId} userId={userId} /> : null)
+      case "api-keys": return (<ApiKeysPanel active />)
+      case "env-buckets": return (<EnvBucketsPanel active />)
+      case "runtime": return (<RuntimePanel>
+              <div className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-muted-foreground">
+                云电脑重启、重置和升级请到 Blade OS 的沙盒管理操作。
+              </div>
+              <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2"><div><div className="text-sm">会话控制台</div><div className="mt-0.5 text-xs text-muted-foreground">查看当前账号的运行会话</div></div><Button type="button" onClick={() => { onOpenChange(false); navigate("/sessions") }} className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs"><ExternalLink size={13} />打开</Button></div>
+              <ConnectionPanel />
+            </RuntimePanel>)
+      case "advanced": return (<div className="flex min-h-0 flex-1 flex-col overflow-auto">{renderPreferences("preferences")}<AdvancedPanel /></div>)
+      case "general": return renderPreferences("notifications")
+    }
+  }
+
+  useEffect(() => {
+    if (!open || !inAdvanced) return
+    const frame = requestAnimationFrame(() => tabTriggerRefs.current[tab]?.focus({ preventScroll: true }))
+    return () => cancelAnimationFrame(frame)
+  }, [open, inAdvanced, tab])
+
   return (
     <>
     <Dialog
@@ -296,8 +326,8 @@ export function SettingsDialog({
         </div>
 
         <Tabs
-          value={tab}
-          onValueChange={(value) => setTab(value as SettingsTab)}
+          value={activeTab}
+          onValueChange={(value) => startOpening(() => setTab(value === "more" ? (regions.advanced[0]?.value ?? "more") : value as SettingsTab))}
           orientation="vertical"
           className="flex flex-1 flex-col overflow-hidden sm:flex-row"
         >
@@ -305,7 +335,7 @@ export function SettingsDialog({
             aria-label="设置分类"
             className="flex w-full shrink-0 gap-0.5 overflow-x-auto border-b border-border bg-card p-2 sm:w-44 sm:flex-col sm:overflow-x-visible sm:border-b-0 sm:border-r"
           >
-            {SETTINGS_TABS.filter(({ value }) => !developerTabs.has(value)).map(({ value, label, icon: Icon }) => (
+            {navigation.map(({ value, label }) => { const Icon = PANEL_ICONS[value]; return (
               <TabsTrigger
                 key={value}
                 value={value}
@@ -313,7 +343,7 @@ export function SettingsDialog({
                   tabTriggerRefs.current[value] = element
                 }}
                 className={`flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors ${
-                  tab === value
+                  activeTab === value
                     ? "bg-accent text-foreground"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
@@ -321,87 +351,23 @@ export function SettingsDialog({
                 <Icon size={13} />
                 {label}
               </TabsTrigger>
-            ))}
-            <details
-              open={developerSettingsOpen || developerTabs.has(tab)}
-              onToggle={(event) => setDeveloperSettingsOpen(event.currentTarget.open)}
-              className="shrink-0 px-3 py-2 text-xs text-muted-foreground"
-            >
-              <summary className="cursor-pointer">高级设置</summary>
-              <div className="mt-1 flex gap-0.5 sm:flex-col">
-                {SETTINGS_TABS.filter(({ value }) => developerTabs.has(value)).map(({ value, label, icon: Icon }) => (
-                  <TabsTrigger
-                    key={value}
-                    value={value}
-                    ref={(element) => { tabTriggerRefs.current[value] = element }}
-                    className="flex items-center gap-2 rounded-md px-2 py-2 hover:bg-accent data-[state=active]:bg-accent"
-                  >
-                    <Icon size={13} />
-                    {label}
-                  </TabsTrigger>
-                ))}
-              </div>
-            </details>
+            )})}
           </TabsList>
 
-          <TabsContent value="packs" className={TAB_CONTENT_CLASS}>
-            <Suspense fallback={<p className="p-5">正在加载...</p>}>{tab === "packs" ? <PackSettingsPanel /> : null}</Suspense>
-          </TabsContent>
-          <TabsContent value="general" className={TAB_CONTENT_CLASS}>
-            <GeneralPanel
-              browserUrlDraft={browserUrlDraft}
-              setBrowserUrlDraft={setBrowserUrlDraft}
-              memoryDefaultEnabled={memoryDefaultEnabled}
-              setMemoryDefaultEnabled={(value) =>
-                markPreferenceTouched("memory", value, setMemoryDefaultEnabled)
-              }
-              hideTodo={hideTodo}
-              setHideTodo={(value) => markPreferenceTouched("hideTodo", value, setHideTodo)}
-              groupNavIntoStore={groupNavIntoStore}
-              setGroupNavIntoStore={(value) =>
-                markPreferenceTouched("storeGroup", value, setGroupNavIntoStore)
-              }
-              taskNotifyEnabled={taskNotifyEnabled}
-              setTaskNotifyEnabled={(value) =>
-                markPreferenceTouched("taskNotify", value, setTaskNotifyEnabled)
-              }
-              systemNotifyEnabled={systemNotifyEnabled}
-              requestingSystemNotify={requestingSystemNotify}
-              onSystemNotifyChange={handleSystemNotifyChange}
-              showComposerStatsDraft={showComposerStatsDraft}
-              setShowComposerStatsDraft={setShowComposerStatsDraft}
-              showBuiltinSkillsDraft={showBuiltinSkillsDraft}
-              setShowBuiltinSkillsDraft={setShowBuiltinSkillsDraft}
-              isSavingConfig={isSavingConfig}
-              configLoading={configLoading}
-              onSave={() => void handleSavePreferences()}
-              onCancel={() => onOpenChange(false)}
-              onEnterPressed={() => void handleSavePreferences()}
-            />
-          </TabsContent>
-          <TabsContent value="profile" className={TAB_CONTENT_CLASS}>
-            {userId ? <UserProfileSettingsPanel key={userId} userId={userId} /> : null}
-          </TabsContent>
-          <TabsContent value="personal-models" className={TAB_CONTENT_CLASS}>
-            {userId ? <PersonalModelsPanel key={userId} userId={userId} /> : null}
-          </TabsContent>
-          <TabsContent value="api-keys" className={TAB_CONTENT_CLASS}>
-            <ApiKeysPanel active />
-          </TabsContent>
-          <TabsContent value="env-buckets" className={TAB_CONTENT_CLASS}>
-            <EnvBucketsPanel active />
-          </TabsContent>
-          <TabsContent value="runtime" className={TAB_CONTENT_CLASS}>
-            <RuntimePanel>
-              <div className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-muted-foreground">
-                云电脑重启、重置和升级请到 Blade OS 的沙盒管理操作。
-              </div>
-              <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2"><div><div className="text-sm">会话控制台</div><div className="mt-0.5 text-xs text-muted-foreground">查看当前账号的运行会话</div></div><Button type="button" onClick={() => { onOpenChange(false); navigate("/sessions") }} className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs"><ExternalLink size={13} />打开</Button></div>
-              <ConnectionPanel />
-            </RuntimePanel>
-          </TabsContent>
-          <TabsContent value="advanced" className={TAB_CONTENT_CLASS}>
-            <AdvancedPanel />
+          <TabsContent value={activeTab} className={TAB_CONTENT_CLASS} aria-busy={isOpening}>
+            <Suspense fallback={<p className="p-5 text-sm text-muted-foreground">正在加载...</p>}>
+              {activeTab === "more" ? (
+                <Accordion type="single" collapsible value={tab === "more" ? "" : tab}
+                  onValueChange={(value) => startOpening(() => setTab((value || "more") as SettingsTab))}
+                  className="overflow-auto px-5 py-3">
+                  <AdvancedPreferences hideTodo={hideTodo} setHideTodo={(value) => markPreferenceTouched("hideTodo",value,setHideTodo)} onSave={() => void handleSavePreferences()} onCancel={() => onOpenChange(false)} />
+                  {regions.advanced.map((entry) => <AccordionItem key={entry.value} value={entry.value}>
+                    <AccordionTrigger ref={(element) => { tabTriggerRefs.current[entry.value] = element }}>{entry.label}</AccordionTrigger>
+                    <AccordionContent>{tab === entry.value ? renderPanel(entry.value) : null}</AccordionContent>
+                  </AccordionItem>)}
+                </Accordion>
+              ) : renderPanel(activeTab)}
+            </Suspense>
           </TabsContent>
         </Tabs>
       </DialogContent>

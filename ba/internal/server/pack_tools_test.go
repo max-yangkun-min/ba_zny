@@ -33,6 +33,9 @@ func TestPackToolPlatformRoundTrip(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	if _, e = store.SelectStyle(context.Background(), "u1", "full"); e != nil {
+		t.Fatal(e)
+	}
 	notifications := 0
 	h := &packHandler{store: store, auth: sessionHandlerAuth(t, "u1"), notify: func(_ context.Context, event, room string, p any) error {
 		notifications++
@@ -105,12 +108,17 @@ func TestPackToolPlatformRoundTrip(t *testing.T) {
 	if before.Version != after.Version || notifications != 1 {
 		t.Fatal("invalid patch wrote or notified")
 	}
+	for _, op := range []string{"add", "move"} {
+		if !apply([]any{map[string]any{"op": op, "target": "right.browser"}}) {
+			t.Fatal("unsupported personal operation accepted", op)
+		}
+	}
 	reset := dispatcher.Call(context.Background(), "agent:one", "lazy:run", "reset", map[string]any{"tool": "platform:pack/pack_reset", "arguments": map[string]any{}})
 	if reset.IsError {
 		t.Fatal(reset)
 	}
 	var p pack.Profile
-	if json.Unmarshal([]byte(reset.Output), &p) != nil || len(p.Hidden) != 0 || notifications != 2 {
+	if json.Unmarshal([]byte(reset.Output), &p) != nil || len(p.Hidden) != 0 || p.Style.Name != "full" || notifications != 2 {
 		t.Fatal(reset, notifications)
 	}
 }

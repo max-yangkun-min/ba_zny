@@ -13,6 +13,10 @@ func TestPackPublicRoutesSelectSpecificHandler(t *testing.T) {
 		table[i].handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("Selected-Route", path) })
 	}
 	for _, test := range []struct{ method, path, selected string }{
+		{"GET", "/api/styles", stylesPath},
+		{"POST", "/api/styles/full/select", styleSelectPath},
+		{"POST", "/api/styles/reset", stylesPath + "/reset"},
+		{"GET", "/api/styles/clean/files/preview.png", styleFilesPath},
 		{"POST", "/api/packs/cases/events", packEventsPath},
 		{"GET", "/api/packs/cases/events/one", packEventPath},
 		{"GET", "/api/packs/cases/records/cases", packRecordsPath},

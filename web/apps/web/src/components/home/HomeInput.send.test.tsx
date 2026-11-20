@@ -269,3 +269,18 @@ it("默认启用的插件需要配置时打开弹窗并保留首条消息", asyn
   expect(onSend).not.toHaveBeenCalled()
   expect(editor.textContent).toBe("帮我整理本周的报销单")
 })
+
+it("places workspace, model and mode in the shared more menu", async () => {
+ const { originalProfile } = await import("@/agent/test/pack-profile-fixture")
+ const { usePackProfileStore } = await import("@/agent/stores/pack-profile-store")
+ const profile = originalProfile()
+ const controls = profile.regions.composer
+ profile.regions.composer = controls.filter((c) => ["composer.upload","composer.reference","composer.voice","composer.send"].includes(c.id))
+ profile.regions["composer.more"] = controls.filter((c) => ["composer.model","composer.mode","composer.workspace"].includes(c.id))
+ usePackProfileStore.setState({ profile })
+ await renderInput(vi.fn())
+ expect(container.querySelector('[aria-label="选择工作空间"]')).toBeNull()
+ await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多"]')!.click())
+ expect(document.body.querySelector('[aria-label="选择工作空间"]')).not.toBeNull()
+ expect(document.body.querySelector('[data-composer-control="model"]')).not.toBeNull()
+})

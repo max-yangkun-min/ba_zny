@@ -90,7 +90,7 @@ func fixture(t *testing.T, postgres bool, daily, turns int) (Store, *pack.Store,
 	if _, err = ps.Save(context.Background(), "u", "user", []byte(raw), files); err != nil {
 		t.Fatal(err)
 	}
-	return Store{packstate.Store{DB: db, Postgres: postgres}}, ps, chatqueue.Store{DB: db, Postgres: postgres}
+	return Store{packstate.Store{DB: db, Postgres: postgres, Packs: ps}}, ps, chatqueue.Store{DB: db, Postgres: postgres}
 }
 
 func admit(t *testing.T, s Store, key, caseNo string) Event {
@@ -325,8 +325,14 @@ func TestSkippedEventAndStartedReceiptSurviveEnableChanges(t *testing.T) {
 			if err := s.Deliver(ctx, e, q, nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
-			ds, _ := s.Deliveries(ctx, e)
-			snapshot, _ := q.Snapshot(ctx, "s1")
+			ds, err := s.Deliveries(ctx, e)
+			if err != nil || len(ds) != 1 {
+				t.Fatalf("event did not plan a delivery: event=%+v deliveries=%+v error=%v", e, ds, err)
+			}
+			snapshot, err := q.Snapshot(ctx, "s1")
+			if err != nil || len(snapshot.Items) != 1 {
+				t.Fatalf("delivery did not enqueue: event=%+v snapshot=%+v error=%v", e, snapshot, err)
+			}
 			if !snapshot.Items[0].NextTurnOnly {
 				t.Error("event UI permits immediate supplement")
 			}
@@ -441,6 +447,96 @@ func TestNonUserInputsDoNotResetConsecutiveLimit(t *testing.T) {
 			}
 			if e := mustPlan(t, s, admit(t, s, "actual-user", "1234"), userHistory); e.Status != "pending" {
 				t.Fatal("actual user supplement did not reset", e)
+			}
+		})
+	}
+}
+
+func TestInactiveStyleEventsAndRetainedRoutes(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		t.Run(fmt.Sprint(pg), func(t *testing.T) {
+			s, ps, queue := fixture(t, pg, 50, 6)
+			ctx := context.Background()
+			packages, err := ps.List(ctx, "u")
+			if err != nil {
+				t.Fatal(err)
+			}
+			style := packages[0]
+			style.Manifest.Name = "business"
+			style.Manifest.Kind = "style"
+			style.Source = "builtin"
+			ps.Styles["business"] = style
+			emit := func(key string) Event {
+				t.Helper()
+				e, err := s.Admit(ctx, "u", "business", key, "mail", json.RawMessage(`{"case_no":"1234"}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return e
+			}
+			skipped := emit("inactive")
+			if skipped.Status != "skipped" || skipped.Reason != "风格未启用" {
+				t.Fatal(skipped)
+			}
+			if _, err = ps.SelectStyle(ctx, "u", "business"); err != nil {
+				t.Fatal(err)
+			}
+			duplicate := emit("inactive")
+			if duplicate.ID != skipped.ID || duplicate.Status != "skipped" {
+				t.Fatal("skipped event replayed", duplicate)
+			}
+			first := mustPlan(t, s, emit("active"), nil)
+			creates := 0
+			create := func(_ context.Context, user, sid, title string) error {
+				creates++
+				_, err := s.DB.Exec(s.Bind(`INSERT INTO sessions(id,user_id) VALUES(?,?)`), sid, user)
+				return err
+			}
+			if err = s.Deliver(ctx, first, queue, create, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			deliveries, err := s.Deliveries(ctx, first)
+			if err != nil || len(deliveries) != 1 {
+				t.Fatal(err, deliveries)
+			}
+			source, err := s.SourceForRequest(ctx, "u", deliveries[0].Session, deliveries[0].Request)
+			if err != nil || source == nil {
+				t.Fatal(err, source)
+			}
+			if _, err = ps.SelectStyle(ctx, "u", "full"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.SourceForRequest(ctx, "u", deliveries[0].Session, deliveries[0].Request); !errors.Is(err, ErrUnavailable) {
+				t.Fatal("queued style input remained enabled", err)
+			}
+			if err = s.Deliver(ctx, first, queue, create, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			done, err := s.Get(ctx, "u", "business", first.ID)
+			if err != nil || done.Status != "skipped" || done.Reason != "风格未启用" {
+				t.Fatal(err, done)
+			}
+			pending := emit("away")
+			if pending.Status != "skipped" {
+				t.Fatal(pending)
+			}
+			if _, err = ps.SelectStyle(ctx, "u", "business"); err != nil {
+				t.Fatal(err)
+			}
+			// Switching back does not revive pending inputs already marked skipped.
+			if _, err = s.SourceForRequest(ctx, "u", deliveries[0].Session, deliveries[0].Request); !errors.Is(err, ErrUnavailable) {
+				t.Fatal("skipped queued input revived", err)
+			}
+			next := mustPlan(t, s, emit("back"), nil)
+			if err = s.Deliver(ctx, next, queue, create, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if creates != 1 {
+				t.Fatal("switch removed the tag route", creates)
+			}
+			var count int
+			if err = s.DB.QueryRow(`SELECT COUNT(*) FROM pack_route WHERE pack='business'`).Scan(&count); err != nil || count != 1 {
+				t.Fatal(err, count)
 			}
 		})
 	}

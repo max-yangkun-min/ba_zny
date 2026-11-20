@@ -1,3 +1,4 @@
+import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 import { useRuntimeFeaturesStore } from "@/agent/stores/runtime-features-store"
 import { refreshSiteVisits, useSiteVisitsSummary } from "@/lib/site-visits"
 import { useEffect } from "react"
@@ -6,8 +7,10 @@ const REFRESH_INTERVAL_MS = 60_000
 
 const numberFormat = new Intl.NumberFormat("en-US")
 
-export function SiteVisitsBadge({ className = "" }: { className?: string }) {
-  const visible = useRuntimeFeaturesStore((state) => state.siteVisitsVisible)
+export function SiteVisitsBadge({ className = "", inSettings = false }: { className?: string; inSettings?: boolean }) {
+  const enabled = useRuntimeFeaturesStore((state) => state.siteVisitsVisible)
+  const inProfile = usePackProfileStore((state) => state.profile?.regions["sidebar.badges"]?.some((c) => c.id === "sidebar.visits") ?? false)
+  const visible = enabled && (inSettings || inProfile)
   const summary = useSiteVisitsSummary()
 
   useEffect(() => {

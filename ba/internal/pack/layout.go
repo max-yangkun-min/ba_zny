@@ -57,55 +57,95 @@ func (s *Store) write(ctx context.Context, user string, work func(queryer) error
 	return e
 }
 
+// withoutPersonal retains installed extensions while removing the final personal layer.
+func withoutPersonal(packages []Package) []Package {
+	return slices.DeleteFunc(slices.Clone(packages), func(p Package) bool { return p.Source == "user" && strings.HasPrefix(p.Manifest.Name, "my-layout.") })
+}
+
+func validatePersonal(base Manifest, packages []Package, ops []Operation) error {
+	defaults := Resolve(base, withoutPersonal(packages))
+	for _, op := range ops {
+		if (op.Op != "hide" && op.Op != "show") || op.Region != "" || op.After != "" || op.Component != "" {
+			return fmt.Errorf("个人小改动只能隐藏或恢复当前风格已有的界面项")
+		}
+		if !slices.ContainsFunc(defaults.Adjustments, func(a Adjustment) bool { return a.ID == op.Target }) {
+			return fmt.Errorf("此界面项不在当前风格可调整的范围内：%s", op.Target)
+		}
+	}
+	return nil
+}
+
 func (s *Store) ApplyLayout(ctx context.Context, user string, ops []Operation) (Profile, error) {
 	if len(ops) == 0 {
 		return Profile{}, fmt.Errorf("请提供要调整的界面项目")
 	}
-	e := s.write(ctx, user, func(q queryer) error {
-		packages, e := s.list(ctx, q, user)
-		if e != nil {
-			return e
+	var profile Profile
+	err := s.write(ctx, user, func(q queryer) error {
+		packages, err := s.composition(ctx, q, user)
+		if err != nil {
+			return err
 		}
-		base, e := s.base(ctx, q)
-		if e != nil {
-			return e
+		base, err := s.base(ctx, q)
+		if err != nil {
+			return err
 		}
-		m := Manifest{Name: "my-layout", Version: uuid.NewString(), Title: "我的布局", Layout: ops}
-		raw, _ := json.Marshal(m)
-		if _, e = Parse(raw, nil, false); e != nil {
-			return e
+		if err = validatePersonal(base, packages, ops); err != nil {
+			return err
 		}
-		previous := 0
+		style, err := s.CurrentStyle(ctx, q, user)
+		if err != nil {
+			return err
+		}
+		name := "my-layout." + style
+		m := Manifest{Name: name, Version: uuid.NewString(), Title: "我的小改动"}
 		for _, p := range packages {
-			if p.Enabled && p.Source == "user" && p.Manifest.Name == "my-layout" {
-				previous = len(p.Manifest.Layout)
-				m.Layout = append(append([]Operation{}, p.Manifest.Layout...), ops...)
+			if p.Enabled && p.Source == "user" && p.Manifest.Name == name {
+				m.Layout = slices.Clone(p.Manifest.Layout)
 			}
 		}
-		raw, _ = json.Marshal(m)
-		if _, e = Parse(raw, nil, false); e != nil {
-			return e
-		}
-		// Validate the candidate in the same final layer order used by Profile.
-		// Only new operations fail this write; stale optional-package references
-		// in earlier operations remain warnings rather than blocking unrelated work.
-		candidate := slices.DeleteFunc(slices.Clone(packages), func(p Package) bool { return p.Manifest.Name == "my-layout" })
-		candidate = append(candidate, Package{Manifest: m, Enabled: true, Source: "user"})
-		var warnings []string
-		resolve(base, candidate, func(p Package, index int, message string) {
-			if p.Source == "user" && p.Manifest.Name == "my-layout" && index >= previous {
-				warnings = append(warnings, message)
+		// Restoring removes the personal override, preserving the style's original
+		// position and region. Historical move/add operations remain readable.
+		for _, op := range ops {
+			m.Layout = slices.DeleteFunc(m.Layout, func(old Operation) bool { return old.Target == op.Target && (old.Op == "hide" || old.Op == "show") })
+			if op.Op == "hide" || op.Target == "nav.store" {
+				m.Layout = append(m.Layout, op)
 			}
-		})
-		if len(warnings) > 0 {
-			return fmt.Errorf("界面调整未保存：%s", strings.Join(warnings, "；"))
+		}
+		raw, _ := json.Marshal(m)
+		if _, err = Parse(raw, nil, false); err != nil {
+			return err
 		}
 		files := []byte(`{}`)
-		sum := sha256.Sum256(append(append(append([]byte{}, raw...), '\n'), files...))
-		return s.save(ctx, q, user, "user", m, raw, files, hex.EncodeToString(sum[:]), time.Now().UTC().Format(time.RFC3339Nano))
+		sum := sha256.Sum256(append(append(slices.Clone(raw), '\n'), files...))
+		if err = s.save(ctx, q, user, "user", m, raw, files, hex.EncodeToString(sum[:]), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+		profile, err = s.profile(ctx, q, user)
+		return err
 	})
-	if e != nil {
-		return Profile{}, e
-	}
-	return s.Profile(ctx, user)
+	return profile, err
+}
+
+// RestoreLayout clears only this style's personal overrides. The legacy full
+// install is disabled too, otherwise it would reappear when a scoped row is absent.
+func (s *Store) RestoreLayout(ctx context.Context, user string) (Profile, error) {
+	var profile Profile
+	err := s.write(ctx, user, func(q queryer) error {
+		style, err := s.CurrentStyle(ctx, q, user)
+		if err != nil {
+			return err
+		}
+		names := []string{"my-layout." + style}
+		if style == "full" {
+			names = append(names, "my-layout")
+		}
+		for _, name := range names {
+			if _, err = q.ExecContext(ctx, `UPDATE pack_install SET enabled=`+s.bind(1)+`,updated_at=`+s.bind(2)+` WHERE user_id=`+s.bind(3)+` AND name=`+s.bind(4)+` AND source='user' AND enabled=`+s.bind(5), false, time.Now().UTC().Format(time.RFC3339Nano), user, name, true); err != nil {
+				return err
+			}
+		}
+		profile, err = s.profile(ctx, q, user)
+		return err
+	})
+	return profile, err
 }

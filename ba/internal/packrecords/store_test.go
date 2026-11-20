@@ -78,7 +78,7 @@ func fixture(t *testing.T, pg bool) (Store, *pack.Store) {
 			}
 		}
 	}
-	return Store{Store: packstate.Store{DB: db, Postgres: pg}}, ps
+	return Store{Store: packstate.Store{DB: db, Postgres: pg, Packs: ps}}, ps
 }
 
 func TestSharedRecordsIsolationAndChangeEvents(t *testing.T) {
@@ -214,6 +214,68 @@ func TestConcurrentRecordVersionsAndEvents(t *testing.T) {
 			s.DB.QueryRow(`SELECT COUNT(*) FROM pack_event`).Scan(&n)
 			if n != 12 {
 				t.Fatal("concurrent change event lost", n)
+			}
+		})
+	}
+}
+
+func TestStyleRecordsSurviveSwitch(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		t.Run(fmt.Sprint(pg), func(t *testing.T) {
+			s, ps := fixture(t, pg)
+			ctx := context.Background()
+			packages, err := ps.List(ctx, "u")
+			if err != nil {
+				t.Fatal(err)
+			}
+			style := packages[0]
+			style.Manifest.Name = "business"
+			style.Manifest.Kind = "style"
+			style.Source = "builtin"
+			ps.Styles["business"] = style
+			if _, err = ps.SelectStyle(ctx, "u", "business"); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err = s.Upsert(ctx, "u", "business", "cases", "id", json.RawMessage(`{"title":"kept"}`)); err != nil {
+				t.Fatal(err)
+			}
+			sources, err := s.Sources(ctx, "u", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, source := range sources {
+				if source.ID == "pack:business/cases" {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("active style data tools missing")
+			}
+			if _, err = ps.SelectStyle(ctx, "u", "full"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.Query(ctx, "u", "business", "cases", nil, 100, 0); !errors.Is(err, packstate.ErrUnavailable) {
+				t.Fatal("inactive data remained exposed", err)
+			}
+			sources, err = s.Sources(ctx, "u", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, source := range sources {
+				if source.ID == "pack:business/cases" {
+					t.Fatal("inactive style data tool remained")
+				}
+			}
+			if _, err = ps.SelectStyle(ctx, "u", "business"); err != nil {
+				t.Fatal(err)
+			}
+			records, err := s.Query(ctx, "u", "business", "cases", nil, 100, 0)
+			if err != nil || len(records) != 1 || records[0].ID != "id" || records[0].Rev != 1 {
+				t.Fatal(err, records)
+			}
+			if _, err = s.Query(ctx, "other", "business", "cases", nil, 100, 0); err == nil {
+				t.Fatal("cross-user style read allowed")
 			}
 		})
 	}

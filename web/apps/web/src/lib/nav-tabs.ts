@@ -1,4 +1,5 @@
 import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
+import { useRenderModeStore } from "@/stores/render-mode-store"
 import { useMemo } from "react"
 import type { PackProfile } from "@blade-hq/agent-client"
 import type { LucideIcon } from "lucide-react"
@@ -21,7 +22,6 @@ import {
   Link2,
 } from "lucide-react"
 import { useRuntimeFeaturesStore, type NavTabSetting } from "@/agent"
-import { useNavStoreGroupPreference } from "@/agent/hooks/use-nav-store-group"
 import { resolveAppUrl } from "@/lib/published-apps"
 
 export type NavTabOpenMode = "panel" | "window"
@@ -279,7 +279,9 @@ function useNavTabs(): ResolvedNavTab[] {
 
 /** The profile supplies ordering, including fixed administrator links and the
  * optional store slot. Renderer availability and labels still come from tabs. */
-export function resolveNavEntries(tabs: ResolvedNavTab[], profile: PackProfile | null, groupIntoStore: boolean): NavEntry[] {
+export function resolveNavEntries(tabs: ResolvedNavTab[], profile: PackProfile | null, search = typeof window === "undefined" ? "" : window.location.search): NavEntry[] {
+  // URL lite is the established embedding mode; style lite only reduces detail.
+  if (new URLSearchParams(search).get("render_mode")==="lite") return []
   const components = profile?.regions.nav ?? []
   const byId = new Map<string, ResolvedNavTab>()
   for (const component of components) {
@@ -291,7 +293,7 @@ export function resolveNavEntries(tabs: ResolvedNavTab[], profile: PackProfile |
       if (tab) byId.set(component.id, tab)
     }
   }
-  const group = createStoreGroup([...byId.values()], groupIntoStore && components.some((component) => component.id === "nav.store"))
+  const group = createStoreGroup([...byId.values()], components.some((component) => component.id === "nav.store"))
   return components.flatMap((component): NavEntry[] => {
     if (component.id === "nav.store") return group ? [group] : []
     const tab = byId.get(component.id)
@@ -303,6 +305,6 @@ export function resolveNavEntries(tabs: ResolvedNavTab[], profile: PackProfile |
 export function useNavEntries(): NavEntry[] {
   const tabs = useNavTabs()
   const profile = usePackProfileStore((state) => state.profile)
-  const { data: groupIntoStore = false } = useNavStoreGroupPreference()
-  return useMemo(() => resolveNavEntries(tabs, profile, groupIntoStore), [tabs, profile, groupIntoStore])
+  const urlMode = useRenderModeStore(state=>state.urlRenderMode)
+  return useMemo(() => resolveNavEntries(tabs, profile, urlMode ? `?render_mode=${urlMode}` : ""), [tabs, profile, urlMode])
 }

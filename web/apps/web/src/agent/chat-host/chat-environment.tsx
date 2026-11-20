@@ -5,7 +5,7 @@ import {
   type ChatVirtualizerOptions,
   useChatEnvironment,
 } from "@blade-hq/agent-react/internal"
-import { ChatInput } from "@blade-hq/agent-react/rich-input"
+import { ChatInput } from "./ChatInput"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { type ComponentType, lazy, type ReactNode, Suspense, useMemo } from "react"
 import { markdownEnvironment } from "./markdown-environment"

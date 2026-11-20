@@ -2,17 +2,15 @@ import { Button } from "@blade-hq/ui/composites/button"
 import { Loader2 } from "lucide-react"
 import type { KeyboardEvent } from "react"
 
+import { useRenderModeStore } from "@/stores/render-mode-store"
 import { isSystemNotifySupported } from "@/agent/sockets/task-notification"
 
 interface GeneralPanelProps {
+  section?: "notifications" | "preferences"
   browserUrlDraft: string
   setBrowserUrlDraft: (value: string) => void
   memoryDefaultEnabled: boolean
   setMemoryDefaultEnabled: (value: boolean) => void
-  hideTodo: boolean
-  setHideTodo: (value: boolean) => void
-  groupNavIntoStore: boolean
-  setGroupNavIntoStore: (value: boolean) => void
   taskNotifyEnabled: boolean
   setTaskNotifyEnabled: (value: boolean) => void
   requestingSystemNotify: boolean
@@ -31,14 +29,11 @@ interface GeneralPanelProps {
 
 export function GeneralPanel(props: GeneralPanelProps) {
   const {
+    section,
     browserUrlDraft,
     setBrowserUrlDraft,
     memoryDefaultEnabled,
     setMemoryDefaultEnabled,
-    hideTodo,
-    setHideTodo,
-    groupNavIntoStore,
-    setGroupNavIntoStore,
     taskNotifyEnabled,
     setTaskNotifyEnabled,
     requestingSystemNotify,
@@ -64,6 +59,7 @@ export function GeneralPanel(props: GeneralPanelProps) {
   return (
     <>
       <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        {section !== "notifications" ? <>
         <div className="space-y-2">
           <label
             htmlFor="browser-url-input"
@@ -99,38 +95,8 @@ export function GeneralPanel(props: GeneralPanelProps) {
           />
         </label>
 
-        <label className="flex items-start justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2">
-          <span>
-            <span className="block text-sm text-foreground">关闭 todo 功能</span>
-            <span className="mt-0.5 block text-xs leading-5 text-muted-foreground">
-              关闭后将同时隐藏任务进度，并让智能体不再使用待办工具。
-            </span>
-          </span>
-          <input
-            type="checkbox"
-            checked={hideTodo}
-            onChange={(event) => setHideTodo(event.target.checked)}
-            disabled={configLoading || isSavingConfig}
-            className="mt-0.5 h-4 w-4 shrink-0 rounded border-border"
-          />
-        </label>
-        <label className="flex items-start justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2">
-          <span>
-            <span className="block text-sm text-foreground">
-              用「商店」收纳技能、知识库和应用市场
-            </span>
-            <span className="mt-0.5 block text-xs leading-5 text-muted-foreground">
-              开启后，左侧导航里这三项会合成一个「商店」，鼠标移上去展开选择。
-            </span>
-          </span>
-          <input
-            type="checkbox"
-            checked={groupNavIntoStore}
-            onChange={(event) => setGroupNavIntoStore(event.target.checked)}
-            disabled={configLoading || isSavingConfig}
-            className="mt-0.5 h-4 w-4 shrink-0 rounded border-border"
-          />
-        </label>
+        </> : null}
+        {section !== "preferences" ? (
         <TaskNotifySettings
           taskNotifyEnabled={taskNotifyEnabled}
           setTaskNotifyEnabled={setTaskNotifyEnabled}
@@ -139,6 +105,8 @@ export function GeneralPanel(props: GeneralPanelProps) {
           onSystemNotifyChange={onSystemNotifyChange}
           disabled={configLoading || isSavingConfig}
         />
+        ) : null}
+        {section !== "notifications" ? (
         <AdvancedDisplaySettings
           showComposerStats={showComposerStatsDraft}
           setShowComposerStats={setShowComposerStatsDraft}
@@ -146,6 +114,7 @@ export function GeneralPanel(props: GeneralPanelProps) {
           setShowBuiltinSkills={setShowBuiltinSkillsDraft}
           disabled={configLoading || isSavingConfig}
         />
+        ) : null}
       </div>
 
       <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-5 py-3">
@@ -291,4 +260,14 @@ function TaskNotifySettings({
       </label>
     </div>
   )
+}
+
+export function AdvancedPreferences({hideTodo,setHideTodo,onSave,onCancel}: {hideTodo:boolean;setHideTodo:(value:boolean)=>void;onSave:()=>void;onCancel:()=>void}) {
+ const developerView=useRenderModeStore(state=>state.developerView)
+ const setDeveloperView=useRenderModeStore(state=>state.setDeveloperView)
+ return <section aria-label="高级偏好" className="space-y-3 border-b py-4">
+  <label className="flex items-center justify-between gap-3 text-sm"><span>开发者视图</span><input type="checkbox" checked={developerView} onChange={e=>setDeveloperView(e.target.checked)}/></label>
+  <label className="flex items-center justify-between gap-3 text-sm"><span>不让助手使用待办工具<span className="block text-xs text-muted-foreground">开启后也会隐藏任务进度，影响助手的工作方式。</span></span><input type="checkbox" checked={hideTodo} onChange={e=>setHideTodo(e.target.checked)}/></label>
+  <div className="flex justify-end gap-3"><Button onClick={onCancel}>取消</Button><Button onClick={onSave}>保存</Button></div>
+ </section>
 }

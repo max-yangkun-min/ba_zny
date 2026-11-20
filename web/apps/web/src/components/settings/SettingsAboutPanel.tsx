@@ -1,3 +1,5 @@
+import { VersionBadge } from "../layout/VersionBadge"
+import { SiteVisitsBadge } from "../layout/SiteVisitsBadge"
 import { apiFetch, useAuthStore } from "@/agent"
 import { queryKeys } from "@/lib/query-keys"
 import { copyToClipboard } from "@/lib/utils"
@@ -94,6 +96,7 @@ export function AdvancedPanel() {
 
   return (
     <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+      <div className="flex flex-wrap items-center gap-3"><VersionBadge inSettings /><SiteVisitsBadge inSettings /></div>
       <div className="space-y-2">
         <div className="text-[11px] font-medium tracking-wide text-muted-foreground">
           工具

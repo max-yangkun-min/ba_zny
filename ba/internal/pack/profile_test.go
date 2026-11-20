@@ -85,7 +85,15 @@ func TestStore(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
-			s := &Store{DB: db, Postgres: driver == "pgx", Original: original(t), cache: map[string]cached{}}
+			s, e := New(db, driver == "pgx", "../../..")
+			if e != nil {
+				t.Fatal(e)
+			}
+			// This store-contract test uses an unchanged baseline; concrete clean/full
+			// layouts are covered by TestCleanAndFullLayouts.
+			cleanStyle := s.Styles["clean"]
+			cleanStyle.Manifest.Layout = nil
+			s.Styles["clean"] = cleanStyle
 			ctx := context.Background()
 			before, e := s.Profile(ctx, "alice")
 			if e != nil {
@@ -168,7 +176,7 @@ func TestStore(t *testing.T) {
 
 			// The account's final layer wins even over alphabetically later
 			// packages and can address their newly registered components.
-			_, e = s.Save(ctx, "alice", "user", []byte(`{"name":"z-clean","version":"1","title":"Other layout","components":[{"id":"z-clean.page","title":"Board","kind":"iframe","entry":"ui.html","regions":["nav"]}],"layout":[{"op":"hide","target":"right.browser"},{"op":"add","component":"z-clean.page","region":"nav","after":"nav.connectors"}]}`), map[string]string{"ui.html": "board"})
+			_, e = s.Save(ctx, "alice", "fixture", []byte(`{"name":"z-clean","version":"1","title":"Other layout","components":[{"id":"z-clean.page","title":"Board","kind":"iframe","entry":"ui.html","regions":["nav"]}],"layout":[{"op":"add","component":"z-clean.page","region":"nav","after":"nav.connectors"}]}`), map[string]string{"ui.html": "board"})
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -180,7 +188,7 @@ func TestStore(t *testing.T) {
 			if e != nil || final.Version != readBack.Version {
 				t.Fatal("write/read composition differs", e)
 			}
-			if final.Packs[len(final.Packs)-1].Name != "my-layout" {
+			if final.Packs[len(final.Packs)-1].Name != "my-layout.clean" {
 				t.Fatal("my-layout is not last", final.Packs)
 			}
 			for _, id := range []string{"nav.home", "nav.chats"} {
@@ -208,13 +216,13 @@ func TestStore(t *testing.T) {
 			for _, c := range configured.Regions["nav"] {
 				ids = append(ids, c.ID)
 			}
-			if !slices.Equal(ids, []string{"nav.group-chat", "nav.store", "nav.apps", "admin-link.portal", "nav.connectors", "nav.skills", "nav.knowledge", "nav.factory"}) {
+			if !slices.Equal(ids, []string{"nav.group-chat", "nav.apps", "admin-link.portal", "nav.connectors", "nav.skills", "nav.knowledge", "nav.factory"}) {
 				t.Fatal("administrator order lost", ids)
 			}
-			moved, e := s.ApplyLayout(ctx, "carol", []Operation{{Op: "move", Target: "nav.store", Region: "nav", After: "nav.factory"}})
-			if e != nil || moved.Regions["nav"][len(moved.Regions["nav"])-1].ID != "nav.store" {
-				t.Fatal("store slot did not move", e, moved)
+			if _, e = s.ApplyLayout(ctx, "carol", []Operation{{Op: "move", Target: "nav.store", Region: "nav", After: "nav.factory"}}); e == nil {
+				t.Fatal("personal move accepted")
 			}
+
 			restored, e = s.Reset(ctx, "carol")
 			if e != nil || restored.Version != configured.Version {
 				t.Fatal("reset lost administrator base", e)

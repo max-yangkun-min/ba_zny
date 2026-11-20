@@ -1,9 +1,11 @@
 import { ChatInput as RichChatInput, type ChatInputProps } from "@blade-hq/agent-react/rich-input"
+import { useComposerPlacement } from "../hooks/use-composer-placement"
 import { useSessionStore } from "../stores/session-store"
 
 export function ChatInput(props: ChatInputProps) {
+  const placement = useComposerPlacement()
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  return <RichChatInput {...props} sessionId={props.sessionId ?? activeSessionId ?? undefined} />
+  return <RichChatInput {...props} controlPlacement={props.controlPlacement ?? placement} sessionId={props.sessionId ?? activeSessionId ?? undefined} />
 }
 
 export type {

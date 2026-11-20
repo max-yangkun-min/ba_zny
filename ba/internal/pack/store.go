@@ -26,6 +26,7 @@ type Store struct {
 	DB       *sql.DB
 	Postgres bool
 	Original Manifest
+	Styles   map[string]Package
 	mu       sync.Mutex
 	cache    map[string]cached
 }
@@ -39,7 +40,34 @@ func New(db *sql.DB, postgres bool, root string) (*Store, error) {
 	if e != nil {
 		return nil, e
 	}
-	return &Store{DB: db, Postgres: postgres, Original: m, cache: map[string]cached{}}, nil
+	s := &Store{DB: db, Postgres: postgres, Original: m, Styles: map[string]Package{}, cache: map[string]cached{}}
+	entries, e := os.ReadDir(filepath.Join(root, "builtin/packs/styles"))
+	if e != nil {
+		return nil, e
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		raw, files, err := ImportDirectory(filepath.Join(root, "builtin/packs/styles", entry.Name()))
+		if err != nil {
+			return nil, err
+		}
+		manifest, err := Parse(raw, files, true)
+		if err != nil {
+			return nil, err
+		}
+		if manifest.Kind != "style" || manifest.Name != entry.Name() || len(manifest.Regions) != 0 {
+			return nil, fmt.Errorf("内置风格目录与清单不一致: %s", entry.Name())
+		}
+		s.Styles[manifest.Name] = Package{Manifest: manifest, Files: files, Source: "builtin", Enabled: true}
+	}
+	for _, name := range []string{"clean", "full"} {
+		if _, ok := s.Styles[name]; !ok {
+			return nil, fmt.Errorf("缺少内置风格: %s", name)
+		}
+	}
+	return s, nil
 }
 func (s *Store) bind(n int) string {
 	if s.Postgres {
@@ -78,18 +106,26 @@ func (s *Store) list(ctx context.Context, q queryer, user string) ([]Package, er
 // Read installs on every request to invalidate across gateway replicas. Cached
 // composition is keyed by their immutable digests, not process-local mutations.
 func (s *Store) Profile(ctx context.Context, user string) (Profile, error) {
-	ps, e := s.List(ctx, user)
+	return s.profile(ctx, s.DB, user)
+}
+func (s *Store) profile(ctx context.Context, q queryer, user string) (Profile, error) {
+	ps, e := s.composition(ctx, q, user)
 	if e != nil {
 		return Profile{}, e
 	}
-	base, e := s.base(ctx, s.DB)
+	base, e := s.base(ctx, q)
 	if e != nil {
 		return Profile{}, e
+	}
+	warnings := make([][]string, len(ps))
+	for i, p := range ps {
+		warnings[i] = p.Manifest.Warnings
 	}
 	keyRaw, _ := json.Marshal(struct {
 		Base     Manifest
 		Packages []Package
-	}{base, ps})
+		Warnings [][]string
+	}{base, ps, warnings})
 	sum := sha256.Sum256(keyRaw)
 	key := hex.EncodeToString(sum[:])
 	s.mu.Lock()
@@ -122,7 +158,22 @@ func (s *Store) Save(ctx context.Context, user, source string, raw []byte, files
 	sum := sha256.Sum256(append(append(mb, '\n'), fb...))
 	digest := hex.EncodeToString(sum[:])
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	e = s.write(ctx, user, func(q queryer) error { return s.save(ctx, q, user, source, m, mb, fb, digest, now) })
+	e = s.write(ctx, user, func(q queryer) error {
+		if source == "user" && len(m.Layout) > 0 {
+			packages, err := s.composition(ctx, q, user)
+			if err != nil {
+				return err
+			}
+			base, err := s.base(ctx, q)
+			if err != nil {
+				return err
+			}
+			if err = validatePersonal(base, packages, m.Layout); err != nil {
+				return err
+			}
+		}
+		return s.save(ctx, q, user, source, m, mb, fb, digest, now)
+	})
 	if e != nil {
 		return Profile{}, e
 	}
@@ -174,22 +225,17 @@ func (s *Store) Enable(ctx context.Context, user, name string, enabled bool) (Pr
 	}
 	return s.Profile(ctx, user)
 }
+
+// Reset is the escape route back to a clean account interface.
 func (s *Store) Reset(ctx context.Context, user string) (Profile, error) {
-	e := s.write(ctx, user, func(q queryer) error {
-		_, e := q.ExecContext(ctx, `UPDATE pack_install SET enabled=`+s.bind(1)+`,updated_at=`+s.bind(2)+` WHERE user_id=`+s.bind(3)+` AND source IN ('fixture','user') AND enabled=`+s.bind(4), false, time.Now().UTC().Format(time.RFC3339Nano), user, true)
-		return e
-	})
-	if e != nil {
-		return Profile{}, e
-	}
-	return s.Profile(ctx, user)
+	return s.selectStyle(ctx, user, "clean", true)
 }
 
 func (s *Store) File(ctx context.Context, user, name, p string) (string, error) {
 	if !FilePath(p) {
 		return "", ErrNotFound
 	}
-	ps, e := s.List(ctx, user)
+	ps, e := s.composition(ctx, s.DB, user)
 	if e != nil {
 		return "", e
 	}

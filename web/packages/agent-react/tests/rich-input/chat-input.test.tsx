@@ -661,3 +661,51 @@ describe("极简胶囊输入栏与加号菜单瘦身", () => {
     }
   })
 })
+
+it("the rich composer places model controls in more and retains its message field", async () => {
+ render(<ChatInput onSend={() => true} onStop={() => {}} isStreaming={false} controlPlacement={{direct:["upload","reference","voice"],more:["model","mode","workspace"]}} />)
+ expect(container.querySelector('[aria-label="上传"]')).not.toBeNull()
+ expect(container.querySelector('[data-composer-control="model"]')).toBeNull()
+ expect(container.querySelector('[data-testid="chat-message-input"]')).not.toBeNull()
+ await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多"]')!.click())
+ expect(document.body.querySelector('[data-composer-control="model"]')).not.toBeNull()
+})
+
+it.each([
+  { direct: ["upload", "reference", "voice"] as const, more: ["model", "mode", "workspace"] as const },
+  { direct: ["upload"] as const, more: [] as const },
+])("custom placement preserves background tasks and session status in more ($direct)", async ({ direct, more }) => {
+  const onCommand = vi.fn()
+  const fake = registerFakeSession("s-composer-extras")
+  try {
+    render(
+      <ChatInput
+        sessionId="s-composer-extras"
+        onSend={() => true}
+        onStop={() => {}}
+        isStreaming={false}
+        canCreateBoardTask
+        onCommand={onCommand}
+        controlPlacement={{ direct: [...direct], more: [...more] }}
+        SkillStatusBarComponent={() => <button type="button">会话技能与状态</button>}
+        composerHint="当前会话提示"
+      />,
+    )
+    expect(document.body.textContent).not.toContain("会话技能与状态")
+    const moreButton = container.querySelector<HTMLButtonElement>('[aria-label="更多"]')
+    expect(moreButton).not.toBeNull()
+    await act(async () => moreButton?.click())
+    expect(document.body.textContent).toContain("会话技能与状态")
+    expect(document.body.textContent).toContain("当前会话提示")
+    const createTask = Array.from(document.body.querySelectorAll("button")).find(
+      (button) => button.textContent === "创建后台任务",
+    )
+    expect(createTask).toBeDefined()
+    await act(async () => createTask?.click())
+    expect(onCommand).toHaveBeenCalledExactlyOnceWith("create_board_task")
+    expect(moreButton?.getAttribute("aria-expanded")).toBe("false")
+    expect(document.body.textContent).not.toContain("会话技能与状态")
+  } finally {
+    fake.dispose()
+  }
+})

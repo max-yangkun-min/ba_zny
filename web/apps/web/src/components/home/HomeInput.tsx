@@ -1,3 +1,5 @@
+import { ComposerControls, ComposerControlMenu, hasCustomComposerPlacement } from "@blade-hq/agent-react/rich-input"
+import { useComposerPlacement } from "@/agent/hooks/use-composer-placement"
 import { PluginMention, isPluginSuggestionItem, getPluginSuggestionItems, collectMessageMentions } from "@blade-hq/agent-react/rich-input"
 import type { TopicAssetRef } from "@blade-hq/agent-client"
 import { TopicAssetMention, isTopicAssetSuggestionItem, getTopicAssetSuggestionItems, collectTopicAssetMentions, retainTopicAssetMentions } from "@blade-hq/agent-react/rich-input"
@@ -199,6 +201,8 @@ export function HomeInput({
   insertion,
   onInsertionConsumed,
 }: HomeInputProps) {
+  const controlPlacement = useComposerPlacement()
+  const customPlacement = hasCustomComposerPlacement(controlPlacement)
   const [uncontrolledValue, setUncontrolledValue] = useState("")
   const [attachments, setAttachments] = useState<HomeAttachment[]>([])
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
@@ -901,6 +905,134 @@ export function HomeInput({
   const selectedTopicName = selectedTopicId
     ? visibleTopics.find((topic) => topic.id === selectedTopicId)?.name
     : undefined
+  const uploadControls = (<><button
+                      type="button"
+                      onClick={() => {
+                        setActionMenuOpen(false)
+                        fileInputRef.current?.click()
+                      }}
+                      disabled={isSubmitting}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Paperclip size={16} aria-hidden="true" className="text-muted-foreground" />
+                      上传文件
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionMenuOpen(false)
+                        folderInputRef.current?.click()
+                      }}
+                      disabled={isSubmitting}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <FolderUp size={16} aria-hidden="true" className="text-muted-foreground" />
+                      上传文件夹
+                    </button></>)
+  const modeControls = (<><PlanningToggle
+                            enabled={isPlanningMode}
+                            onChange={(next) => setIsPlanningMode(next)}
+                            disabled={isSubmitting}
+                          />
+                          {thinkingAvailable && reasoningLevels.length > 0 ? (
+                            <ReasoningModeSelect
+                              level={selectedReasoningLevel}
+                              levels={reasoningLevels}
+                              disabled={isSubmitting}
+                              disabledReason="发送完成后可调整"
+                              onChange={setReasoningLevelPreference}
+                            />
+                          ) : null}</>)
+  const modelControl = (<><div className="flex items-center gap-2 px-3 py-2">
+                            <Sparkles size={14} className="shrink-0" aria-hidden="true" />
+                            <span className="shrink-0">模型</span>
+                            <ModelSelector
+                              value={selectedModel}
+                              onValueChange={(model) => {
+                                setPreferredModel(model)
+                              }}
+                              disabled={isSubmitting}
+                              compact
+                              placement="top"
+                            />
+                          </div></>)
+  const voiceControl = (asrEnabled && !isSubmitting ? (
+                <button
+                  type="button"
+                  onClick={voice.toggle}
+                  disabled={isSubmitting}
+                  aria-label={isRecording ? "停止语音输入" : "开始语音输入"}
+                  title={isRecording ? "停止语音输入" : "语音输入"}
+                  className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    isRecording
+                      ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                  }`}
+                >
+                  {isRecording ? (
+                    <VoiceWaveform level={voiceLevel} size={17} />
+                  ) : (
+                    <Mic size={17} aria-hidden="true" />
+                  )}
+                </button>
+              ) : null)
+  const workspaceControl = (showWorkspaceTray ? (
+          <div className="flex min-h-7 flex-wrap items-center gap-2 px-2.5 pt-1 pb-0.5 text-xs text-muted-foreground">
+            <Select
+              value={selectedTopicId || "none"}
+              disabled={isSubmitting || topics.isLoading}
+              onValueChange={(value) => {
+                if (value === "__create_workspace__") {
+                  setCreateWorkspaceOpen(true)
+                  return
+                }
+                setSelectedTopicId(value === "none" ? "" : value)
+              }}
+            >
+              <SelectTrigger
+                id="home-topic-select"
+                aria-label="选择工作空间"
+                size="sm"
+                className={`h-6 max-w-64 gap-1.5 rounded-full border-0 bg-transparent px-2 text-xs shadow-none hover:bg-foreground/[0.06] dark:bg-transparent dark:hover:bg-foreground/[0.08] [&>svg:last-child]:size-3.5 [&>svg:last-child]:opacity-70 ${
+                  selectedTopicId
+                    ? "font-medium text-foreground/90"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Folder className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />
+                <SelectValue>
+                  {selectedTopicId ? (selectedTopicName ?? "工作空间") : "工作空间"}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent position="popper" align="start">
+                <SelectItem value="none">不选择工作空间</SelectItem>
+                {visibleTopics.map((topic) => (
+                  <SelectItem key={topic.id} value={topic.id}>
+                    {topic.name}
+                  </SelectItem>
+                ))}
+                <SelectSeparator />
+                <SelectItem
+                  value="__create_workspace__"
+                  className="font-medium text-primary focus:text-primary"
+                >
+                  <Plus className="size-3.5 text-primary" aria-hidden="true" />
+                  创建工作空间
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            {topics.isError ? (
+              <button
+                type="button"
+                className="underline transition-colors hover:text-foreground"
+                onClick={() => void topics.refetch()}
+              >
+                工作空间加载失败，重试
+              </button>
+            ) : null}
+          </div>
+        ) : null)
+
   const activePrompt = guidingPrompts[promptIndex % guidingPrompts.length]
   const leavingPrompt =
     leavingPromptIndex !== null ? guidingPrompts[leavingPromptIndex % guidingPrompts.length] : null
@@ -1073,6 +1205,69 @@ export function HomeInput({
                 // biome-ignore lint/suspicious/noExplicitAny: webkitdirectory is a non-standard HTML attribute
                 {...({ webkitdirectory: "" } as any)}
               />
+              <ComposerControls placement={controlPlacement} controls={{
+                upload: <ComposerControlMenu label="上传" icon={<Paperclip size={16} />}>                    {uploadControls}
+</ComposerControlMenu>,
+                reference: <ComposerControlMenu label="引用与技能" icon={<Sparkles size={16} />}>                    <ConnectButton
+                      variant="submenu"
+                      sessionId={null}
+                      open={actionSubmenu === "connectors"}
+                      onOpenChange={(open) => {
+                        setSubmenuOpen("connectors", open)
+                      }}
+                      pendingPlugins={pendingPlugins}
+                      onPendingPluginsChange={(next) => void selectPlugins(next)}
+                      pendingPluginsDisabledReason={
+                        isAppDevMode
+                          ? "软件工厂会先启动项目，本次用不了待选插件"
+                          : checkingPlugin || configuringPlugin
+                            ? "正在检查插件配置"
+                            : null
+                      }
+                      excludedComputers={excludedComputers}
+                      onExcludedComputersChange={setExcludedComputers}
+                    />
+                    {!lite ? (
+                      <SkillActionMenu
+                        open={actionSubmenu === "skills"}
+                        onOpenChange={(open) => setSubmenuOpen("skills", open)}
+                        renderMode={resolveSkillVisibilityMode(useRenderModeStore.getState())}
+                        disabled={isSubmitting}
+                        onManage={() => {
+                          setActionMenuOpen(false)
+                          navigate("/skills")
+                        }}
+                        onSelect={(item) => {
+                          if (item.type !== "skill") return
+                          setActionMenuOpen(false)
+                          editorRef.current
+                            ?.chain()
+                            .insertContent([
+                              {
+                                type: "skillMention",
+                                attrs: {
+                                  skillId: item.skillId,
+                                  displayName: skillDisplayName(item),
+                                  description: item.description,
+                                  local: item.local !== false,
+                                  installed: item.installed !== false,
+                                },
+                              },
+                              { type: "text", text: " " },
+                            ])
+                            .run()
+                        }}
+                      />
+                    ) : null}
+
+                  <button type="button" onClick={() => editorRef.current?.chain().focus().insertContent("@").run()} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-accent">引用文件</button>
+                </ComposerControlMenu>,
+                mode: !lite ? <ComposerControlMenu label="模式" icon={<Settings2 size={16} />}>                          {modeControls}
+</ComposerControlMenu> : null,
+                model: modelControl,
+                workspace: workspaceControl,
+                voice: (voiceControl),
+              }}>
               <PopoverPrimitive.Root
                 open={actionMenuOpen}
                 onOpenChange={(open) => {
@@ -1101,30 +1296,7 @@ export function HomeInput({
                     }}
                     className="z-30 w-[min(240px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-visible rounded-2xl border border-border bg-popover p-1.5 text-sm text-popover-foreground shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActionMenuOpen(false)
-                        fileInputRef.current?.click()
-                      }}
-                      disabled={isSubmitting}
-                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <Paperclip size={16} aria-hidden="true" className="text-muted-foreground" />
-                      上传文件
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActionMenuOpen(false)
-                        folderInputRef.current?.click()
-                      }}
-                      disabled={isSubmitting}
-                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <FolderUp size={16} aria-hidden="true" className="text-muted-foreground" />
-                      上传文件夹
-                    </button>
+                    {uploadControls}
                     <ConnectButton
                       variant="submenu"
                       sessionId={null}
@@ -1185,33 +1357,8 @@ export function HomeInput({
                         disabled={isSubmitting}
                       >
                         <div className="flex flex-col gap-0.5 py-0.5 text-xs">
-                          <PlanningToggle
-                            enabled={isPlanningMode}
-                            onChange={(next) => setIsPlanningMode(next)}
-                            disabled={isSubmitting}
-                          />
-                          {thinkingAvailable && reasoningLevels.length > 0 ? (
-                            <ReasoningModeSelect
-                              level={selectedReasoningLevel}
-                              levels={reasoningLevels}
-                              disabled={isSubmitting}
-                              disabledReason="发送完成后可调整"
-                              onChange={setReasoningLevelPreference}
-                            />
-                          ) : null}
-                          <div className="flex items-center gap-2 px-3 py-2">
-                            <Sparkles size={14} className="shrink-0" aria-hidden="true" />
-                            <span className="shrink-0">模型</span>
-                            <ModelSelector
-                              value={selectedModel}
-                              onValueChange={(model) => {
-                                setPreferredModel(model)
-                              }}
-                              disabled={isSubmitting}
-                              compact
-                              placement="top"
-                            />
-                          </div>
+                          {modeControls}
+                          {modelControl}
                         </div>
                       </InputActionSubmenu>
                     ) : null}
@@ -1224,29 +1371,11 @@ export function HomeInput({
                   </PopoverPrimitive.Content>
                 </PopoverPrimitive.Portal>
               </PopoverPrimitive.Root>
+              </ComposerControls>
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
-              {asrEnabled && !isSubmitting ? (
-                <button
-                  type="button"
-                  onClick={voice.toggle}
-                  disabled={isSubmitting}
-                  aria-label={isRecording ? "停止语音输入" : "开始语音输入"}
-                  title={isRecording ? "停止语音输入" : "语音输入"}
-                  className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                    isRecording
-                      ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
-                      : "text-muted-foreground hover:bg-accent hover:text-foreground"
-                  }`}
-                >
-                  {isRecording ? (
-                    <VoiceWaveform level={voiceLevel} size={17} />
-                  ) : (
-                    <Mic size={17} aria-hidden="true" />
-                  )}
-                </button>
-              ) : null}
+              {!customPlacement ? (voiceControl) : null}
               <button
                 type="button"
                 onClick={() => void handleSend()}
@@ -1279,62 +1408,7 @@ export function HomeInput({
           </div>
         </div>
 
-        {showWorkspaceTray ? (
-          <div className="flex min-h-7 flex-wrap items-center gap-2 px-2.5 pt-1 pb-0.5 text-xs text-muted-foreground">
-            <Select
-              value={selectedTopicId || "none"}
-              disabled={isSubmitting || topics.isLoading}
-              onValueChange={(value) => {
-                if (value === "__create_workspace__") {
-                  setCreateWorkspaceOpen(true)
-                  return
-                }
-                setSelectedTopicId(value === "none" ? "" : value)
-              }}
-            >
-              <SelectTrigger
-                id="home-topic-select"
-                aria-label="选择工作空间"
-                size="sm"
-                className={`h-6 max-w-64 gap-1.5 rounded-full border-0 bg-transparent px-2 text-xs shadow-none hover:bg-foreground/[0.06] dark:bg-transparent dark:hover:bg-foreground/[0.08] [&>svg:last-child]:size-3.5 [&>svg:last-child]:opacity-70 ${
-                  selectedTopicId
-                    ? "font-medium text-foreground/90"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <Folder className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />
-                <SelectValue>
-                  {selectedTopicId ? (selectedTopicName ?? "工作空间") : "工作空间"}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent position="popper" align="start">
-                <SelectItem value="none">不选择工作空间</SelectItem>
-                {visibleTopics.map((topic) => (
-                  <SelectItem key={topic.id} value={topic.id}>
-                    {topic.name}
-                  </SelectItem>
-                ))}
-                <SelectSeparator />
-                <SelectItem
-                  value="__create_workspace__"
-                  className="font-medium text-primary focus:text-primary"
-                >
-                  <Plus className="size-3.5 text-primary" aria-hidden="true" />
-                  创建工作空间
-                </SelectItem>
-              </SelectContent>
-            </Select>
-            {topics.isError ? (
-              <button
-                type="button"
-                className="underline transition-colors hover:text-foreground"
-                onClick={() => void topics.refetch()}
-              >
-                工作空间加载失败，重试
-              </button>
-            ) : null}
-          </div>
-        ) : null}
+        {!customPlacement ? workspaceControl : null}
       </div>
       {configuringPlugin ? (
         <SessionPluginConfigDialog

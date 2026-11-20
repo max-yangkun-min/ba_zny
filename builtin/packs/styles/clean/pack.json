@@ -1,0 +1,81 @@
+{
+  "name": "clean",
+  "kind": "style",
+  "version": "1",
+  "title": "清爽版",
+  "summary": "专心对话，把设置和次要选项收起来。",
+  "preview": "preview.svg",
+  "appearance": {
+    "theme": "default",
+    "detail": "normal"
+  },
+  "layout": [
+    {
+      "op": "hide",
+      "target": "nav.apps"
+    },
+    {
+      "op": "hide",
+      "target": "nav.factory"
+    },
+    {
+      "op": "hide",
+      "target": "nav.group-chat"
+    },
+    {
+      "op": "hide",
+      "target": "nav.store"
+    },
+    {
+      "op": "hide",
+      "target": "sidebar.version"
+    },
+    {
+      "op": "hide",
+      "target": "sidebar.visits"
+    },
+    {
+      "op": "hide",
+      "target": "right.outline"
+    },
+    {
+      "op": "hide",
+      "target": "right.phone"
+    },
+    {
+      "op": "move",
+      "target": "settings.runtime",
+      "region": "settings.advanced"
+    },
+    {
+      "op": "move",
+      "target": "settings.env",
+      "region": "settings.advanced"
+    },
+    {
+      "op": "move",
+      "target": "settings.api-keys",
+      "region": "settings.advanced"
+    },
+    {
+      "op": "move",
+      "target": "settings.about",
+      "region": "settings.advanced"
+    },
+    {
+      "op": "move",
+      "target": "composer.model",
+      "region": "composer.more"
+    },
+    {
+      "op": "move",
+      "target": "composer.mode",
+      "region": "composer.more"
+    },
+    {
+      "op": "move",
+      "target": "composer.workspace",
+      "region": "composer.more"
+    }
+  ]
+}

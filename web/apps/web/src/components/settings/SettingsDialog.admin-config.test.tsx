@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { seedOriginalProfile } from "@/agent/test/pack-profile-fixture"
+
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
@@ -36,6 +38,8 @@ const mocks = vi.hoisted(() => ({
   }),
   isAdmin: true,
 }))
+
+vi.mock("@/agent/api/client", () => ({ getClient: () => ({ profile: { get: async () => (await import("@/agent/test/pack-profile-fixture")).originalProfile() } }) }))
 
 vi.mock("@/stores/config-store", () => ({
   useConfigStore: (selector: (state: Record<string, unknown>) => unknown) =>
@@ -157,15 +161,18 @@ function findTab(label: string) {
 }
 
 // Radix 页签在 mousedown 时切换（真实点击会先触发它），element.click() 不会。
-function clickTab(label: string) {
+async function clickTab(label: string) {
   const tab = findTab(label)
   if (!tab) throw new Error(`tab not found: ${label}`)
-  act(() => {
+  await act(async () => {
     tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))
   })
+  await vi.waitFor(() => expect(findTab(label)?.getAttribute("aria-selected")).toBe("true"))
 }
 
+
 beforeEach(() => {
+  seedOriginalProfile()
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   vi.clearAllMocks()
   mocks.isAdmin = true
@@ -189,11 +196,16 @@ afterEach(() => {
 })
 
 describe("普通设置的配置归属", () => {
-  it("按普通用户能理解的归属展示设置目录", () => {
-    for (const label of ["偏好", "我的资料", "设备与连接", "环境变量", "API 密钥", "关于"]) {
+  it("按普通用户能理解的归属展示设置目录", async () => {
+    for (const label of ["通知", "我的资料", "设备与连接", "我的模型", "关于", "高级"]) {
       expect(findTab(label)).toBeDefined()
     }
+    // Developer settings stay out of the main list, under 高级.
+    expect(findTab("环境变量")).toBeUndefined()
+    expect(findTab("API 密钥")).toBeUndefined()
 
+    await clickTab("关于")
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("正在加载..."))
     expect(document.body.textContent).toContain("浏览器固定网址")
     expect(document.body.textContent).toContain("在输入框下方显示用量统计")
     expect(document.body.textContent).toContain("显示系统内置技能")
@@ -204,13 +216,21 @@ describe("普通设置的配置归属", () => {
     expect(document.body.textContent).not.toContain("重置云电脑")
   })
 
-  it("管理员打开普通设置时也只看到个人环境变量和个人电脑配置", () => {
-    clickTab("环境变量")
-    expect(document.body.textContent).toContain("个人环境变量")
+  it("管理员打开普通设置时也只看到个人环境变量和个人电脑配置", async () => {
+    // 环境变量 lives under 高级; open it the same way the deep link does.
+    act(() => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <SettingsDialog open tab="env-buckets" onOpenChange={vi.fn()} />
+        </QueryClientProvider>,
+      )
+    })
+    await vi.waitFor(() => expect(document.body.textContent).toContain("个人环境变量"))
     expect(document.body.textContent).toContain("平台默认值（只读）")
     expect(document.body.textContent).not.toContain("可编辑平台环境变量")
 
-    clickTab("设备与连接")
+    await clickTab("设备与连接")
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("正在加载..."))
     expect(document.body.textContent).toContain("个人电脑配置")
     expect(document.body.textContent).toContain("请到 Blade OS 的沙盒管理操作")
     expect(document.body.textContent).toContain("会话控制台")
@@ -220,8 +240,9 @@ describe("普通设置的配置归属", () => {
     expect(document.body.textContent).not.toContain("会话并发限制")
   })
 
-  it("关于页只保留个人工具和运行环境信息", () => {
-    clickTab("关于")
+  it("关于页只保留个人工具和运行环境信息", async () => {
+    await clickTab("关于")
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("正在加载..."))
 
     expect(document.body.querySelector<HTMLAnchorElement>('a[href="/admin"]')).toBeNull()
     expect(document.body.textContent).toContain("LLM 观测面板")
@@ -234,7 +255,7 @@ describe("普通设置的配置归属", () => {
     expect(document.body.textContent).not.toContain("Sentry")
   })
 
-  it("不向普通用户展示管理员页面跳转", () => {
+  it("不向普通用户展示管理员页面跳转", async () => {
     mocks.isAdmin = false
     act(() => {
       root.render(
@@ -243,7 +264,8 @@ describe("普通设置的配置归属", () => {
         </QueryClientProvider>,
       )
     })
-    clickTab("关于")
+    await clickTab("关于")
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("正在加载..."))
 
     expect(document.body.querySelector('a[href="/admin"]')).toBeNull()
     expect(document.body.textContent).not.toContain("仅管理员可见")

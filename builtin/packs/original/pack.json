@@ -5,7 +5,6 @@
   "regions": {
     "nav": [
       "nav.connectors",
-      "nav.store",
       "nav.skills",
       "nav.knowledge",
       "nav.apps",
@@ -36,6 +35,32 @@
       "fixed.chat",
       "nav.home",
       "nav.chats"
+    ],
+    "settings": [
+      "settings.style",
+      "settings.profile",
+      "settings.notify",
+      "settings.runtime",
+      "settings.models",
+      "settings.about"
+    ],
+    "settings.advanced": [
+      "settings.env",
+      "settings.api-keys"
+    ],
+    "composer": [
+      "composer.upload",
+      "composer.reference",
+      "composer.voice",
+      "composer.model",
+      "composer.mode",
+      "composer.workspace",
+      "composer.send"
+    ],
+    "composer.more": [],
+    "sidebar.badges": [
+      "sidebar.version",
+      "sidebar.visits"
     ]
   },
   "components": [
@@ -222,7 +247,7 @@
     },
     {
       "id": "fixed.reset",
-      "title": "恢复原版",
+      "title": "回到清爽版",
       "reserved": true,
       "regions": [
         "fixed"
@@ -240,6 +265,142 @@
       "title": "脉络",
       "regions": [
         "right"
+      ]
+    },
+    {
+      "id": "settings.style",
+      "title": "风格",
+      "regions": [
+        "settings",
+        "settings.advanced"
+      ],
+      "reserved": true
+    },
+    {
+      "id": "settings.profile",
+      "title": "我的资料",
+      "regions": [
+        "settings",
+        "settings.advanced"
+      ]
+    },
+    {
+      "id": "settings.notify",
+      "title": "通知",
+      "regions": [
+        "settings",
+        "settings.advanced"
+      ]
+    },
+    {
+      "id": "settings.runtime",
+      "title": "设备与连接",
+      "regions": [
+        "settings",
+        "settings.advanced"
+      ]
+    },
+    {
+      "id": "settings.env",
+      "title": "环境变量",
+      "regions": [
+        "settings",
+        "settings.advanced"
+      ]
+    },
+    {
+      "id": "settings.models",
+      "title": "我的模型",
+      "regions": [
+        "settings",
+        "settings.advanced"
+      ]
+    },
+    {
+      "id": "settings.api-keys",
+      "title": "API 密钥",
+      "regions": [
+        "settings",
+        "settings.advanced"
+      ]
+    },
+    {
+      "id": "settings.about",
+      "title": "关于",
+      "regions": [
+        "settings",
+        "settings.advanced"
+      ]
+    },
+    {
+      "id": "composer.upload",
+      "title": "上传",
+      "regions": [
+        "composer",
+        "composer.more"
+      ]
+    },
+    {
+      "id": "composer.reference",
+      "title": "引用与技能",
+      "regions": [
+        "composer",
+        "composer.more"
+      ]
+    },
+    {
+      "id": "composer.voice",
+      "title": "语音",
+      "regions": [
+        "composer",
+        "composer.more"
+      ]
+    },
+    {
+      "id": "composer.model",
+      "title": "模型",
+      "regions": [
+        "composer",
+        "composer.more"
+      ]
+    },
+    {
+      "id": "composer.mode",
+      "title": "模式",
+      "regions": [
+        "composer",
+        "composer.more"
+      ]
+    },
+    {
+      "id": "composer.workspace",
+      "title": "工作空间",
+      "regions": [
+        "composer",
+        "composer.more"
+      ]
+    },
+    {
+      "id": "composer.send",
+      "title": "发送",
+      "regions": [
+        "composer",
+        "composer.more"
+      ],
+      "reserved": true
+    },
+    {
+      "id": "sidebar.version",
+      "title": "版本号",
+      "regions": [
+        "sidebar.badges"
+      ]
+    },
+    {
+      "id": "sidebar.visits",
+      "title": "访问量",
+      "regions": [
+        "sidebar.badges"
       ]
     }
   ]

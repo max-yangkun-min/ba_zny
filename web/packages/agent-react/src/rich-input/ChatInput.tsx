@@ -1,3 +1,4 @@
+import { ComposerControls, ComposerControlMenu, hasCustomComposerPlacement, type ComposerPlacement } from "./ComposerControls"
 import { isQueueShortcut, queueShortcutLabel } from "../lib/message-shortcuts"
 import { PluginMention, isPluginSuggestionItem } from "./extensions/plugin-mention"
 import { getPluginSuggestionItems, pluginRefsForSend } from "./lib/plugin-suggestions"
@@ -138,6 +139,7 @@ export interface EnsureSessionResult {
 }
 
 export interface ChatInputProps extends ComposerProps {
+  controlPlacement?: ComposerPlacement
   /**
    * Creates (or returns) a session to upload pending attachments into when
    * the composer has files but no active session yet. The returned id is
@@ -892,6 +894,7 @@ function showVoiceInputErrorToast(environment: ChatEnvironment, error: VoiceInpu
 }
 
 export function ChatInput({
+  controlPlacement,
   sessionId: sessionIdProp,
   onSend,
   onStop,
@@ -2007,6 +2010,81 @@ export function ChatInput({
     connectionStatus === "connected" &&
     !isModelLoading &&
     hasAvailableModel
+  const uploadControls = (<><button
+                      type="button"
+                      onClick={() => {
+                        setActionMenuOpen(false)
+                        fileInputRef.current?.click()
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-[hsl(var(--accent))]"
+                    >
+                      <Paperclip size={16} />
+                      上传文件
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionMenuOpen(false)
+                        folderInputRef.current?.click()
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-[hsl(var(--accent))]"
+                    >
+                      <FolderUp size={16} />
+                      上传文件夹
+                    </button></>)
+  const modeControls = (<>{onToggleMode ? (
+                              <PlanningToggle
+                                enabled={isPlanning}
+                                onChange={() => {
+                                  setMoreOptionsOpen(false)
+                                  setActionMenuOpen(false)
+                                  onToggleMode()
+                                }}
+                                disabled={isBusy}
+                              />
+                            ) : null}
+                            {thinkingAvailable && reasoningLevels.length > 0 ? (
+                              <ReasoningModeSelect
+                                level={selectedReasoningLevel}
+                                levels={reasoningLevels}
+                                disabled={isCompacting}
+                                disabledReason={developer ? "对话整理完成后可调整" : "处理完成后可调整"}
+                                onChange={model.setReasoningLevel}
+                              />
+                            ) : null}</>)
+  const modelControl = (<><div className="flex items-center gap-2 rounded-lg px-3 py-2">
+                              <Sparkles size={14} className="shrink-0" aria-hidden="true" />
+                              <span className="shrink-0">模型</span>
+                              <ModelSelector
+                                disabled={isModelLoading}
+                                value={selectedModel}
+                                onValueChange={model.selectModel}
+                                compact
+                                placement="top"
+                              />
+                            </div></>)
+  const voiceControl = (!isStreaming && !isCompacting && asrEnabled && (isRecording || isVoiceStarting || !hasComposerContent) ? (
+                  <button
+                    type="button"
+                    onClick={voice.toggle}
+                    aria-label={isRecording || isVoiceStarting ? "停止语音输入" : "开始语音输入"}
+                    title={isVoiceStarting ? "正在连接语音输入，点击取消" : isRecording ? "停止语音输入" : "语音输入"}
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors duration-150 disabled:opacity-40 ${
+                      isRecording
+                        ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
+                        : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                    }`}
+                  >
+                    {isVoiceStarting ? (
+                      <Loader2 size={18} className="animate-spin" />
+                    ) : isRecording ? (
+                      <VoiceWaveform level={voiceLevel} size={18} />
+                    ) : (
+                      <Mic size={19} strokeWidth={1.85} />
+                    )}
+                  </button>
+                ) : null)
+  const customPlacement = hasCustomComposerPlacement(controlPlacement)
   const hasMoreOptions = !lite
 
   const showQueueShortcut = Boolean(input.trim()) && !isSendDisabled && !isStopping && !isRecording &&
@@ -2217,6 +2295,58 @@ export function ChatInput({
                   // biome-ignore lint/suspicious/noExplicitAny: webkitdirectory is a non-standard HTML attribute
                   {...({ webkitdirectory: "" } as any)}
                 />
+                <ComposerControls placement={controlPlacement} controls={{
+                  upload: <ComposerControlMenu label="上传" icon={<Paperclip size={16} />}>
+                    {uploadControls}
+</ComposerControlMenu>,
+                  reference: <ComposerControlMenu label="引用与技能" icon={<Sparkles size={16} />}>                    <ConnectButton
+                      variant="submenu"
+                      sessionId={activeSessionId}
+                      open={connectMenuOpen}
+                      onOpenChange={(open) => {
+                        setConnectMenuOpen(open)
+                        if (open) setMoreOptionsOpen(false)
+                      }}
+                    />
+
+                    <button type="button" onClick={() => editor?.chain().focus().insertContent("@").run()} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-[hsl(var(--accent))]">引用文件</button>
+                    <button type="button" onClick={() => editor?.chain().focus().insertContent("/").run()} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-[hsl(var(--accent))]">选择技能</button>
+                  </ComposerControlMenu>,
+                  mode: !lite ? <ComposerControlMenu label="模式" icon={<SlidersHorizontal size={16} />}>{modeControls}</ComposerControlMenu> : null,
+                  model: modelControl,
+                  voice: (voiceControl),
+                }} moreContent={!lite && ((onCommand && canCreateBoardTask) || activeSessionId) ? (
+                  <>
+                    {onCommand && canCreateBoardTask ? (
+                      <PopoverPrimitive.Close asChild>
+                        <button
+                          type="button"
+                          onClick={() => { void onCommand("create_board_task") }}
+                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors hover:bg-[hsl(var(--accent))]"
+                        >
+                          <ListPlus size={14} className="shrink-0" />
+                          <span>创建后台任务</span>
+                        </button>
+                      </PopoverPrimitive.Close>
+                    ) : null}
+                    {activeSessionId ? (
+                      <div className="border-t border-[hsl(var(--border))] px-3 py-2.5">
+                        <SkillStatusBarComponent
+                          sessionId={activeSessionId}
+                          onOpenSkills={onOpenSkills}
+                          vertical
+                          className={skillStatusBarClassName}
+                          innerClassName={skillStatusBarInnerClassName}
+                        />
+                        {composerHint ? (
+                          <div className="mt-2 border-t border-[hsl(var(--border))] pt-2 text-[hsl(var(--muted-foreground))]">
+                            {composerHint}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </>
+                ) : null}>
                 <PopoverPrimitive.Root
                   open={actionMenuOpen}
                   onOpenChange={(open) => {
@@ -2243,28 +2373,7 @@ export function ChatInput({
                     align="start"
                     sideOffset={8}
                     className="z-30 w-[min(240px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-visible rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-1.5 text-sm text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActionMenuOpen(false)
-                        fileInputRef.current?.click()
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-[hsl(var(--accent))]"
-                    >
-                      <Paperclip size={16} />
-                      上传文件
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActionMenuOpen(false)
-                        folderInputRef.current?.click()
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-[hsl(var(--accent))]"
-                    >
-                      <FolderUp size={16} />
-                      上传文件夹
-                    </button>
+                    {uploadControls}
                     <ConnectButton
                       variant="submenu"
                       sessionId={activeSessionId}
@@ -2301,37 +2410,8 @@ export function ChatInput({
                                 <span>创建后台任务</span>
                               </button>
                             ) : null}
-                            {onToggleMode ? (
-                              <PlanningToggle
-                                enabled={isPlanning}
-                                onChange={() => {
-                                  setMoreOptionsOpen(false)
-                                  setActionMenuOpen(false)
-                                  onToggleMode()
-                                }}
-                                disabled={isBusy}
-                              />
-                            ) : null}
-                            {thinkingAvailable && reasoningLevels.length > 0 ? (
-                              <ReasoningModeSelect
-                                level={selectedReasoningLevel}
-                                levels={reasoningLevels}
-                                disabled={isCompacting}
-                                disabledReason={developer ? "对话整理完成后可调整" : "处理完成后可调整"}
-                                onChange={model.setReasoningLevel}
-                              />
-                            ) : null}
-                            <div className="flex items-center gap-2 rounded-lg px-3 py-2">
-                              <Sparkles size={14} className="shrink-0" aria-hidden="true" />
-                              <span className="shrink-0">模型</span>
-                              <ModelSelector
-                                disabled={isModelLoading}
-                                value={selectedModel}
-                                onValueChange={model.selectModel}
-                                compact
-                                placement="top"
-                              />
-                            </div>
+                            {modeControls}
+                            {modelControl}
                             {activeSessionId && moreOptionsOpen ? (
                               <div className="border-t border-[hsl(var(--border))] px-3 py-2.5">
                                 <SkillStatusBarComponent
@@ -2355,6 +2435,7 @@ export function ChatInput({
                   </PopoverPrimitive.Content>
                   </PopoverPrimitive.Portal>
                 </PopoverPrimitive.Root>
+                </ComposerControls>
               </div>
               <div className="relative min-w-0 flex-1 self-center">
                 {input.length === 0 && (
@@ -2371,27 +2452,7 @@ export function ChatInput({
                   </span>
                 )}
                 {slotBeforeSend}
-                {!isStreaming && !isCompacting && asrEnabled && (isRecording || isVoiceStarting || !hasComposerContent) ? (
-                  <button
-                    type="button"
-                    onClick={voice.toggle}
-                    aria-label={isRecording || isVoiceStarting ? "停止语音输入" : "开始语音输入"}
-                    title={isVoiceStarting ? "正在连接语音输入，点击取消" : isRecording ? "停止语音输入" : "语音输入"}
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors duration-150 disabled:opacity-40 ${
-                      isRecording
-                        ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
-                        : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-                    }`}
-                  >
-                    {isVoiceStarting ? (
-                      <Loader2 size={18} className="animate-spin" />
-                    ) : isRecording ? (
-                      <VoiceWaveform level={voiceLevel} size={18} />
-                    ) : (
-                      <Mic size={19} strokeWidth={1.85} />
-                    )}
-                  </button>
-                ) : null}
+                {!customPlacement ? (voiceControl) : null}
                 {isStreaming ? (
                   <>
                     {submitWhileRunning && hasComposerContent && !isSendDisabled && !isRecording ? (

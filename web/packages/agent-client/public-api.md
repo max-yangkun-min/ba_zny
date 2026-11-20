@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 216 个公开声明。
+共 220 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -310,6 +310,7 @@ setBaseUrl: (baseUrl: string) => void
 setToken: (token: string | null) => void
 siteVisits: SiteVisitsResource
 socket: () => TypedSocket
+styles: StylesResource
 text: (method: HttpMethod, path: string) => Promise<string>
 textFromInit: (path: string, init?: RequestInit) => Promise<string>
 token: string | null
@@ -1501,13 +1502,18 @@ target: string | undefined
 ## `PackManifest` (interface)
 
 ```ts
+appearance: StyleAppearance | undefined
 collections: { name: string; title?: string; fields: Record<string, string>; }[] | undefined
 components: ProfileComponent[] | undefined
 hooks: Record<string, unknown[]> | undefined
+kind: "style" | undefined
+landing: string | undefined
 layout: PackLayoutOperation[] | undefined
 limits: { daily_wakeups: number; consecutive_event_turns: number; } | undefined
 name: string
 persona: string | undefined
+preview: string | undefined
+summary: string | undefined
 title: string
 triggers: { id: string; on: string; function: string; deliver: Record<string, unknown>; }[] | undefined
 version: string
@@ -1516,10 +1522,14 @@ version: string
 ## `PackProfile` (interface)
 
 ```ts
+adjustments: ProfileAdjustment[]
 agent: { hooks: { pack: string; hooks: Record<string, unknown[]>; }[]; persona: { pack: string; text: string; }[]; collections: { pack: string; name: string; title?: string; fields: Record<string, string>; }[]; }
+appearance: StyleAppearance
 hidden: string[]
+landing: { component: string; href: string; }
 packs: { name: string; version: string; title: string; }[]
 regions: Record<string, ProfileComponent[]>
+style: { name: string; title: string; }
 version: string
 warnings: string[]
 ```
@@ -1553,6 +1563,7 @@ upsert: (pack: string, collection: string, data: PackRecord["data"], id?: string
 ## `PacksResource` (class)
 
 ```ts
+applyLayout: (ops: PersonalLayoutOperation[]) => Promise<PackProfile>
 disable: (name: string) => Promise<PackProfile>
 enable: (name: string) => Promise<PackProfile>
 file: (name: string, path: string, init?: RequestInit) => Promise<string>
@@ -1577,6 +1588,13 @@ total: number
 
 ```ts
 parseAskUserQuestion: (toolResult: string | null | undefined) => AskUserQuestionData | null
+```
+
+## `PersonalLayoutOperation` (interface)
+
+```ts
+op: "hide" | "show"
+target: string
 ```
 
 ## `PhoneAccessKey` (interface)
@@ -1674,6 +1692,15 @@ label: string
 plugin: string
 provider: "plugin"
 server: string
+```
+
+## `ProfileAdjustment` (interface)
+
+```ts
+id: string
+region: string
+title: string
+visible: boolean
 ```
 
 ## `ProfileComponent` (interface)
@@ -2218,6 +2245,24 @@ export type SolutionDefinition =
   | { id: string; role?: string }
   /** 自定义 Solution：文本文件路径均相对于 Solution 根目录。 */
   | { files: TextFile[]; role?: string }
+```
+
+## `StyleAppearance` (interface)
+
+```ts
+detail: "normal" | "lite"
+theme: "default" | "military" | "win98"
+```
+
+## `StyleSummary` (interface)
+
+```ts
+current: boolean
+has_triggers: boolean
+name: string
+preview: string
+summary: string
+title: string
 ```
 
 ## `Subaccount` (interface)
