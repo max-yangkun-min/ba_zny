@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 221 个公开声明。
+共 227 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -91,6 +91,7 @@ workflowRunId: string | undefined
 ## `AgentSession` (class)
 
 ```ts
+approvePlan: (draft: PlanDocument) => Promise<DeliveryReceipt>
 attach: (label: string, data: unknown) => void
 attachApp: (options: AttachAppOptions) => Promise<AppCliAttachment | null>
 cancelPendingLocate: () => void
@@ -184,6 +185,14 @@ command: string
 filename: string | undefined
 runtime: "python" | "executable"
 source: string | Blob | URL
+```
+
+## `ApprovePlanInput` (interface)
+
+```ts
+expected_branch_tip: string
+plan_id: string
+revision: number
 ```
 
 ## `AskUserAnswerData` (interface)
@@ -1692,6 +1701,48 @@ whep: (sessionId: string, phoneId: string, offerSdp: string) => Promise<string>
 export type PhoneState = "enabled" | "offline" | "idle"
 ```
 
+## `PlanAgentRef` (interface)
+
+```ts
+agent: string
+execution_id: string | undefined
+request_id: string | undefined
+```
+
+## `PlanDocument` (interface)
+
+```ts
+nodes: PlanNode[]
+phase: PlanPhase
+plan_id: string
+revision: number
+title: string
+```
+
+## `PlanLeafStatus` (type)
+
+```ts
+export type PlanLeafStatus = "pending" | "running" | "done" | "failed" | "skipped"
+```
+
+## `PlanNode` (interface)
+
+```ts
+agent_ref: PlanAgentRef | undefined
+depends_on: string[] | undefined
+id: string
+label: string
+note: string | undefined
+parent_id: string | undefined
+status: PlanLeafStatus | undefined
+```
+
+## `PlanPhase` (type)
+
+```ts
+export type PlanPhase = "draft" | "executing" | "completed"
+```
+
 ## `PluginFileOpener` (interface)
 
 ```ts
@@ -1893,6 +1944,7 @@ SDK_VERSION: string
 ## `SendOptions` (interface)
 
 ```ts
+approvePlan: ApprovePlanInput | undefined
 askUserAnswer: Record<string, unknown> | undefined
 batchKey: string | undefined
 contextAttachments: ContextAttachment[] | undefined
@@ -1901,6 +1953,7 @@ headless: boolean | undefined
 inputKind: InputKind | undefined
 mode: string | undefined
 model: string | undefined
+modeOverride: "planning" | "executing" | undefined
 outputSchema: Record<string, unknown> | undefined
 queuePriority: number | undefined
 queueWhenRunning: boolean | undefined
@@ -1971,6 +2024,8 @@ solution: SolutionDefinition | undefined
 ## `SessionDetail` (interface)
 
 ```ts
+active_branch_tip: string | undefined
+active_plan: PlanDocument | null | undefined
 anonymous: boolean | undefined
 ba_version: string | null | undefined
 biz_role_id: string | null | undefined
@@ -2176,7 +2231,9 @@ writeFile: (sessionId: string, filePath: string, content: string) => Promise<{ s
 ## `SessionState` (interface)
 
 ```ts
+activeBranchTip: string | null | undefined
 activeCompaction: ActiveCompactionState | null
+activePlan: PlanDocument | null | undefined
 agentLoops: Record<string, AgentLoopInfo>
 askAnswers: Record<string, AskUserAnswerData>
 compactionPending: boolean

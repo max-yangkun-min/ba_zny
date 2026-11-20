@@ -134,7 +134,7 @@ describe("会话历史定位接口", () => {
     const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
     await expect(client.sessions.getSharedSession("a/b")).resolves.toEqual([{ turn_id: "one" }])
     expect(fetchImpl).toHaveBeenCalledWith(
-      "https://blade.example.com/api/share/a%2Fb?format=turns",
+      "https://blade.example.com/api/share/a%2Fb?format=turns&plan_format=graph",
       expect.objectContaining({ credentials: "omit" }),
     )
   })
@@ -168,7 +168,7 @@ describe("会话历史定位接口", () => {
       ],
     })
 
-    expect(urls[0]).toBe("https://blade.example.com/api/sessions/s1/turns?from_entry_id=e2")
+    expect(urls[0]).toBe("https://blade.example.com/api/sessions/s1/turns?plan_format=graph&from_entry_id=e2")
     expect(urls[1]).toBe("https://blade.example.com/api/sessions/s1/turn-index")
   })
 })

@@ -139,7 +139,6 @@ class Engine(
 
         self._workspace = Path(workspace_path).resolve()
         self._config = config
-        self._plan_progress_profile = config.fast_profile()
         self._user_profile_provider = user_profile_provider
         self._project_title_callbacks = project_title_callbacks
         self._user_profile_subject_resolver: Callable[[str], str | None] | None = None
@@ -424,7 +423,6 @@ class Engine(
                 default_model=self._llm.default_model,
                 max_turns=self._config.max_turns,
                 compaction_ratio=self._config.compaction_ratio,
-                plan_progress_profile=self._plan_progress_profile,
             ),
             session_manager=self._session_manager,
             tool_registry=self._tool_registry,
@@ -661,7 +659,7 @@ class Engine(
         *,
         event_handler: EventHandler | None = None,
     ) -> dict[str, Any]:
-        self._get_existing_modern_session(session_id)
+        await asyncio.to_thread(self._get_existing_modern_session, session_id)
         history = await asyncio.to_thread(self._session_manager.history_store, session_id)
         current_mode = ModeId(str((await asyncio.to_thread(self.get_mode, session_id))))
         resolved_target = ModeId(str(target_mode))
@@ -673,13 +671,11 @@ class Engine(
                 "to": resolved_target,
             }
 
-        result: dict[str, Any] = {}
-        if current_mode == ModeId.PLANNING:
-            result = await self.finalize_planning(session_id, history, event_handler)
-
-        from .orchestrator.start_transition import build_mode_transition
-        mode_record = build_mode_transition(current_mode, resolved_target)["records"][-1]
-        entry_id = await asyncio.to_thread(history.append, mode_record)
+        entry_id = await asyncio.to_thread(history.append, {
+            "kind": "mode_change",
+            "loop_name": "root",
+            "data": {"from": current_mode, "to": resolved_target},
+        })
         emit(
             event_handler or self._event_handler,
             "mode:change",
@@ -689,7 +685,6 @@ class Engine(
             **{"from": current_mode, "to": resolved_target},
         )
         return {
-            **result,
             "changed": True,
             "from": current_mode,
             "to": resolved_target,

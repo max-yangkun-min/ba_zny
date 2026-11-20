@@ -137,6 +137,9 @@ func (r *runState) resumeOrPause() (bool, error) {
 		hookExecutor = executor
 	}
 	hookConfigs := r.prepared.Configs
+	if r.spec.Mode == "planning" {
+		hookConfigs = nil
+	}
 	r.hookRunner = hooks.New(hookConfigs, hookExecutor)
 	if r.spec.BranchTip != "" {
 		r.history.ActiveBranch = r.spec.BranchTip
@@ -147,7 +150,7 @@ func (r *runState) resumeOrPause() (bool, error) {
 	}
 	r.childContinuation = false
 	if tip, result, resumed, resumeErr := func() (string, ToolResult, bool, error) {
-		if r.resuming {
+		if r.resuming || r.spec.Mode == "planning" {
 			return "", ToolResult{}, false, nil
 		}
 		return e.resumeChild(r.workCtx, r.handle, r.tool,
@@ -215,7 +218,7 @@ func (r *runState) resumeOrPause() (bool, error) {
 }
 
 func (r *runState) projectTurnContext() error {
-	contextRecords, err := contextprojection.Project(r.atoms, r.history)
+	contextRecords, err := contextprojection.Project(r.atomsWithPlan(r.history), r.history)
 	if err != nil {
 		return err
 	}
@@ -279,12 +282,12 @@ func (r *runState) writeTurnInput() (bool, error) {
 			r.adoptInputIdentity(entry)
 		}
 	}
-	startHookEnabled := !r.resuming && !r.recovering && !r.childContinuation &&
+	startHookEnabled := r.spec.Mode != "planning" && !r.resuming && !r.recovering && !r.childContinuation &&
 		((len(r.spec.Message) != 0 && string(r.spec.Message) != "null") || r.claim.Request.NotificationID != "")
 	deferContext := startHookEnabled && len(r.prepared.Configs) > 0
 	var turnRecords []sessions.Entry
 	if !deferContext {
-		turnRecords, err = contextprojection.Project(r.atoms, r.history)
+		turnRecords, err = contextprojection.Project(r.atomsWithPlan(r.history), r.history)
 		if err != nil {
 			return true, err
 		}
@@ -299,7 +302,7 @@ func (r *runState) writeTurnInput() (bool, error) {
 		for _, entry := range r.history.Entries {
 			var id string
 			_ = json.Unmarshal(entry.Extra["input_run_id"], &id)
-			if id == r.claim.Request.RunID {
+			if entry.Kind == "message" && id == r.claim.Request.RunID {
 				alreadyWritten = true
 				break
 			}

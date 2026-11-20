@@ -22,7 +22,7 @@ func TestWritePresentationAndArtifactEligibility(t *testing.T) {
 		{"home", "sandbox", "/root/projects/report", "/root", "/root/report.csv", "/root/report.csv", "text/csv", "我的文件", false},
 		{"container only", "sandbox", "/workspace/project", "/root", "/tmp/report.csv", "", "", "文件面板管理范围之外", false},
 		{"hidden", "sandbox", "/workspace/project", "/root", ".draft/report.md", ".draft/report.md", "text/markdown", "文件树会自动隐藏", false},
-		{"plan", "sandbox", "/workspace/project", "/root", "PLAN.yaml", "", "", "", false},
+		{"plan", "sandbox", "/workspace/project", "/root", "PLAN.yaml", "PLAN.yaml", "file", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := &taggedWriteEnvironment{}
@@ -103,15 +103,6 @@ func TestReadEditSharePythonReplacementChecksum(t *testing.T) {
 				t.Fatalf("Read=%+v Edit=%+v content=%q", read, result, env.content)
 			}
 		})
-	}
-}
-
-func TestPlanningWriteRestoresParsedStepFeedback(t *testing.T) {
-	env := &planWriteEnv{}
-	d := &Dispatcher{execution: env, spec: serverapi.RunSpec{Mode: "planning", CWD: "/workspace", WorkspaceRoot: "/workspace"}}
-	result := d.write(context.Background(), "plan", map[string]any{"file_path": "PLAN.yaml", "content": "title: 项目\nobjective: 交付\nsteps:\n  - label: 准备\n    skill: demo\n    children:\n      - label: 检查\n"})
-	if result.IsError || !strings.Contains(result.Output, "解析结果: 共识别 2 个步骤\n  - 1. 准备 [[demo]]\n    - 1.1. 检查") || result.Metadata["artifact"] != nil {
-		t.Fatalf("plan feedback=%+v", result)
 	}
 }
 

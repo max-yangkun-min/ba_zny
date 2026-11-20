@@ -17,6 +17,7 @@ if (!metafileName) {
 }
 
 const FORBIDDEN = [
+  ["/PlanGraph.tsx", "计划画布"],
   ["@tiptap/", "富输入（Tiptap）"],
   ["prosemirror-", "富输入（ProseMirror）"],
   ["/mermaid/", "mermaid"],

@@ -5,14 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 )
@@ -46,8 +46,12 @@ func (r *runState) prepareRuntime() error {
 		r.secrets.RuntimeEnv = map[string]string{}
 	}
 	r.runtimeEnv = r.secrets.RuntimeEnv
-	if r.claim.Request.Input != nil {
-		encoded, err := json.Marshal(r.claim.Request.Input)
+	if original := r.claim.Request.Input; original != nil {
+		// Approval belongs to the Go admission record. Python prepares the
+		// same user message and explicit mode it has always received.
+		input := *original
+		input.ApprovePlan = nil
+		encoded, err := json.Marshal(input)
 		if err != nil {
 			return &PermanentError{Err: err}
 		}
@@ -112,7 +116,7 @@ func (r *runState) prepareSpec() (bool, error) {
 		if err = json.Unmarshal(frozen, &input); err != nil {
 			return true, err
 		}
-		input.Message, input.DisplayMessage = nil, nil
+		input.Message, input.DisplayMessage, input.ApprovePlan = nil, nil, nil
 		input.ModelOverride, input.BranchTip = r.spec.Model, r.spec.BranchTip
 		var prepareInput any = input
 		if _, ok := e.Server.(modelSource); ok {
@@ -155,6 +159,7 @@ func (r *runState) prepareSpec() (bool, error) {
 	if r.spec.SessionID != r.lookup.SessionID || r.spec.UserID != r.lookup.UserID || len(r.spec.Raw) == 0 {
 		return true, errors.New("server returned a mismatched or empty run spec")
 	}
+	r.spec.Tools, r.spec.ToolNames = plan.InstallTools(r.spec.Mode, r.spec.Tools, r.spec.ToolNames, r.spec.DisableTools)
 	frozenInput := runner.ChatInput{}
 	if len(r.lookup.Input) > 0 {
 		if err := json.Unmarshal(r.lookup.Input, &frozenInput); err != nil {
@@ -187,7 +192,6 @@ func (r *runState) prepareSpec() (bool, error) {
 	}
 	slices.Sort(keys)
 	r.lookup.EnvironmentKeys = &keys
-	r.ctx = context.WithValue(r.ctx, planLockKey{}, new(sync.Mutex))
 	r.ctx = context.WithValue(r.ctx, cwdStateKey{}, NewCWDState(r.spec.CWD, r.spec.WorkspaceRoot))
 	r.needsTools = r.resuming || r.claim.Request.Input == nil || r.claim.Request.Input.StartReason != "manual-compaction"
 
@@ -265,17 +269,20 @@ func (r *runState) admit() error {
 		return fmt.Errorf("run branch tip %q no longer exists", r.spec.BranchTip)
 	}
 	if !r.resuming && !r.recovering {
-		changed, transitionErr := applyStartTransition(r.ctx, r.handle, e.Server, &r.lookup, &r.spec, r.history)
-		if transitionErr != nil {
-			return transitionErr
-		}
-		if changed {
-			r.history, err = r.handle.History()
-			if err != nil {
-				return err
+		input := r.claim.Request.Input
+		if input == nil || input.ApprovePlan == nil {
+			changed, transitionErr := applyStartTransition(r.ctx, r.handle, e.Server, &r.lookup, &r.spec, r.history)
+			if transitionErr != nil {
+				return transitionErr
+			}
+			if changed {
+				r.history, err = r.handle.History()
+				if err != nil {
+					return err
+				}
 			}
 		}
-		if r.claim.Request.NotificationID == "" && r.claim.Request.Input != nil && len(r.claim.Request.Input.Message) > 0 && string(r.claim.Request.Input.Message) != "null" {
+		if r.claim.Request.NotificationID == "" && input != nil && len(input.Message) > 0 && string(input.Message) != "null" {
 			r.snapshotFiles(r.spec.BranchTip)
 		}
 	}

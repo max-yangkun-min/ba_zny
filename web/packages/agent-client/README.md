@@ -539,6 +539,10 @@ await client.phones.revokeKey()  // 作废，之后手机重连一律被拒
 
 ## AgentSession
 
+`getState().activePlan` 提供当前分支的计划快照。界面展示草稿后，用户可调用 `session.approvePlan(draft)` 确认该版本。返回 `accepted` 表示请求已进入持久队列，执行开始后会收到 `phase: "executing"` 的计划快照。
+
+计划类型包括 `PlanDocument`、`PlanPhase`、`PlanNode`、`PlanLeafStatus` 和 `PlanAgentRef`。需要自行保存和重试批准请求的宿主，可将 `ApprovePlanInput` 和原始 `requestId` 一起传给 `send()`。
+
 一个会话的实时状态机。**状态归属实例**：同一页面建多个会话互不干扰。
 
 ### 状态

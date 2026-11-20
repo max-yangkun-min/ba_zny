@@ -118,7 +118,7 @@ func TestToolResultWriteFailureRetainsOutcomeWithoutRepeatingRecords(t *testing.
 			t.Fatal(err)
 		}
 	}}
-	r := &runState{e: engine, ctx: ctx, workCtx: ctx, cancelWork: cancel, handle: owned, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}, branchTip: "user-1", review: &planReviewer{}}
+	r := &runState{e: engine, ctx: ctx, workCtx: ctx, cancelWork: cancel, handle: owned, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}, branchTip: "user-1"}
 	call := orderedToolCall("held", "Work", "{}")
 	entry, err := appendMessage(ctx, owned, r.branchTip, llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}})
 	if err != nil {

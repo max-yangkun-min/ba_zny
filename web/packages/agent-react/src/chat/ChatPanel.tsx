@@ -233,7 +233,9 @@ export function ChatPanel({
     paginationActivation.sessionId === sessionId && paginationActivation.activated
       ? loadOlder
       : undefined
-  const mode = providedMode ?? stateMode ?? "executing"
+  const [localMode, setLocalMode] = useState<{ sessionId: string; baseline: typeof stateMode; mode: "planning" | "executing" }>()
+  const mode = providedMode ?? (localMode?.sessionId === sessionId && localMode.baseline === stateMode
+    ? localMode.mode : stateMode) ?? "executing"
   const sessionStatus = stateStatus ?? detail?.status
   const isViewer = (viewerRole ?? detail?.viewer_role) === "viewer"
   const isCompacting = activeCompaction != null || compactionPending
@@ -295,12 +297,12 @@ export function ChatPanel({
   const onConfirmPlan = useCallback(
     (action: "execute" | "revise", text?: string) => {
       if (action === "execute") {
-        void sendUserMessage("计划已确认，开始执行", "executing")
+        void send("计划已确认，开始执行", "executing", undefined, { modeOverride: "executing" }).catch(() => undefined)
       } else if (text) {
         void sendUserMessage(text, "planning")
       }
     },
-    [sendUserMessage],
+    [send, sendUserMessage],
   )
   const sendNewUserMessage = useCallback(
     (message: MessageContent, options?: ChatSendOptions) =>
@@ -362,7 +364,9 @@ export function ChatPanel({
     isCompacting,
     isStopping,
     mode,
-    onToggleMode,
+    onToggleMode: onToggleMode ?? (() => setLocalMode({
+      sessionId, baseline: stateMode, mode: mode === "planning" ? "executing" : "planning",
+    })),
     renderAttachments,
     onBeforeSend,
     onCommand,
@@ -503,6 +507,7 @@ export function ChatPanel({
             {isViewer && !lite ? (
               <CurrentPlanPanel
                 sessionId={sessionId}
+                readOnly
                 className={cn("mx-auto w-full max-w-[var(--blade-chat-width,780px)] px-5 pb-3", classNames?.chatInputInner)}
               />
             ) : null}

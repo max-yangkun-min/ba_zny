@@ -12,6 +12,7 @@ export type { LoginOptions, LoginResult, TokenStorageMode } from "./auth-login"
 
 export { SDK_NAME, SDK_VERSION } from "./version"
 
+export type { ApprovePlanInput, PlanAgentRef, PlanDocument, PlanLeafStatus, PlanNode, PlanPhase } from "./schemas/plan"
 export { AgentSession } from "./session/agent-session"
 export type { AttachAppOptions, InputKind, SendOptions, DeliveryReceipt } from "./session/agent-session"
 export { AgentSessionError } from "./session/errors"

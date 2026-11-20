@@ -81,9 +81,10 @@ async def test_runner_attempts_are_readable_in_debug_and_metrics(tmp_path, monke
         with store._sessionmaker() as connection:
             metrics = connection.execute(sa.select(LlmCallMetric.__table__)).mappings().all()
             raw_snapshots = connection.execute(sa.select(LlmPayload.request_body_json)).scalars().all()
-        assert len(metrics) == completed["requests"] == 10
-        assert len({item["id"] for item in metrics}) == 10
-        assert {"plan", "compact", "http-error", "sse-error", "cancel"} <= {item["model"] for item in metrics}
+        assert len(metrics) == completed["requests"] == 9
+        assert len({item["id"] for item in metrics}) == 9
+        assert {"compact", "http-error", "sse-error", "cancel"} <= {item["model"] for item in metrics}
+        assert not any(item["model"] == "plan" for item in metrics)
         assert all(item["chat_run_id"] == "payload-run" and item["source"] == "ui" for item in metrics)
         assert sum(item["error"] is not None for item in metrics) == 4
         assert any("cancel" in (item["error"] or "") for item in metrics)
@@ -124,8 +125,8 @@ async def test_runner_attempts_are_readable_in_debug_and_metrics(tmp_path, monke
         assert all(item["cached_tokens"] == 3 for item in metrics if item["error"] is None)
         now = datetime.now(timezone.utc)
         stats = store.query_cache_stats(start=(now - timedelta(days=1)).isoformat(), end=(now + timedelta(days=1)).isoformat(), interval="1h", source="ui")
-        assert stats["summary"]["total_requests"] == 6
-        assert stats["summary"]["total_prompt_tokens"] == 60
+        assert stats["summary"]["total_requests"] == 5
+        assert stats["summary"]["total_prompt_tokens"] == 50
         assert len(list((manager.workspace / ".payloads" / "s1").glob("*.json"))) == 5
         assert not (manager.session_root("s1") / ".payloads").exists()
         assert b"request_body" not in (manager.history_dir("s1") / "session.jsonl").read_bytes()

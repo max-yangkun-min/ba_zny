@@ -28,6 +28,7 @@ const (
 	ContentSystemNotification ContentBlockType = "system_notification"
 	ContentModeChange         ContentBlockType = "mode_change"
 	ContentPlanStatus         ContentBlockType = "plan_status"
+	ContentPlanUpdate         ContentBlockType = "plan_update"
 	ContentAskUserAnswer      ContentBlockType = "ask_user_answer"
 )
 

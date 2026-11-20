@@ -508,6 +508,7 @@ export function normalizeMessages(messages: readonly ChatMessage[]): Record<stri
 }
 
 export const SESSION_STATE_EXCLUDED = {
+  activeBranchTip: "批准前从会话详情读取的分支位置，历史分页和普通记录不携带该字段。",
   preparationError: "执行准备状态，来自独立 chat:preparation 事件而非聊天投影；原请求/运行身份与清除语义由 hub-host-features.test.ts 验证。",
   lastRun: "BA 执行结果回执，独立于聊天投影；这些历史帧样本不含完整执行记录，实时与持久化补发一致性由 queue.test.ts 验证。",
   sessionId: "会话标识：每次运行都换新 id（withFreshSessionId），不是会话内容。",
@@ -527,6 +528,7 @@ export const SEMANTIC_FIELDS = [
   "askAnswers",
   "agentLoops",
   "activeCompaction",
+  "activePlan",
   "replay",
   "queue",
   "workflowRuns",
@@ -536,7 +538,7 @@ export const SEMANTIC_FIELDS = [
 ] as const
 
 export type SemanticField = (typeof SEMANTIC_FIELDS)[number]
-export type SemanticView = Record<SemanticField, unknown>
+export type SemanticView = Record<Exclude<SemanticField, "activePlan">, unknown> & { activePlan?: unknown }
 
 export function semanticView(snapshot: SemanticView): SemanticView {
   const view = {} as SemanticView

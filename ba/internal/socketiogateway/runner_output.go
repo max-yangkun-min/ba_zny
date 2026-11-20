@@ -1,6 +1,9 @@
 package socketiogateway
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
+)
 
 // event_format selects an existing subscription's output shape, not SDK access.
 // Old raw clients cannot unwrap durable records or consume turn:snapshot.
@@ -87,7 +90,18 @@ func runnerPackets(id string, events []map[string]any, replayed bool, output run
 			// The legacy SDK reloads authoritative REST history on rewind.
 			standalone("session:rewind", map[string]any{"checkpoint_id": ""})
 		case "turn:snapshot":
-			if turn := outputObject(payload["turn"]); turn != nil {
+			if raw, err := json.Marshal(payload["turn"]); err == nil && string(raw) != "null" {
+				var turn map[string]any
+				if json.Unmarshal(raw, &turn) != nil {
+					return
+				}
+				for _, block := range outputEvents(turn["blocks"]) {
+					if block["type"] == "plan_update" {
+						legacy := projections.PlanStatusCompatibility(block["content"])
+						block["type"], block["content"] = "plan_status", legacy
+						standalone("task:updated", map[string]any{"tasks": projections.LegacyPlanTasks(legacy)})
+					}
+				}
 				standalone("turn:end", turn)
 			}
 		case "chat:start", "chat:end":

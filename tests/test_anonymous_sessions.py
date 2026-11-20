@@ -73,8 +73,8 @@ def test_anonymous_tools_never_receive_creator_pat(anonymous, monkeypatch):
     assert "PRIVATE" not in env
     assert deps.get_user_model_pat(OWNER_PREFIX + sid) == "creator-pat"
     from blade_agent.host.llm.config import LLMProfile
-    from blade_agent.server.routes.internal_runner import _runner_request_profile, RunLookup
-    profile = _runner_request_profile(LLMProfile(model="test", api_base="http://model", model_auth_mode="current_user"), RunLookup(session_id=sid, user_id=OWNER_PREFIX + sid))
+    from blade_agent.server.model_request import user_model_profile
+    profile = user_model_profile(LLMProfile(model="test", api_base="http://model", model_auth_mode="current_user"), OWNER_PREFIX + sid)
     assert profile.api_key == "creator-pat"
     assert profile.extra_headers["X-User-ID"] == "creator"
 

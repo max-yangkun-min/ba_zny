@@ -70,6 +70,7 @@ const BLOCK_LABELS: Record<ContentBlock["type"], string> = {
   system_notification: "系统通知",
   mode_change: "模式变化",
   plan_status: "计划状态",
+  plan_update: "计划更新",
   ask_user_answer: "用户回答",
 }
 
@@ -832,7 +833,7 @@ function ToolEventWithAnswer({
 }
 
 function GenericEvent({ block }: { block: ContentBlock }) {
-  const Icon = block.type === "plan_status" ? ClipboardList : block.type === "system_notification" ? MessageSquare : HelpCircle
+  const Icon = block.type === "plan_status" || block.type === "plan_update" ? ClipboardList : block.type === "system_notification" ? MessageSquare : HelpCircle
   return (
     <details className="group py-1.5">
       <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">

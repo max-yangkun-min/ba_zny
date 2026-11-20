@@ -11,9 +11,6 @@ import (
 
 func (d *Dispatcher) fileMutationPaths(ctx context.Context, filename string) (string, string, error) {
 	filename, root := d.resolvePath(filename), d.workspaceRoot()
-	if d.spec.Mode == "planning" {
-		return filename, root, nil
-	}
 	canonical := func(value string) (string, error) {
 		info, err := d.execution.Stat(ctx, value)
 		if err != nil {

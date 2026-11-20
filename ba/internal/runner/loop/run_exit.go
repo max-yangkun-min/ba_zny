@@ -12,27 +12,14 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/compaction"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
-	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 )
-
-func (r *runState) planSnapshot() map[string]string {
-	files, ok := r.tool.(plan.Files)
-	if !ok || r.spec.Mode != "executing" {
-		return nil
-	}
-	return plan.Snapshot(r.ctx, files)
-}
 
 func (r *runState) endRun(outcome sessions.RunOutcome) error {
 	if _, _, err := r.drainInputs(); err != nil {
 		return err
 	}
-	if err := r.review.finalize(); err != nil {
-		return err
-	}
-	outcome.PlanStatuses = r.planSnapshot()
 	finished := r.handle
 	r.handle = nil
 	return r.endOwned(r.ctx, finished, outcome)
@@ -128,10 +115,6 @@ func (r *runState) finishAndCompact(outcome sessions.RunOutcome) error {
 	if _, _, err := r.drainInputs(); err != nil {
 		return err
 	}
-	if err := r.review.finalize(); err != nil {
-		return err
-	}
-	outcome.PlanStatuses = r.planSnapshot()
 	r.snapshotCurrent(r.handle)
 	outcome = r.afterSnapshotOutcome(outcome)
 	if state := CWDStateFromContext(r.ctx); state != nil {
@@ -168,14 +151,6 @@ func (r *runState) finishAndCompact(outcome sessions.RunOutcome) error {
 func (r *runState) handoff(index int) error {
 	e := r.e
 
-	if !r.review.closed {
-		close(r.review.requests)
-		r.review.closed = true
-		<-r.review.done
-	}
-	if err := r.review.collect(); err != nil {
-		return err
-	}
 	cwd, workspaceRoot := CWDStateFromContext(r.ctx).Paths()
 	state := sessions.StepBoundary{RunID: r.claim.Request.RunID, StepIndex: index - 1, TurnLimit: r.maxTurns, TurnID: r.lastTurnID,
 		BranchTip: r.branchTip, SystemPrompt: r.prompt, Compacted: r.compactedThisRun,

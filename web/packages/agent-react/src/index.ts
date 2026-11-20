@@ -26,6 +26,8 @@ export type {
 } from "./chat/customization"
 export type { FollowupInteractionEvent } from "./chat/followup-interaction"
 export type { AskUserQuestionData } from "./chat/AskUserQuestionBlock"
+export { selectPlanPresentation } from "./chat/plan/presentation"
+export type { PlanAgentActions, PlanAgentExecution } from "./chat/plan/presentation"
 export type { PlanStepStatus, PlanUpdateData } from "./components/PlanUpdateBlock"
 export type { LlmChatHandle } from "./components/LlmChat"
 export type { ChatCompletionTool, LlmChatOptions, LlmToolCall } from "./hooks/use-llm-chat"

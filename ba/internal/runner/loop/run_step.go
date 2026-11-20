@@ -67,9 +67,6 @@ func (r *runState) runStep(index int) (bool, error) {
 			r.messages = append(r.messages, projected)
 		}
 	}
-	if err := r.review.collect(); err != nil {
-		return true, err
-	}
 	inputCount, stopped, err := r.drainInputs()
 	if err != nil {
 		return true, err
@@ -80,6 +77,12 @@ func (r *runState) runStep(index int) (bool, error) {
 	if inputCount > 0 {
 		// A new direction supersedes a finish/pause deferred by outstanding tools.
 		r.pendingPause, r.pendingTerminal = nil, nil
+	}
+	if r.planChanged {
+		if err := r.refreshPlanContext(); err != nil {
+			return true, err
+		}
+		r.planChanged = false
 	}
 	if r.spec.CompactionRatio > 0 && !r.compactedThisRun && len(r.pendingTools) == 0 {
 		if compactTip, compactErr := r.compact(r.branchTip, "auto"); compactErr == nil {
@@ -208,9 +211,7 @@ func (r *runState) runStep(index int) (bool, error) {
 		return true, r.endRun(sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"})
 	} else if count > 0 {
 		r.pendingPause, r.pendingTerminal = nil, nil
-		if shouldReviewText(answer.Content) {
-			r.review.schedule("text_output")
-		}
+
 		if index+1 >= r.maxTurns {
 			r.maxTurns = index + 2
 		}
@@ -243,9 +244,7 @@ func (r *runState) runStep(index int) (bool, error) {
 	if len(answer.ToolCalls) == 0 {
 		stopHook := r.hookRunner.Run(r.ctx, hooks.Event{Name: "Stop", SessionID: r.lookup.SessionID, LastText: answer.Content})
 		if stopHook.Decision == "deny" {
-			if shouldReviewText(answer.Content) {
-				r.review.schedule("text_output")
-			}
+
 			reminder := map[string]any{"role": "user", "content": stopHook.Reason}
 			entry, err := appendMessage(r.ctx, r.handle, r.branchTip, reminder)
 			if err != nil {
@@ -258,9 +257,7 @@ func (r *runState) runStep(index int) (bool, error) {
 		if r.spec.Headless {
 			r.noToolRetries++
 			if r.noToolRetries <= 2 {
-				if shouldReviewText(answer.Content) {
-					r.review.schedule("text_output")
-				}
+
 				reminder := map[string]any{"role": "user", "content": "当前是 headless 执行模式，必须调用 submit_result 工具交付最终结果。如果无法完成，请在 err_msg 字段写明原因。"}
 				entry, err := appendMessage(r.ctx, r.handle, r.branchTip, reminder)
 				if err != nil {

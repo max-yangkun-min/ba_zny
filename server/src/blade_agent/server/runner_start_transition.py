@@ -5,13 +5,11 @@ from typing import Any
 
 from blade_agent.host.sessions.modes import ModeId
 from blade_agent.host.orchestrator.whatif_rerun import WhatIfRerunService
-from blade_agent.host.orchestrator.start_transition import build_mode_transition
 
 
 def preview_start_transition(
     engine: Any,
     session_id: str,
-    mode_override: str | None = None,
     whatif: dict[str, Any] | None = None,
     *,
     branch_tip: str | None = None,
@@ -26,15 +24,12 @@ def preview_start_transition(
     history = manager.history_store(session_id)
     branch_tip = branch_tip if branch_tip is not None else history.active_branch
     current = ModeId(str(manager.get_mode(session_id, branch_tip=branch_tip)))
-    target = ModeId(mode_override) if mode_override else current
-    plan_yaml = ""
-    summary = ""
-    if current != target and current == ModeId.PLANNING:
-        plan_path = manager.sandbox_workspace_for_session(session_id) / "PLAN.yaml"
-        plan_yaml = plan_path.read_text(encoding="utf-8") if plan_path.exists() else ""
-        summary = engine._build_plan_summary(plan_yaml)
-    result = build_mode_transition(current, target, plan_yaml=plan_yaml, plan_summary=summary)
-    result["branch_tip"] = branch_tip
+    result: dict[str, Any] = {
+        "branch_tip": branch_tip,
+        "from_mode": current.value,
+        "to_mode": current.value,
+        "records": [],
+    }
     if whatif is not None:
         from_step = int(whatif.get("from_step", 0))
         if from_step <= 0:

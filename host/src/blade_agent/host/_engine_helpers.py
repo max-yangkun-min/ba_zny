@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import errno
@@ -14,16 +13,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-import yaml
 
-from blade_agent.core.events import EventHandler, emit
+from blade_agent.core.events import EventHandler
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 from blade_agent.core.runtime.tool_arguments import parse_tool_arguments
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.core.tracing import TRACE_SOURCE_HEADER, build_trace_headers, extract_trace_context
 
 from ._checkpoint_helpers import CheckpointHelperMixin
-from .orchestrator import load_tasks_from_plan_yaml
 from .sessions.compaction.token_budget import estimate_tokens
 from .sessions.session_stats import fold_session_stats, load_session_stats_snapshot
 
@@ -800,26 +797,6 @@ class EngineHelperMixin(CheckpointHelperMixin):
         return fold_session_stats(snapshot)
 
 
-    @staticmethod
-    def _build_plan_summary(plan_yaml: str) -> str:
-        if not plan_yaml.strip():
-            return "（规划阶段无产出）"
-        try:
-            data = yaml.safe_load(plan_yaml)
-        except yaml.YAMLError as exc:
-            return f"计划文件存在 YAML 语法错误：{exc}"
-        if not isinstance(data, dict):
-            return "计划文件格式无效"
-        title = str(data.get("title") or "").strip()
-        objective = str(data.get("objective") or "").strip()
-        lines = ["## 计划摘要"]
-        if title:
-            lines.append(f"标题: {title}")
-        if objective:
-            lines.append(f"目标: {objective}")
-        lines.append("已记录 PLAN.yaml，可开始执行。")
-        return "\n".join(lines)
-
     def _remember_session_event_handler(
         self,
         session_id: str,
@@ -828,40 +805,3 @@ class EngineHelperMixin(CheckpointHelperMixin):
         if event_handler is None:
             return
         self._session_event_handlers[session_id] = event_handler
-
-    async def finalize_planning(
-        self,
-        session_id: str,
-        history: Any,
-        event_handler: EventHandler | None = None,
-    ) -> dict[str, Any]:
-        session_dir = await asyncio.to_thread(self._session_manager.sandbox_workspace_for_session, session_id)
-        self._remember_session_event_handler(session_id, event_handler)
-        plan_path = session_dir / "PLAN.yaml"
-        plan_yaml = (
-            await asyncio.to_thread(plan_path.read_text, encoding="utf-8")
-            if plan_path.exists()
-            else ""
-        )
-        tasks = load_tasks_from_plan_yaml(plan_yaml)
-        summary = self._build_plan_summary(plan_yaml)
-        from .orchestrator.start_transition import build_mode_transition
-        records = build_mode_transition("planning", "executing", plan_yaml=plan_yaml, plan_summary=summary)["records"][:-1]
-        def append_plan_records() -> None:
-            for record in records:
-                history.append(record)
-        await asyncio.to_thread(append_plan_records)
-        session = self._session_manager.index.get(session_id)
-        if session is not None:
-            self._session_manager.index.update_status(
-                session_id,
-                session.status,
-                plan_summary=summary,
-            )
-        emit(
-            event_handler or self._event_handler,
-            "task:synced",
-            session_id,
-            tasks=tasks,
-        )
-        return {"summary_length": len(summary), "task_count": len(tasks)}

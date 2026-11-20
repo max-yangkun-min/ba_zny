@@ -73,17 +73,17 @@ func TestChildToolUsesHooks(t *testing.T) {
 			model.requestCase = "hooks"
 			engine.Server = hookChildServer{engine.Server.(childServer), deny}
 			tool := &hookedChildTool{deny: deny}
-			var locks []*sync.Mutex
+			var cwdStates []*CWDState
 			engine.NewTools = func(ctx context.Context, _ serverapi.RunSpec, _ serverapi.Credential, _ map[string]string) (Tool, error) {
-				locks = append(locks, PlanMutexFromContext(ctx))
+				cwdStates = append(cwdStates, CWDStateFromContext(ctx))
 				return tool, nil
 			}
 			claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start"})
 			if err := engine.Run(context.Background(), claim); err != nil {
 				t.Fatal(err)
 			}
-			if len(locks) != 2 || locks[0] == nil || locks[0] != locks[1] {
-				t.Fatalf("root and child tool factories received different plan locks: %v", locks)
+			if len(cwdStates) != 2 || cwdStates[0] == nil || cwdStates[0] != cwdStates[1] {
+				t.Fatalf("root and child tool factories received different working directories: %v", cwdStates)
 			}
 			tool.mu.Lock()
 			defer tool.mu.Unlock()

@@ -287,22 +287,9 @@ class EngineModelConfigMixin:
             raise ValueError("default model config is missing")
         config = configs_by_route[default_model]
         profile = profiles_by_route[default_model]
-        plan_progress_profile = (
-            _runtime_profile(
-                config.fast_profile(
-                    probe_service=(
-                        config.model.strip().lower() == "auto"
-                        or config.fast_model.strip().lower() == "auto"
-                    )
-                )
-            )
-            if config.fast_model
-            else profile
-        )
         with self._model_config_lock:
             self._config = config
             self._profile = profile
-            self._plan_progress_profile = plan_progress_profile
             self._env_supports_vision = self._vision_baseline_of(config, profile)
             self._service_profile = replace(
                 _service_baseline(profile, service_config),

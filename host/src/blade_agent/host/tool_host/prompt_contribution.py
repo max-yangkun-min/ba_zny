@@ -9,6 +9,8 @@ from typing import Any
 
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.prompting.registry import PromptRegistry
+from blade_agent.host.prompting.types import AssembleContext
+from blade_agent.host.sessions.modes import ModeId
 from blade_agent.host.tool_host.registry import llm_visible_tool_name
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
@@ -58,17 +60,6 @@ def build_tool_guidance(tools: Sequence[ToolSpec | dict[str, Any]]) -> str:
             lines.append(f"- `{escaped_name}`: {escape(description, quote=False)}")
         else:
             lines.append(f"- `{escaped_name}`")
-    if "update_plan" in llm_visible_names:
-        lines.extend(
-            [
-                "- `update_plan` 是执行过程中的任务清单，不是规划模式，也不会代替你完成任务。",
-                "- 仅在任务较复杂、包含多个有意义步骤、存在先后依赖或需要中间检查点时使用 `update_plan`；简单或单步骤任务直接完成，不要添加凑数步骤。",
-                "- 创建计划时传入简短、可验证且顺序合理的完整步骤列表；保持最多一个步骤为 `in_progress`，其余步骤使用 `pending` 或 `completed`。",
-                "- 一旦创建计划，就必须持续维护：每完成一个步骤、开始下一个步骤、执行方向变化或任务结束时，立即再次调用 `update_plan` 更新完整列表；保持最多一个步骤为 `in_progress`，结束前把所有实际完成项标为 `completed`，不得遗留 `in_progress`。",
-                "- 用户转向与上一件事无关的新任务时，用新任务的步骤整体重建清单，不要沿用上一个任务的清单，也不要往它后面追加；新任务简单到不需要清单时，同样不必调用。",
-                "- 工具调用后界面已经展示任务清单，不要在回复中完整复述同一份计划。",
-            ]
-        )
     if "Read" in llm_visible_names:
         lines.extend(
             [
@@ -112,9 +103,31 @@ def build_tool_guidance(tools: Sequence[ToolSpec | dict[str, Any]]) -> str:
     return result
 
 
+def _render_plan_guidance(context: AssembleContext) -> str:
+    if context.is_child_agent:
+        return ""
+    set_enabled = not context.is_tool_disabled("builtin:plan_set")
+    if context.mode.id == ModeId.PLANNING:
+        if not set_enabled:
+            return ""
+        return "用 `plan_set` 绘制或修改计划。计划就绪后，提醒用户点击「确认并开始执行」。"
+
+    guidance: list[str] = []
+    if set_enabled:
+        guidance.append("复杂的多步任务用 `plan_set` 建立计划。简单问答直接完成。")
+    if not context.is_tool_disabled("builtin:plan_mark"):
+        guidance.append("有计划时，用 `plan_mark` 更新正在执行或已结束的步骤。")
+    return " ".join(guidance)
+
+
 def register_prompt_sections(registry: PromptRegistry) -> None:
     registry.section(
         name="tools:guidance",
         order=500,
         render=lambda context: build_tool_guidance(context.tools),
+    )
+    registry.section(
+        name="tools:plan-guidance",
+        order=501,
+        render=_render_plan_guidance,
     )

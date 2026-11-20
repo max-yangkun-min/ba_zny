@@ -301,7 +301,7 @@ async def test_read_missing_file_error_scrubs_host_workspace_prefix(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_planning_mode_errors_use_sandbox_plan_path(tmp_path: Path) -> None:
+async def test_planning_write_rejections_do_not_reveal_paths(tmp_path: Path) -> None:
     workspace = _workspace(tmp_path)
     provider = FileToolProvider(_SandboxLeakFileSystem())
 
@@ -327,9 +327,6 @@ async def test_planning_mode_errors_use_sandbox_plan_path(tmp_path: Path) -> Non
         json.loads(non_root.output)["error"],
     ]
 
-    assert errors[0].startswith("规划模式下只能写入 PLAN.yaml")
-    assert errors[1].startswith("PLAN.yaml 必须位于工作区根目录")
-    assert errors[2].startswith("PLAN.yaml 必须位于工作区根目录")
+    assert set(errors) == {"规划模式下不能修改文件"}
     for error in errors:
-        assert f"{DISPLAY_ROOT}/PLAN.yaml" in error
         assert str(workspace) not in error

@@ -37,7 +37,6 @@ from ..solutions import (
 )
 from ..skills import SkillRegistry, SkillMeta
 from ..tool_host import ToolRegistry
-from ..llm.config import LLMProfile
 from blade_agent.core.protocols.execution import EnvResolver, ExecutionRuntime
 from .chat_types import WorkspaceRuntimeContext
 from .port_context import build_access_origin
@@ -122,7 +121,6 @@ class RuntimeQueryConfig:
     default_model: str
     max_turns: int
     compaction_ratio: float
-    plan_progress_profile: LLMProfile | None = None
 
 
 class RuntimeQueryServices:

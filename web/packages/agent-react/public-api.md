@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 48 个公开声明。
+共 51 个公开声明。
 
 ## `AskUserQuestionData` (interface)
 
@@ -112,6 +112,7 @@ onLlmReady: ((handle: LlmChatHandle) => void) | undefined
 onSessionCreated: ((sessionId: string) => void) | undefined
 onSessionReady: ((session: AgentSession) => void) | undefined
 placeholder: string | undefined
+planAgentActions: ((sessionId: string) => PlanAgentActions | undefined) | undefined
 renderers: ChatViewRenderers | undefined
 sessionId: string | undefined
 sessionPluginControls: ((sessionId: string) => ReactNode) | undefined
@@ -315,6 +316,23 @@ export type MarkdownContentProps = MarkdownRendererProps & {
 }
 ```
 
+## `PlanAgentActions` (interface)
+
+```ts
+findExecution: ((ref: PlanAgentRef) => PlanAgentExecution | undefined) | undefined
+openExecution: ((execution: PlanAgentExecution) => void) | undefined
+```
+
+## `PlanAgentExecution` (interface)
+
+```ts
+agent: string
+child_session_id: string
+execution_id: string
+request_id: string | undefined
+status: string
+```
+
 ## `PlanStepStatus` (type)
 
 ```ts
@@ -371,6 +389,12 @@ ReplayMismatchPrompt: ({ mismatch, className }: ReplayMismatchPromptProps) => JS
 ```ts
 className: string | undefined
 mismatch: ReplayMismatch | null
+```
+
+## `selectPlanPresentation` (function)
+
+```ts
+selectPlanPresentation: (plan: PlanDocument) => "compact-bar" | "graph"
 ```
 
 ## `ToolCallRenderer` (type)

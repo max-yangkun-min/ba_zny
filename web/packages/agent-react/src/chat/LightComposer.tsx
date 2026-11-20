@@ -29,6 +29,8 @@ export function LightComposer({
   isStreaming,
   isStopping,
   queueWhileRunning,
+  mode,
+  onToggleMode,
   mergesWithPanelAbove,
   planPanel,
   placeholderText,
@@ -174,6 +176,16 @@ export function LightComposer({
         attachmentsBlocked={attachmentsBlocked}
         attachmentPicker={sessionId && (
           <>
+            {onToggleMode && (
+              <button
+                type="button"
+                aria-pressed={mode === "planning"}
+                onClick={onToggleMode}
+                className="blade-plan-mode-toggle"
+              >
+                规划
+              </button>
+            )}
             <input
               ref={fileInput}
               type="file"

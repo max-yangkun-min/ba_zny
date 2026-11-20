@@ -9,7 +9,7 @@ export function latestPostChatFollowup(turns: TurnProjection[]): PostChatFollowu
       (turn.role === "user" || turn.role === "assistant") &&
       (turn.kind ?? "message") === "message" &&
       !turn.blocks.some((block) =>
-        ["mode_change", "plan_status", "ask_user_answer"].includes(block.type),
+        ["mode_change", "plan_status", "plan_update", "ask_user_answer"].includes(block.type),
       )
     ) {
       return turn.role === "assistant" ? (turn.post_chat_followup ?? null) : null

@@ -60,6 +60,7 @@ function isConversationTurn(turn: TurnProjection): boolean {
       (block) =>
         block.type === "mode_change" ||
         block.type === "plan_status" ||
+        block.type === "plan_update" ||
         block.type === "ask_user_answer",
     )
   )

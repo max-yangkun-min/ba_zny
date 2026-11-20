@@ -1,5 +1,5 @@
 import { ChatLoadingIndicator, isPreparingReply } from "./ChatLoadingIndicator"
-import { isBackgroundWakeMessage } from "@blade-hq/agent-client/internal"
+import { isBackgroundWakeMessage, readPlanDocument } from "@blade-hq/agent-client/internal"
 import { ChevronDown, Lightbulb, MessageSquare } from "lucide-react"
 import { useEffectEvent } from "../lib/use-effect-event"
 import { cn } from "../lib/utils"
@@ -29,6 +29,8 @@ import { packEventTitle } from "@blade-hq/agent-client/internal"
 import { turnNavItemsFromMessages, useTurnNavigation } from "../hooks/use-turn-navigation"
 import { useTypewriterReveal } from "../hooks/use-typewriter-reveal"
 import { CurrentChatSessionProvider, useSessionHandle, useSessionState } from "./runtime/session-source"
+import { PlanHistoryCard } from "./plan/PlanSurface"
+import { getPlanUpdateDisplayState, isPlanUpdateTool, PlanUpdateBlock } from "../components/PlanUpdateBlock"
 import { PlanSummaryCard } from "./plan/PlanSummaryCard"
 import { extractPlanMessagesForTurn } from "./plan/extract-plan-messages"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
@@ -1460,6 +1462,18 @@ function MessageListBody({
   )
 }
 
+function isLegacyPlanSubmission(blocks: RenderBlock[], index: number): boolean {
+  const block = blocks[index]
+  if (block.type !== "assistant_turn") return false
+  if (block.messages.some((message) => message.tool_calls?.some((call) =>
+    formatToolName(call.name) === "ExitPlanMode" && call.status !== "error" && call.status !== "cancelled",
+  ))) return true
+  const divider = blocks[index + 1]
+  const afterDivider = blocks[index + 2]
+  return divider?.type === "planning_divider" && divider.kind === "exit" &&
+    !(afterDivider?.type === "message" && afterDivider.message.kind === "plan_update")
+}
+
 function MessageListContent({
   askAnswers,
   hasInterruptedTurn,
@@ -1527,18 +1541,15 @@ function MessageListContent({
   ) => (element: HTMLDivElement | null) => void
   getTurnElementRef: (turnId: string) => (element: HTMLDivElement | null) => void
 }) {
+  const activePlan = useSessionState(sessionId, (state) => state.activePlan)
+  const currentLegacyProgressId = useMemo(() =>
+    activePlan ? undefined : getPlanUpdateDisplayState(messages).current?.id, [activePlan, messages])
+  const waitingForQuestion = sessionStatus === "waiting_for_input" && messages.some((message) =>
+    message.tool_calls?.some((call) => call.status === "awaiting_answer" &&
+      formatToolName(call.name) === "AskUserQuestion" && !askAnswers?.[call.id]))
   const latestPlanCardBlockIndex = useMemo(() => {
     for (let index = renderBlocks.length - 1; index >= 0; index -= 1) {
-      const block = renderBlocks[index]
-      if (block.type !== "assistant_turn") continue
-      const hasExitPlan = block.messages.some((message) => message.tool_calls?.some(
-        (toolCall) => formatToolName(toolCall.name) === "ExitPlanMode" &&
-          toolCall.status !== "error" && toolCall.status !== "cancelled",
-      ))
-      const nextBlock = renderBlocks[index + 1]
-      if (hasExitPlan || (nextBlock?.type === "planning_divider" && nextBlock.kind === "exit")) {
-        return index
-      }
+      if (isLegacyPlanSubmission(renderBlocks, index)) return index
     }
     return -1
   }, [renderBlocks])
@@ -1552,6 +1563,13 @@ function MessageListContent({
 
   const RenderBlockView = (block: RenderBlock, globalBlockIndex: number) => {
     if (block.type === "message") {
+      if (block.message.kind === "plan_update") {
+        const plan = readPlanDocument(block.message.blocks?.find((content) => content.type === "plan_update")?.content)
+        return plan ? <PlanHistoryCard plan={plan} /> : null
+      }
+      if (block.message.kind === "plan_status") {
+        return <PlanSummaryCard messages={[block.message]} isHistorical />
+      }
       const sourceTitle = packEventTitle(block.message)
       return (
         <div
@@ -1595,22 +1613,12 @@ function MessageListContent({
       const displayMessages = revealTargetMessage && block.messages.includes(revealTargetMessage)
         ? block.messages.map(applyReveal)
         : block.messages
-      const nextBlock = renderBlocks[globalBlockIndex + 1]
-      const hasExitPlan = displayMessages.some((message) =>
-        message.tool_calls?.some(
-          (toolCall) =>
-            formatToolName(toolCall.name) === "ExitPlanMode" &&
-            toolCall.status !== "error" &&
-            toolCall.status !== "cancelled",
-        ),
-      )
-      const isFollowedByPlanningExit =
-        nextBlock?.type === "planning_divider" && nextBlock.kind === "exit"
-      const showPlanCard =
-        (hasExitPlan || isFollowedByPlanningExit) &&
-        onConfirmPlan &&
-        sessionStatus === "waiting_for_input"
-      const isHistoricalPlan = globalBlockIndex !== latestPlanCardBlockIndex
+      const showPlanCard = isLegacyPlanSubmission(renderBlocks, globalBlockIndex)
+      const isHistoricalPlan = globalBlockIndex !== latestPlanCardBlockIndex || sessionStatus !== "waiting_for_input" || isViewer || waitingForQuestion
+      const planMessages = showPlanCard ? extractPlanMessagesForTurn(messages, block.messages.at(-1)!) : []
+      const legacyUpdates = block.isStreaming ? [] : block.messages.flatMap((message) =>
+        (message.tool_calls ?? []).filter((call) =>
+          call.id !== currentLegacyProgressId && call.status === "done" && isPlanUpdateTool(call)))
       const blockFeedback = displayMessages
         .map((message) => message.entry_id && resultFeedbackByEntry.get(message.entry_id))
         .find((feedback): feedback is ResultFeedback => feedback != null)
@@ -1673,7 +1681,7 @@ function MessageListContent({
               resetKey={`${sessionStatus ?? ""}:${layoutSignature}`}
             >
               <PlanSummaryCard
-                messages={extractPlanMessagesForTurn(messages, block.messages.at(-1)!)}
+                messages={planMessages.length ? planMessages : block.messages}
                 sessionStatus={isHistoricalPlan ? undefined : sessionStatus}
                 onConfirmPlan={isHistoricalPlan ? undefined : onConfirmPlan}
                 isHistorical={isHistoricalPlan}
@@ -1681,6 +1689,7 @@ function MessageListContent({
               />
             </RenderErrorBoundary>
           ) : null}
+          {legacyUpdates.map((call) => <PlanUpdateBlock key={call.id} toolCall={call} />)}
           {blockFeedback && !isActiveFollowup ? (
             <HistoricalResultFeedback feedback={blockFeedback} />
           ) : null}

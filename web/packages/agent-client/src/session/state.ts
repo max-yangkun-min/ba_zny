@@ -47,6 +47,8 @@ export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "di
  * 满足 React `useSyncExternalStore` / Vue `shallowRef` 的订阅契约。
  */
 export interface SessionState {
+  activePlan?: import("../schemas/plan").PlanDocument | null
+  activeBranchTip?: string | null
   sessionId: string
   /** 服务端投影的原始 turn 列表（按 sequence 有序）。 */
   turns: TurnProjection[]
@@ -115,6 +117,8 @@ export function toReplaySnapshot(raw: ReplayState | null | undefined): ReplaySna
 export function createInitialSessionState(sessionId: string): SessionState {
   return {
     sessionId,
+    activePlan: null,
+    activeBranchTip: null,
     turns: [],
     messages: [],
     isStreaming: false,
@@ -342,6 +346,18 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
         failure_reason: turn.failure_reason,
         fallback_applied: turn.fallback_applied,
       },
+    }
+  }
+
+  if (turn.blocks.some((block) => block.type === "plan_update")) {
+    return {
+      role: "tool",
+      content: "",
+      kind: "plan_update",
+      blocks: turn.blocks,
+      loop_name: turn.loop_id,
+      entry_id: turn.turn_id,
+      status: turn.status,
     }
   }
 

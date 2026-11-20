@@ -72,12 +72,6 @@ def _golden_inputs() -> tuple[PromptBuilder, dict[str, object], Solution]:
             parameters={},
         ),
         ToolSpec(
-            name="builtin:update_plan",
-            display_name="更新计划",
-            description="更新任务计划",
-            parameters={},
-        ),
-        ToolSpec(
             name="search:WebSearch",
             display_name="联网搜索",
             description="搜索公开资料",
@@ -255,6 +249,7 @@ def test_prompt_assembly_matches_stage7_golden(
         "solution:night-build-safety",
         "mode:current",
         "tools:guidance",
+        "tools:plan-guidance",
         "connectors:guidance",
         "compaction:archive-guidance",
         "headless:contract",
@@ -525,9 +520,9 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
     rendered = [section.render(context) for section in sections]
 
     assert registry.frozen is True
-    # 身份和用户偏好都通过运行期 Context 注入，固定 System Section 共11项。
-    assert len(sections) == 11
-    assert len(rendered) == 11
+    # 身份和用户偏好都通过运行期 Context 注入，固定 System Section 共12项。
+    assert len(sections) == 12
+    assert len(rendered) == 12
     assert all(getattr(section.render, "__closure__", None) is None for section in sections)
     context_names = [item.name for item in registry.contexts()]
     assert context_names[:4] == [
@@ -558,6 +553,7 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
             "topic-asset-references",
             "application-runtime",
             "mcp-app-context",
+            "imported-history",
             "agent-instructions-home",
         "agent-instructions-workspace",
         "agent-instructions-workspace-files",

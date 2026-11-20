@@ -40,8 +40,7 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(deps, "_runtime_env_store", SimpleNamespace(get=lambda _: {"API_KEY": "runtime-secret"}))
     orchestrator = SimpleNamespace(
         _tool_registry=object(), _builtin_skills=[],
-        config=RuntimeQueryConfig(default_model="model", max_turns=300, compaction_ratio=0.75,
-            plan_progress_profile=LLMProfile(model="fast-model", api_base="http://fast-llm", api_key="fast-secret", max_tokens=512)),
+        config=RuntimeQueryConfig(default_model="model", max_turns=300, compaction_ratio=0.75),
         _workspace_context=lambda _: SimpleNamespace(
             host_path=Path("/workspace"), tool_cwd="/root/workspace",
             runtime_home="/root",
@@ -62,8 +61,12 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
         bg_logs_dir=lambda _: Path("/workspace/bg_logs"),
         runtime_state_display_path=lambda _: Path("/root/.blade/runtime/s1"),
     )
+    session = SimpleNamespace(
+        user_id="alice", solution_id="skill_editor", disable_tools=(), biz_role_id=None,
+        compaction_ratio=None, compaction_preference="default",
+    )
     engine = SimpleNamespace(
-        get_session=lambda _: SimpleNamespace(user_id="alice", solution_id="skill_editor", disable_tools=(), biz_role_id=None, compaction_ratio=None, compaction_preference="default"),
+        get_session=lambda _: session,
         get_messages=lambda _: [{"kind": "message", "message": {"role": "user", "content": "hello"}}],
         session_manager=manager, runtime_services=orchestrator,
         get_session_solution=lambda _: None,
@@ -84,14 +87,10 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     assert spec["provider"]["model"] == "model"
     assert spec["provider"]["request_timeout_seconds"] == 300.0
     assert spec["provider"]["replay_reasoning_details"] is False
-    assert spec["plan_progress_provider"]["request_timeout_seconds"] == 300.0
-    assert spec["plan_progress_provider"]["model"] == "fast-model"
-    assert spec["plan_progress_provider"]["max_tokens"] == 512
+    assert "plan_progress_provider" not in spec
     assert "secret" not in str(spec)
     assert "runtime_env" not in spec
     assert "http://llm" not in str(spec)
-    assert "fast-secret" not in str(spec)
-    assert "http://fast-llm" not in str(spec)
     assert spec["message"] == "hello"
     monkeypatch.setattr(runner_validators, "load", lambda *_: {"type": "operations_analytics", "params": {"output_dir": "/workspace", "container_dir": "/sandbox"}})
     overridden = internal_runner._run_spec(engine, internal_runner.RunLookup(
@@ -151,6 +150,18 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     assert explicit["submit_result_validator"] is None
     assert explicit["app_runtime_note"] is None
 
+    session.disable_tools = ("__blade_pref:hidden_todo",)
+    for mode, expected in (
+        ("executing", {"builtin:plan_set", "builtin:plan_mark"}),
+        ("planning", set()),
+    ):
+        selected = internal_runner._run_spec(engine, internal_runner.RunLookup(
+            session_id="s1", user_id="alice",
+            input=internal_runner.ChatInput(message="test", mode_override=mode),
+        ))
+        assert set(selected["disable_tools"]) == {"__blade_pref:hidden_todo"} | expected
+        assert set(prompt_calls[-1]["disable_tools"]) == set(selected["disable_tools"])
+
 
 def test_plugin_selection_inherits_clears_and_freezes_on_continuation(tmp_path):
     ref = {"provider": "plugin", "plugin": "library", "server": "main", "id": "one", "label": "差旅"}
@@ -192,32 +203,6 @@ def test_continuation_inherits_headless_session_before_first_frozen_run(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_plan_progress_uses_separate_frozen_credentials(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(deps, "compose_blade_cli_env", lambda *_args, **_kwargs: {})
-    manager = SimpleNamespace(
-        read_mcp_sources=lambda *_args, **_kw: [],
-        mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace(model_override=None)),
-        get_mode=lambda _, **_kw: "executing",
-        get_session_config=lambda _: SimpleNamespace(model="main-model"),
-        history_dir=lambda _: tmp_path,
-        history_store=lambda _: SimpleNamespace(active_branch=None, raw_entries=lambda: JsonlHistoryStore(tmp_path, history_dir=tmp_path).raw_entries()),
-    )
-    primary = LLMProfile(model="main-model", api_base="http://main", api_key="main-key")
-    fast = LLMProfile(model="fast-model", api_base="http://fast", api_key="fast-key", extra_headers={"X-Route": "fast"})
-    engine = SimpleNamespace(
-        get_session=lambda _: SimpleNamespace(user_id="alice"),
-        session_manager=manager,
-        runtime_services=SimpleNamespace(config=RuntimeQueryConfig("main-model", 300, 0.75, fast)),
-        resolve_model_profile=lambda _: primary,
-    )
-    result = await internal_runner.get_credential(internal_runner.RunLookup(session_id="s1", user_id="alice"), None, engine)
-    assert result["llm_api_base"] == "http://main"
-    assert result["plan_llm_api_base"] == "http://fast"
-    assert result["plan_llm_api_key"] == "fast-key"
-    assert result["plan_llm_headers"] == {"X-Route": "fast"}
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("base,overrides,expected", [
     ("https://openrouter.ai/api/v1", {}, {"provider": {"order": ["preferred"]}}),
     ("https://OPENROUTER.AI/api/v1", {"provider": {"order": ["override"]}}, {"provider": {"order": ["override"]}}),
@@ -234,12 +219,12 @@ async def test_runner_credentials_preserve_provider_order(monkeypatch, tmp_path,
                          enable_thinking=False)
     engine = SimpleNamespace(
         get_session=lambda _: SimpleNamespace(user_id="alice"), session_manager=manager,
-        runtime_services=SimpleNamespace(config=RuntimeQueryConfig("m", 300, 0.75, profile)),
+        runtime_services=SimpleNamespace(config=RuntimeQueryConfig("m", 300, 0.75)),
         resolve_model_profile=lambda _: profile,
     )
     result = await internal_runner.get_credential(internal_runner.RunLookup(session_id="s1", user_id="alice"), None, engine)
-    for key in ("llm_extra_body", "plan_llm_extra_body"):
-        assert result[key] == expected
+    assert result["llm_extra_body"] == expected
+    assert not any(key.startswith("plan_llm_") for key in result)
     assert profile.extra_body == overrides
 
 
@@ -976,7 +961,7 @@ async def test_runner_lookup_reuses_session_but_refreshes_next_request(tmp_path,
         get_session=manager.index.get, session_manager=manager,
         _resolve_session_user_id=lambda sid: manager.index.get(sid).user_id,
         resolve_model_profile=lambda _: profile,
-        runtime_services=SimpleNamespace(config=RuntimeQueryConfig("old", 300, 0.75, None)),
+        runtime_services=SimpleNamespace(config=RuntimeQueryConfig("old", 300, 0.75)),
     )
     engine.runtime_services._env_resolver = deps._make_env_resolver(
         SimpleNamespace(get_env_bucket=lambda *_a: {}), SimpleNamespace(get=lambda _: {}), engine,

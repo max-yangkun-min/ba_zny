@@ -185,6 +185,7 @@ func (h *ExportShareHandler) publicShare(w http.ResponseWriter, r *http.Request)
 		if turns == nil {
 			turns = []projections.TurnProjection{}
 		}
+		turns = projections.PlanFormat(turns, r.URL.Query().Get("plan_format") == "graph")
 		value, err = exportJSONValue(map[string]any{"turns": turns})
 		if err != nil {
 			historyError(w, err)
@@ -233,9 +234,8 @@ func redactSharedContext(value any) (any, error) {
 	}
 	if items, ok := cloned.([]any); ok {
 		for _, item := range items {
-			if entry, ok := item.(map[string]any); ok && entry["kind"] == "context" {
-				delete(entry, "message")
-				stripInternalContextData(entry)
+			if entry, ok := item.(map[string]any); ok {
+				redactContext(entry, false)
 			}
 		}
 	}

@@ -136,7 +136,7 @@ def _finalization_job(engine, session_id, *, model="engine-model", task=""):
     return {
         "session_id": session_id, "run_id": "r1", "branch_tip": "assistant", "task": task,
         "run_spec": {"cwd": "/work", "thinking_override": False, "reasoning_level_override": "off"},
-        "run_end": {"status": "completed", "model": model, "timestamp": "2000-01-01T00:00:00+00:00", "plan_statuses": {"1": "done", "2": "pending"}},
+        "run_end": {"status": "completed", "model": model, "timestamp": "2000-01-01T00:00:00+00:00"},
         "entries": [
             {"id": "user", "kind": "message", "loop_name": "root", "message": {"role": "user", "content": "请详细分析这些经营数据并给出完整结论"}},
             {"id": "assistant", "parent_id": "user", "kind": "message", "loop_name": "root", "message": {"role": "assistant", "content": "assistant-output"}},
@@ -440,7 +440,7 @@ async def test_runner_finalization_stages_followup_and_memory_with_source_contex
     assert generated["next_task"] == "memory"
     assert captured["needs_title"] is True
     assert captured["llm_config"].model == "engine-model"
-    assert captured["conversation"][-1]["content"] == "<plan-status>当前计划步骤状态仅用于结果资格判断：pending=1, done=1</plan-status>"
+    assert captured["conversation"][-1]["content"] == "assistant-output"
     data = generated["records"][0]["data"]
     assert data["recaption"] == "本轮工作已经完成"
     assert data["final_artifacts"] == [{"kind": "file", "target": "报告.md", "label": "分析报告"}]
@@ -886,7 +886,7 @@ def test_engine_get_tasks_reads_plan_status_history(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_engine_exit_planning_mode_emits_task_sync_and_persists_plan_status(
+async def test_engine_switch_mode_preserves_existing_history_and_mode_event(
     tmp_path: Path,
 ) -> None:
     handler = _RecordingEventHandler()
@@ -909,30 +909,13 @@ async def test_engine_exit_planning_mode_emits_task_sync_and_persists_plan_statu
     result = await engine.switch_mode(session_id, "executing")
     entries = engine.session_manager.history_store(session_id).entries()
 
-    assert result["task_count"] == 1
-    assert [entry.get("kind") for entry in entries] == [
-        "mode_change",
-        "plan_status",
-        "planning_summary",
-        "mode_change",
-    ]
+    assert result["changed"] is True
+    assert [entry.get("kind") for entry in entries] == ["mode_change", "mode_change"]
     assert entries[-1]["data"] == {"from": "planning", "to": "executing"}
     mode_events = [event for event in handler.events if event.type == "mode:change"]
     mode_entries = [entry for entry in entries if entry.get("kind") == "mode_change"]
     assert [event.payload["entry_id"] for event in mode_events] == [
         entry["id"] for entry in mode_entries
-    ]
-    task_event = next(event for event in handler.events if event.type == "task:synced")
-    assert task_event.payload["tasks"] == [
-        {
-            "id": "1",
-            "goal": "first step",
-            "skills": [],
-            "depends_on": [],
-            "status": "pending",
-            "result_summary": "",
-            "number": "1",
-        }
     ]
 
 

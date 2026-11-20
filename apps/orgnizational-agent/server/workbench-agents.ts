@@ -95,7 +95,7 @@ export class WorkbenchAgents {
         skip_confirmations: true,
         memory_enabled: false,
         chat_group_id: groupId,
-        disable_tools: ['bash:Bash', 'bash:BgBash', 'builtin:ExitPlanMode', 'builtin:update_plan', 'file_ops:Write', 'file_ops:Edit', 'workspace:CD'],
+        disable_tools: ['bash:Bash', 'bash:BgBash', 'builtin:plan_set', 'builtin:plan_mark', 'file_ops:Write', 'file_ops:Edit', 'workspace:CD'],
         mcp_sources: [{
           id: 'workbench-task',
           url: `blade-rpc://workbench-task-${itemId}`,

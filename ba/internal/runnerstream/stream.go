@@ -497,10 +497,17 @@ func (s *session) project(sub *subscription, refresh bool) error {
 		sub.deltas = map[uint64]uint64{}
 		sub.broken = map[uint64]bool{}
 		sub.turns = map[string]bool{}
-		if err := s.enqueue(sub, []Wire{{"type": "log:retract", "payload": Wire{}}}); err != nil {
+		state, _ := s.source.State(ctx)
+		retract := Wire{}
+		if sub.scope.Context && !sub.scope.Status {
+			if plan, exists := state["active_plan"]; exists {
+				retract["active_plan"], retract["active_branch_tip"] = plan, state["active_branch_tip"]
+			}
+		}
+		if err := s.enqueue(sub, []Wire{{"type": "log:retract", "payload": retract}}); err != nil {
 			return err
 		}
-		if state, err := s.source.State(ctx); err == nil && state["source"] == "replay" {
+		if state["source"] == "replay" {
 			if err := s.enqueue(sub, []Wire{{"type": "replay:state", "payload": Wire{"status": state["status"], "replayed": true, "reconciled": true}}}); err != nil {
 				return err
 			}

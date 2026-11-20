@@ -25,36 +25,33 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/execution"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
 type Dispatcher struct {
-	lazyMu       sync.Mutex
-	lazySources  []lazytools.Source
-	lazyReady    bool
-	discovered   map[string]lazytools.Tool
-	skillMu      sync.Mutex
-	skillMCP     map[string]*skillConnection
-	key          []byte
-	planMu       sync.Mutex
-	sharedPlanMu *sync.Mutex
-	cwdState     *loop.CWDState
-	spec         serverapi.RunSpec
-	lookup       serverapi.Lookup
-	api          *serverapi.Client
-	execution    execution.Environment
-	env          map[string]string
-	workspace    string
+	lazyMu      sync.Mutex
+	lazySources []lazytools.Source
+	lazyReady   bool
+	discovered  map[string]lazytools.Tool
+	skillMu     sync.Mutex
+	skillMCP    map[string]*skillConnection
+	key         []byte
+
+	cwdState  *loop.CWDState
+	spec      serverapi.RunSpec
+	lookup    serverapi.Lookup
+	api       *serverapi.Client
+	execution execution.Environment
+	env       map[string]string
+	workspace string
 }
 
 var pathVariable = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
 
 func New(ctx context.Context, spec serverapi.RunSpec, _ serverapi.Credential, env map[string]string, api *serverapi.Client, key []byte, workspace string) (loop.Tool, error) {
-	mu := loop.PlanMutexFromContext(ctx)
-	if mu == nil {
-		mu = new(sync.Mutex)
-	}
-	d := &Dispatcher{key: key, sharedPlanMu: mu, cwdState: loop.CWDStateFromContext(ctx), spec: spec, lookup: serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID, EffectiveMode: spec.Mode}, api: api, env: env, workspace: workspace}
+
+	d := &Dispatcher{key: key, cwdState: loop.CWDStateFromContext(ctx), spec: spec, lookup: serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID, EffectiveMode: spec.Mode}, api: api, env: env, workspace: workspace}
 	var err error
 	d.execution, err = execution.Open(spec, api)
 	if err != nil {
@@ -107,6 +104,9 @@ func (d *Dispatcher) Close() error {
 }
 
 func (d *Dispatcher) ExecuteHook(ctx context.Context, command, payload string, timeout time.Duration) (int, string, error) {
+	if d.spec.Mode == "planning" {
+		return 0, "", errors.New("规划模式下不执行钩子")
+	}
 	env := make(map[string]string, len(d.env)+1)
 	for key, value := range d.env {
 		env[key] = value
@@ -159,12 +159,18 @@ func (d *Dispatcher) Call(ctx context.Context, loopName, name, callID string, ar
 }
 
 func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, args map[string]any) loop.ToolResult {
+	if !plan.AllowsTool(d.spec.Mode, name) {
+		return toolError("当前模式未提供此工具")
+	}
 	for _, disabled := range d.spec.DisableTools {
 		if name == disabled || "builtin:"+disabled == name || (name == "lazy:run" && disabled == "lazy_tool_run") || (name == "lazy:search" && disabled == "lazy_tool_search") {
 			return toolError("当前会话未提供此工具")
 		}
 	}
 
+	if name == plan.SetTool || name == plan.MarkTool {
+		return toolError("计划工具只能在主会话中调用")
+	}
 	if name == "code:run" {
 		return d.codeMode(ctx, args)
 	}
@@ -208,10 +214,6 @@ func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, ar
 		return renderHTML(args)
 	case "AskUserQuestion":
 		return askUserQuestion(callID, args)
-	case "ExitPlanMode":
-		return d.exitPlanMode(ctx, callID, args)
-	case "update_plan":
-		return updatePlan(d.spec.Mode, args)
 	case "submit_result":
 		if name != "headless:submit_result" || !d.spec.Headless {
 			return builtinError("未知工具: "+name, "tool_error")
@@ -399,9 +401,6 @@ func (d *Dispatcher) readBytes(ctx context.Context, path string) ([]byte, error)
 }
 
 func (d *Dispatcher) writeBytes(ctx context.Context, path string, content []byte, tags ...string) error {
-	if d.spec.Mode == "planning" {
-		return d.execution.WriteWorkspaceFile(ctx, d.resolvePath(path), d.workspaceRoot(), content, tags...)
-	}
 	return d.execution.WriteFile(ctx, d.resolvePath(path), content, tags...)
 }
 
@@ -451,20 +450,6 @@ func (d *Dispatcher) write(ctx context.Context, callID string, args map[string]a
 	if path == "" || !ok {
 		return toolError("file_path 和 content 参数必填")
 	}
-	if d.resolvePath(path) == d.planPath() {
-		d.PlanMutex().Lock()
-		defer d.PlanMutex().Unlock()
-	}
-	if d.spec.Mode == "planning" {
-		if d.resolvePath(path) != d.planPath() {
-			return toolError("规划模式下只能写入工作区根目录的 PLAN.yaml")
-		}
-		var err error
-		content, err = normalizePlan(content)
-		if err != nil {
-			return toolError(err.Error())
-		}
-	}
 	filePath, root, err := d.fileMutationPaths(ctx, path)
 	if err != nil {
 		return environmentError(err)
@@ -483,9 +468,6 @@ func (d *Dispatcher) write(ctx context.Context, callID string, args map[string]a
 	output := fmt.Sprintf("已写入 %d 字符到 %s", len([]rune(content)), d.resolvePath(path))
 	if guidance := d.fileVisibilityGuidance(filePath, root); guidance != "" {
 		output += "\n\n" + guidance
-	}
-	if d.spec.Mode == "planning" {
-		feedback = planWriteFeedback(content)
 	}
 	if feedback != "" {
 		output += "\n\n" + feedback
@@ -578,13 +560,6 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 	if path == "" {
 		return toolError("file_path 参数必填")
 	}
-	if d.resolvePath(path) == d.planPath() {
-		d.PlanMutex().Lock()
-		defer d.PlanMutex().Unlock()
-	}
-	if d.spec.Mode == "planning" && d.resolvePath(path) != d.planPath() {
-		return toolError("规划模式下只能编辑工作区根目录的 PLAN.yaml")
-	}
 	edits, ok := args["edits"].([]any)
 	if !ok || len(edits) == 0 {
 		return toolError("edits 参数必填")
@@ -630,11 +605,6 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 		} else {
 			content = strings.Replace(content, old, newText, 1)
 			replacements++
-		}
-	}
-	if d.spec.Mode == "planning" {
-		if err := validatePlan(content); err != nil {
-			return toolError(err.Error() + "\n已回滚本次编辑。")
 		}
 	}
 	filePath, root, err := d.fileMutationPaths(ctx, path)

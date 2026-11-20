@@ -37,6 +37,7 @@ function extractMessageText(message: MessageContent): string {
 /** 发送附加项（模型、推理档位、知识库等由富输入给出）。 */
 export interface ChatSendExtras {
   model?: string
+  modeOverride?: SendOptions["modeOverride"]
   thinkingOverride?: boolean
   reasoningLevel?: string
   contextAttachments?: SendOptions["contextAttachments"]
@@ -64,8 +65,10 @@ export function sendToSession(
 ): Promise<boolean> {
   const captured = captureClientInputTime()
   const answer = askUserAnswer ?? buildPendingAskUserAnswer(session.getState(), message)
+  if (extras.modeOverride && answer && !askUserAnswer) return Promise.resolve(false)
   return session.send(message, {
     mode,
+    modeOverride: extras.modeOverride,
     askUserAnswer: answer,
     model: extras.model,
     thinkingOverride: extras.thinkingOverride,

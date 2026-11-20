@@ -4,8 +4,6 @@ from unittest.mock import Mock
 
 import pytest
 
-from blade_agent.host._engine_helpers import EngineHelperMixin
-from blade_agent.host.orchestrator.start_transition import build_mode_transition
 from blade_agent.host.sessions.history import JsonlHistoryStore
 from blade_agent.server.runner_start_transition import (
     commit_start_files,
@@ -27,27 +25,23 @@ def transition_engine(tmp_path):
             sandbox_workspace_for_session=lambda sid: workspace,
             index=index,
         ),
-        _build_plan_summary=EngineHelperMixin._build_plan_summary,
     )
     return engine, history, workspace
 
 
-def test_mode_and_whatif_preview_is_read_only_and_keeps_order(transition_engine):
+def test_whatif_preview_is_read_only_and_keeps_current_mode(transition_engine):
     engine, history, workspace = transition_engine
     (workspace / "PLAN.yaml").write_text("title: Test\nobjective: Ship safely\n", encoding="utf-8")
     (workspace / "step2_results").mkdir()
     before = history.all_entries()
     transition = preview_start_transition(
-        engine, "s", "executing",
+        engine, "s",
         {"from_step": 2, "deprecate_entry_ids": ["old-answer", "missing"]},
     )
     assert transition["branch_tip"] == history.active_branch
     assert transition["from_mode"] == "planning"
-    assert transition["to_mode"] == "executing"
-    assert [record["kind"] for record in transition["records"]] == [
-        "plan_status", "planning_summary", "mode_change", "mark_deprecated",
-    ]
-    assert "Ship safely" in transition["plan_summary"]
+    assert transition["to_mode"] == "planning"
+    assert [record["kind"] for record in transition["records"]] == ["mark_deprecated"]
     assert transition["records"][-1]["entry_ids"] == ["old-answer"]
     assert history.all_entries() == before
     assert history.deprecated_ids() == frozenset()
@@ -71,16 +65,6 @@ def test_file_commit_reuses_whatif_boundaries_without_writing_history(transition
     engine.session_manager.index.update_status.assert_not_called()
 
 
-@pytest.mark.parametrize("from_mode,to_mode,kinds", [
-    ("executing", "executing", []),
-    ("executing", "planning", ["mode_change"]),
-    ("planning", "executing", ["plan_status", "planning_summary", "mode_change"]),
-])
-def test_shared_mode_record_builder(from_mode, to_mode, kinds):
-    result = build_mode_transition(from_mode, to_mode)
-    assert [record["kind"] for record in result["records"]] == kinds
-
-
 def test_invalid_whatif_preview_and_commit_leave_state_untouched(transition_engine):
     engine, history, workspace = transition_engine
     before = history.all_entries()
@@ -99,11 +83,11 @@ def test_preview_honors_explicit_inactive_branch(transition_engine):
     history.append({"id": "other-branch", "kind": "message", "message": {"role": "user", "content": "other"}})
     resolve_mode = Mock(return_value="executing")
     engine.session_manager.get_mode = resolve_mode
-    result = preview_start_transition(engine, "s", "planning", branch_tip="old-answer")
+    result = preview_start_transition(engine, "s", branch_tip="old-answer")
     assert history.active_branch == "other-branch"
     assert result["branch_tip"] == "old-answer"
     resolve_mode.assert_called_once_with("s", branch_tip="old-answer")
-    assert result["records"] == [{"kind": "mode_change", "loop_name": "root", "data": {"from": "executing", "to": "planning"}}]
+    assert result["records"] == []
 
 
 @pytest.mark.asyncio
@@ -124,7 +108,7 @@ async def test_internal_transition_routes_keep_owner_scope_and_protocol_paths(tr
     before = history.all_entries()
     preview = await internal_runner.preview_start_transition(lookup, engine=engine)
     assert preview["branch_tip"] == "old-answer"
-    assert preview["to_mode"] == "executing"
+    assert preview["to_mode"] == "planning"
     assert history.all_entries() == before
     (workspace / "step2_results").mkdir()
     intruder = lookup.model_copy(update={"user_id": "intruder"})

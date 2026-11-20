@@ -11,7 +11,7 @@ llm-gateway 通过以下 header 识别一次评测调用的归属（详见网关
 
 调用维度：
 - x-eval-call-role         在该 agent 内本次调用的角色：
-                           main / compaction / meta:title / meta:plan / meta:memory
+                           main / compaction / meta:title / meta:memory
 
 设计要点：
 - session × agent 二维结构：每个 blade_agent session 是一个 session，

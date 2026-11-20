@@ -177,8 +177,9 @@ await replay.exitToAutonomous()                // 退出回放，之后真的运
 
 全部 props 见 `ChatViewProps`。样式说明：
 
-智能体调用 `update_plan` 新增或更新任务时，`ChatView` 会在输入框上方自动展开最新任务进度，
-5 秒后平滑收起；连续更新会重新计时，用户手动展开或收起后以用户选择为准。
+`ChatView` 会在输入框上方显示当前计划。短线性任务显示进度条，规划草稿、分阶段或并行任务直接显示流程图。点击标题可以展开，草稿可在图中确认执行。历史记录可展开查看当时的快照。
+
+`selectPlanPresentation(plan)` 提供相同的布局判定。可选的 `planAgentActions` 让宿主按会话提供绑定执行的查询和只读查看入口，类型为 `PlanAgentActions` 和 `PlanAgentExecution`。旧版 `update_plan` 的渲染器和历史进度继续可用。
 
 `onFollowupInteraction` 使用 `FollowupInteractionEvent`，覆盖下一步建议展示/采纳、成果展示/打开/下载以及结果评分。SDK 不内置分析服务；宿主回调抛错也不会中断用户点击或下载。
 文件成果以文件名为文本的标准下载链接展示；Vue / 纯 HTML 使用的 `<blade-chat>` 与 `ChatView` 行为一致。

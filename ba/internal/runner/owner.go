@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
 )
 
 // StartClaim locks the history before claiming the Redis lease. A reclaimed
@@ -126,6 +127,29 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		}
 		return nil, r.AckRun(ctx, claim.ID)
 	}
+	var approval []sessions.Entry
+	if claim.Request.Kind == "start" && !started {
+		var consumed bool
+		approval, consumed, err = approvalRecords(entries, claim.Request.Input, claim.Request.RunID)
+		if err != nil && !errors.Is(err, plan.ErrStaleDraft) {
+			_ = writer.Close()
+			return nil, err
+		}
+		if consumed || err != nil {
+			reason := "plan_already_approved"
+			if err != nil {
+				reason = "plan_changed"
+			}
+			if _, err := writer.Append(ctx, rejectedRunEntry(claim.Request, reason)); err != nil {
+				_ = writer.Close()
+				return nil, err
+			}
+			if err := writer.Close(); err != nil {
+				return nil, err
+			}
+			return nil, r.AckRun(ctx, claim.ID)
+		}
+	}
 	if expected := claim.Request.ExpectedAdmissionLogSeq; expected != nil && *expected != sessions.AdmissionLogSeq(sessions.HistoryFromEntries(entries)) {
 		receipt := rejectedRunEntry(claim.Request, "busy")
 		if _, err := writer.Append(ctx, receipt); err != nil {
@@ -157,6 +181,20 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	}
 	var record sessions.Entry
 	if claim.Request.Kind == "start" {
+		if len(approval) > 0 {
+			var fields map[string]json.RawMessage
+			if err = json.Unmarshal(spec, &fields); err != nil || fields == nil {
+				_ = writer.Close()
+				return nil, errors.New("invalid frozen approval run spec")
+			}
+			fields["branch_tip"] = quoted(approval[len(approval)-1].ID)
+			frozen, err = json.Marshal(fields)
+			if err != nil {
+				_ = writer.Close()
+				return nil, err
+			}
+			spec = frozen
+		}
 		record, err = sessions.RunStartEntry(claim.Request.RunID, spec)
 		if err == nil && claim.Request.Input != nil && claim.Request.Input.StartReason == "manual-compaction" {
 			record.Extra["compaction_run"] = json.RawMessage(`true`)
@@ -197,10 +235,13 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	}
 	if claim.Request.Kind == "start" {
 		record.Extra["recovery_request"], _ = json.Marshal(claim.Request)
+		if len(approval) > 0 {
+			record.Extra["approved_request_id"] = quoted(claim.Request.Input.ClientRequestID)
+		}
 		if claim.Request.ModelRecoveryFrom != "" {
 			record.Extra["model_recovery_from"] = quoted(claim.Request.ModelRecoveryFrom)
 		}
-		if _, err = writer.AppendImages(ctx, record); err != nil {
+		if _, err = writer.AppendImagesBatch(ctx, append([]sessions.Entry{record}, approval...)); err != nil {
 			return nil, err
 		}
 		if claim.Request.NotificationID != "" {

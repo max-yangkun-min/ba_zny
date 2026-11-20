@@ -185,8 +185,8 @@ func TestPermanentWorkspaceChangeUpdatesAllConsumersOnlyAfterConfirmation(t *tes
 			}
 			model := &workspaceCommitModel{afterCD: func() {
 				for _, dispatcher := range []*Dispatcher{primary, observer} {
-					if dispatcher.cwd() != want || dispatcher.workspaceRoot() != want || dispatcher.planPath() != want+"/PLAN.yaml" {
-						t.Errorf("cwd=%s root=%s plan=%s", dispatcher.cwd(), dispatcher.workspaceRoot(), dispatcher.planPath())
+					if dispatcher.cwd() != want || dispatcher.workspaceRoot() != want {
+						t.Errorf("cwd=%s root=%s", dispatcher.cwd(), dispatcher.workspaceRoot())
 					}
 					metadata := dispatcher.fileChangeMetadata("docs/report.txt", dispatcher.workspaceRoot())
 					if !reflect.DeepEqual(metadata["changed_paths"], []string{"docs/report.txt"}) || metadata["path"] != want+"/docs/report.txt" {
@@ -287,8 +287,8 @@ func TestOrdinaryCWDUpdateCannotSelectWorkspace(t *testing.T) {
 	state := loop.NewCWDState("/workspace/old", "/workspace/old")
 	d := &Dispatcher{cwdState: state, spec: serverapi.RunSpec{CWD: "/workspace/old", WorkspaceRoot: "/workspace/old"}}
 	state.Set("/workspace/other")
-	if d.cwd() != "/workspace/other" || d.workspaceRoot() != "/workspace/old" || d.planPath() != "/workspace/old/PLAN.yaml" {
-		t.Fatalf("cwd=%s root=%s plan=%s", d.cwd(), d.workspaceRoot(), d.planPath())
+	if d.cwd() != "/workspace/other" || d.workspaceRoot() != "/workspace/old" {
+		t.Fatalf("cwd=%s root=%s", d.cwd(), d.workspaceRoot())
 	}
 	if _, present := d.fileChangeMetadata("report.txt", d.workspaceRoot())["changed_paths"]; present {
 		t.Fatal("ordinary cwd became workspace root")

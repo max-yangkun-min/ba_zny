@@ -190,6 +190,15 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			))
 			continue
 		}
+		if kind == "plan_update" {
+			if loop := stringOrDefault(entry["loop_name"], "root"); loop == "root" {
+				r.projections = append(r.projections, HistoryMarker(
+					firstNonEmpty(asString(entry["id"]), b.nextTurnID("plan_update")),
+					b.nextSequence(), loop, ContentPlanUpdate, mapValue(entry["data"]), nil,
+				))
+			}
+			continue
+		}
 		if kind == "plan_status" {
 			events := EventsFromRecord(entry)
 			data := mapValue(events[0].Payload["data"])
@@ -211,6 +220,9 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			continue
 		}
 		if kind == "context" {
+			if mapValue(entry["data"])["contribution_name"] == "session:plan" {
+				continue
+			}
 			contextTurn := BuildContextTurn(entry, b.nextSequence(), func() string {
 				return b.nextTurnID("context")
 			})

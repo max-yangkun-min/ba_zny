@@ -16,6 +16,7 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -75,6 +76,7 @@ func EconomicalCompactionRequest(sid, user, source string, sequence uint64) RunR
 }
 
 type ChatInput struct {
+	ApprovePlan            *plan.Approval `json:"approve_plan,omitempty"`
 	supplied               map[string]json.RawMessage
 	Message                json.RawMessage `json:"message,omitempty"`
 	DisplayMessage         json.RawMessage `json:"display_message,omitempty"`

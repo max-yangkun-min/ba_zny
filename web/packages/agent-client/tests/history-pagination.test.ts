@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs"
 import { describe, expect, it, vi } from "vitest"
+import type { PlanDocument } from "../src/schemas/plan"
 import type { TurnProjection } from "../src/schemas/projection"
 import type { HistoricalCommand, SessionTurnsPage } from "../src/resources/sessions"
 import { AgentSession, type SessionRuntime } from "../src/session/agent-session"
@@ -75,6 +76,90 @@ function runtime(
 }
 
 describe("projected history page reducer", () => {
+  it("projects the same plan over log and REST and clears it on retraction", async () => {
+    const draft: PlanDocument = {
+      plan_id: "p1", revision: 1, phase: "draft", title: "核对账单",
+      nodes: [{ id: "check", label: "核对账单", status: "pending" }],
+    }
+    const running: PlanDocument = { ...draft, revision: 2, phase: "executing" }
+    const planTurn = (plan: PlanDocument) => makeTurn({
+      turn_id: `plan-${plan.revision}`, sequence: plan.revision,
+      blocks: [{ type: "plan_update", content: plan }],
+    })
+    const oldWindow = projectedPage([planTurn(draft)])
+    let page: SessionTurnsPage = { ...projectedPage([], { nextBefore: "older" }), currentMode: "planning" }
+    const dependencies = runtime(async (_id, query) => query?.before ? oldWindow : page)
+    dependencies.fetchSessionInfo = async () => ({ active_plan: draft, active_branch_tip: "draft-tip" })
+    const live = new AgentSession("s1", dependencies, "connected")
+    await live._bootstrap()
+    expect(live.getState()).toMatchObject({ activePlan: draft, activeBranchTip: "draft-tip", turns: [] })
+
+    const record: RawEvent = { type: "log:record", log_seq: 1, payload: {
+      kind: "plan_update", events: [{ type: "turn:snapshot", payload: { turn: planTurn(running) } }],
+    } }
+    live._handleTurnEvents([record, record])
+    expect(live.getState().turns).toEqual([planTurn(running)])
+    expect(live.getState().activePlan).toEqual(running)
+
+    const historyDeps = runtime(async () => projectedPage([planTurn(running)]))
+    const history = new AgentSession("history", historyDeps, "connected")
+    await history._bootstrap()
+    expect(history.getState().messages).toEqual(live.getState().messages)
+    expect(history.getState().activePlan).toEqual(live.getState().activePlan)
+
+    await live.loadOlderHistory()
+    expect(live.getState().activePlan).toEqual(running)
+    page = { ...projectedPage([planTurn(draft)]), currentMode: "planning" }
+    live._handleTurnEvents([{
+      type: "log:retract", payload: { active_plan: draft, active_branch_tip: "previous-tip" },
+    }])
+    expect(live.getState()).toMatchObject({ activePlan: draft, activeBranchTip: "previous-tip" })
+    page = { ...projectedPage([]), currentMode: "planning" }
+    live._handleTurnEvents([{
+      type: "log:retract", payload: { active_plan: null, active_branch_tip: "before-plan" },
+    }])
+    await vi.waitFor(() => expect(live.getState().turns).toEqual([]))
+    expect(live.getState()).toMatchObject({ activePlan: null, activeBranchTip: "before-plan" })
+
+    live.dispose()
+    history.dispose()
+  })
+
+  it("approves exactly the displayed draft through durable chat:append", async () => {
+    const draft: PlanDocument = { plan_id: "p1", revision: 3, phase: "draft", title: "核对账单", nodes: [] }
+    const emit = vi.fn<SessionRuntime["emitWithAck"]>(async () => ({
+      status: "ok", delivery: { status: "accepted", item_id: "item" },
+    }))
+    const dependencies = runtime(async () => projectedPage([]))
+    dependencies.emitWithAck = emit
+    dependencies.fetchSessionInfo = async () => ({ active_plan: draft, active_branch_tip: "tip" })
+    const session = new AgentSession("s1", dependencies, "connected")
+
+    const receipt = await session.approvePlan(draft)
+    expect(receipt).toMatchObject({ status: "accepted", itemId: "item" })
+    expect(emit).toHaveBeenCalledWith("chat:append", {
+      session_id: "s1",
+      client_request_id: receipt.requestId,
+      message: "确认计划并开始执行。",
+      options: expect.objectContaining({
+        mode_override: "executing",
+        queue_when_running: true,
+        approve_plan: { plan_id: "p1", revision: 3, expected_branch_tip: "tip" },
+      }),
+    }, expect.any(Number))
+    const [, wire] = emit.mock.calls[0]
+    expect(wire).not.toHaveProperty("options.branch_tip")
+    expect(await session.approvePlan({ ...draft, revision: 2 })).toMatchObject({
+      status: "rejected", message: "计划已更新，请重新确认",
+    })
+    // A different branch may have an independently edited draft at the same revision.
+    expect(await session.approvePlan({ ...draft, title: "其他分支的草稿" })).toMatchObject({
+      status: "rejected", message: "计划已更新，请重新确认",
+    })
+    expect(emit).toHaveBeenCalledTimes(1)
+    session.dispose()
+  })
+
   it.each(["continuous", "gap", "retract", "epoch", "bare", "reconnect", "replay", "compaction"] as const)(
     "reconciles terminal history only when needed (%s)", async (scenario) => {
       const fetch = vi.fn(async () => projectedPage([]))

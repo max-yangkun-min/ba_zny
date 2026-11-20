@@ -14,9 +14,6 @@ from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.orchestrator.multimodal_policy import MultimodalPolicy
 from blade_agent.host.paths import register_user_home_path
 from blade_agent.host.tool_host import file_ops
-from blade_agent.host.tool_host._plan_skill_validators import (
-    validate_planning_write_path,
-)
 from blade_agent.host.tool_host import (
     BashToolProvider,
     FileToolProvider,
@@ -27,7 +24,6 @@ from ._tool_providers_helpers import (
     FakeCommandRunner,
     FakeFileSystem,
     LocalPathFileSystem,
-    PlanEditFileSystem,
     _context,
 )
 
@@ -824,20 +820,6 @@ async def test_file_tool_provider_write_emits_artifact_created_except_plan_yaml(
         {"file_path": "written.txt", "content": "hello"},
         context=_context(tmp_path, handler),
     )
-    plan_result = await provider.call_tool(
-        "Write",
-        {
-            "file_path": "PLAN.yaml",
-            "content": (
-                "title: demo\n"
-                "objective: ship it\n"
-                "steps:\n"
-                "  - label: first step\n"
-            ),
-        },
-        context=_context(tmp_path, handler, mode="planning"),
-    )
-
     assert result.metadata == {
         "path": _display_path(tmp_path, "written.txt"),
         "chars_written": 5,
@@ -850,10 +832,8 @@ async def test_file_tool_provider_write_emits_artifact_created_except_plan_yaml(
         "title": "written.txt",
         "content": "hello",
     }
-    assert "解析结果: 共识别 1 个步骤" in plan_result.output
     assert tag_requests == [
         (_display_path(tmp_path, "written.txt"), ["AI 生成"]),
-        (_display_path(tmp_path, "PLAN.yaml"), ["AI 生成"]),
     ]
 
 
@@ -921,134 +901,16 @@ async def test_container_only_write_skips_host_tags_and_artifact_event(
     assert result.metadata["path"] == "/tmp/report.md"
 
 
-def test_planning_write_expands_session_path_variable(tmp_path: Path) -> None:
-    register_user_home_path(tmp_path)
-    project_root = tmp_path / "projects" / "shift-scheduler"
-    project_root.mkdir(parents=True)
-    resolved, error = validate_planning_write_path(
-        "${PROJECT_DIR}/PLAN.yaml",
-        str(project_root),
-        path_env={"PROJECT_DIR": "/root/projects/shift-scheduler"},
-    )
-
-    assert error is None
-    assert resolved is not None
-    assert resolved.as_display() == "/root/projects/shift-scheduler/PLAN.yaml"
-
-
 @pytest.mark.asyncio
-async def test_file_tool_provider_restricts_planning_writes_to_root_plan_yaml(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["Write", "Edit"])
+@pytest.mark.parametrize("path", ["PLAN.yaml", "notes.txt"])
+async def test_file_tool_provider_rejects_planning_writes_without_io(tmp_path: Path, name, path):
     file_system = FakeFileSystem()
-    provider = FileToolProvider(file_system)
-
-    invalid_file = await provider.call_tool(
-        "Write",
-        {"file_path": "notes.txt", "content": "hello"},
+    result = await FileToolProvider(file_system).call_tool(
+        name,
+        {"file_path": path, "content": "new", "edits": [{"old_text": "old", "new_text": "new"}]},
         context=_context(tmp_path, mode="planning"),
     )
-    invalid_path = await provider.call_tool(
-        "Write",
-        {"file_path": "plans/PLAN.yaml", "content": "hello"},
-        context=_context(tmp_path, mode="planning"),
-    )
-    valid = await provider.call_tool(
-        "Write",
-        {
-            "file_path": "PLAN.yaml",
-            "content": (
-                "title: demo\n"
-                "objective: ship it\n"
-                "steps:\n"
-                "  - label: first step\n"
-            ),
-        },
-        context=_context(tmp_path, mode="planning"),
-    )
-
-    assert json.loads(invalid_file.output)["error"].startswith("规划模式下只能写入")
-    assert json.loads(invalid_path.output)["error"].startswith("PLAN.yaml 必须位于工作区根目录")
-    assert file_system.write_calls == [
-        (
-            _display_path(tmp_path, "PLAN.yaml"),
-            "title: demo\nobjective: ship it\nsteps:\n- label: first step\n  id: '1'\n",
-        )
-    ]
-    assert [call[2] for call in file_system.confined_write_calls] == [
-        _display_path(tmp_path)
-    ]
-    assert "解析结果: 共识别 1 个步骤" in valid.output
-    assert "1. first step" in valid.output
-    normalized_content = file_system.write_calls[0][1]
-    assert valid.metadata == {
-        "path": "/tmp/PLAN.yaml",
-        "chars_written": len(normalized_content),
-        "workspace_changed": True,
-    }
-
-
-@pytest.mark.asyncio
-async def test_file_tool_provider_rejects_invalid_plan_yaml_in_planning_mode(tmp_path: Path) -> None:
-    file_system = FakeFileSystem()
-    provider = FileToolProvider(file_system)
-
-    result = await provider.call_tool(
-        "Write",
-        {"file_path": "PLAN.yaml", "content": "title: demo\nobjective: \nsteps: []\n"},
-        context=_context(tmp_path, mode="planning"),
-    )
-
     assert result.is_error is True
-    assert "PLAN.yaml 校验失败" in json.loads(result.output)["error"]
-    assert file_system.write_calls == []
-
-
-@pytest.mark.asyncio
-async def test_file_tool_provider_rolls_back_invalid_plan_yaml_edit_in_planning_mode(
-    tmp_path: Path,
-) -> None:
-    original = "title: demo\nobjective: ship it\nsteps:\n  - label: first step\n"
-    file_system = PlanEditFileSystem(original)
-    provider = FileToolProvider(file_system)
-
-    result = await provider.call_tool(
-        "Edit",
-        {
-            "path": "PLAN.yaml",
-            "edits": [{"old_text": "objective: ship it", "new_text": "objective: "}],
-            "expected_checksum": "plan-sum-1",
-        },
-        context=_context(tmp_path, mode="planning"),
-    )
-
-    assert result.is_error is True
-    assert "已回滚本次编辑" in json.loads(result.output)["error"]
-    assert file_system.content == original
-    assert file_system.write_calls == [
-        (_display_path(tmp_path, "PLAN.yaml"), "title: demo\nobjective: \nsteps:\n  - label: first step\n"),
-        (_display_path(tmp_path, "PLAN.yaml"), original),
-    ]
-    assert [call[2] for call in file_system.confined_write_calls] == [
-        _display_path(tmp_path),
-        _display_path(tmp_path),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_file_tool_provider_restricts_planning_edits_to_root_plan_yaml(
-    tmp_path: Path,
-) -> None:
-    file_system = PlanEditFileSystem("notes")
-    provider = FileToolProvider(file_system)
-
-    result = await provider.call_tool(
-        "Edit",
-        {
-            "path": "notes.txt",
-            "edits": [{"old_text": "notes", "new_text": "changed"}],
-        },
-        context=_context(tmp_path, mode="planning"),
-    )
-
-    assert result.is_error is True
-    assert json.loads(result.output)["error"].startswith("规划模式下只能写入")
-    assert file_system.write_calls == []
+    assert json.loads(result.output)["error"] == "规划模式下不能修改文件"
+    assert file_system.read_calls == file_system.write_calls == []

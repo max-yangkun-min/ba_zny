@@ -15,7 +15,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -109,14 +108,6 @@ func (s *CWDState) CommitWorkspace(value string) {
 func CWDStateFromContext(ctx context.Context) *CWDState {
 	state, _ := ctx.Value(cwdStateKey{}).(*CWDState)
 	return state
-}
-
-type planLockKey struct{}
-
-// PlanMutexFromContext is shared by every dispatcher opened for one run.
-func PlanMutexFromContext(ctx context.Context) *sync.Mutex {
-	mu, _ := ctx.Value(planLockKey{}).(*sync.Mutex)
-	return mu
 }
 
 type hookConfigKey struct{}
@@ -356,8 +347,6 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	if finished, err := r.writeTurnInput(); finished || err != nil {
 		return err
 	}
-	r.review = r.startReview()
-	defer func() { r.review.join(runErr) }()
 
 	r.prepareSteps()
 	if r.pendingTerminal != nil {
@@ -372,11 +361,6 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		}
 	}
 	return r.finishMaxTurns()
-}
-
-func shouldReviewText(output string) bool {
-	text := strings.TrimSpace(output)
-	return utf8.RuneCountInString(text) > 200 && !strings.HasSuffix(text, "?") && !strings.HasSuffix(text, "？")
 }
 
 func clipText(value string, limit int) string {

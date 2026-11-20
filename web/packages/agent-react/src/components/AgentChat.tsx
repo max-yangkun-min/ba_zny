@@ -2,6 +2,7 @@ import type { AgentSession, BladeClient, CreateSessionRequest } from "@blade-hq/
 import { BladeApiError } from "@blade-hq/agent-client/internal"
 import { LockKeyhole } from "lucide-react"
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react"
+import type { PlanAgentActions } from "../chat/plan/presentation"
 import { ChatPanel } from "../chat/ChatPanel"
 import type { ChatPresentationProps } from "../chat/customization"
 import type { FollowupInteractionEvent } from "../chat/followup-interaction"
@@ -27,6 +28,8 @@ export interface AgentChatProps extends ChatPresentationProps {
   /** 智能体下发给宿主页面的指令处理器（action → handler）。 */
   commands?: Record<string, (data: unknown) => void>
   /** 覆盖默认会话插件选择器。 */
+  /** Session-scoped lookup and authorized read-only viewer for bound executions. */
+  planAgentActions?: (sessionId: string) => PlanAgentActions | undefined
   sessionPluginControls?: (sessionId: string) => ReactNode
 }
 
@@ -116,6 +119,7 @@ function ChatSessionView({
   theme,
   onFollowupInteraction,
   sessionPluginControls,
+  planAgentActions,
   onUnauthorized,
 }: AgentChatProps & { onUnauthorized: () => void }) {
   const client = useBladeClient()
@@ -168,11 +172,12 @@ function ChatSessionView({
 
   const environment = useMemo<ChatEnvironment>(
     () => ({
+      getPlanAgentActions: planAgentActions,
       notify: (kind, message) => {
         setNotice(kind === "error" ? message : null)
       },
     }),
-    [],
+    [planAgentActions],
   )
   const connectError =
     error && !isUnauthorizedError(error)

@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -21,7 +20,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/compaction"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
-	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 	"github.com/blade-hq/blade-agent/ba/internal/server"
@@ -35,19 +33,11 @@ func (s payloadFixtureSource) GetCredential(ctx context.Context, lookup serverap
 	return result, err
 }
 
-type payloadFixturePlan struct{ mu sync.Mutex }
-
-func (p *payloadFixturePlan) PlanMutex() *sync.Mutex { return &p.mu }
-func (p *payloadFixturePlan) ReadPlan(context.Context) ([]byte, error) {
-	return []byte("title: T\nobjective: O\nsteps:\n- id: '1'\n  label: L\n"), nil
-}
-func (p *payloadFixturePlan) WritePlan(context.Context, []byte) error { return nil }
-
 type payloadAuthTransport func(*http.Request) (*http.Response, error)
 
 func (f payloadAuthTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// Runs real root/child/plan/compaction HTTP calls and reports them to Python's
+// Runs real root/child/compaction HTTP calls and reports them to Python's
 // actual store. The Python process also reads the real public media handler.
 func TestPayloadObservationFixture(t *testing.T) {
 	workspace, apiURL, ready := os.Getenv("BLADE_PAYLOAD_WORKSPACE"), os.Getenv("BLADE_PAYLOAD_API"), os.Getenv("BLADE_PAYLOAD_READY")
@@ -94,8 +84,6 @@ func TestPayloadObservationFixture(t *testing.T) {
 		switch r.Header.Get("X-Eval-Call-Role") {
 		case "compaction":
 			delta["content"] = "## 用户目标\n完成整理"
-		case "meta:plan":
-			tool("plan", "update_plan_status", `{"updates":[]}`)
 		default:
 			if r.Header.Get("X-Eval-Agent-Kind") == "fork" {
 				if children.Add(1) == 1 {
@@ -145,11 +133,6 @@ func TestPayloadObservationFixture(t *testing.T) {
 	}
 	ctx := llm.WithCallIdentity(context.Background(), llm.CallIdentity{SessionID: "s1", UserID: "alice", RunID: "payload-run", LoopName: "root", Source: "ui", CallRole: "main"})
 	credential, _ := source.GetCredential(ctx, serverapi.Lookup{})
-	credential.PlanLLMAPIBase = endpoint.URL
-	_, err = plan.Review(ctx, &payloadFixturePlan{}, model, serverapi.RunSpec{Mode: "executing", PlanProgressProvider: serverapi.Provider{Model: "plan"}}, credential, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	writer, err := sessions.OpenWriter(workspace, "s1", nil)
 	if err != nil {
 		t.Fatal(err)

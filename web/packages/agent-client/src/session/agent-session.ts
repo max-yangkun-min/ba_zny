@@ -8,6 +8,7 @@ import {
   type RawEvent,
 } from "../shared/projection"
 import type { MessageContent, ToolBridgeContent, ToolCallInfo } from "../schemas/message"
+import { type ApprovePlanInput, type PlanDocument, readPlanDocument } from "../schemas/plan"
 import type { ContentBlock, TurnProjection } from "../schemas/projection"
 import type { ReplaySpeed, ReplayState, SessionStatus } from "../schemas/session"
 import { CommandRegistry, type CommandHandler } from "../commands/registry"
@@ -103,6 +104,8 @@ export interface SessionRuntime {
 }
 
 export interface SessionDetailSnapshot {
+  active_plan?: PlanDocument | null
+  active_branch_tip?: string
   history_busy?: boolean
   status?: SessionStatus
   replay_state?: ReplayState | null
@@ -158,6 +161,10 @@ export interface SendOptions {
   contextAttachments?: ContextAttachment[]
   /** planning / executing 模式。 */
   mode?: string
+  /** Explicit mode change for this input. */
+  modeOverride?: "planning" | "executing"
+  /** Approve the selected draft on the expected branch. */
+  approvePlan?: ApprovePlanInput
   /** AskUserQuestion 的作答（tool_call_id + 选项）。 */
   askUserAnswer?: Record<string, unknown>
   /** 本次运行的模型覆盖。 */
@@ -298,6 +305,28 @@ function extractTerminalChatEndStatus(events: RawEvent[]): string | null {
   return null
 }
 
+function samePlanSnapshot(left: PlanDocument | null | undefined, right: PlanDocument | null | undefined): boolean {
+  if (!left || !right || left.plan_id !== right.plan_id || left.revision !== right.revision) return false
+  // REST detail serializes a struct, while a history block serializes a map.
+  const encode = (plan: PlanDocument) => JSON.stringify(plan, (_key, value) =>
+    isRecord(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value,
+  )
+  return encode(left) === encode(right)
+}
+
+function planFromTurn(turn: TurnProjection): PlanDocument | null {
+  if (turn.loop_id !== "root") return null
+  return readPlanDocument(turn.blocks.find((block) => block.type === "plan_update")?.content)
+}
+
+function latestProjectedPlan(turns: TurnProjection[]): PlanDocument | null {
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    const plan = planFromTurn(turns[index])
+    if (plan) return plan
+  }
+  return null
+}
+
 /**
  * 一个会话的实时状态机：封装 Socket.IO 订阅、历史 + 流式合流、断线补数，
  * 对外只有三样东西——状态快照（getState/subscribe）、动作（send/stop/…）、
@@ -311,6 +340,7 @@ export class AgentSession {
 
   private state: SessionState
   private statusRevision = 0
+  private planRevision = 0
 
   private noteLiveStatus(): void {
     this.statusRevision += 1
@@ -532,12 +562,16 @@ export class AgentSession {
    * chat:end 会让界面停在「运行中」）。
    */
   async reloadHistory(): Promise<boolean> {
+    const hadPlanSnapshot = Boolean(this.state.activePlan) || this.state.activeBranchTip != null
     const replaced = await this.reloadHistoryWindow()
-    await this.refreshRunningState().catch(() => undefined)
+    await Promise.all([
+      this.refreshRunningState().catch(() => undefined),
+      hadPlanSnapshot ? this.syncSessionFromDetail({ fresh: true }) : undefined,
+    ])
     return replaced
   }
 
-  private async reloadHistoryWindow(): Promise<boolean> {
+  private async reloadHistoryWindow(clearPlan = true): Promise<boolean> {
     if (this.disposed) return false
     this.invalidateTimeline()
     this.invalidateOlderPaging()
@@ -546,6 +580,7 @@ export class AgentSession {
       nextBefore: null,
       loadingOlder: false,
       timelineRevision: state.timelineRevision + 1,
+      ...(clearPlan ? { activePlan: null, activeBranchTip: null } : {}),
     }))
     return this.replaceFromHistory()
   }
@@ -585,6 +620,45 @@ export class AgentSession {
   async loadTurnIndex(): Promise<SessionTurnIndexItem[]> {
     const index = await this.runtime.fetchTurnIndex(this.sessionId)
     return index.items
+  }
+
+  /**
+   * Read the current branch tip for the displayed draft, then submit an explicit
+   * approval. The runner checks the same draft and tip again under its write lock.
+   * The durable send path preserves one request ID across transport retries.
+   */
+  async approvePlan(draft: PlanDocument): Promise<DeliveryReceipt> {
+    const requestId = createClientRequestId()
+    const epoch = this.timelineEpoch
+    const planRevision = this.planRevision
+    const info = await this.runtime.fetchSessionInfo(this.sessionId, { fresh: true })
+    if (!this.disposed && epoch === this.timelineEpoch && planRevision === this.planRevision) {
+      this.applyPlanSnapshot(info.active_plan, info.active_branch_tip)
+      const current = this.state.activePlan
+      if (current?.phase === "draft" && samePlanSnapshot(current, draft) && info.active_branch_tip) {
+        return this.send("确认计划并开始执行。", {
+          requestId,
+          approvePlan: {
+            plan_id: draft.plan_id,
+            revision: draft.revision,
+            expected_branch_tip: info.active_branch_tip,
+          },
+          modeOverride: "executing",
+          queueWhenRunning: true,
+          ...captureClientInputTime(),
+        })
+      }
+    }
+    return { requestId, status: "rejected", message: "计划已更新，请重新确认" }
+  }
+
+  private applyPlanSnapshot(value: unknown, tip: unknown): void {
+    this.planRevision += 1
+    this.update((state) => ({
+      ...state,
+      activePlan: readPlanDocument(value),
+      activeBranchTip: typeof tip === "string" ? tip : null,
+    }))
   }
 
   /** 订阅状态变化。返回取消订阅函数。 */
@@ -711,7 +785,8 @@ export class AgentSession {
       }
       const intent = saved.options
       const wireOptions = JSON.parse(JSON.stringify({
-        mode: intent.mode, model: intent.model, thinking_override: intent.thinkingOverride,
+        mode: intent.mode, mode_override: intent.modeOverride, approve_plan: intent.approvePlan,
+        model: intent.model, thinking_override: intent.thinkingOverride,
         reasoning_level: intent.reasoningLevel, headless: intent.headless, output_schema: intent.outputSchema,
         askuser_answer: intent.askUserAnswer, whatif: intent.whatif, replay_decision: intent.replayDecision,
         context_sources: intent.contextSources, context_attachments: intent.contextAttachments, refs: intent.refs, topic_asset_refs: intent.topicAssetRefs,
@@ -1081,6 +1156,8 @@ export class AgentSession {
     const commandRecoveryGeneration = this.beginCommandRecovery()
     return this.enqueueSubscription(async () => {
       const statusRevisionAtDetail = this.statusRevision
+      const planRevisionAtDetail = this.planRevision
+      const detailEpoch = this.timelineEpoch
       const fetchDetail = () => this.runtime.fetchSessionInfo(this.sessionId, { fresh: false })
       const [, detail] = await Promise.all([
         this.replaceFromHistory({ suppressErrors: false }),
@@ -1097,9 +1174,12 @@ export class AgentSession {
         this.subscriptionReplaySource = null
       }
       this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
+      const stalePlanDetail = planRevisionAtDetail === this.planRevision && this.state.activePlan &&
+        detail?.active_plan !== undefined && !samePlanSnapshot(this.state.activePlan, detail.active_plan)
       await Promise.all([
-        detail && !detail.replay_state && !this.state.activeCompaction
-          ? Promise.resolve(this.applySessionDetail(detail, statusRevisionAtDetail))
+        detail && !detail.replay_state && !this.state.activeCompaction && !stalePlanDetail
+          ? Promise.resolve(this.applySessionDetail(detail, statusRevisionAtDetail,
+              detailEpoch === this.timelineEpoch && planRevisionAtDetail === this.planRevision))
           : this.syncSessionFromDetail({ fresh: true }),
         this.refreshQueue(),
       ])
@@ -1119,16 +1199,20 @@ export class AgentSession {
   private async syncSessionFromDetail(options: { fresh: boolean }): Promise<void> {
     const statusRevisionAtRequest = this.statusRevision
     const epoch = this.timelineEpoch
+    const planRevision = this.planRevision
     try {
       const info = await this.runtime.fetchSessionInfo(this.sessionId, options)
       if (this.disposed || epoch !== this.timelineEpoch) return
-      this.applySessionDetail(info, statusRevisionAtRequest)
+      this.applySessionDetail(info, statusRevisionAtRequest, planRevision === this.planRevision)
     } catch {
     }
   }
 
-  private applySessionDetail(info: SessionDetailSnapshot, statusRevisionAtRequest: number): void {
+  private applySessionDetail(info: SessionDetailSnapshot, statusRevisionAtRequest: number, applyPlan: boolean): void {
     if (this.disposed) return
+    if (applyPlan && info.active_plan !== undefined) {
+      this.applyPlanSnapshot(info.active_plan, info.active_branch_tip)
+    }
     const replay = toReplaySnapshot(info.replay_state)
     const viewerRole = info.viewer_role ?? null
     this.update((s) => ({
@@ -1174,8 +1258,10 @@ export class AgentSession {
     if (this.disposed || this.epochReloadRunning || this.epochReloadDone >= this.epochReloadRequested) return
     const target = this.epochReloadRequested
     this.epochReloadRunning = true
-    void this.reloadHistoryWindow()
-      .then((replaced) => { if (replaced) this.epochReloadDone = Math.max(this.epochReloadDone, target) })
+    void this.reloadHistoryWindow(false)
+      .then((replaced) => {
+        if (replaced) this.epochReloadDone = Math.max(this.epochReloadDone, target)
+      })
       .catch(() => undefined)
       .finally(() => {
         this.epochReloadRunning = false
@@ -1186,6 +1272,10 @@ export class AgentSession {
   _handleTurnEvents(incoming: RawEvent[], replayed = false): void {
     const delivery = this.logCursor.consume(incoming)
     let events = delivery.events
+    const needsPlanRepair = delivery.reload &&
+      incoming.some(({ type, payload }) => type === "log:record" && payload.kind === "truncate") &&
+      !events.some(({ type, payload }) => type === "log:retract" && payload.active_plan !== undefined)
+    if (needsPlanRepair) this.applyPlanSnapshot(null, null)
     if (delivery.reload) {
       this.activeReplayPlaybackId = null
       this.projectionBuilder.reset()
@@ -1203,6 +1293,9 @@ export class AgentSession {
       .filter(turn => turn.kind === "compaction" && turn.status === "streaming")
       .map(turn => turn.compaction_id))
     for (const event of events) {
+      if (event.type === "log:retract" && event.payload.active_plan !== undefined) {
+        this.applyPlanSnapshot(event.payload.active_plan, event.payload.active_branch_tip)
+      }
       if (event.type === "chat:preparation") {
         const issue = event.payload.preparation_error
         if (isRecord(issue) && typeof issue.requestId === "string" && typeof issue.runId === "string" &&
@@ -1271,7 +1364,7 @@ export class AgentSession {
         return turn.loop_id !== "root" && turn.blocks.some((block) => block.type === "ask_user_answer")
           ? [event] : []
       }
-      if (event.type.startsWith("replay:")) return []
+      if (event.type === "log:retract" || event.type.startsWith("replay:")) return []
       if (event.type !== "log:notification") {
         if (event.type === "compaction:start") activeCompactionIds.add(String(event.payload.compaction_id))
         return [event]
@@ -1293,6 +1386,7 @@ export class AgentSession {
     }
     this.processRawEventSlice(events.slice(start), replayed)
     this.runEpochReload()
+    if (needsPlanRepair) void this.syncSessionFromDetail({ fresh: true })
     if (
       replayed &&
       this.subscriptionReplaySource !== "bootstrap_replay" &&
@@ -1445,7 +1539,10 @@ export class AgentSession {
       loadingOlder: false,
       timelineRevision: s.timelineRevision + 1,
     }))
+    const hadPlanSnapshot = Boolean(this.state.activePlan) || this.state.activeBranchTip != null
+    this.applyPlanSnapshot(null, null)
     void this.replaceFromHistory()
+    if (hadPlanSnapshot) void this.syncSessionFromDetail({ fresh: true })
     this.emitter.emit("rewind", { checkpointId })
   }
 
@@ -1619,7 +1716,15 @@ export class AgentSession {
     this.markTurnFresh(turn.turn_id)
     if (extractModeFromBlocks(turn.blocks)) this.modeRevision += 1
     const previous = this.state
-    this.update((s) => upsertTurn(s, turn))
+    const plan = planFromTurn(turn)
+    if (plan) this.planRevision += 1
+    this.update((state) => {
+      const next = upsertTurn(state, turn)
+      if (!plan) return next
+      const previousPlan = state.activePlan
+      const unchanged = previousPlan?.plan_id === plan.plan_id && previousPlan.revision === plan.revision
+      return unchanged ? next : { ...next, activePlan: plan, activeBranchTip: null }
+    })
     this.pruneOptimisticLiveRevisions()
     this.emitTurnDerivedEvents(previous, turn, source)
   }
@@ -1864,6 +1969,7 @@ export class AgentSession {
           const signal = options.signal ?? (options.refreshGeneration ? this.lifetimeAbort.signal : undefined)
           const fromEntryId =
             typeof options.fromEntryId === "function" ? options.fromEntryId() : options.fromEntryId
+          const planRevisionAtRequest = this.planRevision
           const fetchPage = this.runtime.fetchTurnsPage(
             this.sessionId,
             fromEntryId ? { fromEntryId } : undefined,
@@ -1887,6 +1993,11 @@ export class AgentSession {
             this.logCursor.seed(page.logCursor)
             this.seedToolCallDeliveryBaseline(page.turns)
           }
+          // Detail owns the selected branch. The latest window can seed a
+          // read-only session, or recover after a retraction without a snapshot.
+          const fallbackPlan = this.planRevision === planRevisionAtRequest && !this.state.activePlan &&
+            this.state.activeBranchTip == null && !fromEntryId
+            ? latestProjectedPlan(page.turns) : null
           this.update((state) => {
             const next = withTurns(
               state,
@@ -1897,6 +2008,7 @@ export class AgentSession {
             )
             return {
               ...next,
+              ...(fallbackPlan ? { activePlan: fallbackPlan } : {}),
               mode:
                 this.modeRevision === modeRevisionAtStart
                   ? page.currentMode

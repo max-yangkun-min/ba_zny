@@ -8,7 +8,6 @@ from .tasks import (
     extract_plan_yaml_from_history_entries,
     load_tasks_from_plan_yaml,
     plan_data_to_tasks,
-    validate_plan_yaml,
 )
 
 __all__ = [
@@ -21,5 +20,4 @@ __all__ = [
     "extract_plan_yaml_from_history_entries",
     "load_tasks_from_plan_yaml",
     "plan_data_to_tasks",
-    "validate_plan_yaml",
 ]

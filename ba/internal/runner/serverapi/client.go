@@ -16,6 +16,7 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 )
 
@@ -123,11 +124,11 @@ type RunSpec struct {
 	CWD         string `json:"cwd"`
 	RuntimeHome string `json:"runtime_home"`
 
-	Mode                  string          `json:"mode"`
-	WorkspaceRoot         string          `json:"workspace_root"`
-	ArtifactsDir          string          `json:"artifacts_dir"`
-	ArtifactsDisplay      string          `json:"artifacts_display"`
-	PlanProgressProvider  Provider        `json:"plan_progress_provider"`
+	Mode             string `json:"mode"`
+	WorkspaceRoot    string `json:"workspace_root"`
+	ArtifactsDir     string `json:"artifacts_dir"`
+	ArtifactsDisplay string `json:"artifacts_display"`
+
 	MaxTurns              int             `json:"max_turns"`
 	BranchTip             string          `json:"branch_tip"`
 	Headless              bool            `json:"headless"`
@@ -221,16 +222,13 @@ type Provider struct {
 }
 
 type Credential struct {
-	LLMAPIKey        string            `json:"llm_api_key"`
-	LLMAPIBase       string            `json:"llm_api_base"`
-	LLMProxyURL      string            `json:"llm_proxy_url"`
-	LLMHeaders       map[string]string `json:"llm_headers"`
-	LLMExtraBody     map[string]any    `json:"llm_extra_body"`
-	PlanLLMAPIKey    string            `json:"plan_llm_api_key"`
-	PlanLLMAPIBase   string            `json:"plan_llm_api_base"`
-	PlanLLMHeaders   map[string]string `json:"plan_llm_headers"`
-	PlanLLMExtraBody map[string]any    `json:"plan_llm_extra_body"`
-	BladeAPIToken    string            `json:"blade_api_token"`
+	LLMAPIKey    string            `json:"llm_api_key"`
+	LLMAPIBase   string            `json:"llm_api_base"`
+	LLMProxyURL  string            `json:"llm_proxy_url"`
+	LLMHeaders   map[string]string `json:"llm_headers"`
+	LLMExtraBody map[string]any    `json:"llm_extra_body"`
+
+	BladeAPIToken string `json:"blade_api_token"`
 }
 
 // Atom is a rendered Context contribution. The server owns its domain fetcher;
@@ -476,6 +474,7 @@ func (c *Client) decodeRunSpec(ctx context.Context, lookup Lookup, raw json.RawM
 		}
 		if err == nil {
 			frozen["tools"], _ = json.Marshal(spec.Tools)
+			delete(frozen, "plan_progress_provider")
 			frozen["tool_intent_only"], _ = json.Marshal(spec.ToolIntentOnly)
 			delete(frozen, "bg_host_root")
 			delete(frozen, "bg_container_root")
@@ -517,6 +516,7 @@ func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prom
 		spec.ContextAtoms = append(spec.ContextAtoms, atom, c.capabilityAtom(ctx, lookup, spec.DisableTools...))
 	}
 	if err == nil {
+		spec.Tools, spec.ToolNames = plan.FilterTools(lookup.EffectiveMode, spec.Tools, spec.ToolNames)
 		spec.ToolIntentOnly, err = installToolDescriptions(spec.Tools, spec.ToolNames, spec.ToolIntentOnly)
 	}
 	return spec, err

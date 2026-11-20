@@ -512,16 +512,20 @@ class ApiKeyStore:
                 )
                 s.commit()
                 return True
-            s.execute(
-                sa.insert(UserApiKey).values(
-                    id=uuid.uuid4().hex,
-                    user_id=user_id,
-                    revoked_at=None,
-                    **values,
-                )
-            )
+            # Several workers can fetch the same default PAT before any sees
+            # its cache row. Keep the unique hash as the cross-process guard.
+            inserted = s.execute(
+                db.dialect_insert(s)(UserApiKey)
+                .values(id=uuid.uuid4().hex, user_id=user_id, revoked_at=None, **values)
+                .on_conflict_do_nothing(index_elements=[UserApiKey.key_hash])
+                .returning(UserApiKey.id)
+            ).scalar_one_or_none()
+            if inserted is None:
+                owner = s.scalar(sa.select(UserApiKey.user_id).where(UserApiKey.key_hash == key_hash))
+                if owner != user_id:
+                    raise ApiKeyAlreadyExists("api key already exists")
             s.commit()
-            return True
+            return inserted is not None
 
     def touch_last_used(self, updates: dict[str, datetime]) -> None:
         """批量更新 ``last_used_at``。由 middleware 的 flush 协程调用。

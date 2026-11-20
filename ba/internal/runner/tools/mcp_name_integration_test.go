@@ -49,9 +49,9 @@ type messageNameModel struct {
 func (m *messageNameModel) Complete(_ context.Context, req llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
 	m.calls++
 	expectedJSON, _ := json.Marshal(m.tools)
-	var expected any
+	var expected []any
 	_ = json.Unmarshal(expectedJSON, &expected)
-	if !reflect.DeepEqual(req.Tools, expected) {
+	if len(req.Tools) != len(expected)+2 || !reflect.DeepEqual(req.Tools[:len(expected)], expected) {
 		m.t.Error("advertised schemas were rewritten")
 	}
 	if m.calls > 1 {

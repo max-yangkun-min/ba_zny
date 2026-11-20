@@ -1084,7 +1084,7 @@ func (h *HistoryHandler) Turns(w http.ResponseWriter, r *http.Request) {
 		if mode != "planning" && mode != "executing" {
 			mode = "executing"
 		}
-		page := turns[start:end]
+		page := projections.PlanFormat(turns[start:end], r.URL.Query().Get("plan_format") == "graph")
 		var nextBefore *string
 		if start > 0 && len(page) > 0 {
 			value := page[0].TurnID
@@ -1579,10 +1579,27 @@ func visibleEntries(all []sessions.Entry, primary []sessions.Entry) []sessions.E
 }
 
 func redactContext(value map[string]any, include bool) {
-	if include || value["kind"] != "context" {
+	if include {
 		return
 	}
-	delete(value, "message")
+	switch value["kind"] {
+	case "context":
+		delete(value, "message")
+		stripInternalContextData(value)
+	case "plan_update":
+		data, _ := value["data"].(map[string]any)
+		nodes, _ := data["nodes"].([]any)
+		for _, raw := range nodes {
+			if node, ok := raw.(map[string]any); ok {
+				delete(node, "note")
+				delete(node, "agent_ref")
+			}
+		}
+		delete(value, "approved_request_id")
+		delete(value, "input_run_id")
+	case "message":
+		redactPlanToolArguments(value)
+	}
 }
 
 func ownerMayReadContext(r *http.Request) bool {
@@ -2020,4 +2037,17 @@ func (h *HistoryHandler) projectSnapshot(ctx context.Context, snapshot HistorySn
 
 func (l FileHistoryLoader) LoadTurnIndex(ctx context.Context, id string) (HistorySnapshot, error) {
 	return l.load(ctx, id, true, true)
+}
+
+func redactPlanToolArguments(entry map[string]any) {
+	message, _ := entry["message"].(map[string]any)
+	calls, _ := message["tool_calls"].([]any)
+	for _, raw := range calls {
+		call, _ := raw.(map[string]any)
+		function, _ := call["function"].(map[string]any)
+		switch function["name"] {
+		case "plan_set", "plan_mark", "builtin:plan_set", "builtin:plan_mark":
+			function["arguments"] = "{}"
+		}
+	}
 }

@@ -157,7 +157,7 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 			if pending.Paused {
 				break
 			}
-			if item.Status != chatqueue.Pending || item.RequestID == nil {
+			if item.Status != chatqueue.Pending || item.NextTurnOnly || item.RequestID == nil {
 				continue
 			}
 			receipt, err := q.store.Prepared(ctx, sid, *item.RequestID)
@@ -208,6 +208,13 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 						retryBusy = readErr == nil && evidence.Status == "not_found"
 					}
 					message := "消息未能开始，请稍后重试"
+					encodedRunID, _ := json.Marshal(*item.ExecutionID)
+					for _, entry := range history.Entries {
+						if entry.Kind == "run_rejected" && string(entry.Extra["run_id"]) == string(encodedRunID) && string(entry.Extra["reason"]) == `"plan_changed"` {
+							message = "计划已更新，请重新确认"
+							break
+						}
+					}
 					if retryBusy {
 						message = ""
 					}
@@ -291,7 +298,7 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 						return err
 					}
 				}
-				if options.Answer == nil {
+				if options.Answer == nil && !(options.executing() && sessions.LegacyPlanningPause(history)) {
 					continue
 				}
 			}
@@ -326,7 +333,7 @@ func (d *queueDispatcher) dispatchSession(ctx context.Context, sid string) error
 	var selected string
 	if state.Status == "waiting_for_input" {
 		for _, candidate := range candidates {
-			if candidate.options.Answer != nil {
+			if candidate.options.Answer != nil || candidate.options.executing() && sessions.LegacyPlanningPause(history) {
 				selected = candidate.item.ID
 				break
 			}
@@ -469,6 +476,15 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 		if err = json.Unmarshal(options, &preparationOptions); err != nil {
 			return err
 		}
+		var intent sendQueueOptions
+		if err := json.Unmarshal(options, &intent); err != nil {
+			return err
+		}
+		delete(preparationOptions, "approve_plan")
+		if intent.ModeOverride != nil {
+			preparationOptions["mode"], _ = json.Marshal(*intent.ModeOverride)
+			delete(preparationOptions, "mode_override")
+		}
 		delete(preparationOptions, "next_turn_only")
 		for _, name := range []string{"queue_priority", "release_native_wait", "batch_key"} {
 			delete(preparationOptions, name)
@@ -547,6 +563,12 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 			Answer map[string]any    `json:"askuser_answer"`
 		}
 		err = d.prepare(ctx, map[string]any{"session_id": item.SessionID, "user_id": user, "message": message, "app_context": captured, "client_request_id": item.RequestID, "command_id": item.ID, "options": options, "admission_log_seq": state.AdmissionLogSeq}, &prepared)
+		if err == nil && intent.ApprovePlan != nil {
+			prepared.Input.ApprovePlan = intent.ApprovePlan
+			prepared.Input.ModeOverride = "executing"
+			err = prepared.Input.ValidatePlanApproval()
+			prepared.Answer = nil
+		}
 		if err == nil && prepared.Answer != nil {
 			call, _ := prepared.Answer["tool_call_id"].(string)
 			if text, _ := prepared.Answer["answer"].(string); text == "" {

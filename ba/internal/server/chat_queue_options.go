@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"strings"
 	"unicode/utf8"
 )
 
 type sendQueueOptions struct {
+	ApprovePlan  *plan.Approval `json:"approve_plan"`
+	ModeOverride *string        `json:"mode_override"`
+	BranchTip    *string        `json:"branch_tip"`
+
 	QueuePriority     int                       `json:"queue_priority"`
 	ReleaseNativeWait bool                      `json:"release_native_wait"`
 	BatchKey          string                    `json:"batch_key"`
@@ -81,6 +86,12 @@ func normalizeSendOptions(raw json.RawMessage) (json.RawMessage, error) {
 		}
 		sources[source.Source] = true
 	}
+	if typed.ModeOverride != nil && (*typed.ModeOverride != "planning" && *typed.ModeOverride != "executing" || typed.Mode != nil && *typed.Mode != *typed.ModeOverride) {
+		return nil, invalid
+	}
+	if typed.BranchTip != nil || (typed.ApprovePlan != nil && (typed.ModeOverride == nil || *typed.ModeOverride != "executing" || typed.WhatIf != nil || typed.Answer != nil || typed.ReplayDecision != nil || typed.ApprovePlan.PlanID == "" || typed.ApprovePlan.Revision < 1 || typed.ApprovePlan.ExpectedBranchTip == "")) {
+		return nil, invalid
+	}
 	if typed.Mode != nil && *typed.Mode != "planning" && *typed.Mode != "executing" {
 		return nil, invalid
 	}
@@ -143,6 +154,9 @@ func normalizeSendOptions(raw json.RawMessage) (json.RawMessage, error) {
 		if values[field] == nil {
 			delete(values, field)
 		}
+	}
+	if typed.ApprovePlan != nil || typed.ModeOverride != nil {
+		values["next_turn_only"] = true
 	}
 	if len(typed.Attachments) > 20 {
 		return nil, invalid
@@ -244,4 +258,11 @@ func queueJSONUTF8Size(encoded []byte) int {
 		}
 	}
 	return size
+}
+
+func (o sendQueueOptions) executing() bool {
+	if o.ModeOverride != nil {
+		return *o.ModeOverride == "executing"
+	}
+	return o.Mode != nil && *o.Mode == "executing"
 }

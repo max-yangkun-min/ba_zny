@@ -80,10 +80,41 @@ func (q queueBusiness) handlers() map[string]socketiogateway.BusinessHandler {
 				if !textWithin(p.RequestID, 1, 128) {
 					return invalid, nil
 				}
-				if messageText, e = chatqueue.DisplayMessage(p.Message); e != nil {
-					return invalid, nil
+				var flat map[string]json.RawMessage
+				_ = json.Unmarshal(raw, &flat)
+				if approval := flat["approve_plan"]; len(approval) > 0 && string(approval) != "null" {
+					options := map[string]json.RawMessage{}
+					if len(p.Options) > 0 && string(p.Options) != "null" {
+						if err := json.Unmarshal(p.Options, &options); err != nil {
+							return invalid, nil
+						}
+					}
+					for _, field := range []string{"approve_plan", "mode_override", "branch_tip", "whatif", "askuser_answer"} {
+						if value, exists := flat[field]; exists {
+							if _, duplicate := options[field]; duplicate {
+								return invalid, nil
+							}
+							options[field] = value
+						}
+					}
+					p.Options, _ = json.Marshal(options)
 				}
 				if p.Options, e = normalizeSendOptions(p.Options); e != nil {
+					return invalid, nil
+				}
+				var options sendQueueOptions
+				_ = json.Unmarshal(p.Options, &options)
+				if options.ApprovePlan != nil {
+					for _, field := range []string{"branch_tip", "whatif", "askuser_answer"} {
+						if value, exists := flat[field]; exists && string(value) != "null" {
+							return invalid, nil
+						}
+					}
+				}
+				if options.ApprovePlan != nil && (len(p.Message) == 0 || string(p.Message) == "null") {
+					p.Message = json.RawMessage(`"确认计划并开始执行。"`)
+				}
+				if messageText, e = chatqueue.DisplayMessage(p.Message); e != nil {
 					return invalid, nil
 				}
 				if len(p.Options) == 0 {

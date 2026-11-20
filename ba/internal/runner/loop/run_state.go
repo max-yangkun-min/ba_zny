@@ -36,11 +36,11 @@ type runState struct {
 	pendingTools                  []*scheduledTool
 	toolWake                      chan struct{}
 
-	model                                                                          *liveModel
-	preparedAt                                                                     time.Time
-	configurationStamp                                                             sessions.ConfigurationStamp
-	prepared                                                                       serverapi.PreparedRun
-	review                                                                         *planReviewer
+	model              *liveModel
+	preparedAt         time.Time
+	configurationStamp sessions.ConfigurationStamp
+	prepared           serverapi.PreparedRun
+
 	e                                                                              *Engine
 	claim                                                                          runner.PendingRun
 	ctx, workCtx, watchCtx                                                         context.Context
@@ -69,6 +69,7 @@ type runState struct {
 	prompt, lastOutput, lastTurnID                                                 string
 	maxTurns, firstIndex, noToolRetries, sessionLimit                              int
 	compactedThisRun                                                               bool
+	planChanged                                                                    bool
 	toolCallLog                                                                    []string
 	imageCache                                                                     map[string]string
 }
@@ -251,7 +252,7 @@ func (r *runState) rehydrateAfterCompaction(compactTip string) error {
 	if err != nil {
 		return err
 	}
-	rehydrated, err := contextprojection.Project(r.atoms, fresh)
+	rehydrated, err := contextprojection.Project(r.atomsWithPlan(fresh), fresh)
 	if err != nil {
 		return err
 	}
@@ -266,5 +267,6 @@ func (r *runState) rehydrateAfterCompaction(compactTip string) error {
 		fresh.ActiveBranch = written.ID
 	}
 	r.messages = modelHistory(fresh.ActiveBranchEntries())
+	r.planChanged = false
 	return nil
 }

@@ -31,7 +31,7 @@ func endedRun(t *testing.T, c Consumer, runID string) {
 	if _, err = w.Append(context.Background(), sessions.Entry{Kind: "message", ID: runID + "-assistant", Message: json.RawMessage(`{"role":"assistant","content":"done"}`)}); err != nil {
 		t.Fatal(err)
 	}
-	end, _ := sessions.RunEndEntry(runID, sessions.RunOutcome{Status: "completed", PlanStatuses: map[string]string{"1": "done"}})
+	end, _ := sessions.RunEndEntry(runID, sessions.RunOutcome{Status: "completed"})
 	if _, err = w.Append(context.Background(), end); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestFinalizationTransactionRecoveryAndWaiterExclusion(t *testing.T) {
 	if found, err := finalizer.loadFinalization(&job); err != nil || !found {
 		t.Fatalf("frozen source found=%t err=%v", found, err)
 	}
-	if job.RunID != "r1" || job.Task != "" || job.BranchTip != "r1-assistant" || string(job.RunEnd.Extra["plan_statuses"]) != `{"1":"done"}` {
+	if job.RunID != "r1" || job.Task != "" || job.BranchTip != "r1-assistant" {
 		t.Fatalf("snapshot=%+v", job)
 	}
 	if err := c.DB.QueryRow(`SELECT COUNT(*) FROM session_pending_finalization`).Scan(&count); err != nil || count != 1 {

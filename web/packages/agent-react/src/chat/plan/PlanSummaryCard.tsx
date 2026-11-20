@@ -3,6 +3,8 @@ import { useMemo, useState } from "react"
 import { cn } from "../../lib/utils"
 import type { ChatMessage } from "@blade-hq/agent-client/internal"
 import { useChatEnvironment } from "../runtime/environment"
+import { planStatusLabels } from "./presentation"
+import type { PlanNode } from "./types"
 import { parsePlanMessages } from "./parse-plan-messages"
 
 interface Props {
@@ -53,7 +55,7 @@ export function PlanSummaryCard({
               <span>规划摘要</span>
             </div>
             <div className="truncate text-base font-medium text-[hsl(var(--foreground))]">
-              {data.intent || "当前规划"}
+              {data.intent || data.plan?.root.label || "当前规划"}
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               {summaryState.kind === "progress" ? (
@@ -105,8 +107,30 @@ export function PlanSummaryCard({
         )}
       </button>
 
+      {data.plan ? (
+        <details className="text-sm">
+          <summary className="cursor-pointer">查看计划步骤</summary>
+          <LegacyPlanSteps nodes={data.plan.root.id === "plan-root" ? data.plan.root.children : [data.plan.root]} />
+          {data.plan.notes.map((note) => <p key={note}>{note}</p>)}
+        </details>
+      ) : !data.hasPlanContent ? (
+        <p className="text-xs text-[hsl(var(--muted-foreground))]">旧版工作区计划无历史快照</p>
+      ) : null}
       {canConfirm && <PlanConfirmationPanel onConfirmPlan={onConfirmPlan} />}
     </div>
+  )
+}
+
+function LegacyPlanSteps({ nodes }: { nodes: PlanNode[] }) {
+  return (
+    <ul className="list-disc space-y-1 pl-5 pt-1">
+      {nodes.map((node) => (
+        <li key={node.id}>
+          {node.label} <span className="text-xs text-[hsl(var(--muted-foreground))]">{planStatusLabels[node.status]}</span>
+          {node.children.length > 0 && <LegacyPlanSteps nodes={node.children} />}
+        </li>
+      ))}
+    </ul>
   )
 }
 

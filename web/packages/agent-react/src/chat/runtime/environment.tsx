@@ -13,6 +13,7 @@ import type {
   ToolUiCard,
   TurnProjection,
 } from "@blade-hq/agent-client/internal"
+import type { PlanAgentActions } from "../plan/presentation"
 import type { AskUserAnswerData } from "../AskUserQuestionBlock"
 import type { ComposerProps } from "../customization"
 import { type ComponentPropsWithoutRef, type ComponentType, createContext, type ReactNode, useContext, useMemo } from "react"
@@ -101,6 +102,8 @@ export interface ChatEnvironment {
   openToolPreview?: (target: { sessionId: string; toolCall: ToolCallInfo; card: ToolUiCard; title: string }) => void
   /** 打开「计划」侧栏。 */
   openPlanPanel?: (sessionId: string) => void
+  /** Optional, session-scoped execution lookup and authorized read-only opener. */
+  getPlanAgentActions?: (sessionId: string) => PlanAgentActions | undefined
   /** 在沙盒浏览器里打开链接（本机地址）。 */
   openInSandboxBrowser?: (sessionId: string, url: string) => void
   /** 把文字放进输入框（跟进建议等）；`separate` 为 true 时另起一段。不注入时走 `AgentSession.insertText`。 */

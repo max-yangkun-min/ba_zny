@@ -17,8 +17,7 @@ plumbing (event bridge, registry token, mode switching) is untouched.
 
 Task-state reset intentionally NOT done here; see tasks.md §T72 for the
 decision. Frontend provides "重跑中" visual feedback via
-local rerun state; plan_progress will flip each step back
-to in_progress/done as the agent executes the retry.
+local rerun state while the agent reruns the selected steps.
 """
 
 from __future__ import annotations

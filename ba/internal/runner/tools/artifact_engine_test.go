@@ -129,7 +129,7 @@ func TestWriteArtifactsSurviveEngineHistoryAndSDKFixture(t *testing.T) {
 	env := &planWriteEnv{}
 	engine := loop.Engine{Redis: queue, Server: artifactEngineServer{spec: spec}, Model: &artifactEngineModel{t: t}, Workspace: workspace, RunnerID: "runner-1", UserLimit: 2,
 		NewTools: func(ctx context.Context, current serverapi.RunSpec, _ serverapi.Credential, _ map[string]string) (loop.Tool, error) {
-			return &Dispatcher{execution: env, spec: current, cwdState: loop.CWDStateFromContext(ctx), sharedPlanMu: loop.PlanMutexFromContext(ctx)}, nil
+			return &Dispatcher{execution: env, spec: current, cwdState: loop.CWDStateFromContext(ctx)}, nil
 		},
 	}
 	if _, err := queue.SubmitRun(ctx, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "artifact-run", Kind: "start", Input: &runner.ChatInput{Message: json.RawMessage(`"write report"`)}}); err != nil {

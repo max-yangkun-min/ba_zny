@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -98,76 +97,12 @@ func (m *fakeModel) Complete(_ context.Context, request llm.Request, _ func(llm.
 
 type fakeTool struct{ calls int }
 
-type progressTool struct {
-	plan []byte
-	mu   sync.Mutex
-}
-
-func (t *progressTool) PlanMutex() *sync.Mutex { return &t.mu }
-
-func (t *progressTool) ReadPlan(context.Context) ([]byte, error)       { return t.plan, nil }
-func (t *progressTool) WritePlan(_ context.Context, plan []byte) error { t.plan = plan; return nil }
-func (t *progressTool) Call(context.Context, string, string, string, map[string]any) ToolResult {
-	return ToolResult{Output: "changed", Metadata: map[string]any{"workspace_changed": true,
-		"skill_origin": map[string]any{"tool_name": "Rows"}}}
-}
-func (t *progressTool) Close() error { return nil }
-
-type progressModel struct{ chatCalls, reviewCalls int }
-
-type delayedReviewModel struct {
-	enteredOnce   sync.Once
-	reviewEntered chan struct{}
-	releaseReview chan struct{}
-	nextChat      chan struct{}
-	chatCalls     int
-}
-
-func (m *delayedReviewModel) Complete(ctx context.Context, request llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
-	if len(request.Tools) == 1 {
-		m.enteredOnce.Do(func() { close(m.reviewEntered) })
-		select {
-		case <-m.releaseReview:
-		case <-ctx.Done():
-			return llm.Message{}, ctx.Err()
-		}
-		return llm.Message{}, nil
-	}
-	m.chatCalls++
-	if m.chatCalls == 1 {
-		var call llm.ToolCall
-		call.ID, call.Type, call.Function.Name, call.Function.Arguments = "call-1", "function", "Bash", `{}`
-		return llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}}, nil
-	}
-	<-m.reviewEntered
-	close(m.nextChat)
-	return llm.Message{Role: "assistant", Content: "done"}, nil
-}
-
 type blockingCompactionModel struct{ entered chan struct{} }
 
 func (m *blockingCompactionModel) Complete(ctx context.Context, _ llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
 	close(m.entered)
 	<-ctx.Done()
 	return llm.Message{}, ctx.Err()
-}
-
-func (m *progressModel) Complete(_ context.Context, request llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
-	first, _ := request.Messages[0].(map[string]any)
-	if strings.Contains(first["content"].(string), "plan 进度追踪器") {
-		m.reviewCalls++
-		var call llm.ToolCall
-		call.ID, call.Type, call.Function.Name = "progress", "function", "update_plan_status"
-		call.Function.Arguments = `{"updates":[{"id":"1","status":"done"}]}`
-		return llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}}, nil
-	}
-	m.chatCalls++
-	if m.chatCalls == 1 {
-		var call llm.ToolCall
-		call.ID, call.Type, call.Function.Name, call.Function.Arguments = "call-1", "function", "Bash", `{}`
-		return llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}}, nil
-	}
-	return llm.Message{Role: "assistant", Content: "done"}, nil
 }
 
 type singleToolModel struct{ toolName string }
@@ -295,113 +230,6 @@ func (t *fakeTool) Call(_ context.Context, _, name, _ string, args map[string]an
 	return ToolResult{Output: "cwd"}
 }
 func (*fakeTool) Close() error { return nil }
-
-func TestPlanProgressIsLoggedDuringRunAfterWorkspaceChange(t *testing.T) {
-	ctx := context.Background()
-	workspace := t.TempDir()
-	for _, path := range []string{filepath.Join(workspace, "s1", ".blade", "history"), filepath.Join(workspace, "s1", "workspace")} {
-		if err := os.MkdirAll(path, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	redisServer := miniredis.RunT(t)
-	queue := runner.Redis{Client: redis.NewClient(&redis.Options{Addr: redisServer.Addr()})}
-	defer queue.Client.Close()
-	if err := queue.Init(ctx); err != nil {
-		t.Fatal(err)
-	}
-	_, err := queue.SubmitRun(ctx, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start",
-		Input: &runner.ChatInput{Message: json.RawMessage(`"task"`)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	claims, err := queue.ClaimNew(ctx, "runner-1", 1)
-	if err != nil || len(claims) != 1 {
-		t.Fatalf("claims=%v err=%v", claims, err)
-	}
-	model := &progressModel{}
-	tool := &progressTool{plan: []byte("steps:\n- id: '1'\n  status: pending\n")}
-	engine := Engine{Redis: queue, Server: fakeServer{spec: serverapi.RunSpec{
-		SessionID: "s1", UserID: "alice", Provider: serverapi.Provider{Model: "model"},
-		Mode: "executing", PlanProgressProvider: serverapi.Provider{Model: "tracker"}, MaxTurns: 2,
-		ToolNames: map[string]string{"Bash": "builtin:Bash"},
-		Raw:       json.RawMessage(`{"session_id":"s1","user_id":"alice"}`),
-	}}, Model: model, NewTools: func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (Tool, error) {
-		return tool, nil
-	}, Workspace: workspace, RunnerID: "runner-1", UserLimit: 1}
-	if err := engine.Run(ctx, claims[0]); err != nil {
-		t.Fatal(err)
-	}
-	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	progress, end := -1, -1
-	for index, entry := range history.Entries {
-		if entry.Kind == "plan_status" {
-			progress = index
-		}
-		if entry.Kind == "run_end" {
-			end = index
-		}
-		if entry.Kind == "message" && strings.Contains(string(entry.Message), `"tool_call_id":"call-1"`) && !strings.Contains(string(entry.Message), `"_skill_origin":{"tool_name":"Rows"}`) {
-			t.Fatalf("skill origin was not persisted for archival: %s", entry.Message)
-		}
-	}
-	if model.reviewCalls != 2 || progress < 0 || end < 0 || progress >= end || !strings.Contains(string(tool.plan), "done") {
-		t.Fatalf("plan progress was not logged during run: review=%d progress=%d end=%d plan=%s", model.reviewCalls, progress, end, tool.plan)
-	}
-}
-
-func TestPlanReviewDoesNotBlockNextChatRequest(t *testing.T) {
-	ctx := context.Background()
-	workspace := t.TempDir()
-	for _, path := range []string{filepath.Join(workspace, "s1", ".blade", "history"), filepath.Join(workspace, "s1", "workspace")} {
-		if err := os.MkdirAll(path, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	redisServer := miniredis.RunT(t)
-	queue := runner.Redis{Client: redis.NewClient(&redis.Options{Addr: redisServer.Addr()})}
-	defer queue.Client.Close()
-	if err := queue.Init(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := queue.SubmitRun(ctx, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start"}); err != nil {
-		t.Fatal(err)
-	}
-	claims, err := queue.ClaimNew(ctx, "runner", 1)
-	if err != nil || len(claims) != 1 {
-		t.Fatalf("claim=%v err=%v", claims, err)
-	}
-	model := &delayedReviewModel{reviewEntered: make(chan struct{}), releaseReview: make(chan struct{}), nextChat: make(chan struct{})}
-	tool := &progressTool{plan: []byte("steps:\n- id: '1'\n  status: pending\n")}
-	engine := Engine{Redis: queue, Server: fakeServer{spec: serverapi.RunSpec{
-		SessionID: "s1", UserID: "alice", Message: json.RawMessage(`"task"`),
-		Provider: serverapi.Provider{Model: "main"}, PlanProgressProvider: serverapi.Provider{Model: "plan"}, Mode: "executing", MaxTurns: 2,
-		ToolNames: map[string]string{"Bash": "builtin:Bash"}, Raw: json.RawMessage(`{"session_id":"s1","user_id":"alice"}`),
-	}}, Model: model, NewTools: func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (Tool, error) {
-		return tool, nil
-	}, Workspace: workspace, RunnerID: "runner", UserLimit: 1}
-	done := make(chan error, 1)
-	go func() { done <- engine.Run(ctx, claims[0]) }()
-	select {
-	case <-model.nextChat:
-	case <-time.After(2 * time.Second):
-		close(model.releaseReview)
-		t.Fatal("chat waited for the plan review model")
-	}
-	close(model.releaseReview)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestPlanTextReviewMatchesPythonThreshold(t *testing.T) {
-	if shouldReviewText(strings.Repeat("完成", 100)) || !shouldReviewText(strings.Repeat("完成", 101)) || shouldReviewText(strings.Repeat("完成", 101)+"？") {
-		t.Fatal("text review must use more than 200 characters and skip questions")
-	}
-}
 
 func TestRewindCancelsLiveCompactionBeforeTruncation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -767,8 +595,6 @@ func TestInteractivePauseAndHeadlessTerminalPersistOutcomes(t *testing.T) {
 	}{
 		{"question", "AskUserQuestion", "builtin:AskUserQuestion", "waiting_for_input", false,
 			ToolResult{Output: `{"questions":[]}`, Pause: map[string]any{"name": "builtin:AskUserQuestion", "tool_call_id": "call-1"}}},
-		{"plan confirmation", "ExitPlanMode", "builtin:ExitPlanMode", "waiting_for_input", false,
-			ToolResult{Output: `{"status":"awaiting_confirmation","plan":"title: 计划"}`, Pause: map[string]any{"name": "builtin:ExitPlanMode", "arguments": map[string]any{}, "tool_call_id": "call-1"}}},
 		{"headless", "submit_result", "headless:submit_result", "completed", true,
 			ToolResult{Output: `{"status":"submitted"}`, Terminal: map[string]any{"result": "done", "description": "完成", "err_msg": ""}}},
 	} {

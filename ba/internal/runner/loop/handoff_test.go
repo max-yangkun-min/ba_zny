@@ -205,7 +205,7 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 			server.failPath = ""
 			for _, failure := range []error{context.DeadlineExceeded, errors.New("daemon temporarily unavailable")} {
 				engine.NewTools = func(ctx context.Context, _ serverapi.RunSpec, _ serverapi.Credential, _ map[string]string) (Tool, error) {
-					if CWDStateFromContext(ctx) == nil || PlanMutexFromContext(ctx) == nil {
+					if CWDStateFromContext(ctx) == nil {
 						t.Fatal("execution opened without shared run context")
 					}
 					return nil, failure

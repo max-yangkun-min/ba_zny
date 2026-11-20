@@ -13,6 +13,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/consumer"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
@@ -88,6 +89,13 @@ func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Con
 			_, err := tx.ExecContext(ctx, `UPDATE sessions SET feedback_eligible_entry_id=NULL,initiator=COALESCE(initiator,`+sqlBind(postgres, 1)+`) WHERE id=`+sqlBind(postgres, 2), initiator, sid)
 			return err
 		}
+		if entry.Kind == "plan_update" {
+			doc := plan.ActivePlanFromRecords([]sessions.Entry{entry})
+			if doc != nil && (doc.Revision == 1 || doc.Phase == plan.Completed || len(entry.Extra["approved_request_id"]) > 0) {
+				return writePlanSummary(ctx, tx, postgres, sid, doc)
+			}
+			return nil
+		}
 		if entry.Kind != "rewind_marker" && entry.Kind != "run_end" {
 			return nil
 		}
@@ -103,13 +111,20 @@ func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Con
 			prefix = append(prefix, e)
 		}
 		status := "created"
-		if control := sessions.ActiveBusinessRun(sessions.HistoryFromEntries(prefix)); control != nil {
+		view := sessions.HistoryFromEntries(prefix)
+		if err := projectPlanSummary(ctx, tx, postgres, sid, view); err != nil {
+			return err
+		}
+		if control := sessions.ActiveBusinessRun(view); control != nil {
 			status = sessions.BusinessRunStatus(*control)
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE sessions SET status=`+sqlBind(postgres, 1)+`,feedback_eligible_entry_id=NULL WHERE id=`+sqlBind(postgres, 2)+` AND (status<>`+sqlBind(postgres, 3)+` OR `+sqlBind(postgres, 4)+`='rewind_marker')`, status, sid, status, entry.Kind)
 		return err
 	}
 	c.RebuildTx = func(ctx context.Context, tx *sql.Tx, sid string, h sessions.History) error {
+		if err := projectPlanSummary(ctx, tx, postgres, sid, h); err != nil {
+			return err
+		}
 		status := "created"
 		if control := sessions.ActiveBusinessRun(h); control != nil {
 			status = sessions.BusinessRunStatus(*control)
@@ -122,6 +137,24 @@ func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Con
 		return err
 	}
 	return c
+}
+
+func writePlanSummary(ctx context.Context, tx *sql.Tx, postgres bool, sid string, doc *plan.PlanDocument) error {
+	var summary any
+	if doc != nil {
+		summary = plan.BuildPlanSummary(doc)
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE sessions SET plan_summary=`+sqlBind(postgres, 1)+` WHERE id=`+sqlBind(postgres, 2), summary, sid)
+	return err
+}
+
+func projectPlanSummary(ctx context.Context, tx *sql.Tx, postgres bool, sid string, history sessions.History) error {
+	if !slices.ContainsFunc(history.Entries, func(entry sessions.Entry) bool {
+		return entry.Kind == "plan_update" && (entry.LoopName == "" || entry.LoopName == "root") || entry.Kind == "truncate" && string(entry.Extra["truncated_plan"]) == "true"
+	}) {
+		return nil
+	}
+	return writePlanSummary(ctx, tx, postgres, sid, plan.ActivePlanFromRecords(history.ActiveBranchEntries()))
 }
 
 func sqlBind(pg bool, n int) string {

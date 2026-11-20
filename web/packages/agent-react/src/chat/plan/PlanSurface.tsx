@@ -1,0 +1,168 @@
+import type { AgentSession, DeliveryReceipt, PlanDocument } from "@blade-hq/agent-client"
+import { Maximize2, X } from "lucide-react"
+import React, { lazy, type ReactNode, Suspense, useId, useLayoutEffect, useRef, useState } from "react"
+import { RenderErrorBoundary } from "../RenderErrorBoundary"
+import { useChatEnvironment, useChatSessionDetail } from "../runtime/environment"
+import { useSessionHandle, useSessionState } from "../runtime/session-source"
+import { type PlanAgentActions, selectPlanPresentation } from "./presentation"
+
+const PlanGraph = lazy(async () => {
+  const { createPlanGraph } = await import("./PlanGraph")
+  return { default: await createPlanGraph(React) }
+})
+
+function PlanCanvas({ plan, historical, agentActions }: {
+  plan: PlanDocument
+  historical: boolean
+  agentActions?: PlanAgentActions
+}) {
+  return (
+    <RenderErrorBoundary label="计划">
+      <Suspense fallback={<output className="blade-plan-loading">正在加载计划…</output>}>
+        <PlanGraph key={plan.plan_id} plan={plan} historical={historical} agentActions={agentActions} />
+      </Suspense>
+    </RenderErrorBoundary>
+  )
+}
+
+function ActivePlanSurface({ plan, sidebar, session, agentActions }: {
+  plan: PlanDocument
+  sidebar: boolean
+  session?: AgentSession
+  agentActions?: PlanAgentActions
+}) {
+  const queuedItems = useSessionState(session?.sessionId, (state) =>
+    plan.phase === "draft" && session ? state.queue.items : undefined)
+  const [submitting, setSubmitting] = useState(false)
+  const [receipt, setReceipt] = useState<DeliveryReceipt | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const queued = receipt?.itemId ? queuedItems?.find((item) => item.id === receipt.itemId) : undefined
+
+  async function approve() {
+    if (!session) return
+    setSubmitting(true)
+    setError(null)
+    try {
+      const result = await session.approvePlan(plan)
+      setReceipt(result)
+      if (result.status !== "accepted") setError(result.message ?? "暂时无法确认计划，请重试")
+    } catch {
+      setError("暂时无法确认计划，请重试")
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const approval = plan.phase === "draft" && session && (
+    <div className="blade-plan-approval">
+      <button type="button" onClick={() => void approve()} disabled={submitting || Boolean(queued)}>
+        {submitting ? "正在提交…" : "确认并开始执行"}
+      </button>
+      {queued?.error || error ? (
+        <span role="alert">{queued?.error ?? error}</span>
+      ) : receipt?.status === "accepted" ? (
+        <output>已提交，等待开始执行</output>
+      ) : null}
+    </div>
+  )
+  return <PlanSurface plan={plan} sidebar={sidebar} approval={approval} agentActions={agentActions} />
+}
+
+function PlanSurface({ plan, historical = false, sidebar = false, approval, agentActions }: {
+  plan: PlanDocument
+  historical?: boolean
+  sidebar?: boolean
+  approval?: ReactNode
+  agentActions?: PlanAgentActions
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const titleId = useId()
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog || !expanded || dialog.open) return
+    if (typeof dialog.showModal === "function") dialog.showModal()
+    else dialog.setAttribute("open", "")
+  }, [expanded])
+
+  const inlineGraph = !historical && selectPlanPresentation(plan) === "graph"
+  const parents = new Set(plan.nodes.map((node) => node.parent_id))
+  const leaves = plan.nodes.filter((node) => !parents.has(node.id))
+  const done = leaves.filter((node) => node.status === "done").length
+  const current = leaves.find((node) => node.status === "running")
+  const title = historical ? "进度快照" : plan.phase === "draft" ? "计划草稿" : "执行进度"
+  if (!expanded && !historical && !sidebar && plan.phase === "completed") return null
+  return (
+    <section className="blade-plan-surface" aria-label={title} data-sidebar={sidebar || undefined}>
+      <button
+        type="button"
+        className="blade-plan-header"
+        aria-haspopup="dialog"
+        onClick={() => setExpanded(true)}
+      >
+        <span className="blade-plan-heading">
+          <span className="blade-plan-caption">{title}</span>
+          <strong>{plan.title}</strong>
+          {!inlineGraph && current && <span className="blade-plan-current">{current.label}</span>}
+        </span>
+        {plan.phase !== "draft" && (
+          <span className="blade-plan-count">
+            {done}/{leaves.length} 已完成
+            <progress max={Math.max(1, leaves.length)} value={done} aria-label="完成进度" />
+          </span>
+        )}
+        <Maximize2 size={15} aria-label="展开计划" />
+      </button>
+      {inlineGraph && (
+        <div className="blade-plan-inline">
+          <PlanCanvas plan={plan} historical={false} agentActions={agentActions} />
+        </div>
+      )}
+      {!expanded && approval}
+      <dialog ref={dialogRef} className="blade-plan-dialog" aria-labelledby={titleId} onClose={() => setExpanded(false)}>
+        {expanded && (
+          <>
+            <header className="blade-plan-dialog-header">
+              <h2 id={titleId}>{plan.title}</h2>
+              <button type="button" aria-label="关闭计划" onClick={() => {
+                const dialog = dialogRef.current
+                if (typeof dialog?.close === "function") dialog.close()
+                else dialog?.removeAttribute("open")
+                setExpanded(false)
+              }}><X size={20} /></button>
+            </header>
+            <PlanCanvas plan={plan} historical={historical} agentActions={agentActions} />
+            {approval}
+          </>
+        )}
+      </dialog>
+    </section>
+  )
+}
+
+export function PlanHistoryCard({ plan }: { plan: PlanDocument }) {
+  return <PlanSurface plan={plan} historical />
+}
+
+export function SessionPlan({ sessionId, sidebar = false, readOnly = false }: {
+  sessionId: string
+  sidebar?: boolean
+  readOnly?: boolean
+}) {
+  const session = useSessionHandle(sessionId)
+  const plan = useSessionState(sessionId, (state) => state.activePlan)
+  const viewerRole = useSessionState(sessionId, (state) => state.viewerRole)
+  const detail = useChatSessionDetail(sessionId)
+  const { getPlanAgentActions } = useChatEnvironment()
+  if (!plan) return null
+  const viewer = readOnly || (viewerRole ?? detail?.viewer_role) === "viewer"
+  return (
+    <ActivePlanSurface
+      key={`${sessionId}:${plan.plan_id}`}
+      plan={plan}
+      sidebar={sidebar}
+      session={viewer ? undefined : session ?? undefined}
+      agentActions={getPlanAgentActions?.(sessionId)}
+    />
+  )
+}

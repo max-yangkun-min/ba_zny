@@ -120,7 +120,7 @@ export class WorkbenchChat {
         intent: `工作台对话：${blueprint.name}`,
         skip_confirmations: true,
         memory_enabled: false,
-        disable_tools: ['bash:Bash', 'bash:BgBash', 'builtin:ExitPlanMode', 'builtin:update_plan', 'file_ops:Write', 'file_ops:Edit', 'workspace:CD'],
+        disable_tools: ['bash:Bash', 'bash:BgBash', 'builtin:plan_set', 'builtin:plan_mark', 'file_ops:Write', 'file_ops:Edit', 'workspace:CD'],
         mcp_sources: [{
           id: 'workbench-chat',
           url: `blade-rpc://workbench-chat-${workbenchId}-${memberId}`,

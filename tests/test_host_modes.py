@@ -34,16 +34,13 @@ def test_mode_manager_returns_planning_spec() -> None:
     assert planning.id == ModeId.PLANNING
     assert planning.tool_filter.include_names == {
         "builtin:AskUserQuestion",
-        "builtin:ExitPlanMode",
         "file_ops:Read",
-        "file_ops:Write",
         "file_ops:Ls",
         "file_ops:Grep",
         "skill:ReadSkill",
     }
     assert planning.pause_on_tools == {
         "builtin:AskUserQuestion",
-        "builtin:ExitPlanMode",
     }
     assert planning.max_turns == 300
 

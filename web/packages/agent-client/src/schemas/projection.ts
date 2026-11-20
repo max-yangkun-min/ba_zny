@@ -14,6 +14,7 @@ export interface ContentBlock {
     | "system_notification"
     | "mode_change"
     | "plan_status"
+    | "plan_update"
     | "ask_user_answer"
   content: unknown
   /** Stable history-entry identity for a tool_bridge delivery. */

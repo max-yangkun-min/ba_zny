@@ -1,5 +1,7 @@
 import * as agentClient from "@blade-hq/agent-client"
 import type { AgentSession } from "@blade-hq/agent-client"
+// Capture the classic script URL while document.currentScript is still available.
+import "./load-plan-graph"
 import { BladeChatElement, registerBladeChatElement } from "./blade-chat-element"
 
 registerBladeChatElement()

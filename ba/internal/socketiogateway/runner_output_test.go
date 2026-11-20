@@ -223,3 +223,34 @@ func TestRunnerRawDeliveryACKPrecedesStandaloneTerminal(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanUpdateKeepsLogGraphAndAdaptsRawSnapshot(t *testing.T) {
+	turn := map[string]any{"turn_id": "plan-1", "blocks": []any{map[string]any{
+		"type": "plan_update", "content": map[string]any{"plan_id": "p", "title": "Plan", "phase": "executing", "revision": 2,
+			"nodes": []map[string]any{{"id": "a", "label": "Stage"}, {"id": "b", "label": "Step", "parent_id": "a", "status": "running"}}},
+	}}}
+	events := []map[string]any{legacyRecord(map[string]any{"type": "turn:snapshot", "payload": map[string]any{"turn": turn}})}
+	encode := func(format string) string {
+		t.Helper()
+		packets := runnerPackets("s", events, false, runnerOutput{format: format})
+		var data strings.Builder
+		for _, packet := range packets {
+			raw, err := json.Marshal(packet.data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data.Write(raw)
+		}
+		return data.String()
+	}
+	raw := encode("raw")
+	if !strings.Contains(raw, `"type":"plan_status"`) || strings.Contains(raw, "plan_update") ||
+		!strings.Contains(raw, "objective: Plan") || !strings.Contains(raw, "Stage · Step") ||
+		!strings.Contains(raw, `"1":"running"`) {
+		t.Fatalf("raw did not receive a renderable legacy plan: %s", raw)
+	}
+	graph := encode("log")
+	if !strings.Contains(graph, `"type":"plan_update"`) || strings.Contains(graph, "plan_status") {
+		t.Fatalf("log did not retain the graph: %s", graph)
+	}
+}

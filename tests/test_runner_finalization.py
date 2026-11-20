@@ -91,7 +91,6 @@ def job(*, task="", age=0):
     return {"session_id": "s", "run_id": "r", "branch_tip": "assistant", "task": task,
             "run_spec": {"cwd": "/work"},
             "run_end": {"kind": "run_end", "status": "completed", "model": "model",
-                        "plan_statuses": {"1": "done", "2": "failed"},
                         "timestamp": (datetime.now(timezone.utc) - timedelta(minutes=age)).isoformat()},
             "entries": [{"kind": "message", "id": "user",
                          "timestamp": (datetime.now(timezone.utc) - timedelta(minutes=age)).isoformat(),
@@ -100,7 +99,7 @@ def job(*, task="", age=0):
 
 
 @pytest.mark.asyncio
-async def test_followup_uses_frozen_daemon_plan_and_source_conversation(monkeypatch):
+async def test_followup_uses_frozen_source_conversation(monkeypatch):
     seen = []
     async def followup(llm, conversation, **kwargs):
         seen.extend(conversation)
@@ -110,7 +109,7 @@ async def test_followup_uses_frozen_daemon_plan_and_source_conversation(monkeypa
     from tests._helpers.history import without_timestamps
 
     assert without_timestamps(seen)[0]["content"] == "请详细分析这些经营数据并给出结论"
-    assert "done=1" in seen[-1]["content"] and "failed=1" in seen[-1]["content"]
+    assert seen[-1]["content"] == "本轮结论"
     assert result["data"]["title"] == "经营分析"
     assert result["data"]["user_entry_id"] == "user"
     assert result["records"][0]["data"]["assistant_entry_id"] == "assistant"

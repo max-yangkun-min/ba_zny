@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
 	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
 )
 
@@ -164,7 +165,8 @@ func (s *runnerStreamSource) State(ctx context.Context) (map[string]any, error) 
 	if replayOwnsState(history, status, raw, runID, runStatus, seq) {
 		source = "replay"
 	}
-	return map[string]any{"source": source, "status": status}, nil
+	return map[string]any{"source": source, "status": status,
+		"active_plan": plan.ActivePlanFromRecords(history.ActiveBranchEntries()), "active_branch_tip": history.ActiveBranch}, nil
 }
 func runnerStreamAccess(reader *sessions.Reader) runnerstream.Access {
 	return func(ctx context.Context, user, id string) (string, error) {

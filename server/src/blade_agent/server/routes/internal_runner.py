@@ -23,7 +23,7 @@ from blade_agent.host.checkpoints import SKILL_EDITOR_SOLUTION_ID, is_file_check
 from blade_agent.host.sessions.history_writes import capture_pending_history_records
 from blade_agent.host.sessions.history import DETACHED_ANNOTATION_KINDS, JsonlHistoryStore
 from blade_agent.host.sessions.prepare_history import PrepareHistoryStore, ProjectedSpec
-from blade_agent.host.orchestrator.tool_registry_setup import build_mode_tool_registry
+from blade_agent.host.orchestrator.tool_registry_setup import USER_HIDDEN_TODO_TOOL, build_mode_tool_registry
 from blade_agent.host.orchestrator.headless_setup import build_headless_tool_filter, inject_submit_result_tool
 from blade_agent.host.tool_host.headless import build_submit_result_spec, _validate_arguments
 from blade_agent.host.resources.hooks import discover_hook_files
@@ -42,7 +42,7 @@ from blade_agent.host.llm.config import LLMProfile, get_ssl_verify
 from blade_agent.host.llm.errors import LLMError
 from blade_agent.host.llm.model_capabilities import get_model_vision_override_epoch
 from blade_agent.host.orchestrator.multimodal_policy import build_multimodal_policy
-from blade_agent.server.model_request import resolve_user_model_profile, user_model_profile
+from blade_agent.server.model_request import resolve_user_model_profile
 from blade_agent.server import deps, service_auth
 from blade_agent.server import runner_validators
 from blade_agent.server.runner_dispatch import ChatInput
@@ -312,10 +312,6 @@ def _read_run_input(engine: Any, encoded: str) -> ChatInput:
     return ChatInput.model_validate(values)
 
 
-def _runner_request_profile(profile: Any, lookup: RunLookup) -> Any:
-    return user_model_profile(profile, lookup.user_id)
-
-
 def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInput | None = None) -> tuple[dict[str, Any], Any]:
     session = _owned_session(engine, lookup)
     manager = engine.session_manager
@@ -352,6 +348,8 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
     solution = engine.get_session_solution(lookup.session_id)
     tool_specs = tool_registry.list_tools()
     session_disabled = tuple(getattr(session, "disable_tools", ()) or ())
+    if mode_id == "executing" and USER_HIDDEN_TODO_TOOL in session_disabled:
+        session_disabled += ("builtin:plan_set", "builtin:plan_mark")
     prompt = runtime_services._build_prompt(
         message=message, solution=solution,
         session_id=lookup.session_id,
@@ -379,8 +377,6 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
     multimodal = build_multimodal_policy(profile=profile, llm_config=LLMRequestConfig(model=model, api_key=profile.api_key))
     profile = replace(profile, supports_vision=multimodal.supports_image_input)
     provider = _runner_provider(profile)
-    plan_profile = runtime_services.config.plan_progress_profile
-    plan_provider = _runner_provider(plan_profile) if plan_profile is not None else None
     workspace = runtime_services._workspace_context(lookup.session_id)
     tool_schemas = tool_registry.to_llm_schema()
     topic_asset_note = input.topic_asset_note
@@ -401,7 +397,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
         "model": model,
         "provider": provider,
         "system_prompt": prompt.system_prompt,
-        "disable_tools": list(getattr(session, "disable_tools", ()) or ()),
+        "disable_tools": list(session_disabled),
         "tools": tool_schemas,
         "tool_specs": [asdict(tool) for tool in tool_specs],
         "tool_names": {item["function"]["name"]: tool_registry.resolve_from_llm(item["function"]["name"])
@@ -420,7 +416,6 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup, resolved_input: ChatInp
         "workspace_root": workspace.tool_cwd,
         "artifacts_dir": str(manager.artifacts_dir(lookup.session_id)),
         "artifacts_display": str(manager.artifacts_display_path(lookup.session_id)),
-        "plan_progress_provider": plan_provider,
         "max_turns": runtime_services._resolve_max_turns(mode),
         "headless": input.headless,
         "branch_tip": (input.branch_tip if input.branch_tip is not None
@@ -729,7 +724,7 @@ async def preview_start_transition(
     def read() -> dict[str, Any]:
         _owned_session(engine, lookup)
         input = lookup.input or ChatInput()
-        return preview(engine, lookup.session_id, mode_override=input.mode_override, whatif=input.whatif, branch_tip=input.branch_tip)
+        return preview(engine, lookup.session_id, whatif=input.whatif, branch_tip=input.branch_tip)
     return await asyncio.to_thread(read)
 
 
@@ -939,9 +934,6 @@ def _read_get_credential(
     model = (input.model_override
              or mode.model_override or config.model or runtime_services.config.default_model)
     profile = profile or resolve_user_model_profile(engine, model, lookup.user_id)
-    plan_profile = runtime_services.config.plan_progress_profile
-    if plan_profile is not None:
-        plan_profile = _runner_request_profile(plan_profile, lookup)
     env = deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id)
     return {
         "llm_api_key": profile.api_key,
@@ -949,10 +941,6 @@ def _read_get_credential(
         "llm_proxy_url": profile.proxy_url,
         "llm_headers": dict(profile.extra_headers),
         "llm_extra_body": _runner_extra_body(profile),
-        "plan_llm_api_key": plan_profile.api_key if plan_profile else None,
-        "plan_llm_api_base": plan_profile.api_base if plan_profile else None,
-        "plan_llm_headers": dict(plan_profile.extra_headers) if plan_profile else {},
-        "plan_llm_extra_body": _runner_extra_body(plan_profile) if plan_profile else {},
         "blade_api_token": env.get("BLADE_API_TOKEN"),
     }
 

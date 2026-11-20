@@ -99,9 +99,6 @@ func (s s1HTTPModelServer) PrepareRun(ctx context.Context, lookup serverapi.Look
 func (s *s1MovingWorkspaceServer) PrepareRun(ctx context.Context, lookup serverapi.Lookup) (serverapi.PreparedRun, error) {
 	return fixturePreparedRun(ctx, s, lookup)
 }
-func (s s1PlanHookServer) PrepareRun(ctx context.Context, lookup serverapi.Lookup) (serverapi.PreparedRun, error) {
-	return fixturePreparedRun(ctx, s, lookup)
-}
 func (s sharedWorkspaceServer) PrepareRun(ctx context.Context, lookup serverapi.Lookup) (serverapi.PreparedRun, error) {
 	return fixturePreparedRun(ctx, s, lookup)
 }

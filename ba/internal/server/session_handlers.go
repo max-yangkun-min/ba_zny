@@ -21,6 +21,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/diag"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
 	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 	"gopkg.in/yaml.v3"
 )
@@ -515,6 +516,13 @@ func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id 
 		ports, _ = h.reader.UserPorts(ctx, *session.UserID)
 	}
 	payload := h.sessionPayload(*session, userID, true, projectWorkspace, ports)
+	if session.UserID != nil && *session.UserID == userID {
+		history, readErr := sessions.ReadRootMetadataAt(h.workspace, id)
+		if readErr == nil {
+			payload["active_plan"] = plan.ActivePlanFromRecords(history.ActiveBranchEntries())
+			payload["active_branch_tip"] = history.ActiveBranch
+		}
+	}
 	if err := h.addDetailMetadata(ctx, payload, *session, userID); err != nil {
 		writeReaderError(w, r, id, err)
 		return

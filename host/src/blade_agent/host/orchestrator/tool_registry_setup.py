@@ -20,9 +20,6 @@ def build_mode_tool_registry(
         text = str(item).strip()
         if not text:
             continue
-        if text == USER_HIDDEN_TODO_TOOL:
-            exclude_names.add("builtin:update_plan")
-            continue
         exclude_names.add(text)
         if ":" not in text:
             exclude_names.add(f"builtin:{text}")

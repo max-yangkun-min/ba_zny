@@ -97,7 +97,7 @@ func transitionFixture(t *testing.T) (*Engine, *transitionServer, *transitionMod
 	if err != nil || len(claims) != 1 {
 		t.Fatal(err)
 	}
-	service := &transitionServer{workspace: workspace, fakeServer: fakeServer{spec: serverapi.RunSpec{SessionID: "s1", UserID: "alice", Mode: "executing", BranchTip: "old-mode", Message: json.RawMessage(`"continue"`), MaxTurns: 1, Raw: json.RawMessage(`{"session_id":"s1","user_id":"alice","mode":"executing","branch_tip":"old-mode"}`)}}, preview: serverapi.StartTransition{FromMode: "planning", ToMode: "executing", BranchTip: "old-mode", Records: []sessions.Entry{{Kind: "planning_summary", Message: json.RawMessage(`{"role":"user","content":"plan summary"}`)}, {Kind: "mode_change", Extra: map[string]json.RawMessage{"data": json.RawMessage(`{"from":"planning","to":"executing"}`)}}}}}
+	service := &transitionServer{workspace: workspace, fakeServer: fakeServer{spec: serverapi.RunSpec{SessionID: "s1", UserID: "alice", Mode: "executing", BranchTip: "old-mode", Message: json.RawMessage(`"continue"`), MaxTurns: 1, Raw: json.RawMessage(`{"session_id":"s1","user_id":"alice","mode":"executing","branch_tip":"old-mode"}`)}}, preview: serverapi.StartTransition{FromMode: "planning", ToMode: "planning", BranchTip: "old-mode", Records: []sessions.Entry{{Kind: "mark_deprecated", EntryIDs: []string{"prior-step"}}}}}
 	model := &transitionModel{}
 	engine := &Engine{Redis: queue, Server: service, Model: model, Workspace: workspace, RunnerID: "runner", UserLimit: 1, NewTools: func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (Tool, error) {
 		return &fakeTool{}, nil
@@ -192,5 +192,23 @@ func TestUnchangedModeSkipsPreview(t *testing.T) {
 	}
 	if service.previewCalls != 0 || service.files != 0 {
 		t.Fatalf("unchanged mode called Python: %+v", service)
+	}
+}
+
+func TestWhatIfWithoutModeOverrideKeepsFilesAndDeprecation(t *testing.T) {
+	engine, service, model, claim := transitionFixture(t)
+	claim.Request.Input.ModeOverride = ""
+	service.spec.Mode = "planning"
+	if err := engine.Run(context.Background(), claim); err != nil {
+		t.Fatal(err)
+	}
+	history, err := sessions.ReadRootMetadataAt(engine.Workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch := history.ActiveBranchEntries()
+	if sessions.BranchMode(branch) != "planning" || !deprecatedHistoryIDs(branch)["prior-step"] ||
+		service.files != 1 || !model.sawUpdatedDirectories {
+		t.Fatalf("what-if lost branch facts: mode=%s files=%d directories=%t", sessions.BranchMode(branch), service.files, model.sawUpdatedDirectories)
 	}
 }

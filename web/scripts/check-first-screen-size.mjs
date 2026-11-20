@@ -35,6 +35,7 @@ const reportPath = join(appRoot, "first-screen-report.json")
 const reportOnly = process.argv.includes("--report")
 
 const HEAVY_LIBRARIES = [
+  { name: "PlanGraph", match: /\/agent-react\/src\/chat\/plan\/PlanGraph\.tsx$/ },
   { name: "streamdown", match: /(^|\/)node_modules\/(?:@streamdown|streamdown)\// },
   { name: "katex", match: /(^|\/)node_modules\/katex\// },
   { name: "@rjsf", match: /(^|\/)node_modules\/@rjsf\// },

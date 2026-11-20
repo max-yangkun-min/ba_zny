@@ -1,12 +1,9 @@
 package tools
 
 import (
-	"fmt"
 	"mime"
 	"path"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 )
 
 func (d *Dispatcher) fileBasename(filename string) string {
@@ -34,7 +31,7 @@ func (d *Dispatcher) artifactFilePath(filename, root string) string {
 func (d *Dispatcher) fileArtifact(filename, root, content string) map[string]any {
 	filePath := d.artifactFilePath(filename, root)
 	title := d.fileBasename(filename)
-	if filePath == "" || title == "PLAN.yaml" {
+	if filePath == "" {
 		return nil
 	}
 	ext := strings.ToLower(path.Ext(title))
@@ -86,30 +83,4 @@ func (d *Dispatcher) fileVisibilityGuidance(filename, root string) string {
 		}
 	}
 	return strings.Join(guidance, "\n")
-}
-
-func planWriteFeedback(content string) string {
-	var document yaml.Node
-	if yaml.Unmarshal([]byte(content), &document) != nil || len(document.Content) == 0 {
-		return ""
-	}
-	var lines []string
-	var format func(*yaml.Node, string, string)
-	format = func(steps *yaml.Node, indent, prefix string) {
-		steps = resolveAlias(steps)
-		if steps == nil {
-			return
-		}
-		for i, step := range steps.Content {
-			number := fmt.Sprintf("%s%d", prefix, i+1)
-			label := strings.TrimSpace(resolveAlias(field(step, "label")).Value)
-			if skill := resolveAlias(field(step, "skill")); nonempty(skill) {
-				label += " [[" + skill.Value + "]]"
-			}
-			lines = append(lines, indent+"- "+number+". "+label)
-			format(field(step, "children"), indent+"  ", number+".")
-		}
-	}
-	format(field(document.Content[0], "steps"), "  ", "")
-	return fmt.Sprintf("解析结果: 共识别 %d 个步骤\n%s", len(lines), strings.Join(lines, "\n"))
 }

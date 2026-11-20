@@ -181,15 +181,6 @@ async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, A
         conversation = await asyncio.to_thread(
             ContextBuilder(cast(HistoryStore, _Snapshot(entries))).build_llm_context
         )
-        statuses = end.get("plan_statuses") or {}
-        if statuses:
-            counts = {status: sum(value == status for value in statuses.values())
-                      for status in ("pending", "running", "done", "failed")}
-            conversation.append({"role": "user", "content": (
-                "<plan-status>当前计划步骤状态仅用于结果资格判断："
-                + ", ".join(f"{status}={count}" for status, count in counts.items() if count)
-                + "</plan-status>"
-            )})
         needs_title = not bool((session.intent or "").strip()) and not await asyncio.to_thread(_title_generation_locked, entries)
         project = await asyncio.to_thread(_unnamed_project, session, sid)
         kwargs: dict[str, Any] = {}

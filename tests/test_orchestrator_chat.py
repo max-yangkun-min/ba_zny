@@ -16,7 +16,6 @@ import pytest
 
 from blade_agent.core.events import Event
 from blade_agent.host.llm import EngineConfig
-from blade_agent.host.llm.config import LLMProfile
 from blade_agent.host.memory import LexicalMemoryService, MemoryStore
 from blade_agent.host.orchestrator import PromptBuilder
 from blade_agent.host.runner_port import RunResult, RunState, RunTicket
@@ -195,16 +194,6 @@ def test_prompt_builder_shows_headless_tool_by_llm_name() -> None:
 
 
 @pytest.mark.asyncio
-async def test_tracker_current_user_profile_uses_session_credentials(chat_query, monkeypatch):
-    f = chat_query
-    f.engine._plan_progress_profile = LLMProfile(model="tracker", api_key="startup-key", model_auth_mode="current_user")
-    monkeypatch.setattr(deps, "_api_key_store", SimpleNamespace(first_active_v3_plaintext=lambda uid: "session-pat" if uid == "user-1" else None))
-    credential = await internal_runner.get_credential(_lookup(f), engine=f.engine)
-    assert credential["plan_llm_api_key"] == "session-pat"
-    assert credential["plan_llm_headers"]["X-User-ID"] == "user-1"
-
-
-@pytest.mark.asyncio
 @pytest.mark.process
 async def test_real_runner_preserves_context_and_user_message(chat_query, monkeypatch, go_replay_baseline_binary):
     f = chat_query
@@ -297,18 +286,6 @@ async def test_runner_history_retains_complete_interaction(chat_query, monkeypat
     assert any(message["role"] == "assistant" and message["content"] == "assistant-output" for message in messages)
     calls = {call["id"] for message in messages for call in message.get("tool_calls", [])}
     assert any(message["role"] == "tool" and message["tool_call_id"] in calls for message in messages)
-
-
-@pytest.mark.asyncio
-async def test_plan_progress_credentials_are_frozen_separately(chat_query):
-    f = chat_query
-    f.engine._plan_progress_profile = LLMProfile(model="fast-model", api_key="tracker-secret", model_auth_mode="fixed_key", max_tokens=512)
-    spec = internal_runner._run_spec(f.engine, _lookup(f))
-    credentials = await internal_runner.get_credential(_lookup(f), engine=f.engine)
-    assert spec["plan_progress_provider"]["model"] == "fast-model"
-    assert spec["plan_progress_provider"]["max_tokens"] == 512
-    assert credentials["plan_llm_api_key"] == "tracker-secret"
-    assert "tracker-secret" not in json.dumps(spec)
 
 
 @pytest.mark.asyncio
@@ -414,8 +391,8 @@ async def test_chat_orchestrator_passes_background_completion_callback_into_tool
 
 @pytest.mark.asyncio
 @pytest.mark.process
-async def test_chat_orchestrator_passes_plan_progress_tracker_in_executing_mode():
-    await _go_test('^TestPlanProgressIsLoggedDuringRunAfterWorkspaceChange$')
+async def test_runner_serializes_plan_updates():
+    await _go_test('^TestPlanBatchSerializesUpdatesAndReprojectsAfterCompaction$')
 
 
 @pytest.mark.asyncio

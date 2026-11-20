@@ -445,13 +445,19 @@ func (w *Writer) TruncateWithCommand(ctx context.Context, target, commandID stri
 		id = e.ParentID
 	}
 	var out bytes.Buffer
+	truncatedPlan := false
 	for _, r := range rows {
 		if r.entry.Kind == "session_header" || isImportBoundary(r.entry) || isRunControl(r.entry.Kind) || IsDetachedAnnotation(r.entry.Kind) || keep[r.entry.ID] && r.entry.ID != "" {
 			out.Write(r.raw)
 			out.WriteByte('\n')
+		} else if r.entry.Kind == "plan_update" && (r.entry.LoopName == "" || r.entry.LoopName == "root") {
+			truncatedPlan = true
 		}
 	}
 	meta := map[string]any{"kind": "truncate", "epoch": w.epoch + 1, "previous_high_log_seq": w.next, "log_seq": w.next + 1, "target_id": target}
+	if truncatedPlan {
+		meta["truncated_plan"] = true
+	}
 	if commandID != "" {
 		meta["command_id"] = commandID
 	}
@@ -492,6 +498,9 @@ func (w *Writer) TruncateWithCommand(ctx context.Context, target, commandID stri
 	entry := Entry{Kind: "truncate", LogSeq: w.next, TargetID: target, Extra: map[string]json.RawMessage{}}
 	if commandID != "" {
 		entry.Extra["command_id"], _ = json.Marshal(commandID)
+	}
+	if truncatedPlan {
+		entry.Extra["truncated_plan"] = json.RawMessage(`true`)
 	}
 	entry.Extra["target_id"], _ = json.Marshal(target)
 	entry.Extra["epoch"], _ = json.Marshal(w.epoch)

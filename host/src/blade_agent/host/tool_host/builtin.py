@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import json
-import logging
 from typing import Any
 
-from blade_agent.core.protocols.execution import FileSystem
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
-from blade_agent.host.paths import resolve_tool_path
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
 from .html_render import (
@@ -17,13 +14,7 @@ from .html_render import (
     make_html_render_tool_spec,
     render_html,
 )
-from ._util import activation_scope, json_error, scrub_host_path
-
-logger = logging.getLogger(__name__)
-
-PLAN_FILE_NAME = "PLAN.yaml"
-_PLAN_NOT_FOUND = "（未找到 PLAN.yaml）"
-
+from ._util import json_error
 
 def _builtin_json_error(message: str, *, code: str = "tool_error") -> ToolResult:
     return json_error(message, code)
@@ -145,39 +136,6 @@ def _normalize_questions(questions: list[Any]) -> tuple[list[dict[str, Any]] | N
     return normalized, None
 
 
-_PLAN_STEP_STATUSES = {"pending", "in_progress", "completed"}
-
-
-def _validate_plan_update(arguments: dict[str, Any]) -> str | None:
-    unknown_arguments = set(arguments) - {"plan"}
-    if unknown_arguments:
-        return f"不支持的参数: {', '.join(sorted(unknown_arguments))}"
-
-    plan = arguments.get("plan")
-    if not isinstance(plan, list):
-        return "plan 必须是数组"
-
-    in_progress_count = 0
-    for index, item in enumerate(plan, start=1):
-        if not isinstance(item, dict):
-            return f"第 {index} 个步骤格式不正确"
-        unknown_fields = set(item) - {"step", "status"}
-        if unknown_fields:
-            return f"第 {index} 个步骤包含不支持的字段: {', '.join(sorted(unknown_fields))}"
-        step = item.get("step")
-        if not isinstance(step, str) or not step.strip():
-            return f"第 {index} 个步骤缺少步骤文本"
-        status = item.get("status")
-        if not isinstance(status, str) or status not in _PLAN_STEP_STATUSES:
-            return f"第 {index} 个步骤的 status 必须是 pending、in_progress 或 completed"
-        if status == "in_progress":
-            in_progress_count += 1
-
-    if in_progress_count > 1:
-        return "同一时间最多只能有一个步骤处于 in_progress 状态"
-    return None
-
-
 class BuiltinToolProvider:
     name = "builtin"
 
@@ -185,10 +143,8 @@ class BuiltinToolProvider:
         self,
         *,
         enable_html_render_tool: bool = False,
-        file_system: FileSystem | None = None,
     ) -> None:
         self._enable_html_render_tool = enable_html_render_tool
-        self._file_system = file_system
 
     def list_tools(self) -> list[ToolSpec]:
         tools = [
@@ -249,83 +205,10 @@ class BuiltinToolProvider:
                     "additionalProperties": False,
                 },
             ),
-            ToolSpec(
-                name="ExitPlanMode",
-                display_name="退出规划模式",
-                description="提交 PLAN.yaml 并等待用户确认。",
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "description": {
-                            "type": "string",
-                            "description": TOOL_INTENT_DESCRIPTION,
-                        },
-                    },
-                    "required": ["description"],
-                },
-            ),
-            ToolSpec(
-                name="update_plan",
-                display_name="更新任务进度",
-                description=(
-                    "更新当前任务的执行清单。提供完整步骤列表；"
-                    "每个步骤包含文本和状态，同一时间最多一个步骤正在进行。"
-                    "用户转向新任务时，用新任务的步骤整体覆盖，不要保留上一个任务的步骤。"
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "plan": {
-                            "type": "array",
-                            "description": "当前完整任务步骤列表。",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "step": {
-                                        "type": "string",
-                                        "description": "任务步骤文本。",
-                                    },
-                                    "status": {
-                                        "type": "string",
-                                        "enum": ["pending", "in_progress", "completed"],
-                                        "description": "步骤状态。",
-                                    },
-                                },
-                                "required": ["step", "status"],
-                                "additionalProperties": False,
-                            },
-                        },
-                    },
-                    "required": ["plan"],
-                    "additionalProperties": False,
-                },
-            ),
         ]
         if self._enable_html_render_tool:
             tools.append(make_html_render_tool_spec())
         return tools
-
-    async def _read_plan(self, context: ToolCallContext) -> str:
-        """经运行时文件系统读回 PLAN.yaml。
-
-        workspace_root 对应沙盒工作空间，文件读写统一交给运行时 file_system。
-
-        错误分两类，调用方按类型区分：文件确实不存在抛 ``FileNotFoundError``，
-        按"没有计划"处理；运行时不可达、权限不足这类失败原样抛出，必须报成工具
-        错误——把它们也说成"没有计划"，用户会被请求确认一份空计划，而这本来是
-        重试就能恢复的。docker 与 local provider 都把「文件不存在」归一成
-        ``FileNotFoundError``、其余归一成 ``OSError``，这个区分是成立的。
-        """
-        if self._file_system is None:
-            raise FileNotFoundError(PLAN_FILE_NAME)
-        resolved = resolve_tool_path(
-            PLAN_FILE_NAME,
-            user_workspace=context.workspace_root or context.cwd,
-            runtime_home=context.runtime_home,
-        )
-        with activation_scope(self._file_system, context.session_id):
-            result = await self._file_system.read_file(resolved.as_display())
-        return result.content
 
     async def call_tool(
         self,
@@ -362,32 +245,6 @@ class BuiltinToolProvider:
                 output=json.dumps({"questions": normalized_questions}, ensure_ascii=False),
                 pause=pause,
             )
-
-        if local_name == "ExitPlanMode":
-            try:
-                plan = await self._read_plan(context)
-            except FileNotFoundError:
-                plan = _PLAN_NOT_FOUND
-            except Exception as exc:
-                logger.warning("读取 PLAN.yaml 失败", exc_info=True)
-                return _builtin_json_error(
-                    f"读取计划失败，请稍后重试: {scrub_host_path(str(exc), context.cwd)}",
-                    code="plan_read_failed",
-                )
-            return ToolResult(
-                output=json.dumps(
-                    {"status": "awaiting_confirmation", "plan": plan},
-                    ensure_ascii=False,
-                )
-            )
-
-        if local_name == "update_plan":
-            if context.mode == "planning":
-                return _builtin_json_error("update_plan 是执行期任务清单工具，规划模式不可用")
-            error = _validate_plan_update(arguments)
-            if error is not None:
-                return _builtin_json_error(error)
-            return ToolResult(output="Plan updated")
 
         if local_name == HTML_RENDER_TOOL_NAME:
             if not self._enable_html_render_tool:

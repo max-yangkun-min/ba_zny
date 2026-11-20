@@ -35,19 +35,18 @@ type LoopBoundary struct {
 }
 
 type RunOutcome struct {
-	WorkspaceCWD     *string           `json:"workspace_cwd,omitempty"`
-	Output           string            `json:"output"`
-	DurationMS       *int64            `json:"duration_ms,omitempty"`
-	Mode             string            `json:"mode,omitempty"`
-	Model            string            `json:"model,omitempty"`
-	TurnsUsed        int               `json:"turns_used"`
-	Status           string            `json:"status"`
-	CompactionRun    bool              `json:"compaction_run,omitempty"`
-	FinishReason     string            `json:"finish_reason,omitempty"`
-	StructuredResult json.RawMessage   `json:"structured_result,omitempty"`
-	Error            string            `json:"error,omitempty"`
-	PauseToolData    json.RawMessage   `json:"pause_tool_data,omitempty"`
-	PlanStatuses     map[string]string `json:"plan_statuses,omitempty"`
+	WorkspaceCWD     *string         `json:"workspace_cwd,omitempty"`
+	Output           string          `json:"output"`
+	DurationMS       *int64          `json:"duration_ms,omitempty"`
+	Mode             string          `json:"mode,omitempty"`
+	Model            string          `json:"model,omitempty"`
+	TurnsUsed        int             `json:"turns_used"`
+	Status           string          `json:"status"`
+	CompactionRun    bool            `json:"compaction_run,omitempty"`
+	FinishReason     string          `json:"finish_reason,omitempty"`
+	StructuredResult json.RawMessage `json:"structured_result,omitempty"`
+	Error            string          `json:"error,omitempty"`
+	PauseToolData    json.RawMessage `json:"pause_tool_data,omitempty"`
 }
 
 func controlEntry(kind string, value any) (Entry, error) {

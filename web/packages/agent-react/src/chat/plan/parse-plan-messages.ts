@@ -196,7 +196,8 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
     maybeParsePlanStatus(msg)
     if (!msg.tool_calls) continue
     for (const tc of msg.tool_calls) {
-      if (formatToolName(tc.name) === "ReadSkill" && resultAsString(tc.result)) {
+      const name = formatToolName(tc.name)
+      if (name === "ReadSkill" && resultAsString(tc.result)) {
         try {
           const data = JSON.parse(resultAsString(tc.result)!) as {
             skill_id?: string
@@ -250,7 +251,7 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
           askQuestions.push({ toolCallId: tc.id, data })
         }
       }
-      if (READ_FILE_TOOLS.has(tc.name) && tc.arguments) {
+      if (READ_FILE_TOOLS.has(name) && tc.arguments) {
         try {
           const args = JSON.parse(tc.arguments) as Record<string, unknown>
           const path = getToolPath(args)
@@ -260,7 +261,7 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
         } catch {}
       }
       if (
-        PLAN_WRITE_TOOLS.has(tc.name) &&
+        PLAN_WRITE_TOOLS.has(name) &&
         tc.arguments &&
         tc.status === "done" &&
         !(typeof tc.result === "string" && tc.result.startsWith("错误"))
@@ -277,7 +278,7 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
         } catch {}
       }
       if (
-        PLAN_EDIT_TOOLS.has(tc.name) &&
+        PLAN_EDIT_TOOLS.has(name) &&
         tc.arguments &&
         tc.status === "done" &&
         !(typeof tc.result === "string" && tc.result.startsWith("错误"))
@@ -294,10 +295,10 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
           }
         } catch {}
       }
-      if (PAUSE_TOOLS.has(tc.name) && tc.status === "done") {
-        lastPauseTool = tc.name as PlanData["lastPauseTool"]
+      if (PAUSE_TOOLS.has(name) && (tc.status === "done" || tc.status === "awaiting_answer")) {
+        lastPauseTool = name as PlanData["lastPauseTool"]
       }
-      if (tc.name === "ExitPlanMode" && resultAsString(tc.result)) {
+      if (name === "ExitPlanMode" && resultAsString(tc.result)) {
         try {
           const data = JSON.parse(resultAsString(tc.result)!) as { plan?: unknown }
           setPlanContent(data.plan, 2)

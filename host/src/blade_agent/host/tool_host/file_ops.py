@@ -14,10 +14,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
-import yaml
-
 from blade_agent.core.events import emit
-from blade_agent.core.protocols.execution import CommandRunner, FileSystem, WriteResult
+from blade_agent.core.protocols.execution import CommandRunner, FileSystem
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 from blade_agent.host.file_tags import normalize_file_tags, set_file_tags
 from blade_agent.host.paths import (
@@ -45,11 +43,8 @@ from ._file_read_guidance import (
     _office_cli_guidance,
 )
 from ._plan_skill_validators import (
-    format_plan_parse_feedback,
     is_skill_flow_path,
     is_skill_md_path,
-    normalize_plan_yaml,
-    validate_planning_write_path,
     validate_skill_flow,
     validate_skill_md,
 )
@@ -156,20 +151,6 @@ def _write_artifact_path(
     )
 
 
-async def _write_runtime_file(
-    file_system: FileSystem,
-    path: str,
-    content: str,
-    *,
-    confined_root: str | None = None,
-) -> WriteResult:
-    if confined_root is not None:
-        confined_writer = getattr(file_system, "write_file_confined", None)
-        if callable(confined_writer):
-            return await confined_writer(path, content, root=confined_root)
-    return await file_system.write_file(path, content)
-
-
 def _changed_workspace_paths(event_path: str | None) -> list[str]:
     """Workspace-relative path for ``workspace:changed``; empty when outside it.
 
@@ -182,10 +163,6 @@ def _changed_workspace_paths(event_path: str | None) -> list[str]:
     if PurePosixPath(event_path).is_absolute() or PureWindowsPath(event_path).is_absolute():
         return []
     return [PurePosixPath(event_path).as_posix()]
-
-def _runtime_parent(path: str) -> str:
-    return PurePosixPath(path).parent.as_posix()
-
 
 def _without_whitespace(value: str) -> str:
     return _WHITESPACE_PATTERN.sub("", value)
@@ -946,6 +923,8 @@ class FileToolProvider:
             return _wrap_result(formatted_result)
 
         if local_name == "Write":
+            if context.mode == "planning":
+                return json_error("规划模式下不能修改文件")
             file_path = _patch_path(_path_argument(arguments))
             content = arguments.get("content")
             file_tags = normalize_file_tags(arguments.get("tags"))
@@ -953,46 +932,20 @@ class FileToolProvider:
                 return json_error("file_path 参数必填")
             if not isinstance(content, str):
                 return json_error("content 必须是字符串")
-            if context.mode == "planning":
-                resolved_path_obj, error = validate_planning_write_path(
+            try:
+                resolved = _resolve_path(
                     file_path,
-                    context.workspace_root or context.cwd,
+                    context.cwd,
+                    workspace_root=context.workspace_root,
                     runtime_home=context.runtime_home,
                     path_env=path_env,
                 )
-                if error is not None:
-                    return json_error(error)
-                assert resolved_path_obj is not None
-                resolved = resolved_path_obj
-            else:
-                try:
-                    resolved = _resolve_path(
-                        file_path,
-                        context.cwd,
-                        workspace_root=context.workspace_root,
-                        runtime_home=context.runtime_home,
-                        path_env=path_env,
-                    )
-                except Exception as exc:
-                    return json_error(
-                        scrub_host_path(str(exc), context.cwd)
-                    )
+            except Exception as exc:
+                return json_error(
+                    scrub_host_path(str(exc), context.cwd)
+                )
             resolved_host_path = resolved.as_host_path()
             runtime_path = resolved.as_display()
-            confined_root = (
-                _runtime_parent(
-                    runtime_path,
-                )
-                if context.mode == "planning"
-                else None
-            )
-            if context.mode == "planning":
-                if resolved.as_host_path().name == "PLAN.yaml":
-                    normalized_content, error = normalize_plan_yaml(content)
-                    if error is not None:
-                        return json_error(error)
-                    assert normalized_content is not None
-                    content = normalized_content
             skill_feedback: str | None = None
             if is_skill_md_path(resolved_host_path):
                 skill_feedback, error = validate_skill_md(content)
@@ -1004,12 +957,7 @@ class FileToolProvider:
                     return json_error(error)
             try:
                 with activation_scope(self._file_system, context.session_id):
-                    result = await _write_runtime_file(
-                        self._file_system,
-                        runtime_path,
-                        content,
-                        confined_root=confined_root,
-                    )
+                    result = await self._file_system.write_file(runtime_path, content)
                 if (result.host_accessible):
                     set_file_tags(
                         result.path,
@@ -1024,7 +972,7 @@ class FileToolProvider:
                     host_accessible=result.host_accessible,
                 )
             )
-            if artifact_path is not None and artifact_title != "PLAN.yaml":
+            if artifact_path is not None:
                 content_type = infer_content_type(artifact_suffix_path)
                 emit(
                     context.event_handler,
@@ -1047,9 +995,7 @@ class FileToolProvider:
             )
             if visibility_guidance:
                 output = f"{output}\n\n{visibility_guidance}"
-            if context.mode == "planning" and resolved_host_path.name == "PLAN.yaml":
-                output = f"{output}\n\n{format_plan_parse_feedback(content)}"
-            elif skill_feedback is not None:
+            if skill_feedback is not None:
                 output = f"{output}\n\n{skill_feedback}"
             write_metadata: dict[str, Any] = {
                 "path": result.path,
@@ -1062,42 +1008,26 @@ class FileToolProvider:
             return ToolResult(output=output, metadata=write_metadata)
 
         if local_name == "Edit":
+            if context.mode == "planning":
+                return json_error("规划模式下不能修改文件")
             file_path, edits, expected_checksum = _normalize_edit_arguments(arguments)
             file_path = _patch_path(file_path)
             if not file_path:
                 return json_error("file_path 参数必填")
             if not edits:
                 return json_error("edits 参数必填")
-            if context.mode == "planning":
-                resolved_path, error = validate_planning_write_path(
+            try:
+                resolved_path = _resolve_path(
                     file_path,
-                    context.workspace_root or context.cwd,
+                    context.cwd,
+                    workspace_root=context.workspace_root,
                     runtime_home=context.runtime_home,
                     path_env=path_env,
                 )
-                if error is not None:
-                    return json_error(error)
-                assert resolved_path is not None
-            else:
-                try:
-                    resolved_path = _resolve_path(
-                        file_path,
-                        context.cwd,
-                        workspace_root=context.workspace_root,
-                        runtime_home=context.runtime_home,
-                        path_env=path_env,
-                    )
-                except Exception as exc:
-                    return json_error(scrub_host_path(str(exc), context.cwd))
+            except Exception as exc:
+                return json_error(scrub_host_path(str(exc), context.cwd))
             resolved_host_path = resolved_path.as_host_path()
             runtime_path = resolved_path.as_display()
-            confined_root = (
-                _runtime_parent(
-                    runtime_path,
-                )
-                if context.mode == "planning"
-                else None
-            )
 
             try:
                 with activation_scope(self._file_system, context.session_id):
@@ -1119,12 +1049,7 @@ class FileToolProvider:
 
             try:
                 with activation_scope(self._file_system, context.session_id):
-                    result = await _write_runtime_file(
-                        self._file_system,
-                        runtime_path,
-                        updated_content,
-                        confined_root=confined_root,
-                    )
+                    result = await self._file_system.write_file(runtime_path, updated_content)
                     updated = await self._file_system.read_file(runtime_path)
             except Exception as exc:
                 return json_error(scrub_host_path(str(exc), context.cwd))
@@ -1132,12 +1057,7 @@ class FileToolProvider:
             async def _rollback_edit(message: str) -> ToolResult:
                 try:
                     with activation_scope(self._file_system, context.session_id):
-                        await _write_runtime_file(
-                            self._file_system,
-                            runtime_path,
-                            current.content,
-                            confined_root=confined_root,
-                        )
+                        await self._file_system.write_file(runtime_path, current.content)
                 except Exception as rollback_exc:
                     return json_error(
                         scrub_host_path(
@@ -1148,31 +1068,7 @@ class FileToolProvider:
                 return json_error(f"{message}\n已回滚本次编辑。")
 
             skill_feedback: str | None = None
-            if context.mode == "planning" and resolved_host_path.name == "PLAN.yaml":
-                from blade_agent.host.orchestrator.tasks import (
-                    _check_no_circular_refs,
-                    validate_plan_yaml,
-                )
-
-                try:
-                    data = yaml.safe_load(updated.content)
-                except yaml.YAMLError as exc:
-                    return await _rollback_edit(
-                        f"PLAN.yaml YAML 语法不合法: {exc}"
-                    )
-
-                try:
-                    _check_no_circular_refs(data)
-                except ValueError as exc:
-                    return await _rollback_edit(str(exc))
-
-                errors = validate_plan_yaml(data)
-                if errors:
-                    return await _rollback_edit(
-                        "PLAN.yaml 校验失败:\n- "
-                        + "\n- ".join(errors)
-                    )
-            elif is_skill_md_path(resolved_host_path):
+            if is_skill_md_path(resolved_host_path):
                 skill_feedback, error = validate_skill_md(updated.content)
                 if error is not None:
                     return await _rollback_edit(error)

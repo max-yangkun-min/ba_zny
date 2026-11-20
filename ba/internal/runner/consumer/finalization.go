@@ -19,8 +19,7 @@ import (
 
 var ErrFinalizationDeferred = errors.New("finalization is waiting for the existing memory review policy")
 
-// Finalization freezes the source branch and plan snapshot. Generation must
-// use these records, never the next run's conversation or the server's PLAN.yaml.
+// Finalization freezes the source branch for generation.
 type Finalization struct {
 	Version              int              `json:"v,omitempty"`
 	RunEndLogSeq         uint64           `json:"run_end_log_seq,omitempty"`

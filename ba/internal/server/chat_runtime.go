@@ -161,6 +161,23 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 			}
 		}
 	}
+	if approval := payload["approve_plan"]; len(approval) > 0 && string(approval) != "null" {
+		options := map[string]json.RawMessage{}
+		for _, field := range []string{"approve_plan", "mode", "mode_override", "branch_tip", "whatif", "askuser_answer", "model", "input_kind", "received_at", "time_zone"} {
+			if value, ok := payload[field]; ok {
+				options[field] = value
+			}
+		}
+		return c.business.handlers()["chat:append"](ctx, id, []any{map[string]any{
+			"session_id": sid, "client_request_id": payload["client_request_id"], "message": payload["message"], "options": options,
+		}})
+	}
+	modeOverride := payload["mode_override"]
+	if mode := modeOverride; len(mode) > 0 && string(mode) != "null" {
+		payload["mode"] = mode
+		delete(payload, "mode_override")
+		raw, _ = json.Marshal(payload)
+	}
 	state, err := c.business.control(ctx, sid)
 	if err != nil {
 		return nil, err
@@ -172,6 +189,24 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 	busy := state.Status == "running" || state.MaintenanceRunID != "" || (state.Busy && state.Status != "completed" && state.Status != "failed" && state.Status != "interrupted")
 	var queueWhenRunning bool
 	_ = json.Unmarshal(payload["queue_when_running"], &queueWhenRunning)
+	var requestedMode string
+	_ = json.Unmarshal(payload["mode"], &requestedMode)
+	if busy && requestedMode == "executing" && len(modeOverride) > 0 {
+		options := map[string]json.RawMessage{}
+		for _, field := range []string{"mode", "model", "thinking_override", "reasoning_level", "input_kind", "received_at", "time_zone", "context_sources", "context_attachments", "refs", "topic_asset_refs", "whatif", "output_schema", "headless", "askuser_answer"} {
+			if value, ok := payload[field]; ok {
+				options[field] = value
+			}
+		}
+		options["mode_override"] = modeOverride
+		requestID := pending.request
+		if requestID == "" {
+			requestID = rid
+		}
+		return c.business.handlers()["chat:append"](ctx, id, []any{map[string]any{
+			"session_id": sid, "client_request_id": requestID, "message": payload["message"], "options": options, "app_context": payload["app_context"],
+		}})
+	}
 	if state.Source == "runner" && state.Status == "running" && state.RunID != "" && !queueWhenRunning {
 		if text, ok := plainChatInput(payload); ok {
 			requestID := pending.request
@@ -247,7 +282,7 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 	if err != nil {
 		return nil, err
 	}
-	if prepared.Answer == nil {
+	if prepared.Answer == nil && !(prepared.Input.ModeOverride == "executing" && sessions.LegacyPlanningPause(history)) {
 		for _, question := range sessions.PendingQuestions(history) {
 			if question.Answered {
 				continue

@@ -106,6 +106,7 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
                 )
             ]
         ),
+        "用 `plan_set` 绘制或修改计划。计划就绪后，提醒用户点击「确认并开始执行」。",
         render_connector_guidance(result.assemble_context),
     ]
     assert result.system_prompt == "\n\n".join(expected_system_parts)
@@ -619,40 +620,26 @@ def test_prompt_builder_tool_guidance_recommends_render_html() -> None:
     assert "`RenderHtml`" not in build_tool_guidance([])
 
 
-def test_prompt_builder_adds_update_plan_guidance_only_when_tool_is_available() -> None:
-    update_plan = ToolSpec(
-        name="builtin:update_plan",
-        display_name="更新任务进度",
-        description="更新当前任务的执行清单",
-        parameters={},
-    )
+def test_prompt_builder_guides_go_plan_tools_by_mode_and_availability() -> None:
+    builder = PromptBuilder()
+    planning = builder.build_prompt(mode=MODES[ModeId.PLANNING], tools=[]).system_prompt
+    executing = builder.build_prompt(mode=MODES[ModeId.EXECUTING], tools=[]).system_prompt
+    disabled = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        tools=[],
+        disable_tools=("builtin:plan_set", "builtin:plan_mark"),
+    ).system_prompt
+    child = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING], tools=[], is_child_agent=True,
+    ).system_prompt
 
-    guidance = build_tool_guidance([update_plan])
-    unrelated_guidance = build_tool_guidance(
-        [
-            ToolSpec(
-                name="file_ops:Read",
-                display_name="读取文件",
-                description="读取文件",
-                parameters={},
-            )
-        ]
-    )
-
-    assert guidance.count("`update_plan`") > 1
-    assert "`update_plan`" not in unrelated_guidance
-
-
-def test_planning_mode_constraint_references_read_file() -> None:
-    planning_mode = MODES[ModeId.PLANNING]
-    constraint = planning_mode.prompt
-
-    assert "Read" in constraint
-    assert "ReadSkill" in constraint
-    assert "AskUserQuestion" in constraint
-    assert "ExitPlanMode" in constraint
-    assert planning_mode.tool_filter.include_names is not None
-    assert "builtin:update_plan" not in planning_mode.tool_filter.include_names
+    assert "只读工具" in planning
+    assert "AskUserQuestion" in planning
+    assert "`plan_set`" in planning and "确认并开始执行" in planning
+    assert "`plan_mark`" not in planning
+    assert "`plan_set`" in executing and "`plan_mark`" in executing
+    for prompt in (disabled, child):
+        assert "`plan_set`" not in prompt and "`plan_mark`" not in prompt
 
 
 def test_build_cwd_info_uses_container_workspace() -> None:

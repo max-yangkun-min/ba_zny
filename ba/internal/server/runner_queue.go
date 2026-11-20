@@ -50,7 +50,7 @@ func WithRunnerQueueSettlement(c consumer.Consumer, broadcast ...func(context.Co
 				changed = true
 				break
 			}
-			if entry.Kind == "message" && len(entry.Extra["command_id"]) > 0 {
+			if (entry.Kind == "message" || entry.Kind == "plan_update" && len(entry.Extra["approved_request_id"]) > 0) && len(entry.Extra["command_id"]) > 0 {
 				changed = true
 				break
 			}
@@ -77,7 +77,7 @@ func WithRunnerQueueSettlement(c consumer.Consumer, broadcast ...func(context.Co
 		_ = json.Unmarshal(entry.Extra["command_id"], &commandID)
 		_ = json.Unmarshal(entry.Extra["run_id"], &runID)
 		terminal := entry.Kind == "run_end" && sessions.BusinessRunStatus(entry) != ""
-		receipt := entry.Kind == "message" && commandID != ""
+		receipt := (entry.Kind == "message" || entry.Kind == "plan_update" && len(entry.Extra["approved_request_id"]) > 0) && commandID != ""
 		if !receipt && !terminal {
 			return nil
 		}

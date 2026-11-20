@@ -10,6 +10,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
 )
 
 type toolOutcome struct {
@@ -44,7 +45,14 @@ func (r *runState) startTool(call llm.ToolCall, failure *ToolResult, after []*sc
 		r.activeTools = map[*scheduledTool]bool{}
 	}
 	r.activeTools[task] = true
-	r.toolCallLog = append(r.toolCallLog, fmt.Sprintf("%d. %s - %s", len(r.toolCallLog)+1, display, clipText(call.Function.Arguments, 80)))
+	logLine := fmt.Sprintf("%d. %s", len(r.toolCallLog)+1, display)
+	switch display {
+	case plan.SetTool, plan.MarkTool, "plan_set", "plan_mark":
+		// The turn-limit summary may be shared. Keep private plan arguments out of it.
+	default:
+		logLine += " - " + clipText(call.Function.Arguments, 80)
+	}
+	r.toolCallLog = append(r.toolCallLog, logLine)
 	task.launch = func(blocked *ToolResult) {
 		if blocked != nil && (failure == nil || inputCtx.Err() != nil) {
 			failure = blocked
@@ -58,7 +66,7 @@ func (r *runState) startTool(call llm.ToolCall, failure *ToolResult, after []*sc
 		spec, credentials, env, handle, runID, tip := r.spec, r.credentials, r.env, r.handle, r.claim.Request.RunID, r.branchTip
 		messages := append([]any(nil), r.messages...)
 		wake := r.toolWake
-		go func() {
+		invoke := func() {
 			out := toolOutcome{args: args}
 			defer func() {
 				out.panicValue = recover()
@@ -81,6 +89,10 @@ func (r *runState) startTool(call llm.ToolCall, failure *ToolResult, after []*sc
 			case name == "":
 				payload, _ := json.Marshal(map[string]string{"error": fmt.Sprintf("Tool '%s' is not registered. 请先调用加载工具来激活工具，然后再重试。", call.Function.Name)})
 				out.result = ToolResult{Output: string(payload), IsError: true}
+			case !plan.AllowsTool(spec.Mode, name):
+				out.result = ToolResult{Output: "当前模式未提供此工具", IsError: true}
+			case name == plan.SetTool || name == plan.MarkTool:
+				out.result = r.applyPlanTool(name, call.Function.Arguments)
 			case name == "fork:Agent":
 				out.result, out.args = callWithHooks(ctx, hook, sid, name, args, func(args map[string]any) ToolResult {
 					childTool, err := e.NewTools(ctx, spec, credentials, env)
@@ -97,7 +109,12 @@ func (r *runState) startTool(call llm.ToolCall, failure *ToolResult, after []*sc
 			default:
 				out.result, out.args = callTool(ctx, tool, hook, sid, "root", name, call.ID, args, spec.ToolIntentOnly[name])
 			}
-		}()
+		}
+		if name == plan.SetTool || name == plan.MarkTool {
+			invoke()
+		} else {
+			go invoke()
+		}
 	}
 	r.startReadyTools()
 	return task
@@ -479,10 +496,10 @@ func (r *runState) recordTool(ctx context.Context, owned *runner.RunHandle, task
 	if err != nil {
 		return err
 	}
-	if result.Metadata["workspace_changed"] == true && !r.review.closed {
-		r.review.schedule(displayName)
-	}
 
+	if (name == plan.SetTool || name == plan.MarkTool) && len(result.AppendRecords) > 0 {
+		r.planChanged = true
+	}
 	if commitFailed {
 		return errWorkspaceCommit
 	}

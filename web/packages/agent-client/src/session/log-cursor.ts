@@ -36,6 +36,7 @@ export class LogCursor {
         this.contiguous = false
         this.deltas.clear()
         reload = true
+        accepted.push(event)
         continue
       }
       if (event.type === "log:record") {

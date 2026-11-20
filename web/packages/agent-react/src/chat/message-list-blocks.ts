@@ -103,7 +103,7 @@ export function buildMessageListBlocks({
     if (agentLoopNames.has(loopName)) return false
     if (isHiddenInternalMessage(message) && !isBackgroundWakeMessage(message)) return false
     if (message.kind === "context") return showContexts && Boolean(message.context)
-    if (message.kind === "compaction") return true
+    if (message.kind === "compaction" || message.kind === "plan_update" || message.kind === "plan_status") return true
     return message.role !== "tool" || getPlanningDividerKind(message) !== null
   })
 

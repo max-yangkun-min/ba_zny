@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from auth_test_utils import get_current_auth_harness
@@ -22,6 +23,7 @@ from blade_agent.server.api_keys import (
     MAX_KEYS_PER_USER,
     ApiKeyAlreadyExists,
     ApiKeyQuotaExceeded,
+    ApiKeyStore,
 )
 from blade_agent.server.app import create_app
 from blade_agent.server.api_key_middleware import flush_buffer_once
@@ -833,6 +835,31 @@ def test_runtime_pat_sync_readopts_revoked_row(tmp_path: Path) -> None:
 
     assert store.first_active_v3_plaintext("user-1") == runtime
     assert not store.is_revoked_plaintext(runtime)
+
+
+def test_runtime_pat_sync_is_idempotent_across_stores(tmp_path: Path) -> None:
+    _make_client(tmp_path)
+    user_db = deps.get_user_db()
+    user_db.create_oauth_user("user-1", user_id="user-1")
+    first = deps.get_api_key_store()
+    second = ApiKeyStore(first._db_path)
+    runtime = f"{KEY_V3_PREFIX}{'b' * 32}"
+    before_insert = threading.Barrier(2)
+    with first._session() as session:
+        engine = session.get_bind()
+
+    def wait_for_both_workers(conn, statement, multiparams, params, options):
+        if isinstance(statement, sa.sql.Insert) and statement.table.name == "user_api_keys":
+            before_insert.wait(timeout=5)
+
+    sa.event.listen(engine, "before_execute", wait_for_both_workers)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            tasks = [pool.submit(store.sync_runtime_pat, "user-1", runtime) for store in (first, second)]
+            assert sorted(task.result(timeout=10) for task in tasks) == [False, True]
+    finally:
+        sa.event.remove(engine, "before_execute", wait_for_both_workers)
+    assert first.first_active_v3_plaintext("user-1") == runtime
 
 
 def test_runtime_pat_sync_still_rejects_another_users_key(tmp_path: Path) -> None:

@@ -608,7 +608,6 @@ class EngineRuntimeMixin:
         self._tool_registry.register(
             BuiltinToolProvider(
                 enable_html_render_tool=self._config.enable_html_render_tool,
-                file_system=runtime if isinstance(runtime, FileSystem) else None,
             )
         )
         if isinstance(runtime, CommandRunner):

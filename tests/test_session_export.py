@@ -598,9 +598,20 @@ async def test_export_then_import_round_trips_workspace_and_metadata_separately(
     Image.new("RGB", (40, 20), "red").save(raw, "PNG")
     source_assets = ImageAssetStore(source_sandbox, source_history_dir)
     part = source_assets.put(raw.getvalue())
-    JsonlHistoryStore(source_sandbox, history_dir=source_history_dir, local_writes=True).append(
+    source_history = JsonlHistoryStore(source_sandbox, history_dir=source_history_dir, local_writes=True)
+    user_entry_id = source_history.append(
         {"kind": "message", "message": {"role": "user", "content": [part]}}
     )
+    plan_data = {
+        "plan_id": "p1", "title": "Report", "phase": "draft", "revision": 1,
+        "nodes": [
+            {"id": "stage", "label": "Research"},
+            {"id": "read", "label": "Read", "parent_id": "stage", "status": "pending"},
+            {"id": "report", "label": "Report", "depends_on": ["stage"], "status": "pending",
+             "agent_ref": {"agent": "/root/reviewer", "request_id": "r1"}},
+        ],
+    }
+    plan_entry_id = source_history.append({"kind": "plan_update", "loop_name": "root", "data": plan_data})
 
     export_response = build_session_export_response(source_engine, "session-a")
     zip_bytes = b"".join([chunk async for chunk in export_response.body_iterator])
@@ -657,7 +668,13 @@ async def test_export_then_import_round_trips_workspace_and_metadata_separately(
     shutil.rmtree(source_history_dir.parent)
     target_history = target_metadata_root / "history"
     imported = JsonlHistoryStore(target_sandbox, history_dir=target_history, local_writes=True)
-    url = imported.entries()[0]["message"]["content"][0]["image_url"]["url"]
+    entries = imported.entries()
+    assert entries[-1]["id"] == plan_entry_id
+    assert entries[-1]["parent_id"] == user_entry_id
+    assert entries[-1]["kind"] == "plan_update"
+    assert entries[-1]["data"] == plan_data
+    assert not any(entry["kind"] == "plan_update" for entry in imported.entries(branch_tip=user_entry_id))
+    url = entries[0]["message"]["content"][0]["image_url"]["url"]
     assert url.startswith("/api/sessions/session-b/media/")
     asset_id = url.rsplit("/", 1)[1]
     assert (target_history / "media" / asset_id).read_bytes() == raw.getvalue()

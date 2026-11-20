@@ -119,6 +119,8 @@ export type SessionInfo = Omit<
 }
 
 export interface SessionDetail extends SessionInfo {
+  active_plan?: import("./plan").PlanDocument | null
+  active_branch_tip?: string
   /** Fresh history writer occupancy; absent when the server cannot report it. */
   history_busy?: boolean
   preview_url?: string | null

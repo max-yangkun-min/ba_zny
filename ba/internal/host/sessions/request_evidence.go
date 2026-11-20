@@ -46,6 +46,7 @@ func ReadRequestEvidenceAt(workspace, sessionID, requestID string) (RequestEvide
 			Message   json.RawMessage `json:"message"`
 			RequestID json.RawMessage `json:"client_request_id"`
 			RunID     json.RawMessage `json:"input_run_id"`
+			Approval  string          `json:"approved_request_id"`
 		}
 		if err := json.Unmarshal(line, &fields); err != nil {
 			return result, err
@@ -68,20 +69,23 @@ func ReadRequestEvidenceAt(workspace, sessionID, requestID string) (RequestEvide
 		if e.Kind == "truncate" && fields.Boundary {
 			result = RequestEvidence{RequestID: requestID, Status: "not_found"}
 		}
-		if e.Kind != "message" {
+		isApproval := e.Kind == "plan_update" && fields.Approval != "" && fields.Approval == requestID
+		if e.Kind != "message" && !isApproval {
 			continue
 		}
 		var message struct {
 			Role string `json:"role"`
 		}
-		if err := json.Unmarshal(e.Message, &message); err != nil {
-			return result, err
-		}
-		if message.Role == "" {
-			return result, errors.New("request history message has no role")
-		}
-		if message.Role != "user" {
-			continue
+		if e.Kind == "message" {
+			if err := json.Unmarshal(e.Message, &message); err != nil {
+				return result, err
+			}
+			if message.Role == "" {
+				return result, errors.New("request history message has no role")
+			}
+			if message.Role != "user" {
+				continue
+			}
 		}
 		var id string
 		raw, exists := fields.RequestID, len(fields.RequestID) > 0

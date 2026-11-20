@@ -904,7 +904,7 @@ export class SessionsResource {
 
   async getSharedSession(token: string): Promise<TurnProjection[]> {
     const { turns } = await this.client.jsonFromInit<{ turns: TurnProjection[] }>(
-      `/api/share/${encodeURIComponent(token)}?format=turns`,
+      `/api/share/${encodeURIComponent(token)}?format=turns&plan_format=graph`,
       { credentials: "omit", headers: { Accept: "application/json" } },
     )
     return turns
@@ -946,17 +946,16 @@ export class SessionsResource {
     options: SessionTurnsQuery = {},
     init: RequestInit = {},
   ): Promise<SessionTurnsPage> {
-    const query = new URLSearchParams()
+    const query = new URLSearchParams({ plan_format: "graph" })
     if (options.limit !== undefined) query.set("limit", String(options.limit))
     if (options.before !== undefined) query.set("before", options.before)
     if (options.fromEntryId !== undefined) query.set("from_entry_id", options.fromEntryId)
-    const suffix = query.size ? `?${query}` : ""
     const page = await this.client.jsonFromInit<{
       turns: TurnProjection[]
       next_before: string | null
       current_mode: "planning" | "executing"
       log_cursor?: { after_log_seq: number; epoch: number }
-    }>(`/api/sessions/${encodeURIComponent(sessionId)}/turns${suffix}`, init)
+    }>(`/api/sessions/${encodeURIComponent(sessionId)}/turns?${query}`, init)
     return {
       turns: page.turns,
       nextBefore: page.next_before,

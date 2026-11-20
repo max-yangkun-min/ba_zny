@@ -7,7 +7,6 @@ from blade_agent.host.orchestrator.tasks import (
     assign_step_ids,
     extract_plan_yaml_from_history_entries,
     load_tasks_from_plan_yaml,
-    validate_plan_yaml,
 )
 
 
@@ -73,38 +72,6 @@ class TestAssignStepIds:
         assert result[3]["id"] == "4"
         assert "id" not in result[3]["children"][0]
         assert result[3]["children"][1]["id"] == "4.2"
-
-
-class TestValidatePlanYamlStatus:
-    def test_validate_plan_yaml_legal_status_values(self):
-        data = {
-            "title": "title",
-            "objective": "objective",
-            "steps": [
-                {"label": "pending step", "status": "pending"},
-                {"label": "running step", "status": "running"},
-                {"label": "done step", "status": "done"},
-                {"label": "failed step", "status": "failed"},
-            ],
-        }
-        assert validate_plan_yaml(data) == []
-
-    def test_validate_plan_yaml_illegal_status_value(self):
-        data = {
-            "title": "title",
-            "objective": "objective",
-            "steps": [{"label": "invalid status", "status": "broken"}],
-        }
-        errors = validate_plan_yaml(data)
-        assert any("必须是 pending、running、done、failed 之一" in error for error in errors)
-
-    def test_validate_plan_yaml_missing_status_is_optional(self):
-        data = {
-            "title": "title",
-            "objective": "objective",
-            "steps": [{"label": "no status"}],
-        }
-        assert validate_plan_yaml(data) == []
 
 
 def test_load_tasks_from_plan_yaml_maps_running_to_in_progress() -> None:
@@ -310,42 +277,3 @@ def test_extract_plan_yaml_from_history_entries_replays_legacy_edit_file_path() 
     )
 
     assert plan_yaml == "title: demo\nobjective: new\nsteps: []\n"
-
-
-def test_validate_plan_yaml_valid_done_when() -> None:
-    data = {
-        "title": "title",
-        "objective": "objective",
-        "steps": [
-            {
-                "label": "leaf",
-                "done_when": ["condition 1", "condition 2"],
-            }
-        ],
-    }
-
-    assert validate_plan_yaml(data) == []
-
-
-def test_validate_plan_yaml_invalid_done_when_type() -> None:
-    data = {
-        "title": "title",
-        "objective": "objective",
-        "steps": [{"label": "leaf", "done_when": "condition"}],
-    }
-
-    errors = validate_plan_yaml(data)
-
-    assert any("done_when 必须是字符串列表" in error for error in errors)
-
-
-def test_validate_plan_yaml_invalid_done_when_empty_item() -> None:
-    data = {
-        "title": "title",
-        "objective": "objective",
-        "steps": [{"label": "leaf", "done_when": ["condition", "  "]}],
-    }
-
-    errors = validate_plan_yaml(data)
-
-    assert any("done_when[2] 不能为空" in error for error in errors)

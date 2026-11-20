@@ -1,14 +1,9 @@
 package tools
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path"
-	"sort"
 	"strings"
-	"sync"
 	"unicode"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
@@ -156,108 +151,4 @@ func repairUnescapedQuestionQuotes(value string) (string, bool) {
 		}
 	}
 	return output.String(), changed
-}
-
-func (d *Dispatcher) exitPlanMode(ctx context.Context, callID string, args map[string]any) loop.ToolResult {
-	planPath := d.planPath()
-	info, err := d.execution.Stat(ctx, planPath)
-	if err != nil {
-		return builtinError("读取计划失败，请稍后重试", "plan_read_failed")
-	}
-	plan := "（未找到 PLAN.yaml）"
-	if info.Exists {
-		content, err := d.execution.ReadFile(ctx, planPath, 20<<20)
-		if err != nil {
-			return builtinError("读取计划失败，请稍后重试", "plan_read_failed")
-		}
-		plan = string(content)
-	}
-	data, _ := json.Marshal(map[string]string{"status": "awaiting_confirmation", "plan": plan})
-	result := loop.ToolResult{Output: string(data)}
-	if d.spec.Mode == "planning" {
-		result.Pause = map[string]any{"name": "builtin:ExitPlanMode", "arguments": args, "tool_call_id": callID}
-	}
-	return result
-}
-
-func (d *Dispatcher) planPath() string {
-	return d.resolvePath(path.Join(d.workspaceRoot(), "PLAN.yaml"))
-}
-
-func (d *Dispatcher) ReadPlan(ctx context.Context) ([]byte, error) {
-	planPath := d.planPath()
-	info, err := d.execution.Stat(ctx, planPath)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Exists {
-		return nil, os.ErrNotExist
-	}
-	return d.execution.ReadFile(ctx, planPath, 20<<20)
-}
-
-func (d *Dispatcher) WritePlan(ctx context.Context, content []byte) error {
-	return d.execution.WriteFile(ctx, d.planPath(), content)
-}
-
-// PlanMutex also guards foreground Write/Edit of this session's PLAN.yaml.
-func (d *Dispatcher) PlanMutex() *sync.Mutex {
-	if d.sharedPlanMu != nil {
-		return d.sharedPlanMu
-	}
-	return &d.planMu
-}
-
-func updatePlan(mode string, args map[string]any) loop.ToolResult {
-	if mode == "planning" {
-		return builtinError("update_plan 是执行期任务清单工具，规划模式不可用", "tool_error")
-	}
-	if len(args) != 1 {
-		keys := make([]string, 0)
-		for key := range args {
-			if key != "plan" {
-				keys = append(keys, key)
-			}
-		}
-		sort.Strings(keys)
-		if len(keys) > 0 {
-			return builtinError("不支持的参数: "+strings.Join(keys, ", "), "tool_error")
-		}
-	}
-	plan, ok := args["plan"].([]any)
-	if !ok {
-		return builtinError("plan 必须是数组", "tool_error")
-	}
-	active := 0
-	for index, raw := range plan {
-		item, ok := raw.(map[string]any)
-		if !ok {
-			return builtinError(fmt.Sprintf("第 %d 个步骤格式不正确", index+1), "tool_error")
-		}
-		unknown := make([]string, 0)
-		for key := range item {
-			if key != "step" && key != "status" {
-				unknown = append(unknown, key)
-			}
-		}
-		if len(unknown) > 0 {
-			sort.Strings(unknown)
-			return builtinError(fmt.Sprintf("第 %d 个步骤包含不支持的字段: %s", index+1, strings.Join(unknown, ", ")), "tool_error")
-		}
-		step, _ := item["step"].(string)
-		if strings.TrimSpace(step) == "" {
-			return builtinError(fmt.Sprintf("第 %d 个步骤缺少步骤文本", index+1), "tool_error")
-		}
-		status, _ := item["status"].(string)
-		if status != "pending" && status != "in_progress" && status != "completed" {
-			return builtinError(fmt.Sprintf("第 %d 个步骤的 status 必须是 pending、in_progress 或 completed", index+1), "tool_error")
-		}
-		if status == "in_progress" {
-			active++
-		}
-	}
-	if active > 1 {
-		return builtinError("同一时间最多只能有一个步骤处于 in_progress 状态", "tool_error")
-	}
-	return loop.ToolResult{Output: "Plan updated"}
 }
