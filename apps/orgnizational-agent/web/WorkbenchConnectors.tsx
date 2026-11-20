@@ -24,7 +24,13 @@ export function WorkbenchConnectors({ blueprint }: { blueprint: Blueprint }) {
 
   const rotate = useMutation({
     mutationFn: () => api.workbench.rotateToken.mutate({ id: blueprint.id }),
-    onSuccess: result => { queryClient.setQueryData(['workbench', 'integration', blueprint.id], result.info); setCopied(''); },
+    onSuccess: result => {
+      queryClient.setQueryData(['workbench', 'integration', blueprint.id], result.info);
+      void queryClient.invalidateQueries({ queryKey: ['workbench', 'pa', blueprint.id] });
+      setCopied('');
+      const { failed } = result.paSync;
+      setError(failed.length ? `Token 已刷新，但有 ${failed.length} 位成员的助手同步失败：${failed.map(item => item.error).join('；')}` : '');
+    },
     onError: reason => setError(reason instanceof Error ? reason.message : '刷新发起 Webhook 失败'),
   });
   const save = useMutation({

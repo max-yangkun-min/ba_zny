@@ -107,9 +107,10 @@ function PaManagementControl({ id }: { id: string }) {
   });
   const enabled = state.data?.enabled ?? false;
   const busy = enable.isPending || disable.isPending;
+  const displayError = error || state.data?.error || '';
   return (
     <div className="pa-manage">
-      <label title="勾选后把这份工作台接入你自己的助手，它会在那边记一条规则；取消时把规则删掉">
+      <label title="勾选后把这份工作台接入你自己的助手。取消勾选可解除接入">
         <input
           type="checkbox"
           checked={enabled}
@@ -119,7 +120,7 @@ function PaManagementControl({ id }: { id: string }) {
         由我的 PA 管理
       </label>
       {enabled ? <small>已交给你的助手</small> : null}
-      {error ? <small className="pa-manage-error">{error}</small> : null}
+      {displayError ? <small className="pa-manage-error">{displayError}</small> : null}
     </div>
   );
 }

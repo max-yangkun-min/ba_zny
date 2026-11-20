@@ -53,6 +53,7 @@ export async function createApp(config = loadConfig()) {
   void agents.resumeActive().then(count => { if (count) console.log('[workbench] resumed task agents', count); }).catch(error => console.error('[workbench] resume agents failed', error));
   const patrolTimer = setInterval(() => {
     void agents.patrol().then(count => { if (count) console.log('[workbench] patrol nudged', count); }).catch(error => console.error('[workbench] patrol failed', error));
+    void paLinks.retryPendingCleanups().catch(error => console.warn('[workbench] PA link cleanup retry failed', error));
   }, 5 * 60 * 1000);
   patrolTimer.unref();
   const builder = new BuilderService(config, store, blueprints, org, integrations, skills, knowledge, connectors);

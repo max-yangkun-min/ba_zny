@@ -81,11 +81,11 @@ curl -i http://agent.ba.test/api/version
 - 发起工作：`POST {OA_PUBLIC_URL}/api/workbench/<id>/start/<token>`，JSON 作为输入；可传 `assigneeId` 指定负责人，不传则从此工作台成员中随机分配。成员 ID 列表可通过同 token 的 `GET /api/workbench/<id>/members/<token>` 获取；token 在「系统连接 → 对外接口」里生成/刷新，旧 URL 立即失效。
 - 外部确认 Webhook：`POST {OA_PUBLIC_URL}/api/workbench/<id>/confirm/<token>`；token 在事项抽屉生成，页面链接是 `/external/confirm/<token>`。
 - 创建工作台时自动生成一套接口 token；Webhook URL/token 只在登录后的系统连接界面展示和刷新，不暴露给 AI。
-- 交给自己的助手：工作台页面右上角勾选「由我的 PA 管理」后，OA 直接带当前登录的 BA 凭据调 `OA_PA_URL` 的 `POST /api/workbench-links`，对方核验身份后写入一条规则并返回 `ruleId`，OA 按人保存这个 id；取消勾选调用 `DELETE /api/workbench-links/<workbenchId>` 删除规则。开关按人保存，不影响同一个工作台的其他人；OA 只负责接入和撤销，不替助手发起任务。
+- 在工作台页面勾选「由我的 PA 管理」后，OA 用成员的 BA 凭据调用 `OA_PA_URL` 的 `POST /api/workbench-links`。PA 核验身份、保存工作台的发起地址和事项地址，再返回 `workbenchId`。取消勾选时，OA 按工作台 ID 调用 `DELETE /api/workbench-links/<workbenchId>` 解除该成员的接入。刷新发起 Token 会同步已接入助手的地址。同步失败的成员会在开关旁看到原因，可以重新勾选恢复接入。
 
 ## 删除工作台
 
-工作台列表每行有「删除」。只有管理员能删；删除会移除成员关系、搭建会话和外部确认记录，并先从数据库备份。目录只在首次建库时种一次，删掉后重启不会复活。
+工作台列表每行有「删除」。工作台删除前会备份数据库，删除时移除成员关系、搭建会话、外部确认记录和接口 Token。删除也会解除成员的 PA 接入。PA 暂时无法解除接入时，OA 会保留失败原因，交由现有巡检重试。目录只在首次建库时种一次，删掉后重启不会复活。
 
 ## 工坊地址
 

@@ -9,7 +9,13 @@ export function StartWebhookDialog({ workbenchId, stageName, onClose }: { workbe
   const integration = useQuery({ queryKey: ['workbench', 'integration', workbenchId], queryFn: () => api.workbench.integration.query({ id: workbenchId }) });
   const rotate = useMutation({
     mutationFn: () => api.workbench.rotateToken.mutate({ id: workbenchId }),
-    onSuccess: result => { queryClient.setQueryData(['workbench', 'integration', workbenchId], result.info); setCopied(false); setError(''); },
+    onSuccess: result => {
+      queryClient.setQueryData(['workbench', 'integration', workbenchId], result.info);
+      void queryClient.invalidateQueries({ queryKey: ['workbench', 'pa', workbenchId] });
+      setCopied(false);
+      const { failed } = result.paSync;
+      setError(failed.length ? `Token 已刷新，但有 ${failed.length} 位成员的助手同步失败：${failed.map(item => item.error).join('；')}` : '');
+    },
     onError: reason => setError(reason instanceof Error ? reason.message : '生成 Webhook 失败'),
   });
   const url = integration.data?.startUrl ?? '';

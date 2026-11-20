@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { deriveConfirmations, validateBlueprint, type Blueprint } from '../shared/blueprint.js';
 import { WORKBENCH_CATALOG } from '../shared/workbenches.js';
 import type { BlueprintSummary } from '../shared/summary.js';
+import type { Member } from './store.js';
 
 interface Row {
   id: string;
@@ -215,6 +216,15 @@ export class BlueprintRepo {
     return row?.visibility === 'private';
   }
 
+  viewError(blueprint: Blueprint, member: Member | undefined): string | null {
+    if (!member) return '成员不存在';
+    if (blueprint.source.authorId === member.id) return null;
+    if (blueprint.visibility === 'private') return '这份工作台仅负责人可见';
+    if (member.is_admin) return null;
+    if (blueprint.visibility === 'team' && !this.isMember(blueprint.id, member.id)) return '这份工作台仅团队成员可见';
+    return null;
+  }
+
   get(id: string): Blueprint | undefined {
     const row = this.db.prepare('SELECT definition, dirty, visibility FROM blueprints WHERE id=?').get(id) as { definition: string; dirty: number; visibility: 'private' | 'team' | 'organization' } | undefined;
     if (!row) return undefined;
@@ -379,6 +389,10 @@ export class BlueprintRepo {
       ['builder_sessions', 'workbench_id'],
       ['external_confirmations', 'workbench_id'],
       ['workbench_members', 'workbench_id'],
+      ['workbench_api_tokens', 'workbench_id'],
+      ['workbench_confirmation_tokens', 'workbench_id'],
+      ['workbench_confirmation_index_tokens', 'workbench_id'],
+      ['workbench_item_confirmation_tokens', 'workbench_id'],
     ];
     this.db.exec('BEGIN IMMEDIATE');
     try {

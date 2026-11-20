@@ -70,17 +70,10 @@ function assertCanPublish(ctx: Context & { memberId: string }, workbenchId: stri
 }
 
 function assertCanView(ctx: Context & { memberId: string }, workbenchId: string) {
-  const member = ctx.store.member(ctx.memberId);
   const blueprint = ctx.blueprints.get(workbenchId);
   if (!blueprint) throw new TRPCError({ code: 'NOT_FOUND', message: '工作台不存在' });
-  const visibility = blueprint.visibility ?? 'organization';
-  const owner = blueprint.source.authorId === ctx.memberId;
-  if (owner) return blueprint;
-  if (visibility === 'private') throw new TRPCError({ code: 'FORBIDDEN', message: '这份工作台仅负责人可见' });
-  if (member?.is_admin) return blueprint;
-  if (visibility === 'team' && !ctx.blueprints.isMember(workbenchId, ctx.memberId)) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: '这份工作台仅团队成员可见' });
-  }
+  const message = ctx.blueprints.viewError(blueprint, ctx.store.member(ctx.memberId));
+  if (message) throw new TRPCError({ code: 'FORBIDDEN', message });
   return blueprint;
 }
 
@@ -239,18 +232,26 @@ export function createRouter(store: Store, blueprints: BlueprintRepo, builder: B
       getMine: authed.input(z.object({ id: z.string().min(1) })).query(({ ctx, input }) => assertCanView(ctx, input.id)),
       members: authed.input(z.object({ id: z.string().min(1) })).query(({ ctx, input }) => { assertCanEdit(ctx, input.id); return blueprints.members(input.id); }),
       rename: authed.input(z.object({ id: z.string().min(1), title: z.string().trim().min(1).max(80) })).mutation(({ ctx, input }) => { assertCanEdit(ctx, input.id); return blueprints.rename(input.id, input.title); }),
-      setVisibility: authed.input(z.object({ id: z.string().min(1), visibility: z.enum(['private', 'team', 'organization']) })).mutation(({ ctx, input }) => {
+      setVisibility: authed.input(z.object({ id: z.string().min(1), visibility: z.enum(['private', 'team', 'organization']) })).mutation(async ({ ctx, input }) => {
         assertCanEdit(ctx, input.id);
-        return blueprints.setVisibility(input.id, input.visibility);
+        const updated = blueprints.setVisibility(input.id, input.visibility);
+        await paLinks.revokeUnauthorized(input.id);
+        return updated;
       }),
-      delete: authed.input(z.object({ id: z.string().min(1) })).mutation(({ ctx, input }) => {
+      delete: authed.input(z.object({ id: z.string().min(1) })).mutation(async ({ ctx, input }) => {
         assertCanEdit(ctx, input.id);
+        const paCleanup = await paLinks.removeWorkbench(input.id);
         if (!blueprints.remove(input.id)) throw new TRPCError({ code: 'NOT_FOUND', message: '工作台不存在' });
-        return { ok: true };
+        return { ok: true, paCleanup };
       }),
       integration: authed.input(z.object({ id: z.string().min(1) })).query(({ ctx, input }) => { assertCanEdit(ctx, input.id); return integrations.info(input.id); }),
       integrationRuns: authed.input(z.object({ id: z.string().min(1) })).query(({ ctx, input }) => { assertCanEdit(ctx, input.id); return integrations.runs(input.id); }),
-      rotateToken: authed.input(z.object({ id: z.string().min(1) })).mutation(({ ctx, input }) => { assertCanEdit(ctx, input.id); return integrations.rotate(input.id); }),
+      rotateToken: authed.input(z.object({ id: z.string().min(1) })).mutation(async ({ ctx, input }) => {
+        assertCanEdit(ctx, input.id);
+        const rotated = integrations.rotate(input.id);
+        const paSync = await paLinks.syncWorkbench(input.id);
+        return { ...rotated, paSync };
+      }),
       rotateConfirmation: authed.input(z.object({ id: z.string().min(1), pointId: z.string().min(1) })).mutation(({ ctx, input }) => { assertCanEdit(ctx, input.id); return integrations.rotateConfirmation(input.id, input.pointId); }),
       paManagement: authed.input(z.object({ id: z.string().min(1) })).query(({ ctx, input }) => {
         assertCanView(ctx, input.id);
@@ -298,9 +299,11 @@ export function createRouter(store: Store, blueprints: BlueprintRepo, builder: B
         await org.validate(ctx.memberId!, [input.memberId]);
         return blueprints.addMember(input.id, input.memberId, input.role, ctx.memberId!);
       }),
-      removeMember: authed.input(z.object({ id: z.string().min(1), memberId: z.string().min(1) })).mutation(({ ctx, input }) => {
+      removeMember: authed.input(z.object({ id: z.string().min(1), memberId: z.string().min(1) })).mutation(async ({ ctx, input }) => {
         assertCanEdit(ctx, input.id);
-        return blueprints.removeMember(input.id, input.memberId);
+        const members = blueprints.removeMember(input.id, input.memberId);
+        await paLinks.revokeUnauthorized(input.id);
+        return members;
       }),
       publishTo: authed.input(z.object({
         id: z.string().min(1),
@@ -312,7 +315,9 @@ export function createRouter(store: Store, blueprints: BlueprintRepo, builder: B
         if (!blueprint) throw new TRPCError({ code: 'NOT_FOUND', message: '工作台不存在' });
         blueprint.assignees = input.assignees;
         blueprint.memberCount = input.assignees.length;
-        return blueprints.publish(input.id, blueprint, ctx.memberId!);
+        const published = blueprints.publish(input.id, blueprint, ctx.memberId!);
+        await paLinks.revokeUnauthorized(input.id);
+        return published;
       }),
       chat: t.router({
         history: authed.input(z.object({ workbenchId: z.string().min(1) })).query(({ ctx, input }) => {
