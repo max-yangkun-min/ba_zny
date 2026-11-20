@@ -1,0 +1,174 @@
+{
+  "name": "roundtable",
+  "kind": "style",
+  "version": "1",
+  "title": "圆桌讨论室",
+  "summary": "每个席位独立思考、并行发言，书记员汇总共识与下一步。",
+  "preview": "preview.svg",
+  "appearance": {
+    "theme": "default",
+    "detail": "normal"
+  },
+  "layout": [
+    {
+      "op": "hide",
+      "target": "nav.apps"
+    },
+    {
+      "op": "hide",
+      "target": "nav.factory"
+    },
+    {
+      "op": "hide",
+      "target": "nav.group-chat"
+    },
+    {
+      "op": "hide",
+      "target": "nav.store"
+    },
+    {
+      "op": "hide",
+      "target": "sidebar.version"
+    },
+    {
+      "op": "hide",
+      "target": "sidebar.visits"
+    },
+    {
+      "op": "hide",
+      "target": "right.outline"
+    },
+    {
+      "op": "hide",
+      "target": "right.phone"
+    },
+    {
+      "op": "move",
+      "target": "settings.runtime",
+      "region": "settings.advanced"
+    },
+    {
+      "op": "move",
+      "target": "settings.env",
+      "region": "settings.advanced"
+    },
+    {
+      "op": "move",
+      "target": "settings.api-keys",
+      "region": "settings.advanced"
+    },
+    {
+      "op": "move",
+      "target": "settings.about",
+      "region": "settings.advanced"
+    },
+    {
+      "op": "move",
+      "target": "composer.model",
+      "region": "composer.more"
+    },
+    {
+      "op": "move",
+      "target": "composer.mode",
+      "region": "composer.more"
+    },
+    {
+      "op": "move",
+      "target": "composer.workspace",
+      "region": "composer.more"
+    },
+    {
+      "op": "add",
+      "region": "nav",
+      "component": "roundtable.board",
+      "first": true
+    }
+  ],
+  "components": [
+    {
+      "id": "roundtable.board",
+      "title": "圆桌讨论室",
+      "kind": "iframe",
+      "entry": "ui/board.html",
+      "regions": [
+        "nav"
+      ]
+    }
+  ],
+  "persona": "persona.md",
+  "collections": [
+    {
+      "name": "rooms",
+      "title": "讨论议题与结论",
+      "fields": {
+        "title": "string",
+        "background": "string",
+        "seats": "string",
+        "status": "string",
+        "round": "number",
+        "speaker": "string",
+        "last_seq": "number",
+        "consensus": "string",
+        "disagreements": "string",
+        "todos": "string",
+        "questions": "string",
+        "summary": "string",
+        "updated_at": "string",
+        "request_id": "string",
+        "user_turns": "string"
+      }
+    },
+    {
+      "name": "speeches",
+      "title": "圆桌发言",
+      "fields": {
+        "room_id": "string",
+        "seat": "string",
+        "stance": "string",
+        "text": "string",
+        "round": "number",
+        "seq": "number",
+        "request_id": "string",
+        "title": "string",
+        "background": "string",
+        "seats": "string",
+        "expected": "string",
+        "user_text": "string",
+        "sent_at": "string"
+      }
+    },
+    {
+      "name": "conclusions",
+      "title": "逐轮结论",
+      "fields": {
+        "room_id": "string",
+        "round": "number",
+        "request_id": "string",
+        "consensus": "string",
+        "disagreements": "string",
+        "todos": "string",
+        "questions": "string",
+        "summary": "string",
+        "part": "number",
+        "notes": "string"
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "id": "roundtable",
+      "on": "event:discussion",
+      "function": "fn/discussion.js",
+      "deliver": {
+        "missing": "create",
+        "session_title": "圆桌 · {title} · {seat}",
+        "busy": "queue"
+      }
+    }
+  ],
+  "limits": {
+    "daily_wakeups": 1000,
+    "consecutive_event_turns": 20
+  },
+  "landing": "roundtable.board"
+}
