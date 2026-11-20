@@ -4,7 +4,7 @@ import { BladeApiError } from "@blade-hq/agent-client"
 import type { ConnectorConnectionView } from "@blade-hq/agent-client/internal"
 import { SessionPluginConfigForm, type SessionPluginConfigDraft } from "@blade-hq/agent-react/internal"
 import { CheckCircle2 } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { Suspense, useEffect, useRef, useState } from "react"
 import { useLocation, useParams } from "wouter"
 
 export function ConnectorAuthorizationPage() {
@@ -59,7 +59,7 @@ export function ConnectorAuthorizationPage() {
     </div> : null}
     {login ? <>
       {!connected ? <div className="min-h-[360px] flex-1 overflow-hidden rounded-lg border"><BrowserMirror sessionId={login.session_id} initialManual onControlReady={(control) => { browserControl.current = control }} /></div> : null}
-      {!connected ? <SessionPluginConfigForm config={{ ...login.view.config, schema: login.view.config.schema ?? { type: "object", properties: {} } }} submitting={busy} errors={[]} failure={null} submitLabel="我已完成登录" submittingLabel="正在验证…" onCancel={returnToConnectors} onSubmit={async (draft: SessionPluginConfigDraft) => {
+      {!connected ? <Suspense fallback={<output>正在读取连接表单…</output>}><SessionPluginConfigForm config={{ ...login.view.config, schema: login.view.config.schema ?? { type: "object", properties: {} } }} submitting={busy} errors={[]} failure={null} submitLabel="我已完成登录" submittingLabel="正在验证…" onCancel={returnToConnectors} onSubmit={async (draft: SessionPluginConfigDraft) => {
         setBusy(true); setFailure(null)
         try {
           await browserControl.current?.release()
@@ -80,7 +80,7 @@ export function ConnectorAuthorizationPage() {
           browserControl.current?.resume()
           setFailure(message)
         } finally { setBusy(false) }
-      }} /> : null}
+      }} /></Suspense> : null}
     </> : !failure ? <p className="text-sm">正在准备登录页面…</p> : null}
   </main>
 }

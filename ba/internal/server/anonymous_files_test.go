@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -11,9 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 )
 
 func TestAnonymousNativeFilesCannotRunWithViewerOrigin(t *testing.T) {
@@ -23,7 +21,7 @@ func TestAnonymousNativeFilesCannotRunWithViewerOrigin(t *testing.T) {
 		_, _ = w.Write([]byte(`{"user_id":"` + owner + `"}`))
 	}))
 	defer upstream.Close()
-	client, err := auth.NewClient(upstream.URL, upstream.Client(), time.Minute)
+	client, err := authtest.NewClient(upstream.URL, upstream.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,10 +58,7 @@ func TestAnonymousSessionDetailNeverProjectsEnvironment(t *testing.T) {
 	handler := &SessionHandler{}
 	for _, owner := range []string{"anonymous-" + id, "ordinary-owner"} {
 		session := sessions.Session{ID: id, UserID: &owner, SessionEnv: json.RawMessage(`{"API_KEY":"private"}`)}
-		payload, err := handler.sessionPayload(context.Background(), session, owner, true)
-		if err != nil {
-			t.Fatal(err)
-		}
+		payload := handler.sessionPayload(session, owner, true, "", nil)
 		_, exposed := payload["env"]
 		if exposed != (owner == "ordinary-owner") {
 			t.Fatalf("owner=%s env exposed=%v", owner, exposed)

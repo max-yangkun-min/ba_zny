@@ -1,8 +1,7 @@
 import { useSessionStore, useUiStore } from "@/agent"
 import { ChunkErrorBoundary } from "@/components/common/ChunkErrorBoundary"
 import { PreviewLoading } from "@/components/preview/PreviewLoading"
-import { LazyMonacoCodeView } from "@/components/preview/preview-loaders"
-import { ReadOnlyPreview } from "@/components/preview/ReadOnlyPreview"
+import { LazyMonacoCodeView, LazyReadOnlyPreview } from "@/components/preview/preview-loaders"
 import { X } from "lucide-react"
 import { Suspense, useEffect } from "react"
 import { Sheet, SheetClose, SheetContent, SheetTitle } from "@blade-hq/ui/composites/sheet"
@@ -74,7 +73,7 @@ export function MobileFilePreview({ onClose }: MobileFilePreviewProps = {}) {
                 placeholder="文件为空"
               />
             ) : (
-              <ReadOnlyPreview target={active} sessionId={activeSessionId ?? undefined} />
+              <LazyReadOnlyPreview target={active} sessionId={activeSessionId ?? undefined} />
             )}
             </Suspense>
           </ChunkErrorBoundary>

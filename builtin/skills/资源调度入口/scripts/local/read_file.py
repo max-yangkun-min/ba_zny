@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """读取和预览本地文件内容。"""
-import argparse, json, os
+import argparse
+import json
+import os
 
 
 def _validate_path(target, base_path):

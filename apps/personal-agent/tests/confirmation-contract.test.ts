@@ -21,9 +21,9 @@ function setup() {
   // Inspect actual solution/configuration assembly without mocking BA calls.
   const runtime=engine.blade as unknown as {
     settings(c:ConversationRow):{disable_tools:string[]};
-    solutionFiles():{path:string;content:string}[];
+    solutionFiles(c:ConversationRow):{path:string;content:string}[];
   };
-  const files=runtime.solutionFiles();
+  const files=runtime.solutionFiles(worker);
   const prompt=(role:string)=>files.find(f=>f.path===`roles/${role}/AGENTS.md.j2`)!.content;
   return {store,engine,main,task,worker,runtime,prompt,close(){engine.close();store.close();rmSync(directory,{recursive:true,force:true});}};
 }
@@ -42,6 +42,7 @@ test('main owns confirmation; worker keeps native questions disabled and has an 
     assert.match(worker,/缺少业务对象或范围时先问清/);
     assert.doesNotMatch(worker,/先问用户|确认卡|冻结动作/);
     assert.match(worker,/submit_result/);
+    assert.match(worker,/使用当前可用的邮件连接器工具/);
     const tools=conversationTools(s.engine,s.main);
     for(const name of ['delegate_task','append_task']) {
       const description=tools.find(t=>t.name===name)!.description;

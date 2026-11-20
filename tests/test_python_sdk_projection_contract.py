@@ -6,19 +6,11 @@ from typing import Any
 
 import pytest
 
-from blade_agent.core.events import Event
-from blade_agent.server.bridge import SocketBridge
 from blade_agent_kit._socket import SocketClient
 
 
 class _SocketRelay:
-    """Minimal bidirectional relay joining the real bridge and Python SDK dispatcher.
-
-    Only dispatches server-to-client events from rooms the SDK would actually
-    join. The current Python SDK requests ``event_format="log"`` for runner
-    output; this relay checks that auxiliary Python bridge events and typed
-    controls such as ``chat:end`` remain consumable on the same main room.
-    """
+    """Feed runner log records to the real Python SDK socket dispatcher."""
 
     def __init__(self, session_id: str) -> None:
         self.connected = True
@@ -64,7 +56,7 @@ class _SocketRelay:
 
 
 @pytest.mark.asyncio
-async def test_server_bridge_events_match_python_sdk_contract() -> None:
+async def test_runner_log_events_match_python_sdk_contract() -> None:
     relay = _SocketRelay("session-1")
     socket_client = SocketClient("http://contract.test", token="sk-test")
     socket_client._sio = relay
@@ -81,14 +73,35 @@ async def test_server_bridge_events_match_python_sdk_contract() -> None:
     await asyncio.wait_for(relay.chat_sent.wait(), timeout=1)
     assert relay.event_format == "log"
 
-    bridge = SocketBridge(relay, "session-1")
-    bridge.on_event(Event(type="loop:turn", session_id="session-1", payload={}))
-    bridge.on_event(Event(type="llm:response:done", session_id="session-1", payload={}))
-    bridge.on_event(
-        Event(type="chat:end", session_id="session-1", payload={
-            "status": "completed", "chat_run_id": relay.chat_run_id,
-        })
+    await relay.emit(
+        "turn:events",
+        {
+            "session_id": "session-1",
+            "events": [
+                {
+                    "type": "log:record",
+                    "log_seq": 1,
+                    "payload": {
+                        "kind": "message",
+                        "events": [{"type": kind, "payload": {}} for kind in (
+                            "loop:turn", "llm:response:done",
+                        )],
+                    },
+                },
+                {
+                    "type": "log:record",
+                    "log_seq": 2,
+                    "payload": {
+                        "kind": "run_end",
+                        "events": [{"type": "chat:end", "payload": {
+                            "status": "completed", "chat_run_id": relay.chat_run_id,
+                        }}],
+                    },
+                },
+            ],
+        },
+        room="session-1",
     )
-    await task
+    await asyncio.wait_for(task, timeout=1)
 
     assert kinds == ["loop:turn", "llm:response:done", "chat:end"]

@@ -9,8 +9,6 @@ import { PreviewHeaderToolsContext } from "./preview-header-slot"
 import { AudioPreview } from "./AudioPreview"
 import { CapturePreview } from "./CapturePreview"
 import { CardPreview } from "./CardPreview"
-import { CsvPreview } from "./CsvPreview"
-import { DiffPreview } from "./DiffPreview"
 import { DownloadPreview } from "./DownloadPreview"
 import { FilePreview } from "./FilePreview"
 import { HtmlPreview } from "./HtmlPreview"
@@ -18,7 +16,7 @@ import { IframePreview } from "./IframePreview"
 import { ImagePreview } from "./ImagePreview"
 import { PdfPreview } from "./PdfPreview"
 import { PreviewLoading } from "./PreviewLoading"
-import { LazyDocxPreview, LazyExcelPreview, LazyPptPreview, LazyFileOpenerPreview } from "./preview-loaders"
+import { LazyCsvPreview, LazyDiffPreview, LazyDocxPreview, LazyExcelPreview, LazyPptPreview, LazyFileOpenerPreview } from "./preview-loaders"
 import { ResourceHtmlPreview } from "./ResourceHtmlPreview"
 import { ResourceUriPreview } from "./ResourceUriPreview"
 import { isHtmlFilePreview, ManualHtmlPreview } from "./ManualHtmlPreview"
@@ -191,7 +189,7 @@ function PreviewContentBody({
       case "excel":
         return <LazyExcelPreview src={target.content} title={target.title} />
       case "csv":
-        return <CsvPreview content={target.content} title={target.title} />
+        return <LazyCsvPreview content={target.content} title={target.title} />
       case "sqlite":
         return (
           <SqlitePreview
@@ -206,7 +204,7 @@ function PreviewContentBody({
         return <CapturePreview streamId={target.content} revision={target.revision} />
       case "diff":
         return (
-          <DiffPreview
+          <LazyDiffPreview
             oldContent={target.oldContent ?? ""}
             newContent={target.content}
             title={target.title}

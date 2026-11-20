@@ -1,6 +1,6 @@
 """Registry for tool input patches.
 
-和 ``core/runtime/response_patches`` 同理：把"哪些模型使用哪些 patch"
+把"哪些模型使用哪些 patch"
 写成显眼的配置表，避免把模型名散落在具体实现里。
 """
 

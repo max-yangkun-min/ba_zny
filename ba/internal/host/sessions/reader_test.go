@@ -287,9 +287,9 @@ func TestScheduledSessionIsTaskOwnedAndExcludedFromList(t *testing.T) {
 	if err != nil || task != "task-report" {
 		t.Fatalf("task=%q err=%v", task, err)
 	}
-	allowed, err := reader.searchSessionAllowed(context.Background(), "s1")
-	if err != nil || allowed {
-		t.Fatalf("search allowed=%v err=%v", allowed, err)
+	result, err := reader.Search(context.Background(), t.TempDir(), user, "one", 10)
+	if err != nil || len(result.Items) != 0 {
+		t.Fatalf("global search result=%+v err=%v", result, err)
 	}
 }
 

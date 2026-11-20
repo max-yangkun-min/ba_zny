@@ -43,7 +43,7 @@ export class ModelSettingsService {
     // unreported account may not support, and the administrator would be
     // allowed to save a setting that breaks it once it recovers -- `sendOptions`
     // hands the shared value to every owner without re-checking it.
-    const results = await Promise.all(owners.map(async id => {
+    const results = await Promise.all(owners.filter(id => this.store.token(id)).map(async id => {
       try { return { id, catalog: await this.blade.client(id).models.list({ signal: AbortSignal.timeout(10000) }) }; }
       catch (error) {
         if (id === owner || !isCredentialsRejected(error)) throw error;
@@ -51,6 +51,7 @@ export class ModelSettingsService {
       }
     }));
     const catalogs = results.flatMap(result => result.catalog ? [result.catalog] : []);
+    if (!catalogs.length) return { default: '', models: [] };
     const models = availableModels(catalogs[0]).flatMap(model => {
       const matches = catalogs.map(catalog => availableModels(catalog).find(option => option.id === model.id));
       if (matches.some(option => !option)) return [];

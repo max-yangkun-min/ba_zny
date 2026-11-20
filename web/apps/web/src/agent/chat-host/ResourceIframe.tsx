@@ -1,4 +1,4 @@
-import { useRef } from "react"
+import { Suspense, useRef } from "react"
 import { McpAppCard } from "@blade-hq/agent-react/internal"
 import { getBootstrappedClient } from "../bootstrap"
 import { resolveBrowserResourceUri, type UiMeta } from "../lib/ui-meta"
@@ -9,11 +9,15 @@ import { composerChannels } from "@blade-hq/agent-react/internal"
 export function ResourceIframe({ ui, card, sessionId }: { ui?: UiMeta; card?: UiMeta; sessionId: string }) {
   const resolved = ui ?? card
   if (!resolved) return null
-  if (resolved.mcpApp) return <McpAppCard sessionId={sessionId} sourceId={resolved.mcpApp.sourceId}
-    client={getBootstrappedClient()} onMessage={({ label, content }) => {
-      if (useSessionStore.getState().activeSessionId !== sessionId) throw new Error("会话已切换")
-      composerChannels.addPendingContext(sessionId, { label, content })
-    }} />
+  if (resolved.mcpApp) return (
+    <Suspense fallback={null}>
+      <McpAppCard sessionId={sessionId} sourceId={resolved.mcpApp.sourceId}
+        client={getBootstrappedClient()} onMessage={({ label, content }) => {
+          if (useSessionStore.getState().activeSessionId !== sessionId) throw new Error("会话已切换")
+          composerChannels.addPendingContext(sessionId, { label, content })
+        }} />
+    </Suspense>
+  )
   return <LegacyResourceIframe ui={resolved} sessionId={sessionId} />
 }
 

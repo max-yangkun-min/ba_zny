@@ -1,10 +1,8 @@
-import { randomUUID, createHash } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import type { Store } from './store.js';
 import type { WorkActivity, WorkStep, WorkToolDetail, TaskStatus } from '../shared/types.js';
 
 export interface WorkRecord { sequence: number; kind: 'message' | 'step' | 'task' | 'recovery' | 'reflection'; step_ref?: number; at: string; data: string }
-export interface DisplayState { owner: string; conversation_id: string | null; cursor: number; batch_id: string | null; through: number; started_at: number; command_id: string | null }
-export interface ActivityInput { id?: string; title: string; markdown: string; status: TaskStatus; taskIds: string[]; messageSequences: number[]; stepIds: number[]; fileIds: string[] }
 
 /** Product observations, independent of Debug's storage and internal prompts. */
 export class WorkStore {
@@ -23,25 +21,6 @@ export class WorkStore {
     const data = JSON.stringify(value), revision = createHash('sha256').update(data).digest('hex');
     if (this.store.get<{ revision: string }>('SELECT revision FROM work_records WHERE owner=? AND source=? ORDER BY sequence DESC LIMIT 1', owner, source)?.revision === revision) return;
     this.store.run('INSERT INTO work_records(owner,source,revision,kind,at,data) VALUES(?,?,?,?,?,?)', owner, source, revision, kind, at, data);
-  }
-  task(owner: string, taskId: string) {
-    const task = this.store.task(owner, taskId);
-    if (task) this.record(owner, `task:${taskId}`, 'task', { taskId, title: task.title, status: task.status });
-  }
-  steps(owner: string, conversationId: string, tools: { id: string; arguments: unknown; status: string }[]) {
-    const conversation = this.store.conversation(conversationId);
-    if (!conversation || !['main', 'worker'].includes(conversation.role)) return;
-    for (const tool of tools) {
-      let args = tool.arguments;
-      if (typeof args === 'string') { try { args = JSON.parse(args); } catch { continue; } }
-      const description = (args as { description?: unknown } | null)?.description;
-      if (typeof description !== 'string' || !description.trim()) continue;
-      this.record(owner, `tool:${conversationId}:${tool.id}`, 'step', { description, status: tool.status, taskId: conversation.task_id, actor: conversation.role, conversationId });
-    }
-  }
-  state(owner: string): DisplayState {
-    this.store.run('INSERT OR IGNORE INTO display_state(owner,started_at) VALUES(?,?)', owner, Date.now());
-    return this.store.get<DisplayState>('SELECT * FROM display_state WHERE owner=?', owner)!;
   }
   records(owner: string, after: number, through = Number.MAX_SAFE_INTEGER, limit = 200): WorkRecord[] {
     return this.store.all<WorkRecord>(`SELECT r.sequence,r.kind,r.at,r.data,(SELECT sequence FROM work_records first WHERE first.owner=r.owner AND first.source=r.source ORDER BY sequence LIMIT 1) AS step_ref FROM work_records r WHERE r.owner=? AND r.sequence>? AND r.sequence<=? ORDER BY r.sequence LIMIT ?`, owner, after, through, limit);
@@ -89,27 +68,5 @@ export class WorkStore {
       try { detail.arguments = JSON.parse(detail.arguments); } catch { /* Preserve original arguments. */ }
     }
     return detail;
-  }
-  commit(owner: string, batchId: string, updates: ActivityInput[]) {
-    const state = this.state(owner);
-    if (state.batch_id !== batchId) throw new Error('观察批次已结束或助手已重置');
-    const ids: string[] = [];
-    for (const input of updates) {
-      const prior = input.id ? this.activity(owner, input.id) : undefined;
-      if (input.id && !prior) throw new Error('工作不存在');
-      const tasks = input.taskIds.map(id => { const t = this.store.task(owner, id); if (!t) throw new Error('任务引用不存在'); return t; });
-      for (const seq of input.messageSequences) if (!this.store.get('SELECT id FROM messages WHERE owner=? AND sequence=?', owner, seq)) throw new Error('消息引用不存在');
-      this.progress(owner, input.stepIds);
-      for (const fid of input.fileIds) if (!this.store.file(owner, fid)) throw new Error('文件引用不存在');
-      const active = tasks.find(t => ['queued','running','waiting','stopping'].includes(t.status));
-      const status = active?.status ?? input.status;
-      const refs = JSON.stringify({ taskIds: input.taskIds, messageSequences: input.messageSequences, stepIds: input.stepIds, fileIds: input.fileIds });
-      const id = prior?.id ?? randomUUID(), at = new Date().toISOString();
-      this.store.run('INSERT INTO work_activities VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,markdown=excluded.markdown,status=excluded.status,refs=excluded.refs,updated_at=excluded.updated_at', id, owner, input.title, input.markdown, status, refs, prior?.createdAt ?? at, at);
-      ids.push(id);
-    }
-    this.store.run('UPDATE display_state SET cursor=through,batch_id=NULL,command_id=NULL WHERE owner=?', owner);
-    this.store.event(owner);
-    return { activityIds: ids, observedThrough: state.through };
   }
 }

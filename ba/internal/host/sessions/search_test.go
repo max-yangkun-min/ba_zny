@@ -87,10 +87,6 @@ func TestSearchAllowsSandboxRuntimeSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("BLADE_AGENT_SERVICE_URL", "http://127.0.0.1:18020")
-	allowed, err := NewReader(db, SQLite).searchSessionAllowed(context.Background(), "s1")
-	if err != nil || !allowed {
-		t.Fatalf("retired owner blocked search: %v %v", allowed, err)
-	}
 	result, err := NewReader(db, SQLite).Search(context.Background(), t.TempDir(), "u1", "one", 50)
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +134,9 @@ func TestSearchPendingFileMarkerReportsIndexing(t *testing.T) {
 func TestFileIndexingFollowsConfiguredWorkspaceSymlink(t *testing.T) {
 	db := fixture(t)
 	defer db.Close()
-	if _, err := db.Exec(`CREATE TABLE session_search_file_indexes (session_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,indexed_at TEXT NOT NULL)`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE session_search_file_indexes (session_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,indexed_at TEXT NOT NULL);
+		CREATE TABLE session_search_documents (session_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,body TEXT NOT NULL,history_signature TEXT NOT NULL,indexed_at TEXT NOT NULL);
+		INSERT INTO session_search_documents VALUES ('s1','u1','','missing','')`); err != nil {
 		t.Fatal(err)
 	}
 	workspace := t.TempDir()
@@ -155,11 +153,11 @@ func TestFileIndexingFollowsConfiguredWorkspaceSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := NewReader(db, SQLite)
-	indexing, err := reader.fileIndexing(context.Background(), workspace, "u1")
+	result, err := reader.Search(context.Background(), workspace, "u1", "one", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !indexing {
+	if !result.Indexing {
 		t.Fatal("configured workspace symlink should be treated as an existing directory")
 	}
 }

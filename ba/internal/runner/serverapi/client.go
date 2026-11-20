@@ -532,18 +532,6 @@ func (c *Client) PrepareFlow(ctx context.Context, lookup Lookup, skillID, flow s
 	return plan, err
 }
 
-func (c *Client) RenderSystemSections(ctx context.Context, lookup Lookup, spec RunSpec) (string, error) {
-	var value struct {
-		SystemPrompt string `json:"system_prompt"`
-	}
-	err := c.prepareSection(ctx, "system", map[string]any{
-		"session_id": lookup.SessionID, "user_id": lookup.UserID,
-		"message": json.RawMessage(spec.Message), "tool_specs": spec.ToolSpecs,
-		"headless": spec.Headless, "output_schema": spec.OutputSchema,
-	}, &value)
-	return value.SystemPrompt, err
-}
-
 func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, frozen bool, disabled []string) ([]Atom, error) {
 	if c.pluginURL != "" {
 		ctx = withCapabilitySnapshot(ctx)

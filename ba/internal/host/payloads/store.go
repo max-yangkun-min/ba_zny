@@ -257,6 +257,7 @@ func (s *Store) query(q string) string {
 }
 
 type queryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
@@ -342,7 +343,18 @@ func usageValues(summary *Summary) (any, *int64, *int64, *int64) {
 }
 
 func (s *Store) writeObservation(o Observation) error {
-	return s.transaction(s.ctx, o.SessionID, func(q queryer) error {
+	if err := s.writeBody(o.SessionID, o.ID, o.RequestBody); err != nil {
+		log.Printf("payload body write failed: %v", err)
+	}
+	summary, prompt, completion, cached := usageValues(o.Response)
+	var fields map[string]json.RawMessage
+	json.Unmarshal(o.RequestBody, &fields)
+	messages, tools := count(fields["messages"]), count(fields["tools"])
+	trace := nullableJSON(o.DecisionTrace)
+
+	var oldID string
+	var saved bool
+	err := s.transaction(s.ctx, o.SessionID, func(q queryer) error {
 		var owner string
 		err := q.QueryRowContext(s.ctx, s.query("SELECT user_id FROM sessions WHERE id=?"), o.SessionID).Scan(&owner)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -367,27 +379,30 @@ func (s *Store) writeObservation(o Observation) error {
 				return err
 			}
 		}
-		if err = s.writeBody(o.SessionID, o.ID, o.RequestBody); err != nil {
-			log.Printf("payload body write failed: %v", err)
-		}
-		if existing.Valid && existing.String != o.ID {
-			if err := os.Remove(s.bodyPath(o.SessionID, existing.String)); err != nil && !os.IsNotExist(err) {
-				log.Printf("payload body removal failed: %v", err)
-			}
-		}
-		summary, prompt, completion, cached := usageValues(o.Response)
-		var fields map[string]json.RawMessage
-		json.Unmarshal(o.RequestBody, &fields)
 		cols := "id,session_id,loop_name,chat_run_id,seq,model,request_body_json,message_count,tools_count,response_summary_json,started_at,finished_at,duration_ms,error,source,prompt_tokens,completion_tokens,cached_tokens,request_url,decision_trace_json"
 		values := "?,?,?, ?, (SELECT COALESCE(MAX(seq),0)+1 FROM llm_payloads WHERE session_id=?), ?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?"
 		update := "id=excluded.id,chat_run_id=excluded.chat_run_id,model=excluded.model,request_body_json=NULL,response_summary_json=excluded.response_summary_json,started_at=excluded.started_at,finished_at=excluded.finished_at,duration_ms=excluded.duration_ms,error=excluded.error,source=excluded.source,prompt_tokens=excluded.prompt_tokens,completion_tokens=excluded.completion_tokens,cached_tokens=excluded.cached_tokens,request_url=excluded.request_url,decision_trace_json=excluded.decision_trace_json"
-		_, err = q.ExecContext(s.ctx, s.query("INSERT INTO llm_payloads ("+cols+") VALUES ("+values+") ON CONFLICT(session_id,loop_name) DO UPDATE SET "+update), o.ID, o.SessionID, o.LoopName, o.ChatRunID, o.SessionID, o.Model, count(fields["messages"]), count(fields["tools"]), summary, o.StartedAt, o.FinishedAt, o.DurationMS, o.Error, o.Source, prompt, completion, cached, o.RequestURL, nullableJSON(o.DecisionTrace))
+		_, err = q.ExecContext(s.ctx, s.query("INSERT INTO llm_payloads ("+cols+") VALUES ("+values+") ON CONFLICT(session_id,loop_name) DO UPDATE SET "+update), o.ID, o.SessionID, o.LoopName, o.ChatRunID, o.SessionID, o.Model, messages, tools, summary, o.StartedAt, o.FinishedAt, o.DurationMS, o.Error, o.Source, prompt, completion, cached, o.RequestURL, trace)
 		if err != nil {
 			return err
 		}
 		_, err = q.ExecContext(s.ctx, s.query("INSERT INTO llm_call_metrics(id,session_id,loop_name,chat_run_id,model,source,node_id,finished_at,duration_ms,stream_duration_ms,error,prompt_tokens,completion_tokens,cached_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)"), o.ID, o.SessionID, o.LoopName, o.ChatRunID, o.Model, o.Source, s.NodeID, o.FinishedAt, o.DurationMS, o.StreamDurationMS, o.Error, prompt, completion, cached)
+		saved = err == nil
+		oldID = existing.String
 		return err
 	})
+	if err != nil || !saved {
+		s.removeBody(o.SessionID, o.ID)
+	} else if oldID != "" && oldID != o.ID {
+		s.removeBody(o.SessionID, oldID)
+	}
+	return err
+}
+
+func (s *Store) removeBody(sid, id string) {
+	if err := os.Remove(s.bodyPath(sid, id)); err != nil && !os.IsNotExist(err) {
+		log.Printf("payload body removal failed: %v", err)
+	}
 }
 
 func (s *Store) bodyPath(sid, id string) string {
@@ -417,6 +432,7 @@ func (s *Store) writeBody(sid, id string, body []byte) error {
 
 func (s *Store) purge(sid, operation, cutoff string) (bool, error) {
 	changed := false
+	var ids []string
 	err := s.transaction(s.ctx, sid, func(q queryer) error {
 		query := "DELETE FROM llm_payloads WHERE session_id=?"
 		args := []any{sid}
@@ -426,22 +442,35 @@ func (s *Store) purge(sid, operation, cutoff string) (bool, error) {
 		} else if operation != "purge" && operation != "purge-snapshots" {
 			return errors.New("unknown payload operation")
 		}
-		result, err := q.ExecContext(s.ctx, s.query(query), args...)
+		rows, err := q.QueryContext(s.ctx, s.query(query+" RETURNING id"), args...)
 		if err != nil {
 			return err
 		}
-		n, err := result.RowsAffected()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			if SafeSegment(id) {
+				ids = append(ids, id)
+			}
+		}
+		err = rows.Err()
+		rows.Close()
 		if err != nil {
 			return err
 		}
-		changed = n > 0 || operation != "purge-stale"
+		changed = len(ids) > 0 || operation != "purge-stale"
 		if operation == "purge" {
 			_, err = q.ExecContext(s.ctx, s.query("DELETE FROM llm_call_metrics WHERE session_id=?"), sid)
 		}
 		return err
 	})
-	if err == nil && changed {
-		err = os.RemoveAll(filepath.Join(s.Workspace, ".payloads", sid))
+	if err == nil {
+		for _, id := range ids {
+			s.removeBody(sid, id)
+		}
 	}
 	return changed, err
 }

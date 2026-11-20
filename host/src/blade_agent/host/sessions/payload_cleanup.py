@@ -6,6 +6,8 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
+from blade_agent.host.worker_roles import is_daemon_worker, is_multi_worker
+
 from .index import SessionIndex
 from .payload_log_store import METRICS_RETENTION_DAYS, PayloadLogStore
 
@@ -20,10 +22,12 @@ async def cleanup_loop(
     stale_days: int = 5,
     metrics_days: int = METRICS_RETENTION_DAYS,
 ) -> None:
+    if is_multi_worker() and not is_daemon_worker():
+        return
     while True:
         try:
             cutoff = datetime.now(timezone.utc) - timedelta(days=stale_days)
-            for session_id in index.find_stale_unpinned(cutoff):
+            for session_id in await asyncio.to_thread(index.find_stale_unpinned, cutoff):
                 await store.close_session(session_id)
                 await store.purge_snapshots_if_stale(session_id, cutoff.isoformat())
             metrics_cutoff = datetime.now(timezone.utc) - timedelta(days=metrics_days)

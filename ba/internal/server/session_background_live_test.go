@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 )
 
@@ -57,7 +58,7 @@ func TestBackgroundLiveBSS(t *testing.T) {
 		}
 	}))
 	defer who.Close()
-	client, _ := auth.NewClient(who.URL, who.Client(), 0)
+	client, _ := authtest.NewClient(who.URL, who.Client())
 	if _, err = f.db.Exec(`INSERT INTO sessions VALUES('session-1','alice',true)`); err != nil {
 		t.Fatal(err)
 	}

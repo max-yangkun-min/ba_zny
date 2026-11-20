@@ -10,10 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -57,10 +56,10 @@ func TestCheckpointFixtureServer(t *testing.T) {
 	}}, queue: writes.Queue}).registerInternal(internal)
 	mux := http.NewServeMux()
 	mux.Handle("/api/internal/runner/", runnerServiceAuth(key, internal))
-	authClient, err := auth.NewClient("http://fixture.invalid", &http.Client{Transport: fixtureRoundTrip(func(r *http.Request) (*http.Response, error) {
+	authClient, err := authtest.NewClient("http://fixture.invalid", &http.Client{Transport: fixtureRoundTrip(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}},
 			Body: io.NopCloser(strings.NewReader(`{"user_id":"u"}`)), Request: r}, nil
-	})}, time.Second)
+	})})
 	if err != nil {
 		t.Fatal(err)
 	}

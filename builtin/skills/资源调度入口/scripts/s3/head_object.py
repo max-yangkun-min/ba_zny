@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """查看 S3 对象的元信息。"""
-import argparse, json, boto3
+import argparse
+import json
+import boto3
 
 
 def main():

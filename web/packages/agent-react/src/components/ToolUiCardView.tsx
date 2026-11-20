@@ -1,14 +1,18 @@
 import { resolveToolUiCardContent, type ToolUiCard } from "@blade-hq/agent-client/internal"
-import { McpAppCard } from "./McpAppCard"
+import { McpAppCard } from "./lazy-mcp-app-card"
 import { useBladeClient } from "../context"
-import { useEffect, useState } from "react"
+import { Suspense, useEffect, useState } from "react"
 
 /**
  * MCP Apps 使用 SDK/Web 共享的 AppBridge；恢复只消费留档，不重读资源。
  * 普通资源卡片仍使用 agent-client 的共享内容判定。
  */
 export function ToolUiCardView({ card, sessionId }: { card: ToolUiCard; sessionId?: string }) {
-  if (card.mcpApp) return sessionId ? <McpAppCard sessionId={sessionId} sourceId={card.mcpApp.sourceId} /> : null
+  if (card.mcpApp) return sessionId ? (
+    <Suspense fallback={null}>
+      <McpAppCard sessionId={sessionId} sourceId={card.mcpApp.sourceId} />
+    </Suspense>
+  ) : null
   const resolved = resolveToolUiCardContent(card)
   if (!resolved) return null
   if (resolved.type === "resource-file") {

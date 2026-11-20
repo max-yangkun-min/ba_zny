@@ -1380,7 +1380,7 @@ export function HomeInput({
                 type="button"
                 onClick={() => void handleSend()}
                 disabled={
-                  !hasReadyPayload || isSubmitting || isModelLoading || isRecording
+                  !hasReadyPayload || isSubmitting || isModelLoading || !hasAvailableModel || isRecording
                 }
                 aria-label={isSubmitting ? "正在发送" : "发送"}
                 title={
@@ -1393,7 +1393,7 @@ export function HomeInput({
                 className={`flex h-8 w-8 items-center justify-center rounded-full transition-[background-color,color,opacity,box-shadow] ${
                   isSubmitting
                     ? "bg-primary text-primary-foreground opacity-90"
-                    : hasReadyPayload && !isModelLoading && !isRecording
+                    : hasReadyPayload && !isModelLoading && hasAvailableModel && !isRecording
                       ? "bg-primary text-primary-foreground shadow-sm hover:opacity-90"
                       : "bg-primary/20 text-primary/70"
                 } disabled:cursor-not-allowed`}

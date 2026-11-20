@@ -177,9 +177,10 @@ async function verifyLiveUpgrade() {
 
 try {
   await verifyLiveUpgrade();
-  await until(() => !primary.engine.blade.needsConfigurationSync(worker.id), 'idle Worker configuration applied');
-  assert.ok(readFileSync(join(workspace, '.resource-meta', 'pa-worker01', 'mcp-sources.json'), 'utf8').includes(route.providerId));
+  assert.ok(readFileSync(join(workspace, '.resource-meta', 'pa-worker01', 'mcp-sources.json'), 'utf8').includes(worker.id), 'settled Worker configuration waits for new work');
   primary.engine.delegation.append(owner, workerTaskId, 'continuity-pa');
+  await until(() => !primary.engine.blade.needsConfigurationSync(worker.id), 'Worker configured before reuse');
+  assert.ok(readFileSync(join(workspace, '.resource-meta', 'pa-worker01', 'mcp-sources.json'), 'utf8').includes(route.providerId));
   const local = primary.store.get<{ id: string }>('SELECT id FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1', worker.id)!;
   await verify(primary.store, worker.id, 'pa-worker01', local.id, 'continuity-pa');
   await waitWorker();

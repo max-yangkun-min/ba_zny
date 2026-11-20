@@ -40,6 +40,7 @@ type modelProjection struct {
 
 type liveModel struct {
 	lastChecked time.Time
+	subscribed  bool
 	redis       redis.UniversalClient
 	base        Model
 	source      modelSource
@@ -88,7 +89,7 @@ func (m *liveModel) refresh(ctx context.Context) error {
 
 func (m *liveModel) snapshot(ctx context.Context) (serverapi.ModelConfig, <-chan struct{}, error) {
 	m.mu.Lock()
-	fresh := time.Since(m.lastChecked) < time.Second
+	fresh := m.subscribed || time.Since(m.lastChecked) < time.Second
 	m.mu.Unlock()
 	if !fresh {
 		_ = m.refresh(ctx)
@@ -141,31 +142,52 @@ func (m *liveModel) runConfig(ctx context.Context, spec serverapi.RunSpec, crede
 }
 
 func (m *liveModel) watch(ctx context.Context) {
-	var messages <-chan *redis.Message
+	if m.source == nil {
+		return
+	}
+	var messages <-chan any
 	if m.redis != nil {
 		sub := m.redis.Subscribe(ctx, "runner:model-changed")
 		defer sub.Close()
-		messages = sub.Channel()
-		// Close the unsubscribed gap between PrepareRun and Subscribe without
-		// blocking the first LLM request when the model has not changed.
-		_ = m.refresh(ctx)
+		messages = sub.ChannelWithSubscriptions()
 	}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
+	setSubscribed := func(ready bool) {
+		m.mu.Lock()
+		m.subscribed = ready
+		m.mu.Unlock()
+	}
+	defer setSubscribed(false)
+	confirmed := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case msg, ok := <-messages:
+		case event, ok := <-messages:
 			if !ok {
-				messages = nil
+				messages, confirmed = nil, false
+				setSubscribed(false)
 				continue
 			}
-			if msg.Payload == m.lookup.SessionID {
-				_ = m.refresh(ctx)
+			switch event := event.(type) {
+			case *redis.Subscription:
+				// Reconcile after the initial acknowledgement and again
+				// after reconnecting to cover changes missed while offline.
+				confirmed = event.Kind == "subscribe"
+				setSubscribed(confirmed && m.refresh(ctx) == nil)
+			case *redis.Message:
+				if event.Payload == m.lookup.SessionID {
+					setSubscribed(m.refresh(ctx) == nil)
+				}
 			}
 		case <-ticker.C:
-			_ = m.refresh(ctx)
+			m.mu.Lock()
+			subscribed := m.subscribed
+			m.mu.Unlock()
+			if !subscribed {
+				setSubscribed(m.refresh(ctx) == nil && confirmed)
+			}
 		}
 	}
 }
@@ -284,7 +306,6 @@ func (m *liveModel) Complete(ctx context.Context, original llm.Request, onDelta 
 		if ctx.Err() != nil {
 			return message, ctx.Err()
 		}
-		_ = m.refresh(ctx)
 		select {
 		case <-changed:
 			cause = errModelChanged

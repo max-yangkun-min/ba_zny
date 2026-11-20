@@ -4,7 +4,6 @@
 import argparse
 import json
 import poplib
-import sys
 
 
 def connect(config):

@@ -5,7 +5,7 @@ import { BladeApiError } from "@blade-hq/agent-client"
 import type { FileOpenerInstance } from "@blade-hq/agent-client/internal"
 import { McpAppFrame, type McpAppFrameProps } from "@blade-hq/agent-react/internal"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@blade-hq/ui/composites/select"
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { fileOpenerPreferenceKey, preferredFileOpener, type FileOpeningOption, type SessionPreviewFile } from "./file-openers"
 import { PreviewLoading } from "./PreviewLoading"
 
@@ -243,8 +243,10 @@ export function FileOpenerPreview({ file: sessionFile, options, children }: {
     {notice && <p role="alert" className="border-b p-3 text-sm text-destructive">{notice}</p>}
     <div className="min-h-0 flex-1">
       {option ? instance ? <div inert={busy} aria-busy={busy}>
-        <McpAppFrame html={instance.html} resourceMeta={instance.resourceMeta}
-          title={instance.title} toolInput={toolInput} callTool={callTool} sendMessage={sendMessage} />
+        <Suspense fallback={<PreviewLoading />}>
+          <McpAppFrame html={instance.html} resourceMeta={instance.resourceMeta}
+            title={instance.title} toolInput={toolInput} callTool={callTool} sendMessage={sendMessage} />
+        </Suspense>
       </div> : <PreviewLoading /> : children}
     </div>
   </div>

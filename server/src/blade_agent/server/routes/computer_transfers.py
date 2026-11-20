@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
@@ -178,7 +180,8 @@ async def create_transfer(
         )
 
     try:
-        transfer = store.create(
+        transfer = await asyncio.to_thread(
+            store.create,
             session_id=session_id,
             daemon_id=instance.id,
             user_id=user_id,
@@ -206,7 +209,7 @@ async def create_transfer(
                 timeout=30,
             )
         except HTTPException as exc:
-            store.delete(transfer.id)
+            await asyncio.to_thread(store.delete, transfer.id)
             if exc.status_code == 409 and "版本" in str(exc.detail):
                 raise HTTPException(409, UPGRADE_CODE) from exc
             raise
@@ -237,12 +240,12 @@ async def upload_chunk_from_session(
     user_id: str = Depends(deps.get_current_user_id),
     store: ComputerTransferStore = Depends(deps.get_computer_transfer_store),
 ) -> TransferResponse:
-    transfer = _owned_transfer(transfer_id, session_id, user_id, store, instance.id)
+    transfer = await asyncio.to_thread(_owned_transfer, transfer_id, session_id, user_id, store, instance.id)
     if transfer.direction != "push":
         raise HTTPException(400, "只有 push 方向能从会话这边上传")
     data = await _read_bounded_body(request, transfer, offset)
     try:
-        store.append_chunk(transfer, offset, data)
+        await asyncio.to_thread(store.append_chunk, transfer, offset, data)
     except TransferError as exc:
         raise HTTPException(409, str(exc)) from exc
     return _to_response(transfer)
@@ -282,18 +285,18 @@ async def commit_push(
     store: ComputerTransferStore = Depends(deps.get_computer_transfer_store),
 ) -> TransferResponse:
     """CLI 传完之后调这个，服务端校验完整性再让那台电脑来取。"""
-    transfer = _owned_transfer(transfer_id, session_id, user_id, store, instance.id)
+    transfer = await asyncio.to_thread(_owned_transfer, transfer_id, session_id, user_id, store, instance.id)
     if transfer.direction != "push":
         raise HTTPException(400, "只有 push 方向需要 commit")
     if transfer.received != transfer.total_size:
         raise HTTPException(
             409, f"内容不完整：已收到 {transfer.received} / {transfer.total_size}"
         )
-    if not store.verify_checksum(transfer):
-        store.mark(transfer, "failed", "校验和不匹配")
+    if not await asyncio.to_thread(store.verify_checksum, transfer):
+        await asyncio.to_thread(store.mark, transfer, "failed", "校验和不匹配")
         raise HTTPException(409, "校验和不匹配，内容在传输中损坏了")
 
-    store.mark(transfer, "delivering")
+    await asyncio.to_thread(store.mark, transfer, "delivering")
     try:
         await _rpc(
             registry,
@@ -310,7 +313,7 @@ async def commit_push(
             timeout=30,
         )
     except HTTPException as exc:
-        store.mark(transfer, "failed", str(exc.detail))
+        await asyncio.to_thread(store.mark, transfer, "failed", str(exc.detail))
         if exc.status_code == 409 and "版本" in str(exc.detail):
             raise HTTPException(409, UPGRADE_CODE) from exc
         raise
@@ -340,19 +343,19 @@ async def upload_chunk_from_daemon(
     offset: int = Query(...),
     store: ComputerTransferStore = Depends(deps.get_computer_transfer_store),
 ) -> TransferResponse:
-    transfer = _ticket_transfer(transfer_id, token, store)
+    transfer = await asyncio.to_thread(_ticket_transfer, transfer_id, token, store)
     if transfer.direction != "pull":
         raise HTTPException(400, "只有 pull 方向能由电脑上传")
     data = await _read_bounded_body(request, transfer, offset)
     try:
-        store.append_chunk(transfer, offset, data)
+        await asyncio.to_thread(store.append_chunk, transfer, offset, data)
     except TransferError as exc:
         raise HTTPException(409, str(exc)) from exc
     if transfer.received == transfer.total_size:
-        if store.verify_checksum(transfer):
-            store.mark(transfer, "ready")
+        if await asyncio.to_thread(store.verify_checksum, transfer):
+            await asyncio.to_thread(store.mark, transfer, "ready")
         else:
-            store.mark(transfer, "failed", "校验和不匹配")
+            await asyncio.to_thread(store.mark, transfer, "failed", "校验和不匹配")
     return _to_response(transfer)
 
 

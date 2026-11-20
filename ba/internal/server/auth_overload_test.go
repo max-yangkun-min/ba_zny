@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
 )
 
@@ -24,7 +25,7 @@ func TestAllAuthExitsPreserveOverloadAndCookieContract(t *testing.T) {
 				_, _ = w.Write([]byte(`{"detail":"auth upstream unavailable"}`))
 			}))
 			defer upstream.Close()
-			client, err := auth.NewClient(upstream.URL, upstream.Client(), 0)
+			client, err := authtest.NewClient(upstream.URL, upstream.Client())
 			if err != nil {
 				t.Fatal(err)
 			}

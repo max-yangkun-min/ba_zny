@@ -232,6 +232,7 @@ export function AppDevPreviewPanel({
       key={`${sessionId}:${baseUrl}`}
       sessionId={sessionId}
       baseUrl={baseUrl}
+      probe={probe}
     />
   )
 }
@@ -282,9 +283,11 @@ type Viewport = "desktop" | "mobile"
 function PreviewBrowser({
   sessionId,
   baseUrl,
+  probe,
 }: {
   sessionId: string
   baseUrl: string
+  probe: Awaited<ReturnType<typeof sessionsApi.probeSessionUrl>>
 }) {
   const [viewport, setViewport] = useState<Viewport>("desktop")
   const [iframeUrl, setIframeUrl] = useState(baseUrl)
@@ -398,17 +401,6 @@ function PreviewBrowser({
     return () => window.removeEventListener("message", listener)
   }, [addPendingContext, iframeUrl, previewOrigin, sessionId])
 
-  // 服务端代理探测，避免浏览器 CORS 限制
-  const probeUrl = baseUrl
-  const { data: probeResult, isLoading: probing } = useQuery({
-    queryKey: queryKeys.appDev.previewProbe(sessionId, probeUrl),
-    queryFn: () => sessionsApi.probeSessionUrl(sessionId, probeUrl),
-    refetchInterval: 5_000,
-    retry: false,
-  })
-  const reachable = probeResult?.reachable
-  const requiresProxy = probeResult?.requires_proxy ?? false
-
   function navigate(path: string) {
     const normalizedPath = path.trim().startsWith("/") ? path.trim() : `/${path.trim()}`
     const target = new URL(normalizedPath, new URL("/", baseUrl)).toString()
@@ -435,60 +427,7 @@ function PreviewBrowser({
     navigate(previewPath(baseUrl))
   }
 
-  if (probing) {
-    return (
-      <div className="flex h-full flex-col">
-        <NavBar
-          viewport={viewport}
-          setViewport={setViewport}
-          inputPath={inputPath}
-          setInputPath={setInputPath}
-          onKeyDown={handleInputKeyDown}
-          onRefresh={handleRefresh}
-          onHome={handleHome}
-          onStartSelection={startSelection}
-          onCancelSelection={cancelSelection}
-          selecting={selecting}
-          selectionReady={selectionReady}
-          selectionHint={selectionHint}
-          iframeUrl={iframeUrl}
-          fullscreen={fullscreen}
-          setFullscreen={setFullscreen}
-        />
-        <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-          <Loader2 size={14} className="animate-spin" />
-          探测服务中...
-        </div>
-      </div>
-    )
-  }
-
-  if (!reachable) {
-    return (
-      <div className="flex h-full flex-col">
-        <NavBar
-          viewport={viewport}
-          setViewport={setViewport}
-          inputPath={inputPath}
-          setInputPath={setInputPath}
-          onKeyDown={handleInputKeyDown}
-          onRefresh={handleRefresh}
-          onHome={handleHome}
-          onStartSelection={startSelection}
-          onCancelSelection={cancelSelection}
-          selecting={selecting}
-          selectionReady={selectionReady}
-          selectionHint={selectionHint}
-          iframeUrl={iframeUrl}
-          fullscreen={fullscreen}
-          setFullscreen={setFullscreen}
-        />
-        <PreviewNotReady reason="服务正在启动，请稍候..." />
-      </div>
-    )
-  }
-
-  if (requiresProxy) {
+  if (probe.requires_proxy) {
     return (
       <div className="flex h-full flex-col">
         <NavBar

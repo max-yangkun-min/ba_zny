@@ -1,4 +1,3 @@
-from .compactor import Compactor
 from .token_budget import (
     MessageTokenCounter,
     RoughMessageTokenCounter,
@@ -8,12 +7,10 @@ from .token_budget import (
     sanitize_messages_for_token_count,
     should_compact,
 )
-from .types import CompactionConfig, CompactionResult, CompactionSkipped
+
+from .types import CompactionSkipped
 
 __all__ = [
-    "Compactor",
-    "CompactionConfig",
-    "CompactionResult",
     "CompactionSkipped",
     "MessageTokenCounter",
     "RoughMessageTokenCounter",

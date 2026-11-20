@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import type {BladeClient,ConnectorAuthorization,ToolCallInfo} from '@blade-hq/agent-client';
+import type {AgentSession,BladeClient,ConnectorAuthorization,ToolCallInfo} from '@blade-hq/agent-client';
 import {Store} from '../server/store.js';
 import {Engine} from '../server/engine.js';
 import {captureConnectorRecovery,reconcileConnectorRecoveries} from '../server/connector-recovery.js';
@@ -38,6 +38,35 @@ test('真实工具错误自动落卡，实时/重放去重，用户隔离，重�
   assert.equal((await readConnectorCard(s.engine,'alice',messageId)).ready,false);
   await assert.rejects(readConnectorCard(s.engine,'bob',messageId),/不存在/);
   const reopened=new Store(s.store.directory,{baUrl:TEST_BA_URL});assert.equal(reopened.get<{n:number}>('SELECT count(*) n FROM connector_card_requirements')?.n,1);reopened.close();
+ }finally{await s.close();}
+});
+
+test('BA 网页先收到工具错误，历史补齐归属后在原时间线发布一次', async () => {
+ const s=setup();try{
+  const requestId='ba-web-request';
+  const executionId='ba-web-execution';
+  const result=JSON.parse(s.tool.result as string);
+  const requirement={...result.connector_authorizations[0],request_id:requestId,execution_id:executionId};
+  const state={status:'running',connection:'connected',isStreaming:true,errorMessage:null,queue:{paused:false,items:[]},messages:[
+    {entry_id:'external-tool',role:'assistant',content:'',status:'completed',tool_calls:[{...s.tool,result:{...result,connector_authorizations:[requirement]}}]},
+  ]};
+  const session={getState:()=>state,subscribe:()=>()=>{},on:()=>()=>{}} as unknown as AgentSession;
+  const client=s.engine.blade.client('alice');
+  client.jsonFromInit=async <T>()=>[{kind:'message',client_request_id:requestId,input_run_id:executionId,message:{role:'user',content:'请查看飞书文档'}}] as T;
+  s.engine.blade.client=()=>client;
+  s.engine['observe'](s.source,session);
+  const flush=()=>s.engine['observations'].get(s.source.id)!.flush();
+  flush();
+  assert.equal(s.store.messages('alice').length,0);
+  await s.engine['adoptHistory'](s.source);
+  flush();
+  const [card]=s.store.messages('alice');
+  assert.equal(s.store.messages('alice').length,1);
+  assert.equal(card.connector?.label,'飞书补充授权');
+  const run=s.store.get<{command_id:string;activity_id:string}>('SELECT command_id,activity_id FROM activity_runs WHERE conversation_id=? AND request_id=? AND execution_id=?',s.source.id,requestId,executionId)!;
+  assert.ok(run);
+  assert.ok(s.store.get('SELECT 1 FROM activity_publications WHERE message_id=? AND command_id=? AND activity_id=?',card.id,run.command_id,run.activity_id));
+  assert.equal(s.store.messages('bob').length,0);
  }finally{await s.close();}
 });
 

@@ -19,7 +19,6 @@ async function click(label: string) {
 }
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
-  vi.useFakeTimers()
   vi.clearAllMocks()
   window.history.replaceState(null, "", "/connector-auth/crm")
   mocks.start.mockResolvedValue({ session_id: "login-session", view: { connection: { status: "disconnected", revision: 0 }, display_name: "客户系统", config: { revision: 3, state: "not_required", schema: { type: "object", properties: {} }, values: {}, write_only: [], errors: [], auth_status: "ready", global_ready: true } } })
@@ -29,6 +28,8 @@ beforeEach(async () => {
   document.body.append(container)
   root = createRoot(container)
   await act(async () => root.render(<ConnectorAuthorizationPage />))
+  await vi.waitFor(() => expect([...container.querySelectorAll("button")].some(button => button.textContent === "我已完成登录")).toBe(true))
+  vi.useFakeTimers()
 })
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.useRealTimers(); vi.unstubAllGlobals() })
 

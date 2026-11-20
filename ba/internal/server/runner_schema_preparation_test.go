@@ -35,7 +35,7 @@ func TestRunnerSchemaPreparationConcurrentFallbacks(t *testing.T) {
 			} else {
 				c.DB.SetMaxOpenConns(1)
 			}
-			for _, table := range []string{"session_event_progress", "session_pending_finalization", "session_memory_index_pending", "session_run_waiters", "session_event_scan"} {
+			for _, table := range []string{"session_finalization_retry", "session_event_progress", "session_pending_finalization", "session_memory_index_pending", "session_run_waiters", "session_event_scan"} {
 				if _, err := c.DB.Exec("DROP TABLE " + table); err != nil {
 					t.Fatal(err)
 				}

@@ -87,7 +87,7 @@ test('旧工作只读入口按自己的步骤定位 Debug 调用，不扫入其�
   try {
     for (const id of ['alice', 'bob']) store.saveUser({ id, name: id, avatar: null }, 'token');
     const main = store.main('alice');
-    store.work.steps('alice', main.id, [{ id: 'old-call', status: 'done', arguments: { description: '原有核查步骤' } }]);
+    store.work.record('alice', `tool:${main.id}:old-call`, 'step', { status: 'done', description: '原有核查步骤', conversationId: main.id, taskId: main.task_id });
     const sequence = store.work.records('alice', 0)[0].sequence;
     const activityId = crypto.randomUUID();
     store.run('INSERT INTO work_activities VALUES(?,?,?,?,?,?,?,?)', activityId, 'alice', '原有工作', '', 'succeeded', JSON.stringify({ taskIds: [], messageSequences: [], stepIds: [sequence], fileIds: [] }), '2000-01-01', '2000-01-01');

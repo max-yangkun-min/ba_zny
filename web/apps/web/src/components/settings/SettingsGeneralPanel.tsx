@@ -1,6 +1,6 @@
 import { Button } from "@blade-hq/ui/composites/button"
 import { Loader2 } from "lucide-react"
-import type { KeyboardEvent } from "react"
+import type { KeyboardEvent, ReactNode } from "react"
 
 import { useRenderModeStore } from "@/stores/render-mode-store"
 import { isSystemNotifySupported } from "@/agent/sockets/task-notification"
@@ -59,61 +59,60 @@ export function GeneralPanel(props: GeneralPanelProps) {
   return (
     <>
       <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-        {section !== "notifications" ? <>
-        <div className="space-y-2">
-          <label
-            htmlFor="browser-url-input"
-            className="block text-[11px] font-medium tracking-wide text-muted-foreground"
-          >
-            浏览器固定网址
+        {section !== "notifications" ? (
+          <label className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2">
+            <span className="text-sm text-foreground">新会话默认使用记忆</span>
+            <input
+              type="checkbox"
+              checked={memoryDefaultEnabled}
+              onChange={(event) => setMemoryDefaultEnabled(event.target.checked)}
+              disabled={configLoading || isSavingConfig}
+              className="h-4 w-4 rounded border-border"
+            />
           </label>
-          <input
-            id="browser-url-input"
-            type="url"
-            autoComplete="off"
-            spellCheck={false}
-            value={browserUrlDraft}
-            onChange={(event) => setBrowserUrlDraft(event.target.value)}
-            onKeyDown={handleKey}
-            placeholder="https://example.com"
-            disabled={configLoading || isSavingConfig}
-            className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground outline-none transition-colors focus:border-ring"
-          />
-          <div className="text-xs text-muted-foreground">
-            开始聊天后，右侧预览区会自动出现这个网页标签
-          </div>
-        </div>
-
-        <label className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2">
-          <span className="text-sm text-foreground">新会话默认使用记忆</span>
-          <input
-            type="checkbox"
-            checked={memoryDefaultEnabled}
-            onChange={(event) => setMemoryDefaultEnabled(event.target.checked)}
-            disabled={configLoading || isSavingConfig}
-            className="h-4 w-4 rounded border-border"
-          />
-        </label>
-
-        </> : null}
+        ) : null}
         {section !== "preferences" ? (
-        <TaskNotifySettings
-          taskNotifyEnabled={taskNotifyEnabled}
-          setTaskNotifyEnabled={setTaskNotifyEnabled}
-          systemNotifyEnabled={systemNotifyEnabled}
-          requestingSystemNotify={requestingSystemNotify}
-          onSystemNotifyChange={onSystemNotifyChange}
-          disabled={configLoading || isSavingConfig}
-        />
+          <TaskNotifySettings
+            taskNotifyEnabled={taskNotifyEnabled}
+            setTaskNotifyEnabled={setTaskNotifyEnabled}
+            systemNotifyEnabled={systemNotifyEnabled}
+            requestingSystemNotify={requestingSystemNotify}
+            onSystemNotifyChange={onSystemNotifyChange}
+            disabled={configLoading || isSavingConfig}
+          />
         ) : null}
         {section !== "notifications" ? (
-        <AdvancedDisplaySettings
-          showComposerStats={showComposerStatsDraft}
-          setShowComposerStats={setShowComposerStatsDraft}
-          showBuiltinSkills={showBuiltinSkillsDraft}
-          setShowBuiltinSkills={setShowBuiltinSkillsDraft}
-          disabled={configLoading || isSavingConfig}
-        />
+          <AdvancedDisplaySettings
+            showComposerStats={showComposerStatsDraft}
+            setShowComposerStats={setShowComposerStatsDraft}
+            showBuiltinSkills={showBuiltinSkillsDraft}
+            setShowBuiltinSkills={setShowBuiltinSkillsDraft}
+            disabled={configLoading || isSavingConfig}
+          >
+            <div className="space-y-2">
+              <label
+                htmlFor="browser-url-input"
+                className="block text-[11px] font-medium tracking-wide text-muted-foreground"
+              >
+                浏览器固定网址
+              </label>
+              <input
+                id="browser-url-input"
+                type="url"
+                autoComplete="off"
+                spellCheck={false}
+                value={browserUrlDraft}
+                onChange={(event) => setBrowserUrlDraft(event.target.value)}
+                onKeyDown={handleKey}
+                placeholder="https://example.com"
+                disabled={configLoading || isSavingConfig}
+                className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground outline-none transition-colors focus:border-ring"
+              />
+              <div className="text-xs text-muted-foreground">
+                开始聊天后，右侧预览区会自动出现这个网页标签
+              </div>
+            </div>
+          </AdvancedDisplaySettings>
         ) : null}
       </div>
 
@@ -145,18 +144,21 @@ function AdvancedDisplaySettings({
   showBuiltinSkills,
   setShowBuiltinSkills,
   disabled,
+  children,
 }: {
   showComposerStats: boolean
   setShowComposerStats: (value: boolean) => void
   showBuiltinSkills: boolean
   setShowBuiltinSkills: (value: boolean) => void
   disabled: boolean
+  children: ReactNode
 }) {
   return (
     <details className="space-y-2">
       <summary className="cursor-pointer text-sm font-medium text-muted-foreground">
         开发者显示设置
       </summary>
+      {children}
       <label className="flex items-start justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2">
         <span>
           <span className="block text-sm text-foreground">在输入框下方显示用量统计</span>

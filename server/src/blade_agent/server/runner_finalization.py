@@ -291,42 +291,68 @@ async def drain_memory_indexes(db: Any, service: Any) -> int:
 
     def drain() -> int:
         count = 0
-        query = "SELECT payload FROM session_memory_index_pending WHERE memory_id=:id"
-        if db.dialect.name == "postgresql":
-            query += " FOR UPDATE"
+        pending = sa.text("SELECT payload FROM session_memory_index_pending WHERE memory_id=:id")
+        lock_pending = sa.text(pending.text + " FOR UPDATE") if db.dialect.name == "postgresql" else pending
+        memory_row = sa.text("SELECT mem0_id,disabled FROM memories WHERE id=:id")
+        delete_pending = sa.text(
+            "DELETE FROM session_memory_index_pending WHERE memory_id=:id AND payload=:payload"
+        )
         with db.connect() as conn:
             ids = conn.execute(sa.text("SELECT memory_id FROM session_memory_index_pending")).scalars().all()
         for memory_id in ids:
-            with db.begin() as conn:
-                payload = conn.execute(sa.text(query), {"id": memory_id}).scalar_one_or_none()
+            params = {"id": memory_id}
+            with db.connect() as conn:
+                payload = conn.execute(pending, params).scalar_one_or_none()
                 if payload is None:
                     continue
                 op = json.loads(payload)
-                if "delete_mem0_id" not in op:
-                    row = conn.execute(sa.text("SELECT mem0_id,disabled FROM memories WHERE id=:id"), {"id": memory_id}).first()
-                    if row is not None and not row.disabled and not row.mem0_id:
-                        mem0_id = service.index_memory(**{key: op.get(key) for key in (
-                            "type", "content", "source_session", "user_id", "scope", "owner", "topic"
-                        )})
+                row = conn.execute(memory_row, params).first() if "delete_mem0_id" not in op else None
+
+            if "delete_mem0_id" not in op:
+                mem0_id = None
+                if row is not None and not row.disabled and not row.mem0_id:
+                    mem0_id = service.index_memory(**{key: op.get(key) for key in (
+                        "type", "content", "source_session", "user_id", "scope", "owner", "topic"
+                    )})
+                orphan_id = mem0_id
+                with db.begin() as conn:
+                    current = conn.execute(lock_pending, params).scalar_one_or_none()
+                    if current == payload:
                         if mem0_id:
-                            conn.execute(sa.text("UPDATE memories SET mem0_id=:mid WHERE id=:id"), {"mid": mem0_id, "id": memory_id})
-                    old = op.get("target_mem0_id")
-                    if not old and op.get("target_memory_id") is not None:
-                        old = conn.execute(sa.text("SELECT mem0_id FROM memories WHERE id=:id"), {"id": op["target_memory_id"]}).scalar_one_or_none()
-                    if not old:
-                        conn.execute(sa.text("DELETE FROM session_memory_index_pending WHERE memory_id=:id"), {"id": memory_id})
-                        count += 1
-                        continue
-                    conn.execute(sa.text("UPDATE session_memory_index_pending SET payload=:payload WHERE memory_id=:id"),
-                                 {"id": memory_id, "payload": json.dumps({"delete_mem0_id": old})})
-            with db.begin() as conn:
-                payload = conn.execute(sa.text(query), {"id": memory_id}).scalar_one_or_none()
-                if payload is None:
+                            indexed = conn.execute(sa.text(
+                                "UPDATE memories SET mem0_id=:mid "
+                                "WHERE id=:id AND NOT disabled AND (mem0_id IS NULL OR mem0_id='') RETURNING id"
+                            ), {**params, "mid": mem0_id}).first()
+                            if indexed is not None:
+                                orphan_id = None
+                        old = op.get("target_mem0_id")
+                        if not old and op.get("target_memory_id") is not None:
+                            old = conn.execute(
+                                sa.text("SELECT mem0_id FROM memories WHERE id=:id"),
+                                {"id": op["target_memory_id"]},
+                            ).scalar_one_or_none()
+                        if old:
+                            next_payload = json.dumps({"delete_mem0_id": old})
+                            conn.execute(sa.text(
+                                "UPDATE session_memory_index_pending SET payload=:next_payload "
+                                "WHERE memory_id=:id AND payload=:payload"
+                            ), {**params, "payload": payload, "next_payload": next_payload})
+                        else:
+                            conn.execute(delete_pending, {**params, "payload": payload})
+                            count += 1
+                    else:
+                        old = None
+                if orphan_id:
+                    service.delete_memory_index(orphan_id)
+                if not old:
                     continue
-                old = json.loads(payload)["delete_mem0_id"]
-                service.delete_memory_index(old)
-                conn.execute(sa.text("DELETE FROM session_memory_index_pending WHERE memory_id=:id"), {"id": memory_id})
-                count += 1
+                payload = next_payload
+            else:
+                old = op["delete_mem0_id"]
+            service.delete_memory_index(old)
+            with db.begin() as conn:
+                conn.execute(delete_pending, {**params, "payload": payload})
+            count += 1
         return count
     return await run_sync_cancellation_safe(drain)
 

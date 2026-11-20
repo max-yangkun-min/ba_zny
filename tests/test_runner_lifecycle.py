@@ -417,7 +417,16 @@ async def test_vector_replacement_commit_and_delete_failures_are_retryable(lifec
     from blade_agent.server.runner_finalization import drain_memory_indexes
     monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
     prepare_replacement_index(lifecycle_db)
-    service = FinalizationVectorClient()
+    class Service(FinalizationVectorClient):
+        def index_memory(self, **kwargs):
+            assert lifecycle_db.pool.checkedout() == 0
+            return super().index_memory(**kwargs)
+
+        def delete_memory_index(self, index_id):
+            assert lifecycle_db.pool.checkedout() == 0
+            return super().delete_memory_index(index_id)
+
+    service = Service()
     service.failure = failure
     armed = failure.endswith("commit")
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """列举 FTP/SFTP 远程目录中的文件。"""
-import argparse, json, ftplib, io
+import argparse
+import json
+import ftplib
 
 
 def _list_ftp(config, path):

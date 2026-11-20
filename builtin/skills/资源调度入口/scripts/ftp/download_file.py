@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """下载 FTP/SFTP 远程文件到本地。"""
-import argparse, json, ftplib
+import argparse
+import json
+import ftplib
 
 
 def _download_ftp(config, path, output):

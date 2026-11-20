@@ -15,7 +15,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	_ "modernc.org/sqlite"
@@ -722,9 +722,6 @@ func TestBuilderProjectorCreatesFreshBuilderPerRequest(t *testing.T) {
 	if len(builders) != 2 || builders[0] == builders[1] {
 		t.Fatalf("builders were reused: %#v", builders)
 	}
-	if _, err := NewBuilderProjector(&historyTestBuilder{}); err == nil {
-		t.Fatal("stateful builder instance was accepted")
-	}
 }
 
 func TestHistoryRouteFailsClosedWhenAuthDependenciesMissing(t *testing.T) {
@@ -1080,7 +1077,7 @@ func TestReadableRouteCapturesOwnerForContextRedaction(t *testing.T) {
 		_, _ = w.Write([]byte(`{"user_id":"viewer"}`))
 	}))
 	defer upstream.Close()
-	client, err := auth.NewClient(upstream.URL, upstream.Client(), 0)
+	client, err := authtest.NewClient(upstream.URL, upstream.Client())
 	if err != nil {
 		t.Fatal(err)
 	}

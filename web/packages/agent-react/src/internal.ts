@@ -53,7 +53,7 @@ export { PluginTriggerStack } from "./components/PluginTriggerStack"
 export type { PluginTriggerStackProps } from "./components/PluginTriggerStack"
 export { SessionPluginConfigDialog } from "./components/SessionPluginConfigDialog"
 export type { SessionPluginConfigDialogProps } from "./components/SessionPluginConfigDialog"
-export { SessionPluginConfigForm } from "./components/SessionPluginConfigForm"
+export { SessionPluginConfigForm } from "./components/lazy-session-plugin-config-form"
 export type {
   SessionPluginConfigDraft,
   SessionPluginConfigFormProps,
@@ -88,8 +88,8 @@ export type { PlanUpdateDisplayState } from "./components/PlanUpdateBlock"
 export { ContextCard, ContextGroupCard } from "./components/ContextCard"
 export type { ContextCardProps, ContextGroupCardProps } from "./components/ContextCard"
 export { ToolUiCardView } from "./components/ToolUiCardView"
-export { McpAppCard } from "./components/McpAppCard"
-export type { McpAppMessage } from "./components/McpAppCard"
+export { McpAppCard } from "./components/lazy-mcp-app-card"
+export type { McpAppMessage } from "./components/mcp-app-context"
 export { SessionMemoryToggle } from "./components/SessionMemoryToggle"
 export type { SessionMemoryToggleProps } from "./components/SessionMemoryToggle"
 export { SessionQueuePanel, isQueuePanelVisible } from "./components/SessionQueuePanel"
@@ -118,5 +118,5 @@ export { BrowserConnectionDialog } from "./components/BrowserConnectionDialog"
 
 export { AccountConnectors } from "./components/AccountConnectors"
 
-export { McpAppFrame } from "./components/McpAppFrame"
+export { McpAppFrame } from "./components/lazy-mcp-app-frame"
 export type { McpAppFrameProps } from "./components/McpAppFrame"

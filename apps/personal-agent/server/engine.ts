@@ -28,6 +28,7 @@ import { currentFeishuSource } from './feishu-source.js';
 import { z } from 'zod';
 import { redactPushUrls } from './tool-results.js';
 
+const TERMINAL_TASK_STATUSES = ['succeeded', 'failed', 'stopped'];
 const DELIVERY_READ_TIMEOUT_MS = 30_000;
 
 export { redactPushUrls } from './tool-results.js';
@@ -141,6 +142,15 @@ export class Engine {
     this.questions = new QuestionBridge(this);
     this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), owner => providerTools(this, owner), (conversation, executionId) => {
       if (!this.timer || this.closed) return;
+      const settledWorker = conversation.role === 'worker' && conversation.task_id &&
+        TERMINAL_TASK_STATUSES.includes(this.store.task(conversation.owner, conversation.task_id)?.status ?? '');
+      if (settledWorker && executionId && this.store.get(
+        "SELECT 1 FROM activity_runs WHERE conversation_id=? AND execution_id=? AND status IN ('completed','failed','interrupted','resumed') AND reported=1",
+        conversation.id, executionId)) {
+        // An open observer still needs to release the session after its last terminal update.
+        if (this.observations.has(conversation.id)) this.store.ledger.source.exit(() => this.processConversation(conversation));
+        return;
+      }
       this.historyChecks.add(conversation.id);
       if (executionId && !this.store.ledger.resolve(conversation, undefined, executionId)) {
         const executions = this.recoveryChecks.get(conversation.id) ?? new Set<string>();
@@ -164,9 +174,13 @@ export class Engine {
     for (const { id: owner } of this.store.all<{ id: string }>('SELECT id FROM users')) {
       if (this.store.token(owner)) void this.blade.ensureProvider(owner).catch(error => console.error('PA tool provider:', this.safeError(error)));
     }
-    for (const conversation of this.store.all<ConversationRow>("SELECT * FROM conversations WHERE ba_id IS NOT NULL AND archived=0 AND role IN ('main','assistant','worker')")) {
+    for (const conversation of this.store.all<ConversationRow & { task_status: string | null }>(`SELECT c.*, t.status AS task_status
+      FROM conversations c LEFT JOIN tasks t ON t.id=c.task_id
+      WHERE c.ba_id IS NOT NULL AND c.archived=0 AND c.role IN ('main','assistant','worker')`)) {
       if (!this.store.token(conversation.owner)) continue;
       this.blade.watchStatus(conversation);
+      // Keep listening for new BA activity without pulling settled workers' history.
+      if (conversation.role === 'worker' && TERMINAL_TASK_STATUSES.includes(conversation.task_status ?? '')) continue;
       this.historyChecks.add(conversation.id);
     }
     this.timer = setInterval(() => { this.wake(); void this.schedules.tick().catch(error => console.error(this.safeError(error))); }, 3000);
@@ -181,7 +195,6 @@ export class Engine {
       });
       this.botWork = work; this.inFlight.add(work);
     }
-    this.watchdog.inspect();
     this.schedules.recoverChecks();
     if (!this.deliveringPushes) {
       this.deliveringPushes = true;
@@ -203,8 +216,18 @@ export class Engine {
       UNION SELECT c.* FROM activity_runs r JOIN commands q ON q.id=r.command_id JOIN conversations c ON c.id=r.conversation_id WHERE r.task_id IS NOT NULL AND r.reported=0)
       WHERE archived=0 AND role IN ('main','worker','title','display','assistant')`);
     const selected = new Set(conversations.map(c => c.id));
-    for (const conversation of this.store.all<ConversationRow>("SELECT * FROM conversations WHERE role IN ('main','assistant','worker') AND archived=0 AND ba_id IS NOT NULL")) {
-      if ((this.blade.needsConfigurationSync(conversation.id) || this.historyChecks.has(conversation.id)) && !selected.has(conversation.id)) conversations.push(conversation);
+    for (const conversation of this.store.all<ConversationRow>(`SELECT c.* FROM conversations c
+      WHERE c.role IN ('main','assistant','worker') AND c.archived=0 AND c.ba_id IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM tasks t WHERE c.role='worker' AND t.id=c.task_id AND t.status IN ('succeeded','failed','stopped'))`)) {
+      if (!selected.has(conversation.id) && this.blade.needsConfigurationSync(conversation.id)) {
+        selected.add(conversation.id);
+        conversations.push(conversation);
+      }
+    }
+    for (const id of this.historyChecks) {
+      if (selected.has(id)) continue;
+      const conversation = this.store.conversation(id);
+      if (conversation && !conversation.archived) conversations.push(conversation);
     }
     // A task stop must release a local delivery wait before the next process
     // can reconcile/cancel the original BA request. The durable intent remains.
@@ -488,15 +511,15 @@ export class Engine {
       }
     }
     const executions = this.recoveryChecks.get(conversation.id);
-    if (!executions) return;
-    for (const executionId of executions) {
+    for (const executionId of executions ?? []) {
       if (!this.store.ledger.resolve(conversation, undefined, executionId)) {
         const history = await this.readDeliveryHistory(conversation.owner, conversation.ba_id, DELIVERY_READ_TIMEOUT_MS, executionId);
         await this.adoptInput(conversation, history, undefined, executionId);
       }
-      executions.delete(executionId);
+      executions?.delete(executionId);
     }
-    if (!executions.size) this.recoveryChecks.delete(conversation.id);
+    if (!executions?.size) this.recoveryChecks.delete(conversation.id);
+    this.observations.get(conversation.id)?.flush();
   }
   async submitInput(command: CommandRow, session: AgentSession, content: MessageContent, options: SendOptions) {
     if (this.closed) throw new Error('服务正在关闭，原输入保留待恢复');
@@ -607,8 +630,11 @@ export class Engine {
         },
       })));
       for (const message of messages) {
-        for (const tool of message.tool_calls ?? []) captureConnectorRecovery(this, conversation, tool);
-        persisted.add(message);
+        let bound = true;
+        for (const tool of message.tool_calls ?? []) {
+          if (!captureConnectorRecovery(this, conversation, tool)) bound = false;
+        }
+        if (bound) persisted.add(message);
       }
     };
     let preparation = session.getState().preparationError;

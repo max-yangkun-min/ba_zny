@@ -1,15 +1,14 @@
 import { isLocalConnectorName } from "@blade-hq/agent-client/internal"
 import type { AccountConnector, BladeClient, ConnectorConnectionView } from "@blade-hq/agent-client/internal"
 import { Check, Pencil, Plug, RefreshCw, Trash2 } from "lucide-react"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { SessionPluginIcon } from "./SessionPluginIcon"
+import { SessionPluginConfigForm } from "./lazy-session-plugin-config-form"
 import { AccountConnectorRules } from "./AccountConnectorRules"
 import { ConnectorConnection } from "./ConnectorConnection"
 import { BrowserConnectionDialog } from "./BrowserConnectionDialog"
 import { ConfigConnection } from "./ConfigConnection"
 import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
-import { Suspense, lazy } from "react"
-const SessionPluginConfigForm = lazy(() => import("./SessionPluginConfigForm").then(module => ({ default: module.SessionPluginConfigForm })))
 
 const actionInteractionClass = "inline-flex shrink-0 items-center justify-center border font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-50"
 const neutralActionClass = "border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
@@ -48,7 +49,7 @@ func newBrowserFixture(t *testing.T, upstream http.HandlerFunc) *browserFixture 
 		}
 	}))
 	t.Cleanup(who.Close)
-	client, _ := auth.NewClient(who.URL, who.Client(), 0)
+	client, _ := authtest.NewClient(who.URL, who.Client())
 	target := httptest.NewServer(upstream)
 	t.Cleanup(target.Close)
 	h := newSessionBrowser()

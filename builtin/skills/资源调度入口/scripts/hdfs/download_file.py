@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """下载 HDFS 文件到本地。"""
-import argparse, json
+import argparse
+import json
 from hdfs import InsecureClient
 
 

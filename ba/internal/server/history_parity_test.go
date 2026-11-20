@@ -11,9 +11,8 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	_ "modernc.org/sqlite"
 )
@@ -118,7 +117,7 @@ func runHistoryFixtureEndpoint(t *testing.T, endpoint string) {
 			Request:    r,
 		}, nil
 	})}
-	authClient, err := auth.NewClient("http://fixture.invalid", authHTTP, time.Second)
+	authClient, err := authtest.NewClient("http://fixture.invalid", authHTTP)
 	if err != nil {
 		t.Fatal(err)
 	}

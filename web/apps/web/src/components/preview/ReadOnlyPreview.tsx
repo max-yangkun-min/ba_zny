@@ -3,8 +3,6 @@ import { Suspense } from "react"
 import { AudioPreview } from "./AudioPreview"
 import { ChunkErrorBoundary } from "../common/ChunkErrorBoundary"
 import { CardPreview } from "./CardPreview"
-import { CsvPreview } from "./CsvPreview"
-import { DiffPreview } from "./DiffPreview"
 import { DownloadPreview } from "./DownloadPreview"
 import { FilePreview } from "./FilePreview"
 import { HtmlPreview } from "./HtmlPreview"
@@ -13,7 +11,7 @@ import { ImagePreview } from "./ImagePreview"
 import { MarkdownPreview } from "./MarkdownPreview"
 import { PdfPreview } from "./PdfPreview"
 import { PreviewLoading } from "./PreviewLoading"
-import { LazyDocxPreview, LazyExcelPreview, LazyPptPreview } from "./preview-loaders"
+import { LazyCsvPreview, LazyDiffPreview, LazyDocxPreview, LazyExcelPreview, LazyPptPreview } from "./preview-loaders"
 import { ResourceHtmlPreview } from "./ResourceHtmlPreview"
 import { ResourceUriPreview } from "./ResourceUriPreview"
 import { isHtmlFilePreview, ManualHtmlPreview } from "./ManualHtmlPreview"
@@ -71,7 +69,7 @@ function ReadOnlyPreviewBody({ target, className, sessionId }: Props) {
       case "excel":
         return <LazyExcelPreview src={target.content} title={target.title} />
       case "csv":
-        return <CsvPreview content={target.content} title={target.title} />
+        return <LazyCsvPreview content={target.content} title={target.title} />
       case "sqlite":
         return (
           <SqlitePreview
@@ -84,7 +82,7 @@ function ReadOnlyPreviewBody({ target, className, sessionId }: Props) {
         return <CardPreview content={target.content} />
       case "diff":
         return (
-          <DiffPreview
+          <LazyDiffPreview
             oldContent={target.oldContent ?? ""}
             newContent={target.content}
             title={target.title}

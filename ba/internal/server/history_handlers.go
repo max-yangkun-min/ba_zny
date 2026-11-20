@@ -508,96 +508,21 @@ type BuilderProjector struct {
 	newBuilder func() HistoryBuilder
 }
 
-var historyBuilderType = reflect.TypeOf((*HistoryBuilder)(nil)).Elem()
-
-// NewBuilderProjectorFactory accepts a zero-argument function returning any
-// concrete type that implements HistoryBuilder.  Taking any here is
-// intentional: Go function return types are invariant, so a
-// `func() *ProjectionBuilder` cannot be passed to a parameter typed
-// `func() HistoryBuilder` even though the pointer implements the interface.
-// Reflection performs that one-time shape check; each invocation still gets
-// a statically checked HistoryBuilder value.
-func NewBuilderProjectorFactory(factory any) (BuilderProjector, error) {
-	newBuilder, err := historyBuilderFactory(factory)
-	if err != nil {
-		return BuilderProjector{}, err
-	}
-	return BuilderProjector{newBuilder: newBuilder}, nil
-}
-
-// NewBuilderProjector is retained as the compatibility spelling, but direct
-// mutable builder instances are rejected.  Callers must provide a factory or
-// an explicit fresh-builder method; silently cloning/resetting an unknown
-// implementation would make concurrent requests race or leak sequence state.
-func NewBuilderProjector(builder any) (BuilderProjector, error) {
-	if builder == nil {
+// NewBuilderProjectorFactory only accepts factories for mutable builder pointers.
+func NewBuilderProjectorFactory[T any, Builder interface {
+	*T
+	HistoryBuilder
+}](factory func() Builder) (BuilderProjector, error) {
+	if factory == nil {
 		return BuilderProjector{}, errors.New("projection builder factory is required")
 	}
-	newBuilder, err := historyBuilderFactory(builder)
-	if err != nil {
-		if _, ok := builder.(HistoryBuilder); ok {
-			return BuilderProjector{}, errors.New("projection builder is stateful; provide a factory")
+	return BuilderProjector{newBuilder: func() HistoryBuilder {
+		builder := factory()
+		if builder == nil {
+			return nil
 		}
-		return BuilderProjector{}, errors.New("projection builder factory is required")
-	}
-	return BuilderProjector{newBuilder: newBuilder}, nil
-}
-
-func historyBuilderFactory(value any) (func() HistoryBuilder, error) {
-	rv := reflect.ValueOf(value)
-	if !rv.IsValid() {
-		return nil, errors.New("projection builder factory is required")
-	}
-	if rv.Kind() == reflect.Func {
-		if rv.IsNil() || rv.Type().NumIn() != 0 || rv.Type().NumOut() != 1 || !rv.Type().Out(0).Implements(historyBuilderType) {
-			return nil, errors.New("projection builder factory must return a history builder")
-		}
-		return func() HistoryBuilder {
-			results, ok := callBuilderFactory(rv)
-			if !ok || len(results) != 1 || isNilReflectValue(results[0]) {
-				return nil
-			}
-			builder, _ := results[0].Interface().(HistoryBuilder)
-			return builder
-		}, nil
-	}
-	for _, methodName := range []string{"FreshHistoryBuilder", "NewHistoryBuilder", "CloneHistoryBuilder"} {
-		method := rv.MethodByName(methodName)
-		if !method.IsValid() || method.Type().NumIn() != 0 || method.Type().NumOut() != 1 || !method.Type().Out(0).Implements(historyBuilderType) {
-			continue
-		}
-		return func() HistoryBuilder {
-			results, ok := callBuilderFactory(method)
-			if !ok || len(results) != 1 || isNilReflectValue(results[0]) {
-				return nil
-			}
-			builder, _ := results[0].Interface().(HistoryBuilder)
-			return builder
-		}, nil
-	}
-	return nil, errors.New("projection builder factory is required")
-}
-
-func callBuilderFactory(callable reflect.Value) (results []reflect.Value, ok bool) {
-	defer func() {
-		if recover() != nil {
-			results = nil
-			ok = false
-		}
-	}()
-	return callable.Call(nil), true
-}
-
-func isNilReflectValue(value reflect.Value) bool {
-	if !value.IsValid() {
-		return true
-	}
-	switch value.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
-		return value.IsNil()
-	default:
-		return false
-	}
+		return builder
+	}}, nil
 }
 
 func (p BuilderProjector) ProjectHistory(_ context.Context, entries, annotations []map[string]any, branchTip string, _ bool) ([]projections.TurnProjection, error) {
@@ -605,7 +530,7 @@ func (p BuilderProjector) ProjectHistory(_ context.Context, entries, annotations
 		return nil, errors.New("projection builder factory is required")
 	}
 	builder := p.newBuilder()
-	if builder == nil || isNilReflectValue(reflect.ValueOf(builder)) {
+	if builder == nil {
 		return nil, errors.New("projection builder factory returned nil")
 	}
 	store := mapProjectionStore{
@@ -626,7 +551,7 @@ func (p BuilderProjector) ProjectHistorySnapshot(_ context.Context, snapshot His
 		return nil, errors.New("projection builder factory is required")
 	}
 	builder := p.newBuilder()
-	if builder == nil || isNilReflectValue(reflect.ValueOf(builder)) {
+	if builder == nil {
 		return nil, errors.New("projection builder factory returned nil")
 	}
 	store, err := newSnapshotProjectionStore(snapshot, includeContext)
@@ -813,7 +738,9 @@ func NewHistoryHandler(loader HistoryLoader, projector HistoryProjector) (*Histo
 		return nil, errors.New("history loader is required")
 	}
 	if projector == nil {
-		projector = BasicHistoryProjector{}
+		projector = BuilderProjector{newBuilder: func() HistoryBuilder {
+			return projections.NewBuilder(projections.BuilderOptions{})
+		}}
 	}
 	return &HistoryHandler{
 		loader:    loader,
@@ -1848,105 +1775,6 @@ func includeLeadingPluginEvidence(turns []projections.TurnProjection, start int)
 		return boundary
 	}
 	return start
-}
-
-// BasicHistoryProjector is a deliberately conservative fallback for local
-// smoke tests. Production wiring should replace it with the parity-tested Go
-// ProjectionBuilder from #2211–#2213.
-type BasicHistoryProjector struct{}
-
-func (BasicHistoryProjector) ProjectHistory(_ context.Context, entries, annotations []map[string]any, _ string, includeContext bool) ([]projections.TurnProjection, error) {
-	turns := make([]projections.TurnProjection, 0, len(entries)+len(annotations))
-	sequence := 0
-	for _, entry := range append(append([]map[string]any{}, entries...), annotations...) {
-		kind, _ := entry["kind"].(string)
-		if kind == "session_header" || kind == "rewind_marker" {
-			continue
-		}
-		if sessions.IsDetachedAnnotation(kind) {
-			continue
-		}
-		id, _ := entry["id"].(string)
-		if id == "" {
-			continue
-		}
-		loop, _ := entry["loop_name"].(string)
-		if loop == "" {
-			loop = "root"
-		}
-		message, _ := entry["message"].(map[string]any)
-		role, _ := message["role"].(string)
-		if role == "" {
-			role = "assistant"
-		}
-		turn := projections.TurnProjection{
-			ID: id, Sequence: sequence, TurnID: id, LoopID: loop,
-			Kind: projections.KindMessage, Role: projections.TurnRole(role),
-			Status: projections.StatusCompleted, Blocks: []projections.ContentBlock{},
-			ToolCalls: []projections.ToolCallProjection{}, ContextWindow: 0,
-		}
-		if timestamp, ok := entry["timestamp"].(string); ok {
-			turn.StartedAt = &timestamp
-		}
-		if kind == "context" {
-			turn.Kind = projections.KindContext
-			turn.Role = projections.RoleSystem
-			if includeContext {
-				turn.ContextContent = message
-			}
-		} else {
-			turn.Blocks = basicBlocks(message)
-			turn.ToolCalls = basicToolCalls(message)
-		}
-		turns = append(turns, turn)
-		sequence++
-	}
-	return turns, nil
-}
-
-func basicBlocks(message map[string]any) []projections.ContentBlock {
-	blocks := make([]projections.ContentBlock, 0)
-	if raw, ok := message["_blocks"].([]any); ok {
-		for _, item := range raw {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			typ, _ := m["type"].(string)
-			switch typ {
-			case "text":
-				blocks = append(blocks, projections.ContentBlock{Type: projections.ContentText, Content: m["text"]})
-			case "thinking":
-				blocks = append(blocks, projections.ContentBlock{Type: projections.ContentThinking, Content: m["thinking"]})
-			case "tool_call":
-				id, _ := m["id"].(string)
-				name, _ := m["name"].(string)
-				blocks = append(blocks, projections.ContentBlock{Type: projections.ContentToolUse, Content: m["arguments"], ToolCallID: &id, ToolName: &name, DisplayName: &name})
-			}
-		}
-		return blocks
-	}
-	if value := message["content"]; value != nil && value != "" {
-		blocks = append(blocks, projections.ContentBlock{Type: projections.ContentText, Content: value})
-	}
-	return blocks
-}
-
-func basicToolCalls(message map[string]any) []projections.ToolCallProjection {
-	result := make([]projections.ToolCallProjection, 0)
-	raw, _ := message["tool_calls"].([]any)
-	for _, item := range raw {
-		call, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		id, _ := call["id"].(string)
-		fn, _ := call["function"].(map[string]any)
-		name, _ := fn["name"].(string)
-		args, _ := fn["arguments"].(string)
-		result = append(result, projections.ToolCallProjection{ID: id, ToolName: name, DisplayName: name, Arguments: args, Status: projections.ToolPending})
-	}
-	return result
 }
 
 // BasicModeResolver mirrors host.sessions.ModeManager for the two persisted

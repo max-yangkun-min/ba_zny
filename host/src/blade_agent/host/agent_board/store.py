@@ -710,6 +710,13 @@ class AgentBoardStore(
         return _row_to_project(row) if row else None
 
 
+    def get_session_link(self, session_id: str) -> AgentBoardSession | None:
+        with self._sessionmaker() as s:
+            row = s.execute(
+                sa.select(*_SESSION_COLUMNS).where(AgentBoardSessionRow.session_id == session_id)
+            ).one_or_none()
+        return _row_to_session(row) if row else None
+
     def list_sessions(self, project_id: int) -> list[AgentBoardSession]:
         with self._sessionmaker() as s:
             rows = s.execute(

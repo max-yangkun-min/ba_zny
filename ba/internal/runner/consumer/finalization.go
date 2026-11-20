@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"maps"
 	"sync"
 	"time"
@@ -197,7 +198,7 @@ type Finalizer struct {
 	drainMu     sync.Mutex
 	lastSession string
 	applyMu     sync.Mutex
-	memoryMu    sync.Mutex
+	memoryMu    [64]sync.Mutex
 	Consumer
 	Now          func() time.Time
 	Writes       runner.HistoryWrites
@@ -206,6 +207,12 @@ type Finalizer struct {
 	Filter       func(context.Context, Finalization, FinalizationResult) (FinalizationResult, error)
 	AfterCommit  func(context.Context, Finalization, FinalizationResult) error
 	PrepareApply func(context.Context, Finalization, FinalizationResult) (FinalizationResult, error)
+}
+
+func (f *Finalizer) memoryLock(key string) *sync.Mutex {
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(key))
+	return &f.memoryMu[hash.Sum32()%uint32(len(f.memoryMu))]
 }
 
 // Process handles a single job. PG row locks serialize competing effects.
@@ -233,15 +240,27 @@ func (f *Finalizer) Process(ctx context.Context, sid, runID string) error {
 				return ErrFinalizationDeferred
 			}
 		}
-		f.memoryMu.Lock()
-		defer f.memoryMu.Unlock()
+		var owner sql.NullString
+		err := f.DB.QueryRowContext(ctx, `SELECT user_id FROM sessions WHERE id=`+f.bind(1), sid).Scan(&owner)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		key := owner.String
+		if key == "" {
+			key = sid
+		}
+		lock := f.memoryLock(key)
+		lock.Lock()
+		defer lock.Unlock()
 	}
 	if err := f.generateResult(ctx, job, payload, ready); err != nil {
 		return err
 	}
-	// Generation can overlap; keep shared business effects serialized, as before.
-	f.applyMu.Lock()
-	defer f.applyMu.Unlock()
+	// PostgreSQL serializes effects for each session with row locks.
+	if !f.Postgres {
+		f.applyMu.Lock()
+		defer f.applyMu.Unlock()
+	}
 	// Refresh the persisted result after generation, then decode outside SQL locks.
 	var savedPayload, savedResult string
 	err = f.DB.QueryRowContext(ctx, `SELECT payload,result FROM session_pending_finalization WHERE session_id=`+f.bind(1)+` AND run_id=`+f.bind(2), sid, runID).Scan(&savedPayload, &savedResult)

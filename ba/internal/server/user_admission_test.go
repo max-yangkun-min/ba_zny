@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 )
 
 func TestNativeRouterChargesVerifiedUserAndReleasesOnCancellation(t *testing.T) {
@@ -34,7 +35,7 @@ func testNativeUserAdmission(t *testing.T, remote bool) {
 		_, _ = fmt.Fprintf(w, `{"user_id":%q}`, user)
 	}))
 	defer upstream.Close()
-	client, _ := auth.NewClient(upstream.URL, upstream.Client(), 0)
+	client, _ := authtest.NewClient(upstream.URL, upstream.Client())
 	entered := make(chan struct{}, 20)
 	var block atomic.Bool
 	block.Store(true)

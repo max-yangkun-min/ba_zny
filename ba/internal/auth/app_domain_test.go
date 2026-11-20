@@ -1,41 +1,10 @@
 package auth
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
-
-func TestClientAuthenticationStripsAppOriginCookie(t *testing.T) {
-	t.Setenv("BLADE_APP_DOMAIN", "apps.example.com")
-	t.Setenv("BLADE_PUBLISHED_APP_DOMAIN", "")
-	var gotAuth, gotCookie string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
-		gotCookie = r.Header.Get("Cookie")
-		_, _ = w.Write([]byte(`{"user_id":"u1"}`))
-	}))
-	defer upstream.Close()
-
-	client, err := NewClient(upstream.URL, upstream.Client(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest(http.MethodGet, "https://agent.example.com/api/search", nil)
-	req.Header.Set("Origin", "https://3000-s1-test.apps.example.com")
-	req.Header.Set("Authorization", "Bearer u1")
-	req.Header.Set("Cookie", "session=platform")
-	if _, err := client.UserID(context.Background(), req); err != nil {
-		t.Fatal(err)
-	}
-	if gotAuth != "Bearer u1" || gotCookie != "" {
-		t.Fatalf("upstream credentials auth=%q cookie=%q", gotAuth, gotCookie)
-	}
-	if req.Header.Get("Cookie") != "session=platform" {
-		t.Fatal("client authentication mutated the caller request")
-	}
-}
 
 func TestWithoutAppDomainCookiesStripsOnlyAmbientCookie(t *testing.T) {
 	t.Setenv("BLADE_APP_DOMAIN", "https://apps.example.com:8443")

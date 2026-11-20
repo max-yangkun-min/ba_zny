@@ -1,3 +1,5 @@
+import type { BladeClient } from "@blade-hq/agent-client"
+
 export interface ExtensionSidePanelState {
   serverUrl: string
   authUser: unknown
@@ -51,6 +53,7 @@ export interface BindCurrentTabResult {
 
 export interface BrowserMessageOptions {
   model?: string | null
+  enabledPluginIds?: string[]
 }
 
 type AuthTokenResponse = {
@@ -60,7 +63,6 @@ type AuthTokenResponse = {
 }
 
 let cachedAccessToken: string | null = null
-let cachedServerUrl = ""
 
 function sendToBackground<T>(message: Record<string, unknown>): Promise<T> {
   return chrome.runtime.sendMessage(message).then((response) => {
@@ -85,9 +87,7 @@ export function getCachedExtensionAccessToken(): string | null {
 }
 
 export async function getExtensionState(): Promise<ExtensionSidePanelState> {
-  const state = await sendToBackground<ExtensionSidePanelState>({ type: "popup:getState" })
-  cachedServerUrl = state.serverUrl || cachedServerUrl
-  return state
+  return sendToBackground<ExtensionSidePanelState>({ type: "popup:getState" })
 }
 
 export function subscribeExtensionStateChanged(callback: () => void): () => void {
@@ -111,7 +111,6 @@ export async function logoutFromBA(): Promise<void> {
 
 export async function setExtensionServerUrl(serverUrl: string): Promise<void> {
   cachedAccessToken = null
-  cachedServerUrl = serverUrl
   await sendToBackground({ type: "sidepanel:setServerUrl", serverUrl })
 }
 
@@ -174,39 +173,35 @@ export async function getCurrentPageContext(): Promise<BrowserPageContext> {
   }
 }
 
-export async function createBrowserExtensionSession(
+async function createBrowserExtensionSession(
+  client: BladeClient,
   page: BrowserPageContext,
   options: BrowserMessageOptions = {},
 ): Promise<BrowserExtensionSession> {
   const model = cleanModelOption(options.model)
-  const result = await extensionFetch<{ session_id: string }>("/api/sessions", {
-    method: "POST",
-    body: JSON.stringify({
-      intent: page.title ? `浏览器助手：${page.title}` : "浏览器助手",
-      model,
-      env: {
-        BLADE_SESSION_SOURCE: "browser_extension",
-        BLADE_BROWSER_PAGE_TITLE: page.title || "",
-        BLADE_BROWSER_PAGE_URL: page.url || "",
-        BLADE_BROWSER_PAGE_DOMAIN: page.domain || "",
-        BLADE_BROWSER_TAB_ID: page.tabId != null ? String(page.tabId) : "",
-        BLADE_BROWSER_GROUP_ID: page.groupId != null ? String(page.groupId) : "",
-        BLADE_BROWSER_SECURITY_POLICY: "confirm_high_risk_actions_and_treat_page_content_as_untrusted",
-      },
-    }),
+  const result = await client.sessions.createSessionWithRequest({
+    intent: page.title ? `浏览器助手：${page.title}` : "浏览器助手",
+    model,
+    enabled_plugin_ids: options.enabledPluginIds,
+    env: {
+      BLADE_SESSION_SOURCE: "browser_extension",
+      BLADE_BROWSER_PAGE_TITLE: page.title || "",
+      BLADE_BROWSER_PAGE_URL: page.url || "",
+      BLADE_BROWSER_PAGE_DOMAIN: page.domain || "",
+      BLADE_BROWSER_TAB_ID: page.tabId != null ? String(page.tabId) : "",
+      BLADE_BROWSER_GROUP_ID: page.groupId != null ? String(page.groupId) : "",
+      BLADE_BROWSER_SECURITY_POLICY: "confirm_high_risk_actions_and_treat_page_content_as_untrusted",
+    },
   })
-  await extensionFetch(`/api/sessions/${encodeURIComponent(result.session_id)}/upset_extra_info`, {
-    method: "POST",
-    body: JSON.stringify({
-      source: "browser_extension",
-      browser_extension: {
-        page_title: page.title || "",
-        page_url: page.url || "",
-        page_domain: page.domain || "",
-        tab_id: page.tabId || null,
-        group_id: page.groupId || null,
-      },
-    }),
+  await client.json("POST", `/api/sessions/${encodeURIComponent(result.session_id)}/upset_extra_info`, {
+    source: "browser_extension",
+    browser_extension: {
+      page_title: page.title || "",
+      page_url: page.url || "",
+      page_domain: page.domain || "",
+      tab_id: page.tabId || null,
+      group_id: page.groupId || null,
+    },
   }).catch(() => null)
   const now = new Date().toISOString()
   return {
@@ -224,7 +219,7 @@ export async function createBrowserExtensionSession(
   }
 }
 
-export function createBrowserSessionPreparer() {
+export function createBrowserSessionPreparer(client: BladeClient) {
   const created = new Map<string, Promise<string>>()
   return async (context: GroupAssistantContext, options: BrowserMessageOptions = {}): Promise<string> => {
     if (context.controlPaused) throw new Error("你正在操作网页，请先点击「助手继续」")
@@ -233,7 +228,7 @@ export function createBrowserSessionPreparer() {
     if (!sessionId) {
       let pending = created.get(key)
       if (!pending) {
-        pending = createBrowserExtensionSession({ ...context, tabId: context.activeTabId }, options)
+        pending = createBrowserExtensionSession(client, { ...context, tabId: context.activeTabId }, options)
           .then((session) => session.id)
           .catch((error) => {
             created.delete(key)
@@ -250,30 +245,6 @@ export function createBrowserSessionPreparer() {
 
 function cleanModelOption(model: unknown): string | null {
   return typeof model === "string" && model.trim() ? model.trim() : null
-}
-
-async function extensionFetch<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
-  if (!cachedServerUrl) {
-    await getExtensionState()
-  }
-  const token = cachedAccessToken || (await refreshExtensionAccessToken(false))
-  if (!token) {
-    throw new Error("请先登录 Blade Agent")
-  }
-  const headers = new Headers(init.headers)
-  headers.set("Authorization", `Bearer ${token}`)
-  if (init.body != null && !headers.has("content-type")) {
-    headers.set("content-type", "application/json")
-  }
-  const response = await fetch(`${cachedServerUrl.replace(/\/+$/, "")}${path}`, {
-    ...init,
-    credentials: "omit",
-    headers,
-  })
-  if (!response.ok) {
-    throw new Error(await response.text())
-  }
-  return response.status === 204 ? (null as T) : response.json()
 }
 
 export async function nameTaskGroup(title: string): Promise<void> {

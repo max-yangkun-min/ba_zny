@@ -8,9 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	_ "modernc.org/sqlite"
 )
@@ -24,7 +23,7 @@ func TestSearchHandlerPreservesAuthenticationFailureDetail(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	client, err := auth.NewClient(upstream.URL, upstream.Client(), time.Minute)
+	client, err := authtest.NewClient(upstream.URL, upstream.Client())
 	if err != nil {
 		t.Fatal(err)
 	}

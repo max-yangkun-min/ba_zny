@@ -17,7 +17,7 @@ async function setup() {
   const store = new Store(directory, testConfig({ dataDir: directory }));
   for (const owner of ['alice', 'bob']) store.saveUser({ id: owner, name: owner, avatar: null }, 'not-forwarded-to-browser');
   const conversation = store.createConversation('alice', '连接豆瓣');
-  store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'ba-worker', conversation.id);
+  store.run("UPDATE conversations SET ba_id=?,status='running' WHERE id=?", 'ba-worker', conversation.id);
   store.debug('alice', conversation.id, 'assistant', { tools: [{ name: 'builtin:Bash', arguments: { command: 'chrome new https://accounts.douban.com/passport/login' } }] }, 'browser-use');
   const foreign = store.createConversation('bob', '其他人的任务');
   store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'ba-other', foreign.id);
@@ -110,7 +110,7 @@ test('实时画面和人工输入双向走同一执行会话，接管与交还�
 });
 
 
-test('运行时尚无网页的执行记录原位更新并结束，下一次扫描仍能发现浏览器卡片', async () => {
+test('运行中尚无网页时，继续扫描并在等待输入期间发现浏览器卡片', async () => {
   const s = await setup();
   try {
     s.setBusinessTabs(false);
@@ -119,7 +119,7 @@ test('运行时尚无网页的执行记录原位更新并结束，下一次扫�
     const before = s.store.get<{ n: number }>('SELECT max(id) n FROM debug')!.n;
     assert.equal((await s.app.inject({ url: '/api/browser/cards', headers: s.headers })).json().changed, false);
     s.store.debug('alice', s.conversation.id, 'assistant', { status: 'done', result: 'page opened' }, 'same-entry');
-    s.store.run("UPDATE conversations SET status='completed' WHERE id=?", s.conversation.id);
+    s.store.run("UPDATE conversations SET status='waiting_for_input' WHERE id=?", s.conversation.id);
     assert.equal(s.store.get<{ n: number }>('SELECT max(id) n FROM debug')!.n, before);
     s.setBusinessTabs(true);
     assert.equal((await s.app.inject({ url: '/api/browser/cards', headers: s.headers })).json().changed, true);
@@ -131,16 +131,19 @@ test('运行时尚无网页的执行记录原位更新并结束，下一次扫�
 });
 
 
-test('已结束任务的临时探测失败后，即使没有新事件也会继续发现浏览器', async () => {
+test('浏览器探测失败时仅在活跃阶段重试，任务结束后停止探测', async () => {
   const s = await setup();
   try {
-    s.store.run("UPDATE conversations SET status='completed' WHERE id=?", s.conversation.id);
     s.setFailure(true);
-    const cursor = s.store.cursor('alice');
-    assert.equal((await s.app.inject({ url: '/api/browser/cards', headers: s.headers })).json().changed, false);
+    const scan = () => s.app.inject({ url: '/api/browser/cards', headers: s.headers });
+    assert.equal((await scan()).json().changed, false);
+    s.store.run("UPDATE conversations SET status='completed' WHERE id=?", s.conversation.id);
     s.setFailure(false);
-    assert.equal(s.store.cursor('alice'), cursor);
-    assert.equal((await s.app.inject({ url: '/api/browser/cards', headers: s.headers })).json().changed, true);
+    s.calls.length = 0;
+    assert.equal((await scan()).json().changed, false);
+    assert.equal(s.calls.length, 0);
+    s.store.run("UPDATE conversations SET status='running' WHERE id=?", s.conversation.id);
+    assert.equal((await scan()).json().changed, true);
   } finally { await s.close(); }
 });
 
@@ -160,7 +163,7 @@ test('休眠浏览器仍通过可恢复的标签路由被发现，网页登录�
   } finally { await s.close(); }
 });
 
-test('普通历史会话不探测或唤醒浏览器；闭页后保存的实际浏览器工具记录仍可发现且支持原位更新', async () => {
+test('普通历史会话不探测或唤醒浏览器；恢复运行后发现已保存的浏览器工具记录', async () => {
   const s = await setup();
   try {
     const c = s.store.createConversation('alice', '普通聊天', null, 'worker');
@@ -170,7 +173,7 @@ test('普通历史会话不探测或唤醒浏览器；闭页后保存的实际�
     await scan(); await scan();
     assert.equal(s.calls.some(call => call.path.includes('ba-ordinary')), false);
     s.store.debug('alice', c.id, 'assistant', { tools: [{ name: 'builtin:Bash', arguments: { command: 'chrome new https://example.com' } }] }, 'same-tool');
-    s.store.run("UPDATE conversations SET status='completed' WHERE id=?", c.id);
+    s.store.run("UPDATE conversations SET status='running' WHERE id=?", c.id);
     assert.equal((await scan()).json().changed, true);
     assert.equal(s.store.messages('alice').some(message => message.browser?.conversationId === c.id), true);
   } finally { await s.close(); }
@@ -231,6 +234,7 @@ test('浏览器休眠时保留旧图且不标记刷新成功，恢复后可更�
   try {
     await s.app.inject({ url: '/api/browser/cards', headers: s.headers });
     const first = await s.app.inject({ url: `/api/browser/${s.conversation.id}/preview`, headers: s.headers });
+    assert.equal(first.statusCode, 200);
     s.store.run('UPDATE browser_cards SET preview_status=NULL WHERE conversation_id=?', s.conversation.id);
     s.failFrame(true);
     const stale = await s.app.inject({ url: `/api/browser/${s.conversation.id}/preview`, headers: s.headers });

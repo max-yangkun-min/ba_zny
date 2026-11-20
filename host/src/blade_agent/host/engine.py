@@ -7,46 +7,33 @@ import contextlib
 import logging
 import threading
 import time
-import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
-from blade_agent.host.db import get_host_id
 from .container_paths import container_workspace_path
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.execution import (
     EnvResolver,
     ExecutionRuntime,
 )
-from blade_agent.core.protocols.history import CheckpointGranularity
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 from blade_agent.core.protocols.tool_host import ToolApproval
 from blade_agent.core.runtime.types import LLMRequestConfig
-from blade_agent.core.tracing import (
-    TRACE_CHAT_RUN_ID_HEADER,
-    TRACE_SESSION_ID_HEADER,
-    TRACE_SOURCE_HEADER,
-    TracingLLMClient,
-)
+from blade_agent.core.tracing import TracingLLMClient
 
 from ._chat_service import ChatService as _ChatService
 from ._async_io import run_sync_cancellation_safe
 from ._engine_background import EngineBackgroundMixin
 from ._engine_computer import EngineComputerMixin
 from ._engine_helpers import (
-    _latest_root_exchange_ids,
-    _title_generation_locked,
     EngineHelperMixin,
     extract_message_text,
-    generate_conversation_followup,
     generate_review_summary_text,
-    generate_session_title_from_message,
     prepare_builtin_skill_mount,
 )
 from .network_env import NetworkEnvMonitor
 from .worker_roles import prepare_once, sources_fingerprint
-from ._engine_memory import EngineMemoryMixin
 from ._engine_model_config import EngineModelConfigMixin
 from ._engine_replay import EngineReplayMixin
 from ._engine_runtime import EngineRuntimeMixin
@@ -104,14 +91,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_EARLY_TITLE_JOIN_TIMEOUT_SECONDS = 15.0
-
 
 class Engine(
     EngineComputerMixin,
     ForkResumeMixin,
     EngineSkillMixin,
-    EngineMemoryMixin,
     EngineModelConfigMixin,
     EngineReplayMixin,
     EngineSessionCreateMixin,
@@ -273,7 +257,6 @@ class Engine(
             mutate_state=lambda sid, operation: self._session_manager.index.run_plugin_mutation(sid, operation),
             card=self._mcp_app_resources.card,
         )
-        self._plan_trackers: dict[str, Any] = {}
         self._active_registry_tokens: dict[str, str] = {}
         self._runner = runner
         self._tool_registry = tool_registry or ToolRegistry()
@@ -352,11 +335,6 @@ class Engine(
                 session_skill_mutation=self.with_session_skills_async,
             )
         mark_stage("skill_use_service")
-        self._pending_session_titles: dict[str, dict[str, Any]] = {}
-        self._pending_early_titles: dict[str, asyncio.Event] = {}
-        self._pending_memory_extractions: dict[str, dict[str, Any]] = {}
-        self._memory_review_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
-        self._memory_review_sleep = asyncio.sleep
         self._session_event_handlers: dict[str, EventHandler] = {}
         self._background_wakeup_tasks: dict[str, asyncio.Task[None]] = {}
         self._network_monitor = NetworkEnvMonitor()
@@ -468,7 +446,6 @@ class Engine(
             connected_computers_resolver=getattr(self, "_connected_computers_resolver", None),
             connected_phones_resolver=getattr(self, "_connected_phones_resolver", None),
             mcp_app_context_resolver=self.render_session_mcp_app_context,
-            environment_context_resolver=getattr(self, "_environment_context_resolver", None),
             env_resolver=self._env_resolver,
             browser_capability_resolver=getattr(self._execution_runtime, "browser_capability_for_session", None),
             sandbox_agents_md_resolver=getattr(
@@ -631,15 +608,6 @@ class Engine(
     def set_event_handler(self, event_handler: EventHandler | None) -> None:
         self._event_handler = event_handler
 
-    def _get_plan_tracker(self, session_id: str) -> Any | None:
-        return self._plan_trackers.get(session_id)
-
-    def set_plan_tracker(self, session_id: str, tracker: Any | None) -> None:
-        if tracker is None:
-            self._plan_trackers.pop(session_id, None)
-            return
-        self._plan_trackers[session_id] = tracker
-
     async def run_manual_compaction(
         self,
         session_id: str,
@@ -670,18 +638,6 @@ class Engine(
             if exc.status_code == 409:
                 raise ManualCompactionConflictError(str(exc)) from exc
             raise
-
-    def answer_agent_question(
-        self, session_id: str, agent_id: str, answer: str
-    ) -> None:
-        self._get_existing_modern_session(session_id)
-        self._session_manager.history_store(session_id).append(
-            {
-                "kind": "ask_user_answer",
-                "loop_name": "root",
-                "data": {"agent_id": agent_id, "answer": answer},
-            }
-        )
 
     def get_tasks(
         self,
@@ -738,96 +694,6 @@ class Engine(
             "from": current_mode,
             "to": resolved_target,
         }
-
-    def enter_planning_mode(
-        self,
-        session_id: str,
-        *,
-        event_handler: EventHandler | None = None,
-    ) -> None:
-        current_mode = ModeId(str(self.get_mode(session_id)))
-        if current_mode == ModeId.PLANNING:
-            return
-        self._remember_session_event_handler(session_id, event_handler)
-        history = self._session_manager.history_store(session_id)
-        entry_id = history.append(
-            {
-                "kind": "mode_change",
-                "loop_name": "root",
-                "data": {
-                    "from": current_mode,
-                    "to": ModeId.PLANNING,
-                },
-            }
-        )
-        emit(
-            event_handler or self._event_handler,
-            "mode:change",
-            session_id,
-            loop_name="root",
-            entry_id=entry_id,
-            **{"from": current_mode, "to": ModeId.PLANNING},
-        )
-        emit(
-            event_handler or self._event_handler,
-            "planning:enter",
-            session_id,
-            loop_name="root",
-        )
-
-    async def exit_planning_mode(
-        self,
-        session_id: str,
-        *,
-        event_handler: EventHandler | None = None,
-    ) -> dict[str, Any]:
-        result = await self.switch_mode(
-            session_id,
-            ModeId.EXECUTING,
-            event_handler=event_handler,
-        )
-        if result.get("changed"):
-            emit(
-                event_handler or self._event_handler,
-                "planning:exit",
-                session_id,
-                loop_name="root",
-            )
-        return result
-
-    def list_checkpoints(
-        self,
-        session_id: str,
-        *,
-        branch_tip: str | None = None,
-        granularity: CheckpointGranularity = CheckpointGranularity.USER_MESSAGE,
-    ) -> dict[str, Any]:
-        store = self._session_manager.history_store(session_id)
-        checkpoints = store.list_checkpoints(
-            granularity=granularity,
-            branch_tip=branch_tip,
-        )
-        nodes = [
-            {
-                "id": checkpoint.get("id"),
-                "parent_id": checkpoint.get("parent_id"),
-                "content_preview": checkpoint.get("preview", ""),
-                "content": checkpoint.get("content", checkpoint.get("preview", "")),
-                "timestamp": checkpoint.get("timestamp"),
-            }
-            for checkpoint in checkpoints
-        ]
-        leaf_id_getter = getattr(store, "checkpoint_branch_tip", None)
-        leaf_id = (
-            leaf_id_getter(granularity=granularity, branch_tip=branch_tip)
-            if callable(leaf_id_getter)
-            else store.active_branch
-        )
-        return {"nodes": nodes, "leaf_id": leaf_id}
-
-    def list_history(self, session_id: str) -> dict[str, Any]:
-        store = self._session_manager.history_store(session_id)
-        return store.list_history()
 
     async def rewind(
         self,
@@ -893,89 +759,19 @@ class Engine(
             result = {"id": checkpoint_id, "leaf_id": checkpoint_id}
         elif mode != "code":
             result["content"] = content
-        if not linear:
-            self.reset_environment_context(session_id)
         return {"result": result, "linear": linear, "target_id": target or "",
                 "cleanup": {"prune_keys": removed, "resnapshot": not restored, "tip": target} if linear else None,
                 "record": {"kind": "rewind_marker", "target_id": target} if mode != "code" and not linear else {}}
 
     async def _finalize_checkpoint_owned(self, session_id: str, cleanup: dict[str, Any]) -> None:
-        try:
-            if cleanup.get("resnapshot"):
-                await self._resnapshot_current_tip(session_id, cleanup.get("tip"), strict=True)
+        if cleanup.get("resnapshot"):
+            await self._resnapshot_current_tip(session_id, cleanup.get("tip"), strict=True)
 
-            def prune() -> None:
-                if self._file_checkpoints_active(session_id):
-                    self._file_snapshot_store(session_id).prune_keys(cleanup.get("prune_keys") or [])
+        def prune() -> None:
+            if self._file_checkpoints_active(session_id):
+                self._file_snapshot_store(session_id).prune_keys(cleanup.get("prune_keys") or [])
 
-            await run_sync_cancellation_safe(prune)
-        finally:
-            self.reset_environment_context(session_id)
-
-    def take_pending_session_title(self, session_id: str) -> dict[str, Any] | None:
-        return self._pending_session_titles.pop(session_id, None)
-
-    async def generate_early_session_title(
-        self,
-        session_id: str,
-        message: Any,
-        *,
-        trace_context: dict[str, str] | None = None,
-        source: str = "ui",
-    ) -> str | None:
-        """消息一发出就异步生成标题，不等这一轮任务跑完（见 #1747 后续反馈）。
-
-        整轮结束后的 finalize_pending_session_title 仍会照常判断 needs_title，
-        但那时 session.intent 已经非空，天然不会再重复生成。
-        """
-        session = self.get_session(session_id)
-        if session is None or (session.intent or "").strip():
-            return None
-        user_text = extract_message_text(message)
-        if not user_text:
-            return None
-        if session_id in self._pending_early_titles:
-            return None
-        pending_event = asyncio.Event()
-        self._pending_early_titles[session_id] = pending_event
-        try:
-            history_store = await asyncio.to_thread(
-                self._session_manager.history_store, session_id
-            )
-            if _title_generation_locked(history_store.all_entries()):
-                return None
-            llm_config = LLMRequestConfig(
-                model=(await asyncio.to_thread(self._session_manager.get_session_config, session_id)).model
-            )
-            if trace_context is None:
-                trace_context = {
-                    TRACE_SESSION_ID_HEADER: session_id,
-                    TRACE_CHAT_RUN_ID_HEADER: f"early-title-{uuid.uuid4().hex[:12]}",
-                    TRACE_SOURCE_HEADER: source,
-                }
-            title = await generate_session_title_from_message(
-                await asyncio.to_thread(self._get_session_llm, session_id, llm_config.model),
-                user_text,
-                llm_config=llm_config,
-                trace_context=trace_context,
-            )
-        finally:
-            self._pending_early_titles.pop(session_id, None)
-            pending_event.set()
-        if not title:
-            return None
-        if self.get_session(session_id) is None:
-            return None
-        if not self._session_manager.index.set_intent_if_empty(session_id, title):
-            return None
-        history_store.append_annotation(
-            {
-                "kind": "post_chat_followup",
-                "loop_name": "root",
-                "data": {"auto_title_generated": True},
-            }
-        )
-        return title
+        await run_sync_cancellation_safe(prune)
 
     async def generate_market_review_summary(
         self,
@@ -984,9 +780,7 @@ class Engine(
     ) -> str | None:
         """给 ``PublishService`` 用:应用发了真正的新版本时,用这个会话自己的
         LLM 把当前评价列表总结成一段话,回写 blade-os 的 ``ai_review_summary``。
-        跟 ``generate_early_session_title`` 同一个模式(``_get_session_llm``
-        拿绑定当前会话用户 PAT 的 client),但不需要那边"会话必须还存在 /
-        intent 判重"那套早期标题专用的状态机——这是一次性的后台总结任务,
+        使用当前会话用户的 PAT。这是一次性的后台总结任务，
         不影响会话本身,失败静默返回 None(锦上添花,不阻断部署)。
         """
         if self.get_session(session_id) is None:
@@ -999,177 +793,3 @@ class Engine(
             reviews,
             llm_config=llm_config,
         )
-
-    async def finalize_pending_session_title(
-        self,
-        session_id: str,
-        pending: dict[str, Any] | None,
-    ) -> str | None:
-        if not pending:
-            return None
-
-        session = self.get_session(session_id)
-        if session is None:
-            return None
-        llm_config = pending.get("llm_config")
-        if not isinstance(llm_config, LLMRequestConfig):
-            llm_config = LLMRequestConfig(
-                model=(await asyncio.to_thread(self._session_manager.get_session_config, session_id)).model
-            )
-        conversation = list(pending.get("conversation") or [])
-        plan_statuses = pending.get("plan_statuses")
-        if isinstance(plan_statuses, list) and plan_statuses:
-            status_counts = {
-                status: sum(1 for value in plan_statuses if value == status)
-                for status in ("pending", "running", "done", "failed")
-            }
-            conversation.append(
-                {
-                    "role": "user",
-                    "content": (
-                        "<plan-status>当前计划步骤状态仅用于结果资格判断："
-                        + ", ".join(
-                            f"{status}={count}"
-                            for status, count in status_counts.items()
-                            if count
-                        )
-                        + "</plan-status>"
-                    ),
-                }
-            )
-        pending_early_title = self._pending_early_titles.get(session_id)
-        if pending_early_title is not None:
-            try:
-                await asyncio.wait_for(
-                    pending_early_title.wait(),
-                    timeout=_EARLY_TITLE_JOIN_TIMEOUT_SECONDS,
-                )
-            except TimeoutError:
-                pass
-            session = self.get_session(session_id)
-            if session is None:
-                return None
-        needs_title = (
-            bool(pending.get("needs_title")) and not (session.intent or "").strip()
-        )
-        project_titles = self._project_title_callbacks
-        needs_project_title = False
-        if session.solution_id == "app-dev" and project_titles is not None:
-            try:
-                needs_project_title = await asyncio.to_thread(
-                    project_titles.needs_title, session_id
-                )
-            except Exception:
-                logger.exception("project title lookup failed for session %s", session_id)
-        followup_kwargs: dict[str, Any] = {
-            "needs_title": needs_title,
-            "llm_config": llm_config,
-            "trace_context": pending.get("trace_context"),
-        }
-        if needs_project_title:
-            followup_kwargs["needs_project_title"] = True
-        result = await generate_conversation_followup(
-            await asyncio.to_thread(self._get_session_llm, session_id, llm_config.model),
-            conversation,
-            **followup_kwargs,
-        )
-        if self.get_session(session_id) is None:
-            return None
-        generated_title = result.get("title")
-        generated_project_title = result.get("project_title")
-        title_updated: str | None = None
-        history_store = await asyncio.to_thread(self._session_manager.history_store, session_id)
-        if (
-            needs_title
-            and isinstance(generated_title, str)
-            and generated_title
-            and not _title_generation_locked(history_store.all_entries())
-            and self._session_manager.index.set_intent_if_empty(
-                session_id, generated_title
-            )
-        ):
-            title_updated = generated_title
-        if (
-            needs_project_title
-            and project_titles is not None
-            and isinstance(generated_project_title, str)
-            and generated_project_title
-        ):
-            try:
-                renamed = await asyncio.to_thread(
-                    project_titles.update_if_empty, session_id, generated_project_title
-                )
-                if renamed is not None:
-                    result["project_id"], result["project_name"] = renamed
-            except Exception:
-                logger.exception(
-                    "project title update failed for session %s", session_id
-                )
-
-        raw_suggestions = result.get("suggestions")
-        suggestions = list(raw_suggestions) if isinstance(raw_suggestions, list) else []
-        recaption = str(result.get("recaption") or "")
-        raw_artifacts = result.get("final_artifacts")
-        final_artifacts = list(raw_artifacts) if isinstance(raw_artifacts, list) else []
-        feedback_eligible = result.get("feedback_eligible") is True
-        valid_followup = bool(
-            suggestions or recaption or final_artifacts or feedback_eligible
-        )
-        entries = history_store.entries()
-        latest_user_id, latest_assistant_id = _latest_root_exchange_ids(entries)
-        user_entry_id = str(pending.get("user_entry_id") or "")
-        assistant_entry_id = str(pending.get("assistant_entry_id") or "")
-        followup_is_current = (
-            valid_followup
-            and latest_user_id == user_entry_id
-            and latest_assistant_id == assistant_entry_id
-        )
-        if valid_followup and not followup_is_current:
-            logger.debug(
-                "dropping stale post-chat follow-up (session_id=%s, assistant_entry_id=%s)",
-                session_id,
-                assistant_entry_id,
-            )
-        event_data: dict[str, Any] = {}
-        if followup_is_current:
-            event_data.update(
-                assistant_entry_id=assistant_entry_id,
-                recaption=recaption,
-                suggestions=suggestions,
-                feedback_eligible=feedback_eligible,
-                feedback_scope="latest_result",
-            )
-            if final_artifacts:
-                event_data["final_artifacts"] = final_artifacts
-        if title_updated:
-            event_data["auto_title_generated"] = True
-        if result.get("project_id") is not None:
-            event_data["project_id"] = result["project_id"]
-            event_data["project_name"] = result.get("project_name", "")
-        if not event_data:
-            return title_updated
-
-        history_store.append_annotation(
-            {
-                "kind": "post_chat_followup",
-                "loop_name": "root",
-                "data": {
-                    **event_data,
-                    "console_cwd": str(pending.get("console_cwd") or ""),
-                    "node_id": get_host_id(),
-                },
-            }
-        )
-        if followup_is_current:
-            self._session_manager.index.set_result_feedback_eligibility(
-                session_id,
-                assistant_entry_id if feedback_eligible else None,
-            )
-            emit(
-                pending.get("event_handler")
-                or self._event_handler_for_session(session_id),
-                "session:post_chat_followup",
-                session_id,
-                **event_data,
-            )
-        return title_updated

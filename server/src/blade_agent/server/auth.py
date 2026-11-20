@@ -681,7 +681,7 @@ class UserDB:
                     )
                     .values(value=value, updated_at=sa.func.now())
                 )
-            changed = db.rowcount(s.execute(stmt)) == 1
+            changed = s.execute(stmt.returning(UserPreference.key)).fetchone() is not None
             s.commit()
             return changed
 

@@ -771,16 +771,6 @@ func Run(args []string) error {
 	if err != nil {
 		return err
 	}
-	authClient, err := auth.NewClient(authBaseURL, nil, 0)
-	if err != nil {
-		return fmt.Errorf("configure auth delegation: %w", err)
-	}
-	sessionHandler := NewSessionHandler(database, authClient, configuration.Workspace)
-	var sessionListHandler http.Handler = sessionHandler
-	if strings.TrimSpace(os.Getenv("BLADE_EXAMPLE_SESSION_PATHS")) != "" {
-		sessionHandler.SetExampleImporter(newExampleImporter(database, configuration.Workspace, authBaseURL, strings.HasPrefix(configuration.DatabaseURL, "postgres")))
-	}
-
 	driver := sessions.SQLite
 	if strings.HasPrefix(configuration.DatabaseURL, "postgres") {
 		driver = sessions.PostgreSQL
@@ -789,36 +779,33 @@ func Run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("runner service key: %w", err)
 	}
-	var oauthEndpoint string
-	var oauthConfig bladeauth.Config
-	var consoleAuth consoleIdentity
-	var socketAuth socketiogateway.Authenticate
-	var socketBusinessLicense func(context.Context, socketiogateway.Identity) error
-	if useLocalAuthChain {
-		chain, oauth, closeChain, chainErr := buildLocalAuthChain(ctx, configuration.RepoRoot, database, driver,
-			db.Options{Workspace: configuration.Workspace, DatabaseURL: configuration.DatabaseURL})
-		if chainErr != nil {
-			return chainErr
-		}
-		defer closeChain()
-		if chain.users.DB != database {
-			go diag.WatchDBPool(ctx, chain.users.DB, "identity")
-			go metrics.WatchDBPool(ctx, chain.users.DB, "identity")
-		}
-		authClient.UseIdentityResolver(chain)
-		socketBusinessLicense = func(ctx context.Context, identity socketiogateway.Identity) error {
-			token := identity.Token
-			if sessioncap.SessionID(identity.UserID) != "" {
-				token = ""
-			}
-			return chain.licenseError(ctx, token)
-		}
-
-		consoleAuth = chain.consoleIdentity
-		socketAuth = chain.socketIdentity
-		oauthEndpoint = oauth.OAuth.InternalEndpoint
-		oauthConfig = oauth
+	chain, oauthConfig, closeChain, err := buildLocalAuthChain(ctx, configuration.RepoRoot, database, driver,
+		db.Options{Workspace: configuration.Workspace, DatabaseURL: configuration.DatabaseURL})
+	if err != nil {
+		return err
 	}
+	defer closeChain()
+	if chain.users.DB != database {
+		go diag.WatchDBPool(ctx, chain.users.DB, "identity")
+		go metrics.WatchDBPool(ctx, chain.users.DB, "identity")
+	}
+	authClient := auth.NewClient(chain)
+	socketBusinessLicense := func(ctx context.Context, identity socketiogateway.Identity) error {
+		token := identity.Token
+		if sessioncap.SessionID(identity.UserID) != "" {
+			token = ""
+		}
+		return chain.licenseError(ctx, token)
+	}
+	consoleAuth := chain.consoleIdentity
+	socketAuth := chain.socketIdentity
+	oauthEndpoint := oauthConfig.OAuth.InternalEndpoint
+	sessionHandler := NewSessionHandler(database, authClient, configuration.Workspace)
+	var sessionListHandler http.Handler = sessionHandler
+	if strings.TrimSpace(os.Getenv("BLADE_EXAMPLE_SESSION_PATHS")) != "" {
+		sessionHandler.SetExampleImporter(newExampleImporter(database, configuration.Workspace, authBaseURL, strings.HasPrefix(configuration.DatabaseURL, "postgres")))
+	}
+
 	nodeID := sandboxports.ResolveHostID()
 	sandboxTelemetry, telemetryErr := sandboxmetrics.NewBSS()
 	var consoleSampler sessionconsole.Sampler
@@ -977,7 +964,7 @@ func Run(args []string) error {
 	defer catalogService.Close()
 	runtimeConfigHandler := NewRuntimeConfigHandler(userSettingsStore, catalogService, authClient)
 	var publicConfigAssets publicConfigAssetClient
-	if useLocalAuthChain && !oauthConfig.OAuth.Mock {
+	if !oauthConfig.OAuth.Mock {
 		publicConfigAssets = bladeauth.NewAssetClient(oauthConfig.OAuth, nil)
 	}
 	publicConfigHandler := NewPublicConfigHandler(publicConfigAssets)

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -14,9 +13,9 @@ from blade_agent.host.paths import (
     to_display_cwd,
 )
 
+from ._file_read_guidance import _LARGE_TEXT_THRESHOLD
+
 _PLANNING_WRITE_ALLOWLIST = frozenset({"PLAN.yaml"})
-_MERMAID_FLOWCHART_PATTERN = re.compile(r"^flowchart\s+(?:TB|TD|BT|LR|RL)\b")
-_MERMAID_NODE_LABEL_WITH_ASCII_QUOTE = re.compile(r"[\[\(\{][^\]\)\}\n]*\"[^\]\)\}\n]*[\]\)\}]")
 
 
 def count_plan_steps(items: list[Any]) -> int:
@@ -126,15 +125,6 @@ def normalize_plan_yaml(content: str) -> tuple[str | None, str | None]:
     return normalized, None
 
 
-def extract_markdown_section(content: str, title: str) -> str | None:
-    normalized = content.replace("\r\n", "\n")
-    pattern = re.compile(rf"(?ms)^## {re.escape(title)}\s*$\n(.*?)(?=^## |\Z)")
-    match = pattern.search(normalized)
-    if match is None:
-        return None
-    return match.group(1)
-
-
 def is_skill_md_path(path: Path) -> bool:
     return path.parts[-2:] == ("skill_data", "SKILL.md")
 
@@ -170,13 +160,9 @@ def validate_skill_flow(path: Path, content: str) -> tuple[str | None, str | Non
     return f"流程校验通过: {path.name} 是{role},共 {count(flow.steps)} 步。", None
 
 
-def validate_skill_md(
-    content: str,
-    *,
-    workflow_titles: tuple[str, ...] = ("执行流程",),
-) -> tuple[str | None, str | None]:
+def validate_skill_md(content: str) -> tuple[str | None, str | None]:
     normalized = content.replace("\r\n", "\n")
-    lines = normalized.splitlines()
+    lines = normalized.split("\n")
     if not lines or lines[0].strip() != "---":
         return None, "SKILL.md 缺少 YAML frontmatter。"
 
@@ -203,56 +189,8 @@ def validate_skill_md(
     if not isinstance(description, str) or not description.strip():
         return None, "SKILL.md frontmatter 中的 description 必须是非空字符串。"
 
-    when_to_use = extract_markdown_section(normalized, "何时使用")
-    if when_to_use is None:
-        return None, "SKILL.md 缺少必选章节：## 何时使用。"
-
-    workflow_title = next(
-        (
-            title
-            for title in workflow_titles
-            if extract_markdown_section(normalized, title) is not None
-        ),
-        None,
-    )
-    execution_flow = (
-        extract_markdown_section(normalized, workflow_title)
-        if workflow_title is not None
-        else None
-    )
-    if execution_flow is None:
-        expected = " / ".join(f"## {title}" for title in workflow_titles)
-        return None, f"SKILL.md 缺少必选章节：{expected}。"
-
-    mermaid_matches = re.findall(
-        r"```mermaid\s*\n(.*?)```",
-        execution_flow,
-        flags=re.DOTALL,
-    )
-    if not mermaid_matches:
-        return None, f"SKILL.md 的 ## {workflow_title} 章节必须包含 Mermaid 代码块。"
-
-    for block in mermaid_matches:
-        first_line = next((line.strip() for line in block.splitlines() if line.strip()), "")
-        if not _MERMAID_FLOWCHART_PATTERN.match(first_line):
-            continue
-        mermaid_error = validate_mermaid_flowchart_block(block)
-        if mermaid_error is not None:
-            return None, mermaid_error
-        summary = (
-            f"解析结果: 技能名称 {name.strip()}\n"
-            f"- 已识别必选章节：何时使用、{workflow_title}\n"
-            f"- 已检测 Mermaid {first_line}"
-        )
-        return summary, None
-
-    return None, "SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。"
-
-
-def validate_mermaid_flowchart_block(block: str) -> str | None:
-    if _MERMAID_NODE_LABEL_WITH_ASCII_QUOTE.search(block):
-        return (
-            "SKILL.md 的 Mermaid 节点文本不能直接包含英文双引号。"
-            "请改用中文引号（如 B[回复“喵”]），或去掉引号。"
-        )
-    return None
+    text = normalized.removesuffix("\n")
+    numbered_chars = len(text) + 7 * (text.count("\n") + 1)
+    if numbered_chars + len("\n\n[checksum: ]") + 32 > _LARGE_TEXT_THRESHOLD:
+        return None, "SKILL.md 含行号与校验值后超过 Read 的 20000 字符上限，请把细节移到单独的参考文件。"
+    return f"解析结果: 技能名称 {name.strip()}", None

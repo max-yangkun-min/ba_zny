@@ -41,7 +41,7 @@ func pgFixture(t *testing.T) Consumer {
 	config.RuntimeParams["search_path"] = schema
 	db := stdlib.OpenDB(*config)
 	t.Cleanup(func() { db.Close() })
-	for _, q := range []string{`CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT NOT NULL,updated_at TEXT NOT NULL)`, `INSERT INTO sessions VALUES('s1','completed','')`, `CREATE TABLE session_search_documents(session_id TEXT PRIMARY KEY,history_signature TEXT NOT NULL)`} {
+	for _, q := range []string{`CREATE TABLE sessions(id TEXT PRIMARY KEY,user_id TEXT,status TEXT NOT NULL,updated_at TEXT NOT NULL)`, `INSERT INTO sessions VALUES('s1','alice','completed','')`, `CREATE TABLE session_search_documents(session_id TEXT PRIMARY KEY,history_signature TEXT NOT NULL)`} {
 		if _, err = db.Exec(q); err != nil {
 			t.Fatal(err)
 		}

@@ -118,7 +118,6 @@ export { useBackgroundTasks } from "./hooks/use-background-tasks"
 export { useGisState, useRuntimeConfig } from "./hooks/use-gis"
 export { useCheckSkillFile } from "./hooks/use-check-skill-file"
 export { useCheckSolutionFile } from "./hooks/use-check-solution-file"
-export { useGlobalSkillStats } from "./hooks/use-global-skill-stats"
 export {
   useSessionReplay,
   startReplaySessionOnce,
@@ -180,11 +179,6 @@ export {
   useToolProviders,
 } from "./hooks/use-registry"
 export { cn, copyToClipboard } from "@/lib/utils"
-export {
-  buildStepRanges,
-  deriveDeprecateEntryIds,
-  type StepMessageRange,
-} from "./lib/step-ranges"
 export {
   buildWhatIfPrompt,
   parseWhatIfPrompt,

@@ -85,6 +85,71 @@ func (r *Reader) ProjectWorkspace(ctx context.Context, sessionID string) (string
 	return r.ProjectRootWorkspace(ctx, sessionID)
 }
 
+// ProjectWorkspaces resolves the same precedence as ProjectWorkspace for a page.
+func (r *Reader) ProjectWorkspaces(ctx context.Context, ids []string) (map[string]string, error) {
+	paths := make(map[string]string, len(ids))
+	if len(ids) == 0 {
+		return paths, nil
+	}
+	args := make([]any, len(ids))
+	binds := make([]string, len(ids))
+	for i, id := range ids {
+		args[i], binds[i] = id, r.bind(i+1)
+	}
+	in := "(" + strings.Join(binds, ",") + ")"
+	// Keep each source independent so a deployment without an optional
+	// table or column can still use the other workspace sources.
+	queries := []string{
+		`SELECT s.id, (SELECT execution_json FROM agent_board_task_run WHERE session_id=s.id ORDER BY id DESC LIMIT 1)
+		  FROM sessions s WHERE s.id IN ` + in,
+		`SELECT s.id, (SELECT execution_json FROM agent_board_task WHERE session_id=s.id ORDER BY id DESC LIMIT 1)
+		  FROM sessions s WHERE s.id IN ` + in,
+		`SELECT bs.session_id, (SELECT r.execution_json FROM agent_board_task_run r JOIN agent_board_task t ON t.id=r.task_id
+		  WHERE r.task_id=bs.board_task_id ORDER BY CASE WHEN t.active_run_id=r.id THEN 0 ELSE 1 END, r.generation DESC, r.id DESC LIMIT 1)
+		  FROM agent_board_session bs WHERE bs.session_id IN ` + in,
+		`SELECT bs.session_id, p.workspace_path FROM agent_board_session bs JOIN agent_board_project p ON p.id=bs.project_id
+		  WHERE bs.session_id IN ` + in,
+	}
+	for i, query := range queries {
+		rows, err := r.db.QueryContext(ctx, query, args...)
+		if i == 2 && isMissingColumn(err) {
+			rows, err = r.db.QueryContext(ctx, `SELECT bs.session_id, (SELECT execution_json FROM agent_board_task_run
+			  WHERE task_id=bs.board_task_id ORDER BY generation DESC, id DESC LIMIT 1)
+			  FROM agent_board_session bs WHERE bs.session_id IN `+in, args...)
+		}
+		if isMissingRelation(err) || isMissingColumn(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			var value sql.NullString
+			if err := rows.Scan(&id, &value); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if paths[id] != "" || !value.Valid {
+				continue
+			}
+			path := value.String
+			if i < len(queries)-1 {
+				path = executionWorkspace(path)
+			}
+			if strings.TrimSpace(path) != "" {
+				paths[id] = path
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return paths, nil
+}
+
 func (r *Reader) taskExecutionWorkspace(ctx context.Context, sessionID string) (string, error) {
 	var sessionRunExecution sql.NullString
 	err := r.db.QueryRowContext(ctx,

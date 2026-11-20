@@ -21,7 +21,6 @@ from blade_agent.core.protocols.execution import (
     FileSystem,
     SkillRunner,
 )
-from blade_agent.core.runtime.types import ToolResult
 from .paths import register_user_home_path
 
 from ._engine_helpers import _find_session_skill
@@ -34,7 +33,6 @@ from .tool_host import (
     BashToolProvider,
     BuiltinToolProvider,
     FileToolProvider,
-    ForkRequest,
     ForkToolProvider,
     SearchToolProvider,
     SkillReadToolProvider,
@@ -649,13 +647,7 @@ class EngineRuntimeMixin:
             self._tool_registry.register(
                 SkillReadToolProvider(lambda: self._skill_use_service)
             )
-        self._tool_registry.register(
-            ForkToolProvider(
-                self._spawn_fork_agent,
-                tool_registry=self._tool_registry,
-                get_plan_tracker=self._get_plan_tracker,
-            )
-        )
+        self._tool_registry.register(ForkToolProvider())
         self._tool_registry.register(WorkflowToolProvider())
 
     def apply_web_access_config(self, config: WebAccessConfig) -> None:
@@ -819,9 +811,6 @@ class EngineRuntimeMixin:
             )
 
         return await asyncio.to_thread(_paths)
-
-    async def _spawn_fork_agent(self, request: ForkRequest) -> ToolResult:
-        raise RuntimeError("Child agent execution belongs to the runner")
 
     def _event_handler_for_session(self, session_id: str) -> EventHandler | None:
         return self._session_event_handlers.get(session_id, self._event_handler)

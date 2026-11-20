@@ -49,8 +49,6 @@ func newLocalAuthChain(
 	return &localAuthChain{verifier: verifier, users: store, license: licenses, cookieName: cookieName}
 }
 
-const useLocalAuthChain = true
-
 const casdoorProvider = "casdoor"
 
 // ResolveUserID returns the BA user id for the request, or an *auth.UpstreamError

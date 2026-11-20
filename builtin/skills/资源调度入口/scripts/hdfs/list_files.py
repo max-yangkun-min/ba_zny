@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """列举 HDFS 目录中的文件。"""
-import argparse, json
+import argparse
+import json
 from hdfs import InsecureClient
 
 

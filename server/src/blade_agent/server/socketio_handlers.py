@@ -431,7 +431,7 @@ def register_handlers(sio: BusinessSocket) -> None:
     from blade_agent.server.socketio_chat_handlers import (
         register_chat_send_handler,
     )
-    from blade_agent.server.socketio_queue_handlers import register_queue_handlers
+    from blade_agent.server.socketio_queue_handlers import bind_queue_service
 
     workspace_watchers = WorkspaceWatcherRegistry(
         sio,
@@ -712,7 +712,7 @@ def register_handlers(sio: BusinessSocket) -> None:
     register_chat_room_socket_handlers(sio, validate_socket_payload)
     chat_send = register_chat_send_handler(sio)
     get_session_message_queue().set_run_starter(chat_send)
-    register_queue_handlers(sio, validate_socket_payload=validate_socket_payload)
+    bind_queue_service(sio)
 
     @sio.on("gis.event.analysis.request")  # type: ignore[misc]
     async def gis_event_analysis_request(

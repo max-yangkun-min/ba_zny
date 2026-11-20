@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """查看 HDFS 文件或目录的状态信息。"""
-import argparse, json
+import argparse
+import json
 from datetime import datetime
 from hdfs import InsecureClient
 

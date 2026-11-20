@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -116,27 +117,23 @@ func ReadEnableThinking(workspace, sessionID string) any {
 		return nil
 	}
 	defer file.Close()
-	decoder := json.NewDecoder(io.LimitReader(file, 2*1024*1024))
-	for {
-		var entry struct {
-			Kind           string `json:"kind"`
-			EnableThinking *bool  `json:"enable_thinking"`
-		}
-		if err := decoder.Decode(&entry); err != nil {
-			return nil
-		}
-		if entry.Kind == "session_header" {
-			if entry.EnableThinking == nil {
-				return nil
-			}
-			return *entry.EnableThinking
-		}
+	const maxHeaderBytes = 8 * 1024
+	line, err := bufio.NewReaderSize(io.LimitReader(file, maxHeaderBytes), maxHeaderBytes).ReadSlice('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil
 	}
+	var entry struct {
+		Kind           string `json:"kind"`
+		EnableThinking *bool  `json:"enable_thinking"`
+	}
+	if json.Unmarshal(line, &entry) != nil || entry.Kind != "session_header" || entry.EnableThinking == nil {
+		return nil
+	}
+	return *entry.EnableThinking
 }
 
 // GetConfigurationSnapshot pairs a fresh SQL row with file-backed configuration.
-// List/search candidate rows may predate a commit, so projections refresh under
-// the same read boundary as detail. Callers release after building the payload.
+// The detail handler releases the lock after building the payload.
 func (r *Reader) GetConfigurationSnapshot(ctx context.Context, workspace, id string) (*Session, func(), error) {
 	unlock, err := LockSessionDetails(workspace, id)
 	if err != nil {

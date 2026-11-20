@@ -116,36 +116,6 @@ func TestRootFitHandsBackBeforeAnySummary(t *testing.T) {
 	}
 }
 
-// Switch while rendering the second step, after its pre-request auto check.
-// This forces the root Fit handback instead of relying on watcher timing.
-type switchAtRenderServer struct {
-	liveSourceFixture
-	renders int
-	live    *liveModel
-}
-
-func (s *switchAtRenderServer) RenderSystemSections(ctx context.Context, l serverapi.Lookup, spec serverapi.RunSpec) (string, error) {
-	s.mu.Lock()
-	s.renders++
-	if s.renders >= 2 {
-		s.choice = "small"
-	}
-	live := s.live
-	switched := s.renders >= 2
-	s.mu.Unlock()
-	// Deliver the same refresh performed by the model-change notification. Main
-	// intentionally reuses a fresh snapshot instead of polling on every request.
-	if switched && live != nil {
-		if err := live.refresh(ctx); err != nil {
-			return "", err
-		}
-	}
-	return s.childServer.RenderSystemSections(ctx, l, spec)
-}
-func (s *switchAtRenderServer) PrepareRun(ctx context.Context, l serverapi.Lookup) (serverapi.PreparedRun, error) {
-	return fixturePreparedRun(ctx, s, l)
-}
-
 func TestRootFitAfterModelSwitchPersists(t *testing.T) {
 	engine, queue, workspace, _ := childRunFixture(t, false)
 	w, err := sessions.OpenWriter(workspace, "s1", nil)
@@ -158,7 +128,7 @@ func TestRootFitAfterModelSwitchPersists(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = w.Close()
-	service := &switchAtRenderServer{liveSourceFixture: liveSourceFixture{childServer: engine.Server.(childServer), choice: "large"}}
+	service := &liveSourceFixture{childServer: engine.Server.(childServer), choice: "large"}
 	service.spec.Model = "large"
 	service.spec.Provider.Model = "large"
 	service.spec.Provider.ContextWindow = 202752
@@ -172,11 +142,15 @@ func TestRootFitAfterModelSwitchPersists(t *testing.T) {
 			summaries++
 			return llm.Message{Role: "assistant", Content: "brief handoff"}, nil
 		}
+		if chats == 1 && req.Model == "large" {
+			// Deliver the live change after the pre-request compaction check.
+			service.mu.Lock()
+			service.choice = "small"
+			service.mu.Unlock()
+			return llm.Message{}, ctx.Value(liveModelKey{}).(*liveModel).refresh(ctx)
+		}
 		chats++
 		if chats == 1 {
-			service.mu.Lock()
-			service.live = ctx.Value(liveModelKey{}).(*liveModel)
-			service.mu.Unlock()
 			return llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{orderedToolCall("switch", "Read", `{"file_path":"notes.txt"}`)}}, nil
 		}
 		if req.Model != "small" {

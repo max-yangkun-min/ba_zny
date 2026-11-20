@@ -30,7 +30,7 @@ metadata:
 
 用户说要「工作流」「workflow」，或要求「每次都按这几步跑」「固定下来」「别问我」，或步骤稳定、需要并行提速时，把步骤写成 `flows/<名字>.yaml`，平台按步骤执行，不经模型即兴。格式、限制与 SKILL.md 模板见 [固定流程](references/flows.md)。
 
-- `flows/main.yaml` 存在 = 技能主体是固定流程（商店与 `/` 菜单显示 ⚡ 固定流程）。SKILL.md 按模板改写：保留 description，`执行流程` 的 Mermaid 图按步骤画，正文第一句写明调用 `workflow:run`。
+- `flows/main.yaml` 存在 = 技能主体是固定流程（商店与 `/` 菜单显示 ⚡ 固定流程）。SKILL.md 按模板改写：保留 description，正文第一句写明调用 `workflow:run`。
 - 只固定其中一段时，写 `flows/<名字>.yaml`（不叫 main），在正文对应步骤写「运行流程 `名字`」。
 - 开头要用户先选的（语言、周次、对象等）照样能做成固定流程：写成 `inputs`，SKILL.md 写明调用 `workflow:run` 前先问清楚（用户话里已给就不问），再放进 inputs。
 - 固定流程运行中不能问用户。用户要在流程中途加「让我确认」时，说明做不到并给替代：加一步自检把问题写进结果；或把这段留在正文里（正文可以问人）。
@@ -41,7 +41,7 @@ metadata:
 当工作区存在 `skill_data/` 时，它是唯一发布产物目录：
 
 - 默认只修改 `skill_data/SKILL.md`；确定性脚本放 `skill_data/scripts/`。确需工具时增加 `skill_data/mcp.json` 和 MCP server，不要另建 Skill 目录。
-- `SKILL.md` 必须包含 `## 何时使用` 和 `## 执行流程`；`执行流程` 中必须有合法 Mermaid `flowchart` 代码块。
+- `SKILL.md` 的 YAML frontmatter 必须包含非空字符串 `name` 和 `description`。正文按实际需要组织，带行号和校验值的全文须在 Read 的 20,000 字符以内。
 - 写入被校验拒绝时，按错误信息修改后重试，不要重复提交相同内容。
 - 测试时逐轮回答待测 Skill 当前提出的问题，并验证实际输出，而不是只确认对话能继续。
 - 发布前删除占位内容、运行必要脚本，并确认发布组织和发布动作已获用户同意。

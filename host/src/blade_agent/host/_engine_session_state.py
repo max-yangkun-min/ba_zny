@@ -10,7 +10,7 @@ import os
 import shutil
 import tempfile
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -368,20 +368,6 @@ class EngineSessionStateMixin:
 
     def set_env_resolver(self, resolver: EnvResolver | None) -> None:
         self._env_resolver = resolver
-
-    def set_environment_context_resolver(self, resolver: Callable[[str], Sequence[str]] | None) -> None:
-        self._environment_context_resolver = resolver
-
-    def set_environment_context_reset(self, reset: Callable[[str], None] | None) -> None:
-        self._environment_context_reset = reset
-
-    def set_environment_context_commit(self, commit: Callable[[str], None] | None) -> None:
-        self._environment_context_commit = commit
-
-    def reset_environment_context(self, session_id: str) -> None:
-        reset = getattr(self, "_environment_context_reset", None)
-        if reset is not None:
-            reset(session_id)
 
     def set_session_access_host_resolver(
         self, resolver: Callable[[str], Any | None] | None
@@ -852,10 +838,8 @@ class EngineSessionStateMixin:
             manager._remove_path_best_effort(meta_dir, label="会话资源元数据")
 
     def _cleanup_session_state(self, session_id: str) -> None:
-        self._release_chat_transient_state(session_id)
         self._active_registry_tokens.pop(session_id, None)
         self._session_local_solutions.pop(session_id, None)
-        self._pending_memory_extractions.pop(session_id, None)
         wakeup_task = self._background_wakeup_tasks.pop(session_id, None)
         if wakeup_task is not None and not wakeup_task.done():
             wakeup_task.cancel()
@@ -878,7 +862,6 @@ class EngineSessionStateMixin:
         return True
 
     async def release_session_runtime_after_chat(self, session_id: str) -> None:
-        self._release_chat_transient_state(session_id)
         release = getattr(self._execution_runtime, "release_idle_runtime_async", None)
         if not callable(release):
             return
@@ -886,7 +869,3 @@ class EngineSessionStateMixin:
             await release(session_id)
         except Exception:
             pass
-
-    def _release_chat_transient_state(self, session_id: str) -> None:
-        self._pending_session_titles.pop(session_id, None)
-        self._plan_trackers.pop(session_id, None)

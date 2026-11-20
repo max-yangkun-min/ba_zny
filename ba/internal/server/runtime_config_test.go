@@ -392,11 +392,7 @@ func TestModelsHandlerKeepsPersonalModelsInThePythonPayload(t *testing.T) {
 			return `{"default":"platform","models":[{"id":"platform","label":"Platform"}]}`, nil
 		}
 	})
-	authClient, err := auth.NewClient("http://unused.invalid", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	authClient.UseIdentityResolver(catalogTestIdentity{})
+	authClient := auth.NewClient(catalogTestIdentity{})
 	handler := NewRuntimeConfigHandler(prefs, catalog, authClient).ModelsHandler()
 	request := func(user string) string {
 		r := httptest.NewRequest(http.MethodGet, modelsConfigPath, nil)
@@ -468,7 +464,7 @@ func TestModelAdmissionUsesCurrentUserAndConfiguration(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("hot admission reread Python: %d", calls)
 	}
-	// The UI and admission share the same credential/configuration key.
+	// The UI cache stays keyed by user across credential rotation.
 	scope := modelScope(identity.UserID, identity.Token)
 	key, err := h.cacheKey(ctx, scope)
 	if err != nil {
@@ -478,14 +474,21 @@ func TestModelAdmissionUsesCurrentUserAndConfiguration(t *testing.T) {
 		t.Fatalf("UI missed same scope: calls=%d err=%v", calls, err)
 	}
 	identity.Token = "rotated"
-	if err := validate(ctx, identity, "owned", &explicit); err != nil || calls != 2 {
-		t.Fatalf("credential change reused catalogue: calls=%d err=%v", calls, err)
+	rotatedScope := modelScope(identity.UserID, identity.Token)
+	if rotatedKey, err := h.cacheKey(ctx, rotatedScope); err != nil || rotatedKey != key {
+		t.Fatalf("rotated credential changed the user cache key: %q %v", rotatedKey, err)
+	}
+	if _, err := service.Payload(ctx, key, rotatedScope); err != nil || calls != 1 {
+		t.Fatalf("UI fetched again after credential rotation: calls=%d err=%v", calls, err)
+	}
+	if err := validate(ctx, identity, "owned", &explicit); err != nil || calls != 1 {
+		t.Fatalf("admission fetched again after credential rotation: calls=%d err=%v", calls, err)
 	}
 	payload = `{"default":"other","models":[{"id":"other"}]}`
 	if err := prefs.SetPreference(ctx, platformUserID, preferenceRuntimeModelConfig, `{"providers":{"provider-a":{"models":[]}}}`); err != nil {
 		t.Fatal(err)
 	}
-	if err := validate(ctx, identity, "owned", &explicit); err == nil || calls != 3 {
+	if err := validate(ctx, identity, "owned", &explicit); err == nil || calls != 2 {
 		t.Fatalf("configuration change reused catalogue: calls=%d err=%v", calls, err)
 	}
 }

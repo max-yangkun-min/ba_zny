@@ -374,43 +374,6 @@ func TestIdentityFromClaimsMatchesThePythonProvisioner(t *testing.T) {
 	})
 }
 
-// The point of the whole work package: once the resolver is installed, a
-// request no longer reaches Python. The bridge upstream counts its calls.
-func TestClientWithResolverNeverCallsWhoami(t *testing.T) {
-	var whoami atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		whoami.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"user_id":"from-python"}`))
-	}))
-	defer upstream.Close()
-	client, err := auth.NewClient(upstream.URL, upstream.Client(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := client.UserID(context.Background(), bearer("token")); err != nil {
-		t.Fatal(err)
-	}
-	if whoami.Load() != 1 {
-		t.Fatalf("bridge calls = %d, want the bridge to answer while the switch is closed", whoami.Load())
-	}
-
-	chain, _ := newTestChain(t, &fakeVerifier{claims: claimsFor("subject-local")}, &fakeLicense{})
-	client.UseIdentityResolver(chain)
-
-	userID, err := client.UserID(context.Background(), bearer("token"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if userID == "from-python" {
-		t.Fatal("the resolver was installed but Python still answered")
-	}
-	if whoami.Load() != 1 {
-		t.Fatalf("bridge calls = %d, want no further calls after the switch", whoami.Load())
-	}
-}
-
 // Every middleware reaches identity through the same client method, so the
 // switch must take effect for all of them without touching their code.
 func TestInstalledResolverAppliesToEveryMiddleware(t *testing.T) {
@@ -418,12 +381,8 @@ func TestInstalledResolverAppliesToEveryMiddleware(t *testing.T) {
 		t.Error("a middleware still reached the Python bridge")
 	}))
 	defer upstream.Close()
-	client, err := auth.NewClient(upstream.URL, upstream.Client(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
 	chain, _ := newTestChain(t, &fakeVerifier{err: &auth.UpstreamError{Status: http.StatusForbidden, Detail: "denied by the local chain"}}, &fakeLicense{})
-	client.UseIdentityResolver(chain)
+	client := auth.NewClient(chain)
 
 	database := sessionHandlerDB(t)
 	never := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
@@ -448,10 +407,7 @@ func TestInstalledResolverAppliesToEveryMiddleware(t *testing.T) {
 	}
 }
 
-// The assembly path is behind useLocalAuthChain, so without this test it would
-// first run on the day of the cut-over. Mock mode lets the real SDK verifier and
-// the real landing transaction run here; only the license client is replaced,
-// because it would need a license service to answer.
+// Mock mode exercises the real SDK verifier and user creation with a stub license service.
 func TestBuildLocalAuthChainAssemblesAWorkingChain(t *testing.T) {
 	root := t.TempDir()
 	configs := filepath.Join(root, "configs")

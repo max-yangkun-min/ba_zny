@@ -14,9 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
@@ -192,9 +191,9 @@ func TestPayloadObservationFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer database.Close()
-	authClient, err := auth.NewClient("http://fixture.invalid", &http.Client{Transport: payloadAuthTransport(func(r *http.Request) (*http.Response, error) {
+	authClient, err := authtest.NewClient("http://fixture.invalid", &http.Client{Transport: payloadAuthTransport(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"user_id":"alice"}`)), Request: r}, nil
-	})}, time.Second)
+	})})
 	if err != nil {
 		t.Fatal(err)
 	}

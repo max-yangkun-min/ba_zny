@@ -1087,7 +1087,7 @@ async def create_project(
             refs=[ref.model_dump() for ref in req.refs],
             initial_mode=req.initial_mode,
             reasoning_level=req.reasoning_level or None,
-            registry_token=get_registry_pat_for_user(user_id, bearer_token=current_auth.token),
+            registry_token=await get_registry_pat_for_user_async(user_id, bearer_token=current_auth.token),
         )
     except BaseException as exc:
         await asyncio.to_thread(store.delete_for_user, project.id, user_id)

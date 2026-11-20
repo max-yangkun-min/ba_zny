@@ -178,14 +178,17 @@ function WorkspaceContent({ user, assistantId, onSelectAssistant }: WorkspacePro
   const cancelPendingDelivery = useMutation({ mutationFn: (input: { conversationId: string; commandId: string }) => api.cancelPendingDelivery.mutate(input), onSuccess: () => { void snapshot.refetch(); } });
   const [preview, setPreview] = useState<Attachment | null>(null);
   const [browser, setBrowser] = useState<BrowserCardData | null>(null);
+  const browserScanActive = snapshot.data?.conversations.some(c => ['running', 'waiting_for_input'].includes(c.status))
+    || snapshot.data?.tasks.some(task => ['running', 'waiting'].includes(task.status));
   useEffect(() => {
+    if (!browserScanActive) return;
     let cancelled = false; let timer: ReturnType<typeof setTimeout>;
     const scan = async () => {
-      try { const result = await request<{ changed: boolean }>('/api/browser/cards'); if (!cancelled && result.changed) void client.invalidateQueries({ queryKey: ['snapshot'] }); } catch { /* Retry discovery independently of turn completion. */ }
+      try { const result = await request<{ changed: boolean }>('/api/browser/cards'); if (!cancelled && result.changed) void client.invalidateQueries({ queryKey: ['snapshot'] }); } catch { /* Retry while work is active. */ }
       if (!cancelled) timer = setTimeout(() => { void scan(); }, 5000);
     };
     void scan(); return () => { cancelled = true; clearTimeout(timer); };
-  }, [client]);
+  }, [browserScanActive, client]);
   const mod = useModState(user.id, !!assistantId);
   const modsOpen = !assistantId && !!mod.selection;
   const modEntryRequested = modsOpen || new URLSearchParams(location.search).has('modPreview') || new URLSearchParams(location.hash.slice(1)).has('organizationInvite');

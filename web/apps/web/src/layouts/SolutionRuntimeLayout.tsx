@@ -1,6 +1,6 @@
 import { Redirect } from "wouter"
 import { lazy, Suspense } from "react"
-import * as Sentry from "@sentry/react"
+import { captureError } from "@/lib/telemetry-error"
 import { LayoutType, type SessionInfo } from "@/agent"
 import { useOpenSessionFileQuery } from "@/components/session/use-open-session-file-query"
 import { CenterPanel } from "../components/layout/CenterPanel"
@@ -109,7 +109,7 @@ function reportUnknownLayoutType(context: {
   sessionSolutionId: string | null
 }) {
   const error = new Error(`Unknown solution layout_type: ${context.layoutType}`)
-  Sentry.captureException(error, {
+  captureError(error, {
     tags: { area: "solution-shell" },
     extra: context,
   })

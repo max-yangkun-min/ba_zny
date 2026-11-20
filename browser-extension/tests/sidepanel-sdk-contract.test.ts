@@ -46,6 +46,7 @@ describe("side-panel standard SDK send mapping", () => {
         currentPage: { tabId: 1 }, getCurrentGroupAssistantContext: async () => context,
         prepareSession: async () => { firstSendOrder.push("prepared"); return "session-1" }, nameTaskGroup: async () => {},
         client: { hub: { connect: async () => { firstSendOrder.push("connected"); return session } } },
+        setFirstSession(value: AgentSession) { expect(value).toBe(session) },
         setSessionId(id: string) { expect(id).toBe("session-1"); firstSendOrder.push("revealed") },
         refreshShellState: async () => {}, setNotice() {},
       }

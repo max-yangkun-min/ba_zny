@@ -47,3 +47,15 @@ export const LazyFileOpenerPreview = lazy(async () => ({
     await withChunkLoadTimeout(import("./FileOpenerPreview"), "FileOpenerPreview"),
   ).FileOpenerPreview,
 }))
+
+export const LazyReadOnlyPreview = lazy(async () => ({
+  default: (await withChunkLoadTimeout(import("./ReadOnlyPreview"), "ReadOnlyPreview")).ReadOnlyPreview,
+}))
+
+export const LazyCsvPreview = lazy(async () => ({
+  default: (await withChunkLoadTimeout(import("./CsvPreview"), "CsvPreview")).CsvPreview,
+}))
+
+export const LazyDiffPreview = lazy(async () => ({
+  default: (await withChunkLoadTimeout(import("./DiffPreview"), "DiffPreview")).DiffPreview,
+}))

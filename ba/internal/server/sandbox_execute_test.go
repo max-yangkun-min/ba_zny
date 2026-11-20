@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 )
 
 func TestSandboxExecutionUsesAuthenticatedOwner(t *testing.T) {
@@ -17,7 +19,7 @@ func TestSandboxExecutionUsesAuthenticatedOwner(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"user_id": strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")})
 	}))
 	defer upstream.Close()
-	client, err := auth.NewClient(upstream.URL, upstream.Client(), 0)
+	client, err := authtest.NewClient(upstream.URL, upstream.Client())
 	if err != nil {
 		t.Fatal(err)
 	}

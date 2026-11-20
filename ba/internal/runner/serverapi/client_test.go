@@ -39,7 +39,7 @@ func TestClientAuthenticatesAndDoesNotRetry(t *testing.T) {
 	if err != nil || spec.Model != "m" {
 		t.Fatalf("spec=%#v err=%v", spec, err)
 	}
-	_, err = client.RenderSystemSections(context.Background(), lookup, spec)
+	_, err = client.PrepareRun(context.Background(), lookup)
 	if err == nil || calls.Load() != 2 {
 		t.Fatalf("server failures must be returned without retry: calls=%d err=%v", calls.Load(), err)
 	}

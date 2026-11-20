@@ -633,12 +633,14 @@ class ApiKeyStore:
         """sha256 查表；未命中、不是本系统 key 或已撤销返回 None。"""
         if not plaintext_key or not plaintext_key.startswith(KEY_PREFIX):
             return None
-        key_hash = _hash_key(plaintext_key)
+        record = self.get_record_by_plaintext(plaintext_key)
+        return record if record is not None and record.is_active else None
+
+    def get_record_by_plaintext(self, plaintext_key: str) -> ApiKeyRecord | None:
+        """Distinguish a revoked local key from an external PAT."""
         with self._session() as s:
             row = s.execute(
-                sa.select(*_RECORD_COLUMNS).where(
-                    UserApiKey.key_hash == key_hash, UserApiKey.revoked_at.is_(None)
-                )
+                sa.select(*_RECORD_COLUMNS).where(UserApiKey.key_hash == _hash_key(plaintext_key))
             ).first()
         return None if row is None else _row_to_record(row)
 

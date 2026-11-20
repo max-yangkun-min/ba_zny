@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxmetrics"
@@ -20,7 +21,15 @@ type Activity interface {
 type Sampler interface {
 	Collect(context.Context) ([]sandboxmetrics.Container, error)
 }
+
+const refreshInterval = 5 * time.Second
+const consoleIdle = 2 * time.Minute
+
 type Service struct {
+	lastAccess     atomic.Int64
+	refreshMu      sync.Mutex
+	refreshedAt    time.Time
+	closed         bool
 	containers     []sandboxmetrics.Container
 	sandboxOwners  map[string]sandboxOwner
 	resourcesError bool
@@ -53,21 +62,48 @@ func New(database *sql.DB, workspace, node string, sampler Sampler, activity Act
 }
 func (s *Service) Run(ctx context.Context) {
 	defer close(s.done)
-	defer s.store.close()
+	defer func() {
+		s.refreshMu.Lock()
+		defer s.refreshMu.Unlock()
+		s.closed = true
+		s.store.close()
+	}()
 	resourceDone := make(chan struct{})
 	go func() { defer close(resourceDone); s.sampleLoop(ctx) }()
 	defer func() { <-resourceDone }()
-	timer := time.NewTicker(5 * time.Second)
+	timer := time.NewTicker(refreshInterval)
 	defer timer.Stop()
 	for {
-		s.refresh(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
+			if s.recentlyAccessed() {
+				s.refreshIfStale(ctx)
+			}
 		}
 	}
 }
+
+func (s *Service) recentlyAccessed() bool {
+	return time.Since(time.Unix(0, s.lastAccess.Load())) < consoleIdle
+}
+
+// Read marks the console active and ensures the next view sees a recent snapshot.
+func (s *Service) Read(ctx context.Context) {
+	s.lastAccess.Store(time.Now().UnixNano())
+	s.refreshIfStale(ctx)
+}
+
+func (s *Service) refreshIfStale(ctx context.Context) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	if !s.closed && ctx.Err() == nil && time.Since(s.refreshedAt) >= refreshInterval {
+		s.refresh(ctx)
+		s.refreshedAt = time.Now()
+	}
+}
+
 func (s *Service) Wait() { <-s.done }
 func (s *Service) catalog(ctx context.Context, now time.Time) ([]Session, error) {
 	dirs, err := os.ReadDir(s.store.workspace)

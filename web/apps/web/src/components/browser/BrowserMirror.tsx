@@ -23,7 +23,8 @@ export {
 } from "./browser-mirror/browser-mirror-utils"
 
 export function BrowserMirror({ sessionId, initialManual = false, onControlReady }: { sessionId: string; initialManual?: boolean; onControlReady?: (control: { release: () => Promise<void>; resume: () => void }) => void }) {
-  const capability = useBrowserCapability(sessionId)
+  // The right panel already refreshes policy while the run is streaming.
+  const capability = useBrowserCapability(sessionId, true, false)
   if (capability.data?.enabled !== true) return null
   return <AvailableBrowserMirror sessionId={sessionId} initialManual={initialManual} onControlReady={onControlReady} />
 }

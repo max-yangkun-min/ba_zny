@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +8,6 @@ from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.host._engine_helpers import generate_conversation_followup
 from blade_agent.host.llm.session_client import SessionScopedLLMClient
 from blade_agent.host.memory.manager import MemoryManagerAgent, MemoryManagerContext
-from blade_agent.host.sessions.compaction.summarizer import Summarizer
 
 
 class RecordingLLM:
@@ -51,14 +49,6 @@ async def test_all_session_llm_tasks_use_pat_and_user_id() -> None:
         needs_title=True,
         llm_config=LLMRequestConfig(model="gateway/model"),
     )
-    await Summarizer(
-        llm,
-        llm_config=LLMRequestConfig(model="gateway/model"),
-    ).summarize(
-        [{"role": "user", "content": "需要压缩的上下文"}],
-        [],
-        cancel_event=asyncio.Event(),
-    )
     await MemoryManagerAgent(
         llm=llm,
         service=SimpleNamespace(),
@@ -72,7 +62,7 @@ async def test_all_session_llm_tasks_use_pat_and_user_id() -> None:
         )
     )
 
-    assert len(inner.configs) == 4
+    assert len(inner.configs) == 3
     assert llm.default_model == "provider::session-model"
     assert all(config.model == "provider::session-model" for config in inner.configs)
     assert all(config.api_key == "user-pat" for config in inner.configs)

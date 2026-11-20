@@ -179,7 +179,7 @@ func TestStaleCleanupRechecksSessionAndKeepsMetrics(t *testing.T) {
 		if rows(t, s, "llm_payloads") != 0 || rows(t, s, "llm_call_metrics") != 1 {
 			t.Fatal("cleanup lost metrics")
 		}
-		if _, err = os.Stat(filepath.Join(s.Workspace, ".payloads", "s1")); !os.IsNotExist(err) {
+		if _, err = os.Stat(s.bodyPath("s1", "first")); !os.IsNotExist(err) {
 			t.Fatal("body not purged")
 		}
 	})

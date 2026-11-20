@@ -1166,8 +1166,8 @@ class SessionMessageQueueService:
 
     async def pause_if_active(self, session_id: str, *, reason: str) -> QueueSnapshot:
         """只在还有等待条目时暂停：空队列的正常停止不该显示成"已暂停"。"""
-        snapshot = self._store.set_paused(
-            session_id, paused=True, reason=reason, only_if_active=True
+        snapshot = await run_sync_cancellation_safe(
+            self._store.set_paused, session_id, paused=True, reason=reason, only_if_active=True
         )
         if snapshot.paused and snapshot.pause_reason == reason:
             await self._broadcast(snapshot)
@@ -1323,18 +1323,18 @@ class SessionMessageQueueService:
                 continue
             if self._receipt_reconciler is not None:
                 await self._receipt_reconciler(session_id)
-            self._store.release_deliveries(session_id, run_id=None)
-            self._store.release_claimed(session_id)
-            self._store.set_paused(
-                session_id,
-                paused=True,
-                reason=PAUSE_REASON_SERVER_RESTART,
-                only_if_active=True,
-            )
+            await run_sync_cancellation_safe(self._recover_session, session_id)
         return len(sessions)
 
+    def _recover_session(self, session_id: str) -> None:
+        self._store.release_deliveries(session_id, run_id=None)
+        self._store.release_claimed(session_id)
+        self._store.set_paused(
+            session_id, paused=True, reason=PAUSE_REASON_SERVER_RESTART, only_if_active=True
+        )
+
     async def delete_session_queue(self, session_id: str) -> int:
-        return self._store.delete_session(session_id)
+        return await run_sync_cancellation_safe(self._store.delete_session, session_id)
 
 
 def _is_replay_state(encoded: str | None) -> bool:

@@ -80,6 +80,7 @@ function DesktopUnifiedShell({ children }: UnifiedShellProps) {
   const isSyncingPanelRef = useRef(false)
   const lastCollapsedRef = useRef<boolean | null>(null)
   const [isHoverPeeking, setIsHoverPeeking] = useState(false)
+  const [hasHoverPeeked, setHasHoverPeeked] = useState(false)
   const hoverPeekCloseTimeoutRef = useRef<number | null>(null)
   const railBoundaryRef = useRef<HTMLDivElement>(null)
   const hoverPeekOverlayRef = useRef<HTMLDivElement>(null)
@@ -109,6 +110,7 @@ function DesktopUnifiedShell({ children }: UnifiedShellProps) {
 
   const openHoverPeek = useCallback(() => {
     cancelHoverPeekClose()
+    setHasHoverPeeked(true)
     setIsHoverPeeking(true)
   }, [cancelHoverPeekClose])
 
@@ -272,7 +274,7 @@ function DesktopUnifiedShell({ children }: UnifiedShellProps) {
           onMouseLeave={scheduleHoverPeekClose}
           inert={!isHoverPeeking}
         >
-          <PortalContainerProvider value={hoverPeekOverlayNode}>
+          {hasHoverPeeked && <PortalContainerProvider value={hoverPeekOverlayNode}>
             <UnifiedSidebar
               mode="expanded"
               onToggleMode={toggleSidebar}
@@ -282,7 +284,7 @@ function DesktopUnifiedShell({ children }: UnifiedShellProps) {
               expandedGroupIds={expandedGroupIds}
               onExpandedGroupIdsChange={setExpandedGroupIds}
             />
-          </PortalContainerProvider>
+          </PortalContainerProvider>}
         </div>
       )}
     </div>

@@ -232,7 +232,7 @@ func TestRunnerImportedHistoryDoesNotTaintNextTaskChain(t *testing.T) {
 func importProvenanceFixture(t *testing.T, pg bool) (consumer.Consumer, runner.HistoryWrites) {
 	t.Helper()
 	c, writes := finalizationFixtureDB(t, pg)
-	for _, query := range []string{`ALTER TABLE sessions ADD COLUMN user_id TEXT`, `UPDATE sessions SET user_id='u'`, actiongate.Schema} {
+	for _, query := range []string{`UPDATE sessions SET user_id='u'`, actiongate.Schema} {
 		if _, err := c.DB.Exec(query); err != nil {
 			t.Fatal(err)
 		}

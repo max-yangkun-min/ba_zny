@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 	_ "modernc.org/sqlite"
 )
@@ -34,7 +35,7 @@ func extraAuthClient(t *testing.T, userID string) *auth.Client {
 		_, _ = w.Write([]byte(`{"user_id":"` + userID + `"}`))
 	}))
 	t.Cleanup(upstream.Close)
-	client, err := auth.NewClient(upstream.URL, upstream.Client(), time.Minute)
+	client, err := authtest.NewClient(upstream.URL, upstream.Client())
 	if err != nil {
 		t.Fatal(err)
 	}

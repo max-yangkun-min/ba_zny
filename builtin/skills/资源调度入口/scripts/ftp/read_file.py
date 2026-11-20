@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """预览 FTP/SFTP 远程文件的文本内容。"""
-import argparse, json, ftplib, io
+import argparse
+import json
+import ftplib
+import io
 
 
 def _read_ftp(config, path, lines):

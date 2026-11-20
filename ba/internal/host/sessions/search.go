@@ -185,17 +185,17 @@ func (r *Reader) Search(ctx context.Context, workspace, userID, query string, li
 		return SearchResult{Items: []SearchItem{}}, nil
 	}
 	lower := searchLower(q)
-	conversations, stale, err := r.searchConversationRows(ctx, workspace, userID, lower)
+	exclusions, err := r.searchExclusions(ctx)
 	if err != nil {
 		return SearchResult{}, err
 	}
-	stale, err = r.filterStaleSearchSessions(ctx, stale)
+	conversations, stale, err := r.searchConversationRows(ctx, workspace, userID, lower, exclusions)
 	if err != nil {
 		return SearchResult{}, err
 	}
 	staleHits, staleTruncated := r.searchStaleConversations(ctx, workspace, stale, q)
 	conversations = mergeConversationRows(conversations, staleHits)
-	files, err := r.searchFileRows(ctx, userID, lower)
+	files, err := r.searchFileRows(ctx, userID, lower, exclusions)
 	if err != nil {
 		if !isMissingSearchTable(err) {
 			return SearchResult{}, err
@@ -212,67 +212,40 @@ func (r *Reader) Search(ctx context.Context, workspace, userID, query string, li
 	for _, row := range files {
 		items = append(items, SearchItem{Type: "file", Session: row.session, Snippet: row.path, Matched: row.matched, Path: row.path, Name: row.name})
 	}
-	eligible := items[:0]
-	checked := make(map[string]bool)
-	seenPolicy := make(map[string]struct{})
-	for _, item := range items {
-		if _, seen := seenPolicy[item.Session.ID]; seen {
-			if checked[item.Session.ID] {
-				eligible = append(eligible, item)
-			}
-			continue
-		}
-		allowed, err := r.searchSessionAllowed(ctx, item.Session.ID)
-		if err != nil {
-			return SearchResult{}, err
-		}
-		checked[item.Session.ID] = allowed
-		seenPolicy[item.Session.ID] = struct{}{}
-		if allowed {
-			eligible = append(eligible, item)
-		}
-	}
-	items = eligible
 	sortSearchItems(items)
 	truncated := staleTruncated || len(items) > limit
 	if len(items) > limit {
 		items = items[:limit]
 	}
-	fileIndexing, err := r.fileIndexing(ctx, workspace, userID)
+	fileIndexing, err := r.fileIndexing(ctx, workspace, userID, exclusions)
 	if err != nil {
 		return SearchResult{}, err
 	}
 	return SearchResult{Items: items, Truncated: truncated, Indexing: len(stale) > 0 || fileIndexing}, nil
 }
 
-func (r *Reader) filterStaleSearchSessions(ctx context.Context, rows []staleSearchSession) ([]staleSearchSession, error) {
-	out := rows[:0]
-	for _, row := range rows {
-		allowed, err := r.searchSessionAllowed(ctx, row.session.ID)
+// Global search excludes task sessions and Agent Board sessions. Some
+// installations lack the optional tables, so check each once per search.
+func (r *Reader) searchExclusions(ctx context.Context) (string, error) {
+	var filter string
+	for _, table := range []string{"scheduled_task_sessions", "agent_board_session"} {
+		rows, err := r.db.QueryContext(ctx, "SELECT session_id FROM "+table+" WHERE 1=0")
+		if isMissingRelation(err) {
+			continue
+		}
 		if err != nil {
-			return nil, err
+			return "", err
 		}
-		if allowed {
-			out = append(out, row)
+		if err := rows.Close(); err != nil {
+			return "", err
 		}
+		filter += " AND NOT EXISTS (SELECT 1 FROM " + table + " x WHERE x.session_id=s.id"
+		if table == "scheduled_task_sessions" {
+			filter += " AND x.task_id<>''"
+		}
+		filter += ")"
 	}
-	return out, nil
-}
-
-func (r *Reader) searchSessionAllowed(ctx context.Context, sessionID string) (bool, error) {
-	task, err := r.ScheduledTaskID(ctx, sessionID)
-	if err != nil || task != "" {
-		return false, err
-	}
-	var marker string
-	err = r.db.QueryRowContext(ctx, `SELECT session_id FROM agent_board_session WHERE session_id=`+r.bind(1)+` LIMIT 1`, sessionID).Scan(&marker)
-	if err == nil {
-		return false, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) && !isMissingSearchTable(err) {
-		return false, err
-	}
-	return true, nil
+	return filter, nil
 }
 
 func mergeConversationRows(base []conversationSearchRow, extra []conversationSearchRow) []conversationSearchRow {
@@ -316,13 +289,13 @@ func sortSearchItems(items []SearchItem) {
 	})
 }
 
-func (r *Reader) searchConversationRows(ctx context.Context, workspace, userID, lower string) ([]conversationSearchRow, []staleSearchSession, error) {
+func (r *Reader) searchConversationRows(ctx context.Context, workspace, userID, lower, exclusions string) ([]conversationSearchRow, []staleSearchSession, error) {
 	pattern := "%" + escapeSearchLike(lower) + "%"
-	q := `SELECT ` + qualifiedSessionColumns("s") + `, d.body FROM sessions s LEFT JOIN session_search_documents d ON d.session_id=s.id WHERE s.user_id=` + r.bind(1) + ` AND (LOWER(s.intent) LIKE ` + r.bind(2) + ` ESCAPE '\' OR (d.user_id=` + r.bind(3) + ` AND LOWER(d.body) LIKE ` + r.bind(4) + ` ESCAPE '\')) ORDER BY s.updated_at DESC, s.id`
+	q := `SELECT ` + qualifiedSessionColumns("s") + `, d.body FROM sessions s LEFT JOIN session_search_documents d ON d.session_id=s.id WHERE s.user_id=` + r.bind(1) + ` AND (LOWER(s.intent) LIKE ` + r.bind(2) + ` ESCAPE '\' OR (d.user_id=` + r.bind(3) + ` AND LOWER(d.body) LIKE ` + r.bind(4) + ` ESCAPE '\'))` + exclusions + ` ORDER BY s.updated_at DESC, s.id`
 	rows, err := r.db.QueryContext(ctx, q, userID, pattern, userID, pattern)
 	if err != nil {
 		if isMissingSearchTable(err) {
-			return r.searchTitlesWithoutProjection(ctx, userID, lower)
+			return r.searchTitlesWithoutProjection(ctx, userID, lower, exclusions)
 		}
 		return nil, nil, err
 	}
@@ -356,28 +329,24 @@ func (r *Reader) searchConversationRows(ctx context.Context, workspace, userID, 
 	if err := rows.Close(); err != nil {
 		return nil, nil, err
 	}
-	stale, err := r.staleSearchSessions(ctx, userID, workspace)
+	stale, err := r.staleSearchSessions(ctx, userID, workspace, exclusions)
 	if err != nil {
 		return nil, nil, err
 	}
+	staleIDs := make(map[string]bool, len(stale))
+	for _, candidate := range stale {
+		staleIDs[candidate.session.ID] = true
+	}
 	filtered := out[:0]
 	for _, x := range out {
-		if !containsStale(stale, x.session.ID) || x.matched == SearchMatchTitle {
+		if !staleIDs[x.session.ID] || x.matched == SearchMatchTitle {
 			filtered = append(filtered, x)
 		}
 	}
 	return filtered, stale, nil
 }
-func containsStale(rows []staleSearchSession, id string) bool {
-	for _, x := range rows {
-		if x.session.ID == id {
-			return true
-		}
-	}
-	return false
-}
-func (r *Reader) searchTitlesWithoutProjection(ctx context.Context, userID, lower string) ([]conversationSearchRow, []staleSearchSession, error) {
-	q := `SELECT ` + sessionColumns + ` FROM sessions WHERE user_id=` + r.bind(1) + ` AND LOWER(intent) LIKE ` + r.bind(2) + ` ESCAPE '\' ORDER BY updated_at DESC,id`
+func (r *Reader) searchTitlesWithoutProjection(ctx context.Context, userID, lower, exclusions string) ([]conversationSearchRow, []staleSearchSession, error) {
+	q := `SELECT ` + qualifiedSessionColumns("s") + ` FROM sessions s WHERE s.user_id=` + r.bind(1) + ` AND LOWER(s.intent) LIKE ` + r.bind(2) + ` ESCAPE '\'` + exclusions + ` ORDER BY s.updated_at DESC,s.id`
 	rows, e := r.db.QueryContext(ctx, q, userID, "%"+escapeSearchLike(lower)+"%")
 	if e != nil {
 		return nil, nil, e
@@ -399,13 +368,13 @@ func (r *Reader) searchTitlesWithoutProjection(ctx context.Context, userID, lowe
 		return nil, nil, err
 	}
 	rows.Close()
-	stale, err := r.allSearchSessions(ctx, userID)
+	stale, err := r.allSearchSessions(ctx, userID, exclusions)
 	return out, stale, err
 }
 
-func (r *Reader) searchFileRows(ctx context.Context, userID, lower string) ([]fileSearchRow, error) {
+func (r *Reader) searchFileRows(ctx context.Context, userID, lower, exclusions string) ([]fileSearchRow, error) {
 	pattern := "%" + escapeSearchLike(lower) + "%"
-	q := `SELECT ` + qualifiedSessionColumns("s") + `,f.path,f.name FROM sessions s JOIN session_search_files f ON f.session_id=s.id WHERE s.user_id=` + r.bind(1) + ` AND f.user_id=` + r.bind(2) + ` AND (LOWER(f.name) LIKE ` + r.bind(3) + ` ESCAPE '\' OR LOWER(f.path) LIKE ` + r.bind(4) + ` ESCAPE '\') ORDER BY s.updated_at DESC,f.path`
+	q := `SELECT ` + qualifiedSessionColumns("s") + `,f.path,f.name FROM sessions s JOIN session_search_files f ON f.session_id=s.id WHERE s.user_id=` + r.bind(1) + ` AND f.user_id=` + r.bind(2) + ` AND (LOWER(f.name) LIKE ` + r.bind(3) + ` ESCAPE '\' OR LOWER(f.path) LIKE ` + r.bind(4) + ` ESCAPE '\')` + exclusions + ` ORDER BY s.updated_at DESC,f.path`
 	rows, e := r.db.QueryContext(ctx, q, userID, userID, pattern, pattern)
 	if e != nil {
 		return nil, e
@@ -431,41 +400,58 @@ func (r *Reader) searchFileRows(ctx context.Context, userID, lower string) ([]fi
 	return out, rows.Err()
 }
 
-func (r *Reader) staleSearchSessions(ctx context.Context, userID, workspace string) ([]staleSearchSession, error) {
-	q := `SELECT ` + qualifiedSessionColumns("s") + `,d.history_signature FROM sessions s LEFT JOIN session_search_documents d ON d.session_id=s.id WHERE s.user_id=` + r.bind(1) + ` ORDER BY s.updated_at DESC,s.id`
+func (r *Reader) staleSearchSessions(ctx context.Context, userID, workspace, exclusions string) ([]staleSearchSession, error) {
+	q := `SELECT ` + qualifiedSessionColumns("s") + `,d.history_signature FROM sessions s LEFT JOIN session_search_documents d ON d.session_id=s.id WHERE s.user_id=` + r.bind(1) + exclusions + ` ORDER BY s.updated_at DESC,s.id`
 	rows, e := r.db.QueryContext(ctx, q, userID)
 	if e != nil {
 		if isMissingSearchTable(e) {
-			return r.allSearchSessions(ctx, userID)
+			return r.allSearchSessions(ctx, userID, exclusions)
 		}
 		return nil, e
 	}
 	defer rows.Close()
 	out := []staleSearchSession{}
+	type signatureUpdate struct {
+		id, previous, current string
+	}
+	var updates []signatureUpdate
 	for rows.Next() {
 		var sig sql.NullString
 		dest := newSessionScanDest(&sig)
-		if e := rows.Scan(dest.values...); e != nil {
-			return nil, e
+		if err := rows.Scan(dest.values...); err != nil {
+			return nil, err
 		}
-		s, e := dest.finish()
-		if e != nil {
-			return nil, e
+		session, err := dest.finish()
+		if err != nil {
+			return nil, err
 		}
-		path := historyPath(workspace, s)
-		if !sig.Valid || !historySignatureMatches(path, sig.String) {
-			out = append(out, staleSearchSession{session: s})
+		current, matches := historySignatureMatches(historyPath(workspace, session), sig.String)
+		if !sig.Valid || !matches {
+			out = append(out, staleSearchSession{session: session})
+		} else if current != sig.String {
+			updates = append(updates, signatureUpdate{session.ID, sig.String, current})
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for _, update := range updates {
+		// Another writer may have invalidated or rebuilt this document.
+		_, _ = r.db.ExecContext(ctx, `UPDATE session_search_documents SET history_signature=`+r.bind(1)+
+			` WHERE session_id=`+r.bind(2)+` AND history_signature=`+r.bind(3), update.current, update.id, update.previous)
+	}
+	return out, nil
 }
 
-func (r *Reader) fileIndexing(ctx context.Context, workspace, userID string) (bool, error) {
+func (r *Reader) fileIndexing(ctx context.Context, workspace, userID, exclusions string) (bool, error) {
 	startupGeneration, startupReady := readSearchStartupState(workspace)
 	if !startupReady {
 		return true, nil
 	}
-	q := `SELECT s.id,i.indexed_at FROM sessions s LEFT JOIN session_search_file_indexes i ON i.session_id=s.id WHERE s.user_id=` + r.bind(1) + ` AND (i.session_id IS NULL OR i.indexed_at='' OR i.indexed_at LIKE 'pending:%') ORDER BY s.updated_at DESC,s.id`
+	q := `SELECT ` + qualifiedSessionColumns("s") + `,i.indexed_at FROM sessions s LEFT JOIN session_search_file_indexes i ON i.session_id=s.id WHERE s.user_id=` + r.bind(1) + exclusions + ` AND (i.session_id IS NULL OR i.indexed_at='' OR i.indexed_at LIKE 'pending:%') ORDER BY s.updated_at DESC,s.id`
 	rows, err := r.db.QueryContext(ctx, q, userID)
 	if err != nil {
 		if isMissingSearchTable(err) {
@@ -473,50 +459,34 @@ func (r *Reader) fileIndexing(ctx context.Context, workspace, userID string) (bo
 		}
 		return false, err
 	}
-	type fileIndexCandidate struct {
-		id      string
-		pending bool
-	}
-	var ids []fileIndexCandidate
+	defer rows.Close()
+	var candidates []Session
 	for rows.Next() {
-		var id string
 		var indexedAt sql.NullString
-		if err := rows.Scan(&id, &indexedAt); err != nil {
+		dest := newSessionScanDest(&indexedAt)
+		if err := rows.Scan(dest.values...); err != nil {
 			return false, err
 		}
-		if indexedAt.Valid && strings.HasPrefix(indexedAt.String, "pending:") {
-			ids = append(ids, fileIndexCandidate{id: id, pending: true})
-			continue
+		if strings.HasPrefix(indexedAt.String, "pending:") {
+			return true, nil
 		}
-		ids = append(ids, fileIndexCandidate{id: id})
+		session, err := dest.finish()
+		if err != nil {
+			return false, err
+		}
+		candidates = append(candidates, session)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
 		return false, err
 	}
 	if err := rows.Close(); err != nil {
 		return false, err
 	}
-	for _, candidate := range ids {
-		id := candidate.id
-		allowed, err := r.searchSessionAllowed(ctx, id)
-		if err != nil {
-			return false, err
-		}
-		if !allowed {
-			continue
-		}
-		if candidate.pending {
-			return true, nil
-		}
-		session, err := r.Get(ctx, id)
-		if err != nil || session == nil {
-			continue
-		}
-		resolvedSession := *session
+	for _, session := range candidates {
+		resolvedSession := session
 		if r.userIDResolver != nil && sessionWorkspaceUsesUserHome(session.WorkspacePath) {
 			var resolveErr error
-			resolvedSession, resolveErr = ResolveSessionOwner(ctx, *session, r.userIDResolver)
+			resolvedSession, resolveErr = ResolveSessionOwner(ctx, session, r.userIDResolver)
 			if resolveErr != nil {
 				return true, nil
 			}
@@ -547,8 +517,8 @@ func (r *Reader) fileIndexing(ctx context.Context, workspace, userID string) (bo
 	}
 	return false, nil
 }
-func (r *Reader) allSearchSessions(ctx context.Context, userID string) ([]staleSearchSession, error) {
-	rows, e := r.db.QueryContext(ctx, `SELECT `+sessionColumns+` FROM sessions WHERE user_id=`+r.bind(1)+` ORDER BY updated_at DESC,id`, userID)
+func (r *Reader) allSearchSessions(ctx context.Context, userID, exclusions string) ([]staleSearchSession, error) {
+	rows, e := r.db.QueryContext(ctx, `SELECT `+qualifiedSessionColumns("s")+` FROM sessions s WHERE s.user_id=`+r.bind(1)+exclusions+` ORDER BY s.updated_at DESC,s.id`, userID)
 	if e != nil {
 		return nil, e
 	}
@@ -570,37 +540,37 @@ func (r *Reader) allSearchSessions(ctx context.Context, userID string) ([]staleS
 func historyPath(workspace string, s Session) string {
 	return filepath.Join(workspace, s.ID, ".blade", "history", "session.jsonl")
 }
-func historySignatureMatches(path, indexed string) bool {
+func historySignatureMatches(path, indexed string) (string, bool) {
 	st, err := os.Stat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return indexed == "missing"
+			return "missing", indexed == "missing"
 		}
-		return true
+		return indexed, true
 	}
 	current := fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
 	if indexed == current {
-		return true
+		return current, true
 	}
 	parts := strings.SplitN(indexed, ":", 2)
 	if len(parts) != 2 {
-		return false
+		return "", false
 	}
 	oldSize, err := parseInt64(parts[0])
 	if err != nil || st.Size() <= oldSize {
-		return false
+		return "", false
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return "", false
 	}
 	defer f.Close()
 	if _, err := f.Seek(oldSize, io.SeekStart); err != nil {
-		return false
+		return "", false
 	}
 	appended, err := io.ReadAll(io.LimitReader(f, SearchHistoryByteBudget+1))
 	if err != nil || int64(len(appended)) > SearchHistoryByteBudget {
-		return false
+		return "", false
 	}
 	for _, line := range strings.Split(string(appended), "\n") {
 		if strings.TrimSpace(line) == "" {
@@ -608,14 +578,14 @@ func historySignatureMatches(path, indexed string) bool {
 		}
 		var entry map[string]any
 		if json.Unmarshal([]byte(line), &entry) != nil {
-			return false
+			return "", false
 		}
 		kind, _ := entry["kind"].(string)
 		if !IsDetachedAnnotation(kind) {
-			return false
+			return "", false
 		}
 	}
-	return true
+	return current, true
 }
 
 func parseInt64(value string) (int64, error) {

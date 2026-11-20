@@ -548,13 +548,21 @@ async def load_context_atoms(
     resolved_input: ChatInput | None = None,
 ) -> dict[str, Any]:
     with runner_read_scope():
-        spec, prompt = prepared or await asyncio.to_thread(_run_spec_and_prompt, engine, lookup)
+        if prepared is None:
+            resolved_input = await asyncio.to_thread(_resolve_run_input, engine, lookup)
+            spec, prompt = await asyncio.to_thread(_run_spec_and_prompt, engine, lookup, resolved_input)
+            registry_token = await _registry_token(lookup)
+        else:
+            spec, prompt = prepared
+            registry_token = lookup.registry_token
         frozen_input = (lookup.input or ChatInput()).model_copy(update={"topic_asset_note": spec["topic_asset_note"]})
         lookup = lookup.model_copy(update={"input": frozen_input})
         memory_state: dict[str, Any] = {}
         assembly, _ = await _assemble_context(
             engine, lookup, prompt, spec["message"], "root", spec["branch_tip"], spec["start_reason"],
-            memory_state=memory_state, resolved_input=resolved_input,
+            memory_state=memory_state, registry_token=registry_token,
+            resolved_input=resolved_input.model_copy(update={"topic_asset_note": spec["topic_asset_note"]})
+            if resolved_input is not None else None,
         )
         atoms = [_serialize_atom(item) for item in assembly.contexts]
         injected = memory_state.get("injection_result", {}).get("injected", [])
@@ -586,7 +594,7 @@ def _serialize_atom(item: Any) -> dict[str, Any]:
 async def _assemble_context(
     engine: Any, lookup: RunLookup, prompt: Any, message: Any,
     loop_name: str, branch_tip: str | None, start_reason: str,
-    *, memory_state: dict[str, Any] | None = None,
+    *, registry_token: str | None, memory_state: dict[str, Any] | None = None,
     resolved_input: ChatInput | None = None,
 ) -> tuple[Any, ContextBuilder | None]:
     snapshot = getattr(prompt, "assemble_context", None)
@@ -631,7 +639,6 @@ async def _assemble_context(
         root_assets = root_prior.values.get("topic-asset-references")
         topic_asset_note = (TopicAssetSelection.from_dict({"refs": root_assets.value.source.data.get("refs"), "content": root_assets.value.content})
                             if root_assets and root_assets.value else TopicAssetSelection())
-    registry_token = await _registry_token(lookup)
     biz_role_owner = build_biz_role_owner(
         solution_ref_manifest_id(solution.ref) if solution and solution.ref else (
             solution.id if solution else None
@@ -818,7 +825,8 @@ async def get_child_spec(
     with runner_read_scope():
         prompt, tools, tool_names, disabled = await asyncio.to_thread(build)
         assembly, _ = await _assemble_context(
-            engine, lookup, prompt, lookup.prompt, lookup.loop_name, None, "child-start"
+            engine, lookup, prompt, lookup.prompt, lookup.loop_name, None, "child-start",
+            registry_token=await _registry_token(lookup),
         )
         manager: SessionManager = engine.session_manager
         if callable(getattr(manager, "prepare_history_store", None)):
@@ -915,10 +923,13 @@ def _read_render_system_sections(lookup: SystemSectionsRequest, engine: Any) -> 
     return prompt.system_prompt
 
 
-def _read_get_credential(lookup: RunLookup, engine: Any, profile: LLMProfile | None = None) -> dict[str, Any]:
+def _read_get_credential(
+    lookup: RunLookup, engine: Any, profile: LLMProfile | None = None,
+    *, resolved_input: ChatInput | None = None,
+) -> dict[str, Any]:
     _owned_session(engine, lookup)
     manager = engine.session_manager
-    input = _resolve_run_input(engine, lookup)
+    input = resolved_input or _resolve_run_input(engine, lookup)
     mode_id = "executing" if input.headless else input.mode_override or _prepare_mode(engine, lookup.session_id, input.branch_tip)
     mode = manager.mode_manager.get_spec(mode_id)
     config = manager.get_session_config(lookup.session_id)
@@ -1174,10 +1185,12 @@ async def prepare_run(
     _service: None = Depends(service_auth.require_service_auth),
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, Any]:
-    if lookup.section in {"all", "spec"} and not lookup.resume:
+    sync_resources = lookup.section in {"all", "spec"} and not lookup.resume
+    registry_token = None
+    if sync_resources:
         await asyncio.to_thread(_owned_session, engine, lookup)
-        token = await _registry_token(lookup)
-        with scoped_run_registry_token(lookup.session_id, token):
+        registry_token = await _registry_token(lookup)
+        with scoped_run_registry_token(lookup.session_id, registry_token):
             await engine._pre_chat_resource_sync(lookup.session_id)
     with runner_read_scope():
         manager: SessionManager | None = getattr(engine, "session_manager", None)
@@ -1197,7 +1210,6 @@ async def prepare_run(
                 else:
                     resolved_input = _resolve_run_input(engine, lookup)
                     spec, prompt = _run_spec_and_prompt(engine, lookup, resolved_input)
-                    resolved_input = resolved_input.model_copy(update={"topic_asset_note": spec["topic_asset_note"]})
                 if lookup.section in {"all", "spec"}:
                     from blade_agent.host.sandbox.runner_spec import runner_sandbox_spec
                     runtime = engine._execution_runtime.runtime_for_session(lookup.session_id)
@@ -1210,7 +1222,7 @@ async def prepare_run(
                     spec["bg_container_root"] = provider._background.container_root()
                 value["spec"] = spec
             if lookup.section in {"all", "credential"}:
-                value["credential"] = _read_get_credential(lookup, engine)
+                value["credential"] = _read_get_credential(lookup, engine, resolved_input=resolved_input)
             if lookup.section in {"all", "env"}:
                 value.update(_read_resolve_tool_env(lookup, engine))
             if lookup.section == "hooks" or (lookup.section == "all" and value["spec"].get("start_reason") != "manual-compaction"):
@@ -1226,8 +1238,12 @@ async def prepare_run(
         except SandboxCapacityUnavailable as exc:
             raise HTTPException(status_code=503, detail={"code": "sandbox_capacity_unavailable"}) from exc
         if lookup.section == "context" or (lookup.section == "all" and value["spec"].get("start_reason") != "manual-compaction"):
+            if not sync_resources:
+                registry_token = await _registry_token(lookup)
+            context_fields = {"registry_token": registry_token}
             if "env" in value:
-                lookup = lookup.model_copy(update={"environment_keys": sorted(value["env"])})
+                context_fields["environment_keys"] = sorted(value["env"])
+            lookup = lookup.model_copy(update=context_fields)
             value.update(await load_context_atoms(lookup, engine=engine, prepared=(value["spec"], prompt), resolved_input=resolved_input))
         if callable(history_reader):
             store = await asyncio.to_thread(history_reader, lookup.session_id)

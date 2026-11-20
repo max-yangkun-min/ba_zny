@@ -107,15 +107,7 @@ func newPortProxyFixture(t *testing.T, upstream http.HandlerFunc) *portProxyFixt
 		t.Fatal(err)
 	}
 
-	bridge := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		t.Error("the Python bridge was consulted")
-	}))
-	t.Cleanup(bridge.Close)
-	client, err := auth.NewClient(bridge.URL, bridge.Client(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client.UseIdentityResolver(&portProxyResolver{byToken: map[string]portProxyIdentity{
+	client := auth.NewClient(&portProxyResolver{byToken: map[string]portProxyIdentity{
 		"platform-pat":  {userID: "user-1"},
 		"cookie-value":  {userID: "user-1"},
 		"other-user":    {userID: "user-2"},

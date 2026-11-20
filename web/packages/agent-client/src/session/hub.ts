@@ -16,7 +16,7 @@ import type { ConnectionStatus } from "./state"
  */
 export interface SessionHubEvents {
   /** 一轮运行开始（chat:start）。 */
-  runStarted: { sessionId: string }
+  runStarted: { sessionId: string; chatRunId?: string }
   /** 一轮运行结束（chat:end）。`replayed` 为 true 表示订阅时服务端重发的旧终态，不是新完成。 */
   runEnded: {
     sessionId: string
@@ -475,7 +475,10 @@ export class SessionHub {
           for (const event of delivery.events) {
             if (event.type === "chat:start") {
               this.replayPlaybackIds.delete(data.session_id)
-              this.hubEmitter.emit("runStarted", { sessionId: data.session_id })
+              this.hubEmitter.emit("runStarted", {
+                sessionId: data.session_id,
+                ...(typeof event.payload.chat_run_id === "string" ? { chatRunId: event.payload.chat_run_id } : {}),
+              })
             } else if (event.type === "chat:end") {
               this.hubEmitter.emit("runEnded", {
                 sessionId: data.session_id,

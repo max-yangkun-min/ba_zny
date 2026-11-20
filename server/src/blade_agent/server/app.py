@@ -29,6 +29,7 @@ from starlette.types import Receive, Scope, Send
 
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.sessions.payload_cleanup import cleanup_loop
+from blade_agent.host.worker_roles import is_daemon_worker, is_multi_worker
 from blade_agent.host._engine_compaction import cleanup_orphan_archive_tmp_dirs
 from blade_agent.host._engine_runtime import UserHomeUnavailableError
 from blade_agent.host.memory import Mem0Client
@@ -295,6 +296,8 @@ def _configure_server_file_logging(log_path: Path | None = None) -> Path:
 
 async def _run_startup_archive_tmp_cleanup() -> None:
     """Remove stale archive temp dirs after the server is ready."""
+    if is_multi_worker() and not is_daemon_worker():
+        return
     import asyncio
 
     try:
@@ -378,12 +381,14 @@ async def _run_startup_agent_board_recovery() -> None:
 
 async def _run_startup_operations_analytics_session_cleanup() -> None:
     """Remove headless analysis sessions left by a process interruption."""
+    if is_multi_worker() and not is_daemon_worker():
+        return
     try:
         engine = get_engine()
         manager = engine.session_manager
         stale = [
             info
-            for info in manager.index.list_all()
+            for info in await asyncio.to_thread(manager.index.list_all)
             if info.is_headless and info.id.startswith("ops-analytics-")
         ]
         from .operations_analytics_runner import cleanup_analytics_session
@@ -429,6 +434,8 @@ async def _run_startup_operations_analytics_session_cleanup() -> None:
 async def _run_analytics_cleanup(
     interval_seconds: float = SESSION_ASSET_CLEANUP_INTERVAL_SECONDS,
 ) -> None:
+    if is_multi_worker() and not is_daemon_worker():
+        return
     import asyncio
 
     while True:
@@ -447,6 +454,8 @@ async def _run_asset_cleanup(
     store: SessionAssetStore,
     interval_seconds: float = SESSION_ASSET_CLEANUP_INTERVAL_SECONDS,
 ) -> None:
+    if is_multi_worker() and not is_daemon_worker():
+        return
     import asyncio
 
     while True:
@@ -497,7 +506,7 @@ async def _run_pat_ensure_loop(interval_seconds: float) -> None:
     while True:
         await asyncio.sleep(interval_seconds)
         try:
-            created = ensure_all_users_have_pat()
+            created = await asyncio.to_thread(ensure_all_users_have_pat)
             if created:
                 logger.info("periodic PAT ensure: created %d PAT(s)", created)
         except Exception:
@@ -682,12 +691,12 @@ def create_app(
 
         api_key_store = get_api_key_store()
         try:
-            revoke_stale_mock_keys(api_key_store)
+            await asyncio.to_thread(revoke_stale_mock_keys, api_key_store)
         except Exception:
             logger.debug("stale mock key cleanup failed (non-fatal)", exc_info=True)
         mark_lifespan_stage("stale_mock_key_cleanup")
         try:
-            created = ensure_all_users_have_pat()
+            created = await asyncio.to_thread(ensure_all_users_have_pat)
             if created:
                 logger.info("startup PAT ensure: created %d PAT(s)", created)
         except Exception:
@@ -781,8 +790,9 @@ def create_app(
                 get_engine()._session_manager.index,
             )
         )
-        pat_ensure_task = asyncio.create_task(
-            _run_pat_ensure_loop(PAT_ENSURE_INTERVAL_SECONDS)
+        pat_ensure_task = (
+            asyncio.create_task(_run_pat_ensure_loop(PAT_ENSURE_INTERVAL_SECONDS))
+            if auth.config.oauth.mock else None
         )
         search_index_runtime = get_search_index_runtime()
         await search_index_runtime.start()
@@ -828,7 +838,8 @@ def create_app(
             await _cancel_and_await(startup_search_reconciliation_task)
             await search_index_runtime.stop()
             await _cancel_and_await(event_loop_lag_task)
-            await _cancel_and_await(pat_ensure_task)
+            if pat_ensure_task is not None:
+                await _cancel_and_await(pat_ensure_task)
             await _cancel_and_await(payload_cleanup_task)
             try:
                 await get_payload_log_store().aclose()

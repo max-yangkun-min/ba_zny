@@ -410,6 +410,8 @@ def test_stage5_keeps_stable_skill_guidance_in_system_prompt() -> None:
 
     assert "## 工作流程" in result.system_prompt
     assert "## 技能执行原则" in result.system_prompt
+    assert "普通多步骤技能在主对话按顺序完成" in result.system_prompt
+    assert "子任务互不依赖且适合并行处理，或技能明确要求子智能体" in result.system_prompt
     assert "\n<available_skills>\n" not in result.system_prompt
 
 

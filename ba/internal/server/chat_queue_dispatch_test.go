@@ -25,7 +25,7 @@ import (
 func dispatchFixture(t *testing.T) (*queueDispatcher, runner.HistoryWrites) {
 	t.Helper()
 	c, writes := finalizationFixture(t)
-	for _, query := range []string{`ALTER TABLE sessions ADD COLUMN user_id TEXT`, `ALTER TABLE sessions ADD COLUMN replay_state TEXT`, `UPDATE sessions SET user_id='u'`} {
+	for _, query := range []string{`ALTER TABLE sessions ADD COLUMN replay_state TEXT`, `UPDATE sessions SET user_id='u'`} {
 		if _, err := c.DB.Exec(query); err != nil {
 			t.Fatal(err)
 		}

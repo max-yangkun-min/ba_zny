@@ -29,8 +29,8 @@ export function useModelConfig(): {
   const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: [...MODEL_CONFIG_QUERY_KEY, userId],
     queryFn: ({ signal }) => getModelsConfig({ signal }),
-    staleTime: 0,
-    refetchInterval: 30_000,
+    enabled: Boolean(userId),
+    staleTime: 30_000,
   })
 
   return {

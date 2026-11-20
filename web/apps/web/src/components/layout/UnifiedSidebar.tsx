@@ -775,7 +775,7 @@ export function UnifiedSidebar({
             </span>
           </a>
         ) : null}
-        <SidebarUserFooter />
+        <SidebarUserFooter pollFeedback={!isHoverPeekOverlay} />
       </div>
 
       {sessionImport.input}

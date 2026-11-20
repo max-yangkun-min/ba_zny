@@ -18,9 +18,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 	"github.com/blade-hq/blade-agent/ba/internal/visits"
@@ -382,7 +381,7 @@ func TestWorkspaceHandlersCheckVersionAfterSessionAuthorization(t *testing.T) {
 		_, _ = w.Write([]byte(`{"user_id":"user-a"}`))
 	}))
 	defer upstream.Close()
-	client, err := auth.NewClient(upstream.URL, upstream.Client(), time.Minute)
+	client, err := authtest.NewClient(upstream.URL, upstream.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -644,7 +643,7 @@ func TestWorkspaceHandlersNeverReadLocalDiskForDaemonSession(t *testing.T) {
 		_, _ = w.Write([]byte("{\"user_id\":\"user-a\"}"))
 	}))
 	defer upstream.Close()
-	client, err := auth.NewClient(upstream.URL, upstream.Client(), time.Minute)
+	client, err := authtest.NewClient(upstream.URL, upstream.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -689,7 +688,7 @@ func TestWorkspaceHandlersUseLocalResolverWhenDaemonClassifierIsUnset(t *testing
 		_, _ = w.Write([]byte(`{"user_id":"user-a"}`))
 	}))
 	defer upstream.Close()
-	client, err := auth.NewClient(upstream.URL, upstream.Client(), time.Minute)
+	client, err := authtest.NewClient(upstream.URL, upstream.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -833,7 +832,7 @@ func TestWorkspaceHandlersMapSharedViewerRootToSessionLocalRoot(t *testing.T) {
 		_, _ = w.Write([]byte(`{"user_id":"viewer"}`))
 	}))
 	defer upstream.Close()
-	client, err := auth.NewClient(upstream.URL, upstream.Client(), time.Minute)
+	client, err := authtest.NewClient(upstream.URL, upstream.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -897,7 +896,7 @@ func TestWorkspaceHandlersUseSessionOwnerForSharedDaemonLookup(t *testing.T) {
 		_, _ = w.Write([]byte(`{"user_id":"viewer"}`))
 	}))
 	defer upstream.Close()
-	client, err := auth.NewClient(upstream.URL, upstream.Client(), time.Minute)
+	client, err := authtest.NewClient(upstream.URL, upstream.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -933,7 +932,7 @@ func TestWorkspaceHandlersSkipLocalVersionCheckForBSSWorkspace(t *testing.T) {
 		_, _ = w.Write([]byte(`{"user_id":"user-a"}`))
 	}))
 	defer upstream.Close()
-	client, err := auth.NewClient(upstream.URL, upstream.Client(), time.Minute)
+	client, err := authtest.NewClient(upstream.URL, upstream.Client())
 	if err != nil {
 		t.Fatal(err)
 	}

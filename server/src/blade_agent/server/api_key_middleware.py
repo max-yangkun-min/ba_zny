@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 from datetime import datetime, timezone
@@ -28,7 +29,7 @@ from .auth import UserDB, claims_to_dict
 from blade_auth_client.errors import InvalidTokenError
 from fastapi import HTTPException
 
-from .auth_setup import extract_bearer_credential, require_current_user_key, verify_and_provision
+from .auth_setup import extract_bearer_credential, verify_and_provision
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,23 @@ def _extract_sdk_pat_cookie(request: Request) -> str | None:
     return token if token.startswith(KEY_V3_PREFIX) else None
 
 
+class RevokedApiKey(InvalidTokenError):
+    pass
+
+
+async def _verify_api_key(token: str, store: ApiKeyStore):
+    record = await asyncio.to_thread(store.get_record_by_plaintext, token)
+    if record is not None and not record.is_active:
+        raise RevokedApiKey("API key revoked")
+    user, claims = await verify_and_provision(token)
+    if record is None:
+        # Provisioning can register a PAT that was not in the first lookup.
+        record = await asyncio.to_thread(store.get_record_by_plaintext, token)
+        if record is not None and not record.is_active:
+            raise RevokedApiKey("API key revoked")
+    return user, claims, record
+
+
 async def resolve_api_key_user(
     token: str | None, *, store: ApiKeyStore, user_db: UserDB
 ) -> tuple[object, ApiKeyRecord | None] | None:
@@ -115,12 +133,10 @@ async def resolve_api_key_user(
     if not token or not token.startswith(KEY_V3_PREFIX):
         return None
     try:
-        require_current_user_key(token, store)
-        user, _claims = await verify_and_provision(token)
-        require_current_user_key(token, store)
+        user, _claims, record = await _verify_api_key(token, store)
     except InvalidTokenError:
         return None
-    return user, store.lookup_by_plaintext(token)
+    return user, record
 
 
 class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
@@ -160,11 +176,9 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
 
         if token.startswith(KEY_V3_PREFIX):
             try:
-                require_current_user_key(token, self._store)
-            except InvalidTokenError:
+                user, claims, record = await _verify_api_key(token, self._store)
+            except RevokedApiKey:
                 return JSONResponse(status_code=401, content={"detail": "api key revoked"})
-            try:
-                user, claims = await verify_and_provision(token)
             except HTTPException as exc:
                 return JSONResponse(
                     status_code=exc.status_code,
@@ -172,11 +186,6 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
                 )
             except InvalidTokenError:
                 return JSONResponse(status_code=401, content={"detail": "invalid token"})
-            try:
-                require_current_user_key(token, self._store)
-            except InvalidTokenError:
-                return JSONResponse(status_code=401, content={"detail": "api key revoked"})
-            record = self._store.lookup_by_plaintext(token)
             request.state.api_key_user = user
             request.state.api_key_token = token
             request.state.api_key_claims = claims_to_dict(claims)
@@ -223,13 +232,11 @@ async def run_flush_loop(
 
     ``iterations`` 仅供测试注入有限循环；生产环境传 None 进入无限循环。
     """
-    import asyncio
-
     counter = iter(iterations) if iterations is not None else None
     while True:
         await asyncio.sleep(interval_seconds)
         try:
-            flush_buffer_once(store, buffer)
+            await asyncio.to_thread(flush_buffer_once, store, buffer)
         except Exception:
             logger.exception("api key last_used flush failed")
         if counter is not None:

@@ -3,7 +3,7 @@
 from .bash import BashToolProvider
 from .builtin import BuiltinToolProvider
 from .file_ops import FileToolProvider
-from .fork import ForkRequest, ForkToolProvider
+from .fork import ForkToolProvider
 from .headless import (
     SUBMIT_RESULT_LLM_NAME,
     SUBMIT_RESULT_LOCAL_NAME,
@@ -26,7 +26,6 @@ __all__ = [
     "BashToolProvider",
     "BuiltinToolProvider",
     "FileToolProvider",
-    "ForkRequest",
     "ForkToolProvider",
     "SUBMIT_RESULT_LLM_NAME",
     "SUBMIT_RESULT_LOCAL_NAME",

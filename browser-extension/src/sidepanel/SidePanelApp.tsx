@@ -29,7 +29,7 @@ type BrowserSendOptions = ChatSendOptions
 
 export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
   const client = useBladeClient()
-  const prepareSession = useRef(createBrowserSessionPreparer()).current
+  const prepareSession = useRef(createBrowserSessionPreparer(client)).current
   const [isControlBusy, setIsControlBusy] = useState(false)
   const [sessionId, setSessionId] = useState<string | null>(initialSessionId)
   const [firstSession, setFirstSession] = useState<AgentSession | null>(null)
@@ -93,10 +93,8 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
       if (!context?.groupId || !context.activeTabId) {
         throw new Error("请先在当前网页点击 Blade Agent 图标打开助手")
       }
-      const preparedSessionId = await prepareSession(context, { model: options.model })
-      for (const plugin of new Set((options.refs ?? []).filter((ref) => ref.provider === "plugin").map((ref) => ref.plugin))) {
-        await client.sessions.setSessionPluginActivation(preparedSessionId, plugin, true)
-      }
+      const enabledPluginIds = [...new Set((options.refs ?? []).filter((ref) => ref.provider === "plugin").map((ref) => ref.plugin))]
+      const preparedSessionId = await prepareSession(context, { model: options.model, enabledPluginIds })
       const taskText = typeof message === "string" ? message : Array.isArray(message) ? message.map((part) => "text" in part ? part.text : "").join(" ") : ""
       await nameTaskGroup(taskText)
       const session = await client.hub.connect(preparedSessionId)

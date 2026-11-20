@@ -9,7 +9,6 @@ metadata:
 
 用户不需要先知道 Blade Agent。当用户说“增加 AI 功能”“加一个 AI 助手”“做智能问答”或“增加智能体能力”时，就使用本 Skill 把应用连接到 Blade Agent；不要等用户明确说出 BA，也不要在前端另接一套模型 API 重做智能体运行时。
 
-**弱模型执行约束：** 不要使用会污染路径的 read/write 工具；先 `cd` 到项目目录，再用 shell heredoc 写字面量相对路径并读回核对。
 
 先记住当前 `SKILL.md` 所在目录是 `<skill_dir>`。所有链接都相对它：React 只读 `<skill_dir>/references/react.md`，Vue 只读 `<skill_dir>/references/vue.md`，HTML 只读 `<skill_dir>/references/html.md`；然后读 `<skill_dir>/references/operations.md` 和 `<skill_dir>/references/layout.md`。这三份文档已经完整，不要再去 Pi、npm、`assets` 或其他目录拼装示例。
 

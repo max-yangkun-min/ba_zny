@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 )
 
 func TestMessageImageAuthorizationAndRevalidation(t *testing.T) {
@@ -23,7 +23,7 @@ func TestMessageImageAuthorizationAndRevalidation(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	client, err := auth.NewClient(upstream.URL, upstream.Client(), 0)
+	client, err := authtest.NewClient(upstream.URL, upstream.Client())
 	if err != nil {
 		t.Fatal(err)
 	}

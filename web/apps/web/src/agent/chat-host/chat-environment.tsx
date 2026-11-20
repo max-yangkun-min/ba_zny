@@ -9,7 +9,6 @@ import { ChatInput } from "./ChatInput"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { type ComponentType, lazy, type ReactNode, Suspense, useMemo } from "react"
 import { markdownEnvironment } from "./markdown-environment"
-import { ReasoningMarkdown } from "./ReasoningMarkdown"
 import { ResourceIframe } from "./ResourceIframe"
 
 const DeveloperMessageList = lazy(async () => ({
@@ -27,7 +26,6 @@ function useChatVirtualizer(options: ChatVirtualizerOptions): ChatVirtualizer {
 const runtimeEnvironment: ChatEnvironment = {
   ...markdownEnvironment,
   useVirtualizer: useChatVirtualizer,
-  ReasoningMarkdown,
   ToolUiCard: ResourceIframe,
   DeveloperMessageList: (props) => (
     <Suspense fallback={null}>

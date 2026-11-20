@@ -74,6 +74,8 @@ func TestAppDevPreviewPrefersProjectScope(t *testing.T) {
 
 func TestProjectWorkspaceFallsBackToDurableTaskRun(t *testing.T) {
 	db := visibilityDB(t, `
+		CREATE TABLE sessions (id TEXT PRIMARY KEY);
+		INSERT INTO sessions VALUES ('historical-session'),('replacement-session');
 		CREATE TABLE agent_board_task (id INTEGER PRIMARY KEY, session_id TEXT, execution_json TEXT);
 		CREATE TABLE agent_board_session (project_id INTEGER, session_id TEXT, board_task_id INTEGER);
 		CREATE TABLE agent_board_task_run (
@@ -83,20 +85,27 @@ func TestProjectWorkspaceFallsBackToDurableTaskRun(t *testing.T) {
 		INSERT INTO agent_board_session VALUES (7, 'historical-session', 9);
 		INSERT INTO agent_board_task VALUES (9, 'replacement-session', '{}');
 		INSERT INTO agent_board_task_run VALUES
-			(12, 9, 1, 'historical-session', '{"workspace_path":"/workspaces/historical"}');
+			(12, 9, 1, 'replacement-session', '{"workspace_path":"/workspaces/historical"}');
 	`)
 
-	got, err := NewReader(db, SQLite).ProjectWorkspace(context.Background(), "historical-session")
+	reader := NewReader(db, SQLite)
+	got, err := reader.ProjectWorkspace(context.Background(), "historical-session")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got != "/workspaces/historical" {
 		t.Fatalf("workspace=%q", got)
 	}
+	page, err := reader.ProjectWorkspaces(context.Background(), []string{"historical-session", "replacement-session"})
+	if err != nil || page["historical-session"] != got {
+		t.Fatalf("list workspaces=%v, detail=%q, err=%v", page, got, err)
+	}
 }
 
 func TestProjectWorkspacePrefersSessionRunOverReplacementTaskRun(t *testing.T) {
 	db := visibilityDB(t, `
+		CREATE TABLE sessions (id TEXT PRIMARY KEY);
+		INSERT INTO sessions VALUES ('historical-session'),('replacement-session');
 		CREATE TABLE agent_board_task (id INTEGER PRIMARY KEY, session_id TEXT, execution_json TEXT);
 		CREATE TABLE agent_board_session (project_id INTEGER, session_id TEXT, board_task_id INTEGER);
 		CREATE TABLE agent_board_task_run (
@@ -109,12 +118,17 @@ func TestProjectWorkspacePrefersSessionRunOverReplacementTaskRun(t *testing.T) {
 			(12, 9, 1, 'historical-session', '{"workspace_path":"/workspaces/historical"}'),
 			(13, 9, 2, 'replacement-session', '{"workspace_path":"/workspaces/replacement"}');
 	`)
-	got, err := NewReader(db, SQLite).ProjectWorkspace(context.Background(), "historical-session")
+	reader := NewReader(db, SQLite)
+	got, err := reader.ProjectWorkspace(context.Background(), "historical-session")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got != "/workspaces/historical" {
 		t.Fatalf("workspace=%q", got)
+	}
+	page, err := reader.ProjectWorkspaces(context.Background(), []string{"historical-session", "replacement-session"})
+	if err != nil || page["historical-session"] != got {
+		t.Fatalf("list workspaces=%v, detail=%q, err=%v", page, got, err)
 	}
 }
 

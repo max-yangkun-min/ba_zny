@@ -278,8 +278,6 @@ async def test_checkpoint_cleanup_failure_reports_committed_history(checkpoint_s
     fixture = checkpoint_service
     _, snapshots = _install_file_snapshots(fixture, monkeypatch)
     before = _snapshot_bytes(fixture)
-    resets = []
-    monkeypatch.setattr(fixture.engine, "reset_environment_context", lambda sid: resets.append(sid))
     if failure == "resnapshot":
         finish = file_snapshots._finish_temp
         target_manifest = snapshots._manifest_path(fixture.user)
@@ -307,7 +305,6 @@ async def test_checkpoint_cleanup_failure_reports_committed_history(checkpoint_s
     assert "fixture-private" not in response.text
     assert fixture.manager.history_store("s1").active_branch == fixture.user
     assert snapshots.has_manifest(fixture.assistant)
-    assert resets == ["s1"]
     if failure == "resnapshot":
         after = _snapshot_bytes(fixture)
         assert {key: after[key] for key in before} == before
@@ -329,8 +326,6 @@ async def test_checkpoint_commit_cancellation_keeps_writer_until_cleanup_finishe
     _, snapshots = _install_file_snapshots(fixture, monkeypatch)
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
     prune = FileSnapshotStore.prune_keys
-    resets = []
-    monkeypatch.setattr(fixture.engine, "reset_environment_context", lambda sid: resets.append(sid))
 
     def hold_prune(store, keys):
         entered.set()
@@ -373,4 +368,3 @@ async def test_checkpoint_commit_cancellation_keeps_writer_until_cleanup_finishe
             await asyncio.sleep(0.01)
     assert finished.is_set()
     assert not snapshots.has_manifest(fixture.assistant)
-    assert resets == ["s1"]

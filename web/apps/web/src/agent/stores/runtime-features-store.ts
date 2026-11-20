@@ -1,4 +1,5 @@
 import { create } from "zustand"
+import { shallow } from "zustand/shallow"
 import { createClientActions, type ClientAwareState } from "./client-aware"
 
 export type AsrProvider = "volcengine" | "qwen"
@@ -67,7 +68,9 @@ export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
         features.publicSharingEnabled ?? prev.publicSharingEnabled,
       memoryEnabled: features.memoryEnabled ?? prev.memoryEnabled,
       checkpointsEnabled: features.checkpointsEnabled ?? prev.checkpointsEnabled,
-      navTabs: features.navTabs ?? prev.navTabs,
+      navTabs: features.navTabs && (features.navTabs.length !== prev.navTabs.length ||
+        features.navTabs.some((tab, index) => !shallow(tab, prev.navTabs[index])))
+        ? features.navTabs : prev.navTabs,
       hubEnabled: features.hubEnabled ?? prev.hubEnabled,
       osEnabled: features.osEnabled ?? prev.osEnabled,
       siteVisitsVisible: features.siteVisitsVisible ?? prev.siteVisitsVisible,

@@ -97,10 +97,12 @@ func (h *sessionConsoleHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if route == "/api/sessions/console/users" {
+		h.service.Read(r.Context())
 		writeSearchJSON(w, 200, map[string]any{"items": h.service.Users()})
 		return
 	}
 	if strings.HasSuffix(route, "/series") {
+		h.service.Read(r.Context())
 		key := r.PathValue("console_id")
 		v, ok := h.service.Series(key)
 		if !ok {
@@ -173,6 +175,7 @@ func (h *sessionConsoleHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		writeSearchProblem(w, 422, "每页数量应为 1–100")
 		return
 	}
+	h.service.Read(r.Context())
 	if sandboxView {
 		writeSearchJSON(w, 200, h.service.SandboxView(sessionconsole.Options{User: target, AllUsers: target == "all", Query: q.Get("q"), State: state, Page: page, Size: size, Presentation: q.Get("presentation") == "true"}))
 		return

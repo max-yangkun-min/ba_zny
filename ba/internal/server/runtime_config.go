@@ -124,8 +124,12 @@ func (h *RuntimeConfigHandler) Handler() http.Handler {
 }
 
 func (h *RuntimeConfigHandler) runtimeConfig(ctx context.Context) RuntimeConfig {
-	sentry := h.sentrySettings(ctx)
-	asr := h.asrSettings(ctx)
+	prefs, _ := h.prefs.Preferences(ctx, platformUserID, []string{
+		preferenceSentrySettings, preferenceASRSettings, preferenceNavSettings,
+		preferenceSiteVisits, preferenceSiteNotice,
+	})
+	sentry := h.sentrySettings(prefs[preferenceSentrySettings])
+	asr := asrSettingsFrom(prefs[preferenceASRSettings])
 	return RuntimeConfig{
 		SentryDsn:            sentry.DSN,
 		SentryEnvironment:    sentry.Environment,
@@ -136,9 +140,9 @@ func (h *RuntimeConfigHandler) runtimeConfig(ctx context.Context) RuntimeConfig 
 		PublicSharingEnabled: strings.EqualFold(h.env("BLADE_PUBLIC_SHARING"), "true"),
 		MemoryEnabled:        true,
 		CheckpointsEnabled:   strings.EqualFold(h.env("BLADE_CHECKPOINTS_ENABLED"), "true"),
-		NavTabs:              h.navTabs(ctx),
-		SiteVisitsVisible:    h.siteVisitsVisible(ctx),
-		SiteNotice:           h.siteNotice(ctx),
+		NavTabs:              navTabs(prefs[preferenceNavSettings]),
+		SiteVisitsVisible:    siteVisitsVisible(prefs[preferenceSiteVisits]),
+		SiteNotice:           siteNotice(prefs[preferenceSiteNotice]),
 		HubEnabled:           h.serviceConfigured(serviceEnvHub),
 		OSEnabled:            h.serviceConfigured(serviceEnvOS),
 	}
@@ -168,13 +172,12 @@ func (h *RuntimeConfigHandler) resolveSentryEnvironment(configured string) strin
 // sentrySettings mirrors SentrySettingsStore.load: a saved object replaces the
 // environment entirely, including a deliberately cleared DSN that must keep
 // reporting disabled. Only an unreadable or absent value falls back to env.
-func (h *RuntimeConfigHandler) sentrySettings(ctx context.Context) sentrySettings {
+func (h *RuntimeConfigHandler) sentrySettings(raw string) sentrySettings {
 	fallback := sentrySettings{
 		DSN:         strings.TrimSpace(h.env("SENTRY_DSN")),
 		Environment: h.resolveSentryEnvironment(h.env("SENTRY_ENVIRONMENT")),
 	}
-	raw, ok, err := h.prefs.Preference(ctx, platformUserID, preferenceSentrySettings)
-	if err != nil || !ok {
+	if raw == "" {
 		return fallback
 	}
 	var saved struct {
@@ -200,10 +203,9 @@ type asrSettings struct {
 	Enabled  bool
 }
 
-func (h *RuntimeConfigHandler) asrSettings(ctx context.Context) asrSettings {
+func asrSettingsFrom(raw string) asrSettings {
 	settings := asrSettings{Provider: "volcengine"}
-	raw, ok, err := h.prefs.Preference(ctx, platformUserID, preferenceASRSettings)
-	if err == nil && ok {
+	if raw != "" {
 		var stored struct {
 			Provider string `json:"provider"`
 			BaseURL  string `json:"base_url"`
@@ -229,10 +231,9 @@ func (h *RuntimeConfigHandler) asrSettings(ctx context.Context) asrSettings {
 // navTabs reads the same envelope the admin store writes. A bare array is not
 // accepted: nothing produces that shape, so treating it as empty keeps a
 // corrupt row visible instead of half-applying it.
-func (h *RuntimeConfigHandler) navTabs(ctx context.Context) []NavTab {
+func navTabs(raw string) []NavTab {
 	tabs := []NavTab{}
-	raw, ok, err := h.prefs.Preference(ctx, platformUserID, preferenceNavSettings)
-	if err != nil || !ok {
+	if raw == "" {
 		return tabs
 	}
 	var envelope struct {
@@ -248,9 +249,8 @@ func (h *RuntimeConfigHandler) navTabs(ctx context.Context) []NavTab {
 	return envelope.Tabs
 }
 
-func (h *RuntimeConfigHandler) siteVisitsVisible(ctx context.Context) bool {
-	raw, ok, err := h.prefs.Preference(ctx, platformUserID, preferenceSiteVisits)
-	if err != nil || !ok {
+func siteVisitsVisible(raw string) bool {
+	if raw == "" {
 		return false
 	}
 	var stored struct {
@@ -266,9 +266,8 @@ func (h *RuntimeConfigHandler) siteVisitsVisible(ctx context.Context) bool {
 // degrades to "no notice" rather than failing the request: the frontend
 // swallows errors from GET /api/config, so a 5xx here would hide every other
 // switch as well. Text without content is never considered showable.
-func (h *RuntimeConfigHandler) siteNotice(ctx context.Context) SiteNotice {
-	raw, ok, err := h.prefs.Preference(ctx, platformUserID, preferenceSiteNotice)
-	if err != nil || !ok {
+func siteNotice(raw string) SiteNotice {
+	if raw == "" {
 		return SiteNotice{}
 	}
 	var stored struct {
@@ -342,7 +341,7 @@ func (h *RuntimeConfigHandler) scope(r *http.Request) modelcatalog.Scope {
 
 func modelScope(userID, token string) modelcatalog.Scope {
 	return modelcatalog.Scope{
-		Key:    "user:" + shortScopeHash(userID+"\x00"+token),
+		Key:    "user:" + shortScopeHash(userID),
 		UserID: userID,
 		Token:  token,
 		Header: map[string]string{"X-User-ID": userID},

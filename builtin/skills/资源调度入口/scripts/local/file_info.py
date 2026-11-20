@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """查看本地文件的详细信息。"""
-import argparse, json, os
+import argparse
+import json
+import os
 from datetime import datetime
 
 

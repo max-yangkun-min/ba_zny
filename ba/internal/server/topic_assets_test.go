@@ -50,8 +50,7 @@ func topicHandlerFixture(t *testing.T) (*TopicAssetHandlers, string) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	client := &auth.Client{}
-	client.UseIdentityResolver(topicTestIdentity{})
+	client := auth.NewClient(topicTestIdentity{})
 	return &TopicAssetHandlers{Store: topicassets.NewStore(db, false, root), Auth: client, SessionFiles: workspace.NewResolver(root)}, root
 }
 func topicRequest(h *TopicAssetHandlers, method, location, user string, body io.Reader, contentType string) *httptest.ResponseRecorder {

@@ -268,7 +268,7 @@ async def test_chat_orchestrator_headless_wires_tools_and_result(chat_query):
 @pytest.mark.asyncio
 async def test_chat_orchestrator_headless_forces_executing_mode(chat_query):
     f = chat_query
-    f.engine.enter_planning_mode(f.sid)
+    await f.engine.switch_mode(f.sid, "planning")
     assert str(f.engine.get_mode(f.sid)) == "planning"
     before = f.manager.history_store(f.sid).all_entries()
     spec, prompt = internal_runner._run_spec_and_prompt(f.engine, _lookup(f, headless=True))
@@ -312,13 +312,12 @@ async def test_plan_progress_credentials_are_frozen_separately(chat_query):
 
 
 @pytest.mark.asyncio
-async def test_chat_orchestrator_clears_plan_tracker_on_pre_loop_failure(chat_query):
+async def test_chat_orchestrator_preserves_history_on_pre_loop_failure(chat_query):
     f = chat_query
     before = f.manager.history_store(f.sid).all_entries()
     f.runner.submit.side_effect = ValueError("prepare failed")
     with pytest.raises(ValueError, match="prepare failed"):
         await f.engine.chat(f.sid, "hello")
-    assert f.engine._get_plan_tracker(f.sid) is None
     f.runner.observe_end.assert_not_awaited()
     assert f.manager.history_store(f.sid).all_entries() == before
 
@@ -326,7 +325,7 @@ async def test_chat_orchestrator_clears_plan_tracker_on_pre_loop_failure(chat_qu
 @pytest.mark.asyncio
 async def test_chat_orchestrator_passes_planning_mode_into_tool_context(chat_query):
     f = chat_query
-    f.engine.enter_planning_mode(f.sid)
+    await f.engine.switch_mode(f.sid, "planning")
     spec = internal_runner._run_spec(f.engine, _lookup(f))
     assert spec["mode"] == "planning"
     assert str(f.engine.get_mode(f.sid)) == "planning"

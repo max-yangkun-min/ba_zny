@@ -146,7 +146,6 @@ class RuntimeQueryServices:
         connected_computers_resolver: Callable[[str], str | None] | None = None,
         connected_phones_resolver: Callable[[str], str | None] | None = None,
         mcp_app_context_resolver: Callable[[str], str | None] | None = None,
-        environment_context_resolver: Callable[[str], Sequence[str]] | None = None,
         env_resolver: EnvResolver | None = None,
         sandbox_agents_md_resolver: Callable[[str], Awaitable[str | None]] | None = None,
         browser_capability_resolver: Callable[[str], Awaitable[dict[str, object] | None]] | None = None,
@@ -172,7 +171,6 @@ class RuntimeQueryServices:
         self._connected_computers_resolver = connected_computers_resolver
         self._connected_phones_resolver = connected_phones_resolver
         self._mcp_app_context_resolver = mcp_app_context_resolver
-        self._environment_context_resolver = environment_context_resolver
         self._env_resolver = env_resolver
         self._sandbox_agents_md_resolver = sandbox_agents_md_resolver
         self._browser_capability_resolver = browser_capability_resolver
@@ -401,11 +399,6 @@ class RuntimeQueryServices:
 
     def _resolve_env_keys(self, session_id: str) -> list[str]:
         """仅暴露 Bash 作用域的变量名（global 桶 + 会话 runtime_env）。"""
-        if self._environment_context_resolver is not None:
-            try:
-                return list(self._environment_context_resolver(session_id))
-            except Exception:
-                return ["__UNAVAILABLE__"]
         if self._env_resolver is not None:
             try:
                 keys = list(self._env_resolver(session_id, None).keys())
@@ -415,6 +408,7 @@ class RuntimeQueryServices:
                 logger.warning(
                     "env resolver failed while building prompt", exc_info=True
                 )
+                return ["__UNAVAILABLE__"]
         return []
 
     async def _complete_prompt_assembly(

@@ -4,9 +4,11 @@ import type {
   SessionPluginConfigError,
   SessionPluginConfigState,
 } from "@blade-hq/agent-client/internal"
-import { useEffect, useRef, useState } from "react"
-import { SessionPluginConfigForm, type SessionPluginConfigDraft } from "./SessionPluginConfigForm"
+import { Suspense, useEffect, useRef, useState } from "react"
+import type { SessionPluginConfigDraft } from "./SessionPluginConfigForm"
 import { SessionPluginIcon, sessionPluginLabel } from "./SessionPluginIcon"
+import { SessionPluginConfigForm } from "./lazy-session-plugin-config-form"
+
 
 export interface SessionPluginConfigDialogProps {
   client: BladeClient
@@ -256,15 +258,17 @@ function ConfigDialogState({
           </div>
         ) : null}
         {config && !loading ? (
-          <SessionPluginConfigForm
-            key={formVersion}
-            config={config}
-            submitting={saving}
-            errors={fieldErrors}
-            failure={failure}
-            onSubmit={(draft) => void save(draft)}
-            onCancel={onClose}
-          />
+          <Suspense fallback={<output>正在读取连接表单…</output>}>
+            <SessionPluginConfigForm
+              key={formVersion}
+              config={config}
+              submitting={saving}
+              errors={fieldErrors}
+              failure={failure}
+              onSubmit={(draft) => void save(draft)}
+              onCancel={onClose}
+            />
+          </Suspense>
         ) : null}
       </dialog>
     </>

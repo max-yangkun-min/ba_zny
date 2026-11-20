@@ -12,6 +12,10 @@ const RUN_NAMES: Record<string, string> = {
   skipped: "已跳过",
 }
 
+function pollRunningRuns(query: { state: { data?: ScheduledTaskRunData[] } }) {
+  return query.state.data?.some((run) => run.status === "running") ? 10_000 : false
+}
+
 export function TaskRuns({
   taskId,
   timezone,
@@ -22,20 +26,21 @@ export function TaskRuns({
   const runs = useQuery({
     queryKey: ["scheduled-tasks", taskId, "runs", offset],
     queryFn: () => scheduledTasksApi.listScheduledTaskRuns(taskId, offset),
-    refetchInterval: 10_000,
+    refetchInterval: offset === 0 ? 10_000 : pollRunningRuns,
   })
   const linkedRun = useQuery({
     queryKey: ["scheduled-tasks", taskId, "run", initialRunId],
     queryFn: () => scheduledTasksApi.listScheduledTaskRuns(taskId, 0, initialRunId!),
     enabled: !!initialRunId,
-    refetchInterval: 10_000,
+    refetchInterval: pollRunningRuns,
   })
-  const selectedRun = useQuery({
+  const otherRun = useQuery({
     queryKey: ["scheduled-tasks", taskId, "run", selected],
     queryFn: () => scheduledTasksApi.listScheduledTaskRuns(taskId, 0, selected!),
-    enabled: !!selected,
-    refetchInterval: 10_000,
+    enabled: !!selected && selected !== initialRunId,
+    refetchInterval: pollRunningRuns,
   })
+  const selectedRun = selected === initialRunId ? linkedRun : otherRun
   const displayedRuns = runs.data ?? []
   const linked = linkedRun.data?.[0]
   const visibleRuns = linked && !displayedRuns.some((run) => run.id === linked.id)

@@ -62,6 +62,7 @@ func (s workspaceCommitServer) PrepareRun(ctx context.Context, lookup serverapi.
 }
 
 type fixturePreparation interface {
+	RenderSystemSections(context.Context, serverapi.Lookup, serverapi.RunSpec) (string, error)
 	loop.Server
 	GetRunSpec(context.Context, serverapi.Lookup) (serverapi.RunSpec, error)
 	ResolveToolEnv(context.Context, serverapi.Lookup) (map[string]string, error)

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """预览 HDFS 文件的文本内容。"""
-import argparse, json
+import argparse
+import json
 from hdfs import InsecureClient
 
 

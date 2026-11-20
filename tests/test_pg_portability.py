@@ -155,6 +155,12 @@ def test_auth_and_api_keys_roundtrip() -> None:
     udb.set_preference(u1.id, "theme", "light")
     assert udb.get_preference(u1.id, "theme") == "light"
 
+    assert udb.compare_and_set_preference(u1.id, "cas", None, "first")
+    assert not udb.compare_and_set_preference(u1.id, "cas", None, "duplicate")
+    assert udb.compare_and_set_preference(u1.id, "cas", "first", "second")
+    assert not udb.compare_and_set_preference(u1.id, "cas", "first", "stale")
+    assert udb.get_preference(u1.id, "cas") == "second"
+
     aks = ApiKeyStore(Path("/tmp/unused-keys.db"))
     rec, plaintext = aks.create_with_plaintext(u1.id, "my key", "sk-blade-v3-" + "x" * 40)
     assert aks.lookup_by_plaintext(plaintext).id == rec.id

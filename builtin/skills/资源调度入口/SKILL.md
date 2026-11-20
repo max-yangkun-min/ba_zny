@@ -16,7 +16,7 @@ summary: 已配置资源的统一入口 —— 找资源 → 拿配置 → 读�
 
 **核心信号**：用户用了**资源名**（如 prod-mysql / jira-api / resume-screener），或者用了"我的 XX 数据源 / 智能体"这种指代。
 
-> 不适用：用户从零开始问"怎么连 MySQL"——那是配置类问题，让他去前端 `/data-sources/register`，不走本 skill。
+> 不适用：用户从零开始问"怎么连 MySQL"——那是配置类问题，先确认数据源的连接参数。
 
 ## 前置条件
 
@@ -158,12 +158,12 @@ config 长这样：
 }
 ```
 
-通过沙盒里安装的 MCP client（如 `mcp-cli`）调用：
+用沙盒预装的 `mcp2cli` 列出工具，查看参数后调用：
 
 ```bash
 ENDPOINT=$(blade resource get $ID --json --jq '.config.endpoint')
-mcp-cli --url "$ENDPOINT" list-tools
-mcp-cli --url "$ENDPOINT" call <tool-name> --args '{...}'
+mcp2cli --mcp "$ENDPOINT" --list
+mcp2cli --mcp "$ENDPOINT" <tool-name> --help
 ```
 
 ## 安全：什么时候用 `--reveal`
@@ -178,7 +178,7 @@ mcp-cli --url "$ENDPOINT" call <tool-name> --args '{...}'
 
 ## 常见错误
 
-- **找不到资源**：`list --json --jq '... | select(.name=="xxx") | .id'` 返回空 → 让用户去 `/data-sources` 检查名字拼写，或 `list --type datasource` 让用户挑。
+- **找不到资源**：`list --json --jq '... | select(.name=="xxx") | .id'` 返回空 → 用 `blade resource list --type datasource` 核对名称，需要时请用户从结果中选择。
 - **`--reveal` 不输出明文**：检查 `is_owner=false`——非 owner 拿不到 secrets。匿名模式下所有 `owner=null` 的资源都算 owner，正常能拿到。
 - **`tool/http` 调用 401/403**：通常是 `api_token` 字段的 HTTP header 名不对应。常见兜底是 `Authorization: Bearer <token>` 或 `X-API-Key: <token>`。
 

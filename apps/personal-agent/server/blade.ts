@@ -12,9 +12,9 @@ export class BladeRuntime {
   private clients = new Map<string, BladeClient>();
   private statusWatches = new Map<string, () => void>();
   private sessions = new Map<string, Promise<AgentSession>>();
-  private configured = new Map<string, string>();
-  private configurationFailures = new Map<string, { rules: string; message: string }>();
-  configurationError(conversationId: string) { return this.configurationFailures.get(conversationId)?.message; }
+  private configured = new Set<string>();
+  private configurationFailures = new Map<string, string>();
+  configurationError(conversationId: string) { return this.configurationFailures.get(conversationId); }
   retryConfiguration(conversationId: string) {
     this.configurationFailures.delete(conversationId);
   }
@@ -133,7 +133,7 @@ export class BladeRuntime {
       const created = await client.sessions.createSessionWithRequest({
         intent: `personal-agent:${conversation.id} ${conversation.title}`,
         ...this.settings(conversation),
-        session_solution_files: this.solutionFiles(this.rulesState(conversation)),
+        session_solution_files: this.solutionFiles(conversation),
         chat_group_id: groupId,
       });
       if (!this.store.conversation(conversationId)) {
@@ -153,12 +153,7 @@ export class BladeRuntime {
     if (!this.store.conversation(conversationId)) { session.dispose(); throw new Error('助手已重置'); }
     return session;
   }
-  private rulesState(conversation: ConversationRow) {
-    if (['worker', 'assistant'].includes(conversation.role)) return undefined;
-    // Rules are supplied through the execution-time Context contribution.
-    return { revision: this.store.rulesRevision(conversation.owner), content: '' };
-  }
-  private solutionFiles(rules?: { revision: number; content: string }) {
+  private solutionFiles(conversation: ConversationRow) {
     const files: { path: string; content: string }[] = [];
     const visit = (directory: string) => {
       for (const entry of readdirSync(resolve('solution', directory), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -170,9 +165,9 @@ export class BladeRuntime {
     };
     if (!this.baseSolutionFiles) { visit(''); this.baseSolutionFiles = files.slice(); }
     else files.push(...this.baseSolutionFiles);
-    if (rules !== undefined) {
+    if (!['worker', 'assistant'].includes(conversation.role)) {
       const content = '当前规则通过执行时 Context 提供，以最新完整规则为准。';
-      files.push({ path: 'AGENTS.md.j2', content: `{# rules revision ${rules.revision} #}\n{{ ${JSON.stringify(content)} }}` });
+      files.push({ path: 'AGENTS.md.j2', content: `{{ ${JSON.stringify(content)} }}` });
     }
     return files;
   }
@@ -193,18 +188,15 @@ export class BladeRuntime {
       }] : [],
     };
   }
-  configurationVersion(conversation: ConversationRow, rules = this.rulesState(conversation)) {
+  configurationVersion(conversation: ConversationRow) {
     const settings = this.settings(conversation);
-    return `pa-20261013-rpc-1-${hash(JSON.stringify({ files: this.solutionFiles(rules), ...settings })).slice(0, 32)}`;
+    return `pa-20261013-rpc-1-${hash(JSON.stringify({ files: this.solutionFiles(conversation), ...settings })).slice(0, 32)}`;
   }
   needsConfigurationSync(conversationId: string) {
-    const conversation = this.store.conversation(conversationId);
-    return !!conversation && (!this.configured.has(conversationId) || this.configured.get(conversationId) !== JSON.stringify(this.rulesState(conversation) ?? null));
+    return !this.configured.has(conversationId);
   }
   ensureConfiguration(conversation: ConversationRow): Promise<boolean> {
-    const failure = this.configurationFailures.get(conversation.id);
-    if (failure?.rules === JSON.stringify(this.rulesState(conversation) ?? null)) return Promise.resolve(false);
-    this.configurationFailures.delete(conversation.id);
+    if (this.configurationFailures.has(conversation.id)) return Promise.resolve(false);
     if (!this.needsConfigurationSync(conversation.id)) return Promise.resolve(true);
     let pending = this.configurationSyncs.get(conversation.id);
     if (!pending) {
@@ -219,12 +211,11 @@ export class BladeRuntime {
   private async syncConfiguration(conversation: ConversationRow, isCurrent: () => boolean) {
     if (!conversation.ba_id) return false;
     const client = this.client(conversation.owner);
-    const rules = this.rulesState(conversation);
     let version: string | undefined;
     let phase = 'version';
     let legacyRoute = false;
     try {
-      version = this.configurationVersion(conversation, rules);
+      version = this.configurationVersion(conversation);
       phase = 'query';
       const current = await client.sessions.getSessionConfiguration(conversation.ba_id);
       if (!isCurrent()) return false;
@@ -239,7 +230,7 @@ export class BladeRuntime {
         if (status === 'waiting_for_input') return true;
         const request: UpdateSessionConfigurationRequest = {
           ...this.settings(conversation), version, expected_revision: current.revision,
-          session_solution_files: this.solutionFiles(rules),
+          session_solution_files: this.solutionFiles(conversation),
         };
         phase = 'apply';
         const applied = await client.sessions.updateSessionConfiguration(conversation.ba_id, request);
@@ -248,7 +239,7 @@ export class BladeRuntime {
       if (!isCurrent() || !this.store.conversation(conversation.id)) return false;
       legacyRoute = false;
       this.releaseLegacyProvider(conversation.id);
-      this.configured.set(conversation.id, JSON.stringify(rules ?? null));
+      this.configured.add(conversation.id);
       this.store.debug(conversation.owner, conversation.id, 'configuration_applied', { version }, `configuration:${version}`);
       return true;
     } catch (error) {
@@ -257,10 +248,8 @@ export class BladeRuntime {
         const detail = error instanceof Error ? error.message : '';
         if (status === 422 && /(?:Solution.*快照|运行技能不可用|运行技能副本|本地运行副本|运行副本含符号链接)/s.test(detail)) {
           const reason = /冲突|符号链接/.test(detail) ? '助手文件存在冲突。' : '助手所需文件缺失或不完整。';
-          this.configurationFailures.set(conversation.id, {
-            rules: JSON.stringify(rules ?? null),
-            message: `助手无法接收新消息：${reason}消息已保留，自动重试已暂停；重复重试不会修复此问题。部署人员请核对 BA 用户对应的 Blade OS HOME、会话运行技能目录与冻结技能副本，保留已有文件并修复缺失或冲突。修复后重启 PA 服务，系统会重新检查配置并继续发送原消息。`,
-          });
+          this.configurationFailures.set(conversation.id,
+            `助手无法接收新消息：${reason}消息已保留，自动重试已暂停；重复重试不会修复此问题。部署人员请核对 BA 用户对应的 Blade OS HOME、会话运行技能目录与冻结技能副本，保留已有文件并修复缺失或冲突。修复后重启 PA 服务，系统会重新检查配置并继续发送原消息。`);
           this.store.event(conversation.owner);
         }
         this.store.debug(conversation.owner, conversation.id, 'configuration_error', {

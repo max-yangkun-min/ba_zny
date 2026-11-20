@@ -204,19 +204,27 @@ def test_duplicate_labels_ask_for_an_id(tmp_path: Path) -> None:
     assert "dmi_1" in detail and "dmi_2" in detail
 
 
-def test_start_then_stop(tmp_path: Path) -> None:
+def test_start_then_stop(tmp_path: Path, monkeypatch) -> None:
     harness = _harness(tmp_path, instances=[_instance("dmi_1", "mac")])
+    overrides = harness.client.app.dependency_overrides
+    monkeypatch.setattr(deps, "_engine", overrides[deps.get_engine]())
+    monkeypatch.setattr(deps, "get_daemon_store", overrides[deps.get_daemon_store])
+    monkeypatch.setattr(deps, "get_session_computer_store", overrides[deps.get_session_computer_store])
 
     started = harness.client.put(
         "/api/sessions/s1/computers/mac/enabled", json={"enabled": True}
     )
     assert started.status_code == 200
     assert started.json()["enabled"] is True
+    current = deps._connected_computers_context("s1")
+    assert current is not None and "- name: mac; operating_system: darwin" in current
+    assert deps._connected_computers_context("s1") == current
 
     stopped = harness.client.put(
         "/api/sessions/s1/computers/mac/enabled", json={"enabled": False}
     )
     assert stopped.json()["enabled"] is False
+    assert deps._connected_computers_context("s1") is None
 
 
 def test_start_works_while_the_computer_is_offline(tmp_path: Path) -> None:

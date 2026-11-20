@@ -2,7 +2,6 @@
 
 from .chat_types import ChatRequest, ChatResult
 from .chat_types import WorkspaceRuntimeContext
-from .plan_progress import PlanProgressTracker
 from .prompt import PromptBuildResult, PromptBuilder
 from .tasks import (
     assign_step_ids,
@@ -16,7 +15,6 @@ __all__ = [
     "ChatRequest",
     "ChatResult",
     "WorkspaceRuntimeContext",
-    "PlanProgressTracker",
     "PromptBuildResult",
     "PromptBuilder",
     "assign_step_ids",

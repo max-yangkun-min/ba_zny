@@ -40,14 +40,6 @@ export default defineConfig({
             return "syntax-highlighter"
           }
 
-          if (
-            id.includes("/streamdown@") ||
-            id.includes("/node_modules/streamdown/") ||
-            id.includes("/@streamdown/")
-          ) {
-            return "markdown-renderer"
-          }
-
           if (id.includes("/docx-preview@") || id.includes("/node_modules/docx-preview/")) {
             return "docx-preview"
           }

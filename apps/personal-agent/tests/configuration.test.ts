@@ -65,6 +65,9 @@ test('旧会话完整升级且并发、同版本与重启不重复提交，绑�
     assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run', 'platform:schedule']);
     assert.ok(s.requests[0].session_solution_files.some((f: any) => f.path === 'roles/worker/AGENTS.md.j2'));
     assert.equal(await s.runtime.ensureConfiguration(s.conversation), true);
+    s.store.event('alice', 'rules');
+    assert.equal(s.runtime.configurationVersion(s.conversation), request.version);
+    assert.equal(await s.runtime.ensureConfiguration(s.conversation), true);
     const restarted = new BladeRuntime(s.store, s.config, () => {}); restarted.client = () => s.client;
     assert.equal(await restarted.ensureConfiguration(s.conversation), true);
     assert.equal(s.requests.length, 1);
@@ -152,7 +155,7 @@ test('规则由执行时 Context 提供，方案保持稳定身份且不包含�
     s.store.addRule('bob', '其他用户的规则');
     assert.equal(s.runtime.needsConfigurationSync(s.conversation.id), false);
     const rule = s.store.addRule('alice', '通知我 {{unknown}} {% endraw %}');
-    assert.equal(s.runtime.needsConfigurationSync(s.conversation.id), true);
+    assert.equal(s.runtime.needsConfigurationSync(s.conversation.id), false);
     s.running(true);
     assert.equal(await s.runtime.ensureConfiguration(s.conversation), true);
     s.running(false);
@@ -168,11 +171,11 @@ test('规则由执行时 Context 提供，方案保持稳定身份且不包含�
     await s.runtime.ensureConfiguration(s.conversation);
     assert.match((await rulesContext(s.store,'alice',s.client))[0].content, /当前没有规则/);
     assert.match(root(), /执行时 Context/);
-    assert.notEqual(s.current().version, initial);
-    assert.equal(new Set(s.requests.map(request => request.version)).size, 4);
+    assert.equal(s.current().version, initial);
+    assert.equal(s.requests.length, 1);
     const restarted = new BladeRuntime(s.store, s.config, () => {}); restarted.client = () => s.client;
     await restarted.ensureConfiguration(s.conversation);
-    assert.equal(s.requests.length, 4, '重启不重复发布已确认的规则版本');
+    assert.equal(s.requests.length, 1, '重启不重复发布已确认的方案版本');
     s.store.run('INSERT INTO tasks(id,owner,title,instruction,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', 'task', 'alice', '任务', '处理', 'queued', 'now', 'now');
     const created = s.store.createConversation('alice', '任务', 'task');
     s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'worker-ba', created.id);

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """预览 S3 对象的文本内容。"""
-import argparse, json, boto3
+import argparse
+import json
+import boto3
 
 
 def main():

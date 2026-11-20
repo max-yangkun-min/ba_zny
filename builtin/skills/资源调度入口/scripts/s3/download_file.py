@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """下载 S3 对象到本地文件。"""
-import argparse, json, boto3
+import argparse
+import json
+import boto3
 
 
 def main():

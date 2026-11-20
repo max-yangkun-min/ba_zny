@@ -14,8 +14,6 @@ from blade_agent.host.prompting.types import (
 
 
 def _connected_computers_result(content: str | None) -> ContextResult:
-    if content == "__UNCHANGED__":
-        return Unavailable(error_code="connected-computers-unchanged")
     if content == "__UNAVAILABLE__":
         return Unavailable(error_code="connected-computers-unavailable")
     if not content:
@@ -49,4 +47,5 @@ def register_prompt_sections(registry: PromptRegistry) -> None:
         name="runtime-connected-computers",
         order=360,
         load=load_connected_computers,
+        update_format="diff",
     )

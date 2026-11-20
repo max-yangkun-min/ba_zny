@@ -156,19 +156,20 @@ export function RightPanel({
     }
     return null
   })
-  const wasStreamingRef = useRef(false)
+  const previousStream = useRef({ sessionId: activeSessionId, isStreaming })
   useEffect(() => {
     if (activeSessionId && appDevBoardTabId && latestBoardWrite) void refetchBoardProject()
   }, [activeSessionId, appDevBoardTabId, latestBoardWrite, refetchBoardProject])
   useEffect(() => {
-    const ended = wasStreamingRef.current && !isStreaming
-    wasStreamingRef.current = isStreaming
+    const ended = previousStream.current.sessionId === activeSessionId && previousStream.current.isStreaming && !isStreaming
+    previousStream.current = { sessionId: activeSessionId, isStreaming }
+    if (ended && activeSessionId) void refetchSkillFile()
     if (ended && activeSessionId && appDevBoardTabId && !appDevBoardProject) {
       void refetchBoardProject()
     }
-  }, [activeSessionId, appDevBoardProject, appDevBoardTabId, isStreaming, refetchBoardProject])
+  }, [activeSessionId, appDevBoardProject, appDevBoardTabId, isStreaming, refetchBoardProject, refetchSkillFile])
 
-  const hasBrowserMirror = useBrowserMirrorAvailable(activeSessionId)
+  const hasBrowserMirror = useBrowserMirrorAvailable(activeSessionId, isStreaming)
   // 本会话启用了手机时右侧才有「手机」页签；手机掉线时页签留着，点进去能看到原因。
   const hasPhonePreview = usePhoneAvailable(activeSessionId)
 
@@ -192,12 +193,6 @@ export function RightPanel({
     activationRef.current = rightTabActivationId
     setLocalTab(null)
   }, [rightTabActivationId])
-
-  useEffect(() => {
-    if (!isStreaming) {
-      void refetchSkillFile()
-    }
-  }, [isStreaming, refetchSkillFile])
 
   const prevShouldHide = useRef(shouldHideEmptyPreview)
   useEffect(() => {

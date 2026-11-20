@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """列举 S3/MinIO Bucket 中指定前缀下的文件。"""
-import argparse, json, boto3
+import argparse
+import json
+import boto3
 
 
 def main():

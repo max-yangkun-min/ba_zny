@@ -1,10 +1,9 @@
 import { MarkdownContent } from "@/agent"
-import type { JSX } from "react"
-import type { ExtraProps } from "streamdown"
+import type { ComponentProps } from "react"
 import { CardCodeBlock } from "../../agent/components/card/CardCodeBlock"
 import { MermaidDiagram } from "../MermaidDiagram"
 
-type CodeProps = JSX.IntrinsicElements["code"] & ExtraProps
+type CodeProps = ComponentProps<typeof CardCodeBlock>
 
 function PreviewCodeBlock({ className, children, ...props }: CodeProps) {
   if (/\blanguage-mermaid\b/.test(className ?? "")) {

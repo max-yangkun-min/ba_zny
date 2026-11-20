@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
 )
 
@@ -52,17 +53,7 @@ func userConfigFixture(
 	}))
 	t.Cleanup(server.Close)
 
-	bridge := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		t.Error("the Python bridge was consulted")
-	}))
-	t.Cleanup(bridge.Close)
-	client, err := auth.NewClient(bridge.URL, bridge.Client(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resolver != nil {
-		client.UseIdentityResolver(resolver)
-	}
+	client := auth.NewClient(resolver)
 	handler := NewUserConfigHandler(client, server.URL).Handler()
 	return handler, &calls, func() string { return seen.Load().(string) }
 }
@@ -281,7 +272,7 @@ func TestUserConfigWithoutALocalCredential(t *testing.T) {
 		_, _ = w.Write([]byte(`{"user_id":"from-python"}`))
 	}))
 	defer bridge.Close()
-	client, err := auth.NewClient(bridge.URL, bridge.Client(), 0)
+	client, err := authtest.NewClient(bridge.URL, bridge.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,11 +297,7 @@ func TestUserConfigWithoutALocalCredential(t *testing.T) {
 // Without a configured endpoint there is nothing to proxy to; the request must
 // not fall through to a default host.
 func TestUserConfigWithoutAnEndpoint(t *testing.T) {
-	client, err := auth.NewClient("http://127.0.0.1:1", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client.UseIdentityResolver(&stubResolver{
+	client := auth.NewClient(&stubResolver{
 		credential: auth.Credential{Token: "sk-blade-v3-abc", Source: auth.BearerSource},
 	})
 	response := getUserConfig(t, NewUserConfigHandler(client, "").Handler(), "logos")
@@ -350,11 +337,7 @@ func TestEffectiveConfigKeepsAssetReferencesUserScoped(t *testing.T) {
 	}))
 	defer upstream.Close()
 	resolver := &stubResolver{credential: auth.Credential{Token: "token-a", Source: auth.BearerSource}}
-	client, err := auth.NewClient("http://unused.invalid", upstream.Client(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client.UseIdentityResolver(resolver)
+	client := auth.NewClient(resolver)
 	handler := NewUserConfigHandler(client, upstream.URL)
 	assets := &fakePublicConfigAssets{body: []byte("png"), meta: bladeauth.AssetMeta{Size: 3, ContentType: "image/png"}}
 	assetHandler := handler.AssetHandler(NewPublicConfigHandler(assets))

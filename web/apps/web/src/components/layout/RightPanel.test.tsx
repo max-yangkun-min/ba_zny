@@ -129,18 +129,9 @@ async function renderPanel(workspace = false, workspaceInitialTab: string | null
     root.render(content)
     // Await the real lazy renderers within act; cold module transformation
     // must not consume vi.waitFor's one-second UI assertion budget.
-    await Promise.all([import("./FilePreviewTab"), import("../preview/PreviewPanel")])
+    await Promise.all([import("./FilePreviewTab"), import("../preview/PreviewPanel"), import("../browser/BrowserMirror")])
   })
-  await vi.waitFor(async () => {
-    await settle()
-    expect(container.textContent).not.toContain("加载中...")
-  })
-}
-
-async function settle() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  })
+  await vi.waitFor(() => expect(container.textContent).not.toContain("加载中..."))
 }
 
 /** 页签是 Radix Tabs：按下鼠标（mousedown）就切换，只派发 click 不会切。 */
@@ -176,6 +167,7 @@ describe("浏览器镜像按需连接", () => {
     await renderPanel()
     expect(container.querySelector('[data-testid="browser-mirror"]')).toBeNull()
 
+    await vi.waitFor(() => expect(container.querySelector('button[aria-label="浏览器"]')).not.toBeNull())
     const browserButton = container.querySelector<HTMLButtonElement>('button[aria-label="浏览器"]')
     expect(browserButton).not.toBeNull()
     await act(async () => selectTab(browserButton))
@@ -206,6 +198,7 @@ describe("浏览器镜像按需连接", () => {
     })
 
     await renderPanel(true, null)
+    await vi.waitFor(() => expect(container.querySelector('button[aria-label="浏览器"]')).not.toBeNull())
     const browserButton = container.querySelector<HTMLButtonElement>('button[aria-label="浏览器"]')
     expect(browserButton).toBeTruthy()
     await act(async () => selectTab(browserButton))

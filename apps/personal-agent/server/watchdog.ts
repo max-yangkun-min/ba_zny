@@ -9,28 +9,17 @@ export interface Finding {
 }
 export class Watchdog {
   constructor(private store: Store) {}
-  inspect(at = Date.now()): Finding[] {
-    const findings: (Finding & {owner:string; key:string})[] = [];
-    for (const row of this.store.all<{owner:string;command_id:string;execution_id:string;request_id:string;conversation_id:string}>("SELECT * FROM activity_runs WHERE task_id IS NOT NULL AND reported=0 AND status IN ('completed','failed','interrupted') LIMIT 50")) {
-      findings.push({owner:row.owner,key:`result:${row.command_id}`,finding:'result_pending',evidenceRefs:{commandId:row.command_id,requestId:row.request_id,executionId:row.execution_id,conversationId:row.conversation_id},recoveryAction:'settle_original',result:'pending'});
+  inspect(at = Date.now(), owner?: string): Finding[] {
+    const findings: Finding[] = [];
+    for (const row of this.store.all<{command_id:string;execution_id:string;request_id:string;conversation_id:string}>(`SELECT command_id,execution_id,request_id,conversation_id FROM activity_runs
+      WHERE task_id IS NOT NULL AND reported=0 AND status IN ('completed','failed','interrupted') AND (? IS NULL OR owner=?) LIMIT 50`, owner ?? null, owner ?? null)) {
+      findings.push({finding:'result_pending',evidenceRefs:{commandId:row.command_id,requestId:row.request_id,executionId:row.execution_id,conversationId:row.conversation_id},recoveryAction:'settle_original',result:'pending'});
     }
     for (const row of dueSchedules(this.store, new Date(at))) {
-      findings.push({owner:row.owner,key:`schedule:${row.id}:${row.next_at}`,finding:'schedule_due',evidenceRefs:{scheduleId:row.id,scheduledAt:row.next_at,conversationId:row.recipientConversationId},recoveryAction:'resume_schedule',result:'pending'});
+      if (owner && row.owner !== owner) continue;
+      findings.push({finding:'schedule_due',evidenceRefs:{scheduleId:row.id,scheduledAt:row.next_at,conversationId:row.recipientConversationId},recoveryAction:'resume_schedule',result:'pending'});
     }
-    for (const {owner,key,...finding} of findings) this.store.work.record(owner,`watchdog:${key}`,'recovery',finding);
-    const previous=this.store.all<{owner:string;source:string;data:string}>("SELECT r.owner,r.source,r.data FROM work_records r WHERE r.kind='recovery' AND r.sequence=(SELECT max(sequence) FROM work_records latest WHERE latest.owner=r.owner AND latest.source=r.source) ORDER BY r.sequence DESC LIMIT 100");
-    for (const row of previous) {
-      const record=JSON.parse(row.data) as Finding;
-      if (record.result !== 'pending' || record.finding==='connection_lost') continue;
-      const refs=record.evidenceRefs;
-      const resolved=record.finding==='delivery_unknown'
-        ? !!this.store.get('SELECT command_id FROM activity_runs WHERE owner=? AND command_id=? AND request_id=? AND execution_id IS NOT NULL',row.owner,refs.commandId!,refs.requestId!)
-        : record.finding==='result_pending'
-          ? !!this.store.get('SELECT command_id FROM activity_runs WHERE owner=? AND command_id=? AND reported=1',row.owner,refs.commandId!)
-          : !!this.store.get('SELECT id FROM schedule_runs WHERE owner=? AND schedule_id=? AND scheduled_at=? AND command_id IS NOT NULL',row.owner,refs.scheduleId!,refs.scheduledAt!);
-      if(resolved)this.store.work.record(row.owner,row.source,'recovery',{...record,result:'observed'});
-    }
-    return findings.map(({owner:_owner,key:_key,...finding})=>finding);
+    return findings;
   }
   connection(conversation: ConversationRow, connected: boolean) {
     const source=`watchdog:connection:${conversation.id}`;
@@ -39,6 +28,9 @@ export class Watchdog {
     this.store.work.record(conversation.owner,source,'recovery',{finding:'connection_lost',evidenceRefs:{conversationId:conversation.id,runs},recoveryAction:'reconnect',result:connected?'observed':'pending'});
   }
   records(owner: string) {
-    return this.store.all<{kind:string;at:string;data:string}>("SELECT kind,at,data FROM work_records WHERE owner=? AND kind IN ('recovery','reflection') ORDER BY sequence DESC LIMIT 50",owner).map(row=>({...row,data:JSON.parse(row.data)}));
+    const at = Date.now();
+    const pending = this.inspect(at, owner).map(data => ({kind:'recovery',at:new Date(at).toISOString(),data}));
+    const history = this.store.all<{kind:string;at:string;data:string}>("SELECT kind,at,data FROM work_records WHERE owner=? AND kind IN ('recovery','reflection') ORDER BY sequence DESC LIMIT 50",owner).map(row=>({...row,data:JSON.parse(row.data)}));
+    return [...pending, ...history].slice(0, 50);
   }
 }

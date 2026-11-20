@@ -17,12 +17,13 @@ describe("声明式会话", () => {
   it.each([undefined, "ui", "sdk"] as const)("创建时仅传递非默认应用归属 %s，不依赖 headless", async (initiator) => {
     const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const payload = JSON.parse(String(init?.body))
+      expect(payload.enabled_plugin_ids).toEqual(["demo-plugin"])
       if (initiator === "ui") expect(payload.initiator).toBe("ui")
       else expect(payload).not.toHaveProperty("initiator")
       return Response.json({ session_id: "s1" })
     })
     const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
-    await client.sessions.createSessionWithRequest({ initiator })
+    await client.sessions.createSessionWithRequest({ initiator, enabled_plugin_ids: ["demo-plugin"] })
   })
 
   it.each(["request", "shortcut", "profile", "connected", "declared"] as const)(

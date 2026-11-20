@@ -3235,6 +3235,10 @@ async def test_deploy_to_blade_os_rejects_other_users_session(tmp_path: Path) ->
         await service.deploy_to_blade_os(session_id="s1", user_id="intruder", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
 
+async def _wait_for_review_summaries(service: PublishService) -> None:
+    await asyncio.gather(*service._background_tasks)
+
+
 @pytest.mark.asyncio
 async def test_get_blade_os_deploy_triggers_review_summary_on_new_version(tmp_path: Path) -> None:
     """版本号从没记录过 → 首次记录本身就算"变了",触发一次后台重算,评价
@@ -3260,7 +3264,7 @@ async def test_get_blade_os_deploy_triggers_review_summary_on_new_version(tmp_pa
     ]
 
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
-    await asyncio.sleep(0)
+    await _wait_for_review_summaries(service)
 
     assert blade_os.list_market_reviews_calls == ["listing-1"]
     assert engine.review_summary_calls == [("s1", ["很好用", "响应有点慢"])]
@@ -3299,13 +3303,11 @@ async def test_review_summary_task_holds_a_strong_reference_until_done(
     engine.review_summary_delay = delay
 
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
-    await asyncio.sleep(0)
 
     assert len(service._background_tasks) == 1
 
     delay.set()
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
+    await _wait_for_review_summaries(service)
 
     assert service._background_tasks == set()
     assert blade_os.review_summary_writes == [("listing-1", "总结：大家反馈不错。")]
@@ -3332,9 +3334,9 @@ async def test_get_blade_os_deploy_does_not_retrigger_on_unchanged_version(tmp_p
     blade_os.market_reviews_data = [{"id": "r1", "comment": "还行"}]
 
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
-    await asyncio.sleep(0)
+    await _wait_for_review_summaries(service)
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
-    await asyncio.sleep(0)
+    await _wait_for_review_summaries(service)
 
     assert len(blade_os.list_market_reviews_calls) == 1
     assert len(engine.review_summary_calls) == 1
@@ -3360,7 +3362,7 @@ async def test_get_blade_os_deploy_skips_regen_when_no_listing(tmp_path: Path) -
     }
 
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
-    await asyncio.sleep(0)
+    await _wait_for_review_summaries(service)
 
     assert blade_os.list_market_reviews_calls == []
     assert store.get_last_known_market_version(1, "listing-1") is None
@@ -3390,7 +3392,7 @@ async def test_get_blade_os_deploy_skips_regen_when_no_reviews(tmp_path: Path) -
     blade_os.market_reviews_data = []
 
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
-    await asyncio.sleep(0)
+    await _wait_for_review_summaries(service)
 
     assert blade_os.list_market_reviews_calls == ["listing-1"]
     assert engine.review_summary_calls == []
@@ -3423,14 +3425,14 @@ async def test_get_blade_os_deploy_retries_clearing_summary_after_write_failure(
     blade_os.update_review_summary_ok = False
 
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
-    await asyncio.sleep(0)
+    await _wait_for_review_summaries(service)
 
     assert blade_os.review_summary_writes == [("listing-1", "")]
     assert store.get_last_known_market_version(1, "listing-1") is None
 
     blade_os.update_review_summary_ok = True
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
-    await asyncio.sleep(0)
+    await _wait_for_review_summaries(service)
 
     assert len(blade_os.review_summary_writes) == 2
     assert store.get_last_known_market_version(1, "listing-1") == 1
@@ -3465,14 +3467,14 @@ async def test_get_blade_os_deploy_retries_review_summary_after_write_failure(
     blade_os.update_review_summary_ok = False
 
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
-    await asyncio.sleep(0)
+    await _wait_for_review_summaries(service)
 
     assert blade_os.review_summary_writes == [("listing-1", "总结：大家反馈不错。")]
     assert store.get_last_known_market_version(1, "listing-1") is None
 
     blade_os.update_review_summary_ok = True
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
-    await asyncio.sleep(0)
+    await _wait_for_review_summaries(service)
 
     assert len(blade_os.review_summary_writes) == 2
     assert store.get_last_known_market_version(1, "listing-1") == 1
@@ -3500,7 +3502,7 @@ async def test_get_blade_os_deploy_retries_review_summary_after_fetch_failure(
     blade_os.list_market_reviews_ok = False
 
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
-    await asyncio.sleep(0)
+    await _wait_for_review_summaries(service)
 
     assert store.get_last_known_market_version(1, "listing-1") is None
 
@@ -3537,19 +3539,20 @@ async def test_get_blade_os_deploy_older_task_does_not_overwrite_newer_result(
 
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
     await asyncio.sleep(0)
+    (older_task,) = service._background_tasks
     assert engine.review_summary_calls == [("s1", ["还行"])]
     assert blade_os.review_summary_writes == []
 
     engine.review_summary_result = "v2 的新总结"
     blade_os.deployments[name]["version"] = 2
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
-    await asyncio.sleep(0)
+    await asyncio.gather(*(service._background_tasks - {older_task}))
 
     assert blade_os.review_summary_writes == [("listing-1", "v2 的新总结")]
     assert store.get_last_known_market_version(1, "listing-1") == 2
 
     delay.set()
-    await asyncio.sleep(0)
+    await older_task
 
     assert blade_os.review_summary_writes == [("listing-1", "v2 的新总结")]
     assert store.get_last_known_market_version(1, "listing-1") == 2
@@ -3595,13 +3598,10 @@ async def test_get_blade_os_deploy_lock_serializes_concurrent_writes(tmp_path: P
     engine.review_summary_result = "v2 的新总结"
     blade_os.deployments[name]["version"] = 2
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
-    for _ in range(10):
-        await asyncio.sleep(0)
     assert blade_os.review_summary_writes == []
 
     write_delay.set()
-    for _ in range(10):
-        await asyncio.sleep(0)
+    await _wait_for_review_summaries(service)
 
     assert blade_os.review_summary_writes == [
         ("listing-1", "v1 的旧总结"),

@@ -29,24 +29,25 @@ export interface CardRequirement {
 
 const sameSet=(a:string[],b:string[])=>JSON.stringify([...a].sort())===JSON.stringify([...b].sort());
 
-export function captureConnectorRecovery(engine: Engine, conversation: ConversationRow, tool: ToolCallInfo) {
-  if (!['main', 'worker', 'assistant'].includes(conversation.role) || !conversation.ba_id || !tool.result) return;
+export function captureConnectorRecovery(engine: Engine, conversation: ConversationRow, tool: ToolCallInfo): boolean {
+  if (!['main', 'worker', 'assistant'].includes(conversation.role) || !conversation.ba_id || !tool.result) return true;
   // Only BA's real tool transport may publish a requirement, not document text
   // or the output of a different connector. code_mode attaches trusted inner
   // call requirements outside the program's explicitly printed outputs.
   if (tool.name !== 'code_mode_run') {
     let args: {tool?:string;source?:string};
-    try { args=JSON.parse(tool.arguments); } catch { return; }
+    try { args=JSON.parse(tool.arguments); } catch { return true; }
     if (tool.name==='lazy_tool_run') {
-      try { if (!decodeURIComponent(args.tool||'').startsWith('plugin:connector.builtin.feishu/feishu/')) return; } catch { return; }
-    } else if (tool.name!=='plugins_run' || args.source!=='plugin:connector.builtin.feishu/feishu') return;
+      try { if (!decodeURIComponent(args.tool||'').startsWith('plugin:connector.builtin.feishu/feishu/')) return true; } catch { return true; }
+    } else if (tool.name!=='plugins_run' || args.source!=='plugin:connector.builtin.feishu/feishu') return true;
   }
   const task = conversation.task_id && engine.store.task(conversation.owner, conversation.task_id);
-  if (task && ['stopping', 'stopped'].includes(task.status)) return;
+  if (task && ['stopping', 'stopped'].includes(task.status)) return true;
   let value = tool.result;
-  try { if (typeof value === 'string') value = JSON.parse(value); } catch { return; }
+  try { if (typeof value === 'string') value = JSON.parse(value); } catch { return true; }
   const parsed = z.object({connector_authorizations:z.array(singleRequirement).max(32)}).safeParse(value);
-  if (!parsed.success) return;
+  if (!parsed.success) return true;
+  let bound = true;
   for (const r of parsed.data.connector_authorizations) {
     if(r.mode==='automatic' && !r.scopes.length) continue;
     const requirementKey=createHash('sha256').update(JSON.stringify([r.operation,r.identity,[...r.capabilities].sort(),[...r.required_scopes].sort()])).digest('hex');
@@ -54,7 +55,7 @@ export function captureConnectorRecovery(engine: Engine, conversation: Conversat
     // A main session spans multiple activities. Only BA's exact execution and
     // prepared request may bind this publication; never borrow the latest run.
     let origin;
-    try { origin=engine.store.ledger.bind(conversation.id,r.execution_id,r.request_id); } catch { continue; }
+    try { origin=engine.store.ledger.bind(conversation.id,r.execution_id,r.request_id); } catch { bound = false; continue; }
     engine.store.ledger.source.run(origin,()=>engine.store.transaction(() => {
     const existing=engine.store.get<CardRequirement & {completed:number}>('SELECT r.*,k.completed FROM connector_card_requirements r JOIN connector_cards k ON k.message_id=r.message_id WHERE r.conversation_id=? AND r.tool_call_id=? AND r.connection_id=?',conversation.id,recoveryCallId,r.connection_id);
     if(existing) {
@@ -101,6 +102,7 @@ export function captureConnectorRecovery(engine: Engine, conversation: Conversat
     engine.store.event(conversation.owner);
   }));
   }
+  return bound;
 }
 
 export function cardRequirement(engine: Engine, messageId: string) {

@@ -12,7 +12,7 @@ export function clearDisabledBrowserSelection(sessionId: string) {
   if (state.activeRightTab === "browser") state.revealRightTab("preview", sessionId)
 }
 
-export function useBrowserMirrorAvailable(activeSessionId: string | null | undefined): boolean {
+export function useBrowserMirrorAvailable(activeSessionId: string | null | undefined, isStreaming: boolean): boolean {
   const client = useBladeClient()
   const capability = useCapabilities(client)
   const presentation = useRef({ client, token: client.token, visible: false })
@@ -22,7 +22,7 @@ export function useBrowserMirrorAvailable(activeSessionId: string | null | undef
   if (capability) presentation.current.visible = capability.status === "known" && capability.capabilities.includes("browser.use")
   const permitted = presentation.current.visible
   const denied = capability !== undefined && capability !== null && !permitted
-  const policy = useBrowserCapability(activeSessionId)
+  const policy = useBrowserCapability(activeSessionId, permitted, isStreaming)
   const selectedSession = useUiStore((state) => state.browserSelectedSessionId)
   useEffect(() => {
     if (activeSessionId && selectedSession === activeSessionId && (denied || policy.data?.enabled === false)) clearDisabledBrowserSelection(activeSessionId)

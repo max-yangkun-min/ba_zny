@@ -374,7 +374,7 @@ func TestHeadlessCompletedRunNeverQueuesAutomaticFinalization(t *testing.T) {
 
 func TestFinalizerGivesOtherSessionsATurnBeforeLongBacklog(t *testing.T) {
 	c, _ := fixture(t)
-	if _, err := c.DB.Exec(`INSERT INTO sessions VALUES('s2','completed','','/workspace')`); err != nil {
+	if _, err := c.DB.Exec(`INSERT INTO sessions VALUES('s2','bob','completed','','/workspace')`); err != nil {
 		t.Fatal(err)
 	}
 	for _, sid := range []string{"s1", "s2"} {
@@ -472,7 +472,7 @@ func TestFinalizerCancellationRetainsUnfinishedJob(t *testing.T) {
 func TestFinalizerRotatesPastCancelledSessionsOnNextSweep(t *testing.T) {
 	c, _ := fixture(t)
 	for _, sid := range []string{"s1", "s2", "s3", "s4", "s5"} {
-		if _, err := c.DB.Exec(`INSERT OR IGNORE INTO sessions VALUES(?,'completed','','/workspace')`, sid); err != nil {
+		if _, err := c.DB.Exec(`INSERT OR IGNORE INTO sessions VALUES(?,?,'completed','','/workspace')`, sid, sid); err != nil {
 			t.Fatal(err)
 		}
 		for _, dir := range []string{"workspace", filepath.Join(".blade", "history")} {
@@ -585,10 +585,11 @@ func TestFinalizerKeepsMemoryDecisionAndApplicationInOneSerialInterval(t *testin
 				t.Fatal(err)
 			}
 			f := Finalizer{Consumer: c}
+			lock := f.memoryLock("alice")
 			checkInterval := func(phase string) {
-				available := f.memoryMu.TryLock()
+				available := lock.TryLock()
 				if available {
-					f.memoryMu.Unlock()
+					lock.Unlock()
 				}
 				if available != (task != "memory") {
 					t.Errorf("%s: memory decision interval available=%v", phase, available)
@@ -605,10 +606,10 @@ func TestFinalizerKeepsMemoryDecisionAndApplicationInOneSerialInterval(t *testin
 			if err := f.Process(context.Background(), "s1", "r1"); err != nil {
 				t.Fatal(err)
 			}
-			if !f.memoryMu.TryLock() {
+			if !lock.TryLock() {
 				t.Fatal("completed job retained memory decision lock")
 			}
-			f.memoryMu.Unlock()
+			lock.Unlock()
 		})
 	}
 }

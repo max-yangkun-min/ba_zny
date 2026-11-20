@@ -13,7 +13,7 @@ it("keeps the open browser while revalidating but clears it on denial or identit
   fixture.value = { status: "known", capabilities: ["browser.use"] }
   const container = document.createElement("div")
   const root = createRoot(container)
-  function Probe() { return <span>{String(useBrowserMirrorAvailable("session"))}</span> }
+  function Probe() { return <span>{String(useBrowserMirrorAvailable("session", false))}</span> }
   const render = () => act(() => root.render(<Probe />))
   render()
   expect(container.textContent).toBe("true")

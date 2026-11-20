@@ -476,6 +476,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     enable_thinking: request.enable_thinking ?? null,
     memory_enabled: request.memory_enabled ?? null,
     env: request.env,
+    enabled_plugin_ids: request.enabled_plugin_ids,
     disable_tools: request.disable_tools ?? null,
     mcp_sources: request.mcp_sources,
     skip_confirmations: request.skip_confirmations,

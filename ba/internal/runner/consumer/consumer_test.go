@@ -38,7 +38,7 @@ func fixture(t *testing.T) (Consumer, string) {
 	}
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { db.Close() })
-	for _, q := range []string{`CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT NOT NULL,updated_at TEXT NOT NULL,workspace_path TEXT)`, `INSERT INTO sessions VALUES('s1','completed','','/workspace')`, `CREATE TABLE session_search_documents(session_id TEXT PRIMARY KEY,history_signature TEXT NOT NULL)`, `INSERT INTO session_search_documents VALUES('s1','old')`} {
+	for _, q := range []string{`CREATE TABLE sessions(id TEXT PRIMARY KEY,user_id TEXT,status TEXT NOT NULL,updated_at TEXT NOT NULL,workspace_path TEXT)`, `INSERT INTO sessions VALUES('s1','alice','completed','','/workspace')`, `CREATE TABLE session_search_documents(session_id TEXT PRIMARY KEY,history_signature TEXT NOT NULL)`, `INSERT INTO session_search_documents VALUES('s1','old')`} {
 		if _, err = db.Exec(q); err != nil {
 			t.Fatal(err)
 		}

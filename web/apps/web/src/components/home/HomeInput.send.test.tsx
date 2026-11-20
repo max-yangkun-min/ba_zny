@@ -239,6 +239,7 @@ it("模型不可用提示条右侧直接提供「选择模型」按钮", async (
   modelState.availabilityMessage = "模型服务暂时不可用，请稍后重试或重新选择模型"
   const onSend = vi.fn<OnSend>(async () => undefined)
   const editor = await renderInput(onSend)
+  expect(container.querySelector<HTMLButtonElement>('[aria-label="发送"]')?.disabled).toBe(true)
   expect(container.textContent).toContain("模型服务暂时不可用，请稍后重试或重新选择模型")
   const pickerButton = container.querySelector<HTMLButtonElement>('button[aria-label="选择模型"]')
   expect(pickerButton).not.toBeNull()

@@ -114,16 +114,15 @@ func (r *runState) prepareSpec() (bool, error) {
 		}
 		input.Message, input.DisplayMessage = nil, nil
 		input.ModelOverride, input.BranchTip = r.spec.Model, r.spec.BranchTip
-		if source, ok := e.Server.(modelSource); ok {
-			choice, choiceErr := source.ModelChoice(r.ctx, r.lookup)
-			if choiceErr != nil {
-				return true, choiceErr
-			}
-			if choice != "" {
-				input.ModelOverride = choice
-			}
+		var prepareInput any = input
+		if _, ok := e.Server.(modelSource); ok {
+			// An explicit null clears the selection inherited by a continuation.
+			prepareInput = struct {
+				runner.ChatInput
+				ModelOverride *string `json:"model_override"`
+			}{ChatInput: input}
 		}
-		r.lookup.Input, err = json.Marshal(input)
+		r.lookup.Input, err = json.Marshal(prepareInput)
 		if err != nil {
 			return true, err
 		}
@@ -200,6 +199,7 @@ func (r *runState) admit() error {
 	defer func() { observability.Stage("admit", time.Since(started)) }()
 	e := r.e
 	var err error
+	var checkpointTip *string
 	r.handle, err = e.Redis.StartClaim(r.ctx, e.Workspace, e.RunnerID, r.sessionLimit, r.claim, r.spec.Raw, func(prepareCtx context.Context, lockedEntries []sessions.Entry) error {
 		if err := sessions.ValidatePrepareVersion(e.Workspace, r.lookup.SessionID, r.prepared.HistoryVersion); err != nil {
 			return &PreclaimError{Err: err}
@@ -219,8 +219,12 @@ func (r *runState) admit() error {
 			}
 			return nil
 		}
-		if err := e.Server.ValidateSession(prepareCtx, r.lookup); err != nil {
-			return err
+		// With no journal, a newly created session and one deleted between
+		// PrepareRun and this claim both have the same history fingerprint.
+		if len(lockedEntries) == 0 || r.prepared.HistoryVersion == "" {
+			if err := e.Server.ValidateSession(prepareCtx, r.lookup); err != nil {
+				return err
+			}
 		}
 		if r.needsTools {
 			var openErr error
@@ -233,7 +237,8 @@ func (r *runState) admit() error {
 			return errDraining
 		}
 		if !r.resuming && r.claim.Request.NotificationID != "" {
-			r.snapshotFiles(sessions.HistoryFromEntries(lockedEntries).ActiveBranch)
+			tip := sessions.HistoryFromEntries(lockedEntries).ActiveBranch
+			checkpointTip = &tip
 		}
 		return nil
 	})
@@ -241,6 +246,9 @@ func (r *runState) admit() error {
 		return err
 	}
 	r.started = true
+	if checkpointTip != nil {
+		r.snapshotFiles(*checkpointTip)
+	}
 	r.handle.PrepareInput = r.prepareInput
 	r.handle.InputContext = r.applicationContext
 	r.history, err = r.handle.History()

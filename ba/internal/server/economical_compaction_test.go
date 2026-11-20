@@ -17,7 +17,7 @@ func TestConfigurationWakesOnlyIdleEconomicalSession(t *testing.T) {
 					c, writes := finalizationFixtureDB(t, pg)
 					ctx := context.Background()
 					for _, q := range []string{
-						`ALTER TABLE sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT 'alice'`,
+						`UPDATE sessions SET user_id='alice'`,
 						`ALTER TABLE sessions ADD COLUMN compaction_preference TEXT NOT NULL DEFAULT 'economical'`,
 						`ALTER TABLE sessions ADD COLUMN replay_state TEXT`,
 						`CREATE TABLE queued_chat_messages(session_id TEXT,status TEXT,execution_id TEXT,client_request_id TEXT)`,

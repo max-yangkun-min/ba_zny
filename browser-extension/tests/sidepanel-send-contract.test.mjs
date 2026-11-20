@@ -10,7 +10,7 @@ function preparationFixture() {
   let creates = 0, bindFails = false, createFails = false;
   const calls = [];
   const adapter = vm.runInNewContext(source.replace(/\bexport /g, '') + '\n({createBrowserSessionPreparer})', {
-    URL, Headers, chrome: {
+    URL, chrome: {
       tabs: { query: async () => [{ id: 1, windowId: 10 }] },
       runtime: { sendMessage: async (msg) => {
         calls.push(msg);
@@ -20,16 +20,15 @@ function preparationFixture() {
         return { success: true };
       } },
     },
-    fetch: async (url) => {
-      if (url.endsWith('/api/sessions')) {
-        creates++;
-        if (createFails) throw new Error('create failed');
-        return { ok: true, json: async () => ({ session_id: 'session-1' }) };
-      }
-      return { ok: true, status: 204 };
-    },
   });
-  return { prepare: adapter.createBrowserSessionPreparer(), calls, creates: () => creates,
+  const requests = [];
+  const client = { json: async () => {}, sessions: { createSessionWithRequest: async (request) => {
+    creates++;
+    requests.push(request);
+    if (createFails) throw new Error('create failed');
+    return { session_id: 'session-1' };
+  } } };
+  return { prepare: adapter.createBrowserSessionPreparer(client), calls, requests, creates: () => creates,
     failBind: (value) => { bindFails = value; }, failCreate: (value) => { createFails = value; } };
 }
 const context = { groupId: 7, openedAt: 'today', activeTabId: 1, tabIds: [1], windowId: 10 };
@@ -37,7 +36,8 @@ const context = { groupId: 7, openedAt: 'today', activeTabId: 1, tabIds: [1], wi
 test('create once, bind before sending, reuse after bind failure and on later turns', async () => {
   const f = preparationFixture();
   f.failBind(true);
-  await assert.rejects(f.prepare(context), /bind failed/);
+  await assert.rejects(f.prepare(context, { enabledPluginIds: ["calendar"] }), /bind failed/);
+  assert.equal(JSON.stringify(f.requests[0].enabled_plugin_ids), '["calendar"]');
   assert.equal(f.creates(), 1);
   f.failBind(false);
   assert.equal(await f.prepare(context), 'session-1');

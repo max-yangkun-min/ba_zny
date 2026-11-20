@@ -556,15 +556,17 @@ export class Store {
     return row ? JSON.parse(row.target) : undefined;
   }
   browserCandidates(owner: string): ConversationRow[] {
-    // Backfill old persisted tool records once, never scrape all history on each poll.
-    const unseen = this.all<{ id: string }>("SELECT c.id FROM conversations c LEFT JOIN browser_eligibility b ON b.conversation_id=c.id WHERE c.owner=? AND c.role IN ('main','worker','assistant') AND c.archived=0 AND c.ba_id IS NOT NULL AND b.conversation_id IS NULL", owner);
-    this.transaction(() => {
+    const active = `c.owner=? AND c.role IN ('main','worker','assistant') AND c.archived=0 AND c.ba_id IS NOT NULL
+      AND (c.status IN ('running','waiting_for_input') OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=c.task_id AND t.status IN ('running','waiting')))`;
+    // Backfill persisted tool records for active sessions once.
+    const unseen = this.all<{ id: string }>(`SELECT c.id FROM conversations c WHERE ${active} AND NOT EXISTS(SELECT 1 FROM browser_eligibility e WHERE e.conversation_id=c.id)`, owner);
+    if (unseen.length) this.transaction(() => {
       for (const c of unseen) {
         const used = this.all<{ data: string }>('SELECT data FROM debug WHERE conversation_id=?', c.id).some(row => hasBrowserToolUse(JSON.parse(row.data)));
         this.run('INSERT OR IGNORE INTO browser_eligibility(conversation_id,used) VALUES(?,?)', c.id, Number(used));
       }
     });
-    return this.all<ConversationRow>("SELECT c.* FROM conversations c JOIN browser_eligibility e ON e.conversation_id=c.id AND e.used=1 WHERE c.owner=? AND c.role IN ('main','worker','assistant') AND c.archived=0 AND c.ba_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM browser_cards b WHERE b.conversation_id=c.id) ORDER BY c.created_at DESC", owner);
+    return this.all<ConversationRow>(`SELECT c.* FROM conversations c JOIN browser_eligibility e ON e.conversation_id=c.id AND e.used=1 WHERE ${active} AND NOT EXISTS(SELECT 1 FROM browser_cards b WHERE b.conversation_id=c.id) ORDER BY c.created_at DESC`, owner);
   }
   message(owner: string, messageId: string) { return this.get<any>('SELECT * FROM messages WHERE owner=? AND id=?', owner, messageId); }
   messageText(owner: string, messageId: string): string | undefined {
@@ -593,7 +595,6 @@ export class Store {
       const { toolCallId, status, answer, ...definition } = options.askUserQuestion;
       this.run('INSERT INTO ask_user_questions(message_id,conversation_id,tool_call_id,definition,status,answer) VALUES(?,?,?,?,?,?)', messageId, options.source, toolCallId, JSON.stringify(definition), status, answer ? JSON.stringify(answer) : null);
     }
-    const published = this.message(owner, messageId);
     this.ledger.publish(owner, messageId);
     const forwarding = effectiveForwardingMode(this.userPreferences(owner).feishuMessageSync);
     // Only owner-facing publications; bot-bound assistants already reply in place.
@@ -606,7 +607,6 @@ export class Store {
         this.run('INSERT OR IGNORE INTO feishu_forwards(message_id,publication_id,owner,conversation_id,payload) VALUES(?,?,?,?,?)', index ? `${messageId}:part:${index}` : messageId, messageId, owner, options.source, JSON.stringify({...part,card_callback_enabled:false,...(!index && rendered.question ? {question:rendered.question} : {})}));
       }
     }
-    if (!independent) this.work.record(owner, `message:${messageId}`, 'message', { sequence: published.sequence, role, content: messageText({ content, confirmation: options.confirmation, askUserQuestion: options.askUserQuestion }), attachments, ...(options.replyTo ? { replyTo: this.message(owner, options.replyTo)?.sequence } : {}) }, published.created_at);
     return messageId;
   }
   command(owner: string, conversationId: string, kind: CommandRow['kind'], payload: unknown): string {
@@ -633,7 +633,7 @@ export class Store {
   }
   tasks(owner: string): Task[] { return this.all<{ id: string }>('SELECT id FROM tasks WHERE owner=? ORDER BY updated_at DESC,created_at DESC,id DESC LIMIT 100', owner).map(t => this.task(owner, t.id)!); }
   setTask(owner: string, taskId: string, status: TaskStatus, error: string | null = null) {
-    this.run('UPDATE tasks SET status=?,error=?,updated_at=? WHERE owner=? AND id=?', status, error, now(), owner, taskId); this.work.task(owner, taskId); this.event(owner);
+    this.run('UPDATE tasks SET status=?,error=?,updated_at=? WHERE owner=? AND id=?', status, error, now(), owner, taskId); this.event(owner);
   }
   file(owner: string, fileId: string) { return this.get<Attachment>('SELECT id,name,mime,size FROM files WHERE owner=? AND id=?', owner, fileId); }
   artifacts(owner: string, limit = 40, cursor?: ArtifactCursor) {
@@ -681,14 +681,11 @@ export class Store {
       for (const message of messages) {
         const updated = this.writeDebug(owner, conversationId, message.kind, message.data, message.identity);
         changed = updated || changed;
-        const tools = (message.data as { tools?: Parameters<WorkStore['steps']>[2] })?.tools;
-        if (updated && tools) this.work.steps(owner, conversationId, tools);
       }
       if (changed) this.event(owner, 'debug');
     });
   }
   debug(owner: string, conversationId: string, kind: string, data: unknown, identity?: string) {
-    if (kind === 'delegated' || kind === 'appended') { const taskId = this.conversation(conversationId)?.task_id; if (taskId) this.work.task(owner, taskId); }
     if (this.writeDebug(owner, conversationId, kind, data, identity)) this.event(owner, 'debug');
   }
   private writeDebug(owner: string, conversationId: string, kind: string, data: unknown, identity?: string) {

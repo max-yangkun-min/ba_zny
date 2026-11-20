@@ -95,11 +95,15 @@ func (s *Store) Load(ctx context.Context, key string) (*Entry, error) {
 
 // Save replaces the cached response for one key.
 func (s *Store) Save(ctx context.Context, key, payload string) error {
+	now := s.clock()
 	_, err := s.DB.ExecContext(ctx, s.query(
 		`INSERT INTO model_catalog_cache(cache_key, payload, fetched_at)
 		 VALUES(?,?,?)
 		 ON CONFLICT(cache_key) DO UPDATE SET payload=excluded.payload, fetched_at=excluded.fetched_at`,
-	), key, payload, s.clock().Unix())
+	), key, payload, now.Unix())
+	if err == nil {
+		_, err = s.DB.ExecContext(ctx, s.query(`DELETE FROM model_catalog_cache WHERE fetched_at<?`), now.Add(-time.Hour-RefreshWindow).Unix())
+	}
 	return err
 }
 

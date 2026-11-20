@@ -1,20 +1,11 @@
 import { BladeApiError } from "@blade-hq/agent-client"
 import type { BladeClient } from "@blade-hq/agent-client/internal"
 import type { AppBridge } from "@modelcontextprotocol/ext-apps/app-bridge"
-import { createContext, useContext, useEffect, useRef, useState } from "react"
+import { useContext, useEffect, useRef, useState } from "react"
 import { useOptionalBladeClient } from "../context"
 import { randomId } from "../lib/random-id"
 import { McpAppFrame, type McpAppFrameProps } from "./McpAppFrame"
-
-export interface McpAppMessage {
-  sessionId: string
-  sourceId: string
-  label: string
-  content: string
-}
-
-export const McpAppMessageContext = createContext<((message: McpAppMessage) => void) | null>(null)
-
+import { McpAppMessageContext, type McpAppMessage } from "./mcp-app-context"
 
 export function McpAppCard({ sessionId, sourceId, client: suppliedClient, onMessage: suppliedOnMessage }: {
   sessionId: string

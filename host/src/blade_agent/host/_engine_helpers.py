@@ -24,12 +24,6 @@ from blade_agent.core.tracing import TRACE_SOURCE_HEADER, build_trace_headers, e
 
 from ._checkpoint_helpers import CheckpointHelperMixin
 from .orchestrator import load_tasks_from_plan_yaml
-from .orchestrator.chat_history import (
-    _emit_and_persist_tool_bridge,
-    _emit_and_persist_tool_ui,
-    normalize_runtime_entry_in_place,
-    with_persisted_tool_display_names,
-)
 from .sessions.compaction.token_budget import estimate_tokens
 from .sessions.session_stats import fold_session_stats, load_session_stats_snapshot
 
@@ -82,27 +76,6 @@ def _title_generation_locked(entries: Iterable[dict[str, Any]]) -> bool:
         and entry["data"].get("auto_title_generated") is True
         for entry in entries
     )
-
-
-def _with_parent_fork_tool_call_id(
-    entry: dict[str, Any],
-    parent_tool_call_id: str | None,
-) -> dict[str, Any]:
-    parent_id = str(parent_tool_call_id or "")
-    message = entry.get("message")
-    if not parent_id:
-        return entry
-    if not isinstance(message, dict) and isinstance(entry.get("role"), str):
-        enriched = dict(entry)
-        enriched["_parent_fork_tool_call_id"] = parent_id
-        return enriched
-    if not isinstance(message, dict):
-        return entry
-    enriched = dict(entry)
-    enriched_message = dict(message)
-    enriched_message["_parent_fork_tool_call_id"] = parent_id
-    enriched["message"] = enriched_message
-    return enriched
 
 
 def _llm_visible_message(message: dict[str, Any]) -> dict[str, Any]:
@@ -653,115 +626,6 @@ async def generate_conversation_followup(
     return result
 
 
-_SESSION_TITLE_TOOL_NAME = "submit_session_title"
-
-
-async def generate_session_title_from_message(
-    llm: LLMClientProtocol,
-    user_text: str,
-    *,
-    llm_config: LLMRequestConfig,
-    trace_context: dict[str, str] | None = None,
-) -> str | None:
-    """只凭用户刚发的这条消息生成一个简短标题，不必等这一轮回复跑完。
-
-    与 generate_conversation_followup 分开：那个函数的 prompt 假定整轮对话
-    已经结束（要求模型总结"刚刚完成的这一轮"），这里只有用户这一条消息，
-    没有助手回复可总结。
-    """
-    text = user_text.strip()
-    if not text:
-        return None
-    tool = {
-        "type": "function",
-        "function": {
-            "name": _SESSION_TITLE_TOOL_NAME,
-            "description": "提交这次会话的简短标题",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "title": {
-                        "type": "string",
-                        "description": "概括用户主要意图的简短会话标题，不超过 10 个词",
-                        "minLength": 1,
-                    }
-                },
-                "required": ["title"],
-                "additionalProperties": False,
-            },
-        },
-    }
-    conversation = [
-        {"role": "user", "content": text},
-        {
-            "role": "user",
-            "content": (
-                "根据上面这条消息，生成一个概括其主要意图的简短会话标题，"
-                f"并调用 {_SESSION_TITLE_TOOL_NAME} 工具提交。不要复述原文，不要加标点收尾。"
-            ),
-        },
-    ]
-
-    trace_session_id, chat_run_id, _ = extract_trace_context(trace_context)
-    headers = (
-        build_trace_headers(
-            trace_session_id,
-            chat_run_id,
-            "meta:title",
-            source=str((trace_context or {}).get(TRACE_SOURCE_HEADER, "ui")),
-        )
-        if trace_session_id and chat_run_id
-        else None
-    )
-    from .eval_headers import ROOT_AGENT_ID, merge_eval_headers
-
-    config = llm_config.with_extra_headers(
-        merge_eval_headers(
-            headers,
-            trace_session_id,
-            agent_id=ROOT_AGENT_ID,
-            agent_kind="main",
-            call_role="meta:title",
-        )
-    )
-
-    try:
-        response = await llm.complete(conversation, tools=[tool], config=config)
-    except Exception:
-        logger.warning(
-            "early title generation request failed (session_id=%s, model=%s)",
-            trace_session_id or "unknown",
-            config.model or "unknown",
-            exc_info=True,
-        )
-        return None
-
-    raw_tool_calls = response.get("tool_calls")
-    functions = [
-        tool_call["function"]
-        for tool_call in (raw_tool_calls if isinstance(raw_tool_calls, list) else [])
-        if isinstance(tool_call, dict) and isinstance(tool_call.get("function"), dict)
-    ]
-    arguments: Any = None
-    for function in functions:
-        if function.get("name") == _SESSION_TITLE_TOOL_NAME:
-            arguments = function.get("arguments")
-            break
-    if arguments is None and len(functions) == 1:
-        arguments = functions[0].get("arguments")
-    if arguments is None:
-        arguments = extract_message_text(response.get("content") or "")
-    submitted = parse_tool_arguments(arguments, tool_name=_SESSION_TITLE_TOOL_NAME)
-    if not submitted:
-        return None
-    raw_title = submitted.get("title")
-    if not isinstance(raw_title, str):
-        return None
-    words = raw_title.split()[:10]
-    title = " ".join(word[:60] for word in words).strip()
-    return title or None
-
-
 _REVIEW_SUMMARY_TOOL_NAME = "submit_review_summary"
 
 
@@ -771,10 +635,9 @@ async def generate_review_summary_text(
     *,
     llm_config: LLMRequestConfig,
 ) -> str | None:
-    """把一批用户评价总结成一句客观的中文话——给应用市场"AI 评价总结"用,
-    结构照抄 ``generate_session_title_from_message`` 的骨架(强制 tool-call,
-    纯文本兜底解析)。空列表(过滤掉空白评价后)直接返回 None,不该为了
-    "什么都没有"硬造一句总结。
+    """把用户评价总结成一句客观的中文话，供应用市场展示。
+
+    优先解析工具调用结果，纯文本作为兜底。没有有效评价时返回 None。
     """
     texts = [text.strip() for text in reviews if text and text.strip()]
     if not texts:
@@ -965,54 +828,6 @@ class EngineHelperMixin(CheckpointHelperMixin):
         if event_handler is None:
             return
         self._session_event_handlers[session_id] = event_handler
-
-    def _record_fork_entry(
-        self,
-        session_id: str,
-        loop_name: str,
-        entry: dict[str, Any],
-        event_handler: EventHandler | None = None,
-    ) -> str:
-        history_store = self._session_manager.history_store(session_id)
-        normalized = normalize_runtime_entry_in_place(entry)
-        entry_payload = with_persisted_tool_display_names(
-            normalized.entry,
-            self.display_name_for_tool,
-        )
-        if isinstance(entry_payload.get("kind"), str):
-            payload = dict(entry_payload)
-            payload["loop_name"] = loop_name
-        else:
-            payload = {
-                "kind": "message",
-                "loop_name": loop_name,
-                "message": entry_payload,
-            }
-        if normalized.turn_id:
-            payload["id"] = normalized.turn_id
-        entry_id = history_store.append(payload)
-        current_branch_tip_ref = [entry_id]
-        if normalized.ui is not None:
-            _emit_and_persist_tool_ui(
-                entry_payload,
-                normalized.ui,
-                history_store=history_store,
-                current_branch_tip_ref=current_branch_tip_ref,
-                session_id=session_id,
-                event_handler=event_handler,
-                loop_name=loop_name,
-            )
-        if normalized.bridges:
-            _emit_and_persist_tool_bridge(
-                entry_payload,
-                list(normalized.bridges),
-                history_store=history_store,
-                current_branch_tip_ref=current_branch_tip_ref,
-                session_id=session_id,
-                event_handler=event_handler,
-                loop_name=loop_name,
-            )
-        return entry_id
 
     async def finalize_planning(
         self,

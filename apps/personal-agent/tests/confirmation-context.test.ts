@@ -93,13 +93,13 @@ test('历史任务卡片已保存的选择在继续引用时保留标题、正�
   } finally { s.close(); }
 });
 
-test('无正文卡片的文字引用、工作记录和工作查询都保留完整选项信息', async () => {
+test('无正文卡片的文字引用和工作查询保留完整选项信息', async () => {
   const s = setup();
   try {
     const messageId = await s.publishWorker({ confirmation });
     const card = s.store.messages('alice').find(message => message.id === messageId)!;
     assert.equal(card.content, '');
-    assertCardContext(JSON.stringify(s.store.work.records('alice', 0)));
+    assert.deepEqual(s.store.work.records('alice', 0), []);
     assert.equal(s.store.messageText('bob', messageId), undefined);
 
     const display = s.store.main('alice');
@@ -117,13 +117,13 @@ test('无正文卡片的文字引用、工作记录和工作查询都保留完�
   } finally { s.close(); }
 });
 
-test('普通消息的引用文本和工作记录保持原样', async () => {
+test('普通消息的引用文本保持原样，直接从时间线读取', async () => {
   const s = setup();
   try {
     const content = '原始正文\n\n保留空行和 **Markdown**。';
     const messageId = s.store.insertMessage('alice', 'assistant', content, []);
     assert.equal(s.store.messageText('alice', messageId), content);
-    assert.equal(JSON.parse(s.store.work.records('alice', 0)[0].data).content, content);
+    assert.deepEqual(s.store.work.records('alice', 0), []);
     await s.caller.send({ requestId: randomUUID(), content: '按这个继续', attachments: [], replyTo: messageId });
     await s.processMain();
     assert.deepEqual(s.prepared, ['按这个继续']);

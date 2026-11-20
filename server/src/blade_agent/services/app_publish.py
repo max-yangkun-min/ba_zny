@@ -1554,10 +1554,10 @@ class PublishService:
             "deploy_to_blade_os icon submitted: session_id=%s icon_name=%r icon_background=%r",
             session_id, icon_name, icon_background,
         )
-        self._require_owned_session(session_id, user_id)
+        await asyncio.to_thread(self._require_owned_session, session_id, user_id)
         if not self._blade_os_client.is_configured():
             raise PublishError("blade-os 未配置，无法部署")
-        project = self._require_project(session_id)
+        project = await asyncio.to_thread(self._require_project, session_id)
         project_id = project.id
         app_name = project.name
         source_dir = await asyncio.to_thread(
@@ -1596,7 +1596,7 @@ class PublishService:
             from blade_agent.server.deps import get_analytics_store
 
             analytics_store = get_analytics_store()
-            existing_analytics = analytics_store.get_by_service_key(name, user_id)
+            existing_analytics = await asyncio.to_thread(analytics_store.get_by_service_key, name, user_id)
             analytics_was_enabled = bool(
                 existing_analytics is not None and existing_analytics.enabled is True
             )
@@ -1610,7 +1610,8 @@ class PublishService:
             )
             domain_mode = app_domain.app_domain() is not None
             if public_api_url or domain_mode:
-                prepared_app_id = analytics_store.ensure_app(
+                prepared_app_id = await asyncio.to_thread(
+                    analytics_store.ensure_app,
                     service_key=name,
                     owner_id=user_id,
                     name=title or app_name,
@@ -1619,7 +1620,8 @@ class PublishService:
                     enabled=analytics_was_enabled,
                 )
                 analytics_app_id = prepared_app_id
-                external_url = self._published_external_url(
+                external_url = await asyncio.to_thread(
+                    self._published_external_url,
                     analytics_store, name, public_label, user_id
                 )
                 if external_url:
@@ -1676,7 +1678,8 @@ class PublishService:
             service_url_kwargs["service_url"] = computed_service_url
         try:
             if analytics_app_id and analytics_store is not None:
-                analytics_store.ensure_app(
+                await asyncio.to_thread(
+                    analytics_store.ensure_app,
                     service_key=name,
                     owner_id=user_id,
                     deployment_id=str(data.get("id", "")) or None,
@@ -1688,7 +1691,8 @@ class PublishService:
                     **service_url_kwargs,
                 )
             elif not public_api_url and analytics_store is not None:
-                analytics_store.ensure_app(
+                await asyncio.to_thread(
+                    analytics_store.ensure_app,
                     service_key=name,
                     owner_id=user_id,
                     deployment_id=str(data.get("id", "")) or None,
@@ -1708,7 +1712,8 @@ class PublishService:
             status=str(data.get("status", "")),
             service_url=data.get("service_url"),
             verify_url=_sandbox_verify_url(data.get("service_url")),
-            external_url=self._published_external_url(
+            external_url=await asyncio.to_thread(
+                self._published_external_url,
                 analytics_store, name, public_label, user_id
             ),
             archive_path=archive_rel_path,
@@ -1750,11 +1755,11 @@ class PublishService:
         from blade_agent.server.deps import get_analytics_store
 
         analytics_store = get_analytics_store()
-        app = analytics_store.get_app_by_short_id(short_id)
+        app = await asyncio.to_thread(analytics_store.get_app_by_short_id, short_id)
         if app is not None:
             return app
         record_getter = getattr(analytics_store, "get_app_record_by_short_id", None)
-        record = record_getter(short_id) if callable(record_getter) else None
+        record = await asyncio.to_thread(record_getter, short_id) if callable(record_getter) else None
         if not isinstance(record, dict):
             return None
         service_key = str(record.get("service_key") or "")
@@ -1766,7 +1771,8 @@ class PublishService:
             return None
         managed = result.data
         try:
-            analytics_store.update_deployment_state(
+            await asyncio.to_thread(
+                analytics_store.update_deployment_state,
                 service_key=service_key,
                 owner_id=owner_id,
                 deployment_id=str(managed.get("id") or "") or None,
@@ -1779,7 +1785,7 @@ class PublishService:
         except Exception:
             logger.debug("failed to refresh published app proxy state for %s", service_key, exc_info=True)
             return None
-        return analytics_store.get_app_by_short_id(short_id)
+        return await asyncio.to_thread(analytics_store.get_app_by_short_id, short_id)
 
     async def _persist_deploy_archive(self, source_dir: Path, app_name: str, archive: bytes) -> str | None:
         """把打好的归档也落一份在项目自己的 deploy/ 目录下，方便用户在"项目文件"里
@@ -1797,19 +1803,20 @@ class PublishService:
         return rel_path
 
     async def get_blade_os_deploy(self, *, session_id: str, user_id: str) -> dict[str, Any]:
-        self._require_owned_session(session_id, user_id)
+        await asyncio.to_thread(self._require_owned_session, session_id, user_id)
         row = await self._find_blade_os_deploy_or_error(session_id)
-        self._maybe_trigger_review_summary_regen(session_id, row)
+        await self._maybe_trigger_review_summary_regen(session_id, row)
         external_url: str | None = None
         if app_domain.published_app_domain() is not None:
             try:
                 from blade_agent.server.deps import get_analytics_store
 
-                project_id = self._require_project_id(session_id)
+                project_id = await asyncio.to_thread(self._require_project_id, session_id)
                 row_name = row.get("name")
                 deploy_name = row_name if isinstance(row_name, str) and row_name else self._blade_os_deploy_name(project_id)
                 analytics_store = get_analytics_store()
-                analytics_store.update_deployment_state(
+                await asyncio.to_thread(
+                    analytics_store.update_deployment_state,
                     service_key=deploy_name,
                     owner_id=user_id,
                     deployment_id=str(row.get("id") or "") or None,
@@ -1819,7 +1826,8 @@ class PublishService:
                         service_url=str(row.get("service_url") or ""),
                     ),
                 )
-                external_url = self._published_external_url(
+                external_url = await asyncio.to_thread(
+                    self._published_external_url,
                     analytics_store,
                     deploy_name,
                     self._published_url_label_from_deploy_name(project_id, deploy_name),
@@ -1839,7 +1847,7 @@ class PublishService:
             "external_url": external_url,
         }
 
-    def _maybe_trigger_review_summary_regen(self, session_id: str, row: dict[str, Any]) -> None:
+    async def _maybe_trigger_review_summary_regen(self, session_id: str, row: dict[str, Any]) -> None:
         """应用发了真正的新版本(不是重新部署同内容)时,后台重算 AI 评价总结。
 
         这里而不是 ``deploy_to_blade_os`` 里判断:``upload_deployment`` 只是把
@@ -1878,8 +1886,9 @@ class PublishService:
         listing_id = row.get("listing_id")
         if not isinstance(version, int) or not listing_id or self._agent_board_store is None:
             return
-        project_id = self._require_project_id(session_id)
-        token = self._agent_board_store.try_claim_market_version(
+        project_id = await asyncio.to_thread(self._require_project_id, session_id)
+        token = await asyncio.to_thread(
+            self._agent_board_store.try_claim_market_version,
             project_id, listing_id, version,
             stale_after_seconds=_REVIEW_SUMMARY_CLAIM_STALE_SECONDS,
         )
@@ -1905,7 +1914,7 @@ class PublishService:
         失败时调用方(``_regenerate_market_review_summary``)负责在自己
         的 except 块里 release,这里只处理"进了锁之后"的失败。"""
         async with store.market_version_lock(project_id):
-            if not store.is_market_version_still_claimed(project_id, listing_id, version, token):
+            if not await asyncio.to_thread(store.is_market_version_still_claimed, project_id, listing_id, version, token):
                 return
             write_result = await self._blade_os_client.update_review_summary(
                 listing_id, ai_review_summary=summary,
@@ -1915,9 +1924,9 @@ class PublishService:
                     "review summary regen: 回写失败 listing_id=%s reason=%s",
                     listing_id, write_result.reason,
                 )
-                store.release_market_version_claim(project_id, listing_id, version, token)
+                await asyncio.to_thread(store.release_market_version_claim, project_id, listing_id, version, token)
                 return
-            store.complete_market_version(project_id, listing_id, version, token)
+            await asyncio.to_thread(store.complete_market_version, project_id, listing_id, version, token)
 
     async def _regenerate_market_review_summary(
         self, session_id: str, listing_id: str, project_id: int, version: int, token: str,
@@ -1949,7 +1958,7 @@ class PublishService:
                     listing_id, reviews_result.reason,
                 )
                 if store is not None:
-                    store.release_market_version_claim(project_id, listing_id, version, token)
+                    await asyncio.to_thread(store.release_market_version_claim, project_id, listing_id, version, token)
                 return
             rows = reviews_result.data if isinstance(reviews_result.data, list) else []
             comments = [
@@ -1967,7 +1976,7 @@ class PublishService:
             summary = await self._engine.generate_market_review_summary(session_id, comments)
             if not summary:
                 if store is not None:
-                    store.release_market_version_claim(project_id, listing_id, version, token)
+                    await asyncio.to_thread(store.release_market_version_claim, project_id, listing_id, version, token)
                 return
             if store is None:
                 return
@@ -1981,12 +1990,12 @@ class PublishService:
                 session_id, listing_id, exc_info=True,
             )
             if store is not None:
-                store.release_market_version_claim(project_id, listing_id, version, token)
+                await asyncio.to_thread(store.release_market_version_claim, project_id, listing_id, version, token)
 
     async def get_blade_os_deploy_logs(
         self, *, session_id: str, user_id: str, tail: int = 200,
     ) -> dict[str, Any]:
-        self._require_owned_session(session_id, user_id)
+        await asyncio.to_thread(self._require_owned_session, session_id, user_id)
         row = await self._find_blade_os_deploy_or_error(session_id)
         result = await self._blade_os_client.get_deployment_logs(row["id"], tail=max(1, min(tail, 10000)))
         if not result.ok:
@@ -1996,8 +2005,8 @@ class PublishService:
     async def blade_os_deploy_action(
         self, *, session_id: str, user_id: str, action: str, username: str | None = None,
     ) -> dict[str, Any]:
-        self._require_owned_session(session_id, user_id)
-        project_id = self._require_project_id(session_id)
+        await asyncio.to_thread(self._require_owned_session, session_id, user_id)
+        project_id = await asyncio.to_thread(self._require_project_id, session_id)
         lookup = await self._lookup_blade_os_by_project(project_id)
         if not lookup.ok:
             if action != "delete" or lookup.state != "not_found":
@@ -2007,7 +2016,7 @@ class PublishService:
                 from blade_agent.server.deps import get_analytics_store
 
                 analytics_store = get_analytics_store()
-                snapshot = analytics_store.get_by_service_key(deploy_name, user_id)
+                snapshot = await asyncio.to_thread(analytics_store.get_by_service_key, deploy_name, user_id)
                 if snapshot is None:
                     return {"ok": True}
                 confirm = await self._lookup_blade_os_by_project(project_id)
@@ -2015,7 +2024,8 @@ class PublishService:
                     raise PublishError("应用部署状态已变化，请刷新后重试")
                 if confirm.state != "not_found":
                     self._raise_for_lookup_failure(confirm)
-                marked = analytics_store.mark_deleted_if_unchanged(
+                marked = await asyncio.to_thread(
+                    analytics_store.mark_deleted_if_unchanged,
                     service_key=deploy_name,
                     owner_id=user_id,
                     expected_updated_at=str(snapshot.updated_at),
@@ -2035,7 +2045,8 @@ class PublishService:
             try:
                 from blade_agent.server.deps import get_analytics_store
 
-                delete_snapshot = get_analytics_store().get_by_service_key(
+                delete_snapshot = await asyncio.to_thread(
+                    get_analytics_store().get_by_service_key,
                     deploy_name, user_id
                 )
             except Exception as exc:
@@ -2061,7 +2072,8 @@ class PublishService:
 
                 analytics_store = get_analytics_store()
                 if delete_snapshot is not None:
-                    marked = analytics_store.mark_deleted_if_unchanged(
+                    marked = await asyncio.to_thread(
+                        analytics_store.mark_deleted_if_unchanged,
                         service_key=deploy_name,
                         owner_id=user_id,
                         expected_updated_at=str(delete_snapshot.updated_at),
@@ -2088,7 +2100,7 @@ class PublishService:
             "change_blade_os_icon icon submitted: session_id=%s icon_name=%r icon_background=%r",
             session_id, icon_name, icon_background,
         )
-        self._require_owned_session(session_id, user_id)
+        await asyncio.to_thread(self._require_owned_session, session_id, user_id)
         row = await self._find_blade_os_deploy_or_error(session_id)
         result = await self._blade_os_client.change_icon(
             row["id"], icon_name=icon_name, icon_background=icon_background,
@@ -2158,7 +2170,7 @@ class PublishService:
         name: str | None = None,
         username: str | None = None,
     ) -> dict[str, Any]:
-        self._require_owned_session(session_id, user_id)
+        await asyncio.to_thread(self._require_owned_session, session_id, user_id)
         row = await self._find_blade_os_deploy_or_error(session_id)
         row_title = row.get("title")
         result = await self._blade_os_client.publish_to_market(
@@ -2178,7 +2190,7 @@ class PublishService:
         """从服务记录里直接投影市场关联字段——``find_deployment`` 返回的
         ``ManagedServiceOut`` 本来就带 ``listing_id``/``market_status`` 等,不需要
         额外调一个市场专属的状态接口。"""
-        self._require_owned_session(session_id, user_id)
+        await asyncio.to_thread(self._require_owned_session, session_id, user_id)
         row = await self._find_blade_os_deploy_or_error(session_id)
         return {
             "listing_id": row.get("listing_id"),
@@ -2195,7 +2207,7 @@ class PublishService:
         username: str | None = None,
         reason: str | None = None,
     ) -> dict[str, Any]:
-        self._require_owned_session(session_id, user_id)
+        await asyncio.to_thread(self._require_owned_session, session_id, user_id)
         row = await self._find_blade_os_deploy_or_error(session_id)
         listing_id = row.get("listing_id")
         if not listing_id:
@@ -2219,7 +2231,7 @@ class PublishService:
     ) -> dict[str, Any]:
         """给已发布的市场条目传一张截图——必须先发布(有 listing_id)才有截图
         可挂,跟 unpublish_from_market 同一个前置条件。"""
-        self._require_owned_session(session_id, user_id)
+        await asyncio.to_thread(self._require_owned_session, session_id, user_id)
         row = await self._find_blade_os_deploy_or_error(session_id)
         listing_id = row.get("listing_id")
         if not listing_id:
@@ -2296,7 +2308,7 @@ class PublishService:
         raise BladeOsUpstreamError(f"Blade OS 服务异常：{result.reason or '请稍后重试'}")
 
     async def _find_blade_os_deploy_or_error(self, session_id: str) -> dict[str, Any]:
-        project_id = self._require_project_id(session_id)
+        project_id = await asyncio.to_thread(self._require_project_id, session_id)
         result = await self._lookup_blade_os_by_project(project_id)
         if not result.ok:
             self._raise_for_lookup_failure(result)
@@ -2318,7 +2330,7 @@ class PublishService:
         try:
             from blade_agent.server.deps import get_analytics_store
 
-            analytics_apps = get_analytics_store().list_owned_apps(user_id)
+            analytics_apps = await asyncio.to_thread(get_analytics_store().list_owned_apps, user_id)
             managed_by_name: dict[str, dict[str, Any]] = {}
             managed_refresh_succeeded = False
             if analytics_apps and self._blade_os_client.is_configured():
@@ -2351,7 +2363,8 @@ class PublishService:
                             status=str(managed.get("status") or ""),
                             service_url=str(managed.get("service_url") or ""),
                         )
-                        get_analytics_store().update_deployment_state(
+                        await asyncio.to_thread(
+                            get_analytics_store().update_deployment_state,
                             service_key=str(analytics["service_key"]),
                             owner_id=user_id,
                             deployment_id=str(managed.get("id") or "") or None,
@@ -2380,7 +2393,8 @@ class PublishService:
                         continue
                     if managed_refresh_succeeded and analytics.get("status") != "deleted":
                         try:
-                            marked = get_analytics_store().mark_deleted_if_unchanged(
+                            marked = await asyncio.to_thread(
+                                get_analytics_store().mark_deleted_if_unchanged,
                                 service_key=str(analytics["service_key"]),
                                 owner_id=user_id,
                                 expected_updated_at=str(analytics["updated_at"]),

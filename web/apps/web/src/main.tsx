@@ -1,5 +1,5 @@
 import { useEditorStore } from "@/stores/editor-store"
-import * as Sentry from "@sentry/react"
+import { initializeErrorTelemetry } from "./lib/telemetry-error"
 import {
   BladeClientProvider,
   bootstrapBladeClient,
@@ -25,7 +25,6 @@ import { AppCrashBoundary } from "./components/common/AppCrashBoundary"
 import { appDevBoardProjectQueryKey } from "./components/layout/app-dev-board-project"
 import { startAppBootstrap } from "./lib/bootstrap-app"
 import { registerStaleChunkReload } from "./lib/stale-chunk-reload"
-import { APP_VERSION } from "./lib/app-version"
 import { setupNativeShell } from "./lib/native-shell"
 import { isDesktopClient, usesCustomTitleBar } from "./agent/lib/desktop-bridge"
 import { initializePlatformEndpoints } from "./lib/platform-endpoints"
@@ -132,15 +131,7 @@ async function loadRuntimeConfig() {
         notice_id?: string
       }
     }>("GET", "/api/config")
-    if (sentryDsn) {
-      Sentry.init({
-        dsn: sentryDsn,
-        release: APP_VERSION,
-        environment: sentryEnvironment || (import.meta.env.DEV ? "development" : "production"),
-        integrations: [Sentry.browserTracingIntegration()],
-        tracesSampleRate: 0.1,
-      })
-    }
+    initializeErrorTelemetry(sentryDsn, sentryEnvironment)
     useRuntimeFeaturesStore.getState().setFeatures({
       asrEnabled: !!asrEnabled,
       asrProvider: asrProvider ?? "volcengine",

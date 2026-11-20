@@ -452,14 +452,14 @@ func (s *s1MovingWorkspaceServer) CommitWorkspaceChange(context.Context, servera
 	s.commits++
 	return nil
 }
-func TestS1CommittedWorkspaceRefreshesNextModelPrompt(t *testing.T) {
+func TestS1CommittedWorkspaceKeepsSystemPromptAndReturnsNewPath(t *testing.T) {
 	engine, queue, _, _ := childRunFixture(t, false)
 	model := &s1ToolThenAnswerModel{toolCalls: []llm.ToolCall{s1Call("cd-1", "CD")}}
 	engine.Model = model
 	remote := &s1MovingWorkspaceServer{cwd: "/workspace/old", fakeServer: fakeServer{spec: serverapi.RunSpec{SessionID: "s1", UserID: "alice", MaxTurns: 2, Provider: serverapi.Provider{Model: "test"}, ToolNames: map[string]string{"CD": "workspace:CD"}, Raw: json.RawMessage(`{"session_id":"s1","user_id":"alice"}`)}}}
 	engine.Server = remote
 	engine.NewTools = func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (Tool, error) {
-		return resultTool{result: ToolResult{Output: "changed", Metadata: map[string]any{"workspace_change": map[string]any{"to": "/workspace/new"}}, AppendRecords: []sessions.Entry{{Kind: "workspace_change", Extra: map[string]json.RawMessage{"data": json.RawMessage(`{"from":"/workspace/old","to":"/workspace/new"}`)}}}}}, nil
+		return resultTool{result: ToolResult{Output: `{"workspace_path":"/workspace/new","changed":true,"files_copied":0}`, Metadata: map[string]any{"workspace_change": map[string]any{"to": "/workspace/new"}}, AppendRecords: []sessions.Entry{{Kind: "workspace_change", Extra: map[string]json.RawMessage{"data": json.RawMessage(`{"from":"/workspace/old","to":"/workspace/new"}`)}}}}}, nil
 	}
 	claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "cwd-prompt", Kind: "start", Input: &runner.ChatInput{Message: json.RawMessage(`"task"`)}})
 	if err := engine.Run(context.Background(), claim); err != nil {
@@ -468,10 +468,20 @@ func TestS1CommittedWorkspaceRefreshesNextModelPrompt(t *testing.T) {
 	if remote.commits != 1 || len(model.requests) != 2 {
 		t.Fatalf("commits=%d requests=%d", remote.commits, len(model.requests))
 	}
-	for i, want := range []string{"/workspace/old", "/workspace/new"} {
-		system := model.requests[i].Messages[0].(map[string]any)
-		if !strings.Contains(system["content"].(string), want) {
-			t.Fatalf("request%d wrong cwd: %v", i, system)
+	for i, request := range model.requests {
+		system := request.Messages[0].(map[string]any)
+		if system["content"] != "Current workspace: /workspace/old" {
+			t.Fatalf("request %d replaced the prepared system prompt: %v", i, system)
 		}
+	}
+	var sawPath bool
+	for _, raw := range model.requests[1].Messages[1:] {
+		if message, ok := raw.(map[string]any); ok && message["role"] == "tool" {
+			content, _ := message["content"].(string)
+			sawPath = strings.Contains(content, "/workspace/new")
+		}
+	}
+	if !sawPath {
+		t.Fatal("next request missed the workspace change in the tool output")
 	}
 }

@@ -303,14 +303,10 @@ func TestInputModelAnonymousIdentity(t *testing.T) {
 			put("legacy", "sk-blade-v2-legacy", "sk-blade-v2-", "2026-11-15", true, nil)
 			exec(`INSERT INTO user_api_keys VALUES('missing','creator',NULL,'sk-blade-v3-',TRUE,'2026-11-16',NULL)`)
 			calls := 0
-			expected := "sk-blade-v3-new"
 			service := modelcatalog.NewService(newCatalogStore(t), func(_ context.Context, scope modelcatalog.Scope) (string, error) {
 				calls++
-				if scope.UserID != "creator" || scope.Header["X-User-ID"] != "creator" || scope.Token != expected {
+				if scope.UserID != "creator" || scope.Header["X-User-ID"] != "creator" || scope.Token != "sk-blade-v3-new" {
 					t.Fatal("model identity or credential selection mismatch")
-				}
-				if scope.Token == "" {
-					return "", errors.New("provider requires current user credential")
 				}
 				return `{"default":"m","models":[{"id":"m"}]}`, nil
 			})
@@ -318,23 +314,21 @@ func TestInputModelAnonymousIdentity(t *testing.T) {
 			model := "m"
 			validate := h.inputModelValidator(nil)
 			ctx := context.Background()
-			for _, stage := range []struct {
-				revoke, token string
-				wantCalls     int
-			}{
-				{token: "sk-blade-v3-new", wantCalls: 1},
-				{token: "sk-blade-v3-new", wantCalls: 1},
-				{revoke: "managed-new", token: "sk-blade-v3-old", wantCalls: 2},
-				{revoke: "managed-old", token: "sk-blade-v3-manual", wantCalls: 3},
-				{revoke: "manual", token: "", wantCalls: 4},
+			for _, stage := range []struct{ revoke, token string }{
+				{token: "sk-blade-v3-new"},
+				{revoke: "managed-new", token: "sk-blade-v3-old"},
+				{revoke: "managed-old", token: "sk-blade-v3-manual"},
+				{revoke: "manual", token: ""},
 			} {
 				if stage.revoke != "" {
 					exec(`UPDATE user_api_keys SET revoked_at='revoked' WHERE id=$1`, stage.revoke)
 				}
-				expected = stage.token
-				err = validate(ctx, identity, sid, &model)
-				if (err != nil) != (expected == "") || calls != stage.wantCalls {
-					t.Fatalf("admission result mismatch: error=%v calls=%d", err != nil, calls)
+				user, token, err := h.inputModelIdentity(ctx, identity, sid)
+				if err != nil || user != "creator" || token != stage.token {
+					t.Fatalf("creator identity or credential selection mismatch after revoking %q", stage.revoke)
+				}
+				if err := validate(ctx, identity, sid, &model); err != nil || calls != 1 {
+					t.Fatalf("creator catalogue was not reused: calls=%d err=%v", calls, err)
 				}
 			}
 			// Python intentionally has no final tie-breaker. Either equally ranked
@@ -349,7 +343,7 @@ func TestInputModelAnonymousIdentity(t *testing.T) {
 				t.Fatal("cross-session model identity elevation")
 			}
 			exec(`DELETE FROM anonymous_sessions`)
-			if err = validate(ctx, identity, sid, &model); err == nil || calls != 4 {
+			if err = validate(ctx, identity, sid, &model); err == nil || calls != 1 {
 				t.Fatal("unregistered anonymous session reached cached model catalogue")
 			}
 			normal := socketiogateway.Identity{UserID: "normal", Token: "normal-token"}
@@ -361,7 +355,7 @@ func TestInputModelAnonymousIdentity(t *testing.T) {
 	}
 }
 
-func TestInputModelAnonymousQueueRejectsAfterCredentialRevocation(t *testing.T) {
+func TestInputModelAnonymousQueueRejectsColdCatalogueAfterCredentialRevocation(t *testing.T) {
 	d, _ := dispatchFixture(t)
 	q := d.business
 	ctx := context.Background()
@@ -383,7 +377,8 @@ func TestInputModelAnonymousQueueRejectsAfterCredentialRevocation(t *testing.T) 
 	if _, err := q.store.DB.Exec(`INSERT INTO anonymous_sessions VALUES($1,'creator')`, sid); err != nil {
 		t.Fatal(err)
 	}
-	service := modelcatalog.NewService(newCatalogStore(t), func(_ context.Context, scope modelcatalog.Scope) (string, error) {
+	catalogStore := newCatalogStore(t)
+	service := modelcatalog.NewService(catalogStore, func(_ context.Context, scope modelcatalog.Scope) (string, error) {
 		if scope.UserID != "creator" {
 			t.Fatal("catalogue used anonymous identity")
 		}
@@ -412,6 +407,10 @@ func TestInputModelAnonymousQueueRejectsAfterCredentialRevocation(t *testing.T) 
 	}
 	if call()["status"] != "ok" {
 		t.Fatal("accepted receipt revalidated")
+	}
+	// A new probe must use the current creator credential even after a warm admission.
+	if _, err := catalogStore.DB.Exec(`DELETE FROM model_catalog_cache`); err != nil {
+		t.Fatal(err)
 	}
 	payload["client_request_id"] = "after-revocation"
 	if call()["code"] != "model_catalog_unavailable" {

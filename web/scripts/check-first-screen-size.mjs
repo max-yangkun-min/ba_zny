@@ -35,6 +35,12 @@ const reportPath = join(appRoot, "first-screen-report.json")
 const reportOnly = process.argv.includes("--report")
 
 const HEAVY_LIBRARIES = [
+  { name: "streamdown", match: /(^|\/)node_modules\/(?:@streamdown|streamdown)\// },
+  { name: "katex", match: /(^|\/)node_modules\/katex\// },
+  { name: "@rjsf", match: /(^|\/)node_modules\/@rjsf\// },
+  { name: "@modelcontextprotocol/ext-apps", match: /(^|\/)node_modules\/@modelcontextprotocol\/ext-apps\// },
+  { name: "papaparse", match: /(^|\/)node_modules\/papaparse\// },
+  { name: "@sentry/react", match: /(^|\/)node_modules\/@sentry\// },
   { name: "monaco-editor", match: /(^|\/)node_modules\/monaco-editor\// },
   { name: "@monaco-editor/react", match: /(^|\/)node_modules\/@monaco-editor\/react\// },
   { name: "@monaco-editor/loader", match: /(^|\/)node_modules\/@monaco-editor\/loader\// },

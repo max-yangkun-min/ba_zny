@@ -34,8 +34,9 @@ export const mimeFor = (name: string) => ({ html: 'text/html', htm: 'text/html',
 const executions = new WeakMap<Engine, Map<string, Promise<Record<string, unknown>>>>();
 export function providerTools(engine: Engine, owner: string): ProviderTool[] {
   const definitions = new Map<string, ProviderTool>();
+  const route = toolRouter(engine);
   for (const role of ['main', 'worker', 'assistant'] as const) {
-    for (const tool of buildTools(engine, role)) {
+    for (const tool of buildTools(engine, role).values()) {
       if (!definitions.has(tool.name)) definitions.set(tool.name, tool);
     }
   }
@@ -44,7 +45,7 @@ export function providerTools(engine: Engine, owner: string): ProviderTool[] {
     async handler(input, context) {
       const current = engine.store.sessionConversation(owner, context.sessionId);
       if (!current) return toolError('该会话在个人助手中不存在或已重置，无法调用助手工具');
-      const [tool] = buildTools(engine, current.role, current, definition.name);
+      const tool = route(current, definition.name);
       return tool ? tool.handler(input, context) : toolError('工具未对当前会话开放');
     },
   }));
@@ -55,29 +56,43 @@ function toolError(text: string): ProviderToolResult {
 }
 
 export function conversationTools(engine: Engine, conversation: ConversationRow): ProviderTool[] {
-  return buildTools(engine, conversation.role).map(({ handler: _handler, ...definition }) => ({
+  const route = toolRouter(engine);
+  return [...buildTools(engine, conversation.role).values()].map(({ handler: _handler, ...definition }) => ({
     ...definition,
     async handler(input, context) {
       const current = engine.store.conversation(conversation.id);
       if (!current || current.owner !== conversation.owner) return toolError('会话来源无效或助手已重置');
-      const [tool] = buildTools(engine, current.role, current, definition.name);
+      const tool = route(current, definition.name);
       return tool ? tool.handler(input, context) : toolError('工具未对当前会话开放');
     },
   }));
 }
 
-function buildTools(engine: Engine, role: ConversationRow['role'], currentConversation?: ConversationRow, selectedTool?: string): ProviderTool[] {
-  if (role === 'title' || role === 'display') return [];
+function toolRouter(engine: Engine) {
+  // Reuse the current conversation's handlers without retaining every worker ever used.
+  const recent = new Map<ConversationRow['role'], { conversation: ConversationRow; tools: Map<string, ProviderTool> }>();
+  return (conversation: ConversationRow, name: string) => {
+    let registry = recent.get(conversation.role);
+    if (!registry || registry.conversation.id !== conversation.id || registry.conversation.ba_id !== conversation.ba_id || registry.conversation.task_id !== conversation.task_id) {
+      registry = { conversation, tools: buildTools(engine, conversation.role, conversation) };
+      recent.set(conversation.role, registry);
+    }
+    return registry.tools.get(name);
+  };
+}
+
+function buildTools(engine: Engine, role: ConversationRow['role'], currentConversation?: ConversationRow): Map<string, ProviderTool> {
+  const tools = new Map<string, ProviderTool>();
+  if (role === 'title' || role === 'display') return tools;
   const conversation = currentConversation!;
   const allowed: readonly string[] = role === 'assistant' ? ASSISTANT_TOOLS : role === 'worker' ? WORKER_TOOLS : MAIN_TOOLS;
   let inFlight = executions.get(engine);
   if (!inFlight) { inFlight = new Map(); executions.set(engine, inFlight); }
-  const tools: ProviderTool[] = [];
   function registerTool<T extends z.ZodRawShape>(name: string, definition: { description: string; inputSchema: T; annotations?: ProviderTool['annotations'] }, handler: (input: z.output<z.ZodObject<T>>, signal: AbortSignal, current: ConversationRow, context: Parameters<ProviderTool['handler']>[1]) => Promise<ProviderToolResult>) {
-    if (selectedTool && selectedTool !== name || !allowed.includes(name)) return;
+    if (!allowed.includes(name)) return;
     const schema = z.object(definition.inputSchema);
-    tools.push({ name, description: definition.description, annotations: definition.annotations,
-      inputSchema: z.toJSONSchema(schema, { target: 'draft-2020-12', io: 'input', unrepresentable: 'any' }),
+    tools.set(name, { name, description: definition.description, annotations: definition.annotations,
+      get inputSchema() { return z.toJSONSchema(schema, { target: 'draft-2020-12', io: 'input', unrepresentable: 'any' }); },
       async handler(input, context) {
         try {
           if (context.signal.aborted) throw new Error('工具调用已取消');

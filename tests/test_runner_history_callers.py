@@ -231,36 +231,6 @@ async def test_smart_bid_filter_is_pending_and_does_not_rewrite(tmp_path):
         module._request_child_image_filter(tmp_path / "s/workspace")
 
 
-@pytest.mark.asyncio
-async def test_bridge_timing_write_does_not_block_event_loop():
-    from blade_agent.server.bridge import SocketBridge
-
-    owner_thread = threading.get_ident()
-    entered = threading.Event()
-    release = threading.Event()
-
-    def persist(*_args):
-        assert threading.get_ident() != owner_thread
-        entered.set()
-        assert release.wait(timeout=2)
-
-    class SocketServer:
-        pass
-
-    bridge = SocketBridge(SocketServer(), "s", persist_turn_timing=persist)
-    bridge._turn_ids_by_loop["root"] = "turn"
-    bridge._terminal_turn_ids.add("turn")
-    bridge._first_token_delivery_by_turn["turn"] = 1.0
-    bridge._persist_ready_turn_timing("root")
-    try:
-        assert await asyncio.to_thread(entered.wait, 2)
-        assert "turn" not in bridge._persisted_turn_timing
-    finally:
-        release.set()
-    await asyncio.gather(*bridge._timing_tasks)
-    assert "turn" in bridge._persisted_turn_timing
-
-
 def test_unbound_store_is_read_only_and_does_not_create_media(tmp_path):
     store = JsonlHistoryStore(tmp_path / "s")
     assert not (tmp_path / "s").exists()

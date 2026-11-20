@@ -24,11 +24,9 @@ from blade_agent.server._socketio_chat_timing import (
 from blade_agent.server._socketio_common import socket_trace, validate_socket_payload
 from blade_agent.server.bridge import (
     shared_viewer_room,
-    status_room,
 )
 from blade_agent.server.deps import (
     get_runtime_env_store,
-    get_agent_board_store_optional,
     get_runner_redis,
     get_session_message_queue,
     resolve_session_model,
@@ -86,56 +84,6 @@ def _chat_send_lock(session_id: str) -> asyncio.Lock:
 
 def _escape_app_context_for_prompt(serialized: str) -> str:
     return serialized.replace("<", "\\u003c").replace(">", "\\u003e")
-
-
-async def _broadcast_session_intent_updated(
-    sio: BusinessSocket,
-    engine: Any,
-    session_id: str,
-    new_intent: str,
-) -> None:
-    intent_payload: dict[str, object] = {
-        "session_id": session_id,
-        "intent": new_intent,
-    }
-    store = get_agent_board_store_optional()
-    project = store.get_by_session(session_id) if store else None
-    if project is not None and project.name:
-        intent_payload.update({"project_id": project.id, "project_name": project.name})
-    await sio.emit("session:updated", intent_payload, room=session_id)
-    await sio.emit(
-        "session:updated",
-        intent_payload,
-        room=status_room(session_id),
-    )
-    current = engine.get_session(session_id)
-    if current is not None and current.shared:
-        await sio.emit(
-            "session:updated",
-            intent_payload,
-            room=shared_viewer_room(session_id),
-        )
-
-
-async def _finalize_early_session_title(
-    sio: BusinessSocket,
-    engine: Any,
-    session_id: str,
-    message: Any,
-    *,
-    trace_context: dict[str, str] | None = None,
-    source: str = "ui",
-) -> None:
-    """消息一发出就异步生成标题，不等这一轮任务跑完（见 #1747 后续反馈）。"""
-    try:
-        new_intent = await engine.generate_early_session_title(
-            session_id, message, trace_context=trace_context, source=source
-        )
-        if not isinstance(new_intent, str) or not new_intent.strip():
-            return
-        await _broadcast_session_intent_updated(sio, engine, session_id, new_intent)
-    except Exception:
-        log.exception("early title generation failed for session %s", session_id)
 
 
 def _track_pending_chat_send(session_id: str) -> asyncio.Task[Any] | None:

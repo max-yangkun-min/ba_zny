@@ -21,14 +21,17 @@ _YAML_ERROR_PREFIX = "SKILL.md 的 YAML frontmatter 不合法："
 @pytest.mark.parametrize("case", _CASES, ids=lambda case: case["name"])
 def test_python_skill_validator_matches_runner_fixture(case: dict[str, str]) -> None:
     feedback, error = validate_skill_md(case["content"])
-    if "feedback" in case:
+    expected_error = case.get("error", "")
+    # The runner now accepts the legacy fixtures whose only error was in the body.
+    if "frontmatter" not in expected_error:
         assert error is None
-        assert feedback == case["feedback"]
+        if "feedback" in case:
+            assert feedback == case["feedback"].partition("\n- 已识别必选章节")[0]
+        else:
+            assert feedback is not None and feedback.startswith("解析结果: 技能名称 ")
     else:
         assert feedback is None
-        expected_error = case["error"]
         if expected_error == _YAML_ERROR_PREFIX:
-            assert error is not None
-            assert error.startswith(expected_error)
+            assert error is not None and error.startswith(expected_error)
         else:
             assert error == expected_error

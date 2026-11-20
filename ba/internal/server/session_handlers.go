@@ -35,15 +35,6 @@ const (
 
 var errMetadataNotRegular = errors.New("session metadata is not a regular file")
 
-// Route is the exported, migration-facing route description.  #2218 converts
-// these descriptions into the process route table and nginx include; keeping
-// the type here lets this implementation remain independent of that cut-over.
-type Route struct {
-	Path    string
-	Methods []string
-	Handler http.Handler
-}
-
 // SessionHandler serves the two read-only session endpoints.  It implements
 // http.Handler so callers may use it directly in tests or compose it with a
 // parent router.  The optional workspace argument is the host workspace root
@@ -52,7 +43,6 @@ type SessionHandler struct {
 	reader                   *sessions.Reader
 	authClient               *auth.Client
 	workspace                string
-	projectWorkspaceResolver ProjectWorkspaceResolver
 	solutionMetadataResolver SolutionMetadataResolver
 	exampleImporter          ExampleImporter
 	bizRoleWhitelistResolver BizRoleWhitelistResolver
@@ -62,7 +52,6 @@ type SessionHandler struct {
 // layer owns the host's Agent Board, Solution registry and example importer;
 // keeping those concerns behind callbacks makes this stage testable without
 // duplicating Python storage implementations.
-type ProjectWorkspaceResolver func(context.Context, string) (string, error)
 type SolutionMetadataResolver func(context.Context, sessions.Session) (map[string]any, error)
 type ExampleImporter func(context.Context, string) error
 type BizRoleWhitelistResolver func(context.Context, string, string) ([]string, error)
@@ -84,7 +73,6 @@ func NewSessionHandler(database *sql.DB, authClient *auth.Client, workspace ...s
 	}
 	h.solutionMetadataResolver = h.defaultSolutionMetadataResolver
 	if database != nil {
-		h.projectWorkspaceResolver = h.reader.ProjectWorkspace
 		h.bizRoleWhitelistResolver = h.reader.BizRoleWhitelist
 	}
 	return h
@@ -223,10 +211,6 @@ func builtinSolutionRoots() []string {
 	return roots
 }
 
-func (h *SessionHandler) SetProjectWorkspaceResolver(resolver ProjectWorkspaceResolver) {
-	h.projectWorkspaceResolver = resolver
-}
-
 func (h *SessionHandler) SetSolutionMetadataResolver(resolver SolutionMetadataResolver) {
 	h.solutionMetadataResolver = resolver
 }
@@ -237,16 +221,6 @@ func (h *SessionHandler) SetExampleImporter(importer ExampleImporter) {
 
 func (h *SessionHandler) SetBizRoleWhitelistResolver(resolver BizRoleWhitelistResolver) {
 	h.bizRoleWhitelistResolver = resolver
-}
-
-// Routes returns the route descriptions consumed by the later cut-over PR.
-// The detail path is intentionally a pattern; the current stage's server
-// router only supports exact paths and therefore must not be changed here.
-func (h *SessionHandler) Routes() []Route {
-	return []Route{
-		{Path: sessionListPath, Methods: []string{http.MethodGet}, Handler: h},
-		{Path: sessionDetailPath, Methods: []string{http.MethodGet}, Handler: h},
-	}
 }
 
 // ServeHTTP dispatches only the exact list path or one detail path segment.
@@ -471,16 +445,22 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.ID)
+	}
+	workspaces, err := h.reader.ProjectWorkspaces(ctx, ids)
+	if err != nil {
+		writeReaderError(w, r, "", err)
+		return
+	}
+	var ports [][2]int
+	if len(items) > 0 {
+		ports, _ = h.reader.UserPorts(ctx, userID)
+	}
 	payload := make([]map[string]any, 0, len(items))
 	for index, item := range items {
-		itemPayload, payloadErr := h.listSessionPayload(ctx, item.ID, userID)
-		if payloadErr != nil {
-			writeReaderError(w, r, item.ID, payloadErr)
-			return
-		}
-		if itemPayload == nil {
-			continue
-		}
+		itemPayload := h.sessionPayload(item, userID, false, workspaces[item.ID], ports)
 		if search != "" {
 			itemPayload["match"] = matches[index]
 		}
@@ -491,15 +471,6 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 		response["content_match_truncated"] = truncated
 	}
 	writeSessionJSON(w, http.StatusOK, response)
-}
-
-func (h *SessionHandler) listSessionPayload(ctx context.Context, id, userID string) (map[string]any, error) {
-	session, unlock, err := h.reader.GetConfigurationSnapshot(ctx, h.workspace, id)
-	if err != nil || session == nil {
-		return nil, err
-	}
-	defer unlock()
-	return h.sessionPayload(ctx, *session, userID, false)
 }
 
 func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id string) {
@@ -531,11 +502,19 @@ func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id 
 		writeProblem(w, http.StatusForbidden, "Access denied")
 		return
 	}
-	payload, payloadErr := h.sessionPayload(ctx, *session, userID, true)
-	if payloadErr != nil {
-		writeReaderError(w, r, id, payloadErr)
-		return
+	var projectWorkspace string
+	var ports [][2]int
+	if session.UserID != nil {
+		if *session.UserID == userID {
+			projectWorkspace, err = h.reader.ProjectWorkspace(ctx, session.ID)
+			if err != nil {
+				writeReaderError(w, r, id, err)
+				return
+			}
+		}
+		ports, _ = h.reader.UserPorts(ctx, *session.UserID)
 	}
+	payload := h.sessionPayload(*session, userID, true, projectWorkspace, ports)
 	if err := h.addDetailMetadata(ctx, payload, *session, userID); err != nil {
 		writeReaderError(w, r, id, err)
 		return
@@ -551,24 +530,17 @@ func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id 
 	writeSessionJSON(w, http.StatusOK, payload)
 }
 
-func (h *SessionHandler) sessionPayload(ctx context.Context, session sessions.Session, viewerID string, includeEnv bool) (map[string]any, error) {
+func (h *SessionHandler) sessionPayload(session sessions.Session, viewerID string, includeEnv bool, projectWorkspace string, ports [][2]int) map[string]any {
 	isOwner := session.UserID != nil && *session.UserID == viewerID
 	solutionID, solutionRef := sessionIdentity(session)
 	workspacePath := any(nil)
 	if isOwner {
-		if h.projectWorkspaceResolver != nil {
-			path, err := h.projectWorkspaceResolver(ctx, session.ID)
-			if err != nil {
-				return nil, err
-			}
-			if strings.TrimSpace(path) != "" {
-				workspacePath = path
-			}
-		}
-		if workspacePath == nil && session.WorkspacePath != nil && *session.WorkspacePath != "" {
+		switch {
+		case strings.TrimSpace(projectWorkspace) != "":
+			workspacePath = projectWorkspace
+		case session.WorkspacePath != nil && *session.WorkspacePath != "":
 			workspacePath = *session.WorkspacePath
-		}
-		if workspacePath == nil {
+		default:
 			workspacePath = containerWorkspacePath(session.ID)
 		}
 	}
@@ -613,17 +585,15 @@ func (h *SessionHandler) sessionPayload(ctx context.Context, session sessions.Se
 	if isOwner {
 		payload["user_id"] = stringPtrAny(session.UserID)
 	}
-	if h.reader != nil && session.UserID != nil {
-		if ports, err := h.reader.UserPorts(ctx, *session.UserID); err == nil && len(ports) > 0 {
-			items := make([]map[string]int, 0, len(ports))
-			for _, pair := range ports {
-				items = append(items, map[string]int{
-					"container_port": pair[0],
-					"host_port":      pair[1],
-				})
-			}
-			payload["ports"] = items
+	if len(ports) > 0 {
+		items := make([]map[string]int, 0, len(ports))
+		for _, pair := range ports {
+			items = append(items, map[string]int{
+				"container_port": pair[0],
+				"host_port":      pair[1],
+			})
 		}
+		payload["ports"] = items
 	}
 	if includeEnv && isOwner && !(session.UserID != nil && sessioncap.SessionID(*session.UserID) != "") {
 		payload["env"] = rawJSONValue(session.SessionEnv)
@@ -631,7 +601,7 @@ func (h *SessionHandler) sessionPayload(ctx context.Context, session sessions.Se
 			payload["env"] = map[string]any{}
 		}
 	}
-	return payload, nil
+	return payload
 }
 
 func (h *SessionHandler) addDetailMetadata(ctx context.Context, payload map[string]any, session sessions.Session, viewerID string) error {

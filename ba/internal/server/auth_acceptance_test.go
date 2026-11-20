@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
 	"github.com/golang-jwt/jwt/v5"
 
@@ -212,14 +213,10 @@ func newAcceptanceGateway(
 		python.ServeHTTP(w, r)
 	}))
 	t.Cleanup(upstream.Close)
-	client, err := auth.NewClient(upstream.URL, &http.Client{Timeout: 500 * time.Millisecond}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	store := authChainStore(t)
 	chain := newLocalAuthChain(verifier, store, licenses, "blade_session")
-	client.UseIdentityResolver(chain)
+	client := auth.NewClient(chain)
 
 	if sessions == nil {
 		sessions = sessionHandlerDB(t)
@@ -278,7 +275,7 @@ func TestAcceptanceIdentityNeverWaitsForPython(t *testing.T) {
 		}
 	}))
 	defer control.Close()
-	bridge, err := auth.NewClient(control.URL, &http.Client{Timeout: 300 * time.Millisecond}, 0)
+	bridge, err := authtest.NewClient(control.URL, &http.Client{Timeout: 300 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -129,9 +129,6 @@ async def test_engine_rejects_legacy_sessions_on_chat_related_entrypoints(tmp_pa
         await engine.chat("legacy-session", "hello")
 
     with pytest.raises(LegacySessionLayoutError, match="legacy-session"):
-        engine.answer_agent_question("legacy-session", "agent-1", "answer")
-
-    with pytest.raises(LegacySessionLayoutError, match="legacy-session"):
         engine.get_messages("legacy-session")
 
 
@@ -144,9 +141,6 @@ async def test_engine_chat_related_entrypoints_raise_not_found_before_layout_che
 
     with pytest.raises(ValueError, match="missing-session"):
         await engine.chat("missing-session", "hello")
-
-    with pytest.raises(ValueError, match="missing-session"):
-        engine.answer_agent_question("missing-session", "agent-1", "answer")
 
     with pytest.raises(ValueError, match="missing-session"):
         engine.get_messages("missing-session")

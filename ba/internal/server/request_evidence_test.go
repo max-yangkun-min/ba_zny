@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/authtest"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 )
 
@@ -116,7 +116,7 @@ func TestRequestEvidenceQueryRequiresOriginalSessionOwner(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"user_id": user})
 	}))
 	defer upstream.Close()
-	client, err := auth.NewClient(upstream.URL, upstream.Client(), 0)
+	client, err := authtest.NewClient(upstream.URL, upstream.Client())
 	if err != nil {
 		t.Fatal(err)
 	}

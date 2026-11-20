@@ -15,9 +15,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestSessionProjectionsWaitForConfigurationPublication(t *testing.T) {
+func TestDetailAndSearchWaitForConfigurationPublicationAndListReturnsImmediately(t *testing.T) {
 	for _, reader := range []string{"detail", "list", "search"} {
 		for _, commit := range []bool{true, false} {
+			if reader == "list" && !commit {
+				continue
+			}
 			name := reader + "-commit"
 			if !commit {
 				name = reader + "-rollback"
@@ -85,6 +88,17 @@ func TestSessionProjectionsWaitForConfigurationPublication(t *testing.T) {
 					}
 					done <- payload
 				}()
+				if reader == "list" {
+					select {
+					case payload := <-done:
+						if payload["model"] != "old-model" || payload["enable_thinking"] != false {
+							t.Fatalf("list missed the current values: %#v", payload)
+						}
+					case <-time.After(time.Second):
+						t.Fatal("list waited for a detail lock")
+					}
+					return
+				}
 				select {
 				case payload := <-done:
 					t.Fatalf("read partial publication: %#v", payload)

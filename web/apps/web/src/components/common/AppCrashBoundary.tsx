@@ -1,6 +1,6 @@
 import { copyToClipboard } from "@/agent"
 import { Button } from "@blade-hq/ui/composites/button"
-import * as Sentry from "@sentry/react"
+import { captureError } from "@/lib/telemetry-error"
 import { AlertTriangle, Copy, RefreshCcw } from "lucide-react"
 import { Component, type ErrorInfo, type ReactNode } from "react"
 import { isStaleChunkError, reloadForStaleChunk } from "@/lib/stale-chunk-reload"
@@ -64,7 +64,7 @@ export class AppCrashBoundary extends Component<
       return
     }
 
-    Sentry.captureException(error, {
+    captureError(error, {
       extra: {
         componentStack,
       },

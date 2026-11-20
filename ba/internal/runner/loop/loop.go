@@ -31,7 +31,6 @@ type Server interface {
 	PrepareRun(context.Context, serverapi.Lookup) (serverapi.PreparedRun, error)
 	ValidateSession(context.Context, serverapi.Lookup) error
 	GetCredential(context.Context, serverapi.Lookup) (serverapi.Credential, error)
-	RenderSystemSections(context.Context, serverapi.Lookup, serverapi.RunSpec) (string, error)
 	CommitWorkspaceChange(context.Context, serverapi.Lookup, string) error
 }
 

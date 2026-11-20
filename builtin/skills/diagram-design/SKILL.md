@@ -46,10 +46,10 @@ metadata:
 
 ### HTML 预览交付
 
-完成自包含 HTML 图后，把文件交给 Blade 的右侧预览区；命令只传文件引用，不传 HTML 正文：
+完成自包含 HTML 图后，把文件交给 Blade 的右侧预览区；先用 `lazy_tool_search` 搜索 `platform:ui/show` 的参数，再用 `lazy_tool_run` 传文件路径：
 
-```bash
-blade ui --html <HTML 文件路径> --preview
+```json
+{"tool":"platform:ui/show","arguments":{"html_path":"<HTML 文件路径>","target":"preview"}}
 ```
 
 右侧首次打开时读取当前文件；文件更新后保留正在操作的页面，由用户点击“刷新”加载最新内容。直接文件预览不保证相邻 CSS、字体、图片和脚本的鉴权访问，因此必须把资源内嵌为自包含 HTML。需要 PNG/SVG 时按 §12 的导出流程处理，导出是**手动**动作，未经用户要求不要主动产出导出文件。

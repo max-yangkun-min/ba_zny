@@ -10,8 +10,6 @@ from typing import Any
 
 import pytest
 
-from blade_agent.core.events import Event
-from blade_agent.server.bridge import SocketBridge
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
 from tests._helpers.history import bind_offline_history
@@ -124,8 +122,8 @@ def _prepare_parity_history(
 ) -> tuple[Any, str, Any]:
     """Write real fixture JSONL without requiring a live runner service.
 
-    Only input construction uses the explicit test writer. The Go REST handler,
-    local/routed SocketBridge and SDK still project this same on-disk history.
+    The test writer supplies the same on-disk history to the Go REST handler
+    and to the SDK projection fixture.
     Async tests run this synchronous setup in a worker thread.
     """
     workspace.mkdir()
@@ -253,13 +251,13 @@ def test_turns_locate_window_matches_python_handler(tmp_path: Path) -> None:
 async def test_routed_context_raw_event_matches_history_projection(
     tmp_path: Path,
 ) -> None:
-    """Go REST, local bridge, and routed bridge share one real projection oracle.
+    """Compare Go REST history with raw context events routed to the SDK.
 
     The read-only messages endpoint is now owned by the Go service (#2215).
     The Go test seam opens this same fixture workspace and runs the real
     ``MessagesHandler`` (including readable-session auth), so this assertion
-    cannot pass while the migrated REST serializer diverges from the socket
-    history. The final artifact is then consumed by the SDK parity test.
+    checks the production HTTP serializer against the fixture history. The SDK
+    parity test consumes the same history and a legacy raw event fixture.
     """
     if shutil.which("pnpm") is None:
         pytest.skip("cross-language parity requires pnpm; CI runs it in validate-web")
@@ -308,65 +306,16 @@ async def test_routed_context_raw_event_matches_history_projection(
     rest_history = json.loads(go_history_path.read_text(encoding="utf-8"))
     assert rest_history == expected_history
 
-    class BatchSocket:
-        def __init__(self) -> None:
-            self.emitted: list[tuple[str, dict[str, Any], str | None]] = []
-
-        async def emit(
-            self,
-            event_name: str,
-            payload: dict[str, Any],
-            room: str | None = None,
-        ) -> None:
-            self.emitted.append((event_name, payload, room))
-
-    local_socket = BatchSocket()
-    bridge = SocketBridge(local_socket, session_id)
-    for entry in rest_history[:2]:
-        bridge.on_event(
-            Event(
-                type="context:entry",
-                session_id=session_id,
-                payload={"loop_name": "root", "entry": {**entry, "id": entry["id"]}},
-            )
-        )
-        if entry["id"] == "context-100":
-            bridge.on_event(
-                Event(
-                    type="workspace:changed",
-                    session_id=session_id,
-                    payload={"loop_name": "root", "workspace_path": "/workspace"},
-                )
-            )
-    bridge._flush_raw_events()  # noqa: SLF001 - force the production batch boundary
-    await asyncio.sleep(0)
-    bridge.on_event(
-        Event(
-            type="context:entry",
-            session_id=session_id,
-            payload={
-                "loop_name": "root",
-                "entry": {**rest_history[2], "id": rest_history[2]["id"]},
-            },
-        )
-    )
-    bridge.on_event(
-        Event(
-            type="user:message",
-            session_id=session_id,
-            payload={
-                "loop_name": "root",
-                "entry_id": rest_history[3]["id"],
-                "display_content": rest_history[3]["message"]["content"],
-            },
-        )
-    )
-    bridge._flush_raw_events()  # noqa: SLF001 - force the second production batch
-    await asyncio.sleep(0)
+    # The SDK's legacy raw input remains a fixture. The production HTTP
+    # projection above comes from the Go messages handler.
+    events = [
+        {"type": "context:entry", "session_id": session_id,
+         "payload": {"loop_name": "root", "entry": entry}}
+        for entry in rest_history[:3]
+    ]
     local_batches = [
-        payload
-        for event_name, payload, room in local_socket.emitted
-        if event_name == "turn:events" and room == session_id
+        {"session_id": session_id, "events": events[:2]},
+        {"session_id": session_id, "events": events[2:]},
     ]
     artifact_path = tmp_path / "context-parity-artifact.json"
     artifact_path.write_text(

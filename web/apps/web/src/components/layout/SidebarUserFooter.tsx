@@ -14,9 +14,10 @@ import { useFeedbackUnread } from "./use-feedback-unread"
 
 interface SidebarUserFooterProps {
   variant?: "expanded" | "rail"
+  pollFeedback?: boolean
 }
 
-export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterProps) {
+export function SidebarUserFooter({ variant = "expanded", pollFeedback = true }: SidebarUserFooterProps) {
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
   const memoryEnabled = useRuntimeFeaturesStore((state) => state.memoryEnabled)
@@ -27,7 +28,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
   const [menuOpen, setMenuOpen] = useState(false)
   const { openSettings } = useSettingsDialog()
   // 有未读回复才出现红点；0 条时什么都不渲染，不占宽度。
-  const feedbackUnread = useFeedbackUnread()
+  const feedbackUnread = useFeedbackUnread(pollFeedback)
 
   const displayName = user?.display_name?.trim() || user?.username?.trim() || "未登录"
   const userInitial = displayName.charAt(0).toUpperCase() || "?"

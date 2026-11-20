@@ -3,14 +3,15 @@ package server
 import (
 	"context"
 	"database/sql"
-	"github.com/blade-hq/blade-agent/ba/internal/auth"
-	"github.com/blade-hq/blade-agent/ba/internal/host/sessionconsole"
-	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
-	_ "modernc.org/sqlite"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionconsole"
+	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
+	_ "modernc.org/sqlite"
 )
 
 func TestConsoleAdminDecisionAndRouteGates(t *testing.T) {
@@ -60,7 +61,24 @@ func TestConsoleAdminDecisionAndRouteGates(t *testing.T) {
 			t.Fatalf("%s: %d", path, w.Code)
 		}
 	}
-	h.service = &sessionconsole.Service{}
+	if _, e := db.Exec(`
+		CREATE TABLE sessions (id TEXT, user_id TEXT, intent TEXT, status TEXT, created_at TEXT, updated_at TEXT, model TEXT, solution_id TEXT);
+		CREATE TABLE users (id TEXT, username TEXT, display_name TEXT);
+		CREATE TABLE agent_board_session (session_id TEXT, board_task_id INTEGER, session_type TEXT);
+	`); e != nil {
+		t.Fatal(e)
+	}
+	h.service, e = sessionconsole.New(db, t.TempDir(), "node", nil, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	service := h.service
+	go service.Run(ctx)
+	t.Cleanup(func() {
+		cancel()
+		service.Wait()
+	})
 	h.identity = func(context.Context, *http.Request) (string, *bladeauth.Claims, error) {
 		return "admin", &bladeauth.Claims{IsAdmin: &yes}, nil
 	}

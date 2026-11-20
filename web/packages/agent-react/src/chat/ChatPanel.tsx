@@ -8,7 +8,7 @@ import {
   type ResultFeedback,
 } from "@blade-hq/agent-client/internal"
 import { SessionQueuePanel } from "../components/SessionQueuePanel"
-import { McpAppMessageContext } from "../components/McpAppCard"
+import { McpAppMessageContext } from "../components/mcp-app-context"
 import { useBladeClient } from "../context"
 import { cn } from "../lib/utils"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
