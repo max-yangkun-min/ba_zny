@@ -27,7 +27,43 @@ var ErrIdle = errors.New("LLM produced no output before the idle timeout")
 var ErrContextLengthExceeded = errors.New("LLM context length exceeded")
 
 var errIncompleteStream = errors.New("LLM stream ended without DONE or finish_reason")
+var errTruncatedStreamFrame = errors.New("truncated LLM stream frame")
 var errEmptyResponse = errors.New("LLM returned an empty response (no content or tool calls)")
+
+type truncatedStreamFrameError struct {
+	err error
+}
+
+func (e truncatedStreamFrameError) Error() string {
+	return fmt.Sprintf("invalid LLM stream frame: %v", e.err)
+}
+
+func (e truncatedStreamFrameError) Unwrap() error { return e.err }
+
+func (e truncatedStreamFrameError) Is(target error) bool {
+	return target == errTruncatedStreamFrame
+}
+
+func isTruncatedStreamFrame(data string, err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	if strings.HasPrefix("[DONE]", data) {
+		return true
+	}
+	if !strings.HasPrefix(data, "{") {
+		return false
+	}
+	var syntaxErr *json.SyntaxError
+	if !errors.As(err, &syntaxErr) {
+		return false
+	}
+	if syntaxErr.Error() == "unexpected end of JSON input" {
+		return true
+	}
+	return syntaxErr.Offset >= int64(len(data)) &&
+		strings.HasPrefix(syntaxErr.Error(), "invalid character ' ' ")
+}
 
 const responseMaxRetries = 3
 
@@ -264,7 +300,7 @@ func retryableProviderError(err error) bool {
 	if errors.Is(err, context.Canceled) {
 		return false
 	}
-	if errors.Is(err, ErrIdle) || errors.Is(err, errIncompleteStream) || errors.Is(err, errEmptyResponse) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	if errors.Is(err, ErrIdle) || errors.Is(err, errIncompleteStream) || errors.Is(err, errTruncatedStreamFrame) || errors.Is(err, errEmptyResponse) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
 	var status *providerHTTPError
@@ -537,6 +573,9 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 			continue
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" {
+			continue
+		}
 		if data == "[DONE]" {
 			return stream.finish(time.Now())
 		}
@@ -562,6 +601,9 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		}
 		if err = json.Unmarshal([]byte(data), &frame); err != nil {
 			message, _ := stream.finish(time.Now())
+			if isTruncatedStreamFrame(data, err) {
+				return message, truncatedStreamFrameError{err: err}
+			}
 			return message, fmt.Errorf("invalid LLM stream frame: %w", err)
 		}
 		if len(frame.Error) > 0 && string(frame.Error) != "null" {
@@ -618,6 +660,9 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		return stream.finish(time.Now())
 	}
 	if err = scanner.Err(); err != nil {
+		if ctx.Err() == nil && !errors.Is(err, bufio.ErrTooLong) {
+			return message, fmt.Errorf("%w: %w", errIncompleteStream, err)
+		}
 		return message, err
 	}
 	if finished {

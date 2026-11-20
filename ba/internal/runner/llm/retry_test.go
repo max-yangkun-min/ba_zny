@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -173,16 +174,163 @@ func TestCompleteCancelsDuringRetryBackoff(t *testing.T) {
 }
 
 func TestCompleteDoesNotRetryMalformedStream(t *testing.T) {
+	for _, malformed := range []string{"broken-json", "{bad-json", `{"choices":broken}`} {
+		t.Run(malformed, func(t *testing.T) {
+			var attempts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				attempts.Add(1)
+				fmt.Fprintf(w, "data: %s\n\n", malformed)
+			}))
+			defer server.Close()
+			_, err := New().Complete(context.Background(), Request{URL: server.URL, Model: "m"}, nil)
+			if err == nil || !strings.Contains(err.Error(), "invalid LLM stream frame") || attempts.Load() != 1 {
+				t.Fatalf("malformed=%q err=%v attempts=%d", malformed, err, attempts.Load())
+			}
+		})
+	}
+}
+
+func TestIsTruncatedStreamFrameCoversEveryPrefixCut(t *testing.T) {
+	valid := `{"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"你好\\n\"世界\"","reasoning_content":"核对日程","tool_calls":[{"index":0,"id":"call_publish","type":"function","function":{"name":"send_user_message","arguments":"{\"content\":\"已完成审批查询\"}"}}]},"finish_reason":null}],"usage":{"prompt_tokens":12,"completion_tokens":5}}`
+	for cut := 1; cut < len(valid); cut++ {
+		prefix := strings.TrimSpace(valid[:cut])
+		if prefix == "" {
+			continue
+		}
+		var probe map[string]any
+		err := json.Unmarshal([]byte(prefix), &probe)
+		if err == nil {
+			continue
+		}
+		if !isTruncatedStreamFrame(prefix, err) {
+			t.Fatalf("cut=%d prefix=%q err=%v was not classified as truncated", cut, prefix, err)
+		}
+	}
+	for _, malformed := range []string{"broken-json", "{bad-json", `{"choices":broken}`, `{"choices":[1,]}`, "{b"} {
+		var probe map[string]any
+		err := json.Unmarshal([]byte(malformed), &probe)
+		if err == nil || isTruncatedStreamFrame(malformed, err) {
+			t.Fatalf("malformed=%q err=%v falsely classified as truncated", malformed, err)
+		}
+	}
+}
+
+func TestCompleteRetriesTruncatedStreamFrameAndResetsPartialOutput(t *testing.T) {
 	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		attempts.Add(1)
-		fmt.Fprint(w, "data: broken-json\n\n")
+		w.Header().Set("Content-Type", "text/event-stream")
+		if attempts.Add(1) == 1 {
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"半截旧内容\",\"tool_calls\":[{\"index\":0,\"id\":\"call_abandoned\",\"type\":\"function\",\"function\":{\"name\":\"send_user_message\",\"arguments\":\"{\\\"content\\\":\"}}]}}]}\n\n")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"待办\"}}")
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"最终回复\",\"tool_calls\":[{\"index\":0,\"id\":\"call_final\",\"type\":\"function\",\"function\":{\"name\":\"send_user_message\",\"arguments\":\"{\\\"content\\\":\\\"今日无待办\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
 	}))
 	defer server.Close()
-	_, err := New().Complete(context.Background(), Request{URL: server.URL, Model: "m"}, nil)
-	if err == nil || !strings.Contains(err.Error(), "invalid LLM stream frame") || attempts.Load() != 1 {
-		t.Fatalf("err=%v attempts=%d", err, attempts.Load())
+
+	var events []DeltaEvent
+	message, err := New().Complete(context.Background(), Request{URL: server.URL, Model: "z-ai/glm-5"}, func(delta DeltaEvent) {
+		events = append(events, delta)
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
+	if attempts.Load() != 2 {
+		t.Fatalf("attempts=%d, want 2", attempts.Load())
+	}
+	if message.Content != "最终回复" || len(message.ToolCalls) != 1 || message.ToolCalls[0].ID != "call_final" || message.ToolCalls[0].Function.Arguments != `{"content":"今日无待办"}` {
+		t.Fatalf("unexpected final message: %+v", message)
+	}
+	resets := 0
+	var postResetText strings.Builder
+	var postResetToolIDs []string
+	for _, ev := range events {
+		if ev.Reset {
+			resets++
+			postResetText.Reset()
+			postResetToolIDs = nil
+			continue
+		}
+		if ev.Type == "llm:content:delta" {
+			postResetText.WriteString(ev.Content)
+		}
+		if ev.Type == "llm:tool_call:created" {
+			postResetToolIDs = append(postResetToolIDs, ev.ID)
+		}
+	}
+	if resets != 1 || postResetText.String() != "最终回复" || !reflect.DeepEqual(postResetToolIDs, []string{"call_final"}) {
+		t.Fatalf("stream reset did not cleanly discard truncated attempt: resets=%d text=%q tools=%v events=%+v", resets, postResetText.String(), postResetToolIDs, events)
+	}
+}
+
+func TestCompleteTruncatedStreamFrameExhaustsRetryBudgetAndReturnsExplicitError(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := attempts.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial-%d\"}}]}\n\n", n)
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"cut\n\n")
+	}))
+	defer server.Close()
+
+	resets := 0
+	message, err := New().Complete(context.Background(), Request{URL: server.URL, Model: "z-ai/glm-5"}, func(delta DeltaEvent) {
+		if delta.Reset {
+			resets++
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid LLM stream frame: unexpected end of JSON input") {
+		t.Fatalf("expected explicit invalid LLM stream frame error, got: %v", err)
+	}
+	if attempts.Load() != 4 || resets != 3 {
+		t.Fatalf("attempts=%d resets=%d, want attempts=4 resets=3", attempts.Load(), resets)
+	}
+	if message.Content != "partial-4" {
+		t.Fatalf("expected only final attempt partial message, got: %+v", message)
+	}
+}
+
+func TestCompleteDoesNotRetryCancelledOrSemanticStreamErrors(t *testing.T) {
+	t.Run("cancel-during-truncated-stream", func(t *testing.T) {
+		var attempts atomic.Int32
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"visible\"}}]}\n\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":")
+		}))
+		defer server.Close()
+		resets := 0
+		message, err := New().Complete(ctx, Request{URL: server.URL, Model: "m"}, func(delta DeltaEvent) {
+			if delta.Reset {
+				resets++
+			}
+			if delta.Type == "llm:content:delta" {
+				cancel()
+			}
+		})
+		if !errors.Is(err, context.Canceled) || attempts.Load() != 1 || resets != 0 || message.Content != "visible" {
+			t.Fatalf("cancelled stream retried or lost partial: message=%+v err=%v attempts=%d resets=%d", message, err, attempts.Load(), resets)
+		}
+	})
+
+	t.Run("sse-context-length-exceeded", func(t *testing.T) {
+		var attempts atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			attempts.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"error\":{\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\",\"message\":\"maximum context length exceeded\"}}\n\n")
+		}))
+		defer server.Close()
+		_, err := New().Complete(context.Background(), Request{URL: server.URL, Model: "m"}, nil)
+		if !errors.Is(err, ErrContextLengthExceeded) || attempts.Load() != 1 {
+			t.Fatalf("err=%v attempts=%d, want ErrContextLengthExceeded and 1 attempt", err, attempts.Load())
+		}
+	})
 }
 
 func TestCompletePreservesProviderCompletionForms(t *testing.T) {

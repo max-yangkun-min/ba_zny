@@ -481,3 +481,89 @@ func TestS1ProviderPartialVariantsReachDurableHistory(t *testing.T) {
 		})
 	}
 }
+
+type s1RecordingTool struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (t *s1RecordingTool) Call(_ context.Context, _, name, callID string, args map[string]any) ToolResult {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	raw, _ := json.Marshal(args)
+	t.calls = append(t.calls, name+"#"+callID+":"+string(raw))
+	return ToolResult{Output: `{"ok":true}`}
+}
+
+func (t *s1RecordingTool) Close() error { return nil }
+
+func TestS1TruncatedStreamFrameOnPublishTurnRecoversWithoutReplayingPriorTools(t *testing.T) {
+	engine, queue, workspace, _ := childRunFixture(t, false)
+	var mu sync.Mutex
+	httpCalls := 0
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		httpCalls++
+		callNum := httpCalls
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch callNum {
+		case 1:
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_query\",\"type\":\"function\",\"function\":{\"name\":\"query_calendar\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"))
+		case 2:
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"半截旧话\",\"tool_calls\":[{\"index\":0,\"id\":\"call_abandoned\",\"type\":\"function\",\"function\":{\"name\":\"send_user_message\",\"arguments\":\"{\\\"content\\\":\\\"半截\"}}]}}]}\n\n"))
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"截断帧"))
+		case 3:
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_publish\",\"type\":\"function\",\"function\":{\"name\":\"send_user_message\",\"arguments\":\"{\\\"content\\\":\\\"下午两点有评审\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"))
+		default:
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"已发送日程答复\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+		}
+	}))
+	defer endpoint.Close()
+
+	recorder := &s1RecordingTool{}
+	engine.Model = llm.New()
+	engine.Server = s1HTTPModelServer{
+		url: endpoint.URL,
+		fakeServer: fakeServer{spec: serverapi.RunSpec{
+			SessionID: "s1",
+			UserID:    "alice",
+			MaxTurns:  4,
+			Provider:  serverapi.Provider{Model: "z-ai/glm-5"},
+			ToolNames: map[string]string{
+				"query_calendar":    "personal-assistant:query_calendar",
+				"send_user_message": "personal-assistant:send_user_message",
+			},
+			Raw: json.RawMessage(`{"session_id":"s1","user_id":"alice"}`),
+		}},
+	}
+	engine.NewTools = func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (Tool, error) {
+		return recorder, nil
+	}
+
+	claim := claimChildRun(t, queue, runner.RunRequest{
+		SessionID: "s1",
+		UserID:    "alice",
+		RunID:     "pa-publish-retry",
+		Kind:      "start",
+		Input:     &runner.ChatInput{Message: json.RawMessage(`"查一下今天日程"`)},
+	})
+	if err := engine.Run(context.Background(), claim); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+	wantTools := []string{
+		`personal-assistant:query_calendar#call_query:{}`,
+		`personal-assistant:send_user_message#call_publish:{"content":"下午两点有评审"}`,
+	}
+	if !reflect.DeepEqual(recorder.calls, wantTools) {
+		t.Fatalf("executed tools=%v, want %v", recorder.calls, wantTools)
+	}
+	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawHistory, _ := json.Marshal(history.Entries)
+	if strings.Contains(string(rawHistory), "半截旧话") || strings.Contains(string(rawHistory), "call_abandoned") {
+		t.Fatalf("abandoned truncated stream leaked into durable history: %s", rawHistory)
+	}
+}
