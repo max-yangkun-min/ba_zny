@@ -1,4 +1,4 @@
-"""The sample pack's existing command hook gives recoverable send feedback."""
+"""The built-in case desk's command hook gives recoverable send feedback."""
 
 import json
 import re
@@ -37,7 +37,7 @@ import pytest
         (
             "lazy:run",
             {
-                "tool": "pack:case-desk-lite/cases/pack_records_query",
+                "tool": "pack:case-desk/cases/pack_records_query",
                 "arguments": {"filter": {"case_no": "110101199001011234"}},
             },
             False,
@@ -46,10 +46,10 @@ import pytest
     ids=["mail-id", "bash-send-id", "redacted-retry", "read-only"],
 )
 def test_confidentiality_hook(tool, args, denied):
-    path = Path(__file__).parent / "fixtures/packs/case-desk-lite/pack.json"
+    path = Path(__file__).parents[1] / "builtin/packs/styles/case-desk/pack.json"
     manifest = json.loads(path.read_text())
     rule = manifest["hooks"]["PreToolUse"][0]
-    assert re.search(rule["matcher"], tool), "fixture matcher misses the runtime tool name"
+    assert re.search(rule["matcher"], tool), "style matcher misses the runtime tool name"
     command = rule["hooks"][0]["command"]
     result = subprocess.run(
         shlex.split(command),

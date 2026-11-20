@@ -24,6 +24,7 @@ import (
 )
 
 var schemaDDL = []string{
+	`CREATE TABLE pack_hook_key(user_id TEXT,pack TEXT,key_hash TEXT NOT NULL UNIQUE,minute BIGINT NOT NULL,requests INTEGER NOT NULL,PRIMARY KEY(user_id,pack))`,
 	`CREATE TABLE user_preferences(user_id TEXT,"key" TEXT,value TEXT,PRIMARY KEY(user_id,"key"))`,
 	`CREATE TABLE sessions(id TEXT PRIMARY KEY,user_id TEXT NOT NULL)`,
 	`CREATE TABLE pack_version(name TEXT,version TEXT,manifest TEXT,files TEXT,digest TEXT,author_user_id TEXT,created_at TEXT,PRIMARY KEY(name,version))`,

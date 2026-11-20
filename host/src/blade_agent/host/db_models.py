@@ -1172,6 +1172,17 @@ class PackEventRow(Base):
     created_at = sa.Column(sa.Text, nullable=False)
 
 
+class PackHookKeyRow(Base):
+    """Hashed message credentials and rate counters, written by Go."""
+
+    __tablename__ = "pack_hook_key"
+    user_id = sa.Column(sa.Text, primary_key=True)
+    pack = sa.Column(sa.Text, primary_key=True)
+    key_hash = sa.Column(sa.Text, nullable=False, unique=True)
+    minute = sa.Column(sa.BigInteger, nullable=False, server_default="0")
+    requests = sa.Column(sa.Integer, nullable=False, server_default="0")
+
+
 class PackRouteRow(Base):
     __tablename__ = "pack_route"
     user_id = sa.Column(sa.Text, primary_key=True)

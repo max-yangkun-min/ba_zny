@@ -865,7 +865,7 @@ chat.renderers = {
 
 - **客户端与登录**：`BladeClient`、`BladeClientOptions`、`UploadProgress`、`BladeApiError`、`LoginOptions`、`LoginResult`、`TokenStorageMode`、`AuthResource`、`ExchangeCodeParams`、`ExchangeCodeResult`、`ProvidersResponse`、`UserInfo`
 - **SDK 身份**：`SDK_NAME`、`SDK_VERSION`
-- **百变包与共享数据**：`ProfileResource`、`PacksResource`、`PackRecordsResource`、`PackProfile`、`ProfileAdjustment`、`PersonalLayoutOperation`、`StyleSummary`、`StyleAppearance`、`ProfileComponent`、`PackManifest`、`PackLayoutOperation`、`InstalledPack`、`PackRecord`、`PackRecordQuery`；隔离页面宿主使用 `attachPackPageBridge`，协议与生命周期见 [Pack pages](docs/pack-pages.md)。
+- **百变包与共享数据**：`ProfileResource`、`PacksResource`、`PackRecordsResource`、`PackProfile`、`ProfileAdjustment`、`PersonalLayoutOperation`、`StyleSummary`、`StyleAppearance`、`ProfileComponent`、`PackManifest`、`PackLayoutOperation`、`InstalledPack`、`PackEvent`、`PackRecord`、`PackRecordQuery`；隔离页面宿主使用 `attachPackPageBridge`，协议与生命周期见 [Pack pages](docs/pack-pages.md)。
 - **实时会话**：`AgentSession`、`AgentSessionError`、`AgentSessionEvents`、`AgentSessionEventName`、`SessionState`、`WorkflowRunState`、`WorkflowRunEntry`（`SessionState.workflowRuns` 的形态）、`ConnectionStatus`、`InputKind`、`SendOptions`、`AttachAppOptions`、`AskUserAnswerData`、`AgentLoopInfo`、`ActiveCompactionState`、`ReplaySnapshot`
 - **声明式会话**：`SessionDefinition`、`SolutionDefinition`、`SkillDefinition`、`SkillFile`、`SessionConfig`、`TextFile`、`SessionSetupError`、`SessionSetupStage`
 - **会话消息队列**：`SessionQueueSnapshot`、`QueuedMessage`、`QueuedMessageStatus`、`QueueMessageOptions`、`QueueOperationResult`
@@ -1133,7 +1133,10 @@ BA 默认提供内置定时任务。应用自行管理定时安排时，可在�
 `client.profile.get()` 读取服务端合成的账号清单；宿主按 `regions` 选择自己支持的组件，不在浏览器里重新叠加布局。`client.profile.onChanged(refresh)` 返回取消订阅函数，并在重连后通知宿主刷新。`client.packs.list()`、`enable(name)`、`disable(name)` 管理当前账号的百变包，`file(name, path)` 使用同一鉴权身份读取已启用包的页面。包页面由宿主使用隔离 iframe 承载。内置 Web 提供页面与设置入口，扩展和嵌入 SDK 暂不显示包页面。
 
 
-`client.styles.list()` 列出内置风格（`StyleSummary`），`select(name)` 保存当前账号的选择并返回新清单，`reset()` 回到清爽版、停用 fixture/user 扩展并清空 clean 的个人小改动；保留其它风格的个人小改动与旧 my-layout。`client.packs.reset()` 只清空当前风格的个人小改动，保留当前风格、其它风格的小改动与已安装内容；两种重置都保留对话与业务数据。`client.packs.applyLayout(ops)` 只接受 hide/show 和 profile.adjustments 中的 ID；adjustments 包含标题和 visible 状态，被个人隐藏的项目仍会保留在其中以便恢复，风格本身收起的项目不在可调整范围内。`StyleSummary.has_triggers` 用于更换前说明原风格的自动处理是否会暂停。清单的 `style`、`appearance`（`StyleAppearance`）、`landing` 分别描述当前风格、外观与打开页面。风格变更同样通过 `profile:changed` 通知。
+`client.styles.list()` 列出内置风格（`StyleSummary`），`select(name)` 保存当前账号的选择并返回新清单，`reset()` 回到清爽版、停用 fixture/user 扩展并清空 clean 的个人小改动；保留其它风格的个人小改动与旧 my-layout。`client.packs.reset()` 只清空当前风格的个人小改动，保留当前风格、其它风格的小改动与已安装内容；两种重置都保留对话与业务数据。`client.packs.applyLayout(ops)` 只接受 hide/show 和 profile.adjustments 中的 ID；adjustments 包含标题和 visible 状态，被个人隐藏的项目仍会保留在其中以便恢复，风格本身收起的项目不在可调整范围内。`StyleSummary.has_triggers` 用于更换前说明原风格的自动处理是否会暂停。清单的 `style`、`appearance`（`StyleAppearance`）、`landing` 分别描述当前风格、外观与打开页面。风格变更同样通过 `profile:changed` 通知。 `StyleSummary.unavailable_reason` 非空表示单位导航配置未开放此风格入口，宿主应展示原因并禁用选择。未配置的协同默认隐藏，仅管理员启用或风格显式显示后才进入 Go 输出的有效导航；前端不能用原版组件目录代替有效导航。管理员明确隐藏优先于风格与个人小改动；已选中该风格时保留选择及数据，根路径暂回首页，直接协同页面地址仍沿用原有访问规则。内置风格可用 `move`/`add` 的 `first: true` 将入口置顶（与 `after` 互斥）；个人小改动仍只允许 hide/show，不接受排列参数。
+
+`client.packs.emitEvent(name, {type, payload, dedupe_key})` submits an event for the authenticated account; `event(name, id)` reads its durable status (`PackEvent`). A `delivered` status means consumed by the reliable input queue, not execution completed. `hookKey(name)` returns the public URL and whether a key exists; `hookKey(name, true)` rotates it and returns the new key once. `clearSimulated(name, collection)` only deletes records explicitly marked `simulated: true`, keeping conversations and formal records. See [Pack pages](docs/pack-pages.md) for iframe actions.
+
 
 `ProfileResource` 与 `PacksResource` 分别提供上述清单和包操作；`PackProfile`、`ProfileComponent` 描述最终界面，`PackManifest`、`PackLayoutOperation` 和 `InstalledPack` 描述保存/安装的数据形状。完整字段见同目录生成的 `public-api.md` 与 `src/resources/profile.ts`。
 

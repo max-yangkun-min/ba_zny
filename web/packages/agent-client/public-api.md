@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 220 个公开声明。
+共 221 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -1489,11 +1489,26 @@ normalizePluginRefs: (value: unknown) => PluginRef[]
 normalizeTopicAssetRefs: (value: unknown) => TopicAssetRef[]
 ```
 
+## `PackEvent` (interface)
+
+```ts
+created_at: string
+dedupe_key: string
+id: string
+pack: string
+payload: unknown
+reason: string
+status: "failed" | "pending" | "delivered" | "skipped"
+type: string
+version: string
+```
+
 ## `PackLayoutOperation` (interface)
 
 ```ts
 after: string | undefined
 component: string | undefined
+first: boolean | undefined
 op: "hide" | "show" | "add" | "move"
 region: string | undefined
 target: string | undefined
@@ -1564,9 +1579,13 @@ upsert: (pack: string, collection: string, data: PackRecord["data"], id?: string
 
 ```ts
 applyLayout: (ops: PersonalLayoutOperation[]) => Promise<PackProfile>
+clearSimulated: (name: string, collection: string, init?: RequestInit) => Promise<{ deleted: number; }>
 disable: (name: string) => Promise<PackProfile>
+emitEvent: (name: string, input: { type: string; payload: unknown; dedupe_key: string; }, init?: RequestInit) => Promise<PackEvent>
 enable: (name: string) => Promise<PackProfile>
+event: (name: string, id: string, init?: RequestInit) => Promise<PackEvent>
 file: (name: string, path: string, init?: RequestInit) => Promise<string>
+hookKey: (name: string, rotate?: boolean, init?: RequestInit) => Promise<{ configured: boolean; url: string; key?: string; }>
 list: () => Promise<{ items: InstalledPack[]; }>
 records: PackRecordsResource
 reset: () => Promise<PackProfile>
@@ -2263,6 +2282,7 @@ name: string
 preview: string
 summary: string
 title: string
+unavailable_reason: string | undefined
 ```
 
 ## `Subaccount` (interface)

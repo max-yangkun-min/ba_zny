@@ -244,6 +244,7 @@ function capabilityMet(def: NavTabDef, capabilities: NavCapabilities): boolean {
 export function resolveNavTabs(
   configured: NavTabSetting[],
   capabilities: NavCapabilities = { hubEnabled: true },
+  profile: PackProfile | null = null,
 ): ResolvedNavTab[] {
   const defs = new Map(NAV_TABS.map((def) => [def.id, def]))
   const result: ResolvedNavTab[] = []
@@ -265,16 +266,17 @@ export function resolveNavTabs(
   }
   for (const def of NAV_TABS) {
     if (seen.has(def.id) || !capabilityMet(def, capabilities)) continue
-    if (def.defaultVisible === false) continue
+    // With a profile, Go has already resolved defaults and explicit style shows.
+    if (profile ? !profile.regions.nav?.some(component => component.id === `nav.${def.id}`) : def.defaultVisible === false) continue
     result.push(resolveOne(def, undefined))
   }
   return result
 }
 
-function useNavTabs(): ResolvedNavTab[] {
+function useNavTabs(profile: PackProfile | null): ResolvedNavTab[] {
   const configured = useRuntimeFeaturesStore((state) => state.navTabs)
   const hubEnabled = useRuntimeFeaturesStore((state) => state.hubEnabled)
-  return useMemo(() => resolveNavTabs(configured, { hubEnabled }), [configured, hubEnabled])
+  return useMemo(() => resolveNavTabs(configured, { hubEnabled }, profile), [configured, hubEnabled, profile])
 }
 
 /** The profile supplies ordering, including fixed administrator links and the
@@ -303,8 +305,8 @@ export function resolveNavEntries(tabs: ResolvedNavTab[], profile: PackProfile |
 }
 
 export function useNavEntries(): NavEntry[] {
-  const tabs = useNavTabs()
   const profile = usePackProfileStore((state) => state.profile)
+  const tabs = useNavTabs(profile)
   const urlMode = useRenderModeStore(state=>state.urlRenderMode)
   return useMemo(() => resolveNavEntries(tabs, profile, urlMode ? `?render_mode=${urlMode}` : ""), [tabs, profile, urlMode])
 }

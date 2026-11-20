@@ -81,25 +81,12 @@ func (s Store) InsertInternal(ctx context.Context, q packstate.SQL, user, name, 
 // The database uniqueness constraint, rather than an in-memory cache, dedupes it.
 func (s Store) Admit(ctx context.Context, user, name, key, kind string, payload json.RawMessage) (Event, error) {
 	var event Event
-	if strings.TrimSpace(key) == "" || len(key) > 128 || strings.TrimSpace(kind) == "" || len(kind) > 128 || len(payload) > 256<<10 || !json.Valid(payload) {
-		return event, errors.New("事件标识、类型或内容无效")
+	if err := validateEvent(key, kind, payload); err != nil {
+		return event, err
 	}
 	err := s.Write(ctx, user, name, func(q packstate.SQL) error {
-		p, err := s.enabled(ctx, q, user, name)
-		inactive := errors.Is(err, packstate.ErrStyleInactive)
-		if err != nil && !inactive {
-			return err
-		}
-		status, reason := "pending", ""
-		if inactive {
-			status, reason = "skipped", "风格未启用"
-		}
-		id := uuid.NewString()
-		_, err = q.ExecContext(ctx, s.Bind(`INSERT INTO pack_event(id,user_id,pack,version,dedupe_key,type,payload,status,reason,planned,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,pack,dedupe_key) DO NOTHING`), id, user, name, p.Manifest.Version, key, kind, string(payload), status, reason, inactive, time.Now().UTC().Format(time.RFC3339Nano))
-		if err != nil {
-			return err
-		}
-		event, err = scanEvent(q.QueryRowContext(ctx, s.Bind(`SELECT `+eventColumns+` FROM pack_event WHERE user_id=? AND pack=? AND dedupe_key=?`), user, name, key))
+		var err error
+		event, err = s.admit(ctx, q, user, name, key, kind, payload)
 		return err
 	})
 	return event, err
@@ -206,7 +193,7 @@ func (s Store) Plan(ctx context.Context, event Event, history func(context.Conte
 		}
 		p, err := s.enabled(ctx, q, e.User, e.Pack)
 		if errors.Is(err, ErrUnavailable) {
-			reason := "百变包已停用"
+			reason := "风格已停用"
 			if errors.Is(err, packstate.ErrStyleInactive) {
 				reason = "风格未启用"
 			}
@@ -216,14 +203,14 @@ func (s Store) Plan(ctx context.Context, event Event, history func(context.Conte
 			return err
 		}
 		if p.Manifest.Version != e.Version {
-			return s.finish(ctx, q, e, "skipped", "百变包版本已变更")
+			return s.finish(ctx, q, e, "skipped", "风格版本已变更")
 		}
 		limits := pack.Limits{DailyWakeups: DefaultDailyWakeups, ConsecutiveEventTurns: DefaultConsecutiveTurns}
 		if p.Manifest.Limits != nil {
 			limits = *p.Manifest.Limits
 		}
 		if limits.DailyWakeups <= 0 || limits.ConsecutiveEventTurns <= 0 {
-			return s.finish(ctx, q, e, "skipped", "百变包的触发次数已设为零")
+			return s.finish(ctx, q, e, "skipped", "风格的自动处理次数已设为零")
 		}
 		input, _ := json.Marshal(map[string]any{"event": map[string]any{"type": e.Type, "payload": e.Payload}})
 		deliveries := 0
@@ -286,7 +273,7 @@ func (s Store) Plan(ctx context.Context, event Event, history func(context.Conte
 			}
 			needed := max(len(ids), 1)
 			if used+needed > limits.DailyWakeups {
-				reason = "已达到百变包每日触发上限"
+				reason = "已达到每日自动处理上限"
 				continue
 			}
 			if count >= limits.ConsecutiveEventTurns {
@@ -618,7 +605,7 @@ func (s Store) Deliver(ctx context.Context, e Event, queue chatqueue.Store, crea
 	if complete {
 		status, reason := "delivered", ""
 		if consumed == 0 {
-			status, reason = "skipped", "百变包已停用或消息已取消"
+			status, reason = "skipped", "风格已停用或消息已取消"
 			if _, lookupErr := s.enabled(ctx, s.DB, e.User, e.Pack); errors.Is(lookupErr, packstate.ErrStyleInactive) {
 				reason = "风格未启用"
 			}
@@ -646,4 +633,31 @@ func StartedRequest(h sessions.History, user, sid, request string) bool {
 		}
 	}
 	return false
+}
+
+// admit is shared by authenticated pages and hook keys under the same pack lock.
+func (s Store) admit(ctx context.Context, q packstate.SQL, user, name, key, kind string, payload json.RawMessage) (Event, error) {
+	p, err := s.enabled(ctx, q, user, name)
+	inactive := errors.Is(err, packstate.ErrStyleInactive)
+	if err != nil && !inactive {
+		return Event{}, err
+	}
+	status, reason := "pending", ""
+	if inactive {
+		status, reason = "skipped", "风格未启用"
+	}
+	id := uuid.NewString()
+	_, err = q.ExecContext(ctx, s.Bind(`INSERT INTO pack_event(id,user_id,pack,version,dedupe_key,type,payload,status,reason,planned,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,pack,dedupe_key) DO NOTHING`), id, user, name, p.Manifest.Version, key, kind, string(payload), status, reason, inactive, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return Event{}, err
+	}
+	event, err := scanEvent(q.QueryRowContext(ctx, s.Bind(`SELECT `+eventColumns+` FROM pack_event WHERE user_id=? AND pack=? AND dedupe_key=?`), user, name, key))
+	return event, err
+}
+
+func validateEvent(key, kind string, payload json.RawMessage) error {
+	if strings.TrimSpace(key) == "" || len(key) > 128 || strings.TrimSpace(kind) == "" || len(kind) > 128 || len(payload) > 256<<10 || !json.Valid(payload) {
+		return errors.New("事件标识、类型或内容无效")
+	}
+	return nil
 }

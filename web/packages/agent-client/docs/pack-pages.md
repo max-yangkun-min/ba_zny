@@ -38,12 +38,22 @@ Replies are `{type: "blade:pack:response", id, result}` or `{type:
 - `records.subscribe` / `records.unsubscribe`: collection. Subscribing immediately
   sends an invalidation and subsequently sends `{type:
   "blade:pack:records_changed", collection}` after changes and reconnects.
+- `events.emit`: `{type, payload, dedupe_key}`. Submits to the bound pack under
+  the current account through `BladeClient`. A 202 response means saved, not run.
+- `events.get`: `{id}`. Reads the current event status and skip/failure reason.
+- `hook.get` / `hook.rotate`: `{}`. Reads address/key status or generates a new
+  one-time key. Only hashes are stored; rotation immediately invalidates the old key.
+- `records.clearSimulated`: `{collection}`. Deletes only records marked
+  `simulated: true`; formal records and conversations stay. An in-flight assistant
+  may still write records later, so stop simulation before clearing.
+- `clipboard.copy`: `{text}` (at most 20000 characters). Copies through the host's
+  clipboard; if the browser denies it, the page can select its example for manual copy.
 - `session.openByTag`: `{tag}`. Opens an existing owned route for this pack; it
   does not create a session. If a tag has several routes, it opens the first
   session in stable ID order.
 
 The bridge accepts messages only from the bound frame Window. Opaque iframe
 origins require `"*"` for replies; the Window check supplies the frame boundary.
-Pack/account claims in page payloads never select authority. Pages cannot mutate
-records through this bridge. The assistant's tools and authorized SDK consumers
+Pack/account claims in page payloads never select authority. Pages cannot upsert arbitrary records through this bridge;
+they can explicitly clear simulated records. The assistant's tools and authorized SDK consumers
 use the same authenticated record API.

@@ -114,6 +114,10 @@ var routes = []route{
 	{path: packsPath + "/reset", methods: []string{http.MethodPost}},
 	{path: packsPath + "/import", methods: []string{http.MethodPost}},
 	{path: packFilesPath, methods: []string{http.MethodGet}},
+	// Public hook allowlist: key authentication is owned by serveHook, not login middleware.
+	{path: packHookPath, methods: []string{http.MethodPost}},
+	{path: packHookKeyPath, methods: []string{http.MethodGet, http.MethodPost}},
+	{path: packSimulatedRecordsPath, methods: []string{http.MethodDelete}},
 	{path: packEventsPath, methods: []string{http.MethodPost}},
 	{path: packEventPath, methods: []string{http.MethodGet}},
 	{path: packRecordsPath, methods: []string{http.MethodGet, http.MethodPost}},
@@ -1343,9 +1347,13 @@ func Run(args []string) error {
 			activeRoutes[i].handler = exportHandler.PublicShareHandler()
 		case stylesPath, styleSelectPath, stylesPath + "/reset", styleFilesPath, profilePath, packsPath, packsPath + "/layout", packsPath + "/reset", packsPath + "/import", packActionPath, packFilesPath:
 			activeRoutes[i].handler = packHTTP
+		case packHookPath:
+			activeRoutes[i].handler = http.HandlerFunc(packEventHTTP.serveHook)
+		case packHookKeyPath:
+			activeRoutes[i].handler = http.HandlerFunc(packEventHTTP.hookKeyHandler)
 		case packEventsPath, packEventPath, packSessionByTagPath:
 			activeRoutes[i].handler = packEventHTTP
-		case packRecordsPath, packRecordPath:
+		case packRecordsPath, packRecordPath, packSimulatedRecordsPath:
 			activeRoutes[i].handler = packRecordHTTP
 		case userPreferencesPath:
 			activeRoutes[i].handler = preferenceHandlers.PreferencesHandler()

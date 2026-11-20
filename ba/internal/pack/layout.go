@@ -65,7 +65,7 @@ func withoutPersonal(packages []Package) []Package {
 func validatePersonal(base Manifest, packages []Package, ops []Operation) error {
 	defaults := Resolve(base, withoutPersonal(packages))
 	for _, op := range ops {
-		if (op.Op != "hide" && op.Op != "show") || op.Region != "" || op.After != "" || op.Component != "" {
+		if (op.Op != "hide" && op.Op != "show") || op.Region != "" || op.After != "" || op.Component != "" || op.First {
 			return fmt.Errorf("个人小改动只能隐藏或恢复当前风格已有的界面项")
 		}
 		if !slices.ContainsFunc(defaults.Adjustments, func(a Adjustment) bool { return a.ID == op.Target }) {

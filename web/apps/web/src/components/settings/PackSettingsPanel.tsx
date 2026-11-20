@@ -7,6 +7,7 @@ import { Switch } from "@blade-hq/ui/composites/switch"
 import { useConfirmDialog } from "@blade-hq/ui/composites/confirm-dialog"
 import { getClient } from "@/agent/api/client"
 import { useAuthStore } from "@/agent/stores/auth-store"
+import { useRuntimeFeaturesStore } from "@/agent/stores/runtime-features-store"
 import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 import { toast } from "sonner"
 
@@ -36,10 +37,11 @@ export function PackSettingsPanel() {
   const userId = useAuthStore((state) => state.user?.id)
   const profile = usePackProfileStore((state) => state.profile)
   const queryClient = useQueryClient()
+  const navTabs = useRuntimeFeaturesStore(state => state.navTabs)
   const [busy, setBusy] = useState(false)
   const { confirm, dialog } = useConfirmDialog()
   const key = ["account-styles", userId]
-  const { data, isLoading, error } = useQuery({ queryKey: key, queryFn: () => getClient().styles.list(), enabled: Boolean(userId) })
+  const { data, isLoading, error } = useQuery({ queryKey: [...key, navTabs], queryFn: () => getClient().styles.list(), enabled: Boolean(userId) })
   const current = data?.items.find((style) => style.name === profile?.style.name)
   const change = async (work: () => Promise<PackProfile>, message: string) => {
     setBusy(true)
@@ -55,7 +57,7 @@ export function PackSettingsPanel() {
     } finally { setBusy(false) }
   }
   const select = async (style: StyleSummary) => {
-    if (style.name === profile?.style.name) return
+    if (style.unavailable_reason || style.name === profile?.style.name) return
     if (!await confirm({ title: `更换为「${style.title}」？`, description: `对话和数据都会保留。${current?.has_triggers ? "原风格的自动处理会暂停，换回后恢复。" : ""}`, confirmText: "更换" })) return
     if (useAuthStore.getState().user?.id !== userId) return
     await change(() => getClient().styles.select(style.name), `已更换为${style.title}`)
@@ -65,10 +67,11 @@ export function PackSettingsPanel() {
     <div className="min-h-0 flex-1 space-y-5 overflow-auto p-5">
     <div><h2 className="font-medium">风格</h2><p className="mt-1 text-sm text-muted-foreground">选一个你喜欢的样子。更换后，对话和数据都会保留。</p></div>
     {isLoading ? <p className="text-sm text-muted-foreground">正在加载风格...</p> : error ? <p role="alert" className="text-sm">风格暂时无法加载，请稍后再试。你仍可以回到清爽版。</p> : <div className="grid grid-cols-2 gap-3">
-      {data?.items.map((style) => <button type="button" key={style.name} aria-pressed={style.name === profile?.style.name} aria-label={`选择${style.title}`} disabled={busy || style.name === profile?.style.name} onClick={() => void select(style)} className="relative space-y-2 rounded-xl border border-border p-3 text-left hover:bg-accent aria-pressed:border-primary disabled:cursor-default">
+      {data?.items.map((style) => <button type="button" key={style.name} aria-pressed={style.name === profile?.style.name} aria-label={`选择${style.title}`} disabled={busy || Boolean(style.unavailable_reason) || style.name === profile?.style.name} onClick={() => void select(style)} className="relative space-y-2 rounded-xl border border-border p-3 text-left hover:bg-accent aria-pressed:border-primary disabled:cursor-default">
         <StylePreview style={style} userId={userId} />
         <div className="flex items-center justify-between gap-2"><span className="text-sm font-medium">{style.title}</span>{style.name === profile?.style.name ? <span className="text-xs text-primary">当前</span> : null}</div>
         <p className="text-xs text-muted-foreground">{style.summary}</p>
+        {style.unavailable_reason ? <p className="text-xs text-muted-foreground">{style.unavailable_reason}</p> : null}
       </button>)}
     </div>}
     <section aria-label="我的小改动" className="space-y-3">

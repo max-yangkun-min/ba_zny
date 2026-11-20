@@ -55,3 +55,16 @@ session; the existing queue has its own recovery scan and notification channel.
 Tests use SQLite and `PACK_TEST_POSTGRES` (a PostgreSQL URL). The server integration
 fixture runs the real durable queue, Redis, history writer and Go loop, with
 controlled model/business preparation; it does not claim full sandbox E2E.
+
+The built-in `case-desk` style uses the same event chain. Its page owns sample
+mail timers; the server creates no simulation schedule. Samples mark resulting
+case records with `simulated: true` through the style persona.
+
+The public hook entry accepts `X-Blade-Key` and never uses login or payload
+identity. Keys have 256 bits of random entropy; only their SHA-256 digests are
+stored in `pack_hook_key`. The same account/pack write lock protects rotation,
+admission and a shared 60-requests-per-UTC-minute counter. Admission rechecks
+the key and active style inside that transaction, and uses the same event insert
+and uniqueness constraint as the login route. Invalid keys/inactive styles return
+401 without saving an event, and quota overflow returns 429. Entry ownership and
+address display are described in [the Go server boundary](../server/README.md#风格消息接入).

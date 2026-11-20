@@ -534,5 +534,13 @@
     "development": "go",
     "runtime": "go",
     "upgrade": false
+  },
+  {
+    "name": "pack-public-hook",
+    "method": "POST",
+    "uri": "/api/hooks/packs/case-desk/events",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
   }
 ]

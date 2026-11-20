@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import navigationCases from "../../../../../ba/internal/pack/testdata/style-navigation.json"
 import { originalProfile } from "../agent/test/pack-profile-fixture"
 import { groupNavEntries, NAV_TABS, resolveNavTabs, resolveNavEntries, type NavStoreGroup } from "./nav-tabs"
 
@@ -220,4 +221,32 @@ it("keeps profile navigation for lite detail but hides it for URL lite embedding
  const tabs=resolveNavTabs([])
  expect(resolveNavEntries(tabs,profile).length).toBeGreaterThan(0)
  expect(resolveNavEntries(tabs,profile,"?render_mode=lite")).toEqual([])
+})
+
+it("lets the discussion style reveal the default-hidden room entry, keeping explicit administrator hides", () => {
+  const profile = originalProfile()
+  const room = profile.regions.nav.find(component => component.id === "nav.group-chat")!
+  profile.regions.nav = [room, ...profile.regions.nav.filter(component => component.id !== room.id)]
+  expect(resolveNavEntries(resolveNavTabs([], { hubEnabled: true }, profile), profile)[0]).toMatchObject({ id: "group-chat", href: "/group-chat" })
+  const renamed = resolveNavTabs([{ id: "group-chat", name: "项目讨论" }], { hubEnabled: true }, profile)
+  expect(resolveNavEntries(renamed, profile)[0]).toMatchObject({ id: "group-chat", name: "项目讨论" })
+  const hidden = resolveNavTabs([{ id: "group-chat", visible: false }], { hubEnabled: true }, profile)
+  expect(resolveNavEntries(hidden, profile).some(entry => entry.id === "group-chat")).toBe(false)
+})
+
+// Go's TestFullStyleKeepsDefaultHiddenDiscussion verifies these effective IDs
+// against real full/discussion profiles for the same administrator settings.
+it.each(navigationCases)("keeps full navigation unchanged for $name administrator settings", ({ tabs, full, discussion }) => {
+  const source = originalProfile()
+  const profileFor = (ids: string[]) => {
+    const profile = originalProfile()
+    profile.regions.nav = ids.map(id => source.regions.nav.find(component => component.id === id)!)
+    return profile
+  }
+  const fullProfile = profileFor(full)
+  const fullEntries = resolveNavEntries(resolveNavTabs(tabs, { hubEnabled: true }, fullProfile), fullProfile)
+  expect(fullEntries.map(entry => entry.id)).toEqual(full.map(id => id.slice(4)))
+  expect(fullEntries.some(entry => entry.id === "group-chat")).toBe(false)
+  const discussionProfile = profileFor(discussion)
+  expect(resolveNavEntries(resolveNavTabs(tabs, { hubEnabled: true }, discussionProfile), discussionProfile)[0]).toMatchObject({ id: "group-chat", href: "/group-chat" })
 })

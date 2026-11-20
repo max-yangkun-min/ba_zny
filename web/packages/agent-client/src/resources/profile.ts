@@ -16,6 +16,7 @@ export interface PackLayoutOperation {
   region?: string
   component?: string
   after?: string
+  first?: boolean
 }
 export interface PersonalLayoutOperation {
   op: "hide" | "show"
@@ -38,6 +39,7 @@ export interface StyleSummary {
   preview: string
   current: boolean
   has_triggers: boolean
+  unavailable_reason?: string
 }
 export interface PackManifest {
   kind?: "style"
@@ -104,11 +106,35 @@ export class ProfileResource {
   }
 }
 
+export interface PackEvent {
+  id: string
+  pack: string
+  version: string
+  dedupe_key: string
+  type: string
+  payload: unknown
+  status: "pending" | "delivered" | "skipped" | "failed"
+  reason: string
+  created_at: string
+}
+
 export class PacksResource {
   readonly records: PackRecordsResource
   constructor(private readonly client: BladeClient) { this.records = new PackRecordsResource(client) }
   sessionByTag(name: string, tag: string, init?: RequestInit): Promise<{ session_id: string }> {
     return this.client.jsonFromInit(`/api/packs/${encodeURIComponent(name)}/sessions/by-tag?${new URLSearchParams({ tag })}`, init)
+  }
+  emitEvent(name: string, input: { type: string; payload: unknown; dedupe_key: string }, init?: RequestInit): Promise<PackEvent> {
+    return this.client.jsonFromInit(`/api/packs/${encodeURIComponent(name)}/events`, { ...init, method: "POST", body: JSON.stringify(input) })
+  }
+  event(name: string, id: string, init?: RequestInit): Promise<PackEvent> {
+    return this.client.jsonFromInit(`/api/packs/${encodeURIComponent(name)}/events/${encodeURIComponent(id)}`, init)
+  }
+  hookKey(name: string, rotate = false, init?: RequestInit): Promise<{ configured: boolean; url: string; key?: string }> {
+    return this.client.jsonFromInit(`/api/packs/${encodeURIComponent(name)}/hook-key`, { ...init, method: rotate ? "POST" : "GET" })
+  }
+  clearSimulated(name: string, collection: string, init?: RequestInit): Promise<{ deleted: number }> {
+    return this.client.jsonFromInit(`/api/packs/${encodeURIComponent(name)}/simulated-records/${encodeURIComponent(collection)}`, { ...init, method: "DELETE" })
   }
   list(): Promise<{ items: InstalledPack[] }> { return this.client.json("GET", "/api/packs") }
   save(manifest: PackManifest, files: Record<string, string> = {}): Promise<PackProfile> {

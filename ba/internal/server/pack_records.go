@@ -12,6 +12,8 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/packstate"
 )
 
+const packSimulatedRecordsPath = "/api/packs/{name}/simulated-records/{collection}"
+
 const packRecordsPath = "/api/packs/{name}/records/{collection}"
 const packRecordPath = "/api/packs/{name}/records/{collection}/{record}"
 
@@ -57,8 +59,15 @@ func (h *packRecordHandler) serve(w http.ResponseWriter, r *http.Request) {
 			output, changed, err = h.store.Upsert(r.Context(), user, name, collection, in.ID, in.Data)
 		}
 	case http.MethodDelete:
-		changed, err = h.store.Delete(r.Context(), user, name, collection, r.PathValue("record"))
-		output = map[string]bool{"deleted": changed}
+		if r.URL.Path == "/api/packs/"+name+"/simulated-records/"+collection {
+			var count int
+			count, err = h.store.ClearSimulated(r.Context(), user, name, collection)
+			changed = count > 0
+			output = map[string]int{"deleted": count}
+		} else {
+			changed, err = h.store.Delete(r.Context(), user, name, collection, r.PathValue("record"))
+			output = map[string]bool{"deleted": changed}
+		}
 	}
 	if err != nil {
 		status := http.StatusBadRequest

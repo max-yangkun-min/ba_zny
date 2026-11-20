@@ -39,3 +39,17 @@ Go 字节级 parity 测试。此解析验证 location/map 选择，不冒充真�
 
 
 无域名 Box 的预览端口由 BA 进程按既有租约监听，根路径 HTTP/WebSocket 转发至 BSS 固定入口，应用不需要适配平台路径前缀。`GET /api/sessions/{id}/ports`、`POST .../ports/acquire` 和 `DELETE .../ports/{port}` 的 Go 入口协调网络监听，租约业务和数据库写入仍由现有 Python 处理；两个调用入口（公开 API 和 runner 的平台工具）复用该处理器。保留 Python 权威是为避免两套租约实现，不给文件/Bash/MCP 热路径增加 Python 调用。
+
+## 风格消息接入
+
+`POST /api/hooks/packs/{name}/events` 是 Go 路由表显式登记的公开入口，
+由 `packEventService.serveHook` 校验 `X-Blade-Key`，不使用登录态或请求体中的用户身份。
+缺失、错误、轮换后的旧密钥和未启用的风格统一返回 401，且不写事件。
+接入密钥按用户与风格生成，只存 SHA-256 哈希，生成响应只展示一次；
+`GET/POST /api/packs/{name}/hook-key` 仍须登录，GET 不返回密钥。
+单密钥每分钟最多接收 60 次，计数存数据库并使用现有账号风格事务锁，
+多个网关共用额度；超限返回 429 与 Retry-After。正文上限与登录事件入口
+一致（300 KiB，payload 最多 256 KiB），两者复用去重、落库与投递。
+对外地址优先使用 `BLADE_PUBLIC_API_URL`，未配置时使用请求的公开地址；
+回环地址不向用户展示。新增入口已运行 `make routes` 生成 nginx 配置，
+`/api/internal` 与 `/internal` 的公开阻断保持。

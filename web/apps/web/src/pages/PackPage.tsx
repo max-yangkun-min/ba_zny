@@ -37,7 +37,7 @@ export function PackPage() {
     })
   }, [userId, name, entryPath, key, content?.key, collectionsKey, navigate])
   if (!profile) return <p className="p-6 text-muted-foreground">正在加载界面设置...</p>
-  if (!entry) return <p className="p-6 text-muted-foreground">此页面已停用。你可以在「我的百变」中重新启用。</p>
+  if (!entry) return <p className="p-6 text-muted-foreground">此页面已停用。你可以在「设置 → 风格」中更换。</p>
   if (error) return <p role="alert" className="p-6">页面暂时无法打开，请稍后再试。</p>
   if (content?.key !== key) return <p className="p-6 text-muted-foreground">正在加载页面...</p>
   return <iframe ref={frame} key={key} onLoad={() => frame.current?.contentWindow?.postMessage({ type: "blade:pack:ready" }, "*")} title={entry.title} className="h-full w-full border-0" srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">${content.html}`} sandbox="allow-scripts" referrerPolicy="no-referrer" />

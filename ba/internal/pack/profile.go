@@ -24,6 +24,7 @@ type Operation struct {
 	Region    string `json:"region,omitempty"`
 	Component string `json:"component,omitempty"`
 	After     string `json:"after,omitempty"`
+	First     bool   `json:"first,omitempty"`
 }
 type Component struct {
 	ID       string   `json:"id"`
@@ -73,6 +74,8 @@ type Landing struct {
 	Href      string `json:"href"`
 }
 type Manifest struct {
+	// adminHidden is derived from platform navigation, never accepted from a pack.
+	adminHidden []string
 	Kind        string                `json:"kind,omitempty"`
 	Summary     string                `json:"summary,omitempty"`
 	Preview     string                `json:"preview,omitempty"`
@@ -201,6 +204,9 @@ func Parse(raw []byte, files map[string]string, builtin bool) (Manifest, error) 
 		}
 	}
 	for _, op := range m.Layout {
+		if op.First && (op.After != "" || (op.Op != "move" && op.Op != "add")) {
+			return m, fmt.Errorf("置顶只适用于新增或移动，不能同时指定排列参照")
+		}
 		if !slices.Contains([]string{"hide", "show", "add", "move"}, op.Op) {
 			return m, fmt.Errorf("不支持的布局操作: %s", op.Op)
 		}
@@ -314,6 +320,9 @@ func resolve(original Manifest, packages []Package) Profile {
 	})
 	landing := ""
 	hidden := map[string]bool{}
+	for _, id := range original.adminHidden {
+		hidden[id] = true
+	}
 	for _, pkg := range packages {
 		if !pkg.Enabled {
 			continue
@@ -340,6 +349,9 @@ func resolve(original Manifest, packages []Package) Profile {
 			id := op.Target
 			if id == "" {
 				id = op.Component
+			}
+			if slices.Contains(original.adminHidden, id) {
+				continue
 			}
 			c, ok := catalog[id]
 			warn := func(s string) {
@@ -397,6 +409,9 @@ func resolve(original Manifest, packages []Package) Profile {
 			delete(hidden, id)
 			cs := p.Regions[region]
 			at := len(cs)
+			if op.First {
+				at = 0
+			}
 			if id == "nav.store" && op.Op == "show" && op.After == "" {
 				for i, v := range cs {
 					if slices.Contains([]string{"nav.skills", "nav.knowledge", "nav.apps"}, v.ID) {
@@ -435,9 +450,13 @@ func resolve(original Manifest, packages []Package) Profile {
 		if ok && c.Kind == "iframe" && c.Pack == p.Style.Name {
 			href = "/pack/" + c.Pack + "/" + c.ID
 		}
-		if !ok || href == "" {
+		if slices.Contains(original.adminHidden, landing) {
+			p.Warnings = append(p.Warnings, "本单位未开放此风格的入口，已返回首页。")
+		} else if !ok || href == "" {
 			p.Warnings = append(p.Warnings, "风格打开页面不存在，已返回首页 ("+landing+")")
-		} else {
+		} else if slices.ContainsFunc(p.Regions["nav"], func(c Component) bool { return c.ID == landing }) {
+			// Personal adjustments may hide the landing; keep /chat unless it is
+			// still present in the final effective navigation.
 			p.Landing = Landing{landing, href}
 		}
 	}

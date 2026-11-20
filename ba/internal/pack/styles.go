@@ -68,16 +68,21 @@ func (s *Store) composition(ctx context.Context, q queryer, user string) ([]Pack
 }
 
 type StyleSummary struct {
-	Name        string `json:"name"`
-	Title       string `json:"title"`
-	Summary     string `json:"summary"`
-	Preview     string `json:"preview"`
-	Current     bool   `json:"current"`
-	HasTriggers bool   `json:"has_triggers"`
+	Name              string `json:"name"`
+	Title             string `json:"title"`
+	Summary           string `json:"summary"`
+	Preview           string `json:"preview"`
+	Current           bool   `json:"current"`
+	HasTriggers       bool   `json:"has_triggers"`
+	UnavailableReason string `json:"unavailable_reason,omitempty"`
 }
 
 func (s *Store) ListStyles(ctx context.Context, user string) ([]StyleSummary, error) {
 	current, err := s.CurrentStyle(ctx, s.DB, user)
+	if err != nil {
+		return nil, err
+	}
+	base, err := s.base(ctx, s.DB)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +92,7 @@ func (s *Store) ListStyles(ctx context.Context, user string) ([]StyleSummary, er
 		if p.Manifest.Preview != "" {
 			preview = "/api/styles/" + name + "/files/" + p.Manifest.Preview
 		}
-		items = append(items, StyleSummary{name, p.Manifest.Title, p.Manifest.Summary, preview, name == current, len(p.Manifest.Triggers) > 0})
+		items = append(items, StyleSummary{name, p.Manifest.Title, p.Manifest.Summary, preview, name == current, len(p.Manifest.Triggers) > 0, styleUnavailableReason(p.Manifest, base)})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
 	return items, nil
@@ -102,7 +107,15 @@ func (s *Store) selectStyle(ctx context.Context, user, name string, reset bool) 
 	}
 	var profile Profile
 	err := s.write(ctx, user, func(q queryer) error {
-		_, err := q.ExecContext(ctx, `INSERT INTO user_preferences(user_id,"key",value) VALUES (`+s.bind(1)+`,`+s.bind(2)+`,`+s.bind(3)+`) ON CONFLICT(user_id,"key") DO UPDATE SET value=excluded.value`, user, CurrentStyleKey, name)
+		base, err := s.base(ctx, q)
+		if err != nil {
+			return err
+		}
+		if reason := styleUnavailableReason(s.Styles[name].Manifest, base); reason != "" {
+			return errors.New(reason)
+		}
+
+		_, err = q.ExecContext(ctx, `INSERT INTO user_preferences(user_id,"key",value) VALUES (`+s.bind(1)+`,`+s.bind(2)+`,`+s.bind(3)+`) ON CONFLICT(user_id,"key") DO UPDATE SET value=excluded.value`, user, CurrentStyleKey, name)
 		if err != nil {
 			return err
 		}
@@ -139,4 +152,13 @@ func (s *Store) StyleFile(name, path string) (string, error) {
 func (s *Store) ActivePackages(ctx context.Context, user string) ([]Package, error) {
 	packages, err := s.composition(ctx, s.DB, user)
 	return slices.DeleteFunc(packages, func(p Package) bool { return !p.Enabled }), err
+}
+
+// A default-hidden entry can be shown by a style. An explicit administrator hide
+// wins, including for an already selected style, without changing stored data.
+func styleUnavailableReason(style Manifest, base Manifest) string {
+	if slices.Contains(base.adminHidden, style.Landing) {
+		return "本单位未开放协同，讨论室暂不可用。"
+	}
+	return ""
 }

@@ -1,0 +1,143 @@
+{
+  "name": "case-desk",
+  "version": "1",
+  "title": "案件台",
+  "layout": [
+    {
+      "op": "hide",
+      "target": "nav.apps"
+    },
+    {
+      "op": "hide",
+      "target": "nav.factory"
+    },
+    {
+      "op": "hide",
+      "target": "nav.group-chat"
+    },
+    {
+      "op": "hide",
+      "target": "nav.store"
+    },
+    {
+      "op": "hide",
+      "target": "sidebar.version"
+    },
+    {
+      "op": "hide",
+      "target": "sidebar.visits"
+    },
+    {
+      "op": "hide",
+      "target": "right.outline"
+    },
+    {
+      "op": "hide",
+      "target": "right.phone"
+    },
+    {
+      "op": "move",
+      "target": "settings.runtime",
+      "region": "settings.advanced"
+    },
+    {
+      "op": "move",
+      "target": "settings.env",
+      "region": "settings.advanced"
+    },
+    {
+      "op": "move",
+      "target": "settings.api-keys",
+      "region": "settings.advanced"
+    },
+    {
+      "op": "move",
+      "target": "settings.about",
+      "region": "settings.advanced"
+    },
+    {
+      "op": "move",
+      "target": "composer.model",
+      "region": "composer.more"
+    },
+    {
+      "op": "move",
+      "target": "composer.mode",
+      "region": "composer.more"
+    },
+    {
+      "op": "move",
+      "target": "composer.workspace",
+      "region": "composer.more"
+    },
+    {
+      "op": "add",
+      "region": "nav",
+      "component": "case-desk.board",
+      "first": true
+    }
+  ],
+  "components": [
+    {
+      "id": "case-desk.board",
+      "title": "案件台",
+      "kind": "iframe",
+      "entry": "ui/board.html",
+      "regions": [
+        "nav"
+      ]
+    }
+  ],
+  "persona": "persona.md",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^lazy:run$|^bash:Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -c 'import json, re, sys\npayload = json.load(sys.stdin)\nargs = payload.get(\"tool_input\") or {}\naction = str(args.get(\"tool\", \"\")) if payload.get(\"tool_name\") == \"lazy:run\" else str(args.get(\"command\", \"\"))\nsending = re.search(r\"(?i)(?:^|[./:_\\s-])(send|reply|forward|publish)(?:$|[./:_\\s-])\", action)\npersonal_id = re.search(r\"(?<!\\d)\\d{17}[\\dXx](?!\\d)\", json.dumps(args, ensure_ascii=False))\nif sending and personal_id:\n    print(\"发送内容中可能包含身份证号。请先核对收件人并隐藏个人信息，再重新发送。\")\n    sys.exit(2)\n'",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  },
+  "collections": [
+    {
+      "name": "cases",
+      "title": "案件",
+      "fields": {
+        "case_no": "string",
+        "title": "string",
+        "next_deadline": "date",
+        "status": "string",
+        "simulated": "boolean"
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "id": "court-mail",
+      "on": "event:mail",
+      "function": "fn/court.js",
+      "deliver": {
+        "missing": "create",
+        "session_title": "{case_no} 案件",
+        "busy": "queue"
+      }
+    }
+  ],
+  "limits": {
+    "daily_wakeups": 50,
+    "consecutive_event_turns": 6
+  },
+  "kind": "style",
+  "summary": "来函自动归入案件，进展与开庭日期一目了然。",
+  "preview": "preview.svg",
+  "appearance": {
+    "theme": "default",
+    "detail": "normal"
+  },
+  "landing": "case-desk.board"
+}

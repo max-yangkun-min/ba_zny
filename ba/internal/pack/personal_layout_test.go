@@ -81,6 +81,41 @@ func TestPersonalLayoutOnlyHidesAndRestoresCurrentStyle(t *testing.T) {
 	}
 }
 
+func TestHiddenStyleLandingReturnsHome(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		for _, style := range []struct {
+			name, component, href string
+		}{
+			{"case-desk", "case-desk.board", "/pack/case-desk/case-desk.board"},
+			{"discussion-room", "nav.group-chat", "/group-chat"},
+		} {
+			t.Run(map[bool]string{false: "sqlite", true: "postgres"}[pg]+"/"+style.name, func(t *testing.T) {
+				s := styleStore(t, pg)
+				ctx := context.Background()
+				selected, err := s.SelectStyle(ctx, "alice", style.name)
+				if err != nil || selected.Landing != (Landing{style.component, style.href}) {
+					t.Fatal("visible landing unavailable", err, selected.Landing)
+				}
+				hidden, err := s.ApplyLayout(ctx, "alice", []Operation{{Op: "hide", Target: style.component}})
+				if err != nil {
+					t.Fatal("landing cannot be hidden", err)
+				}
+				if hidden.Landing != (Landing{Href: "/chat"}) || !slices.Contains(hidden.Hidden, style.component) || slices.ContainsFunc(hidden.Regions["nav"], func(c Component) bool { return c.ID == style.component }) {
+					t.Fatal("hidden landing did not return home", hidden.Landing, hidden.Hidden)
+				}
+				reloaded, err := s.Profile(ctx, "alice")
+				if err != nil || reloaded.Landing != hidden.Landing || reloaded.Version != hidden.Version {
+					t.Fatal("reloaded profile revived hidden landing", err, reloaded.Landing)
+				}
+				restored, err := s.ApplyLayout(ctx, "alice", []Operation{{Op: "show", Target: style.component}})
+				if err != nil || restored.Landing != selected.Landing || !slices.ContainsFunc(restored.Regions["nav"], func(c Component) bool { return c.ID == style.component }) {
+					t.Fatal("restored navigation did not restore landing", err, restored.Landing)
+				}
+			})
+		}
+	}
+}
+
 func TestCleanAndFullLayouts(t *testing.T) {
 	s := styleStore(t, false)
 	ctx := context.Background()

@@ -280,3 +280,48 @@ func TestStyleRecordsSurviveSwitch(t *testing.T) {
 		})
 	}
 }
+
+func TestClearSimulatedPreservesFormalRecordsAndOtherOwners(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		t.Run(fmt.Sprint(pg), func(t *testing.T) {
+			s, ps := fixture(t, pg)
+			ctx := context.Background()
+			for _, user := range []string{"u", "v"} {
+				if _, err := ps.SelectStyle(ctx, user, "case-desk"); err != nil {
+					t.Fatal(err)
+				}
+				for _, item := range []struct{ id, data string }{{"simulation", `{"case_no":"模拟-001","simulated":true}`}, {"formal", `{"case_no":"正式-001","simulated":false}`}, {"unmarked", `{"case_no":"正式-002"}`}} {
+					if _, _, err := s.Upsert(ctx, user, "case-desk", "cases", item.id, json.RawMessage(item.data)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			n, err := s.ClearSimulated(ctx, "u", "case-desk", "cases")
+			if err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+			for _, test := range []struct {
+				user  string
+				count int
+			}{{"u", 2}, {"v", 3}} {
+				rows, err := s.Query(ctx, test.user, "case-desk", "cases", nil, 100, 0)
+				if err != nil || len(rows) != test.count {
+					t.Fatal(rows, err)
+				}
+			}
+			if _, err = ps.SelectStyle(ctx, "u", "clean"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.ClearSimulated(ctx, "u", "case-desk", "cases"); !errors.Is(err, packstate.ErrStyleInactive) {
+				t.Fatal(err)
+			}
+			if _, err = ps.SelectStyle(ctx, "u", "case-desk"); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := s.Query(ctx, "u", "case-desk", "cases", nil, 100, 0)
+			if err != nil || len(rows) != 2 {
+				t.Fatal(rows, err)
+			}
+		})
+	}
+}

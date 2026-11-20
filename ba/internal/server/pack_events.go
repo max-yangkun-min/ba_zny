@@ -52,14 +52,12 @@ func (s *packEventService) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		e, err = s.store.Get(r.Context(), user, r.PathValue("name"), r.PathValue("event"))
 	} else {
-		var in struct {
-			Type    string          `json:"type"`
-			Payload json.RawMessage `json:"payload"`
-			Key     string          `json:"dedupe_key"`
-		}
-		if err = json.NewDecoder(http.MaxBytesReader(w, r.Body, 300<<10)).Decode(&in); err == nil {
+		var in packEventInput
+		in, err = readPackEvent(w, r)
+		if err == nil {
 			e, err = s.store.Admit(r.Context(), user, r.PathValue("name"), in.Key, in.Type, in.Payload)
 		}
+
 	}
 	if err != nil {
 		status := http.StatusBadRequest

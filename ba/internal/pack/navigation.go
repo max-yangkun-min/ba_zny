@@ -49,6 +49,8 @@ func (s *Store) base(ctx context.Context, q queryer) (Manifest, error) {
 			seen[id] = true
 			if tab.Visible == nil || *tab.Visible {
 				nav = append(nav, id)
+			} else {
+				base.adminHidden = append(base.adminHidden, id)
 			}
 		} else if tab.URL != "" {
 			seen[id] = true
@@ -63,7 +65,9 @@ func (s *Store) base(ctx context.Context, q queryer) (Manifest, error) {
 		}
 	}
 	for _, id := range s.Original.Regions["nav"] {
-		if !seen[id] && id != "nav.store" {
+		// Collaboration is opt-in: keep it in the component catalog so a style
+		// can explicitly show it, but out of the default effective navigation.
+		if !seen[id] && id != "nav.store" && id != "nav.group-chat" {
 			nav = append(nav, id)
 		}
 	}

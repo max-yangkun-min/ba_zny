@@ -1,0 +1,14 @@
+[
+  {
+    "name": "unconfigured",
+    "tabs": [],
+    "full": ["nav.connectors", "nav.skills", "nav.knowledge", "nav.apps", "nav.factory"],
+    "discussion": ["nav.group-chat", "nav.connectors", "nav.skills", "nav.knowledge"]
+  },
+  {
+    "name": "other-navigation",
+    "tabs": [{"id": "knowledge", "visible": true}],
+    "full": ["nav.knowledge", "nav.connectors", "nav.skills", "nav.apps", "nav.factory"],
+    "discussion": ["nav.group-chat", "nav.knowledge", "nav.connectors", "nav.skills"]
+  }
+]

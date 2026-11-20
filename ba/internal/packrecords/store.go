@@ -244,3 +244,57 @@ func (s Store) Delete(ctx context.Context, user, name, collection, id string) (b
 	})
 	return changed, err
 }
+
+// ClearSimulated only removes records explicitly marked true. Read and delete
+// share the same account lock as agent upserts, preserving formal records.
+func (s Store) ClearSimulated(ctx context.Context, user, name, collection string) (int, error) {
+	count := 0
+	err := s.Write(ctx, user, name, func(q packstate.SQL) error {
+		p, c, err := s.collection(ctx, q, user, name, collection)
+		if err != nil {
+			return err
+		}
+		if c.Fields["simulated"] != "boolean" {
+			return ErrCollection
+		}
+		rows, err := q.QueryContext(ctx, s.Bind(`SELECT id,data,rev FROM pack_record WHERE user_id=? AND pack=? AND collection=?`), user, name, collection)
+		if err != nil {
+			return err
+		}
+		records := []Record{}
+		for rows.Next() {
+			var r Record
+			var raw string
+			if err = rows.Scan(&r.ID, &raw, &r.Rev); err != nil {
+				rows.Close()
+				return err
+			}
+			var data map[string]json.RawMessage
+			if err = json.Unmarshal([]byte(raw), &data); err != nil {
+				rows.Close()
+				return err
+			}
+			if string(data["simulated"]) == "true" {
+				r.Data = json.RawMessage(raw)
+				r.Rev++
+				records = append(records, r)
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		for _, r := range records {
+			if _, err = q.ExecContext(ctx, s.Bind(`DELETE FROM pack_record WHERE user_id=? AND pack=? AND collection=? AND id=?`), user, name, collection, r.ID); err != nil {
+				return err
+			}
+			if err = s.changeEvent(ctx, q, user, name, p.Manifest.Version, collection, "delete", r); err != nil {
+				return err
+			}
+		}
+		count = len(records)
+		return nil
+	})
+	return count, err
+}

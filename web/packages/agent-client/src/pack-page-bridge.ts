@@ -35,9 +35,33 @@ export function attachPackPageBridge(options: {
         openSession(result.session_id)
         return
       }
+      if (method === "clipboard.copy") {
+        if (typeof input.text !== "string" || input.text.length > 20000) throw new Error("复制内容无效")
+        await host.navigator.clipboard.writeText(input.text)
+        reply({ copied: true })
+        return
+      }
+      if (method === "events.emit") {
+        if (typeof input.type !== "string" || typeof input.dedupe_key !== "string" || input.payload === undefined) throw new Error("来函内容无效")
+        reply(await client.packs.emitEvent(pack, { type: input.type, payload: input.payload, dedupe_key: input.dedupe_key }, { signal: controller.signal }))
+        return
+      }
+      if (method === "events.get") {
+        if (typeof input.id !== "string" || !input.id || input.id.length > 128) throw new Error("来函标记无效")
+        reply(await client.packs.event(pack, input.id, { signal: controller.signal }))
+        return
+      }
+      if (method === "hook.get" || method === "hook.rotate") {
+        reply(await client.packs.hookKey(pack, method === "hook.rotate", { signal: controller.signal }))
+        return
+      }
       if (typeof input.collection !== "string" || !collections.includes(input.collection)) throw new Error("此页面无法访问该数据表")
       const collection = input.collection
       switch (method) {
+        case "records.clearSimulated":
+          reply(await client.packs.clearSimulated(pack, collection, { signal: controller.signal }))
+          changed(collection)
+          return
         case "records.list": {
           const query: PackRecordQuery = {}
           if (input.filter !== undefined) {

@@ -21,21 +21,6 @@
       ]
     }
   ],
-  "persona": "persona.md",
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "^lazy:run$|^bash:Bash$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -c 'import json, re, sys\npayload = json.load(sys.stdin)\nargs = payload.get(\"tool_input\") or {}\naction = str(args.get(\"tool\", \"\")) if payload.get(\"tool_name\") == \"lazy:run\" else str(args.get(\"command\", \"\"))\nsending = re.search(r\"(?i)(?:^|[./:_\\s-])(send|reply|forward|publish)(?:$|[./:_\\s-])\", action)\npersonal_id = re.search(r\"(?<!\\d)\\d{17}[\\dXx](?!\\d)\", json.dumps(args, ensure_ascii=False))\nif sending and personal_id:\n    print(\"发送内容中可能包含身份证号。请先核对收件人并隐藏个人信息，再重新发送。\")\n    sys.exit(2)\n'",
-            "timeout": 3
-          }
-        ]
-      }
-    ]
-  },
   "collections": [
     {
       "name": "cases",
