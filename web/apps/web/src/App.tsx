@@ -1,3 +1,4 @@
+import { StyleThemeProvider } from "./components/layout/StyleThemeProvider"
 import { StyleLandingRoute } from "./components/layout/StyleLandingRoute"
 import { usePackProfileSync } from "./agent/hooks/use-pack-profile-sync"
 import { useSceneBranding } from "@/hooks/use-scene-branding"
@@ -148,6 +149,7 @@ export function App() {
     }),
     [openSettings],
   )
+  const [pathname] = useLocation()
   const search = useSearch()
   const appReady = useAppReady()
   usePackProfileSync(appReady)
@@ -164,6 +166,7 @@ export function App() {
 
   return (
     <BrandingThemeProvider>
+      <StyleThemeProvider enabled={gateMainRoutes && !/^\/(share|anonymous|debug|admin|studio|projects|p|elite-design|plan-dev|chat-dev)(\/|$)/.test(pathname)} />
       <ConnectorActionsProvider value={connectorActions}>
         <WeChatBrowserGuide />
         <NetworkStatusBanner />

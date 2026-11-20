@@ -193,6 +193,9 @@ func Parse(raw []byte, files map[string]string, builtin bool) (Manifest, error) 
 	if m.Persona != "" && !need(m.Persona) {
 		return m, fmt.Errorf("找不到角色说明文件")
 	}
+	if len(m.Components) > 0 && (m.Name == "my-layout" || strings.HasPrefix(m.Name, "my-layout.")) {
+		return m, fmt.Errorf("个人布局不能声明页面")
+	}
 	ids := map[string]bool{}
 	for _, c := range m.Components {
 		if c.ID == "" || ids[c.ID] {
@@ -395,8 +398,13 @@ func resolve(original Manifest, packages []Package) Profile {
 					}
 				}
 				if !found {
-					warn("排列参照组件不存在")
-					continue
+					// A user extension's own page must stay reachable when another
+					// style hides its anchor, so it falls back to the end.
+					if pkg.Source != "user" || c.Pack != m.Name {
+						warn("排列参照组件不存在")
+						continue
+					}
+					op.After = ""
 				}
 			}
 			for r, cs := range p.Regions {

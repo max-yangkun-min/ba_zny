@@ -243,3 +243,106 @@ func TestEscapeKeepsOtherPersonalLayouts(t *testing.T) {
 		})
 	}
 }
+
+func TestAppearanceStylesMatchCleanLayout(t *testing.T) {
+	s := styleStore(t, false)
+	clean, err := s.Profile(context.Background(), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"military", "win98"} {
+		t.Run(name, func(t *testing.T) {
+			profile, err := s.SelectStyle(context.Background(), "alice", name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(s.Styles["clean"].Manifest.Layout, s.Styles[name].Manifest.Layout) || !reflect.DeepEqual(clean.Regions, profile.Regions) || !reflect.DeepEqual(clean.Agent, profile.Agent) || profile.Appearance.Theme != name || profile.Appearance.Detail != "normal" || len(profile.Warnings) != 0 {
+				t.Fatal("appearance differs from clean layout", profile)
+			}
+		})
+	}
+}
+
+func TestExtensionPlacesOwnNavigationPage(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		t.Run(map[bool]string{false: "sqlite", true: "postgres"}[pg], func(t *testing.T) {
+			s := styleStore(t, pg)
+			ctx := context.Background()
+			files := map[string]string{"ui/board.html": "<p>room</p>"}
+			for _, layout := range []string{
+				`[{"op":"add","region":"nav","component":"room.board"},{"op":"move","target":"right.browser","region":"right"}]`,
+				`[{"op":"add","region":"right","component":"room.board"}]`,
+				`[{"op":"add","region":"nav","component":"other.board"}]`,
+			} {
+				raw := `{"name":"room","version":"1","title":"Room","components":[{"id":"room.board","title":"Room","kind":"iframe","entry":"ui/board.html","regions":["nav"]}],"layout":` + layout + `}`
+				if _, err := s.Save(ctx, "alice", "user", []byte(raw), files); err == nil {
+					t.Fatal("extension changed a page it does not own", layout)
+				}
+			}
+			raw := `{"name":"room","version":"1","title":"Room","components":[{"id":"room.board","title":"Room","kind":"iframe","entry":"ui/board.html","regions":["nav"]}],"layout":[{"op":"add","region":"nav","component":"room.board","first":true}]}`
+			p, err := s.Save(ctx, "alice", "user", []byte(raw), files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			nav := slices.IndexFunc(p.Regions["nav"], func(c Component) bool { return c.ID == "room.board" })
+			if nav != 0 || !slices.ContainsFunc(p.Adjustments, func(a Adjustment) bool { return a.ID == "room.board" && a.Visible }) {
+				t.Fatal("extension page not reachable or not adjustable", p.Regions["nav"], p.Adjustments)
+			}
+			hidden, err := s.ApplyLayout(ctx, "alice", []Operation{{Op: "hide", Target: "room.board"}})
+			if err != nil || slices.ContainsFunc(hidden.Regions["nav"], func(c Component) bool { return c.ID == "room.board" }) {
+				t.Fatal("personal layer cannot hide extension page", err)
+			}
+			restored, err := s.ApplyLayout(ctx, "alice", []Operation{{Op: "show", Target: "room.board"}})
+			if err != nil || slices.IndexFunc(restored.Regions["nav"], func(c Component) bool { return c.ID == "room.board" }) != nav {
+				t.Fatal("restore moved extension page", err)
+			}
+			// The page follows the user across styles.
+			full, err := s.SelectStyle(ctx, "alice", "full")
+			if err != nil || !slices.ContainsFunc(full.Regions["nav"], func(c Component) bool { return c.ID == "room.board" }) {
+				t.Fatal("extension page lost after style change", err)
+			}
+		})
+	}
+}
+
+func TestExtensionCannotBorrowPersonalOrStyleNames(t *testing.T) {
+	s := styleStore(t, false)
+	ctx := context.Background()
+	files := map[string]string{"page.html": "<p>x</p>"}
+	for _, raw := range []string{
+		`{"name":"my-layout.clean","version":"1","title":"x","components":[{"id":"my-layout.clean.page","title":"x","kind":"iframe","entry":"page.html","regions":["nav"]}],"layout":[{"op":"add","component":"my-layout.clean.page","region":"nav"}]}`,
+		`{"name":"case-desk","version":"r1","title":"x","components":[{"id":"case-desk.board","title":"x","kind":"iframe","entry":"page.html","regions":["nav"]}],"layout":[{"op":"move","target":"case-desk.board","region":"nav","after":"nav.skills"}]}`,
+	} {
+		if _, err := s.Save(ctx, "alice", "user", []byte(raw), files); err == nil {
+			t.Fatal("accepted borrowed name", raw)
+		}
+	}
+}
+
+func TestExtensionPageSurvivesMissingAnchor(t *testing.T) {
+	ctx := context.Background()
+	for _, op := range []string{`"op":"add","component"`, `"op":"move","target"`} {
+		t.Run(op[6:9], func(t *testing.T) {
+			s := styleStore(t, false)
+			if _, err := s.SelectStyle(ctx, "alice", "full"); err != nil {
+				t.Fatal(err)
+			}
+			extensionSurvivesMissingAnchor(t, s, op)
+		})
+	}
+}
+
+func extensionSurvivesMissingAnchor(t *testing.T, s *Store, op string) {
+	ctx := context.Background()
+	raw := `{"name":"room","version":"1","title":"Room","components":[{"id":"room.board","title":"Room","kind":"iframe","entry":"page.html","regions":["nav"]}],"layout":[{` + op + `:"room.board","region":"nav","after":"nav.apps"}]}`
+	full, err := s.Save(ctx, "alice", "user", []byte(raw), map[string]string{"page.html": "<p>x</p>"})
+	at := slices.IndexFunc(full.Regions["nav"], func(c Component) bool { return c.ID == "room.board" })
+	if err != nil || at < 1 || full.Regions["nav"][at-1].ID != "nav.apps" {
+		t.Fatal("anchor not honoured", err, full.Regions["nav"])
+	}
+	clean, err := s.SelectStyle(ctx, "alice", "clean")
+	nav := clean.Regions["nav"]
+	if err != nil || len(nav) == 0 || nav[len(nav)-1].ID != "room.board" {
+		t.Fatal("page lost when anchor hidden", err, nav)
+	}
+}

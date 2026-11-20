@@ -1394,8 +1394,8 @@ export function HomeInput({
                   isSubmitting
                     ? "bg-primary text-primary-foreground opacity-90"
                     : hasReadyPayload && !isModelLoading && !isRecording
-                      ? "bg-[hsl(213_94%_55%)] text-white shadow-[0_6px_16px_-6px_rgba(20,87,255,0.65)] hover:opacity-90"
-                      : "bg-[hsl(213_94%_55%/0.22)] text-[hsl(213_94%_55%/0.75)] dark:bg-[hsl(213_94%_45%/0.3)] dark:text-[hsl(213_94%_72%/0.7)]"
+                      ? "bg-primary text-primary-foreground shadow-sm hover:opacity-90"
+                      : "bg-primary/20 text-primary/70"
                 } disabled:cursor-not-allowed`}
               >
                 {isSubmitting ? (

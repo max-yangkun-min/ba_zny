@@ -1,6 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+const appearance = vi.hoisted(() => ({ styleTheme: "default" }))
+vi.mock("@/agent/theme/use-web-appearance", () => ({ useWebAppearance: () => appearance }))
+
 const authState = vi.hoisted(() => ({
   user: { display_name: "张三", username: "zhangsan", is_admin: false } as {
     display_name: string
@@ -16,7 +19,7 @@ vi.mock("@/agent", () => ({
   useRuntimeFeaturesStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({ memoryEnabled: false }),
   useUiStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector({ theme: "light", setTheme: vi.fn() }),
+    selector({ theme: "light", effectiveTheme: "light", setTheme: vi.fn() }),
 }))
 vi.mock("@/agent/routes", () => ({ MEMORIES_ROUTE: "/memories", FEEDBACK_ROUTE: "/feedback" }))
 const feedbackState = vi.hoisted(() => ({ unread: 0 }))
@@ -41,6 +44,7 @@ function renderFooter() {
 }
 
 beforeEach(() => {
+  appearance.styleTheme = "default"
   authState.user = { display_name: "张三", username: "zhangsan", is_admin: false }
   feedbackState.unread = 0
 })
@@ -91,4 +95,12 @@ describe("侧栏底部账号区", () => {
     expect(html).not.toContain("管理员")
     expect(html).toContain('aria-label="用户菜单：张三"')
   })
+})
+
+it("hides the mode switch in Win98 and restores it for other appearances", () => {
+  appearance.styleTheme = "win98"
+  expect(renderFooter()).not.toContain("切换到深色模式")
+  expect(renderFooter()).toContain("设置")
+  appearance.styleTheme = "military"
+  expect(renderFooter()).toContain("切换到深色模式")
 })

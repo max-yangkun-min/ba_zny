@@ -1,7 +1,7 @@
+import { useWebAppearance } from "@/agent/theme/use-web-appearance"
 import { cn } from "@/lib/utils"
 import { useSettingsDialog } from "@/components/settings/settings-dialog-store"
 import {
-  resolveEffectiveTheme,
   useRuntimeFeaturesStore,
   useUiStore,
 } from "@/agent"
@@ -42,9 +42,9 @@ export function HeaderActions({
   onLogout,
 }: HeaderActionsProps) {
   const memoryEnabled = useRuntimeFeaturesStore((state) => state.memoryEnabled)
-  const theme = useUiStore((state) => state.theme)
+  const effectiveTheme = useUiStore((state) => state.effectiveTheme)
   const setTheme = useUiStore((state) => state.setTheme)
-  const effectiveTheme = resolveEffectiveTheme(theme)
+  const { styleTheme } = useWebAppearance()
   const [, navigate] = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   const { openSettings } = useSettingsDialog()
@@ -100,13 +100,13 @@ export function HeaderActions({
                 我的记忆
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem
+            {styleTheme !== "win98" && <DropdownMenuItem
               onSelect={() => setTheme(effectiveTheme === "dark" ? "light" : "dark")}
               className={MENU_ITEM_CLASS}
             >
               {effectiveTheme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
               {effectiveTheme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
-            </DropdownMenuItem>
+            </DropdownMenuItem>}
             <DropdownMenuItem
               variant="destructive"
               onSelect={() => onLogout()}

@@ -310,7 +310,7 @@ export function SettingsDialog({
         className="settings-scroll-quiet flex h-[min(640px,calc(100vh-2rem))] w-[min(880px,calc(100vw-2rem))] flex-col gap-0 overflow-hidden p-0"
       >
         <DialogDescription className="sr-only">管理应用设置、个人资料和电脑运行环境</DialogDescription>
-        <div className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4">
+        <div data-slot="dialog-header" className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4">
           <DialogTitle className="font-mono text-sm font-semibold text-foreground">
             设置
           </DialogTitle>

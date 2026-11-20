@@ -109,7 +109,7 @@ it("同路径 HTML 更新保留 iframe，点击刷新才重读并保留交互桥
     const postMessage = vi.spyOn(iframe.contentWindow!, "postMessage")
     await act(async () => iframe.dispatchEvent(new Event("load")))
     expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      __resourceBridge: true, event: "theme", payload: { theme: "light" },
+      __resourceBridge: true, event: "theme", payload: expect.objectContaining({ theme: "light" }),
     }), "*")
     for (const action of ["addContext", "appendInput", "sendMessage"]) {
       const payload = { content: "report", label: "报告", text: "继续" }

@@ -23,7 +23,7 @@ vi.mock("@/agent", () => ({
   apiFetch: vi.fn(),
   resolveEffectiveTheme: () => "light",
   useAuthStore: (selector: (state: unknown) => unknown) => selector({ user: null }),
-  useUiStore: (selector: (state: unknown) => unknown) => selector({ theme: "light" }),
+  useUiStore: (selector: (state: unknown) => unknown) => selector({ theme: "light", effectiveTheme: "light" }),
 }))
 
 vi.mock("@/agent/api/public-config", () => ({

@@ -1,0 +1,164 @@
+/* Only the built-in Web loads this file. System sans-serif; no bundled system font. */
+html[data-style-theme="win98"] {
+  color-scheme: light;
+  --background: 0 0% 75.3%;
+  --card: 0 0% 75.3%;
+  --popover: 0 0% 75.3%;
+  --input: 0 0% 100%;
+  --muted: 0 0% 87%;
+  --secondary: 0 0% 75.3%;
+  --foreground: 0 0% 0%;
+  --card-foreground: 0 0% 0%;
+  --popover-foreground: 0 0% 0%;
+  --secondary-foreground: 0 0% 20%;
+  --muted-foreground: 0 0% 25%;
+  --swf-disabled-foreground: 0 0% 38%;
+  --primary: 240 100% 25.1%;
+  --primary-foreground: 0 0% 100%;
+  --swf-primary-hover: 240 100% 20%;
+  --brand: 180 100% 25.1%;
+  --brand-foreground: 0 0% 100%;
+  --ring: 240 100% 25.1%;
+  --border: 0 0% 50.2%;
+  --swf-border-strong: 0 0% 25.1%;
+  --accent: 0 0% 87%;
+  --accent-foreground: 0 0% 0%;
+  --swf-surface-active: 0 0% 87%;
+  --swf-fill-light: 0 0% 0% / 0.04;
+  --swf-fill-main: 0 0% 0% / 0.07;
+  --swf-fill-dark: 0 0% 0% / 0.12;
+  --swf-line-light: 0 0% 0% / 0.08;
+  --swf-line-main: 0 0% 0% / 0.15;
+  --swf-line-dark: 0 0% 0% / 0.3;
+  --swf-link: 240 100% 25.1%;
+  --swf-link-text: 240 100% 25.1%;
+  --swf-link-soft: 240 100% 25.1% / 0.1;
+  --swf-selection: 240 100% 25.1%;
+  --sidebar: 0 0% 75.3%;
+  --sidebar-bg: 0 0% 75.3%;
+  --sidebar-foreground: 0 0% 0%;
+  --sidebar-border: 0 0% 50.2%;
+  --sidebar-item-hover: 0 0% 87%;
+  --sidebar-item-active: 0 0% 87%;
+  --user-msg-bg: 0 0% 100%;
+  --user-msg-fg: 0 0% 0%;
+  --user-msg-border: 0 0% 50.2%;
+  --header-bg: 0 0% 75.3%;
+  --swf-success: 120 100% 20%;
+  --swf-success-soft: 120 100% 20% / 0.1;
+  --swf-warning: 36 100% 23%;
+  --swf-warning-soft: 36 100% 23% / 0.1;
+  --swf-danger: 0 100% 35%;
+  --swf-danger-soft: 0 100% 35% / 0.1;
+  --swf-info: 240 100% 25.1%;
+  --swf-info-soft: 240 100% 25.1% / 0.1;
+  --swf-on-semantic: 0 0% 100%;
+  --destructive: 0 100% 35%;
+  --destructive-foreground: 0 0% 100%;
+  --radius: 0px;
+  --swf-radius-sm: 0px;
+  --swf-radius-md: 0px;
+  --swf-radius-nav: 0px;
+  --swf-radius-lg: 0px;
+  --swf-radius-xl: 0px;
+  --font-sans: system-ui, sans-serif;
+  --font-mono: ui-monospace, monospace;
+  --ui-control-border-width: 2px;
+  --ui-raised-border-color: #fff #404040 #404040 #fff;
+  --ui-raised-shadow: inset -1px -1px 0 #808080, inset 1px 1px 0 #dfdfdf;
+  --ui-input-border-width: 2px;
+  --ui-input-border-color: #808080 #fff #fff #808080;
+  --ui-input-shadow: inset 1px 1px 0 #404040;
+  --ui-window-shadow: var(--ui-raised-shadow), 2px 2px 0 #000;
+  --ui-tab-shadow: var(--ui-raised-shadow);
+  --ui-menu-shadow: var(--ui-window-shadow);
+  --ui-title-background: linear-gradient(90deg, #000080, #086aa8);
+  --ui-title-foreground: #fff;
+  --swf-shadow-overlay: var(--ui-window-shadow);
+  --swf-shadow-raised: var(--ui-raised-shadow);
+  --settings-surface: #c0c0c0;
+  --settings-success: #006600;
+  --settings-warn: #754600;
+  --settings-danger: #b30000;
+}
+html[data-style-theme="win98"] body { font-family: var(--font-sans); }
+html[data-style-theme="win98"] :is(.swf-serif,h1,h2,h3) { font-family: var(--font-sans); letter-spacing: normal; }
+html[data-style-theme="win98"] :is(button,input,textarea,select,[class*="rounded"],iframe,[role="dialog"],[role="alertdialog"]) { border-radius: 0; }
+
+/* Existing component slots are the shared contract; raw controls receive the
+   same frame so older product controls degrade to the same gray rectangles. */
+html[data-style-theme="win98"] :is(button,[data-slot="button"],select,[role="tab"]) {
+  border: var(--ui-control-border-width) solid;
+  border-color: var(--ui-raised-border-color);
+  box-shadow: var(--ui-raised-shadow);
+  background-color: hsl(var(--card));
+  color: hsl(var(--foreground));
+}
+html[data-style-theme="win98"] button:active:not(:disabled) {
+  border-color: var(--ui-input-border-color);
+  box-shadow: var(--ui-input-shadow);
+}
+/* Frame the editor wrapper so its background stays behind the sibling placeholder. */
+html[data-style-theme="win98"] :is(input:not([type="checkbox"]):not([type="radio"]),textarea,:has(> [contenteditable="true"])) {
+  border: var(--ui-input-border-width) solid;
+  border-color: var(--ui-input-border-color);
+  box-shadow: var(--ui-input-shadow);
+  background-color: hsl(var(--input));
+  color: hsl(var(--foreground));
+}
+html[data-style-theme="win98"] :is([data-slot="dialog-content"],[data-slot="alert-dialog-content"],[data-slot="dropdown-menu-content"],[data-slot="select-content"],[data-slot="popover-content"],[role="menu"],[data-radix-popper-content-wrapper] > :first-child) {
+  border: var(--ui-control-border-width) solid;
+  border-color: var(--ui-raised-border-color);
+  box-shadow: var(--ui-window-shadow);
+  background-color: hsl(var(--card));
+  color: hsl(var(--foreground));
+}
+html[data-style-theme="win98"] :is([data-slot="dialog-header"],[data-slot="alert-dialog-title"]) {
+  background: var(--ui-title-background);
+  color: var(--ui-title-foreground);
+  padding: 4px 6px;
+  margin: 2px;
+  min-height: 28px;
+  height: auto;
+  border: 0;
+}
+html[data-style-theme="win98"] [data-slot="dialog-header"] :is([data-slot="dialog-title"],[data-slot="dialog-description"]) { color: var(--ui-title-foreground); }
+html[data-style-theme="win98"] [role="tab"][data-state="active"] {
+  border-bottom-color: #c0c0c0;
+  background: #dfdfdf;
+  color: #000;
+}
+html[data-style-theme="win98"] :is(.home-input-card,.blade-mcp-app,aside.bg-sidebar-bg) {
+  border: 2px solid;
+  border-color: var(--ui-raised-border-color);
+  box-shadow: var(--ui-raised-shadow);
+}
+html[data-style-theme="win98"] .blade-mcp-app { background: hsl(var(--card)) !important; }
+html[data-style-theme="win98"] .blade-mcp-app > div { color: hsl(var(--foreground)) !important; }
+html[data-style-theme="win98"] :is(.prose,.prose-invert) {
+  --tw-prose-body: #000;
+  --tw-prose-headings: #000;
+  --tw-prose-links: #000080;
+  --tw-prose-bold: #000;
+  --tw-prose-code: #000;
+  --tw-prose-pre-bg: #fff;
+  --tw-prose-pre-code: #000;
+  --tw-prose-quotes: #404040;
+  --tw-prose-counters: #404040;
+  --tw-prose-bullets: #404040;
+}
+/* Legacy neutral blocks keep a plain gray/white fallback; semantic status colors
+   and third-party images, QR codes and syntax highlighting retain their meaning. */
+html[data-style-theme="win98"] :is(.bg-zinc-950,.bg-zinc-900,.bg-zinc-800,.bg-gray-900,.bg-gray-100,.bg-slate-950) { background-color: hsl(var(--card)); }
+html[data-style-theme="win98"] :is(.text-zinc-100,.text-zinc-200,.text-zinc-300,.text-gray-200,.text-slate-100) { color: hsl(var(--foreground)); }
+html[data-style-theme="win98"] :is(.text-zinc-400,.text-zinc-500,.text-gray-400,.text-slate-400) { color: hsl(var(--muted-foreground)); }
+
+html[data-style-theme="win98"] [role="switch"][data-state="checked"] { background: hsl(var(--primary)); }
+
+/* Navy selection needs white text; app.css only sets the background. */
+:root[data-style-theme="win98"] ::selection {
+  color: #fff;
+}
+:root[data-style-theme="win98"] ::-moz-selection {
+  color: #fff;
+}

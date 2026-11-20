@@ -1,4 +1,4 @@
-import { resolveEffectiveTheme, useUiStore } from "@/agent"
+import { useUiStore } from "@/agent"
 import { loadMermaid } from "@/agent/lib/lazy-mermaid"
 import { useEffect, useId, useRef, useState } from "react"
 
@@ -11,8 +11,7 @@ export function MermaidDiagram({ code, className }: MermaidDiagramProps) {
   const rawId = useId().replace(/:/g, "")
   const containerRef = useRef<HTMLDivElement>(null)
   const [state, setState] = useState<"loading" | "rendered" | "error">("loading")
-  const theme = useUiStore((s) => s.theme)
-  const effectiveTheme = resolveEffectiveTheme(theme)
+  const effectiveTheme = useUiStore((s) => s.effectiveTheme)
 
   useEffect(() => {
     let active = true

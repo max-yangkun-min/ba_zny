@@ -120,6 +120,7 @@ flowchart LR
 
 - 沿用一期的 `my-layout` 机制，但按风格分开：包名 `my-layout.<style>`，`Resolve` 只叠加当前风格那一个（需求 5.4）。
 - 只允许 `hide` / `show`，目标必须是当前风格 profile 里存在、且未标 `reserved` 的组件（需求 5.3）。`ApplyLayout` 对用户来源拒绝 `add` / `move`。
+- 例外：用户装的扩展包（`POST /api/packs`）可以对**自己声明的页面**做 `add` / `move` / `hide` / `show`，区域只能是 `nav`；对其它组件仍只能隐藏或恢复。`Parse` 要求扩展组件必须是导航页面，若连自己的页面也不能放进导航，扩展包就永远打不开（2026-11-16 讨论室扩展包验收时发现）。放进导航后它进入可调整列表，用户仍可在个人小改动里隐藏或恢复它。
 - 平台工具 `pack_layout_apply` 的参数同步收窄为 `hide` / `show`；`pack_reset` 改为「恢复当前风格默认」，另增 `style_select` 不在本期（更换风格只在设置里做）。`customize-ba` 技能相应改写，保持在 Read 阈值内。
 - 设置页的开关列表直接来自 profile：每个可隐藏组件一行，标题用清单里的 `title`。
 

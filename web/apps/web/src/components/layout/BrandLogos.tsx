@@ -1,4 +1,4 @@
-import { resolveEffectiveTheme, useUiStore } from "@/agent"
+import { useUiStore } from "@/agent"
 import {
   type AgentAppearance,
   DEFAULT_AGENT_APPEARANCE,
@@ -92,8 +92,7 @@ export function resolveBrandLogoState({
 
 export function useBrandLogoState({ compact = false }: { compact?: boolean } = {}) {
   const branding = useAgentAppearance()
-  const theme = useUiStore((state) => state.theme)
-  const effectiveTheme = resolveEffectiveTheme(theme)
+  const effectiveTheme = useUiStore((state) => state.effectiveTheme)
   const [failed, setFailed] = useState<FailedLogoState>(() => ({
     configIdentity: "",
     urls: new Set(),

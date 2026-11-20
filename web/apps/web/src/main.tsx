@@ -4,7 +4,6 @@ import {
   BladeClientProvider,
   bootstrapBladeClient,
   getSocket,
-  resolveEffectiveTheme,
   useRuntimeFeaturesStore,
   useUiStore,
 } from "@/agent"
@@ -172,8 +171,7 @@ if (!isConnectorAuthFrame) {
 const OVERSIZED_FILE_TOASTER_ID = "oversized-file-toast"
 
 function AppToaster() {
-  const theme = useUiStore((state) => state.theme)
-  const effectiveTheme = resolveEffectiveTheme(theme)
+  const effectiveTheme = useUiStore((state) => state.effectiveTheme)
 
   const desktop = isDesktopClient()
   const offset = desktop ? { top: 52 } : undefined

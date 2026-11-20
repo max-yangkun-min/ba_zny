@@ -4,7 +4,7 @@ import { resourceBridgeDispatch } from "./resource-bridge"
 import type { UiMeta } from "./ui-meta"
 import { useSessionState } from "../runtime/use-agent-session"
 import { useSessionStore } from "../stores/session-store"
-import { resolveEffectiveTheme, useUiStore } from "../stores/ui-store"
+import { useWebAppearance } from "../theme/use-web-appearance"
 
 function isResourceBridgeMessage(
   value: unknown,
@@ -32,7 +32,7 @@ export function useResourceIframeBridge({ iframeRef, sessionId, ui, resourceUri 
   )
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const isStreaming = useSessionState(sessionId, (state) => state.isStreaming)
-  const theme = useUiStore((state) => state.theme)
+  const { theme: effectiveTheme, styleTheme } = useWebAppearance()
   const iframeLabel = ui.title ?? resourceUri ?? "工具界面"
   const [autoHeight, setAutoHeight] = useState<number | null>(null)
 
@@ -40,14 +40,6 @@ export function useResourceIframeBridge({ iframeRef, sessionId, ui, resourceUri 
   useEffect(() => {
     setAutoHeight(null)
   }, [ui.resourceHTML, resourceUri, sessionId])
-
-  const effectiveTheme =
-    theme === "system"
-      ? document.documentElement.getAttribute("data-theme") === "light" ||
-        document.documentElement.getAttribute("data-theme") === "dark"
-        ? (document.documentElement.getAttribute("data-theme") as "light" | "dark")
-        : resolveEffectiveTheme(theme)
-      : theme
 
   const handleMessage = useEffectEvent((event: MessageEvent) => {
     const iframeWindow = iframeRef.current?.contentWindow
@@ -103,7 +95,7 @@ export function useResourceIframeBridge({ iframeRef, sessionId, ui, resourceUri 
     }
   }, [handleMessage])
 
-  const postTheme = useEffectEvent((themeValue: "light" | "dark") => {
+  const postTheme = useEffectEvent((themeValue: "light" | "dark", styleTheme: string) => {
     const iframeWindow = iframeRef.current?.contentWindow
     if (!sessionId || !iframeWindow) {
       return
@@ -113,7 +105,7 @@ export function useResourceIframeBridge({ iframeRef, sessionId, ui, resourceUri 
         __resourceBridge: true,
         direction: "host-to-iframe",
         event: "theme",
-        payload: { theme: themeValue },
+        payload: { theme: themeValue, styleTheme },
       },
       "*",
     )
@@ -121,7 +113,7 @@ export function useResourceIframeBridge({ iframeRef, sessionId, ui, resourceUri 
       side: "host",
       direction: "host-to-iframe",
       action: "theme",
-      payload: { theme: themeValue },
+      payload: { theme: themeValue, styleTheme },
       iframeKey: iframeKeyRef.current,
       iframeLabel,
     })
@@ -139,8 +131,8 @@ export function useResourceIframeBridge({ iframeRef, sessionId, ui, resourceUri 
   }, [iframeLabel, sessionId])
 
   useEffect(() => {
-    postTheme(effectiveTheme)
-  }, [effectiveTheme, postTheme])
+    postTheme(effectiveTheme, styleTheme)
+  }, [effectiveTheme, styleTheme, postTheme])
 
-  return { autoHeight, onLoad: () => postTheme(effectiveTheme) }
+  return { autoHeight, onLoad: () => postTheme(effectiveTheme, styleTheme) }
 }

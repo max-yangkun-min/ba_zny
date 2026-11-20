@@ -154,4 +154,4 @@ export function supportsRoam(os: string | null | undefined) {
  * 而且这个配色本来就该写死——终端里就是这个样子，跟着主题变浅会让人分不清
  * 哪些是要照抄的内容。
  */
-export const CODE_BLOCK_STYLE = { backgroundColor: "#18181b", color: "#f4f4f5" } as const
+export const CODE_BLOCK_STYLE = { backgroundColor: "hsl(var(--muted))", color: "hsl(var(--foreground))" } as const

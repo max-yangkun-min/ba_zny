@@ -17,7 +17,7 @@ export function TabsTrigger({ className, ...props }: React.ComponentProps<typeof
   return (
     <TabsPrimitive.Trigger
       data-slot="tabs-trigger"
-      className={cn("outline-none focus-visible:ring-3 focus-visible:ring-ring/50", className)}
+      className={cn("shadow-[var(--ui-tab-shadow,none)] outline-none focus-visible:ring-3 focus-visible:ring-ring/50", className)}
       {...props}
     />
   )

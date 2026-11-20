@@ -27,7 +27,7 @@ export function RightPanelActions({
           }}
           className={`right-panel-publish my-1.5 flex h-9 items-center gap-1 rounded-lg px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 ${
             workspaceMode
-              ? "bg-[#18181b] text-white hover:bg-black"
+              ? "bg-foreground text-background hover:opacity-90"
               : "bg-primary/10 text-primary hover:bg-primary/20"
           }`}
         >

@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 )
@@ -168,7 +169,7 @@ func (s *Store) Save(ctx context.Context, user, source string, raw []byte, files
 			if err != nil {
 				return err
 			}
-			if err = validatePersonal(base, packages, m.Layout); err != nil {
+			if err = validateUserLayout(base, packages, m); err != nil {
 				return err
 			}
 		}
@@ -189,6 +190,13 @@ func (s *Store) save(ctx context.Context, q queryer, user, source string, m Mani
 			for _, original := range base.Components {
 				if component.ID == original.ID {
 					return fmt.Errorf("包组件不能与原版组件重名: %s", component.ID)
+				}
+			}
+			// A user package that redeclares a style page would otherwise be allowed
+			// to place that style's page as if it owned it.
+			for _, style := range s.Styles {
+				if source == "user" && slices.ContainsFunc(style.Manifest.Components, func(c Component) bool { return c.ID == component.ID }) {
+					return fmt.Errorf("包组件不能与内置风格组件重名: %s", component.ID)
 				}
 			}
 		}

@@ -62,6 +62,26 @@ func withoutPersonal(packages []Package) []Package {
 	return slices.DeleteFunc(slices.Clone(packages), func(p Package) bool { return p.Source == "user" && strings.HasPrefix(p.Manifest.Name, "my-layout.") })
 }
 
+// validateUserLayout lets a user package place the navigation pages it ships.
+// Parse requires every user component to be a navigation page, so without this
+// the page could never be reached. Changes to anything else stay limited to
+// hiding or restoring what the current style offers.
+func validateUserLayout(base Manifest, packages []Package, m Manifest) error {
+	others := []Operation{}
+	for _, op := range m.Layout {
+		id := op.Target
+		if id == "" {
+			id = op.Component
+		}
+		if !slices.ContainsFunc(m.Components, func(c Component) bool { return c.ID == id }) {
+			others = append(others, op)
+		} else if op.Region != "" && op.Region != "nav" {
+			return fmt.Errorf("扩展页面只能放在导航中：%s", id)
+		}
+	}
+	return validatePersonal(base, packages, others)
+}
+
 func validatePersonal(base Manifest, packages []Package, ops []Operation) error {
 	defaults := Resolve(base, withoutPersonal(packages))
 	for _, op := range ops {

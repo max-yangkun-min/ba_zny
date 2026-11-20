@@ -91,3 +91,21 @@ it("keeps the existing frame subscription across an unchanged profile refresh", 
   })
   expect(post).toHaveBeenCalledWith({ type: "blade:pack:records_changed", collection: "cases" }, "*")
 })
+
+
+it("sends applied appearance on iframe load and on a mode change", async () => {
+  await mount()
+  const frame = container.querySelector("iframe")!
+  const post = vi.spyOn(frame.contentWindow!, "postMessage")
+  await act(async () => frame.dispatchEvent(new Event("load")))
+  expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "blade:pack:theme", styleTheme: "default" }), "*")
+  await act(async () => {
+    document.documentElement.dataset.styleTheme = "military"
+    document.documentElement.dataset.theme = "dark"
+  })
+  expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "blade:pack:theme", theme: "dark", styleTheme: "military" }), "*")
+  await act(async () => {
+    document.documentElement.removeAttribute("data-style-theme")
+    document.documentElement.removeAttribute("data-theme")
+  })
+})

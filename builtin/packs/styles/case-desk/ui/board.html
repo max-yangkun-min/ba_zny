@@ -20,7 +20,32 @@
     #notice{padding:52px 22px;text-align:center;color:#647582;line-height:1.8}footer{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 22px;border-top:1px solid #edf1f4;color:#647582;font-size:12px}
     .tools{padding:22px;margin-bottom:20px}.tools h2{font-size:17px;margin:0 0 8px}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}.primary{background:#285868;color:white}.hint{font-size:13px;margin-top:12px}textarea,input{display:block;width:100%;font:13px ui-monospace,monospace;padding:12px;border:1px solid #d8e3e7;border-radius:7px;background:transparent;color:inherit;margin-top:10px}textarea{min-height:150px;resize:vertical}.simulated{margin-left:8px;font-size:12px;color:#886326;background:#fff4d9;padding:3px 7px;border-radius:5px}details{margin-top:24px}summary{cursor:pointer;font-size:16px}#simulation-status{min-height:22px}#key-value{overflow-wrap:anywhere}section[hidden],div[hidden],p[hidden]{display:none}
     #error{color:#a33c32;margin-top:16px}nav{display:flex;gap:8px}@media(max-width:640px){body{padding:20px 14px}header{align-items:flex-start}h1{font-size:24px}th,td{padding:15px}.badge{display:none}}
-    @media(prefers-color-scheme:dark){:root{color:#dbe6ec;background:#161f26}.panel,button{background:#1c2831;border-color:#34444f}th{background:#24333d}td,footer{border-color:#2b3b46}p,th,footer,#notice{color:#a8bbc6}.badge{background:#253e43;color:#b8dfe5;border-color:#3c5961}.status{background:#293f54;color:#bad3eb}tr:has(button):hover,button:hover{background:#293c48}button{color:#b8dfe5}#error{color:#f3a69c}}
+    :root[data-theme="dark"]{color:#dbe6ec;background:#161f26}
+    :root[data-theme="dark"] .panel,:root[data-theme="dark"] button{background:#1c2831;border-color:#34444f}
+    :root[data-theme="dark"] :is(p,th,footer,#notice){color:#a8bbc6}
+    :root[data-theme="dark"] th{background:#24333d}
+    :root[data-theme="dark"] :is(td,footer){border-color:#2b3b46}
+    :root[data-theme="dark"] .badge{background:#253e43;color:#b8dfe5;border-color:#3c5961}
+    :root[data-theme="dark"] .status{background:#293f54;color:#bad3eb}
+    :root[data-theme="dark"] :is(tr:has(button):hover,button:hover){background:#293c48}
+    :root[data-theme="dark"] button{color:#b8dfe5}
+    :root[data-theme="dark"] #error{color:#f3a69c}
+    :root:is([data-style-theme="military"],[data-style-theme="win98"]){color:hsl(var(--foreground));background:hsl(var(--background))}
+    :root[data-style-theme="military"]{font-family:"Bahnschrift","PingFang SC","Noto Sans SC",sans-serif}
+    :root[data-style-theme="win98"]{font-family:system-ui,sans-serif}
+    :root:is([data-style-theme="military"],[data-style-theme="win98"]) :is(.panel,button){background:hsl(var(--card));border-color:hsl(var(--border));border-radius:2px;color:hsl(var(--foreground));box-shadow:none}
+    :root:is([data-style-theme="military"],[data-style-theme="win98"]) :is(p,th,footer,#notice){color:hsl(var(--muted-foreground))}
+    :root:is([data-style-theme="military"],[data-style-theme="win98"]) :is(th,.badge,.status,.simulated){background:hsl(var(--muted));color:hsl(var(--foreground));border-color:hsl(var(--border));border-radius:2px}
+    :root:is([data-style-theme="military"],[data-style-theme="win98"]) :is(td,footer,textarea,input){border-color:hsl(var(--border));border-radius:2px}
+    :root:is([data-style-theme="military"],[data-style-theme="win98"]) .primary{background:hsl(var(--primary));color:hsl(var(--primary-foreground))}
+    :root:is([data-style-theme="military"],[data-style-theme="win98"]) :is(tr:has(button):hover,button:hover){background:hsl(var(--accent));color:hsl(var(--foreground))}
+    :root:is([data-style-theme="military"],[data-style-theme="win98"]) #error{color:hsl(var(--swf-danger))}
+
+    :root[data-style-theme="win98"] :is(.panel,button){border:2px solid;border-color:#fff #404040 #404040 #fff;box-shadow:inset -1px -1px 0 #808080,inset 1px 1px 0 #dfdfdf}
+    :root[data-style-theme="win98"] :is(textarea,input){background:#fff;border:2px solid;border-color:#808080 #fff #fff #808080;box-shadow:inset 1px 1px 0 #404040}
+    :root[data-style-theme="win98"] .primary{background:hsl(var(--card));color:hsl(var(--foreground))}
+    :root[data-style-theme="win98"] h1{background:#000080;color:#fff;font-size:20px;padding:4px 6px}
+
   </style>
 </head>
 <body>
@@ -110,7 +135,15 @@
   addEventListener("message", (event) => {
     if (event.source !== parent || !event.data) return;
     const message = event.data;
-    if (message.type === "blade:pack:response") {
+    if (message.type === "blade:pack:theme") {
+      const root = document.documentElement;
+      root.dataset.theme = message.theme === "dark" ? "dark" : "light";
+      root.style.colorScheme = root.dataset.theme;
+      root.dataset.styleTheme = ["military", "win98"].includes(message.styleTheme) ? message.styleTheme : "default";
+      for (const name of ["background", "foreground", "card", "muted", "muted-foreground", "border", "primary", "primary-foreground", "accent", "swf-danger", "swf-warning"]) {
+        if (typeof message.colors?.[name] === "string") root.style.setProperty(`--${name}`, message.colors[name]);
+      }
+    } else if (message.type === "blade:pack:response") {
       const waiter = pending.get(message.id);
       if (!waiter) return;
       pending.delete(message.id);

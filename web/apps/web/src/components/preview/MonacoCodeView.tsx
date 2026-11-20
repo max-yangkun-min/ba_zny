@@ -49,8 +49,7 @@ export function MonacoCodeView({
   placeholder: string
   compact?: boolean
 }) {
-  const theme = useUiStore((state) => state.theme)
-  const effectiveTheme = resolveEffectiveTheme(theme)
+  const effectiveTheme = useUiStore((state) => state.effectiveTheme)
   const detectedLanguage = getCodeLanguageFromFilename(filePath)
   // Only override IDs backed by a language worker. For other extensions, keep
   // Monaco's path-based inference (the Shiki language names are not all Monaco IDs).

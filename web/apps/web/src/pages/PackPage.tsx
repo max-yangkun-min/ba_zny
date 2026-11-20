@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useLocation, useParams } from "wouter"
+import { useWebAppearance } from "@/agent/theme/use-web-appearance"
 import { attachPackPageBridge } from "@blade-hq/agent-client"
 import { getClient } from "@/agent/api/client"
 import { useAuthStore } from "@/agent/stores/auth-store"
@@ -7,6 +8,12 @@ import { usePackProfileStore } from "@/agent/stores/pack-profile-store"
 
 export function PackPage() {
   const frame = useRef<HTMLIFrameElement>(null)
+  const { theme, styleTheme } = useWebAppearance()
+  const postAppearance = useCallback(() => {
+    const computed = getComputedStyle(document.documentElement)
+    const colors = Object.fromEntries(["background", "foreground", "card", "muted", "muted-foreground", "border", "primary", "primary-foreground", "accent", "swf-danger", "swf-warning"].map((name) => [name, computed.getPropertyValue(`--${name}`).trim()]))
+    frame.current?.contentWindow?.postMessage({ type: "blade:pack:theme", theme, styleTheme, colors }, "*")
+  }, [theme, styleTheme])
   const [, navigate] = useLocation()
   const { name, component } = useParams<{ name: string; component: string }>()
   const userId = useAuthStore((state) => state.user?.id)
@@ -36,9 +43,10 @@ export function PackPage() {
       openSession: (sid) => navigate(`/chat/${encodeURIComponent(sid)}`),
     })
   }, [userId, name, entryPath, key, content?.key, collectionsKey, navigate])
+  useEffect(() => { if (content) postAppearance() }, [postAppearance, content])
   if (!profile) return <p className="p-6 text-muted-foreground">正在加载界面设置...</p>
   if (!entry) return <p className="p-6 text-muted-foreground">此页面已停用。你可以在「设置 → 风格」中更换。</p>
   if (error) return <p role="alert" className="p-6">页面暂时无法打开，请稍后再试。</p>
   if (content?.key !== key) return <p className="p-6 text-muted-foreground">正在加载页面...</p>
-  return <iframe ref={frame} key={key} onLoad={() => frame.current?.contentWindow?.postMessage({ type: "blade:pack:ready" }, "*")} title={entry.title} className="h-full w-full border-0" srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">${content.html}`} sandbox="allow-scripts" referrerPolicy="no-referrer" />
+  return <iframe ref={frame} key={key} onLoad={() => { frame.current?.contentWindow?.postMessage({ type: "blade:pack:ready" }, "*"); postAppearance() }} title={entry.title} className="h-full w-full border-0" srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">${content.html}`} sandbox="allow-scripts" referrerPolicy="no-referrer" />
 }

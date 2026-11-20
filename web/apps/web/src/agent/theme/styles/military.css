@@ -1,0 +1,177 @@
+/* Loaded only by the built-in Web when selected. No SDK document selectors. */
+@font-face {
+  font-family: "Rajdhani Military";
+  src: url("/fonts/military/Rajdhani-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-display: swap;
+}
+
+html[data-style-theme="military"] {
+  color-scheme: light;
+  --background: 49 31% 87%;
+  --card: 49 40% 92%;
+  --popover: 49 40% 94%;
+  --input: 49 40% 94%;
+  --muted: 49 29% 81%;
+  --secondary: 49 29% 81%;
+  --foreground: 81 19% 14%;
+  --card-foreground: 81 19% 14%;
+  --popover-foreground: 81 19% 14%;
+  --secondary-foreground: 68 16% 27%;
+  --muted-foreground: 68 14% 31%;
+  --swf-disabled-foreground: 68 10% 42%;
+  --primary: 78 40% 28%;
+  --primary-foreground: 49 40% 96%;
+  --swf-primary-hover: 78 40% 22%;
+  --brand: var(--primary);
+  --brand-foreground: var(--primary-foreground);
+  --ring: var(--primary);
+  --border: 49 22% 66%;
+  --swf-border-strong: 63 18% 49%;
+  --accent: 61 28% 77%;
+  --accent-foreground: var(--foreground);
+  --swf-surface-active: 61 28% 75%;
+  --swf-fill-light: 78 30% 20% / 0.04;
+  --swf-fill-main: 78 30% 20% / 0.07;
+  --swf-fill-dark: 78 30% 20% / 0.11;
+  --swf-line-light: 78 30% 20% / 0.08;
+  --swf-line-main: 78 30% 20% / 0.12;
+  --swf-line-dark: 78 30% 20% / 0.2;
+  --swf-link: 78 40% 28%;
+  --swf-link-text: 78 40% 25%;
+  --swf-link-soft: 78 40% 28% / 0.1;
+  --swf-selection: 49 43% 65%;
+  --sidebar: 91 21% 21%;
+  --sidebar-bg: var(--sidebar);
+  --sidebar-foreground: 49 38% 88%;
+  --sidebar-border: 43 58% 44%;
+  --sidebar-item-hover: 88 25% 28%;
+  --sidebar-item-active: 88 25% 32%;
+  --user-msg-bg: 68 28% 79%;
+  --user-msg-fg: var(--foreground);
+  --user-msg-border: 68 23% 62%;
+  --header-bg: var(--background);
+  --swf-success: 94 40% 27%;
+  --swf-success-soft: 94 40% 27% / 0.12;
+  --swf-warning: 37 80% 29%;
+  --swf-warning-soft: 37 80% 29% / 0.12;
+  --swf-danger: 4 56% 38%;
+  --swf-danger-soft: 4 56% 38% / 0.12;
+  --swf-info: var(--primary);
+  --swf-info-soft: var(--swf-link-soft);
+  --swf-on-semantic: 49 40% 96%;
+  --destructive: var(--swf-danger);
+  --destructive-foreground: 49 40% 96%;
+  --radius: 2px;
+  --swf-radius-sm: 2px;
+  --swf-radius-md: 2px;
+  --swf-radius-nav: 2px;
+  --swf-radius-lg: 3px;
+  --swf-radius-xl: 3px;
+  --swf-shadow-overlay: 0 8px 24px hsl(78 30% 10% / 0.2);
+  --swf-shadow-raised: 0 1px 2px hsl(78 30% 10% / 0.1);
+  --font-sans: "Rajdhani Military", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --font-mono: "Rajdhani Military", ui-monospace, monospace;
+  --military-brass: #b08a2e;
+  --settings-surface: hsl(var(--card));
+  --settings-success: hsl(var(--swf-success));
+  --settings-warn: hsl(var(--swf-warning));
+  --settings-danger: hsl(var(--swf-danger));
+}
+
+html[data-style-theme="military"][data-theme="dark"] {
+  color-scheme: dark;
+  --background: 89 19% 11%;
+  --card: 88 19% 14%;
+  --popover: 86 18% 17%;
+  --input: 86 18% 17%;
+  --muted: 87 17% 19%;
+  --secondary: 87 17% 19%;
+  --foreground: 49 32% 87%;
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary-foreground: 55 23% 76%;
+  --muted-foreground: 55 19% 68%;
+  --swf-disabled-foreground: 55 12% 51%;
+  --primary: 69 35% 65%;
+  --primary-foreground: 89 25% 12%;
+  --swf-primary-hover: 69 35% 73%;
+  --border: 77 18% 30%;
+  --swf-border-strong: 66 20% 43%;
+  --accent: 86 20% 23%;
+  --swf-surface-active: 86 20% 26%;
+  --swf-fill-light: 49 32% 87% / 0.04;
+  --swf-fill-main: 49 32% 87% / 0.07;
+  --swf-fill-dark: 49 32% 87% / 0.11;
+  --swf-line-light: 49 32% 87% / 0.08;
+  --swf-line-main: 49 32% 87% / 0.12;
+  --swf-line-dark: 49 32% 87% / 0.2;
+  --swf-link: 69 35% 65%;
+  --swf-link-text: 69 35% 72%;
+  --swf-link-soft: 69 35% 65% / 0.12;
+  --swf-selection: 69 25% 38%;
+  --sidebar: 91 22% 9%;
+  --sidebar-item-hover: 88 23% 18%;
+  --sidebar-item-active: 88 23% 23%;
+  --user-msg-bg: 83 23% 23%;
+  --user-msg-border: 83 23% 34%;
+  --swf-success: 94 40% 65%;
+  --swf-success-soft: 94 40% 65% / 0.12;
+  --swf-warning: 43 65% 65%;
+  --swf-warning-soft: 43 65% 65% / 0.12;
+  --swf-danger: 4 65% 74%;
+  --swf-danger-soft: 4 65% 74% / 0.12;
+  --swf-on-semantic: 89 25% 12%;
+  --destructive-foreground: 89 25% 12%;
+  --swf-shadow-overlay: 0 8px 24px hsl(89 30% 3% / 0.4);
+}
+
+/* The sidebar has its own dark surface in both modes; inherited tokens also
+   cover session rows, footer controls and hover actions without per-row branches. */
+html[data-style-theme="military"] aside.bg-sidebar-bg {
+  --foreground: var(--sidebar-foreground);
+  /* Tailwind opacity utilities consume the color alias at this scope. */
+  --color-foreground: hsl(var(--sidebar-foreground));
+  --color-background: hsl(var(--sidebar-bg));
+  --color-muted-foreground: hsl(55 24% 72%);
+  --muted-foreground: 55 24% 72%;
+  --background: var(--sidebar-bg);
+  --hover-row-surface: hsl(var(--sidebar-bg));
+  color: hsl(var(--sidebar-foreground));
+  border-right: 3px solid var(--military-brass);
+}
+html[data-style-theme="military"] body { font-family: var(--font-sans); letter-spacing: 0.02em; }
+html[data-style-theme="military"] :is(h1, h2, h3, .swf-serif) { font-family: var(--font-sans); letter-spacing: 0.08em; }
+html[data-style-theme="military"] :is(button, input, textarea, select, [role="dialog"], [role="alertdialog"], [role="menu"], [role="tablist"], [class*="rounded-"]):not(.rounded-full) { border-radius: var(--radius); }
+html[data-style-theme="military"] :is(.prose, .prose-invert) {
+  --tw-prose-body: hsl(var(--foreground));
+  --tw-prose-headings: hsl(var(--foreground));
+  --tw-prose-links: hsl(var(--swf-link-text));
+  --tw-prose-bold: hsl(var(--foreground));
+  --tw-prose-code: hsl(var(--foreground));
+  --tw-prose-pre-bg: hsl(var(--muted));
+  --tw-prose-pre-code: hsl(var(--foreground));
+  --tw-prose-quotes: hsl(var(--muted-foreground));
+  --tw-prose-counters: hsl(var(--muted-foreground));
+  --tw-prose-bullets: hsl(var(--muted-foreground));
+}
+
+/* Legacy neutral surfaces in the main application and shared chat. */
+html[data-style-theme="military"] :is(.bg-zinc-50, .bg-zinc-100, .bg-zinc-200, .bg-zinc-700, .bg-zinc-800, .bg-zinc-900, .bg-zinc-950, .bg-gray-50, .bg-gray-100, .bg-gray-200, .bg-gray-700, .bg-gray-800, .bg-gray-900, .bg-gray-950, .bg-slate-50, .bg-slate-100, .bg-slate-200, .bg-slate-700, .bg-slate-800, .bg-slate-900, .bg-slate-950, .bg-neutral-50, .bg-neutral-100, .bg-neutral-200, .bg-neutral-700, .bg-neutral-800, .bg-neutral-900, .bg-neutral-950) { background-color: hsl(var(--card)); }
+html[data-style-theme="military"] :is(.text-zinc-50, .text-zinc-100, .text-zinc-200, .text-zinc-300, .text-zinc-700, .text-zinc-800, .text-zinc-900, .text-zinc-950, .text-gray-50, .text-gray-100, .text-gray-200, .text-gray-300, .text-gray-700, .text-gray-800, .text-gray-900, .text-gray-950, .text-slate-50, .text-slate-100, .text-slate-200, .text-slate-300, .text-slate-700, .text-slate-800, .text-slate-900, .text-slate-950, .text-neutral-50, .text-neutral-100, .text-neutral-200, .text-neutral-300, .text-neutral-700, .text-neutral-800, .text-neutral-900, .text-neutral-950) { color: hsl(var(--foreground)); }
+html[data-style-theme="military"] :is(.text-zinc-400, .text-zinc-500, .text-zinc-600, .text-gray-400, .text-gray-500, .text-gray-600, .text-slate-400, .text-slate-500, .text-slate-600, .text-neutral-400, .text-neutral-500, .text-neutral-600) { color: hsl(var(--muted-foreground)); }
+html[data-style-theme="military"] :is(.border-zinc-100, .border-zinc-200, .border-zinc-300, .border-zinc-600, .border-zinc-700, .border-zinc-800, .border-gray-100, .border-gray-200, .border-gray-300, .border-gray-600, .border-gray-700, .border-gray-800, .border-slate-100, .border-slate-200, .border-slate-300, .border-slate-600, .border-slate-700, .border-slate-800, .border-neutral-100, .border-neutral-200, .border-neutral-300, .border-neutral-600, .border-neutral-700, .border-neutral-800) { border-color: hsl(var(--border)); }
+html[data-style-theme="military"] :is(.bg-blue-500, .bg-blue-600, .bg-sky-500, .bg-sky-600) { background-color: hsl(var(--primary)); color: hsl(var(--primary-foreground)); }
+html[data-style-theme="military"] :is(.text-blue-400, .text-blue-500, .text-blue-600, .text-sky-400, .text-sky-500) { color: hsl(var(--swf-link-text)); }
+html[data-style-theme="military"] :is(.hover\:bg-zinc-800:hover, .hover\:bg-zinc-700:hover, .hover\:bg-gray-100:hover, .hover\:bg-gray-800:hover) { background-color: hsl(var(--accent)); }
+
+html[data-style-theme="military"] :is(button[aria-label="发送"], button[aria-label="正在发送"]) { border-radius: 2px; }
+/* Shared tool frames keep their contents' own design; their host chrome follows
+   the Web appearance. These two declarations override the existing inline shell. */
+html[data-style-theme="military"] .blade-mcp-app {
+  background: hsl(var(--card)) !important;
+  border-color: hsl(var(--border)) !important;
+  border-radius: var(--radius) !important;
+}
+html[data-style-theme="military"] .blade-mcp-app > div { color: hsl(var(--foreground)) !important; }
+html[data-style-theme="military"] iframe.bg-white { background-color: hsl(var(--card)); }

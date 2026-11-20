@@ -48,7 +48,6 @@ export function resolveBrandingTheme(value: unknown): BrandingThemePreset {
 export function applyBrandingTheme(preset: BrandingThemePreset): void {
   if (typeof document === "undefined") return
   const root = document.documentElement
-  root.setAttribute("data-theme", preset.mode)
   root.dataset.brandingTheme = preset.id
   root.style.setProperty("--branding-primary-light", preset.lightPrimary)
   root.style.setProperty("--branding-primary-hover-light", preset.lightPrimaryHover)

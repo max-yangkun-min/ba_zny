@@ -7,18 +7,21 @@ type SidebarModeValue = "expanded" | "rail"
 
 const isBrowser = typeof window !== "undefined" && typeof document !== "undefined"
 
+let styleTheme: "default" | "military" | "win98" = "default"
+
 let brandingThemeMode: "light" | "dark" | null = null
 
 export function resolveEffectiveTheme(theme: ThemeValue): "light" | "dark" {
-  if (brandingThemeMode) return brandingThemeMode
+  if (styleTheme === "win98") return "light"
+  if (styleTheme === "default" && brandingThemeMode) return brandingThemeMode
   if (theme !== "system") return theme
   return isBrowser && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
 }
 
 function applyTheme(theme: ThemeValue) {
-  if (!isBrowser) return
   const effective = resolveEffectiveTheme(theme)
-  document.documentElement.setAttribute("data-theme", effective)
+  if (isBrowser) document.documentElement.setAttribute("data-theme", effective)
+  return effective
 }
 
 const storedTheme = isBrowser
@@ -68,7 +71,7 @@ const storedSidebarPref = readStoredSidebarPref()
 if (isBrowser) {
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
     const current = useUiStore?.getState?.()?.theme
-    if (current === "system") applyTheme("system")
+    if (current === "system") useUiStore.setState({ effectiveTheme: applyTheme("system") })
   })
 }
 
@@ -167,7 +170,9 @@ interface UiState extends ClientAwareState {
   previewUnreadArtifactKeys: string[]
   filePreviewMode: FilePreviewMode
   mobilePreviewOpen: boolean
+  /** Saved preference; the selected appearance may force a different display. */
   theme: ThemeValue
+  effectiveTheme: "light" | "dark"
 
   setFilePreviewMode: (mode: FilePreviewMode) => void
   setLeftPanelSize: (size: number) => void
@@ -343,6 +348,7 @@ export const useUiStore = create<UiState>()((set, get) => ({
   filePreviewMode: "preview",
   mobilePreviewOpen: false,
   theme: storedTheme,
+  effectiveTheme: resolveEffectiveTheme(storedTheme),
 
   setFilePreviewMode: (mode) => set({ filePreviewMode: mode }),
   setLeftPanelSize: (size) => set({ leftPanelSize: size }),
@@ -468,8 +474,8 @@ export const useUiStore = create<UiState>()((set, get) => ({
   setTheme: (theme: ThemeValue) => {
     brandingThemeMode = null
     localStorage.setItem("blade-theme", theme)
-    applyTheme(theme)
-    set({ theme })
+    const effectiveTheme = applyTheme(theme)
+    set({ theme, effectiveTheme })
   },
 }))
 
@@ -477,7 +483,13 @@ export function setBrandingThemeMode(mode: "light" | "dark" | null) {
   const persisted = isBrowser ? localStorage.getItem("blade-theme") : null
   const explicitTheme = persisted === "light" || persisted === "dark" || persisted === "system" ? persisted : null
   brandingThemeMode = explicitTheme ? null : mode
-  const nextTheme = explicitTheme ?? mode ?? storedTheme
-  useUiStore.setState({ theme: nextTheme })
-  if (isBrowser) applyTheme(nextTheme)
+  const nextTheme = explicitTheme ?? (styleTheme !== "default" ? storedTheme : mode) ?? storedTheme
+  const effectiveTheme = applyTheme(nextTheme)
+  useUiStore.setState({ theme: nextTheme, effectiveTheme })
+}
+
+/** Appearance styles own color and mode while preserving the user preference. */
+export function setStyleTheme(theme: "default" | "military" | "win98") {
+  styleTheme = theme
+  setBrandingThemeMode(brandingThemeMode)
 }

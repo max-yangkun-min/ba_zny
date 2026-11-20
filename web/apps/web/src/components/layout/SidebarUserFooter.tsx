@@ -1,7 +1,7 @@
+import { useWebAppearance } from "@/agent/theme/use-web-appearance"
 import { useSettingsDialog } from "@/components/settings/settings-dialog-store"
 import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import {
-  resolveEffectiveTheme,
   useAuthStore,
   useRuntimeFeaturesStore,
   useUiStore,
@@ -20,9 +20,9 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
   const memoryEnabled = useRuntimeFeaturesStore((state) => state.memoryEnabled)
-  const theme = useUiStore((state) => state.theme)
+  const effectiveTheme = useUiStore((state) => state.effectiveTheme)
   const setTheme = useUiStore((state) => state.setTheme)
-  const effectiveTheme = resolveEffectiveTheme(theme)
+  const { styleTheme } = useWebAppearance()
   const [, navigate] = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   const { openSettings } = useSettingsDialog()
@@ -97,7 +97,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
           </span>
         ) : null}
       </button>
-      <button
+      {styleTheme !== "win98" && <button
         type="button"
         onClick={() => {
           setTheme(effectiveTheme === "dark" ? "light" : "dark")
@@ -107,7 +107,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
       >
         {effectiveTheme === "dark" ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
         {effectiveTheme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
-      </button>
+      </button>}
       <button
         type="button"
         onClick={() => {
