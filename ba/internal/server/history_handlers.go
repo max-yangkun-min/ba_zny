@@ -1150,7 +1150,9 @@ type SessionTurnsPage struct {
 // cursor below the last sealed step and terminal replay so an in-progress
 // step's deltas and the latest execution result still replay.
 func historyClosedCursor(entries []sessions.Entry) *HistoryLogCursor {
-	var sequence, terminal, epoch, previous uint64
+	sequence := sessions.ImportBoundaryLogSeq(sessions.History{Entries: entries})
+	boundary := sequence
+	var terminal, epoch, previous uint64
 	preparations := map[string]uint64{}
 	const maxSafeInteger = 1<<53 - 1
 	for _, entry := range entries {
@@ -1158,6 +1160,9 @@ func historyClosedCursor(entries []sessions.Entry) *HistoryLogCursor {
 			return nil
 		}
 		previous = entry.LogSeq
+		if entry.LogSeq <= boundary {
+			continue
+		}
 		switch entry.Kind {
 		case "run_preparation":
 			if issue := sessions.PreparationFromEntry(entry); issue != nil {

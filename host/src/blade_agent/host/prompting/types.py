@@ -153,6 +153,7 @@ class ContextLoadContext:
     skill_refs: tuple[dict[str, str], ...] = ()
     previous_value: ContextValue | None = None
     previous_content: MessageContent | None = None
+    imported_history: bool = False
     prior: Mapping[str, PriorContext] = field(default_factory=dict)
     services: ContextServices = field(default_factory=ContextServices)
     shared: dict[str, Any] = field(default_factory=dict, compare=False)

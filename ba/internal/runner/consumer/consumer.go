@@ -131,7 +131,7 @@ func (c Consumer) Consume(ctx context.Context, sid string) (resultErr error) {
 		if readErr != nil {
 			return readErr
 		}
-		for _, entry := range history.Entries {
+		for _, entry := range sessions.EntriesAfterImport(history.Entries) {
 			if entry.LogSeq >= truncate {
 				break
 			}

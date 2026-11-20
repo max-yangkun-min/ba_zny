@@ -6,7 +6,11 @@ import "encoding/json"
 // runs before a branch selection must contribute to the selected answer branch;
 // runs started after that selection also count when they produce no messages.
 func ActiveBusinessRun(history History) *Entry {
+	boundary := ImportBoundaryLogSeq(history)
 	latest := LatestBusinessRun(AnswerBranchEntries(history))
+	if latest != nil && latest.LogSeq <= boundary {
+		latest = nil
+	}
 	ended := map[string]Entry{}
 	var selection uint64
 	ids := map[string]bool{}
@@ -19,7 +23,7 @@ func ActiveBusinessRun(history History) *Entry {
 		if e.Kind == "rewind_marker" || e.Kind == "truncate" {
 			selection = e.LogSeq
 		}
-		if e.Kind == "run_end" {
+		if e.Kind == "run_end" && e.LogSeq > boundary {
 			var rid string
 			_ = json.Unmarshal(e.Extra["run_id"], &rid)
 			ended[rid] = e
@@ -27,6 +31,9 @@ func ActiveBusinessRun(history History) *Entry {
 	}
 	for i := len(history.Entries) - 1; i >= 0; i-- {
 		e := history.Entries[i]
+		if e.LogSeq <= boundary {
+			break
+		}
 		if e.Kind != "run_start" {
 			continue
 		}

@@ -22,18 +22,19 @@ var ErrFinalizationDeferred = errors.New("finalization is waiting for the existi
 // Finalization freezes the source branch and plan snapshot. Generation must
 // use these records, never the next run's conversation or the server's PLAN.yaml.
 type Finalization struct {
-	Version        int              `json:"v,omitempty"`
-	RunEndLogSeq   uint64           `json:"run_end_log_seq,omitempty"`
-	LastUserTS     string           `json:"last_user_ts,omitempty"`
-	Immediate      bool             `json:"immediate,omitempty"`
-	RunStartLogSeq uint64           `json:"run_start_log_seq"`
-	RunSpec        json.RawMessage  `json:"run_spec"`
-	SessionID      string           `json:"session_id"`
-	RunID          string           `json:"run_id"`
-	Task           string           `json:"task,omitempty"`
-	BranchTip      string           `json:"branch_tip"`
-	RunEnd         sessions.Entry   `json:"run_end"`
-	Entries        []sessions.Entry `json:"entries"`
+	Version              int              `json:"v,omitempty"`
+	RunEndLogSeq         uint64           `json:"run_end_log_seq,omitempty"`
+	LastUserTS           string           `json:"last_user_ts,omitempty"`
+	Immediate            bool             `json:"immediate,omitempty"`
+	RunStartLogSeq       uint64           `json:"run_start_log_seq"`
+	RunSpec              json.RawMessage  `json:"run_spec"`
+	SessionID            string           `json:"session_id"`
+	RunID                string           `json:"run_id"`
+	Task                 string           `json:"task,omitempty"`
+	BranchTip            string           `json:"branch_tip"`
+	RunEnd               sessions.Entry   `json:"run_end"`
+	ImportBoundaryLogSeq uint64           `json:"import_boundary_log_seq,omitempty"`
+	Entries              []sessions.Entry `json:"entries"`
 }
 
 func (c Consumer) enqueueFinalization(ctx context.Context, tx *sql.Tx, sid string, end sessions.Entry, readMetadata func() (sessions.History, error)) error {
@@ -67,7 +68,7 @@ func (c Consumer) enqueueFinalization(ctx context.Context, tx *sql.Tx, sid strin
 			start = &copy
 		}
 	}
-	if start == nil {
+	if start == nil || start.LogSeq <= sessions.ImportBoundaryLogSeq(history) {
 		return nil
 	}
 	var spec struct {
@@ -164,7 +165,7 @@ func (c Consumer) pruneFinalizations(ctx context.Context, tx *sql.Tx, sid string
 		return err
 	}
 	retained := map[string]bool{}
-	for _, e := range history.Entries {
+	for _, e := range sessions.EntriesAfterImport(history.Entries) {
 		if e.Kind == "run_end" {
 			var id string
 			_ = json.Unmarshal(e.Extra["run_id"], &id)
@@ -417,7 +418,14 @@ func (f *Finalizer) loadFinalization(job *Finalization) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	boundary := sessions.ImportBoundaryLogSeq(history)
+	if job.RunEndLogSeq <= boundary {
+		return false, nil
+	}
 	for index, entry := range history.Entries {
+		if entry.LogSeq <= boundary {
+			continue
+		}
 		if entry.LogSeq > job.RunEndLogSeq {
 			break
 		}
@@ -436,6 +444,7 @@ func (f *Finalizer) loadFinalization(job *Finalization) (bool, error) {
 			if prefix.ActiveBranch != job.BranchTip {
 				return false, nil
 			}
+			job.ImportBoundaryLogSeq = sessions.ImportBoundaryLogSeq(prefix)
 			job.Entries = finalizationEntries(prefix.ActiveBranchEntries())
 			return true, nil
 		}

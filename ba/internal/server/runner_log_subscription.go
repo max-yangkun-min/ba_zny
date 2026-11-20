@@ -61,6 +61,7 @@ func (r *RunnerLogReader) Refresh() (bool, error) {
 		r.steps = map[uint64]sessions.Entry{}
 		r.messages = map[string]bool{}
 	}
+	boundary := sessions.ImportBoundaryLogSeq(sessions.History{Entries: entries})
 	for _, entry := range entries {
 		switch entry.Kind {
 		case "step_start":
@@ -70,7 +71,7 @@ func (r *RunnerLogReader) Refresh() (bool, error) {
 		case "message":
 			r.messages[entry.ID] = true
 		}
-		if entry.Kind == "run_start" && sessions.BusinessRunStatus(entry) == "running" {
+		if entry.LogSeq > boundary && entry.Kind == "run_start" && sessions.BusinessRunStatus(entry) == "running" {
 			r.businessStart = entry.LogSeq
 		}
 		switch entry.Kind {
@@ -301,7 +302,15 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 			break
 		}
 	}
+	boundary := sessions.ImportBoundaryLogSeq(sessions.History{Entries: r.entries})
 	for _, entry := range entries {
+		if entry.LogSeq < boundary {
+			switch entry.Kind {
+			case "run_start", "run_end", "run_preparation", "run_rejected":
+				records = append(records, durableRecord{kind: entry.Kind, logSeq: entry.LogSeq})
+				continue
+			}
+		}
 		var runID string
 		_ = json.Unmarshal(entry.Extra["run_id"], &runID)
 		legacyManualEnd := entry.Kind == "run_end" && p.manualRuns[runID]

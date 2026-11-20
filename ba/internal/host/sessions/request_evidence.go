@@ -41,6 +41,7 @@ func ReadRequestEvidenceAt(workspace, sessionID, requestID string) (RequestEvide
 		var fields struct {
 			LogSeq    json.RawMessage `json:"log_seq"`
 			Kind      json.RawMessage `json:"kind"`
+			Boundary  bool            `json:"import_boundary"`
 			ID        json.RawMessage `json:"id"`
 			Message   json.RawMessage `json:"message"`
 			RequestID json.RawMessage `json:"client_request_id"`
@@ -63,6 +64,9 @@ func ReadRequestEvidenceAt(workspace, sessionID, requestID string) (RequestEvide
 		readRecord = true
 		if e.Kind == "" {
 			return result, errors.New("request history record has no kind")
+		}
+		if e.Kind == "truncate" && fields.Boundary {
+			result = RequestEvidence{RequestID: requestID, Status: "not_found"}
 		}
 		if e.Kind != "message" {
 			continue

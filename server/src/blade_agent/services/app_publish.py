@@ -976,7 +976,7 @@ def _build_blade_os_archive(
         )
     _validate_dockerfile_base_image(dockerfile_path)
     meta_written = False
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as zf:
         for path, relative in _iter_archive_entries(root, "", root=root):
             if isinstance(path, bytes):
                 if _matches_any(relative, FORCED_EXCLUDE_PATTERNS) or _matches_any(
@@ -1298,6 +1298,9 @@ class PublishService:
             return None
         except Exception:
             return None
+        stored_label = getattr(row, "url_label", None)
+        if isinstance(stored_label, str):
+            public_label = stored_label
         short_id = str(row.short_id) if row is not None and row.short_id else ""
         return app_domain.published_app_url(public_label, short_id)
 
@@ -1340,12 +1343,31 @@ class PublishService:
         existing_name = (
             lookup.data.get("name") if lookup.ok and isinstance(lookup.data, dict) else None
         )
-        if isinstance(existing_name, str) and existing_name:
-            name = existing_name
-            public_label = self._published_url_label_from_deploy_name(project_id, name)
-        else:
-            name = self._blade_os_deploy_name(project_id, url_name)
-            public_label = self._published_url_label(url_name)
+        project_deploy_name = self._blade_os_deploy_name(project_id)
+        name = existing_name if isinstance(existing_name, str) and existing_name else project_deploy_name
+        public_label = (
+            self._published_url_label(url_name)
+            if name == project_deploy_name
+            else self._published_url_label_from_deploy_name(project_id, name)
+        )
+
+        if isinstance(lookup.data, dict):
+            self._check_deploy_owner(lookup.data, username)
+
+        try:
+            computed_service_url = _service_url_for("http", compose_params.host_port)
+            archive = await asyncio.to_thread(
+                _build_blade_os_archive,
+                source_dir,
+                managed_service_name=name,
+                service_url=computed_service_url,
+                compose_params=compose_params,
+            )
+        except PublishError:
+            raise
+        except Exception as exc:
+            logger.warning("failed to build deployment archive for %s", name, exc_info=True)
+            raise PublishError("应用打包失败，请检查项目文件与目录权限") from exc
 
         analytics_app_id: str | None = None
         analytics_ready = False
@@ -1361,21 +1383,19 @@ class PublishService:
             )
             from blade_agent.server.deps import get_analytics_store
 
-            analytics_store = get_analytics_store()
+            analytics_store = await asyncio.to_thread(get_analytics_store)
             existing_analytics = await asyncio.to_thread(analytics_store.get_by_service_key, name, user_id)
+            bound_session = getattr(existing_analytics, "session_id", None)
+            if self._agent_board_store is not None and isinstance(bound_session, str) and bound_session != session_id:
+                bound_project = await asyncio.to_thread(self._agent_board_store.get_by_session, bound_session)
+                if bound_project is not None and bound_project.id != project_id:
+                    raise PermissionError("部署名称已关联另一个项目")
+            label_kwargs = {"url_label": public_label} if name == project_deploy_name and public_label else {}
             analytics_was_enabled = bool(
                 existing_analytics is not None and existing_analytics.enabled is True
             )
-            computed_service_url = _service_url_for("http", compose_params.host_port)
-            archive = await asyncio.to_thread(
-                _build_blade_os_archive,
-                source_dir,
-                managed_service_name=name,
-                service_url=computed_service_url,
-                compose_params=compose_params,
-            )
             domain_mode = app_domain.app_domain() is not None
-            if public_api_url or domain_mode:
+            if public_api_url or domain_mode or label_kwargs:
                 prepared_app_id = await asyncio.to_thread(
                     analytics_store.ensure_app,
                     service_key=name,
@@ -1384,16 +1404,13 @@ class PublishService:
                     app_name=app_name,
                     session_id=session_id,
                     enabled=analytics_was_enabled,
+                    **label_kwargs,
                 )
                 analytics_app_id = prepared_app_id
                 external_url = await asyncio.to_thread(
                     self._published_external_url,
-                    analytics_store, name, public_label, user_id
+                    analytics_store, name, public_label, user_id,
                 )
-                if external_url:
-                    archive = await asyncio.to_thread(
-                        _patch_archive_public_url, archive, external_url
-                    )
             if public_api_url and analytics_app_id:
                 archive = await asyncio.to_thread(
                     inject_analytics_into_archive,
@@ -1404,17 +1421,20 @@ class PublishService:
                 analytics_ready = await asyncio.to_thread(archive_has_analytics, archive)
         except PublishError:
             raise
-        except PermissionError:
+        except PermissionError as exc:
             logger.warning(
                 "deploy_to_blade_os denied by owner mismatch: service_key=%s user_id=%s",
                 name, user_id,
             )
-            raise PublishError("访问统计准备失败，未提交部署，请重试")
+            raise PublishError("部署归属或名称冲突，未提交部署") from exc
         except Exception as exc:
-            analytics_app_id = None
-            analytics_ready = False
             logger.warning("failed to prepare analytics for %s", name, exc_info=True)
             raise PublishError("访问统计准备失败，未提交部署，请重试") from exc
+        if external_url:
+            try:
+                archive = await asyncio.to_thread(_patch_archive_public_url, archive, external_url)
+            except Exception as exc:
+                raise PublishError("应用打包失败，无法写入公开访问地址") from exc
         archive_rel_path = await self._persist_deploy_archive(source_dir, name, archive)
         result = await self._blade_os_client.upload_deployment(
             archive=archive,
@@ -1426,6 +1446,8 @@ class PublishService:
             project_id=str(project_id),
         )
         if not result.ok:
+            if result.state == "conflict":
+                raise PublishError(f"部署归属或名称冲突：{result.reason}")
             raise PublishError(f"部署到 Blade OS 失败：{result.reason}")
         data = result.data if isinstance(result.data, dict) else {}
         stored_service_url = (
@@ -1478,10 +1500,7 @@ class PublishService:
             status=str(data.get("status", "")),
             service_url=data.get("service_url"),
             verify_url=_sandbox_verify_url(data.get("service_url")),
-            external_url=await asyncio.to_thread(
-                self._published_external_url,
-                analytics_store, name, public_label, user_id
-            ),
+            external_url=external_url,
             archive_path=archive_rel_path,
         )
 
@@ -1568,9 +1587,10 @@ class PublishService:
             return None
         return rel_path
 
-    async def get_blade_os_deploy(self, *, session_id: str, user_id: str) -> dict[str, Any]:
+    async def get_blade_os_deploy(self, *, session_id: str, user_id: str, username: str | None = None) -> dict[str, Any]:
         await asyncio.to_thread(self._require_owned_session, session_id, user_id)
         row = await self._find_blade_os_deploy_or_error(session_id)
+        self._check_deploy_owner(row, username)
         await self._maybe_trigger_review_summary_regen(session_id, row)
         external_url: str | None = None
         if app_domain.published_app_domain() is not None:
@@ -1759,10 +1779,11 @@ class PublishService:
                 await asyncio.to_thread(store.release_market_version_claim, project_id, listing_id, version, token)
 
     async def get_blade_os_deploy_logs(
-        self, *, session_id: str, user_id: str, tail: int = 200,
+        self, *, session_id: str, user_id: str, tail: int = 200, username: str | None = None,
     ) -> dict[str, Any]:
         await asyncio.to_thread(self._require_owned_session, session_id, user_id)
         row = await self._find_blade_os_deploy_or_error(session_id)
+        self._check_deploy_owner(row, username)
         result = await self._blade_os_client.get_deployment_logs(row["id"], tail=max(1, min(tail, 10000)))
         if not result.ok:
             raise PublishError(f"获取日志失败：{result.reason}")
@@ -1784,7 +1805,10 @@ class PublishService:
                 analytics_store = get_analytics_store()
                 snapshot = await asyncio.to_thread(analytics_store.get_by_service_key, deploy_name, user_id)
                 if snapshot is None:
+                    snapshot = await asyncio.to_thread(analytics_store.get_by_project, project_id, user_id)
+                if snapshot is None:
                     return {"ok": True}
+                deploy_name = str(snapshot.service_key)
                 confirm = await self._lookup_blade_os_by_project(project_id)
                 if confirm.ok:
                     raise PublishError("应用部署状态已变化，请刷新后重试")
@@ -1804,6 +1828,7 @@ class PublishService:
                 raise PublishError("应用已拆除，但访问统计状态更新失败，请重试") from exc
             return {"ok": True}
         row = lookup.data if isinstance(lookup.data, dict) else {}
+        self._check_deploy_owner(row, username)
         row_name = row.get("name")
         deploy_name = row_name if isinstance(row_name, str) else self._blade_os_deploy_name(project_id)
         delete_snapshot: Any | None = None
@@ -1811,10 +1836,12 @@ class PublishService:
             try:
                 from blade_agent.server.deps import get_analytics_store
 
+                analytics_store = await asyncio.to_thread(get_analytics_store)
                 delete_snapshot = await asyncio.to_thread(
-                    get_analytics_store().get_by_service_key,
-                    deploy_name, user_id
+                    analytics_store.get_by_service_key, deploy_name, user_id
                 )
+            except PermissionError as exc:
+                raise PublishError("无权拆除此部署，部署归属不一致") from exc
             except Exception as exc:
                 raise PublishError("访问统计状态读取失败，未执行拆除，请重试") from exc
         if action in ("stop", "delete"):
@@ -2019,10 +2046,8 @@ class PublishService:
         label = deploy_name[len(prefix):]
         return "" if label == str(project_id) else label
 
-    def _blade_os_deploy_name(self, project_id: int, url_name: str | None = None) -> str:
-        slug = _normalize_public_url_name(url_name)
-        label = slug or str(project_id)
-        return f"app/app-{label}"
+    def _blade_os_deploy_name(self, project_id: int) -> str:
+        return f"app/ba-project-{project_id}"
 
     def _require_project(self, session_id: str) -> AgentBoardProject:
         """把"这个会话属于哪个软件工厂项目"作为部署判定的唯一依据,现查而不是
@@ -2064,6 +2089,11 @@ class PublishService:
         if not rows:
             return BladeOsResult(ok=False, reason="未找到部署记录", state="not_found")
         return BladeOsResult(ok=True, state="ok", data=self._pick_canonical_row(rows))
+
+    @staticmethod
+    def _check_deploy_owner(row: dict[str, Any], username: str | None) -> None:
+        if username and row.get("owner") and row["owner"] != username:
+            raise PublishError("无权操作此部署，部署归属与当前用户不一致")
 
     @staticmethod
     def _raise_for_lookup_failure(result: BladeOsResult) -> None:

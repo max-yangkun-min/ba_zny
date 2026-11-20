@@ -137,7 +137,8 @@ async def deploy_to_os(
     except PublishError as exc:
         raise _http_error(exc) from exc
     except Exception as exc:
-        raise _unexpected_error("部署到 Blade OS", exc) from exc
+        logger.exception("Unexpected Blade OS deployment failure")
+        raise HTTPException(500, "部署遇到未知错误，请稍后重试") from exc
 
 
 @router.get("/allocate-port")
@@ -218,7 +219,7 @@ async def get_deploy_to_os(
     service: PublishService = Depends(get_publish_service),
 ):
     try:
-        return await service.get_blade_os_deploy(session_id=session_id, user_id=auth.user_id)
+        return await service.get_blade_os_deploy(session_id=session_id, user_id=auth.user_id, username=auth.username)
     except PublishError as exc:
         raise _http_error(exc) from exc
     except Exception as exc:
@@ -234,7 +235,7 @@ async def get_deploy_to_os_logs(
 ):
     try:
         return await service.get_blade_os_deploy_logs(
-            session_id=session_id, user_id=auth.user_id, tail=tail,
+            session_id=session_id, user_id=auth.user_id, tail=tail, username=auth.username,
         )
     except PublishError as exc:
         raise _http_error(exc) from exc

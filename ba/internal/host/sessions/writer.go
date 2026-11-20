@@ -307,6 +307,7 @@ func (w *Writer) appendBatchLocked(ctx context.Context, entries []Entry) ([]Entr
 	cachedEntries := make([]Entry, len(entries))
 	var data bytes.Buffer
 	for i := range entries {
+		delete(entries[i].Extra, importBoundaryKey)
 		if err := w.freezeRunSpecFields(&entries[i]); err != nil {
 			return nil, err
 		}
@@ -445,7 +446,7 @@ func (w *Writer) TruncateWithCommand(ctx context.Context, target, commandID stri
 	}
 	var out bytes.Buffer
 	for _, r := range rows {
-		if r.entry.Kind == "session_header" || isRunControl(r.entry.Kind) || IsDetachedAnnotation(r.entry.Kind) || keep[r.entry.ID] && r.entry.ID != "" {
+		if r.entry.Kind == "session_header" || isImportBoundary(r.entry) || isRunControl(r.entry.Kind) || IsDetachedAnnotation(r.entry.Kind) || keep[r.entry.ID] && r.entry.ID != "" {
 			out.Write(r.raw)
 			out.WriteByte('\n')
 		}

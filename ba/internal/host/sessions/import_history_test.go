@@ -108,3 +108,53 @@ func TestModelImageFilterPreservesHistoryAndFutureImages(t *testing.T) {
 		t.Fatalf("must only filter future image on repeat: %d", count)
 	}
 }
+
+func TestImportBoundarySurvivesTruncateAndOnlyLiveControlsCount(t *testing.T) {
+	ctx := context.Background()
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, "copy", ".blade", "history"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(workspace, "copy", "workspace"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := OpenWriter(workspace, "copy", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	archive := []byte("{\"kind\":\"session_header\",\"id\":\"source\",\"import_boundary\":true}\n" +
+		"{\"kind\":\"message\",\"id\":\"input\",\"client_request_id\":\"request\",\"input_run_id\":\"old\",\"message\":{\"role\":\"user\",\"content\":\"imported\"}}\n" +
+		"{\"kind\":\"truncate\",\"target_id\":\"input\",\"import_boundary\":true}\n" +
+		"{\"kind\":\"run_start\",\"run_id\":\"old\",\"run_spec\":{}}\n")
+	receipt, err := writer.ImportHistory(ctx, archive, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.TruncateTo(ctx, "input"); err != nil {
+		t.Fatal(err)
+	}
+	history, err := ReadRootMetadataAt(workspace, "copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if history.Entries[0].ID != "copy" || history.ActiveBranch != "input" {
+		t.Fatalf("wrong header or branch: %+v", history)
+	}
+	count := 0
+	for _, entry := range history.Entries {
+		if isImportBoundary(entry) {
+			count++
+		}
+		if _, ok := entry.Extra[importBoundaryKey]; ok && entry.LogSeq != receipt.LogSeq {
+			t.Fatalf("foreign boundary retained: %+v", entry)
+		}
+	}
+	if count != 1 || ImportBoundaryLogSeq(history) != receipt.LogSeq || ActiveBusinessRun(history) != nil || len(PendingQuestions(history)) != 0 {
+		t.Fatalf("unexpected import boundary or live control: %+v", history)
+	}
+	evidence, err := ReadRequestEvidenceAt(workspace, "copy", "request")
+	if err != nil || evidence.Status != "not_found" {
+		t.Fatalf("imported request treated as live: %+v, %v", evidence, err)
+	}
+}

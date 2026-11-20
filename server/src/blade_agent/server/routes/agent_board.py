@@ -88,7 +88,6 @@ from ._agent_board_uploads import (
 from ._agent_board_workspace import is_sandbox_builtin_workspace
 from ._git_url import git_repo_folder_name
 from ._project_import_export import (
-    PROJECT_RUNTIME_IGNORED_NAMES,
     _resolve_project_dir,
     build_download_response,
     export_project_sse,
@@ -303,11 +302,15 @@ def _resolve_dir_path(workspace_path: str, user_home: Path) -> Path:
 def _reject_platform_state_workspace(
     runtime: ProjectRuntime,
     workspace_path: str,
+    *,
+    reject_home: bool = False,
 ) -> None:
     """Keep project files separate from Blade's own runtime state."""
 
     assert runtime.host_home is not None
     candidate = _resolve_dir_path(workspace_path, runtime.host_home).resolve()
+    if reject_home and candidate == runtime.host_home.resolve():
+        raise HTTPException(422, "请选择用户主目录下的项目文件夹")
     state_root = (runtime.host_home / ".blade").resolve()
     try:
         candidate.relative_to(state_root)
@@ -997,7 +1000,7 @@ async def create_project(
         if not req.source_path.strip():
             raise HTTPException(422, "请选择本地文件夹")
         workspace_path = req.source_path.strip()
-        _reject_platform_state_workspace(runtime, workspace_path)
+        _reject_platform_state_workspace(runtime, workspace_path, reject_home=True)
         assert runtime.host_home is not None
         resolved = _resolve_dir_path(workspace_path, runtime.host_home)
         if not resolved.is_dir():
@@ -1123,8 +1126,7 @@ def _copy_workspace_tree(source: Path, target: Path) -> int:
     target.parent.mkdir(parents=True, exist_ok=True)
 
     def ignore_runtime_names(_directory: str, names: list[str]) -> list[str]:
-        ignored = {name.casefold() for name in PROJECT_RUNTIME_IGNORED_NAMES}
-        return [name for name in names if name.casefold() in ignored]
+        return [name for name in names if name.casefold() in {".pb", "pb_data"}]
 
     shutil.copytree(
         source,
@@ -1481,7 +1483,7 @@ async def import_local_project(
 ):
     runtime = await default_project_runtime(user_id)
     path = req.workspace_path.strip()
-    _reject_platform_state_workspace(runtime, path)
+    _reject_platform_state_workspace(runtime, path, reject_home=True)
     assert runtime.host_home is not None
     resolved = _resolve_dir_path(path, runtime.host_home)
     if not resolved.is_dir():
@@ -2871,7 +2873,7 @@ async def list_workspace_dirs(
     project = await asyncio.to_thread(_get_project_or_404, project_id, user_id)
     user_home = await get_engine().ensure_user_home_async(user_id)
     proj_resolved = _resolve_project_dir(project.workspace_path, user_home).resolve()
-    host_dir = _resolve_project_dir(parent, user_home)
+    host_dir = _resolve_dir_path(parent, user_home)
     dirs = await asyncio.to_thread(
         _scan_workspace_subdirs, host_dir, user_home, proj_resolved
     )
@@ -2940,7 +2942,8 @@ async def download_export(token: str):
 async def preview_import(
     file: UploadFile, user_id: str = Depends(get_current_user_id),
 ):
-    return await run_sync_cancellation_safe(preview_project_import, file)
+    user_home = await get_engine().ensure_user_home_async(user_id)
+    return await run_sync_cancellation_safe(preview_project_import, file, user_home)
 
 
 @router.post("/projects/import")
@@ -2958,7 +2961,6 @@ async def do_import_project(
     except ValidationError as exc:
         raise HTTPException(400, "目录映射必须是路径名称到目标路径的对象") from exc
     created_session_ids: list[str] = []
-    await get_engine().ensure_user_home_async(user_id)
     result = await run_sync_cancellation_safe(import_project,
         engine=get_engine(),
         store=get_agent_board_store(),

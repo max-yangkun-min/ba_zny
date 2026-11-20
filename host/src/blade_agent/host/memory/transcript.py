@@ -24,7 +24,7 @@ def memory_message_text(content: Any) -> str:
 def memory_message(message: dict[str, Any]) -> dict[str, Any]:
     result = {
         key: message[key]
-        for key in ("role", "name", "tool_call_id", "tool_calls")
+        for key in ("role", "name", "tool_call_id", "tool_calls", "history_source")
         if key in message
     }
     result["content"] = memory_message_text(message.get("content"))

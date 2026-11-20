@@ -293,7 +293,7 @@ func interruptLostCompaction(ctx context.Context, writer *sessions.Writer, entri
 }
 
 func waitingForAnswer(entries []sessions.Entry) bool {
-	latest := sessions.LatestBusinessRun(sessions.AnswerBranchEntries(sessions.HistoryFromEntries(entries)))
+	latest := sessions.ActiveBusinessRun(sessions.HistoryFromEntries(entries))
 	return latest != nil && sessions.BusinessRunStatus(*latest) == "waiting_for_input"
 }
 
@@ -366,7 +366,7 @@ func (r Redis) FailClaim(ctx context.Context, workspace string, claim PendingRun
 }
 
 func manualRunStarted(entries []sessions.Entry, id string) bool {
-	for _, entry := range entries {
+	for _, entry := range sessions.EntriesAfterImport(entries) {
 		if entry.Kind != "run_start" {
 			continue
 		}
@@ -410,7 +410,7 @@ func rejectedRunEntry(request RunRequest, reason string) sessions.Entry {
 
 func runState(entries []sessions.Entry, id string) (bool, bool) {
 	var started, ended bool
-	for _, e := range entries {
+	for _, e := range sessions.EntriesAfterImport(entries) {
 		var runID string
 		_ = json.Unmarshal(e.Extra["run_id"], &runID)
 		if runID != id {
@@ -429,7 +429,7 @@ func runState(entries []sessions.Entry, id string) (bool, bool) {
 func lastControl(entries []sessions.Entry, id string) (string, uint64) {
 	var kind string
 	var seq uint64
-	for _, e := range entries {
+	for _, e := range sessions.EntriesAfterImport(entries) {
 		if e.Kind != "step_start" && e.Kind != "step_end" && e.Kind != "run_end" && e.Kind != "run_recovered" {
 			continue
 		}
@@ -443,7 +443,7 @@ func lastControl(entries []sessions.Entry, id string) (string, uint64) {
 }
 func lastStepEnd(entries []sessions.Entry, id string) *sessions.StepBoundary {
 	var last *sessions.StepBoundary
-	for _, e := range entries {
+	for _, e := range sessions.EntriesAfterImport(entries) {
 		if e.Kind != "step_end" {
 			continue
 		}

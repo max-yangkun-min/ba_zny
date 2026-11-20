@@ -119,22 +119,13 @@ def test_unreadable_file_is_skipped_with_record(tmp_path: Path, monkeypatch) -> 
     assert "1920" in rec["error"]
 
 
-def test_symlink_target_recorded(tmp_path: Path, monkeypatch) -> None:
-    """无法访问的符号链接记录里带上链接目标，给追踪线索。"""
+def test_symlink_target_recorded(tmp_path: Path) -> None:
+    """跳过符号链接时，报告保留链接目标。"""
     src = _clean_src(tmp_path)
     target = src / "real.cjs"
     target.write_text("// real", encoding="utf-8")
     link = src / "tool"
     link.symlink_to(target.name)
-
-    real_is_file = Path.is_file
-
-    def fake_is_file(self: Path) -> bool:
-        if self.name == "tool":
-            raise OSError("[WinError 1920] 系统无法访问此文件。")
-        return real_is_file(self)
-
-    monkeypatch.setattr(Path, "is_file", fake_is_file)
 
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
@@ -142,7 +133,7 @@ def test_symlink_target_recorded(tmp_path: Path, monkeypatch) -> None:
 
     assert len(res.skipped) == 1
     rec = res.skipped[0]
-    assert rec["reason"] == "symlink_unreadable"
+    assert rec["reason"] == "symlink"
     assert rec["symlink_target"] == "real.cjs"
 
 

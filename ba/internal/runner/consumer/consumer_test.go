@@ -544,3 +544,37 @@ func TestConsumerInvalidatesSearchOncePerCatchup(t *testing.T) {
 		t.Fatalf("cursor=%d err=%v", seq, err)
 	}
 }
+
+func TestConsumerDoesNotReplayImportedRunTerminals(t *testing.T) {
+	ctx := context.Background()
+	c, _ := fixture(t)
+	if _, err := c.DB.Exec(`UPDATE sessions SET status='created' WHERE id='s1'`); err != nil {
+		t.Fatal(err)
+	}
+	w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	archive := []byte("{\"kind\":\"session_header\",\"id\":\"source\"}\n" +
+		"{\"kind\":\"run_start\",\"run_id\":\"old\"}\n" +
+		"{\"kind\":\"run_end\",\"run_id\":\"old\",\"status\":\"waiting_for_input\"}\n")
+	receipt, err := w.ImportHistory(ctx, archive, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := c.DB.QueryRow(`SELECT status FROM sessions WHERE id='s1'`).Scan(&status); err != nil || status != "created" {
+		t.Fatalf("status after import: %q %v", status, err)
+	}
+	terminal, err := ReadRunTerminal(ctx, c.DB, false, "s1", "old")
+	if err != nil || terminal != nil {
+		t.Fatalf("imported terminal treated as live: %+v %v", terminal, err)
+	}
+	if seq, err := c.ReadProgress(ctx, "s1"); err != nil || seq != receipt.LogSeq {
+		t.Fatalf("cursor after import: %d %v", seq, err)
+	}
+}

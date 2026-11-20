@@ -432,6 +432,9 @@ class BladeOsClient:
             if response.status_code == 404:
                 reason = f"Blade OS 返回 404（用户或路由不存在）: {body_text}"
                 state = "not_found"
+            elif response.status_code == 409:
+                reason = f"Blade OS 部署冲突：{body_text}"
+                state = "conflict"
             elif response.status_code == 422:
                 reason = f"Blade OS 请求参数错误: {body_text}"
                 state = "validation_error"

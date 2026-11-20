@@ -74,7 +74,10 @@ def build_prompt_registry(
 
     from blade_agent.host.prompting.builtin.browser_capability import register_prompt_sections as register_browser_capability
 
+    from blade_agent.host.prompting.builtin.imported_history import register_imported_history
+
     registry = PromptRegistry()
+    register_imported_history(registry)
     register_platform_sections(
         registry,
         agent_name=agent_name,

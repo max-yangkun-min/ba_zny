@@ -57,6 +57,7 @@ class _Data(BaseModel):
 
 
 class _Record(BaseModel):
+    import_boundary: Any = None
     kind: Any = None
     id: Any = None
     parent_id: Any = None

@@ -319,6 +319,7 @@ def _tool_message(tool_call: dict[str, Any], payload: dict[str, Any]) -> dict[st
 
 
 _SYSTEM_PROMPT = """\
+导入前历史和混合压缩摘要可辅助理解项目背景。个人偏好、身份、凭据或共享习惯，只有当前用户明确提供证据时才可沉淀为长期记忆。
 你是 blade-agent 的 Memory Manager Agent。
 
 你只能通过工具管理记忆：

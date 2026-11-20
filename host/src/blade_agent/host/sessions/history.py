@@ -306,6 +306,12 @@ class JsonlHistoryStore(HistoryStore):
         self._source_signature = source_signature
         return exists
 
+    def has_import_boundary(self) -> bool:
+        return any(
+            entry.get("kind") == "truncate" and entry.get("import_boundary") is True
+            for entry in reversed(self._raw_entries)
+        )
+
     def raw_entries(self) -> tuple[dict[str, Any], ...]:
         """Raw records including idless run controls; callers must not mutate them."""
         return tuple(self._raw_entries)

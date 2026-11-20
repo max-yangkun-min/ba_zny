@@ -18,7 +18,8 @@ from ._session_file_helpers import (
 MAX_PROJECT_UPLOAD_FILES = 10_000
 MAX_PROJECT_UPLOAD_FILE_SIZE = 1000 * 1024 * 1024
 PROJECT_UPLOAD_FORM_MAX_FILES = MAX_PROJECT_UPLOAD_FILES + 1000
-RESERVED_PROJECT_ROOTS = {".agents", ".git", "项目资料"}
+RESERVED_PROJECT_ROOTS = {".git", "项目资料"}
+PROJECT_RUNTIME_IGNORED_NAMES = frozenset({".blade", ".agents", ".pb", "pb_data"})
 
 
 def validate_project_content_path(path: str) -> None:
@@ -26,7 +27,11 @@ def validate_project_content_path(path: str) -> None:
         parsed = path_type(path)
         if parsed.is_absolute() or ".." in parsed.parts:
             raise HTTPException(400, "导入内容不能跳出项目文件夹")
-    root_name = path.replace("\\", "/").split("/", 1)[0]
+    parts = path.replace("\\", "/").split("/")
+    for part in parts:
+        if part.casefold() in PROJECT_RUNTIME_IGNORED_NAMES:
+            raise HTTPException(400, f"导入内容不能包含平台保留目录：{part}")
+    root_name = parts[0]
     if root_name in RESERVED_PROJECT_ROOTS:
         raise HTTPException(400, f"导入内容不能包含平台保留目录：{root_name}")
 

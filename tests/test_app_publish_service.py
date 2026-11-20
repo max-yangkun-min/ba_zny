@@ -1915,6 +1915,9 @@ async def test_deploy_to_blade_os_uploads_archive_and_returns_result(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     _write_deploy_dir(workspace)
+    legacy_file = workspace / "epoch.txt"
+    legacy_file.write_text("from a legacy archive")
+    os.utime(legacy_file, (0, 0))
     blade_os = _FakeBladeOsClient(configured=True)
     monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
@@ -1927,12 +1930,14 @@ async def test_deploy_to_blade_os_uploads_archive_and_returns_result(
         session_id="s1", user_id="u1", app_name="我的应用", username="tester", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
     )
 
-    expected_name = "app/app-1"
+    expected_name = "app/ba-project-1"
     assert result.name == expected_name
     assert result.id == f"svc-{expected_name}"
     assert result.verify_url is None
     assert len(blade_os.uploaded) == 1
     archive, name, title, username = blade_os.uploaded[0]
+    with zipfile.ZipFile(io.BytesIO(archive)) as uploaded:
+        assert uploaded.getinfo("app/epoch.txt").date_time[:3] == (1980, 1, 1)
     assert name == expected_name
     assert title == "项目1"
     assert username == "tester"
@@ -1980,7 +1985,7 @@ async def test_deploy_to_blade_os_with_compose_params_generates_deploy_files(
         ),
     )
 
-    assert result.name == "app/app-1"
+    assert result.name == "app/ba-project-1"
     archive, _name, _title, _username = blade_os.uploaded[0]
     with zipfile.ZipFile(io.BytesIO(archive)) as zf:
         compose = yaml.safe_load(zf.read("app/deploy/docker-compose.yaml"))
@@ -2013,7 +2018,7 @@ async def test_deploy_to_blade_os_returns_external_url_when_domain_configured(
 
     monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost")
     result = await service.deploy_to_blade_os(session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
-    expected_name = "app/app-1"
+    expected_name = "app/ba-project-1"
     row = analytics.get_by_service_key(expected_name, "u1")
     assert row is not None and row.short_id
     assert result.external_url is not None
@@ -2192,7 +2197,7 @@ async def test_deploy_to_blade_os_prefers_fresh_blade_os_url_when_unable_to_comp
 
     await service.deploy_to_blade_os(session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
-    service_key = "app/app-1"
+    service_key = "app/ba-project-1"
     stored = analytics.get_by_service_key(service_key, "u1")
     assert stored is not None
     assert stored.service_url == "http://blade-os-assigned.example/"
@@ -2294,18 +2299,32 @@ async def test_deploy_to_blade_os_uses_url_name_for_public_domain(
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
+    first = await service.deploy_to_blade_os(
+        session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
+    )
+    initial_row = analytics.get_by_service_key(first.name, "u1")
+    assert initial_row is not None and initial_row.url_label is None
+
     result = await service.deploy_to_blade_os(
         session_id="s1",
         user_id="u1",
         url_name="smart-terminal", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
     )
 
-    assert result.name == "app/app-smart-terminal"
-    row = analytics.get_by_service_key("app/app-smart-terminal", "u1")
-    assert row is not None and row.short_id
+    assert result.name == "app/ba-project-1"
+    row = analytics.get_by_service_key("app/ba-project-1", "u1")
+    assert row is not None and row.short_id == initial_row.short_id
     assert result.external_url == f"http://smart-terminal-{row.short_id}.app.localhost"
     status = await service.get_blade_os_deploy(session_id="s1", user_id="u1")
     assert status["external_url"] == result.external_url
+    assert row.url_label == "smart-terminal"
+    with zipfile.ZipFile(io.BytesIO(blade_os.uploaded[-1][0])) as archive:
+        assert yaml.safe_load(archive.read("app/deploy/meta.yaml"))["public_url"] == result.external_url
+    redeploy = await service.deploy_to_blade_os(
+        session_id="s1", user_id="u1", url_name="another-name",
+        compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
+    )
+    assert redeploy.external_url == result.external_url
 
 
 @pytest.mark.asyncio
@@ -2392,7 +2411,7 @@ async def test_deploy_to_blade_os_injects_stable_analytics_identity(
         session_id="s1", user_id="u1", app_name="我的应用", username="tester", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
     )
     first = analytics.get_by_service_key(
-        "app/app-1", "u1",
+        "app/ba-project-1", "u1",
     )
     assert first is not None
     with zipfile.ZipFile(io.BytesIO(blade_os.uploaded[0][0])) as archive:
@@ -2404,7 +2423,7 @@ async def test_deploy_to_blade_os_injects_stable_analytics_identity(
         session_id="s1", user_id="u1", app_name="我的应用", title="新展示名称", username="tester", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
     )
     second = analytics.get_by_service_key(
-        "app/app-1", "u1",
+        "app/ba-project-1", "u1",
     )
     assert second is not None
     assert second.app_id == first.app_id
@@ -2658,7 +2677,7 @@ async def test_deploy_to_blade_os_keeps_public_route_without_public_api(
     workspace.mkdir()
     _write_deploy_dir(workspace)
     analytics = AnalyticsStore(tmp_path / "analytics.db")
-    service_key = "app/app-1"
+    service_key = "app/ba-project-1"
     analytics.ensure_app(
         service_key=service_key,
         owner_id="u1",
@@ -2749,7 +2768,7 @@ async def test_deploy_to_blade_os_replaces_stored_url_when_host_port_changed(
     workspace.mkdir()
     _write_deploy_dir(workspace)
     analytics = AnalyticsStore(tmp_path / "analytics.db")
-    service_key = "app/app-1"
+    service_key = "app/ba-project-1"
     recycled_port = _DEFAULT_TEST_COMPOSE_PARAMS.host_port + 1
     analytics.ensure_app(
         service_key=service_key,
@@ -2872,7 +2891,7 @@ async def test_deploy_to_blade_os_leaves_orphan_reservation_on_first_upload_fail
     workspace.mkdir()
     _write_deploy_dir(workspace)
     analytics = AnalyticsStore(tmp_path / "analytics.db")
-    service_key = "app/app-1"
+    service_key = "app/ba-project-1"
     blade_os = _FakeBladeOsClient(configured=True)
     blade_os.upload_ok = False
     _configure_public_agent_endpoint(tmp_path, monkeypatch)
@@ -2970,7 +2989,7 @@ async def test_deploy_to_blade_os_skips_analytics_when_archive_has_no_utf8_html(
 
     await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
-    row = analytics.get_by_service_key("app/app-1", "u1")
+    row = analytics.get_by_service_key("app/ba-project-1", "u1")
     assert row is not None
     assert row.enabled is False
     items = await service.list_apps(user_id="u1")
@@ -2981,7 +3000,7 @@ def test_update_deployment_state_keeps_ingestion_disabled_but_route_is_live(
     tmp_path: Path,
 ) -> None:
     analytics = AnalyticsStore(tmp_path / "analytics.db")
-    service_key = "app/app-1"
+    service_key = "app/ba-project-1"
     analytics.ensure_app(service_key=service_key, owner_id="u1", enabled=False)
 
     updated = analytics.update_deployment_state(
@@ -3122,7 +3141,7 @@ async def test_deploy_to_blade_os_requires_dockerfile(
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
-    with pytest.raises(PublishError, match="找不到 Dockerfile"):
+    with pytest.raises(PublishError, match="^找不到 Dockerfile"):
         await service.deploy_to_blade_os(
             session_id="s1", user_id="u1", app_name="x",
             compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
@@ -3743,16 +3762,25 @@ async def test_blade_os_delete_does_not_mask_lookup_failure(
 async def test_blade_os_delete_retry_repairs_analytics_after_remote_removal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from blade_agent.host.agent_board.store import AgentBoardStore
+
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    name = "app/app-1"
-    analytics = AnalyticsStore(tmp_path / "analytics.db")
-    analytics.ensure_app(service_key=name, owner_id="u1", enabled=True)
+    name = "app/app-legacy-public-name"
+    db_path = tmp_path / "analytics.db"
+    board = AgentBoardStore(db_path)
+    project = board.create("u1", "legacy", "", "/root/legacy", "blank")
+    board.add_session(project.id, "old-session", "chat", "", "", "")
+    board.add_session(project.id, "s1", "chat", "", "", "")
+    analytics = AnalyticsStore(db_path)
+    analytics.ensure_app(
+        service_key=name, owner_id="u1", session_id="old-session", enabled=True,
+    )
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
-        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+        agent_board_store=board,
     )
 
     result = await service.blade_os_deploy_action(
@@ -4619,3 +4647,54 @@ async def test_get_blade_os_deploy_requires_project_without_agent_board_store(tm
 
     with pytest.raises(PublishProjectRequiredError):
         await service.get_blade_os_deploy(session_id="s1", user_id="u1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_owner", ["u1", "u2"], ids=["same-owner", "different-owner"])
+async def test_same_public_name_keeps_distinct_project_deployments(tmp_path, monkeypatch, second_owner):
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    blade_os = _FakeBladeOsClient(configured=True)
+    projects = _FakeAgentBoardStore({"s1": 1, "s2": 2})
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost")
+    results = []
+    for session_id, owner in (("s1", "u1"), ("s2", second_owner)):
+        workspace = tmp_path / session_id
+        _write_deploy_dir(workspace)
+        service = PublishService(
+            engine=_FakeEngine(tmp_path, workspace, _Session(id=session_id, user_id=owner)),
+            blade_os_client=blade_os,
+            agent_board_store=projects,
+        )
+        results.append(await service.deploy_to_blade_os(
+            session_id=session_id, user_id=owner, url_name="demo",
+            compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
+        ))
+    assert set(blade_os.deployments) == {"app/ba-project-1", "app/ba-project-2"}
+    assert all(result.external_url.startswith("http://demo-") for result in results)
+    assert results[0].external_url != results[1].external_url
+
+
+@pytest.mark.asyncio
+async def test_deploy_archive_read_error_hides_host_path(tmp_path, monkeypatch, caplog):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    secret_path = str(workspace / "private")
+    blade_os = _FakeBladeOsClient(configured=True)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        blade_os_client=blade_os,
+        agent_board_store=_DEFAULT_PROJECT_STORE,
+    )
+
+    def fail_archive(*args, **kwargs):
+        raise PermissionError(13, "permission denied", secret_path)
+
+    monkeypatch.setattr(app_publish_module, "_build_blade_os_archive", fail_archive)
+    with pytest.raises(PublishError) as error:
+        await service.deploy_to_blade_os(
+            session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
+        )
+    assert str(error.value) == "应用打包失败，请检查项目文件与目录权限"
+    assert secret_path in caplog.text
+    assert not blade_os.uploaded

@@ -1257,3 +1257,33 @@ async def test_prepare_capacity_failure_keeps_explicit_retryable_code(monkeypatc
         await internal_runner.prepare_run(lookup, None, SimpleNamespace())
     assert caught.value.status_code == 503
     assert caught.value.detail == {"code": "sandbox_capacity_unavailable"}
+
+
+@pytest.mark.asyncio
+async def test_imported_history_context_comes_from_the_persisted_receipt(tmp_path) -> None:
+    from blade_agent.host.prompting.bootstrap import build_prompt_registry
+    from blade_agent.host.prompting.types import Absent, ContextLoadContext
+    from blade_agent.host.sessions.prepare_history import PrepareHistoryStore
+
+    history_path = tmp_path / "session.jsonl"
+    ordinary_truncate = '{"kind":"truncate","log_seq":2}\n'
+    imported_receipt = '{"kind":"truncate","log_seq":3,"import_boundary":true}\n'
+    contribution = next(
+        item for item in build_prompt_registry().contexts() if item.name == "imported-history"
+    )
+    assert contribution.load is not None
+    for records, imported in [(ordinary_truncate, False), (ordinary_truncate + imported_receipt, True)]:
+        history_path.write_text(records)
+        history = PrepareHistoryStore(tmp_path, history_dir=tmp_path)
+        assert history.load()
+        context = ContextLoadContext(
+            snapshot=None, session_id="copy", user_id="u", loop_name="root",
+            start_reason="new-turn", imported_history=history.has_import_boundary(),
+        )
+        result = await contribution.load(context)
+        if imported:
+            assert isinstance(result, Present)
+            assert result.value.source.form == "diff"
+            assert "blade app deploy status" in result.value.content
+        else:
+            assert isinstance(result, Absent)

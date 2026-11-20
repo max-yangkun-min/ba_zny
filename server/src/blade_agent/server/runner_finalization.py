@@ -146,9 +146,23 @@ async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, A
     if session is None:
         return {}
     entries = job["entries"]
+    boundary = job.get("import_boundary_log_seq", 0)
+
+    def memory_message_with_source(entry: dict[str, Any]) -> dict[str, Any]:
+        message = _memory_visible_message(entry["message"])
+        if boundary:
+            if entry.get("log_seq", 0) <= boundary:
+                source = "导入前历史"
+            elif entry.get("kind") == "compaction":
+                source = "可能混合导入与当前内容的压缩摘要"
+            else:
+                source = "当前会话新增"
+            message["history_source"] = source
+        return message
+
     # Memory must not expand history already folded by compaction or tool archives.
     messages = await asyncio.to_thread(lambda: [
-        _memory_visible_message(entry["message"])
+        memory_message_with_source(entry)
         for entry in ContextBuilder(cast(HistoryStore, _Snapshot(entries))).build_llm_context_entries()
         if isinstance(entry.get("message"), dict)
     ])

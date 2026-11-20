@@ -14,11 +14,36 @@ import (
 	"strings"
 )
 
+const importBoundaryKey = "import_boundary"
+
+func ImportBoundaryLogSeq(history History) uint64 {
+	entries := history.Entries
+	current := EntriesAfterImport(entries)
+	if len(current) == len(entries) {
+		return 0
+	}
+	return entries[len(entries)-len(current)-1].LogSeq
+}
+
+// EntriesAfterImport limits live controls to the current session incarnation.
+func EntriesAfterImport(entries []Entry) []Entry {
+	for i := len(entries) - 1; i >= 0; i-- {
+		if isImportBoundary(entries[i]) {
+			return entries[i+1:]
+		}
+	}
+	return entries
+}
+
+func isImportBoundary(entry Entry) bool {
+	return entry.Kind == "truncate" && string(entry.Extra[importBoundaryKey]) == "true"
+}
+
 // ImportHistory replaces only an idle target, while this writer owns its
 // sidecar lock. Root and legacy child image conversion share the offline
 // migrator. S1 must extract media before calling this and never import lock
 // files; on error the caller must not start a run on the partially imported
-// target. No production import route calls this preparation API yet.
+// target.
 func (w *Writer) ImportHistory(ctx context.Context, data []byte, children map[string][]byte) (Entry, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -68,7 +93,7 @@ func (w *Writer) ImportHistory(ctx context.Context, data []byte, children map[st
 			return Entry{}, fmt.Errorf("child %s: %w", name, err)
 		}
 	}
-	data, err = w.normalizeImportedRunFields(data)
+	data, err = w.normalizeImportedRunFields(data, true)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -94,7 +119,7 @@ func (w *Writer) ImportHistory(ctx context.Context, data []byte, children map[st
 		return Entry{}, openErr
 	}
 	for name, raw := range children {
-		raw, err = w.normalizeImportedRunFields(raw)
+		raw, err = w.normalizeImportedRunFields(raw, false)
 		if err != nil {
 			return Entry{}, err
 		}
@@ -110,6 +135,7 @@ func (w *Writer) ImportHistory(ctx context.Context, data []byte, children map[st
 		}
 	}
 	receipt := Entry{Kind: "truncate", LogSeq: high + 1, TargetID: HistoryFromEntries(entries).ActiveBranch, Extra: map[string]json.RawMessage{}}
+	receipt.Extra[importBoundaryKey] = json.RawMessage("true")
 	receipt.Extra["epoch"], _ = json.Marshal(epoch + 1)
 	receipt.Extra["previous_high_log_seq"], _ = json.Marshal(high)
 	control, err := json.Marshal(receipt)

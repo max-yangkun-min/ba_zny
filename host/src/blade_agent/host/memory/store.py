@@ -39,6 +39,7 @@ _MEMORY_REQUEST_KEYWORDS = re.compile(
     r"记下|记住|记录|remember|偏好|喜欢用|习惯用|而非|而不是|优先用"
 )
 _EXTRACTION_SYSTEM_PROMPT = """\
+导入前历史和混合压缩摘要可辅助理解项目背景。个人偏好、身份、凭据或共享习惯，只有当前用户明确提供证据时才可沉淀为长期记忆。
 你是一个经验提取助手。分析对话记录，提取两类可复用的经验：
 
 1. **feedback**（用户反馈）：用户纠正了 agent 的错误理解、指出了正确的业务流程、表达了偏好或约束。
@@ -875,22 +876,23 @@ def _serialize_messages(messages: list[dict[str, Any]]) -> str:
     for message in messages:
         role = message.get("role", "unknown")
         content = memory_message_text(message.get("content"))
+        source = f"[{message['history_source']}]" if message.get("history_source") else ""
         if role == "user":
-            lines.append(f"[用户]: {content}")
+            lines.append(f"{source}[用户]: {content}")
         elif role == "assistant":
             if content:
-                lines.append(f"[助手]: {content}")
+                lines.append(f"{source}[助手]: {content}")
             for tool_call in message.get("tool_calls", []):
                 function = tool_call.get("function", {})
                 arguments = function.get("arguments", "")
                 if len(arguments) > 200:
                     arguments = arguments[:200] + "..."
-                lines.append(f"[助手调用 {function.get('name', '?')}({arguments})]")
+                lines.append(f"{source}[助手调用 {function.get('name', '?')}({arguments})]")
         elif role == "tool":
             result = content if isinstance(content, str) else str(content)
             if len(result) > 500:
                 result = result[:500] + "..."
-            lines.append(f"[工具结果]: {result}")
+            lines.append(f"{source}[工具结果]: {result}")
     return "\n".join(lines)
 
 

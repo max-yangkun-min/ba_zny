@@ -881,6 +881,7 @@ class AppAnalyticsApp(Base):
     app_id = sa.Column(sa.Text, primary_key=True)
     service_key = sa.Column(sa.Text, nullable=True, unique=True, index=True)
     short_id = sa.Column(sa.Text, nullable=True, unique=True, index=True)
+    url_label = sa.Column(sa.Text, nullable=True)
     owner_id = sa.Column(sa.Text, nullable=False, index=True)
     session_id = sa.Column(sa.Text, nullable=True, index=True)
     app_name = sa.Column(sa.Text, nullable=False, server_default="")

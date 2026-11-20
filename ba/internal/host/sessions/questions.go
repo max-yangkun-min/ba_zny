@@ -93,14 +93,18 @@ func IsCompactionAnnotation(entry Entry) bool {
 // loop_started record is a pre-switch question whose state cannot be resumed.
 func PendingQuestions(history History) []PendingQuestion {
 	entries := AnswerBranchEntries(history)
+	boundary := ImportBoundaryLogSeq(history)
 	waiting := LatestBusinessRun(entries)
-	if waiting == nil || BusinessRunStatus(*waiting) != "waiting_for_input" {
+	if waiting == nil || waiting.LogSeq <= boundary || BusinessRunStatus(*waiting) != "waiting_for_input" {
 		return nil
 	}
 	activeIDs := make(map[string]bool, len(entries))
 	activeCalls := make(map[string]bool)
 	answers := make(map[string]uint64)
 	for _, entry := range entries {
+		if entry.LogSeq <= boundary {
+			continue
+		}
 		if entry.ID != "" {
 			activeIDs[entry.ID] = true
 		}
@@ -137,7 +141,7 @@ func PendingQuestions(history History) []PendingQuestion {
 	}
 	finishedCalls := make(map[string]uint64)
 	for _, entry := range entries {
-		if entry.Kind != "message" || entry.LoopName != "root" {
+		if entry.LogSeq <= boundary || entry.Kind != "message" || entry.LoopName != "root" {
 			continue
 		}
 		var message struct {
@@ -150,7 +154,7 @@ func PendingQuestions(history History) []PendingQuestion {
 	}
 	activeRuns := make(map[string]bool)
 	for _, entry := range history.Entries {
-		if entry.Kind != "run_start" {
+		if entry.Kind != "run_start" || entry.LogSeq <= boundary {
 			continue
 		}
 		var runID string

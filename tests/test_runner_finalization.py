@@ -396,6 +396,13 @@ async def test_memory_finalization_reuses_compaction_and_archive_projection(monk
         {"kind": "message", "id": "latest-user",
          "message": {"role": "user", "content": "最新业务偏好", "_display_content": "请记住最新业务偏好"}},
     ]
+    for index, entry in enumerate(source["entries"], 1):
+        entry["log_seq"] = index * 2
+    source["entries"].insert(0, {
+        "kind": "context", "id": "imported-context", "log_seq": 1,
+        "message": {"role": "user", "content": "导入的项目说明"},
+    })
+    source["import_boundary_log_seq"] = 5
     original = deepcopy(source)
     event_thread = threading.get_ident()
     project = finalization.ContextBuilder.build_llm_context_entries
@@ -424,6 +431,8 @@ async def test_memory_finalization_reuses_compaction_and_archive_projection(monk
     assert "保留的业务经验摘要" in sent[0]
     assert "工具结果已归档" in sent[0]
     assert "请记住最新业务偏好" in sent[0]
+    assert "可能混合导入与当前内容的压缩摘要" in sent[0]
+    assert "当前会话新增" in sent[0]
     assert all(marker not in sent[0] for marker in (
         "COMPACTED_RAW_HISTORY", "OLD_ANSWER", "CHILD_RAW_HISTORY", "ARCHIVED_RAW_RESULT",
     ))

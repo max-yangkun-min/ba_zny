@@ -601,16 +601,17 @@ async def _assemble_context(
     runtime_services = await asyncio.to_thread(lambda: engine.runtime_services)
     if snapshot is None:
         return await runtime_services._complete_prompt_assembly(prompt), None
-    def read_session_context() -> tuple[Any, Any, Any, Any]:
+    def read_session_context() -> tuple[Any, Any, Any, Any, bool]:
         history_store = _prepare_history(engine, lookup.session_id, allow_append=loop_name != "root")
         return (
             history_store, engine.get_session_solution(lookup.session_id), _owned_session(engine, lookup),
             engine.session_manager.read_channel_context(
                 lookup.session_id, lookup.input.client_request_id
             ) if loop_name == "root" and lookup.input and lookup.input.client_request_id else None,
+            isinstance(history_store, JsonlHistoryStore) and history_store.has_import_boundary(),
         )
 
-    history_store, solution, session, channel_context = await asyncio.to_thread(read_session_context)
+    history_store, solution, session, channel_context, imported_history = await asyncio.to_thread(read_session_context)
     builder = ContextBuilder(history_store)
     prior = (
         await asyncio.to_thread(history_store.prior_values, branch_tip)
@@ -699,6 +700,7 @@ async def _assemble_context(
         user_message=message,
         user_query=user_query(message),
         skill_refs=tuple(ref for ref in input.refs if ref.get("provider") == "skill") if input else (),
+        imported_history=imported_history,
         prior=prior.values,
         services=services,
         shared=snapshot.shared,

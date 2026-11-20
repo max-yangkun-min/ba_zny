@@ -11,7 +11,7 @@ from typing import Any
 
 import sqlalchemy as sa
 from blade_agent.host import app_domain, db
-from blade_agent.host.db_models import AppAnalyticsApp, AppAnalyticsEvent
+from blade_agent.host.db_models import AgentBoardSession, AppAnalyticsApp, AppAnalyticsEvent
 
 _MAX_EVENTS = 20
 _MAX_ROUTE_LENGTH = 256
@@ -93,6 +93,7 @@ class AnalyticsStore:
         service_key: str,
         owner_id: str,
         deployment_id: str | None = None,
+        url_label: str | None = None,
         name: str = "",
         app_name: str = "",
         session_id: str | None = None,
@@ -122,6 +123,7 @@ class AnalyticsStore:
                     app_id=app_id,
                     service_key=service_key,
                     short_id=self._allocate_short_id(session),
+                    url_label=url_label,
                     owner_id=owner_id,
                     session_id=session_id,
                     app_name=app_name[:200],
@@ -147,6 +149,7 @@ class AnalyticsStore:
                         name=name[:200] or str(row.name),
                         app_name=app_name[:200] or str(row.app_name),
                         short_id=short_id,
+                        url_label=sa.func.coalesce(AppAnalyticsApp.url_label, url_label),
                         session_id=session_id or row.session_id,
                         deployment_id=deployment_id or (str(row.deployment_id) if row.deployment_id is not None else None),
                         service_url=row.service_url if service_url is _UNSET_SERVICE_URL else service_url,
@@ -398,6 +401,23 @@ class AnalyticsStore:
                 "service_url": str(row.service_url) if row.service_url is not None else "",
                 "status": str(row.status),
             }
+
+    def get_by_project(self, project_id: int, owner_id: str) -> AppAnalyticsApp | None:
+        with self._sessionmaker() as session:
+            row = session.scalar(
+                sa.select(AppAnalyticsApp)
+                .join(AgentBoardSession, AgentBoardSession.session_id == AppAnalyticsApp.session_id)
+                .where(
+                    AgentBoardSession.project_id == project_id,
+                    AppAnalyticsApp.owner_id == owner_id,
+                    AppAnalyticsApp.service_key.is_not(None),
+                )
+                .order_by(AppAnalyticsApp.updated_at.desc())
+                .limit(1)
+            )
+            if row is not None:
+                session.expunge(row)
+            return row
 
     def get_by_service_key(self, service_key: str, owner_id: str) -> AppAnalyticsApp | None:
         service_key = self._validate_service_key(service_key)

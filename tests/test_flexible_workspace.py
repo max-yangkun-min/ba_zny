@@ -1916,3 +1916,14 @@ async def test_project_subdirectory_refuses_branch_checkout(
 
     assert excinfo.value.status_code == 409
     assert _git(repository, "branch", "--show-current") != "feature"
+
+
+@pytest.mark.parametrize("endpoint, data", [
+    ("/api/agent-board/projects", {"name": "Root", "create_mode": "local", "source_path": "/root"}),
+    ("/api/agent-board/projects/import-local", {"workspace_path": "/root"}),
+])
+def test_local_project_rejects_user_home(tmp_path, endpoint, data) -> None:
+    client = _client(tmp_path)
+    response = client.post(endpoint, headers=_auth(), json=data)
+    assert response.status_code == 422
+    assert "请选择用户主目录下的项目文件夹" in response.json()["detail"]

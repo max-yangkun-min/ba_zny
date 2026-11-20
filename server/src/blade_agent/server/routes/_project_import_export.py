@@ -7,7 +7,9 @@ import gzip
 import json
 import logging
 import os
+import posixpath
 import queue as queue_mod
+import re
 import secrets
 import shutil
 import tarfile
@@ -41,16 +43,18 @@ from blade_agent.host.solutions import (
 from blade_agent.host.solutions.manifest import SolutionLoadError
 from blade_agent.host.solutions.constants import BUILTIN_SOLUTION_IDS
 
+from ._agent_board_uploads import PROJECT_RUNTIME_IGNORED_NAMES
 from ._session_import_export import (
     _ARCHIVED_SKILL_SNAPSHOT_DIR,
+    _SessionExportRoot,
     _build_archived_session_input,
     _load_archived_session_solution,
+    _pin_export_history,
     _resolve_archived_solution_ref,
 )
 
 logger = logging.getLogger(__name__)
 
-PROJECT_RUNTIME_IGNORED_NAMES = frozenset({".pb", "pb_data"})
 _EXPORT_IGNORED_DIRS = {
     ".git",
     "node_modules",
@@ -166,15 +170,11 @@ def _open_project_archive(file: UploadFile) -> Iterator[tarfile.TarFile]:
                     raise HTTPException(400, "归档文件大小无效")
                 if member.offset_data + member.size > _MAX_EXPANDED_BYTES:
                     raise HTTPException(413, "归档解压规模超过上限")
-                if member.issparse() or not (
-                    member.isfile()
-                    or member.isdir()
-                    or member.issym()
-                    or member.islnk()
-                ):
+                if member.issparse() or not (member.isfile() or member.isdir()):
                     raise HTTPException(400, "项目归档包含不支持的文件类型")
                 if (
                     member.name.startswith("/")
+                    or "\\" in member.name
                     or ".." in PurePosixPath(member.name).parts
                 ):
                     raise HTTPException(400, "归档包含越界路径")
@@ -232,6 +232,13 @@ def _register_download_cleanup() -> None:
         entry[0].unlink(missing_ok=True)
 
 
+def _is_deploy_archive(path: PurePosixPath | Path) -> bool:
+    return (
+        path.parent.name == "deploy"
+        and re.fullmatch(r"app-.+-[0-9a-f]{6}\.zip", path.name) is not None
+    )
+
+
 def _count_files(directory: Path) -> int:
     if not directory.is_dir():
         return 0
@@ -241,10 +248,11 @@ def _count_files(directory: Path) -> int:
     for root, dirnames, filenames in os.walk(directory):
         dirnames[:] = [d for d in dirnames if d.casefold() not in ignored_dir_names]
         for name in filenames:
-            if name.casefold() in runtime_names:
+            file_path = Path(root, name)
+            if name.casefold() in runtime_names or _is_deploy_archive(file_path):
                 continue
             try:
-                if (Path(root) / name).is_file():
+                if not file_path.is_symlink() and file_path.is_file():
                     count += 1
             except OSError:
                 continue
@@ -282,6 +290,8 @@ def _add_dir_to_tar(
     tf: tarfile.TarFile,
     source_dir: Path,
     arcname_prefix: str,
+    *,
+    project_files: bool = True,
 ) -> _DirAddResult:
     """Add directory contents to tar.
 
@@ -294,8 +304,10 @@ def _add_dir_to_tar(
     count = 0
     skipped: list[dict[str, Any]] = []
     pruned: list[str] = []
-    ignored_dir_names = _casefolded_names(_EXPORT_IGNORED_DIRS)
-    runtime_names = _casefolded_names(PROJECT_RUNTIME_IGNORED_NAMES)
+    runtime_names = PROJECT_RUNTIME_IGNORED_NAMES if project_files else {".pb", "pb_data"}
+    ignored_dir_names = _casefolded_names(
+        (_EXPORT_IGNORED_DIRS - PROJECT_RUNTIME_IGNORED_NAMES) | runtime_names
+    )
     for root, dirnames, filenames in os.walk(source_dir):
         root_path = Path(root)
         kept: list[str] = []
@@ -309,14 +321,21 @@ def _add_dir_to_tar(
         for name in sorted(filenames):
             file_path = root_path / name
             rel = file_path.relative_to(source_dir)
-            if name.casefold() in runtime_names:
+            if name.casefold() in runtime_names or (project_files and _is_deploy_archive(file_path)):
                 pruned.append(f"{arcname_prefix}/{rel.as_posix()}")
                 continue
             arcname = f"{arcname_prefix}/{rel.as_posix()}"
             try:
+                if file_path.is_symlink():
+                    skipped.append({
+                        "path": arcname,
+                        "reason": "symlink",
+                        "symlink_target": os.readlink(file_path),
+                    })
+                    continue
                 if not file_path.is_file():
                     continue
-                tf.add(str(file_path), arcname=arcname)
+                tf.add(str(file_path), arcname=arcname, filter=_regular_tar_member)
                 count += 1
             except OSError as exc:
                 skipped.append(_describe_skipped(file_path, rel, arcname_prefix, exc))
@@ -332,7 +351,7 @@ def _add_required_snapshot_dir_to_tar(
     """Archive a runtime snapshot completely or fail the whole export."""
     if not source_dir.is_dir():
         raise RuntimeError(f"会话运行快照目录不存在：{source_dir}")
-    result = _add_dir_to_tar(tf, source_dir, arcname_prefix)
+    result = _add_dir_to_tar(tf, source_dir, arcname_prefix, project_files=False)
     if result.skipped or result.pruned_dirs:
         problem_paths = [
             *(str(item.get("path") or "") for item in result.skipped),
@@ -500,12 +519,7 @@ def _export_in_thread(
             effective_ws: list[tuple[str, Path]] = []
             if workspace_paths:
                 for wp in workspace_paths:
-                    try:
-                        ws_host_dirs.append((wp, _resolve_project_dir(wp, user_home)))
-                    except Exception:
-                        logger.warning(
-                            "解析工作空间路径 %s 失败，跳过", wp, exc_info=True
-                        )
+                    ws_host_dirs.append((wp, _resolve_project_dir(wp, user_home)))
 
                 merged = _merge_paths([d for _, d in ws_host_dirs])
                 merged_set = {p.resolve() for p in merged}
@@ -537,7 +551,7 @@ def _export_in_thread(
             all_skipped: list[dict[str, Any]] = []
             all_pruned: list[str] = []
 
-            with tarfile.open(fileobj=tmp, mode="w:gz") as tf:
+            with tarfile.open(fileobj=tmp, mode="w:gz", dereference=True) as tf:
                 _add_json_to_tar(tf, manifest, f"{root_name}/manifest.json")
                 _add_json_to_tar(
                     tf,
@@ -605,21 +619,19 @@ def _export_in_thread(
                         session_meta_arcname = (
                             f"{root_name}/sessions/{bs.session_id}/.blade"
                         )
+                        _add_session_history_to_tar(tf, session_meta, session_meta_arcname)
                         if solution_snapshot is None:
-                            if session_meta.is_dir():
-                                sres = _add_dir_to_tar(
-                                    tf,
-                                    session_meta,
-                                    session_meta_arcname,
-                                )
-                                all_skipped += sres.skipped
-                                all_pruned += sres.pruned_dirs
                             continue
-                        _add_required_snapshot_dir_to_tar(
-                            tf,
-                            session_meta,
-                            session_meta_arcname,
-                        )
+                        setup = session_meta / "session-setup.json"
+                        if not setup.is_symlink() and setup.is_file():
+                            tf.add(setup, arcname=f"{session_meta_arcname}/session-setup.json")
+                        package_dir = session_meta / "session-solution"
+                        if package_dir.exists() or not isinstance(
+                            solution_snapshot.solution_identity.source_ref, BuiltinSolutionRef
+                        ):
+                            _add_required_snapshot_dir_to_tar(
+                                tf, package_dir, f"{session_meta_arcname}/session-solution",
+                            )
                         _add_required_snapshot_dir_to_tar(
                             tf,
                             solution_snapshot.skill_snapshot_root,
@@ -790,7 +802,7 @@ def build_download_response(token: str) -> StreamingResponse:
     )
 
 
-def preview_project_import(file: UploadFile) -> dict[str, Any]:
+def preview_project_import(file: UploadFile, user_home: Path | None = None) -> dict[str, Any]:
     with _open_project_archive(file) as tf:
         prefix = _tar_strip_prefix(tf)
         manifest = _read_tar_json(tf, f"{prefix}manifest.json")
@@ -804,6 +816,11 @@ def preview_project_import(file: UploadFile) -> dict[str, Any]:
         ws_prefix = f"{prefix}workspace_files/"
         archived_dir_names = _archived_workspace_dir_names(tf, ws_prefix)
         resolved_dirs = _resolve_archived_workspace_dirs(manifest, archived_dir_names)
+        for _, _, default_path in resolved_dirs:
+            if user_home is None:
+                _validate_transfer_path(default_path)
+            else:
+                _resolve_project_dir(default_path, user_home)
         workspace_dir_names = [dir_name for dir_name, _, _ in resolved_dirs]
         workspace_paths = [
             original_path or default_path
@@ -943,8 +960,13 @@ def _restore_project_from_tar(
         archived_session_ids,
     )
 
+    _validate_transfer_path(workspace_path)
+    for mapped_path in (workspace_dir_mapping or {}).values():
+        _validate_transfer_path(mapped_path)
     user_home = resolve_dir_path_fn(user_id)
     host_dir = _resolve_project_dir(workspace_path, user_home)
+    for mapped_path in (workspace_dir_mapping or {}).values():
+        _resolve_project_dir(mapped_path, user_home)
     extra_dirs = []
     for dir_name, _, default_path in _resolve_archived_workspace_dirs(
         manifest, _archived_workspace_dir_names(tf, f"{prefix}workspace_files/")
@@ -969,6 +991,7 @@ def _restore_project_from_tar(
         tf,
         f"{prefix}project_files/",
         host_dir,
+        project_files=True,
         rollback=rollback,
         backup_dir=backup_dir,
     )
@@ -1045,22 +1068,7 @@ def _restore_project_from_tar(
                 created_session_ids.append(new_sid)
             imported_session_solution_ids[old_sid] = imported_solution_id
 
-            session_root = engine.session_manager.session_root(new_sid)
-            session_root.mkdir(parents=True, exist_ok=True)
-            preserved_snapshot_paths = (f"{_ARCHIVED_SKILL_SNAPSHOT_DIR}/",)
-            if archived_solution_input is not None:
-                preserved_snapshot_paths += (
-                    ".blade/session-setup.json",
-                    ".blade/session-solution/",
-                )
-            _extract_tar_dir(
-                tf,
-                archived_session_prefix,
-                session_root,
-                excluded_prefixes=preserved_snapshot_paths,
-                rollback=rollback,
-                backup_dir=backup_dir,
-            )
+            _import_session_history(engine, tf, archived_session_prefix, new_sid)
 
     old_task_to_new: dict[int, int] = {}
     imported_task_count = 0
@@ -1156,6 +1164,7 @@ def _restore_project_from_tar(
             tf,
             f"{prefix}workspace_files/{dir_name}/",
             target,
+            project_files=True,
             rollback=rollback,
             backup_dir=backup_dir,
         )
@@ -1199,20 +1208,33 @@ def _add_json_to_tar(tf: tarfile.TarFile, data: Any, arcname: str) -> None:
     raw = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
     info = tarfile.TarInfo(name=arcname)
     info.size = len(raw)
+    info.mtime = int(time.time())
     tf.addfile(info, BytesIO(raw))
 
 
 def _resolve_project_dir(workspace_path: str, user_home: Path) -> Path:
     """Map container path /root/... to host path under user_home."""
-    if workspace_path == "/root":
-        return user_home
+    _validate_transfer_path(workspace_path)
     if not workspace_path.startswith("/root/"):
         raise HTTPException(400, "路径必须以 /root 开头")
     rel = workspace_path[len("/root/") :]
     resolved = (user_home / rel).resolve()
     if not resolved.is_relative_to(user_home.resolve()):
         raise HTTPException(403, "路径越界")
+    _validate_transfer_path("/root/" + resolved.relative_to(user_home.resolve()).as_posix())
+    if any(resolved.is_relative_to((user_home / name).resolve()) for name in (".blade", ".agents")):
+        raise HTTPException(400, "不能导入或导出平台运行目录")
     return resolved
+
+
+def _validate_transfer_path(path: str) -> None:
+    normalized = posixpath.normpath("/" + path.lstrip("/"))
+    normalized = normalized.casefold()
+    if normalized == "/root" or any(
+        normalized == base or normalized.startswith(base + "/")
+        for base in ("/root/.blade", "/root/.agents")
+    ):
+        raise HTTPException(400, "不能导入或导出平台运行目录")
 
 
 def _tar_strip_prefix(tf: tarfile.TarFile) -> str:
@@ -1505,6 +1527,7 @@ def _extract_tar_dir(
     target_dir: Path,
     *,
     excluded_prefixes: tuple[str, ...] = (),
+    project_files: bool = False,
     rollback: ExitStack | None = None,
     backup_dir: Path | None = None,
 ) -> None:
@@ -1516,6 +1539,14 @@ def _extract_tar_dir(
         rel = member.name[len(prefix) :]
         if not rel or member.isdir():
             continue
+        if not member.isfile():
+            raise HTTPException(400, "项目归档包含不支持的文件类型")
+        relative_path = PurePosixPath(rel)
+        if project_files and (
+            any(part.casefold() in PROJECT_RUNTIME_IGNORED_NAMES for part in relative_path.parts)
+            or _is_deploy_archive(relative_path)
+        ):
+            continue
         if any(
             rel == excluded.rstrip("/") or rel.startswith(excluded)
             for excluded in excluded_prefixes
@@ -1523,7 +1554,12 @@ def _extract_tar_dir(
             continue
         target_path = (target_resolved / rel).resolve()
         if not target_path.is_relative_to(target_resolved):
-            continue
+            raise HTTPException(400, "归档包含越界路径")
+        if project_files and any(
+            part.casefold() in PROJECT_RUNTIME_IGNORED_NAMES
+            for part in target_path.relative_to(target_resolved).parts
+        ):
+            raise HTTPException(400, "归档目标指向平台运行目录")
         if rollback is not None:
             _mkdir_import_dir(target_path.parent, rollback)
             if target_path.exists():
@@ -1543,6 +1579,73 @@ def _extract_tar_dir(
             continue
         with src, open(target_path, "wb") as dst:
             shutil.copyfileobj(src, dst)
+
+
+def _add_session_history_to_tar(tf: tarfile.TarFile, meta: Path, archive_path: str) -> None:
+    history = meta / "history"
+    if meta.is_symlink() or history.is_symlink():
+        return
+    files = [
+        path
+        for path in history.rglob("*")
+        if _is_session_history_file(path.relative_to(history).as_posix())
+        and not path.is_symlink()
+        and path.is_file()
+    ]
+    snapshots = _pin_export_history([(_SessionExportRoot(meta, archive_path), files)])
+    try:
+        for path in files:
+            arcname = f"{archive_path}/{path.relative_to(meta).as_posix()}"
+            snapshot = snapshots.get(path)
+            if snapshot is None:
+                tf.add(path, arcname=arcname, filter=_regular_tar_member)
+                continue
+            info = tarfile.TarInfo(arcname)
+            info.size = os.fstat(snapshot.fileno()).st_size
+            info.mtime = int(time.time())
+            tf.addfile(info, snapshot)
+    finally:
+        for snapshot in snapshots.values():
+            snapshot.close()
+
+
+def _regular_tar_member(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
+    return info if info.isfile() else None
+
+
+def _is_session_history_file(relative: str) -> bool:
+    path = PurePosixPath(relative)
+    parts = path.parts
+    if not parts or any(part.startswith(".") for part in parts) or path.suffix == ".lock":
+        return False
+    if relative == "session.jsonl":
+        return True
+    if parts[0] == "subagents":
+        return len(parts) == 2 and path.name.startswith("agent-") and path.suffix == ".jsonl"
+    return len(parts) > 1 and parts[0] in {"media", "tool-results", "run-spec-fields"}
+
+
+def _import_session_history(engine, tf: tarfile.TarFile, session_prefix: str, session_id: str) -> None:
+    prefix = f"{session_prefix}.blade/history/"
+    with ExitStack() as sources:
+        history = None
+        children = {}
+        assets = {}
+        for member in tf.getmembers():
+            if not member.isfile() or not member.name.startswith(prefix):
+                continue
+            relative = member.name.removeprefix(prefix)
+            if not _is_session_history_file(relative):
+                continue
+            stream = sources.enter_context(tf.extractfile(member))
+            if relative == "session.jsonl":
+                history = stream
+            elif relative.startswith("subagents/"):
+                children[relative.removeprefix("subagents/")] = stream
+            else:
+                assets[relative] = stream
+        if history is not None:
+            engine.session_manager.import_history(session_id, history, children=children, assets=assets)
 
 
 def _mkdir_import_dir(path: Path, rollback: ExitStack) -> None:

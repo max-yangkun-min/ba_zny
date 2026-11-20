@@ -29,7 +29,7 @@ func RecoveryIntent(history sessions.History) RecoveryAction {
 	for _, entry := range history.Entries {
 		var id string
 		_ = json.Unmarshal(entry.Extra["run_id"], &id)
-		if entry.Kind == "run_command" && id == runID {
+		if entry.LogSeq > latest.LogSeq && entry.Kind == "run_command" && id == runID {
 			return RecoveryStop
 		}
 	}

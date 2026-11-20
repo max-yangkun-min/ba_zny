@@ -78,11 +78,12 @@ func PrepareRunnerAnswerWithMeta(ctx context.Context, workspace string, queue ru
 		return PreparedRunnerAnswer{}, err
 	}
 	entries := sessions.AnswerBranchEntries(history)
+	boundary := sessions.ImportBoundaryLogSeq(history)
 	var runID, answerTip, savedReceivedAt, savedTimeZone string
 	var answerLogSeq uint64
 	for i := len(entries) - 1; i >= 0; i-- {
 		entry := entries[i]
-		if entry.Kind != "ask_user_answer" {
+		if entry.Kind != "ask_user_answer" || entry.LogSeq <= boundary {
 			continue
 		}
 		var recorded map[string]any
@@ -234,8 +235,9 @@ func RecoverRunnerAnswer(ctx context.Context, workspace string, queue runner.Red
 	}
 	count := 0
 	entries := sessions.AnswerBranchEntries(history)
+	boundary := sessions.ImportBoundaryLogSeq(history)
 	for _, entry := range entries {
-		if entry.Kind != "ask_user_answer" {
+		if entry.Kind != "ask_user_answer" || entry.LogSeq <= boundary {
 			continue
 		}
 		var runID string

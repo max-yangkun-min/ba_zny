@@ -242,7 +242,7 @@ func ValidateFrozenRunFieldFile(historyRoot, digest string) error {
 
 // Import is an explicit writer operation. Rebind image assets inside frozen
 // fields just as inline imports did, then publish fresh content references.
-func (w *Writer) normalizeImportedRunFields(data []byte) ([]byte, error) {
+func (w *Writer) normalizeImportedRunFields(data []byte, root bool) ([]byte, error) {
 	var output bytes.Buffer
 	for _, line := range bytes.SplitAfter(data, []byte{'\n'}) {
 		if len(bytes.TrimSpace(line)) == 0 || !json.Valid(line) {
@@ -253,22 +253,29 @@ func (w *Writer) normalizeImportedRunFields(data []byte) ([]byte, error) {
 		if err := json.Unmarshal(line, &entry); err != nil {
 			return nil, err
 		}
-		if len(entry.Extra[runSpecFieldsKey]) == 0 {
+		_, boundary := entry.Extra[importBoundaryKey]
+		delete(entry.Extra, importBoundaryKey)
+		header := root && entry.Kind == "session_header"
+		if header {
+			entry.ID = w.sessionID
+		}
+		if len(entry.Extra[runSpecFieldsKey]) != 0 {
+			spec, err := resolveRunSpec(w.root, entry)
+			if err != nil {
+				return nil, err
+			}
+			entry.Extra["run_spec"] = spec
+			delete(entry.Extra, runSpecFieldsKey)
+			entry, err = w.externalizeImages(entry)
+			if err != nil {
+				return nil, err
+			}
+			if err := w.freezeRunSpecFields(&entry); err != nil {
+				return nil, err
+			}
+		} else if !boundary && !header {
 			output.Write(line)
 			continue
-		}
-		spec, err := resolveRunSpec(w.root, entry)
-		if err != nil {
-			return nil, err
-		}
-		entry.Extra["run_spec"] = spec
-		delete(entry.Extra, runSpecFieldsKey)
-		entry, err = w.externalizeImages(entry)
-		if err != nil {
-			return nil, err
-		}
-		if err := w.freezeRunSpecFields(&entry); err != nil {
-			return nil, err
 		}
 		encoded, err := json.Marshal(entry)
 		if err != nil {
